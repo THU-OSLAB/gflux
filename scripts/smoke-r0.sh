@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+log_file=$(mktemp)
+trap 'rm -f "$log_file"' EXIT
+accel=${GFLUX_ACCEL:-tcg}
+cpus=${GFLUX_CPUS:-1}
+
+set +e
+timeout --foreground 5s env GFLUX_ACCEL="$accel" GFLUX_CPUS="$cpus" \
+    "$repo_root/scripts/run-r0.sh" >"$log_file" 2>&1
+status=$?
+set -e
+
+if [[ $status -ne 0 && $status -ne 124 ]]; then
+    cat "$log_file" >&2
+    exit "$status"
+fi
+
+cat "$log_file"
+grep -Fq '[gflux-r0] idt ready; boot milestone M0 complete' "$log_file"

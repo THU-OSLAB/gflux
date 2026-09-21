@@ -1,0 +1,46 @@
+# Implementation and evaluation roadmap
+
+## M0: boot baseline
+
+- clean monorepo, host doctor, reproducible QEMU command;
+- Rust long-mode entry, COM1, IDT and #PF diagnostic;
+- TCG smoke test and KVM boot on `oslab-ar200ca-225h`.
+
+## M1: multicore r0 and control ABI
+
+- ACPI/MADT discovery, local APIC/x2APIC, INIT-SIPI AP startup;
+- permanent vCPU identities and host pinning manifest;
+- versioned shared control pages, fast-gate entry, sidecar idle loop;
+- unit/model tests for software-UINTR atomicity.
+
+## M2: address spaces and fault delegation
+
+- frame allocator and four-level page-table manager with PCID/INVPCID;
+- address-space create/clone/activate/destroy and ownership validation;
+- protected r3 fault stack, delegated #PF entry/return, COW microbenchmark;
+- lent page-table page protocol and TLB generation/shootdown.
+
+## M3: gflux-r3 bring-up
+
+- import Flux's Linux tree into the new repository and add `arch/gflux`;
+- replace `/dev/flux_mm`, UINTR instructions, and signal fault bridge;
+- boot one CPU, then SMP, fork/exec, signals, timer, and sidecar integration;
+- retain compile-time legacy Flux backend only where it helps differential tests.
+
+## M4: security and portability
+
+- MPK transition policy and hostile-r3 validation tests;
+- AMD/SVM host run with no UINTR exposure;
+- fuzz control messages and malformed page tables/return frames;
+- threat model and privilege-escalation comparison with Flux kmod.
+
+## Evaluation gates
+
+- decompose Flux #PF latency with TSC probes: signal entry, host repair, guest
+  handler, alias/projection work, and return;
+- measure Flux fork/page-fault scaling from 1 to available physical cores;
+- compare gFlux, Flux, PVM, and nested Linux/KVM for syscall, interrupt/IPI,
+  timer, page fault, fork, context switch, and macro workloads;
+- report median/p95/p99 cycles, VM exits, host syscalls, and core-normalized
+  throughput with fixed CPU/memory placement.
+

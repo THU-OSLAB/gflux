@@ -1,0 +1,47 @@
+# gFlux
+
+gFlux is a secure-container research prototype that runs Flux as ring 3 inside
+a purpose-built Rust guest kernel (ring 0). It moves Flux's privileged host
+module contract into a small, explicit guest ABI so the host only needs stock
+KVM and the guest can run on Intel or AMD.
+
+The project has three goals:
+
+1. remove Flux's Intel UINTR requirement by delivering virtual interrupts to
+   ring 0 and synthesizing the same ring-3 entry contract;
+2. make address-space operations and page faults single-entry guest-kernel
+   operations instead of signal-mediated host round trips; and
+3. reduce the trusted/privileged interface and validate every ring-3 request.
+
+## Layout
+
+- `gflux-r0/`: small no-std Rust x86-64 guest kernel;
+- `gflux-r3/`: Flux/Linux port with a new `arch/gflux` backend;
+- `gflux-env/`: Rust CLI for host checks and guest lifecycle management;
+- `scripts/`: reproducible build, QEMU/KVM, and experiment entry points;
+- `docs/`: architecture, protocol, source analysis, and milestone records.
+
+## Current milestone
+
+Milestone M0 establishes a clean repository and a measurable boot baseline.
+GRUB loads `gflux-r0` as a Multiboot ELF; r0 enters long mode, initializes a
+COM1 serial console and IDT, reports relevant CPU features, and halts. This is
+deliberately dependency-free: ArceOS is a design reference, not a framework
+dependency.
+
+On `oslab-ar200ca-225h`:
+
+```sh
+./scripts/setup-host.sh      # one-time Ubuntu/Debian packages
+make doctor
+make test                  # deterministic TCG smoke test
+GFLUX_ACCEL=kvm make run   # requires /dev/kvm access; sudo is supported below
+GFLUX_QEMU_SUDO=1 GFLUX_ACCEL=kvm make run
+```
+
+The original Flux repository is a read-only reference at
+`/mnt/u/tiankaifu/flux-sosp26-ae/flux`. No script writes to it.
+
+The boot-image toolchain needs QEMU, GRUB's BIOS modules, `xorriso`, and
+`mtools`; `setup-host.sh` installs these explicitly so a machine with only the
+UEFI GRUB modules cannot silently produce an unusable SeaBIOS image.
