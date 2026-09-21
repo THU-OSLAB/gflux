@@ -21,7 +21,7 @@
 		((unsigned long long)page_to_pfn(pte) <<	\
 			(unsigned long long) PAGE_SHIFT)))
 
-/* Provided by arch/flux/mm/mmu.c. */
+/* Provided by arch/gflux/mm/mmu.c. */
 extern pgd_t *pgd_alloc(struct mm_struct *);
 
 #define __pte_free_tlb(tlb, pte, address)			\

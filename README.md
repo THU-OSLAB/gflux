@@ -47,9 +47,13 @@ GFLUX_QEMU_SUDO=1 GFLUX_ACCEL=kvm GFLUX_CPUS=4 make run
 GFLUX_ACCEL=kvm GFLUX_CPUS=4 GFLUX_HOST_CPUS=4-7 make run
 ```
 
-The original Flux repository is a read-only reference at
-`~/flux-sosp26-ae/flux`. No script writes to it. `import-r3.sh` copies its Linux
-tree and uses `arch/flux` directly as the initial `arch/gflux` implementation.
+The original Flux repository is a read-only reference on `oslab-ar200ca-225h`
+at `~/flux-sosp26-ae/flux` (`/mnt/u/tiankaifu/flux-sosp26-ae/flux`). Its complete
+Linux tree is now imported in `gflux-r3`, with `arch/flux` copied directly to
+`arch/gflux`. `make build-r3` compiles the Linux object through `ARCH=gflux`;
+Linux guest boot still requires the remaining host-operation adapters and r0
+loader. See `gflux-r3/FLUX_BASELINE.md` and `gflux-r3/GFLUX.md` for provenance
+and the actual port status.
 
 The boot-image toolchain needs QEMU, GRUB's BIOS modules, `xorriso`, and
 `mtools`; `setup-host.sh` installs these explicitly so a machine with only the

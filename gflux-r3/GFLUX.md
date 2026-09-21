@@ -1,15 +1,41 @@
 # gflux-r3 integration notes
 
-This directory is populated from `~/flux-sosp26-ae/flux/kernel`, not from an
-independent Linux or FastLKL tree. `scripts/import-r3.sh` copies the complete
-kernel and then copies Flux's `arch/flux` to `arch/gflux`, preserving the gFlux
-ABI and entry files already developed here.
+This directory contains the complete Flux Linux tree imported from ar200ca.
+`FLUX_BASELINE.md` records its source commit and tree IDs.
+`scripts/import-r3.sh` copies the complete kernel and then copies Flux's
+`arch/flux` to `arch/gflux`, preserving the gFlux ABI and entry files.
 
 The port keeps Flux's Linux subsystems, entry paths, scheduler, signals, fork,
 and process semantics. Changes under `arch/gflux` replace host-device ioctls,
 hardware UINTR send/return, signal-mediated page faults, and host `mm_struct`
-ownership with the explicit gflux-r0 ABI.
+ownership with the explicit gflux-r0 ABI as those parts of the port land.
+
+Run `make build-r3` to build the Linux relocatable object at
+`build/r3/gflux.o`, using `ARCH=gflux` and Flux's `linux66_compat_defconfig`.
+The build uses `arch/gflux` for Kconfig, implementation objects, generated
+syscall tables, vDSO, and exported headers. Original `arch/flux` remains as an
+unmodified reference. `host-abi/include` supplies the public ABI headers that
+the source Flux kernel formerly obtained from its parent checkout.
+
+The legacy `defconfig` was saved with NOMMU and is not the tested port
+configuration. In this source version it normalizes to MMU without THP and
+fails the shmem `HPAGE_PMD_SIZE` build assertion. The Linux 6.6 compatibility
+configuration includes SMP, MMU, THP, and the intended compatibility features.
+
+Successful object compilation does not mean the guest can boot Linux yet.
+The remaining inherited dependencies are visible in the actual copied code:
+
+| Path in `arch/gflux` | Inherited mechanism | Required guest mechanism |
+| --- | --- | --- |
+| `include/asm/x86/irqflags.h`, `kernel/x86/uintr.c`, `kernel/x86/entry.S` | TESTUI/STUI/CLUI, SENDUIPI, UIRET and host signal returns | shared software enable/pending state, r0 notification/return gates |
+| `mm/mmu.c`, `include/asm/mmu_context.h` | software PTE projection through `flux_host_dev_*`; empty `switch_mm` | r0-owned roots/handles, validated shared page tables, CR3 switching and shootdown acknowledgements |
+| `kernel/setup.c`, `kernel/x86/percpu.c`, `mm/numa.c` | host thread identity and host-allocated execution memory | boot metadata, dense pinned vCPU identity and r3 GS installation |
+| `kernel/signal.c`, `kernel/x86/signal.c` | host SIGSEGV fault bridge | r0 fault delegation into Linux MM and validated fault return |
+| `kernel/time.c`, `kernel/x86/timer-uintr.c` | host timer callbacks and UINTR delivery | pinned sidecar timer requests and software notifications |
+
+In particular, directly reusing Flux's current software PTE encoding as an
+x86 hardware root would be incorrect. The MM adaptation must be reviewed
+against the actual page-table representation before wiring CR3 activation.
 
 No DPDK, SPDK, hostfs, or general host syscall forwarding belongs in the first
 prototype.
-

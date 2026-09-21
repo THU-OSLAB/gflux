@@ -10,7 +10,7 @@ import tempfile
 
 HEADER_INCLUDE_RE = re.compile(r'#include <([^>]+)>')
 HEADER_REL_DIR_RE = re.compile(
-    r"(arch/flux/include/uapi/|arch/flux/include/generated/uapi/|include/uapi/|include/generated/uapi/|include/generated)(.*)"
+    r"(arch/gflux/include/uapi/|arch/gflux/include/generated/uapi/|include/uapi/|include/generated/uapi/|include/generated)(.*)"
 )
 COMMENT_RE = re.compile(r"(\/\*(\*(?!\/)|[^*])*\*\/)", re.S | re.M)
 PREPROCESSOR_RE = re.compile(r"\s*#")
@@ -20,8 +20,8 @@ class Installer:
     def __init__(self, install_path):
         self.srctree = os.environ["srctree"]
         self.objtree = os.environ["objtree"]
-        self.header_paths = [ "include/uapi/", "arch/flux/include/uapi/",
-                              "arch/flux/include/generated/uapi/", "include/generated/" ]
+        self.header_paths = [ "include/uapi/", "arch/gflux/include/uapi/",
+                              "arch/gflux/include/generated/uapi/", "include/generated/" ]
         self.headers = set()
         self.includes = set()
         self.defines = set()
@@ -146,14 +146,14 @@ class Installer:
         return r
 
     def install_headers(self):
-        self.find_headers("arch/flux/include/uapi/asm/syscalls.h")
-        self.headers.add("arch/flux/include/uapi/asm/mpk.h")
-        self.headers.add("arch/flux/include/uapi/asm/rewrite.h")
-        self.headers.add("arch/flux/include/uapi/asm/host_ops.h")
-        self.headers.add("arch/flux/include/uapi/asm/flux_ops.h")
-        self.headers.add("arch/flux/include/uapi/asm/flux_oci.h")
-        self.headers.add("arch/flux/include/uapi/asm/spdk.h")
-        self.headers.add("arch/flux/include/uapi/asm/fnet.h")
+        self.find_headers("arch/gflux/include/uapi/asm/syscalls.h")
+        self.headers.add("arch/gflux/include/uapi/asm/mpk.h")
+        self.headers.add("arch/gflux/include/uapi/asm/rewrite.h")
+        self.headers.add("arch/gflux/include/uapi/asm/host_ops.h")
+        self.headers.add("arch/gflux/include/uapi/asm/flux_ops.h")
+        self.headers.add("arch/gflux/include/uapi/asm/flux_oci.h")
+        self.headers.add("arch/gflux/include/uapi/asm/spdk.h")
+        self.headers.add("arch/gflux/include/uapi/asm/fnet.h")
         self.find_headers("include/uapi/linux/android/binder.h")
         self.find_headers("include/uapi/linux/uhid.h")
         self.find_headers("include/uapi/linux/mman.h")

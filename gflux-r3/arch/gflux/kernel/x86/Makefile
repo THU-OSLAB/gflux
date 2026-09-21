@@ -13,12 +13,12 @@ obj-$(CONFIG_X86_TSC) += tsc.o
 
 # Reuse Linux 6.6's names, using the Flux copy of the feature definitions.
 obj-$(CONFIG_PROC_FS) += capflags.o
-CFLAGS_capflags.o += -include $(srctree)/arch/flux/include/asm/x86/cpufeatures.h
+CFLAGS_capflags.o += -include $(srctree)/arch/gflux/include/asm/x86/cpufeatures.h
 
 quiet_cmd_flux_mkcapflags = MKCAP   $@
       cmd_flux_mkcapflags = $(CONFIG_SHELL) $(srctree)/arch/x86/kernel/cpu/mkcapflags.sh $@ $^
 
-$(obj)/capflags.c: $(srctree)/arch/flux/include/asm/x86/cpufeatures.h \
+$(obj)/capflags.c: $(srctree)/arch/gflux/include/asm/x86/cpufeatures.h \
 		 $(srctree)/arch/x86/include/asm/vmxfeatures.h \
 		 $(srctree)/arch/x86/kernel/cpu/mkcapflags.sh FORCE
 	$(call if_changed,flux_mkcapflags)
@@ -36,9 +36,9 @@ CFLAGS_ioport.o += $(flux-x86-includes)
 obj-$(CONFIG_FLUX_MPK) += xol.o xol-insn.o xol-inat.o
 
 quiet_cmd_flux_xol_core = GEN     $@
-      cmd_flux_xol_core = $(PYTHON3) $(srctree)/arch/flux/kernel/x86/gen-xol-core.py $(srctree)/arch/x86/kernel/uprobes.c $@
+      cmd_flux_xol_core = $(PYTHON3) $(srctree)/arch/gflux/kernel/x86/gen-xol-core.py $(srctree)/arch/x86/kernel/uprobes.c $@
 
-$(obj)/xol-core.inc: $(srctree)/arch/x86/kernel/uprobes.c $(srctree)/arch/flux/kernel/x86/gen-xol-core.py FORCE
+$(obj)/xol-core.inc: $(srctree)/arch/x86/kernel/uprobes.c $(srctree)/arch/gflux/kernel/x86/gen-xol-core.py FORCE
 	$(call if_changed,flux_xol_core)
 $(obj)/xol.o: $(obj)/xol-core.inc
 
@@ -56,8 +56,8 @@ CFLAGS_xol-inat.o += -I$(obj)
 # Existing Linux 6.6 I/O permission state, with Flux fault-based execution.
 obj-$(CONFIG_FLUX_MPK) += ioport.o
 quiet_cmd_flux_ioport_core = GEN     $@
-      cmd_flux_ioport_core = $(PYTHON3) $(srctree)/arch/flux/kernel/x86/gen-ioport-core.py $(srctree)/arch/x86/kernel/ioport.c $@
-$(obj)/ioport-core.inc: $(srctree)/arch/x86/kernel/ioport.c $(srctree)/arch/flux/kernel/x86/gen-ioport-core.py FORCE
+      cmd_flux_ioport_core = $(PYTHON3) $(srctree)/arch/gflux/kernel/x86/gen-ioport-core.py $(srctree)/arch/x86/kernel/ioport.c $@
+$(obj)/ioport-core.inc: $(srctree)/arch/x86/kernel/ioport.c $(srctree)/arch/gflux/kernel/x86/gen-ioport-core.py FORCE
 	$(call if_changed,flux_ioport_core)
 $(obj)/ioport.o: $(obj)/ioport-core.inc
 targets += ioport-core.inc

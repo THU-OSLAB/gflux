@@ -1,4 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0
+config GFLUX
+	def_bool y
+	help
+	  Flux Linux architecture port for the gflux-r0 guest kernel. The
+	  inherited FLUX symbol keeps existing Linux subsystem adaptations
+	  enabled while the architecture's host-facing operations are ported.
+
 config FLUX
 	def_bool y
 	depends on !COMPAT && !USER_RETURN_NOTIFIER
@@ -337,7 +344,7 @@ config AS_AVX512
 	help
 	  Supported by binutils >= 2.25 and LLVM integrated assembler
 
-source "arch/flux/kernel/x86/crypto/Kconfig"
+source "arch/gflux/kernel/x86/crypto/Kconfig"
 
 endif
 

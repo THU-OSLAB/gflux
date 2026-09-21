@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
 
 # Public Flux ABI headers are shared with the runtime and host module.
-KBUILD_CPPFLAGS += -I$(srctree)/../include
+KBUILD_CPPFLAGS += -I$(srctree)/host-abi/include
 KBUILD_CFLAGS += -fno-builtin
 
 # Flux uses the x86-64 ABI even though the build ARCH is "flux".  Expose the
@@ -23,7 +23,7 @@ prefix=_
 KBUILD_CFLAGS += -fno-leading-underscore
 endif
 # Keep the arch-specific system headers reachable when building with O=.
-LINUXINCLUDE := -isystem $(srctree)/arch/flux/include/system $(LINUXINCLUDE)
+LINUXINCLUDE := -isystem $(srctree)/arch/gflux/include/system $(LINUXINCLUDE)
 # workaround for https://gcc.gnu.org/bugzilla/show_bug.cgi?id=52991
 KBUILD_CFLAGS += -mno-ms-bitfields -D__DISABLE_EXPORTS
 else ifneq (,$(CONFIG_OUTPUT_FORMAT))
@@ -54,35 +54,35 @@ FLUX_INSTALL_JOBS = $(strip $(if $(FLUX_INSTALL_JOB_FLAG),\
 KBUILD_CFLAGS += -mno-sse -mno-mmx -mno-sse2 -mno-3dnow -mno-avx
 
 LDFLAGS_vmlinux += -r
-FLUX_ENTRY_POINTS := $(shell cat $(srctree)/arch/flux/export.syms)
+FLUX_ENTRY_POINTS := $(shell cat $(srctree)/arch/gflux/export.syms)
 
-core-y += arch/flux/kernel/
-core-y += arch/flux/mm/
-core-y += arch/flux/drivers/
+core-y += arch/gflux/kernel/
+core-y += arch/gflux/mm/
+core-y += arch/gflux/drivers/
 
-all: flux.o arch/flux/include/generated/uapi/asm/syscall_defs.h
+all: gflux.o arch/gflux/include/generated/uapi/asm/syscall_defs.h
 
-flux.o: vmlinux
+gflux.o: vmlinux
 	$(OBJCOPY) $(if $(KEEP_EH_FRAMES),,-R .eh_frame) \
 		-R .syscall_defs $(foreach sym,$(FLUX_ENTRY_POINTS),-G$(prefix)$(sym)) --prefix-symbols=$(prefix) \
-		vmlinux flux.o
+		vmlinux gflux.o
 
-arch/flux/include/generated/uapi/asm/syscall_defs.h: vmlinux
+arch/gflux/include/generated/uapi/asm/syscall_defs.h: vmlinux
 	$(OBJCOPY) -j .syscall_defs -O binary --set-section-flags .syscall_defs=alloc $< $@
 	$(Q) export tmpfile=$(shell mktemp); \
 	sed 's/\x0//g' $@ > $$tmpfile; mv $$tmpfile $@ ; rm -f $$tmpfile
 
 # Syscall table generation
 archheaders:
-	$(Q)$(MAKE) $(build)=arch/flux/kernel/x86/syscalls all
+	$(Q)$(MAKE) $(build)=arch/gflux/kernel/x86/syscalls all
 
 install: scripts_unifdef
 	@mkdir -p $(INSTALL_PATH)/lib/
-	@if [ ! -r $(INSTALL_PATH)/lib/flux.o ] || ! cmp -s flux.o $(INSTALL_PATH)/lib/flux.o; then \
-		echo "  INSTALL	$(INSTALL_PATH)/lib/flux.o"; \
-		cp flux.o $(INSTALL_PATH)/lib/flux.o; \
+	@if [ ! -r $(INSTALL_PATH)/lib/gflux.o ] || ! cmp -s gflux.o $(INSTALL_PATH)/lib/gflux.o; then \
+		echo "  INSTALL	$(INSTALL_PATH)/lib/gflux.o"; \
+		cp gflux.o $(INSTALL_PATH)/lib/gflux.o; \
 	fi
-	@$(srctree)/arch/flux/scripts/headers_install.py \
+	@$(srctree)/arch/gflux/scripts/headers_install.py \
 		-j$(FLUX_INSTALL_JOBS) \
 		$(INSTALL_PATH)/include
 

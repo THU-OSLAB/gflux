@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+output_dir=${GFLUX_R3_OUTPUT:-"$repo_root/build/r3"}
+config=${GFLUX_R3_CONFIG:-linux66_compat_defconfig}
+jobs=${GFLUX_BUILD_JOBS:-8}
+
+if [[ ! -f "$repo_root/gflux-r3/init/main.c" ]]; then
+    echo "gflux-r3 is missing its Flux Linux baseline; run scripts/import-r3.sh" >&2
+    exit 1
+fi
+mkdir -p "$output_dir"
+output_dir=$(cd "$output_dir" && pwd)
+kernel_make=(make -C "$repo_root/gflux-r3" O="$output_dir" ARCH=gflux)
+if [[ ! -f "$output_dir/.config" ]]; then
+    "${kernel_make[@]}" "$config"
+fi
+"${kernel_make[@]}" -j"$jobs"
+
+# This is the Linux architecture port's relocatable object, not a bootable
+# image. Remaining host/UINTR dependencies must be replaced before r0 loading.
+test -s "$output_dir/gflux.o"
+echo "Built gflux-r3 Linux object: $output_dir/gflux.o (guest boot not yet wired)"
