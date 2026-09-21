@@ -1,7 +1,11 @@
 use core::arch::{asm, global_asm};
+use gflux_r0::abi::{
+    FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR,
+};
 
 global_asm!(include_str!("boot.S"), options(att_syntax));
 global_asm!(include_str!("ap_trampoline.S"), options(att_syntax));
+global_asm!(include_str!("gdt.S"), options(att_syntax));
 global_asm!(include_str!("trap.S"), options(att_syntax));
 global_asm!(include_str!("user.S"), options(att_syntax));
 
@@ -11,8 +15,15 @@ mod smp;
 
 const IDT_ENTRIES: usize = 256;
 const PAGE_FAULT_VECTOR: usize = 14;
-const FAST_RETURN_VECTOR: u8 = 0xf2;
-const SPURIOUS_VECTOR: usize = 0xff;
+const SPURIOUS_VECTOR: u8 = 0xff;
+const KERNEL_CODE_SELECTOR: u16 = 0x08;
+const IDT_PRESENT_INTERRUPT_GATE: u8 = 0x8e;
+const IDT_PRESENT_DPL3_INTERRUPT_GATE: u8 = 0xee;
+pub const MAX_CPUS: usize = 16;
+const CPUID_APIC: u32 = 1 << 9;
+const CPUID_VMX: u32 = 1 << 5;
+const CPUID_X2APIC: u32 = 1 << 21;
+const CPUID_PKU: u32 = 1 << 3;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
@@ -38,17 +49,17 @@ impl IdtEntry {
     };
 
     fn interrupt(handler: usize) -> Self {
-        Self::new(handler, 0x8e)
+        Self::new(handler, IDT_PRESENT_INTERRUPT_GATE)
     }
 
     fn user_interrupt(handler: usize) -> Self {
-        Self::new(handler, 0xee)
+        Self::new(handler, IDT_PRESENT_DPL3_INTERRUPT_GATE)
     }
 
     fn new(handler: usize, attributes: u8) -> Self {
         Self {
             offset_low: handler as u16,
-            selector: 0x08,
+            selector: KERNEL_CODE_SELECTOR,
             ist: 0,
             attributes,
             offset_mid: (handler >> 16) as u16,
@@ -70,17 +81,23 @@ unsafe extern "C" {
     fn gflux_page_fault_entry();
     fn gflux_notify_vector_entry();
     fn gflux_fast_return_entry();
+    fn gflux_fault_return_entry();
+    fn gflux_fault_success_entry();
     fn gflux_spurious_vector_entry();
 }
 
 pub fn init_idt() {
     unsafe {
         IDT[PAGE_FAULT_VECTOR] = IdtEntry::interrupt(gflux_page_fault_entry as *const () as usize);
-        IDT[usize::from(smp::NOTIFY_VECTOR)] =
+        IDT[usize::from(NOTIFY_VECTOR)] =
             IdtEntry::interrupt(gflux_notify_vector_entry as *const () as usize);
-        IDT[usize::from(FAST_RETURN_VECTOR)] =
+        IDT[usize::from(NOTIFY_RETURN_VECTOR)] =
             IdtEntry::user_interrupt(gflux_fast_return_entry as *const () as usize);
-        IDT[SPURIOUS_VECTOR] =
+        IDT[usize::from(FAULT_RETURN_VECTOR)] =
+            IdtEntry::user_interrupt(gflux_fault_return_entry as *const () as usize);
+        IDT[usize::from(FAULT_SUCCESS_VECTOR)] =
+            IdtEntry::user_interrupt(gflux_fault_success_entry as *const () as usize);
+        IDT[usize::from(SPURIOUS_VECTOR)] =
             IdtEntry::interrupt(gflux_spurious_vector_entry as *const () as usize);
     }
     load_idt();
@@ -108,10 +125,10 @@ pub fn cpu_features() -> CpuFeatures {
     let leaf1 = core::arch::x86_64::__cpuid(1);
     let leaf7 = core::arch::x86_64::__cpuid_count(7, 0);
     CpuFeatures {
-        apic: leaf1.edx & (1 << 9) != 0,
-        x2apic: leaf1.ecx & (1 << 21) != 0,
-        vmx: leaf1.ecx & (1 << 5) != 0,
-        pku: leaf7.ecx & (1 << 3) != 0,
+        apic: leaf1.edx & CPUID_APIC != 0,
+        x2apic: leaf1.ecx & CPUID_X2APIC != 0,
+        vmx: leaf1.ecx & CPUID_VMX != 0,
+        pku: leaf7.ecx & CPUID_PKU != 0,
     }
 }
 
@@ -127,18 +144,33 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
     smp::benchmark_ipi(online, bsp_id);
 }
 
+pub fn page_fault_self_test(online: u8, bsp_id: u8) {
+    smp::page_fault_self_test(online, bsp_id);
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
     match vector as u8 {
-        smp::NOTIFY_VECTOR => {
+        NOTIFY_VECTOR => {
             smp::handle_notify_interrupt(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
-        FAST_RETURN_VECTOR => {
+        NOTIFY_RETURN_VECTOR => {
             smp::handle_fast_return(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
-        0xff => {}
+        FAULT_RETURN_VECTOR => {
+            smp::handle_fault_return(_frame.cast::<smp::InterruptFrame>().cast_mut())
+        }
+        FAULT_SUCCESS_VECTOR => {
+            smp::handle_fault_success(_frame.cast::<smp::InterruptFrame>().cast_mut())
+        }
+        SPURIOUS_VECTOR => {}
         _ => halt(),
     }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn gflux_page_fault(address: u64, frame: *mut smp::PageFaultFrame) {
+    smp::handle_page_fault(address, frame);
 }
 
 pub fn halt() -> ! {

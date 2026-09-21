@@ -3,6 +3,7 @@ use core::ptr::{read_volatile, write_volatile};
 
 const IA32_APIC_BASE: u32 = 0x1b;
 const APIC_ENABLE: u64 = 1 << 11;
+const APIC_X2APIC_ENABLE: u64 = 1 << 10;
 const APIC_BASE_MASK: u64 = 0xffff_f000;
 
 const REG_ID: usize = 0x020;
@@ -17,6 +18,9 @@ const ICR_LEVEL_ASSERT: u32 = 1 << 14;
 const ICR_TRIGGER_LEVEL: u32 = 1 << 15;
 const ICR_INIT: u32 = 0b101 << 8;
 const ICR_STARTUP: u32 = 0b110 << 8;
+const APIC_SOFTWARE_ENABLE: u32 = 1 << 8;
+const APIC_SPURIOUS_VECTOR: u32 = 0xff;
+const APIC_ID_SHIFT: u32 = 24;
 
 fn rdmsr(msr: u32) -> u64 {
     let low: u32;
@@ -55,13 +59,16 @@ impl LocalApic {
         apic_base |= APIC_ENABLE;
         // Keep xAPIC mode even when x2APIC is available. It gives TCG and KVM
         // one bring-up path; x2APIC is a later fast-path optimization.
-        apic_base &= !(1 << 10);
+        apic_base &= !APIC_X2APIC_ENABLE;
         wrmsr(IA32_APIC_BASE, apic_base);
 
         let apic = Self {
             base: (apic_base & APIC_BASE_MASK) as usize,
         };
-        apic.write(REG_SPURIOUS, apic.read(REG_SPURIOUS) | 0x100 | 0xff);
+        apic.write(
+            REG_SPURIOUS,
+            apic.read(REG_SPURIOUS) | APIC_SOFTWARE_ENABLE | APIC_SPURIOUS_VECTOR,
+        );
         apic
     }
 
@@ -72,7 +79,7 @@ impl LocalApic {
     }
 
     pub fn id(&self) -> u8 {
-        (self.read(REG_ID) >> 24) as u8
+        (self.read(REG_ID) >> APIC_ID_SHIFT) as u8
     }
 
     pub fn eoi(&self) {
@@ -97,7 +104,7 @@ impl LocalApic {
 
     fn send_icr(&self, destination: u8, command: u32) {
         self.wait_icr_idle();
-        self.write(REG_ICR_HIGH, u32::from(destination) << 24);
+        self.write(REG_ICR_HIGH, u32::from(destination) << APIC_ID_SHIFT);
         self.write(REG_ICR_LOW, command);
         self.wait_icr_idle();
     }

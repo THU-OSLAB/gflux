@@ -9,6 +9,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::abi::{NOTIFY_ENABLED, NOTIFY_IN_HANDLER, NOTIFY_KICK};
 
+const CACHE_LINE_BYTES: usize = 64;
+const ATOMIC_FIELDS_BYTES: usize = 2 * size_of::<AtomicU64>();
+const RESERVED_BYTES: usize = CACHE_LINE_BYTES - ATOMIC_FIELDS_BYTES;
+
 /// One cache line shared by gflux-r0 and one pinned gflux-r3 vCPU.
 ///
 /// Ring 3 may update `ENABLED` only through the specified protocol. r0 owns
@@ -17,7 +21,7 @@ use crate::abi::{NOTIFY_ENABLED, NOTIFY_IN_HANDLER, NOTIFY_KICK};
 pub struct SoftUintr {
     state: AtomicU64,
     pending: AtomicU64,
-    reserved: [u8; 48],
+    reserved: [u8; RESERVED_BYTES],
 }
 
 impl SoftUintr {
@@ -25,7 +29,7 @@ impl SoftUintr {
         Self {
             state: AtomicU64::new(0),
             pending: AtomicU64::new(0),
-            reserved: [0; 48],
+            reserved: [0; RESERVED_BYTES],
         }
     }
 
@@ -143,8 +147,8 @@ impl Default for SoftUintr {
     }
 }
 
-const _: () = assert!(size_of::<SoftUintr>() == 64);
-const _: () = assert!(align_of::<SoftUintr>() == 64);
+const _: () = assert!(size_of::<SoftUintr>() == CACHE_LINE_BYTES);
+const _: () = assert!(align_of::<SoftUintr>() == CACHE_LINE_BYTES);
 
 #[cfg(test)]
 mod tests {

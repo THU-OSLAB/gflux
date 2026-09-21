@@ -20,7 +20,9 @@
 
 - frame allocator and four-level page-table manager with PCID/INVPCID;
 - address-space create/clone/activate/destroy and ownership validation;
-- protected r3 fault stack, delegated #PF entry/return, COW microbenchmark;
+- protected r3 fault entry/return, exact-one-fault retry test, NX data mapping,
+  and end-to-end TSC probe are implemented; dedicated fault stack and COW
+  benchmark remain;
 - lent page-table page protocol and TLB generation/shootdown.
 
 ## M3: gflux-r3 bring-up

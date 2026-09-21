@@ -3,6 +3,37 @@
 .set MULTIBOOT_MAGIC,    0x1badb002
 .set MULTIBOOT_FLAGS,    0x00000003
 .set MULTIBOOT_CHECKSUM, -(MULTIBOOT_MAGIC + MULTIBOOT_FLAGS)
+.set PAGE_SIZE,                 4096
+.set PAGE_TABLE_ENTRIES,        512
+.set HUGE_PAGE_SHIFT,           21
+.set DELEGATED_PDE_FIRST,       4
+.set DELEGATED_PDE_END,         20
+.set USER_TEXT_PDE,             1
+.set USER_STACK_PDE,            2
+.set USER_PDE_END,              3
+.set MMIO_GIB_BASE,             0xc0000000
+.set PTE_PRESENT,               (1 << 0)
+.set PTE_WRITABLE,              (1 << 1)
+.set PTE_USER,                  (1 << 2)
+.set PTE_CACHE_DISABLE,         (1 << 4)
+.set PDE_HUGE,                  (1 << 7)
+.set PTE_NO_EXECUTE_HIGH,       (1 << 31)
+.set TABLE_FLAGS,               (PTE_PRESENT | PTE_WRITABLE | PTE_USER)
+.set HUGE_KERNEL_FLAGS,         (PTE_PRESENT | PTE_WRITABLE | PDE_HUGE)
+.set HUGE_MMIO_FLAGS,           (HUGE_KERNEL_FLAGS | PTE_CACHE_DISABLE)
+.set IA32_EFER,                 0xc0000080
+.set EFER_LONG_MODE_ENABLE,     (1 << 8)
+.set EFER_NO_EXECUTE_ENABLE,    (1 << 11)
+.set CR0_PAGING,                (1 << 31)
+.set CR4_PHYSICAL_ADDRESS_EXT,  (1 << 5)
+.set KERNEL_CODE_SELECTOR,      0x08
+.set KERNEL_DATA_SELECTOR,      0x10
+.set BOOT_STACK_SIZE,           (64 * 1024)
+.set GDT_NULL,                  0x0000000000000000
+.set GDT_KERNEL_CODE64,         0x00af9a000000ffff
+.set GDT_KERNEL_DATA64,         0x00af92000000ffff
+.set PDPT_MMIO_ENTRY_OFFSET,    (3 * 8)
+.set ENTRY_HIGH_DWORD_OFFSET,   4
 .long MULTIBOOT_MAGIC
 .long MULTIBOOT_FLAGS
 .long MULTIBOOT_CHECKSUM
@@ -20,48 +51,60 @@ _start:
     /* Identity-map the first GiB with 2 MiB pages. */
     movl $pd_table, %edi
     xorl %ecx, %ecx
-1:
+.Lfill_low_page_directory:
+    cmpl $DELEGATED_PDE_FIRST, %ecx
+    jb .Lmap_low_page
+    cmpl $DELEGATED_PDE_END, %ecx
+    jae .Lmap_low_page
+    movl $0, (%edi, %ecx, 8)  /* delegated-fault test window */
+    movl $0, ENTRY_HIGH_DWORD_OFFSET(%edi, %ecx, 8)
+    jmp .Ladvance_low_page
+.Lmap_low_page:
     movl %ecx, %eax
-    shll $21, %eax
-    orl $0x083, %eax
-    cmpl $1, %ecx
-    jb 4f
-    cmpl $3, %ecx
-    jae 4f
-    orl $0x004, %eax          /* only 2-6 MiB is user accessible */
-4:
+    shll $HUGE_PAGE_SHIFT, %eax
+    orl $HUGE_KERNEL_FLAGS, %eax
+    cmpl $USER_TEXT_PDE, %ecx
+    jb .Lstore_low_page
+    cmpl $USER_PDE_END, %ecx
+    jae .Lstore_low_page
+    orl $PTE_USER, %eax       /* only user text and stacks have U/S */
+.Lstore_low_page:
     movl %eax, (%edi, %ecx, 8)
-    movl $0, 4(%edi, %ecx, 8)
+    movl $0, ENTRY_HIGH_DWORD_OFFSET(%edi, %ecx, 8)
+    cmpl $USER_STACK_PDE, %ecx
+    jne .Ladvance_low_page
+    movl $PTE_NO_EXECUTE_HIGH, ENTRY_HIGH_DWORD_OFFSET(%edi, %ecx, 8)
+.Ladvance_low_page:
     incl %ecx
-    cmpl $512, %ecx
-    jne 1b
+    cmpl $PAGE_TABLE_ENTRIES, %ecx
+    jne .Lfill_low_page_directory
 
     movl $pd_table, %eax
-    orl $0x007, %eax
+    orl $TABLE_FLAGS, %eax
     movl %eax, pdpt_table
     movl $0, pdpt_table + 4
 
     /* Map the MMIO window uncached; it contains xAPIC at 0xfee00000. */
     movl $pd_high_table, %edi
     xorl %ecx, %ecx
-3:
+.Lfill_mmio_page_directory:
     movl %ecx, %eax
-    shll $21, %eax
-    addl $0xc0000000, %eax
-    orl $0x093, %eax          /* present | writable | PCD | 2 MiB */
+    shll $HUGE_PAGE_SHIFT, %eax
+    addl $MMIO_GIB_BASE, %eax
+    orl $HUGE_MMIO_FLAGS, %eax
     movl %eax, (%edi, %ecx, 8)
-    movl $0, 4(%edi, %ecx, 8)
+    movl $0, ENTRY_HIGH_DWORD_OFFSET(%edi, %ecx, 8)
     incl %ecx
-    cmpl $512, %ecx
-    jne 3b
+    cmpl $PAGE_TABLE_ENTRIES, %ecx
+    jne .Lfill_mmio_page_directory
 
     movl $pd_high_table, %eax
-    orl $0x007, %eax
-    movl %eax, pdpt_table + 24
-    movl $0, pdpt_table + 28
+    orl $TABLE_FLAGS, %eax
+    movl %eax, pdpt_table + PDPT_MMIO_ENTRY_OFFSET
+    movl $0, pdpt_table + PDPT_MMIO_ENTRY_OFFSET + ENTRY_HIGH_DWORD_OFFSET
 
     movl $pdpt_table, %eax
-    orl $0x007, %eax
+    orl $TABLE_FLAGS, %eax
     movl %eax, pml4_table
     movl $0, pml4_table + 4
 
@@ -69,24 +112,24 @@ _start:
     movl %eax, %cr3
 
     movl %cr4, %eax
-    orl $(1 << 5), %eax       /* CR4.PAE */
+    orl $CR4_PHYSICAL_ADDRESS_EXT, %eax
     movl %eax, %cr4
 
-    movl $0xc0000080, %ecx    /* IA32_EFER */
+    movl $IA32_EFER, %ecx
     rdmsr
-    orl $(1 << 8), %eax       /* EFER.LME */
+    orl $(EFER_LONG_MODE_ENABLE | EFER_NO_EXECUTE_ENABLE), %eax
     wrmsr
 
     movl %cr0, %eax
-    orl $(1 << 31), %eax      /* CR0.PG */
+    orl $CR0_PAGING, %eax
     movl %eax, %cr0
 
     lgdt gdt64_ptr
-    ljmp $0x08, $long_mode_start
+    ljmp $KERNEL_CODE_SELECTOR, $long_mode_start
 
 .code64
 long_mode_start:
-    movw $0x10, %ax
+    movw $KERNEL_DATA_SELECTOR, %ax
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
@@ -100,18 +143,18 @@ long_mode_start:
     movl boot_info(%rip), %esi
     call gflux_main
 
-2:
+.Lboot_halt:
     cli
     hlt
-    jmp 2b
+    jmp .Lboot_halt
 
 .size _start, . - _start
 
 .align 8
 gdt64:
-    .quad 0
-    .quad 0x00af9a000000ffff
-    .quad 0x00af92000000ffff
+    .quad GDT_NULL
+    .quad GDT_KERNEL_CODE64
+    .quad GDT_KERNEL_DATA64
 gdt64_end:
 gdt64_ptr:
     .word gdt64_end - gdt64 - 1
@@ -124,19 +167,20 @@ boot_magic:
 boot_info:
     .skip 4
 
-.align 4096
+.align PAGE_SIZE
 pml4_table:
-    .skip 4096
+    .skip PAGE_SIZE
 pdpt_table:
-    .skip 4096
+    .skip PAGE_SIZE
+.global pd_table
 pd_table:
-    .skip 4096
+    .skip PAGE_SIZE
 pd_high_table:
-    .skip 4096
+    .skip PAGE_SIZE
 
 .align 16
 boot_stack_bottom:
-    .skip 65536
+    .skip BOOT_STACK_SIZE
 boot_stack_top:
 
 .section .note.GNU-stack,"",@progbits

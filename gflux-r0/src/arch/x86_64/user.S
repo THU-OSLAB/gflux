@@ -1,33 +1,64 @@
 .section .user_text, "ax"
 .code64
 
+.set USER_DATA_SELECTOR,        0x1b
+.set USER_CODE_SELECTOR,        0x23
+.set USER_INITIAL_RFLAGS,       0x202
+.set HUGE_PAGE_SHIFT,           21
+.set DELEGATED_FAULT_BASE,      0x800000
+.set NOTIFY_RETURN_VECTOR,      0xf2
+.set FAULT_RETURN_VECTOR,       0xf3
+.set FAULT_SUCCESS_VECTOR,      0xf4
+.set CONTROL_START_OFFSET,      0
+.set CONTROL_CPU_ID_OFFSET,     8
+
 .global gflux_enter_user
 .type gflux_enter_user, @function
 gflux_enter_user:
-    movw $0x1b, %ax
+    movq %rdi, %r8
+    movq %rdx, %rdi
+    movw $USER_DATA_SELECTOR, %ax
     movw %ax, %ds
     movw %ax, %es
-    pushq $0x1b
+    pushq $USER_DATA_SELECTOR
     pushq %rsi
-    pushq $0x202
-    pushq $0x23
-    pushq %rdi
+    pushq $USER_INITIAL_RFLAGS
+    pushq $USER_CODE_SELECTOR
+    pushq %r8
     iretq
 .size gflux_enter_user, . - gflux_enter_user
 
 .global gflux_user_idle
 .type gflux_user_idle, @function
 gflux_user_idle:
-1:
+.Lwait_for_fault_arm:
+    cmpq $0, CONTROL_START_OFFSET(%rdi)
+    jne .Lrun_fault_probe
     pause
-    jmp 1b
+    jmp .Lwait_for_fault_arm
+.Lrun_fault_probe:
+    movq CONTROL_CPU_ID_OFFSET(%rdi), %rax
+    shlq $HUGE_PAGE_SHIFT, %rax
+    addq $DELEGATED_FAULT_BASE, %rax
+    movq (%rax), %rax
+    int $FAULT_SUCCESS_VECTOR
+.Luser_idle:
+    pause
+    jmp .Luser_idle
 .size gflux_user_idle, . - gflux_user_idle
 
 .global gflux_user_notify_handler
 .type gflux_user_notify_handler, @function
 gflux_user_notify_handler:
-    int $0xf2
+    int $NOTIFY_RETURN_VECTOR
     ud2
 .size gflux_user_notify_handler, . - gflux_user_notify_handler
+
+.global gflux_user_fault_handler
+.type gflux_user_fault_handler, @function
+gflux_user_fault_handler:
+    int $FAULT_RETURN_VECTOR
+    ud2
+.size gflux_user_fault_handler, . - gflux_user_fault_handler
 
 .section .note.GNU-stack,"",@progbits

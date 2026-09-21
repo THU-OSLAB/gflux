@@ -3,6 +3,18 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 const COM1: u16 = 0x3f8;
+const DATA: u16 = 0;
+const INTERRUPT_ENABLE: u16 = 1;
+const FIFO_CONTROL: u16 = 2;
+const LINE_CONTROL: u16 = 3;
+const MODEM_CONTROL: u16 = 4;
+const LINE_STATUS: u16 = 5;
+const LINE_CONTROL_DLAB: u8 = 1 << 7;
+const LINE_CONTROL_8N1: u8 = 0x03;
+const FIFO_ENABLE_CLEAR_14B: u8 = 0xc7;
+const MODEM_DTR_RTS_AUX2: u8 = 0x0b;
+const TRANSMIT_EMPTY: u8 = 1 << 5;
+const BAUD_DIVISOR_115200: u8 = 1;
 static LOCKED: AtomicBool = AtomicBool::new(false);
 
 #[inline]
@@ -19,13 +31,13 @@ unsafe fn inb(port: u16) -> u8 {
 
 pub fn init() {
     unsafe {
-        outb(COM1 + 1, 0x00);
-        outb(COM1 + 3, 0x80);
-        outb(COM1, 0x01);
-        outb(COM1 + 1, 0x00);
-        outb(COM1 + 3, 0x03);
-        outb(COM1 + 2, 0xc7);
-        outb(COM1 + 4, 0x0b);
+        outb(COM1 + INTERRUPT_ENABLE, 0);
+        outb(COM1 + LINE_CONTROL, LINE_CONTROL_DLAB);
+        outb(COM1 + DATA, BAUD_DIVISOR_115200);
+        outb(COM1 + INTERRUPT_ENABLE, 0);
+        outb(COM1 + LINE_CONTROL, LINE_CONTROL_8N1);
+        outb(COM1 + FIFO_CONTROL, FIFO_ENABLE_CLEAR_14B);
+        outb(COM1 + MODEM_CONTROL, MODEM_DTR_RTS_AUX2);
     }
 }
 
@@ -33,10 +45,10 @@ struct Serial;
 
 impl Serial {
     fn write_byte(&mut self, byte: u8) {
-        while unsafe { inb(COM1 + 5) } & 0x20 == 0 {
+        while unsafe { inb(COM1 + LINE_STATUS) } & TRANSMIT_EMPTY == 0 {
             core::hint::spin_loop();
         }
-        unsafe { outb(COM1, byte) };
+        unsafe { outb(COM1 + DATA, byte) };
     }
 }
 

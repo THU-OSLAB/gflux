@@ -2,17 +2,42 @@ use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, write_volatile};
 use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
 
+use gflux_r0::abi::NOTIFY_VECTOR;
 use gflux_r0::notify::SoftUintr;
 
+use super::MAX_CPUS;
 use super::lapic::LocalApic;
 
 const AP_TRAMPOLINE_PA: usize = 0x8000;
 const AP_STARTUP_VECTOR: u8 = (AP_TRAMPOLINE_PA >> 12) as u8;
-const MAX_CPUS: usize = 16;
 const AP_STACK_SIZE: usize = 32 * 1024;
 const USER_STACK_SIZE: usize = 16 * 1024;
 const AP_START_TIMEOUT: usize = 100_000_000;
-pub const NOTIFY_VECTOR: u8 = 0xf1;
+const HUGE_PAGE_SHIFT: u32 = 21;
+const PAGE_SIZE: usize = 4096;
+const DELEGATED_FAULT_BASE: u64 = 8 * 1024 * 1024;
+const PAGE_PRESENT: u64 = 1 << 0;
+const PAGE_WRITABLE: u64 = 1 << 1;
+const PAGE_USER: u64 = 1 << 2;
+const PAGE_HUGE: u64 = 1 << 7;
+const PAGE_NO_EXECUTE: u64 = 1 << 63;
+const DELEGATED_PAGE_FLAGS: u64 =
+    PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_HUGE | PAGE_NO_EXECUTE;
+const PF_ERROR_PRESENT: u64 = 1 << 0;
+const PF_ERROR_WRITE: u64 = 1 << 1;
+const PF_ERROR_USER: u64 = 1 << 2;
+const PF_ERROR_CLASS_MASK: u64 = PF_ERROR_PRESENT | PF_ERROR_WRITE | PF_ERROR_USER;
+const PF_USER_READ_NOT_PRESENT: u64 = PF_ERROR_USER;
+const IPI_BENCHMARK_SAMPLES: u64 = 64;
+const CPUID_TOPOLOGY_LEAF: u32 = 0x0b;
+const CPUID_LEVEL_TYPE_SHIFT: u32 = 8;
+const CPUID_LEVEL_TYPE_MASK: u32 = 0xff;
+const CPUID_CORE_LEVEL_TYPE: u32 = 2;
+const CPUID_MAX_LOGICAL_SHIFT: u32 = 16;
+const CPUID_MAX_LOGICAL_MASK: u32 = 0xff;
+const RETURN_SLOT_FREE: u64 = 0;
+const RETURN_SLOT_WRITING: u64 = 1;
+const RETURN_SLOT_READY: u64 = 2;
 
 #[repr(C, align(4096))]
 struct ApStacks([u8; MAX_CPUS * AP_STACK_SIZE]);
@@ -20,16 +45,40 @@ struct ApStacks([u8; MAX_CPUS * AP_STACK_SIZE]);
 #[repr(C, align(4096))]
 struct UserStacks([u8; MAX_CPUS * USER_STACK_SIZE]);
 
+#[repr(C)]
+struct UserControl {
+    // Offsets are part of the temporary ring-3 assembly ABI in user.S.
+    start: AtomicU64,
+    cpu_id: AtomicU64,
+}
+
+impl UserControl {
+    const fn new() -> Self {
+        Self {
+            start: AtomicU64::new(0),
+            cpu_id: AtomicU64::new(0),
+        }
+    }
+}
+
 static mut AP_STACKS: ApStacks = ApStacks([0; MAX_CPUS * AP_STACK_SIZE]);
 #[unsafe(link_section = ".user_bss")]
 static mut USER_STACKS: UserStacks = UserStacks([0; MAX_CPUS * USER_STACK_SIZE]);
+#[unsafe(link_section = ".user_bss")]
+static USER_CONTROLS: [UserControl; MAX_CPUS] = [const { UserControl::new() }; MAX_CPUS];
 static ONLINE_MASK: AtomicU64 = AtomicU64::new(0);
 static IPI_COUNTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static NOTIFY_STATES: [SoftUintr; MAX_CPUS] = [const { SoftUintr::new() }; MAX_CPUS];
 static USER_RETURNS: [UserReturn; MAX_CPUS] = [const { UserReturn::new() }; MAX_CPUS];
+static FAULT_RETURNS: [FaultReturn; MAX_CPUS] = [const { FaultReturn::new() }; MAX_CPUS];
+static FAULT_COUNTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static FAULT_SUCCESSES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static FAULT_STARTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static FAULT_LATENCIES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 #[repr(C)]
 pub struct InterruptFrame {
+    // Field order must match the push sequence in GFLUX_INTERRUPT_ENTRY.
     r15: u64,
     r14: u64,
     r13: u64,
@@ -52,6 +101,32 @@ pub struct InterruptFrame {
     ss: u64,
 }
 
+#[repr(C)]
+pub struct PageFaultFrame {
+    // #PF inserts its error code between saved GPRs and the hardware frame.
+    r15: u64,
+    r14: u64,
+    r13: u64,
+    r12: u64,
+    r11: u64,
+    r10: u64,
+    r9: u64,
+    r8: u64,
+    rdi: u64,
+    rsi: u64,
+    rbp: u64,
+    rbx: u64,
+    rdx: u64,
+    rcx: u64,
+    rax: u64,
+    error: u64,
+    rip: u64,
+    cs: u64,
+    rflags: u64,
+    rsp: u64,
+    ss: u64,
+}
+
 struct UserReturn {
     active: AtomicU64,
     rip: AtomicU64,
@@ -61,10 +136,67 @@ struct UserReturn {
     ss: AtomicU64,
 }
 
+struct FaultReturn {
+    frame: UserReturn,
+    address: AtomicU64,
+    error: AtomicU64,
+}
+
+impl FaultReturn {
+    const fn new() -> Self {
+        Self {
+            frame: UserReturn::new(),
+            address: AtomicU64::new(0),
+            error: AtomicU64::new(0),
+        }
+    }
+
+    fn save(&self, address: u64, source: &PageFaultFrame) -> bool {
+        let frame = InterruptFrame {
+            r15: source.r15,
+            r14: source.r14,
+            r13: source.r13,
+            r12: source.r12,
+            r11: source.r11,
+            r10: source.r10,
+            r9: source.r9,
+            r8: source.r8,
+            rdi: source.rdi,
+            rsi: source.rsi,
+            rbp: source.rbp,
+            rbx: source.rbx,
+            rdx: source.rdx,
+            rcx: source.rcx,
+            rax: source.rax,
+            rip: source.rip,
+            cs: source.cs,
+            rflags: source.rflags,
+            rsp: source.rsp,
+            ss: source.ss,
+        };
+        if !self.frame.begin_save(&frame) {
+            return false;
+        }
+        self.address.store(address, Ordering::Relaxed);
+        self.error.store(source.error, Ordering::Relaxed);
+        self.frame.finish_save();
+        true
+    }
+
+    fn restore(&self, target: &mut InterruptFrame) -> Option<(u64, u64)> {
+        if !self.frame.restore(target) {
+            return None;
+        }
+        let address = self.address.load(Ordering::Relaxed);
+        let error = self.error.load(Ordering::Relaxed);
+        Some((address, error))
+    }
+}
+
 impl UserReturn {
     const fn new() -> Self {
         Self {
-            active: AtomicU64::new(0),
+            active: AtomicU64::new(RETURN_SLOT_FREE),
             rip: AtomicU64::new(0),
             cs: AtomicU64::new(0),
             rflags: AtomicU64::new(0),
@@ -74,9 +206,22 @@ impl UserReturn {
     }
 
     fn save(&self, frame: &InterruptFrame) -> bool {
+        if !self.begin_save(frame) {
+            return false;
+        }
+        self.finish_save();
+        true
+    }
+
+    fn begin_save(&self, frame: &InterruptFrame) -> bool {
         if self
             .active
-            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .compare_exchange(
+                RETURN_SLOT_FREE,
+                RETURN_SLOT_WRITING,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
             .is_err()
         {
             return false;
@@ -86,12 +231,16 @@ impl UserReturn {
         self.rflags.store(frame.rflags, Ordering::Relaxed);
         self.rsp.store(frame.rsp, Ordering::Relaxed);
         self.ss.store(frame.ss, Ordering::Relaxed);
-        self.active.store(2, Ordering::Release);
         true
     }
 
+    fn finish_save(&self) {
+        // Publish all frame and caller-specific metadata with one Release.
+        self.active.store(RETURN_SLOT_READY, Ordering::Release);
+    }
+
     fn restore(&self, frame: &mut InterruptFrame) -> bool {
-        if self.active.load(Ordering::Acquire) != 2 {
+        if self.active.load(Ordering::Acquire) != RETURN_SLOT_READY {
             return false;
         }
         frame.rip = self.rip.load(Ordering::Relaxed);
@@ -99,7 +248,7 @@ impl UserReturn {
         frame.rflags = self.rflags.load(Ordering::Relaxed);
         frame.rsp = self.rsp.load(Ordering::Relaxed);
         frame.ss = self.ss.load(Ordering::Relaxed);
-        self.active.store(0, Ordering::Release);
+        self.active.store(RETURN_SLOT_FREE, Ordering::Release);
         true
     }
 }
@@ -111,9 +260,11 @@ unsafe extern "C" {
     static ap_boot_stack: u8;
     static ap_boot_entry: u8;
     static ap_boot_id: u8;
-    fn gflux_enter_user(entry: u64, stack: u64) -> !;
+    fn gflux_enter_user(entry: u64, stack: u64, argument: u64) -> !;
     fn gflux_user_idle();
     fn gflux_user_notify_handler();
+    fn gflux_user_fault_handler();
+    static pd_table: u64;
 }
 
 pub fn bring_up_aps() -> (u8, u8) {
@@ -176,14 +327,132 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
     unsafe { super::gdt::init_cpu(usize::from(actual_id), kernel_stack) };
     super::load_idt();
     let _ = NOTIFY_STATES[usize::from(actual_id)].enable();
+    USER_CONTROLS[usize::from(actual_id)]
+        .cpu_id
+        .store(u64::from(actual_id), Ordering::Release);
     ONLINE_MASK.fetch_or(1_u64 << actual_id, Ordering::Release);
     crate::println!("[gflux-r0] cpu{} online (pinned ring3 idle)", actual_id);
     unsafe {
         gflux_enter_user(
             gflux_user_idle as *const () as u64,
             user_stack_top(actual_id),
+            core::ptr::addr_of!(USER_CONTROLS[usize::from(actual_id)]) as u64,
         )
     }
+}
+
+pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
+    let id = usize::from(LocalApic::current().id());
+    let entered_at = rdtsc_begin();
+    let frame = unsafe { &mut *frame };
+    let expected = fault_address(id);
+    // Only the per-vCPU test capability may be resolved. A real gflux-r3
+    // registration will replace this fixed range with address-space metadata.
+    let valid = id < MAX_CPUS
+        && frame.cs & 3 == 3
+        && frame.error & PF_ERROR_CLASS_MASK == PF_USER_READ_NOT_PRESENT
+        && address == expected
+        && FAULT_RETURNS[id].save(address, frame);
+    if !valid {
+        crate::println!(
+            "[gflux-r0] fatal page fault: cpu={} address={:#x} error={:#x} rip={:#x}",
+            id,
+            address,
+            frame.error,
+            frame.rip
+        );
+        super::halt();
+    }
+
+    FAULT_COUNTS[id].fetch_add(1, Ordering::Release);
+    FAULT_STARTS[id].store(entered_at, Ordering::Release);
+    frame.rdi = address;
+    frame.rsi = frame.error;
+    frame.rip = gflux_user_fault_handler as *const () as u64;
+}
+
+pub fn handle_fault_return(frame: *mut InterruptFrame) {
+    let id = usize::from(LocalApic::current().id());
+    let frame = unsafe { &mut *frame };
+    let Some((address, error)) = (id < MAX_CPUS)
+        .then(|| FAULT_RETURNS[id].restore(frame))
+        .flatten()
+    else {
+        crate::println!("[gflux-r0] invalid delegated fault return on cpu{}", id);
+        super::halt();
+    };
+
+    // Revalidate r0-owned metadata; never trust gate registers supplied by CPL3.
+    if error & PF_ERROR_CLASS_MASK != PF_USER_READ_NOT_PRESENT || address != fault_address(id) {
+        crate::println!("[gflux-r0] rejected delegated fault commit on cpu{}", id);
+        super::halt();
+    }
+    map_user_huge_page(address);
+}
+
+pub fn handle_fault_success(frame: *mut InterruptFrame) {
+    let id = usize::from(LocalApic::current().id());
+    let frame = unsafe { &*frame };
+    if id >= MAX_CPUS || frame.cs & 3 != 3 {
+        crate::println!("[gflux-r0] invalid fault-success gate on cpu{}", id);
+        super::halt();
+    }
+    let start = FAULT_STARTS[id].load(Ordering::Acquire);
+    FAULT_LATENCIES[id].store(rdtsc_end() - start, Ordering::Release);
+    FAULT_SUCCESSES[id].fetch_add(1, Ordering::Release);
+}
+
+pub fn page_fault_self_test(online: u8, bsp_id: u8) {
+    if online <= 1 {
+        crate::println!("[gflux-r0] page-fault delegation skipped (single vCPU)");
+        return;
+    }
+
+    let mut minimum = u64::MAX;
+    let mut maximum = 0_u64;
+    let mut total = 0_u64;
+    let mut samples = 0_u64;
+    for id in 0..logical_cpu_count().min(MAX_CPUS as u8) {
+        if id == bsp_id || ONLINE_MASK.load(Ordering::Acquire) & (1_u64 << id) == 0 {
+            continue;
+        }
+        // Arm one AP at a time so the measurement does not include startup and
+        // serial-console contention from every vCPU faulting concurrently.
+        USER_CONTROLS[usize::from(id)]
+            .start
+            .store(1, Ordering::Release);
+        wait_for_atomic(&FAULT_SUCCESSES[usize::from(id)], 1);
+        assert_eq!(FAULT_COUNTS[usize::from(id)].load(Ordering::Acquire), 1);
+        let elapsed = FAULT_LATENCIES[usize::from(id)].load(Ordering::Acquire);
+        minimum = minimum.min(elapsed);
+        maximum = maximum.max(elapsed);
+        total += elapsed;
+        samples += 1;
+    }
+    crate::println!(
+        "[gflux-r0] page-fault delegation passed: aps={} faults_per_ap=1",
+        online - 1
+    );
+    crate::println!(
+        "[gflux-r0] page-fault latency: samples={} min={} mean={} max={} cycles",
+        samples,
+        minimum,
+        total / samples,
+        maximum
+    );
+}
+
+fn map_user_huge_page(address: u64) {
+    let index = (address >> HUGE_PAGE_SHIFT) as usize;
+    let entry = unsafe { core::ptr::addr_of!(pd_table).add(index).cast_mut() };
+    // The prototype is identity mapped, but the leaf is still constrained to
+    // user, writable data and NX. Later this PA comes from a frame capability.
+    unsafe { core::ptr::write_volatile(entry, address | DELEGATED_PAGE_FLAGS) };
+    unsafe { asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags)) };
+}
+
+fn fault_address(id: usize) -> u64 {
+    DELEGATED_FAULT_BASE + ((id as u64) << HUGE_PAGE_SHIFT)
 }
 
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
@@ -231,7 +500,6 @@ pub fn ipi_self_test(online: u8, bsp_id: u8) {
 }
 
 pub fn benchmark_ipi(online: u8, bsp_id: u8) {
-    const SAMPLES: u64 = 64;
     if online <= 1 {
         return;
     }
@@ -245,7 +513,7 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
     let mut maximum = 0;
     let mut total = 0_u64;
 
-    for _ in 0..SAMPLES {
+    for _ in 0..IPI_BENCHMARK_SAMPLES {
         let expected = IPI_COUNTS[index].load(Ordering::Acquire) + 1;
         let start = rdtsc_begin();
         lapic.send_ipi(target, NOTIFY_VECTOR);
@@ -258,9 +526,9 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
 
     crate::println!(
         "[gflux-r0] ipi latency: samples={} min={} mean={} max={} cycles",
-        SAMPLES,
+        IPI_BENCHMARK_SAMPLES,
         minimum,
-        total / SAMPLES,
+        total / IPI_BENCHMARK_SAMPLES,
         maximum
     );
 }
@@ -272,6 +540,15 @@ fn wait_for_count(index: usize, expected: u64) {
         remaining -= 1;
     }
     assert!(IPI_COUNTS[index].load(Ordering::Acquire) >= expected);
+}
+
+fn wait_for_atomic(counter: &AtomicU64, expected: u64) {
+    let mut remaining = AP_START_TIMEOUT;
+    while counter.load(Ordering::Acquire) < expected && remaining != 0 {
+        core::hint::spin_loop();
+        remaining -= 1;
+    }
+    assert!(counter.load(Ordering::Acquire) >= expected);
 }
 
 fn rdtsc_begin() -> u64 {
@@ -307,11 +584,11 @@ fn rdtsc_end() -> u64 {
 
 fn logical_cpu_count() -> u8 {
     let max_leaf = core::arch::x86_64::__cpuid(0).eax;
-    if max_leaf >= 0x0b {
+    if max_leaf >= CPUID_TOPOLOGY_LEAF {
         for subleaf in 0..8 {
-            let topology = core::arch::x86_64::__cpuid_count(0x0b, subleaf);
-            let level_type = (topology.ecx >> 8) & 0xff;
-            if level_type == 2 && topology.ebx != 0 {
+            let topology = core::arch::x86_64::__cpuid_count(CPUID_TOPOLOGY_LEAF, subleaf);
+            let level_type = (topology.ecx >> CPUID_LEVEL_TYPE_SHIFT) & CPUID_LEVEL_TYPE_MASK;
+            if level_type == CPUID_CORE_LEVEL_TYPE && topology.ebx != 0 {
                 return topology.ebx.min(u32::from(u8::MAX)) as u8;
             }
             if level_type == 0 {
@@ -321,7 +598,7 @@ fn logical_cpu_count() -> u8 {
     }
 
     let leaf1 = core::arch::x86_64::__cpuid(1);
-    ((leaf1.ebx >> 16) & 0xff).max(1) as u8
+    ((leaf1.ebx >> CPUID_MAX_LOGICAL_SHIFT) & CPUID_MAX_LOGICAL_MASK).max(1) as u8
 }
 
 fn read_cr3() -> u64 {
@@ -334,7 +611,7 @@ unsafe fn install_trampoline() {
     let source = core::ptr::addr_of!(ap_trampoline_start);
     let end = core::ptr::addr_of!(ap_trampoline_end);
     let length = end as usize - source as usize;
-    assert!(length <= 4096);
+    assert!(length <= PAGE_SIZE);
     unsafe { copy_nonoverlapping(source, AP_TRAMPOLINE_PA as *mut u8, length) };
 }
 

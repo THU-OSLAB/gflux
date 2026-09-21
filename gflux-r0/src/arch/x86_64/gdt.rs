@@ -1,9 +1,19 @@
-use core::arch::asm;
+use super::MAX_CPUS;
 
-const MAX_CPUS: usize = 16;
-const KERNEL_CODE: u16 = 0x08;
-const KERNEL_DATA: u16 = 0x10;
-const TSS_SELECTOR: u16 = 0x28;
+const GDT_NULL: u64 = 0;
+const GDT_KERNEL_CODE64: u64 = 0x00af_9a00_0000_ffff;
+const GDT_KERNEL_DATA64: u64 = 0x00af_9200_0000_ffff;
+const GDT_USER_DATA64: u64 = 0x00cf_f200_0000_ffff;
+const GDT_USER_CODE64: u64 = 0x00af_fa00_0000_ffff;
+const TSS_TYPE_AVAILABLE_PRESENT: u64 = 0x89;
+const TSS_BASE_LOW_MASK: u64 = 0x00ff_ffff;
+const SEGMENT_LIMIT_LOW_MASK: u64 = 0xffff;
+const SEGMENT_LIMIT_HIGH_MASK: u64 = 0xf;
+const BASE_MIDDLE_MASK: u64 = 0xff;
+const BASE_LOW_SHIFT: u32 = 16;
+const TSS_ACCESS_SHIFT: u32 = 40;
+const SEGMENT_LIMIT_HIGH_SHIFT: u32 = 48;
+const BASE_MIDDLE_SHIFT: u32 = 56;
 
 #[repr(C, packed)]
 struct TaskStateSegment {
@@ -42,6 +52,11 @@ struct DescriptorTablePointer {
 static mut CPU_TSS: [TaskStateSegment; MAX_CPUS] = [const { TaskStateSegment::new() }; MAX_CPUS];
 static mut CPU_GDT: [Gdt; MAX_CPUS] = [const { Gdt([0; 7]) }; MAX_CPUS];
 
+unsafe extern "C" {
+    fn gflux_load_gdt(pointer: *const DescriptorTablePointer);
+}
+
+#[inline(never)]
 pub unsafe fn init_cpu(cpu: usize, kernel_stack_top: u64) {
     assert!(cpu < MAX_CPUS);
     let tss = unsafe {
@@ -59,19 +74,19 @@ pub unsafe fn init_cpu(cpu: usize, kernel_stack_top: u64) {
 
     let tss_base = tss as u64;
     let tss_limit = (size_of::<TaskStateSegment>() - 1) as u64;
-    let tss_low = (tss_limit & 0xffff)
-        | ((tss_base & 0x00ff_ffff) << 16)
-        | (0x89_u64 << 40)
-        | (((tss_limit >> 16) & 0xf) << 48)
-        | (((tss_base >> 24) & 0xff) << 56);
+    let tss_low = (tss_limit & SEGMENT_LIMIT_LOW_MASK)
+        | ((tss_base & TSS_BASE_LOW_MASK) << BASE_LOW_SHIFT)
+        | (TSS_TYPE_AVAILABLE_PRESENT << TSS_ACCESS_SHIFT)
+        | (((tss_limit >> BASE_LOW_SHIFT) & SEGMENT_LIMIT_HIGH_MASK) << SEGMENT_LIMIT_HIGH_SHIFT)
+        | (((tss_base >> 24) & BASE_MIDDLE_MASK) << BASE_MIDDLE_SHIFT);
 
     unsafe {
         (*gdt).0 = [
-            0,
-            0x00af_9a00_0000_ffff,
-            0x00af_9200_0000_ffff,
-            0x00cf_f200_0000_ffff,
-            0x00af_fa00_0000_ffff,
+            GDT_NULL,
+            GDT_KERNEL_CODE64,
+            GDT_KERNEL_DATA64,
+            GDT_USER_DATA64,
+            GDT_USER_CODE64,
             tss_low,
             tss_base >> 32,
         ];
@@ -82,27 +97,7 @@ pub unsafe fn init_cpu(cpu: usize, kernel_stack_top: u64) {
         base: gdt as u64,
     };
 
-    unsafe {
-        asm!(
-            "lgdt [{}]",
-            "mov ax, {kernel_data}",
-            "mov ds, ax",
-            "mov es, ax",
-            "mov ss, ax",
-            "push {kernel_code}",
-            "lea rax, [rip + 2f]",
-            "push rax",
-            "retfq",
-            "2:",
-            "mov ax, {tss_selector}",
-            "ltr ax",
-            in(reg) &pointer,
-            kernel_data = const KERNEL_DATA,
-            kernel_code = const KERNEL_CODE,
-            tss_selector = const TSS_SELECTOR,
-            out("rax") _,
-        );
-    }
+    unsafe { gflux_load_gdt(&pointer) };
 }
 
 const _: () = assert!(size_of::<TaskStateSegment>() == 104);
