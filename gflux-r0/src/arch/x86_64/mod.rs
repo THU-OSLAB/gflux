@@ -1,6 +1,7 @@
 use core::arch::{asm, global_asm};
 use gflux_r0::abi::{
     FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR,
+    REGISTER_HANDLERS_VECTOR,
 };
 
 global_asm!(include_str!("boot.S"), options(att_syntax));
@@ -86,6 +87,7 @@ unsafe extern "C" {
     fn gflux_fast_return_entry();
     fn gflux_fault_return_entry();
     fn gflux_fault_success_entry();
+    fn gflux_register_handlers_entry();
     fn gflux_spurious_vector_entry();
 }
 
@@ -102,6 +104,8 @@ pub fn init_idt() {
             IdtEntry::user_interrupt(gflux_fault_return_entry as *const () as usize);
         IDT[usize::from(FAULT_SUCCESS_VECTOR)] =
             IdtEntry::user_interrupt(gflux_fault_success_entry as *const () as usize);
+        IDT[usize::from(REGISTER_HANDLERS_VECTOR)] =
+            IdtEntry::user_interrupt(gflux_register_handlers_entry as *const () as usize);
         IDT[usize::from(SPURIOUS_VECTOR)] =
             IdtEntry::interrupt(gflux_spurious_vector_entry as *const () as usize);
     }
@@ -180,6 +184,9 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
         }
         FAULT_SUCCESS_VECTOR => {
             smp::handle_fault_success(_frame.cast::<smp::InterruptFrame>().cast_mut())
+        }
+        REGISTER_HANDLERS_VECTOR => {
+            smp::handle_handler_registration(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         SPURIOUS_VECTOR => {}
         _ => halt(),

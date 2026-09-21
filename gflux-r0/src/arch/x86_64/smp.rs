@@ -40,6 +40,9 @@ const CPUID_MAX_LOGICAL_MASK: u32 = 0xff;
 const RETURN_SLOT_FREE: u64 = 0;
 const RETURN_SLOT_WRITING: u64 = 1;
 const RETURN_SLOT_READY: u64 = 2;
+const REGISTRATION_EMPTY: u64 = 0;
+const REGISTRATION_READY: u64 = 1;
+const USER_STACK_ALIGNMENT: u64 = 16;
 
 #[repr(C, align(4096))]
 struct ApStacks([u8; MAX_CPUS * AP_STACK_SIZE]);
@@ -72,6 +75,8 @@ static ONLINE_MASK: AtomicU64 = AtomicU64::new(0);
 static IPI_COUNTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static NOTIFY_STATES: [SoftUintr; MAX_CPUS] = [const { SoftUintr::new() }; MAX_CPUS];
 static USER_RETURNS: [UserReturn; MAX_CPUS] = [const { UserReturn::new() }; MAX_CPUS];
+static USER_REGISTRATIONS: [UserRegistration; MAX_CPUS] =
+    [const { UserRegistration::new() }; MAX_CPUS];
 static FAULT_RETURNS: [FaultReturn; MAX_CPUS] = [const { FaultReturn::new() }; MAX_CPUS];
 static FAULT_COUNTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static FAULT_SUCCESSES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -136,6 +141,42 @@ struct UserReturn {
     rflags: AtomicU64,
     rsp: AtomicU64,
     ss: AtomicU64,
+}
+
+struct UserRegistration {
+    state: AtomicU64,
+    notify_handler: AtomicU64,
+    fault_handler: AtomicU64,
+    handler_stack: AtomicU64,
+}
+
+impl UserRegistration {
+    const fn new() -> Self {
+        Self {
+            state: AtomicU64::new(REGISTRATION_EMPTY),
+            notify_handler: AtomicU64::new(0),
+            fault_handler: AtomicU64::new(0),
+            handler_stack: AtomicU64::new(0),
+        }
+    }
+
+    fn publish(&self, notify_handler: u64, fault_handler: u64, handler_stack: u64) {
+        self.notify_handler.store(notify_handler, Ordering::Relaxed);
+        self.fault_handler.store(fault_handler, Ordering::Relaxed);
+        self.handler_stack.store(handler_stack, Ordering::Relaxed);
+        self.state.store(REGISTRATION_READY, Ordering::Release);
+    }
+
+    fn load(&self) -> Option<(u64, u64, u64)> {
+        if self.state.load(Ordering::Acquire) != REGISTRATION_READY {
+            return None;
+        }
+        Some((
+            self.notify_handler.load(Ordering::Relaxed),
+            self.fault_handler.load(Ordering::Relaxed),
+            self.handler_stack.load(Ordering::Relaxed),
+        ))
+    }
 }
 
 struct FaultReturn {
@@ -264,10 +305,10 @@ unsafe extern "C" {
     static ap_boot_id: u8;
     fn gflux_enter_user(entry: u64, stack: u64, argument: u64) -> !;
     fn gflux_user_idle();
-    fn gflux_user_notify_handler();
-    fn gflux_user_fault_handler();
     static delegated_pt_pages: u8;
     static shared_pt_alias_table: u64;
+    static __user_text_start: u8;
+    static __user_text_end: u8;
 }
 
 pub fn bring_up_aps() -> (u8, u8) {
@@ -368,13 +409,39 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
         super::halt();
     }
 
+    let Some((_, fault_handler, handler_stack)) = USER_REGISTRATIONS[id].load() else {
+        crate::println!("[gflux-r0] cpu{} has no fault handler", id);
+        super::halt();
+    };
+
     FAULT_COUNTS[id].fetch_add(1, Ordering::Release);
     FAULT_STARTS[id].store(entered_at, Ordering::Release);
     frame.rdi = address;
     frame.rsi = frame.error;
     frame.rdx = shared_pt_alias(id);
     frame.rcx = delegated_pte(id);
-    frame.rip = gflux_user_fault_handler as *const () as u64;
+    frame.rip = fault_handler;
+    frame.rsp = handler_stack;
+}
+
+pub fn handle_handler_registration(frame: *mut InterruptFrame) {
+    let id = usize::from(LocalApic::current().id());
+    let frame = unsafe { &*frame };
+    let notify_handler = frame.rdi;
+    let fault_handler = frame.rsi;
+    let handler_stack = frame.rdx;
+
+    if id >= MAX_CPUS
+        || frame.cs & 3 != 3
+        || !user_text_address(notify_handler)
+        || !user_text_address(fault_handler)
+        || handler_stack != unsafe { user_stack_top(id as u8) }
+        || !handler_stack.is_multiple_of(USER_STACK_ALIGNMENT)
+    {
+        crate::println!("[gflux-r0] rejected handler registration on cpu{}", id);
+        super::halt();
+    }
+    USER_REGISTRATIONS[id].publish(notify_handler, fault_handler, handler_stack);
 }
 
 pub fn handle_fault_return(frame: *mut InterruptFrame) {
@@ -499,13 +566,24 @@ fn delegated_pte(id: usize) -> u64 {
     }
 }
 
+fn user_text_address(address: u64) -> bool {
+    let start = core::ptr::addr_of!(__user_text_start) as u64;
+    let end = core::ptr::addr_of!(__user_text_end) as u64;
+    address >= start && address < end
+}
+
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     let lapic = LocalApic::current();
     let id = usize::from(lapic.id());
     if id < MAX_CPUS && NOTIFY_STATES[id].notify(1) && NOTIFY_STATES[id].try_claim() == Some(0) {
         let frame = unsafe { &mut *frame };
         if frame.cs & 3 == 3 && USER_RETURNS[id].save(frame) {
-            frame.rip = gflux_user_notify_handler as *const () as u64;
+            let Some((notify_handler, _, handler_stack)) = USER_REGISTRATIONS[id].load() else {
+                crate::println!("[gflux-r0] cpu{} has no notification handler", id);
+                super::halt();
+            };
+            frame.rip = notify_handler;
+            frame.rsp = handler_stack;
         } else {
             let _ = NOTIFY_STATES[id].complete(true);
             IPI_COUNTS[id].fetch_add(1, Ordering::Release);

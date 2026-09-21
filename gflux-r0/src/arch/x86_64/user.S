@@ -9,6 +9,7 @@
 .set NOTIFY_RETURN_VECTOR,      0xf2
 .set FAULT_RETURN_VECTOR,       0xf3
 .set FAULT_SUCCESS_VECTOR,      0xf4
+.set REGISTER_HANDLERS_VECTOR,  0xf5
 .set CONTROL_START_OFFSET,      0
 .set CONTROL_CPU_ID_OFFSET,     8
 
@@ -31,6 +32,12 @@ gflux_enter_user:
 .global gflux_user_idle
 .type gflux_user_idle, @function
 gflux_user_idle:
+    movq %rdi, %rbx
+    leaq gflux_user_notify_handler(%rip), %rdi
+    leaq gflux_user_fault_handler(%rip), %rsi
+    movq %rsp, %rdx
+    int $REGISTER_HANDLERS_VECTOR
+    movq %rbx, %rdi
 .Lwait_for_fault_arm:
     cmpq $0, CONTROL_START_OFFSET(%rdi)
     jne .Lrun_fault_probe
