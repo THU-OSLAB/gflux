@@ -35,6 +35,7 @@ const PF_ERROR_USER: u64 = 1 << 2;
 const PF_ERROR_CLASS_MASK: u64 = PF_ERROR_PRESENT | PF_ERROR_WRITE | PF_ERROR_USER;
 const PF_USER_READ_NOT_PRESENT: u64 = PF_ERROR_USER;
 const IPI_BENCHMARK_SAMPLES: u64 = 64;
+const BENCHMARK_SOFT_VECTOR: u8 = 0;
 const CPUID_TOPOLOGY_LEAF: u32 = 0x0b;
 const CPUID_LEVEL_TYPE_SHIFT: u32 = 8;
 const CPUID_LEVEL_TYPE_MASK: u32 = 0xff;
@@ -648,12 +649,11 @@ fn user_text_address(address: u64) -> bool {
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     let lapic = LocalApic::current();
     let id = usize::from(lapic.id());
-    if id < MAX_CPUS && NOTIFY_STATES[id].notify(1) {
+    if id < MAX_CPUS
+        && let Some(vector) = NOTIFY_STATES[id].try_claim()
+    {
         let frame = unsafe { &mut *frame };
-        if let Some(vector) = NOTIFY_STATES[id].try_claim()
-            && frame.cs & 3 == 3
-            && USER_RETURNS[id].save(frame)
-        {
+        if frame.cs & 3 == 3 && USER_RETURNS[id].save(frame) {
             let Some((notify_handler, _, handler_stack)) = USER_REGISTRATIONS[id].load() else {
                 crate::println!("[gflux-r0] cpu{} has no notification handler", id);
                 super::halt();
@@ -676,6 +676,18 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
         }
     }
     lapic.eoi();
+}
+
+fn send_soft_notification(lapic: &LocalApic, target: u8, vector: u8) -> bool {
+    let target_index = usize::from(target);
+    let Some(mask) = 1_u64.checked_shl(u32::from(vector)) else {
+        return false;
+    };
+    if target_index >= MAX_CPUS || !NOTIFY_STATES[target_index].notify(mask) {
+        return false;
+    }
+    lapic.send_ipi(target, NOTIFY_VECTOR);
+    true
 }
 
 pub fn handle_fast_return(frame: *mut InterruptFrame) {
@@ -702,7 +714,11 @@ pub fn ipi_self_test(online: u8, bsp_id: u8) {
 
     let target_index = usize::from(target);
     let before = IPI_COUNTS[target_index].load(Ordering::Acquire);
-    lapic.send_ipi(target, NOTIFY_VECTOR);
+    assert!(send_soft_notification(
+        &lapic,
+        target,
+        BENCHMARK_SOFT_VECTOR
+    ));
     wait_for_count(target_index, before + 1);
     crate::println!("[gflux-r0] ipi self-test passed: target={}", target);
 }
@@ -724,7 +740,11 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
     for _ in 0..IPI_BENCHMARK_SAMPLES {
         let expected = IPI_COUNTS[index].load(Ordering::Acquire) + 1;
         let start = rdtsc_begin();
-        lapic.send_ipi(target, NOTIFY_VECTOR);
+        assert!(send_soft_notification(
+            &lapic,
+            target,
+            BENCHMARK_SOFT_VECTOR
+        ));
         wait_for_count(index, expected);
         let elapsed = rdtsc_end() - start;
         minimum = minimum.min(elapsed);

@@ -54,8 +54,9 @@ r0/r3 ABI.
 
 The current r0 assigns vector `0xf1` to the notification path. Each AP installs
 a private GDT/TSS/RSP0, enables its own `SoftUintr`, and enters a CPL3 pinned
-idle loop. On IPI, the interrupt entry saves every GPR, posts vector bit 0, and
-claims it through the state machine. r0 copies the interrupted RIP/CS/RFLAGS/
+idle loop. The sender posts vector bit 0 in the target bitmap before issuing the
+LAPIC IPI; the hardware interrupt is only a kick. On arrival, the interrupt
+entry saves every GPR and claims the already-published bit. r0 copies the interrupted RIP/CS/RFLAGS/
 RSP/SS into an r0-only return slot and rewrites the hardware frame to enter the
 registered CPL3 handler. The handler invokes the DPL3 `int 0xf2` fast-return
 gate; r0 validates the active slot, restores the original frame, completes the
