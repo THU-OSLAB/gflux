@@ -6,10 +6,10 @@ trampoline at physical `0x8000`, gives each AP a private 32 KiB stack, and sends
 the architectural INIT/deassert/SIPI/SIPI sequence through the xAPIC MMIO page.
 APs install their own IDTR and stop in a pinned idle loop.
 
-The early page tables identity-map 0-1 GiB plus 3-4 GiB; the latter is required
-for the xAPIC page at `0xfee00000`. The initial implementation intentionally
-keeps xAPIC mode even when x2APIC is advertised so TCG and KVM exercise the same
-code.
+The early page tables identity-map 0-1 GiB plus an uncached 3-4 GiB MMIO window;
+the latter is required for the xAPIC page at `0xfee00000`. The initial
+implementation intentionally keeps xAPIC mode even when x2APIC is advertised so
+TCG and KVM exercise the same code.
 
 ## Current enumeration constraint
 
@@ -23,4 +23,3 @@ by logical index rather than APIC ID.
 Host pinning is a lifecycle responsibility of gflux-env: after QEMU creates its
 vCPU threads, the CLI will bind each `CPU N/KVM` TID one-to-one to the configured
 host CPU set. Guest SMP bring-up does not imply host affinity by itself.
-

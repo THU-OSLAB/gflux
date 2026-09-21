@@ -2,6 +2,8 @@ use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, write_volatile};
 use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
 
+use gflux_r0::notify::SoftUintr;
+
 use super::lapic::LocalApic;
 
 const AP_TRAMPOLINE_PA: usize = 0x8000;
@@ -9,12 +11,15 @@ const AP_STARTUP_VECTOR: u8 = (AP_TRAMPOLINE_PA >> 12) as u8;
 const MAX_CPUS: usize = 16;
 const AP_STACK_SIZE: usize = 32 * 1024;
 const AP_START_TIMEOUT: usize = 100_000_000;
+pub const NOTIFY_VECTOR: u8 = 0xf1;
 
 #[repr(C, align(4096))]
 struct ApStacks([u8; MAX_CPUS * AP_STACK_SIZE]);
 
 static mut AP_STACKS: ApStacks = ApStacks([0; MAX_CPUS * AP_STACK_SIZE]);
 static ONLINE_MASK: AtomicU64 = AtomicU64::new(0);
+static IPI_COUNTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static NOTIFY_STATES: [SoftUintr; MAX_CPUS] = [const { SoftUintr::new() }; MAX_CPUS];
 
 unsafe extern "C" {
     static ap_trampoline_start: u8;
@@ -70,7 +75,7 @@ pub fn bring_up_aps() -> (u8, u8) {
 
 #[unsafe(no_mangle)]
 extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
-    super::init_idt();
+    super::load_idt();
     let lapic = LocalApic::enable();
     let actual_id = lapic.id();
     if u32::from(actual_id) != expected_id {
@@ -82,9 +87,113 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
         super::halt();
     }
 
+    let _ = NOTIFY_STATES[usize::from(actual_id)].enable();
     ONLINE_MASK.fetch_or(1_u64 << actual_id, Ordering::Release);
     crate::println!("[gflux-r0] cpu{} online (pinned idle)", actual_id);
-    super::halt()
+    super::idle()
+}
+
+pub fn handle_notify_interrupt() {
+    let lapic = LocalApic::current();
+    let id = usize::from(lapic.id());
+    if id < MAX_CPUS && NOTIFY_STATES[id].notify(1) && NOTIFY_STATES[id].try_claim() == Some(0) {
+        let _ = NOTIFY_STATES[id].complete(true);
+        IPI_COUNTS[id].fetch_add(1, Ordering::Release);
+    }
+    lapic.eoi();
+}
+
+pub fn ipi_self_test(online: u8, bsp_id: u8) {
+    if online <= 1 {
+        crate::println!("[gflux-r0] ipi self-test skipped (single vCPU)");
+        return;
+    }
+
+    let lapic = LocalApic::current();
+    let target = (0..logical_cpu_count().min(MAX_CPUS as u8))
+        .find(|id| *id != bsp_id && ONLINE_MASK.load(Ordering::Acquire) & (1_u64 << id) != 0)
+        .expect("online AP missing");
+
+    let target_index = usize::from(target);
+    let before = IPI_COUNTS[target_index].load(Ordering::Acquire);
+    lapic.send_ipi(target, NOTIFY_VECTOR);
+    wait_for_count(target_index, before + 1);
+    crate::println!("[gflux-r0] ipi self-test passed: target={}", target);
+}
+
+pub fn benchmark_ipi(online: u8, bsp_id: u8) {
+    const SAMPLES: u64 = 64;
+    if online <= 1 {
+        return;
+    }
+
+    let lapic = LocalApic::current();
+    let target = (0..logical_cpu_count().min(MAX_CPUS as u8))
+        .find(|id| *id != bsp_id && ONLINE_MASK.load(Ordering::Acquire) & (1_u64 << id) != 0)
+        .expect("online AP missing");
+    let index = usize::from(target);
+    let mut minimum = u64::MAX;
+    let mut maximum = 0;
+    let mut total = 0_u64;
+
+    for _ in 0..SAMPLES {
+        let expected = IPI_COUNTS[index].load(Ordering::Acquire) + 1;
+        let start = rdtsc_begin();
+        lapic.send_ipi(target, NOTIFY_VECTOR);
+        wait_for_count(index, expected);
+        let elapsed = rdtsc_end() - start;
+        minimum = minimum.min(elapsed);
+        maximum = maximum.max(elapsed);
+        total += elapsed;
+    }
+
+    crate::println!(
+        "[gflux-r0] ipi latency: samples={} min={} mean={} max={} cycles",
+        SAMPLES,
+        minimum,
+        total / SAMPLES,
+        maximum
+    );
+}
+
+fn wait_for_count(index: usize, expected: u64) {
+    let mut remaining = AP_START_TIMEOUT;
+    while IPI_COUNTS[index].load(Ordering::Acquire) < expected && remaining != 0 {
+        core::hint::spin_loop();
+        remaining -= 1;
+    }
+    assert!(IPI_COUNTS[index].load(Ordering::Acquire) >= expected);
+}
+
+fn rdtsc_begin() -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        asm!(
+            "lfence",
+            "rdtsc",
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack)
+        )
+    };
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+fn rdtsc_end() -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        asm!(
+            "rdtscp",
+            "lfence",
+            out("eax") low,
+            out("edx") high,
+            out("ecx") _,
+            options(nomem, nostack)
+        )
+    };
+    (u64::from(high) << 32) | u64::from(low)
 }
 
 fn logical_cpu_count() -> u8 {

@@ -35,14 +35,14 @@ _start:
     movl %eax, pdpt_table
     movl $0, pdpt_table + 4
 
-    /* Map 3-4 GiB so the xAPIC MMIO page at 0xfee00000 is reachable. */
+    /* Map the MMIO window uncached; it contains xAPIC at 0xfee00000. */
     movl $pd_high_table, %edi
     xorl %ecx, %ecx
 3:
     movl %ecx, %eax
     shll $21, %eax
     addl $0xc0000000, %eax
-    orl $0x083, %eax
+    orl $0x093, %eax          /* present | writable | PCD | 2 MiB */
     movl %eax, (%edi, %ecx, 8)
     movl $0, 4(%edi, %ecx, 8)
     incl %ecx

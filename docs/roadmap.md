@@ -11,8 +11,9 @@
 - local xAPIC, INIT-SIPI AP startup, private stacks, and verified 4-vCPU KVM
   boot are implemented; ACPI/MADT discovery and x2APIC remain;
 - permanent vCPU identities and host pinning manifest;
-- versioned shared control pages, fast-gate entry, sidecar idle loop;
-- unit/model tests for software-UINTR atomicity.
+- the versioned notification ABI, LAPIC IPI entry, atomic claim/return, and
+  TSC latency probe are implemented; CPL3 frame synthesis and fast gate remain;
+- unit/model tests for software-UINTR atomicity are implemented.
 
 ## M2: address spaces and fault delegation
 

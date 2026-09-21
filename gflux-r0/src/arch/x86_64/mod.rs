@@ -9,6 +9,7 @@ mod smp;
 
 const IDT_ENTRIES: usize = 256;
 const PAGE_FAULT_VECTOR: usize = 14;
+const SPURIOUS_VECTOR: usize = 0xff;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
@@ -56,15 +57,27 @@ static mut IDT: [IdtEntry; IDT_ENTRIES] = [IdtEntry::MISSING; IDT_ENTRIES];
 
 unsafe extern "C" {
     fn gflux_page_fault_entry();
+    fn gflux_notify_vector_entry();
+    fn gflux_spurious_vector_entry();
 }
 
 pub fn init_idt() {
     unsafe {
         IDT[PAGE_FAULT_VECTOR] = IdtEntry::interrupt(gflux_page_fault_entry as *const () as usize);
-        let pointer = DescriptorTablePointer {
-            limit: (size_of::<[IdtEntry; IDT_ENTRIES]>() - 1) as u16,
-            base: core::ptr::addr_of!(IDT) as u64,
-        };
+        IDT[usize::from(smp::NOTIFY_VECTOR)] =
+            IdtEntry::interrupt(gflux_notify_vector_entry as *const () as usize);
+        IDT[SPURIOUS_VECTOR] =
+            IdtEntry::interrupt(gflux_spurious_vector_entry as *const () as usize);
+    }
+    load_idt();
+}
+
+pub fn load_idt() {
+    let pointer = DescriptorTablePointer {
+        limit: (size_of::<[IdtEntry; IDT_ENTRIES]>() - 1) as u16,
+        base: core::ptr::addr_of!(IDT) as u64,
+    };
+    unsafe {
         asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags));
     }
 }
@@ -90,6 +103,29 @@ pub fn cpu_features() -> CpuFeatures {
 
 pub fn bring_up_aps() -> (u8, u8) {
     smp::bring_up_aps()
+}
+
+pub fn ipi_self_test(online: u8, bsp_id: u8) {
+    smp::ipi_self_test(online, bsp_id);
+}
+
+pub fn benchmark_ipi(online: u8, bsp_id: u8) {
+    smp::benchmark_ipi(online, bsp_id);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
+    match vector as u8 {
+        smp::NOTIFY_VECTOR => smp::handle_notify_interrupt(),
+        0xff => {}
+        _ => halt(),
+    }
+}
+
+pub fn idle() -> ! {
+    loop {
+        unsafe { asm!("sti; hlt", options(nomem, nostack)) };
+    }
 }
 
 pub fn halt() -> ! {

@@ -6,6 +6,7 @@ const APIC_ENABLE: u64 = 1 << 11;
 const APIC_BASE_MASK: u64 = 0xffff_f000;
 
 const REG_ID: usize = 0x020;
+const REG_EOI: usize = 0x0b0;
 const REG_SPURIOUS: usize = 0x0f0;
 const REG_ESR: usize = 0x280;
 const REG_ICR_LOW: usize = 0x300;
@@ -64,8 +65,22 @@ impl LocalApic {
         apic
     }
 
+    pub fn current() -> Self {
+        Self {
+            base: (rdmsr(IA32_APIC_BASE) & APIC_BASE_MASK) as usize,
+        }
+    }
+
     pub fn id(&self) -> u8 {
         (self.read(REG_ID) >> 24) as u8
+    }
+
+    pub fn eoi(&self) {
+        self.write(REG_EOI, 0);
+    }
+
+    pub fn send_ipi(&self, destination: u8, vector: u8) {
+        self.send_icr(destination, u32::from(vector));
     }
 
     pub fn start_ap(&self, destination: u8, vector: u8) {

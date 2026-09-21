@@ -49,3 +49,14 @@ without a VM exit; AMD can provide the analogous behavior through AVIC. The
 shared software-UINTR protocol begins after that architectural guest interrupt
 has entered r0, so no Intel PID address or KVM-private interface appears in the
 r0/r3 ABI.
+
+## Executable bring-up test
+
+The current r0 assigns vector `0xf1` to the notification path. Each AP enables
+its own `SoftUintr`, enters `sti; hlt`, and receives a fixed LAPIC IPI from the
+BSP. Interrupt entry saves all general-purpose registers, posts vector bit 0,
+claims it through the state machine, completes the synthetic handler state, and
+only then publishes an acknowledgement. The BSP runs a correctness probe and a
+64-sample TSC latency probe. This validates architectural delivery plus the
+software rendezvous; construction of the CPL3 return frame remains the next
+step.

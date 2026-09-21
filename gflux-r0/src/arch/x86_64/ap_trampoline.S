@@ -36,7 +36,7 @@ ap_trampoline_start:
 
 .code32
 ap_protected:
-    movw $0x10, %ax
+    movw $0x20, %ax
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
@@ -59,7 +59,7 @@ ap_protected:
 
 .code64
 ap_long:
-    movw $0x20, %ax
+    movw $0x10, %ax
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
@@ -82,20 +82,20 @@ ap_long:
 .align 8
 ap_gdt:
     .quad 0x0000000000000000
-    .quad 0x00cf9a000000ffff
-    .quad 0x00cf92000000ffff
     .quad 0x00af9a000000ffff
     .quad 0x00af92000000ffff
+    .quad 0x00cf9a000000ffff
+    .quad 0x00cf92000000ffff
 ap_gdt_end:
 ap_gdt_ptr:
     .word ap_gdt_end - ap_gdt - 1
     .long AP_GDT_PA
 ap_pm_jump:
     .long AP_PROTECTED_PA
-    .word 0x08
+    .word 0x18
 ap_lm_jump:
     .long AP_LONG_PA
-    .word 0x18
+    .word 0x08
 
 .align 8
 ap_boot_cr3:
@@ -111,4 +111,3 @@ ap_trampoline_end:
 .size ap_trampoline_start, . - ap_trampoline_start
 
 .section .note.GNU-stack,"",@progbits
-

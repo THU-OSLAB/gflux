@@ -27,8 +27,10 @@ Milestone M0 establishes a clean repository and a measurable boot baseline.
 GRUB loads `gflux-r0` as a Multiboot ELF; r0 enters long mode, initializes a
 COM1 serial console, page tables, IDT, and local APIC, then starts each requested
 vCPU through a low-memory INIT-SIPI trampoline. Every AP gets a private stack
-and enters a pinned idle state; there is deliberately no scheduler. ArceOS is a
-design reference, not a framework dependency.
+and enters a pinned interruptible idle state; there is deliberately no
+scheduler. A real LAPIC IPI is routed through the software-UINTR state machine
+and measured with an in-guest TSC probe on every multicore smoke run. ArceOS is
+a design reference, not a framework dependency.
 
 On `oslab-ar200ca-225h`:
 
