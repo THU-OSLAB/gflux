@@ -6,6 +6,7 @@ use core::ptr::{copy_nonoverlapping, read_unaligned, read_volatile, write_bytes,
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, compiler_fence};
 use gflux_r0::abi::LinuxBootInfo;
 use gflux_r0::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START, PF_EXECUTE, PF_WRITE};
+use gflux_r0::layout::{kernel_physical, physical_pointer};
 use gflux_r0::linux_mm::PGD_SHIFT;
 
 const PAGE_SIZE: u64 = 4096;
@@ -16,6 +17,7 @@ const TABLE_END: u64 = 42 * 1024 * 1024;
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
+const CACHE_DISABLE: u64 = 1 << 4;
 const ACCESSED: u64 = 1 << 5;
 const DIRTY: u64 = 1 << 6;
 const HUGE: u64 = 1 << 7;
@@ -63,6 +65,61 @@ unsafe extern "C" {
     static mut pml4_table: u64;
 }
 
+/// All APs have left the low trampoline and installed high-half GDTs. Removing
+/// this alias makes accidental physical-as-virtual r0 accesses fail visibly,
+/// and frees the zero-page/runtime-header window for future process mappings.
+pub fn retire_boot_identity() {
+    let mut gdt = super::DescriptorTablePointer { limit: 0, base: 0 };
+    let mut idt = super::DescriptorTablePointer { limit: 0, base: 0 };
+    unsafe {
+        core::arch::asm!("sgdt [{}]", "sidt [{}]", in(reg) &mut gdt, in(reg) &mut idt,
+            options(nostack, preserves_flags));
+    }
+    assert!(gdt.base >= gflux_r0::layout::KERNEL_BASE && idt.base >= gflux_r0::layout::KERNEL_BASE);
+    verify_supervisor_mapping(gflux_r0::layout::KERNEL_BASE, false, false);
+    verify_supervisor_mapping(gflux_r0::layout::DIRECT_BASE, true, false);
+    verify_supervisor_mapping(
+        gflux_r0::layout::DIRECT_BASE + gflux_r0::linux_mm::MMIO_START,
+        true,
+        true,
+    );
+    unsafe { write_volatile(core::ptr::addr_of_mut!(pd_table), 0) };
+    super::smp::synchronize_loader_mappings();
+    let ip: u64;
+    let sp: u64;
+    unsafe {
+        core::arch::asm!(
+            "lea {}, [rip + 2f]", "2:", "mov {}, rsp",
+            out(reg) ip, out(reg) sp, options(nomem, nostack, preserves_flags),
+        );
+    }
+    assert!(ip >= gflux_r0::layout::KERNEL_BASE && sp >= gflux_r0::layout::KERNEL_BASE);
+    assert_eq!(unsafe { read_volatile(core::ptr::addr_of!(pd_table)) }, 0);
+    assert_eq!(super::tlb::current_root(), kernel_root());
+    crate::println!(
+        "[gflux-r0] high-half ready: ip={:#x} sp={:#x} cr3={:#x} low_boot_unmapped=true",
+        ip,
+        sp,
+        kernel_root(),
+    );
+}
+
+fn verify_supervisor_mapping(address: u64, nx: bool, uncached: bool) {
+    let mut table = kernel_root();
+    for shift in [39, 30, 21] {
+        let entry = unsafe {
+            read_volatile(physical_pointer::<u64>(table).add(((address >> shift) & 511) as usize))
+        };
+        assert!(entry & PRESENT != 0 && entry & USER == 0);
+        if shift == 21 {
+            assert!(entry & HUGE != 0);
+            assert_eq!(entry & NX != 0, nx);
+            assert_eq!(entry & CACHE_DISABLE != 0, uncached);
+        }
+        table = entry & ADDRESS_MASK;
+    }
+}
+
 struct IdentityMapper {
     next_table: u64,
 }
@@ -89,15 +146,17 @@ impl IdentityMapper {
                 } else {
                     0
                 };
-                unsafe { write_volatile((table as *mut u64).add(index as usize), entry) };
+                unsafe {
+                    write_volatile(physical_pointer::<u64>(table).add(index as usize), entry)
+                };
             }
             unsafe { write_volatile(directory, table | PRESENT | WRITABLE | USER) };
             table
         };
         let slot = ((address % HUGE_SIZE) / PAGE_SIZE) as usize;
-        unsafe { write_volatile((table as *mut u64).add(slot), address | flags) };
+        unsafe { write_volatile(physical_pointer::<u64>(table).add(slot), address | flags) };
         assert_eq!(
-            unsafe { read_volatile((table as *const u64).add(slot)) },
+            unsafe { read_volatile(physical_pointer::<u64>(table).add(slot)) },
             address | flags
         );
     }
@@ -115,7 +174,8 @@ impl IdentityMapper {
 /// Every module and ELF destination is bounded before being dereferenced.
 pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
     assert!((info_address as usize) < 0x100000 - size_of::<MultibootPrefix>());
-    let info = unsafe { read_unaligned(info_address as *const MultibootPrefix) };
+    let info =
+        unsafe { read_unaligned(physical_pointer::<MultibootPrefix>(u64::from(info_address))) };
     if info.flags & MULTIBOOT_MODULES == 0 || info.module_count == 0 {
         return None;
     }
@@ -128,7 +188,7 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
         "insufficient low RAM for Linux image arena"
     );
     assert!((info.modules as usize) < 0x100000 - size_of::<Module>());
-    let module = unsafe { read_unaligned(info.modules as *const Module) };
+    let module = unsafe { read_unaligned(physical_pointer::<Module>(u64::from(info.modules))) };
     let start = u64::from(module.start);
     let end = u64::from(module.end);
     assert!(
@@ -144,12 +204,14 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
     // Every AP must acknowledge the revocation before destination bytes change.
     unsafe { mapper.map_range(MODULE_MIN, TABLE_START, PRESENT | NX) };
     super::smp::synchronize_loader_mappings();
-    let source = unsafe { core::slice::from_raw_parts(start as *const u8, (end - start) as usize) };
+    let source = unsafe {
+        core::slice::from_raw_parts(physical_pointer::<u8>(start), (end - start) as usize)
+    };
     let image = ElfImage::parse(source, LINUX_IMAGE_START, LINUX_IMAGE_END)
         .expect("invalid Linux guest ELF");
     let mut segments = 0;
     for segment in image.segments() {
-        let destination = segment.physical_address as *mut u8;
+        let destination = physical_pointer::<u8>(segment.physical_address);
         let data = image.segment_bytes(&segment);
         unsafe {
             let footprint = (segment.memory_size + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
@@ -210,7 +272,11 @@ pub unsafe fn prepare_runtime() -> u64 {
     };
     assert!(mapper.next_table >= TABLE_START);
     unsafe {
-        write_bytes(POOL_START as *mut u8, 0, (POOL_END - POOL_START) as usize);
+        write_bytes(
+            physical_pointer::<u8>(POOL_START),
+            0,
+            (POOL_END - POOL_START) as usize,
+        );
         mapper.map_range(POOL_START, POOL_END, PRESENT | WRITABLE | USER | NX);
         // Every process root borrows these PDPTs. Allocate the top-level
         // vmalloc entries before cloning any root so later kernel mappings
@@ -219,7 +285,11 @@ pub unsafe fn prepare_runtime() -> u64 {
             let slot = core::ptr::addr_of_mut!(pml4_table).add(index as usize);
             if read_volatile(slot) & PRESENT == 0 {
                 assert!(mapper.next_table + PAGE_SIZE <= TABLE_END);
-                write_bytes(mapper.next_table as *mut u8, 0, PAGE_SIZE as usize);
+                write_bytes(
+                    physical_pointer::<u8>(mapper.next_table),
+                    0,
+                    PAGE_SIZE as usize,
+                );
                 write_volatile(slot, mapper.next_table | PRESENT | WRITABLE | USER);
                 mapper.next_table += PAGE_SIZE;
             }
@@ -247,7 +317,7 @@ pub fn runtime_tsc_hz() -> u64 {
 }
 
 pub fn kernel_root() -> u64 {
-    core::ptr::addr_of!(pml4_table) as u64
+    kernel_physical(core::ptr::addr_of!(pml4_table) as u64)
 }
 
 /// The bootstrap's image and leased memory pool are identity mapped. Validate
@@ -283,12 +353,12 @@ fn user_leaf(address: u64) -> Option<u64> {
 }
 
 fn user_translation(address: u64) -> Option<(u64, u64)> {
-    let mut table = core::ptr::addr_of!(pml4_table) as u64;
+    let mut table = kernel_root();
     let mut writable = true;
     let mut nx = false;
     for shift in [39, 30, 21, 12] {
         let entry = unsafe {
-            read_volatile((table as *const u64).add(((address >> shift) & 511) as usize))
+            read_volatile(physical_pointer::<u64>(table).add(((address >> shift) & 511) as usize))
         };
         if entry & (PRESENT | USER) != PRESENT | USER {
             return None;
@@ -340,7 +410,8 @@ pub fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
             return false;
         }
         for index in 0..count {
-            output[done + index] = unsafe { read_volatile((physical + index as u64) as *const u8) };
+            output[done + index] =
+                unsafe { read_volatile(physical_pointer::<u8>(physical + index as u64)) };
         }
         done += count;
     }
@@ -367,7 +438,12 @@ pub fn copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
             return false;
         }
         for index in 0..count {
-            unsafe { write_volatile((physical + index as u64) as *mut u8, input[done + index]) };
+            unsafe {
+                write_volatile(
+                    physical_pointer::<u8>(physical + index as u64),
+                    input[done + index],
+                )
+            };
         }
         done += count;
     }
@@ -435,12 +511,13 @@ pub fn map_kernel_pages(address: u64, physical: u64, pages: u64, prot: u64) -> i
             }
             continue;
         }
-        let mut table = core::ptr::addr_of_mut!(pml4_table) as u64;
+        let mut table = kernel_root();
         for shift in [39, 30, 21] {
-            let slot = unsafe { (table as *mut u64).add(((va >> shift) & 511) as usize) };
+            let slot =
+                unsafe { physical_pointer::<u64>(table).add(((va >> shift) & 511) as usize) };
             let mut entry = unsafe { read_volatile(slot) };
             if entry & PRESENT == 0 {
-                unsafe { write_bytes(next as *mut u8, 0, PAGE_SIZE as usize) };
+                unsafe { write_bytes(physical_pointer::<u8>(next), 0, PAGE_SIZE as usize) };
                 compiler_fence(Ordering::Release);
                 entry = next | PRESENT | WRITABLE | USER;
                 unsafe { write_volatile(slot, entry) };
@@ -457,13 +534,14 @@ pub fn map_kernel_pages(address: u64, physical: u64, pages: u64, prot: u64) -> i
             break;
         }
         unsafe {
-            let old = read_volatile((table as *const u64).add(((va >> 12) & 511) as usize));
+            let old =
+                read_volatile(physical_pointer::<u64>(table).add(((va >> 12) & 511) as usize));
             if old & PRESENT != 0 && old & !(ACCESSED | DIRTY) != expected {
                 result = -17;
                 break;
             }
             write_volatile(
-                (table as *mut u64).add(((va >> 12) & 511) as usize),
+                physical_pointer::<u64>(table).add(((va >> 12) & 511) as usize),
                 expected,
             );
             core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
@@ -494,11 +572,12 @@ pub fn unmap_kernel_pages(address: u64, pages: u64) -> i64 {
     }
     for index in 0..pages {
         let va = address + index * PAGE_SIZE;
-        let mut table = core::ptr::addr_of_mut!(pml4_table) as u64;
+        let mut table = kernel_root();
         let mut exists = true;
         for shift in [39, 30, 21] {
-            let entry =
-                unsafe { read_volatile((table as *const u64).add(((va >> shift) & 511) as usize)) };
+            let entry = unsafe {
+                read_volatile(physical_pointer::<u64>(table).add(((va >> shift) & 511) as usize))
+            };
             if entry & PRESENT == 0 {
                 exists = false;
                 break;
@@ -507,7 +586,12 @@ pub fn unmap_kernel_pages(address: u64, pages: u64) -> i64 {
             table = entry & ADDRESS_MASK;
         }
         if exists {
-            unsafe { write_volatile((table as *mut u64).add(((va >> 12) & 511) as usize), 0) };
+            unsafe {
+                write_volatile(
+                    physical_pointer::<u64>(table).add(((va >> 12) & 511) as usize),
+                    0,
+                )
+            };
         }
     }
     MAPPING_LOCK.store(false, Ordering::Release);

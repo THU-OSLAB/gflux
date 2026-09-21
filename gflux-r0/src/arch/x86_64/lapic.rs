@@ -41,7 +41,7 @@ impl LocalApic {
         unsafe { msr::write(msr::IA32_APIC_BASE, apic_base) };
 
         let apic = Self {
-            base: (apic_base & APIC_BASE_MASK) as usize,
+            base: gflux_r0::layout::direct_address(apic_base & APIC_BASE_MASK) as usize,
         };
         apic.write(
             REG_SPURIOUS,
@@ -52,7 +52,9 @@ impl LocalApic {
 
     pub fn current() -> Self {
         Self {
-            base: (unsafe { msr::read(msr::IA32_APIC_BASE) } & APIC_BASE_MASK) as usize,
+            base: gflux_r0::layout::direct_address(
+                unsafe { msr::read(msr::IA32_APIC_BASE) } & APIC_BASE_MASK,
+            ) as usize,
         }
     }
 

@@ -11,6 +11,7 @@ use core::ptr::{copy_nonoverlapping, read_volatile, write_bytes, write_volatile}
 use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 
 use gflux_r0::address_space::{AddressSpaceHandle, AddressSpaceTable};
+use gflux_r0::layout::physical_pointer;
 use gflux_r0::linux_mm::{self, *};
 use gflux_r0::mpk::{GFLUX_DATA_PKEY, pte_with_key};
 
@@ -61,7 +62,7 @@ impl State {
             }
             *word |= 1_u64 << bit;
             let frame = TABLE_START + index as u64 * PAGE_SIZE;
-            unsafe { write_bytes(frame as *mut u8, 0, PAGE_SIZE as usize) };
+            unsafe { write_bytes(physical_pointer::<u8>(frame), 0, PAGE_SIZE as usize) };
             return Ok(frame);
         }
         Err(ENOMEM)
@@ -96,22 +97,47 @@ impl State {
                 return Err(error);
             }
         };
-        // Infrastructure PML4 entries are shared. The low PDPT is private:
-        // its first GiB and MMIO entry are borrowed, but applications can use
-        // its other entries without exposing mappings in another mm.
+        let low_pd = match self.allocate_table() {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.free_table(low_pdpt);
+                self.free_table(root);
+                return Err(error);
+            }
+        };
+        // Infrastructure PML4 entries are shared. Both low directories are
+        // private so zero-page and 1-MiB runtime mappings cannot alter the
+        // template or another mm. The retired boot entry must remain absent.
         unsafe {
             copy_nonoverlapping(
-                super::image::kernel_root() as *const u64,
-                root as *mut u64,
+                physical_pointer::<u64>(super::image::kernel_root()),
+                physical_pointer::<u64>(root),
                 ENTRIES,
             );
             let template_low = read_entry(root, 0) & HW_ADDRESS_MASK;
-            copy_nonoverlapping(template_low as *const u64, low_pdpt as *mut u64, ENTRIES);
+            copy_nonoverlapping(
+                physical_pointer::<u64>(template_low),
+                physical_pointer::<u64>(low_pdpt),
+                ENTRIES,
+            );
             write_entry(root, 0, low_pdpt | HW_TABLE_FLAGS);
+            let template_pd = read_entry(low_pdpt, 0) & HW_ADDRESS_MASK;
+            copy_nonoverlapping(
+                physical_pointer::<u64>(template_pd),
+                physical_pointer::<u64>(low_pd),
+                ENTRIES,
+            );
+            assert_eq!(
+                read_entry(low_pd, 0),
+                0,
+                "low bootstrap alias is still live"
+            );
+            write_entry(low_pdpt, 0, low_pd | HW_TABLE_FLAGS);
         }
         let handle = match self.spaces.create(owner, root) {
             Ok(handle) => handle,
             Err(_) => {
+                self.free_table(low_pd);
                 self.free_table(low_pdpt);
                 self.free_table(root);
                 return Err(ENOMEM);
@@ -160,10 +186,11 @@ impl State {
     /// For all other entries this module alone can publish child-table frames.
     fn borrowed(shift: u32, prefix: u64, index: usize) -> bool {
         (shift == PGD_SHIFT
-            && ((VMALLOC_START >> PGD_SHIFT)..(VMALLOC_END >> PGD_SHIFT)).contains(&(index as u64)))
-            || (shift == PUD_SHIFT
-                && prefix == 0
-                && (index == 0 || index == (MMIO_START >> PUD_SHIFT) as usize))
+            && (index >= ENTRIES / 2
+                || ((VMALLOC_START >> PGD_SHIFT)..(VMALLOC_END >> PGD_SHIFT))
+                    .contains(&(index as u64))))
+            || (shift == PUD_SHIFT && prefix == 0 && index == (MMIO_START >> PUD_SHIFT) as usize)
+            || (shift == PMD_SHIFT && prefix == 0 && index != 0)
     }
 
     fn free_tree(&mut self, table: u64, shift: u32, prefix: u64) {
@@ -211,7 +238,7 @@ impl State {
             assert!((TABLE_START..TABLE_END).contains(&table));
         }
         Ok(Some(unsafe {
-            (table as *mut u64).add(((address >> PAGE_SHIFT) & INDEX_MASK) as usize)
+            physical_pointer::<u64>(table).add(((address >> PAGE_SHIFT) & INDEX_MASK) as usize)
         }))
     }
 
@@ -257,7 +284,7 @@ impl State {
                 MEMORY,
                 software_root,
                 address + index as u64 * PAGE_SIZE,
-                |slot| Some(unsafe { read_volatile(slot as *const u64) }),
+                |slot| Some(unsafe { read_volatile(physical_pointer::<u64>(slot)) }),
             )
             .map_err(|_| EPERM)?;
             if *leaf != 0 {
@@ -343,10 +370,10 @@ impl State {
 }
 
 unsafe fn read_entry(table: u64, index: usize) -> u64 {
-    unsafe { read_volatile((table as *const u64).add(index)) }
+    unsafe { read_volatile(physical_pointer::<u64>(table).add(index)) }
 }
 unsafe fn write_entry(table: u64, index: usize, entry: u64) {
-    unsafe { write_volatile((table as *mut u64).add(index), entry) };
+    unsafe { write_volatile(physical_pointer::<u64>(table).add(index), entry) };
 }
 
 struct LockedState {
@@ -437,6 +464,7 @@ pub fn self_test(vcpu: u8) {
     const TEST_PAGES: u64 = 10;
     const ADDRESS: u64 = IDENTITY_END;
     const HIGH_ADDRESS: u64 = VMALLOC_END + PMD_SIZE;
+    const RUNTIME_ADDRESS: u64 = 0x100000;
     let mut state = Guard::lock();
     let mut handles = [0; 2];
     for (index, handle) in handles.iter_mut().enumerate() {
@@ -471,7 +499,12 @@ pub fn self_test(vcpu: u8) {
                 (software + 3 * PAGE_SIZE) | table_flags,
             );
             write_entry(software + 3 * PAGE_SIZE, 0, frame | table_flags);
-            write_volatile(frame as *mut u64, index as u64 + 100);
+            write_entry(
+                software + 3 * PAGE_SIZE,
+                (RUNTIME_ADDRESS >> PAGE_SHIFT) as usize,
+                frame | table_flags,
+            );
+            write_volatile(physical_pointer::<u64>(frame), index as u64 + 100);
         }
         *handle = state.create(OWNER, software).expect("construct mm");
         assert_eq!(state.authorize(OTHER_OWNER, *handle), Err(EPERM));
@@ -481,6 +514,12 @@ pub fn self_test(vcpu: u8) {
         state
             .sync(OWNER, vcpu, *handle, HIGH_ADDRESS, 1)
             .expect("project high Linux PTE");
+        state
+            .sync(OWNER, vcpu, *handle, 0, 1)
+            .expect("project zero-page PTE");
+        state
+            .sync(OWNER, vcpu, *handle, RUNTIME_ADDRESS, 1)
+            .expect("project runtime-header PTE");
         assert_eq!(
             state
                 .spaces
@@ -498,6 +537,7 @@ pub fn self_test(vcpu: u8) {
         0
     );
     let mut values = [100_u64, 101];
+    let boot_header = unsafe { read_volatile(physical_pointer::<u64>(RUNTIME_ADDRESS)) };
     for index in [0, 1, 0] {
         state
             .switch(OWNER, vcpu, handles[index])
@@ -512,26 +552,41 @@ pub fn self_test(vcpu: u8) {
             unsafe { read_volatile(HIGH_ADDRESS as *const u64) },
             values[index]
         );
+        assert_eq!(
+            unsafe { read_volatile(RUNTIME_ADDRESS as *const u64) },
+            values[index]
+        );
+        // Address zero is a legal hardware mapping, but never a Rust pointer.
+        let zero_value: u64;
+        unsafe {
+            core::arch::asm!("mov {}, [{}]", out(reg) zero_value, in(reg) 0_u64,
+            options(nostack, preserves_flags, readonly))
+        };
+        assert_eq!(zero_value, values[index]);
+        assert_eq!(
+            unsafe { read_volatile(physical_pointer::<u64>(RUNTIME_ADDRESS)) },
+            boot_header
+        );
     }
     // A rejected two-page update must not publish its first otherwise-valid
     // substitution. The second candidate tries to expose an r0 table frame.
     let first_pte = MEMORY.start + 3 * PAGE_SIZE;
-    let saved = unsafe { read_volatile(first_pte as *const u64) };
+    let saved = unsafe { read_volatile(physical_pointer::<u64>(first_pte)) };
     unsafe {
         write_volatile(
-            first_pte as *mut u64,
+            physical_pointer::<u64>(first_pte),
             (MEMORY.start + 9 * PAGE_SIZE) | (saved & !PAGE_MASK),
         );
         write_volatile(
-            (first_pte as *mut u64).add(1),
+            physical_pointer::<u64>(first_pte).add(1),
             TABLE_START | SW_PRESENT | SW_READ,
         );
     }
     assert_eq!(state.sync(OWNER, vcpu, handles[0], ADDRESS, 2), Err(EPERM));
     assert_eq!(unsafe { read_volatile(ADDRESS as *const u64) }, values[0]);
     unsafe {
-        write_volatile(first_pte as *mut u64, saved);
-        write_volatile((first_pte as *mut u64).add(1), 0);
+        write_volatile(physical_pointer::<u64>(first_pte), saved);
+        write_volatile(physical_pointer::<u64>(first_pte).add(1), 0);
     }
     state
         .sync(OWNER, vcpu, handles[0], ADDRESS, 1)
@@ -561,12 +616,12 @@ pub fn self_test(vcpu: u8) {
     assert!(state.allocated.iter().all(|word| *word == 0));
     unsafe {
         write_bytes(
-            MEMORY.start as *mut u8,
+            physical_pointer::<u8>(MEMORY.start),
             0,
             (TEST_PAGES * PAGE_SIZE) as usize,
         )
     };
     crate::println!(
-        "[gflux-r0] Linux mm isolation passed: distinct_roots=true shared_pte_decode=true frames_reclaimed=true"
+        "[gflux-r0] Linux mm isolation passed: distinct_roots=true shared_pte_decode=true frames_reclaimed=true low_runtime_isolated=true"
     );
 }

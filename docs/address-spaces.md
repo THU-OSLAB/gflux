@@ -29,7 +29,10 @@ memory pools/templates for multiple live Linux instances are not wired yet.
 for 42–64 MiB. This remains a fixed bootstrap arena, not the final memory
 allocator. Common vmalloc PDPTs are created before cloning roots, so later
 kernel vmalloc mappings are visible in every mm. The low PDPT is private because
-applications and the initial identity/MMIO mappings occupy the same PML4 slot.
+applications and the remaining identity/MMIO mappings occupy the same PML4
+slot. Its first PD is also private: the retired r0 boot window below 2 MiB can
+hold separate zero-page/runtime mappings. Protected upper-half r0/direct-map
+entries are borrowed and excluded from clearing/freeing; see `virtual-layout.md`.
 Kernel threads switch to the template instead of retaining a hidden lazy-mm
 reference. `pgd_free` unregisters the software root before Linux recycles it.
 Switches currently use a flushing CR3 write with PCID 0; per-mm PCID caching
@@ -56,7 +59,7 @@ non-present-to-present mapping also needs no invalidation, provided earlier
 removals completed their flush. This follows Intel SDM Volume 3A §4.10.4.3;
 removal, replacement and permission changes retain synchronous invalidation.
 
-The bootstrap application window excludes the first GiB, 3–4 GiB MMIO window
+The bootstrap application window excludes 2 MiB–1 GiB, the 3–4 GiB MMIO window
 and 16–32 TiB vmalloc window. Ordinary low-linked executables therefore still
 need relocation of the infrastructure map; the test ELF is linked at 1 GiB.
 This layout restriction is not a claim of general Linux ELF compatibility.

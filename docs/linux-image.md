@@ -28,10 +28,13 @@ GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_EXPECT_R3_LOAD=1 \
   GFLUX_ACCEL=tcg GFLUX_CPUS=2 ./scripts/smoke-r0.sh
 ```
 
-r0 restores a supervisor-only identity view of the module after its existing
-fault/notification probes. It uses reserved page-table frames at 40–42 MiB,
+r0 revokes user access to the module window after its existing fault/notification
+probes and reads the module through its supervisor-only NX direct map. The old
+0–2 MiB bootstrap identity mapping has already been removed; r0 runs at a high
+VMA with physical CR3/PTE addresses (see `virtual-layout.md`). It uses reserved
+page-table frames at 40–42 MiB,
 loads segments into 64–128 MiB, clears BSS and page padding, and installs user
-page permissions from the validated load flags. The original r0 mapping stays
+page permissions from the validated load flags. The high r0 mapping stays
 supervisor-only. It verifies copied bytes, BSS and installed leaf entries.
 Before reusing image frames, it revokes the entire probe alias window and
 waits for TLB acknowledgements from every online AP, preventing stale writable

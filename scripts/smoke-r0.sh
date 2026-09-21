@@ -50,6 +50,7 @@ if (( cpus > 1 )); then
     grep -Fq '[gflux-r0] notification send gate passed:' "$log_file"
 fi
 grep -Fq '[gflux-r0] boot complete' "$log_file"
+grep -Fq 'low_boot_unmapped=true' "$log_file"
 if [[ ${GFLUX_EXPECT_R3_LOAD:-0} == 1 || ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 ||
       ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ||
       ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
@@ -60,6 +61,7 @@ if [[ ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 || ${GFLUX_EXPECT_R3_FAULT:-0} == 1 |
       ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
     grep -Fq '[gflux-r3] guest entry:' "$log_file"
     grep -Fq '[gflux-r0] Linux mm isolation passed:' "$log_file"
+    grep -Fq 'low_runtime_isolated=true' "$log_file"
     grep -Fq 'Linux version 6.6' "$log_file"
     grep -Fq '[gflux-r0] Linux timer delivery acknowledged:' "$log_file"
     grep -Fq 'Run /init as init process' "$log_file"

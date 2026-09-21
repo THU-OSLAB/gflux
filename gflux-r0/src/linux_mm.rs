@@ -15,8 +15,10 @@ pub const PMD_SIZE: u64 = 1 << PMD_SHIFT;
 pub const USER_END: u64 = 0x8000_0000_0000;
 pub const VMALLOC_START: u64 = 0x1000_0000_0000;
 pub const VMALLOC_END: u64 = 0x2000_0000_0000;
-// The initial platform still reserves its low identity map and xAPIC window.
-// Relocating that map is required for ELF files linked below 1 GiB.
+// The bootstrap alias below 2 MiB has been retired. The remaining low probe,
+// Linux-image/leased-memory identity mappings and xAPIC window stay reserved
+// until those CPL3 users are relocated as well.
+pub const LOW_USER_END: u64 = PMD_SIZE;
 pub const IDENTITY_END: u64 = 1 << PUD_SHIFT;
 pub const MMIO_START: u64 = 3 * IDENTITY_END;
 pub const MMIO_END: u64 = 4 * IDENTITY_END;
@@ -77,7 +79,7 @@ pub fn user_range_valid(address: u64, length: u64) -> bool {
     length != 0
         && address.is_multiple_of(PAGE_SIZE)
         && length.is_multiple_of(PAGE_SIZE)
-        && address >= IDENTITY_END
+        && (end <= LOW_USER_END || address >= IDENTITY_END)
         && end <= USER_END
         && !(address < MMIO_END && end > MMIO_START)
         && !(address < VMALLOC_END && end > VMALLOC_START)
@@ -226,10 +228,14 @@ mod tests {
 
     #[test]
     fn accepts_only_nonoverlapping_application_intervals() {
+        assert!(user_range_valid(0, PAGE_SIZE));
+        assert!(user_range_valid(0x100000, PAGE_SIZE));
+        assert!(user_range_valid(0, LOW_USER_END));
         assert!(user_range_valid(ADDRESS, PAGE_SIZE));
         assert!(user_range_valid(VMALLOC_END, PAGE_SIZE));
         for (address, length) in [
-            (0, PAGE_SIZE),
+            (LOW_USER_END, PAGE_SIZE),
+            (LOW_USER_END - PAGE_SIZE, 2 * PAGE_SIZE),
             (ADDRESS - PAGE_SIZE, 2 * PAGE_SIZE),
             (MMIO_START - PAGE_SIZE, 2 * PAGE_SIZE),
             (VMALLOC_START - PAGE_SIZE, 2 * PAGE_SIZE),

@@ -477,6 +477,9 @@ pub fn bring_up_aps() -> (u8, u8) {
     super::percpu::init_percpu_reg(usize::from(bsp_id));
     super::user_gs::initialize();
     assert_eq!(local_state().id(), usize::from(bsp_id));
+    // Replace the temporary low bootstrap GDT before retiring its identity
+    // mapping. APs install the same high-half GDT/TSS layout on arrival.
+    unsafe { super::gdt::init_cpu(usize::from(bsp_id), stack_top(bsp_id)) };
     crate::println!(
         "[gflux-r0] percpu ready: register=gsbase stride={} cpus={}",
         super::percpu::area_stride(),
@@ -1173,7 +1176,9 @@ fn validate_and_revoke_lent_pt(id: usize, fault_address: u64) -> bool {
 }
 
 fn lend_page_table(id: usize) {
-    let page = unsafe { core::ptr::addr_of!(delegated_pt_pages).add(id * PAGE_SIZE) as u64 };
+    let page = gflux_r0::layout::kernel_physical(unsafe {
+        core::ptr::addr_of!(delegated_pt_pages).add(id * PAGE_SIZE) as u64
+    });
     let alias_entry = unsafe {
         core::ptr::addr_of!(shared_pt_alias_table)
             .add(id)
@@ -2051,17 +2056,33 @@ unsafe fn install_trampoline() {
     let end = core::ptr::addr_of!(ap_trampoline_end);
     let length = end as usize - source as usize;
     assert!(length <= PAGE_SIZE);
-    unsafe { copy_nonoverlapping(source, AP_TRAMPOLINE_PA as *mut u8, length) };
+    unsafe {
+        copy_nonoverlapping(
+            source,
+            gflux_r0::layout::physical_pointer(AP_TRAMPOLINE_PA as u64),
+            length,
+        )
+    };
 }
 
 unsafe fn patch_u64(symbol: *const u8, value: u64) {
     let offset = symbol as usize - core::ptr::addr_of!(ap_trampoline_start) as usize;
-    unsafe { write_volatile((AP_TRAMPOLINE_PA + offset) as *mut u64, value) };
+    unsafe {
+        write_volatile(
+            gflux_r0::layout::physical_pointer((AP_TRAMPOLINE_PA + offset) as u64),
+            value,
+        )
+    };
 }
 
 unsafe fn patch_u32(symbol: *const u8, value: u32) {
     let offset = symbol as usize - core::ptr::addr_of!(ap_trampoline_start) as usize;
-    unsafe { write_volatile((AP_TRAMPOLINE_PA + offset) as *mut u32, value) };
+    unsafe {
+        write_volatile(
+            gflux_r0::layout::physical_pointer((AP_TRAMPOLINE_PA + offset) as u64),
+            value,
+        )
+    };
 }
 
 unsafe fn stack_top(apic_id: u8) -> u64 {

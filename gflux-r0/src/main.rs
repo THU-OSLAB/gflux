@@ -71,6 +71,7 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
         "[gflux-r0] sidecar mailbox ready: workers={:#x}",
         ready_mask
     );
+    arch::x86_64::retire_boot_identity();
     let linux_entry = arch::x86_64::load_linux_image(boot_info);
     let timer_ticks = arch::x86_64::initialize_sidecar();
     println!(

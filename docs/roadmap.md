@@ -22,6 +22,10 @@
 
 ## M2: address spaces and fault delegation
 
+- r0 code/stacks/descriptors now use a high-half alias and physical accesses
+  use an NX supervisor direct map; the retired 0–2 MiB boot window admits
+  isolated per-mm runtime pages. Remaining low CPL3 mappings still need
+  relocation for general ELF layout compatibility;
 - real alternate-PML4 CR3 switching plus CPUID-gated PCID/INVPCID self-test is
   implemented; frame allocation and general four-level construction remain;
 - generation-tagged address-space create/clone/activate/deactivate/destroy,

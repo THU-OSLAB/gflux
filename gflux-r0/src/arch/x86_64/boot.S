@@ -37,6 +37,12 @@
 .set PDPT_MMIO_ENTRY_OFFSET,    (3 * 8)
 .set ENTRY_HIGH_DWORD_OFFSET,   4
 .set PAGE_TABLE_ENTRY_SIZE,      8
+.set KERNEL_BASE,               0xffffffffc0000000
+.set DIRECT_PML4_SLOT,          256
+.set KERNEL_PML4_SLOT,          511
+.set KERNEL_PDPT_SLOT,          511
+.set DIRECT_PD_COUNT,          4
+.set SUPERVISOR_TABLE_FLAGS,   (PTE_PRESENT | PTE_WRITABLE)
 .long MULTIBOOT_MAGIC
 .long MULTIBOOT_FLAGS
 .long MULTIBOOT_CHECKSUM
@@ -47,12 +53,12 @@
 .type _start, @function
 _start:
     cli
-    movl $boot_stack_top, %esp
-    movl %eax, boot_magic
-    movl %ebx, boot_info
+    movl $(boot_stack_top - KERNEL_BASE), %esp
+    movl %eax, boot_magic - KERNEL_BASE
+    movl %ebx, boot_info - KERNEL_BASE
 
     /* Identity-map the first GiB with 2 MiB pages. */
-    movl $pd_table, %edi
+    movl $(pd_table - KERNEL_BASE), %edi
     xorl %ecx, %ecx
 .Lfill_low_page_directory:
     cmpl $DELEGATED_PDE_FIRST, %ecx
@@ -86,13 +92,13 @@ _start:
      * Each AP owns one leaf PT for its delegated 2 MiB range. A second leaf PT
      * maps those pages into a temporary CPL3 alias window for direct updates.
      */
-    movl $shared_pt_alias_table, %eax
+    movl $(shared_pt_alias_table - KERNEL_BASE), %eax
     orl $TABLE_FLAGS, %eax
-    movl %eax, pd_table + SHARED_PT_ALIAS_PDE * PAGE_TABLE_ENTRY_SIZE
-    movl $0, pd_table + SHARED_PT_ALIAS_PDE * PAGE_TABLE_ENTRY_SIZE + ENTRY_HIGH_DWORD_OFFSET
+    movl %eax, pd_table - KERNEL_BASE + SHARED_PT_ALIAS_PDE * PAGE_TABLE_ENTRY_SIZE
+    movl $0, pd_table - KERNEL_BASE + SHARED_PT_ALIAS_PDE * PAGE_TABLE_ENTRY_SIZE + ENTRY_HIGH_DWORD_OFFSET
 
-    movl $(pd_table + DELEGATED_PDE_FIRST * PAGE_TABLE_ENTRY_SIZE), %edi
-    movl $delegated_pt_pages, %esi
+    movl $(pd_table - KERNEL_BASE + DELEGATED_PDE_FIRST * PAGE_TABLE_ENTRY_SIZE), %edi
+    movl $(delegated_pt_pages - KERNEL_BASE), %esi
     xorl %ecx, %ecx
 .Linstall_delegated_page_tables:
     movl %esi, %eax
@@ -105,8 +111,8 @@ _start:
     cmpl $DELEGATED_PT_COUNT, %ecx
     jne .Linstall_delegated_page_tables
 
-    movl $shared_pt_alias_table, %edi
-    movl $delegated_pt_pages, %esi
+    movl $(shared_pt_alias_table - KERNEL_BASE), %edi
+    movl $(delegated_pt_pages - KERNEL_BASE), %esi
     xorl %ecx, %ecx
 .Linstall_shared_pt_aliases:
     movl %esi, %eax
@@ -119,13 +125,13 @@ _start:
     cmpl $DELEGATED_PT_COUNT, %ecx
     jne .Linstall_shared_pt_aliases
 
-    movl $pd_table, %eax
+    movl $(pd_table - KERNEL_BASE), %eax
     orl $TABLE_FLAGS, %eax
-    movl %eax, pdpt_table
-    movl $0, pdpt_table + 4
+    movl %eax, pdpt_table - KERNEL_BASE
+    movl $0, pdpt_table - KERNEL_BASE + 4
 
     /* Map the MMIO window uncached; it contains xAPIC at 0xfee00000. */
-    movl $pd_high_table, %edi
+    movl $(pd_high_table - KERNEL_BASE), %edi
     xorl %ecx, %ecx
 .Lfill_mmio_page_directory:
     movl %ecx, %eax
@@ -138,17 +144,57 @@ _start:
     cmpl $PAGE_TABLE_ENTRIES, %ecx
     jne .Lfill_mmio_page_directory
 
-    movl $pd_high_table, %eax
+    movl $(pd_high_table - KERNEL_BASE), %eax
     orl $TABLE_FLAGS, %eax
-    movl %eax, pdpt_table + PDPT_MMIO_ENTRY_OFFSET
-    movl $0, pdpt_table + PDPT_MMIO_ENTRY_OFFSET + ENTRY_HIGH_DWORD_OFFSET
+    movl %eax, pdpt_table - KERNEL_BASE + PDPT_MMIO_ENTRY_OFFSET
+    movl $0, pdpt_table - KERNEL_BASE + PDPT_MMIO_ENTRY_OFFSET + ENTRY_HIGH_DWORD_OFFSET
 
-    movl $pdpt_table, %eax
+    movl $(pdpt_table - KERNEL_BASE), %eax
     orl $TABLE_FLAGS, %eax
-    movl %eax, pml4_table
-    movl $0, pml4_table + 4
+    movl %eax, pml4_table - KERNEL_BASE
+    movl $0, pml4_table - KERNEL_BASE + 4
 
-    movl $pml4_table, %eax
+    /* Independent supervisor-only NX direct map, including uncached MMIO.
+     * Neither application roots nor the delegated low probe PTs can alter it.
+     */
+    movl $(direct_pd_tables - KERNEL_BASE), %edi
+    xorl %ecx, %ecx
+.Lfill_supervisor_direct_map:
+    movl %ecx, %eax
+    shll $HUGE_PAGE_SHIFT, %eax
+    orl $HUGE_KERNEL_FLAGS, %eax
+    cmpl $(MMIO_GIB_BASE >> HUGE_PAGE_SHIFT), %ecx
+    jb .Lstore_direct_ram
+    orl $PTE_CACHE_DISABLE, %eax
+.Lstore_direct_ram:
+    movl %eax, (%edi, %ecx, PAGE_TABLE_ENTRY_SIZE)
+    movl $PTE_NO_EXECUTE_HIGH, ENTRY_HIGH_DWORD_OFFSET(%edi, %ecx, PAGE_TABLE_ENTRY_SIZE)
+    incl %ecx
+    cmpl $(DIRECT_PD_COUNT * PAGE_TABLE_ENTRIES), %ecx
+    jne .Lfill_supervisor_direct_map
+
+    movl $(direct_pdpt - KERNEL_BASE), %edi
+    movl $(direct_pd_tables - KERNEL_BASE + SUPERVISOR_TABLE_FLAGS), %eax
+    xorl %ecx, %ecx
+.Linstall_direct_directories:
+    movl %eax, (%edi, %ecx, PAGE_TABLE_ENTRY_SIZE)
+    addl $PAGE_SIZE, %eax
+    incl %ecx
+    cmpl $DIRECT_PD_COUNT, %ecx
+    jne .Linstall_direct_directories
+    movl $(direct_pdpt - KERNEL_BASE + SUPERVISOR_TABLE_FLAGS), %eax
+    movl %eax, pml4_table - KERNEL_BASE + DIRECT_PML4_SLOT * PAGE_TABLE_ENTRY_SIZE
+
+    /* The r0 image/stack/per-CPU area occupies the first physical 2 MiB.
+     * The separate executable high alias is not a user-accessible mapping.
+     */
+    movl $HUGE_KERNEL_FLAGS, kernel_pd - KERNEL_BASE
+    movl $(kernel_pd - KERNEL_BASE + SUPERVISOR_TABLE_FLAGS), %eax
+    movl %eax, kernel_pdpt - KERNEL_BASE + KERNEL_PDPT_SLOT * PAGE_TABLE_ENTRY_SIZE
+    movl $(kernel_pdpt - KERNEL_BASE + SUPERVISOR_TABLE_FLAGS), %eax
+    movl %eax, pml4_table - KERNEL_BASE + KERNEL_PML4_SLOT * PAGE_TABLE_ENTRY_SIZE
+
+    movl $(pml4_table - KERNEL_BASE), %eax
     movl %eax, %cr3
 
     movl %cr4, %eax
@@ -165,9 +211,14 @@ _start:
     movl %eax, %cr0
 
     lgdt gdt64_ptr
-    ljmp $KERNEL_CODE_SELECTOR, $long_mode_start
+    ljmp $KERNEL_CODE_SELECTOR, $long_mode_bridge
 
 .code64
+long_mode_bridge:
+    movabsq $long_mode_start, %rax
+    jmp *%rax
+
+.section .text, "ax"
 long_mode_start:
     movw $KERNEL_DATA_SELECTOR, %ax
     movw %ax, %ds
@@ -188,8 +239,7 @@ long_mode_start:
     hlt
     jmp .Lboot_halt
 
-.size _start, . - _start
-
+.section .boot, "ax"
 .align 8
 gdt64:
     .quad GDT_NULL
@@ -220,6 +270,14 @@ pdpt_table:
 pd_table:
     .skip PAGE_SIZE
 pd_high_table:
+    .skip PAGE_SIZE
+direct_pdpt:
+    .skip PAGE_SIZE
+direct_pd_tables:
+    .skip (DIRECT_PD_COUNT * PAGE_SIZE)
+kernel_pdpt:
+    .skip PAGE_SIZE
+kernel_pd:
     .skip PAGE_SIZE
 .global shared_pt_alias_table
 shared_pt_alias_table:

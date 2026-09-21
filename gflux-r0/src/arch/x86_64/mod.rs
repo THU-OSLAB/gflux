@@ -33,6 +33,10 @@ mod smp;
 mod tlb;
 mod user_gs;
 
+pub fn retire_boot_identity() {
+    image::retire_boot_identity();
+}
+
 const IDT_ENTRIES: usize = 256;
 const DIVIDE_ERROR_VECTOR: usize = 0;
 const DEBUG_VECTOR: usize = 1;

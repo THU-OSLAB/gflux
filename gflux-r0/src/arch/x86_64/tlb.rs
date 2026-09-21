@@ -48,7 +48,8 @@ pub fn capabilities() -> TlbCapabilities {
 pub fn self_test() -> TlbCapabilities {
     let caps = capabilities();
     let original_root = read_cr3() & CR3_ROOT_MASK;
-    let alternate_root = core::ptr::addr_of_mut!(alternate_pml4_table) as u64;
+    let alternate_root =
+        gflux_r0::layout::kernel_physical(core::ptr::addr_of_mut!(alternate_pml4_table) as u64);
 
     unsafe {
         copy_nonoverlapping(

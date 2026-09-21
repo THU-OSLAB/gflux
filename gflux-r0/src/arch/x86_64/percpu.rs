@@ -190,12 +190,13 @@ fn current_bias() -> usize {
 
 // A Rust pointer to a distinct static is assumed not to equal the linker
 // section-start symbol even when both have the same numeric VMA. Obtain the
-// symbol value as an immediate, matching ArceOS's percpu_symbol_vma helper.
+// symbol value through opaque assembly, matching ArceOS's percpu_symbol_vma
+// intent. RIP-relative LEA preserves a high-half VMA instead of truncating it.
 fn self_symbol_vma() -> usize {
     let address: usize;
     unsafe {
         asm!(
-            "mov {0:e}, offset {SELF}",
+            "lea {}, [rip + {SELF}]",
             out(reg) address,
             SELF = sym GFLUX_PERCPU_SELF,
             options(nostack, preserves_flags, readonly)
