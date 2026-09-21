@@ -14,3 +14,6 @@ subsystems but replaces host-specific glue with four narrow mechanisms:
 No DPDK, SPDK, hostfs, or general host syscall forwarding belongs in the first
 prototype.
 
+`include/asm/notify.h` is the first executable ring-3 contract. It implements
+the enable/disable half of software-UINTR using the same SC rendezvous as r0;
+`tests/notify_abi.c` stress-tests concurrent producer/enabler races.
