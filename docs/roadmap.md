@@ -16,6 +16,8 @@
   gate, and end-to-end TSC probe are implemented; versioned handler registration
   and the final Flux tail-frame layout remain;
 - unit/model tests for software-UINTR atomicity are implemented.
+- a permanently pinned BSP sidecar and verified periodic LAPIC tick are
+  implemented; core-allocation and gflux-r3 timer mailboxes remain.
 
 ## M2: address spaces and fault delegation
 

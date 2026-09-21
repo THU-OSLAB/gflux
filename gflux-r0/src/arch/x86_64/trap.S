@@ -2,6 +2,7 @@
 .code64
 
 .set STACK_ALIGNMENT,         16
+.set SIDECAR_TIMER_VECTOR,    0xf0
 .set NOTIFY_VECTOR,          0xf1
 .set NOTIFY_RETURN_VECTOR,   0xf2
 .set FAULT_RETURN_VECTOR,    0xf3
@@ -97,6 +98,7 @@ gflux_page_fault_entry:
 .size \name, . - \name
 .endm
 
+GFLUX_INTERRUPT_ENTRY gflux_sidecar_timer_entry, SIDECAR_TIMER_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_notify_vector_entry, NOTIFY_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_fast_return_entry, NOTIFY_RETURN_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_fault_return_entry, FAULT_RETURN_VECTOR

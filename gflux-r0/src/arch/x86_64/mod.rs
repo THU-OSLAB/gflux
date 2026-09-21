@@ -12,6 +12,7 @@ global_asm!(include_str!("user.S"), options(att_syntax));
 mod gdt;
 mod lapic;
 mod pkru;
+mod sidecar;
 mod smp;
 
 const IDT_ENTRIES: usize = 256;
@@ -80,6 +81,7 @@ static mut IDT: [IdtEntry; IDT_ENTRIES] = [IdtEntry::MISSING; IDT_ENTRIES];
 
 unsafe extern "C" {
     fn gflux_page_fault_entry();
+    fn gflux_sidecar_timer_entry();
     fn gflux_notify_vector_entry();
     fn gflux_fast_return_entry();
     fn gflux_fault_return_entry();
@@ -90,6 +92,8 @@ unsafe extern "C" {
 pub fn init_idt() {
     unsafe {
         IDT[PAGE_FAULT_VECTOR] = IdtEntry::interrupt(gflux_page_fault_entry as *const () as usize);
+        IDT[usize::from(sidecar::TIMER_VECTOR)] =
+            IdtEntry::interrupt(gflux_sidecar_timer_entry as *const () as usize);
         IDT[usize::from(NOTIFY_VECTOR)] =
             IdtEntry::interrupt(gflux_notify_vector_entry as *const () as usize);
         IDT[usize::from(NOTIFY_RETURN_VECTOR)] =
@@ -153,9 +157,18 @@ pub fn page_fault_self_test(online: u8, bsp_id: u8) {
     smp::page_fault_self_test(online, bsp_id);
 }
 
+pub fn initialize_sidecar() -> u64 {
+    sidecar::initialize()
+}
+
+pub fn run_sidecar() -> ! {
+    sidecar::run()
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
     match vector as u8 {
+        sidecar::TIMER_VECTOR => sidecar::handle_timer_interrupt(),
         NOTIFY_VECTOR => {
             smp::handle_notify_interrupt(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }

@@ -12,6 +12,9 @@ const REG_SPURIOUS: usize = 0x0f0;
 const REG_ESR: usize = 0x280;
 const REG_ICR_LOW: usize = 0x300;
 const REG_ICR_HIGH: usize = 0x310;
+const REG_LVT_TIMER: usize = 0x320;
+const REG_TIMER_INITIAL_COUNT: usize = 0x380;
+const REG_TIMER_DIVIDE: usize = 0x3e0;
 
 const ICR_DELIVERY_STATUS: u32 = 1 << 12;
 const ICR_LEVEL_ASSERT: u32 = 1 << 14;
@@ -21,6 +24,8 @@ const ICR_STARTUP: u32 = 0b110 << 8;
 const APIC_SOFTWARE_ENABLE: u32 = 1 << 8;
 const APIC_SPURIOUS_VECTOR: u32 = 0xff;
 const APIC_ID_SHIFT: u32 = 24;
+const LVT_TIMER_PERIODIC: u32 = 1 << 17;
+const TIMER_DIVIDE_BY_16: u32 = 0b0011;
 
 fn rdmsr(msr: u32) -> u64 {
     let low: u32;
@@ -88,6 +93,20 @@ impl LocalApic {
 
     pub fn send_ipi(&self, destination: u8, vector: u8) {
         self.send_icr(destination, u32::from(vector));
+    }
+
+    pub fn configure_periodic_timer(&self, vector: u8, initial_count: u32) {
+        self.configure_timer(vector, initial_count, LVT_TIMER_PERIODIC);
+    }
+
+    pub fn configure_one_shot_timer(&self, vector: u8, initial_count: u32) {
+        self.configure_timer(vector, initial_count, 0);
+    }
+
+    fn configure_timer(&self, vector: u8, initial_count: u32, mode: u32) {
+        self.write(REG_TIMER_DIVIDE, TIMER_DIVIDE_BY_16);
+        self.write(REG_LVT_TIMER, u32::from(vector) | mode);
+        self.write(REG_TIMER_INITIAL_COUNT, initial_count);
     }
 
     pub fn start_ap(&self, destination: u8, vector: u8) {
