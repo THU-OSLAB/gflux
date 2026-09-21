@@ -8,6 +8,6 @@
  * "<base>.<user>". Falls back to the numeric uid when the username cannot be
  * resolved.
  */
-char *flux_user_scoped_path_strdup(const char *base);
+char *gflux_user_scoped_path_strdup(const char *base);
 
 #endif /* _UTILS_PATH_H */

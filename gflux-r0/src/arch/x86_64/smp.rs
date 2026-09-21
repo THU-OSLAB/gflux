@@ -42,7 +42,7 @@ const IPI_BENCHMARK_SAMPLES: u64 = 64;
 const BENCHMARK_SOFT_VECTOR: u8 = 0;
 pub const TLB_SHOOTDOWN_VECTOR: u8 = 0xef;
 const PENDING_TEST_SOFT_VECTOR: u8 = 2;
-const FLUX_TIMER_SOFT_VECTOR: u64 = 1;
+const GFLUX_TIMER_SOFT_VECTOR: u64 = 1;
 const TLB_SELF_TEST_OWNER: u64 = 1;
 const CPUID_TOPOLOGY_LEAF: u32 = 0x0b;
 const CPUID_LEVEL_TYPE_SHIFT: u32 = 8;
@@ -1313,7 +1313,7 @@ pub fn notification_send_self_test(worker_mask: u64) {
             USER_CONTROLS[destination]
                 .notify_last_vector
                 .load(Ordering::Acquire),
-            FLUX_TIMER_SOFT_VECTOR
+            GFLUX_TIMER_SOFT_VECTOR
         );
     }
     crate::println!(

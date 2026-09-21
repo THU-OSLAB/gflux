@@ -36,7 +36,7 @@ struct fnet_cpu {
 
 struct fnet_backend_ops {
 	int (*start)(struct fnet_netdev *fnet,
-		     const struct flux_fnet_netdev *arg);
+		     const struct gflux_fnet_netdev *arg);
 	void (*deactivate)(struct fnet_netdev *fnet);
 	void (*quiesce)(struct fnet_netdev *fnet);
 	int (*stop)(struct fnet_netdev *fnet);
@@ -60,12 +60,12 @@ static inline void fnet_put_cpu(void)
 
 struct fnet_netdev {
 	int id;
-	struct flux_fnet_netdev arg;
+	struct gflux_fnet_netdev arg;
 	struct net_device *dev;
 	struct fnet_cpu *cpus[NR_CPUS];
 	struct fnet_mlx5 *mlx5;
 	bool quiesced;
-#ifdef CONFIG_FLUX_FAST_NET
+#ifdef CONFIG_GFLUX_FAST_NET
 	uint8_t fast_net_mac[ETH_ALEN];
 	uint32_t fast_net_ip;
 	uint32_t fast_net_netmask;

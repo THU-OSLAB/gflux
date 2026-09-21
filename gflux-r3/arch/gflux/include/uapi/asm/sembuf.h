@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
-#ifndef _ASM_FLUX_SEMBUF_H
-#define _ASM_FLUX_SEMBUF_H
+#ifndef _ASM_GFLUX_SEMBUF_H
+#define _ASM_GFLUX_SEMBUF_H
 
 #include <asm/ipcbuf.h>
 
 /*
- * Flux exposes the x86_64 userspace ABI, so SysV semaphore IPC structures
+ * gFlux exposes the x86_64 userspace ABI, so SysV semaphore IPC structures
  * must match x86_64 rather than asm-generic. x86_64 has historical padding
  * after the time fields; without it userspace reads sem_nsems at the wrong
  * offset.
@@ -21,4 +21,4 @@ struct semid64_ds {
 	__kernel_ulong_t __unused4;
 };
 
-#endif /* _ASM_FLUX_SEMBUF_H */
+#endif /* _ASM_GFLUX_SEMBUF_H */

@@ -62,7 +62,7 @@ pub const fn pkru_allows_write(pkru: u32, key: ProtectionKey) -> bool {
     pkru & denied == 0
 }
 
-pub const fn valid_flux_pkru(pkru: u32) -> bool {
+pub const fn valid_gflux_pkru(pkru: u32) -> bool {
     pkru == GFLUX_KERNEL_PKRU || pkru == GFLUX_APP_PKRU
 }
 
@@ -103,14 +103,14 @@ mod tests {
     }
 
     #[test]
-    fn flux_app_policy_matches_kernel_app_and_shared_domains() {
+    fn gflux_app_policy_matches_kernel_app_and_shared_domains() {
         assert!(!pkru_allows_read(GFLUX_APP_PKRU, GFLUX_KERNEL_PKEY));
         assert!(pkru_allows_read(GFLUX_APP_PKRU, GFLUX_APP_PKEY));
         assert!(pkru_allows_write(GFLUX_APP_PKRU, GFLUX_APP_PKEY));
         assert!(pkru_allows_read(GFLUX_APP_PKRU, GFLUX_SHARED_PKEY));
         assert!(!pkru_allows_write(GFLUX_APP_PKRU, GFLUX_SHARED_PKEY));
-        assert!(valid_flux_pkru(GFLUX_KERNEL_PKRU));
-        assert!(valid_flux_pkru(GFLUX_APP_PKRU));
-        assert!(!valid_flux_pkru(GFLUX_APP_PKRU ^ 1));
+        assert!(valid_gflux_pkru(GFLUX_KERNEL_PKRU));
+        assert!(valid_gflux_pkru(GFLUX_APP_PKRU));
+        assert!(!valid_gflux_pkru(GFLUX_APP_PKRU ^ 1));
     }
 }

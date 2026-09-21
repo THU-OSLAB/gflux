@@ -32,7 +32,7 @@ static int uintr_clock_next_event(unsigned long delta,
 	struct uintr_timer *timer =
 		container_of((char (*)[64])ce->name, struct uintr_timer, name);
 
-	flux_ops_timer_set_oneshot(timer->handle, delta);
+	gflux_ops_timer_set_oneshot(timer->handle, delta);
 
 	return 0;
 }
@@ -42,7 +42,7 @@ static int uintr_clock_shutdown(struct clock_event_device *ce)
 	struct uintr_timer *timer =
 		container_of((char (*)[64])ce->name, struct uintr_timer, name);
 
-	return flux_ops_timer_set_oneshot(timer->handle, 0);
+	return gflux_ops_timer_set_oneshot(timer->handle, 0);
 }
 
 static void uintr_clock_broadcast(const struct cpumask *mask)
@@ -51,7 +51,7 @@ static void uintr_clock_broadcast(const struct cpumask *mask)
 	int cpu;
 
 	for_each_cpu(cpu, mask) {
-		flux_tick_broadcast(cpu);
+		gflux_tick_broadcast(cpu);
 	}
 #endif
 }
@@ -71,16 +71,16 @@ static int uintr_timer_starting_cpu(unsigned int cpu)
 {
 	struct clock_event_device *ce = per_cpu_ptr(&uintr_clock_event, cpu);
 	struct uintr_timer *timer = per_cpu_ptr(&uintr_timer, cpu);
-	struct flux_timer_args args;
+	struct gflux_timer_args args;
 
 	snprintf(timer->name, sizeof(timer->name), "uintr_timer%d", cpu);
 	timer->ce = ce;
 	timer->cpu = cpu;
 	args.cpu = cpu;
 	args.oneshot = 1; /* support periodic ? */
-	timer->handle = flux_ops_timer_alloc(&args);
+	timer->handle = gflux_ops_timer_alloc(&args);
 	if (!timer->handle) {
-		flux_debug("failed to allocate uintr timer\n");
+		gflux_debug("failed to allocate uintr timer\n");
 		return -ENODEV;
 	}
 
@@ -112,7 +112,7 @@ static irqreturn_t uintr_timer_interrupt(int irq, void *dev_id)
 	 * event.  A stale retry returns zero and must not run the handler or clear
 	 * the newer deadline.  ULONG_MAX is reserved as the claim operation.
 	 */
-	if (flux_ops_timer_set_oneshot(timer->handle, ~0UL) <= 0)
+	if (gflux_ops_timer_set_oneshot(timer->handle, ~0UL) <= 0)
 		return IRQ_HANDLED;
 
 	dev->event_handler(dev);
@@ -126,7 +126,7 @@ int __init uintr_timer_init(void)
 
 	uintr_timer_irq = irq_alloc_desc(NUMA_NO_NODE);
 	if (uintr_timer_irq < 0) {
-		flux_debug("failed to allocate uintr timer irq %d\n",
+		gflux_debug("failed to allocate uintr timer irq %d\n",
 			  uintr_timer_irq);
 		goto out;
 	}
@@ -137,16 +137,16 @@ int __init uintr_timer_init(void)
 	ret = request_percpu_irq(uintr_timer_irq, uintr_timer_interrupt,
 				 "unitr-timer", &uintr_clock_event);
 	if (ret) {
-		flux_debug("failed to register uintr timer irq %d\n", ret);
+		gflux_debug("failed to register uintr timer irq %d\n", ret);
 		goto out;
 	}
 
 	ret = cpuhp_setup_state(CPUHP_AP_CLINT_TIMER_STARTING,
-				"clockevents/flux/timer:starting",
+				"clockevents/gflux/timer:starting",
 				uintr_timer_starting_cpu,
 				uintr_timer_dying_cpu);
 	if (ret) {
-		flux_debug("cpuhp setup state failed %d\n", ret);
+		gflux_debug("cpuhp setup state failed %d\n", ret);
 		goto out_free_irq;
 	}
 
@@ -156,10 +156,10 @@ int __init uintr_timer_init(void)
 out_free_irq:
 	free_percpu_irq(uintr_timer_irq, &uintr_clock_event);
 out:
-	flux_debug("failed to init timer\n");
+	gflux_debug("failed to init timer\n");
 	return ret;
 }
 
-void flux_cpu_clock_init(int cpu)
+void gflux_cpu_clock_init(int cpu)
 {
 }

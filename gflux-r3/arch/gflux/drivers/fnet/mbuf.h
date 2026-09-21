@@ -1,6 +1,6 @@
 /* Imported rte_mbuf layout definitions */
-#ifndef _FLUX_IOK_NET_MBUF_H
-#define _FLUX_IOK_NET_MBUF_H
+#ifndef _GFLUX_IOK_NET_MBUF_H
+#define _GFLUX_IOK_NET_MBUF_H
 
 #include <linux/types.h>
 #include <linux/list.h>
@@ -683,4 +683,4 @@ static inline uint16_t chksum_internet(const void *buf, int len)
 #define RTE_MBUF_F_RX_IP_CKSUM_GOOD (1ULL << 7)
 #define RTE_MBUF_F_RX_IP_CKSUM_NONE ((1ULL << 4) | (1ULL << 7))
 
-#endif /* _FLUX_IOK_NET_MBUF_H */
+#endif /* _GFLUX_IOK_NET_MBUF_H */

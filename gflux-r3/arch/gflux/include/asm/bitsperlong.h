@@ -1,5 +1,5 @@
-#ifndef __FLUX_BITSPERLONG_H
-#define __FLUX_BITSPERLONG_H
+#ifndef __GFLUX_BITSPERLONG_H
+#define __GFLUX_BITSPERLONG_H
 
 #include <uapi/asm/bitsperlong.h>
 

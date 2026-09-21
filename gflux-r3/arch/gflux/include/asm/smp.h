@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_SMP_H
-#define _ASM_FLUX_SMP_H
+#ifndef _ASM_GFLUX_SMP_H
+#define _ASM_GFLUX_SMP_H
 #ifndef __ASSEMBLY__
 
 #include <asm/current.h>
@@ -8,16 +8,16 @@
 #include <uapi/asm/host_ops.h>
 
 extern char **early_debug_buf;
-#define flux_debug_buf early_debug_buf[get_host_cpu_id()]
-#define flux_debug(fmt, ...)                                          \
+#define gflux_debug_buf early_debug_buf[get_host_cpu_id()]
+#define gflux_debug(fmt, ...)                                          \
 	do {                                                         \
-		sprintf(flux_debug_buf, "[%2d] <flux kernel>: " fmt,   \
+		sprintf(gflux_debug_buf, "[%2d] <gflux kernel>: " fmt,   \
 			get_host_cpu_id(), ##__VA_ARGS__);           \
-		flux_ops_print(flux_debug_buf, strlen(flux_debug_buf)); \
+		gflux_ops_print(gflux_debug_buf, strlen(gflux_debug_buf)); \
 	} while (0)
-#define flux_bug(fmt, ...)                                                    \
+#define gflux_bug(fmt, ...)                                                    \
 	do {                                                                 \
-		printk("[%2d] flux: " fmt, get_host_cpu_id(), ##__VA_ARGS__); \
+		printk("[%2d] gflux: " fmt, get_host_cpu_id(), ##__VA_ARGS__); \
 		BUG();                                                       \
 	} while (0)
 
@@ -54,12 +54,12 @@ extern void smp_init_cpus(void);
 
 void __noreturn start_secondary(int cpu);
 
-void flux_tick_broadcast(int cpu);
-void flux_shutdown(int cpu);
-void flux_cpu_exit(void);
-void flux_cpu_clock_init(int cpu);
+void gflux_tick_broadcast(int cpu);
+void gflux_shutdown(int cpu);
+void gflux_cpu_exit(void);
+void gflux_cpu_clock_init(int cpu);
 
-extern int flux_ipi_init(void);
+extern int gflux_ipi_init(void);
 
 static inline u64 now_tsc(void)
 {
@@ -72,13 +72,13 @@ static inline u64 now_tsc(void)
 
 #else
 
-void flux_tick_broadcast(int cpu);
-void flux_shutdown(int cpu);
-void flux_cpu_exit(void);
-void flux_cpu_clock_init(int cpu);
+void gflux_tick_broadcast(int cpu);
+void gflux_shutdown(int cpu);
+void gflux_cpu_exit(void);
+void gflux_cpu_clock_init(int cpu);
 #endif /* CONFIG_SMP */
 
-extern void flux_may_change_sched_class(struct task_struct *p);
+extern void gflux_may_change_sched_class(struct task_struct *p);
 
 extern int uintr_timer_init(void);
 

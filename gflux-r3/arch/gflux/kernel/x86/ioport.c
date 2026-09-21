@@ -35,11 +35,11 @@ struct io_bitmap {
 
 /*
  * Linux 6.6 implements iopl through a bitmap, not architectural IOPL bits.
- * Borrow that native facility only while executing trusted Flux C code.
- * Restore it before allowing any Flux task switch or application return.
+ * Borrow that native facility only while executing trusted gFlux C code.
+ * Restore it before allowing any gFlux task switch or application return.
  * No per-worker permissions or synchronization enter the scheduler path.
  */
-static long flux_io_backend_ready(void)
+static long gflux_io_backend_ready(void)
 {
 	long ret;
 
@@ -53,7 +53,7 @@ static long flux_io_backend_ready(void)
 
 #include "ioport-core.inc"
 
-struct flux_io_result {
+struct gflux_io_result {
 	unsigned long value;
 	unsigned long remaining;
 	unsigned long address;
@@ -62,9 +62,9 @@ struct flux_io_result {
 };
 
 /* Preserve live string registers and the exact hardware fault address. */
-static long flux_io_transfer(unsigned int port, unsigned int bytes, bool input,
+static long gflux_io_transfer(unsigned int port, unsigned int bytes, bool input,
 			     bool string, unsigned long pointer, bool backward,
-			     struct flux_io_result *result)
+			     struct gflux_io_result *result)
 {
 	register unsigned long fault_address asm("r8");
 	register unsigned long fault_error asm("r9");
@@ -78,7 +78,7 @@ static long flux_io_transfer(unsigned int port, unsigned int bytes, bool input,
 		goto out;
 	pagefault_disable();
 	fault_address = fault_error = fault_trap = 0;
-#define IO_FAULT _ASM_EXTABLE_TYPE(1b, 2b, EX_TYPE_FLUX_IOPORT)
+#define IO_FAULT _ASM_EXTABLE_TYPE(1b, 2b, EX_TYPE_GFLUX_IOPORT)
 #define IO_ERRORS "+r" (fault_address), "+r" (fault_error), "+r" (fault_trap)
 #define IO_IN(opsize, regsize) asm volatile("1: in" opsize " %w[port], %" regsize "[value]\n2:\n" \
 	IO_FAULT : [value] "+a" (value), IO_ERRORS : [port] "d" (port) : "memory")
@@ -143,7 +143,7 @@ static bool io_prefix(const struct insn *insn, u8 prefix)
 	return false;
 }
 
-bool flux_io_is_insn(const struct insn *insn)
+bool gflux_io_is_insn(const struct insn *insn)
 {
 	u8 op = insn->opcode.bytes[0];
 
@@ -182,7 +182,7 @@ static bool io_memory_access(unsigned long address, unsigned int bytes,
 	*bad = address;
 	*code = SEGV_MAPERR;
 	if (check_add_overflow(address, bytes, &end) ||
-	    !flux_mpk_uaccess_range_ok((void __user *)address, bytes))
+	    !gflux_mpk_uaccess_range_ok((void __user *)address, bytes))
 		return false;
 	for (pos = address; pos < end; pos = min(end, vma->vm_end)) {
 		*bad = pos;
@@ -198,7 +198,7 @@ static bool io_memory_access(unsigned long address, unsigned int bytes,
 	return true;
 }
 
-bool flux_io_handle(int *sig, siginfo_t *si, void *context,
+bool gflux_io_handle(int *sig, siginfo_t *si, void *context,
 		    const struct insn *insn)
 {
 	struct sigcontext *sc = &((struct ucontext *)context)->uc_mcontext;
@@ -223,12 +223,12 @@ bool flux_io_handle(int *sig, siginfo_t *si, void *context,
 			if (test_bit(i, bitmap->bitmap))
 				goto denied;
 	}
-	/* MPK application GS is reserved by the existing Flux application ABI. */
+	/* MPK application GS is reserved by the existing gFlux application ABI. */
 	if (string && !input && io_prefix(insn, 0x65))
 		goto denied;
 
 	while (budget--) {
-		struct flux_io_result result = { .value = sc->ax };
+		struct gflux_io_result result = { .value = sc->ax };
 		unsigned long pointer = input ? sc->di : sc->si;
 		unsigned long bad;
 		int code;
@@ -250,7 +250,7 @@ bool flux_io_handle(int *sig, siginfo_t *si, void *context,
 				return false;
 			}
 		}
-		ret = flux_io_transfer(port, bytes, input, string, pointer,
+		ret = gflux_io_transfer(port, bytes, input, string, pointer,
 				       backward, &result);
 		if (string)
 			mmap_read_unlock(current->mm);
@@ -294,7 +294,7 @@ denied:
 	return false;
 }
 
-bool flux_io_signal(int *sig, siginfo_t *si, void *context)
+bool gflux_io_signal(int *sig, siginfo_t *si, void *context)
 {
 	struct sigcontext *sc = &((struct ucontext *)context)->uc_mcontext;
 	u8 bytes[MAX_INSN_SIZE];
@@ -305,7 +305,7 @@ bool flux_io_signal(int *sig, siginfo_t *si, void *context)
 	remaining = copy_from_user(bytes, (void __user *)sc->ip, sizeof(bytes));
 	pagefault_enable();
 	if (insn_decode(&insn, bytes, sizeof(bytes) - remaining, INSN_MODE_64) ||
-	    !flux_io_is_insn(&insn))
+	    !gflux_io_is_insn(&insn))
 		return false;
-	return flux_io_handle(sig, si, context, &insn);
+	return gflux_io_handle(sig, si, context, &insn);
 }

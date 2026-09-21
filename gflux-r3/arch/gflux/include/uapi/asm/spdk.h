@@ -1,7 +1,7 @@
-#ifndef _ASM_UAPI_FLUX_SPDK_H
-#define _ASM_UAPI_FLUX_SPDK_H
+#ifndef _ASM_UAPI_GFLUX_SPDK_H
+#define _ASM_UAPI_GFLUX_SPDK_H
 
-#ifdef CONFIG_FLUX_SPDK
+#ifdef CONFIG_GFLUX_SPDK
 
 #ifdef __KERNEL__
 #include <linux/types.h>
@@ -29,7 +29,7 @@ typedef int (*spdk_nvme_req_next_sge_cb)(void *cb_arg, void **address,
 #define SPDK_IOCTL_SHUTDOWN 0x4C83
 #define SPDK_IOCTL_DEBUG 0x4C84
 
-struct flux_spdk_operations {
+struct gflux_spdk_operations {
 	int (*cpl_is_error)(const struct spdk_nvme_cpl *cpl);
 
 	uint64_t (*ns_get_size)(struct spdk_nvme_ns *ns);
@@ -65,31 +65,31 @@ struct flux_spdk_operations {
 					     uint32_t timeout);
 };
 
-struct flux_spdk_ctrlr_entry {
-	struct flux_spdk_ctrlr_entry *next;
+struct gflux_spdk_ctrlr_entry {
+	struct gflux_spdk_ctrlr_entry *next;
 	struct spdk_nvme_ctrlr *ctrlr;
 	char name[1024];
 };
 
-struct flux_spdk_ns_entry {
-	struct flux_spdk_ns_entry *next;
+struct gflux_spdk_ns_entry {
+	struct gflux_spdk_ns_entry *next;
 	struct spdk_nvme_ctrlr *ctrlr;
 	struct spdk_nvme_ns *ns;
 	struct spdk_nvme_qpair **qpairs;
 	unsigned long qpairs_num;
 };
 
-struct flux_spdk_dma_region {
+struct gflux_spdk_dma_region {
 	uint64_t start, end;
 };
 
-struct flux_spdk {
+struct gflux_spdk {
 	bool zero_copy;
 	struct spdk_mempool *dma_mempool;
 	uint64_t dma_mempool_size;
-	struct flux_spdk_operations ops;
+	struct gflux_spdk_operations ops;
 };
 
-#endif /* CONFIG_FLUX_SPDK */
+#endif /* CONFIG_GFLUX_SPDK */
 
-#endif /* _ASM_UAPI_FLUX_SPDK_H */
+#endif /* _ASM_UAPI_GFLUX_SPDK_H */

@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Flux page-table allocation, derived from arch/um/include/asm/pgalloc.h.
+ * gFlux page-table allocation, derived from arch/um/include/asm/pgalloc.h.
  * lower-level allocators come from asm-generic; mmu.c provides pgd_alloc.
  */
-#ifndef _ASM_FLUX_PGALLOC_H
-#define _ASM_FLUX_PGALLOC_H
+#ifndef _ASM_GFLUX_PGALLOC_H
+#define _ASM_GFLUX_PGALLOC_H
 
 #include <linux/mm.h>
 
@@ -39,4 +39,4 @@ do {								\
 	tlb_remove_page_ptdesc((tlb), virt_to_ptdesc(pmd));	\
 } while (0)
 
-#endif /* _ASM_FLUX_PGALLOC_H */
+#endif /* _ASM_GFLUX_PGALLOC_H */

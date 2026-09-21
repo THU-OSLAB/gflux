@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Linux binfmt_elf owns the image. Flux prepares only its host projection
+/* Linux binfmt_elf owns the image. gFlux prepares only its host projection
  * and validates executable bytes before Linux enters the application.
  */
 #include <linux/binfmts.h>
@@ -27,7 +27,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	 * stack VMA needs a host reservation before create_elf_tables touches it.
 	 */
 	mmap_write_lock(mm);
-	ret = flux_host_dev_reserve_alias_range(bprm->vma->vm_start,
+	ret = gflux_host_dev_reserve_alias_range(bprm->vma->vm_start,
 					       bprm->vma->vm_end -
 					       bprm->vma->vm_start, false);
 	mmap_write_unlock(mm);
@@ -45,15 +45,15 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		vma = find_vma(mm, cursor);
 		if (!vma) {
 			mmap_read_unlock(mm);
-			ret = flux_map_vdso(mm);
-			return ret ? ret : flux_map_runtime(mm);
+			ret = gflux_map_vdso(mm);
+			return ret ? ret : gflux_map_runtime(mm);
 		}
 		start = vma->vm_start;
 		end = vma->vm_end;
 		prot = vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC);
 		mmap_read_unlock(mm);
 		if (prot & PROT_EXEC) {
-			ret = sys_flux_mprotect(start, end - start, prot);
+			ret = sys_gflux_mprotect(start, end - start, prot);
 			if (ret)
 				return ret;
 		}
@@ -62,7 +62,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 }
 
 /* Bootstrap enters once from runtime setup, with the initial UIF still clear. */
-long flux_kernel_exec(const char *path, char **argv, char **envp)
+long gflux_kernel_exec(const char *path, char **argv, char **envp)
 {
 	long ret;
 
@@ -78,9 +78,9 @@ long flux_kernel_exec(const char *path, char **argv, char **envp)
 }
 
 #ifdef CONFIG_COREDUMP
-int flux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs)
+int gflux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs)
 {
-	flux_elf_core_copy_regs(*regs, task_pt_regs(task));
+	gflux_elf_core_copy_regs(*regs, task_pt_regs(task));
 	(*regs)[21] = task->thread.fsbase;
 	return 1;
 }

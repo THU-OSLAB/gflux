@@ -7,8 +7,8 @@
  * Include narrower <utils/...> headers from internal headers when possible,
  * and use <utils.h> from C files that need the generic helper surface.
  *
- * Flux syscall-facing wrappers such as filesystem and sysctl helpers are
- * layered on top of this header and exported through <flux.h>.
+ * gFlux syscall-facing wrappers such as filesystem and sysctl helpers are
+ * layered on top of this header and exported through <gflux.h>.
  */
 #include <utils/base.h>
 #include <utils/error.h>

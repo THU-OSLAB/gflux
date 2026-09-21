@@ -128,7 +128,7 @@ Linux instances; the Linux loader and per-instance mappings are still pending.
 
 ## Sending from Linux and separating r0 control interrupts
 
-`flux_uintr_send_ipi()` and `flux_uintr_send_uvec()` in the copied Linux
+`gflux_uintr_send_ipi()` and `gflux_uintr_send_uvec()` in the copied Linux
 `kernel/x86/uintr.c` now use `int 0xf9` through `gflux_notify_send()`. There is
 no SENDUIPI instruction or UITT-index lookup in these functions. RDI is the
 instance-local destination CPU number, RSI is the software vector (0..63),

@@ -25,13 +25,12 @@ overlay=$(mktemp -d /tmp/gflux-arch-overlay.XXXXXX)
 trap 'rm -rf "$overlay"' EXIT
 rsync -a "$destination/arch/gflux/" "$overlay/"
 
-rsync -a --exclude=.git --exclude='*.o' --exclude='*.cmd' \
+rsync -a --exclude=.git --exclude=/arch/flux/ --exclude='*.o' --exclude='*.cmd' \
     --exclude='*.ko' --exclude='*.mod' --exclude='Module.symvers' \
     "$source_tree/" "$destination/"
 
 mkdir -p "$destination/arch/gflux"
 rsync -a "$source_tree/arch/flux/" "$destination/arch/gflux/"
-rsync -a "$overlay/" "$destination/arch/gflux/"
 
 # Flux's kernel includes its public kmod/runtime ABI from outside the Linux
 # tree. Keep a provenance-preserving copy inside r3 for the transition; the
@@ -41,9 +40,12 @@ if [[ -d "$source_repo/include/flux" ]]; then
     rsync -a "$source_repo/include/" "$destination/host-abi/include/"
 fi
 
+"$repo_root/scripts/normalize-r3-namespace.sh" "$destination"
+rsync -a "$overlay/" "$destination/arch/gflux/"
+
 source_commit=unknown
 if git -C "$source_repo" rev-parse --verify HEAD >/dev/null 2>&1; then
     source_commit=$(git -C "$source_repo" rev-parse --verify HEAD)
 fi
 echo "Imported Flux $source_commit from $source_repo"
-echo "Copied kernel/arch/flux as kernel/arch/gflux and restored the gFlux overlay"
+echo "Imported arch/flux only as arch/gflux and restored the gFlux overlay"

@@ -1,5 +1,5 @@
-#ifndef _FLUX_IOK_CORE_H
-#define _FLUX_IOK_CORE_H
+#ifndef _GFLUX_IOK_CORE_H
+#define _GFLUX_IOK_CORE_H
 
 #include <linux/sched/clock.h>
 #include <linux/types.h>
@@ -15,10 +15,10 @@ struct ethaddr {
 } __packed;
 
 struct mbuf;
-union flux_rxq_cmd;
+union gflux_rxq_cmd;
 
 extern struct mbuf *net_rx_alloc_mbuf(unsigned long data,
-				      union flux_rxq_cmd cmd);
+				      union gflux_rxq_cmd cmd);
 extern void net_rx_trans(struct mbuf *m);
 extern void net_rx_batch(struct mbuf **ms, unsigned int nr);
 extern bool net_rx_fast_tcp(struct mbuf *m);
@@ -132,4 +132,4 @@ static inline uint64_t rand_crc32c(uint32_t seed)
 	return hash_crc32c_one(seed, rdtsc());
 }
 
-#endif /* _FLUX_IOK_CORE_H */
+#endif /* _GFLUX_IOK_CORE_H */

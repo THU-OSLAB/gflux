@@ -1,7 +1,7 @@
 # gflux-r3 integration notes
 
 This directory contains the complete Flux Linux tree imported from ar200ca.
-`FLUX_BASELINE.md` records its source commit and tree IDs.
+`GFLUX_BASELINE.md` records its source commit and tree IDs.
 `scripts/import-r3.sh` copies the complete kernel and then copies Flux's
 `arch/flux` to `arch/gflux`, preserving the gFlux ABI and entry files.
 
@@ -13,9 +13,18 @@ ownership with the explicit gflux-r0 ABI as those parts of the port land.
 Run `make build-r3` to build the Linux relocatable object at
 `build/r3/gflux.o`, using `ARCH=gflux` and Flux's `linux66_compat_defconfig`.
 The build uses `arch/gflux` for Kconfig, implementation objects, generated
-syscall tables, vDSO, and exported headers. Original `arch/flux` remains as an
-unmodified reference. `host-abi/include` supplies the public ABI headers that
-the source Flux kernel formerly obtained from its parent checkout.
+syscall tables, vDSO, and exported headers. Only `arch/gflux` is retained for
+this port; the original `arch/flux` is available in the source repository and
+the import commit's history. `host-abi/include` supplies the public ABI headers
+that the source Flux kernel formerly obtained from its parent checkout.
+
+The port uses the `gflux_*` / `GFLUX_*` namespace throughout its architecture,
+public headers, exported symbols and Linux subsystem hooks. Its configuration
+symbols are `CONFIG_GFLUX` and `CONFIG_GFLUX_*`, with no legacy configuration
+aliases. `normalize-r3-namespace.sh` applies the same rename to future imports.
+When moving a pre-rename build directory forward, regenerate its configuration
+from `linux66_compat_defconfig` (or migrate custom configuration symbols) before
+building; Kconfig cannot infer renamed option values.
 
 The legacy `defconfig` was saved with NOMMU and is not the tested port
 configuration. In this source version it normalizes to MMU without THP and
@@ -28,7 +37,7 @@ The remaining inherited dependencies are visible in the actual copied code:
 | Path in `arch/gflux` | Inherited mechanism | Required guest mechanism |
 | --- | --- | --- |
 | `kernel/x86/entry.S` | UIRET and host signal return/continuation machinery | r0 entry/return ABI; C IRQ flags use shared state and `int 0xf8`, and `uintr.c` sends through the lease-checked `int 0xf9` gate |
-| `mm/mmu.c`, `include/asm/mmu_context.h` | software PTE projection through `flux_host_dev_*`; empty `switch_mm` | r0-owned roots/handles, validated shared page tables, CR3 switching and shootdown acknowledgements |
+| `mm/mmu.c`, `include/asm/mmu_context.h` | software PTE projection through `gflux_host_dev_*`; empty `switch_mm` | r0-owned roots/handles, validated shared page tables, CR3 switching and shootdown acknowledgements |
 | `kernel/setup.c`, `kernel/x86/percpu.c`, `mm/numa.c` | host thread identity and host-allocated execution memory | boot metadata, dense pinned vCPU identity and r3 GS installation |
 | `kernel/signal.c`, `kernel/x86/signal.c` | host SIGSEGV fault bridge | remove host signal delivery machinery; use direct r0 fault/interrupt delegation while retaining Linux's application signal semantics |
 | `kernel/time.c`, `kernel/x86/timer-uintr.c` | host timer callbacks and UINTR delivery | pinned sidecar timer requests and software notifications |

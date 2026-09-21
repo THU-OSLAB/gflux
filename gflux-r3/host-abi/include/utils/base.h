@@ -12,7 +12,7 @@
  * Low-level helpers shared across the userspace runtime.
  *
  * Keep this header dependency-light so internal headers can include it
- * without pulling in the full Flux public API surface.
+ * without pulling in the full gFlux public API surface.
  */
 
 #define CACHE_LINE_SIZE 64

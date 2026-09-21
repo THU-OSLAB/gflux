@@ -73,18 +73,18 @@ static inline void syscall_get_arguments(struct task_struct *task,
 }
 
 void syscall_ret_to_user(struct pt_regs *regs);
-extern char __flux_syscall_ret_to_user_end[];
+extern char __gflux_syscall_ret_to_user_end[];
 
 static __always_inline bool
-flux_syscall_on_user_return_path(unsigned long ip)
+gflux_syscall_on_user_return_path(unsigned long ip)
 {
 	return ip >= (unsigned long)syscall_ret_to_user &&
-	       ip < (unsigned long)__flux_syscall_ret_to_user_end;
+	       ip < (unsigned long)__gflux_syscall_ret_to_user_end;
 }
 
 void syscall_ret_to_env(struct pt_regs *regs);
 
-long flux_fork(unsigned long clone_flags, unsigned long newsp,
+long gflux_fork(unsigned long clone_flags, unsigned long newsp,
 	       void __user *parent_tidptr, void __user *child_tidptr,
 	       unsigned long tls);
 

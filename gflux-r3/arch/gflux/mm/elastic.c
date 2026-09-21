@@ -13,7 +13,7 @@
 #include <linux/sizes.h>
 #include <linux/uaccess.h>
 #include <linux/vmstat.h>
-#ifdef CONFIG_FLUX_ELASTIC_MIGRATION
+#ifdef CONFIG_GFLUX_ELASTIC_MIGRATION
 #include <linux/migrate.h>
 #include <linux/mm_inline.h>
 #include <linux/swap.h>
@@ -23,8 +23,8 @@
 #include <asm/elastic.h>
 #include <asm/host_dev.h>
 
-#define EPAGES (FLUX_ELASTIC_EXTENT_SIZE / PAGE_SIZE)
-#define NEXTENTS (CONFIG_FLUX_ELASTIC_POOL_MB / 2)
+#define EPAGES (GFLUX_ELASTIC_EXTENT_SIZE / PAGE_SIZE)
+#define NEXTENTS (CONFIG_GFLUX_ELASTIC_POOL_MB / 2)
 #define LANE_PAGES BITS_PER_LONG
 #define LANES (EPAGES / LANE_PAGES)
 struct elastic_lane {
@@ -34,7 +34,7 @@ struct elastic_extent {
 	bool draining;
 	bool available;
 	bool uncertain;
-	struct flux_elastic_extent host;
+	struct gflux_elastic_extent host;
 	struct elastic_lane lanes[LANES];
 };
 /* Independent cache lines keep normal allocation/free local to a lane.
@@ -50,7 +50,7 @@ static unsigned long pool_base __read_mostly, pool_end __read_mostly;
 static struct zone *pool_zone __read_mostly;
 static bool ready __read_mostly, enabled __read_mostly;
 static int domain_fd = -1;
-static unsigned int target_mb = CONFIG_FLUX_ELASTIC_POOL_MB;
+static unsigned int target_mb = CONFIG_GFLUX_ELASTIC_POOL_MB;
 static int last_error;
 static u64 drain_attempts, migrated_pages, migration_failures;
 
@@ -59,23 +59,23 @@ static long domain_call(unsigned int cmd, void *arg)
 	return host_syscall(__NR_ioctl, domain_fd, cmd, arg);
 }
 
-void __init flux_elastic_bootmem(unsigned long base, unsigned long size)
+void __init gflux_elastic_bootmem(unsigned long base, unsigned long size)
 {
-	struct flux_elastic_create create = { .nr_extents = NEXTENTS };
+	struct gflux_elastic_create create = { .nr_extents = NEXTENTS };
 	long ret;
 	unsigned int i;
 
 	BUILD_BUG_ON(PAGE_SHIFT != 12);
 	pool_base = base;
 	pool_end = base + size;
-	ret = flux_host_dev_call_mm(FLUX_DEV_IO_ELASTIC_CREATE, &create);
+	ret = gflux_host_dev_call_mm(GFLUX_DEV_IO_ELASTIC_CREATE, &create);
 	if (ret < 0)
 		panic("elastic domain create: %ld", ret);
 	domain_fd = ret;
 	for (i = 0; i < NEXTENTS; i++) {
 		extents[i].host.index = i;
 		extents[i].host.generation = 1;
-		ret = domain_call(FLUX_ELASTIC_COMMIT, &extents[i].host);
+		ret = domain_call(GFLUX_ELASTIC_COMMIT, &extents[i].host);
 		if (ret)
 			panic("elastic initial commit: %ld", ret);
 		extents[i].available = true;
@@ -84,11 +84,11 @@ void __init flux_elastic_bootmem(unsigned long base, unsigned long size)
 			   MAP_SHARED | MAP_FIXED_NOREPLACE, domain_fd, 0UL);
 	if (ret != base)
 		panic("elastic direct map: %lx", ret);
-	pr_info("Flux elastic: %u MiB reserved independent inventory\n",
-		CONFIG_FLUX_ELASTIC_POOL_MB);
+	pr_info("gFlux elastic: %u MiB reserved independent inventory\n",
+		CONFIG_GFLUX_ELASTIC_POOL_MB);
 }
 
-bool flux_elastic_contains(struct page *page)
+bool gflux_elastic_contains(struct page *page)
 {
 	unsigned long addr = page_to_pfn(page) << PAGE_SHIFT;
 
@@ -104,7 +104,7 @@ static __always_inline struct page *take_lane(unsigned int index, unsigned int l
 
 	do {
 		if (!free || !READ_ONCE(enabled) ||
-		    (IS_ENABLED(CONFIG_FLUX_ELASTIC_MIGRATION) &&
+		    (IS_ENABLED(CONFIG_GFLUX_ELASTIC_MIGRATION) &&
 		     READ_ONCE(extents[index].draining)))
 			return NULL;
 		bit = __ffs(free);
@@ -113,18 +113,18 @@ static __always_inline struct page *take_lane(unsigned int index, unsigned int l
 	 * Returning our bit is safe: final retirement still atomically captures
 	 * every lane and cannot pass while this allocation owns a cleared bit.
 	 */
-	if (IS_ENABLED(CONFIG_FLUX_ELASTIC_MIGRATION) &&
+	if (IS_ENABLED(CONFIG_GFLUX_ELASTIC_MIGRATION) &&
 	    unlikely(READ_ONCE(extents[index].draining))) {
 		atomic_long_or(BIT(bit), &l->free);
 		return NULL;
 	}
 	this_cpu_inc(elastic_stats.allocations);
 	count_vm_event(PGALLOC_NORMAL);
-	return virt_to_page((void *)(pool_base + index * FLUX_ELASTIC_EXTENT_SIZE +
+	return virt_to_page((void *)(pool_base + index * GFLUX_ELASTIC_EXTENT_SIZE +
 				   (lane * LANE_PAGES + bit) * PAGE_SIZE));
 }
 
-struct page *flux_elastic_alloc(struct zone *zone, unsigned int order, gfp_t gfp)
+struct page *gflux_elastic_alloc(struct zone *zone, unsigned int order, gfp_t gfp)
 {
 	struct page *page;
 	unsigned int cpu, hint, first, index, lane, preferred, scanned, scan_lane;
@@ -158,13 +158,13 @@ struct page *flux_elastic_alloc(struct zone *zone, unsigned int order, gfp_t gfp
 }
 
 /* Publish only after Linux's normal free-page validation and sanitization. */
-bool flux_elastic_free(struct page *page, unsigned int order)
+bool gflux_elastic_free(struct page *page, unsigned int order)
 {
 	struct elastic_lane *l;
 	unsigned long offset, index, lane, bit, old;
 	unsigned int cpu;
 
-	if (!flux_elastic_contains(page))
+	if (!gflux_elastic_contains(page))
 		return false;
 	BUG_ON(order);
 	offset = ((page_to_pfn(page) << PAGE_SHIFT) - pool_base) >> PAGE_SHIFT;
@@ -184,14 +184,14 @@ bool flux_elastic_free(struct page *page, unsigned int order)
 }
 
 /* All lanes are reserved by the controller before calling the host. */
-static void publish_extent(unsigned int i, const struct flux_elastic_extent *h)
+static void publish_extent(unsigned int i, const struct gflux_elastic_extent *h)
 {
 	struct elastic_extent *e = &extents[i];
 	unsigned int lane;
 
 	e->host = *h;
 	e->uncertain = false;
-	if (h->state == FLUX_ELASTIC_AVAILABLE) {
+	if (h->state == GFLUX_ELASTIC_AVAILABLE) {
 		e->available = true;
 		for (lane = 0; lane < LANES; lane++)
 			atomic_long_or(~0UL, &e->lanes[lane].free);
@@ -211,7 +211,7 @@ static void publish_extent(unsigned int i, const struct flux_elastic_extent *h)
 static int change_extent(unsigned int i, bool commit)
 {
 	struct elastic_extent *e = &extents[i];
-	struct flux_elastic_extent h;
+	struct gflux_elastic_extent h;
 	unsigned long captured[LANES];
 	unsigned int lane, done = 0;
 	int ret, query = 0;
@@ -230,10 +230,10 @@ static int change_extent(unsigned int i, bool commit)
 	e->available = false;
 	clear_bit(i, backed_extents);
 	h = e->host;
-	ret = domain_call(commit ? FLUX_ELASTIC_COMMIT : FLUX_ELASTIC_DECOMMIT, &h);
+	ret = domain_call(commit ? GFLUX_ELASTIC_COMMIT : GFLUX_ELASTIC_DECOMMIT, &h);
 	/* Successful copyout already contains the authoritative state. */
 	if (ret)
-		query = domain_call(FLUX_ELASTIC_QUERY, &h);
+		query = domain_call(GFLUX_ELASTIC_QUERY, &h);
 	if (!query)
 		publish_extent(i, &h);
 	else
@@ -245,7 +245,7 @@ busy:
 	return -EBUSY;
 }
 
-#ifdef CONFIG_FLUX_ELASTIC_MIGRATION
+#ifdef CONFIG_GFLUX_ELASTIC_MIGRATION
 static struct folio *elastic_migration_target(struct folio *src, unsigned long arg)
 {
 	/* Without MOVABLE the pool hook is bypassed, even during concurrent
@@ -269,7 +269,7 @@ static int drain_extent(unsigned int index)
 	lru_add_drain_all();
 	for (offset = 0; offset < EPAGES; offset++) {
 		struct page *page = virt_to_page((void *)(pool_base +
-			index * FLUX_ELASTIC_EXTENT_SIZE + offset * PAGE_SIZE));
+			index * GFLUX_ELASTIC_EXTENT_SIZE + offset * PAGE_SIZE));
 		struct folio *folio;
 
 		if (!get_page_unless_zero(page))
@@ -290,7 +290,7 @@ static int drain_extent(unsigned int index)
 		migration_failures++;
 	putback_movable_pages(&pages);
 	/* Normal rmap migration replaces PTEs and synchronously revokes their
-	 * host aliases through Flux TLB hooks before source pages become free.
+	 * host aliases through gFlux TLB hooks before source pages become free.
 	 * The host decommit also checks outstanding pins; no override exists.
 	 */
 	ret = change_extent(index, false);
@@ -307,37 +307,37 @@ static int set_target(unsigned int mb, unsigned int migration_budget)
 	/* Failed copyout plus failed QUERY stays closed; retry reconciliation here. */
 	for (i = 0; i < NEXTENTS; i++) {
 		if (extents[i].uncertain) {
-			struct flux_elastic_extent h = extents[i].host;
+			struct gflux_elastic_extent h = extents[i].host;
 
-			rc = domain_call(FLUX_ELASTIC_QUERY, &h);
+			rc = domain_call(GFLUX_ELASTIC_QUERY, &h);
 			if (rc)
 				return rc;
 			publish_extent(i, &h);
 		}
 	}
 	for (i = 0; i < NEXTENTS; i++)
-		backed += extents[i].host.state == FLUX_ELASTIC_AVAILABLE;
+		backed += extents[i].host.state == GFLUX_ELASTIC_AVAILABLE;
 	/* Drain whole empty extents; lane caches do not hide any free pages. */
 	for (i = NEXTENTS; i-- && backed > want;) {
-		if (extents[i].host.state != FLUX_ELASTIC_AVAILABLE)
+		if (extents[i].host.state != GFLUX_ELASTIC_AVAILABLE)
 			continue;
 		rc = change_extent(i, false);
-#ifdef CONFIG_FLUX_ELASTIC_MIGRATION
+#ifdef CONFIG_GFLUX_ELASTIC_MIGRATION
 		if (rc == -EBUSY && migration_budget) {
 			migration_budget--;
 			rc = drain_extent(i);
 		}
 #endif
-		if (extents[i].host.state == FLUX_ELASTIC_UNBACKED)
+		if (extents[i].host.state == GFLUX_ELASTIC_UNBACKED)
 			backed--;
 		if (rc)
 			ret = rc;
 	}
 	for (i = 0; i < NEXTENTS && backed < want; i++) {
-		if (extents[i].host.state != FLUX_ELASTIC_UNBACKED)
+		if (extents[i].host.state != GFLUX_ELASTIC_UNBACKED)
 			continue;
 		rc = change_extent(i, true);
-		if (extents[i].host.state == FLUX_ELASTIC_AVAILABLE)
+		if (extents[i].host.state == GFLUX_ELASTIC_AVAILABLE)
 			backed++;
 		if (rc) {
 			ret = rc;
@@ -348,11 +348,11 @@ static int set_target(unsigned int mb, unsigned int migration_budget)
 }
 
 /* All policy and explicit requests use the same serialized state machine. */
-int flux_elastic_resize(unsigned int mb, unsigned int migration_budget)
+int gflux_elastic_resize(unsigned int mb, unsigned int migration_budget)
 {
 	int ret;
 
-	if (mb > CONFIG_FLUX_ELASTIC_POOL_MB || mb % 2)
+	if (mb > CONFIG_GFLUX_ELASTIC_POOL_MB || mb % 2)
 		return -EINVAL;
 	mutex_lock(&control_lock);
 	target_mb = mb;
@@ -362,13 +362,13 @@ int flux_elastic_resize(unsigned int mb, unsigned int migration_budget)
 	return ret;
 }
 
-void flux_elastic_snapshot(struct flux_elastic_snapshot *s)
+void gflux_elastic_snapshot(struct gflux_elastic_snapshot *s)
 {
 	unsigned int i, lane;
 
 	memset(s, 0, sizeof(*s));
 	mutex_lock(&control_lock);
-	s->capacity_mb = CONFIG_FLUX_ELASTIC_POOL_MB;
+	s->capacity_mb = CONFIG_GFLUX_ELASTIC_POOL_MB;
 	s->target_mb = target_mb;
 	s->enabled = READ_ONCE(enabled);
 	for (i = 0; i < NEXTENTS; i++) {
@@ -384,14 +384,14 @@ void flux_elastic_snapshot(struct flux_elastic_snapshot *s)
 
 static int elastic_show(struct seq_file *m, void *v)
 {
-	struct flux_elastic_info info = {};
+	struct gflux_elastic_info info = {};
 	unsigned int i, lane, cpu, used = 0, free = 0, blocked = 0;
 	u64 a = 0, f = 0;
 	bool on;
 	int ret;
 
 	mutex_lock(&control_lock);
-	ret = domain_call(FLUX_ELASTIC_INFO, &info);
+	ret = domain_call(GFLUX_ELASTIC_INFO, &info);
 	for (i = 0; i < NEXTENTS; i++) {
 		unsigned int extent_free = 0;
 
@@ -410,7 +410,7 @@ static int elastic_show(struct seq_file *m, void *v)
 	}
 	on = READ_ONCE(enabled);
 	seq_printf(m, "enabled %u\ncapacity_mb %u\ntarget_mb %u\nused_pages %u\nfree_pages %u\nblocked_extents %u\nallocations %llu\nfrees %llu\nlast_error %d\nhost_error %d\n",
-		   on, CONFIG_FLUX_ELASTIC_POOL_MB, target_mb, used, free, blocked,
+		   on, CONFIG_GFLUX_ELASTIC_POOL_MB, target_mb, used, free, blocked,
 		   a, f, last_error, ret);
 	seq_printf(m, "drain_attempts %llu\nmigrated_pages %llu\nmigration_failures %llu\n",
 		   drain_attempts, migrated_pages, migration_failures);
@@ -444,12 +444,12 @@ static ssize_t elastic_write(struct file *file, const char __user *buf,
 		 * atomically and therefore never relies on disable for safe retirement.
 		 */
 		WRITE_ONCE(enabled, value);
-	} else if (!strcmp(command, "target") && value <= CONFIG_FLUX_ELASTIC_POOL_MB &&
+	} else if (!strcmp(command, "target") && value <= CONFIG_GFLUX_ELASTIC_POOL_MB &&
 		   !(value % 2)) {
 		target_mb = value;
 		ret = set_target(value, 0);
-#ifdef CONFIG_FLUX_ELASTIC_MIGRATION
-	} else if (!strcmp(command, "drain") && value <= CONFIG_FLUX_ELASTIC_POOL_MB &&
+#ifdef CONFIG_GFLUX_ELASTIC_MIGRATION
+	} else if (!strcmp(command, "drain") && value <= CONFIG_GFLUX_ELASTIC_POOL_MB &&
 		   !(value % 2)) {
 		target_mb = value;
 		ret = set_target(value, NEXTENTS);
@@ -497,7 +497,7 @@ static int __init elastic_init(void)
 	bitmap_fill(backed_extents, NEXTENTS);
 	/* Keep this inventory out of zone free/managed counts and watermarks. */
 	smp_store_release(&ready, true);
-	if (!proc_create("flux_elastic", 0600, NULL, &elastic_ops))
+	if (!proc_create("gflux_elastic", 0600, NULL, &elastic_ops))
 		return -ENOMEM;
 	return 0;
 }

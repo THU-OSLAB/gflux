@@ -930,8 +930,8 @@ static void __init memmap_init(void)
 	unsigned long hole_pfn = 0;
 	int i, j, zone_id = 0, nid;
 
-#if defined(CONFIG_FLUX) && defined(CONFIG_SPARSEMEM)
-	/* Flux's physical window starts at a high userspace address. There
+#if defined(CONFIG_GFLUX) && defined(CONFIG_SPARSEMEM)
+	/* gFlux's physical window starts at a high userspace address. There
 	 * are no memory sections below it; walking that leading hole one
 	 * pageblock at a time can dwarf initialization of actual memory.
 	 * Keep any leading hole inside the first section for normal reserved

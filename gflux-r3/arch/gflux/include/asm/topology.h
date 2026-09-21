@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef __ASM_FLUX_TOPOLOGY_H
-#define __ASM_FLUX_TOPOLOGY_H
+#ifndef __ASM_GFLUX_TOPOLOGY_H
+#define __ASM_GFLUX_TOPOLOGY_H
 
 #include <linux/nodemask.h>
 #include <asm-generic/numa.h>

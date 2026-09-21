@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_PAGE_H
-#define _ASM_FLUX_PAGE_H
+#ifndef _ASM_GFLUX_PAGE_H
+#define _ASM_GFLUX_PAGE_H
 
 /* Match x86 Linux: data is NX unless the task requests READ_IMPLIES_EXEC. */
 #define VM_DATA_DEFAULT_FLAGS VM_DATA_FLAGS_TSK_EXEC
@@ -8,10 +8,10 @@
 #define ARCH_PFN_OFFSET (memory_start >> PAGE_SHIFT)
 
 /*
- * Real MMU page.h for Flux, derived from arch/um/include/asm/page.h.
- * Flux uses a direct (identity) map: Flux kernel physical address ==
+ * Real MMU page.h for gFlux, derived from arch/um/include/asm/page.h.
+ * gFlux uses a direct (identity) map: gFlux kernel physical address ==
  * kernel virtual address, with PAGE_OFFSET == memory_start (the base of
- * the flux physical memory window, e.g. 0x700000000000). __pa/__va are
+ * the gflux physical memory window, e.g. 0x700000000000). __pa/__va are
  * therefore identities; the buddy allocator hands out real page frames.
  */
 
@@ -108,4 +108,4 @@ void misc_mem_init(void);
 #endif /* !__ASSEMBLY__ */
 
 
-#endif /* _ASM_FLUX_PAGE_H */
+#endif /* _ASM_GFLUX_PAGE_H */

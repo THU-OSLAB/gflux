@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Reuse the in-tree Linux 6.6 uprobes instruction algorithms for Flux.
+"""Reuse the in-tree Linux 6.6 uprobes instruction algorithms for gFlux.
 
-The native x86 exception/debug-register entry is replaced by the Flux signal
+The native x86 exception/debug-register entry is replaced by the gFlux signal
 adapter. The instruction analysis and relocation bodies retain their source.
 """
 import pathlib
@@ -13,11 +13,11 @@ stop = source.index('/*\n * arch_uprobe_pre_xol - prepare to execute out of line
 body = ''.join(line for line in source[:stop].splitlines(True)
                if not line.startswith('#include '))
 assert body.count('current->utask') == 3
-body = body.replace('struct uprobe_task', 'struct flux_xol_state')
+body = body.replace('struct uprobe_task', 'struct gflux_xol_state')
 body = body.replace('current->utask', 'current->thread.xol')
 body = body.replace('int arch_uprobe_analyze_insn(',
-                    'static int flux_xol_analyze_insn(')
-# Flux names its register storage u64, whereas native x86 uses unsigned long.
+                    'static int gflux_xol_analyze_insn(')
+# gFlux names its register storage u64, whereas native x86 uses unsigned long.
 # Keep typed register pointers consistent without changing field offsets.
 assert body.count('static inline unsigned long *\nscratch_reg') == 1
 assert body.count('unsigned long *sr = scratch_reg') == 2

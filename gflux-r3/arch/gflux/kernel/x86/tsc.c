@@ -27,7 +27,7 @@ static unsigned int __initdata tsc_early_khz;
 static DEFINE_STATIC_KEY_FALSE(__use_tsc);
 
 /*
- * Flux calibrates once before enabling the TSC clock and gives every vCPU
+ * gFlux calibrates once before enabling the TSC clock and gives every vCPU
  * the same conversion. There is no runtime frequency update or per-CPU
  * offset adjustment, so readers need neither a latch nor a CPU lookup.
  */
@@ -36,7 +36,7 @@ struct cyc2ns_data {
 	u32 cyc2ns_shift;
 	u64 cyc2ns_offset;
 };
-static struct cyc2ns_data flux_cyc2ns __ro_after_init;
+static struct cyc2ns_data gflux_cyc2ns __ro_after_init;
 
 static void delay_loop(u64 __loops);
 
@@ -73,7 +73,7 @@ static void (*delay_halt_fn)(u64 start, u64 cycles) __ro_after_init;
 
 static __always_inline unsigned long long __cycles_2_ns(unsigned long long cyc)
 {
-	struct cyc2ns_data data = flux_cyc2ns;
+	struct cyc2ns_data data = gflux_cyc2ns;
 	unsigned long long ns;
 
 	ns = data.cyc2ns_offset;
@@ -91,7 +91,7 @@ static __always_inline unsigned long long cycles_2_ns(unsigned long long cyc)
 	return ns;
 }
 
-static void __init flux_init_cyc2ns(unsigned long khz,
+static void __init gflux_init_cyc2ns(unsigned long khz,
 			       unsigned long long tsc_now)
 {
 	unsigned long long ns_now;
@@ -117,7 +117,7 @@ static void __init flux_init_cyc2ns(unsigned long khz,
 	data.cyc2ns_offset = ns_now - mul_u64_u32_shr(tsc_now, data.cyc2ns_mul,
 						      data.cyc2ns_shift);
 
-	flux_cyc2ns = data;
+	gflux_cyc2ns = data;
 }
 
 /*
@@ -155,16 +155,16 @@ u64 native_sched_clock_from_tsc(u64 tsc)
 
 #if defined(CONFIG_ARCH_WANTS_NO_INSTR) || defined(CONFIG_GENERIC_SCHED_CLOCK)
 u64 sched_clock_noinstr(void) __attribute__((alias("native_sched_clock")));
-#define flux_sched_clock_noinstr sched_clock_noinstr
+#define gflux_sched_clock_noinstr sched_clock_noinstr
 #else
-#define flux_sched_clock_noinstr native_sched_clock
+#define gflux_sched_clock_noinstr native_sched_clock
 #endif
 
 notrace u64 sched_clock(void)
 {
 	u64 now;
 	preempt_disable_notrace();
-	now = flux_sched_clock_noinstr();
+	now = gflux_sched_clock_noinstr();
 	preempt_enable_notrace();
 	return now;
 }
@@ -180,7 +180,7 @@ static unsigned long __init get_loops_per_jiffy(void)
 static void __init tsc_enable_sched_clock(void)
 {
 	loops_per_jiffy = get_loops_per_jiffy();
-	flux_init_cyc2ns(tsc_khz, rdtsc());
+	gflux_init_cyc2ns(tsc_khz, rdtsc());
 	static_branch_enable(&__use_tsc);
 }
 

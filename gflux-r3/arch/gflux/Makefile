@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0
 
-# Public Flux ABI headers are shared with the runtime and host module.
+# Public gFlux ABI headers are shared with the runtime and host module.
 KBUILD_CPPFLAGS += -I$(srctree)/host-abi/include
 KBUILD_CFLAGS += -fno-builtin
 
-# Flux uses the x86-64 ABI even though the build ARCH is "flux".  Expose the
-# hardware ABI through uname(2) so userspace feature probes do not treat Flux as
+# gFlux uses the x86-64 ABI even though the build ARCH is "gflux".  Expose the
+# hardware ABI through uname(2) so userspace feature probes do not treat gFlux as
 # an unknown/compat architecture.
 UTS_MACHINE := x86_64
 
@@ -38,10 +38,10 @@ else # e.g., FreeBSD
 NPROC=$(shell sysctl -n hw.ncpu)
 endif
 
-FLUX_INSTALL_JOB_FLAG = $(lastword $(filter -j% --jobs=%,$(MAKEFLAGS)))
-FLUX_INSTALL_JOBS = $(strip $(if $(FLUX_INSTALL_JOB_FLAG),\
-	$(if $(filter -j --jobs,$(FLUX_INSTALL_JOB_FLAG)),$(NPROC),\
-	$(patsubst --jobs=%,%,$(patsubst -j%,%,$(FLUX_INSTALL_JOB_FLAG)))),\
+GFLUX_INSTALL_JOB_FLAG = $(lastword $(filter -j% --jobs=%,$(MAKEFLAGS)))
+GFLUX_INSTALL_JOBS = $(strip $(if $(GFLUX_INSTALL_JOB_FLAG),\
+	$(if $(filter -j --jobs,$(GFLUX_INSTALL_JOB_FLAG)),$(NPROC),\
+	$(patsubst --jobs=%,%,$(patsubst -j%,%,$(GFLUX_INSTALL_JOB_FLAG)))),\
 	1))
 
 #
@@ -54,7 +54,7 @@ FLUX_INSTALL_JOBS = $(strip $(if $(FLUX_INSTALL_JOB_FLAG),\
 KBUILD_CFLAGS += -mno-sse -mno-mmx -mno-sse2 -mno-3dnow -mno-avx
 
 LDFLAGS_vmlinux += -r
-FLUX_ENTRY_POINTS := $(shell cat $(srctree)/arch/gflux/export.syms)
+GFLUX_ENTRY_POINTS := $(shell cat $(srctree)/arch/gflux/export.syms)
 
 core-y += arch/gflux/kernel/
 core-y += arch/gflux/mm/
@@ -64,7 +64,7 @@ all: gflux.o arch/gflux/include/generated/uapi/asm/syscall_defs.h
 
 gflux.o: vmlinux
 	$(OBJCOPY) $(if $(KEEP_EH_FRAMES),,-R .eh_frame) \
-		-R .syscall_defs $(foreach sym,$(FLUX_ENTRY_POINTS),-G$(prefix)$(sym)) --prefix-symbols=$(prefix) \
+		-R .syscall_defs $(foreach sym,$(GFLUX_ENTRY_POINTS),-G$(prefix)$(sym)) --prefix-symbols=$(prefix) \
 		vmlinux gflux.o
 
 arch/gflux/include/generated/uapi/asm/syscall_defs.h: vmlinux
@@ -83,7 +83,7 @@ install: scripts_unifdef
 		cp gflux.o $(INSTALL_PATH)/lib/gflux.o; \
 	fi
 	@$(srctree)/arch/gflux/scripts/headers_install.py \
-		-j$(FLUX_INSTALL_JOBS) \
+		-j$(GFLUX_INSTALL_JOBS) \
 		$(INSTALL_PATH)/include
 
 define archhelp

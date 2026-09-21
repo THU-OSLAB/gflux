@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_STRING_H
-#define _ASM_FLUX_STRING_H
+#ifndef _ASM_GFLUX_STRING_H
+#define _ASM_GFLUX_STRING_H
 
 #include <asm/types.h>
 #include <asm/host_ops.h>
@@ -65,4 +65,4 @@ char *strcpy(char *dest, const char *src);
 char *strcat(char *dest, const char *src);
 int strcmp(const char *cs, const char *ct);
 
-#endif /* _ASM_FLUX_STRING_H */
+#endif /* _ASM_GFLUX_STRING_H */

@@ -81,14 +81,14 @@ arch/nios2/include/uapi/asm/swab.h:CONFIG_NIOS2_CI_SWAB_NO
 arch/nios2/include/uapi/asm/swab.h:CONFIG_NIOS2_CI_SWAB_SUPPORT
 arch/x86/include/uapi/asm/auxvec.h:CONFIG_IA32_EMULATION
 arch/x86/include/uapi/asm/auxvec.h:CONFIG_X86_64
-arch/flux/include/uapi/asm/host_ops.h:CONFIG_FLUX_MAX_CPUS
-arch/flux/include/uapi/asm/host_ops.h:CONFIG_FLUX_SMP
-arch/flux/include/uapi/asm/host_ops.h:CONFIG_FLUX_SPDK
-arch/flux/include/uapi/asm/host_ops.h:CONFIG_FLUX_FNET
-arch/flux/include/uapi/asm/flux_ops.h:CONFIG_FLUX_SMP
-arch/flux/include/uapi/asm/flux_ops.h:CONFIG_FLUX_UINTR
-arch/flux/include/uapi/asm/spdk.h:CONFIG_FLUX_SPDK
-arch/flux/include/uapi/asm/fnet.h:CONFIG_FLUX_FNET
+arch/gflux/include/uapi/asm/host_ops.h:CONFIG_GFLUX_MAX_CPUS
+arch/gflux/include/uapi/asm/host_ops.h:CONFIG_GFLUX_SMP
+arch/gflux/include/uapi/asm/host_ops.h:CONFIG_GFLUX_SPDK
+arch/gflux/include/uapi/asm/host_ops.h:CONFIG_GFLUX_FNET
+arch/gflux/include/uapi/asm/gflux_ops.h:CONFIG_GFLUX_SMP
+arch/gflux/include/uapi/asm/gflux_ops.h:CONFIG_GFLUX_UINTR
+arch/gflux/include/uapi/asm/spdk.h:CONFIG_GFLUX_SPDK
+arch/gflux/include/uapi/asm/fnet.h:CONFIG_GFLUX_FNET
 "
 
 for c in $configs

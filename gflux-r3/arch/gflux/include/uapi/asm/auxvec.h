@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
-#ifndef _UAPI_ASM_FLUX_AUXVEC_H
-#define _UAPI_ASM_FLUX_AUXVEC_H
+#ifndef _UAPI_ASM_GFLUX_AUXVEC_H
+#define _UAPI_ASM_GFLUX_AUXVEC_H
 
 #define AT_SYSINFO_EHDR 33
 

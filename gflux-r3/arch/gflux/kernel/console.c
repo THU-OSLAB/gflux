@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Flux console driver
+ * gFlux console driver
  *
  * This provides a printk console plus session-backed stdio/tty surfaces.
  */
 
-#define pr_fmt(fmt) "flux_cons: " fmt
+#define pr_fmt(fmt) "gflux_cons: " fmt
 
 #include <linux/init.h>
 #include <linux/kernel.h>
@@ -38,45 +38,45 @@
 #include <asm/syscalls.h>
 #include <asm/unistd.h>
 
-#define FLUX_RUNC_STATE_ROOT "/run/flux-runc"
-#define FLUX_RUNC_SESSION_DIR "sessions"
-#define FLUX_RUNC_USER_STATE_ROOT_FMT "/run/user/%lu/flux-runc"
-#define FLUX_CONSOLE_INPUT_BUF_SIZE 4096
-#define FLUX_CONSOLE_EOF_SLEEP_MS 100
-#define FLUX_CONS_TTY_MAX_SESSIONS 256
-#define FLUX_CONS_TTY_NAME "fluxcons"
+#define GFLUX_RUNC_STATE_ROOT "/run/gflux-runc"
+#define GFLUX_RUNC_SESSION_DIR "sessions"
+#define GFLUX_RUNC_USER_STATE_ROOT_FMT "/run/user/%lu/gflux-runc"
+#define GFLUX_CONSOLE_INPUT_BUF_SIZE 4096
+#define GFLUX_CONSOLE_EOF_SLEEP_MS 100
+#define GFLUX_CONS_TTY_MAX_SESSIONS 256
+#define GFLUX_CONS_TTY_NAME "gfluxcons"
 
-static const long flux_cons_boot_fds[3] = { 0, 1, 2 };
-static DEFINE_XARRAY(flux_cons_tty_by_id);
-static DEFINE_XARRAY(flux_cons_tty_by_line);
-static DEFINE_IDA(flux_cons_tty_lines);
-static DEFINE_MUTEX(flux_cons_tty_lock);
-static struct tty_driver *flux_cons_tty_driver;
-static struct file_operations flux_cons_tty_file_fops;
+static const long gflux_cons_boot_fds[3] = { 0, 1, 2 };
+static DEFINE_XARRAY(gflux_cons_tty_by_id);
+static DEFINE_XARRAY(gflux_cons_tty_by_line);
+static DEFINE_IDA(gflux_cons_tty_lines);
+static DEFINE_MUTEX(gflux_cons_tty_lock);
+static struct tty_driver *gflux_cons_tty_driver;
+static struct file_operations gflux_cons_tty_file_fops;
 
-struct flux_cons_input_buf;
-struct flux_cons_tty_session;
+struct gflux_cons_input_buf;
+struct gflux_cons_tty_session;
 
-struct flux_cons_file_ctx {
+struct gflux_cons_file_ctx {
 	long host_fd;
 	bool close_on_release;
-	struct flux_cons_input_buf *input;
+	struct gflux_cons_input_buf *input;
 };
 
-struct flux_cons_input_buf {
+struct gflux_cons_input_buf {
 	long host_fd;
 	struct task_struct *thread;
 	spinlock_t lock;
 	wait_queue_head_t read_waitq;
 	wait_queue_head_t space_waitq;
-	u8 buf[FLUX_CONSOLE_INPUT_BUF_SIZE];
+	u8 buf[GFLUX_CONSOLE_INPUT_BUF_SIZE];
 	unsigned int head;
 	unsigned int tail;
 	unsigned int count;
 	bool eof;
 };
 
-struct flux_cons_tty_session {
+struct gflux_cons_tty_session {
 	u32 session_id;
 	unsigned int line;
 	struct tty_port port;
@@ -88,14 +88,14 @@ struct flux_cons_tty_session {
 	bool persistent;
 };
 
-static struct flux_cons_tty_session flux_cons_tty0;
+static struct gflux_cons_tty_session gflux_cons_tty0;
 
-static int flux_cons_install_files(struct file *files[3], u32 session_id);
-#ifdef CONFIG_FLUX_RUNC
-static int flux_cons_host_open_file(u32 session_id, const char *name, int flags);
+static int gflux_cons_install_files(struct file *files[3], u32 session_id);
+#ifdef CONFIG_GFLUX_RUNC
+static int gflux_cons_host_open_file(u32 session_id, const char *name, int flags);
 #endif
 
-static size_t flux_cons_input_copy_to_user(struct flux_cons_input_buf *input,
+static size_t gflux_cons_input_copy_to_user(struct gflux_cons_input_buf *input,
 					   char __user *buf, size_t len)
 {
 	size_t copied = 0;
@@ -113,7 +113,7 @@ static size_t flux_cons_input_copy_to_user(struct flux_cons_input_buf *input,
 		tail = input->tail;
 		chunk = min_t(size_t, len - copied, input->count);
 		chunk = min_t(size_t, chunk,
-			      FLUX_CONSOLE_INPUT_BUF_SIZE - tail);
+			      GFLUX_CONSOLE_INPUT_BUF_SIZE - tail);
 		spin_unlock(&input->lock);
 
 		if (copy_to_user(buf + copied, input->buf + tail, chunk))
@@ -121,7 +121,7 @@ static size_t flux_cons_input_copy_to_user(struct flux_cons_input_buf *input,
 
 		spin_lock(&input->lock);
 		input->tail =
-			(input->tail + chunk) % FLUX_CONSOLE_INPUT_BUF_SIZE;
+			(input->tail + chunk) % GFLUX_CONSOLE_INPUT_BUF_SIZE;
 		input->count -= (unsigned int)chunk;
 		spin_unlock(&input->lock);
 		wake_up_interruptible(&input->space_waitq);
@@ -131,9 +131,9 @@ static size_t flux_cons_input_copy_to_user(struct flux_cons_input_buf *input,
 	return copied;
 }
 
-static int flux_cons_input_thread_fn(void *arg)
+static int gflux_cons_input_thread_fn(void *arg)
 {
-	struct flux_cons_input_buf *input = arg;
+	struct gflux_cons_input_buf *input = arg;
 	u8 buf[256];
 
 	while (!kthread_should_stop()) {
@@ -146,7 +146,7 @@ static int flux_cons_input_thread_fn(void *arg)
 		ret = host_syscall(__NR_poll, &pfd, 1, 0);
 		if (ret <= 0 || !(pfd.revents & POLLIN)) {
 			schedule_timeout_interruptible(
-				msecs_to_jiffies(FLUX_CONSOLE_EOF_SLEEP_MS));
+				msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS));
 			continue;
 		}
 
@@ -161,21 +161,21 @@ static int flux_cons_input_thread_fn(void *arg)
 					input->space_waitq,
 					kthread_should_stop() ||
 						input->count <
-							FLUX_CONSOLE_INPUT_BUF_SIZE);
+							GFLUX_CONSOLE_INPUT_BUF_SIZE);
 				if (kthread_should_stop())
 					break;
 
 				spin_lock(&input->lock);
 				chunk = min_t(size_t, (size_t)ret - off,
-					      FLUX_CONSOLE_INPUT_BUF_SIZE -
+					      GFLUX_CONSOLE_INPUT_BUF_SIZE -
 						      input->count);
 				chunk = min_t(size_t, chunk,
-					      FLUX_CONSOLE_INPUT_BUF_SIZE -
+					      GFLUX_CONSOLE_INPUT_BUF_SIZE -
 						      input->head);
 				memcpy(input->buf + input->head, buf + off,
 				       chunk);
 				input->head = (input->head + chunk) %
-					      FLUX_CONSOLE_INPUT_BUF_SIZE;
+					      GFLUX_CONSOLE_INPUT_BUF_SIZE;
 				input->count += (unsigned int)chunk;
 				spin_unlock(&input->lock);
 				wake_up_interruptible(&input->read_waitq);
@@ -192,15 +192,15 @@ static int flux_cons_input_thread_fn(void *arg)
 		}
 
 		schedule_timeout_interruptible(
-			msecs_to_jiffies(FLUX_CONSOLE_EOF_SLEEP_MS));
+			msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS));
 	}
 
 	return 0;
 }
 
-static struct flux_cons_input_buf *flux_cons_input_buf_create(long host_fd)
+static struct gflux_cons_input_buf *gflux_cons_input_buf_create(long host_fd)
 {
-	struct flux_cons_input_buf *input;
+	struct gflux_cons_input_buf *input;
 
 	input = kzalloc(sizeof(*input), GFP_KERNEL);
 	if (!input)
@@ -211,7 +211,7 @@ static struct flux_cons_input_buf *flux_cons_input_buf_create(long host_fd)
 	init_waitqueue_head(&input->read_waitq);
 	init_waitqueue_head(&input->space_waitq);
 	input->thread =
-		kthread_run(flux_cons_input_thread_fn, input, "flux_cons_in");
+		kthread_run(gflux_cons_input_thread_fn, input, "gflux_cons_in");
 	if (IS_ERR(input->thread)) {
 		long ret = PTR_ERR(input->thread);
 
@@ -222,11 +222,11 @@ static struct flux_cons_input_buf *flux_cons_input_buf_create(long host_fd)
 	return input;
 }
 
-static ssize_t flux_cons_file_read(struct file *file, char __user *buf,
+static ssize_t gflux_cons_file_read(struct file *file, char __user *buf,
 				   size_t len, loff_t *ppos)
 {
-	struct flux_cons_file_ctx *file_ctx = file->private_data;
-	struct flux_cons_input_buf *input;
+	struct gflux_cons_file_ctx *file_ctx = file->private_data;
+	struct gflux_cons_input_buf *input;
 	size_t copied;
 	int ret;
 
@@ -243,7 +243,7 @@ static ssize_t flux_cons_file_read(struct file *file, char __user *buf,
 		if (ret < 0)
 			return ret;
 
-		copied = flux_cons_input_copy_to_user(input, buf, len);
+		copied = gflux_cons_input_copy_to_user(input, buf, len);
 		if (copied > 0)
 			return (ssize_t)copied;
 		if (input->eof)
@@ -254,10 +254,10 @@ static ssize_t flux_cons_file_read(struct file *file, char __user *buf,
 	return host_syscall(__NR_read, file_ctx->host_fd, buf, len);
 }
 
-static ssize_t flux_cons_file_write(struct file *file, const char __user *buf,
+static ssize_t gflux_cons_file_write(struct file *file, const char __user *buf,
 				    size_t len, loff_t *ppos)
 {
-	struct flux_cons_file_ctx *file_ctx = file->private_data;
+	struct gflux_cons_file_ctx *file_ctx = file->private_data;
 
 	if (!file_ctx || file_ctx->host_fd < 0)
 		return -EBADF;
@@ -265,7 +265,7 @@ static ssize_t flux_cons_file_write(struct file *file, const char __user *buf,
 	return host_syscall(__NR_write, file_ctx->host_fd, buf, len);
 }
 
-static void flux_cons_write_host(long host_fd, const char *buf, size_t len)
+static void gflux_cons_write_host(long host_fd, const char *buf, size_t len)
 {
 	size_t off = 0;
 
@@ -282,7 +282,7 @@ static void flux_cons_write_host(long host_fd, const char *buf, size_t len)
 	}
 }
 
-static bool flux_cons_host_fd_needs_crlf(long host_fd)
+static bool gflux_cons_host_fd_needs_crlf(long host_fd)
 {
 	struct termios host_termios = {};
 
@@ -293,7 +293,7 @@ static bool flux_cons_host_fd_needs_crlf(long host_fd)
 	       (OPOST | ONLCR);
 }
 
-static void flux_cons_write_host_crlf(long host_fd, const char *buf,
+static void gflux_cons_write_host_crlf(long host_fd, const char *buf,
 				      size_t len, bool *last_was_cr)
 {
 	size_t start = 0;
@@ -309,23 +309,23 @@ static void flux_cons_write_host_crlf(long host_fd, const char *buf,
 		if (preceded_by_cr)
 			continue;
 
-		flux_cons_write_host(host_fd, buf + start, i - start);
-		flux_cons_write_host(host_fd, "\r\n", 2);
+		gflux_cons_write_host(host_fd, buf + start, i - start);
+		gflux_cons_write_host(host_fd, "\r\n", 2);
 		start = i + 1;
 	}
 
-	flux_cons_write_host(host_fd, buf + start, len - start);
+	gflux_cons_write_host(host_fd, buf + start, len - start);
 	if (len)
 		*last_was_cr = buf[len - 1] == '\r';
 }
 
-static struct flux_cons_tty_session *
-flux_cons_tty_session_from_port(struct tty_port *port)
+static struct gflux_cons_tty_session *
+gflux_cons_tty_session_from_port(struct tty_port *port)
 {
-	return container_of(port, struct flux_cons_tty_session, port);
+	return container_of(port, struct gflux_cons_tty_session, port);
 }
 
-static void flux_cons_tty_session_stop_input(struct flux_cons_tty_session *sess)
+static void gflux_cons_tty_session_stop_input(struct gflux_cons_tty_session *sess)
 {
 	if (!sess->input_thread)
 		return;
@@ -334,7 +334,7 @@ static void flux_cons_tty_session_stop_input(struct flux_cons_tty_session *sess)
 	sess->input_thread = NULL;
 }
 
-static void flux_cons_tty_sync_host_winsize(struct flux_cons_tty_session *sess)
+static void gflux_cons_tty_sync_host_winsize(struct gflux_cons_tty_session *sess)
 {
 	struct tty_struct *tty;
 	struct winsize ws;
@@ -343,7 +343,7 @@ static void flux_cons_tty_sync_host_winsize(struct flux_cons_tty_session *sess)
 	if (time_before(jiffies, sess->next_winsize_check))
 		return;
 	sess->next_winsize_check =
-		jiffies + msecs_to_jiffies(FLUX_CONSOLE_EOF_SLEEP_MS);
+		jiffies + msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS);
 
 	ret = host_syscall(__NR_ioctl, sess->stdin_fd, TIOCGWINSZ, &ws);
 	if (ret < 0)
@@ -356,9 +356,9 @@ static void flux_cons_tty_sync_host_winsize(struct flux_cons_tty_session *sess)
 	tty_kref_put(tty);
 }
 
-static int flux_cons_tty_input_thread_fn(void *arg)
+static int gflux_cons_tty_input_thread_fn(void *arg)
 {
-	struct flux_cons_tty_session *sess = arg;
+	struct gflux_cons_tty_session *sess = arg;
 	u8 buf[256];
 
 	while (!kthread_should_stop()) {
@@ -368,12 +368,12 @@ static int flux_cons_tty_input_thread_fn(void *arg)
 		};
 		long ret;
 
-		flux_cons_tty_sync_host_winsize(sess);
+		gflux_cons_tty_sync_host_winsize(sess);
 
 		ret = host_syscall(__NR_poll, &pfd, 1, 0);
 		if (ret <= 0) {
 			schedule_timeout_interruptible(
-				msecs_to_jiffies(FLUX_CONSOLE_EOF_SLEEP_MS));
+				msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS));
 			continue;
 		}
 
@@ -396,17 +396,17 @@ static int flux_cons_tty_input_thread_fn(void *arg)
 			tty_port_tty_hangup(&sess->port, false);
 
 		schedule_timeout_interruptible(
-			msecs_to_jiffies(FLUX_CONSOLE_EOF_SLEEP_MS));
+			msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS));
 	}
 
 	return 0;
 }
 
-static int flux_cons_tty_port_activate(struct tty_port *port,
+static int gflux_cons_tty_port_activate(struct tty_port *port,
 				       struct tty_struct *tty)
 {
-	struct flux_cons_tty_session *sess =
-		flux_cons_tty_session_from_port(port);
+	struct gflux_cons_tty_session *sess =
+		gflux_cons_tty_session_from_port(port);
 	struct termios host_termios = {};
 	struct winsize ws;
 	long ret;
@@ -421,8 +421,8 @@ static int flux_cons_tty_port_activate(struct tty_port *port,
 	if (ret >= 0)
 		tty_do_resize(tty, &ws);
 
-	sess->input_thread = kthread_run(flux_cons_tty_input_thread_fn, sess,
-					 "flux_cons_tty/%u", sess->line);
+	sess->input_thread = kthread_run(gflux_cons_tty_input_thread_fn, sess,
+					 "gflux_cons_tty/%u", sess->line);
 	if (IS_ERR(sess->input_thread)) {
 		ret = PTR_ERR(sess->input_thread);
 		sess->input_thread = NULL;
@@ -432,33 +432,33 @@ static int flux_cons_tty_port_activate(struct tty_port *port,
 	return 0;
 }
 
-static void flux_cons_tty_port_shutdown(struct tty_port *port)
+static void gflux_cons_tty_port_shutdown(struct tty_port *port)
 {
-	struct flux_cons_tty_session *sess =
-		flux_cons_tty_session_from_port(port);
+	struct gflux_cons_tty_session *sess =
+		gflux_cons_tty_session_from_port(port);
 
-	flux_cons_tty_session_stop_input(sess);
+	gflux_cons_tty_session_stop_input(sess);
 }
 
-static const struct tty_port_operations flux_cons_tty_port_ops = {
-	.activate = flux_cons_tty_port_activate,
-	.shutdown = flux_cons_tty_port_shutdown,
+static const struct tty_port_operations gflux_cons_tty_port_ops = {
+	.activate = gflux_cons_tty_port_activate,
+	.shutdown = gflux_cons_tty_port_shutdown,
 };
 
-static struct flux_cons_tty_session *
-flux_cons_tty_session_lookup_line(unsigned int line)
+static struct gflux_cons_tty_session *
+gflux_cons_tty_session_lookup_line(unsigned int line)
 {
-	return xa_load(&flux_cons_tty_by_line, line);
+	return xa_load(&gflux_cons_tty_by_line, line);
 }
 
-static bool flux_cons_tty_host_fd_is_tty(long host_fd)
+static bool gflux_cons_tty_host_fd_is_tty(long host_fd)
 {
 	struct winsize ws;
 
 	return host_syscall(__NR_ioctl, host_fd, TIOCGWINSZ, &ws) >= 0;
 }
 
-static void flux_cons_tty_session_init(struct flux_cons_tty_session *sess,
+static void gflux_cons_tty_session_init(struct gflux_cons_tty_session *sess,
 				       u32 session_id, unsigned int line,
 				       const long fds[3], bool persistent)
 {
@@ -469,11 +469,11 @@ static void flux_cons_tty_session_init(struct flux_cons_tty_session *sess,
 	sess->stderr_fd = fds[2];
 	sess->persistent = persistent;
 	tty_port_init(&sess->port);
-	sess->port.ops = &flux_cons_tty_port_ops;
+	sess->port.ops = &gflux_cons_tty_port_ops;
 }
 
-#ifdef CONFIG_FLUX_RUNC
-static void flux_cons_tty_host_fds_close(long fds[3])
+#ifdef CONFIG_GFLUX_RUNC
+static void gflux_cons_tty_host_fds_close(long fds[3])
 {
 	int i;
 
@@ -483,7 +483,7 @@ static void flux_cons_tty_host_fds_close(long fds[3])
 	}
 }
 
-static int flux_cons_tty_host_fds_open(u32 session_id, long fds[3])
+static int gflux_cons_tty_host_fds_open(u32 session_id, long fds[3])
 {
 	static const char *const names[3] = { "stdin", "stdout", "stderr" };
 	static const int flags[3] = {
@@ -494,11 +494,11 @@ static int flux_cons_tty_host_fds_open(u32 session_id, long fds[3])
 	int i;
 
 	for (i = 0; i < 3; i++) {
-		fds[i] = flux_cons_host_open_file(session_id, names[i], flags[i]);
+		fds[i] = gflux_cons_host_open_file(session_id, names[i], flags[i]);
 		if (fds[i] >= 0)
 			continue;
 
-		flux_cons_tty_host_fds_close(fds);
+		gflux_cons_tty_host_fds_close(fds);
 		return (int)fds[i];
 	}
 
@@ -507,42 +507,42 @@ static int flux_cons_tty_host_fds_open(u32 session_id, long fds[3])
 
 #endif
 
-static int flux_cons_tty_session_store_locked(struct flux_cons_tty_session *sess,
+static int gflux_cons_tty_session_store_locked(struct gflux_cons_tty_session *sess,
 					      bool store_id)
 {
 	int ret;
 
 	if (store_id) {
-		ret = xa_err(xa_store(&flux_cons_tty_by_id, sess->session_id,
+		ret = xa_err(xa_store(&gflux_cons_tty_by_id, sess->session_id,
 				      sess, GFP_KERNEL));
 		if (ret < 0)
 			return ret;
 	}
 
-	ret = xa_err(xa_store(&flux_cons_tty_by_line, sess->line, sess,
+	ret = xa_err(xa_store(&gflux_cons_tty_by_line, sess->line, sess,
 			      GFP_KERNEL));
 	if (ret < 0 && store_id)
-		xa_erase(&flux_cons_tty_by_id, sess->session_id);
+		xa_erase(&gflux_cons_tty_by_id, sess->session_id);
 
 	return ret;
 }
 
-#ifdef CONFIG_FLUX_RUNC
+#ifdef CONFIG_GFLUX_RUNC
 static int
-flux_cons_tty_session_create_dynamic(u32 session_id,
-				     struct flux_cons_tty_session **out)
+gflux_cons_tty_session_create_dynamic(u32 session_id,
+				     struct gflux_cons_tty_session **out)
 {
-	struct flux_cons_tty_session *sess;
+	struct gflux_cons_tty_session *sess;
 	long fds[3] = { -1, -1, -1 };
 	int line;
 	int ret;
 
-	line = ida_alloc_range(&flux_cons_tty_lines, 1,
-			       FLUX_CONS_TTY_MAX_SESSIONS - 1, GFP_KERNEL);
+	line = ida_alloc_range(&gflux_cons_tty_lines, 1,
+			       GFLUX_CONS_TTY_MAX_SESSIONS - 1, GFP_KERNEL);
 	if (line < 0)
 		return line;
 
-	ret = flux_cons_tty_host_fds_open(session_id, fds);
+	ret = gflux_cons_tty_host_fds_open(session_id, fds);
 	if (ret < 0)
 		goto err_line;
 
@@ -552,12 +552,12 @@ flux_cons_tty_session_create_dynamic(u32 session_id,
 		goto err_fds;
 	}
 
-	flux_cons_tty_session_init(sess, session_id, (unsigned int)line, fds,
+	gflux_cons_tty_session_init(sess, session_id, (unsigned int)line, fds,
 				   false);
 
-	mutex_lock(&flux_cons_tty_lock);
-	ret = flux_cons_tty_session_store_locked(sess, true);
-	mutex_unlock(&flux_cons_tty_lock);
+	mutex_lock(&gflux_cons_tty_lock);
+	ret = gflux_cons_tty_session_store_locked(sess, true);
+	mutex_unlock(&gflux_cons_tty_lock);
 	if (ret < 0)
 		goto err_sess;
 
@@ -568,35 +568,35 @@ err_sess:
 	tty_port_destroy(&sess->port);
 	kfree(sess);
 err_fds:
-	flux_cons_tty_host_fds_close(fds);
+	gflux_cons_tty_host_fds_close(fds);
 err_line:
-	ida_free(&flux_cons_tty_lines, line);
+	ida_free(&gflux_cons_tty_lines, line);
 	return ret;
 }
 #endif
 
-static int flux_cons_tty_session_prepare_boot(void)
+static int gflux_cons_tty_session_prepare_boot(void)
 {
 	int ret = 0;
 
-	mutex_lock(&flux_cons_tty_lock);
-	if (!xa_load(&flux_cons_tty_by_line, flux_cons_tty0.line)) {
-		flux_cons_tty_session_init(&flux_cons_tty0,
-					   FLUX_EXEC_SESSION_NONE, 0,
-					   flux_cons_boot_fds, true);
-		ret = flux_cons_tty_session_store_locked(&flux_cons_tty0, false);
+	mutex_lock(&gflux_cons_tty_lock);
+	if (!xa_load(&gflux_cons_tty_by_line, gflux_cons_tty0.line)) {
+		gflux_cons_tty_session_init(&gflux_cons_tty0,
+					   GFLUX_EXEC_SESSION_NONE, 0,
+					   gflux_cons_boot_fds, true);
+		ret = gflux_cons_tty_session_store_locked(&gflux_cons_tty0, false);
 	}
-	mutex_unlock(&flux_cons_tty_lock);
+	mutex_unlock(&gflux_cons_tty_lock);
 
 	return ret;
 }
 
-static int flux_cons_tty_install(struct tty_driver *driver,
+static int gflux_cons_tty_install(struct tty_driver *driver,
 				 struct tty_struct *tty)
 {
-	struct flux_cons_tty_session *sess;
+	struct gflux_cons_tty_session *sess;
 
-	sess = flux_cons_tty_session_lookup_line((unsigned int)tty->index);
+	sess = gflux_cons_tty_session_lookup_line((unsigned int)tty->index);
 	if (!sess)
 		return -ENODEV;
 
@@ -604,23 +604,23 @@ static int flux_cons_tty_install(struct tty_driver *driver,
 	return tty_port_install(&sess->port, driver, tty);
 }
 
-static void flux_cons_tty_cleanup_session(struct flux_cons_tty_session *sess)
+static void gflux_cons_tty_cleanup_session(struct gflux_cons_tty_session *sess)
 {
 	if (!sess)
 		return;
 
 	if (sess->persistent) {
-		flux_cons_tty_session_stop_input(sess);
+		gflux_cons_tty_session_stop_input(sess);
 		return;
 	}
 
-	mutex_lock(&flux_cons_tty_lock);
-	xa_erase(&flux_cons_tty_by_id, sess->session_id);
-	xa_erase(&flux_cons_tty_by_line, sess->line);
-	ida_free(&flux_cons_tty_lines, (int)sess->line);
-	mutex_unlock(&flux_cons_tty_lock);
+	mutex_lock(&gflux_cons_tty_lock);
+	xa_erase(&gflux_cons_tty_by_id, sess->session_id);
+	xa_erase(&gflux_cons_tty_by_line, sess->line);
+	ida_free(&gflux_cons_tty_lines, (int)sess->line);
+	mutex_unlock(&gflux_cons_tty_lock);
 
-	flux_cons_tty_session_stop_input(sess);
+	gflux_cons_tty_session_stop_input(sess);
 	tty_port_destroy(&sess->port);
 	if (sess->stdin_fd >= 0)
 		host_syscall(__NR_close, sess->stdin_fd);
@@ -631,17 +631,17 @@ static void flux_cons_tty_cleanup_session(struct flux_cons_tty_session *sess)
 	kfree(sess);
 }
 
-static void flux_cons_tty_cleanup(struct tty_struct *tty)
+static void gflux_cons_tty_cleanup(struct tty_struct *tty)
 {
-	struct flux_cons_tty_session *sess = tty->driver_data;
+	struct gflux_cons_tty_session *sess = tty->driver_data;
 
 	tty->driver_data = NULL;
-	flux_cons_tty_cleanup_session(sess);
+	gflux_cons_tty_cleanup_session(sess);
 }
 
-static int flux_cons_tty_open(struct tty_struct *tty, struct file *file)
+static int gflux_cons_tty_open(struct tty_struct *tty, struct file *file)
 {
-	struct flux_cons_tty_session *sess = tty->driver_data;
+	struct gflux_cons_tty_session *sess = tty->driver_data;
 
 	if (!sess)
 		return -ENODEV;
@@ -649,9 +649,9 @@ static int flux_cons_tty_open(struct tty_struct *tty, struct file *file)
 	return tty_port_open(&sess->port, tty, file);
 }
 
-static void flux_cons_tty_close(struct tty_struct *tty, struct file *file)
+static void gflux_cons_tty_close(struct tty_struct *tty, struct file *file)
 {
-	struct flux_cons_tty_session *sess = tty->driver_data;
+	struct gflux_cons_tty_session *sess = tty->driver_data;
 
 	if (!sess)
 		return;
@@ -659,9 +659,9 @@ static void flux_cons_tty_close(struct tty_struct *tty, struct file *file)
 	tty_port_close(&sess->port, tty, file);
 }
 
-static void flux_cons_tty_hangup(struct tty_struct *tty)
+static void gflux_cons_tty_hangup(struct tty_struct *tty)
 {
-	struct flux_cons_tty_session *sess = tty->driver_data;
+	struct gflux_cons_tty_session *sess = tty->driver_data;
 
 	if (!sess)
 		return;
@@ -669,20 +669,20 @@ static void flux_cons_tty_hangup(struct tty_struct *tty)
 	tty_port_hangup(&sess->port);
 }
 
-static unsigned int flux_cons_tty_write_room(struct tty_struct *tty)
+static unsigned int gflux_cons_tty_write_room(struct tty_struct *tty)
 {
-	return FLUX_CONSOLE_INPUT_BUF_SIZE;
+	return GFLUX_CONSOLE_INPUT_BUF_SIZE;
 }
 
-static unsigned int flux_cons_tty_chars_in_buffer(struct tty_struct *tty)
+static unsigned int gflux_cons_tty_chars_in_buffer(struct tty_struct *tty)
 {
 	return 0;
 }
 
-static ssize_t flux_cons_tty_write(struct tty_struct *tty, const u8 *buf,
+static ssize_t gflux_cons_tty_write(struct tty_struct *tty, const u8 *buf,
 				   size_t count)
 {
-	struct flux_cons_tty_session *sess = tty->driver_data;
+	struct gflux_cons_tty_session *sess = tty->driver_data;
 	size_t off = 0;
 
 	if (!sess || sess->stdout_fd < 0)
@@ -702,9 +702,9 @@ static ssize_t flux_cons_tty_write(struct tty_struct *tty, const u8 *buf,
 	return (ssize_t)off;
 }
 
-static int flux_cons_tty_resize(struct tty_struct *tty, struct winsize *ws)
+static int gflux_cons_tty_resize(struct tty_struct *tty, struct winsize *ws)
 {
-	struct flux_cons_tty_session *sess = tty->driver_data;
+	struct gflux_cons_tty_session *sess = tty->driver_data;
 	long ret;
 	int err;
 
@@ -722,19 +722,19 @@ static int flux_cons_tty_resize(struct tty_struct *tty, struct winsize *ws)
 	return 0;
 }
 
-static const struct tty_operations flux_cons_tty_ops = {
-	.install = flux_cons_tty_install,
-	.cleanup = flux_cons_tty_cleanup,
-	.open = flux_cons_tty_open,
-	.close = flux_cons_tty_close,
-	.hangup = flux_cons_tty_hangup,
-	.write_room = flux_cons_tty_write_room,
-	.chars_in_buffer = flux_cons_tty_chars_in_buffer,
-	.write = flux_cons_tty_write,
-	.resize = flux_cons_tty_resize,
+static const struct tty_operations gflux_cons_tty_ops = {
+	.install = gflux_cons_tty_install,
+	.cleanup = gflux_cons_tty_cleanup,
+	.open = gflux_cons_tty_open,
+	.close = gflux_cons_tty_close,
+	.hangup = gflux_cons_tty_hangup,
+	.write_room = gflux_cons_tty_write_room,
+	.chars_in_buffer = gflux_cons_tty_chars_in_buffer,
+	.write = gflux_cons_tty_write,
+	.resize = gflux_cons_tty_resize,
 };
 
-static struct file *flux_cons_tty_file_open(unsigned int line, int flags)
+static struct file *gflux_cons_tty_file_open(unsigned int line, int flags)
 {
 	struct path root;
 	struct inode *inode;
@@ -742,11 +742,11 @@ static struct file *flux_cons_tty_file_open(unsigned int line, int flags)
 	dev_t dev;
 	int ret;
 
-	if (!flux_cons_tty_driver)
+	if (!gflux_cons_tty_driver)
 		return ERR_PTR(-ENODEV);
 
-	dev = MKDEV(flux_cons_tty_driver->major,
-		    flux_cons_tty_driver->minor_start + line);
+	dev = MKDEV(gflux_cons_tty_driver->major,
+		    gflux_cons_tty_driver->minor_start + line);
 	get_fs_root(current->fs, &root);
 
 	inode = new_inode_pseudo(root.dentry->d_sb);
@@ -757,8 +757,8 @@ static struct file *flux_cons_tty_file_open(unsigned int line, int flags)
 
 	inode->i_ino = get_next_ino();
 	init_special_inode(inode, S_IFCHR | 0600, dev);
-	file = alloc_file_pseudo(inode, root.mnt, FLUX_CONS_TTY_NAME, flags,
-				 &flux_cons_tty_file_fops);
+	file = alloc_file_pseudo(inode, root.mnt, GFLUX_CONS_TTY_NAME, flags,
+				 &gflux_cons_tty_file_fops);
 	path_put(&root);
 	if (IS_ERR(file))
 		return file;
@@ -772,7 +772,7 @@ static struct file *flux_cons_tty_file_open(unsigned int line, int flags)
 	return file;
 }
 
-static int flux_cons_install_tty_files(struct flux_cons_tty_session *sess,
+static int gflux_cons_install_tty_files(struct gflux_cons_tty_session *sess,
 				       u32 session_id)
 {
 	static const int flags[3] = {
@@ -790,7 +790,7 @@ static int flux_cons_install_tty_files(struct flux_cons_tty_session *sess,
 		return ret;
 
 	for (fd = 0; fd < 3; fd++) {
-		tty_files[fd] = flux_cons_tty_file_open(sess->line, flags[fd]);
+		tty_files[fd] = gflux_cons_tty_file_open(sess->line, flags[fd]);
 		if (IS_ERR(tty_files[fd])) {
 			ret = PTR_ERR(tty_files[fd]);
 			tty_files[fd] = NULL;
@@ -799,7 +799,7 @@ static int flux_cons_install_tty_files(struct flux_cons_tty_session *sess,
 		opened = true;
 	}
 
-	return flux_cons_install_files(tty_files, session_id);
+	return gflux_cons_install_files(tty_files, session_id);
 
 out:
 	for (fd = 0; fd < 3; fd++) {
@@ -807,14 +807,14 @@ out:
 			fput(tty_files[fd]);
 	}
 	if (!opened)
-		flux_cons_tty_cleanup_session(sess);
+		gflux_cons_tty_cleanup_session(sess);
 	return ret;
 }
 
-static long flux_cons_file_ioctl(struct file *file, unsigned int cmd,
+static long gflux_cons_file_ioctl(struct file *file, unsigned int cmd,
 				 unsigned long arg)
 {
-	struct flux_cons_file_ctx *file_ctx = file->private_data;
+	struct gflux_cons_file_ctx *file_ctx = file->private_data;
 
 	if (!file_ctx || file_ctx->host_fd < 0)
 		return -EBADF;
@@ -822,10 +822,10 @@ static long flux_cons_file_ioctl(struct file *file, unsigned int cmd,
 	return host_syscall(__NR_ioctl, file_ctx->host_fd, cmd, arg);
 }
 
-static __poll_t flux_cons_file_poll(struct file *file,
+static __poll_t gflux_cons_file_poll(struct file *file,
 				    struct poll_table_struct *wait)
 {
-	struct flux_cons_file_ctx *file_ctx = file->private_data;
+	struct gflux_cons_file_ctx *file_ctx = file->private_data;
 	struct pollfd pfd = {};
 	long ret;
 
@@ -833,7 +833,7 @@ static __poll_t flux_cons_file_poll(struct file *file,
 		return EPOLLERR;
 
 	if (file_ctx->input) {
-		struct flux_cons_input_buf *input = file_ctx->input;
+		struct gflux_cons_input_buf *input = file_ctx->input;
 		__poll_t mask = 0;
 
 		poll_wait(file, &input->read_waitq, wait);
@@ -854,9 +854,9 @@ static __poll_t flux_cons_file_poll(struct file *file,
 	return (__poll_t)pfd.revents;
 }
 
-static int flux_cons_file_release(struct inode *inode, struct file *file)
+static int gflux_cons_file_release(struct inode *inode, struct file *file)
 {
-	struct flux_cons_file_ctx *file_ctx = file->private_data;
+	struct gflux_cons_file_ctx *file_ctx = file->private_data;
 
 	if (file_ctx) {
 		if (file_ctx->input) {
@@ -873,51 +873,51 @@ static int flux_cons_file_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static const struct file_operations flux_cons_file_fops = {
-	.read = flux_cons_file_read,
-	.write = flux_cons_file_write,
-	.unlocked_ioctl = flux_cons_file_ioctl,
-	.poll = flux_cons_file_poll,
-	.release = flux_cons_file_release,
+static const struct file_operations gflux_cons_file_fops = {
+	.read = gflux_cons_file_read,
+	.write = gflux_cons_file_write,
+	.unlocked_ioctl = gflux_cons_file_ioctl,
+	.poll = gflux_cons_file_poll,
+	.release = gflux_cons_file_release,
 	.llseek = no_llseek,
 };
 
-#ifdef CONFIG_FLUX_RUNC
+#ifdef CONFIG_GFLUX_RUNC
 
-struct flux_cons_stdio_spec {
+struct gflux_cons_stdio_spec {
 	const char *path_name;
 	const char *file_name;
 	int flags;
 };
 
-static const struct flux_cons_stdio_spec flux_cons_stdio_specs[3] = {
-	{ "stdin", "flux-stdin", O_RDONLY | O_CLOEXEC },
-	{ "stdout", "flux-stdout", O_WRONLY | O_CLOEXEC },
-	{ "stderr", "flux-stderr", O_WRONLY | O_CLOEXEC },
+static const struct gflux_cons_stdio_spec gflux_cons_stdio_specs[3] = {
+	{ "stdin", "gflux-stdin", O_RDONLY | O_CLOEXEC },
+	{ "stdout", "gflux-stdout", O_WRONLY | O_CLOEXEC },
+	{ "stderr", "gflux-stderr", O_WRONLY | O_CLOEXEC },
 };
 
-static bool flux_cons_is_dynamic_stdio(u32 session_id)
+static bool gflux_cons_is_dynamic_stdio(u32 session_id)
 {
-	return session_id >= FLUX_EXEC_SESSION_DYNAMIC_STDIO_BASE &&
-	       session_id < FLUX_EXEC_SESSION_DYNAMIC_TTY_BASE;
+	return session_id >= GFLUX_EXEC_SESSION_DYNAMIC_STDIO_BASE &&
+	       session_id < GFLUX_EXEC_SESSION_DYNAMIC_TTY_BASE;
 }
 
-static bool flux_cons_is_dynamic_tty(u32 session_id)
+static bool gflux_cons_is_dynamic_tty(u32 session_id)
 {
-	return session_id >= FLUX_EXEC_SESSION_DYNAMIC_TTY_BASE;
+	return session_id >= GFLUX_EXEC_SESSION_DYNAMIC_TTY_BASE;
 }
 
-static int flux_cons_path(char *buf, size_t size, const char *root,
+static int gflux_cons_path(char *buf, size_t size, const char *root,
 			  u32 session_id, const char *name)
 {
-	if (snprintf(buf, size, "%s/%s/%u/%s", root, FLUX_RUNC_SESSION_DIR,
+	if (snprintf(buf, size, "%s/%s/%u/%s", root, GFLUX_RUNC_SESSION_DIR,
 		     session_id, name) >= (int)size)
 		return -ENAMETOOLONG;
 
 	return 0;
 }
 
-static int flux_cons_host_getuid(uid_t *uid_out)
+static int gflux_cons_host_getuid(uid_t *uid_out)
 {
 	long ret;
 
@@ -932,7 +932,7 @@ static int flux_cons_host_getuid(uid_t *uid_out)
 	return 0;
 }
 
-static int flux_cons_host_try_open_file(const char *root, u32 session_id,
+static int gflux_cons_host_try_open_file(const char *root, u32 session_id,
 					const char *name, int flags)
 {
 	char *path;
@@ -942,7 +942,7 @@ static int flux_cons_host_try_open_file(const char *root, u32 session_id,
 	if (!path)
 		return -ENOMEM;
 
-	ret = flux_cons_path(path, PATH_MAX, root, session_id, name);
+	ret = gflux_cons_path(path, PATH_MAX, root, session_id, name);
 	if (ret < 0)
 		goto out;
 
@@ -952,18 +952,18 @@ out:
 	return ret;
 }
 
-static int flux_cons_host_open_file(u32 session_id, const char *name, int flags)
+static int gflux_cons_host_open_file(u32 session_id, const char *name, int flags)
 {
 	char *user_root = NULL;
 	uid_t uid;
 	int ret;
 
-	ret = flux_cons_host_try_open_file(FLUX_RUNC_STATE_ROOT, session_id,
+	ret = gflux_cons_host_try_open_file(GFLUX_RUNC_STATE_ROOT, session_id,
 					   name, flags);
 	if (ret >= 0 || ret != -ENOENT)
 		return ret;
 
-	ret = flux_cons_host_getuid(&uid);
+	ret = gflux_cons_host_getuid(&uid);
 	if (ret < 0)
 		return ret;
 
@@ -971,25 +971,25 @@ static int flux_cons_host_open_file(u32 session_id, const char *name, int flags)
 	if (!user_root)
 		return -ENOMEM;
 
-	if (snprintf(user_root, PATH_MAX, FLUX_RUNC_USER_STATE_ROOT_FMT,
+	if (snprintf(user_root, PATH_MAX, GFLUX_RUNC_USER_STATE_ROOT_FMT,
 		     (unsigned long)uid) >= PATH_MAX) {
 		ret = -ENAMETOOLONG;
 		goto out;
 	}
 
-	ret = flux_cons_host_try_open_file(user_root, session_id, name, flags);
+	ret = gflux_cons_host_try_open_file(user_root, session_id, name, flags);
 out:
 	kfree(user_root);
 	return ret;
 }
 
-#endif /* CONFIG_FLUX_RUNC */
+#endif /* CONFIG_GFLUX_RUNC */
 
-static struct file *flux_cons_file_wrap(long host_fd, const char *file_name,
+static struct file *gflux_cons_file_wrap(long host_fd, const char *file_name,
 					int flags, bool close_on_release,
 					bool pump_input)
 {
-	struct flux_cons_file_ctx *file_ctx;
+	struct gflux_cons_file_ctx *file_ctx;
 	struct file *file;
 
 	if (host_fd < 0)
@@ -1002,7 +1002,7 @@ static struct file *flux_cons_file_wrap(long host_fd, const char *file_name,
 	file_ctx->host_fd = host_fd;
 	file_ctx->close_on_release = close_on_release;
 	if (pump_input) {
-		file_ctx->input = flux_cons_input_buf_create(host_fd);
+		file_ctx->input = gflux_cons_input_buf_create(host_fd);
 		if (IS_ERR(file_ctx->input)) {
 			long ret = PTR_ERR(file_ctx->input);
 
@@ -1012,7 +1012,7 @@ static struct file *flux_cons_file_wrap(long host_fd, const char *file_name,
 			return ERR_PTR(ret);
 		}
 	}
-	file = anon_inode_getfile(file_name, &flux_cons_file_fops, file_ctx,
+	file = anon_inode_getfile(file_name, &gflux_cons_file_fops, file_ctx,
 				  flags);
 	if (IS_ERR(file)) {
 		if (file_ctx->input) {
@@ -1028,20 +1028,20 @@ static struct file *flux_cons_file_wrap(long host_fd, const char *file_name,
 	return file;
 }
 
-#ifdef CONFIG_FLUX_RUNC
-static struct file *flux_cons_file_create(u32 session_id, const char *path_name,
+#ifdef CONFIG_GFLUX_RUNC
+static struct file *gflux_cons_file_create(u32 session_id, const char *path_name,
 					  const char *file_name, int flags)
 {
 	long host_fd;
 
-	host_fd = flux_cons_host_open_file(session_id, path_name, flags);
-	return flux_cons_file_wrap(host_fd, file_name, flags, true,
+	host_fd = gflux_cons_host_open_file(session_id, path_name, flags);
+	return gflux_cons_file_wrap(host_fd, file_name, flags, true,
 				   !strcmp(path_name, "stdin"));
 }
 
-#endif /* CONFIG_FLUX_RUNC */
+#endif /* CONFIG_GFLUX_RUNC */
 
-static void flux_cons_put_files(struct file *files[3])
+static void gflux_cons_put_files(struct file *files[3])
 {
 	int fd;
 
@@ -1051,7 +1051,7 @@ static void flux_cons_put_files(struct file *files[3])
 	}
 }
 
-static int flux_cons_install_files(struct file *files[3], u32 session_id)
+static int gflux_cons_install_files(struct file *files[3], u32 session_id)
 {
 	int ret = 0;
 	int fd;
@@ -1065,23 +1065,23 @@ static int flux_cons_install_files(struct file *files[3], u32 session_id)
 		}
 	}
 
-	flux_cons_put_files(files);
+	gflux_cons_put_files(files);
 
 	return ret;
 }
 
-#ifdef CONFIG_FLUX_RUNC
-static int flux_cons_install_host_stdio(u32 session_id)
+#ifdef CONFIG_GFLUX_RUNC
+static int gflux_cons_install_host_stdio(u32 session_id)
 {
 	struct file *stdio[3] = { NULL, NULL, NULL };
 	int ret;
 	int fd;
 
 	for (fd = 0; fd < 3; fd++) {
-		const struct flux_cons_stdio_spec *spec =
-			&flux_cons_stdio_specs[fd];
+		const struct gflux_cons_stdio_spec *spec =
+			&gflux_cons_stdio_specs[fd];
 
-		stdio[fd] = flux_cons_file_create(session_id, spec->path_name,
+		stdio[fd] = gflux_cons_file_create(session_id, spec->path_name,
 						  spec->file_name, spec->flags);
 		if (!IS_ERR(stdio[fd]))
 			continue;
@@ -1090,42 +1090,42 @@ static int flux_cons_install_host_stdio(u32 session_id)
 		stdio[fd] = NULL;
 		pr_err("failed to open stdio session %u %s: %d\n",
 		       session_id, spec->path_name, ret);
-		flux_cons_put_files(stdio);
+		gflux_cons_put_files(stdio);
 		return ret;
 	}
 
-	return flux_cons_install_files(stdio, session_id);
+	return gflux_cons_install_files(stdio, session_id);
 }
 
-static int flux_cons_install_host_tty(u32 session_id)
+static int gflux_cons_install_host_tty(u32 session_id)
 {
-	struct flux_cons_tty_session *sess;
+	struct gflux_cons_tty_session *sess;
 	int ret;
 
-	if (!flux_cons_tty_driver)
+	if (!gflux_cons_tty_driver)
 		return -ENODEV;
 
-	mutex_lock(&flux_cons_tty_lock);
-	sess = xa_load(&flux_cons_tty_by_id, session_id);
-	mutex_unlock(&flux_cons_tty_lock);
+	mutex_lock(&gflux_cons_tty_lock);
+	sess = xa_load(&gflux_cons_tty_by_id, session_id);
+	mutex_unlock(&gflux_cons_tty_lock);
 
 	if (!sess) {
-		ret = flux_cons_tty_session_create_dynamic(session_id, &sess);
+		ret = gflux_cons_tty_session_create_dynamic(session_id, &sess);
 		if (ret < 0)
 			return ret;
 	}
 
-	return flux_cons_install_tty_files(sess, session_id);
+	return gflux_cons_install_tty_files(sess, session_id);
 }
 
-#endif /* CONFIG_FLUX_RUNC */
+#endif /* CONFIG_GFLUX_RUNC */
 
-int flux_cons_install_boot_stdio(void)
+int gflux_cons_install_boot_stdio(void)
 {
 	static const char *const file_names[3] = {
-		"flux-boot-stdin",
-		"flux-boot-stdout",
-		"flux-boot-stderr",
+		"gflux-boot-stdin",
+		"gflux-boot-stdout",
+		"gflux-boot-stderr",
 	};
 	static int const oflags[3] = {
 		O_RDONLY | O_CLOEXEC,
@@ -1136,19 +1136,19 @@ int flux_cons_install_boot_stdio(void)
 	int ret;
 	int fd;
 
-	if (flux_cons_tty_driver && flux_cons_tty_host_fd_is_tty(0)) {
-		ret = flux_cons_tty_session_prepare_boot();
+	if (gflux_cons_tty_driver && gflux_cons_tty_host_fd_is_tty(0)) {
+		ret = gflux_cons_tty_session_prepare_boot();
 		if (ret < 0)
 			return ret;
 
-		ret = flux_cons_install_tty_files(&flux_cons_tty0,
-						  FLUX_EXEC_SESSION_NONE);
+		ret = gflux_cons_install_tty_files(&gflux_cons_tty0,
+						  GFLUX_EXEC_SESSION_NONE);
 		if (ret >= 0)
 			return 0;
 	}
 
 	for (fd = 0; fd < 3; fd++) {
-		stdio[fd] = flux_cons_file_wrap(flux_cons_boot_fds[fd],
+		stdio[fd] = gflux_cons_file_wrap(gflux_cons_boot_fds[fd],
 						 file_names[fd], oflags[fd], false,
 						 fd == 0);
 		if (!IS_ERR(stdio[fd]))
@@ -1156,24 +1156,24 @@ int flux_cons_install_boot_stdio(void)
 
 		ret = PTR_ERR(stdio[fd]);
 		stdio[fd] = NULL;
-		flux_cons_put_files(stdio);
+		gflux_cons_put_files(stdio);
 		return ret;
 	}
 
-	return flux_cons_install_files(stdio, FLUX_EXEC_SESSION_NONE);
+	return gflux_cons_install_files(stdio, GFLUX_EXEC_SESSION_NONE);
 }
 
-int flux_cons_install_session(u32 session_id)
+int gflux_cons_install_session(u32 session_id)
 {
-	if (session_id == FLUX_EXEC_SESSION_NONE)
+	if (session_id == GFLUX_EXEC_SESSION_NONE)
 		return 0;
 
-#ifdef CONFIG_FLUX_RUNC
-	if (flux_cons_is_dynamic_stdio(session_id))
-		return flux_cons_install_host_stdio(session_id);
+#ifdef CONFIG_GFLUX_RUNC
+	if (gflux_cons_is_dynamic_stdio(session_id))
+		return gflux_cons_install_host_stdio(session_id);
 
-	if (flux_cons_is_dynamic_tty(session_id))
-		return flux_cons_install_host_tty(session_id);
+	if (gflux_cons_is_dynamic_tty(session_id))
+		return gflux_cons_install_host_tty(session_id);
 #endif
 
 	return -EINVAL;
@@ -1182,25 +1182,25 @@ int flux_cons_install_session(u32 session_id)
 /*
  * Kernel console for printk output
  */
-static void flux_cons0_write(struct console *con, const char *str, unsigned len)
+static void gflux_cons0_write(struct console *con, const char *str, unsigned len)
 {
 	static int needs_crlf = -1;
 	static bool last_was_cr;
 
 	if (needs_crlf < 0)
-		needs_crlf = flux_cons_host_fd_needs_crlf(
-			flux_cons_boot_fds[1]);
+		needs_crlf = gflux_cons_host_fd_needs_crlf(
+			gflux_cons_boot_fds[1]);
 
 	if (needs_crlf)
-		flux_cons_write_host_crlf(flux_cons_boot_fds[1], str, len,
+		gflux_cons_write_host_crlf(gflux_cons_boot_fds[1], str, len,
 					  &last_was_cr);
 	else
-		flux_cons_write_host(flux_cons_boot_fds[1], str, len);
+		gflux_cons_write_host(gflux_cons_boot_fds[1], str, len);
 }
 
-static struct console flux_cons0 = {
-	.name = "flux_cons0",
-	.write = flux_cons0_write,
+static struct console gflux_cons0 = {
+	.name = "gflux_cons0",
+	.write = gflux_cons0_write,
 	.flags = CON_PRINTBUFFER,
 	.index = -1,
 };
@@ -1209,33 +1209,33 @@ static struct console flux_cons0 = {
  * Initialize kernel console for printk
  * This runs early to capture boot messages
  */
-int __init flux_cons_init(void)
+int __init gflux_cons_init(void)
 {
 	int ret;
 
-	flux_cons_tty_driver =
-		tty_alloc_driver(FLUX_CONS_TTY_MAX_SESSIONS,
+	gflux_cons_tty_driver =
+		tty_alloc_driver(GFLUX_CONS_TTY_MAX_SESSIONS,
 				 TTY_DRIVER_DYNAMIC_DEV | TTY_DRIVER_REAL_RAW);
-	if (IS_ERR(flux_cons_tty_driver))
-		return PTR_ERR(flux_cons_tty_driver);
+	if (IS_ERR(gflux_cons_tty_driver))
+		return PTR_ERR(gflux_cons_tty_driver);
 
-	flux_cons_tty_driver->driver_name = FLUX_CONS_TTY_NAME;
-	flux_cons_tty_driver->name = FLUX_CONS_TTY_NAME;
-	flux_cons_tty_driver->type = TTY_DRIVER_TYPE_CONSOLE;
-	flux_cons_tty_driver->subtype = SYSTEM_TYPE_CONSOLE;
-	flux_cons_tty_driver->init_termios = tty_std_termios;
-	flux_cons_tty_driver->init_termios.c_lflag &= ~ECHO;
-	tty_set_operations(flux_cons_tty_driver, &flux_cons_tty_ops);
-	tty_default_fops(&flux_cons_tty_file_fops);
+	gflux_cons_tty_driver->driver_name = GFLUX_CONS_TTY_NAME;
+	gflux_cons_tty_driver->name = GFLUX_CONS_TTY_NAME;
+	gflux_cons_tty_driver->type = TTY_DRIVER_TYPE_CONSOLE;
+	gflux_cons_tty_driver->subtype = SYSTEM_TYPE_CONSOLE;
+	gflux_cons_tty_driver->init_termios = tty_std_termios;
+	gflux_cons_tty_driver->init_termios.c_lflag &= ~ECHO;
+	tty_set_operations(gflux_cons_tty_driver, &gflux_cons_tty_ops);
+	tty_default_fops(&gflux_cons_tty_file_fops);
 
-	ret = tty_register_driver(flux_cons_tty_driver);
+	ret = tty_register_driver(gflux_cons_tty_driver);
 	if (ret < 0) {
-		tty_driver_kref_put(flux_cons_tty_driver);
-		flux_cons_tty_driver = NULL;
+		tty_driver_kref_put(gflux_cons_tty_driver);
+		gflux_cons_tty_driver = NULL;
 		return ret;
 	}
 
-	register_console(&flux_cons0);
+	register_console(&gflux_cons0);
 	return 0;
 }
-core_initcall(flux_cons_init);
+core_initcall(gflux_cons_init);

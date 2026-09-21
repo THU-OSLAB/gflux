@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_SYSCALL_H
-#define _ASM_FLUX_SYSCALL_H
+#ifndef _ASM_GFLUX_SYSCALL_H
+#define _ASM_GFLUX_SYSCALL_H
 
 #include <uapi/linux/audit.h>
 
@@ -15,4 +15,4 @@ static inline int syscall_get_arch(struct task_struct *task)
 #include <asm-generic/syscall.h>
 #endif
 
-#endif /* _ASM_FLUX_SYSCALL_H */
+#endif /* _ASM_GFLUX_SYSCALL_H */

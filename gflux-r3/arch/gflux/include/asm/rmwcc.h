@@ -1,5 +1,5 @@
-#ifndef _ASM_FLUX_RMWcc
-#define _ASM_FLUX_RMWcc
+#ifndef _ASM_GFLUX_RMWcc
+#define _ASM_GFLUX_RMWcc
 
 #ifdef CONFIG_X86_64
 #include <asm/x86/rmwcc.h>

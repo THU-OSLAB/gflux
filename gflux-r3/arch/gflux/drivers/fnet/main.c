@@ -53,9 +53,9 @@ DEFINE_PER_CPU_ALIGNED(struct fnet_pcpu_stat, fnet_pcpu_stats);
 
 static int fnet_open(struct net_device *dev)
 {
-#ifdef CONFIG_FLUX_FAST_NET
-	flux_tcp_init();
-	flux_trans_init();
+#ifdef CONFIG_GFLUX_FAST_NET
+	gflux_tcp_init();
+	gflux_trans_init();
 #endif
 
 	netif_tx_start_all_queues(dev);
@@ -99,7 +99,7 @@ static void fnet_release_copied_skb_mbuf(struct mbuf *m)
 
 static bool fnet_lrpc_xmit_skb(struct fnet_cpu *cpu, struct sk_buff *skb)
 {
-	union flux_txpktq_cmd cmd = {};
+	union gflux_txpktq_cmd cmd = {};
 	struct mbuf *m;
 	unsigned char *dst;
 	uint64_t payload;
@@ -107,19 +107,19 @@ static bool fnet_lrpc_xmit_skb(struct fnet_cpu *cpu, struct sk_buff *skb)
 	if (skb->protocol == htons(ETH_P_IP))
 		cmd.dst_ip = ip_hdr(skb)->daddr;
 	cmd.len = skb->len;
-	cmd.txcmd = FLUX_TXPKT_NET_XMIT;
+	cmd.txcmd = GFLUX_TXPKT_NET_XMIT;
 
 	if (skb->ip_summed == CHECKSUM_PARTIAL) {
 		u8 protocol;
 
 		if (skb->protocol == htons(ETH_P_IP))
-			cmd.olflags |= FLUX_OLFLAG_IPV4 | FLUX_OLFLAG_IP_CHKSUM;
+			cmd.olflags |= GFLUX_OLFLAG_IPV4 | GFLUX_OLFLAG_IP_CHKSUM;
 		else if (skb->protocol == htons(ETH_P_IPV6))
-			cmd.olflags |= FLUX_OLFLAG_IPV6;
+			cmd.olflags |= GFLUX_OLFLAG_IPV6;
 
 		if (fnet_skb_ip_proto(skb, &protocol) &&
 		    (protocol == IPPROTO_TCP || protocol == IPPROTO_UDP))
-			cmd.olflags |= FLUX_OLFLAG_L3_CHKSUM;
+			cmd.olflags |= GFLUX_OLFLAG_L3_CHKSUM;
 	}
 
 	m = net_tx_alloc_mbuf(0);
@@ -142,7 +142,7 @@ static bool fnet_lrpc_xmit_skb(struct fnet_cpu *cpu, struct sk_buff *skb)
 	m->timestamp = (uint64_t)(uintptr_t)skb;
 	m->release = fnet_release_copied_skb_mbuf;
 
-	payload = flux_txpkt_payload_from_ptr((uint64_t)m, FLUX_MEMORY_ADDR,
+	payload = gflux_txpkt_payload_from_ptr((uint64_t)m, GFLUX_MEMORY_ADDR,
 					      (uint16_t)skb->hash);
 
 	if (likely(lrpc_send(&cpu->lrpc.txpktq, cmd.lrpc_cmd, payload)))
@@ -156,14 +156,14 @@ static bool fnet_lrpc_xmit_skb(struct fnet_cpu *cpu, struct sk_buff *skb)
 
 static bool fnet_lrpc_xmit_mbuf(struct fnet_cpu *cpu, struct mbuf *m)
 {
-	union flux_txpktq_cmd cmd;
+	union gflux_txpktq_cmd cmd;
 	uint64_t payload;
 
 	cmd.dst_ip = m->tx_dst_ip;
 	cmd.len = mbuf_length(m);
-	cmd.txcmd = FLUX_TXPKT_NET_XMIT;
+	cmd.txcmd = GFLUX_TXPKT_NET_XMIT;
 	cmd.olflags = m->txflags;
-	payload = flux_txpkt_payload_from_ptr((uint64_t)m, FLUX_MEMORY_ADDR,
+	payload = gflux_txpkt_payload_from_ptr((uint64_t)m, GFLUX_MEMORY_ADDR,
 					      (uint16_t)m->hash);
 
 	return lrpc_send(&cpu->lrpc.txpktq, cmd.lrpc_cmd, payload);
@@ -190,7 +190,7 @@ static bool fnet_prepare_tx_skb(struct sk_buff *skb)
 		return false;
 	}
 
-	if (unlikely(skb->len > FLUX_FNET_MTU + ETH_HLEN)) {
+	if (unlikely(skb->len > GFLUX_FNET_MTU + ETH_HLEN)) {
 		pr_warn_ratelimited("tx: oversized skb len %u not supported\n",
 				    skb->len);
 		return false;
@@ -251,14 +251,14 @@ struct net_device_ops fnet_netdev_ops = {
 
 static inline void fnet_send_comp(struct fnet_cpu *cpu, unsigned long offset)
 {
-	union flux_txcmdq_cmd cmd = { .txcmd = FLUX_TXCMD_NET_COMP };
+	union gflux_txcmdq_cmd cmd = { .txcmd = GFLUX_TXCMD_NET_COMP };
 
 	if (!lrpc_send(&cpu->lrpc.txcmdq, cmd.lrpc_cmd, offset))
 		pr_warn("fnet_send_comp: lrpc_send failed\n");
 }
 
 static struct sk_buff *fnet_build_rx_skb(struct fnet_cpu *cpu,
-					 union flux_rxq_cmd cmd,
+					 union gflux_rxq_cmd cmd,
 					 unsigned long offset)
 {
 	struct sk_buff *skb = NULL;
@@ -280,7 +280,7 @@ static struct sk_buff *fnet_build_rx_skb(struct fnet_cpu *cpu,
 	skb->len = cmd.len; // don't set skb->data_len
 	skb_set_tail_pointer(skb, cmd.len);
 	skb->protocol = eth_type_trans(skb, dev);
-	skb->ip_summed = cmd.csum_type == FLUX_CHKSUM_TYPE_UNNECESSARY ?
+	skb->ip_summed = cmd.csum_type == GFLUX_CHKSUM_TYPE_UNNECESSARY ?
 				 CHECKSUM_UNNECESSARY :
 				 CHECKSUM_NONE;
 
@@ -291,7 +291,7 @@ out:
 
 static int fnet_lrpc_rx_poll(struct fnet_cpu *cpu, int budget)
 {
-	union flux_rxq_cmd cmd;
+	union gflux_rxq_cmd cmd;
 	unsigned long payload;
 	int i = 0;
 
@@ -300,18 +300,18 @@ static int fnet_lrpc_rx_poll(struct fnet_cpu *cpu, int budget)
 			break;
 
 		switch (cmd.rxcmd) {
-		case FLUX_RX_NET_RECV: {
+		case GFLUX_RX_NET_RECV: {
 			struct sk_buff *skb;
 
 			fnet_stat_start();
 
-#ifdef CONFIG_FLUX_FAST_NET
-			if (flux_fast_net_rx_recv(payload, cmd)) {
+#ifdef CONFIG_GFLUX_FAST_NET
+			if (gflux_fast_net_rx_recv(payload, cmd)) {
 				fnet_stat_end(rx);
 				continue;
 			}
 #endif
-			payload = flux_rxq_payload_to_rx_offset(payload);
+			payload = gflux_rxq_payload_to_rx_offset(payload);
 			skb = fnet_build_rx_skb(cpu, cmd, payload);
 			if (unlikely(!skb))
 				continue;
@@ -328,11 +328,11 @@ static int fnet_lrpc_rx_poll(struct fnet_cpu *cpu, int budget)
 			fnet_stat_end(rx);
 			break;
 		}
-		case FLUX_RX_NET_COMP: {
+		case GFLUX_RX_NET_COMP: {
 			fnet_stat_start();
 			mbuf_free((struct mbuf *)(uintptr_t)
-					  flux_txpkt_ptr_from_payload(
-						  payload, FLUX_MEMORY_ADDR));
+					  gflux_txpkt_ptr_from_payload(
+						  payload, GFLUX_MEMORY_ADDR));
 			fnet_stat_end(tx_comp);
 			break;
 		}
@@ -347,8 +347,8 @@ static int fnet_lrpc_rx_poll(struct fnet_cpu *cpu, int budget)
 	return i;
 }
 
-#ifdef CONFIG_FLUX_FAST_NET_EPOLL
-void flux_fast_net_poll(void)
+#ifdef CONFIG_GFLUX_FAST_NET_EPOLL
+void gflux_fast_net_poll(void)
 {
 	struct fnet_cpu *cpu;
 
@@ -368,7 +368,7 @@ void flux_fast_net_poll(void)
 static int fnet_rx_thread(void *data)
 {
 	struct fnet_cpu *cpu = data;
-#ifdef CONFIG_FLUX_FNET_RX_SCHED_IDLE
+#ifdef CONFIG_GFLUX_FNET_RX_SCHED_IDLE
 	struct sched_param param = { .sched_priority = 0 };
 
 	sched_setscheduler(current, SCHED_IDLE, &param);
@@ -384,7 +384,7 @@ static int fnet_rx_thread(void *data)
 }
 
 static int fnet_lrpc_start(struct fnet_netdev *fnet,
-			   const struct flux_fnet_netdev *arg)
+			   const struct gflux_fnet_netdev *arg)
 {
 	int i;
 	struct fnet_cpu *cpu;
@@ -481,7 +481,7 @@ static void fnet_quiesce_netdev(struct fnet_netdev *fnet)
 }
 
 static int fnet_start_queues(struct fnet_netdev *fnet,
-			     const struct flux_fnet_netdev *arg)
+			     const struct gflux_fnet_netdev *arg)
 {
 	struct fnet_cpu *cpu;
 	int err, i;
@@ -531,7 +531,7 @@ out_release_cpus:
 	return err;
 }
 
-static int fnet_create_netdev(struct flux_fnet_netdev *arg)
+static int fnet_create_netdev(struct gflux_fnet_netdev *arg)
 {
 	struct net_device *netdev;
 	struct fnet_netdev *fnet;
@@ -546,10 +546,10 @@ static int fnet_create_netdev(struct flux_fnet_netdev *arg)
 	}
 
 	switch (arg->mode) {
-	case FLUX_FNET_MODE_KERNEL:
+	case GFLUX_FNET_MODE_KERNEL:
 		ops = &fnet_lrpc_ops;
 		break;
-	case FLUX_FNET_MODE_MLX5_EXTERNAL:
+	case GFLUX_FNET_MODE_MLX5_EXTERNAL:
 		ops = &fnet_mlx5_ops;
 		break;
 	default:
@@ -609,7 +609,7 @@ static int fnet_create_netdev(struct flux_fnet_netdev *arg)
 
 	fnet_dev = fnet;
 
-#ifdef CONFIG_FLUX_FAST_NET
+#ifdef CONFIG_GFLUX_FAST_NET
 	ether_addr_copy(fnet->fast_net_mac, arg->eth_addr);
 	fnet->fast_net_ip = arg->addr;
 	fnet->fast_net_netmask = arg->netmask;
@@ -675,11 +675,11 @@ void fnet_shutdown(void)
 static long fnet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	long ret = -ENOSYS;
-	struct flux_fnet_netdev netdev_arg;
+	struct gflux_fnet_netdev netdev_arg;
 	struct fnet_netdev *fnet;
 
 	switch (cmd) {
-	case FLUX_FNET_IOCTL_ADD:
+	case GFLUX_FNET_IOCTL_ADD:
 		mutex_lock(&fnet_mutex);
 		if (copy_from_user(&netdev_arg, (void __user *)arg,
 				   sizeof(netdev_arg)))
@@ -688,7 +688,7 @@ static long fnet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			ret = fnet_create_netdev(&netdev_arg);
 		mutex_unlock(&fnet_mutex);
 		break;
-	case FLUX_FNET_IOCTL_DEL:
+	case GFLUX_FNET_IOCTL_DEL:
 		mutex_lock(&fnet_mutex);
 		fnet = fnet_dev;
 		if (!fnet)
@@ -786,7 +786,7 @@ static void __exit _fnet_exit(void)
 }
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Flux fnet net device driver");
+MODULE_DESCRIPTION("gFlux fnet net device driver");
 
 module_init(fnet_init);
 module_exit(_fnet_exit);

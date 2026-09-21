@@ -1,6 +1,6 @@
-#ifndef _ASM_FLUX_CPU_H
-#define _ASM_FLUX_CPU_H
+#ifndef _ASM_GFLUX_CPU_H
+#define _ASM_GFLUX_CPU_H
 
-typedef unsigned long flux_thread_t;
+typedef unsigned long gflux_thread_t;
 
-#endif /* _ASM_FLUX_CPU_H */
+#endif /* _ASM_GFLUX_CPU_H */

@@ -23,7 +23,7 @@ static struct task_struct *tcp_worker_blocked;
 
 static void tcp_retransmit(struct work_struct *w);
 
-uint32_t flux_tcp_get_input_bytes(tcp_conn_t *c)
+uint32_t gflux_tcp_get_input_bytes(tcp_conn_t *c)
 {
 	uint32_t b;
 	spin_lock(&c->lock);
@@ -135,7 +135,7 @@ static int tcp_worker(void *arg)
 	tcp_conn_t *c, *tmp;
 	uint64_t now;
 
-	flux_may_change_sched_class(current);
+	gflux_may_change_sched_class(current);
 
 	pr_info("timeout worker started\n");
 
@@ -281,7 +281,7 @@ static inline uint32_t tcp_scale_window(uint32_t maxwin)
 	return wscale;
 }
 
-int flux_tcp_get_status(tcp_conn_t *c)
+int gflux_tcp_get_status(tcp_conn_t *c)
 {
 	if (load_acquire(&c->pcb.state) < TCP_STATE_ESTABLISHED)
 		return -EINPROGRESS;
@@ -351,7 +351,7 @@ tcp_conn_t *tcp_conn_alloc(void)
 	c->winmax = TCP_WIN;
 	c->pcb.rcv_wscale = tcp_scale_window(TCP_WIN);
 	c->pcb.rcv_wnd = TCP_WIN;
-	c->pcb.rcv_mss = tcp_calculate_mss(FLUX_FNET_MTU);
+	c->pcb.rcv_mss = tcp_calculate_mss(GFLUX_FNET_MTU);
 
 	c->poll.set_fn = NULL;
 	c->poll.clear_fn = NULL;
@@ -455,12 +455,12 @@ struct tcp_accq {
 	struct kref ref;
 };
 
-struct net_addr flux_tcp_accq_local_addr(tcp_accq_t *q)
+struct net_addr gflux_tcp_accq_local_addr(tcp_accq_t *q)
 {
 	return q->e.laddr;
 }
 
-int flux_tcp_accq_backlog(tcp_accq_t *q)
+int gflux_tcp_accq_backlog(tcp_accq_t *q)
 {
 	return q->backlog;
 }
@@ -519,7 +519,7 @@ static void tcp_accq_release_ref(struct kref *ref)
 }
 
 /**
- * flux_tcp_listen - creates a TCP listening queue for a local address
+ * gflux_tcp_listen - creates a TCP listening queue for a local address
  *
  * @laddr: the local address to listen on
  * @backlog: the maximum number of unaccepted sockets to queue
@@ -527,7 +527,7 @@ static void tcp_accq_release_ref(struct kref *ref)
  *
  * Returns 0 if successful, otherwise fails.
  */
-int flux_tcp_listen(struct net_addr laddr, int backlog, tcp_accq_t **q_out)
+int gflux_tcp_listen(struct net_addr laddr, int backlog, tcp_accq_t **q_out)
 {
 	tcp_accq_t *q;
 	int ret;
@@ -572,14 +572,14 @@ int flux_tcp_listen(struct net_addr laddr, int backlog, tcp_accq_t **q_out)
 }
 
 /**
- * flux_tcp_accept - accepts a TCP connection
+ * gflux_tcp_accept - accepts a TCP connection
  * @q: the listen queue to accept the connection on
  * @nonblocking: true if this call should not block
  * @c_out: a pointer to store the connection
  *
  * Returns 0 if successful, otherwise -EPIPE if the listen queue was closed.
  */
-int flux_tcp_accept(tcp_accq_t *q, bool nonblocking, tcp_conn_t **c_out)
+int gflux_tcp_accept(tcp_accq_t *q, bool nonblocking, tcp_conn_t **c_out)
 {
 	tcp_conn_t *c;
 
@@ -636,26 +636,26 @@ static void tcp_accq_shutdown(tcp_accq_t *q)
 }
 
 /**
- * flux_tcp_accq_shutdown - disables a TCP listener queue
+ * gflux_tcp_accq_shutdown - disables a TCP listener queue
  *
  * @q: the TCP listener queue to disable
  *
  * All blocking requests on the queue will return -EPIPE.
  */
-void flux_tcp_accq_shutdown(tcp_accq_t *q)
+void gflux_tcp_accq_shutdown(tcp_accq_t *q)
 {
 	/* shutdown the listen queue */
 	tcp_accq_shutdown(q);
 }
 
 /**
- * flux_tcp_accq_close - frees a TCP listener queue
+ * gflux_tcp_accq_close - frees a TCP listener queue
  * @q: the TCP listener queue to close
  *
  * WARNING: Only the last reference can safely call this method. Call
- * flux_tcp_accq_shutdown() first if any threads are sleeping on the queue.
+ * gflux_tcp_accq_shutdown() first if any threads are sleeping on the queue.
  */
-void flux_tcp_accq_close(tcp_accq_t *q)
+void gflux_tcp_accq_close(tcp_accq_t *q)
 {
 	tcp_conn_t *c, *tmp;
 
@@ -665,7 +665,7 @@ void flux_tcp_accq_close(tcp_accq_t *q)
 	/* free all pending connections */
 	list_for_each_entry_safe(c, tmp, &q->conns, queue_link) {
 		list_del(&c->queue_link);
-		flux_tcp_close(c);
+		gflux_tcp_close(c);
 	}
 
 	q->poll.set_fn = NULL;
@@ -752,7 +752,7 @@ static int __tcp_dial(struct net_addr laddr, struct net_addr raddr,
  *
  * Returns 0 if successful, otherwise fail.
  */
-int flux_tcp_dial(struct net_addr laddr, struct net_addr raddr,
+int gflux_tcp_dial(struct net_addr laddr, struct net_addr raddr,
 		 tcp_conn_t **c_out)
 {
 	return __tcp_dial(laddr, raddr, c_out, false);
@@ -767,7 +767,7 @@ int flux_tcp_dial(struct net_addr laddr, struct net_addr raddr,
  *
  * Returns 0 if successful, otherwise fail.
  */
-int flux_tcp_dial_nonblocking(struct net_addr laddr, struct net_addr raddr,
+int gflux_tcp_dial_nonblocking(struct net_addr laddr, struct net_addr raddr,
 			     tcp_conn_t **c_out)
 {
 	return __tcp_dial(laddr, raddr, c_out, true);
@@ -777,7 +777,7 @@ int flux_tcp_dial_nonblocking(struct net_addr laddr, struct net_addr raddr,
  * tcp_local_addr - gets the local address of a TCP connection
  * @c: the TCP connection
  */
-struct net_addr flux_tcp_local_addr(tcp_conn_t *c)
+struct net_addr gflux_tcp_local_addr(tcp_conn_t *c)
 {
 	return c->e.laddr;
 }
@@ -786,7 +786,7 @@ struct net_addr flux_tcp_local_addr(tcp_conn_t *c)
  * tcp_remote_addr - gets the remote address of a TCP connection
  * @c: the TCP connection
  */
-struct net_addr flux_tcp_remote_addr(tcp_conn_t *c)
+struct net_addr gflux_tcp_remote_addr(tcp_conn_t *c)
 {
 	return c->e.raddr;
 }
@@ -992,7 +992,7 @@ static void tcp_read_finish(tcp_conn_t *c, struct mbuf *m)
 }
 
 /**
- * flux_tcp_read2 - reads data from a TCP connection
+ * gflux_tcp_read2 - reads data from a TCP connection
  * @c: the TCP connection
  * @buf: a buffer to store the read data
  * @len: the length of @buf
@@ -1001,7 +1001,7 @@ static void tcp_read_finish(tcp_conn_t *c, struct mbuf *m)
  * Returns the number of bytes read, 0 if the connection is closed, or < 0
  * if an error occurred.
  */
-ssize_t flux_tcp_read2(tcp_conn_t *c, void *buf, size_t len, bool peek,
+ssize_t gflux_tcp_read2(tcp_conn_t *c, void *buf, size_t len, bool peek,
 		      bool nonblocking)
 {
 	char *pos = buf;
@@ -1056,7 +1056,7 @@ ssize_t flux_tcp_read2(tcp_conn_t *c, void *buf, size_t len, bool peek,
  * Returns the number of bytes read, 0 if the connection is closed, or < 0
  * if an error occurred.
  */
-ssize_t flux_tcp_readv2(tcp_conn_t *c, const struct iovec *iov, int iovcnt,
+ssize_t gflux_tcp_readv2(tcp_conn_t *c, const struct iovec *iov, int iovcnt,
 		       bool peek, bool nonblocking)
 {
 	struct list_head q;
@@ -1212,7 +1212,7 @@ static void tcp_write_finish(tcp_conn_t *c)
 }
 
 /**
- * flux_tcp_write2 - writes data to a TCP connection
+ * gflux_tcp_write2 - writes data to a TCP connection
  * @c: the TCP connection
  * @buf: a buffer from which to copy the data
  * @len: the length of the data
@@ -1221,7 +1221,7 @@ static void tcp_write_finish(tcp_conn_t *c)
  * Returns the number of bytes written (could be less than @len), or < 0
  * if there was a failure.
  */
-ssize_t flux_tcp_write2(tcp_conn_t *c, const void *buf, size_t len,
+ssize_t gflux_tcp_write2(tcp_conn_t *c, const void *buf, size_t len,
 		       bool nonblocking)
 {
 	size_t winlen;
@@ -1251,7 +1251,7 @@ ssize_t flux_tcp_write2(tcp_conn_t *c, const void *buf, size_t len,
  * Returns the number of bytes written (could be less than requested), or < 0
  * if there was a failure.
  */
-ssize_t flux_tcp_writev2(tcp_conn_t *c, const struct iovec *iov, int iovcnt,
+ssize_t gflux_tcp_writev2(tcp_conn_t *c, const struct iovec *iov, int iovcnt,
 			bool nonblocking)
 {
 	size_t winlen;
@@ -1397,13 +1397,13 @@ static int tcp_conn_shutdown_tx(tcp_conn_t *c, bool interruptible)
 }
 
 /**
- * flux_tcp_shutdown - shuts a TCP connection down
+ * gflux_tcp_shutdown - shuts a TCP connection down
  * @c: the TCP connection to shutdown
  * @how: the directions to shutdown (SHUT_RD, SHUT_WR, or SHUT_RDWR)
  *
  * Returns 0 if successful, otherwise < 0 for failure.
  */
-int flux_tcp_shutdown(tcp_conn_t *c, int how)
+int gflux_tcp_shutdown(tcp_conn_t *c, int how)
 {
 	bool tx, rx;
 	int ret;
@@ -1430,11 +1430,11 @@ int flux_tcp_shutdown(tcp_conn_t *c, int how)
 }
 
 /**
- * flux_tcp_abort - force an immediate (ungraceful) close of the connection
+ * gflux_tcp_abort - force an immediate (ungraceful) close of the connection
  *
  * @c: the TCP connection to abort
  */
-void flux_tcp_abort(tcp_conn_t *c)
+void gflux_tcp_abort(tcp_conn_t *c)
 {
 	uint32_t snd_nxt;
 	struct net_addr l, r;
@@ -1458,15 +1458,15 @@ void flux_tcp_abort(tcp_conn_t *c)
 }
 
 /**
- * flux_tcp_close - frees a TCP connection
+ * gflux_tcp_close - frees a TCP connection
  *
  * @c: the TCP connection to free
  *
  * WARNING: Only the last reference can safely call this method. Call
- * flux_tcp_shutdown() or flux_tcp_abort() first if any threads are sleeping on the
+ * gflux_tcp_shutdown() or gflux_tcp_abort() first if any threads are sleeping on the
  * socket.
  */
-void flux_tcp_close(tcp_conn_t *c)
+void gflux_tcp_close(tcp_conn_t *c)
 {
 	int ret;
 
@@ -1484,7 +1484,7 @@ void flux_tcp_close(tcp_conn_t *c)
 	tcp_conn_put(c);
 }
 
-void flux_tcp_poll_install_cb(tcp_conn_t *c, poll_notif_fn_t setfn,
+void gflux_tcp_poll_install_cb(tcp_conn_t *c, poll_notif_fn_t setfn,
 			     poll_notif_fn_t clearfn, unsigned long data)
 {
 	unsigned int flags = 0;
@@ -1511,7 +1511,7 @@ void flux_tcp_poll_install_cb(tcp_conn_t *c, poll_notif_fn_t setfn,
 	spin_unlock(&c->lock);
 }
 
-void flux_tcp_accq_poll_install_cb(tcp_accq_t *q, poll_notif_fn_t setfn,
+void gflux_tcp_accq_poll_install_cb(tcp_accq_t *q, poll_notif_fn_t setfn,
 				  poll_notif_fn_t clearfn, unsigned long data)
 {
 	unsigned int flags = 0;
@@ -1533,11 +1533,11 @@ void flux_tcp_accq_poll_install_cb(tcp_accq_t *q, poll_notif_fn_t setfn,
 }
 
 /**
- * flux_tcp_init - starts the TCP worker thread
+ * gflux_tcp_init - starts the TCP worker thread
  *
  * Returns 0 if successful.
  */
-int flux_tcp_init(void)
+int gflux_tcp_init(void)
 {
 	kthread_run(tcp_worker, NULL, "tcp_worker");
 	return 0;

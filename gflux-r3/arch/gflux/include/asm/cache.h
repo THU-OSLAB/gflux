@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_CACHE_H
-#define _ASM_FLUX_CACHE_H
+#ifndef _ASM_GFLUX_CACHE_H
+#define _ASM_GFLUX_CACHE_H
 
 #include <linux/linkage.h>
 
@@ -10,4 +10,4 @@
 
 #define __read_mostly __section(".data..read_mostly")
 
-#endif /* _ASM_FLUX_CACHE_H */
+#endif /* _ASM_GFLUX_CACHE_H */

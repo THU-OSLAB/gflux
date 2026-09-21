@@ -13,10 +13,10 @@
 #include <asm/mpk_uaccess.h>
 #include <asm/processor.h>
 
-static struct flux_mpk_base_map *flux_mpk_base_maps;
-static unsigned int flux_mpk_base_map_count;
+static struct gflux_mpk_base_map *gflux_mpk_base_maps;
+static unsigned int gflux_mpk_base_map_count;
 
-static bool flux_mpk_ranges_compact(struct flux_mpk_base_map *maps,
+static bool gflux_mpk_ranges_compact(struct gflux_mpk_base_map *maps,
 				    unsigned int *nr)
 {
 	unsigned int i, out = 0;
@@ -40,13 +40,13 @@ static bool flux_mpk_ranges_compact(struct flux_mpk_base_map *maps,
 	return true;
 }
 
-int flux_mpk_uaccess_init(void)
+int gflux_mpk_uaccess_init(void)
 {
-	struct flux_mpk_base_map *maps;
+	struct gflux_mpk_base_map *maps;
 	unsigned int nr = 0, fetched = 0;
 	int ret;
 
-	ret = flux_host_dev_get_base_maps(NULL, 0, &nr);
+	ret = gflux_host_dev_get_base_maps(NULL, 0, &nr);
 	if (ret != -ENOSPC || !nr) {
 		if (!ret)
 			ret = -ENOENT;
@@ -57,36 +57,36 @@ int flux_mpk_uaccess_init(void)
 	if (!maps)
 		return -ENOMEM;
 
-	ret = flux_host_dev_get_base_maps(maps, nr, &fetched);
+	ret = gflux_host_dev_get_base_maps(maps, nr, &fetched);
 	if (ret || fetched != nr) {
 		kfree(maps);
 		if (!ret)
 			ret = -EAGAIN;
 		return ret;
 	}
-	if (!flux_mpk_ranges_compact(maps, &fetched)) {
+	if (!gflux_mpk_ranges_compact(maps, &fetched)) {
 		kfree(maps);
 		return -EINVAL;
 	}
 
-	WRITE_ONCE(flux_mpk_base_maps, maps);
-	smp_store_release(&flux_mpk_base_map_count, fetched);
+	WRITE_ONCE(gflux_mpk_base_maps, maps);
+	smp_store_release(&gflux_mpk_base_map_count, fetched);
 	pr_info("protecting %u pre-application host VMA ranges (%u raw)\n",
 		fetched, nr);
 	return 0;
 }
 
-void flux_mpk_uaccess_enter(void)
+void gflux_mpk_uaccess_enter(void)
 {
 	current->thread.mpk_uaccess_depth++;
 }
 
-void flux_mpk_uaccess_exit(void)
+void gflux_mpk_uaccess_exit(void)
 {
 	current->thread.mpk_uaccess_depth--;
 }
 
-unsigned int flux_mpk_uaccess_suspend(void)
+unsigned int gflux_mpk_uaccess_suspend(void)
 {
 	unsigned int depth = current->thread.mpk_uaccess_depth;
 
@@ -94,19 +94,19 @@ unsigned int flux_mpk_uaccess_suspend(void)
 	return depth;
 }
 
-void flux_mpk_uaccess_resume(unsigned int depth)
+void gflux_mpk_uaccess_resume(unsigned int depth)
 {
 	current->thread.mpk_uaccess_depth = depth;
 }
 
-void flux_mpk_uaccess_reset(void)
+void gflux_mpk_uaccess_reset(void)
 {
 	current->thread.mpk_uaccess_depth = 0;
 }
 
-bool flux_mpk_uaccess_range_ok(const void __user *addr, unsigned long len)
+bool gflux_mpk_uaccess_range_ok(const void __user *addr, unsigned long len)
 {
-	const struct flux_mpk_base_map *maps;
+	const struct gflux_mpk_base_map *maps;
 	unsigned long start = (unsigned long)addr;
 	unsigned long end;
 	unsigned int lo, hi, nr;
@@ -117,8 +117,8 @@ bool flux_mpk_uaccess_range_ok(const void __user *addr, unsigned long len)
 	    check_add_overflow(start, len, &end))
 		return false;
 
-	nr = smp_load_acquire(&flux_mpk_base_map_count);
-	maps = READ_ONCE(flux_mpk_base_maps);
+	nr = smp_load_acquire(&gflux_mpk_base_map_count);
+	maps = READ_ONCE(gflux_mpk_base_maps);
 
 	lo = 0;
 	hi = nr;
@@ -134,10 +134,10 @@ bool flux_mpk_uaccess_range_ok(const void __user *addr, unsigned long len)
 	return lo == nr || maps[lo].start >= end;
 }
 
-bool flux_mpk_uaccess_ok(const void __user *addr, unsigned long len)
+bool gflux_mpk_uaccess_ok(const void __user *addr, unsigned long len)
 {
 	if (!current->thread.mpk_uaccess_depth)
 		return true;
-	return flux_mpk_uaccess_range_ok(addr, len);
+	return gflux_mpk_uaccess_range_ok(addr, len);
 }
-EXPORT_SYMBOL(flux_mpk_uaccess_ok);
+EXPORT_SYMBOL(gflux_mpk_uaccess_ok);

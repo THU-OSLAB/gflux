@@ -163,10 +163,10 @@ You can usually use this library via a wrapper script.
     $ ./bin/lkl-hijack.sh ip address show
 
 In order to configure the behavior of LKL, a json file can be used. You can
-specify json file with environmental variables (FLUX_HIJACK_CONFIG_FILE). If
+specify json file with environmental variables (GFLUX_HIJACK_CONFIG_FILE). If
 there is nothing specified, LKL tries to find with the name 'lkl-hijack.json'
 for the configuration file.  You can also use the old-style configuration with
-environmental variables (e.g., FLUX_HIJACK_NET_IFTYPE) but those are overridden
+environmental variables (e.g., GFLUX_HIJACK_NET_IFTYPE) but those are overridden
 if a json file is specified.
 
 ```
@@ -205,7 +205,7 @@ if a json file is specified.
                }
        ]
      }
-     $ FLUX_HIJACK_CONFIG_FILE="conf.json" lkl-hijack.sh ip addr s
+     $ GFLUX_HIJACK_CONFIG_FILE="conf.json" lkl-hijack.sh ip addr s
 ```
 
 The following are the list of keys to describe a JSON file.
@@ -449,8 +449,8 @@ The following are the list of keys to describe a JSON file.
 	  value type: string
 
 	  Work as a bit mask to enable selective device offload features. E.g.,
-	  to enable "mergeable RX buffer" (FLUX_VIRTIO_NET_F_MRG_RXBUF) +
-	  "guest csum" (FLUX_VIRTIO_NET_F_GUEST_CSUM) device features, simply set
+	  to enable "mergeable RX buffer" (GFLUX_VIRTIO_NET_F_MRG_RXBUF) +
+	  "guest csum" (GFLUX_VIRTIO_NET_F_GUEST_CSUM) device features, simply set
 	  it to 0x8002.
 	  See virtio_net.h for a list of offload features and their bit masks.
 	```
@@ -514,10 +514,10 @@ configuration allows us to use zpoline without root privilege.
 sudo sh -c "echo 0 > /proc/sys/vm/mmap_min_addr"
 ```
 
-then, execute command with the environment variable `FLUX_HIJACK_ZPOLINE=1`.
+then, execute command with the environment variable `GFLUX_HIJACK_ZPOLINE=1`.
 
 ```
-FLUX_HIJACK_ZPOLINE=1 FLUX_HIJACK_CONFIG_FILE=lkl-tap.json \
+GFLUX_HIJACK_ZPOLINE=1 GFLUX_HIJACK_CONFIG_FILE=lkl-tap.json \
   ./tools/lkl/bin/lkl-hijack.sh ping www.google.com
 ```
 

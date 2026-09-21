@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_UNISTD_H
-#define _ASM_FLUX_UNISTD_H
+#ifndef _ASM_GFLUX_UNISTD_H
+#define _ASM_GFLUX_UNISTD_H
 
 #include <uapi/asm/unistd.h>
 
@@ -29,7 +29,7 @@
 
 
 #else
-#error "Flux only supports x86_64"
+#error "gFlux only supports x86_64"
 #endif
 
 #define __SC_ASCII(t, a) #t "," #a

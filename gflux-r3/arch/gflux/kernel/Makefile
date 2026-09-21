@@ -17,7 +17,7 @@ obj-y = setup.o \
 	vdso.o \
 	vdso/
 
-obj-$(CONFIG_FLUX_RUNC) += execd.o
+obj-$(CONFIG_GFLUX_RUNC) += execd.o
 
 obj-$(CONFIG_MODULES) += module.o
 

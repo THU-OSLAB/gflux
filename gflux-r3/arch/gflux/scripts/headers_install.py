@@ -29,7 +29,7 @@ class Installer:
         self.unions = set()
         self.install_path = install_path
         os.makedirs(self.install_path, exist_ok=True)
-        self.stage_dir = tempfile.mkdtemp(prefix=".flux-headers.", dir=install_path)
+        self.stage_dir = tempfile.mkdtemp(prefix=".gflux-headers.", dir=install_path)
         self.final_headers = {}
         self.abspath_cache = {}
         self.include_cache = {}
@@ -86,10 +86,10 @@ class Installer:
                     self.includes.add(include)
                     pending.append(resolved)
 
-    def has_flux_prefix(self, w):
-        return w.startswith("flux") or w.startswith("_flux") or \
-            w.startswith("__flux")  or w.startswith("FLUX") or \
-            w.startswith("_FLUX") or w.startswith("__FLUX") or \
+    def has_gflux_prefix(self, w):
+        return w.startswith("gflux") or w.startswith("_gflux") or \
+            w.startswith("__gflux")  or w.startswith("GFLUX") or \
+            w.startswith("_GFLUX") or w.startswith("__GFLUX") or \
             w.startswith("__attribute")
 
     def find_symbols(self, regexp, store):
@@ -100,7 +100,7 @@ class Installer:
                     continue
                 for e in reversed(m.groups()):
                     if e:
-                        if not self.has_flux_prefix(e):
+                        if not self.has_gflux_prefix(e):
                             store.add(e)
                         break
 
@@ -109,7 +109,7 @@ class Installer:
             for i in regexp.finditer(self.read_content(h)):
                 for j in reversed(i.groups()):
                     if j:
-                        if not self.has_flux_prefix(j):
+                        if not self.has_gflux_prefix(j):
                             store.add(j)
                         break
 
@@ -121,11 +121,11 @@ class Installer:
                         for k in symbol_regexp.finditer(j):
                             for l in k.groups():
                                 if l:
-                                    if not self.has_flux_prefix(l):
+                                    if not self.has_gflux_prefix(l):
                                         store.add(l)
                                     break
 
-    def flux_prefix(self, w):
+    def gflux_prefix(self, w):
         r = ""
 
         if w.startswith("__"):
@@ -134,9 +134,9 @@ class Installer:
             r = "_"
 
         if w.isupper():
-            r += "FLUX"
+            r += "GFLUX"
         else:
-            r += "flux"
+            r += "gflux"
 
         if not w.startswith("_"):
             r += "_"
@@ -150,8 +150,8 @@ class Installer:
         self.headers.add("arch/gflux/include/uapi/asm/mpk.h")
         self.headers.add("arch/gflux/include/uapi/asm/rewrite.h")
         self.headers.add("arch/gflux/include/uapi/asm/host_ops.h")
-        self.headers.add("arch/gflux/include/uapi/asm/flux_ops.h")
-        self.headers.add("arch/gflux/include/uapi/asm/flux_oci.h")
+        self.headers.add("arch/gflux/include/uapi/asm/gflux_ops.h")
+        self.headers.add("arch/gflux/include/uapi/asm/gflux_oci.h")
         self.headers.add("arch/gflux/include/uapi/asm/spdk.h")
         self.headers.add("arch/gflux/include/uapi/asm/fnet.h")
         self.find_headers("include/uapi/linux/android/binder.h")
@@ -160,8 +160,8 @@ class Installer:
         self.find_headers("include/uapi/linux/landlock.h")
         self.find_headers("include/uapi/linux/input-event-codes.h")
 
-        if 'FLUX_INSTALL_ADDITIONAL_HEADERS' in os.environ:
-            with open(os.environ['FLUX_INSTALL_ADDITIONAL_HEADERS'], 'rU') as f:
+        if 'GFLUX_INSTALL_ADDITIONAL_HEADERS' in os.environ:
+            with open(os.environ['GFLUX_INSTALL_ADDITIONAL_HEADERS'], 'rU') as f:
                 for line in f.readlines():
                     line = line.split('#', 1)[0].strip()
                     if line != '':
@@ -234,7 +234,7 @@ class Installer:
         tmp = ""
         for w in re.split(r"(\W+)", content):
             if w in self.defines:
-                w = self.flux_prefix(w)
+                w = self.gflux_prefix(w)
             tmp += w
         content = tmp
         for s in self.structs:
@@ -242,11 +242,11 @@ class Installer:
             if s == 'TAG':
                 continue
             search_str = r"(\W?struct\s+)" + s + r"(\W)"
-            replace_str = "\\1" + self.flux_prefix(s) + "\\2"
+            replace_str = "\\1" + self.gflux_prefix(s) + "\\2"
             content = re.sub(search_str, replace_str, content, flags = re.MULTILINE)
         for s in self.unions:
             search_str = r"(\W?union\s+)" + s + r"(\W)"
-            replace_str = "\\1" + self.flux_prefix(s) + "\\2"
+            replace_str = "\\1" + self.gflux_prefix(s) + "\\2"
             content = re.sub(search_str, replace_str, content, flags = re.MULTILINE)
         return content
 
@@ -278,7 +278,7 @@ if __name__ == '__main__':
     multiprocessing.freeze_support()
     default_jobs = 1
 
-    parser = argparse.ArgumentParser(description='install flux headers')
+    parser = argparse.ArgumentParser(description='install gflux headers')
     parser.add_argument('path', help='path to install to', )
     parser.add_argument('-j', '--jobs', help='number of parallel jobs', default=default_jobs, type=int)
     args = parser.parse_args()

@@ -49,7 +49,7 @@ struct send_probe {
 	__u64 result;
 };
 
-/* Vector 1 is Flux's timer vector. It must reach CPL3, never r0 TLB work. */
+/* Vector 1 is gFlux's timer vector. It must reach CPL3, never r0 TLB work. */
 #define TEST_TIMER_VECTOR 1U
 
 __attribute__((section(".user_text")))

@@ -12,7 +12,7 @@
 struct task_struct;
 struct thread_struct;
 
-struct flux_uintr_entry_scratch {
+struct gflux_uintr_entry_scratch {
 	unsigned long rax;
 	unsigned long r10;
 	unsigned long r11;
@@ -22,7 +22,7 @@ struct flux_uintr_entry_scratch {
 	unsigned long rsi;
 	unsigned long pkru;
 };
-static_assert(sizeof(struct flux_uintr_entry_scratch) == 64);
+static_assert(sizeof(struct gflux_uintr_entry_scratch) == 64);
 
 struct tls_pcpu {
 	union {
@@ -49,7 +49,7 @@ struct tls_pcpu {
 		};
 		u8 pad1[64];
 	};
-	struct flux_uintr_entry_scratch uintr_entry;
+	struct gflux_uintr_entry_scratch uintr_entry;
 };
 static_assert(sizeof(struct tls_pcpu) == 64 * 3);
 

@@ -46,7 +46,7 @@ static int host_available(unsigned long *available)
 
 static void policy_tick(struct work_struct *work)
 {
-	struct flux_elastic_snapshot s;
+	struct gflux_elastic_snapshot s;
 	unsigned long available;
 	unsigned int low = READ_ONCE(low_mb), high = READ_ONCE(high_mb);
 	int ret;
@@ -58,18 +58,18 @@ static void policy_tick(struct work_struct *work)
 	if (ret)
 		goto out;
 	WRITE_ONCE(host_available_mb, available);
-	flux_elastic_snapshot(&s);
+	gflux_elastic_snapshot(&s);
 	if (s.enabled && low < high) {
 		if (available < low && s.resident_mb) {
 			/* At most one live extent evacuation per tick. Busy extents
 			 * stay resident; a later tick can retry without losing data.
 			 */
-			ret = flux_elastic_resize(s.resident_mb - 2, 1);
+			ret = gflux_elastic_resize(s.resident_mb - 2, 1);
 			if (!ret)
 				WRITE_ONCE(shrinks, shrinks + 1);
 		} else if (available > high && s.resident_mb < s.capacity_mb &&
 			   s.free_pages < READ_ONCE(reserve_mb) * 256) {
-			ret = flux_elastic_resize(s.resident_mb + 2, 0);
+			ret = gflux_elastic_resize(s.resident_mb + 2, 0);
 			if (!ret)
 				WRITE_ONCE(grows, grows + 1);
 		}
@@ -126,7 +126,7 @@ static ssize_t policy_write(struct file *file, const char __user *buf,
 		   value <= (1U << 20)) {
 		WRITE_ONCE(high_mb, value);
 	} else if (!strcmp(command, "reserve_mb") && value &&
-		   value <= CONFIG_FLUX_ELASTIC_POOL_MB && !(value % 2)) {
+		   value <= CONFIG_GFLUX_ELASTIC_POOL_MB && !(value % 2)) {
 		WRITE_ONCE(reserve_mb, value);
 	} else if (!strcmp(command, "interval_ms") && value >= 50 &&
 		   value <= 60000) {
@@ -153,7 +153,7 @@ static const struct proc_ops policy_ops = {
 
 static int __init policy_init(void)
 {
-	return proc_create("flux_elastic_policy", 0600, NULL, &policy_ops) ?
+	return proc_create("gflux_elastic_policy", 0600, NULL, &policy_ops) ?
 		       0 :
 		       -ENOMEM;
 }

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_EXTABLE_H
-#define _ASM_FLUX_EXTABLE_H
+#ifndef _ASM_GFLUX_EXTABLE_H
+#define _ASM_GFLUX_EXTABLE_H
 
 #include <asm/extable_fixup_types.h>
 

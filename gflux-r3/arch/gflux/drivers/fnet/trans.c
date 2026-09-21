@@ -259,7 +259,7 @@ void trans_error(struct mbuf *m, int err)
  *
  * Returns 0 (always successful).
  */
-int flux_trans_init(void)
+int gflux_trans_init(void)
 {
 	int i;
 

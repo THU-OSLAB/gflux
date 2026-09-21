@@ -57,7 +57,7 @@ gflux_notify_pending(const struct gflux_notify_state *notify)
 	return __atomic_load_n(&notify->pending, __ATOMIC_ACQUIRE);
 }
 
-/* Keep the Flux flags ABI: bit 0 is the software interrupt-enable state. */
+/* Keep the gFlux flags ABI: bit 0 is the software interrupt-enable state. */
 static inline unsigned long
 gflux_irq_flags(const struct gflux_notify_state *notify)
 {

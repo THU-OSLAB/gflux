@@ -59,32 +59,32 @@ static inline int task_proc_key(const struct task_struct *task)
 	return mm ? mm->context.proc_key : 0;
 }
 
-/* PR_SET_TSC applies to the Linux thread; Flux task state is tracked separately. */
-DEFINE_PER_CPU(bool, flux_host_tsc_disabled);
+/* PR_SET_TSC applies to the Linux thread; gFlux task state is tracked separately. */
+DEFINE_PER_CPU(bool, gflux_host_tsc_disabled);
 
-static long flux_host_set_tsc_mode(unsigned int val)
+static long gflux_host_set_tsc_mode(unsigned int val)
 {
 	long ret = host_syscall(__NR_prctl, PR_SET_TSC, val, 0, 0, 0, 0);
 
 	if (!ret)
-		this_cpu_write(flux_host_tsc_disabled,
+		this_cpu_write(gflux_host_tsc_disabled,
 			       val == PR_TSC_SIGSEGV);
 	return ret;
 }
 
-bool flux_tsc_enter_kernel_mode(void)
+bool gflux_tsc_enter_kernel_mode(void)
 {
-	bool restore = this_cpu_read(flux_host_tsc_disabled);
+	bool restore = this_cpu_read(gflux_host_tsc_disabled);
 
 	if (restore)
-		flux_host_set_tsc_mode(PR_TSC_ENABLE);
+		gflux_host_set_tsc_mode(PR_TSC_ENABLE);
 	return restore;
 }
 
-void flux_tsc_restore_user_mode(bool restore)
+void gflux_tsc_restore_user_mode(bool restore)
 {
 	if (restore)
-		flux_host_set_tsc_mode(PR_TSC_SIGSEGV);
+		gflux_host_set_tsc_mode(PR_TSC_SIGSEGV);
 }
 
 void disable_TSC(void)
@@ -95,7 +95,7 @@ void disable_TSC(void)
 void enable_TSC(void)
 {
 	clear_thread_flag(TIF_NOTSC);
-	flux_host_set_tsc_mode(PR_TSC_ENABLE);
+	gflux_host_set_tsc_mode(PR_TSC_ENABLE);
 }
 
 int get_tsc_mode(unsigned long adr)
@@ -133,7 +133,7 @@ int copy_fpstate(struct task_struct *p)
 		save_xstate_full(current_xstate);
 		set_thread_flag(TIF_NEED_FPU_LOAD);
 	}
-	memcpy(child_xstate, current_xstate, flux_xstate_copy_size);
+	memcpy(child_xstate, current_xstate, gflux_xstate_copy_size);
 	set_tsk_thread_flag(p, TIF_NEED_FPU_LOAD);
 	return 0;
 }
@@ -141,24 +141,24 @@ int copy_fpstate(struct task_struct *p)
 int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	memcpy(dst, src, arch_task_struct_size);
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	dst->thread.xol = NULL;
 	if (unlikely(src->thread.io_bitmap))
-		flux_io_bitmap_share(dst);
+		gflux_io_bitmap_share(dst);
 #endif
 	return 0;
 }
 
 void arch_release_task_struct(struct task_struct *tsk)
 {
-	flux_xol_release(tsk);
-#ifdef CONFIG_FLUX_MPK
+	gflux_xol_release(tsk);
+#ifdef CONFIG_GFLUX_MPK
 	if (unlikely(tsk->thread.io_bitmap))
-		flux_io_bitmap_exit(tsk);
+		gflux_io_bitmap_exit(tsk);
 #endif
 }
 
-int flux_init_host_mm(struct mm_struct *mm, bool for_fork)
+int gflux_init_host_mm(struct mm_struct *mm, bool for_fork)
 {
 	mm_context_t *ctx = &mm->context;
 	int proc_key;
@@ -166,7 +166,7 @@ int flux_init_host_mm(struct mm_struct *mm, bool for_fork)
 	if (WARN_ON_ONCE(ctx->proc_key))
 		return -EINVAL;
 
-	proc_key = flux_host_dev_copy_mm(for_fork);
+	proc_key = gflux_host_dev_copy_mm(for_fork);
 	if (proc_key < 0) {
 		pr_warn_ratelimited("create proc failed: err=%d\n", proc_key);
 		return proc_key;
@@ -177,7 +177,7 @@ int flux_init_host_mm(struct mm_struct *mm, bool for_fork)
 	return 0;
 }
 
-void flux_release_host_mm(struct mm_struct *mm)
+void gflux_release_host_mm(struct mm_struct *mm)
 {
 	mm_context_t *ctx = &mm->context;
 
@@ -185,7 +185,7 @@ void flux_release_host_mm(struct mm_struct *mm)
 		return;
 
 	dbg_exit(ctx->proc_key);
-	flux_host_dev_release_mm(ctx->proc_key);
+	gflux_host_dev_release_mm(ctx->proc_key);
 	ctx->proc_key = 0;
 }
 
@@ -205,9 +205,9 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	if (!test_tsk_thread_flag(tsk, TIF_USER))
 		return 0;
 
-	/* Fork copies its host mm later, inside dup_mmap's Flux write locks. */
+	/* Fork copies its host mm later, inside dup_mmap's gFlux write locks. */
 	if (tsk == current) {
-		ret = flux_init_host_mm(mm, false);
+		ret = gflux_init_host_mm(mm, false);
 		if (ret)
 			return ret;
 	}
@@ -218,12 +218,12 @@ void destroy_context(struct mm_struct *mm)
 {
 	mm_context_t *ctx = &mm->context;
 
-	flux_release_host_mm(mm);
+	gflux_release_host_mm(mm);
 	mutex_destroy(&ctx->host_rewrite_state_mutex);
 	mutex_destroy(&ctx->host_rewrite_mutex);
 }
 
-#define FLUX_UINTR_RETURN_PREFAULT_SIZE \
+#define GFLUX_UINTR_RETURN_PREFAULT_SIZE \
 	(128 + sizeof(unsigned long) + 160 + \
 	 4 * sizeof(unsigned long) + 15)
 
@@ -236,7 +236,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	struct fork_frame *fork_frame;
 	struct inactive_task_frame *frame;
 
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	p->thread.mpk_uaccess_depth = 0;
 #endif
 
@@ -273,14 +273,14 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	/*
 	 * A CLONE_VM child can receive its first UINTR before it has touched the
 	 * stack supplied to clone().  Materialize that stack while the parent is
-	 * still in ordinary Flux kernel context, rather than later from a host
+	 * still in ordinary gFlux kernel context, rather than later from a host
 	 * POSIX fault frame whose captured UIF must remain clear until
 	 * rt_sigreturn.
 	 *
 	 * The deepest return boundary starts 128 bytes below the child RSP for
 	 * the SysV red zone, consumes one flags word, then needs the 160-byte
 	 * UISTACKADJUST and the four-qword hardware frame.  The safe helper walks
-	 * the Flux MM directly, so it may sleep here without suspending a host
+	 * the gFlux MM directly, so it may sleep here without suspending a host
 	 * signal transaction; the set_ptes hook installs the matching host alias.
 	 *
 	 * Keep this best-effort.  Native clone does not eagerly reject an invalid
@@ -288,10 +288,10 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	 */
 	sp = regs->sp;
 	if ((clone_flags & CLONE_VM) &&
-	    sp >= FLUX_UINTR_RETURN_PREFAULT_SIZE)
+	    sp >= GFLUX_UINTR_RETURN_PREFAULT_SIZE)
 		(void)fault_in_safe_writeable(
-			(char __user *)(sp - FLUX_UINTR_RETURN_PREFAULT_SIZE),
-			FLUX_UINTR_RETURN_PREFAULT_SIZE);
+			(char __user *)(sp - GFLUX_UINTR_RETURN_PREFAULT_SIZE),
+			GFLUX_UINTR_RETURN_PREFAULT_SIZE);
 
 
 	if (clone_flags & CLONE_SETTLS)
@@ -302,9 +302,9 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 
 void flush_thread(void)
 {
-	flux_xol_release(current);
+	gflux_xol_release(current);
 	current->thread.fsbase = 0;
-	wrfsbase(flux_host_fsbase());
+	wrfsbase(gflux_host_fsbase());
 	memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
 	set_thread_flag(TIF_NEED_FPU_LOAD);
 }
@@ -330,7 +330,7 @@ void activate_mm(struct mm_struct *prev, struct mm_struct *next)
 
 	if (from == to)
 		return;
-	BUG_ON(flux_host_dev_switch_mm(to, from));
+	BUG_ON(gflux_host_dev_switch_mm(to, from));
 	raw_cpu_write(tls_pcpu.current_proc_key, to);
 }
 
@@ -344,7 +344,7 @@ void __switch_mm(struct task_struct *prev, struct task_struct *next)
 		return;
 
 	/*
-	 * Switch address space: -> user (kernel threads are shared in Flux Kernel).
+	 * Switch address space: -> user (kernel threads are shared in gFlux Kernel).
 	 * We don't use task_proc_key(prev_p) because we may switch from a kernel
 	 * thread whose proc_key is the same as the next thread but in a different
 	 * host mm. We only switch back to proc 0 when the previous task is exiting;
@@ -364,7 +364,7 @@ void __switch_mm(struct task_struct *prev, struct task_struct *next)
 	return;
 do_switch:
 	dbg_switch(prev_proc_key, next_proc_key);
-	err = flux_host_dev_switch_mm(next_proc_key, prev_proc_key);
+	err = gflux_host_dev_switch_mm(next_proc_key, prev_proc_key);
 	if (unlikely(err)) {
 		pr_warn_ratelimited("switch_mm failed: from=%d to=%d err=%d\n",
 				    prev_proc_key, next_proc_key, err);
@@ -393,7 +393,7 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 	if (next_p->thread.fsbase)
 		wrfsbase(next_p->thread.fsbase);
 	else
-		wrfsbase(flux_host_fsbase());
+		wrfsbase(gflux_host_fsbase());
 
 	return prev_p;
 }

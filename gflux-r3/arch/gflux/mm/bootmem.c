@@ -7,10 +7,10 @@
 #include <asm/host_ops.h>
 #include <asm/spdk.h>
 #include <asm/numa.h>
-#ifdef CONFIG_FLUX_STATIC_HUGETLB_SHARE
+#ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
 #include <asm/host_dev.h>
 #endif
-#ifdef CONFIG_FLUX_ELASTIC_MEMORY
+#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
 #include <asm/elastic.h>
 #endif
 
@@ -24,7 +24,7 @@ unsigned long mem_block_size;
 unsigned long *mem_blocks;
 static unsigned long dma_mem_size;
 
-#ifdef CONFIG_FLUX_STATIC_HUGETLB_SHARE
+#ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
 /* 0: base pages, 1: 512 MiB hugetlb VMAs, 2: shareable 1 GiB VMAs. */
 static unsigned int static_hugetlb = 2;
 
@@ -68,7 +68,7 @@ bootmem_alloc_region(unsigned long *base, unsigned long size,
 	int nid, nr_nodes;
 
 #ifdef CONFIG_NUMA
-	nr_nodes = flux_max_nodes;
+	nr_nodes = gflux_max_nodes;
 #else
 	nr_nodes = 1;
 #endif
@@ -82,12 +82,12 @@ bootmem_alloc_region(unsigned long *base, unsigned long size,
 		if (!chunk_size)
 			continue;
 
-		chunk_start = (phys_addr_t)flux_ops_page_alloc(
+		chunk_start = (phys_addr_t)gflux_ops_page_alloc(
 			(void *)chunk_base, chunk_size, alloc_align,
-			FLUX_PAGE_ALLOC_MAKE_FLAGS(nid, alloc_flags));
+			GFLUX_PAGE_ALLOC_MAKE_FLAGS(nid, alloc_flags));
 		if (!chunk_start || chunk_start != chunk_base) {
-			flux_debug("failed to allocate memory\n");
-			flux_ops_panic();
+			gflux_debug("failed to allocate memory\n");
+			gflux_ops_panic();
 		}
 
 		memblock_add_node(chunk_start, chunk_size, nid, 0);
@@ -104,53 +104,53 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 	dma_mem_size = ALIGN(dma_sz, mem_block_size);
 	normal_mem_size = ALIGN(mem_sz, PAGE_SIZE);
 	mem_size = dma_mem_size + normal_mem_size;
-	memory_start = FLUX_MEMORY_ADDR;
+	memory_start = GFLUX_MEMORY_ADDR;
 	memory_end = memory_start + mem_size;
 	nblocks = DIV_ROUND_UP(mem_size, mem_block_size);
-	mem_blocks = flux_ops_mem_alloc(nblocks * sizeof(*mem_blocks));
+	mem_blocks = gflux_ops_mem_alloc(nblocks * sizeof(*mem_blocks));
 	if (!mem_blocks) {
-		flux_debug("failed to allocate mem_blocks\n");
-		flux_ops_panic();
+		gflux_debug("failed to allocate mem_blocks\n");
+		gflux_ops_panic();
 	}
 
 	base_addr = memory_start;
-#ifdef CONFIG_FLUX_STATIC_HUGETLB_SHARE
+#ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
 	{
 		unsigned long pool_size = 0, static_size, left, chunk;
 		phys_addr_t allocated;
 
-#ifdef CONFIG_FLUX_ELASTIC_MEMORY
-		pool_size = CONFIG_FLUX_ELASTIC_POOL_MB * SZ_1M;
+#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
+		pool_size = CONFIG_GFLUX_ELASTIC_POOL_MB * SZ_1M;
 		if (pool_size % SZ_2M || normal_mem_size < pool_size + SZ_64M)
-			panic("invalid Flux elastic pool layout");
+			panic("invalid gFlux elastic pool layout");
 #endif
 		if (static_hugetlb == 2) {
-			long features = flux_host_dev_call_mm(FLUX_DEV_IO_MM_FEATURES, 0);
+			long features = gflux_host_dev_call_mm(GFLUX_DEV_IO_MM_FEATURES, 0);
 
-			if (features < 0 || !(features & FLUX_MM_FEATURE_HUGETLB_PMD_SHARE)) {
-				flux_debug("host hugetlb PMD sharing is unavailable\n");
-				flux_ops_panic();
+			if (features < 0 || !(features & GFLUX_MM_FEATURE_HUGETLB_PMD_SHARE)) {
+				gflux_debug("host hugetlb PMD sharing is unavailable\n");
+				gflux_ops_panic();
 			}
 		}
 		static_size = mem_size - pool_size;
 		if (!static_size || static_size % SZ_1G || memory_start % SZ_1G)
-			panic("Flux static hugetlb memory must be 1 GiB aligned");
+			panic("gFlux static hugetlb memory must be 1 GiB aligned");
 		left = static_size;
 		while (left) {
 			chunk = static_hugetlb == 1 ? SZ_512M : left;
-			allocated = (phys_addr_t)flux_ops_page_alloc((void *)base_addr,
+			allocated = (phys_addr_t)gflux_ops_page_alloc((void *)base_addr,
 				chunk, static_hugetlb ? SZ_2M : PAGE_SIZE,
-				static_hugetlb ? FLUX_PAGE_ALLOC_STATIC_HUGE : 0);
+				static_hugetlb ? GFLUX_PAGE_ALLOC_STATIC_HUGE : 0);
 			if (allocated != base_addr)
-				panic("Flux static memory allocation failed");
+				panic("gFlux static memory allocation failed");
 			memblock_add_node(base_addr, chunk, 0, 0);
 			base_addr += chunk;
 			left -= chunk;
 		}
-		pr_info("Flux static memory: mode %u, %lu MiB\n",
+		pr_info("gFlux static memory: mode %u, %lu MiB\n",
 			static_hugetlb, static_size >> 20);
-#ifdef CONFIG_FLUX_ELASTIC_MEMORY
-		flux_elastic_bootmem(base_addr, pool_size);
+#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
+		gflux_elastic_bootmem(base_addr, pool_size);
 		memblock_add_node(base_addr, pool_size, 0, 0);
 		memblock_reserve(base_addr, pool_size);
 		base_addr += pool_size;
@@ -158,18 +158,18 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 	}
 #else
 	bootmem_alloc_region(&base_addr, dma_mem_size, mem_block_size,
-			     mem_block_size, FLUX_PAGE_ALLOC_DMA);
-#ifdef CONFIG_FLUX_ELASTIC_MEMORY
+			     mem_block_size, GFLUX_PAGE_ALLOC_DMA);
+#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
 	/* Reserve once; these pages never enter buddy or its per-CPU caches. */
 	{
-		unsigned long pool_size = CONFIG_FLUX_ELASTIC_POOL_MB * SZ_1M;
+		unsigned long pool_size = CONFIG_GFLUX_ELASTIC_POOL_MB * SZ_1M;
 
 		if (pool_size % SZ_2M || normal_mem_size < pool_size + SZ_64M ||
 		    memory_end % SZ_2M)
-			panic("invalid Flux elastic pool layout");
+			panic("invalid gFlux elastic pool layout");
 		bootmem_alloc_region(&base_addr, normal_mem_size - pool_size,
 				     PAGE_SIZE, PAGE_SIZE, 0);
-		flux_elastic_bootmem(base_addr, pool_size);
+		gflux_elastic_bootmem(base_addr, pool_size);
 		memblock_add_node(base_addr, pool_size, 0, 0);
 		memblock_reserve(base_addr, pool_size);
 		base_addr += pool_size;
@@ -180,9 +180,9 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 #endif
 #endif
 	if (base_addr != memory_end) {
-		flux_debug("bootmem layout mismatch: 0x%lx != 0x%lx\n",
+		gflux_debug("bootmem layout mismatch: 0x%lx != 0x%lx\n",
 			   base_addr, memory_end);
-		flux_ops_panic();
+		gflux_ops_panic();
 	}
 
 	for (i = 0; i < nblocks; i++)
@@ -191,8 +191,8 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 	update_max_low_pfn(memory_end);
 	min_low_pfn = PFN_DOWN(memory_start);
 
-	flux_debug("kernel memory: 0x%lx - 0x%lx\n", memory_start, memory_end);
-	flux_debug("kernel dma memory: 0x%lx - 0x%lx\n", memory_start,
+	gflux_debug("kernel memory: 0x%lx - 0x%lx\n", memory_start, memory_end);
+	gflux_debug("kernel dma memory: 0x%lx - 0x%lx\n", memory_start,
 		   memory_start + dma_mem_size);
 
 	empty_zero_page = memblock_alloc(PAGE_SIZE, PAGE_SIZE);

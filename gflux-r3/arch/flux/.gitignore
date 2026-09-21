@@ -1,3 +1,0 @@
-kernel/vmlinux.lds
-kernel/vmlinux-fuzzing-postlink.lds
-include/spdk

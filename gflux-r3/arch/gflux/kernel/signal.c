@@ -32,15 +32,15 @@
 #include <asm/x86/syscall.h>
 #include <asm/x86/uintr.h>
 #include <uapi/asm-generic/ucontext.h>
-#include <uapi/asm/flux_ops.h>
-#include <uapi/asm/flux_oci.h>
+#include <uapi/asm/gflux_ops.h>
+#include <uapi/asm/gflux_oci.h>
 #include <uapi/asm/mpk.h>
 
 
-DEFINE_PER_CPU(struct flux_sig_list, flux_sig_lists);
-static bool flux_sig_initialized = false;
-static struct pid *flux_init_pid;
-static struct pid *flux_sig_get_init_pid(void);
+DEFINE_PER_CPU(struct gflux_sig_list, gflux_sig_lists);
+static bool gflux_sig_initialized = false;
+static struct pid *gflux_init_pid;
+static struct pid *gflux_sig_get_init_pid(void);
 
 /*
  * An application may fault with an exhausted or unmapped stack. Its synthetic
@@ -51,7 +51,7 @@ static struct pid *flux_sig_get_init_pid(void);
  * on the user stack. Preserve its PKRU and RIP so UINTR kernel exit resumes
  * that transition without scheduling through live per-CPU return slots.
  */
-static bool flux_sig_prepare_protected_stack(struct sigcontext *sc,
+static bool gflux_sig_prepare_protected_stack(struct sigcontext *sc,
 					    unsigned int interrupted_pkru,
 					    bool uintr_frame_fault)
 {
@@ -59,18 +59,18 @@ static bool flux_sig_prepare_protected_stack(struct sigcontext *sc,
 
 	if (!current->mm || this_cpu_read(tls_pcpu.in_kernel) ||
 	    this_cpu_read(tls_pcpu.host_signal_depth) != 1 ||
-	    (!uintr_frame_fault && flux_syscall_on_user_return_path(sc->ip)) ||
+	    (!uintr_frame_fault && gflux_syscall_on_user_return_path(sc->ip)) ||
 	    (sc->sp >= (unsigned long)task_stack_page(current) &&
 	     sc->sp < task_stack_top(current)))
 		return false;
-#ifdef CONFIG_FLUX_MPK
-	if (interrupted_pkru != FLUX_MPK_APP_PKRU &&
-	    (!uintr_frame_fault || interrupted_pkru != FLUX_MPK_KERNEL_PKRU))
+#ifdef CONFIG_GFLUX_MPK
+	if (interrupted_pkru != GFLUX_MPK_APP_PKRU &&
+	    (!uintr_frame_fault || interrupted_pkru != GFLUX_MPK_KERNEL_PKRU))
 		return false;
 #endif
 	frame = (u64 *)(uintr_stack_top(current) -
-		       FLUX_UINTR_SIGNAL_FRAME_BYTES);
-	frame[0] = FLUX_UINTR_VECTOR_SIGNAL | FLUX_UINTR_SYNTHETIC_FLAG;
+		       GFLUX_UINTR_SIGNAL_FRAME_BYTES);
+	frame[0] = GFLUX_UINTR_VECTOR_SIGNAL | GFLUX_UINTR_SYNTHETIC_FLAG;
 	frame[1] = sc->ip;
 	frame[2] = sc->flags;
 	frame[3] = sc->sp;
@@ -80,54 +80,54 @@ static bool flux_sig_prepare_protected_stack(struct sigcontext *sc,
 	frame[7] = sc->dx;
 	frame[8] = interrupted_pkru;
 	sc->sp = (unsigned long)frame;
-	sc->ip = (unsigned long)flux_uintr_signal_stack;
+	sc->ip = (unsigned long)gflux_uintr_signal_stack;
 	return true;
 }
 
-static inline bool flux_sig_prepare_uintr_frame(void *ucontext,
+static inline bool gflux_sig_prepare_uintr_frame(void *ucontext,
 					 unsigned int interrupted_pkru)
 {
 	struct ucontext *uc = ucontext;
 	struct sigcontext *sc;
 	unsigned long orig_sp, frame_sp;
 	unsigned long remaining;
-	u64 frame[FLUX_UINTR_FRAME_QWORDS];
+	u64 frame[GFLUX_UINTR_FRAME_QWORDS];
 
 	if (!uc)
 		return false;
 
 	/*
-	 * Build the synthetic UINTR tail frame expected by flux_uintr_handler:
+	 * Build the synthetic UINTR tail frame expected by gflux_uintr_handler:
 	 *   [0] pt_regs.uirrv
 	 *   [1] pt_regs.ip
 	 *   [2] pt_regs.flags (rflags)
 	 *   [3] pt_regs.sp
 	 *
-	 * flux_uintr_handler will reserve an extra 8-byte orig_ax slot and
+	 * gflux_uintr_handler will reserve an extra 8-byte orig_ax slot and
 	 * then PUSH_ALL to complete struct pt_regs.
 	 */
 	sc = &uc->uc_mcontext;
-	if (flux_sig_prepare_protected_stack(sc, interrupted_pkru, false))
+	if (gflux_sig_prepare_protected_stack(sc, interrupted_pkru, false))
 		return true;
 	orig_sp = sc->sp;
 	/* Use the same red-zone, scratch and alignment as hardware delivery. */
-	frame_sp = round_down(orig_sp - FLUX_UINTR_STACK_ADJUST -
-				      FLUX_UINTR_FRAME_QWORDS * sizeof(u64),
+	frame_sp = round_down(orig_sp - GFLUX_UINTR_STACK_ADJUST -
+				      GFLUX_UINTR_FRAME_QWORDS * sizeof(u64),
 			      16UL);
 	if (frame_sp > orig_sp)
 		return false;
-#ifdef CONFIG_FLUX_MPK
-	if (interrupted_pkru == FLUX_MPK_APP_PKRU &&
-	    !flux_mpk_uaccess_range_ok((void __user *)frame_sp,
-		FLUX_UINTR_ENTRY_SCRATCH +
-		FLUX_UINTR_FRAME_QWORDS * sizeof(u64)))
+#ifdef CONFIG_GFLUX_MPK
+	if (interrupted_pkru == GFLUX_MPK_APP_PKRU &&
+	    !gflux_mpk_uaccess_range_ok((void __user *)frame_sp,
+		GFLUX_UINTR_ENTRY_SCRATCH +
+		GFLUX_UINTR_FRAME_QWORDS * sizeof(u64)))
 		return false;
-	if (interrupted_pkru != FLUX_MPK_APP_PKRU &&
-	    interrupted_pkru != FLUX_MPK_KERNEL_PKRU)
+	if (interrupted_pkru != GFLUX_MPK_APP_PKRU &&
+	    interrupted_pkru != GFLUX_MPK_KERNEL_PKRU)
 		return false;
 #endif
-	frame[0] = FLUX_UINTR_VECTOR_SIGNAL |
-		   FLUX_UINTR_SYNTHETIC_FLAG;
+	frame[0] = GFLUX_UINTR_VECTOR_SIGNAL |
+		   GFLUX_UINTR_SYNTHETIC_FLAG;
 	frame[1] = sc->ip;
 	frame[2] = sc->flags;
 	frame[3] = orig_sp;
@@ -136,7 +136,7 @@ static inline bool flux_sig_prepare_uintr_frame(void *ucontext,
 	 * A kernel continuation uses the interrupted task's protected stack.
 	 * Its bounded frame is kernel memory, not a user-uaccess destination.
 	 */
-	if (interrupted_pkru == FLUX_MPK_KERNEL_PKRU &&
+	if (interrupted_pkru == GFLUX_MPK_KERNEL_PKRU &&
 	    frame_sp >= (unsigned long)task_stack_page(current) &&
 	    orig_sp <= task_stack_top(current)) {
 		memcpy((void *)frame_sp, frame, sizeof(frame));
@@ -152,16 +152,16 @@ static inline bool flux_sig_prepare_uintr_frame(void *ucontext,
 
 prepared:
 	sc->sp = frame_sp;
-	sc->ip = (unsigned long)flux_uintr_handler;
+	sc->ip = (unsigned long)gflux_uintr_handler;
 	return true;
 }
 
 /*
- * The Linux signal frame belongs to the CPU worker pthread.  Flux MM work may
- * schedule another Flux task while that frame remains live, so task_struct is
+ * The Linux signal frame belongs to the CPU worker pthread.  gFlux MM work may
+ * schedule another gFlux task while that frame remains live, so task_struct is
  * not a stable owner for either nesting or signal-side alias classification.
  */
-static bool flux_host_signal_enter(void)
+static bool gflux_host_signal_enter(void)
 {
 	unsigned int depth = this_cpu_read(tls_pcpu.host_signal_depth);
 
@@ -171,7 +171,7 @@ static bool flux_host_signal_enter(void)
 	return true;
 }
 
-static void flux_host_signal_exit(void)
+static void gflux_host_signal_exit(void)
 {
 	unsigned int depth = this_cpu_read(tls_pcpu.host_signal_depth);
 
@@ -180,23 +180,23 @@ static void flux_host_signal_exit(void)
 	this_cpu_write(tls_pcpu.host_signal_depth, depth - 1);
 }
 
-static __init int flux_sig_init(void)
+static __init int gflux_sig_init(void)
 {
 	int cpu;
 
 	for_each_possible_cpu(cpu) {
-		struct flux_sig_list *list = &per_cpu(flux_sig_lists, cpu);
+		struct gflux_sig_list *list = &per_cpu(gflux_sig_lists, cpu);
 
 		init_llist_head(&list->pending);
 	}
 
-	flux_sig_initialized = true;
+	gflux_sig_initialized = true;
 
 	pr_info("signal lists initialized\n");
 
 	return 0;
 }
-late_initcall(flux_sig_init);
+late_initcall(gflux_sig_init);
 
 /*
  * Host signal entry always touches only the atomic pending head. A real or
@@ -204,20 +204,20 @@ late_initcall(flux_sig_init);
  * return a detached batch whose cursor stays private to that entry's C stack.
  * Reversing the producer LIFO preserves arrival order within each batch.
  */
-struct llist_node *flux_sig_take_batch(int cpu)
+struct llist_node *gflux_sig_take_batch(int cpu)
 {
-	struct flux_sig_list *list;
+	struct gflux_sig_list *list;
 	struct llist_node *batch;
 
 	if (cpu < 0 || cpu >= nr_cpu_ids)
 		return NULL;
 
-	list = &per_cpu(flux_sig_lists, cpu);
+	list = &per_cpu(gflux_sig_lists, cpu);
 	batch = llist_del_all(&list->pending);
 	return batch ? llist_reverse_order(batch) : NULL;
 }
 
-static bool flux_sig_is_sync_fault(int sig, const siginfo_t *si)
+static bool gflux_sig_is_sync_fault(int sig, const siginfo_t *si)
 {
 	if (!si || si->si_signo != sig || si->si_code <= 0)
 		return false;
@@ -234,7 +234,7 @@ static bool flux_sig_is_sync_fault(int sig, const siginfo_t *si)
 	}
 }
 
-static bool flux_sig_try_fixup_fault(int sig, const siginfo_t *si,
+static bool gflux_sig_try_fixup_fault(int sig, const siginfo_t *si,
 					  void *ucontext)
 {
 	struct ucontext *uc = ucontext;
@@ -242,14 +242,14 @@ static bool flux_sig_try_fixup_fault(int sig, const siginfo_t *si,
 	struct pt_regs regs = { 0 };
 	unsigned long fault_addr;
 
-	if (!flux_sig_is_sync_fault(sig, si) || !uc)
+	if (!gflux_sig_is_sync_fault(sig, si) || !uc)
 		return false;
 
 	sc = &uc->uc_mcontext;
 	fault_addr = sc->cr2 ?: (unsigned long)si->si_addr;
 
 	/*
-	 * Host faults raised by Flux uaccess helpers have to be fixed up
+	 * Host faults raised by gFlux uaccess helpers have to be fixed up
 	 * against the exact register image at the faulting instruction. In
 	 * particular, rep movsb/stosb uses cx/di/si as live in/out operands and
 	 * returns the remaining byte count after the exception-table fixup.
@@ -297,28 +297,28 @@ static bool flux_sig_try_fixup_fault(int sig, const siginfo_t *si,
 	return true;
 }
 
-static bool flux_sig_parse_control_signal(int sig, const siginfo_t *si,
-					  struct flux_sig_entry *entry)
+static bool gflux_sig_parse_control_signal(int sig, const siginfo_t *si,
+					  struct gflux_sig_entry *entry)
 {
 	unsigned int packed;
 	unsigned int op;
 	unsigned int signo;
 
-	if (!si || sig != FLUX_SIGNAL_CTRL_DOORBELL || si->si_code != SI_QUEUE)
+	if (!si || sig != GFLUX_SIGNAL_CTRL_DOORBELL || si->si_code != SI_QUEUE)
 		return false;
 
 	packed = (unsigned int)si->si_value.sival_int;
-	op = flux_signal_ctrl_op(packed);
-	signo = flux_signal_ctrl_signo(packed);
+	op = gflux_signal_ctrl_op(packed);
+	signo = gflux_signal_ctrl_signo(packed);
 
-	if (op == FLUX_SIGNAL_CTRL_NONE)
+	if (op == GFLUX_SIGNAL_CTRL_NONE)
 		return false;
 
 	entry->ctrl_op = (int)op;
-	entry->ctrl_arg = flux_signal_ctrl_arg(packed);
+	entry->ctrl_arg = gflux_signal_ctrl_arg(packed);
 
 	switch (op) {
-	case FLUX_SIGNAL_CTRL_KILL:
+	case GFLUX_SIGNAL_CTRL_KILL:
 		if (!valid_signal((int)signo))
 			return false;
 		entry->sig_nr = (int)signo;
@@ -328,11 +328,11 @@ static bool flux_sig_parse_control_signal(int sig, const siginfo_t *si,
 		entry->sig_info_pid = 0;
 		entry->sig_info_uid = 0;
 		entry->sig_has_info = true;
-		entry->sig_pid = flux_sig_get_init_pid();
+		entry->sig_pid = gflux_sig_get_init_pid();
 		return true;
-#ifdef CONFIG_FLUX_RUNC
-	case FLUX_SIGNAL_CTRL_EXEC:
-	case FLUX_SIGNAL_CTRL_RESOURCE:
+#ifdef CONFIG_GFLUX_RUNC
+	case GFLUX_SIGNAL_CTRL_EXEC:
+	case GFLUX_SIGNAL_CTRL_RESOURCE:
 		entry->sig_nr = 0;
 		entry->sig_code = SI_QUEUE;
 		entry->sig_addr = 0;
@@ -345,29 +345,29 @@ static bool flux_sig_parse_control_signal(int sig, const siginfo_t *si,
 	}
 }
 
-static struct pid *flux_sig_get_init_pid(void)
+static struct pid *gflux_sig_get_init_pid(void)
 {
 	struct pid *pid;
 
-	pid = flux_init_pid;
+	pid = gflux_init_pid;
 	if (pid)
 		get_pid(pid);
 
 	return pid;
 }
 
-static struct pid *flux_sig_get_current_task_pid(int flux_cpu)
+static struct pid *gflux_sig_get_current_task_pid(int gflux_cpu)
 {
 	struct task_struct *target;
 
-	target = per_cpu(tls_pcpu.current_task, flux_cpu);
+	target = per_cpu(tls_pcpu.current_task, gflux_cpu);
 	if (!target)
 		return NULL;
 
 	return get_task_pid(target, PIDTYPE_PID);
 }
 
-void flux_signal_register_init_task(struct task_struct *task)
+void gflux_signal_register_init_task(struct task_struct *task)
 {
 	struct pid *old;
 	struct pid *new;
@@ -379,8 +379,8 @@ void flux_signal_register_init_task(struct task_struct *task)
 	if (!new)
 		return;
 
-	old = flux_init_pid;
-	flux_init_pid = new;
+	old = gflux_init_pid;
+	gflux_init_pid = new;
 
 	if (old)
 		put_pid(old);
@@ -388,7 +388,7 @@ void flux_signal_register_init_task(struct task_struct *task)
 	pr_info("registered init task pid %d\n", task_pid_nr(task));
 }
 
-void flux_signal_unregister_init_task(struct task_struct *task)
+void gflux_signal_unregister_init_task(struct task_struct *task)
 {
 	struct pid *old = NULL;
 	struct pid *task_pid = NULL;
@@ -396,10 +396,10 @@ void flux_signal_unregister_init_task(struct task_struct *task)
 	if (task)
 		task_pid = get_task_pid(task, PIDTYPE_PID);
 
-	if (flux_init_pid &&
-	    (!task_pid || flux_init_pid == task_pid)) {
-		old = flux_init_pid;
-		flux_init_pid = NULL;
+	if (gflux_init_pid &&
+	    (!task_pid || gflux_init_pid == task_pid)) {
+		old = gflux_init_pid;
+		gflux_init_pid = NULL;
 	}
 
 	if (task_pid)
@@ -418,20 +418,20 @@ void flux_signal_unregister_init_task(struct task_struct *task)
  * Try to resolve a application page fault (SIGSEGV/SIGBUS) via handle_mm_fault.
  * Returns true if the fault was resolved and the instruction should be retried.
  */
-static bool flux_uintr_frame_fault(const struct sigcontext *sc,
+static bool gflux_uintr_frame_fault(const struct sigcontext *sc,
 				   unsigned long addr)
 {
 	unsigned long frame_top;
-	unsigned long frame_size = FLUX_UINTR_FRAME_BYTES;
+	unsigned long frame_size = GFLUX_UINTR_FRAME_BYTES;
 
 	/*
 	 * Hardware first applies UISTACKADJUST, then stores its four-qword frame.
 	 * A delivery fault reports the interrupted RSP in ucontext and the failed
 	 * frame-store address in CR2.
 	 */
-	if (sc->sp < FLUX_UINTR_STACK_ADJUST + frame_size)
+	if (sc->sp < GFLUX_UINTR_STACK_ADJUST + frame_size)
 		return false;
-	frame_top = round_down(sc->sp - FLUX_UINTR_STACK_ADJUST, 16UL);
+	frame_top = round_down(sc->sp - GFLUX_UINTR_STACK_ADJUST, 16UL);
 	return addr >= frame_top - frame_size && addr < frame_top;
 }
 
@@ -441,7 +441,7 @@ static bool flux_uintr_frame_fault(const struct sigcontext *sc,
  * retry the interrupted instruction. Never report the runtime's store as an
  * application SIGSEGV. A real instruction fault remains observable on retry.
  */
-static bool flux_redirect_uintr_frame_fault(int sig, siginfo_t *si,
+static bool gflux_redirect_uintr_frame_fault(int sig, siginfo_t *si,
 					  void *ucontext,
 					  unsigned int interrupted_pkru,
 					  int captured_uif)
@@ -457,26 +457,26 @@ static bool flux_redirect_uintr_frame_fault(int sig, siginfo_t *si,
 		return false;
 	sc = &uc->uc_mcontext;
 	addr = sc->cr2 ?: (unsigned long)si->si_addr;
-	if (!(sc->err & 2) || !flux_uintr_frame_fault(sc, addr))
+	if (!(sc->err & 2) || !gflux_uintr_frame_fault(sc, addr))
 		return false;
 	old_ip = sc->ip;
 	old_sp = sc->sp;
-	if (!flux_sig_prepare_protected_stack(sc, interrupted_pkru, true))
+	if (!gflux_sig_prepare_protected_stack(sc, interrupted_pkru, true))
 		return false;
 
 	/* x86-64 rt_sigframe places its ucontext after the restorer word. */
-	vector = flux_host_dev_call_mm(FLUX_DEV_IO_TAKE_FRAME_UINTR,
+	vector = gflux_host_dev_call_mm(GFLUX_DEV_IO_TAKE_FRAME_UINTR,
 				      (unsigned long)uc - sizeof(unsigned long));
 	if (vector <= 0) {
 		sc->ip = old_ip;
 		sc->sp = old_sp;
 		return false;
 	}
-	*(u64 *)sc->sp = (vector - 1) | FLUX_UINTR_SYNTHETIC_FLAG;
+	*(u64 *)sc->sp = (vector - 1) | GFLUX_UINTR_SYNTHETIC_FLAG;
 	return true;
 }
 
-static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
+static bool gflux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 				       bool interrupted_in_atomic, bool deferred)
 {
 	struct ucontext *uc = ucontext;
@@ -506,7 +506,7 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 	 * code).  Treating their stale CR2 value as a page fault can consume the
 	 * signal and retry the instruction after the kernel-side handler has
 	 * temporarily re-enabled TSC.  SEGV_PKUERR is a page fault too: an SKAS
-	 * alias can retain a stale pkey while its Flux PTE already permits the
+	 * alias can retain a stale pkey while its gFlux PTE already permits the
 	 * access, and that narrow case is repaired below.
 	 */
 	if (sig == SIGSEGV && si->si_code != SEGV_MAPERR &&
@@ -522,16 +522,16 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 	err = sc->err;
 	entered_in_kernel = this_cpu_read(tls_pcpu.in_kernel);
 	was_in_kernel = !deferred && entered_in_kernel;
-	on_user_return_path = flux_syscall_on_user_return_path(sc->ip);
-	uintr_frame_fault = flux_uintr_frame_fault(sc, addr);
+	on_user_return_path = gflux_syscall_on_user_return_path(sc->ip);
+	uintr_frame_fault = gflux_uintr_frame_fault(sc, addr);
 	if (!was_in_kernel)
 		flags |= FAULT_FLAG_USER;
 	/*
 	 * Only user-address faults are handled here (from application code AND
-	 * from flux-kernel uaccess like copy_to_user into skas memory). Faults
+	 * from gflux-kernel uaccess like copy_to_user into skas memory). Faults
 	 * on kernel addresses fall through to the uaccess exception fixup.
 	 */
-	if (!flux_user_alias_addr_valid(addr))
+	if (!gflux_user_alias_addr_valid(addr))
 		return false;
 
 	if (err & 0x2)		/* X86_PF_WRITE */
@@ -540,30 +540,30 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 		flags |= FAULT_FLAG_INSTRUCTION;
 
 	/*
-	 * A host SIGSEGV can recur while an outer handler is resolving a Flux
+	 * A host SIGSEGV can recur while an outer handler is resolving a gFlux
 	 * fault because SIGSEGV/SIGBUS use SA_NODEFER.  Do not recursively enter
-	 * handle_mm_fault() when the Flux PTE already exists: this case only means
+	 * handle_mm_fault() when the gFlux PTE already exists: this case only means
 	 * that the active host mm is missing its alias (typically after fork/COW).
 	 * Recursing through the full VM fault path can self-deadlock on folio and
 	 * runqueue locks held by the outer handler.
 	 */
-	pte_was_present = flux_user_pte_present(mm, addr);
+	pte_was_present = gflux_user_pte_present(mm, addr);
 	uffd_wp_fault = (err & 0x2) &&
-		flux_user_pte_uffd_wp(mm, addr);
+		gflux_user_pte_uffd_wp(mm, addr);
 	/*
 	 * sc->err is synthesized by the host signal path and its X86_PF_PROT bit
 	 * is not reliable enough to distinguish an absent host alias from a real
 	 * write-protection/COW fault.  si_code is the host VM's authoritative
 	 * classification: only SEGV_MAPERR means that the active host mm lacks the
 	 * alias.  SEGV_ACCERR must take the normal handle_mm_fault() path so the
-	 * Flux PTE can be made writable/COW instead of repeatedly reinstalling the
+	 * gFlux PTE can be made writable/COW instead of repeatedly reinstalling the
 	 * same read-only alias.
 	 */
 	/*
 	 * Match normal Linux uaccess semantics: a kernel access made while an
 	 * atomic/scheduler lock was held in the interrupted context must not enter
 	 * the sleeping MM path.  Use the entry snapshot rather than live
-	 * in_atomic(): flux_signal_handler() adds its own migration pin before it
+	 * in_atomic(): gflux_signal_handler() adds its own migration pin before it
 	 * calls this resolver, and that pin must not classify every app fault atomic.
 	 * The host-alias repair ioctl takes a mutex and the host mmap lock, so calling
 	 * it here can recurse through schedule_tail()/rseq with the rq lock held
@@ -578,43 +578,43 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 	 */
 	if (interrupted_in_atomic &&
 	    (was_in_kernel || on_user_return_path || !uintr_frame_fault)) {
-		flux_fault_note(FLUX_FAULT_ATOMIC_GUARD);
+		gflux_fault_note(GFLUX_FAULT_ATOMIC_GUARD);
 		return false;
 	}
 	/*
-	 * A present Flux PTE that already permits the access means only the host
-	 * alias is stale.  This includes SEGV_PKUERR: the Flux PTE is the
+	 * A present gFlux PTE that already permits the access means only the host
+	 * alias is stale.  This includes SEGV_PKUERR: the gFlux PTE is the
 	 * authoritative application permission, while the host pkey belongs only
 	 * to the SKAS alias.  Repair it directly even for the outermost fault.
-	 * If the Flux PTE changes between validation and repair, fall through to
+	 * If the gFlux PTE changes between validation and repair, fall through to
 	 * the normal fault path instead of misreporting the host-alias race as a
-	 * Flux SIGSEGV.  The slow path revalidates the current PTE under the MM
+	 * gFlux SIGSEGV.  The slow path revalidates the current PTE under the MM
 	 * locks and repairs the matching alias before the host context is resumed.
-	 * A write to a read-only Flux PTE still takes the normal COW path below.
+	 * A write to a read-only gFlux PTE still takes the normal COW path below.
 	 */
 	if (pte_was_present && si &&
 	    (si->si_code == SEGV_MAPERR ||
 	     si->si_code == SEGV_ACCERR || si->si_code == SEGV_PKUERR)) {
-		if (flux_repair_present_user_alias_atomic(mm, addr, err)) {
+		if (gflux_repair_present_user_alias_atomic(mm, addr, err)) {
 			return true;
 		}
 	}
 
 	/*
 	 * The POSIX fault handler runs on the host pthread stack, not on the
-	 * Flux task stack.  It may sleep in handle_mm_fault(), but the Flux task
+	 * gFlux task stack.  It may sleep in handle_mm_fault(), but the gFlux task
 	 * must not migrate while that host stack is suspended: the source CPU's
 	 * pthread can otherwise reuse and overwrite the suspended frames before
 	 * the task resumes on another CPU.
 	 */
 	migrate_disable();
 
-	/* Enter kernel mode before resolving the Flux MM fault. */
+	/* Enter kernel mode before resolving the gFlux MM fault. */
 	this_cpu_write(tls_pcpu.in_kernel, true);
 
 	/*
 	 * A host POSIX signal frame is live here and kmod has cleared UIF.  If a
-	 * Flux-user fault sleeps behind another CPU's mmap or page lock, its
+	 * gFlux-user fault sleeps behind another CPU's mmap or page lock, its
 	 * wakeup remains a pending UINTR that cannot be consumed before this frame
 	 * returns.  Avoid that circular wait: on contention, return through the
 	 * libc restorer and retry the original instruction after rt_sigreturn has
@@ -675,7 +675,7 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 		mmap_lock_held = !!vma;
 	}
 	if (!vma) {
-		flux_fault_note(FLUX_FAULT_VMA_MISSING);
+		gflux_fault_note(GFLUX_FAULT_VMA_MISSING);
 		*sigp = si->si_signo = SIGSEGV;
 		si->si_code = SEGV_MAPERR;
 		si->si_addr = (void *)addr;
@@ -692,7 +692,7 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 	if (!(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)) ||
 	    ((err & 0x2) && !(vma->vm_flags & VM_WRITE)) ||
 	    ((err & 0x10) && !(vma->vm_flags & VM_EXEC))) {
-		flux_fault_note(FLUX_FAULT_VMA_DENIED);
+		gflux_fault_note(GFLUX_FAULT_VMA_DENIED);
 		/* Report the Linux VMA decision, not an internal host alias pkey. */
 		*sigp = si->si_signo = SIGSEGV;
 		si->si_code = SEGV_ACCERR;
@@ -720,7 +720,7 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 	/*
 	 * set_ptes() cannot return its host-alias result to handle_mm_fault().  A
 	 * signal-side NOWAIT install can therefore lose the alias mutex while the
-	 * Flux fault still returns success.  For the anonymous first-touch path,
+	 * gFlux fault still returns success.  For the anonymous first-touch path,
 	 * finish that transaction synchronously with the non-destructive present-PTE
 	 * repair before reporting the host fault complete.
 	 *
@@ -729,24 +729,24 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 	 * place, so this completion does not create a transient PROT_NONE hole.
 	 */
 	if (!pte_was_present)
-		flux_fault_note(flags & FAULT_FLAG_INSTRUCTION ? FLUX_FAULT_MM_MISSING_EXEC :
-				flags & FAULT_FLAG_WRITE ? FLUX_FAULT_MM_MISSING_WRITE :
-				FLUX_FAULT_MM_MISSING_READ);
+		gflux_fault_note(flags & FAULT_FLAG_INSTRUCTION ? GFLUX_FAULT_MM_MISSING_EXEC :
+				flags & FAULT_FLAG_WRITE ? GFLUX_FAULT_MM_MISSING_WRITE :
+				GFLUX_FAULT_MM_MISSING_READ);
 	else
-		flux_fault_note(flags & FAULT_FLAG_WRITE ? FLUX_FAULT_MM_PRESENT_WRITE :
-				FLUX_FAULT_MM_PRESENT_OTHER);
+		gflux_fault_note(flags & FAULT_FLAG_WRITE ? GFLUX_FAULT_MM_PRESENT_WRITE :
+				GFLUX_FAULT_MM_PRESENT_OTHER);
 	fault = handle_mm_fault(vma, addr, flags, NULL);
 	if (!(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED |
 		       VM_FAULT_ERROR | VM_FAULT_SIGSEGV | VM_FAULT_SIGBUS)) &&
 	    (pte_was_present || uintr_frame_fault || new_anon_fault)) {
 		if (uintr_frame_fault)
-			flux_repair_present_user_alias_blocking(mm, addr);
+			gflux_repair_present_user_alias_blocking(mm, addr);
 		else if (new_anon_fault)
 			alias_complete =
-				flux_repair_present_user_alias_blocking(mm, addr);
+				gflux_repair_present_user_alias_blocking(mm, addr);
 		else
 			/* Present-PTE repair must remain non-destructive. */
-			flux_ensure_alias(mm, addr);
+			gflux_ensure_alias(mm, addr);
 	}
 	if (vma_lock_held) {
 		if (!(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED)))
@@ -789,14 +789,14 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 		 * set; otherwise it remains pending until a genuine later STUI.
 		 */
 		if (fatal_signal_pending(current))
-			flux_uintr_defer_signal_delivery(
+			gflux_uintr_defer_signal_delivery(
 				raw_smp_processor_id());
 	}
 	out:
 	if (fault & VM_FAULT_RETRY)
-		flux_fault_note(FLUX_FAULT_RESOLVER_RETRY);
+		gflux_fault_note(GFLUX_FAULT_RESOLVER_RETRY);
 	if (fault & (VM_FAULT_ERROR | VM_FAULT_SIGSEGV))
-		flux_fault_note(FLUX_FAULT_RESOLVER_ERROR);
+		gflux_fault_note(GFLUX_FAULT_RESOLVER_ERROR);
 	this_cpu_write(tls_pcpu.in_kernel, entered_in_kernel);
 	migrate_enable();
 
@@ -804,9 +804,9 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 		     VM_FAULT_HWPOISON_LARGE)) {
 		/*
 		 * The host sees a missing skas alias as SIGSEGV even when the
-		 * Flux fault resolver determines that the VMA fault is SIGBUS or
+		 * gFlux fault resolver determines that the VMA fault is SIGBUS or
 		 * HWPOISON (for example, a hugetlb file access beyond i_size or a
-		 * MADV_HWPOISON page).  Preserve the Flux MM result and its fault
+		 * MADV_HWPOISON page).  Preserve the gFlux MM result and its fault
 		 * address when queuing the signal.  Native x86 reports poisoned
 		 * pages as SIGBUS/BUS_MCEERR_AR; ordinary SIGBUS faults remain
 		 * SIGBUS/BUS_ADRERR.
@@ -832,7 +832,7 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
  * owns its snapshot, so a nested interrupt cannot consume the outer fault
  * using the nested interrupt's unrelated register frame.
  */
-void flux_take_deferred_fault(struct flux_deferred_fault *fault)
+void gflux_take_deferred_fault(struct gflux_deferred_fault *fault)
 {
 	struct thread_struct *thread = &current->thread;
 
@@ -843,8 +843,8 @@ void flux_take_deferred_fault(struct flux_deferred_fault *fault)
 	thread->fault_signal = 0;
 }
 
-#ifdef CONFIG_FLUX_MPK
-static unsigned long flux_mpk_cmp64_flags(unsigned long old, u64 lhs, u64 rhs)
+#ifdef CONFIG_GFLUX_MPK
+static unsigned long gflux_mpk_cmp64_flags(unsigned long old, u64 lhs, u64 rhs)
 {
 	u64 result = lhs - rhs;
 	unsigned long flags;
@@ -863,7 +863,7 @@ static unsigned long flux_mpk_cmp64_flags(unsigned long old, u64 lhs, u64 rhs)
  * load crossing into a missing page. Hold mmap_lock only for VMA validation and
  * this nofault access; the resolver below may wait for a userfault manager.
  */
-static int flux_mpk_cmp64_load(unsigned long addr, u64 *value,
+static int gflux_mpk_cmp64_load(unsigned long addr, u64 *value,
 			     siginfo_t *si, unsigned long *error, bool trylock)
 {
 	struct mm_struct *mm = current->mm;
@@ -876,7 +876,7 @@ static int flux_mpk_cmp64_load(unsigned long addr, u64 *value,
 	si->si_code = SEGV_MAPERR;
 	si->si_addr = (void *)addr;
 	*error = 0;
-	if (!mm || !flux_user_alias_addr_valid(addr) ||
+	if (!mm || !gflux_user_alias_addr_valid(addr) ||
 	    check_add_overflow(addr, sizeof(data), &end))
 		return ret;
 	if (trylock) {
@@ -890,16 +890,16 @@ static int flux_mpk_cmp64_load(unsigned long addr, u64 *value,
 		si->si_addr = (void *)pos;
 		if (!vma || vma->vm_start > pos)
 			goto out;
-		/* Match the ordinary Flux x86 read-fault permission check. */
+		/* Match the ordinary gFlux x86 read-fault permission check. */
 		if (!(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC))) {
 			si->si_code = SEGV_ACCERR;
 			goto out;
 		}
 	}
 	/* Deferred application work does not carry syscall uaccess depth. */
-	if (!flux_mpk_uaccess_range_ok((void __user *)addr, sizeof(data))) {
+	if (!gflux_mpk_uaccess_range_ok((void __user *)addr, sizeof(data))) {
 		for (pos = addr; pos < end; pos++)
-			if (!flux_mpk_uaccess_range_ok((void __user *)pos, 1))
+			if (!gflux_mpk_uaccess_range_ok((void __user *)pos, 1))
 				break;
 		si->si_addr = (void *)pos;
 		si->si_code = SEGV_ACCERR;
@@ -908,7 +908,7 @@ static int flux_mpk_cmp64_load(unsigned long addr, u64 *value,
 	pagefault_disable();
 	asm volatile("1: movq (%[addr]), %[data]\n\t"
 		     "2:\n\t"
-		     _ASM_EXTABLE_TYPE(1b, 2b, EX_TYPE_FLUX_MPK_READ)
+		     _ASM_EXTABLE_TYPE(1b, 2b, EX_TYPE_GFLUX_MPK_READ)
 		     : [data] "=&a" (data), "+d" (bad_addr), "+c" (err)
 		     : [addr] "r" (addr)
 		     : "memory");
@@ -927,8 +927,8 @@ out:
 	return ret;
 }
 
-static void flux_complete_mpk_cmp64(struct pt_regs *regs,
-				    const struct flux_deferred_fault *cmp)
+static void gflux_complete_mpk_cmp64(struct pt_regs *regs,
+				    const struct gflux_deferred_fault *cmp)
 {
 	struct ucontext uc = { };
 	siginfo_t si = { };
@@ -937,9 +937,9 @@ static void flux_complete_mpk_cmp64(struct pt_regs *regs,
 	int ret, sig;
 
 	while (!fatal_signal_pending(current)) {
-		ret = flux_mpk_cmp64_load(cmp->address, &rhs, &si, &error, false);
+		ret = gflux_mpk_cmp64_load(cmp->address, &rhs, &si, &error, false);
 		if (!ret) {
-			regs->flags = flux_mpk_cmp64_flags(regs->flags,
+			regs->flags = gflux_mpk_cmp64_flags(regs->flags,
 							   cmp->error, rhs);
 			regs->ip += cmp->code;
 			return;
@@ -951,7 +951,7 @@ static void flux_complete_mpk_cmp64(struct pt_regs *regs,
 		uc.uc_mcontext.sp = regs->sp;
 		uc.uc_mcontext.trapno = 14;
 		if (ret != -EFAULT ||
-		    !flux_try_handle_user_fault(&sig, &si, &uc, false, true)) {
+		    !gflux_try_handle_user_fault(&sig, &si, &uc, false, true)) {
 			force_sig_fault(sig, si.si_code, si.si_addr);
 			return;
 		}
@@ -959,8 +959,8 @@ static void flux_complete_mpk_cmp64(struct pt_regs *regs,
 	}
 }
 
-static void flux_handle_mpk_cmp64(void *ucontext,
-				  const struct flux_mpk_cmp64 *cmp,
+static void gflux_handle_mpk_cmp64(void *ucontext,
+				  const struct gflux_mpk_cmp64 *cmp,
 				  unsigned int interrupted_pkru, int captured_uif)
 {
 	struct sigcontext *sc = &((struct ucontext *)ucontext)->uc_mcontext;
@@ -970,7 +970,7 @@ static void flux_handle_mpk_cmp64(void *ucontext,
 
 	if (captured_uif && this_cpu_read(tls_pcpu.host_signal_depth) == 1 &&
 	    !current->thread.fault_signal &&
-	    flux_sig_prepare_uintr_frame(ucontext, interrupted_pkru)) {
+	    gflux_sig_prepare_uintr_frame(ucontext, interrupted_pkru)) {
 		/* The existing per-entry snapshot owns these values after UIRET. */
 		current->thread.fault_address = cmp->address;
 		current->thread.fault_error = cmp->lhs;
@@ -980,8 +980,8 @@ static void flux_handle_mpk_cmp64(void *ucontext,
 	}
 	/* With UIF clear, complete a resident access without waiting. A busy
 	 * map or missing alias leaves the original instruction available to retry. */
-	if (!flux_mpk_cmp64_load(cmp->address, &rhs, &si, &error, true)) {
-		sc->flags = flux_mpk_cmp64_flags(sc->flags, cmp->lhs, rhs);
+	if (!gflux_mpk_cmp64_load(cmp->address, &rhs, &si, &error, true)) {
+		sc->flags = gflux_mpk_cmp64_flags(sc->flags, cmp->lhs, rhs);
 		sc->ip += cmp->length;
 	}
 }
@@ -992,8 +992,8 @@ static void flux_handle_mpk_cmp64(void *ucontext,
  * RETRY_NOWAIT is not a no-sleep contract for every Linux vm_ops->fault
  * implementation (notably shmem). Let Linux wait normally with a live receiver.
  */
-void flux_complete_user_fault(struct pt_regs *regs,
-			      const struct flux_deferred_fault *fault)
+void gflux_complete_user_fault(struct pt_regs *regs,
+			      const struct gflux_deferred_fault *fault)
 {
 	struct ucontext uc = { };
 	siginfo_t si = { };
@@ -1001,9 +1001,9 @@ void flux_complete_user_fault(struct pt_regs *regs,
 
 	if (!sig)
 		return;
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	if (sig == SIGILL) {
-		flux_complete_mpk_cmp64(regs, fault);
+		gflux_complete_mpk_cmp64(regs, fault);
 		return;
 	}
 #endif
@@ -1016,11 +1016,11 @@ void flux_complete_user_fault(struct pt_regs *regs,
 	uc.uc_mcontext.sp = regs->sp;
 	uc.uc_mcontext.trapno = 14;
 
-	if (!flux_try_handle_user_fault(&sig, &si, &uc, false, true))
+	if (!gflux_try_handle_user_fault(&sig, &si, &uc, false, true))
 		force_sig_fault(sig, si.si_code, si.si_addr);
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	else
-		flux_xol_finish_fault(regs, fault);
+		gflux_xol_finish_fault(regs, fault);
 #endif
 }
 
@@ -1029,8 +1029,8 @@ void flux_complete_user_fault(struct pt_regs *regs,
  * while a fault in the final user-return stack preparation needs user exit.
  * Both run after rt_sigreturn/UIRET, with no host frame holding the receiver.
  */
-void flux_complete_kernel_fault(struct pt_regs *regs,
-				const struct flux_deferred_fault *fault)
+void gflux_complete_kernel_fault(struct pt_regs *regs,
+				const struct gflux_deferred_fault *fault)
 {
 	struct ucontext uc = { };
 	siginfo_t si = { };
@@ -1050,11 +1050,11 @@ void flux_complete_kernel_fault(struct pt_regs *regs,
 	uc.uc_mcontext.trapno = 14;
 
 	/* Keep kernel fault permissions and exception semantics. */
-	if (flux_try_handle_user_fault(&sig, &si, &uc, false, false))
+	if (gflux_try_handle_user_fault(&sig, &si, &uc, false, false))
 		return;
 	if (fixup_exception(regs, 14, error, addr))
 		return;
-	if (flux_syscall_on_user_return_path(regs->ip)) {
+	if (gflux_syscall_on_user_return_path(regs->ip)) {
 		struct pt_regs *user_regs = task_sys_regs(current);
 
 		current->thread.regs = user_regs;
@@ -1072,7 +1072,7 @@ void flux_complete_kernel_fault(struct pt_regs *regs,
  * stack preparation can block in the MM core. Do not let them schedule while
  * the host signal frame quarantines this CPU's receiver.
  */
-static bool flux_defer_kernel_fault(int sig, siginfo_t *si, void *ucontext,
+static bool gflux_defer_kernel_fault(int sig, siginfo_t *si, void *ucontext,
 				   unsigned int interrupted_pkru,
 				   int captured_uif)
 {
@@ -1081,7 +1081,7 @@ static bool flux_defer_kernel_fault(int sig, siginfo_t *si, void *ucontext,
 	unsigned long addr;
 
 	if (!captured_uif || !uc || !si || !current->mm ||
-	    interrupted_pkru != FLUX_MPK_KERNEL_PKRU ||
+	    interrupted_pkru != GFLUX_MPK_KERNEL_PKRU ||
 	    this_cpu_read(tls_pcpu.host_signal_depth) != 1 ||
 	    current->thread.fault_signal ||
 	    (sig != SIGSEGV && sig != SIGBUS))
@@ -1095,11 +1095,11 @@ static bool flux_defer_kernel_fault(int sig, siginfo_t *si, void *ucontext,
 	    sc->sp >= task_stack_top(current))
 		return false;
 	addr = sc->cr2 ?: (unsigned long)si->si_addr;
-	if (!flux_user_alias_addr_valid(addr))
+	if (!gflux_user_alias_addr_valid(addr))
 		return false;
-	if (flux_repair_present_user_alias_atomic(current->mm, addr, sc->err))
+	if (gflux_repair_present_user_alias_atomic(current->mm, addr, sc->err))
 		return true;
-	if (!flux_sig_prepare_uintr_frame(ucontext, interrupted_pkru))
+	if (!gflux_sig_prepare_uintr_frame(ucontext, interrupted_pkru))
 		return false;
 
 	current->thread.fault_address = addr;
@@ -1114,7 +1114,7 @@ static bool flux_defer_kernel_fault(int sig, siginfo_t *si, void *ucontext,
  * is consumed by rt_sigreturn before any sleepable page-fault work begins.
  * Present-PTE projection repair keeps its existing atomic fast path.
  */
-static bool flux_defer_user_fault(int sig, siginfo_t *si, void *ucontext,
+static bool gflux_defer_user_fault(int sig, siginfo_t *si, void *ucontext,
 				 unsigned int interrupted_pkru, int captured_uif)
 {
 	struct ucontext *uc = ucontext;
@@ -1133,15 +1133,15 @@ static bool flux_defer_user_fault(int sig, siginfo_t *si, void *ucontext,
 		return false;
 	sc = &uc->uc_mcontext;
 	addr = sc->cr2 ?: (unsigned long)si->si_addr;
-	if (!flux_user_alias_addr_valid(addr) ||
-	    flux_syscall_on_user_return_path(sc->ip) ||
-	    flux_uintr_frame_fault(sc, addr))
+	if (!gflux_user_alias_addr_valid(addr) ||
+	    gflux_syscall_on_user_return_path(sc->ip) ||
+	    gflux_uintr_frame_fault(sc, addr))
 		return false;
 
-	if (flux_repair_present_user_alias_atomic(current->mm, addr, sc->err))
+	if (gflux_repair_present_user_alias_atomic(current->mm, addr, sc->err))
 		return true;
 
-	prepared = flux_sig_prepare_uintr_frame(ucontext, interrupted_pkru);
+	prepared = gflux_sig_prepare_uintr_frame(ucontext, interrupted_pkru);
 	if (!prepared)
 		return false;
 	current->thread.fault_address = addr;
@@ -1151,7 +1151,7 @@ static bool flux_defer_user_fault(int sig, siginfo_t *si, void *ucontext,
 	return true;
 }
 
-static bool flux_try_handle_kernel_vmalloc_fault(int sig, const siginfo_t *si,
+static bool gflux_try_handle_kernel_vmalloc_fault(int sig, const siginfo_t *si,
 						 void *ucontext)
 {
 	struct ucontext *uc = ucontext;
@@ -1180,7 +1180,7 @@ static bool flux_try_handle_kernel_vmalloc_fault(int sig, const siginfo_t *si,
 	was_in_kernel = this_cpu_read(tls_pcpu.in_kernel);
 	migrate_disable();
 	this_cpu_write(tls_pcpu.in_kernel, true);
-	ret = flux_ensure_kernel_vmalloc_alias(addr, sc->err & 0x2);
+	ret = gflux_ensure_kernel_vmalloc_alias(addr, sc->err & 0x2);
 	this_cpu_write(tls_pcpu.in_kernel, was_in_kernel);
 	migrate_enable();
 
@@ -1193,17 +1193,17 @@ static bool flux_try_handle_kernel_vmalloc_fault(int sig, const siginfo_t *si,
 	return !ret || ret == -EAGAIN;
 }
 
-static void flux_host_signal_unpin_no_resched(void)
+static void gflux_host_signal_unpin_no_resched(void)
 {
 	/*
 	 * The Linux signal frame is still live until libc invokes rt_sigreturn.
 	 * The outermost migrate_enable() ends with preempt_enable(), which may
-	 * otherwise schedule here and move the suspended Flux task away from
+	 * otherwise schedule here and move the suspended gFlux task away from
 	 * the CPU worker that owns the signal frame and kmod record.
 	 *
 	 * Hold one outer preemption reference while ending the migration pin,
 	 * then drop it without scheduling.  UIF remains clear across the
-	 * immediately following libc restorer, so no other Flux entry can
+	 * immediately following libc restorer, so no other gFlux entry can
 	 * intervene before the host kernel consumes the frame.
 	 */
 	preempt_disable();
@@ -1211,14 +1211,14 @@ static void flux_host_signal_unpin_no_resched(void)
 	preempt_enable_no_resched();
 }
 
-#ifdef CONFIG_FLUX_FAULT_STATS
-static void flux_count_host_fault(int sig, siginfo_t *si, void *ucontext)
+#ifdef CONFIG_GFLUX_FAULT_STATS
+static void gflux_count_host_fault(int sig, siginfo_t *si, void *ucontext)
 {
 	struct ucontext *uc = ucontext;
 	struct sigcontext *sc;
 	unsigned long addr;
 
-	if (!READ_ONCE(flux_fault_stats_enabled) || !si || !uc)
+	if (!READ_ONCE(gflux_fault_stats_enabled) || !si || !uc)
 		return;
 	if (!((sig == SIGSEGV && (si->si_code == SEGV_MAPERR ||
 		 si->si_code == SEGV_ACCERR || si->si_code == SEGV_PKUERR)) ||
@@ -1227,29 +1227,29 @@ static void flux_count_host_fault(int sig, siginfo_t *si, void *ucontext)
 		return;
 	sc = &uc->uc_mcontext;
 	addr = sc->cr2 ?: (unsigned long)si->si_addr;
-	if (flux_user_alias_addr_valid(addr))
-		flux_fault_note(sc->err & 0x10 ? FLUX_FAULT_HOST_USER_EXEC :
-				sc->err & 0x2 ? FLUX_FAULT_HOST_USER_WRITE :
-				FLUX_FAULT_HOST_USER_READ);
+	if (gflux_user_alias_addr_valid(addr))
+		gflux_fault_note(sc->err & 0x10 ? GFLUX_FAULT_HOST_USER_EXEC :
+				sc->err & 0x2 ? GFLUX_FAULT_HOST_USER_WRITE :
+				GFLUX_FAULT_HOST_USER_READ);
 	else if (addr >= VMALLOC_START && addr < VMALLOC_END)
-		flux_fault_note(FLUX_FAULT_HOST_VMALLOC);
+		gflux_fault_note(GFLUX_FAULT_HOST_VMALLOC);
 	else
-		flux_fault_note(FLUX_FAULT_HOST_OTHER_ADDRESS);
+		gflux_fault_note(GFLUX_FAULT_HOST_OTHER_ADDRESS);
 	if (this_cpu_read(tls_pcpu.host_signal_depth) > 1)
-		flux_fault_note(FLUX_FAULT_HOST_NESTED);
+		gflux_fault_note(GFLUX_FAULT_HOST_NESTED);
 }
 #endif
 
-int flux_signal_handler(int sig, void *info, void *ucontext,
-			 unsigned int interrupted_pkru, int flux_cpu,
+int gflux_signal_handler(int sig, void *info, void *ucontext,
+			 unsigned int interrupted_pkru, int gflux_cpu,
 			 int captured_uif)
 {
 	bool synthetic_uintr = false;
 	bool interrupted_in_atomic;
 	bool restore_tsc;
 	int handled = 0;
-	struct flux_sig_list *list;
-	struct flux_sig_entry *entry;
+	struct gflux_sig_list *list;
+	struct gflux_sig_entry *entry;
 	struct task_struct *target;
 	siginfo_t *si = info;
 
@@ -1261,43 +1261,43 @@ int flux_signal_handler(int sig, void *info, void *ucontext,
 	 */
 	interrupted_in_atomic = in_atomic() || pagefault_disabled();
 	migrate_disable();
-	if (unlikely(!flux_host_signal_enter())) {
-		flux_host_signal_unpin_no_resched();
+	if (unlikely(!gflux_host_signal_enter())) {
+		gflux_host_signal_unpin_no_resched();
 		return 0;
 	}
-	restore_tsc = flux_tsc_enter_kernel_mode();
+	restore_tsc = gflux_tsc_enter_kernel_mode();
 
 	if (!valid_signal(sig))
 		goto out_restore_tsc;
-#ifdef CONFIG_FLUX_FAULT_STATS
-	flux_count_host_fault(sig, si, ucontext);
+#ifdef CONFIG_GFLUX_FAULT_STATS
+	gflux_count_host_fault(sig, si, ucontext);
 #endif
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	if (sig == SIGSEGV && current->mm && ucontext && si &&
 	    ((struct ucontext *)ucontext)->uc_mcontext.trapno == 13 &&
-	    interrupted_pkru == FLUX_MPK_APP_PKRU &&
+	    interrupted_pkru == GFLUX_MPK_APP_PKRU &&
 	    !this_cpu_read(tls_pcpu.in_kernel) &&
 	    this_cpu_read(tls_pcpu.host_signal_depth) == 1 &&
-	    flux_io_signal(&sig, si, ucontext)) {
+	    gflux_io_signal(&sig, si, ucontext)) {
 		handled = 1;
 		goto out_restore_tsc;
 	}
 	if (unlikely(current->thread.xol) && current->mm && ucontext && si &&
-	    interrupted_pkru == FLUX_MPK_APP_PKRU &&
+	    interrupted_pkru == GFLUX_MPK_APP_PKRU &&
 	    !this_cpu_read(tls_pcpu.in_kernel) &&
 	    this_cpu_read(tls_pcpu.host_signal_depth) == 1 &&
-	    flux_xol_signal(&sig, si, ucontext)) {
+	    gflux_xol_signal(&sig, si, ucontext)) {
 		handled = 1;
 		goto out_restore_tsc;
 	}
 #endif
 
 
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	if (sig == SIGILL && current->mm &&
-	    interrupted_pkru == FLUX_MPK_APP_PKRU &&
+	    interrupted_pkru == GFLUX_MPK_APP_PKRU &&
 	    !this_cpu_read(tls_pcpu.in_kernel)) {
-		struct flux_mpk_cmp64 cmp;
+		struct gflux_mpk_cmp64 cmp;
 
 		/*
 		 * Record publication can relocate the residual table. Population
@@ -1309,12 +1309,12 @@ int flux_signal_handler(int sig, void *info, void *ucontext,
 		if (!mutex_trylock(&current->mm->context.host_rewrite_state_mutex)) {
 			handled = 1;
 		} else {
-			handled = flux_ops_handle_mpk_fault(sig, ucontext, &cmp);
+			handled = gflux_ops_handle_mpk_fault(sig, ucontext, &cmp);
 			mutex_unlock(&current->mm->context.host_rewrite_state_mutex);
 		}
 		preempt_enable_no_resched();
-		if (handled == FLUX_MPK_FAULT_CMP64)
-			flux_handle_mpk_cmp64(ucontext, &cmp, interrupted_pkru,
+		if (handled == GFLUX_MPK_FAULT_CMP64)
+			gflux_handle_mpk_cmp64(ucontext, &cmp, interrupted_pkru,
 					      captured_uif);
 		if (handled)
 			goto out_restore_tsc;
@@ -1322,43 +1322,43 @@ int flux_signal_handler(int sig, void *info, void *ucontext,
 #endif
 
 	if (!interrupted_in_atomic &&
-	    flux_redirect_uintr_frame_fault(sig, si, ucontext, interrupted_pkru,
+	    gflux_redirect_uintr_frame_fault(sig, si, ucontext, interrupted_pkru,
 					    captured_uif))
 		goto out_restore_tsc;
 
-	if (flux_try_handle_kernel_vmalloc_fault(sig, si, ucontext))
+	if (gflux_try_handle_kernel_vmalloc_fault(sig, si, ucontext))
 		goto out_restore_tsc;
 
 	/*
 	 * Try skas user-fault handling first: a fault on a valid user VMA
-	 * (from application code or flux-kernel uaccess into skas memory) is
+	 * (from application code or gflux-kernel uaccess into skas memory) is
 	 * resolved by handle_mm_fault. Only if that fails do we fall back to
 	 * the uaccess exception fixup (for genuinely bad user pointers).
 	 */
 	if (!interrupted_in_atomic &&
-	    flux_defer_kernel_fault(sig, si, ucontext, interrupted_pkru,
+	    gflux_defer_kernel_fault(sig, si, ucontext, interrupted_pkru,
 				    captured_uif))
 		goto out_restore_tsc;
 
 	if (!interrupted_in_atomic &&
-	    flux_defer_user_fault(sig, si, ucontext, interrupted_pkru,
+	    gflux_defer_user_fault(sig, si, ucontext, interrupted_pkru,
 				  captured_uif))
 		goto out_restore_tsc;
 
-	if (flux_try_handle_user_fault(&sig, si, ucontext,
+	if (gflux_try_handle_user_fault(&sig, si, ucontext,
 				       interrupted_in_atomic, false))
 		goto out_restore_tsc;
 
-	if (flux_sig_try_fixup_fault(sig, si, ucontext))
+	if (gflux_sig_try_fixup_fault(sig, si, ucontext))
 		goto out_restore_tsc;
 
-	if (!flux_sig_initialized)
+	if (!gflux_sig_initialized)
 		goto out_restore_tsc;
 
-	if (flux_cpu < 0 || flux_cpu >= nr_cpu_ids) {
+	if (gflux_cpu < 0 || gflux_cpu >= nr_cpu_ids) {
 		pr_warn_ratelimited(
-			"recovered signal %d for unknown Flux CPU %d\n",
-			sig, flux_cpu);
+			"recovered signal %d for unknown gFlux CPU %d\n",
+			sig, gflux_cpu);
 		goto out_restore_tsc;
 	}
 	entry = kmalloc(sizeof(*entry), GFP_ATOMIC);
@@ -1366,7 +1366,7 @@ int flux_signal_handler(int sig, void *info, void *ucontext,
 		goto out_restore_tsc;
 
 	entry->sig_nr = sig;
-	entry->ctrl_op = FLUX_SIGNAL_CTRL_NONE;
+	entry->ctrl_op = GFLUX_SIGNAL_CTRL_NONE;
 	entry->ctrl_arg = 0;
 	entry->sig_code = 0;
 	entry->sig_addr = 0;
@@ -1376,7 +1376,7 @@ int flux_signal_handler(int sig, void *info, void *ucontext,
 	entry->sig_info_uid = 0;
 	entry->sig_pid = NULL;
 
-	if (flux_sig_parse_control_signal(sig, si, entry))
+	if (gflux_sig_parse_control_signal(sig, si, entry))
 		goto out_queue;
 
 	if (si && si->si_signo == sig) {
@@ -1402,26 +1402,26 @@ int flux_signal_handler(int sig, void *info, void *ucontext,
 	 * Control signals parsed above are container/runtime requests and pick
 	 * their own target, normally init.  Ordinary host-delivered signals are
 	 * different: in multiproc mode they may be the host representation of a
-	 * Flux task signal, so deliver them to the Flux task that was running
-	 * on the interrupted Flux CPU instead of collapsing them onto init.
+	 * gFlux task signal, so deliver them to the gFlux task that was running
+	 * on the interrupted gFlux CPU instead of collapsing them onto init.
 	 */
-	entry->sig_pid = flux_sig_get_current_task_pid(flux_cpu);
+	entry->sig_pid = gflux_sig_get_current_task_pid(gflux_cpu);
 
-	target = per_cpu(tls_pcpu.current_task, flux_cpu);
+	target = per_cpu(tls_pcpu.current_task, gflux_cpu);
 	if (target && !entry->sig_pid)
 		entry->sig_pid = get_task_pid(target, PIDTYPE_PID);
 
 out_queue:
 	if (captured_uif)
-		synthetic_uintr = flux_sig_prepare_uintr_frame(ucontext,
+		synthetic_uintr = gflux_sig_prepare_uintr_frame(ucontext,
 								 interrupted_pkru);
 
-	list = &per_cpu(flux_sig_lists, flux_cpu);
+	list = &per_cpu(gflux_sig_lists, gflux_cpu);
 	llist_add(&entry->sig_node, &list->pending);
 
 	/*
 	 * With captured UIF=1, the libc restorer consumes the Linux signal
-	 * frame before the host rt_sigreturn resumes at flux_uintr_handler with
+	 * frame before the host rt_sigreturn resumes at gflux_uintr_handler with
 	 * UIF still clear. UIRET alone consumes the synthetic hardware frame.
 	 *
 	 * With captured UIF=0, hardware would not deliver a UINTR. Leave only
@@ -1432,11 +1432,11 @@ out_queue:
 	 * from an unprotected frame store.
 	 */
 	if (!synthetic_uintr)
-		flux_uintr_defer_signal_delivery(flux_cpu);
+		gflux_uintr_defer_signal_delivery(gflux_cpu);
 
 out_restore_tsc:
-	flux_tsc_restore_user_mode(restore_tsc);
-	flux_host_signal_exit();
-	flux_host_signal_unpin_no_resched();
+	gflux_tsc_restore_user_mode(restore_tsc);
+	gflux_host_signal_exit();
+	gflux_host_signal_unpin_no_resched();
 	return handled;
 }

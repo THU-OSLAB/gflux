@@ -105,7 +105,7 @@ int tcp_tx_raw_rst(struct net_addr laddr, struct net_addr raddr, tcp_seq seq)
 	fnet_dbg("sending RST from %pI4:%u to %pI4:%u in 0x%llx\n", &laddr.ip,
 		 laddr.port, &raddr.ip, raddr.port, (u64)m);
 
-	m->txflags = FLUX_OLFLAG_L3_CHKSUM;
+	m->txflags = GFLUX_OLFLAG_L3_CHKSUM;
 
 	/* write the tcp header */
 	tcphdr = mbuf_push_hdr(m, *tcphdr);
@@ -150,7 +150,7 @@ int tcp_tx_raw_rst_ack(struct net_addr laddr, struct net_addr raddr,
 	fnet_dbg("sending RST from %pI4:%u to %pI4:%u in 0x%llx\n", &laddr.ip,
 		 laddr.port, &raddr.ip, raddr.port, (u64)m);
 
-	m->txflags = FLUX_OLFLAG_L3_CHKSUM;
+	m->txflags = GFLUX_OLFLAG_L3_CHKSUM;
 
 	/* write the tcp header */
 	tcphdr = mbuf_push_hdr(m, *tcphdr);
@@ -189,7 +189,7 @@ int tcp_tx_ack(tcp_conn_t *c)
 
 	fnet_dbg("sending ACK in 0x%llx\n", (u64)m);
 
-	m->txflags = FLUX_OLFLAG_L3_CHKSUM;
+	m->txflags = GFLUX_OLFLAG_L3_CHKSUM;
 	m->seg_seq = load_acquire(&c->pcb.snd_nxt);
 	tcp_push_tcphdr(m, c, TCP_ACK, 5, 0);
 
@@ -219,7 +219,7 @@ int tcp_tx_probe_window(tcp_conn_t *c)
 	if (unlikely(!m))
 		return -ENOMEM;
 
-	m->txflags = FLUX_OLFLAG_L3_CHKSUM;
+	m->txflags = GFLUX_OLFLAG_L3_CHKSUM;
 	m->seg_seq = load_acquire(&c->pcb.snd_una) - 1;
 	tcp_push_tcphdr(m, c, TCP_ACK, 5, 0);
 
@@ -275,7 +275,7 @@ int tcp_tx_ctl(tcp_conn_t *c, uint8_t flags, const struct tcp_options *opts)
 	if (unlikely(!m))
 		return -ENOMEM;
 
-	m->txflags = FLUX_OLFLAG_L3_CHKSUM;
+	m->txflags = GFLUX_OLFLAG_L3_CHKSUM;
 	m->seg_seq = c->pcb.snd_nxt;
 	m->seg_end = c->pcb.snd_nxt + 1;
 	m->flags = flags;
@@ -372,7 +372,7 @@ ssize_t tcp_tx_send(tcp_conn_t *c, const void *buf, size_t len, bool push)
 		/* transmit the packet */
 		list_add_tail(&m->link, &c->txq);
 		m->timestamp = now_us();
-		m->txflags = FLUX_OLFLAG_L3_CHKSUM;
+		m->txflags = GFLUX_OLFLAG_L3_CHKSUM;
 		ret = net_tx_ip(m, IPPROTO_TCP, c->e.raddr.ip);
 		if (unlikely(ret)) {
 			/* pretend the packet was sent */
@@ -418,7 +418,7 @@ static int tcp_tx_retransmit_one(tcp_conn_t *c, struct mbuf *m)
 		newm->flags = m->flags;
 		newm->seg_seq = m->seg_seq;
 		newm->seg_end = m->seg_end;
-		newm->txflags = FLUX_OLFLAG_L3_CHKSUM;
+		newm->txflags = GFLUX_OLFLAG_L3_CHKSUM;
 		m = newm;
 	} else {
 		fnet_dbg("retransmitting packet in 0x%llx\n", (u64)m);

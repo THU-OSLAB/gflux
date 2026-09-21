@@ -56,7 +56,7 @@ unsigned long profile_pc(struct pt_regs *regs)
 
 static u64 native_clock(void)
 {
-	return flux_ops_time_raw();
+	return gflux_ops_time_raw();
 }
 
 static u64 clock_read(struct clocksource *cs)
@@ -64,8 +64,8 @@ static u64 clock_read(struct clocksource *cs)
 	return native_clock();
 }
 
-static struct clocksource flux_clocksource = {
-	.name = "flux",
+static struct clocksource gflux_clocksource = {
+	.name = "gflux",
 	.rating = 499,
 	.mask = CLOCKSOURCE_MASK(64),
 	.flags = CLOCK_SOURCE_IS_CONTINUOUS,
@@ -110,9 +110,9 @@ void __init time_init(void)
 
 	boot_time = native_clock();
 
-	ret = clocksource_register_hz(&flux_clocksource, NSEC_PER_SEC);
+	ret = clocksource_register_hz(&gflux_clocksource, NSEC_PER_SEC);
 	if (ret) {
-		flux_debug("failed to register clocksource %d\n", ret);
+		gflux_debug("failed to register clocksource %d\n", ret);
 		return;
 	}
 

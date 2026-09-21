@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_SPARSEMEM_H
-#define _ASM_FLUX_SPARSEMEM_H
+#ifndef _ASM_GFLUX_SPARSEMEM_H
+#define _ASM_GFLUX_SPARSEMEM_H
 
 #include <linux/types.h>
 
@@ -21,4 +21,4 @@
 
 #endif /* CONFIG_SPARSEMEM */
 
-#endif /* _ASM_FLUX_SPARSEMEM_H */
+#endif /* _ASM_GFLUX_SPARSEMEM_H */

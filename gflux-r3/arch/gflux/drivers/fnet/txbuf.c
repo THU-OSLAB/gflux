@@ -17,7 +17,7 @@ static DEFINE_PER_CPU(struct fnet_local_cache, tx_mbuf_cpu_caches);
 
 static inline size_t default_buf_size(void)
 {
-	return ALIGN(FLUX_FNET_MTU + eth_headroom() + MBUF_HEAD_LEN,
+	return ALIGN(GFLUX_FNET_MTU + eth_headroom() + MBUF_HEAD_LEN,
 		     L1_CACHE_BYTES * 2);
 }
 
@@ -69,7 +69,7 @@ struct mbuf *net_tx_alloc_mbuf(size_t header_len)
 	}
 
 	buf = (unsigned char *)m + MBUF_HEAD_LEN;
-	mbuf_init(m, buf, FLUX_FNET_MTU + eth_headroom(), header_len);
+	mbuf_init(m, buf, GFLUX_FNET_MTU + eth_headroom(), header_len);
 	m->txflags = 0;
 	m->release = net_tx_release_mbuf;
 	return m;

@@ -1504,7 +1504,7 @@ static int __ref kernel_init(void *unused)
 /* Open /dev/console, for stdin/stdout/stderr, this should never fail */
 void __init console_on_rootfs(void)
 {
-	if (flux_cons_install_boot_stdio() >= 0)
+	if (gflux_cons_install_boot_stdio() >= 0)
 		return;
 
 	struct file *file = filp_open("/dev/console", O_RDWR, 0);

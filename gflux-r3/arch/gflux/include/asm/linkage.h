@@ -1,5 +1,5 @@
-#ifndef _ASM_FLUX_LINKAGE_H
-#define _ASM_FLUX_LINKAGE_H
+#ifndef _ASM_GFLUX_LINKAGE_H
+#define _ASM_GFLUX_LINKAGE_H
 
 #define __ALIGN .balign CONFIG_FUNCTION_ALIGNMENT, 0x90;
 #define __ALIGN_STR __stringify(__ALIGN)

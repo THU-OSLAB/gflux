@@ -1,5 +1,5 @@
-#ifndef _FLUX_FNET_MLX5_H
-#define _FLUX_FNET_MLX5_H
+#ifndef _GFLUX_FNET_MLX5_H
+#define _GFLUX_FNET_MLX5_H
 
 #include <linux/percpu.h>
 #include <linux/spinlock.h>
@@ -136,8 +136,8 @@ struct fnet_mlx5_txq {
 } ____cacheline_aligned;
 
 struct fnet_mlx5 {
-	struct flux_fnet_mlx5_spec *spec;
-	struct flux_fnet_mlx5_shared_state *state;
+	struct gflux_fnet_mlx5_spec *spec;
+	struct gflux_fnet_mlx5_shared_state *state;
 	struct fnet_mlx5_rxq *rxqs;
 	struct fnet_mlx5_txq *txqs;
 	struct fnet_mlx5_rx_cache __percpu *rx_caches;
@@ -157,7 +157,7 @@ struct fnet_mlx5 {
 };
 
 int fnet_mlx5_init(struct fnet_netdev *fnet,
-		   const struct flux_fnet_netdev *arg);
+		   const struct gflux_fnet_netdev *arg);
 void fnet_mlx5_deactivate(struct fnet_netdev *fnet);
 void fnet_mlx5_quiesce(struct fnet_netdev *fnet);
 int fnet_mlx5_destroy(struct fnet_netdev *fnet);

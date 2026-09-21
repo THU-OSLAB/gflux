@@ -2,15 +2,15 @@
 /*
  * Derived from arch/um/include/asm/pgtable.h
  */
-#ifndef _ASM_FLUX_PGTABLE_MMU_H
-#define _ASM_FLUX_PGTABLE_MMU_H
+#ifndef _ASM_GFLUX_PGTABLE_MMU_H
+#define _ASM_GFLUX_PGTABLE_MMU_H
 
 #include <asm/page.h>
 #include <asm-generic/pgtable-nop4d.h>
 #include <linux/mm_types.h>
 
 #ifndef CONFIG_64BIT
-#error Not supported bittness for Flux MMU.
+#error Not supported bittness for gFlux MMU.
 #endif
 
 #define _PAGE_PRESENT	0x001
@@ -27,7 +27,7 @@
 #define _PAGE_SWP_EXCLUSIVE	0x400
 #define _PAGE_PSE	0x008	/* huge (2MB PMD) page marker for hugetlb */
 
-/* PFN shift within a pte value (flux stores phys addr in the high bits). */
+/* PFN shift within a pte value (gflux stores phys addr in the high bits). */
 #ifndef PFN_PTE_SHIFT
 #define PFN_PTE_SHIFT	PAGE_SHIFT
 #endif
@@ -191,11 +191,11 @@ extern unsigned long memory_end;
 void mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va, unsigned int nr, pte_t pte);
 void munmap_page_for_pte(unsigned long addr, pte_t *xp);
 
-int flux_vmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end,
+int gflux_vmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end,
 		       pgprot_t prot, struct page **pages, int *index);
-#define arch_vmap_pte_range flux_vmap_pte_range
-void flux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end);
-#define arch_vunmap_pte_range flux_vunmap_pte_range
+#define arch_vmap_pte_range gflux_vmap_pte_range
+void gflux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end);
+#define arch_vunmap_pte_range gflux_vunmap_pte_range
 
 static inline void set_pmd_at(struct mm_struct *mm, unsigned long addr,
 			      pmd_t *pmdp, pmd_t pmd)
@@ -207,8 +207,8 @@ static inline void set_pmd_at(struct mm_struct *mm, unsigned long addr,
 				     __pte(pmd_val(pmd)));
 }
 
-/* Clear the Flux entry without issuing a host operation. */
-static inline pte_t flux_pte_clear_raw(pte_t *xp)
+/* Clear the gFlux entry without issuing a host operation. */
+static inline pte_t gflux_pte_clear_raw(pte_t *xp)
 {
 	pte_t old = READ_ONCE(*xp);
 	WRITE_ONCE(*xp, __pte(0));
@@ -217,7 +217,7 @@ static inline pte_t flux_pte_clear_raw(pte_t *xp)
 
 static inline void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *xp)
 {
-	pte_t old = flux_pte_clear_raw(xp);
+	pte_t old = gflux_pte_clear_raw(xp);
 
 	if (pte_present(old))
 		munmap_page_for_pte(addr, xp);
@@ -526,7 +526,7 @@ static inline int pte_same(pte_t pte_a, pte_t pte_b)
 }
 
 /*
- * hugetlb: a huge page is a PMD-level (2MB) leaf marked _PAGE_PSE. flux is a
+ * hugetlb: a huge page is a PMD-level (2MB) leaf marked _PAGE_PSE. gflux is a
  * 4-level table (PGD->PUD->PMD->PTE) with P4D folded; only PMD huge pages are
  * currently supported.
  */
@@ -618,4 +618,4 @@ static inline void update_mmu_cache_pmd(struct vm_area_struct *vma,
 
 #define HAVE_ARCH_UNMAPPED_AREA
 
-#endif /* _ASM_FLUX_PGTABLE_MMU_H */
+#endif /* _ASM_GFLUX_PGTABLE_MMU_H */

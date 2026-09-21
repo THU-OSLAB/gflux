@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_PCI_H
-#define _ASM_FLUX_PCI_H
+#ifndef _ASM_GFLUX_PCI_H
+#define _ASM_GFLUX_PCI_H
 
 #define pcibios_assign_all_busses() 0
 #define PCIBIOS_MIN_IO 0x1000
@@ -20,4 +20,4 @@ static inline int pcibus_to_node(struct pci_bus *bus)
 
 #include <asm-generic/pci.h>
 
-#endif /* _ASM_FLUX_PCI_H */
+#endif /* _ASM_GFLUX_PCI_H */

@@ -11,27 +11,27 @@
 
 #include <asm/fork_stats.h>
 
-struct flux_fork_counters {
-	atomic64_t count[FLUX_FORK_PHASES];
-	atomic64_t ns[FLUX_FORK_PHASES];
+struct gflux_fork_counters {
+	atomic64_t count[GFLUX_FORK_PHASES];
+	atomic64_t ns[GFLUX_FORK_PHASES];
 };
 
-bool flux_fork_stats_enabled __read_mostly;
+bool gflux_fork_stats_enabled __read_mostly;
 
-static DEFINE_PER_CPU_SHARED_ALIGNED(struct flux_fork_counters, fork_counters);
+static DEFINE_PER_CPU_SHARED_ALIGNED(struct gflux_fork_counters, fork_counters);
 
 static const char *const fork_names[] = {
-	[FLUX_FORK_PREPARE] = "prepare",
-	[FLUX_FORK_VMA_COPY] = "vma_copy",
-	[FLUX_FORK_HOST_COPY] = "host_copy",
-	[FLUX_FORK_FINISH] = "finish",
-	[FLUX_FORK_UNALIAS] = "unalias",
-	[FLUX_FORK_ABORT_COPY] = "abort_copy",
+	[GFLUX_FORK_PREPARE] = "prepare",
+	[GFLUX_FORK_VMA_COPY] = "vma_copy",
+	[GFLUX_FORK_HOST_COPY] = "host_copy",
+	[GFLUX_FORK_FINISH] = "finish",
+	[GFLUX_FORK_UNALIAS] = "unalias",
+	[GFLUX_FORK_ABORT_COPY] = "abort_copy",
 };
 
-void flux_fork_stats_end(enum flux_fork_phase phase, u64 start)
+void gflux_fork_stats_end(enum gflux_fork_phase phase, u64 start)
 {
-	struct flux_fork_counters *counters;
+	struct gflux_fork_counters *counters;
 	u64 elapsed;
 
 	if (!start)
@@ -50,12 +50,12 @@ static int fork_stats_show(struct seq_file *m, void *unused)
 	unsigned int phase, cpu;
 
 	seq_printf(m, "version 1\nenabled %u\n",
-		   READ_ONCE(flux_fork_stats_enabled));
-	for (phase = 0; phase < FLUX_FORK_PHASES; phase++) {
+		   READ_ONCE(gflux_fork_stats_enabled));
+	for (phase = 0; phase < GFLUX_FORK_PHASES; phase++) {
 		u64 count = 0, ns = 0;
 
 		for_each_possible_cpu(cpu) {
-			struct flux_fork_counters *counters =
+			struct gflux_fork_counters *counters =
 				&per_cpu(fork_counters, cpu);
 
 			count += atomic64_read(&counters->count[phase]);
@@ -85,7 +85,7 @@ static ssize_t fork_stats_write(struct file *file, const char __user *buf,
 		enabled = false;
 	else
 		return -EINVAL;
-	WRITE_ONCE(flux_fork_stats_enabled, enabled);
+	WRITE_ONCE(gflux_fork_stats_enabled, enabled);
 	return count;
 }
 
@@ -102,10 +102,10 @@ static const struct proc_ops fork_stats_ops = {
 	.proc_release = single_release,
 };
 
-static int __init flux_fork_stats_init(void)
+static int __init gflux_fork_stats_init(void)
 {
-	if (!proc_create("flux_fork_stats", 0600, NULL, &fork_stats_ops))
+	if (!proc_create("gflux_fork_stats", 0600, NULL, &fork_stats_ops))
 		return -ENOMEM;
 	return 0;
 }
-late_initcall(flux_fork_stats_init);
+late_initcall(gflux_fork_stats_init);

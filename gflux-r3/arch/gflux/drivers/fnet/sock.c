@@ -1,5 +1,5 @@
 /*
- * sock.c - Flux fast socket implemented as regular file descriptor
+ * sock.c - gFlux fast socket implemented as regular file descriptor
  */
 
 #define pr_fmt(fmt) "<fnet> " KBUILD_MODNAME ": " fmt
@@ -35,7 +35,7 @@ struct fast_socket {
 	};
 };
 
-static const struct file_operations flux_fast_socket_fops;
+static const struct file_operations gflux_fast_socket_fops;
 
 static inline int sockaddr_to_net_addr(struct sockaddr *sa, int addrlen,
 				       struct net_addr *addr)
@@ -121,7 +121,7 @@ static void fsock_poll_set(unsigned long data, unsigned int events)
 	 * queue remains readable.
 	 */
 	if (changed || (sock->state == SOCK_LISTENING && (mask & POLLIN))) {
-#ifdef CONFIG_FLUX_FAST_NET_WAKEUP
+#ifdef CONFIG_GFLUX_FAST_NET_WAKEUP
 		__wake_up_on_current_cpu(&sock->wq, TASK_INTERRUPTIBLE,
 					 poll_to_key(events));
 #else
@@ -141,11 +141,11 @@ static void fsock_poll_clear(unsigned long data, unsigned int events)
 static void fsock_poll_setup(struct fast_socket *sock)
 {
 	if (sock->state == SOCK_LISTENING) {
-		flux_tcp_accq_poll_install_cb(sock->accq, fsock_poll_set,
+		gflux_tcp_accq_poll_install_cb(sock->accq, fsock_poll_set,
 					      fsock_poll_clear,
 					      (unsigned long)sock);
 	} else if (sock->state == SOCK_CONNECTED) {
-		flux_tcp_poll_install_cb(sock->conn, fsock_poll_set,
+		gflux_tcp_poll_install_cb(sock->conn, fsock_poll_set,
 					 fsock_poll_clear, (unsigned long)sock);
 	}
 }
@@ -157,7 +157,7 @@ static struct fast_socket *fsock_lookup(int fd, struct fd *f)
 	*f = fdget(fd);
 	if (!f->file)
 		return NULL;
-	if (f->file->f_op != &flux_fast_socket_fops) {
+	if (f->file->f_op != &gflux_fast_socket_fops) {
 		fdput(*f);
 		return NULL;
 	}
@@ -176,7 +176,7 @@ static bool is_fsock_fd(int fd)
 
 	if (!f.file)
 		return false;
-	yes = f.file->f_op == &flux_fast_socket_fops;
+	yes = f.file->f_op == &gflux_fast_socket_fops;
 	fdput(f);
 	return yes;
 }
@@ -189,7 +189,7 @@ static long fsock_read_file(struct file *file, char __user *buf, size_t count,
 	if (!sock || sock->state != SOCK_CONNECTED)
 		return -ENOTCONN;
 
-	return flux_tcp_read2(sock->conn, buf, count, false,
+	return gflux_tcp_read2(sock->conn, buf, count, false,
 			      (file->f_flags & O_NONBLOCK) != 0);
 }
 
@@ -201,7 +201,7 @@ static long fsock_write_file(struct file *file, const char __user *buf,
 	if (!sock || sock->state != SOCK_CONNECTED)
 		return -ENOTCONN;
 
-	return flux_tcp_write2(sock->conn, buf, count,
+	return gflux_tcp_write2(sock->conn, buf, count,
 			       (file->f_flags & O_NONBLOCK) != 0);
 }
 
@@ -302,7 +302,7 @@ static ssize_t fsock_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	if (!iovcnt)
 		return 0;
 
-	ret = flux_tcp_readv2(sock->conn, iov, iovcnt, false, nonblocking);
+	ret = gflux_tcp_readv2(sock->conn, iov, iovcnt, false, nonblocking);
 	if (iov != iovstack)
 		kfree(iov);
 	if (ret > 0) {
@@ -337,7 +337,7 @@ static ssize_t fsock_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	if (!iovcnt)
 		return 0;
 
-	ret = flux_tcp_writev2(sock->conn, iov, iovcnt, nonblocking);
+	ret = gflux_tcp_writev2(sock->conn, iov, iovcnt, nonblocking);
 	if (iov != iovstack)
 		kfree(iov);
 	if (ret > 0) {
@@ -371,9 +371,9 @@ static int fsock_release(struct inode *inode, struct file *file)
 		return 0;
 
 	if (sock->state == SOCK_CONNECTED)
-		flux_tcp_close(sock->conn);
+		gflux_tcp_close(sock->conn);
 	else if (sock->state == SOCK_LISTENING)
-		flux_tcp_accq_close(sock->accq);
+		gflux_tcp_accq_close(sock->accq);
 
 	kfree(sock);
 	file->private_data = NULL;
@@ -394,7 +394,7 @@ static long fsock_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		if (!argp)
 			return -EINVAL;
 		if (sock->state == SOCK_CONNECTED)
-			bytes = flux_tcp_get_input_bytes(sock->conn);
+			bytes = gflux_tcp_get_input_bytes(sock->conn);
 		if (bytes > 0x7fffffffU)
 			bytes = 0x7fffffffU;
 		return put_user((int)bytes, argp);
@@ -403,7 +403,7 @@ static long fsock_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 }
 
-static const struct file_operations flux_fast_socket_fops = {
+static const struct file_operations gflux_fast_socket_fops = {
 	.owner = THIS_MODULE,
 	.read = fsock_read_file,
 	.write = fsock_write_file,
@@ -440,7 +440,7 @@ static long __sys_fast_socket(int family, int type, int protocol)
 	init_waitqueue_head(&sock->wq);
 	sock->state = SOCK_UNBOUND;
 
-	fd = anon_inode_getfd("[flux-fast-socket]", &flux_fast_socket_fops,
+	fd = anon_inode_getfd("[gflux-fast-socket]", &gflux_fast_socket_fops,
 			      sock, fd_flags);
 	if (fd < 0) {
 		kfree(sock);
@@ -487,7 +487,7 @@ static long __sys_fast_listen(int fd, int backlog)
 		return 0;
 	}
 
-	err = flux_tcp_listen(sock->addr, backlog, &sock->accq);
+	err = gflux_tcp_listen(sock->addr, backlog, &sock->accq);
 	if (!err) {
 		sock->state = SOCK_LISTENING;
 		sock->backlog = backlog;
@@ -512,11 +512,11 @@ static int fsock_create_from_conn(tcp_conn_t *conn, int flags)
 	sock->state = SOCK_CONNECTED;
 	fsock_poll_setup(sock);
 
-	fd = anon_inode_getfd("[flux-fast-socket]", &flux_fast_socket_fops,
+	fd = anon_inode_getfd("[gflux-fast-socket]", &gflux_fast_socket_fops,
 			      sock,
 			      O_RDWR | (flags & (O_NONBLOCK | O_CLOEXEC)));
 	if (fd < 0) {
-		flux_tcp_close(conn);
+		gflux_tcp_close(conn);
 		kfree(sock);
 		return fd;
 	}
@@ -546,7 +546,7 @@ static long __sys_fast_accept4(int fd, struct sockaddr __user *upeer_sockaddr,
 		return -EINVAL;
 	}
 
-	err = flux_tcp_accept(sock->accq,
+	err = gflux_tcp_accept(sock->accq,
 			      (f.file->f_flags & O_NONBLOCK) != 0, &conn);
 	if (err) {
 		fdput(f);
@@ -559,7 +559,7 @@ static long __sys_fast_accept4(int fd, struct sockaddr __user *upeer_sockaddr,
 	}
 
 	if (upeer_sockaddr) {
-		raddr = flux_tcp_remote_addr(conn);
+		raddr = gflux_tcp_remote_addr(conn);
 		err = net_addr_to_usockaddr(&raddr, upeer_sockaddr,
 					    upeer_addrlen);
 		if (err) {
@@ -584,9 +584,9 @@ static long __sys_fast_shutdown(int fd, int how)
 		return -ENOTSOCK;
 
 	if (sock->state == SOCK_CONNECTED)
-		err = flux_tcp_shutdown(sock->conn, how);
+		err = gflux_tcp_shutdown(sock->conn, how);
 	else if (sock->state == SOCK_LISTENING)
-		flux_tcp_accq_shutdown(sock->accq);
+		gflux_tcp_accq_shutdown(sock->accq);
 	else
 		err = -ENOTCONN;
 
@@ -610,7 +610,7 @@ static long __sys_fast_connect(int fd, struct sockaddr __user *uservaddr,
 	nonblocking = (f.file->f_flags & O_NONBLOCK) != 0;
 
 	if (sock->state == SOCK_CONNECTED) {
-		err = nonblocking ? flux_tcp_get_status(sock->conn) : -EISCONN;
+		err = nonblocking ? gflux_tcp_get_status(sock->conn) : -EISCONN;
 		goto out;
 	}
 	if (sock->state == SOCK_LISTENING) {
@@ -623,16 +623,16 @@ static long __sys_fast_connect(int fd, struct sockaddr __user *uservaddr,
 		goto out;
 
 	if (nonblocking)
-		err = flux_tcp_dial_nonblocking(sock->addr, raddr, &sock->conn);
+		err = gflux_tcp_dial_nonblocking(sock->addr, raddr, &sock->conn);
 	else
-		err = flux_tcp_dial(sock->addr, raddr, &sock->conn);
+		err = gflux_tcp_dial(sock->addr, raddr, &sock->conn);
 	if (err)
 		goto out;
 
 	sock->state = SOCK_CONNECTED;
 	fsock_poll_setup(sock);
 	if (nonblocking)
-		err = flux_tcp_get_status(sock->conn);
+		err = gflux_tcp_get_status(sock->conn);
 out:
 	fdput(f);
 	return err;
@@ -665,7 +665,7 @@ static long __sys_fast_sendto(int fd, void __user *buff, size_t len,
 	}
 
 	nonblocking |= (f.file->f_flags & O_NONBLOCK) != 0;
-	ret = flux_tcp_write2(sock->conn, buff, len, nonblocking);
+	ret = gflux_tcp_write2(sock->conn, buff, len, nonblocking);
 	fdput(f);
 	return ret;
 }
@@ -697,7 +697,7 @@ static long __sys_fast_recvfrom(int fd, void __user *ubuf, size_t size,
 	}
 
 	if (addr) {
-		raddr = flux_tcp_remote_addr(sock->conn);
+		raddr = gflux_tcp_remote_addr(sock->conn);
 		err = net_addr_to_usockaddr(&raddr, addr, addr_len);
 		if (err) {
 			fdput(f);
@@ -706,7 +706,7 @@ static long __sys_fast_recvfrom(int fd, void __user *ubuf, size_t size,
 	}
 
 	nonblocking |= (f.file->f_flags & O_NONBLOCK) != 0;
-	err = flux_tcp_read2(sock->conn, ubuf, size, peek, nonblocking);
+	err = gflux_tcp_read2(sock->conn, ubuf, size, peek, nonblocking);
 	fdput(f);
 	return err;
 }
@@ -739,7 +739,7 @@ static long __sys_fast_sendmsg(int fd, struct user_msghdr __user *umsg,
 	}
 
 	nonblocking |= (f.file->f_flags & O_NONBLOCK) != 0;
-	ret = flux_tcp_writev2(sock->conn, msg.msg_iov, msg.msg_iovlen,
+	ret = gflux_tcp_writev2(sock->conn, msg.msg_iov, msg.msg_iovlen,
 			       nonblocking);
 	fdput(f);
 	return ret;
@@ -774,7 +774,7 @@ static long __sys_fast_recvmsg(int fd, struct user_msghdr __user *umsg,
 	}
 
 	if (msg.msg_name) {
-		raddr = flux_tcp_remote_addr(sock->conn);
+		raddr = gflux_tcp_remote_addr(sock->conn);
 		err = net_addr_to_usockaddr(&raddr, msg.msg_name,
 					    &msg.msg_namelen);
 		if (err) {
@@ -784,7 +784,7 @@ static long __sys_fast_recvmsg(int fd, struct user_msghdr __user *umsg,
 	}
 
 	nonblocking |= (f.file->f_flags & O_NONBLOCK) != 0;
-	err = flux_tcp_readv2(sock->conn, msg.msg_iov, msg.msg_iovlen, peek,
+	err = gflux_tcp_readv2(sock->conn, msg.msg_iov, msg.msg_iovlen, peek,
 			      nonblocking);
 	fdput(f);
 	return err;
@@ -824,7 +824,7 @@ static long __sys_fast_getsockopt(int fd, int level, int optname,
 		break;
 	case SO_ERROR:
 		val = (sock->state == SOCK_CONNECTED) ?
-			      flux_tcp_get_status(sock->conn) :
+			      gflux_tcp_get_status(sock->conn) :
 			      0;
 		break;
 	default:
@@ -866,7 +866,7 @@ static long __sys_fast_getpeername(int fd, struct sockaddr __user *usockaddr,
 		return -ENOTCONN;
 	}
 
-	raddr = flux_tcp_remote_addr(sock->conn);
+	raddr = gflux_tcp_remote_addr(sock->conn);
 	fdput(f);
 	err = net_addr_to_usockaddr(&raddr, usockaddr, uaddrlen);
 	return err;
@@ -885,7 +885,7 @@ static long __sys_fast_getsockname(int fd, struct sockaddr __user *usockaddr,
 		return -ENOTSOCK;
 
 	if (sock->state == SOCK_CONNECTED)
-		laddr = flux_tcp_local_addr(sock->conn);
+		laddr = gflux_tcp_local_addr(sock->conn);
 	else
 		laddr = sock->addr;
 

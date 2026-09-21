@@ -155,7 +155,7 @@ enum xfeature {
 #define XFEATURE_MASK_XTILE (0)
 #endif
 
-#define FLUX_XSAVE_MASK \
+#define GFLUX_XSAVE_MASK \
 	(XFEATURE_MASK_FPSSE | XFEATURE_MASK_YMM | XFEATURE_MASK_AVX512)
 
 #define FIRST_EXTENDED_XFEATURE XFEATURE_YMM
@@ -361,7 +361,7 @@ struct fpstate {
 } __aligned(64);
 
 extern union fpregs_state init_task_xstate;
-extern unsigned int flux_xstate_copy_size;
+extern unsigned int gflux_xstate_copy_size;
 
 /* XSAVE/XRSTOR wrapper functions */
 
@@ -395,7 +395,7 @@ extern unsigned int flux_xstate_copy_size;
 static __always_inline void save_xstate_full(struct xregs_state *xstate)
 {
 	int err;
-	u64 mask = FLUX_XSAVE_MASK;
+	u64 mask = GFLUX_XSAVE_MASK;
 
 	XSTATE_OP(XSAVE, xstate, (u32)mask, (u32)(mask >> 32), err);
 	WARN_ON_ONCE(err);
@@ -403,7 +403,7 @@ static __always_inline void save_xstate_full(struct xregs_state *xstate)
 
 static __always_inline bool xstate_header_valid(const struct xregs_state *xstate)
 {
-	u64 mask = FLUX_XSAVE_MASK;
+	u64 mask = GFLUX_XSAVE_MASK;
 	int i;
 
 	if (xstate->header.xfeatures & ~mask)
@@ -421,15 +421,15 @@ static __always_inline bool xstate_header_valid(const struct xregs_state *xstate
 static __always_inline int restore_xstate(struct xregs_state *xstate)
 {
 	int err;
-	u64 mask = FLUX_XSAVE_MASK;
+	u64 mask = GFLUX_XSAVE_MASK;
 
 	if (unlikely(!xstate_header_valid(xstate)))
 		return -1;
 
 	/*
-	 * XRSTOR raises #GP for malformed MXCSR or component data.  In Flux that
+	 * XRSTOR raises #GP for malformed MXCSR or component data.  In gFlux that
 	 * arrives as a host SIGSEGV with SI_KERNEL, so the raw instruction would
-	 * be mistaken for a Flux page fault and retried forever.  Keep the
+	 * be mistaken for a gFlux page fault and retried forever.  Keep the
 	 * instruction in the exception table just like XSAVE and let the caller
 	 * fall back to the clean initial state.
 	 */

@@ -1,5 +1,5 @@
-#ifndef _FLUX_IOK_TRANS_H
-#define _FLUX_IOK_TRANS_H
+#ifndef _GFLUX_IOK_TRANS_H
+#define _GFLUX_IOK_TRANS_H
 
 #include <linux/types.h>
 #include <linux/list.h>

@@ -2,7 +2,7 @@
  * mlx5.c - FastNet mlx5 external data plane
  *
  * The CQ/WQ algorithms and barrier order follow Caladan mlx5_rxtx.c.  All
- * mlx5 objects are created by flux-iokd; this file only consumes PRM layouts,
+ * mlx5 objects are created by gflux-iokd; this file only consumes PRM layouts,
  * registered addresses and a pre-mapped write-combining UAR.
  */
 
@@ -33,9 +33,9 @@ enum {
 };
 
 #define FNET_MLX5_REQUIRED_CAPS                                            \
-	(FLUX_FNET_MLX5_CAP_REGULAR_RQ | FLUX_FNET_MLX5_CAP_CQE64 |        \
-	 FLUX_FNET_MLX5_CAP_FIXED_RQT | FLUX_FNET_MLX5_CAP_DIRECT_HCA_VA | \
-	 FLUX_FNET_MLX5_CAP_VFIO_BAR)
+	(GFLUX_FNET_MLX5_CAP_REGULAR_RQ | GFLUX_FNET_MLX5_CAP_CQE64 |        \
+	 GFLUX_FNET_MLX5_CAP_FIXED_RQT | GFLUX_FNET_MLX5_CAP_DIRECT_HCA_VA | \
+	 GFLUX_FNET_MLX5_CAP_VFIO_BAR)
 
 #define FNET_MLX5_QUIESCE_TIMEOUT_MS 2000U
 #define FNET_MLX5_RX_CACHE_SIZE 32U
@@ -134,7 +134,7 @@ void fnet_mlx5_deactivate(struct fnet_netdev *fnet)
 		return;
 	WRITE_ONCE(mlx5->quiescing, true);
 	WRITE_ONCE(mlx5->active, false);
-	WRITE_ONCE(mlx5->state->state, FLUX_FNET_MLX5_STATE_QUIESCING);
+	WRITE_ONCE(mlx5->state->state, GFLUX_FNET_MLX5_STATE_QUIESCING);
 	for (i = 0; i < mlx5->nr_queues; i++) {
 		WRITE_ONCE(mlx5->rxqs[i].stopped, true);
 		WRITE_ONCE(mlx5->txqs[i].stopped, true);
@@ -148,7 +148,7 @@ static __always_inline bool mlx5_is_active(struct fnet_mlx5 *mlx5)
 	if (unlikely(READ_ONCE(mlx5->quiescing)))
 		return false;
 	if (smp_load_acquire(&mlx5->state->state) !=
-	    FLUX_FNET_MLX5_STATE_ACTIVE)
+	    GFLUX_FNET_MLX5_STATE_ACTIVE)
 		return false;
 	WRITE_ONCE(mlx5->active, true);
 	return true;
@@ -193,7 +193,7 @@ static __cold void mlx5_rx_cqe_error(struct fnet_mlx5_rxq *rxq,
 			   opcode, syndrome, vendor);
 }
 
-static int mlx5_validate_ring(const struct flux_fnet_mlx5_ring_spec *ring,
+static int mlx5_validate_ring(const struct gflux_fnet_mlx5_ring_spec *ring,
 			      u32 min_stride, u64 mem_len)
 {
 	u64 bytes;
@@ -209,8 +209,8 @@ static int mlx5_validate_ring(const struct flux_fnet_mlx5_ring_spec *ring,
 	return 0;
 }
 
-static int mlx5_validate_spec(const struct flux_fnet_netdev *arg,
-			      const struct flux_fnet_mlx5_spec *spec)
+static int mlx5_validate_spec(const struct gflux_fnet_netdev *arg,
+			      const struct gflux_fnet_mlx5_spec *spec)
 {
 	u64 spec_size;
 	u64 rx_bytes;
@@ -220,13 +220,13 @@ static int mlx5_validate_spec(const struct flux_fnet_netdev *arg,
 
 	if (!spec || !arg->mlx5_base || !arg->mlx5_bar)
 		return -EINVAL;
-	if (spec->magic != FLUX_FNET_MLX5_SPEC_MAGIC ||
-	    spec->version != FLUX_FNET_MLX5_SPEC_VERSION ||
-	    spec->header_len != offsetof(struct flux_fnet_mlx5_spec, queues))
+	if (spec->magic != GFLUX_FNET_MLX5_SPEC_MAGIC ||
+	    spec->version != GFLUX_FNET_MLX5_SPEC_VERSION ||
+	    spec->header_len != offsetof(struct gflux_fnet_mlx5_spec, queues))
 		return -EPROTO;
 	if (!spec->nr_queues || spec->nr_queues != arg->nb_rx_queues ||
 	    spec->nr_queues != arg->nb_tx_queues ||
-	    spec->nr_queues > min_t(u32, NR_CPUS, FLUX_FNET_MLX5_MAX_QUEUES))
+	    spec->nr_queues > min_t(u32, NR_CPUS, GFLUX_FNET_MLX5_MAX_QUEUES))
 		return -EINVAL;
 	if (check_mul_overflow((u64)spec->nr_queues,
 			       (u64)sizeof(spec->queues[0]), &spec_size) ||
@@ -239,7 +239,7 @@ static int mlx5_validate_spec(const struct flux_fnet_netdev *arg,
 		return -EINVAL;
 	if (spec->mtu != arg->mtu ||
 	    !mlx5_range_valid(spec->state_offset,
-			      sizeof(struct flux_fnet_mlx5_shared_state),
+			      sizeof(struct gflux_fnet_mlx5_shared_state),
 			      spec->memfd_len) ||
 	    !spec->rx_buf_stride ||
 	    spec->rx_headroom < sizeof(struct fnet_mlx5_rx_meta) ||
@@ -254,12 +254,12 @@ static int mlx5_validate_spec(const struct flux_fnet_netdev *arg,
 		return -EINVAL;
 	if (!mlx5_hca_range_valid(spec->rx_hca_va, spec->rx_buf_len,
 				  spec->rx_hca_va, spec->rx_mr_len) ||
-	    !spec->rx_lkey || spec->tx_hca_va != FLUX_MEMORY_ADDR ||
+	    !spec->rx_lkey || spec->tx_hca_va != GFLUX_MEMORY_ADDR ||
 	    !spec->tx_lkey || !spec->tx_mr_len)
 		return -EINVAL;
 
 	for (i = 0; i < spec->nr_queues; i++) {
-		const struct flux_fnet_mlx5_queue_spec *q = &spec->queues[i];
+		const struct gflux_fnet_mlx5_queue_spec *q = &spec->queues[i];
 		u64 bf_end;
 		int ret;
 
@@ -521,7 +521,7 @@ static void mlx5_post_rx_meta(struct fnet_mlx5 *mlx5, struct fnet_mlx5_rxq *rxq,
 }
 
 static int mlx5_init_rxq(struct fnet_mlx5 *mlx5, struct fnet_mlx5_rxq *rxq,
-			 const struct flux_fnet_mlx5_queue_spec *q)
+			 const struct gflux_fnet_mlx5_queue_spec *q)
 {
 	struct fnet_mlx5_wqe_data_seg *seg;
 	unsigned int i;
@@ -566,7 +566,7 @@ static int mlx5_init_rxq(struct fnet_mlx5 *mlx5, struct fnet_mlx5_rxq *rxq,
 }
 
 static int mlx5_init_txq(struct fnet_mlx5 *mlx5, struct fnet_mlx5_txq *txq,
-			 const struct flux_fnet_mlx5_queue_spec *q)
+			 const struct gflux_fnet_mlx5_queue_spec *q)
 {
 	unsigned int i;
 	int ret;
@@ -702,9 +702,9 @@ static u8 mlx5_tx_csum_flags(const struct mbuf *m)
 {
 	u8 flags = m->txflags;
 
-	return ((flags & FLUX_OLFLAG_IP_CHKSUM) ? FNET_MLX5_ETH_WQE_L3_CSUM :
+	return ((flags & GFLUX_OLFLAG_IP_CHKSUM) ? FNET_MLX5_ETH_WQE_L3_CSUM :
 						  0) |
-	       ((flags & FLUX_OLFLAG_L3_CHKSUM) ? FNET_MLX5_ETH_WQE_L4_CSUM :
+	       ((flags & GFLUX_OLFLAG_L3_CHKSUM) ? FNET_MLX5_ETH_WQE_L4_CSUM :
 						  0);
 }
 
@@ -734,10 +734,10 @@ bool fnet_mlx5_xmit_skb(struct fnet_cpu *cpu, struct sk_buff *skb)
 	m->txflags = 0;
 	if (skb->ip_summed == CHECKSUM_PARTIAL) {
 		if (skb->protocol == htons(ETH_P_IP))
-			m->txflags = FLUX_OLFLAG_IPV4 | FLUX_OLFLAG_IP_CHKSUM |
-				     FLUX_OLFLAG_L3_CHKSUM;
+			m->txflags = GFLUX_OLFLAG_IPV4 | GFLUX_OLFLAG_IP_CHKSUM |
+				     GFLUX_OLFLAG_L3_CHKSUM;
 		else if (skb->protocol == htons(ETH_P_IPV6))
-			m->txflags = FLUX_OLFLAG_IPV6 | FLUX_OLFLAG_L3_CHKSUM;
+			m->txflags = GFLUX_OLFLAG_IPV6 | GFLUX_OLFLAG_L3_CHKSUM;
 	}
 	m->timestamp = (u64)(uintptr_t)skb;
 	m->release = mlx5_release_copied_skb;
@@ -882,8 +882,8 @@ static int mlx5_gather_rx(struct fnet_mlx5_rxq *rxq,
 		mbuf_init(&meta->mbuf, meta->buf, len, 0);
 		meta->mbuf.len = len;
 		csum_ok = mlx5_csum_ok(cqe);
-		meta->mbuf.csum_type = csum_ok ? FLUX_CHKSUM_TYPE_UNNECESSARY :
-						 FLUX_CHKSUM_TYPE_NEEDED;
+		meta->mbuf.csum_type = csum_ok ? GFLUX_CHKSUM_TYPE_UNNECESSARY :
+						 GFLUX_CHKSUM_TYPE_NEEDED;
 		meta->mbuf.release = mlx5_rx_release;
 		metas[count] = meta;
 	}
@@ -904,16 +904,16 @@ static void mlx5_deliver_rx(struct fnet_cpu *cpu,
 		if (i + FNET_MLX5_RX_PREFETCH_STRIDE < count)
 			prefetch(metas[i + FNET_MLX5_RX_PREFETCH_STRIDE]
 					 ->mbuf.data);
-#ifdef CONFIG_FLUX_FAST_NET
+#ifdef CONFIG_GFLUX_FAST_NET
 		if (!net_rx_fast_tcp(&meta->mbuf))
 			mlx5_rx_linux_fallback(
 				cpu, meta, len,
 				meta->mbuf.csum_type ==
-					FLUX_CHKSUM_TYPE_UNNECESSARY);
+					GFLUX_CHKSUM_TYPE_UNNECESSARY);
 #else
 		mlx5_rx_linux_fallback(cpu, meta, len,
 				       meta->mbuf.csum_type ==
-					       FLUX_CHKSUM_TYPE_UNNECESSARY);
+					       GFLUX_CHKSUM_TYPE_UNNECESSARY);
 #endif
 	}
 }
@@ -941,9 +941,9 @@ int fnet_mlx5_poll(struct fnet_cpu *cpu, int budget)
 	return count;
 }
 
-int fnet_mlx5_init(struct fnet_netdev *fnet, const struct flux_fnet_netdev *arg)
+int fnet_mlx5_init(struct fnet_netdev *fnet, const struct gflux_fnet_netdev *arg)
 {
-	struct flux_fnet_mlx5_spec *spec = arg->mlx5_spec;
+	struct gflux_fnet_mlx5_spec *spec = arg->mlx5_spec;
 	struct fnet_mlx5 *mlx5;
 	unsigned int i;
 	int ret;
@@ -970,7 +970,7 @@ int fnet_mlx5_init(struct fnet_netdev *fnet, const struct flux_fnet_netdev *arg)
 		mlx5_mem_ptr(mlx5, spec->state_offset, sizeof(*mlx5->state));
 	if (!mlx5->state ||
 	    READ_ONCE(mlx5->state->generation) != mlx5->generation ||
-	    READ_ONCE(mlx5->state->state) < FLUX_FNET_MLX5_STATE_TX_MR_READY) {
+	    READ_ONCE(mlx5->state->state) < GFLUX_FNET_MLX5_STATE_TX_MR_READY) {
 		ret = -EAGAIN;
 		goto out_free;
 	}
@@ -1004,7 +1004,7 @@ int fnet_mlx5_init(struct fnet_netdev *fnet, const struct flux_fnet_netdev *arg)
 	WRITE_ONCE(mlx5->state->ready_queues,
 		   mlx5->nr_queues == 64 ? ~0ULL :
 					   (1ULL << mlx5->nr_queues) - 1);
-	WRITE_ONCE(mlx5->state->state, FLUX_FNET_MLX5_STATE_FNET_READY);
+	WRITE_ONCE(mlx5->state->state, GFLUX_FNET_MLX5_STATE_FNET_READY);
 	return 0;
 
 out_free:
@@ -1109,7 +1109,7 @@ int fnet_mlx5_destroy(struct fnet_netdev *fnet)
 		kfree(mlx5->rxqs[i].wq.buffers);
 		kfree(mlx5->txqs[i].wq.buffers);
 	}
-	WRITE_ONCE(mlx5->state->state, FLUX_FNET_MLX5_STATE_DEAD);
+	WRITE_ONCE(mlx5->state->state, GFLUX_FNET_MLX5_STATE_DEAD);
 	WRITE_ONCE(mlx5->state->ready_queues, 0);
 	fnet->mlx5 = NULL;
 	kfree(mlx5->rxqs);

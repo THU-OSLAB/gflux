@@ -27,18 +27,18 @@ static int cpu_to_node_map[NR_CPUS] = { [0 ... NR_CPUS - 1] = NUMA_NO_NODE };
 static int numa_distance_cnt;
 static u8 *numa_distance;
 bool numa_off;
-static bool flux_numa_emulation;
+static bool gflux_numa_emulation;
 
-int flux_max_nodes = 1;
+int gflux_max_nodes = 1;
 
-static int __init flux_numa_emulation_setup(char *opt)
+static int __init gflux_numa_emulation_setup(char *opt)
 {
-	if (!IS_ENABLED(CONFIG_FLUX_NUMA_EMULATION))
+	if (!IS_ENABLED(CONFIG_GFLUX_NUMA_EMULATION))
 		return 0;
 
-	return kstrtobool(opt, &flux_numa_emulation);
+	return kstrtobool(opt, &gflux_numa_emulation);
 }
-early_param("flux_numa_emulation", flux_numa_emulation_setup);
+early_param("gflux_numa_emulation", gflux_numa_emulation_setup);
 
 static __init int numa_parse_early_param(char *opt)
 {
@@ -69,7 +69,7 @@ static __init int numa_parse_early_param(char *opt)
 		++max_nodes;
 	}
 
-	flux_max_nodes = max_nodes;
+	gflux_max_nodes = max_nodes;
 
 	return 0;
 }
@@ -204,12 +204,12 @@ void __init setup_per_cpu_areas(void)
 	delta = (unsigned long)pcpu_base_addr - (unsigned long)__per_cpu_start;
 	for_each_possible_cpu(cpu) {
 		__per_cpu_offset[cpu] = delta + pcpu_unit_offsets[cpu];
-		/* Flux-specific percpu finalization (mirrors arch/gflux percpu.c). */
+		/* gFlux-specific percpu finalization (mirrors arch/gflux percpu.c). */
 		per_cpu(this_cpu_off, cpu) = __per_cpu_offset[cpu];
 		per_cpu(tls_pcpu.cpu_number, cpu) = cpu;
 
 		if (!cpu) {
-			per_cpu(tls_pcpu.host_tid, cpu) = flux_ops_gettid_raw();
+			per_cpu(tls_pcpu.host_tid, cpu) = gflux_ops_gettid_raw();
 			wrgsbase(per_cpu_offset(cpu));
 		}
 	}
@@ -460,7 +460,7 @@ static int __init dummy_numa_init(void)
 
 	start = memblock_start_of_DRAM();
 	end = memblock_end_of_DRAM();
-	if (!flux_numa_emulation || flux_max_nodes != 1) {
+	if (!gflux_numa_emulation || gflux_max_nodes != 1) {
 		ret = numa_add_memblk(0, start, end);
 		if (ret)
 			return ret;

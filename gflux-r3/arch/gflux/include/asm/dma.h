@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_DMA_H
-#define _ASM_FLUX_DMA_H
+#ifndef _ASM_GFLUX_DMA_H
+#define _ASM_GFLUX_DMA_H
 
 #include <asm-generic/dma.h>
 
@@ -10,4 +10,4 @@ extern int isa_dma_bridge_buggy;
 #define isa_dma_bridge_buggy (0)
 #endif
 
-#endif /* _ASM_FLUX_DMA_H */
+#endif /* _ASM_GFLUX_DMA_H */

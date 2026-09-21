@@ -20,29 +20,29 @@
 #include <asm/x86/syscall.h>
 #include <asm/xol.h>
 #include <asm/signal.h>
-#include <uapi/asm/flux_ops.h>
-#include <uapi/asm/flux_oci.h>
+#include <uapi/asm/gflux_ops.h>
+#include <uapi/asm/gflux_oci.h>
 #include <uapi/asm/mpk.h>
 #include <asm/x86/uintr.h>
 #include <asm/notify.h>
 
 extern int uintr_timer_irq;
 
-#define UINTR_IS(name, v) ((v) == (FLUX_UINTR_VECTOR_##name))
+#define UINTR_IS(name, v) ((v) == (GFLUX_UINTR_VECTOR_##name))
 
-struct flux_uipi_pcpu flux_uipi[NR_CPUS] __read_mostly;
+struct gflux_uipi_pcpu gflux_uipi[NR_CPUS] __read_mostly;
 
-extern char __flux_syscall_fast_end[];
-extern char __flux_syscall_rewrite_fast_end[];
-extern void flux_syscall_rewrite_fast(void);
+extern char __gflux_syscall_fast_end[];
+extern char __gflux_syscall_rewrite_fast_end[];
+extern void gflux_syscall_rewrite_fast(void);
 
-static __always_inline bool flux_uintr_on_user_return_path(unsigned long ip)
+static __always_inline bool gflux_uintr_on_user_return_path(unsigned long ip)
 {
-	return flux_syscall_on_user_return_path(ip) ||
-	       (ip >= (unsigned long)flux_syscall_fast &&
-		ip < (unsigned long)__flux_syscall_fast_end) ||
-	       (ip >= (unsigned long)flux_syscall_rewrite_fast &&
-		ip < (unsigned long)__flux_syscall_rewrite_fast_end);
+	return gflux_syscall_on_user_return_path(ip) ||
+	       (ip >= (unsigned long)gflux_syscall_fast &&
+		ip < (unsigned long)__gflux_syscall_fast_end) ||
+	       (ip >= (unsigned long)gflux_syscall_rewrite_fast &&
+		ip < (unsigned long)__gflux_syscall_rewrite_fast_end);
 }
 
 static irqreturn_t ipi_handler(int irq, void *dev_id)
@@ -50,24 +50,24 @@ static irqreturn_t ipi_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-static int flux_ipi_set_affinity(struct irq_data *data,
+static int gflux_ipi_set_affinity(struct irq_data *data,
 				 const struct cpumask *dest, bool force)
 {
 	/*
-	 * Flux IPIs are delivered to their explicit target CPU independently of
+	 * gFlux IPIs are delivered to their explicit target CPU independently of
 	 * the generic IRQ affinity mask.  Accept userspace policy updates so the
 	 * generic IRQ core can publish the requested mask through procfs.
 	 */
 	return IRQ_SET_MASK_OK;
 }
 
-static struct irq_chip flux_ipi_irq_chip;
+static struct irq_chip gflux_ipi_irq_chip;
 
-int flux_ipi_init(void)
+int gflux_ipi_init(void)
 {
 	int ret;
 
-	ret = request_irq(FLUX_IRQ_IPI, ipi_handler, IRQF_NO_THREAD, "flux_ipi",
+	ret = request_irq(GFLUX_IRQ_IPI, ipi_handler, IRQF_NO_THREAD, "gflux_ipi",
 			  NULL);
 	if (ret < 0) {
 		pr_err("failed to register IPI irq %d\n", ret);
@@ -79,10 +79,10 @@ int flux_ipi_init(void)
 
 void init_IRQ(void)
 {
-	flux_ipi_irq_chip = dummy_irq_chip;
-	flux_ipi_irq_chip.name = "flux-ipi";
-	flux_ipi_irq_chip.irq_set_affinity = flux_ipi_set_affinity;
-	irq_set_chip_and_handler(FLUX_IRQ_IPI, &flux_ipi_irq_chip,
+	gflux_ipi_irq_chip = dummy_irq_chip;
+	gflux_ipi_irq_chip.name = "gflux-ipi";
+	gflux_ipi_irq_chip.irq_set_affinity = gflux_ipi_set_affinity;
+	irq_set_chip_and_handler(GFLUX_IRQ_IPI, &gflux_ipi_irq_chip,
 				 handle_simple_irq);
 
 	pr_info("irqs initialized\n");
@@ -101,14 +101,14 @@ int arch_show_interrupts(struct seq_file *p, int prec)
 	return 0;
 }
 
-void flux_uintr_send_ipi(int from, int to, int vector)
+void gflux_uintr_send_ipi(int from, int to, int vector)
 {
 	/* r0 derives the sender from its GS state; `from` is no authority. */
-	BUG_ON(vector < 0 || vector >= FLUX_IPI_NR);
-	BUG_ON(gflux_notify_send(to, FLUX_UINTR_VEC_IPI_BASE + vector));
+	BUG_ON(vector < 0 || vector >= GFLUX_IPI_NR);
+	BUG_ON(gflux_notify_send(to, GFLUX_UINTR_VEC_IPI_BASE + vector));
 }
 
-void flux_uintr_send_uvec(int from, int to, int vector)
+void gflux_uintr_send_uvec(int from, int to, int vector)
 {
 	BUG_ON(gflux_notify_send(to, vector));
 }
@@ -116,41 +116,41 @@ void flux_uintr_send_uvec(int from, int to, int vector)
 #ifdef CONFIG_SMP
 void arch_smp_send_reschedule(int cpu)
 {
-	flux_uintr_send_ipi(raw_smp_processor_id(), cpu, FLUX_IPI_RESCHED);
+	gflux_uintr_send_ipi(raw_smp_processor_id(), cpu, GFLUX_IPI_RESCHED);
 }
 
 void arch_send_call_function_single_ipi(int cpu)
 {
-	flux_uintr_send_ipi(raw_smp_processor_id(), cpu, FLUX_IPI_CALLFUNC);
+	gflux_uintr_send_ipi(raw_smp_processor_id(), cpu, GFLUX_IPI_CALLFUNC);
 }
 
-void flux_tick_broadcast(int cpu)
+void gflux_tick_broadcast(int cpu)
 {
-	flux_uintr_send_ipi(raw_smp_processor_id(), cpu, FLUX_IPI_TICKBC);
+	gflux_uintr_send_ipi(raw_smp_processor_id(), cpu, GFLUX_IPI_TICKBC);
 }
 
-void flux_shutdown(int cpu)
+void gflux_shutdown(int cpu)
 {
-	flux_uintr_send_ipi(raw_smp_processor_id(), cpu, FLUX_IPI_SHUTDOWN);
+	gflux_uintr_send_ipi(raw_smp_processor_id(), cpu, GFLUX_IPI_SHUTDOWN);
 }
 
 static void handle_ipi(struct pt_regs *regs)
 {
 	unsigned long uirrv = regs->uirrv;
-	unsigned long vec = uirrv - FLUX_UINTR_VECTOR_IPI;
+	unsigned long vec = uirrv - GFLUX_UINTR_VECTOR_IPI;
 
 	switch (vec) {
-	case FLUX_IPI_RESCHED:
+	case GFLUX_IPI_RESCHED:
 		scheduler_ipi();
 		break;
-	case FLUX_IPI_CALLFUNC:
+	case GFLUX_IPI_CALLFUNC:
 		generic_smp_call_function_interrupt();
 		break;
-	case FLUX_IPI_TICKBC:
+	case GFLUX_IPI_TICKBC:
 		tick_receive_broadcast();
 		break;
-	case FLUX_IPI_SHUTDOWN:
-		flux_cpu_exit();
+	case GFLUX_IPI_SHUTDOWN:
+		gflux_cpu_exit();
 		break;
 	default:
 		pr_err("Unknown IPI vector: %lu\n", vec);
@@ -178,7 +178,7 @@ static void do_irq(struct pt_regs *regs, int irq)
 	old_regs = set_irq_regs(regs);
 	generic_handle_irq(irq);
 #ifdef CONFIG_SMP
-	if (irq == FLUX_IRQ_IPI)
+	if (irq == GFLUX_IRQ_IPI)
 		handle_ipi(regs);
 #endif
 	set_irq_regs(old_regs);
@@ -187,7 +187,7 @@ static void do_irq(struct pt_regs *regs, int irq)
 static void do_signal_irq(struct pt_regs *regs)
 {
 	struct pt_regs *old_regs;
-	struct flux_sig_entry *entry;
+	struct gflux_sig_entry *entry;
 	struct llist_node *node = NULL;
 	struct task_struct *target;
 	kernel_siginfo_t info;
@@ -205,19 +205,19 @@ static void do_signal_irq(struct pt_regs *regs)
 	 */
 	for (;;) {
 		if (!node) {
-			node = flux_sig_take_batch(cpu);
+			node = gflux_sig_take_batch(cpu);
 			if (!node)
 				break;
 		}
-		entry = llist_entry(node, struct flux_sig_entry, sig_node);
+		entry = llist_entry(node, struct gflux_sig_entry, sig_node);
 		node = node->next;
 
 		target = NULL;
 
-		if (IS_ENABLED(CONFIG_FLUX_RUNC) &&
-		    (entry->ctrl_op == FLUX_SIGNAL_CTRL_EXEC ||
-		     entry->ctrl_op == FLUX_SIGNAL_CTRL_RESOURCE)) {
-			flux_exec_wake();
+		if (IS_ENABLED(CONFIG_GFLUX_RUNC) &&
+		    (entry->ctrl_op == GFLUX_SIGNAL_CTRL_EXEC ||
+		     entry->ctrl_op == GFLUX_SIGNAL_CTRL_RESOURCE)) {
+			gflux_exec_wake();
 			goto out_entry;
 		}
 
@@ -271,7 +271,7 @@ out_entry:
 	irq_exit_rcu();
 }
 
-void flux_uintr_defer_signal_delivery(int cpu)
+void gflux_uintr_defer_signal_delivery(int cpu)
 {
 	/*
 	 * Signal entry has already cleared live UIF. Posting the real SIGNAL
@@ -279,10 +279,10 @@ void flux_uintr_defer_signal_delivery(int cpu)
 	 * UIRR coalescing is safe because the per-CPU signal queue retains every
 	 * payload; a genuine later STUI admits one UINTR which drains the queue.
 	 */
-	flux_uintr_send_uvec(cpu, cpu, FLUX_UINTR_VECTOR_SIGNAL);
+	gflux_uintr_send_uvec(cpu, cpu, GFLUX_UINTR_VECTOR_SIGNAL);
 }
 
-static void flux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
+static void gflux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 {
 	u64 saved_uirrv = regs->uirrv;
 
@@ -292,9 +292,9 @@ static void flux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 		do_irq(regs, uintr_timer_irq);
 	} else if (UINTR_IS(SIGNAL, vector)) {
 		do_signal_irq(regs);
-	} else if (vector >= FLUX_UINTR_VECTOR_IPI &&
-		   vector < FLUX_UINTR_VECTOR_IPI + FLUX_IPI_NR) {
-		do_irq(regs, FLUX_IRQ_IPI);
+	} else if (vector >= GFLUX_UINTR_VECTOR_IPI &&
+		   vector < GFLUX_UINTR_VECTOR_IPI + GFLUX_IPI_NR) {
+		do_irq(regs, GFLUX_IRQ_IPI);
 	} else {
 		pr_err("unknown UINTR vector: %llu\n",
 		       (unsigned long long)vector);
@@ -308,19 +308,19 @@ static void flux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
  * pending schedule, then use the ordinary JMP-based user return.  That return
  * path preserves live UIF and restores the context saved in this UINTR frame.
  */
-struct flux_user_fault_exit {
+struct gflux_user_fault_exit {
 	struct pt_regs *regs;
 	struct pt_regs *old_regs;
-	struct flux_deferred_fault fault;
+	struct gflux_deferred_fault fault;
 };
 
-asmlinkage __noreturn void uintr_user_exit(struct flux_user_fault_exit *context)
+asmlinkage __noreturn void uintr_user_exit(struct gflux_user_fault_exit *context)
 {
-	struct flux_user_fault_exit saved = *context;
+	struct gflux_user_fault_exit saved = *context;
 	struct pt_regs *regs = saved.regs;
 
 	regs->uirrv = 0;
-	flux_complete_user_fault(regs, &saved.fault);
+	gflux_complete_user_fault(regs, &saved.fault);
 	irqentry_exit_to_user_mode(regs);
 	current->thread.regs = saved.old_regs;
 	syscall_ret_to_user(regs);
@@ -333,27 +333,27 @@ asmlinkage __noreturn void uintr_user_exit(struct flux_user_fault_exit *context)
  */
 static __noreturn void uintr_handle_user(struct pt_regs *regs,
 				       unsigned long interrupted_fsbase,
-				       const struct flux_deferred_fault *fault)
+				       const struct gflux_deferred_fault *fault)
 {
 	struct pt_regs *old_regs = current->thread.regs;
 	struct xregs_state *xstate = task_xstate(current);
 
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	if (unlikely(current->thread.xol))
-		flux_xol_interrupt(regs);
+		gflux_xol_interrupt(regs);
 #endif
 	current->thread.fsbase = interrupted_fsbase;
 	current->thread.regs = regs;
 	memset(&xstate->header, 0, sizeof(xstate->header));
 	save_xstate_full(xstate);
 	set_thread_flag(TIF_NEED_FPU_LOAD);
-	flux_tsc_enter_kernel_mode();
+	gflux_tsc_enter_kernel_mode();
 
 	irqentry_enter(regs);
-	flux_uintr_dispatch_vector(regs, regs->uirrv & ~FLUX_UINTR_SYNTHETIC_FLAG);
+	gflux_uintr_dispatch_vector(regs, regs->uirrv & ~GFLUX_UINTR_SYNTHETIC_FLAG);
 
 	if (fault->signal || (read_thread_flags() & EXIT_TO_USER_MODE_WORK)) {
-		struct flux_user_fault_exit context = {
+		struct gflux_user_fault_exit context = {
 			.regs = regs,
 			.old_regs = old_regs,
 			.fault = *fault,
@@ -366,14 +366,14 @@ static __noreturn void uintr_handle_user(struct pt_regs *regs,
 	current->thread.regs = old_regs;
 	exit_to_user_mode();
 	__ret_from_uintr(regs
-#ifdef CONFIG_FLUX_MPK
-			 , FLUX_MPK_APP_PKRU
+#ifdef CONFIG_GFLUX_MPK
+			 , GFLUX_MPK_APP_PKRU
 #endif
 	);
 }
 
-struct flux_kernel_fault_exit {
-	struct flux_deferred_fault fault;
+struct gflux_kernel_fault_exit {
+	struct gflux_deferred_fault fault;
 	struct pt_regs *regs;
 	struct pt_regs *old_regs;
 	struct xregs_state *xstate;
@@ -384,17 +384,17 @@ struct flux_kernel_fault_exit {
 
 /* UIRET has ended the synthetic entry before any fault work can sleep. */
 asmlinkage __noreturn void uintr_kernel_fault_exit(
-				struct flux_kernel_fault_exit *context)
+				struct gflux_kernel_fault_exit *context)
 {
-	struct flux_kernel_fault_exit saved = *context;
+	struct gflux_kernel_fault_exit saved = *context;
 
-	flux_complete_kernel_fault(saved.regs, &saved.fault);
+	gflux_complete_kernel_fault(saved.regs, &saved.fault);
 	preempt_check_resched();
 	current->thread.regs = saved.old_regs;
 	if (saved.restore_in_kernel)
 		this_cpu_write(tls_pcpu.in_kernel, false);
 	wrfsbase(saved.fsbase);
-	flux_tsc_restore_user_mode(saved.restore_tsc);
+	gflux_tsc_restore_user_mode(saved.restore_tsc);
 	BUG_ON(restore_xstate(saved.xstate));
 	__ret_from_kernel_fault(saved.regs);
 }
@@ -406,11 +406,11 @@ asmlinkage __noreturn void uintr_kernel_fault_exit(
  * after UIRET; FSBASE, SIMD and a partial user-return transition resume exactly.
  */
 static __noreturn void uintr_handle_kernel(struct pt_regs *regs,
-					 const struct flux_deferred_fault *fault,
+					 const struct gflux_deferred_fault *fault,
 					 struct xregs_state *interrupted_xstate,
 					 unsigned long interrupted_fsbase,
 					 bool restore_in_kernel
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 					 , unsigned int interrupted_pkru
 #endif
 )
@@ -422,16 +422,16 @@ static __noreturn void uintr_handle_kernel(struct pt_regs *regs,
 	memset(&interrupted_xstate->header, 0,
 	       sizeof(interrupted_xstate->header));
 	save_xstate_full(interrupted_xstate);
-	restore_tsc = flux_tsc_enter_kernel_mode();
+	restore_tsc = gflux_tsc_enter_kernel_mode();
 
 	current->thread.regs = regs;
 	preempt_disable();
 	irq_state = irqentry_enter(regs);
-	flux_uintr_dispatch_vector(regs, regs->uirrv & ~FLUX_UINTR_SYNTHETIC_FLAG);
+	gflux_uintr_dispatch_vector(regs, regs->uirrv & ~GFLUX_UINTR_SYNTHETIC_FLAG);
 	irqentry_exit(regs, irq_state);
 	preempt_enable_no_resched();
 	if (fault->signal) {
-		struct flux_kernel_fault_exit context = {
+		struct gflux_kernel_fault_exit context = {
 			.fault = *fault,
 			.regs = regs,
 			.old_regs = old_regs,
@@ -448,10 +448,10 @@ static __noreturn void uintr_handle_kernel(struct pt_regs *regs,
 	if (restore_in_kernel)
 		this_cpu_write(tls_pcpu.in_kernel, false);
 	wrfsbase(interrupted_fsbase);
-	flux_tsc_restore_user_mode(restore_tsc);
+	gflux_tsc_restore_user_mode(restore_tsc);
 	BUG_ON(restore_xstate(interrupted_xstate));
 	__ret_from_uintr(regs
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 			 , interrupted_pkru
 #endif
 	);
@@ -464,7 +464,7 @@ static __noreturn void uintr_handle_kernel(struct pt_regs *regs,
  */
 asmlinkage __noreturn void uintr_handler(
 	struct pt_regs *regs
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	, unsigned int interrupted_pkru
 #endif
 	, struct xregs_state *interrupted_xstate
@@ -474,12 +474,12 @@ asmlinkage __noreturn void uintr_handler(
 	bool on_task_stack =
 		regs->sp >= (unsigned long)task_stack_page(current) &&
 		regs->sp < task_stack_top(current);
-	bool on_user_return_path = flux_uintr_on_user_return_path(regs->ip);
+	bool on_user_return_path = gflux_uintr_on_user_return_path(regs->ip);
 	bool from_user, restore_in_kernel;
-	struct flux_deferred_fault fault;
+	struct gflux_deferred_fault fault;
 
 	/* Claim before any dispatch can admit nesting; this helper uses only GPRs. */
-	flux_take_deferred_fault(&fault);
+	gflux_take_deferred_fault(&fault);
 
 	/*
 	 * Both halves of the protected task stack are kernel context. A return
@@ -488,14 +488,14 @@ asmlinkage __noreturn void uintr_handler(
 	 * snapshot on a user stack; a protected stack always resumes with kernel
 	 * PKRU. Host POSIX frames have been consumed before this entry can run.
 	 */
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	if (on_task_stack)
-		interrupted_pkru = FLUX_MPK_KERNEL_PKRU;
+		interrupted_pkru = GFLUX_MPK_KERNEL_PKRU;
 	else
-		BUG_ON(interrupted_pkru != FLUX_MPK_KERNEL_PKRU &&
-		       interrupted_pkru != FLUX_MPK_APP_PKRU);
+		BUG_ON(interrupted_pkru != GFLUX_MPK_KERNEL_PKRU &&
+		       interrupted_pkru != GFLUX_MPK_APP_PKRU);
 	from_user = !on_task_stack && !on_user_return_path &&
-		    interrupted_pkru == FLUX_MPK_APP_PKRU;
+		    interrupted_pkru == GFLUX_MPK_APP_PKRU;
 #else
 	from_user = !on_task_stack && !on_user_return_path &&
 		    !this_cpu_read(tls_pcpu.in_kernel);
@@ -510,7 +510,7 @@ asmlinkage __noreturn void uintr_handler(
 		uintr_handle_user(regs, interrupted_fsbase, &fault);
 	uintr_handle_kernel(regs, &fault, interrupted_xstate, interrupted_fsbase,
 			    restore_in_kernel
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 			    , interrupted_pkru
 #endif
 	);

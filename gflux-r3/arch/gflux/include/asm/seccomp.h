@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_SECCOMP_H
-#define _ASM_FLUX_SECCOMP_H
+#ifndef _ASM_GFLUX_SECCOMP_H
+#define _ASM_GFLUX_SECCOMP_H
 
 #include <asm/unistd.h>
 #include <uapi/linux/audit.h>
@@ -11,4 +11,4 @@
 
 #include <asm-generic/seccomp.h>
 
-#endif /* _ASM_FLUX_SECCOMP_H */
+#endif /* _ASM_GFLUX_SECCOMP_H */

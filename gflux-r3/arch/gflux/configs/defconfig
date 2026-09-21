@@ -1,6 +1,6 @@
 #
 # Automatically generated file; DO NOT EDIT.
-# Linux/flux 6.6.0 Kernel Configuration
+# Linux/gflux 6.6.0 Kernel Configuration
 #
 CONFIG_CC_VERSION_TEXT="gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
 CONFIG_CC_IS_GCC=y
@@ -165,15 +165,15 @@ CONFIG_TRACEPOINTS=y
 # end of Kexec and crash features
 # end of General setup
 
-CONFIG_FLUX=y
+CONFIG_GFLUX=y
 
 #
-# Flux configuration
+# gFlux configuration
 #
 CONFIG_64BIT=y
 CONFIG_X86_64=y
-CONFIG_FLUX_UINTR=y
-# CONFIG_FLUX_MPK is not set
+CONFIG_GFLUX_UINTR=y
+# CONFIG_GFLUX_MPK is not set
 CONFIG_OUTPUT_FORMAT="elf64-x86-64"
 CONFIG_ARCH_DMA_ADDR_T_64BIT=y
 CONFIG_ARCH_SPARSEMEM_ENABLE=y
@@ -187,11 +187,11 @@ CONFIG_CONSOLE_LOGLEVEL_QUIET=4
 # CONFIG_PCI is not set
 CONFIG_STACKTRACE_SUPPORT=y
 CONFIG_BUILTIN_CMDLINE=""
-# CONFIG_FLUX_SMP is not set
+# CONFIG_GFLUX_SMP is not set
 CONFIG_ARCH_FORCE_MAX_ORDER=16
-# CONFIG_FLUX_SCHED_NORMAL is not set
-# CONFIG_FLUX_SCHED_FIFO is not set
-CONFIG_FLUX_SCHED_RR=y
+# CONFIG_GFLUX_SCHED_NORMAL is not set
+# CONFIG_GFLUX_SCHED_FIFO is not set
+CONFIG_GFLUX_SCHED_RR=y
 CONFIG_AS_AVX512=y
 
 #
@@ -212,15 +212,15 @@ CONFIG_HZ_250=y
 # CONFIG_HZ_1000 is not set
 # CONFIG_HZ_10000 is not set
 CONFIG_HZ=1000
-CONFIG_FLUX_FAST_SYS=y
-CONFIG_FLUX_CONSOLE_READ_PATH=y
-# CONFIG_FLUX_SPDK is not set
-# CONFIG_FLUX_FNET is not set
+CONFIG_GFLUX_FAST_SYS=y
+CONFIG_GFLUX_CONSOLE_READ_PATH=y
+# CONFIG_GFLUX_SPDK is not set
+# CONFIG_GFLUX_FNET is not set
 CONFIG_X86_TSC=y
 CONFIG_GENERIC_CALIBRATE_DELAY=y
 
 #
-# Flux Debug Options
+# gFlux Debug Options
 #
 # CONFIG_X86_DEBUG_FPU is not set
 # CONFIG_DEBUG_FNET is not set
@@ -228,8 +228,8 @@ CONFIG_GENERIC_CALIBRATE_DELAY=y
 # CONFIG_X86_DEBUG_SYSCALL is not set
 # CONFIG_DEBUG_CONS_INPUT is not set
 # CONFIG_DEBUG_PROC_SWITCH is not set
-# end of Flux Debug Options
-# end of Flux configuration
+# end of gFlux Debug Options
+# end of gFlux configuration
 
 #
 # General architecture-dependent options
@@ -1432,9 +1432,9 @@ CONFIG_TRACING=y
 # CONFIG_SAMPLES is not set
 
 #
-# flux Debugging
+# gflux Debugging
 #
-# end of flux Debugging
+# end of gflux Debugging
 
 #
 # Kernel Testing and Coverage

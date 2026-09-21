@@ -1,5 +1,5 @@
-#ifndef _FLUX_FNET_LOCAL_CACHE_H
-#define _FLUX_FNET_LOCAL_CACHE_H
+#ifndef _GFLUX_FNET_LOCAL_CACHE_H
+#define _GFLUX_FNET_LOCAL_CACHE_H
 
 #include <linux/percpu.h>
 #include <linux/preempt.h>
@@ -11,7 +11,7 @@ struct fnet_local_cache {
 	unsigned int count;
 };
 
-#ifdef CONFIG_FLUX_FAST_NET_LOCAL_CACHE
+#ifdef CONFIG_GFLUX_FAST_NET_LOCAL_CACHE
 static inline struct mbuf *
 fnet_local_cache_pop(struct fnet_local_cache __percpu *caches)
 {
@@ -68,4 +68,4 @@ fnet_local_cache_push(struct fnet_local_cache __percpu *caches,
 }
 #endif
 
-#endif /* _FLUX_FNET_LOCAL_CACHE_H */
+#endif /* _GFLUX_FNET_LOCAL_CACHE_H */

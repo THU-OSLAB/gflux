@@ -1,5 +1,5 @@
-#ifndef _FLUX_IOK_CSUM_H
-#define _FLUX_IOK_CSUM_H
+#ifndef _GFLUX_IOK_CSUM_H
+#define _GFLUX_IOK_CSUM_H
 
 #include <linux/types.h>
 

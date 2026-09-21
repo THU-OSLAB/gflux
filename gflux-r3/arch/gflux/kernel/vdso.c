@@ -9,8 +9,8 @@
 #include <asm/vdso.h>
 #include <vdso/datapage.h>
 
-extern const char flux_vdso_start[], flux_vdso_end[];
-struct vdso_data *flux_vdso_data __read_mostly;
+extern const char gflux_vdso_start[], gflux_vdso_end[];
+struct vdso_data *gflux_vdso_data __read_mostly;
 static void *vdso_code;
 static unsigned long vdso_size;
 
@@ -30,7 +30,7 @@ static vm_fault_t vvar_fault(const struct vm_special_mapping *sm,
 			    struct vm_area_struct *vma, struct vm_fault *vmf)
 {
 	struct page *timens_page = find_timens_vvar_page(vma);
-	struct page *page = virt_to_page(flux_vdso_data);
+	struct page *page = virt_to_page(gflux_vdso_data);
 
 	switch (vmf->pgoff) {
 	case 0:
@@ -52,27 +52,27 @@ static const struct vm_special_mapping vvar_mapping = {
 	.fault = vvar_fault,
 };
 
-/* Kernel image sections are outside Flux's managed RAM. Give Linux real
+/* Kernel image sections are outside gFlux's managed RAM. Give Linux real
  * source pages before timekeeping starts publishing into its vvar page.
  */
-void __init flux_vdso_init(void)
+void __init gflux_vdso_init(void)
 {
 	BUILD_BUG_ON(CS_BASES * sizeof(struct vdso_data) > PAGE_SIZE);
-	vdso_size = flux_vdso_end - flux_vdso_start;
+	vdso_size = gflux_vdso_end - gflux_vdso_start;
 	if (!vdso_size || !PAGE_ALIGNED(vdso_size) ||
-	    memcmp(flux_vdso_start, ELFMAG, SELFMAG))
-		panic("invalid built-in Flux vDSO");
+	    memcmp(gflux_vdso_start, ELFMAG, SELFMAG))
+		panic("invalid built-in gFlux vDSO");
 
-	flux_vdso_data = memblock_alloc(PAGE_SIZE, PAGE_SIZE);
+	gflux_vdso_data = memblock_alloc(PAGE_SIZE, PAGE_SIZE);
 	vdso_code = memblock_alloc(vdso_size, PAGE_SIZE);
-	if (!flux_vdso_data || !vdso_code)
-		panic("cannot allocate Flux vDSO pages");
-	memcpy(vdso_code, flux_vdso_start, vdso_size);
+	if (!gflux_vdso_data || !vdso_code)
+		panic("cannot allocate gFlux vDSO pages");
+	memcpy(vdso_code, gflux_vdso_start, vdso_size);
 	/* Before application tasks exist, validate the immutable shared image
 	 * through the same instruction backend used by executable mappings.
 	 */
-	if (flux_ops_rewrite_exec(vdso_code, vdso_size))
-		panic("invalid executable bytes in Flux vDSO");
+	if (gflux_ops_rewrite_exec(vdso_code, vdso_size))
+		panic("invalid executable bytes in gFlux vDSO");
 }
 
 static int __init vdso_init_pages(void)
@@ -81,7 +81,7 @@ static int __init vdso_init_pages(void)
 	struct page **pages = kcalloc(count + 1, sizeof(*pages), GFP_KERNEL);
 
 	if (!pages)
-		panic("cannot allocate Flux vDSO page list");
+		panic("cannot allocate gFlux vDSO page list");
 	for (i = 0; i < count; i++)
 		pages[i] = virt_to_page(vdso_code + i * PAGE_SIZE);
 	vdso_mapping.pages = pages;
@@ -110,9 +110,9 @@ int vdso_join_timens(struct task_struct *task, struct time_namespace *ns)
 }
 #endif
 
-int flux_map_vdso(struct mm_struct *mm)
+int gflux_map_vdso(struct mm_struct *mm)
 {
-	unsigned long base, vvar_size = FLUX_VVAR_PAGES * PAGE_SIZE;
+	unsigned long base, vvar_size = GFLUX_VVAR_PAGES * PAGE_SIZE;
 	struct vm_area_struct *vma;
 	int ret;
 
@@ -123,7 +123,7 @@ int flux_map_vdso(struct mm_struct *mm)
 	ret = (long)base;
 	if (IS_ERR_VALUE(base))
 		goto out;
-	ret = flux_host_dev_reserve_alias_range(base, vvar_size + vdso_size, false);
+	ret = gflux_host_dev_reserve_alias_range(base, vvar_size + vdso_size, false);
 	if (ret)
 		goto out;
 	vma = _install_special_mapping(mm, base, vvar_size,

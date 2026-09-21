@@ -1,5 +1,5 @@
-#ifndef _ASM_FLUX_PTRACE_H
-#define _ASM_FLUX_PTRACE_H
+#ifndef _ASM_GFLUX_PTRACE_H
+#define _ASM_GFLUX_PTRACE_H
 
 #ifdef CONFIG_X86_64
 #include <asm/x86/ptrace.h>

@@ -15,18 +15,18 @@
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
 
-#define FLUX_PROCFS_IOCTL_MAGIC 'f'
+#define GFLUX_PROCFS_IOCTL_MAGIC 'f'
 
-enum flux_procmap_query_flags {
-	FLUX_PROCMAP_QUERY_VMA_READABLE		= 0x01,
-	FLUX_PROCMAP_QUERY_VMA_WRITABLE		= 0x02,
-	FLUX_PROCMAP_QUERY_VMA_EXECUTABLE	= 0x04,
-	FLUX_PROCMAP_QUERY_VMA_SHARED		= 0x08,
-	FLUX_PROCMAP_QUERY_COVERING_OR_NEXT_VMA	= 0x10,
-	FLUX_PROCMAP_QUERY_FILE_BACKED_VMA	= 0x20,
+enum gflux_procmap_query_flags {
+	GFLUX_PROCMAP_QUERY_VMA_READABLE		= 0x01,
+	GFLUX_PROCMAP_QUERY_VMA_WRITABLE		= 0x02,
+	GFLUX_PROCMAP_QUERY_VMA_EXECUTABLE	= 0x04,
+	GFLUX_PROCMAP_QUERY_VMA_SHARED		= 0x08,
+	GFLUX_PROCMAP_QUERY_COVERING_OR_NEXT_VMA	= 0x10,
+	GFLUX_PROCMAP_QUERY_FILE_BACKED_VMA	= 0x20,
 };
 
-struct flux_procmap_query {
+struct gflux_procmap_query {
 	u64 size;
 	u64 query_flags;
 	u64 query_addr;
@@ -44,34 +44,34 @@ struct flux_procmap_query {
 	u64 build_id_addr;
 };
 
-#define FLUX_PROCMAP_QUERY \
-	_IOWR(FLUX_PROCFS_IOCTL_MAGIC, 17, struct flux_procmap_query)
-#define FLUX_PROCMAP_QUERY_PERM_MASK \
-	(FLUX_PROCMAP_QUERY_VMA_READABLE | FLUX_PROCMAP_QUERY_VMA_WRITABLE | \
-	 FLUX_PROCMAP_QUERY_VMA_EXECUTABLE | FLUX_PROCMAP_QUERY_VMA_SHARED)
-#define FLUX_PROCMAP_QUERY_KNOWN_MASK \
-	(FLUX_PROCMAP_QUERY_PERM_MASK | \
-	 FLUX_PROCMAP_QUERY_COVERING_OR_NEXT_VMA | \
-	 FLUX_PROCMAP_QUERY_FILE_BACKED_VMA)
+#define GFLUX_PROCMAP_QUERY \
+	_IOWR(GFLUX_PROCFS_IOCTL_MAGIC, 17, struct gflux_procmap_query)
+#define GFLUX_PROCMAP_QUERY_PERM_MASK \
+	(GFLUX_PROCMAP_QUERY_VMA_READABLE | GFLUX_PROCMAP_QUERY_VMA_WRITABLE | \
+	 GFLUX_PROCMAP_QUERY_VMA_EXECUTABLE | GFLUX_PROCMAP_QUERY_VMA_SHARED)
+#define GFLUX_PROCMAP_QUERY_KNOWN_MASK \
+	(GFLUX_PROCMAP_QUERY_PERM_MASK | \
+	 GFLUX_PROCMAP_QUERY_COVERING_OR_NEXT_VMA | \
+	 GFLUX_PROCMAP_QUERY_FILE_BACKED_VMA)
 
 /*
  * These regions are allocated by the host runtime before Linux exec. They
- * have no pages in Flux's managed RAM: host execution inherits their backing
+ * have no pages in gFlux's managed RAM: host execution inherits their backing
  * directly, and Linux must not populate a replacement page on a fault.
  */
-static vm_fault_t flux_runtime_fault(const struct vm_special_mapping *sm,
+static vm_fault_t gflux_runtime_fault(const struct vm_special_mapping *sm,
 				    struct vm_area_struct *vma,
 				    struct vm_fault *vmf)
 {
 	return VM_FAULT_SIGBUS;
 }
 
-static const struct vm_special_mapping flux_runtime_mapping = {
-	.name = "[flux-runtime]",
-	.fault = flux_runtime_fault,
+static const struct vm_special_mapping gflux_runtime_mapping = {
+	.name = "[gflux-runtime]",
+	.fault = gflux_runtime_fault,
 };
 
-int flux_map_runtime(struct mm_struct *mm)
+int gflux_map_runtime(struct mm_struct *mm)
 {
 	struct vm_area_struct *vma;
 	unsigned long flags = VM_READ | VM_MAYREAD | VM_SHARED | VM_MAYSHARE |
@@ -80,14 +80,14 @@ int flux_map_runtime(struct mm_struct *mm)
 
 	if (mmap_write_lock_killable(mm))
 		return -EINTR;
-	vma = _install_special_mapping(mm, FLUX_RODATA_ADDR,
-		FLUX_RODATA_HEADER_SIZE, flags, &flux_runtime_mapping);
+	vma = _install_special_mapping(mm, GFLUX_RODATA_ADDR,
+		GFLUX_RODATA_HEADER_SIZE, flags, &gflux_runtime_mapping);
 	ret = PTR_ERR_OR_ZERO(vma);
 	if (ret)
 		goto out;
-	vma = _install_special_mapping(mm, FLUX_MPK_RETURN_ADDR,
-		FLUX_MPK_RETURN_AREA_SIZE, flags | VM_WRITE | VM_MAYWRITE,
-		&flux_runtime_mapping);
+	vma = _install_special_mapping(mm, GFLUX_MPK_RETURN_ADDR,
+		GFLUX_MPK_RETURN_AREA_SIZE, flags | VM_WRITE | VM_MAYWRITE,
+		&gflux_runtime_mapping);
 	ret = PTR_ERR_OR_ZERO(vma);
 out:
 	mmap_write_unlock(mm);
@@ -97,7 +97,7 @@ out:
 long arch_proc_maps_ioctl(struct mm_struct *mm, unsigned int cmd,
 			  unsigned long arg)
 {
-	struct flux_procmap_query q;
+	struct gflux_procmap_query q;
 	struct vma_iterator vmi;
 	struct vm_area_struct *vma = NULL;
 	struct inode *inode;
@@ -107,14 +107,14 @@ long arch_proc_maps_ioctl(struct mm_struct *mm, unsigned int cmd,
 	dev_t dev;
 	int ret;
 
-	if (cmd != FLUX_PROCMAP_QUERY)
+	if (cmd != GFLUX_PROCMAP_QUERY)
 		return -ENOTTY;
 
 	if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
 		return -EFAULT;
 	if (q.size < sizeof(q))
 		return -EINVAL;
-	if (q.query_flags & ~FLUX_PROCMAP_QUERY_KNOWN_MASK)
+	if (q.query_flags & ~GFLUX_PROCMAP_QUERY_KNOWN_MASK)
 		return -EINVAL;
 	if (q.build_id_size || q.build_id_addr)
 		return -EOPNOTSUPP;
@@ -128,33 +128,33 @@ long arch_proc_maps_ioctl(struct mm_struct *mm, unsigned int cmd,
 	for_each_vma(vmi, vma) {
 		if (q.query_addr < vma->vm_start &&
 		    !(q.query_flags &
-		      FLUX_PROCMAP_QUERY_COVERING_OR_NEXT_VMA)) {
+		      GFLUX_PROCMAP_QUERY_COVERING_OR_NEXT_VMA)) {
 			vma = NULL;
 			break;
 		}
 
-		if ((q.query_flags & FLUX_PROCMAP_QUERY_FILE_BACKED_VMA) &&
+		if ((q.query_flags & GFLUX_PROCMAP_QUERY_FILE_BACKED_VMA) &&
 		    !vma->vm_file)
 			goto next_vma;
 
 		vma_flags = 0;
 		if (vma->vm_flags & VM_READ)
-			vma_flags |= FLUX_PROCMAP_QUERY_VMA_READABLE;
+			vma_flags |= GFLUX_PROCMAP_QUERY_VMA_READABLE;
 		if (vma->vm_flags & VM_WRITE)
-			vma_flags |= FLUX_PROCMAP_QUERY_VMA_WRITABLE;
+			vma_flags |= GFLUX_PROCMAP_QUERY_VMA_WRITABLE;
 		if (vma->vm_flags & VM_EXEC)
-			vma_flags |= FLUX_PROCMAP_QUERY_VMA_EXECUTABLE;
+			vma_flags |= GFLUX_PROCMAP_QUERY_VMA_EXECUTABLE;
 		if (vma->vm_flags & VM_MAYSHARE)
-			vma_flags |= FLUX_PROCMAP_QUERY_VMA_SHARED;
+			vma_flags |= GFLUX_PROCMAP_QUERY_VMA_SHARED;
 
-		perm_filter = q.query_flags & FLUX_PROCMAP_QUERY_PERM_MASK;
+		perm_filter = q.query_flags & GFLUX_PROCMAP_QUERY_PERM_MASK;
 		if ((vma_flags & perm_filter) != perm_filter)
 			goto next_vma;
 		break;
 
 next_vma:
 		if (!(q.query_flags &
-		      FLUX_PROCMAP_QUERY_COVERING_OR_NEXT_VMA)) {
+		      GFLUX_PROCMAP_QUERY_COVERING_OR_NEXT_VMA)) {
 			vma = NULL;
 			break;
 		}

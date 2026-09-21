@@ -10,41 +10,41 @@
 #include <linux/uaccess.h>
 #include <asm/fault_stats.h>
 
-bool flux_fault_stats_enabled __read_mostly;
+bool gflux_fault_stats_enabled __read_mostly;
 
-struct flux_fault_counters {
-	atomic_long_t events[FLUX_FAULT_EVENT_COUNT];
+struct gflux_fault_counters {
+	atomic_long_t events[GFLUX_FAULT_EVENT_COUNT];
 };
-static DEFINE_PER_CPU_SHARED_ALIGNED(struct flux_fault_counters,
+static DEFINE_PER_CPU_SHARED_ALIGNED(struct gflux_fault_counters,
 				     fault_counters);
 
-static const char *const fault_names[FLUX_FAULT_EVENT_COUNT] = {
-	[FLUX_FAULT_HOST_USER_READ] = "host_user_read",
-	[FLUX_FAULT_HOST_USER_WRITE] = "host_user_write",
-	[FLUX_FAULT_HOST_USER_EXEC] = "host_user_exec",
-	[FLUX_FAULT_HOST_VMALLOC] = "host_vmalloc",
-	[FLUX_FAULT_HOST_OTHER_ADDRESS] = "host_other_address",
-	[FLUX_FAULT_HOST_NESTED] = "host_nested",
-	[FLUX_FAULT_ATOMIC_NO_STATE] = "atomic_no_state",
-	[FLUX_FAULT_ATOMIC_ACCESS_BLOCKED] = "atomic_access_blocked",
-	[FLUX_FAULT_ATOMIC_INSTALL_FAILED] = "atomic_install_failed",
-	[FLUX_FAULT_ATOMIC_STATE_CHANGED] = "atomic_state_changed",
-	[FLUX_FAULT_ATOMIC_REPAIRED] = "atomic_repaired",
-	[FLUX_FAULT_BLOCKING_REPAIRED] = "blocking_repaired",
-	[FLUX_FAULT_BLOCKING_FAILED] = "blocking_failed",
-	[FLUX_FAULT_MM_MISSING_READ] = "mm_missing_read",
-	[FLUX_FAULT_MM_MISSING_WRITE] = "mm_missing_write",
-	[FLUX_FAULT_MM_MISSING_EXEC] = "mm_missing_exec",
-	[FLUX_FAULT_MM_PRESENT_WRITE] = "mm_present_write",
-	[FLUX_FAULT_MM_PRESENT_OTHER] = "mm_present_other",
-	[FLUX_FAULT_RESOLVER_RETRY] = "resolver_retry",
-	[FLUX_FAULT_RESOLVER_ERROR] = "resolver_error",
-	[FLUX_FAULT_VMA_DENIED] = "vma_denied",
-	[FLUX_FAULT_VMA_MISSING] = "vma_missing",
-	[FLUX_FAULT_ATOMIC_GUARD] = "atomic_guard",
+static const char *const fault_names[GFLUX_FAULT_EVENT_COUNT] = {
+	[GFLUX_FAULT_HOST_USER_READ] = "host_user_read",
+	[GFLUX_FAULT_HOST_USER_WRITE] = "host_user_write",
+	[GFLUX_FAULT_HOST_USER_EXEC] = "host_user_exec",
+	[GFLUX_FAULT_HOST_VMALLOC] = "host_vmalloc",
+	[GFLUX_FAULT_HOST_OTHER_ADDRESS] = "host_other_address",
+	[GFLUX_FAULT_HOST_NESTED] = "host_nested",
+	[GFLUX_FAULT_ATOMIC_NO_STATE] = "atomic_no_state",
+	[GFLUX_FAULT_ATOMIC_ACCESS_BLOCKED] = "atomic_access_blocked",
+	[GFLUX_FAULT_ATOMIC_INSTALL_FAILED] = "atomic_install_failed",
+	[GFLUX_FAULT_ATOMIC_STATE_CHANGED] = "atomic_state_changed",
+	[GFLUX_FAULT_ATOMIC_REPAIRED] = "atomic_repaired",
+	[GFLUX_FAULT_BLOCKING_REPAIRED] = "blocking_repaired",
+	[GFLUX_FAULT_BLOCKING_FAILED] = "blocking_failed",
+	[GFLUX_FAULT_MM_MISSING_READ] = "mm_missing_read",
+	[GFLUX_FAULT_MM_MISSING_WRITE] = "mm_missing_write",
+	[GFLUX_FAULT_MM_MISSING_EXEC] = "mm_missing_exec",
+	[GFLUX_FAULT_MM_PRESENT_WRITE] = "mm_present_write",
+	[GFLUX_FAULT_MM_PRESENT_OTHER] = "mm_present_other",
+	[GFLUX_FAULT_RESOLVER_RETRY] = "resolver_retry",
+	[GFLUX_FAULT_RESOLVER_ERROR] = "resolver_error",
+	[GFLUX_FAULT_VMA_DENIED] = "vma_denied",
+	[GFLUX_FAULT_VMA_MISSING] = "vma_missing",
+	[GFLUX_FAULT_ATOMIC_GUARD] = "atomic_guard",
 };
 
-void __flux_fault_note(enum flux_fault_event event)
+void __gflux_fault_note(enum gflux_fault_event event)
 {
 	/*
 	 * Nested host signals can update the same CPU: plain increments lose data.
@@ -60,8 +60,8 @@ static int fault_stats_show(struct seq_file *m, void *unused)
 	unsigned int event, cpu;
 
 	seq_printf(m, "version 1\nenabled %u\n",
-		   READ_ONCE(flux_fault_stats_enabled));
-	for (event = 0; event < FLUX_FAULT_EVENT_COUNT; event++) {
+		   READ_ONCE(gflux_fault_stats_enabled));
+	for (event = 0; event < GFLUX_FAULT_EVENT_COUNT; event++) {
 		u64 total = 0;
 
 		for_each_possible_cpu(cpu)
@@ -92,7 +92,7 @@ static ssize_t fault_stats_write(struct file *file, const char __user *buf,
 	else
 		return -EINVAL;
 	/* Cumulative counters are never reset while signal handlers can use them. */
-	WRITE_ONCE(flux_fault_stats_enabled, value);
+	WRITE_ONCE(gflux_fault_stats_enabled, value);
 	return count;
 }
 
@@ -109,10 +109,10 @@ static const struct proc_ops fault_stats_ops = {
 	.proc_release = single_release,
 };
 
-static int __init flux_fault_stats_init(void)
+static int __init gflux_fault_stats_init(void)
 {
-	if (!proc_create("flux_fault_stats", 0600, NULL, &fault_stats_ops))
+	if (!proc_create("gflux_fault_stats", 0600, NULL, &fault_stats_ops))
 		return -ENOMEM;
 	return 0;
 }
-late_initcall(flux_fault_stats_init);
+late_initcall(gflux_fault_stats_init);

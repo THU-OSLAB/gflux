@@ -44,19 +44,19 @@ static int show_cpuinfo(struct seq_file *m, void *v)
 	unsigned int i;
 
 	/*
-	 * Expose one conventional record for every Flux virtual CPU.  Flux does
+	 * Expose one conventional record for every gFlux virtual CPU.  gFlux does
 	 * not model SMT or packages separately, so present the virtual CPUs as
 	 * distinct cores in one virtual package.
 	 */
 	seq_printf(m, "processor\t: %u\n", cpu);
-	seq_puts(m, "vendor_id\t: Flux\n");
-	seq_puts(m, "model name\t: Flux virtual CPU\n");
+	seq_puts(m, "vendor_id\t: gFlux\n");
+	seq_puts(m, "model name\t: gFlux virtual CPU\n");
 	seq_puts(m, "physical id\t: 0\n");
 	seq_printf(m, "siblings\t: %u\n", nr_cpu_ids);
 	seq_printf(m, "core id\t\t: %u\n", cpu);
 	seq_printf(m, "cpu cores\t: %u\n", nr_cpu_ids);
 
-	/* All Flux CPUs use the capabilities collected at process startup. */
+	/* All gFlux CPUs use the capabilities collected at process startup. */
 	seq_puts(m, "flags\t\t:");
 	for (i = 0; i < NCAPINTS * 32; i++)
 		if (boot_cpu_has(i) && x86_cap_flags[i])

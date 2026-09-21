@@ -12,7 +12,7 @@
  * The symbol is defined with DEFINE_PER_CPU_SHARED_ALIGNED in gflux_irq.c.
  * Use Linux's existing GS offset directly, without including percpu.h here:
  * generic percpu/preemption headers themselves depend on irqflags.h.
- * The boot path must initialize r3 GS before executing Linux code, as Flux
+ * The boot path must initialize r3 GS before executing Linux code, as gFlux
  * already requires for current/task and its other per-CPU variables.
  */
 static __always_inline struct gflux_notify_state *gflux_current_notify(void)

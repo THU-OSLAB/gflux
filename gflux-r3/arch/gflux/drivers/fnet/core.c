@@ -35,7 +35,7 @@ core_initcall(net_rx_mbuf_cache_init);
 static inline void net_rx_send_comp(unsigned long offset)
 {
 	struct fnet_cpu *cpu = fnet_get_cpu();
-	union flux_txcmdq_cmd cmd = { .txcmd = FLUX_TXCMD_NET_COMP };
+	union gflux_txcmdq_cmd cmd = { .txcmd = GFLUX_TXCMD_NET_COMP };
 
 	if (unlikely(!lrpc_send(&cpu->lrpc.txcmdq, cmd.lrpc_cmd, offset)))
 		BUG();
@@ -62,7 +62,7 @@ static void __net_rx_free_mbuf(struct mbuf *m)
 		kmem_cache_free(rx_mbuf_cache, m);
 }
 
-struct mbuf *net_rx_alloc_mbuf(unsigned long data, union flux_rxq_cmd cmd)
+struct mbuf *net_rx_alloc_mbuf(unsigned long data, union gflux_rxq_cmd cmd)
 {
 	struct mbuf *m = NULL;
 	void *src_buf;
@@ -107,7 +107,7 @@ static __always_inline const struct iphdr *net_rx_parse_ipv4(struct mbuf *m)
 		return NULL;
 
 	/* Did HW checksum verification pass? */
-	if (m->csum_type != FLUX_CHKSUM_TYPE_UNNECESSARY &&
+	if (m->csum_type != GFLUX_CHKSUM_TYPE_UNNECESSARY &&
 	    chksum_internet(iphdr, sizeof(*iphdr)))
 		return NULL;
 	if (unlikely(!ip_hdr_supported(iphdr)))
@@ -188,15 +188,15 @@ void net_rx_batch(struct mbuf **ms, unsigned int nr)
 	}
 }
 
-bool flux_fast_net_rx_recv(unsigned long payload, union flux_rxq_cmd cmd)
+bool gflux_fast_net_rx_recv(unsigned long payload, union gflux_rxq_cmd cmd)
 {
 	struct mbuf *m;
 	unsigned long offset;
 
-	if (!flux_rxq_payload_is_fast_net(payload))
+	if (!gflux_rxq_payload_is_fast_net(payload))
 		return false;
 
-	offset = flux_rxq_payload_to_rx_offset(payload);
+	offset = gflux_rxq_payload_to_rx_offset(payload);
 	m = net_rx_alloc_mbuf(offset, cmd);
 	if (unlikely(!m))
 		return false;
@@ -385,7 +385,7 @@ int net_tx_ip(struct mbuf *m, uint8_t proto, uint32_t daddr)
 	mbuf_mark_network_offset(m);
 
 	/* ask NIC to calculate IP checksum */
-	m->txflags |= FLUX_OLFLAG_IP_CHKSUM | FLUX_OLFLAG_IPV4;
+	m->txflags |= GFLUX_OLFLAG_IP_CHKSUM | GFLUX_OLFLAG_IPV4;
 
 	/* apply IP routing */
 	daddr = net_get_ip_route(daddr);

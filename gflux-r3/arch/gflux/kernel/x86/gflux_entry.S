@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* gFlux-only entry layered beside Flux kernel/x86/entry.S. */
+/* gFlux-only entry layered beside gFlux kernel/x86/entry.S. */
 
 .ifdef GFLUX_R0_TEST
 .section .user_text, "ax"
@@ -51,7 +51,7 @@
 
 /*
  * r0 enters with RSP at UIRRV. Reserve orig_ax and save GPRs in the exact
- * order used by Flux pt_regs, then dispatch without a normal return path.
+ * order used by gFlux pt_regs, then dispatch without a normal return path.
  */
 .global gflux_notification_entry
 .type gflux_notification_entry, @function

@@ -1,6 +1,6 @@
 /* wait queue operations */
-#ifndef _FLUX_IOK_NET_WAIT_H
-#define _FLUX_IOK_NET_WAIT_H
+#ifndef _GFLUX_IOK_NET_WAIT_H
+#define _GFLUX_IOK_NET_WAIT_H
 
 #include <linux/list.h>
 #include <linux/wait.h>
@@ -132,4 +132,4 @@ static inline void tcp_wait_queue_wait(tcp_wait_queue_head_t *wq_head,
 	spin_lock(lock);
 }
 
-#endif /* _FLUX_IOK_NET_WAIT_H */
+#endif /* _GFLUX_IOK_NET_WAIT_H */

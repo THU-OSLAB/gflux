@@ -37,8 +37,8 @@
 #include <linux/seq_file.h>
 #include <linux/compat.h>
 
-#ifdef CONFIG_FLUX_FAST_NET_EPOLL
-extern void flux_fast_net_poll(void);
+#ifdef CONFIG_GFLUX_FAST_NET_EPOLL
+extern void gflux_fast_net_poll(void);
 #endif
 #include <linux/rculist.h>
 #include <net/busy_poll.h>
@@ -2299,8 +2299,8 @@ static int do_epoll_wait(int epfd, struct epoll_event __user *events,
 	if (!access_ok(events, maxevents * sizeof(struct epoll_event)))
 		return -EFAULT;
 
-#ifdef CONFIG_FLUX_FAST_NET_EPOLL
-	flux_fast_net_poll();
+#ifdef CONFIG_GFLUX_FAST_NET_EPOLL
+	gflux_fast_net_poll();
 #endif
 
 	/* Get the "struct file *" for the eventpoll file */

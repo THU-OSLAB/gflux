@@ -28,7 +28,7 @@
 .set CONTROL_NOTIFY_LAST_VECTOR_OFFSET, 112
 .set GFLUX_REG_RBX_OFFSET,       40
 .set GFLUX_REG_UIRRV_OFFSET,     128
-.set FLUX_MPK_APP_PKRU,         0xffffffe3
+.set GFLUX_APP_PKRU,         0xffffffe3
 
 .global gflux_enter_user
 .type gflux_enter_user, @function
@@ -92,11 +92,11 @@ gflux_user_idle:
 .Lenter_app_mpk_domain:
     cmpq $0, CONTROL_MPK_ENABLED_OFFSET(%rbx)
     je .Lreport_app_mpk_ready
-    movl $FLUX_MPK_APP_PKRU, %eax
+    movl $GFLUX_APP_PKRU, %eax
     xorl %ecx, %ecx
     xorl %edx, %edx
     wrpkru
-    cmpl $FLUX_MPK_APP_PKRU, %eax
+    cmpl $GFLUX_APP_PKRU, %eax
     jne .Linvalid_app_pkru
 .Lreport_app_mpk_ready:
     int $MPK_APP_READY_VECTOR

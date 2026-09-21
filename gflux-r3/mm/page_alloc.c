@@ -52,7 +52,7 @@
 #include <linux/psi.h>
 #include <linux/khugepaged.h>
 #include <linux/delayacct.h>
-#include <linux/flux_elastic.h>
+#include <linux/gflux_elastic.h>
 #include <asm/div64.h>
 #include "internal.h"
 #include "shuffle.h"
@@ -1266,7 +1266,7 @@ static void __free_pages_ok(struct page *page, unsigned int order,
 
 	if (!free_pages_prepare(page, order, fpi_flags))
 		return;
-	if (flux_elastic_free(page, order))
+	if (gflux_elastic_free(page, order))
 		return;
 
 	/*
@@ -2407,7 +2407,7 @@ void free_unref_page(struct page *page, unsigned int order)
 
 	if (!free_unref_page_prepare(page, pfn, order))
 		return;
-	if (flux_elastic_free(page, order))
+	if (gflux_elastic_free(page, order))
 		return;
 
 	/*
@@ -2458,10 +2458,10 @@ void free_unref_page_list(struct list_head *list)
 			continue;
 		}
 
-		if (flux_elastic_contains(page)) {
+		if (gflux_elastic_contains(page)) {
 			/* Unlink before publishing: allocation can immediately reuse lru. */
 			list_del(&page->lru);
-			flux_elastic_free(page, 0);
+			gflux_elastic_free(page, 0);
 			continue;
 		}
 
@@ -3128,7 +3128,7 @@ retry:
 		}
 
 		/* Separate inventory: buddy watermarks do not count these pages. */
-		page = flux_elastic_alloc(zone, order, gfp_mask);
+		page = gflux_elastic_alloc(zone, order, gfp_mask);
 		if (page) {
 			prep_new_page(page, order, gfp_mask, alloc_flags);
 			return page;

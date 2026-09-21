@@ -52,7 +52,7 @@ at `~/flux-sosp26-ae/flux` (`/mnt/u/tiankaifu/flux-sosp26-ae/flux`). Its complet
 Linux tree is now imported in `gflux-r3`, with `arch/flux` copied directly to
 `arch/gflux`. `make build-r3` compiles the Linux object through `ARCH=gflux`;
 Linux guest boot still requires the remaining host-operation adapters and r0
-loader. See `gflux-r3/FLUX_BASELINE.md` and `gflux-r3/GFLUX.md` for provenance
+loader. See `gflux-r3/GFLUX_BASELINE.md` and `gflux-r3/GFLUX.md` for provenance
 and the actual port status.
 
 The boot-image toolchain needs QEMU, GRUB's BIOS modules, `xorriso`, and

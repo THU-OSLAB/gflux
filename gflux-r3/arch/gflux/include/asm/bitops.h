@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_BITOPS_H
-#define _ASM_FLUX_BITOPS_H
+#ifndef _ASM_GFLUX_BITOPS_H
+#define _ASM_GFLUX_BITOPS_H
 
 #ifndef _LINUX_BITOPS_H
 #error only <linux/bitops.h> can be included directly

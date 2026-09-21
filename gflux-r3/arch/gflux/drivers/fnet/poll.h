@@ -1,5 +1,5 @@
-#ifndef _FLUX_IOK_NET_POLL_H
-#define _FLUX_IOK_NET_POLL_H
+#ifndef _GFLUX_IOK_NET_POLL_H
+#define _GFLUX_IOK_NET_POLL_H
 
 typedef void (*poll_notif_fn_t)(unsigned long pdata, unsigned int event_mask);
 
@@ -22,4 +22,4 @@ static inline void poll_set(struct poll_head *src, unsigned int event_mask)
 }
 
 
-#endif /* _FLUX_IOK_NET_POLL_H */
+#endif /* _GFLUX_IOK_NET_POLL_H */

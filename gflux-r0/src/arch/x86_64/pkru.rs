@@ -1,6 +1,6 @@
 use core::arch::asm;
 
-use gflux_r0::mpk::{GFLUX_KERNEL_PKRU, valid_flux_pkru};
+use gflux_r0::mpk::{GFLUX_KERNEL_PKRU, valid_gflux_pkru};
 
 const CPUID_EXTENDED_FEATURES: u32 = 7;
 const CPUID_PKU: u32 = 1 << 3;
@@ -59,7 +59,7 @@ pub fn enter_r0_domain() -> Result<u32, ()> {
         return Ok(GFLUX_KERNEL_PKRU);
     }
     let interrupted = read();
-    if !valid_flux_pkru(interrupted) {
+    if !valid_gflux_pkru(interrupted) {
         return Err(());
     }
     unsafe { write(GFLUX_KERNEL_PKRU) };
@@ -67,7 +67,7 @@ pub fn enter_r0_domain() -> Result<u32, ()> {
 }
 
 pub fn restore_domain(pkru: u32) -> bool {
-    if !valid_flux_pkru(pkru) {
+    if !valid_gflux_pkru(pkru) {
         return false;
     }
     if supported() {

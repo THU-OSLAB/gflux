@@ -41,7 +41,7 @@ impl AbiHeader {
 }
 
 /// Software image of the four words created by x86 UINTR hardware. The layout
-/// matches Flux's `flux_uintr_handler`: UIRRV precedes the UIRET frame.
+/// matches Flux's `gflux_uintr_handler`: UIRRV precedes the UIRET frame.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SyntheticUintrFrame {

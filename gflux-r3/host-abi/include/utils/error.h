@@ -3,10 +3,10 @@
 
 #include <utils/base.h>
 
-/* Convert Flux-style negative errno values into readable diagnostics. */
-const char *flux_strerror(int err);
+/* Convert gFlux-style negative errno values into readable diagnostics. */
+const char *gflux_strerror(int err);
 
 /* Emit a prefixed error message through the common runtime logger. */
-void flux_perror(char *msg, int err);
+void gflux_perror(char *msg, int err);
 
 #endif /* _UTILS_ERROR_H */

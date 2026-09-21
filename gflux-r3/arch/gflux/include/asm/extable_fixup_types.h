@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_EXTABLE_FIXUP_TYPES_H
-#define _ASM_FLUX_EXTABLE_FIXUP_TYPES_H
+#ifndef _ASM_GFLUX_EXTABLE_FIXUP_TYPES_H
+#define _ASM_GFLUX_EXTABLE_FIXUP_TYPES_H
 
 /*
  * Our IMM is signed, as such it must live at the top end of the word. Also,
@@ -67,9 +67,9 @@
 #define EX_TYPE_ZEROPAD			20 /* longword load with zeropad on fault */
 
 /* CMP residual read: AX := 0, DX := fault address, CX := error | BIT(63). */
-#define EX_TYPE_FLUX_MPK_READ		21
+#define EX_TYPE_GFLUX_MPK_READ		21
 
 /* I/O transfer: R8 := fault address, R9 := error, R10 := trap | BIT(63). */
-#define EX_TYPE_FLUX_IOPORT		22
+#define EX_TYPE_GFLUX_IOPORT		22
 
-#endif /* _ASM_FLUX_EXTABLE_FIXUP_TYPES_H */
+#endif /* _ASM_GFLUX_EXTABLE_FIXUP_TYPES_H */

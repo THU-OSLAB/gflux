@@ -1,5 +1,5 @@
-#ifndef _FLUX_VMLINUX_LDS_H
-#define _FLUX_VMLINUX_LDS_H
+#ifndef _GFLUX_VMLINUX_LDS_H
+#define _GFLUX_VMLINUX_LDS_H
 
 /* we encode our own __ro_after_init section */
 #define RO_AFTER_INIT_DATA

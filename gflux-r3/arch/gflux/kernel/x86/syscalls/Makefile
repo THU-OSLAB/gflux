@@ -36,7 +36,7 @@ $(uapi)/unistd_64.h: abis := common
 $(uapi)/unistd_64.h: $(syscall64) $(syshdr) FORCE
 	$(call if_changed,syshdr)
 
-ifeq ($(CONFIG_FLUX_FAST_NET),y)
+ifeq ($(CONFIG_GFLUX_FAST_NET),y)
 fastnet_abis := common,fastnet
 else
 fastnet_abis := common

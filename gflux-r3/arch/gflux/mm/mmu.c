@@ -39,7 +39,7 @@ pgprot_t vm_get_page_prot(unsigned long flags)
 	pgprot_t prot = protection_map[flags &
 		(VM_READ | VM_WRITE | VM_EXEC | VM_SHARED)];
 
-	if (flux_xol_required(flags))
+	if (gflux_xol_required(flags))
 		prot = __pgprot(pgprot_val(prot) | _PAGE_XOL);
 	return prot;
 }
@@ -55,20 +55,20 @@ pgd_t *pgd_alloc(struct mm_struct *mm)
  * Application aliases project the owning Linux PTEs. Kernel vmalloc aliases
  * project init_mm into each host execution mm; the direct map is host-backed.
  */
-static pte_t *flux_walk_user_pte(struct mm_struct *mm, unsigned long addr);
+static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr);
 
 /*
- * TASK_SIZE includes Flux's kernel direct map and vmalloc window.  Neither is
+ * TASK_SIZE includes gFlux's kernel direct map and vmalloc window.  Neither is
  * SKAS user memory: the direct map is already present in every host mm with
  * pkey 0, while vmalloc aliases are handled explicitly through init_mm.
  */
-bool flux_user_alias_addr_valid(unsigned long addr)
+bool gflux_user_alias_addr_valid(unsigned long addr)
 {
 	return addr < TASK_SIZE && !virt_addr_valid((void *)addr) &&
 	       (addr < VMALLOC_START || addr >= VMALLOC_END);
 }
 
-static bool flux_user_alias_get_shared(struct mm_struct *mm,
+static bool gflux_user_alias_get_shared(struct mm_struct *mm,
 				       unsigned long addr, bool *shared)
 {
 	struct vm_area_struct *vma;
@@ -83,14 +83,14 @@ static bool flux_user_alias_get_shared(struct mm_struct *mm,
 	return true;
 }
 
-struct flux_user_alias_state {
+struct gflux_user_alias_state {
 	unsigned long addr;
 	unsigned long src;
 	unsigned int nr;
 	int prot;
 };
 
-static int flux_unalias_user_range(struct mm_struct *mm,
+static int gflux_unalias_user_range(struct mm_struct *mm,
 				   unsigned long addr, unsigned int nr)
 {
 	int proc_key;
@@ -100,20 +100,20 @@ static int flux_unalias_user_range(struct mm_struct *mm,
 
 	proc_key = mm ? READ_ONCE(mm->context.proc_key) : 0;
 	if (mm)
-		return flux_host_dev_unalias_pages(proc_key, addr, nr);
+		return gflux_host_dev_unalias_pages(proc_key, addr, nr);
 
 	return -EINVAL;
 }
 
-static bool flux_read_user_alias_state(struct mm_struct *mm,
+static bool gflux_read_user_alias_state(struct mm_struct *mm,
 				       unsigned long addr,
-				       struct flux_user_alias_state *state)
+				       struct gflux_user_alias_state *state)
 {
 	pte_t *ptep;
 	pte_t pte;
 
 	addr &= PAGE_MASK;
-	ptep = flux_walk_user_pte(mm, addr);
+	ptep = gflux_walk_user_pte(mm, addr);
 	if (!ptep)
 		return false;
 
@@ -138,24 +138,24 @@ static bool flux_read_user_alias_state(struct mm_struct *mm,
 }
 
 /*
- * The Flux PTE is the authority. After installing a host alias, re-read the
+ * The gFlux PTE is the authority. After installing a host alias, re-read the
  * PTE and correct the alias if another CPU changed the PFN or permission.
  */
-static int flux_revalidate_user_alias(struct mm_struct *mm,
+static int gflux_revalidate_user_alias(struct mm_struct *mm,
 				      unsigned long expected_addr,
 				      unsigned long expected_src,
 				      unsigned int expected_nr,
 				      int expected_prot, bool shared,
 				      bool nowait)
 {
-	struct flux_user_alias_state state;
+	struct gflux_user_alias_state state;
 	unsigned int attempt;
 	int ret;
 
 	for (attempt = 0; attempt < 8; attempt++) {
 		smp_rmb();
-		if (!flux_read_user_alias_state(mm, expected_addr, &state))
-			return flux_unalias_user_range(mm, expected_addr,
+		if (!gflux_read_user_alias_state(mm, expected_addr, &state))
+			return gflux_unalias_user_range(mm, expected_addr,
 						       expected_nr);
 
 		if (state.addr == expected_addr &&
@@ -164,7 +164,7 @@ static int flux_revalidate_user_alias(struct mm_struct *mm,
 		    state.prot == expected_prot)
 			return 0;
 
-		ret = flux_host_dev_alias_pages(state.addr, state.src, state.nr,
+		ret = gflux_host_dev_alias_pages(state.addr, state.src, state.nr,
 						state.prot, shared, nowait);
 		if (ret)
 			return ret;
@@ -175,10 +175,10 @@ static int flux_revalidate_user_alias(struct mm_struct *mm,
 		expected_prot = state.prot;
 	}
 
-	return flux_unalias_user_range(mm, expected_addr, expected_nr);
+	return gflux_unalias_user_range(mm, expected_addr, expected_nr);
 }
 
-static int flux_install_user_alias_stable(struct mm_struct *mm,
+static int gflux_install_user_alias_stable(struct mm_struct *mm,
 					  unsigned long addr,
 					  unsigned long src,
 					  unsigned int nr,
@@ -189,22 +189,22 @@ static int flux_install_user_alias_stable(struct mm_struct *mm,
 	unsigned int i;
 	int ret;
 
-	if (!flux_user_alias_get_shared(mm, addr, &shared))
+	if (!gflux_user_alias_get_shared(mm, addr, &shared))
 		return -EAGAIN;
 
 	if (repeat_source)
-		ret = flux_host_dev_alias_repeated_pages(addr, src, nr, prot, shared);
+		ret = gflux_host_dev_alias_repeated_pages(addr, src, nr, prot, shared);
 	else
-		ret = flux_host_dev_alias_pages(addr, src, nr, prot, shared, nowait);
+		ret = gflux_host_dev_alias_pages(addr, src, nr, prot, shared, nowait);
 	if (ret)
 		return ret;
 
 	if (huge)
-		return flux_revalidate_user_alias(mm, addr, src, nr, prot,
+		return gflux_revalidate_user_alias(mm, addr, src, nr, prot,
 						  shared, nowait);
 
 	for (i = 0; i < nr; i++) {
-		ret = flux_revalidate_user_alias(mm,
+		ret = gflux_revalidate_user_alias(mm,
 						 addr + (unsigned long)i * PAGE_SIZE,
 						 src + (repeat_source ? 0 :
 							(unsigned long)i * PAGE_SIZE),
@@ -216,13 +216,13 @@ static int flux_install_user_alias_stable(struct mm_struct *mm,
 	return 0;
 }
 
-static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
+static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 				      unsigned int nr, pte_t pte,
 				      pte_t *expected_ptep)
 {
 	int prot = PROT_READ;
 	/*
-	 * A Flux task switch does not consume a suspended Linux signal frame on
+	 * A gFlux task switch does not consume a suspended Linux signal frame on
 	 * this CPU worker pthread.  Keep every alias operation nonblocking until
 	 * that frame's libc restorer and rt_sigreturn have completed.
 	 */
@@ -234,7 +234,7 @@ static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 		prot |= PROT_WRITE;
 
 	/*
-	 * Kernel vmalloc/module window: alias each VA to the Flux PTE's buddy
+	 * Kernel vmalloc/module window: alias each VA to the gFlux PTE's buddy
 	 * page.  This keeps one backing page across host mms and lets a missing
 	 * alias be reconstructed lazily by the synchronous-fault handler. Check
 	 * this FIRST:
@@ -255,17 +255,17 @@ static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 		 * checked fault repair keeps its single-PTE validation contract.
 		 */
 		if (expected_ptep)
-			return flux_host_dev_alias_kernel_page_checked(
+			return gflux_host_dev_alias_kernel_page_checked(
 				va, src, prot, nowait,
 				(unsigned long)expected_ptep, pte_val(pte),
 				~(u64)0);
-		return flux_host_dev_alias_pages(va, src, nr, prot, false, nowait);
+		return gflux_host_dev_alias_pages(va, src, nr, prot, false, nowait);
 	}
 
 	/*
-	 * skas Flux USER memory: alias the user VA to the SAME host page that
-	 * backs the Flux buddy page (via its direct-map alias), so there is ONE
-	 * physical backing shared with the Flux kernel view. Keeps mm features
+	 * skas gFlux USER memory: alias the user VA to the SAME host page that
+	 * backs the gFlux buddy page (via its direct-map alias), so there is ONE
+	 * physical backing shared with the gFlux kernel view. Keeps mm features
 	 * (numa/ksm) and host access consistent; a separate anon page diverges.
 	 */
 	/*
@@ -273,21 +273,21 @@ static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 	 * ACTIVE host mm (current's). During fork, copy_pte_range() sets the
 	 * CHILD mm's ptes while current is the PARENT -> aliasing here would
 	 * corrupt the parent's host mm. The child is aliased lazily when it runs
-	 * and faults (flux_ensure_alias, which passes current->mm).
+	 * and faults (gflux_ensure_alias, which passes current->mm).
 	 */
-	if (mm && flux_user_alias_addr_valid(va) &&
+	if (mm && gflux_user_alias_addr_valid(va) &&
 	    mm == current->mm) {
 		if (!pte_read(pte))
-			return flux_unalias_user_range(mm, va, nr);
+			return gflux_unalias_user_range(mm, va, nr);
 
 		unsigned long src = (unsigned long)page_address(pte_page(pte));
 		bool huge = pte_huge(pte);
 
 		/*
-		 * The host PTE cannot update the Flux PTE's hardware dirty bit.
-		 * Keep a clean, writable Flux PTE read-only in the host so its
+		 * The host PTE cannot update the gFlux PTE's hardware dirty bit.
+		 * Keep a clean, writable gFlux PTE read-only in the host so its
 		 * first write faults through handle_mm_fault(), which marks the
-		 * Flux PTE dirty before restoring the writable alias.  In
+		 * gFlux PTE dirty before restoring the writable alias.  In
 		 * particular, MADV_FREE depends on this transition to distinguish
 		 * pages that userspace touched again from reclaimable lazy-free pages.
 		 */
@@ -309,12 +309,12 @@ static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 		if (src) {
 			/*
 			 * Let the kmod create any missing host reservation and install
-			 * the alias while holding flux_alias_pages_lock. A separate raw
+			 * the alias while holding gflux_alias_pages_lock. A separate raw
 			 * host mmap here would expose an ordinary pkey-0 PROT_NONE VMA
 			 * before the alias ioctl can acquire that lock, so a concurrent
 			 * app-range validator could reject the safe transition.
 			 */
-			return flux_install_user_alias_stable(mm, va, src, nr,
+			return gflux_install_user_alias_stable(mm, va, src, nr,
 							      prot, huge, nowait, false);
 		}
 		return -EFAULT;
@@ -323,10 +323,10 @@ static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 	return 0;
 }
 
-static int flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
+static int gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 				    unsigned int nr, pte_t pte)
 {
-	return __flux_mmap_pages_for_ptes(mm, va, nr, pte, NULL);
+	return __gflux_mmap_pages_for_ptes(mm, va, nr, pte, NULL);
 }
 
 void mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
@@ -336,7 +336,7 @@ void mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 	 * Setters cannot return alias errors. A missing projection faults and is
 	 * rebuilt from the Linux PTE; revocation never depends on a PTE marker.
 	 */
-	flux_mmap_pages_for_ptes(mm, va, nr, pte);
+	gflux_mmap_pages_for_ptes(mm, va, nr, pte);
 }
 
 /*
@@ -345,7 +345,7 @@ void mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
  * page, publish its own PTE, then submit a bounded linear source run.
  * No mapping is deferred past the existing vmap completion point.
  */
-int flux_vmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end,
+int gflux_vmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end,
 		       pgprot_t prot, struct page **pages, int *index)
 {
 	while (addr < end) {
@@ -384,13 +384,13 @@ int flux_vmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end,
 /*
  * Ensure the host alias exists for a faulting user address. handle_mm_fault
  * only calls mmap_pages_for_ptes() via set_ptes() when it installs a NEW pte.
- * A fork child inherits the host alias snapshot taken before Flux dup_mmap(),
+ * A fork child inherits the host alias snapshot taken before gFlux dup_mmap(),
  * but an alias installed in the parent after that snapshot can still be absent
- * while the child's Flux PTE is already PRESENT.  In that case a read fault
- * resolves in handle_mm_fault without touching set_ptes.  Walk the Flux PTE
+ * while the child's gFlux PTE is already PRESENT.  In that case a read fault
+ * resolves in handle_mm_fault without touching set_ptes.  Walk the gFlux PTE
  * here and install the missing alias explicitly.
  */
-static pte_t *flux_walk_user_pte(struct mm_struct *mm, unsigned long addr)
+static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr)
 {
 	pgd_t *pgd;
 	p4d_t *p4d;
@@ -416,27 +416,27 @@ static pte_t *flux_walk_user_pte(struct mm_struct *mm, unsigned long addr)
 }
 
 /* Is the application pte for addr already present (before handle_mm_fault)? */
-bool flux_user_pte_present(struct mm_struct *mm, unsigned long addr)
+bool gflux_user_pte_present(struct mm_struct *mm, unsigned long addr)
 {
 	pte_t *ptep;
 
 	if (!(mm &&
-	      flux_user_alias_addr_valid(addr)))
+	      gflux_user_alias_addr_valid(addr)))
 		return false;
-	ptep = flux_walk_user_pte(mm, addr & PAGE_MASK);
+	ptep = gflux_walk_user_pte(mm, addr & PAGE_MASK);
 	return ptep && pte_present(*ptep);
 }
 
-bool flux_user_pte_uffd_wp(struct mm_struct *mm, unsigned long addr)
+bool gflux_user_pte_uffd_wp(struct mm_struct *mm, unsigned long addr)
 {
 #ifdef CONFIG_HAVE_ARCH_USERFAULTFD_WP
 	pte_t *ptep;
 	pte_t pte;
 
 	if (!(mm &&
-	      flux_user_alias_addr_valid(addr)))
+	      gflux_user_alias_addr_valid(addr)))
 		return false;
-	ptep = flux_walk_user_pte(mm, addr & PAGE_MASK);
+	ptep = gflux_walk_user_pte(mm, addr & PAGE_MASK);
 	if (!ptep)
 		return false;
 	pte = READ_ONCE(*ptep);
@@ -451,64 +451,64 @@ bool flux_user_pte_uffd_wp(struct mm_struct *mm, unsigned long addr)
  * Revalidate source and permissions after installation before retrying the
  * faulting instruction.
  */
-static bool flux_alias_repair_result(bool nowait, enum flux_fault_event event)
+static bool gflux_alias_repair_result(bool nowait, enum gflux_fault_event event)
 {
-	bool repaired = event == FLUX_FAULT_ATOMIC_REPAIRED;
+	bool repaired = event == GFLUX_FAULT_ATOMIC_REPAIRED;
 
-	flux_fault_note(nowait ? event : repaired ?
-			FLUX_FAULT_BLOCKING_REPAIRED : FLUX_FAULT_BLOCKING_FAILED);
+	gflux_fault_note(nowait ? event : repaired ?
+			GFLUX_FAULT_BLOCKING_REPAIRED : GFLUX_FAULT_BLOCKING_FAILED);
 	return repaired;
 }
 
-static bool flux_repair_present_user_alias(struct mm_struct *mm,
+static bool gflux_repair_present_user_alias(struct mm_struct *mm,
 					   unsigned long addr, bool nowait,
 					   unsigned long fault_err)
 {
-	struct flux_user_alias_state before, after;
+	struct gflux_user_alias_state before, after;
 	int ret;
 
 	if (!mm || mm != current->mm ||
-	    !flux_user_alias_addr_valid(addr) ||
-	    !flux_read_user_alias_state(mm, addr, &before))
-		return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_NO_STATE);
+	    !gflux_user_alias_addr_valid(addr) ||
+	    !gflux_read_user_alias_state(mm, addr, &before))
+		return gflux_alias_repair_result(nowait, GFLUX_FAULT_ATOMIC_NO_STATE);
 	if (((fault_err & 0x2) && !(before.prot & PROT_WRITE)) ||
 	    ((fault_err & 0x10) && !(before.prot & PROT_EXEC)))
-		return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_ACCESS_BLOCKED);
-	ret = flux_install_user_alias_stable(mm, before.addr, before.src,
+		return gflux_alias_repair_result(nowait, GFLUX_FAULT_ATOMIC_ACCESS_BLOCKED);
+	ret = gflux_install_user_alias_stable(mm, before.addr, before.src,
 					    before.nr, before.prot, before.nr > 1,
 					    nowait, false);
 	if (ret)
-		return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_INSTALL_FAILED);
-	if (!flux_read_user_alias_state(mm, addr, &after) ||
+		return gflux_alias_repair_result(nowait, GFLUX_FAULT_ATOMIC_INSTALL_FAILED);
+	if (!gflux_read_user_alias_state(mm, addr, &after) ||
 	    before.addr != after.addr || before.src != after.src ||
 	    before.nr != after.nr || before.prot != after.prot)
-		return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_STATE_CHANGED);
-	return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_REPAIRED);
+		return gflux_alias_repair_result(nowait, GFLUX_FAULT_ATOMIC_STATE_CHANGED);
+	return gflux_alias_repair_result(nowait, GFLUX_FAULT_ATOMIC_REPAIRED);
 }
 
-bool flux_repair_present_user_alias_atomic(struct mm_struct *mm,
+bool gflux_repair_present_user_alias_atomic(struct mm_struct *mm,
 					   unsigned long addr, unsigned long err)
 {
-	return flux_repair_present_user_alias(mm, addr, true, err);
+	return gflux_repair_present_user_alias(mm, addr, true, err);
 }
 
-bool flux_repair_present_user_alias_blocking(struct mm_struct *mm,
+bool gflux_repair_present_user_alias_blocking(struct mm_struct *mm,
 					     unsigned long addr)
 {
-	return flux_repair_present_user_alias(mm, addr, false, 0);
+	return gflux_repair_present_user_alias(mm, addr, false, 0);
 }
 
-void flux_ensure_alias(struct mm_struct *mm, unsigned long addr)
+void gflux_ensure_alias(struct mm_struct *mm, unsigned long addr)
 {
 	pte_t *ptep;
 
 	if (!(mm &&
-	      flux_user_alias_addr_valid(addr)))
+	      gflux_user_alias_addr_valid(addr)))
 		return;
 	addr &= PAGE_MASK;
-	ptep = flux_walk_user_pte(mm, addr);
+	ptep = gflux_walk_user_pte(mm, addr);
 	if (ptep && pte_present(*ptep))
-		flux_mmap_pages_for_ptes(mm, addr, 1, *ptep);
+		gflux_mmap_pages_for_ptes(mm, addr, 1, *ptep);
 }
 
 /*
@@ -516,9 +516,9 @@ void flux_ensure_alias(struct mm_struct *mm, unsigned long addr)
  * host address spaces inherit boot-time kernel mappings, but a vmalloc made
  * later by a user task (for example a BPF program) initially exists only in
  * that task's host mm.  Kernel workers can subsequently run in proc0, so a
- * synchronous host fault must install the same Flux-PTE-backed page there.
+ * synchronous host fault must install the same gFlux-PTE-backed page there.
  */
-int flux_ensure_kernel_vmalloc_alias(unsigned long addr, bool write)
+int gflux_ensure_kernel_vmalloc_alias(unsigned long addr, bool write)
 {
 	pte_t *ptep;
 	pte_t pte;
@@ -526,31 +526,31 @@ int flux_ensure_kernel_vmalloc_alias(unsigned long addr, bool write)
 	if (addr < VMALLOC_START || addr >= VMALLOC_END)
 		return -EINVAL;
 	addr &= PAGE_MASK;
-	ptep = flux_walk_user_pte(&init_mm, addr);
+	ptep = gflux_walk_user_pte(&init_mm, addr);
 	if (!ptep)
 		return -ENOENT;
 	pte = READ_ONCE(*ptep);
 	if (!pte_present(pte))
 		return -ENOENT;
-	/* Do not turn a genuine Flux read-only mapping into a writable alias. */
+	/* Do not turn a genuine gFlux read-only mapping into a writable alias. */
 	if (write && !(pte_flags(pte) & _PAGE_RW))
 		return -EACCES;
 
-	return __flux_mmap_pages_for_ptes(&init_mm, addr, 1, pte, ptep);
+	return __gflux_mmap_pages_for_ptes(&init_mm, addr, 1, pte, ptep);
 }
 
 void munmap_page_for_pte(unsigned long addr, pte_t *ptep)
 {
 	if (addr >= VMALLOC_START && addr < VMALLOC_END)
-		BUG_ON(flux_host_dev_unalias_kernel_pages(addr & PAGE_MASK, 1));
+		BUG_ON(gflux_host_dev_unalias_kernel_pages(addr & PAGE_MASK, 1));
 }
 
 /*
- * Retire bounded Flux-PTE groups before revoking every host-mm projection.
+ * Retire bounded gFlux-PTE groups before revoking every host-mm projection.
  * vmalloc retains backing pages until this call returns. The host operation
  * completes its TLB invalidation before releasing the corresponding pins.
  */
-void flux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end)
+void gflux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end)
 {
 	while (addr < end) {
 		unsigned int nr = min_t(unsigned long, 32,
@@ -560,7 +560,7 @@ void flux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end)
 
 		for (i = 0; i < nr; i++) {
 			unsigned long va = addr + (unsigned long)i * PAGE_SIZE;
-			pte_t old = flux_pte_clear_raw(ptep + i);
+			pte_t old = gflux_pte_clear_raw(ptep + i);
 
 			WARN_ON(!pte_none(old) && !pte_present(old));
 			if (pte_present(old) &&
@@ -571,7 +571,7 @@ void flux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end)
 			}
 		}
 		if (last)
-			BUG_ON(flux_host_dev_unalias_kernel_pages(first,
+			BUG_ON(gflux_host_dev_unalias_kernel_pages(first,
 						(last - first) >> PAGE_SHIFT));
 		ptep += nr;
 		addr += (unsigned long)nr << PAGE_SHIFT;
@@ -590,7 +590,7 @@ void flush_tlb_all(void)
 void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 		     unsigned long end)
 {
-	flux_flush_tlb_gather(vma->vm_mm, start & PAGE_MASK, PAGE_ALIGN(end));
+	gflux_flush_tlb_gather(vma->vm_mm, start & PAGE_MASK, PAGE_ALIGN(end));
 }
 
 void flush_tlb_mm(struct mm_struct *mm)
@@ -606,10 +606,10 @@ void flush_tlb_mm(struct mm_struct *mm)
 	 */
 	if (!atomic_read(&mm->mm_users))
 		return;
-#ifdef CONFIG_FLUX_HOST_FAULT_REPAIR
+#ifdef CONFIG_GFLUX_HOST_FAULT_REPAIR
 	/* A full flush must fence host walkers even after the last VMA vanished. */
 	if (mm->context.proc_key > 0) {
-		int ret = flux_host_dev_flush_user_mm(mm->context.proc_key);
+		int ret = gflux_host_dev_flush_user_mm(mm->context.proc_key);
 
 		if (!ret)
 			return;
@@ -618,7 +618,7 @@ void flush_tlb_mm(struct mm_struct *mm)
 	}
 #endif
 	for_each_vma(vmi, vma)
-		flux_flush_tlb_gather(mm, vma->vm_start, vma->vm_end);
+		gflux_flush_tlb_gather(mm, vma->vm_start, vma->vm_end);
 }
 
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
@@ -639,7 +639,7 @@ void __flush_tlb_one(unsigned long addr)
 {
 }
 
-void flux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,
+void gflux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,
 			   unsigned long end)
 {
 	if (!mm || mm->context.proc_key <= 0 || start >= end)
@@ -652,7 +652,7 @@ void flux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,
 
 		if (!pages)
 			break;
-		ret = flux_host_dev_unalias_pages(mm->context.proc_key, start, pages);
+		ret = gflux_host_dev_unalias_pages(mm->context.proc_key, start, pages);
 		/* A failed revoke cannot acknowledge reuse of the physical pages. */
 		if (WARN_ON_ONCE(ret))
 			BUG();

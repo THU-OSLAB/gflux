@@ -96,9 +96,9 @@ struct thread_struct {
 	int fault_signal;
 	int fault_code;
 	unsigned int iopl_emul;
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	unsigned int mpk_uaccess_depth;
-	struct flux_xol_state *xol;
+	struct gflux_xol_state *xol;
 	struct io_bitmap *io_bitmap;
 #endif
 };
@@ -108,8 +108,8 @@ struct thread_struct {
 
 int get_tsc_mode(unsigned long adr);
 int set_tsc_mode(unsigned int val);
-bool flux_tsc_enter_kernel_mode(void);
-void flux_tsc_restore_user_mode(bool restore);
+bool gflux_tsc_enter_kernel_mode(void);
+void gflux_tsc_restore_user_mode(bool restore);
 
 extern unsigned long __end_init_task[];
 

@@ -1,6 +1,6 @@
 /* tcp.h - local header for TCP support */
-#ifndef _FLUX_IOK_NET_TCP_H
-#define _FLUX_IOK_NET_TCP_H
+#ifndef _GFLUX_IOK_NET_TCP_H
+#define _GFLUX_IOK_NET_TCP_H
 
 #include <linux/wait.h>
 #include <linux/list.h>
@@ -236,4 +236,4 @@ static inline bool tcp_is_snd_full(tcp_conn_t *c)
 	return wraps_lte(c->pcb.snd_una + c->pcb.snd_wnd, c->pcb.snd_nxt);
 }
 
-#endif /* _FLUX_IOK_NET_TCP_H */
+#endif /* _GFLUX_IOK_NET_TCP_H */

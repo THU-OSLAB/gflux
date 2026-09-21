@@ -6,7 +6,7 @@
 #include <uapi/asm/spdk.h>
 
 struct spdk_blkdev {
-	struct flux_spdk_ns_entry ns_entry;
+	struct gflux_spdk_ns_entry ns_entry;
 	int dev_id;
 	struct blk_mq_tag_set tag_set;
 	struct gendisk *spdk_disk;

@@ -18,7 +18,7 @@ EXPORT_PER_CPU_SYMBOL(this_cpu_off);
 
 /*
  * Under CONFIG_NUMA the NUMA-aware allocator in arch/gflux/mm/numa.c owns
- * __per_cpu_offset and setup_per_cpu_areas (it does the flux percpu
+ * __per_cpu_offset and setup_per_cpu_areas (it does the gflux percpu
  * finalization too), so compile these out here to avoid duplicate symbols.
  */
 #ifndef CONFIG_NUMA
@@ -51,7 +51,7 @@ void __init setup_per_cpu_areas(void)
 		per_cpu(tls_pcpu.cpu_number, cpu) = cpu;
 
 		if (!cpu) {
-			per_cpu(tls_pcpu.host_tid, cpu) = flux_ops_gettid_raw();
+			per_cpu(tls_pcpu.host_tid, cpu) = gflux_ops_gettid_raw();
 			wrgsbase(per_cpu_offset(cpu));
 		}
 	}

@@ -10,9 +10,9 @@
 #include <uapi/asm/mpk.h>
 #include <uapi/asm/unistd_64.h>
 
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 
-.macro FLUX_MPK_ENTER_SYSCALL
+.macro GFLUX_MPK_ENTER_SYSCALL
 	/*
 	 * A rewritten syscall reaches this entry through call *%rax.  Do not
 	 * push WRPKRU operands on the application stack: the call already uses
@@ -28,23 +28,23 @@
 	shlq $32, %rcx
 	xorl %edx, %edx
 	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_KERNEL_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
+	cmpl $GFLUX_MPK_KERNEL_PKRU, %eax
+	jne .Lgflux_mpk_bad_pkru
 	shrq $32, %rax
 	movq %rcx, %rdx
 	orq %rax, %rdx
 	movq %r11, %rax
 .endm
 
-.macro FLUX_MPK_ENTER_SYSCALL_FAST
+.macro GFLUX_MPK_ENTER_SYSCALL_FAST
 	movq %rcx, %r10
 	movq %rdx, %r11
 	xorl %eax, %eax
 	xorl %ecx, %ecx
 	xorl %edx, %edx
 	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_KERNEL_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
+	cmpl $GFLUX_MPK_KERNEL_PKRU, %eax
+	jne .Lgflux_mpk_bad_pkru
 	movq %r10, %rcx
 	movq %r11, %rdx
 .endm
@@ -57,7 +57,7 @@
  * below it.  This neither overwrites the hardware frame nor assumes that the
  * page below it is mapped.
  */
-.macro FLUX_MPK_ENTER_UINTR_SCRATCH
+.macro GFLUX_MPK_ENTER_UINTR_SCRATCH
 	movq %rsi, 0x20(%rsp)
 	movq %rax, 0x28(%rsp)
 	movq %rcx, 0x30(%rsp)
@@ -69,36 +69,36 @@
 	xorl %edx, %edx
 	.byte 0x0f, 0x01, 0xef /* wrpkru */
 	testl %eax, %eax
-	jne .Lflux_mpk_bad_pkru
+	jne .Lgflux_mpk_bad_pkru
 	movq 0x38(%rsp), %rdx
 	movq 0x30(%rsp), %rcx
 	movq 0x28(%rsp), %rax
 .endm
 
-.macro FLUX_MPK_EXIT_USER
+.macro GFLUX_MPK_EXIT_USER
 	/* Preserve the value at (%rsp); scratch space is below it. */
 	pushq %rax
 	pushq %rcx
 	pushq %rdx
-	movl $FLUX_MPK_APP_PKRU, %eax
+	movl $GFLUX_MPK_APP_PKRU, %eax
 	xorl %ecx, %ecx
 	xorl %edx, %edx
 	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_APP_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
+	cmpl $GFLUX_MPK_APP_PKRU, %eax
+	jne .Lgflux_mpk_bad_pkru
 	popq %rdx
 	popq %rcx
 	popq %rax
 .endm
 
-.macro FLUX_MPK_EXIT_USER_FAST
+.macro GFLUX_MPK_EXIT_USER_FAST
 	movq %rax, %r10
-	movl $FLUX_MPK_APP_PKRU, %eax
+	movl $GFLUX_MPK_APP_PKRU, %eax
 	xorl %ecx, %ecx
 	xorl %edx, %edx
 	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_APP_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
+	cmpl $GFLUX_MPK_APP_PKRU, %eax
+	jne .Lgflux_mpk_bad_pkru
 	movq %r10, %rax
 .endm
 
@@ -107,18 +107,18 @@
  * may be clobbered on return.  Preserve RAX and RDX without using the
  * application red zone while WRPKRU requires EAX, ECX and EDX as operands.
  */
-.macro FLUX_MPK_EXIT_REWRITTEN_SYSCALL
+.macro GFLUX_MPK_EXIT_REWRITTEN_SYSCALL
 	movq %rax, %r11
 	movq %rdx, %rcx
-	movl $FLUX_MPK_APP_PKRU, %eax
+	movl $GFLUX_MPK_APP_PKRU, %eax
 	shlq $32, %rdx
 	orq %rdx, %rax
 	shrq $32, %rcx
 	shlq $32, %rcx
 	xorl %edx, %edx
 	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_APP_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
+	cmpl $GFLUX_MPK_APP_PKRU, %eax
+	jne .Lgflux_mpk_bad_pkru
 	shrq $32, %rax
 	movq %rcx, %rdx
 	orq %rax, %rdx
@@ -138,11 +138,11 @@
  * Slot layout: saved rdx, saved rcx, saved rax, final rip, final flags,
  * final rsp.
  */
-.macro FLUX_MPK_UIRET_TO_USER regs tmp val
+.macro GFLUX_MPK_UIRET_TO_USER regs tmp val
 
 	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \tmp
 	shlq $6, \tmp
-	addq $FLUX_MPK_RETURN_ADDR, \tmp
+	addq $GFLUX_MPK_RETURN_ADDR, \tmp
 
 	movq REG_rdx(\regs), \val
 	movq \val, 0x00(\tmp)
@@ -163,15 +163,15 @@
 	/* Recompute the slot after restoring the user's general registers. */
 	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), %rax
 	shlq $6, %rax
-	addq $FLUX_MPK_RETURN_ADDR, %rax
+	addq $GFLUX_MPK_RETURN_ADDR, %rax
 	movq %rax, %rsp
 
-	movl $FLUX_MPK_APP_PKRU, %eax
+	movl $GFLUX_MPK_APP_PKRU, %eax
 	xorl %ecx, %ecx
 	xorl %edx, %edx
 	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_APP_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
+	cmpl $GFLUX_MPK_APP_PKRU, %eax
+	jne .Lgflux_mpk_bad_pkru
 	popq %rdx
 	popq %rcx
 	popq %rax
@@ -179,7 +179,7 @@
 .endm
 
 .pushsection .text, "ax"
-.Lflux_mpk_bad_pkru:
+.Lgflux_mpk_bad_pkru:
 	ud2
 .popsection
 #endif
@@ -199,52 +199,52 @@
  * Slot layout: saved rdx, saved rcx, saved rax, final flags, final rsp,
  * final rip.
  */
-.macro FLUX_RET_TO_USER_SLOT regs slot
+.macro GFLUX_RET_TO_USER_SLOT regs slot
 	movq \regs, %rsp
 	POP_ALL
-	movq $FLUX_SYSCALL_FLAGS_ADDR + (\slot * FLUX_SYSCALL_FLAGS_STACK_SIZE), %rsp
-#ifdef CONFIG_FLUX_MPK
-	movl $FLUX_MPK_APP_PKRU, %eax
+	movq $GFLUX_SYSCALL_FLAGS_ADDR + (\slot * GFLUX_SYSCALL_FLAGS_STACK_SIZE), %rsp
+#ifdef CONFIG_GFLUX_MPK
+	movl $GFLUX_MPK_APP_PKRU, %eax
 	xorl %ecx, %ecx
 	xorl %edx, %edx
 	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_APP_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
+	cmpl $GFLUX_MPK_APP_PKRU, %eax
+	jne .Lgflux_mpk_bad_pkru
 #endif
-	movq FLUX_SYSCALL_RETURN_ADDR + (\slot * FLUX_MPK_RETURN_SLOT_SIZE) + 0x00, %rdx
-	movq FLUX_SYSCALL_RETURN_ADDR + (\slot * FLUX_MPK_RETURN_SLOT_SIZE) + 0x08, %rcx
-	movq FLUX_SYSCALL_RETURN_ADDR + (\slot * FLUX_MPK_RETURN_SLOT_SIZE) + 0x10, %rax
+	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_MPK_RETURN_SLOT_SIZE) + 0x00, %rdx
+	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_MPK_RETURN_SLOT_SIZE) + 0x08, %rcx
+	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_MPK_RETURN_SLOT_SIZE) + 0x10, %rax
 	popfq
-	movq FLUX_SYSCALL_RETURN_ADDR + (\slot * FLUX_MPK_RETURN_SLOT_SIZE) + 0x20, %rsp
-	jmp *FLUX_SYSCALL_RETURN_ADDR + (\slot * FLUX_MPK_RETURN_SLOT_SIZE) + 0x28
+	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_MPK_RETURN_SLOT_SIZE) + 0x20, %rsp
+	jmp *GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_MPK_RETURN_SLOT_SIZE) + 0x28
 .endm
 
-#define FLUX_RET_TO_USER_CODE_SLOT_SIZE 128
-#define FLUX_RET_TO_USER_CODE_SLOT_SHIFT 7
+#define GFLUX_RET_TO_USER_CODE_SLOT_SIZE 128
+#define GFLUX_RET_TO_USER_CODE_SLOT_SHIFT 7
 
-.macro FLUX_RET_TO_USER regs tmp val
+.macro GFLUX_RET_TO_USER regs tmp val
 
 	/*
 	 * The fixed runtime area is populated at startup. Prepare both pages
 	 * before publishing register slots; if resolving a mapping fault moves
 	 * the task, prepare the destination CPU's pages before continuing.
 	 */
-.Lflux_prepare_return_flags\@:
+.Lgflux_prepare_return_flags\@:
 	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \tmp
-	shlq $FLUX_SYSCALL_FLAGS_STACK_SHIFT, \tmp
-	addq $FLUX_SYSCALL_FLAGS_ADDR, \tmp
+	shlq $GFLUX_SYSCALL_FLAGS_STACK_SHIFT, \tmp
+	addq $GFLUX_SYSCALL_FLAGS_ADDR, \tmp
 	movq REG_flags(\regs), \val
-	movq \val, -(FLUX_UINTR_STACK_ADJUST + FLUX_UINTR_FRAME_BYTES)(\tmp)
+	movq \val, -(GFLUX_UINTR_STACK_ADJUST + GFLUX_UINTR_FRAME_BYTES)(\tmp)
 	movq \val, 0x00(\tmp)
 	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \val
-	shlq $FLUX_SYSCALL_FLAGS_STACK_SHIFT, \val
-	addq $FLUX_SYSCALL_FLAGS_ADDR, \val
+	shlq $GFLUX_SYSCALL_FLAGS_STACK_SHIFT, \val
+	addq $GFLUX_SYSCALL_FLAGS_ADDR, \val
 	cmpq \val, \tmp
-	jne .Lflux_prepare_return_flags\@
+	jne .Lgflux_prepare_return_flags\@
 
 	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \tmp
 	shlq $6, \tmp
-	addq $FLUX_SYSCALL_RETURN_ADDR, \tmp
+	addq $GFLUX_SYSCALL_RETURN_ADDR, \tmp
 
 	movq REG_rdx(\regs), \val
 	movq \val, 0x00(\tmp)
@@ -260,24 +260,24 @@
 	movq \val, 0x28(\tmp)
 
 	movl %gs:tls_pcpu+PCPU_cpu_number(%rip), %eax
-	cmpl $CONFIG_FLUX_MAX_CPUS, %eax
-	jae .Lflux_ret_bad_cpu\@
-	shlq $FLUX_RET_TO_USER_CODE_SLOT_SHIFT, %rax
-	leaq .Lflux_ret_slots\@(%rip), \val
+	cmpl $CONFIG_GFLUX_MAX_CPUS, %eax
+	jae .Lgflux_ret_bad_cpu\@
+	shlq $GFLUX_RET_TO_USER_CODE_SLOT_SHIFT, %rax
+	leaq .Lgflux_ret_slots\@(%rip), \val
 	addq \val, %rax
 	jmp *%rax
 
-.Lflux_ret_bad_cpu\@:
+.Lgflux_ret_bad_cpu\@:
 	ud2
 
-	.balign FLUX_RET_TO_USER_CODE_SLOT_SIZE, 0xcc
-.Lflux_ret_slots\@:
-	.set .Lflux_ret_slot_index\@, 0
-	.rept CONFIG_FLUX_MAX_CPUS
-		.set .Lflux_ret_slot_start\@, .
-		FLUX_RET_TO_USER_SLOT \regs .Lflux_ret_slot_index\@
-		.org .Lflux_ret_slot_start\@ + FLUX_RET_TO_USER_CODE_SLOT_SIZE, 0xcc
-		.set .Lflux_ret_slot_index\@, .Lflux_ret_slot_index\@ + 1
+	.balign GFLUX_RET_TO_USER_CODE_SLOT_SIZE, 0xcc
+.Lgflux_ret_slots\@:
+	.set .Lgflux_ret_slot_index\@, 0
+	.rept CONFIG_GFLUX_MAX_CPUS
+		.set .Lgflux_ret_slot_start\@, .
+		GFLUX_RET_TO_USER_SLOT \regs .Lgflux_ret_slot_index\@
+		.org .Lgflux_ret_slot_start\@ + GFLUX_RET_TO_USER_CODE_SLOT_SIZE, 0xcc
+		.set .Lgflux_ret_slot_index\@, .Lgflux_ret_slot_index\@ + 1
 	.endr
 .endm
 
@@ -378,21 +378,21 @@ SYM_CODE_END(ret_from_fork_asm)
 .popsection
 
 /*
- * Switch from Flux kernel to user after a syscall.
+ * Switch from gFlux kernel to user after a syscall.
  *
  * rdi: pt_regs
  */
 .pushsection .text, "ax"
 SYM_CODE_START(syscall_ret_to_user)
-	FLUX_RET_TO_USER %rdi %rax %rcx
-	.globl __flux_syscall_ret_to_user_end
-__flux_syscall_ret_to_user_end:
+	GFLUX_RET_TO_USER %rdi %rax %rcx
+	.globl __gflux_syscall_ret_to_user_end
+__gflux_syscall_ret_to_user_end:
 SYM_CODE_END(syscall_ret_to_user)
 
 
 /*
- * Flux Env enters through a regular function call on the kernel stack.
- * regs->uirrv carries the host FS base captured at flux_syscall_env entry.
+ * gFlux Env enters through a regular function call on the kernel stack.
+ * regs->uirrv carries the host FS base captured at gflux_syscall_env entry.
  */
 SYM_CODE_START(syscall_ret_to_env)
 	movq %rdi, %rsp
@@ -431,7 +431,7 @@ SYM_CODE_END(syscall_ret_to_env)
 	movq %rax, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_rax(%rip)
 	movq %r10, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_r10(%rip)
 	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_r11(%rip)
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	movq 0x20(%rsp), %r11
 	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_rsi(%rip)
 	movq %rsi, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_pkru(%rip)
@@ -441,7 +441,7 @@ SYM_CODE_END(syscall_ret_to_env)
 	movq %rsp, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_hw_rsp(%rip)
 #endif
 	leaq tls_pcpu+PCPU_uintr_entry(%rip), %r10
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	movq %gs:UENTRY_rsi(%r10), %rsi
 #endif
 .endm
@@ -453,25 +453,25 @@ SYM_CODE_END(syscall_ret_to_env)
 /*
  * Select the entry before either path changes the syscall ABI or switches
  * PKRU.  These syscalls need the complete pt_regs frame built by the slow
- * path; all other calls use the same fast helper as the Flux libc gate.
+ * path; all other calls use the same fast helper as the gFlux libc gate.
  *
  * rax: syscall number
  * rdi, rsi, rdx, r10, r8, r9: args 1~6
  */
 .pushsection .text, "ax"
-SYM_FUNC_START(flux_syscall_dispatch)
+SYM_FUNC_START(gflux_syscall_dispatch)
 	cmpq $__NR_rt_sigreturn, %rax
-	je flux_syscall
+	je gflux_syscall
 	cmpq $__NR_clone, %rax
-	je flux_syscall
+	je gflux_syscall
 	cmpq $__NR_fork, %rax
-	je flux_syscall
+	je gflux_syscall
 	cmpq $__NR_vfork, %rax
-	je flux_syscall
+	je gflux_syscall
 	cmpq $__NR_clone3, %rax
-	je flux_syscall
-	jmp flux_syscall_rewrite_fast
-SYM_FUNC_END(flux_syscall_dispatch)
+	je gflux_syscall
+	jmp gflux_syscall_rewrite_fast
+SYM_FUNC_END(gflux_syscall_dispatch)
 .popsection
 
 /*
@@ -481,9 +481,9 @@ SYM_FUNC_END(flux_syscall_dispatch)
  * rdi, rsi, rdx, r10, r8, r9: args 1~6
  */
 .pushsection .text, "ax"
-SYM_FUNC_START(flux_syscall)
-#ifdef CONFIG_FLUX_MPK
-	FLUX_MPK_ENTER_SYSCALL
+SYM_FUNC_START(gflux_syscall)
+#ifdef CONFIG_GFLUX_MPK
+	GFLUX_MPK_ENTER_SYSCALL
 #endif
 	/* retrieve the kernel stack */
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
@@ -505,7 +505,7 @@ SYM_FUNC_START(flux_syscall)
 	andq $-16, %rsp
 	call syscall_entry_slow
 	NORET
-SYM_FUNC_END(flux_syscall)
+SYM_FUNC_END(gflux_syscall)
 .popsection
 
 /*
@@ -515,20 +515,20 @@ SYM_FUNC_END(flux_syscall)
  * and invoke the real host rt_sigreturn so Linux consumes its frame and the
  * kmod hook completes the captured-UIF transition.
  *
- * A Flux signal restorer reaches this entry with application PKRU.  Its RSP
- * is eight bytes above the Flux struct rt_sigframe because the handler's RET
- * has consumed pretcode.  Save RSP-8 as the logical Flux stack pointer
+ * A gFlux signal restorer reaches this entry with application PKRU.  Its RSP
+ * is eight bytes above the gFlux struct rt_sigframe because the handler's RET
+ * has consumed pretcode.  Save RSP-8 as the logical gFlux stack pointer
  * expected by syscall_prepare_regs(), reconstructing the normal CALL layout
  * entirely on the protected kernel stack.
  */
 .pushsection .text, "ax"
-SYM_FUNC_START(flux_syscall_sigreturn_nostack)
-#ifdef CONFIG_FLUX_MPK
+SYM_FUNC_START(gflux_syscall_sigreturn_nostack)
+#ifdef CONFIG_GFLUX_MPK
 	xorl %ecx, %ecx
 	.byte 0x0f, 0x01, 0xee /* rdpkru */
 	testl %eax, %eax
-	jz .Lflux_host_rt_sigreturn
-	FLUX_MPK_ENTER_SYSCALL
+	jz .Lgflux_host_rt_sigreturn
+	GFLUX_MPK_ENTER_SYSCALL
 #endif
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
 	subq $0x8, %r11
@@ -545,24 +545,24 @@ SYM_FUNC_START(flux_syscall_sigreturn_nostack)
 	andq $-16, %rsp
 	call syscall_entry_slow
 	NORET
-#ifdef CONFIG_FLUX_MPK
-.Lflux_host_rt_sigreturn:
+#ifdef CONFIG_GFLUX_MPK
+.Lgflux_host_rt_sigreturn:
 	movl $__NR_rt_sigreturn, %eax
 	syscall
 	ud2
 #endif
-SYM_FUNC_END(flux_syscall_sigreturn_nostack)
+SYM_FUNC_END(gflux_syscall_sigreturn_nostack)
 .popsection
 
 /*
- * Entry point for Flux Env syscalls, already
+ * Entry point for gFlux Env syscalls, already
  * running on a kernel stack.
  *
  * rdi: syscall number
  * rsi, rdx, rcx, r8, r9, 0x8(rsp): args 1~6
  */
 .pushsection .text, "ax"
-SYM_FUNC_START(flux_syscall_env)
+SYM_FUNC_START(gflux_syscall_env)
 	movq %rdi, %rax /* save again for syscall_get_nr */
 	SYSCALL_PUSH_REGS
 	rdfsbase %r10
@@ -572,7 +572,7 @@ SYM_FUNC_START(flux_syscall_env)
 	andq $-16, %rsp
 	call syscall_entry_env
 	NORET
-SYM_FUNC_END(flux_syscall_env)
+SYM_FUNC_END(gflux_syscall_env)
 .popsection
 
 /*
@@ -584,9 +584,9 @@ SYM_FUNC_END(flux_syscall_env)
  * rsi, rdx, rcx, r8, r9, 0x8(rsp): args 1~6
  */
 .pushsection .text, "ax"
-SYM_FUNC_START(flux_syscall_fast)
-#ifdef CONFIG_FLUX_MPK
-	FLUX_MPK_ENTER_SYSCALL_FAST
+SYM_FUNC_START(gflux_syscall_fast)
+#ifdef CONFIG_GFLUX_MPK
+	GFLUX_MPK_ENTER_SYSCALL_FAST
 #endif
 	/* retrieve the kernel stack */
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
@@ -633,29 +633,29 @@ SYM_FUNC_START(flux_syscall_fast)
 	 */
 	subq $0x8, %rsp
 
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	/* %rsp points at the return address; this macro does not touch it. */
-	FLUX_MPK_EXIT_USER_FAST
+	GFLUX_MPK_EXIT_USER_FAST
 #endif
 
 	/* just return without pop all registers */
 	ret
-	.globl __flux_syscall_fast_end
-__flux_syscall_fast_end:
-SYM_FUNC_END(flux_syscall_fast)
+	.globl __gflux_syscall_fast_end
+__gflux_syscall_fast_end:
+SYM_FUNC_END(gflux_syscall_fast)
 .popsection
 
 /*
- * Fast entry for a rewritten syscall.  Unlike flux_syscall_fast, this accepts
+ * Fast entry for a rewritten syscall.  Unlike gflux_syscall_fast, this accepts
  * the Linux syscall ABI and restores every register that SYSCALL preserves.
  *
  * rax: syscall number
  * rdi, rsi, rdx, r10, r8, r9: args 1~6
  */
 .pushsection .text, "ax"
-SYM_FUNC_START(flux_syscall_rewrite_fast)
-#ifdef CONFIG_FLUX_MPK
-	FLUX_MPK_ENTER_SYSCALL
+SYM_FUNC_START(gflux_syscall_rewrite_fast)
+#ifdef CONFIG_GFLUX_MPK
+	GFLUX_MPK_ENTER_SYSCALL
 #endif
 	/* retrieve the kernel stack */
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
@@ -693,13 +693,13 @@ SYM_FUNC_START(flux_syscall_rewrite_fast)
 	subq $0x8, %rsp
 	btrq $63, (%rsp)
 
-#ifdef CONFIG_FLUX_MPK
-	FLUX_MPK_EXIT_REWRITTEN_SYSCALL
+#ifdef CONFIG_GFLUX_MPK
+	GFLUX_MPK_EXIT_REWRITTEN_SYSCALL
 #endif
 	ret
-	.globl __flux_syscall_rewrite_fast_end
-__flux_syscall_rewrite_fast_end:
-SYM_FUNC_END(flux_syscall_rewrite_fast)
+	.globl __gflux_syscall_rewrite_fast_end
+__gflux_syscall_rewrite_fast_end:
+SYM_FUNC_END(gflux_syscall_rewrite_fast)
 .popsection
 
 /*
@@ -730,30 +730,30 @@ SYM_FUNC_END(host_syscall)
  * before touching that stack, then
  * join the normal entry with every interrupted register preserved.
  */
-SYM_CODE_START(flux_uintr_signal_stack)
-#ifdef CONFIG_FLUX_MPK
+SYM_CODE_START(gflux_uintr_signal_stack)
+#ifdef CONFIG_GFLUX_MPK
 	xorl %eax, %eax
 	xorl %ecx, %ecx
 	xorl %edx, %edx
 	.byte 0x0f, 0x01, 0xef /* wrpkru */
 	testl %eax, %eax
-	jne .Lflux_mpk_bad_pkru
+	jne .Lgflux_mpk_bad_pkru
 	movq 0x38(%rsp), %rdx
 	movq 0x30(%rsp), %rcx
 	movq 0x28(%rsp), %rax
 	movl 0x40(%rsp), %esi
 #endif
 	jmp .Luintr_save_entry
-SYM_CODE_END(flux_uintr_signal_stack)
+SYM_CODE_END(gflux_uintr_signal_stack)
 
-SYM_CODE_START(flux_uintr_handler)
-#ifdef CONFIG_FLUX_MPK
-	FLUX_MPK_ENTER_UINTR_SCRATCH
+SYM_CODE_START(gflux_uintr_handler)
+#ifdef CONFIG_GFLUX_MPK
+	GFLUX_MPK_ENTER_UINTR_SCRATCH
 #endif
 
 	/*
 	 * The hardware return frame can end exactly at the bottom of a mapped
-	 * Flux stack page.  Do not push even one word there.  Atomically reserve
+	 * gFlux stack page.  Do not push even one word there.  Atomically reserve
 	 * the per-CPU scratch without clobbering any interrupted register,
 	 * then save the three scratch GPRs and the hardware-frame pointer there.
 	 * Real and synthetic UINTR entry both start with live UIF clear, so the
@@ -764,7 +764,7 @@ SYM_CODE_START(flux_uintr_handler)
 
 	/*
 	 * Save the interrupted runtime FSBASE before the C handler can schedule
-	 * or switch Flux tasks.  r10 now addresses this entry's reserved scratch;
+	 * or switch gFlux tasks.  r10 now addresses this entry's reserved scratch;
 	 * all following scratch accesses use %gs and remain isolated from nesting.
 	 */
 	rdfsbase %rax
@@ -819,7 +819,7 @@ SYM_CODE_START(flux_uintr_handler)
 	movq %gs:UENTRY_hw_rsp(%r10), %r11
 	movq 0x18(%r11), %r11
 	movq %r11, REG_rsp(%rsp)
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	movl %gs:UENTRY_pkru(%r10), %esi
 #endif
 	UINTR_RELEASE_ENTRY
@@ -832,7 +832,7 @@ SYM_CODE_START(flux_uintr_handler)
 	movq %rsp, %rdi
 	andq $-64, %rsp
 	subq $PAGE_SIZE, %rsp
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	movq %rsp, %rdx
 #else
 	movq %rsp, %rsi
@@ -842,7 +842,7 @@ SYM_CODE_START(flux_uintr_handler)
 	call uintr_handler
 	NORET
 
-SYM_CODE_END(flux_uintr_handler)
+SYM_CODE_END(gflux_uintr_handler)
 .popsection
 
 /*
@@ -852,16 +852,16 @@ SYM_CODE_END(flux_uintr_handler)
  */
 .pushsection .text, "ax"
 SYM_CODE_START(__ret_from_uintr)
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 	testl %esi, %esi
 	jz .Luintr_ret_kernel
-	cmpl $FLUX_MPK_APP_PKRU, %esi
-	jne .Lflux_mpk_bad_pkru
+	cmpl $GFLUX_MPK_APP_PKRU, %esi
+	jne .Lgflux_mpk_bad_pkru
 	/*
 	 * The shared-pkey slot lets us restore the WRPKRU operands after lowering
 	 * PKRU and return with one UIRET, without writing the interrupted stack.
 	 */
-	FLUX_MPK_UIRET_TO_USER %rdi %rax %rcx
+	GFLUX_MPK_UIRET_TO_USER %rdi %rax %rcx
 .Luintr_ret_kernel:
 #endif
 	movq %rdi, %rsp

@@ -8,9 +8,9 @@
  * allocating memory, setting errno, or acquiring libc-internal locks.
  * A base of zero accepts decimal and a 0x-prefixed hexadecimal value.
  */
-bool flux_parse_u64_ascii(const char *first, const char *last,
+bool gflux_parse_u64_ascii(const char *first, const char *last,
 			  unsigned int base, uint64_t *value);
-bool flux_parse_i64_ascii(const char *first, const char *last,
+bool gflux_parse_i64_ascii(const char *first, const char *last,
 			  unsigned int base, int64_t *value);
 
 #endif /* _UTILS_PARSE_H */

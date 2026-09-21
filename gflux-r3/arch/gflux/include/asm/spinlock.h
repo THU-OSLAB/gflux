@@ -1,5 +1,5 @@
-#ifndef _ASM_FLUX_SPINLOCK_H
-#define _ASM_FLUX_SPINLOCK_H
+#ifndef _ASM_GFLUX_SPINLOCK_H
+#define _ASM_GFLUX_SPINLOCK_H
 
 /*
  * Your basic SMP spinlocks, allowing only a single CPU anywhere
@@ -40,4 +40,4 @@
 #define arch_read_relax(lock)	cpu_relax()
 #define arch_write_relax(lock)	cpu_relax()
 
-#endif /* _ASM_FLUX_SPINLOCK_H */
+#endif /* _ASM_GFLUX_SPINLOCK_H */

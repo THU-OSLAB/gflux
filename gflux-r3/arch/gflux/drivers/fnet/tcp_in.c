@@ -331,7 +331,7 @@ done:
 		c->pcb.rcv_wscale = 0;
 	}
 	if (!(opt_en & TCPOPT_MSS_ENBIT)) {
-		c->pcb.snd_mss = tcp_calculate_mss(FLUX_FNET_MTU);
+		c->pcb.snd_mss = tcp_calculate_mss(GFLUX_FNET_MTU);
 	}
 	return opt_en;
 }

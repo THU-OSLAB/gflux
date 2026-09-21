@@ -8,24 +8,24 @@
 #include <asm/page.h>
 #include <asm/pgtable.h>
 
-static_assert(_PAGE_PRESENT == FLUX_PROJECTION_PT_PRESENT);
-static_assert(_PAGE_PSE == FLUX_PROJECTION_PT_HUGE);
-static_assert(_PAGE_PROTNONE == FLUX_PROJECTION_PT_NONE);
-static_assert(_PAGE_USER == FLUX_PROJECTION_PT_USER);
+static_assert(_PAGE_PRESENT == GFLUX_PROJECTION_PT_PRESENT);
+static_assert(_PAGE_PSE == GFLUX_PROJECTION_PT_HUGE);
+static_assert(_PAGE_PROTNONE == GFLUX_PROJECTION_PT_NONE);
+static_assert(_PAGE_USER == GFLUX_PROJECTION_PT_USER);
 
 /* Registration scales with VMAs, not resident pages or parent host aliases. */
-void flux_prepare_fork_projection(struct mm_struct *mm)
+void gflux_prepare_fork_projection(struct mm_struct *mm)
 {
-	struct flux_bind_fork_projection a = {
+	struct gflux_bind_fork_projection a = {
 		.proc_key = mm->context.proc_key,
 		.pgd = (unsigned long)mm->pgd,
 		.memory_start = memory_start,
 		.memory_end = memory_end,
 	};
-	struct flux_projection_range *ranges;
+	struct gflux_projection_range *ranges;
 	struct vm_area_struct *vma;
 	unsigned int capacity =
-		min_t(unsigned int, mm->map_count, FLUX_PROJECTION_MAX_RANGES);
+		min_t(unsigned int, mm->map_count, GFLUX_PROJECTION_MAX_RANGES);
 	VMA_ITERATOR(vmi, mm, 0);
 
 	mmap_assert_write_locked(mm);
@@ -42,14 +42,14 @@ void flux_prepare_fork_projection(struct mm_struct *mm)
 			continue;
 		if (a.nr_ranges == capacity)
 			break;
-		ranges[a.nr_ranges++] = (struct flux_projection_range){
+		ranges[a.nr_ranges++] = (struct gflux_projection_range){
 			.start = vma->vm_start,
 			.end = vma->vm_end,
 		};
 	}
 	if (a.nr_ranges) {
 		a.ranges = (unsigned long)ranges;
-		(void)flux_host_dev_call_mm(FLUX_DEV_IO_BIND_FORK_PROJECTION,
+		(void)gflux_host_dev_call_mm(GFLUX_DEV_IO_BIND_FORK_PROJECTION,
 					    (unsigned long)&a);
 	}
 	kfree(ranges);

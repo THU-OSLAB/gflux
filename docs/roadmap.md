@@ -41,7 +41,8 @@
 - Linux C IRQ flags use GS per-CPU shared state and a tested r0 pending poll
   gate; Linux IPI/vector send now uses a lease-checked r0 gate with no SENDUIPI;
   inherited assembly entry/return still requires porting;
-- replace `/dev/flux_mm`, UINTR instructions, and signal fault bridge;
+- replace the retained host-device interface, UINTR instructions, and signal
+  fault bridge;
 - boot one CPU, then SMP, fork/exec, signals, timer, and sidecar integration;
 - retain compile-time legacy Flux backend only where it helps differential tests.
 

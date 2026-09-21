@@ -21,13 +21,13 @@ void asm_offsets(void)
 
 	OFFSET(PCPU_uintr_entry_busy, tls_pcpu, uintr_entry_busy);
 	OFFSET(PCPU_uintr_entry, tls_pcpu, uintr_entry);
-	OFFSET(UENTRY_rax, flux_uintr_entry_scratch, rax);
-	OFFSET(UENTRY_r10, flux_uintr_entry_scratch, r10);
-	OFFSET(UENTRY_r11, flux_uintr_entry_scratch, r11);
-	OFFSET(UENTRY_hw_rsp, flux_uintr_entry_scratch, hw_rsp);
-	OFFSET(UENTRY_fsbase, flux_uintr_entry_scratch, fsbase);
-	OFFSET(UENTRY_rsi, flux_uintr_entry_scratch, rsi);
-	OFFSET(UENTRY_pkru, flux_uintr_entry_scratch, pkru);
+	OFFSET(UENTRY_rax, gflux_uintr_entry_scratch, rax);
+	OFFSET(UENTRY_r10, gflux_uintr_entry_scratch, r10);
+	OFFSET(UENTRY_r11, gflux_uintr_entry_scratch, r11);
+	OFFSET(UENTRY_hw_rsp, gflux_uintr_entry_scratch, hw_rsp);
+	OFFSET(UENTRY_fsbase, gflux_uintr_entry_scratch, fsbase);
+	OFFSET(UENTRY_rsi, gflux_uintr_entry_scratch, rsi);
+	OFFSET(UENTRY_pkru, gflux_uintr_entry_scratch, pkru);
 
 	OFFSET(REG_r11, pt_regs, r11);
 	OFFSET(REG_r10, pt_regs, r10);

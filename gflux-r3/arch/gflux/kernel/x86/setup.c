@@ -16,7 +16,7 @@ union fpregs_state init_task_xstate __aligned(PAGE_SIZE) = {
 	.xsave.i387.cwd = 0x37f,
 	.xsave.i387.mxcsr = MXCSR_DEFAULT,
 };
-unsigned int flux_xstate_copy_size __ro_after_init = sizeof(struct xregs_state);
+unsigned int gflux_xstate_copy_size __ro_after_init = sizeof(struct xregs_state);
 
 /*
  * Although we spell it out in here, the Processor Trace
@@ -224,10 +224,10 @@ static void get_cpu_fpu_features(struct cpuinfo_x86 *c)
 	c->xstate_features = eax + ((u64)edx << 32);
 }
 
-static void get_flux_xstate_copy_size(void)
+static void get_gflux_xstate_copy_size(void)
 {
 	unsigned int size = sizeof(struct xregs_state);
-	u64 mask = FLUX_XSAVE_MASK;
+	u64 mask = GFLUX_XSAVE_MASK;
 	int feature;
 
 	for (feature = FIRST_EXTENDED_XFEATURE; feature < XFEATURE_MAX;
@@ -245,7 +245,7 @@ static void get_flux_xstate_copy_size(void)
 		size = max(size, ebx + eax);
 	}
 
-	flux_xstate_copy_size = min_t(unsigned int, size,
+	gflux_xstate_copy_size = min_t(unsigned int, size,
 				       sizeof(union fpregs_state));
 }
 
@@ -255,5 +255,5 @@ void __init fill_cpuinfo(struct cpuinfo_x86 *c)
 	get_cpu_model(c);
 	get_cpu_cap(c);
 	get_cpu_fpu_features(c);
-	get_flux_xstate_copy_size();
+	get_gflux_xstate_copy_size();
 }

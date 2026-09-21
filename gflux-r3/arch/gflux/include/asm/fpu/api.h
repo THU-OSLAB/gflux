@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Minimal FPU API exposed to generic x86 users of Flux's FPU support. */
-#ifndef _ASM_FLUX_FPU_API_H
-#define _ASM_FLUX_FPU_API_H
+/* Minimal FPU API exposed to generic x86 users of gFlux's FPU support. */
+#ifndef _ASM_GFLUX_FPU_API_H
+#define _ASM_GFLUX_FPU_API_H
 
 #include <asm/x86/fpu.h>
 #include <asm/x86/cpufeature.h>
@@ -23,4 +23,4 @@ static inline void kernel_fpu_begin_mask(unsigned int kfpu_mask)
 	kernel_fpu_begin();
 }
 
-#endif /* _ASM_FLUX_FPU_API_H */
+#endif /* _ASM_GFLUX_FPU_API_H */

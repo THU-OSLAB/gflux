@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_PGTABLE_H
-#define _ASM_FLUX_PGTABLE_H
+#ifndef _ASM_GFLUX_PGTABLE_H
+#define _ASM_GFLUX_PGTABLE_H
 
 #include <asm/page.h>
 
@@ -15,9 +15,9 @@
 #endif
 
 struct mm_struct;
-bool flux_rewrite_range_busy(struct mm_struct *mm, unsigned long start,
+bool gflux_rewrite_range_busy(struct mm_struct *mm, unsigned long start,
                              unsigned long end);
-#define arch_preserve_user_mapping flux_rewrite_range_busy
+#define arch_preserve_user_mapping gflux_rewrite_range_busy
 
 int arch_prepare_mmap(unsigned long addr, unsigned long len, unsigned long flags);
 #define arch_prepare_mmap arch_prepare_mmap
@@ -50,4 +50,4 @@ static inline bool arch_supports_memmap_on_memory(unsigned long vmemmap_size)
 #define ZERO_PAGE(vaddr) virt_to_page(empty_zero_page)
 
 
-#endif /* _ASM_FLUX_PGTABLE_H */
+#endif /* _ASM_GFLUX_PGTABLE_H */

@@ -1,5 +1,5 @@
-#ifndef _ASM_FLUX_THREAD_INFO_H
-#define _ASM_FLUX_THREAD_INFO_H
+#ifndef _ASM_GFLUX_THREAD_INFO_H
+#define _ASM_GFLUX_THREAD_INFO_H
 
 #include <asm/page.h>
 

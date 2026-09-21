@@ -103,10 +103,10 @@ static void spdk_read_copy_completion_cb(void *ctx,
 		p += bvec.bv_len;
 	}
 
-	flux_spdk_ops_mempool_put(flux_spdk->dma_mempool, cmd->spdk_buf);
+	gflux_spdk_ops_mempool_put(gflux_spdk->dma_mempool, cmd->spdk_buf);
 	cmd->spdk_buf = NULL;
 
-	BUG_ON(flux_spdk_ops_cpl_is_error(cpl));
+	BUG_ON(gflux_spdk_ops_cpl_is_error(cpl));
 
 	cmd->poll_ctx->qlen--;
 	blk_mq_end_request(req, BLK_STS_OK);
@@ -118,7 +118,7 @@ static void spdk_read_zerocopy_completion_cb(void *ctx,
 	struct spdk_cmd *cmd = (struct spdk_cmd *)ctx;
 	struct request *req = cmd->req;
 
-	BUG_ON(flux_spdk_ops_cpl_is_error(cpl));
+	BUG_ON(gflux_spdk_ops_cpl_is_error(cpl));
 
 	cmd->poll_ctx->qlen--;
 	blk_mq_end_request(req, BLK_STS_OK);
@@ -129,7 +129,7 @@ static int spdk_read_zerocopy(struct spdk_cmd *cmd, struct request *req,
 {
 	struct spdk_poll_ctx *ctx = cmd->poll_ctx;
 
-	return flux_spdk_ops_ns_cmd_readv(ctx->dev->ns_entry.ns, ctx->qpair, lba,
+	return gflux_spdk_ops_ns_cmd_readv(ctx->dev->ns_entry.ns, ctx->qpair, lba,
 					 lba_count,
 					 spdk_read_zerocopy_completion_cb, cmd,
 					 0, reset_sgl, next_sgl);
@@ -140,13 +140,13 @@ static int spdk_read_copy(struct spdk_cmd *cmd, struct request *req,
 {
 	int rc;
 
-	cmd->spdk_buf = flux_spdk_ops_mempool_get(flux_spdk->dma_mempool);
-	rc = flux_spdk_ops_ns_cmd_read(cmd->poll_ctx->dev->ns_entry.ns,
+	cmd->spdk_buf = gflux_spdk_ops_mempool_get(gflux_spdk->dma_mempool);
+	rc = gflux_spdk_ops_ns_cmd_read(cmd->poll_ctx->dev->ns_entry.ns,
 				      cmd->poll_ctx->qpair, cmd->spdk_buf, lba,
 				      lba_count, spdk_read_copy_completion_cb,
 				      cmd, 0);
 	if (unlikely(rc < 0)) {
-		flux_spdk_ops_mempool_put(flux_spdk->dma_mempool, cmd->spdk_buf);
+		gflux_spdk_ops_mempool_put(gflux_spdk->dma_mempool, cmd->spdk_buf);
 		cmd->spdk_buf = NULL;
 		return rc;
 	}
@@ -156,7 +156,7 @@ static int spdk_read_copy(struct spdk_cmd *cmd, struct request *req,
 static __always_inline int spdk_read(struct spdk_cmd *cmd, struct request *req,
 				     uint64_t lba, uint32_t lba_count)
 {
-	if (flux_spdk->zero_copy) {
+	if (gflux_spdk->zero_copy) {
 		return spdk_read_zerocopy(cmd, req, lba, lba_count);
 	} else {
 		return spdk_read_copy(cmd, req, lba, lba_count);
@@ -169,11 +169,11 @@ static void spdk_write_completion_cb(void *ctx, const struct spdk_nvme_cpl *cpl)
 	struct request *req = cmd->req;
 
 	if (cmd->spdk_buf) {
-		flux_spdk_ops_mempool_put(flux_spdk->dma_mempool, cmd->spdk_buf);
+		gflux_spdk_ops_mempool_put(gflux_spdk->dma_mempool, cmd->spdk_buf);
 		cmd->spdk_buf = NULL;
 	}
 
-	BUG_ON(flux_spdk_ops_cpl_is_error(cpl));
+	BUG_ON(gflux_spdk_ops_cpl_is_error(cpl));
 
 	cmd->poll_ctx->qlen--;
 	blk_mq_end_request(req, BLK_STS_OK);
@@ -188,7 +188,7 @@ static int spdk_write_copy(struct spdk_cmd *cmd, struct request *rq,
 	int rc;
 	char *buf = NULL;
 
-	buf = flux_spdk_ops_mempool_get(flux_spdk->dma_mempool);
+	buf = gflux_spdk_ops_mempool_get(gflux_spdk->dma_mempool);
 	if (unlikely(!buf))
 		return -ENOMEM;
 	cmd->spdk_buf = buf;
@@ -196,19 +196,19 @@ static int spdk_write_copy(struct spdk_cmd *cmd, struct request *rq,
 	rq_for_each_segment(bvec, cmd->req, iter) {
 		/*
 		 * Copying from bv_page would not work in systems with MMU.
-		 * However in flux memory is always mapped.
+		 * However in gflux memory is always mapped.
 		 */
 		memcpy(buf, page_address(bvec.bv_page) + bvec.bv_offset,
 		       bvec.bv_len);
 		buf += bvec.bv_len;
 	}
 
-	rc = flux_spdk_ops_ns_cmd_write(ctx->dev->ns_entry.ns, ctx->qpair,
+	rc = gflux_spdk_ops_ns_cmd_write(ctx->dev->ns_entry.ns, ctx->qpair,
 				       cmd->spdk_buf, lba, lba_count,
 				       spdk_write_completion_cb, cmd, 0);
 
 	if (unlikely(rc < 0)) {
-		flux_spdk_ops_mempool_put(flux_spdk->dma_mempool, cmd->spdk_buf);
+		gflux_spdk_ops_mempool_put(gflux_spdk->dma_mempool, cmd->spdk_buf);
 		cmd->spdk_buf = NULL;
 		return rc;
 	}
@@ -221,7 +221,7 @@ static int spdk_write_zerocopy(struct spdk_cmd *cmd, struct request *rq,
 {
 	struct spdk_poll_ctx *ctx = cmd->poll_ctx;
 
-	return flux_spdk_ops_ns_cmd_writev(ctx->dev->ns_entry.ns, ctx->qpair,
+	return gflux_spdk_ops_ns_cmd_writev(ctx->dev->ns_entry.ns, ctx->qpair,
 					  lba, lba_count,
 					  spdk_write_completion_cb, cmd, 0,
 					  reset_sgl, next_sgl);
@@ -230,7 +230,7 @@ static int spdk_write_zerocopy(struct spdk_cmd *cmd, struct request *rq,
 static __always_inline int spdk_write(struct spdk_cmd *cmd, struct request *rq,
 				      uint64_t lba, uint32_t lba_count)
 {
-	if (flux_spdk->zero_copy) {
+	if (gflux_spdk->zero_copy) {
 		return spdk_write_zerocopy(cmd, rq, lba, lba_count);
 	} else {
 		return spdk_write_copy(cmd, rq, lba, lba_count);
@@ -248,7 +248,7 @@ static int spdk_complete_requests(struct spdk_poll_ctx *ctx)
 	int rc, n = 0;
 
 	do {
-		rc = flux_spdk_ops_qpair_process_completions(ctx->qpair, 0);
+		rc = gflux_spdk_ops_qpair_process_completions(ctx->qpair, 0);
 		if (rc > 0)
 			n += rc;
 	} while (rc > 0);
@@ -273,7 +273,7 @@ static void spdk_process_request(struct request *rq, struct spdk_poll_ctx *ctx)
 	cmd->req = rq;
 	cmd->poll_ctx = ctx;
 
-	sector_size = flux_spdk_ops_ns_get_sector_size(ns);
+	sector_size = gflux_spdk_ops_ns_get_sector_size(ns);
 	lba_count = len / sector_size;
 	lba = blk_rq_pos(rq) * 512 / sector_size;
 
@@ -427,7 +427,7 @@ static int spdk_init_poll_context(struct spdk_blkdev *dev)
 {
 	int i, err;
 	struct spdk_poll_ctx *poll_contexts;
-	struct flux_spdk_ns_entry *entry = &dev->ns_entry;
+	struct gflux_spdk_ns_entry *entry = &dev->ns_entry;
 
 	poll_contexts = kzalloc(
 		sizeof(struct spdk_poll_ctx) * entry->qpairs_num, GFP_KERNEL);
@@ -451,7 +451,7 @@ out_free_poll_ctx:
 }
 
 static int spdk_add_blk_mq_bdev(struct spdk_blkdev **spdk_dev,
-				struct flux_spdk_ns_entry *entry)
+				struct gflux_spdk_ns_entry *entry)
 {
 	struct spdk_blkdev *dev;
 	struct gendisk *disk;
@@ -471,11 +471,11 @@ static int spdk_add_blk_mq_bdev(struct spdk_blkdev **spdk_dev,
 		goto out_free_dev;
 	idx = err;
 
-	memcpy(&dev->ns_entry, entry, sizeof(struct flux_spdk_ns_entry));
+	memcpy(&dev->ns_entry, entry, sizeof(struct gflux_spdk_ns_entry));
 	dev->dev_id = idx;
 	dev->tag_set.ops = &spdk_mq_ops;
 	dev->tag_set.nr_hw_queues = dev->ns_entry.qpairs_num;
-	dev->tag_set.queue_depth = flux_spdk->dma_mempool_size;
+	dev->tag_set.queue_depth = gflux_spdk->dma_mempool_size;
 	dev->tag_set.numa_node = NUMA_NO_NODE;
 	dev->tag_set.cmd_size = sizeof(struct spdk_cmd);
 	dev->tag_set.flags = BLK_MQ_F_SHOULD_MERGE |
@@ -502,8 +502,8 @@ static int spdk_add_blk_mq_bdev(struct spdk_blkdev **spdk_dev,
 	if (err < 0)
 		goto out_cleanup_disk;
 
-	bs = flux_spdk_ops_ns_get_sector_size(dev->ns_entry.ns);
-	size = flux_spdk_ops_ns_get_size(dev->ns_entry.ns) / bs;
+	bs = gflux_spdk_ops_ns_get_sector_size(dev->ns_entry.ns);
+	size = gflux_spdk_ops_ns_get_size(dev->ns_entry.ns) / bs;
 	set_capacity(disk, size);
 	blk_queue_logical_block_size(disk->queue, bs);
 	blk_queue_physical_block_size(disk->queue, bs);

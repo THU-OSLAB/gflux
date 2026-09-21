@@ -1,5 +1,5 @@
-#ifndef _ASM_FLUX_PROCESSOR_H
-#define _ASM_FLUX_PROCESSOR_H
+#ifndef _ASM_GFLUX_PROCESSOR_H
+#define _ASM_GFLUX_PROCESSOR_H
 
 #ifdef CONFIG_X86_64
 #include <asm/x86/processor.h>
@@ -8,13 +8,13 @@
 #endif
 
 struct mm_struct;
-#ifdef CONFIG_FLUX_MPK
+#ifdef CONFIG_GFLUX_MPK
 #define ARCH_EXEC_ENV "LD_BIND_NOW=1"
 #endif
 
 
 /*
- * Default System Memory Map on Flux
+ * Default System Memory Map on gFlux
  *
  * We assume no memory region overlaps with mapped regions of
  * the address space. Data and code sections are located out of

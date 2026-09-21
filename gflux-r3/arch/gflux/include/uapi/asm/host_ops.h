@@ -1,5 +1,5 @@
-#ifndef _ASM_UAPI_FLUX_HOST_OPS_H
-#define _ASM_UAPI_FLUX_HOST_OPS_H
+#ifndef _ASM_UAPI_GFLUX_HOST_OPS_H
+#define _ASM_UAPI_GFLUX_HOST_OPS_H
 
 #ifdef __KERNEL__
 #include <linux/types.h>
@@ -9,41 +9,41 @@
 #include <kernel/asm/mpk.h>
 #endif
 
-#define FLUX_MEMORY_ADDR 0x700000000000
+#define GFLUX_MEMORY_ADDR 0x700000000000
 
 /*
  * page_alloc() uses the low bits to preserve the existing NUMA node encoding
  * and reserves upper bits for allocation-type flags.
  */
-#define FLUX_PAGE_ALLOC_NODE_MASK   0x0000ffffU
-#define FLUX_PAGE_ALLOC_DMA         0x00010000U
-#define FLUX_PAGE_ALLOC_STATIC_HUGE 0x00020000U
+#define GFLUX_PAGE_ALLOC_NODE_MASK   0x0000ffffU
+#define GFLUX_PAGE_ALLOC_DMA         0x00010000U
+#define GFLUX_PAGE_ALLOC_STATIC_HUGE 0x00020000U
 
-#define FLUX_PAGE_ALLOC_MAKE_FLAGS(node, flags) \
-	(((node) & FLUX_PAGE_ALLOC_NODE_MASK) | (flags))
-#define FLUX_PAGE_ALLOC_NODE(flags) ((flags) & FLUX_PAGE_ALLOC_NODE_MASK)
-#define FLUX_PAGE_ALLOC_IS_DMA(flags) ((flags) & FLUX_PAGE_ALLOC_DMA)
+#define GFLUX_PAGE_ALLOC_MAKE_FLAGS(node, flags) \
+	(((node) & GFLUX_PAGE_ALLOC_NODE_MASK) | (flags))
+#define GFLUX_PAGE_ALLOC_NODE(flags) ((flags) & GFLUX_PAGE_ALLOC_NODE_MASK)
+#define GFLUX_PAGE_ALLOC_IS_DMA(flags) ((flags) & GFLUX_PAGE_ALLOC_DMA)
 
 /* Defined in {posix,nt}-host.c */
-struct flux_mutex;
-struct flux_sem;
-typedef unsigned long flux_thread_t;
-struct flux_timer_args {
+struct gflux_mutex;
+struct gflux_sem;
+typedef unsigned long gflux_thread_t;
+struct gflux_timer_args {
 	void (*fn)(int);
 	int cpu;
 	int oneshot;
 };
-struct flux_spdk;
+struct gflux_spdk;
 
-enum flux_prot {
-	FLUX_PROT_NONE = 0,
-	FLUX_PROT_READ = 1,
-	FLUX_PROT_WRITE = 2,
-	FLUX_PROT_EXEC = 4,
+enum gflux_prot {
+	GFLUX_PROT_NONE = 0,
+	GFLUX_PROT_READ = 1,
+	GFLUX_PROT_WRITE = 2,
+	GFLUX_PROT_EXEC = 4,
 };
 
 /**
- * flux_host_operations - host operations used by the Linux kernel
+ * gflux_host_operations - host operations used by the Linux kernel
  *
  * These operations must be provided by a host library or by the application
  * itself.
@@ -100,29 +100,29 @@ enum flux_prot {
  * @invalidate_exec - discard rewrite records; when restore is requested, the
  * caller must first make the range writable. The backend never changes VMAs.
  */
-struct flux_host_operations {
+struct gflux_host_operations {
 	void (*print)(const char *str, int len);
 	void (*panic)(void);
 	void (*debug)(char *fmt, ...);
 
-	struct flux_sem *(*sem_alloc)(int count);
-	void (*sem_free)(struct flux_sem *sem);
-	void (*sem_up)(struct flux_sem *sem);
-	void (*sem_down)(struct flux_sem *sem);
+	struct gflux_sem *(*sem_alloc)(int count);
+	void (*sem_free)(struct gflux_sem *sem);
+	void (*sem_up)(struct gflux_sem *sem);
+	void (*sem_down)(struct gflux_sem *sem);
 
-	struct flux_mutex *(*mutex_alloc)(int recursive);
-	void (*mutex_free)(struct flux_mutex *mutex);
-	void (*mutex_lock)(struct flux_mutex *mutex);
-	void (*mutex_unlock)(struct flux_mutex *mutex);
+	struct gflux_mutex *(*mutex_alloc)(int recursive);
+	void (*mutex_free)(struct gflux_mutex *mutex);
+	void (*mutex_lock)(struct gflux_mutex *mutex);
+	void (*mutex_unlock)(struct gflux_mutex *mutex);
 
-	flux_thread_t (*thread_create)(void (*f)(void *), void *arg,
+	gflux_thread_t (*thread_create)(void (*f)(void *), void *arg,
 				       char *name);
 	void (*thread_detach)(void);
 	void (*thread_exit)(void);
 	void (*thread_longjmp)(int cpu);
-	int (*thread_join)(flux_thread_t tid);
-	flux_thread_t (*thread_self)(void);
-	int (*thread_equal)(flux_thread_t a, flux_thread_t b);
+	int (*thread_join)(gflux_thread_t tid);
+	gflux_thread_t (*thread_self)(void);
+	int (*thread_equal)(gflux_thread_t a, gflux_thread_t b);
 	void *(*thread_stack)(unsigned long *size);
 	int (*thread_bind)(int cpu);
 
@@ -137,7 +137,7 @@ struct flux_host_operations {
 
 	unsigned long long (*time)(void);
 
-	void *(*timer_alloc)(struct flux_timer_args *args);
+	void *(*timer_alloc)(struct gflux_timer_args *args);
 	int (*timer_set_oneshot)(void *timer, unsigned long delta);
 	void (*timer_free)(void *timer);
 
@@ -154,35 +154,35 @@ struct flux_host_operations {
 
 	/* Caller holds the owning mm's host_rewrite_state_mutex. */
 	int (*handle_mpk_fault)(int sig, void *ucontext,
-				struct flux_mpk_cmp64 *cmp);
+				struct gflux_mpk_cmp64 *cmp);
 	int (*rewrite_exec)(void *addr, unsigned long len);
 	int (*invalidate_exec)(void *addr, unsigned long len, bool restore);
 };
 
-struct flux_host_info {
+struct gflux_host_info {
 	const char *elf_interpreter;
 	unsigned long hwcap, hwcap2;
-	struct flux_host_operations *ops;
-#ifdef CONFIG_FLUX_SPDK
-	struct flux_spdk *spdk;
+	struct gflux_host_operations *ops;
+#ifdef CONFIG_GFLUX_SPDK
+	struct gflux_spdk *spdk;
 #endif
-	struct flux_uipi_pcpu *uipi;
+	struct gflux_uipi_pcpu *uipi;
 	void (*main)(void *);
 	unsigned long *fsbases;
 	int max_cpus;
 	int nr_cpus;
 };
 
-struct flux_rodata {
+struct gflux_rodata {
 	void *syscall_fast;
 	void *syscall;
 	void *syscall_rewrite;
 	void *syscall_sigreturn_nostack;
 } __attribute__((__aligned__(4096)));
 
-#define FLUX_RODATA_ADDR 0x100000
-#define FLUX_RODATA_HEADER_SIZE 4096
+#define GFLUX_RODATA_ADDR 0x100000
+#define GFLUX_RODATA_HEADER_SIZE 4096
 
-extern int flux_host_dev_fd;
+extern int gflux_host_dev_fd;
 
 #endif

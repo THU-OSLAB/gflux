@@ -1,5 +1,5 @@
-#ifndef _FLUX_IOK_NET_IP_H
-#define _FLUX_IOK_NET_IP_H
+#ifndef _GFLUX_IOK_NET_IP_H
+#define _GFLUX_IOK_NET_IP_H
 
 /*
  * Definitions for DiffServ Codepoints as per RFC2474
@@ -36,4 +36,4 @@
 #define IPTOS_ECN_CE 0x03 /* congestion experienced */
 #define IPTOS_ECN_MASK 0x03 /* ECN field mask */
 
-#endif /* _FLUX_IOK_NET_IP_H */
+#endif /* _GFLUX_IOK_NET_IP_H */

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_CMPXCHG_H
-#define _ASM_FLUX_CMPXCHG_H
+#ifndef _ASM_GFLUX_CMPXCHG_H
+#define _ASM_GFLUX_CMPXCHG_H
 
 #ifdef CONFIG_X86_64
 #include <asm/x86/cmpxchg.h>
@@ -8,4 +8,4 @@
 #error "Unsupported architecture for cmpxchg implemtations"
 #endif
 
-#endif /* _ASM_FLUX_CMPXCHG_H */
+#endif /* _ASM_GFLUX_CMPXCHG_H */

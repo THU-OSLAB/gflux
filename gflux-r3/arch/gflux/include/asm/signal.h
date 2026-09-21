@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_SIGNAL_H
-#define _ASM_FLUX_SIGNAL_H
+#ifndef _ASM_GFLUX_SIGNAL_H
+#define _ASM_GFLUX_SIGNAL_H
 
 #ifdef CONFIG_X86_64
 
@@ -35,7 +35,7 @@ typedef struct {
 #endif /* __ASSEMBLY__ */
 
 #else
-#error "Only x86_64 is supported in Flux"
+#error "Only x86_64 is supported in gFlux"
 #endif
 
 
@@ -43,23 +43,23 @@ typedef struct {
 #include <linux/llist.h>
 
 struct pt_regs;
-struct flux_deferred_fault {
+struct gflux_deferred_fault {
 	unsigned long address;
 	unsigned long error;
 	int code;
 	int signal;
 };
 
-void flux_take_deferred_fault(struct flux_deferred_fault *fault);
-void flux_complete_user_fault(struct pt_regs *regs,
-			      const struct flux_deferred_fault *fault);
-void flux_complete_kernel_fault(struct pt_regs *regs,
-				const struct flux_deferred_fault *fault);
+void gflux_take_deferred_fault(struct gflux_deferred_fault *fault);
+void gflux_complete_user_fault(struct pt_regs *regs,
+			      const struct gflux_deferred_fault *fault);
+void gflux_complete_kernel_fault(struct pt_regs *regs,
+				const struct gflux_deferred_fault *fault);
 
 struct task_struct;
 struct pid;
 
-struct flux_sig_entry {
+struct gflux_sig_entry {
 	int sig_nr;
 	int ctrl_op;
 	unsigned int ctrl_arg;
@@ -73,32 +73,32 @@ struct flux_sig_entry {
 	struct llist_node sig_node;
 };
 
-struct flux_sig_list {
+struct gflux_sig_list {
 	struct llist_head pending;
 };
 
-struct llist_node *flux_sig_take_batch(int cpu);
-void flux_signal_register_init_task(struct task_struct *task);
-void flux_signal_unregister_init_task(struct task_struct *task);
+struct llist_node *gflux_sig_take_batch(int cpu);
+void gflux_signal_register_init_task(struct task_struct *task);
+void gflux_signal_unregister_init_task(struct task_struct *task);
 
-#ifdef CONFIG_FLUX_RUNC
-int flux_exec_init(void);
-void flux_exec_wake(void);
-void flux_exec_record_init_status(int status);
+#ifdef CONFIG_GFLUX_RUNC
+int gflux_exec_init(void);
+void gflux_exec_wake(void);
+void gflux_exec_record_init_status(int status);
 #else
-static inline int flux_exec_init(void)
+static inline int gflux_exec_init(void)
 {
 	return 0;
 }
 
-static inline void flux_exec_wake(void)
+static inline void gflux_exec_wake(void)
 {
 }
 
-static inline void flux_exec_record_init_status(int status)
+static inline void gflux_exec_record_init_status(int status)
 {
 }
 #endif
 
 
-#endif /* _ASM_FLUX_SIGNAL_H */
+#endif /* _ASM_GFLUX_SIGNAL_H */

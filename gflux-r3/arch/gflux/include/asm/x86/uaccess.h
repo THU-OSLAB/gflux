@@ -22,7 +22,7 @@
  * Leave RCX at the original size on fault and clear it only after the store,
  * preserving raw_copy_*_user's uncopied-byte result without widening access.
  */
-#define FLUX_COPY_USER_SCALAR(insn, reg)                                  \
+#define GFLUX_COPY_USER_SCALAR(insn, reg)                                  \
 	asm volatile("1: " insn " (%%rsi), %%" reg "\n\t"                 \
 		     "2: " insn " %%" reg ", (%%rdi)\n\t"                 \
 		     "xor %%ecx, %%ecx\n\t"                                 \
@@ -40,16 +40,16 @@ copy_user_generic(void *to, const void *from, unsigned long len)
 		case 0:
 			return 0;
 		case 1:
-			FLUX_COPY_USER_SCALAR("movb", "al");
+			GFLUX_COPY_USER_SCALAR("movb", "al");
 			return len;
 		case 2:
-			FLUX_COPY_USER_SCALAR("movw", "ax");
+			GFLUX_COPY_USER_SCALAR("movw", "ax");
 			return len;
 		case 4:
-			FLUX_COPY_USER_SCALAR("movl", "eax");
+			GFLUX_COPY_USER_SCALAR("movl", "eax");
 			return len;
 		case 8:
-			FLUX_COPY_USER_SCALAR("movq", "rax");
+			GFLUX_COPY_USER_SCALAR("movq", "rax");
 			return len;
 		}
 	}
@@ -62,13 +62,13 @@ copy_user_generic(void *to, const void *from, unsigned long len)
 		     : "memory", "rax");
 	return len;
 }
-#undef FLUX_COPY_USER_SCALAR
+#undef GFLUX_COPY_USER_SCALAR
 
 static __always_inline __must_check unsigned long
 raw_copy_from_user(void *dst, const void __user *src, unsigned long size)
 {
-#ifdef CONFIG_FLUX_MPK
-	if (unlikely(!flux_mpk_uaccess_ok(src, size)))
+#ifdef CONFIG_GFLUX_MPK
+	if (unlikely(!gflux_mpk_uaccess_ok(src, size)))
 		return size;
 #endif
 	return copy_user_generic(dst, (__force void *)src, size);
@@ -77,8 +77,8 @@ raw_copy_from_user(void *dst, const void __user *src, unsigned long size)
 static __always_inline __must_check unsigned long
 raw_copy_to_user(void __user *dst, const void *src, unsigned long size)
 {
-#ifdef CONFIG_FLUX_MPK
-	if (unlikely(!flux_mpk_uaccess_ok(dst, size)))
+#ifdef CONFIG_GFLUX_MPK
+	if (unlikely(!gflux_mpk_uaccess_ok(dst, size)))
 		return size;
 #endif
 	return copy_user_generic((__force void *)dst, src, size);
@@ -91,8 +91,8 @@ raw_copy_to_user(void __user *dst, const void *src, unsigned long size)
 static __always_inline __must_check unsigned long
 __clear_user(void __user *addr, unsigned long size)
 {
-#ifdef CONFIG_FLUX_MPK
-	if (unlikely(!flux_mpk_uaccess_ok(addr, size)))
+#ifdef CONFIG_GFLUX_MPK
+	if (unlikely(!gflux_mpk_uaccess_ok(addr, size)))
 		return size;
 #endif
 	/*

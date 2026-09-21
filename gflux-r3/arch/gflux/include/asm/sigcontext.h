@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_SIGCONTEXT_H
-#define _ASM_FLUX_SIGCONTEXT_H
+#ifndef _ASM_GFLUX_SIGCONTEXT_H
+#define _ASM_GFLUX_SIGCONTEXT_H
 
 /* This is a legacy header - all kernel code includes <uapi/asm/sigcontext.h> directly. */
 
