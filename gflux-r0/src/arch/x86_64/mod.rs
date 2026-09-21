@@ -12,7 +12,7 @@ global_asm!(include_str!("user.S"), options(att_syntax));
 global_asm!(
     concat!(
         ".set GFLUX_R0_TEST, 1\n",
-        include_str!("../../../../gflux-r3/arch/gflux/kernel/entry.S")
+        include_str!("../../../../gflux-r3/arch/gflux/kernel/x86/gflux_entry.S")
     ),
     options(att_syntax)
 );

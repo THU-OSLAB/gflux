@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+/* gFlux-only entry layered beside Flux kernel/x86/entry.S. */
 
 .ifdef GFLUX_R0_TEST
 .section .user_text, "ax"

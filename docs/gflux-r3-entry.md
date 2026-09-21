@@ -3,7 +3,8 @@
 The gflux architecture keeps Flux's existing register image. r0 enters
 `gflux_notification_entry` with RSP pointing at the synthetic UIRRV word. The
 entry reserves `orig_ax`, pushes all 15 GPRs in Flux order, and passes a
-160-byte `gflux_r3_regs` frame to `gflux_notification_dispatch`.
+160-byte `gflux_r3_regs` frame to `gflux_notification_dispatch`. The new file is
+named `gflux_entry.S`; Flux's original `kernel/x86/entry.S` remains intact.
 
 The return function restores every GPR, skips only `orig_ax`, and leaves RSP at
 UIRRV. Instead of the Intel-only UIRET instruction it executes the validated

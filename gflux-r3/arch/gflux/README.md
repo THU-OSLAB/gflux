@@ -20,6 +20,8 @@ prototype.
 the enable/disable half of software-UINTR using the same SC rendezvous as r0;
 `tests/notify_abi.c` stress-tests concurrent producer/enabler races.
 
-`kernel/entry.S` consumes the Flux-compatible synthetic tail, builds the same
-160-byte GPR/orig_ax/UIRRV frame, and replaces UIRET with the r0 fast-return
-gate. `include/asm/ptrace.h` locks down every externally relevant offset.
+`kernel/x86/gflux_entry.S` consumes the Flux-compatible synthetic tail and
+coexists with Flux's original `kernel/x86/entry.S`. It builds the same 160-byte
+GPR/orig_ax/UIRRV frame and replaces UIRET with the r0 fast-return gate.
+`include/asm/gflux_entry.h` locks down every externally relevant offset without
+replacing Flux's full `include/asm/ptrace.h`.

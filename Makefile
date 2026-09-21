@@ -32,7 +32,7 @@ $(R3_ABI_TEST): gflux-r3/tests/notify_abi.c \
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -pthread \
 		-Igflux-r3/arch/gflux/include $< -o $@
 
-$(R3_ENTRY_OBJECT): gflux-r3/arch/gflux/kernel/entry.S
+$(R3_ENTRY_OBJECT): gflux-r3/arch/gflux/kernel/x86/gflux_entry.S
 	mkdir -p target
 	$(CC) -c $< -o $@
 

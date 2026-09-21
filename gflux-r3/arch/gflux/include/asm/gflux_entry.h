@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_GFLUX_PTRACE_H
-#define _ASM_GFLUX_PTRACE_H
+#ifndef _ASM_GFLUX_ENTRY_H
+#define _ASM_GFLUX_ENTRY_H
 
 #include <linux/types.h>
 
@@ -51,5 +51,4 @@ GFLUX_ASSERT_REG_OFFSET(rsp, GFLUX_REG_RSP_OFFSET);
 _Static_assert(sizeof(struct gflux_r3_regs) == GFLUX_REGS_SIZE,
 	       "gflux ring-3 register frame size changed");
 
-#endif /* _ASM_GFLUX_PTRACE_H */
-
+#endif /* _ASM_GFLUX_ENTRY_H */
