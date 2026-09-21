@@ -12,7 +12,7 @@ SYM_CODE_START(gflux_guest_entry)
 	xorl %eax, %eax
 #endif
 	wrgsbase %rax
-	leaq init_stack + THREAD_SIZE(%rip), %rsp
+	leaq init_stack + THREAD_SIZE - PAGE_SIZE(%rip), %rsp
 	xorq %rbp, %rbp
 	call gflux_guest_start
 	ud2

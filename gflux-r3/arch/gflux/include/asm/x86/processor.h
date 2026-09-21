@@ -87,7 +87,12 @@ static inline unsigned long __get_wchan(struct task_struct *p)
 
 void flush_thread(void);
 
+struct gflux_guest_fault_transaction;
+
 struct thread_struct {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	struct gflux_guest_fault_transaction *guest_fault;
+#endif
 	unsigned long sp;
 	unsigned long fsbase;
 	struct pt_regs *regs;

@@ -6,6 +6,7 @@ use gflux_r0::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS}
 use gflux_r0::abi::{NOTIFY_VECTOR, SyntheticUintrFrame};
 use gflux_r0::address_space::AddressSpaceTable;
 use gflux_r0::core_alloc::{CoreLease, UNASSIGNED_VCPU};
+use gflux_r0::guest_context::{self, GuestContext};
 use gflux_r0::mailbox::CONTROL_WORKER_READY;
 use gflux_r0::mpk::{GFLUX_APP_PKRU, GFLUX_DATA_PKEY, GFLUX_KERNEL_PKRU, pte_with_key};
 use gflux_r0::notify::SoftUintr;
@@ -364,6 +365,8 @@ struct PerCpuState {
     linux_active: AtomicU64,
     timer: DeadlineTimer,
     linux_timer_claims: AtomicU64,
+    linux_exceptions: AtomicU64,
+    exceptions: super::guest_exception::Registration,
     // Immutable after initial lease binding. Index is the destination's
     // instance-local logical CPU; entries are r0-owned pinned vCPU identities.
     notify_targets: [AtomicU8; MAX_CPUS],
@@ -395,6 +398,8 @@ impl PerCpuState {
             linux_active: AtomicU64::new(0),
             timer: DeadlineTimer::new(),
             linux_timer_claims: AtomicU64::new(0),
+            linux_exceptions: AtomicU64::new(0),
+            exceptions: super::guest_exception::Registration::new(),
             notify_targets: [const { AtomicU8::new(UNASSIGNED_VCPU) }; MAX_CPUS],
             ipi_count: AtomicU64::new(0),
             tlb_request_generation: AtomicU64::new(0),
@@ -646,6 +651,215 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
     frame.rsp = handler_stack;
 }
 
+/// Hardware exceptions from Linux are already copied onto the current task's
+/// stack before CPL3 is entered. No r0 fault-return slot must survive a sleep.
+pub fn handle_exception(vector: u64, address: u64, frame: *mut PageFaultFrame) {
+    let local = local_state();
+    let frame = unsafe { &mut *frame };
+    if local.linux_active.load(Ordering::Acquire) != 0 && frame.cs & 3 == 3 {
+        if let Ok(pkru) = super::pkru::enter_r0_domain()
+            && deliver_linux_exception(local, vector, address, frame, pkru)
+        {
+            return;
+        }
+        crate::println!(
+            "[gflux-r0] rejected Linux exception context: vector={} ip={:#x} sp={:#x}",
+            vector,
+            frame.rip,
+            frame.rsp
+        );
+        stop_linux_worker(local, 1);
+    }
+    if vector == super::PAGE_FAULT_VECTOR as u64 {
+        handle_page_fault(address, frame);
+    } else {
+        crate::println!(
+            "[gflux-r0] fatal exception: cpu={} vector={} error={:#x} ip={:#x}",
+            local.id(),
+            vector,
+            frame.error,
+            frame.rip
+        );
+        super::halt();
+    }
+}
+
+fn deliver_linux_exception(
+    local: &PerCpuState,
+    vector: u64,
+    address: u64,
+    frame: &mut PageFaultFrame,
+    pkru: u32,
+) -> bool {
+    let Some(config) = local.exceptions.load() else {
+        return false;
+    };
+    let Some((stack_top, in_kernel)) = super::guest_exception::read_stack_state(&config) else {
+        return false;
+    };
+    let Some(placement) = config.stack_placement(stack_top, frame.rsp) else {
+        return false;
+    };
+    let stack_bottom = placement.call_stack - guest_context::ENTRY_HEADROOM;
+    if !super::image::user_range(config.handler, 1, false, true)
+        || !super::image::user_range(
+            stack_bottom,
+            placement.context + size_of::<GuestContext>() as u64 - stack_bottom,
+            true,
+            false,
+        )
+    {
+        return false;
+    }
+    let interrupted_state = local.notify().disable_snapshot();
+    let fsbase: u64;
+    unsafe { asm!("rdfsbase {}", out(reg) fsbase, options(nomem, nostack, preserves_flags)) };
+    let context = GuestContext {
+        gprs: [
+            frame.r15, frame.r14, frame.r13, frame.r12, frame.r11, frame.r10, frame.r9, frame.r8,
+            frame.rdi, frame.rsi, frame.rbp, frame.rbx, frame.rdx, frame.rcx, frame.rax,
+        ],
+        rip: frame.rip,
+        rflags: frame.rflags,
+        rsp: frame.rsp,
+        fsbase,
+        pkru: u64::from(pkru),
+        vector,
+        address,
+        error: frame.error,
+        software_flags: if in_kernel {
+            guest_context::IN_KERNEL
+        } else {
+            0
+        } | if interrupted_state & gflux_r0::abi::NOTIFY_ENABLED != 0 {
+            guest_context::SOFT_IRQ_ENABLED
+        } else {
+            0
+        },
+        ..GuestContext::empty()
+    };
+    if !super::guest_exception::write_context(placement.context, &context)
+        || !super::image::copy_to_kernel_buffer(placement.call_stack, &0_u64.to_le_bytes())
+    {
+        return false;
+    }
+    frame.rdi = placement.context;
+    frame.rsi = placement.xstate;
+    frame.rip = config.handler;
+    frame.rsp = placement.call_stack;
+    frame.cs = super::gdt::USER_CODE_SELECTOR;
+    frame.ss = super::gdt::USER_DATA_SELECTOR;
+    frame.rflags = guest_context::RFLAGS_FIXED | guest_context::RFLAGS_IF;
+    if local.linux_exceptions.fetch_add(1, Ordering::Relaxed) == 0 {
+        crate::println!(
+            "[gflux-r0] Linux exception delegated: vector={} address={:#x} task_owned=true",
+            vector,
+            address
+        );
+    }
+    true
+}
+
+/// Do not let an invalid user RSP/NT flag turn the common IRET into a CPL0
+/// #SS/#GP. Deliver that return failure as a Linux #GP on its protected stack.
+pub fn validate_interrupt_return(frame: *mut InterruptFrame) {
+    let frame = unsafe { &mut *frame };
+    let local = local_state();
+    if frame.cs & 3 != 3
+        || local.linux_active.load(Ordering::Acquire) == 0
+        || (guest_context::canonical(frame.rip)
+            && guest_context::canonical(frame.rsp)
+            && frame.rflags & !guest_context::USER_RFLAGS_MASK == 0)
+    {
+        return;
+    }
+    let mut fault = PageFaultFrame {
+        r15: frame.r15,
+        r14: frame.r14,
+        r13: frame.r13,
+        r12: frame.r12,
+        r11: frame.r11,
+        r10: frame.r10,
+        r9: frame.r9,
+        r8: frame.r8,
+        rdi: frame.rdi,
+        rsi: frame.rsi,
+        rbp: frame.rbp,
+        rbx: frame.rbx,
+        rdx: frame.rdx,
+        rcx: frame.rcx,
+        rax: frame.rax,
+        error: 0,
+        rip: frame.rip,
+        cs: frame.cs,
+        rflags: frame.rflags & guest_context::USER_RFLAGS_MASK,
+        rsp: frame.rsp,
+        ss: frame.ss,
+    };
+    if let Ok(pkru) = super::pkru::enter_r0_domain()
+        && deliver_linux_exception(
+            local,
+            super::GENERAL_PROTECTION_VECTOR as u64,
+            0,
+            &mut fault,
+            pkru,
+        )
+    {
+        frame.rdi = fault.rdi;
+        frame.rsi = fault.rsi;
+        frame.rip = fault.rip;
+        frame.rsp = fault.rsp;
+        frame.rflags = fault.rflags;
+        frame.cs = fault.cs;
+        frame.ss = fault.ss;
+        return;
+    }
+    stop_linux_worker(local, 1);
+}
+
+fn resume_context(local: &PerCpuState, frame: &mut InterruptFrame) -> Result<(), i64> {
+    let flags = frame.rsi;
+    let Some(context) = super::guest_exception::read_context(frame.rdi) else {
+        return Err(-14);
+    };
+    if flags != 0 || !context.valid_resume(super::pkru::supported()) {
+        return Err(GATE_INVALID_ARGUMENT);
+    }
+    // repr(C) and the assertions below bind these fifteen words to trap.S.
+    unsafe {
+        copy_nonoverlapping(
+            context.gprs.as_ptr(),
+            core::ptr::addr_of_mut!(frame.r15),
+            guest_context::GENERAL_REGISTERS,
+        )
+    };
+    frame.rip = context.rip;
+    frame.rsp = context.rsp;
+    frame.cs = super::gdt::USER_CODE_SELECTOR;
+    frame.ss = super::gdt::USER_DATA_SELECTOR;
+    frame.rflags = context.hardware_flags();
+    unsafe { asm!("wrfsbase {}", in(reg) context.fsbase, options(nostack, preserves_flags)) };
+    if context.software_flags & guest_context::SOFT_IRQ_ENABLED != 0 {
+        local.notify().enable();
+        if dispatch_pending(local, frame, context.pkru as u32) {
+            return Ok(());
+        }
+    } else {
+        local.notify().disable();
+    }
+    assert!(super::pkru::restore_domain(context.pkru as u32));
+    Ok(())
+}
+
+const _: () = assert!(
+    core::mem::offset_of!(InterruptFrame, rip)
+        == guest_context::GENERAL_REGISTERS * size_of::<u64>()
+);
+const _: () = assert!(
+    core::mem::offset_of!(PageFaultFrame, error)
+        == guest_context::GENERAL_REGISTERS * size_of::<u64>()
+);
+
 pub fn handle_handler_registration(frame: *mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
@@ -708,7 +922,11 @@ pub fn handle_handler_registration(frame: *mut InterruptFrame) {
 pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
-    let frame = unsafe { &*frame };
+    let frame = unsafe { &mut *frame };
+    if local.linux_active.load(Ordering::Acquire) != 0 {
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        return;
+    }
     let expected = if super::pkru::supported() {
         GFLUX_APP_PKRU
     } else {
@@ -734,7 +952,11 @@ pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
 pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
-    let frame = unsafe { &*frame };
+    let frame = unsafe { &mut *frame };
+    if local.linux_active.load(Ordering::Acquire) != 0 {
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        return;
+    }
     let pkru = if super::pkru::supported() {
         super::pkru::read()
     } else {
@@ -779,6 +1001,10 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
     let frame = unsafe { &mut *frame };
+    if local.linux_active.load(Ordering::Acquire) != 0 {
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        return;
+    }
     let Some((address, error, interrupted_pkru)) = (id < MAX_CPUS)
         .then(|| local.fault_return.restore(frame))
         .flatten()
@@ -806,7 +1032,11 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
 pub fn handle_fault_success(frame: *mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
-    let frame = unsafe { &*frame };
+    let frame = unsafe { &mut *frame };
+    if local.linux_active.load(Ordering::Acquire) != 0 {
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        return;
+    }
     if id >= MAX_CPUS || frame.cs & 3 != 3 {
         crate::println!("[gflux-r0] invalid fault-success gate on cpu{}", id);
         super::halt();
@@ -1013,6 +1243,7 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
             .state
             .store(REGISTRATION_EMPTY, Ordering::Release);
         local.linux_active.store(1, Ordering::Release);
+        local.exceptions.clear();
         frame.rip = entry;
         frame.rsp = unsafe { user_stack_top(local.id() as u8) };
         frame.rdi = local.linux_info.load(Ordering::Acquire);
@@ -1046,9 +1277,10 @@ pub fn start_linux(entry: u64, info: u64, worker_mask: u64) {
 
 pub fn handle_service(frame: *mut InterruptFrame) {
     use gflux_r0::abi::{
-        SERVICE_ABORT, SERVICE_MAP_KERNEL, SERVICE_MM_CREATE, SERVICE_MM_DESTROY,
-        SERVICE_MM_INVALIDATE, SERVICE_MM_RESERVE, SERVICE_MM_SWITCH, SERVICE_MM_SYNC,
-        SERVICE_PRINT, SERVICE_TIMER, SERVICE_UNMAP_KERNEL, SERVICE_UNSUPPORTED_HOST,
+        SERVICE_ABORT, SERVICE_CONTEXT_RESUME, SERVICE_EXCEPTION_REGISTER, SERVICE_MAP_KERNEL,
+        SERVICE_MM_CREATE, SERVICE_MM_DESTROY, SERVICE_MM_INVALIDATE, SERVICE_MM_RESERVE,
+        SERVICE_MM_SWITCH, SERVICE_MM_SYNC, SERVICE_PRINT, SERVICE_TIMER, SERVICE_UNMAP_KERNEL,
+        SERVICE_UNSUPPORTED_HOST,
     };
     let local = local_state();
     let frame = unsafe { &mut *frame };
@@ -1069,34 +1301,23 @@ pub fn handle_service(frame: *mut InterruptFrame) {
     let vcpu = local.id() as u8;
     match frame.rax {
         SERVICE_PRINT => {
+            let mut buffer = [0_u8; 4096];
             if frame.rsi == 0 {
                 frame.rax = 0;
-            } else if frame.rsi <= 4096
-                && super::image::user_range(frame.rdi, frame.rsi, false, false)
+            } else if frame.rsi <= buffer.len() as u64
+                && super::image::copy_from_kernel_buffer(
+                    frame.rdi,
+                    &mut buffer[..frame.rsi as usize],
+                )
             {
-                let bytes = unsafe {
-                    core::slice::from_raw_parts(frame.rdi as *const u8, frame.rsi as usize)
-                };
-                crate::serial::write_bytes(bytes);
+                crate::serial::write_bytes(&buffer[..frame.rsi as usize]);
                 frame.rax = frame.rsi;
             } else {
                 frame.rax = (-14_i64) as u64;
             }
         }
         SERVICE_ABORT => {
-            // Stop sidecar retries before parking this pinned worker. Its lease
-            // and mappings remain reserved until instance teardown is implemented.
-            local.linux_active.store(0, Ordering::Release);
-            local.timer.arm(super::guest_cpu::tsc(), 0);
-            assert_eq!(super::guest_mm::switch(owner, vcpu, 0), 0);
-            retire_stopped_worker();
-            crate::println!(
-                "[gflux-r0] Linux worker stopped: vcpu={} code={} online={:#x}",
-                local.id(),
-                frame.rdi,
-                online_mask()
-            );
-            super::halt();
+            stop_linux_worker(local, frame.rdi);
         }
         SERVICE_UNSUPPORTED_HOST => {
             crate::println!(
@@ -1149,9 +1370,35 @@ pub fn handle_service(frame: *mut InterruptFrame) {
         SERVICE_MM_RESERVE => {
             frame.rax = super::guest_mm::reserve(owner, frame.rdi, frame.rsi, frame.rdx) as u64
         }
+        SERVICE_EXCEPTION_REGISTER => frame.rax = local.exceptions.register(frame.rdi) as u64,
+        SERVICE_CONTEXT_RESUME => match resume_context(local, frame) {
+            Ok(()) => return, // Resume installed the destination PKRU, not the caller's.
+            Err(error) => frame.rax = error as u64,
+        },
         _ => frame.rax = GATE_INVALID_ARGUMENT as u64,
     }
     assert!(super::pkru::restore_domain(original_pkru));
+}
+
+fn stop_linux_worker(local: &PerCpuState, code: u64) -> ! {
+    local.linux_active.store(0, Ordering::Release);
+    local.timer.arm(super::guest_cpu::tsc(), 0);
+    assert_eq!(
+        super::guest_mm::switch(
+            local.lease_owner.load(Ordering::Acquire),
+            local.id() as u8,
+            0
+        ),
+        0
+    );
+    retire_stopped_worker();
+    crate::println!(
+        "[gflux-r0] Linux worker stopped: vcpu={} code={} online={:#x}",
+        local.id(),
+        code,
+        online_mask()
+    );
+    super::halt();
 }
 
 pub fn poll_linux_timers(now: u64) {
@@ -1310,14 +1557,23 @@ pub fn synchronize_mappings(mask: u64) {
 pub fn handle_notify_poll(frame: *mut InterruptFrame) {
     let local = local_state();
     let frame = unsafe { &mut *frame };
-    assert_eq!(frame.cs & 3, 3);
-    assert!(local.user_registration.load().is_some());
-    // r0's protected slot is authoritative even if r3 tampers with shared bits.
-    if local.user_return.active.load(Ordering::Acquire) != RETURN_SLOT_FREE {
+    let Ok(interrupted_pkru) = super::pkru::enter_r0_domain() else {
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        return;
+    };
+    if frame.cs & 3 != 3
+        || interrupted_pkru != GFLUX_KERNEL_PKRU
+        || local.user_registration.load().is_none()
+    {
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        assert!(super::pkru::restore_domain(interrupted_pkru));
         return;
     }
-    let interrupted_pkru =
-        super::pkru::enter_r0_domain().expect("invalid PKRU at notification poll");
+    // r0's protected slot is authoritative even if r3 tampers with shared bits.
+    if local.user_return.active.load(Ordering::Acquire) != RETURN_SLOT_FREE {
+        assert!(super::pkru::restore_domain(interrupted_pkru));
+        return;
+    }
     if !dispatch_pending(local, frame, interrupted_pkru) {
         assert!(super::pkru::restore_domain(interrupted_pkru));
     }
@@ -1326,9 +1582,11 @@ pub fn handle_notify_poll(frame: *mut InterruptFrame) {
 pub fn handle_notify_send(frame: *mut InterruptFrame) {
     let local = local_state();
     let frame = unsafe { &mut *frame };
-    let interrupted_pkru =
-        super::pkru::enter_r0_domain().expect("invalid PKRU at notification send");
-    let status = if frame.cs & 3 != 3 {
+    let Ok(interrupted_pkru) = super::pkru::enter_r0_domain() else {
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        return;
+    };
+    let status = if frame.cs & 3 != 3 || interrupted_pkru != GFLUX_KERNEL_PKRU {
         GATE_PERMISSION_DENIED
     } else if frame.rdi >= MAX_CPUS as u64 || frame.rsi >= u64::BITS as u64 {
         GATE_INVALID_ARGUMENT
@@ -1364,27 +1622,54 @@ fn dispatch_pending(
 ) -> bool {
     let id = local.id();
     assert!(id < MAX_CPUS);
-    // r3 can write shared delivery flags, but cannot clear r0's protected
-    // return slot to force a nested entry over a live handler stack.
+    let linux = local.linux_active.load(Ordering::Acquire) != 0;
+    // A Linux gate with IF clear must retain pending work for its CPL3 return.
+    if linux && frame.cs & 3 != 3 {
+        return false;
+    }
+    // The bootstrap probes retain their protected return-slot protocol.
     if local.user_return.active.load(Ordering::Acquire) != RETURN_SLOT_FREE {
         return false;
     }
     while let Some(vector) = local.notify().try_claim() {
-        if frame.cs & 3 == 3 && local.user_return.save(frame, interrupted_pkru) {
+        if frame.cs & 3 == 3 && (linux || local.user_return.save(frame, interrupted_pkru)) {
             let Some((notify_handler, _, handler_stack)) = local.user_registration.load() else {
                 crate::println!("[gflux-r0] cpu{} has no notification handler", id);
                 super::halt();
             };
-            let tail_address = handler_stack - size_of::<SyntheticUintrFrame>() as u64;
             let tail = SyntheticUintrFrame {
                 uirrv: u64::from(vector),
                 rip: frame.rip,
                 rflags: frame.rflags,
                 rsp: frame.rsp,
             };
-            unsafe {
-                core::ptr::write_volatile(tail_address as *mut SyntheticUintrFrame, tail);
-            }
+            let tail_address = if linux {
+                let address =
+                    handler_stack - size_of::<gflux_r0::abi::LinuxNotificationFrame>() as u64;
+                let extended = gflux_r0::abi::LinuxNotificationFrame {
+                    frame: tail,
+                    pkru: u64::from(interrupted_pkru),
+                    reserved: 0,
+                };
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        core::ptr::addr_of!(extended).cast(),
+                        size_of_val(&extended),
+                    )
+                };
+                if !super::image::copy_to_kernel_buffer(address, bytes) {
+                    stop_linux_worker(local, 1);
+                }
+                // No saved r0 frame survives the transfer. ENABLED stays
+                // clear until Linux has copied GPR/FP state to its task stack.
+                // Re-enabling can then admit nesting or schedule another task.
+                local.notify().complete(false);
+                address
+            } else {
+                let address = handler_stack - size_of::<SyntheticUintrFrame>() as u64;
+                unsafe { core::ptr::write_volatile(address as *mut SyntheticUintrFrame, tail) };
+                address
+            };
             frame.rip = notify_handler;
             frame.rsp = tail_address;
             return true;
@@ -1468,6 +1753,10 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
     let frame = unsafe { &mut *frame };
+    if local.linux_active.load(Ordering::Acquire) != 0 {
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        return;
+    }
     let interrupted_pkru = if id < MAX_CPUS && frame.cs & 3 == 3 {
         local.user_return.restore(frame)
     } else {

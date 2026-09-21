@@ -47,7 +47,11 @@
 
 DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 	.current_task = &init_task,
-	.stack_top = (unsigned long)init_stack + THREAD_SIZE,
+	.stack_top = (unsigned long)init_stack + THREAD_SIZE
+#ifdef CONFIG_GFLUX_EXECUTABLE
+		- PAGE_SIZE
+#endif
+		,
 	.uintr_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
 	.preempt_count = INIT_PREEMPT_COUNT,
 	.current_proc_key = 0,
@@ -144,6 +148,9 @@ int copy_fpstate(struct task_struct *p)
 int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	memcpy(dst, src, arch_task_struct_size);
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	dst->thread.guest_fault = NULL;
+#endif
 #ifdef CONFIG_GFLUX_MPK
 	dst->thread.xol = NULL;
 	if (unlikely(src->thread.io_bitmap))
@@ -458,6 +465,8 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 
 	switch (option) {
 	case ARCH_SET_FS:
+		if (arg2 >= TASK_SIZE)
+			return -EPERM;
 		preempt_disable();
 
 		wrfsbase(arg2);

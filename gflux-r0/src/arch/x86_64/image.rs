@@ -279,6 +279,10 @@ pub fn user_range(address: u64, length: u64, writable: bool, executable: bool) -
 }
 
 fn user_leaf(address: u64) -> Option<u64> {
+    user_translation(address).map(|(flags, _)| flags)
+}
+
+fn user_translation(address: u64) -> Option<(u64, u64)> {
     let mut table = core::ptr::addr_of!(pml4_table) as u64;
     let mut writable = true;
     let mut nx = false;
@@ -292,15 +296,82 @@ fn user_leaf(address: u64) -> Option<u64> {
         writable &= entry & WRITABLE != 0;
         nx |= entry & NX != 0;
         if shift == 12 || (shift != 39 && entry & HUGE != 0) {
-            return Some(
+            let offset_mask = (1_u64 << shift) - 1;
+            return Some((
                 (entry & !(WRITABLE | NX))
                     | if writable { WRITABLE } else { 0 }
                     | if nx { NX } else { 0 },
-            );
+                (entry & ADDRESS_MASK & !offset_mask) | (address & offset_mask),
+            ));
         }
         table = entry & ADDRESS_MASK;
     }
     None
+}
+
+fn kernel_buffer_range(address: u64, length: usize) -> bool {
+    address.checked_add(length as u64).is_some_and(|end| {
+        (address >= LINUX_IMAGE_START && end <= POOL_END)
+            || (address >= VMALLOC_START && end <= VMALLOC_END)
+    })
+}
+
+/// Snapshot through owned physical backing, not a checked-then-dereferenced
+/// vmalloc VA which another guest CPU could unmap while this gate has IF=0.
+/// Kernel page-table frames are retained, and this instance's image/RAM cannot
+/// be reassigned while its workers are live. Mixed concurrent input is still
+/// untrusted and must be validated by the consuming service.
+pub fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
+    if !kernel_buffer_range(address, output.len()) {
+        return false;
+    }
+    let mut done = 0;
+    while done < output.len() {
+        let current = address + done as u64;
+        let Some((_, physical)) = user_translation(current) else {
+            return false;
+        };
+        let count = (output.len() - done).min((PAGE_SIZE - (current & (PAGE_SIZE - 1))) as usize);
+        if physical < LINUX_IMAGE_START
+            || physical
+                .checked_add(count as u64)
+                .is_none_or(|end| end > POOL_END)
+        {
+            return false;
+        }
+        for index in 0..count {
+            output[done + index] = unsafe { read_volatile((physical + index as u64) as *const u8) };
+        }
+        done += count;
+    }
+    true
+}
+
+pub fn copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
+    if !kernel_buffer_range(address, input.len()) {
+        return false;
+    }
+    let mut done = 0;
+    while done < input.len() {
+        let current = address + done as u64;
+        let Some((flags, physical)) = user_translation(current) else {
+            return false;
+        };
+        let count = (input.len() - done).min((PAGE_SIZE - (current & (PAGE_SIZE - 1))) as usize);
+        if flags & WRITABLE == 0
+            || physical < LINUX_IMAGE_START
+            || physical
+                .checked_add(count as u64)
+                .is_none_or(|end| end > POOL_END)
+        {
+            return false;
+        }
+        for index in 0..count {
+            unsafe { write_volatile((physical + index as u64) as *mut u8, input[done + index]) };
+        }
+        done += count;
+    }
+    true
 }
 
 /// Initial kernel-vmalloc service: only fresh mappings (or identical retries)

@@ -7,9 +7,16 @@
 #define GFLUX_TRAP_DE 0U
 #define GFLUX_TRAP_DB 1U
 #define GFLUX_TRAP_BP 3U
+#define GFLUX_TRAP_OF 4U
 #define GFLUX_TRAP_UD 6U
+#define GFLUX_TRAP_TS 10U
+#define GFLUX_TRAP_NP 11U
+#define GFLUX_TRAP_SS 12U
 #define GFLUX_TRAP_GP 13U
 #define GFLUX_TRAP_PF 14U
+#define GFLUX_TRAP_MF 16U
+#define GFLUX_TRAP_AC 17U
+#define GFLUX_TRAP_XM 19U
 
 #define GFLUX_PF_PRESENT (1UL << 0)
 #define GFLUX_PF_WRITE (1UL << 1)

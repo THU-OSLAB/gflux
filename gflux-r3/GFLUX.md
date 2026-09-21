@@ -43,10 +43,10 @@ The remaining inherited dependencies are visible in the actual copied code:
 
 | Path in `arch/gflux` | Inherited mechanism | Required guest mechanism |
 | --- | --- | --- |
-| `kernel/x86/entry.S` | notification UIRET return/continuation machinery | r0 entry/return ABI; host signal trampolines and the host rt_sigreturn branch are removed |
+| `kernel/x86/entry.S` | library mode retains UIRET | executable mode uses task-owned contexts and checked r0 resume, without UIRET; application return remains unverified |
 | `mm/mmu.c`, `mm/guest.c`, `kernel/x86/process.c` | library mode retains host projection | executable mode has r0-owned roots/handles, checked shared-software-PTE commits and CR3 switching; application fork/COW and Linux SMP are not yet exercised |
 | `kernel/setup.c`, `kernel/x86/percpu.c`, `mm/numa.c` | library mode uses host identity/memory | guest boot metadata, leased memory and GS installation work for one Linux CPU; secondary Linux CPU startup remains |
-| `kernel/fault.c`, `kernel/x86/signal.c` | direct Linux MM/exception handling and application signal semantics | connect the exported direct-exception entry to the r0 loader and validated register-return ABI; the old host signal receiver is removed |
+| `kernel/fault.c`, `kernel/guest_exception.c`, `kernel/x86/signal.c` | Linux MM/exception handling and application signals | direct registered entry and validated resume pass sleeping kernel faults; application signal round trips remain unverified |
 | `kernel/time.c`, `kernel/x86/timer-uintr.c` | runtime timer callbacks | executable mode uses r0 sidecar deadlines/claims and software notifications; timer IRQ acknowledgement is verified |
 
 In particular, directly reusing Flux's current software PTE encoding as an
@@ -59,7 +59,9 @@ helpers are exercised in a real CPL3 C probe under r0, including synchronous
 pending delivery on re-enable and nested save/restore. Guest Linux now installs
 GS and re-registers its notification state after per-CPU relocation. The
 bootstrap test additionally observes an actual Linux timer IRQ acknowledgement;
-application return, Linux SMP and sleeping fault handoff are still unverified.
+the direct-fault test additionally covers sleeping fault handoff with another
+faulting task, register/FS/SIMD restore, alias repair and IRQ-off fixup.
+Application return and Linux SMP are still unverified.
 
 See `docs/direct-exceptions.md` in the project root for the direct exception
 contract, removed host-signal machinery and remaining entry/MM integration.

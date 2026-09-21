@@ -16,10 +16,31 @@
 .set SERVICE_VECTOR,           0xfa
 .set SPURIOUS_VECTOR,        0xff
 
-.global gflux_page_fault_entry
-.type gflux_page_fault_entry, @function
-gflux_page_fault_entry:
+.set EXCEPTION_CS_OFFSET, (15 * 8 + 8 + 8)
+.set DIVIDE_ERROR_VECTOR, 0
+.set DEBUG_VECTOR, 1
+.set BREAKPOINT_VECTOR, 3
+.set OVERFLOW_VECTOR, 4
+.set INVALID_OPCODE_VECTOR, 6
+.set INVALID_TSS_VECTOR, 10
+.set SEGMENT_NOT_PRESENT_VECTOR, 11
+.set STACK_FAULT_VECTOR, 12
+.set GENERAL_PROTECTION_VECTOR, 13
+.set PAGE_FAULT_VECTOR, 14
+.set X87_ERROR_VECTOR, 16
+.set ALIGNMENT_CHECK_VECTOR, 17
+.set SIMD_ERROR_VECTOR, 19
+.set NO_HARDWARE_ERROR, 0
+.set HAS_HARDWARE_ERROR, 1
+
+.macro GFLUX_EXCEPTION_ENTRY name, vector, has_error
+.global \name
+.type \name, @function
+\name:
     cld
+    .if !\has_error
+        pushq $0
+    .endif
     pushq %rax
     pushq %rcx
     pushq %rdx
@@ -35,15 +56,19 @@ gflux_page_fault_entry:
     pushq %r13
     pushq %r14
     pushq %r15
-    testb $3, 136(%rsp)
-    jz .Lpage_fault_kernel_gs
+    testb $3, EXCEPTION_CS_OFFSET(%rsp)
+    jz .Lexception_kernel_gs_\@
     swapgs
-.Lpage_fault_kernel_gs:
+.Lexception_kernel_gs_\@:
     movq %rsp, %r12
-    movq %cr2, %rdi
-    movq %rsp, %rsi
+    movq $\vector, %rdi
+    xorl %esi, %esi
+    .if \vector == PAGE_FAULT_VECTOR
+        movq %cr2, %rsi
+    .endif
+    movq %rsp, %rdx
     andq $-STACK_ALIGNMENT, %rsp
-    call gflux_page_fault
+    call gflux_exception
     movq %r12, %rsp
     popq %r15
     popq %r14
@@ -62,11 +87,26 @@ gflux_page_fault_entry:
     popq %rax
     addq $8, %rsp
     testb $3, 8(%rsp)
-    jz .Lpage_fault_iret
+    jz .Lexception_iret_\@
     swapgs
-.Lpage_fault_iret:
+.Lexception_iret_\@:
     iretq
-.size gflux_page_fault_entry, . - gflux_page_fault_entry
+.size \name, . - \name
+.endm
+
+GFLUX_EXCEPTION_ENTRY gflux_divide_entry, DIVIDE_ERROR_VECTOR, NO_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_debug_entry, DEBUG_VECTOR, NO_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_breakpoint_entry, BREAKPOINT_VECTOR, NO_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_overflow_entry, OVERFLOW_VECTOR, NO_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_invalid_opcode_entry, INVALID_OPCODE_VECTOR, NO_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_invalid_tss_entry, INVALID_TSS_VECTOR, HAS_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_segment_entry, SEGMENT_NOT_PRESENT_VECTOR, HAS_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_stack_fault_entry, STACK_FAULT_VECTOR, HAS_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_protection_entry, GENERAL_PROTECTION_VECTOR, HAS_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_page_fault_entry, PAGE_FAULT_VECTOR, HAS_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_math_entry, X87_ERROR_VECTOR, NO_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_alignment_entry, ALIGNMENT_CHECK_VECTOR, HAS_HARDWARE_ERROR
+GFLUX_EXCEPTION_ENTRY gflux_simd_entry, SIMD_ERROR_VECTOR, NO_HARDWARE_ERROR
 
 .macro GFLUX_INTERRUPT_ENTRY name, vector
 .global \name

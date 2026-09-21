@@ -9,6 +9,7 @@
 #include <linux/slab.h>
 #include <linux/uio.h>
 #include <asm/guest.h>
+#include <asm/guest_context.h>
 #include <asm/notify.h>
 #include <asm/x86/irqflags.h>
 #include <uapi/asm/gflux_ops.h>
@@ -197,6 +198,7 @@ void gflux_guest_rebind_notify(void)
 		guest_debug("[gflux-r3] notify registration failed: %ld\n", status);
 		guest_panic();
 	}
+	gflux_guest_register_exceptions();
 }
 
 static int guest_register_ipi(int cpu, int vector)

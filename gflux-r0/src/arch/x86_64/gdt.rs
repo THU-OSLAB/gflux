@@ -1,5 +1,8 @@
 use super::MAX_CPUS;
 
+pub const USER_DATA_SELECTOR: u64 = 0x1b;
+pub const USER_CODE_SELECTOR: u64 = 0x23;
+
 const GDT_NULL: u64 = 0;
 const GDT_KERNEL_CODE64: u64 = 0x00af_9a00_0000_ffff;
 const GDT_KERNEL_DATA64: u64 = 0x00af_9200_0000_ffff;

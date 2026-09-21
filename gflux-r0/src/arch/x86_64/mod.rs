@@ -21,6 +21,7 @@ global_asm!(
 
 mod gdt;
 mod guest_cpu;
+mod guest_exception;
 mod guest_mm;
 mod image;
 mod lapic;
@@ -33,7 +34,19 @@ mod tlb;
 mod user_gs;
 
 const IDT_ENTRIES: usize = 256;
+const DIVIDE_ERROR_VECTOR: usize = 0;
+const DEBUG_VECTOR: usize = 1;
+const BREAKPOINT_VECTOR: usize = 3;
+const OVERFLOW_VECTOR: usize = 4;
+const INVALID_OPCODE_VECTOR: usize = 6;
+const INVALID_TSS_VECTOR: usize = 10;
+const SEGMENT_NOT_PRESENT_VECTOR: usize = 11;
+const STACK_FAULT_VECTOR: usize = 12;
+const GENERAL_PROTECTION_VECTOR: usize = 13;
 const PAGE_FAULT_VECTOR: usize = 14;
+const X87_ERROR_VECTOR: usize = 16;
+const ALIGNMENT_CHECK_VECTOR: usize = 17;
+const SIMD_ERROR_VECTOR: usize = 19;
 const SPURIOUS_VECTOR: u8 = 0xff;
 const KERNEL_CODE_SELECTOR: u16 = 0x08;
 const IDT_PRESENT_INTERRUPT_GATE: u8 = 0x8e;
@@ -98,6 +111,18 @@ static mut IDT: [IdtEntry; IDT_ENTRIES] = [IdtEntry::MISSING; IDT_ENTRIES];
 
 unsafe extern "C" {
     fn gflux_page_fault_entry();
+    fn gflux_divide_entry();
+    fn gflux_debug_entry();
+    fn gflux_breakpoint_entry();
+    fn gflux_overflow_entry();
+    fn gflux_invalid_opcode_entry();
+    fn gflux_invalid_tss_entry();
+    fn gflux_segment_entry();
+    fn gflux_stack_fault_entry();
+    fn gflux_protection_entry();
+    fn gflux_math_entry();
+    fn gflux_alignment_entry();
+    fn gflux_simd_entry();
     fn gflux_sidecar_timer_entry();
     fn gflux_tlb_shootdown_entry();
     fn gflux_notify_vector_entry();
@@ -115,6 +140,44 @@ unsafe extern "C" {
 
 pub fn init_idt() {
     unsafe {
+        for (vector, entry) in [
+            (
+                DIVIDE_ERROR_VECTOR,
+                gflux_divide_entry as *const () as usize,
+            ),
+            (DEBUG_VECTOR, gflux_debug_entry as *const () as usize),
+            (
+                INVALID_OPCODE_VECTOR,
+                gflux_invalid_opcode_entry as *const () as usize,
+            ),
+            (
+                INVALID_TSS_VECTOR,
+                gflux_invalid_tss_entry as *const () as usize,
+            ),
+            (
+                SEGMENT_NOT_PRESENT_VECTOR,
+                gflux_segment_entry as *const () as usize,
+            ),
+            (
+                STACK_FAULT_VECTOR,
+                gflux_stack_fault_entry as *const () as usize,
+            ),
+            (
+                GENERAL_PROTECTION_VECTOR,
+                gflux_protection_entry as *const () as usize,
+            ),
+            (X87_ERROR_VECTOR, gflux_math_entry as *const () as usize),
+            (
+                ALIGNMENT_CHECK_VECTOR,
+                gflux_alignment_entry as *const () as usize,
+            ),
+            (SIMD_ERROR_VECTOR, gflux_simd_entry as *const () as usize),
+        ] {
+            IDT[vector] = IdtEntry::interrupt(entry);
+        }
+        IDT[BREAKPOINT_VECTOR] =
+            IdtEntry::user_interrupt(gflux_breakpoint_entry as *const () as usize);
+        IDT[OVERFLOW_VECTOR] = IdtEntry::user_interrupt(gflux_overflow_entry as *const () as usize);
         IDT[PAGE_FAULT_VECTOR] = IdtEntry::interrupt(gflux_page_fault_entry as *const () as usize);
         IDT[usize::from(sidecar::TIMER_VECTOR)] =
             IdtEntry::interrupt(gflux_sidecar_timer_entry as *const () as usize);
@@ -289,11 +352,12 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
         SPURIOUS_VECTOR => {}
         _ => halt(),
     }
+    smp::validate_interrupt_return(_frame.cast::<smp::InterruptFrame>().cast_mut());
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn gflux_page_fault(address: u64, frame: *mut smp::PageFaultFrame) {
-    smp::handle_page_fault(address, frame);
+extern "C" fn gflux_exception(vector: u64, address: u64, frame: *mut smp::PageFaultFrame) {
+    smp::handle_exception(vector, address, frame);
 }
 
 pub fn halt() -> ! {

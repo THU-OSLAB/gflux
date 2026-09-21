@@ -41,4 +41,11 @@ if ! grep -E '[[:space:]]gflux_handle_exception$' <<<"$gflux_symbols" >/dev/null
     echo "gflux-r3 is missing its direct exception entry" >&2
     exit 1
 fi
+if grep -q '^CONFIG_GFLUX_EXECUTABLE=y$' "$output_dir/.config"; then
+    entry_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/x86/entry.o")
+    if grep -E '[[:space:]]uiret([[:space:]]|$)' <<<"$entry_instructions" >/dev/null; then
+        echo "Guest Linux entry regressed to hardware UIRET" >&2
+        exit 1
+    fi
+fi
 echo "Built gflux-r3 Linux object: $output_dir/gflux.o"

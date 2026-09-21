@@ -31,6 +31,8 @@ pub const SERVICE_MM_SWITCH: u64 = 9;
 pub const SERVICE_MM_SYNC: u64 = 10;
 pub const SERVICE_MM_INVALIDATE: u64 = 11;
 pub const SERVICE_MM_RESERVE: u64 = 12;
+pub const SERVICE_EXCEPTION_REGISTER: u64 = 13;
+pub const SERVICE_CONTEXT_RESUME: u64 = 14;
 pub const GATE_SUCCESS: i64 = 0;
 pub const GATE_PERMISSION_DENIED: i64 = -1;
 pub const GATE_INVALID_ARGUMENT: i64 = -22;
@@ -101,6 +103,16 @@ pub struct SyntheticUintrFrame {
     pub rflags: u64,
     pub rsp: u64,
 }
+
+/// Linux receives the interrupted domain after r0 has opened kernel key 0.
+#[repr(C)]
+pub struct LinuxNotificationFrame {
+    pub frame: SyntheticUintrFrame,
+    pub pkru: u64,
+    pub reserved: u64,
+}
+const _: () = assert!(size_of::<LinuxNotificationFrame>() == 48);
+const _: () = assert!(core::mem::offset_of!(LinuxNotificationFrame, pkru) == 32);
 
 pub const UINTR_UIRRV_OFFSET: usize = 0;
 pub const UINTR_RIP_OFFSET: usize = size_of::<u64>();

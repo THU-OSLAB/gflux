@@ -9,6 +9,7 @@ cpus=${GFLUX_CPUS:-1}
 expected_faults_per_ap=32
 default_timeout=5s
 if [[ ${GFLUX_EXPECT_R3_LOAD:-0} == 1 || ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 ||
+      ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ||
       ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
     default_timeout=20s
 fi
@@ -50,11 +51,13 @@ if (( cpus > 1 )); then
 fi
 grep -Fq '[gflux-r0] boot complete' "$log_file"
 if [[ ${GFLUX_EXPECT_R3_LOAD:-0} == 1 || ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 ||
+      ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ||
       ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
     grep -Fq '[gflux-r0] Linux ELF loaded:' "$log_file"
     grep -Fq 'copy_and_bss_verified=true' "$log_file"
 fi
-if [[ ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 || ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
+if [[ ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 || ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ||
+      ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
     grep -Fq '[gflux-r3] guest entry:' "$log_file"
     grep -Fq '[gflux-r0] Linux mm isolation passed:' "$log_file"
     grep -Fq 'Linux version 6.6' "$log_file"
@@ -63,6 +66,17 @@ if [[ ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 || ${GFLUX_EXPECT_R3_APP:-0} == 1 ]];
     # This gate deliberately proves kernel initialization only, not exec or
     # boot completion. The application gate must also observe userspace output.
     echo 'Linux bootstrap reached init execution attempt (not application success)'
+fi
+if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
+    grep -Fq 'gflux direct fault test passed: file_wait=1 task_switch=1 regs_fs_simd=1 alias_repair=1 irqoff_fixup=1' "$log_file"
+    # This stage still permits the known missing executable-rewriter frontier,
+    # but no warning, kernel bug, protected-r0 failure or unrelated panic.
+    if grep -E 'WARNING:|BUG:|fatal|panic:|panicked at|Kernel panic|rejected Linux exception context' "$log_file" |
+        grep -vF 'Kernel panic - not syncing: No working init found.'; then
+        echo 'Linux direct-fault smoke encountered an unexpected failure' >&2
+        exit 1
+    fi
+    echo 'Linux sleeping direct-fault and task-owned context tests passed'
 fi
 if [[ ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
     grep -Fq '[gflux-init] application entry reached' "$log_file"

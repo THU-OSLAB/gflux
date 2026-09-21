@@ -5,11 +5,22 @@
 #include <linux/types.h>
 struct mm_struct;
 
+struct gflux_guest_fault_transaction {
+	struct mm_struct *mm;
+	unsigned long address;
+	bool committed;
+	struct gflux_guest_fault_transaction *previous;
+};
+
 int gflux_guest_mm_init(struct mm_struct *mm);
 void gflux_guest_mm_release(struct mm_struct *mm);
 int gflux_guest_mm_switch(struct mm_struct *mm);
 int gflux_guest_mm_sync(struct mm_struct *mm, unsigned long address, unsigned long pages);
 int gflux_guest_mm_reserve(struct mm_struct *mm, unsigned long address, unsigned long length);
 int gflux_guest_mm_invalidate(struct mm_struct *mm, unsigned long start, unsigned long end);
+void gflux_guest_fault_begin(struct gflux_guest_fault_transaction *transaction,
+			    struct mm_struct *mm, unsigned long address);
+void gflux_guest_fault_end(struct gflux_guest_fault_transaction *transaction);
+int gflux_guest_fault_commit(struct mm_struct *mm, unsigned long address);
 
 #endif

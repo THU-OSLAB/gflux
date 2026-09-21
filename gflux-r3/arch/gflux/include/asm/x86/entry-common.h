@@ -5,22 +5,34 @@
 #include <asm/x86/fpu.h>
 #include <asm/host_ops.h>
 #include <asm/x86/processor.h>
+#include <asm/ptrace.h>
 
 /*
- * gFlux syscall entry is a normal CALL and does not change UIF.  Likewise, its
- * return is a JMP rather than UIRET, so the generic exit loop must preserve the
- * interrupted hardware state instead of applying the native-kernel IRQ
- * enable/disable protocol.  Real UINTR entry and local_irq_* retain their
- * hardware TESTUI/STUI/CLUI semantics.
+ * The inherited CALL-based syscall fast path preserves IRQ-enable state.
+ * Direct guest entries instead mask software IRQs in r0; their task-owned
+ * frames opt into the generic exit loop's enable/disable protocol. Hardware
+ * IF stays enabled at CPL3 independently of this software state.
  */
 static inline void local_irq_enable_exit_to_user(unsigned long ti_work)
 {
 	(void)ti_work;
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* Direct r0 entries disabled software IRQs; their task-owned frames can
+	 * enable delivery during exit work, including a sleeping signal handler.
+	 * CALL-based syscall frames retain their original preserve-UIF protocol.
+	 */
+	if (current->thread.regs->flags & GFLUX_REGS_R0_ENTRY)
+		local_irq_enable();
+#endif
 }
 #define local_irq_enable_exit_to_user local_irq_enable_exit_to_user
 
 static inline void local_irq_disable_exit_to_user(void)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	if (current->thread.regs->flags & GFLUX_REGS_R0_ENTRY)
+		local_irq_disable();
+#endif
 }
 #define local_irq_disable_exit_to_user local_irq_disable_exit_to_user
 

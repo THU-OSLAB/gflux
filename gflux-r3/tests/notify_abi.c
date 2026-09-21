@@ -8,6 +8,7 @@
 #include <asm/notify.h>
 #include <asm/gflux_entry.h>
 #include <uapi/asm/gflux_boot.h>
+#include <uapi/asm/gflux_context.h>
 
 #define STRESS_ITERATIONS 100000U
 #define TEST_VECTOR_MASK (1ULL << 7)

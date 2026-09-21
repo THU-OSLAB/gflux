@@ -4,10 +4,56 @@
 #include <linux/irqflags.h>
 #include <linux/overflow.h>
 #include <linux/percpu.h>
+#include <linux/sched.h>
 #include <asm/guest_mm.h>
 #include <uapi/asm/gflux_boot.h>
 
 static DEFINE_PER_CPU(u64, gflux_active_mm_handle);
+
+static void note_fault_commit(struct mm_struct *mm, unsigned long address,
+			      unsigned long end, bool committed)
+{
+	struct gflux_guest_fault_transaction *transaction = current->thread.guest_fault;
+
+	if (transaction && transaction->mm == mm && transaction->address >= address &&
+	    transaction->address < end)
+		transaction->committed = committed;
+}
+
+void gflux_guest_fault_begin(struct gflux_guest_fault_transaction *transaction,
+			    struct mm_struct *mm, unsigned long address)
+{
+	*transaction = (struct gflux_guest_fault_transaction) {
+		.mm = mm, .address = address & PAGE_MASK,
+		.previous = current->thread.guest_fault,
+	};
+	current->thread.guest_fault = transaction;
+}
+
+void gflux_guest_fault_end(struct gflux_guest_fault_transaction *transaction)
+{
+	BUG_ON(current->thread.guest_fault != transaction);
+	current->thread.guest_fault = transaction->previous;
+}
+
+int gflux_guest_fault_commit(struct mm_struct *mm, unsigned long address)
+{
+	struct gflux_guest_fault_transaction *transaction = current->thread.guest_fault;
+	int result;
+
+	address &= PAGE_MASK;
+	if (transaction && transaction->mm == mm && transaction->address == address &&
+	    transaction->committed)
+		return 0;
+	/* An existing software PTE can outlive its revoked hardware alias.
+	 * Pin the VMA/tree lifetime while r0 walks it; do not add another gate
+	 * when handle_mm_fault's PTE setter already committed this address.
+	 */
+	mmap_read_lock(mm);
+	result = gflux_guest_mm_sync(mm, address, 1);
+	mmap_read_unlock(mm);
+	return result;
+}
 
 /* Keep the r0 software-PTE decoder tied to the real architecture encoding. */
 static_assert(_PAGE_PRESENT == 0x001 && _PAGE_XOL == 0x004);
@@ -98,8 +144,10 @@ int gflux_guest_mm_sync(struct mm_struct *mm, unsigned long address, unsigned lo
 			 * batch and all not-yet-attempted pages before returning.
 			 */
 			BUG_ON(gflux_guest_mm_invalidate(mm, address, end));
+			note_fault_commit(mm, address, end, false);
 			return result;
 		}
+		note_fault_commit(mm, address, address + batch * PAGE_SIZE, true);
 		address += batch * PAGE_SIZE;
 		pages -= batch;
 	}

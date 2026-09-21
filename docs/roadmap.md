@@ -44,8 +44,9 @@
 - replace the retained host-device interface, UINTR instructions, and signal
   fault bridge;
 - host signal receive, deferred-fault injection and its assembly trampolines
-  are removed; typed direct Linux MM/exception handling is implemented but
-  still needs task-stack exception entry and final register-return ABI;
+  are removed; task-owned direct Linux MM/exception entry and checked register
+  resume now pass sleeping-kthread, nested-task-fault, alias-repair and atomic
+  fixup tests; application fault/signal and MPK return remain unverified;
 - the actual Linux ELF now boots on one leased CPU through initcalls and an
   initramfs `/init` exec attempt, with real sidecar timer IRQs and kernel return;
   native per-mm roots and checked shared-software-PTE commits now reach the

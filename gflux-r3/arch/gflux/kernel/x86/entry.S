@@ -10,6 +10,7 @@
 #include <uapi/asm/mpk.h>
 #include <uapi/asm/unistd_64.h>
 #include <uapi/asm/gflux_boot.h>
+#include <uapi/asm/gflux_context.h>
 #include <uapi/gflux_abi.h>
 
 #ifdef CONFIG_GFLUX_MPK
@@ -386,7 +387,11 @@ SYM_CODE_END(ret_from_fork_asm)
  */
 .pushsection .text, "ax"
 SYM_CODE_START(syscall_ret_to_user)
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	jmp gflux_guest_syscall_return
+#else
 	GFLUX_RET_TO_USER %rdi %rax %rcx
+#endif
 	.globl __gflux_syscall_ret_to_user_end
 __gflux_syscall_ret_to_user_end:
 SYM_CODE_END(syscall_ret_to_user)
@@ -434,9 +439,16 @@ SYM_CODE_END(syscall_ret_to_env)
 	movq %r10, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_r10(%rip)
 	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_r11(%rip)
 #ifdef CONFIG_GFLUX_MPK
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* r0 has opened kernel PKRU; retain the original domain from its tail. */
+	movq %rsi, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_rsi(%rip)
+	movq GFLUX_GUEST_NOTIFY_PKRU_OFFSET(%rsp), %r11
+	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_pkru(%rip)
+#else
 	movq 0x20(%rsp), %r11
 	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_rsi(%rip)
 	movq %rsi, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_pkru(%rip)
+#endif
 	movq %rsp, %r11
 	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_hw_rsp(%rip)
 #else
@@ -715,7 +727,7 @@ SYM_FUNC_END(host_syscall)
 
 .pushsection .text, "ax"
 SYM_CODE_START(gflux_uintr_handler)
-#ifdef CONFIG_GFLUX_MPK
+#if defined(CONFIG_GFLUX_MPK) && !defined(CONFIG_GFLUX_EXECUTABLE)
 	GFLUX_MPK_ENTER_UINTR_SCRATCH
 #endif
 
@@ -742,6 +754,12 @@ SYM_CODE_START(gflux_uintr_handler)
 
 .Luintr_select_stack:
 	movq %gs:UENTRY_hw_rsp(%r10), %rax
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* A temporary r0 landing stack is not the interrupted task stack.
+	 * A nested entry after detach must grow below the saved task RSP.
+	 */
+	movq 0x18(%rax), %rax
+#endif
 	subq $(THREAD_SIZE / 2), %r11
 	cmpq %r11, %rax
 	jb .Luintr_use_stack_top
@@ -755,6 +773,9 @@ SYM_CODE_START(gflux_uintr_handler)
 	jmp .Luintr_have_stack
 
 .Luintr_build_regs:
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	subq $GFLUX_CONTEXT_RED_ZONE, %rax
+#endif
 	movq %rax, %rsp
 	jmp .Luintr_have_stack
 
@@ -820,6 +841,9 @@ SYM_CODE_END(gflux_uintr_handler)
  */
 .pushsection .text, "ax"
 SYM_CODE_START(__ret_from_uintr)
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	jmp gflux_guest_notify_return
+#else
 #ifdef CONFIG_GFLUX_MPK
 	testl %esi, %esi
 	jz .Luintr_ret_kernel
@@ -835,10 +859,6 @@ SYM_CODE_START(__ret_from_uintr)
 	movq %rdi, %rsp
 	POP_ALL
 	add $0x10, %rsp /* skip orig_ax and uirrv */
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	int $GFLUX_NOTIFY_RETURN_VECTOR
-	ud2
-#else
 	uiret
 #endif
 SYM_CODE_END(__ret_from_uintr)
@@ -857,6 +877,9 @@ SYM_CODE_END(__ret_from_uintr)
  */
 .pushsection .text, "ax"
 SYM_CODE_START(__ret_from_uintr_user_exit)
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	jmp gflux_guest_uintr_user_exit
+#else
 	/* Keep the continuation stack below its live context and SysV aligned. */
 	movq %rdi, %rax
 	andq $-16, %rax
@@ -875,5 +898,6 @@ SYM_CODE_START(__ret_from_uintr_user_exit)
 	movq $X86_EFLAGS_FIXED, 0x08(%rsp)
 	movq %rax, 0x10(%rsp)
 	uiret
+#endif
 SYM_CODE_END(__ret_from_uintr_user_exit)
 .popsection

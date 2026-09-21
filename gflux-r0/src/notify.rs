@@ -65,6 +65,10 @@ impl SoftUintr {
         self.state.fetch_and(!NOTIFY_ENABLED, Ordering::Release);
     }
 
+    pub fn disable_snapshot(&self) -> u64 {
+        self.state.fetch_and(!NOTIFY_ENABLED, Ordering::AcqRel)
+    }
+
     /// Claim the lowest numbered pending vector and enter handler state.
     ///
     /// The caller must be r0 on the target vCPU with local interrupts masked.

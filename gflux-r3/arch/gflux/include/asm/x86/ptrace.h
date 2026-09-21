@@ -4,6 +4,10 @@
 
 #include <asm/thread_info.h>
 
+/* Software-only state: hardware RFLAGS and signal frames use the low word. */
+#define GFLUX_REGS_IRQ_DISABLED (1ULL << 34)
+#define GFLUX_REGS_R0_ENTRY (1ULL << 35)
+
 #ifndef __ASSEMBLY__
 
 struct pt_regs {
@@ -94,13 +98,10 @@ static inline void user_stack_pointer_set(struct pt_regs *regs,
 
 static __always_inline bool regs_irqs_disabled(struct pt_regs *regs)
 {
-	/*
-	 * This describes the interrupted state, not the live UIF.  Real UINTR
-	 * and synthetic signal injection enter only for captured prior UIF=1;
-	 * captured UIF=0 leaves the work pending instead.
+	/* UINTR frames always arrived enabled; direct exceptions can arrive in
+	 * either software IRQ state, independently of hardware RFLAGS.IF.
 	 */
-	(void)regs;
-	return false;
+	return !!(regs->flags & GFLUX_REGS_IRQ_DISABLED);
 }
 
 #define user_mode(regs) (regs->umode)

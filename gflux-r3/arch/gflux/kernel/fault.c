@@ -7,6 +7,7 @@
 #include <linux/hugetlb.h>
 #include <linux/pkeys.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/task_stack.h>
 #include <linux/uaccess.h>
 #include <asm/exception.h>
 #include <asm/extable.h>
@@ -15,6 +16,10 @@
 #include <asm/mmu.h>
 #include <asm/ptrace.h>
 #include <asm/xol.h>
+#include <asm/x86/fpu.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest_mm.h>
+#endif
 
 static void gflux_record_exception(const struct gflux_exception *exception)
 {
@@ -22,6 +27,31 @@ static void gflux_record_exception(const struct gflux_exception *exception)
 	current->thread.error_code = exception->error;
 	if (exception->vector == GFLUX_TRAP_PF)
 		current->thread.cr2 = exception->address;
+}
+
+/* Same priority/mask rules as arch/x86/kernel/fpu/core.c. The direct entry
+ * saved the interrupted application xstate before any Linux code ran.
+ */
+#define GFLUX_FP_INVALID 0x001
+#define GFLUX_FP_DIVZERO 0x004
+#define GFLUX_FP_OVERFLOW 0x008
+#define GFLUX_FP_DENORMAL_UNDERFLOW 0x012
+#define GFLUX_FP_PRECISION 0x020
+#define GFLUX_MXCSR_MASK_SHIFT 7
+
+static int gflux_math_exception_code(unsigned long vector)
+{
+	const struct xregs_state *xstate = task_xstate(current);
+	const struct fxregs_state *state = &xstate->i387;
+	unsigned int error = vector == GFLUX_TRAP_MF ? state->swd & ~state->cwd :
+		state->mxcsr & ~(state->mxcsr >> GFLUX_MXCSR_MASK_SHIFT);
+
+	if (error & GFLUX_FP_INVALID) return FPE_FLTINV;
+	if (error & GFLUX_FP_DIVZERO) return FPE_FLTDIV;
+	if (error & GFLUX_FP_OVERFLOW) return FPE_FLTOVF;
+	if (error & GFLUX_FP_DENORMAL_UNDERFLOW) return FPE_FLTUND;
+	if (error & GFLUX_FP_PRECISION) return FPE_FLTRES;
+	return 0;
 }
 
 static void gflux_fault_signal(struct pt_regs *regs,
@@ -46,6 +76,15 @@ static bool gflux_vma_access_error(unsigned long error,
 {
 	return gflux_fault_access_error(error, vma->vm_flags & VM_READ,
 					vma->vm_flags & VM_WRITE, vma->vm_flags & VM_EXEC);
+}
+
+static void gflux_fault_commit(struct pt_regs *regs,
+			       const struct gflux_exception *exception)
+{
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	if (gflux_guest_fault_commit(current->mm, exception->address))
+		gflux_fault_signal(regs, exception, SIGBUS, BUS_ADRERR);
+#endif
 }
 
 static void gflux_page_fault(struct pt_regs *regs,
@@ -123,8 +162,10 @@ retry:
 			gflux_fault_signal(regs, exception, SIGBUS, BUS_ADRERR);
 		return;
 	}
-	if (fault & VM_FAULT_COMPLETED)
+	if (fault & VM_FAULT_COMPLETED) {
+		gflux_fault_commit(regs, exception);
 		return;
+	}
 	if (fault & VM_FAULT_RETRY) {
 		gflux_fault_note(GFLUX_FAULT_RESOLVER_RETRY);
 		flags |= FAULT_FLAG_TRIED;
@@ -132,8 +173,10 @@ retry:
 	}
 	mmap_read_unlock(mm);
 done:
-	if (!(fault & VM_FAULT_ERROR))
+	if (!(fault & VM_FAULT_ERROR)) {
+		gflux_fault_commit(regs, exception);
 		return;
+	}
 
 	gflux_fault_note(GFLUX_FAULT_RESOLVER_ERROR);
 	if (fault & VM_FAULT_OOM) {
@@ -171,6 +214,18 @@ void gflux_handle_exception(struct pt_regs *regs,
 	case GFLUX_TRAP_DE: signal = SIGFPE; code = FPE_INTDIV; break;
 	case GFLUX_TRAP_DB: signal = SIGTRAP; code = TRAP_TRACE; break;
 	case GFLUX_TRAP_BP: signal = SIGTRAP; code = TRAP_BRKPT; break;
+	case GFLUX_TRAP_OF:
+	case GFLUX_TRAP_TS: signal = SIGSEGV; code = SI_KERNEL; break;
+	case GFLUX_TRAP_NP:
+	case GFLUX_TRAP_SS: signal = SIGBUS; code = SI_KERNEL; break;
+	case GFLUX_TRAP_AC: signal = SIGBUS; code = BUS_ADRALN; break;
+	case GFLUX_TRAP_MF:
+	case GFLUX_TRAP_XM:
+		signal = SIGFPE;
+		code = gflux_math_exception_code(exception.vector);
+		if (user_mode(regs) && !code)
+			return;
+		break;
 	case GFLUX_TRAP_UD: signal = SIGILL; code = ILL_ILLOPN; break;
 	case GFLUX_TRAP_GP: signal = SIGSEGV; code = SI_KERNEL; break;
 	case GFLUX_TRAP_PF: signal = SIGSEGV; code = SEGV_MAPERR; break;
@@ -180,7 +235,7 @@ void gflux_handle_exception(struct pt_regs *regs,
 	if (exception.vector == GFLUX_TRAP_PF && (exception.error & GFLUX_PF_RESERVED))
 		panic("reserved-bit violation in r0 exception at %llx", exception.address);
 	if (exception.vector != GFLUX_TRAP_PF)
-		exception.address = exception.vector == GFLUX_TRAP_GP ? 0 : regs->ip;
+		exception.address = code == SI_KERNEL || exception.vector == GFLUX_TRAP_AC ? 0 : regs->ip;
 	info.si_signo = signal;
 	info.si_code = code;
 	info.si_addr = (void *)exception.address;
@@ -202,7 +257,15 @@ void gflux_handle_exception(struct pt_regs *regs,
 	}
 #endif
 	if (exception.vector == GFLUX_TRAP_PF) {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+		struct gflux_guest_fault_transaction transaction;
+
+		gflux_guest_fault_begin(&transaction, current->mm, exception.address);
 		gflux_page_fault(regs, &exception);
+		gflux_guest_fault_end(&transaction);
+#else
+		gflux_page_fault(regs, &exception);
+#endif
 		return;
 	}
 	exception.address = (unsigned long)info.si_addr;

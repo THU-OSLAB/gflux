@@ -25,6 +25,9 @@
 #include <uapi/asm/mpk.h>
 #include <asm/x86/uintr.h>
 #include <asm/notify.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest_context.h>
+#endif
 
 extern int uintr_timer_irq;
 
@@ -203,10 +206,10 @@ static void gflux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 }
 
 /*
- * UIRET has already completed the receiver entry and restored the interrupted
- * UIF before this continuation runs.  Finish generic exit work, including a
- * pending schedule, then use the ordinary JMP-based user return.  That return
- * path preserves live UIF and restores the context saved in this UINTR frame.
+ * Finish generic exit work, including a pending schedule, with task-owned
+ * state. Library mode enters after UIRET restores UIF. Guest mode has already
+ * released r0's receiver claim and marks the frame for software-IRQ exit work;
+ * its final return commits the context through the checked r0 resume gate.
  */
 struct gflux_irq_user_exit {
 	struct pt_regs *regs;
@@ -225,9 +228,18 @@ asmlinkage __noreturn void uintr_user_exit(struct gflux_irq_user_exit *context)
 	unreachable();
 }
 
+#ifdef CONFIG_GFLUX_EXECUTABLE
+asmlinkage __noreturn void gflux_guest_uintr_user_exit(struct gflux_irq_user_exit *context)
+{
+	/* The task owns its registers before generic exit work can schedule. */
+	context->regs->flags |= GFLUX_REGS_R0_ENTRY;
+	uintr_user_exit(context);
+}
+#endif
+
 /*
  * User FPU and FSBASE state belongs to the task. Any sleepable signal or
- * reschedule work runs through uintr_user_exit, after UIRET restores UIF.
+ * reschedule work runs through uintr_user_exit after releasing the receiver.
  */
 static __noreturn void uintr_handle_user(struct pt_regs *regs,
 				       unsigned long interrupted_fsbase)
@@ -270,9 +282,10 @@ static __noreturn void uintr_handle_user(struct pt_regs *regs,
 
 /*
  * Kernel/runtime state belongs to this interruption frame. Keep one preempt
- * reference across IRQ exit: switching tasks before UIRET could strand the
- * receiver with UIF clear. The interrupted kernel boundary handles NEED_RESCHED
- * after UIRET; FSBASE, SIMD and a partial user-return transition resume exactly.
+ * reference across IRQ exit, retaining the library-mode no-switch-before-UIRET
+ * contract. Guest mode has no live r0 slot, but uses the same kernel-boundary
+ * reschedule policy. FSBASE, SIMD and a partial user-return transition resume
+ * exactly through the mode's return mechanism.
  */
 static __noreturn void uintr_handle_kernel(struct pt_regs *regs,
 					 struct xregs_state *interrupted_xstate,
