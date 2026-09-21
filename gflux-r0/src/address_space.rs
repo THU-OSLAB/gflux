@@ -13,6 +13,24 @@ pub struct AddressSpaceHandle {
     pub generation: u32,
 }
 
+impl AddressSpaceHandle {
+    /// Zero names the kernel-only template; real handles occupy 48 bits and
+    /// therefore cannot be mistaken for a negative errno at the service gate.
+    pub fn to_raw(self) -> u64 {
+        (u64::from(self.generation) << 16) | (u64::from(self.slot) + 1)
+    }
+
+    pub fn from_raw(raw: u64) -> Option<Self> {
+        if raw >> 48 != 0 || raw & 0xffff == 0 || raw >> 16 == 0 {
+            return None;
+        }
+        Some(Self {
+            slot: ((raw & 0xffff) - 1) as u16,
+            generation: (raw >> 16) as u32,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TlbShootdown {
     pub generation: u64,
@@ -58,7 +76,11 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
                 continue;
             }
 
-            let generation = next_generation(&slot.generation);
+            let Some(generation) = next_generation(&slot.generation) else {
+                // Permanently retire exhausted slots rather than resurrecting
+                // an old capability after generation wraparound.
+                continue;
+            };
             slot.owner.store(owner, Ordering::Relaxed);
             slot.root_frame.store(root_frame, Ordering::Relaxed);
             slot.active_vcpus.store(0, Ordering::Relaxed);
@@ -144,6 +166,13 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         let _guard = slot.lock();
         validate_locked(slot, handle)?;
         Ok(slot.owner.load(Ordering::Relaxed))
+    }
+
+    pub fn root(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
+        let slot = self.slot(handle)?;
+        let _guard = slot.lock();
+        validate_locked(slot, handle)?;
+        Ok(slot.root_frame.load(Ordering::Relaxed))
     }
 
     /// Publish a page-table mutation and return the currently active remote
@@ -281,13 +310,10 @@ fn validate_locked(
     }
 }
 
-fn next_generation(generation: &AtomicU32) -> u32 {
-    let mut next = generation.load(Ordering::Relaxed).wrapping_add(1);
-    if next == 0 {
-        next = 1;
-    }
+fn next_generation(generation: &AtomicU32) -> Option<u32> {
+    let next = generation.load(Ordering::Relaxed).checked_add(1)?;
     generation.store(next, Ordering::Relaxed);
-    next
+    Some(next)
 }
 
 fn next_tlb_generation(generation: &AtomicU64) -> u64 {
@@ -317,6 +343,26 @@ mod tests {
 
     const OWNER: u64 = 11;
     const ROOT: u64 = 0x20_0000;
+
+    #[test]
+    fn gate_handles_have_canonical_encoding_and_never_wrap() {
+        let handle = AddressSpaceHandle {
+            slot: 12,
+            generation: 42,
+        };
+        assert_eq!(AddressSpaceHandle::from_raw(handle.to_raw()), Some(handle));
+        for raw in [0, 1, 1 << 16, 1 << 48, u64::MAX] {
+            assert_eq!(AddressSpaceHandle::from_raw(raw), None);
+        }
+        let table = AddressSpaceTable::<1>::new();
+        table.slots[0]
+            .generation
+            .store(u32::MAX - 1, Ordering::Relaxed);
+        let last = table.create(OWNER, ROOT).unwrap();
+        table.destroy(last).unwrap();
+        assert_eq!(table.create(OWNER, ROOT), Err(AddressSpaceError::Full));
+        assert_eq!(table.activate(last, 0), Err(AddressSpaceError::StaleHandle));
+    }
 
     #[test]
     fn active_vcpus_are_independent_from_address_space_identity() {

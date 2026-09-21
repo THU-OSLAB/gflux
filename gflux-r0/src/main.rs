@@ -61,6 +61,7 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     arch::x86_64::page_fault_self_test(online, bsp_id);
     arch::x86_64::irq_enable_self_test(online, bsp_id);
     arch::x86_64::notification_send_self_test(worker_mask);
+    arch::x86_64::cooperative_tlb_self_test(online, bsp_id);
     arch::x86_64::mpk_return_self_test(online, bsp_id);
     arch::x86_64::ipi_self_test(online, bsp_id);
     arch::x86_64::benchmark_ipi(online, bsp_id);

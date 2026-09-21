@@ -21,6 +21,7 @@ global_asm!(
 
 mod gdt;
 mod guest_cpu;
+mod guest_mm;
 mod image;
 mod lapic;
 mod msr;
@@ -214,6 +215,10 @@ pub fn tlb_shootdown_self_test(online: u8, bsp_id: u8) {
     smp::tlb_shootdown_self_test(online, bsp_id);
 }
 
+pub fn cooperative_tlb_self_test(online: u8, bsp_id: u8) {
+    smp::cooperative_tlb_self_test(online, bsp_id);
+}
+
 pub fn mpk_return_self_test(online: u8, bsp_id: u8) {
     smp::mpk_return_self_test(online, bsp_id);
 }
@@ -242,6 +247,7 @@ pub fn load_linux_image(multiboot_info: u32) -> Option<u64> {
 
 pub fn start_linux(entry: u64, worker_mask: u64) {
     let info = unsafe { image::prepare_runtime() };
+    guest_mm::self_test(lapic::LocalApic::current().id());
     smp::start_linux(entry, info, worker_mask);
 }
 

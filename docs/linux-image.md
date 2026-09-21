@@ -67,9 +67,11 @@ deadline. These are prototype polling parameters, not measured latency claims.
 Kernel vmalloc aliases map leased RAM through r0, with range/permission checks
 and no writable-executable leaf. A failed mapping batch may retain its earlier
 pages. Unmap waits for TLB acknowledgements before Linux can recycle backing
-pages; page-table frames remain reserved. This synchronous bootstrap shootdown
-must be replaced with the address-space generation/coordinator path before
-enabling multiple Linux CPUs.
+pages; kernel-template page-table frames remain reserved. Shootdowns now use
+a coordinator and cooperative private-mailbox polling by waiting CLI services.
+The multicore CLI-wait probe exercises this protocol, not a full Linux SMP boot.
+Application roots have a separate recyclable table arena at 42–64 MiB; see
+`address-spaces.md` for their ownership, validation and current layout limits.
 
 Executable mode excludes the old host `/init` binfmt and OCI status ring. The
 build embeds a small **real ELF** `/init`, or accepts `GFLUX_INITRAMFS_SOURCE`
@@ -89,11 +91,13 @@ GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_EXPECT_R3_APP=1 \
 
 The bootstrap gate checks Linux entry, real timer acknowledgement and the
 `/init` execution attempt. It explicitly permits a later exec failure; it is not
-a boot-complete test. Host operations still needed by the application MM/exec
-path fail with `-ENOSYS`, rather than issuing host syscalls from the guest.
-The current real-init failure is `GFLUX_DEV_IO_ALIAS_PAGES` followed by
-`GFLUX_DEV_IO_RESERVE_ALIAS_RANGE`; the latter aborts ELF loading with `-ENOSYS`.
-General executable rewriting, application address spaces, Linux fault-handler
+a boot-complete test. Native guest mm creation, projection, invalidation and
+CR3 switching now let the real ELF reach the executable-rewriting callback.
+General rewriting deliberately fails with `-EOPNOTSUPP`; the old initial
+host alias/reservation ioctls are no longer the failure point. Other unported
+host operations still fail with `-ENOSYS`, rather than forwarding syscalls.
+General executable rewriting, runtime/vvar mappings, Linux fault-handler
 registration, application MPK return, full Linux SMP and instance teardown
-remain incomplete. On panic r0 cancels timer delivery and parks the worker;
-it does not reclaim that worker's lease or memory.
+remain incomplete. On panic r0 cancels timer delivery, drops the worker's active
+mm reference, removes it from future TLB targets and parks it. Its lease,
+address-space objects and memory are not yet reclaimed by instance teardown.

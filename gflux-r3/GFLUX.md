@@ -30,7 +30,8 @@ building; Kconfig cannot infer renamed option values.
 Linux tree. r0 validates, loads and enters it on one leased worker with guest
 boot metadata, stack, GS and runtime operations; see `docs/linux-image.md`.
 Real timer IRQs run Linux initialization through the initramfs ELF `/init` exec
-attempt. Application alias/reservation operations currently fail with `-ENOSYS`.
+attempt. Native guest mm services now reach the executable rewrite callback,
+which rejects general application rewriting with `-EOPNOTSUPP`.
 
 The legacy `defconfig` was saved with NOMMU and is not the tested port
 configuration. In this source version it normalizes to MMU without THP and
@@ -43,7 +44,7 @@ The remaining inherited dependencies are visible in the actual copied code:
 | Path in `arch/gflux` | Inherited mechanism | Required guest mechanism |
 | --- | --- | --- |
 | `kernel/x86/entry.S` | notification UIRET return/continuation machinery | r0 entry/return ABI; host signal trampolines and the host rt_sigreturn branch are removed |
-| `mm/mmu.c`, `include/asm/mmu_context.h` | software PTE projection through `gflux_host_dev_*`; empty `switch_mm` | r0-owned roots/handles, validated shared page tables, CR3 switching and shootdown acknowledgements |
+| `mm/mmu.c`, `mm/guest.c`, `kernel/x86/process.c` | library mode retains host projection | executable mode has r0-owned roots/handles, checked shared-software-PTE commits and CR3 switching; application fork/COW and Linux SMP are not yet exercised |
 | `kernel/setup.c`, `kernel/x86/percpu.c`, `mm/numa.c` | library mode uses host identity/memory | guest boot metadata, leased memory and GS installation work for one Linux CPU; secondary Linux CPU startup remains |
 | `kernel/fault.c`, `kernel/x86/signal.c` | direct Linux MM/exception handling and application signal semantics | connect the exported direct-exception entry to the r0 loader and validated register-return ABI; the old host signal receiver is removed |
 | `kernel/time.c`, `kernel/x86/timer-uintr.c` | runtime timer callbacks | executable mode uses r0 sidecar deadlines/claims and software notifications; timer IRQ acknowledgement is verified |

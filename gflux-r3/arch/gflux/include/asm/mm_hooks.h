@@ -5,6 +5,9 @@
 #include <asm/fork_stats.h>
 #include <asm/host_dev.h>
 #include <asm/tlbflush.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest_mm.h>
+#endif
 
 int gflux_init_host_mm(struct mm_struct *mm, bool for_fork);
 void gflux_release_host_mm(struct mm_struct *mm);
@@ -40,6 +43,13 @@ static inline int arch_dup_mmap_prepare(struct mm_struct *oldmm,
 
 static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* Child set_ptes commits into its already-created r0 root. Generic
+	 * dup_mmap() calls flush_tlb_mm(oldmm) before unlocking the parent, on
+	 * both success and failure; no second host fork transaction is needed.
+	 */
+	return mm->context.guest_handle ? 0 : -EINVAL;
+#else
 	u64 start;
 	int ret;
 
@@ -54,6 +64,7 @@ static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 		gflux_prepare_fork_projection(mm);
 	gflux_fork_stats_end(GFLUX_FORK_HOST_COPY, start);
 	return ret;
+#endif
 }
 
 /*
@@ -65,6 +76,10 @@ static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 static inline int arch_dup_mmap_finish(struct mm_struct *oldmm,
 				       struct mm_struct *mm, int error)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* The copied Linux generic dup_mmap already performs the parent flush. */
+	return error;
+#else
 	u64 start;
 	int ret;
 
@@ -89,22 +104,30 @@ static inline int arch_dup_mmap_finish(struct mm_struct *oldmm,
 		flush_tlb_mm(oldmm);
 	}
 	return ret;
+#endif
 }
 #define arch_dup_mmap_finish arch_dup_mmap_finish
 
 static inline void arch_exit_mmap(struct mm_struct *mm)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	BUG_ON(gflux_guest_mm_invalidate(mm, 0, TASK_SIZE));
+#else
 	u64 start = gflux_fork_stats_start();
 
 	/* Revoke before unmap_vmas frees pages; kernel projections stay usable. */
 	if (mm->context.proc_key > 0)
 		BUG_ON(gflux_host_dev_unalias_user_mm(mm->context.proc_key));
 	gflux_fork_stats_end(GFLUX_FORK_UNALIAS, start);
+#endif
 }
 
 static inline void arch_unmap(struct mm_struct *mm, unsigned long start,
 			      unsigned long end)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	BUG_ON(gflux_guest_mm_invalidate(mm, start, end));
+#endif
 #ifdef CONFIG_GFLUX_HOST_FAULT_REPAIR
 	/* Retire admission even when the removed VMA has no present PTEs. */
 	gflux_flush_tlb_gather(mm, start, end);

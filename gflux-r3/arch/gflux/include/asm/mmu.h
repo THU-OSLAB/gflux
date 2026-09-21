@@ -11,6 +11,9 @@ struct mm_struct;
 
 typedef struct {
 	int proc_key;
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	u64 guest_handle;
+#endif
 #ifdef CONFIG_GFLUX_FORK_STATS
 	u64 fork_copy_start;
 #endif

@@ -4,6 +4,9 @@
 #include <linux/mman.h>
 #include <linux/rmap.h>
 #include <asm/host_dev.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest_mm.h>
+#endif
 
 /* gFlux physical addresses are identity-mapped inside this host-backed window. */
 int valid_phys_addr_range(phys_addr_t addr, size_t size)
@@ -57,7 +60,11 @@ unsigned long arch_get_unmapped_area(struct file *filp, unsigned long addr,
 /* Linux has selected/unmapped the interval; prepare only its host projection. */
 int arch_prepare_mmap(unsigned long addr, unsigned long len, vm_flags_t flags)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	return gflux_guest_mm_reserve(current->mm, addr, len);
+#else
 	return gflux_host_dev_reserve_alias_range(addr, len, flags & VM_SHARED);
+#endif
 }
 
 void arch_complete_mmap(struct vm_area_struct *vma)

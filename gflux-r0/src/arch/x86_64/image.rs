@@ -6,6 +6,7 @@ use core::ptr::{copy_nonoverlapping, read_unaligned, read_volatile, write_bytes,
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, compiler_fence};
 use gflux_r0::abi::LinuxBootInfo;
 use gflux_r0::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START, PF_EXECUTE, PF_WRITE};
+use gflux_r0::linux_mm::PGD_SHIFT;
 
 const PAGE_SIZE: u64 = 4096;
 const HUGE_SIZE: u64 = 2 * 1024 * 1024;
@@ -211,6 +212,18 @@ pub unsafe fn prepare_runtime() -> u64 {
     unsafe {
         write_bytes(POOL_START as *mut u8, 0, (POOL_END - POOL_START) as usize);
         mapper.map_range(POOL_START, POOL_END, PRESENT | WRITABLE | USER | NX);
+        // Every process root borrows these PDPTs. Allocate the top-level
+        // vmalloc entries before cloning any root so later kernel mappings
+        // become visible everywhere without changing per-process PML4 pages.
+        for index in (VMALLOC_START >> PGD_SHIFT)..(VMALLOC_END >> PGD_SHIFT) {
+            let slot = core::ptr::addr_of_mut!(pml4_table).add(index as usize);
+            if read_volatile(slot) & PRESENT == 0 {
+                assert!(mapper.next_table + PAGE_SIZE <= TABLE_END);
+                write_bytes(mapper.next_table as *mut u8, 0, PAGE_SIZE as usize);
+                write_volatile(slot, mapper.next_table | PRESENT | WRITABLE | USER);
+                mapper.next_table += PAGE_SIZE;
+            }
+        }
     }
     let info = LinuxBootInfo {
         tsc_hz: super::guest_cpu::tsc_hz(),
@@ -231,6 +244,10 @@ pub unsafe fn prepare_runtime() -> u64 {
 
 pub fn runtime_tsc_hz() -> u64 {
     TSC_HZ.load(Ordering::Acquire)
+}
+
+pub fn kernel_root() -> u64 {
+    core::ptr::addr_of!(pml4_table) as u64
 }
 
 /// The bootstrap's image and leased memory pool are identity mapped. Validate
@@ -320,6 +337,7 @@ pub fn map_kernel_pages(address: u64, physical: u64, pages: u64, prot: u64) -> i
         .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
+        super::smp::poll_tlb_request();
         core::hint::spin_loop();
     }
     let flags = PRESENT
@@ -400,6 +418,7 @@ pub fn unmap_kernel_pages(address: u64, pages: u64) -> i64 {
         .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
+        super::smp::poll_tlb_request();
         core::hint::spin_loop();
     }
     for index in 0..pages {

@@ -8,6 +8,16 @@
 
 #include <linux/mm.h>
 
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#define __HAVE_ARCH_PGD_FREE
+#include <asm/guest_mm.h>
+static inline void pgd_free(struct mm_struct *mm, pgd_t *pgd)
+{
+	gflux_guest_mm_release(mm);
+	free_page((unsigned long)pgd);
+}
+#endif
+
 #include <asm-generic/pgalloc.h>
 
 #define p4d_populate(mm, p4d, pud) \

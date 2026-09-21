@@ -5,6 +5,9 @@
 #include <linux/slab.h>
 #include <linux/time_namespace.h>
 #include <asm/host_dev.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest_mm.h>
+#endif
 #include <asm/host_ops.h>
 #include <asm/vdso.h>
 #include <vdso/datapage.h>
@@ -123,7 +126,11 @@ int gflux_map_vdso(struct mm_struct *mm)
 	ret = (long)base;
 	if (IS_ERR_VALUE(base))
 		goto out;
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	ret = gflux_guest_mm_reserve(mm, base, vvar_size + vdso_size);
+#else
 	ret = gflux_host_dev_reserve_alias_range(base, vvar_size + vdso_size, false);
+#endif
 	if (ret)
 		goto out;
 	vma = _install_special_mapping(mm, base, vvar_size,

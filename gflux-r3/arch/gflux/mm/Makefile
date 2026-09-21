@@ -1,4 +1,5 @@
 obj-y := bootmem.o mmu.o mmap.o
+obj-$(CONFIG_GFLUX_EXECUTABLE) += guest.o
 obj-$(CONFIG_GFLUX_HOST_FAULT_REPAIR) += projection.o
 obj-$(CONFIG_NUMA) += numa.o
 obj-$(CONFIG_GFLUX_ELASTIC_MEMORY) += elastic.o

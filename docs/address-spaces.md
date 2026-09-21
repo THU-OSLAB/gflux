@@ -13,24 +13,100 @@ The generation changes whenever a slot is reused, so a stale gflux-r3 handle
 cannot activate or destroy a later tenant's address space. Ring 3 never supplies
 an unchecked CR3 value at switch time.
 
-The current implementation is a fixed-capacity metadata table with unit tests
-for multi-vCPU activation, active-object destruction, stale handle reuse, fork
-identity, root alignment, and vCPU bounds. The boot self-test copies a second
-PML4 root, creates two generation-tagged objects, activates the alternate root
-with a real CR3 write, verifies it, and
-returns to the original root. PCID is enabled only when advertised; INVPCID
-invalidates the alternate context when available. Production frame allocation
-and general page-table construction remain.
+## Linux-backed roots
 
-Every page-table mutation advances an r0-owned TLB generation and snapshots the
+The executable Linux port now registers each software PGD during
+`init_new_context`, including PID 1's first exec from a kernel task. r0 allocates
+an independent hardware PML4 and low PDPT, shares only the infrastructure
+entries, and returns a 48-bit `(generation, slot + 1)` handle. Zero names the
+kernel-only template. Handle slots are retired rather than wrapping their
+generation. A private pinned-worker owner tag authorizes every operation.
+The current runtime admits one Linux instance with one leased RAM pool and
+one infrastructure template. Owner checks reject foreign handles, but separate
+memory pools/templates for multiple live Linux instances are not wired yet.
+
+`guest_mm.rs` has 64 address-space slots and a recyclable table-frame bitmap
+for 42–64 MiB. This remains a fixed bootstrap arena, not the final memory
+allocator. Common vmalloc PDPTs are created before cloning roots, so later
+kernel vmalloc mappings are visible in every mm. The low PDPT is private because
+applications and the initial identity/MMIO mappings occupy the same PML4 slot.
+Kernel threads switch to the template instead of retaining a hidden lazy-mm
+reference. `pgd_free` unregisters the software root before Linux recycles it.
+Switches currently use a flushing CR3 write with PCID 0; per-mm PCID caching
+and observed-generation optimization are not implemented.
+
+Linux remains the authority for VMAs, COW, dirty tracking and userfaultfd.
+There is no host VMA tree or host task-mm switch. Range reservation validates
+that Linux's chosen interval does not overlap infrastructure; it does not
+create a second set of VMAs. `set_ptes` commits up to 512 pages per gate from
+the **shared Linux software table**, including inactive child mms. Hardware
+tables remain private to r0, not writable active page tables lent to r3.
+The software encoding differs from x86: r0 checks every directory address and
+leaf frame against the leased pool, translates permissions, and projects a
+clean writable PTE read-only until Linux sets its dirty bit. PMD-sized software
+leaves expand into hardware base pages. W+X leaves are rejected.
+
+An entire commit batch is validated before any hardware leaf changes.
+Allocation failure can retain empty intermediate tables, but not a partially
+installed set of leaves. Because Linux PTE setters cannot return an error,
+the r3 wrapper synchronously revokes the failed and remaining range if commit
+fails; an old hardware PFN must not survive Linux dropping its old page reference.
+Identical retries preserve hardware A/D bits and do not invalidate. A fresh
+non-present-to-present mapping also needs no invalidation, provided earlier
+removals completed their flush. This follows Intel SDM Volume 3A §4.10.4.3;
+removal, replacement and permission changes retain synchronous invalidation.
+
+The bootstrap application window excludes the first GiB, 3–4 GiB MMIO window
+and 16–32 TiB vmalloc window. Ordinary low-linked executables therefore still
+need relocation of the infrastructure map; the test ELF is linked at 1 GiB.
+This layout restriction is not a claim of general Linux ELF compatibility.
+
+Every required invalidation advances an r0-owned TLB generation and snapshots the
 active-vCPU mask minus the origin CPU. This produces an explicit remote
 shootdown target set independent of host threads. A matching generation and
 target bit are required for every acknowledgement; another mutation and target
 deactivation are rejected until the pending mask reaches zero. The boot
-self-test publishes private generation mailboxes, sends a dedicated DPL0
+backend publishes private generation mailboxes, sends a dedicated DPL0
 LAPIC TLB interrupt, reloads CR3 on every target AP, and waits for matching
 acknowledgements. The generation is sampled before the flush. This control
 interrupt remains deliverable while r3 software IRQs are disabled or a CPL3
 notification handler is active; both cases are exercised by the smoke tests.
-Per-vCPU
-observed-generation caching and production batching remain.
+One coordinator serializes mailbox generations across both kernel-template
+and application changes. An r0 service waiting for the MM/coordinator lock
+polls its private TLB mailbox even with hardware IF clear, allowing another
+mutator's shootdown to complete. It does not run a Linux notification handler.
+Acknowledgements cannot move backward if polling overlaps an interrupt.
+A stopped Linux worker first drops its active mm, switches to the template,
+and leaves the online target set under the coordinator. Publishers recheck
+online targets after acquiring that lock, so they cannot wait for a parked CPU.
+
+## Verification and remaining integration
+
+The startup test constructs two real roots from shared software tables, maps
+the same low and high application addresses to different backing pages,
+switches CR3, reads/writes them, rejects a foreign-frame batch without changing
+its first leaf, revokes a mapping, refuses active destruction and reclaims all
+private table frames. It checks that first mappings and identical retries do
+not advance the invalidation generation. A separate multicore probe parks all
+APs in CPL0 gates with IF=0; their cooperative polling must acknowledge the
+BSP's shootdown before they are released. These tests exercise the real
+backend, but do not prove a multi-CPU Linux scheduler or application fork.
+
+The actual Linux initramfs ELF reaches executable rewriting with an accessible
+application mapping; the callback compares its bytes against the built-in
+vDSO before rejecting general rewriting with `-EOPNOTSUPP`. The old initial
+`ALIAS_PAGES`/`RESERVE_ALIAS_RANGE` host ioctls are no longer its failure point.
+General rewriting, guest-backed runtime/vvar mappings, application return,
+sleeping direct-fault entry, Linux SMP and end-to-end fork/COW tests remain.
+No application-execution or fork-performance claim follows from these probes.
+The same initialization frontier has also been exercised with QEMU TCG's
+EPYC CPU model; physical AMD/AVIC validation and performance results remain open.
+
+Design references inspected for this path:
+
+- Flux `kmod/mm/core.c` and `kmod/mm/alias.c`: lifetime references, deferred
+  fork construction and separation of Linux COW from host alias machinery.
+- [ArceOS `axmm::AddrSpace`](https://github.com/arceos-org/arceos/blob/main/modules/axmm/src/aspace.rs):
+  independent address-space roots and sharing only infrastructure mappings.
+- [Intel SDM Volume 3A](https://cdrdv2-public.intel.com/671190/253668-sdm-vol-3a.pdf),
+  §4.10.4.3: non-present-to-present publication and its prior-invalidation requirement.

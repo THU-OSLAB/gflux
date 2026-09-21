@@ -15,6 +15,7 @@
 #include <asm/xol.h>
 #ifdef CONFIG_GFLUX_EXECUTABLE
 #include <asm/guest.h>
+#include <asm/guest_mm.h>
 #endif
 
 pgd_t swapper_pg_dir[PTRS_PER_PGD];
@@ -71,6 +72,7 @@ bool gflux_user_alias_addr_valid(unsigned long addr)
 	       (addr < VMALLOC_START || addr >= VMALLOC_END);
 }
 
+#ifndef CONFIG_GFLUX_EXECUTABLE
 static bool gflux_user_alias_get_shared(struct mm_struct *mm,
 				       unsigned long addr, bool *shared)
 {
@@ -85,6 +87,7 @@ static bool gflux_user_alias_get_shared(struct mm_struct *mm,
 	*shared = vma->vm_flags & VM_SHARED;
 	return true;
 }
+#endif
 
 struct gflux_user_alias_state {
 	unsigned long addr;
@@ -96,6 +99,9 @@ struct gflux_user_alias_state {
 static int gflux_unalias_user_range(struct mm_struct *mm,
 				   unsigned long addr, unsigned int nr)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	return gflux_guest_mm_invalidate(mm, addr, addr + (unsigned long)nr * PAGE_SIZE);
+#else
 	int proc_key;
 
 	if (!nr)
@@ -106,6 +112,7 @@ static int gflux_unalias_user_range(struct mm_struct *mm,
 		return gflux_host_dev_unalias_pages(proc_key, addr, nr);
 
 	return -EINVAL;
+#endif
 }
 
 static bool gflux_read_user_alias_state(struct mm_struct *mm,
@@ -144,6 +151,7 @@ static bool gflux_read_user_alias_state(struct mm_struct *mm,
  * The gFlux PTE is the authority. After installing a host alias, re-read the
  * PTE and correct the alias if another CPU changed the PFN or permission.
  */
+#ifndef CONFIG_GFLUX_EXECUTABLE
 static int gflux_revalidate_user_alias(struct mm_struct *mm,
 				      unsigned long expected_addr,
 				      unsigned long expected_src,
@@ -180,6 +188,7 @@ static int gflux_revalidate_user_alias(struct mm_struct *mm,
 
 	return gflux_unalias_user_range(mm, expected_addr, expected_nr);
 }
+#endif
 
 static int gflux_install_user_alias_stable(struct mm_struct *mm,
 					  unsigned long addr,
@@ -188,6 +197,12 @@ static int gflux_install_user_alias_stable(struct mm_struct *mm,
 					  int prot, bool huge, bool nowait,
 					  bool repeat_source)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* Source and permissions come from the registered Linux PGD, not these
+	 * legacy host-alias arguments. This also works for an inactive fork mm.
+	 */
+	return gflux_guest_mm_sync(mm, addr, nr);
+#else
 	bool shared;
 	unsigned int i;
 	int ret;
@@ -217,6 +232,7 @@ static int gflux_install_user_alias_stable(struct mm_struct *mm,
 	}
 
 	return 0;
+#endif
 }
 
 static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
@@ -264,6 +280,16 @@ static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 		return gflux_host_dev_alias_pages(va, src, nr, prot, false, nowait);
 	}
 
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	if (mm && mm != &init_mm && gflux_user_alias_addr_valid(va)) {
+		if (pte_huge(pte)) {
+			va &= PMD_MASK;
+			nr = PMD_SIZE / PAGE_SIZE;
+		}
+		return gflux_guest_mm_sync(mm, va, nr);
+	}
+	return 0;
+#endif
 	/*
 	 * skas gFlux USER memory: alias the user VA to the SAME host page that
 	 * backs the gFlux buddy page (via its direct-map alias), so there is ONE
@@ -606,6 +632,10 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 
 void flush_tlb_mm(struct mm_struct *mm)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	BUG_ON(gflux_guest_mm_invalidate(mm, 0, TASK_SIZE));
+	return;
+#else
 	struct vm_area_struct *vma;
 	VMA_ITERATOR(vmi, mm, 0);
 
@@ -630,6 +660,7 @@ void flush_tlb_mm(struct mm_struct *mm)
 #endif
 	for_each_vma(vmi, vma)
 		gflux_flush_tlb_gather(mm, vma->vm_start, vma->vm_end);
+#endif
 }
 
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
@@ -653,6 +684,10 @@ void __flush_tlb_one(unsigned long addr)
 void gflux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,
 			   unsigned long end)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	BUG_ON(gflux_guest_mm_invalidate(mm, start, min_t(unsigned long, end, TASK_SIZE)));
+	return;
+#else
 	if (!mm || mm->context.proc_key <= 0 || start >= end)
 		return;
 	end = min_t(unsigned long, end, TASK_SIZE);
@@ -669,4 +704,5 @@ void gflux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,
 			BUG();
 		start += pages << PAGE_SHIFT;
 	}
+#endif
 }

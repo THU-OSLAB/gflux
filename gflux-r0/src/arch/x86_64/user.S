@@ -15,6 +15,7 @@
 .set MPK_APP_READY_VECTOR,      0xf6
 .set SIDECAR_REQUEST_VECTOR,    0xf7
 .set CONTROL_WORKER_READY,      1
+.set CONTROL_TLB_POLL_TEST,     2
 .set BRINGUP_GFLUX_ID,          1
 .set CONTROL_START_OFFSET,      0
 .set CONTROL_CPU_ID_OFFSET,     8
@@ -26,6 +27,7 @@
 .set CONTROL_HANDLER_STACK_OFFSET, 72
 .set CONTROL_SEND_PROBE_OFFSET,    80
 .set CONTROL_NOTIFY_LAST_VECTOR_OFFSET, 112
+.set CONTROL_TLB_PROBE_ARM_OFFSET, 120
 .set GFLUX_REG_RBX_OFFSET,       40
 .set GFLUX_REG_UIRRV_OFFSET,     128
 .set GFLUX_APP_PKRU,         0xffffffe3
@@ -88,6 +90,14 @@ gflux_user_idle:
     call gflux_notification_send_probe
     movq $CONTROL_WORKER_READY, %rdi
     movq $BRINGUP_GFLUX_ID, %rsi
+    int $SIDECAR_REQUEST_VECTOR
+.Lwait_for_tlb_probe_arm:
+    cmpq $0, CONTROL_TLB_PROBE_ARM_OFFSET(%rbx)
+    jne .Lrun_tlb_poll_probe
+    pause
+    jmp .Lwait_for_tlb_probe_arm
+.Lrun_tlb_poll_probe:
+    movq $CONTROL_TLB_POLL_TEST, %rdi
     int $SIDECAR_REQUEST_VECTOR
 .Lenter_app_mpk_domain:
     cmpq $0, CONTROL_MPK_ENABLED_OFFSET(%rbx)

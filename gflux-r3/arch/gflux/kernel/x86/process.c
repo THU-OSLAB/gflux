@@ -17,6 +17,9 @@
 #include <asm/host_ops.h>
 #include <asm/syscalls.h>
 #include <asm/host_dev.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest_mm.h>
+#endif
 #include <asm/current.h>
 #include <asm/mmu.h>
 #include <asm/smp.h>
@@ -160,6 +163,10 @@ void arch_release_task_struct(struct task_struct *tsk)
 
 int gflux_init_host_mm(struct mm_struct *mm, bool for_fork)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* init_new_context already allocated the child's independent r0 root. */
+	return mm->context.guest_handle ? 0 : -EINVAL;
+#else
 	mm_context_t *ctx = &mm->context;
 	int proc_key;
 
@@ -175,10 +182,14 @@ int gflux_init_host_mm(struct mm_struct *mm, bool for_fork)
 	ctx->proc_key = proc_key;
 	dbg_create(proc_key);
 	return 0;
+#endif
 }
 
 void gflux_release_host_mm(struct mm_struct *mm)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	gflux_guest_mm_release(mm);
+#else
 	mm_context_t *ctx = &mm->context;
 
 	if (!ctx->proc_key)
@@ -187,6 +198,7 @@ void gflux_release_host_mm(struct mm_struct *mm)
 	dbg_exit(ctx->proc_key);
 	gflux_host_dev_release_mm(ctx->proc_key);
 	ctx->proc_key = 0;
+#endif
 }
 
 int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
@@ -202,6 +214,10 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	seqlock_init(&ctx->host_rewrite_range_lock);
 	ctx->host_rewrite_start = 0;
 	ctx->host_rewrite_end = 0;
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* PID 1's first ELF exec starts from a kernel task, not TIF_USER. */
+	return gflux_guest_mm_init(mm);
+#endif
 	if (!test_tsk_thread_flag(tsk, TIF_USER))
 		return 0;
 
@@ -324,6 +340,9 @@ void start_thread(struct pt_regs *regs, unsigned long new_ip,
 /* exec_mmap publishes the new LibOS mm with interrupts disabled. */
 void activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	BUG_ON(gflux_guest_mm_switch(next));
+#else
 	int from = current_proc_key();
 	int to = next->context.proc_key;
 
@@ -331,10 +350,15 @@ void activate_mm(struct mm_struct *prev, struct mm_struct *next)
 		return;
 	BUG_ON(gflux_host_dev_switch_mm(to, from));
 	raw_cpu_write(tls_pcpu.current_proc_key, to);
+#endif
 }
 
 void __switch_mm(struct task_struct *prev, struct task_struct *next)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* No hidden lazy-root lifetime beyond Linux's mm_count. */
+	BUG_ON(gflux_guest_mm_switch(next->mm));
+#else
 	int prev_proc_key = current_proc_key();
 	int next_proc_key = task_proc_key(next);
 	int err;
@@ -372,6 +396,7 @@ do_switch:
 		/* Update current running process only on success. */
 		raw_cpu_write(tls_pcpu.current_proc_key, next_proc_key);
 	}
+#endif
 }
 
 __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,

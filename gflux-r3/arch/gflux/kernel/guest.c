@@ -230,6 +230,8 @@ static int guest_rewrite_exec(void *address, unsigned long length)
 	if (length == gflux_vdso_end - gflux_vdso_start &&
 	    !memcmp(address, gflux_vdso_start, length))
 		return 0;
+	guest_debug("[gflux-r3] application rewrite backend unavailable: address=%lx bytes=%lu\n",
+		    (unsigned long)address, length);
 	return -EOPNOTSUPP;
 }
 

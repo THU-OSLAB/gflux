@@ -110,6 +110,12 @@ pub fn current_root() -> u64 {
     read_cr3() & CR3_ROOT_MASK
 }
 
+/// Every process switch flushes PCID 0. Do not retain tagged translations until
+/// per-vCPU observed generations and PCID reuse are wired into the real mm path.
+pub unsafe fn activate_root(root: u64) {
+    unsafe { load_cr3(root, ORIGINAL_PCID) };
+}
+
 pub fn flush_current() {
     let current = read_cr3();
     unsafe { asm!("mov cr3, {}", in(reg) current, options(nostack, preserves_flags)) };

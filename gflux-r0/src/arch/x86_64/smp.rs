@@ -45,6 +45,8 @@ pub const TLB_SHOOTDOWN_VECTOR: u8 = 0xef;
 const PENDING_TEST_SOFT_VECTOR: u8 = 2;
 const GFLUX_TIMER_SOFT_VECTOR: u64 = 1;
 const TLB_SELF_TEST_OWNER: u64 = 1;
+const CONTROL_TLB_POLL_TEST: u64 = 2;
+const RFLAGS_INTERRUPT_ENABLE: u64 = 1 << 9;
 const CPUID_TOPOLOGY_LEAF: u32 = 0x0b;
 const CPUID_LEVEL_TYPE_SHIFT: u32 = 8;
 const CPUID_LEVEL_TYPE_MASK: u32 = 0xff;
@@ -82,6 +84,7 @@ struct UserControl {
     send_arm: AtomicU64,
     send_result: AtomicU64,
     notify_last_vector: AtomicU64,
+    tlb_probe_arm: AtomicU64,
 }
 
 impl UserControl {
@@ -102,6 +105,7 @@ impl UserControl {
             send_arm: AtomicU64::new(0),
             send_result: AtomicU64::new(0),
             notify_last_vector: AtomicU64::new(0),
+            tlb_probe_arm: AtomicU64::new(0),
         }
     }
 }
@@ -118,6 +122,7 @@ const _: () = assert!(core::mem::offset_of!(UserControl, send_target) == 88);
 const _: () = assert!(core::mem::offset_of!(UserControl, send_arm) == 96);
 const _: () = assert!(core::mem::offset_of!(UserControl, send_result) == 104);
 const _: () = assert!(core::mem::offset_of!(UserControl, notify_last_vector) == 112);
+const _: () = assert!(core::mem::offset_of!(UserControl, tlb_probe_arm) == 120);
 
 static mut AP_STACKS: ApStacks = ApStacks([0; MAX_CPUS * AP_STACK_SIZE]);
 #[unsafe(link_section = ".user_bss")]
@@ -353,6 +358,7 @@ impl UserReturn {
 #[repr(C, align(64))]
 struct PerCpuState {
     cpu_id: AtomicU64,
+    lease_owner: AtomicU64,
     linux_entry: AtomicU64,
     linux_info: AtomicU64,
     linux_active: AtomicU64,
@@ -364,6 +370,8 @@ struct PerCpuState {
     ipi_count: AtomicU64,
     tlb_request_generation: AtomicU64,
     tlb_ack_generation: AtomicU64,
+    tlb_probe_entered: AtomicU64,
+    tlb_probe_release: AtomicU64,
     mpk_app_ready: AtomicU64,
     notify: AtomicPtr<SoftUintr>,
     user_return: UserReturn,
@@ -381,6 +389,7 @@ impl PerCpuState {
     const fn new() -> Self {
         Self {
             cpu_id: AtomicU64::new(0),
+            lease_owner: AtomicU64::new(0),
             linux_entry: AtomicU64::new(0),
             linux_info: AtomicU64::new(0),
             linux_active: AtomicU64::new(0),
@@ -390,6 +399,8 @@ impl PerCpuState {
             ipi_count: AtomicU64::new(0),
             tlb_request_generation: AtomicU64::new(0),
             tlb_ack_generation: AtomicU64::new(0),
+            tlb_probe_entered: AtomicU64::new(0),
+            tlb_probe_release: AtomicU64::new(0),
             mpk_app_ready: AtomicU64::new(0),
             notify: AtomicPtr::new(core::ptr::null_mut()),
             user_return: UserReturn::new(),
@@ -522,6 +533,9 @@ pub fn bind_notification_lease(lease: CoreLease) {
             break;
         }
         let local = remote_state(usize::from(vcpu));
+        local
+            .lease_owner
+            .store(u64::from(lease.owner), Ordering::Release);
         for (slot, &target) in local.notify_targets.iter().zip(&targets) {
             assert_eq!(slot.load(Ordering::Relaxed), UNASSIGNED_VCPU);
             slot.store(target, Ordering::Release);
@@ -718,13 +732,37 @@ pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
 }
 
 pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
-    let id = local_state().id();
+    let local = local_state();
+    let id = local.id();
     let frame = unsafe { &*frame };
     let pkru = if super::pkru::supported() {
         super::pkru::read()
     } else {
         GFLUX_KERNEL_PKRU
     };
+    // Startup-only probe of the exact wait-loop used by MM services. Its
+    // private once flag is consumed before Linux admission; the shared arm
+    // coordinates the test but is not treated as long-lived authority.
+    if frame.rdi == CONTROL_TLB_POLL_TEST
+        && frame.cs & 3 == 3
+        && user_text_address(frame.rip)
+        && local.linux_active.load(Ordering::Acquire) == 0
+        && pkru == GFLUX_KERNEL_PKRU
+        && USER_CONTROLS[id].tlb_probe_arm.load(Ordering::Acquire) != 0
+        && local
+            .tlb_probe_entered
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        let flags: u64;
+        unsafe { asm!("pushfq; pop {}", out(reg) flags, options(nomem, preserves_flags)) };
+        assert_eq!(flags & RFLAGS_INTERRUPT_ENABLE, 0);
+        while local.tlb_probe_release.load(Ordering::Acquire) == 0 {
+            poll_tlb_request();
+            core::hint::spin_loop();
+        }
+        return;
+    }
     let valid = id < MAX_CPUS
         && frame.cs & 3 == 3
         && frame.rdi == u64::from(CONTROL_WORKER_READY)
@@ -1008,8 +1046,9 @@ pub fn start_linux(entry: u64, info: u64, worker_mask: u64) {
 
 pub fn handle_service(frame: *mut InterruptFrame) {
     use gflux_r0::abi::{
-        SERVICE_ABORT, SERVICE_MAP_KERNEL, SERVICE_PRINT, SERVICE_TIMER, SERVICE_UNMAP_KERNEL,
-        SERVICE_UNSUPPORTED_HOST,
+        SERVICE_ABORT, SERVICE_MAP_KERNEL, SERVICE_MM_CREATE, SERVICE_MM_DESTROY,
+        SERVICE_MM_INVALIDATE, SERVICE_MM_RESERVE, SERVICE_MM_SWITCH, SERVICE_MM_SYNC,
+        SERVICE_PRINT, SERVICE_TIMER, SERVICE_UNMAP_KERNEL, SERVICE_UNSUPPORTED_HOST,
     };
     let local = local_state();
     let frame = unsafe { &mut *frame };
@@ -1017,12 +1056,17 @@ pub fn handle_service(frame: *mut InterruptFrame) {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
-    let original_pkru = super::pkru::enter_r0_domain().expect("invalid guest service PKRU");
+    let Ok(original_pkru) = super::pkru::enter_r0_domain() else {
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        return;
+    };
     if original_pkru != GFLUX_KERNEL_PKRU {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         assert!(super::pkru::restore_domain(original_pkru));
         return;
     }
+    let owner = local.lease_owner.load(Ordering::Acquire);
+    let vcpu = local.id() as u8;
     match frame.rax {
         SERVICE_PRINT => {
             if frame.rsi == 0 {
@@ -1044,10 +1088,13 @@ pub fn handle_service(frame: *mut InterruptFrame) {
             // and mappings remain reserved until instance teardown is implemented.
             local.linux_active.store(0, Ordering::Release);
             local.timer.arm(super::guest_cpu::tsc(), 0);
+            assert_eq!(super::guest_mm::switch(owner, vcpu, 0), 0);
+            retire_stopped_worker();
             crate::println!(
-                "[gflux-r0] Linux worker stopped: vcpu={} code={}",
+                "[gflux-r0] Linux worker stopped: vcpu={} code={} online={:#x}",
                 local.id(),
-                frame.rdi
+                frame.rdi,
+                online_mask()
             );
             super::halt();
         }
@@ -1089,6 +1136,19 @@ pub fn handle_service(frame: *mut InterruptFrame) {
         SERVICE_UNMAP_KERNEL => {
             frame.rax = super::image::unmap_kernel_pages(frame.rdi, frame.rsi) as u64;
         }
+        SERVICE_MM_CREATE => frame.rax = super::guest_mm::create(owner, frame.rdi) as u64,
+        SERVICE_MM_DESTROY => frame.rax = super::guest_mm::destroy(owner, frame.rdi) as u64,
+        SERVICE_MM_SWITCH => frame.rax = super::guest_mm::switch(owner, vcpu, frame.rdi) as u64,
+        SERVICE_MM_SYNC => {
+            frame.rax = super::guest_mm::sync(owner, vcpu, frame.rdi, frame.rsi, frame.rdx) as u64
+        }
+        SERVICE_MM_INVALIDATE => {
+            frame.rax =
+                super::guest_mm::invalidate(owner, vcpu, frame.rdi, frame.rsi, frame.rdx) as u64
+        }
+        SERVICE_MM_RESERVE => {
+            frame.rax = super::guest_mm::reserve(owner, frame.rdi, frame.rsi, frame.rdx) as u64
+        }
         _ => frame.rax = GATE_INVALID_ARGUMENT as u64,
     }
     assert!(super::pkru::restore_domain(original_pkru));
@@ -1115,13 +1175,22 @@ pub fn poll_linux_timers(now: u64) {
 /// Snapshot the request before invalidation; never acknowledge a newer
 /// generation read only after the flush has already completed.
 pub fn handle_tlb_interrupt() {
+    poll_tlb_request();
+    LocalApic::current().eoi();
+}
+
+/// A CPU spinning inside a CLI service must still retire private r0 TLB work.
+/// No r3 handler or shared state is touched, and the later hardware IPI owns EOI.
+pub fn poll_tlb_request() {
     let local = local_state();
     let generation = local.tlb_request_generation.load(Ordering::Acquire);
+    if local.tlb_ack_generation.load(Ordering::Acquire) == generation {
+        return;
+    }
     super::tlb::flush_current();
     local
         .tlb_ack_generation
-        .store(generation, Ordering::Release);
-    LocalApic::current().eoi();
+        .fetch_max(generation, Ordering::Release);
 }
 
 fn request_tlb_flush(lapic: &LocalApic, target: u8, generation: u64) {
@@ -1134,11 +1203,83 @@ fn request_tlb_flush(lapic: &LocalApic, target: u8, generation: u64) {
 /// The loader reuses physical probe frames for Linux. Revoke the probe's
 /// user aliases and wait for every CPU's TLB before writing those frames.
 pub fn synchronize_loader_mappings() {
-    let current = local_state().id();
-    let online = online_mask();
-    let lapic = LocalApic::current();
-    super::tlb::flush_current();
+    synchronize_mappings(online_mask());
+}
+
+pub fn cooperative_tlb_self_test(online_count: u8, bsp_id: u8) {
+    if online_count <= 1 {
+        return;
+    }
+    let targets = online_mask() & !(1_u64 << bsp_id);
+    for (id, control) in USER_CONTROLS.iter().enumerate() {
+        if targets & (1_u64 << id) != 0 {
+            control.tlb_probe_arm.store(1, Ordering::Release);
+        }
+    }
     for id in 0..MAX_CPUS {
+        if targets & (1_u64 << id) != 0 {
+            wait_for_atomic(&remote_state(id).tlb_probe_entered, 1);
+        }
+    }
+    // Every target is now inside a CPL0 interrupt gate with hardware IF=0.
+    // This can finish only via polling, not by servicing the pending IPI.
+    synchronize_mappings(targets);
+    for id in 0..MAX_CPUS {
+        if targets & (1_u64 << id) != 0 {
+            remote_state(id)
+                .tlb_probe_release
+                .store(1, Ordering::Release);
+        }
+    }
+    crate::println!(
+        "[gflux-r0] cooperative TLB shootdown passed: cli_waiters={}",
+        targets.count_ones()
+    );
+}
+
+static TLB_COORDINATOR: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn lock_tlb_coordinator() {
+    while TLB_COORDINATOR
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        poll_tlb_request();
+        core::hint::spin_loop();
+    }
+}
+
+/// A permanently halted worker cannot acknowledge future IPIs. Finish any
+/// earlier request and remove it from target snapshots under the same lock
+/// used by publishers. Its core lease and Linux memory remain reserved.
+fn retire_stopped_worker() {
+    lock_tlb_coordinator();
+    poll_tlb_request();
+    ONLINE_MASK.fetch_and(!(1_u64 << local_state().id()), Ordering::Release);
+    TLB_COORDINATOR.store(false, Ordering::Release);
+}
+
+/// Serialize generation publication across all roots, including the shared
+/// kernel template. Contending mutators assist incoming shootdowns instead of
+/// waiting with hardware interrupts masked and deadlocking one another.
+pub fn synchronize_mappings(mask: u64) {
+    if mask == 0 {
+        return;
+    }
+    lock_tlb_coordinator();
+    // A worker may have retired while this sender waited for the coordinator.
+    let online = online_mask() & mask;
+    let current = local_state().id();
+    let mut requested = [0_u64; MAX_CPUS];
+    if online & (1_u64 << current) != 0 {
+        super::tlb::flush_current();
+    }
+    if online & !(1_u64 << current) == 0 {
+        TLB_COORDINATOR.store(false, Ordering::Release);
+        return;
+    }
+    let lapic = LocalApic::current();
+    for (id, requested_generation) in requested.iter_mut().enumerate() {
         if id == current || online & (1_u64 << id) == 0 {
             continue;
         }
@@ -1149,8 +1290,18 @@ pub fn synchronize_loader_mappings() {
             .checked_add(1)
             .expect("TLB generation exhausted");
         request_tlb_flush(&lapic, id as u8, generation);
-        wait_for_atomic(&remote.tlb_ack_generation, generation);
+        *requested_generation = generation;
     }
+    for (id, generation) in requested.into_iter().enumerate() {
+        if generation == 0 {
+            continue;
+        }
+        while remote_state(id).tlb_ack_generation.load(Ordering::Acquire) != generation {
+            poll_tlb_request();
+            core::hint::spin_loop();
+        }
+    }
+    TLB_COORDINATOR.store(false, Ordering::Release);
 }
 
 /// Synchronous check after r3 enables notifications and observes pending work.

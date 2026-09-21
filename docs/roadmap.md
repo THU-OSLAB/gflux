@@ -48,7 +48,8 @@
   still needs task-stack exception entry and final register-return ABI;
 - the actual Linux ELF now boots on one leased CPU through initcalls and an
   initramfs `/init` exec attempt, with real sidecar timer IRQs and kernel return;
-  application alias/reservation calls still fail with `-ENOSYS`;
+  native per-mm roots and checked shared-software-PTE commits now reach the
+  executable rewrite callback, which still fails with `-EOPNOTSUPP`;
 - finish application MM/exec and return, then Linux SMP, fork, signals and
   per-instance isolation/teardown (r0 SMP alone does not prove these);
 - retain compile-time legacy Flux backend only where it helps differential tests.
