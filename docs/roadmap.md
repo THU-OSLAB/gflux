@@ -10,7 +10,8 @@
 
 - local xAPIC, INIT-SIPI AP startup, private stacks, and verified 4-vCPU KVM
   boot are implemented; ACPI/MADT discovery and x2APIC remain;
-- permanent vCPU identities and host pinning manifest;
+- permanent vCPU identities and pre-boot one-to-one host pinning are
+  implemented; multi-guest allocation policy remains;
 - the notification ABI, LAPIC IPI entry, r0-owned CPL3 return frame, DPL3 fast
   gate, and end-to-end TSC probe are implemented; versioned handler registration
   and the final Flux tail-frame layout remain;

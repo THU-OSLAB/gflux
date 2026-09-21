@@ -42,6 +42,7 @@ make test                  # deterministic TCG smoke test
 GFLUX_ACCEL=kvm make run   # requires /dev/kvm access; sudo is supported below
 GFLUX_QEMU_SUDO=1 GFLUX_ACCEL=kvm make run
 GFLUX_QEMU_SUDO=1 GFLUX_ACCEL=kvm GFLUX_CPUS=4 make run
+GFLUX_ACCEL=kvm GFLUX_CPUS=4 GFLUX_HOST_CPUS=4-7 make run
 ```
 
 The original Flux repository is a read-only reference at
@@ -50,3 +51,8 @@ The original Flux repository is a read-only reference at
 The boot-image toolchain needs QEMU, GRUB's BIOS modules, `xorriso`, and
 `mtools`; `setup-host.sh` installs these explicitly so a machine with only the
 UEFI GRUB modules cannot silently produce an unusable SeaBIOS image.
+
+When `GFLUX_HOST_CPUS` is set, `gflux-env` starts QEMU paused, discovers each
+`CPU N/KVM` thread, pins vCPU N to the corresponding host CPU in the declared
+list, and only then resumes the VM. The list length must exactly match
+`GFLUX_CPUS`; list order defines the mapping.

@@ -2,13 +2,16 @@ use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
+
+mod runner;
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         Some("doctor") => doctor(),
-        Some("qemu-command") => qemu_command(args.collect()),
+        Some("qemu-command") => runner::print_command(args.collect()),
+        Some("run-r0") => runner::run(args.collect()),
         Some("help") | Some("--help") | Some("-h") | None => {
             usage();
             ExitCode::SUCCESS
@@ -25,7 +28,9 @@ fn usage() {
     println!(
         "gflux-env - gFlux guest lifecycle CLI\n\n\
          Usage:\n  gflux-env doctor\n  \
-         gflux-env qemu-command [--image PATH] [--cpus N] [--memory SIZE] [--accel kvm|tcg]"
+         gflux-env qemu-command [OPTIONS]\n  \
+         gflux-env run-r0 [--name NAME] [--image PATH] [--cpus N] [--memory SIZE] \
+         [--accel kvm|tcg] [--host-cpus LIST]"
     );
 }
 
@@ -122,78 +127,4 @@ fn doctor() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
-}
-
-fn qemu_command(args: Vec<String>) -> ExitCode {
-    let mut image = "build/gflux-r0.iso".to_owned();
-    let mut cpus = "1".to_owned();
-    let mut memory = "256M".to_owned();
-    let mut accel = "kvm".to_owned();
-    let mut iter = args.into_iter();
-    while let Some(arg) = iter.next() {
-        let Some(value) = iter.next() else {
-            eprintln!("missing value for {arg}");
-            return ExitCode::from(2);
-        };
-        match arg.as_str() {
-            "--image" => image = value,
-            "--cpus" => cpus = value,
-            "--memory" => memory = value,
-            "--accel" => accel = value,
-            _ => {
-                eprintln!("unknown option {arg:?}");
-                return ExitCode::from(2);
-            }
-        }
-    }
-    let cpu = if accel == "kvm" { "host" } else { "max" };
-    let argv = [
-        "qemu-system-x86_64",
-        "-machine",
-        &format!("q35,accel={accel}"),
-        "-cpu",
-        cpu,
-        "-smp",
-        &cpus,
-        "-m",
-        &memory,
-        "-display",
-        "none",
-        "-serial",
-        "stdio",
-        "-monitor",
-        "none",
-        "-no-reboot",
-        "-no-shutdown",
-        "-cdrom",
-        &image,
-    ];
-    println!("{}", shell_join(&argv));
-    ExitCode::SUCCESS
-}
-
-fn shell_join(args: &[&str]) -> String {
-    args.iter()
-        .map(|arg| {
-            if arg
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_./,=".contains(&byte))
-            {
-                (*arg).to_owned()
-            } else {
-                format!("'{}'", arg.replace('\'', "'\\''"))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[allow(dead_code)]
-fn command_output(program: &str, args: &[&str]) -> Option<String> {
-    Command::new(program)
-        .args(args)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }

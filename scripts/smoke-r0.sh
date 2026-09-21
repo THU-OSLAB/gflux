@@ -19,6 +19,9 @@ if [[ $status -ne 0 && $status -ne 124 ]]; then
 fi
 
 cat "$log_file"
+if [[ -n ${GFLUX_HOST_CPUS:-} ]]; then
+    grep -Fq 'gflux-env: pinned vcpu0' "$log_file"
+fi
 grep -Fq "[gflux-r0] smp ready: bsp=0 online=$cpus" "$log_file"
 if (( cpus > 1 )); then
     grep -Fq '[gflux-r0] cpu1 online (pinned ring3 idle)' "$log_file"

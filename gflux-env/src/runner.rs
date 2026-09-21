@@ -1,0 +1,444 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const DEFAULT_IMAGE: &str = "build/gflux-r0.iso";
+const DEFAULT_MEMORY: &str = "256M";
+const DEFAULT_GUEST_NAME: &str = "gflux";
+const DEFAULT_CPUS: usize = 1;
+const THREAD_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+const THREAD_DISCOVERY_INTERVAL: Duration = Duration::from_millis(10);
+const LINUX_CPU_SET_BITS: usize = 1024;
+const BITS_PER_WORD: usize = u64::BITS as usize;
+const CPU_SET_WORDS: usize = LINUX_CPU_SET_BITS / BITS_PER_WORD;
+const PR_SET_PDEATHSIG: i32 = 1;
+const SIGTERM: usize = 15;
+
+unsafe extern "C" {
+    fn sched_setaffinity(pid: i32, cpusetsize: usize, mask: *const CpuSet) -> i32;
+    fn prctl(option: i32, arg2: usize, arg3: usize, arg4: usize, arg5: usize) -> i32;
+}
+
+#[repr(C)]
+struct CpuSet {
+    words: [u64; CPU_SET_WORDS],
+}
+
+impl CpuSet {
+    fn one(cpu: usize) -> io::Result<Self> {
+        if cpu >= LINUX_CPU_SET_BITS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("host CPU {cpu} exceeds Linux cpu_set_t capacity"),
+            ));
+        }
+        let mut set = Self {
+            words: [0; CPU_SET_WORDS],
+        };
+        set.words[cpu / BITS_PER_WORD] = 1_u64 << (cpu % BITS_PER_WORD);
+        Ok(set)
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Accelerator {
+    Kvm,
+    Tcg,
+}
+
+impl Accelerator {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "kvm" => Ok(Self::Kvm),
+            "tcg" => Ok(Self::Tcg),
+            _ => Err(format!(
+                "unsupported accelerator {value:?}; expected kvm or tcg"
+            )),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Kvm => "kvm",
+            Self::Tcg => "tcg",
+        }
+    }
+
+    fn cpu_model(self) -> &'static str {
+        match self {
+            Self::Kvm => "host",
+            Self::Tcg => "max",
+        }
+    }
+}
+
+struct QemuConfig {
+    name: String,
+    image: PathBuf,
+    cpus: usize,
+    memory: String,
+    accelerator: Accelerator,
+    host_cpus: Option<Vec<usize>>,
+}
+
+impl QemuConfig {
+    fn parse(args: Vec<String>) -> Result<Self, String> {
+        let mut config = Self {
+            name: DEFAULT_GUEST_NAME.to_owned(),
+            image: PathBuf::from(DEFAULT_IMAGE),
+            cpus: DEFAULT_CPUS,
+            memory: DEFAULT_MEMORY.to_owned(),
+            accelerator: Accelerator::Kvm,
+            host_cpus: None,
+        };
+
+        let mut iter = args.into_iter();
+        while let Some(option) = iter.next() {
+            let value = iter
+                .next()
+                .ok_or_else(|| format!("missing value for {option}"))?;
+            match option.as_str() {
+                "--name" => config.name = value,
+                "--image" => config.image = PathBuf::from(value),
+                "--cpus" => {
+                    config.cpus = value
+                        .parse()
+                        .map_err(|_| format!("invalid vCPU count {value:?}"))?;
+                }
+                "--memory" => config.memory = value,
+                "--accel" => config.accelerator = Accelerator::parse(&value)?,
+                "--host-cpus" => config.host_cpus = Some(parse_cpu_list(&value)?),
+                _ => return Err(format!("unknown option {option:?}")),
+            }
+        }
+
+        if config.cpus == 0 {
+            return Err("vCPU count must be non-zero".to_owned());
+        }
+        if config.name.is_empty()
+            || !config
+                .name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        {
+            return Err(
+                "guest name may contain only ASCII letters, digits, '-' and '_'".to_owned(),
+            );
+        }
+        if let Some(host_cpus) = &config.host_cpus
+            && host_cpus.len() != config.cpus
+        {
+            return Err(format!(
+                "--host-cpus contains {} CPUs but --cpus requests {}",
+                host_cpus.len(),
+                config.cpus
+            ));
+        }
+        Ok(config)
+    }
+
+    fn qemu_args(&self, monitor: Option<&Path>) -> Vec<String> {
+        let mut args = vec![
+            "-name".to_owned(),
+            format!("{},debug-threads=on", self.name),
+            "-machine".to_owned(),
+            format!("q35,accel={}", self.accelerator.name()),
+            "-cpu".to_owned(),
+            self.accelerator.cpu_model().to_owned(),
+            "-smp".to_owned(),
+            self.cpus.to_string(),
+            "-m".to_owned(),
+            self.memory.clone(),
+            "-display".to_owned(),
+            "none".to_owned(),
+            "-serial".to_owned(),
+            "stdio".to_owned(),
+            "-no-reboot".to_owned(),
+            "-no-shutdown".to_owned(),
+            "-cdrom".to_owned(),
+            self.image.display().to_string(),
+        ];
+        if let Some(path) = monitor {
+            // Pause before the first guest instruction. vCPU threads exist at
+            // this point, so every one can be pinned before measurements begin.
+            args.push("-S".to_owned());
+            args.push("-monitor".to_owned());
+            args.push(format!("unix:{},server=on,wait=off", path.display()));
+        } else {
+            args.push("-monitor".to_owned());
+            args.push("none".to_owned());
+        }
+        args
+    }
+}
+
+pub fn print_command(args: Vec<String>) -> ExitCode {
+    match QemuConfig::parse(args) {
+        Ok(config) => {
+            let mut argv = vec!["qemu-system-x86_64".to_owned()];
+            argv.extend(config.qemu_args(None));
+            println!("{}", shell_join(&argv));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("gflux-env: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+pub fn run(args: Vec<String>) -> ExitCode {
+    let config = match QemuConfig::parse(args) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("gflux-env: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    if !config.image.is_file() {
+        eprintln!("gflux-env: image not found: {}", config.image.display());
+        return ExitCode::FAILURE;
+    }
+
+    match run_qemu(&config) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            eprintln!("gflux-env: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_qemu(config: &QemuConfig) -> io::Result<u8> {
+    let monitor = config.host_cpus.as_ref().map(|_| monitor_path());
+    let mut command = Command::new("qemu-system-x86_64");
+    command.args(config.qemu_args(monitor.as_deref()));
+    unsafe {
+        command.pre_exec(|| {
+            // Do not leave an unsupervised VM behind if gflux-env is killed.
+            if prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    let mut child = command.spawn()?;
+    let setup = (|| -> io::Result<()> {
+        if let (Some(host_cpus), Some(monitor)) = (&config.host_cpus, &monitor) {
+            let threads = wait_for_vcpu_threads(child.id(), config.cpus, &mut child)?;
+            for (vcpu, host_cpu) in host_cpus.iter().copied().enumerate() {
+                let tid = threads.get(&vcpu).copied().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("QEMU did not create vCPU thread {vcpu}"),
+                    )
+                })?;
+                set_affinity(tid, host_cpu)?;
+                eprintln!("gflux-env: pinned vcpu{vcpu} tid={tid} to host cpu{host_cpu}");
+            }
+            resume_qemu(monitor)?;
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = setup {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(path) = &monitor {
+            let _ = fs::remove_file(path);
+        }
+        return Err(error);
+    }
+
+    let status = child.wait()?;
+    if let Some(path) = &monitor {
+        let _ = fs::remove_file(path);
+    }
+    Ok(status.code().unwrap_or(1).clamp(0, u8::MAX as i32) as u8)
+}
+
+fn wait_for_vcpu_threads(
+    pid: u32,
+    expected: usize,
+    child: &mut std::process::Child,
+) -> io::Result<BTreeMap<usize, i32>> {
+    let deadline = Instant::now() + THREAD_DISCOVERY_TIMEOUT;
+    loop {
+        let threads = discover_vcpu_threads(pid)?;
+        if threads.len() == expected {
+            return Ok(threads);
+        }
+        if let Some(status) = child.try_wait()? {
+            return Err(io::Error::other(format!(
+                "QEMU exited during vCPU discovery with {status}"
+            )));
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "found {} of {expected} QEMU vCPU threads for pid {pid}",
+                    threads.len()
+                ),
+            ));
+        }
+        thread::sleep(THREAD_DISCOVERY_INTERVAL);
+    }
+}
+
+fn discover_vcpu_threads(pid: u32) -> io::Result<BTreeMap<usize, i32>> {
+    let mut threads = BTreeMap::new();
+    for entry in fs::read_dir(format!("/proc/{pid}/task"))? {
+        let entry = entry?;
+        let tid: i32 = match entry.file_name().to_string_lossy().parse() {
+            Ok(tid) => tid,
+            Err(_) => continue,
+        };
+        let name = fs::read_to_string(entry.path().join("comm"))?;
+        let Some(rest) = name.trim().strip_prefix("CPU ") else {
+            continue;
+        };
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(vcpu) = digits.parse() {
+            threads.insert(vcpu, tid);
+        }
+    }
+    Ok(threads)
+}
+
+fn set_affinity(tid: i32, cpu: usize) -> io::Result<()> {
+    let set = CpuSet::one(cpu)?;
+    let result = unsafe { sched_setaffinity(tid, size_of::<CpuSet>(), &set) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn resume_qemu(path: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + THREAD_DISCOVERY_TIMEOUT;
+    loop {
+        match UnixStream::connect(path) {
+            Ok(mut monitor) => {
+                monitor.set_read_timeout(Some(Duration::from_secs(1)))?;
+                let mut greeting = [0_u8; 512];
+                // HMP sends its prompt immediately. Waiting for it avoids
+                // closing the socket before QEMU has installed the client.
+                let _ = monitor.read(&mut greeting)?;
+                monitor.write_all(b"cont\n")?;
+                monitor.flush()?;
+                let mut response = [0_u8; 512];
+                let _ = monitor.read(&mut response)?;
+                return Ok(());
+            }
+            Err(_) if Instant::now() < deadline => {
+                thread::sleep(THREAD_DISCOVERY_INTERVAL);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn parse_cpu_list(value: &str) -> Result<Vec<usize>, String> {
+    let mut cpus = Vec::new();
+    let mut seen = BTreeSet::new();
+    for part in value.split(',') {
+        if let Some((start, end)) = part.split_once('-') {
+            let start: usize = start
+                .parse()
+                .map_err(|_| format!("invalid CPU range {part:?}"))?;
+            let end: usize = end
+                .parse()
+                .map_err(|_| format!("invalid CPU range {part:?}"))?;
+            if start > end {
+                return Err(format!("descending CPU range {part:?}"));
+            }
+            for cpu in start..=end {
+                push_cpu(&mut cpus, &mut seen, cpu)?;
+            }
+        } else {
+            let cpu = part
+                .parse()
+                .map_err(|_| format!("invalid CPU number {part:?}"))?;
+            push_cpu(&mut cpus, &mut seen, cpu)?;
+        }
+    }
+    if cpus.is_empty() {
+        return Err("host CPU list must not be empty".to_owned());
+    }
+    Ok(cpus)
+}
+
+fn push_cpu(cpus: &mut Vec<usize>, seen: &mut BTreeSet<usize>, cpu: usize) -> Result<(), String> {
+    if !seen.insert(cpu) {
+        return Err(format!("host CPU {cpu} appears more than once"));
+    }
+    cpus.push(cpu);
+    Ok(())
+}
+
+fn monitor_path() -> PathBuf {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    PathBuf::from(format!(
+        "/tmp/gflux-qemu-{}-{nonce}.monitor",
+        std::process::id()
+    ))
+}
+
+fn shell_join(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_./,=".contains(&byte))
+            {
+                arg.clone()
+            } else {
+                format!("'{}'", arg.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ranges_in_declared_order() {
+        assert_eq!(parse_cpu_list("4-6,9,2").unwrap(), vec![4, 5, 6, 9, 2]);
+    }
+
+    #[test]
+    fn rejects_duplicate_cpu() {
+        assert!(parse_cpu_list("4-6,6").is_err());
+    }
+
+    #[test]
+    fn rejects_descending_range() {
+        assert!(parse_cpu_list("7-3").is_err());
+    }
+
+    #[test]
+    fn host_cpu_count_must_match_vcpu_count() {
+        let result = QemuConfig::parse(vec![
+            "--cpus".into(),
+            "2".into(),
+            "--host-cpus".into(),
+            "4-6".into(),
+        ]);
+        assert!(result.is_err());
+    }
+}

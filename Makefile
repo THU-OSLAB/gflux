@@ -13,6 +13,7 @@ build-env:
 check:
 	cargo fmt --all -- --check
 	cargo clippy -p gflux-env --all-targets -- -D warnings
+	cargo test -p gflux-env
 	cargo clippy -p gflux-r0 --target x86_64-unknown-none -- -D warnings
 	cargo test -p gflux-r0 --lib --target x86_64-unknown-linux-gnu
 

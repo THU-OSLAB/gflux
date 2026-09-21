@@ -7,9 +7,32 @@ image=${GFLUX_IMAGE:-"$repo_root/build/gflux-r0.iso"}
 accel=${GFLUX_ACCEL:-kvm}
 cpus=${GFLUX_CPUS:-1}
 memory=${GFLUX_MEMORY:-256M}
+host_cpus=${GFLUX_HOST_CPUS:-}
+guest_name=${GFLUX_GUEST_NAME:-gflux}
 
 if [[ ! -f "$image" ]]; then
     "$repo_root/scripts/build-r0.sh" >/dev/null
+fi
+
+if [[ -n "$host_cpus" ]]; then
+    env_bin="$repo_root/target/release/gflux-env"
+    if [[ ! -x "$env_bin" ]]; then
+        (cd "$repo_root" && cargo build --release -p gflux-env)
+    fi
+    runner=(
+        "$env_bin" run-r0
+        --name "$guest_name"
+        --image "$image"
+        --cpus "$cpus"
+        --memory "$memory"
+        --accel "$accel"
+        --host-cpus "$host_cpus"
+    )
+    if [[ ${GFLUX_QEMU_SUDO:-0} == 1 ]]; then
+        exec sudo --preserve-env=PATH "${runner[@]}"
+    else
+        exec "${runner[@]}"
+    fi
 fi
 
 case "$accel" in
