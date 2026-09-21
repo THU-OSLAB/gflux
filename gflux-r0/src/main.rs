@@ -49,6 +49,11 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
             "unavailable"
         }
     );
+    let tlb = arch::x86_64::address_space_self_test();
+    println!(
+        "[gflux-r0] address-space switch passed: pcid={} invpcid={}",
+        tlb.pcid, tlb.invpcid
+    );
     let (online, bsp_id) = arch::x86_64::bring_up_aps();
     println!("[gflux-r0] smp ready: bsp={} online={}", bsp_id, online);
     arch::x86_64::page_fault_self_test(online, bsp_id);

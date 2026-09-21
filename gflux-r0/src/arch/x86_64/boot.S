@@ -208,7 +208,11 @@ boot_info:
     .skip 4
 
 .align PAGE_SIZE
+.global pml4_table
 pml4_table:
+    .skip PAGE_SIZE
+.global alternate_pml4_table
+alternate_pml4_table:
     .skip PAGE_SIZE
 pdpt_table:
     .skip PAGE_SIZE

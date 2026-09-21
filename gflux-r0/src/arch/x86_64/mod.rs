@@ -8,6 +8,7 @@ global_asm!(include_str!("boot.S"), options(att_syntax));
 global_asm!(include_str!("ap_trampoline.S"), options(att_syntax));
 global_asm!(include_str!("gdt.S"), options(att_syntax));
 global_asm!(include_str!("trap.S"), options(att_syntax));
+global_asm!(include_str!("tlb.S"), options(att_syntax));
 global_asm!(include_str!("user.S"), options(att_syntax));
 global_asm!(
     concat!(
@@ -22,6 +23,7 @@ mod lapic;
 mod pkru;
 mod sidecar;
 mod smp;
+mod tlb;
 
 const IDT_ENTRIES: usize = 256;
 const PAGE_FAULT_VECTOR: usize = 14;
@@ -154,6 +156,10 @@ pub fn bring_up_aps() -> (u8, u8) {
 
 pub fn enable_mpk() -> bool {
     pkru::enable()
+}
+
+pub fn address_space_self_test() -> tlb::TlbCapabilities {
+    tlb::self_test()
 }
 
 pub fn ipi_self_test(online: u8, bsp_id: u8) {

@@ -25,6 +25,7 @@ if [[ -n ${GFLUX_HOST_CPUS:-} ]]; then
 fi
 grep -Fq "[gflux-r0] smp ready: bsp=0 online=$cpus" "$log_file"
 grep -Fq '[gflux-r0] mpk ' "$log_file"
+grep -Fq '[gflux-r0] address-space switch passed:' "$log_file"
 grep -Fq '[gflux-r0] sidecar ready: cpu=0 workers=' "$log_file"
 if (( cpus > 1 )); then
     grep -Fq '[gflux-r0] cpu1 online (pinned ring3 idle)' "$log_file"

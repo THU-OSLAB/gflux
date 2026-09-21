@@ -21,7 +21,8 @@
 
 ## M2: address spaces and fault delegation
 
-- frame allocator and four-level page-table manager with PCID/INVPCID;
+- real alternate-PML4 CR3 switching plus CPUID-gated PCID/INVPCID self-test is
+  implemented; frame allocation and general four-level construction remain;
 - generation-tagged address-space create/clone/activate/deactivate/destroy,
   ownership, stale-handle rejection, and active-vCPU tracking are implemented;
   CR3/PCID wiring remains;
