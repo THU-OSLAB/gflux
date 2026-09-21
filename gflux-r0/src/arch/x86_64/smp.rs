@@ -83,21 +83,6 @@ static mut USER_STACKS: UserStacks = UserStacks([0; MAX_CPUS * USER_STACK_SIZE])
 #[unsafe(link_section = ".user_bss")]
 static USER_CONTROLS: [UserControl; MAX_CPUS] = [const { UserControl::new() }; MAX_CPUS];
 static ONLINE_MASK: AtomicU64 = AtomicU64::new(0);
-static IPI_COUNTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-static TLB_REQUEST_GENERATIONS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-static TLB_ACK_GENERATIONS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-static MPK_APP_READY: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-static NOTIFY_STATES: [SoftUintr; MAX_CPUS] = [const { SoftUintr::new() }; MAX_CPUS];
-static USER_RETURNS: [UserReturn; MAX_CPUS] = [const { UserReturn::new() }; MAX_CPUS];
-static USER_REGISTRATIONS: [UserRegistration; MAX_CPUS] =
-    [const { UserRegistration::new() }; MAX_CPUS];
-static FAULT_RETURNS: [FaultReturn; MAX_CPUS] = [const { FaultReturn::new() }; MAX_CPUS];
-static FAULT_COUNTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-static FAULT_SUCCESSES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-static FAULT_STARTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-static FAULT_LATENCY_MIN: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(u64::MAX) }; MAX_CPUS];
-static FAULT_LATENCY_MAX: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-static FAULT_LATENCY_TOTAL: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 #[repr(C)]
 pub struct InterruptFrame {
@@ -314,6 +299,68 @@ impl UserReturn {
     }
 }
 
+/// State owned by exactly one CPU.  The single object below is only the
+/// initialized linker template; execution uses its GS-selected copies.
+#[repr(C, align(64))]
+struct PerCpuState {
+    cpu_id: AtomicU64,
+    ipi_count: AtomicU64,
+    tlb_request_generation: AtomicU64,
+    tlb_ack_generation: AtomicU64,
+    mpk_app_ready: AtomicU64,
+    notify: SoftUintr,
+    user_return: UserReturn,
+    user_registration: UserRegistration,
+    fault_return: FaultReturn,
+    fault_count: AtomicU64,
+    fault_successes: AtomicU64,
+    fault_start: AtomicU64,
+    fault_latency_min: AtomicU64,
+    fault_latency_max: AtomicU64,
+    fault_latency_total: AtomicU64,
+}
+
+impl PerCpuState {
+    const fn new() -> Self {
+        Self {
+            cpu_id: AtomicU64::new(0),
+            ipi_count: AtomicU64::new(0),
+            tlb_request_generation: AtomicU64::new(0),
+            tlb_ack_generation: AtomicU64::new(0),
+            mpk_app_ready: AtomicU64::new(0),
+            notify: SoftUintr::new(),
+            user_return: UserReturn::new(),
+            user_registration: UserRegistration::new(),
+            fault_return: FaultReturn::new(),
+            fault_count: AtomicU64::new(0),
+            fault_successes: AtomicU64::new(0),
+            fault_start: AtomicU64::new(0),
+            fault_latency_min: AtomicU64::new(u64::MAX),
+            fault_latency_max: AtomicU64::new(0),
+            fault_latency_total: AtomicU64::new(0),
+        }
+    }
+
+    fn id(&self) -> usize {
+        self.cpu_id.load(Ordering::Relaxed) as usize
+    }
+}
+
+#[used]
+#[unsafe(link_section = ".percpu.10.smp")]
+static PERCPU_STATE: PerCpuState = PerCpuState::new();
+
+#[inline(always)]
+fn local_state() -> &'static PerCpuState {
+    super::percpu::current(&PERCPU_STATE)
+}
+
+/// Remote per-CPU references are restricted to cross-CPU producer and
+/// observation paths. All fields touched remotely are atomic.
+fn remote_state(cpu: usize) -> &'static PerCpuState {
+    unsafe { super::percpu::remote(&PERCPU_STATE, cpu) }
+}
+
 unsafe extern "C" {
     static ap_trampoline_start: u8;
     static ap_trampoline_end: u8;
@@ -332,6 +379,18 @@ unsafe extern "C" {
 pub fn bring_up_aps() -> (u8, u8) {
     let lapic = LocalApic::enable();
     let bsp_id = lapic.id();
+    let area_count = super::percpu::init_in_place().expect("invalid per-CPU linker layout");
+    for id in 0..MAX_CPUS {
+        remote_state(id).cpu_id.store(id as u64, Ordering::Relaxed);
+    }
+    super::percpu::init_percpu_reg(usize::from(bsp_id));
+    super::user_gs::initialize();
+    assert_eq!(local_state().id(), usize::from(bsp_id));
+    crate::println!(
+        "[gflux-r0] percpu ready: register=gsbase stride={} cpus={}",
+        super::percpu::area_stride(),
+        area_count
+    );
     ONLINE_MASK.store(1_u64 << bsp_id, Ordering::Release);
 
     let requested = logical_cpu_count().min(MAX_CPUS as u8);
@@ -389,11 +448,19 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
         super::halt();
     }
 
+    super::percpu::init_percpu_reg(usize::from(actual_id));
+    super::user_gs::initialize();
+    if local_state().id() != usize::from(actual_id) {
+        crate::println!("[gflux-r0] cpu{} GS per-CPU mismatch", actual_id);
+        super::halt();
+    }
+
     let kernel_stack = unsafe { stack_top(actual_id) };
     unsafe { super::gdt::init_cpu(usize::from(actual_id), kernel_stack) };
     let mpk_enabled = super::pkru::enable();
     super::load_idt();
-    let _ = NOTIFY_STATES[usize::from(actual_id)].enable();
+    let local = local_state();
+    let _ = local.notify.enable();
     USER_CONTROLS[usize::from(actual_id)]
         .cpu_id
         .store(u64::from(actual_id), Ordering::Release);
@@ -401,7 +468,10 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
         .mpk_enabled
         .store(u64::from(mpk_enabled), Ordering::Release);
     ONLINE_MASK.fetch_or(1_u64 << actual_id, Ordering::Release);
-    crate::println!("[gflux-r0] cpu{} online (pinned ring3 idle)", actual_id);
+    crate::println!(
+        "[gflux-r0] cpu{} online (GS per-CPU, pinned ring3 idle)",
+        actual_id
+    );
     unsafe {
         gflux_enter_user(
             gflux_user_idle as *const () as u64,
@@ -412,7 +482,8 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
 }
 
 pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
-    let id = usize::from(LocalApic::current().id());
+    let local = local_state();
+    let id = local.id();
     let entered_at = rdtsc_begin();
     let frame = unsafe { &mut *frame };
     let interrupted_pkru = match super::pkru::enter_r0_domain() {
@@ -432,7 +503,7 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
         && frame.cs & 3 == 3
         && frame.error & PF_ERROR_CLASS_MASK == PF_USER_READ_NOT_PRESENT
         && fault_index.is_some()
-        && FAULT_RETURNS[id].save(address, frame, interrupted_pkru);
+        && local.fault_return.save(address, frame, interrupted_pkru);
     if !valid {
         crate::println!(
             "[gflux-r0] fatal page fault: cpu={} address={:#x} error={:#x} rip={:#x}",
@@ -444,15 +515,15 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
         super::halt();
     }
 
-    let Some((_, fault_handler, handler_stack)) = USER_REGISTRATIONS[id].load() else {
+    let Some((_, fault_handler, handler_stack)) = local.user_registration.load() else {
         crate::println!("[gflux-r0] cpu{} has no fault handler", id);
         super::halt();
     };
     let fault_index = fault_index.expect("validated fault index missing");
     lend_page_table(id);
 
-    FAULT_COUNTS[id].fetch_add(1, Ordering::Release);
-    FAULT_STARTS[id].store(entered_at, Ordering::Release);
+    local.fault_count.fetch_add(1, Ordering::Release);
+    local.fault_start.store(entered_at, Ordering::Release);
     frame.rdi = address;
     frame.rsi = frame.error;
     frame.rdx = shared_pt_alias(id) + fault_index * PAGE_TABLE_ENTRY_SIZE;
@@ -462,7 +533,8 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
 }
 
 pub fn handle_handler_registration(frame: *mut InterruptFrame) {
-    let id = usize::from(LocalApic::current().id());
+    let local = local_state();
+    let id = local.id();
     let frame = unsafe { &*frame };
     let notify_handler = frame.rdi;
     let fault_handler = frame.rsi;
@@ -478,11 +550,14 @@ pub fn handle_handler_registration(frame: *mut InterruptFrame) {
         crate::println!("[gflux-r0] rejected handler registration on cpu{}", id);
         super::halt();
     }
-    USER_REGISTRATIONS[id].publish(notify_handler, fault_handler, handler_stack);
+    local
+        .user_registration
+        .publish(notify_handler, fault_handler, handler_stack);
 }
 
 pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
-    let id = usize::from(LocalApic::current().id());
+    let local = local_state();
+    let id = local.id();
     let frame = unsafe { &*frame };
     let expected = if super::pkru::supported() {
         GFLUX_APP_PKRU
@@ -503,11 +578,11 @@ pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
         );
         super::halt();
     }
-    MPK_APP_READY[id].store(1, Ordering::Release);
+    local.mpk_app_ready.store(1, Ordering::Release);
 }
 
 pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
-    let id = usize::from(LocalApic::current().id());
+    let id = local_state().id();
     let frame = unsafe { &*frame };
     let pkru = if super::pkru::supported() {
         super::pkru::read()
@@ -527,10 +602,11 @@ pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
 }
 
 pub fn handle_fault_return(frame: *mut InterruptFrame) {
-    let id = usize::from(LocalApic::current().id());
+    let local = local_state();
+    let id = local.id();
     let frame = unsafe { &mut *frame };
     let Some((address, error, interrupted_pkru)) = (id < MAX_CPUS)
-        .then(|| FAULT_RETURNS[id].restore(frame))
+        .then(|| local.fault_return.restore(frame))
         .flatten()
     else {
         crate::println!("[gflux-r0] invalid delegated fault return on cpu{}", id);
@@ -554,18 +630,25 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
 }
 
 pub fn handle_fault_success(frame: *mut InterruptFrame) {
-    let id = usize::from(LocalApic::current().id());
+    let local = local_state();
+    let id = local.id();
     let frame = unsafe { &*frame };
     if id >= MAX_CPUS || frame.cs & 3 != 3 {
         crate::println!("[gflux-r0] invalid fault-success gate on cpu{}", id);
         super::halt();
     }
-    let start = FAULT_STARTS[id].load(Ordering::Acquire);
+    let start = local.fault_start.load(Ordering::Acquire);
     let elapsed = rdtsc_end() - start;
-    FAULT_LATENCY_MIN[id].fetch_min(elapsed, Ordering::Relaxed);
-    FAULT_LATENCY_MAX[id].fetch_max(elapsed, Ordering::Relaxed);
-    FAULT_LATENCY_TOTAL[id].fetch_add(elapsed, Ordering::Release);
-    FAULT_SUCCESSES[id].fetch_add(1, Ordering::Release);
+    local
+        .fault_latency_min
+        .fetch_min(elapsed, Ordering::Relaxed);
+    local
+        .fault_latency_max
+        .fetch_max(elapsed, Ordering::Relaxed);
+    local
+        .fault_latency_total
+        .fetch_add(elapsed, Ordering::Release);
+    local.fault_successes.fetch_add(1, Ordering::Release);
 }
 
 pub fn page_fault_self_test(online: u8, bsp_id: u8) {
@@ -587,14 +670,15 @@ pub fn page_fault_self_test(online: u8, bsp_id: u8) {
         USER_CONTROLS[usize::from(id)]
             .start
             .store(1, Ordering::Release);
-        wait_for_atomic(&FAULT_SUCCESSES[usize::from(id)], FAULTS_PER_WORKER);
+        let remote = remote_state(usize::from(id));
+        wait_for_atomic(&remote.fault_successes, FAULTS_PER_WORKER);
         assert_eq!(
-            FAULT_COUNTS[usize::from(id)].load(Ordering::Acquire),
+            remote.fault_count.load(Ordering::Acquire),
             FAULTS_PER_WORKER
         );
-        minimum = minimum.min(FAULT_LATENCY_MIN[usize::from(id)].load(Ordering::Acquire));
-        maximum = maximum.max(FAULT_LATENCY_MAX[usize::from(id)].load(Ordering::Acquire));
-        total += FAULT_LATENCY_TOTAL[usize::from(id)].load(Ordering::Acquire);
+        minimum = minimum.min(remote.fault_latency_min.load(Ordering::Acquire));
+        maximum = maximum.max(remote.fault_latency_max.load(Ordering::Acquire));
+        total += remote.fault_latency_total.load(Ordering::Acquire);
         samples += FAULTS_PER_WORKER;
     }
     crate::println!(
@@ -618,7 +702,7 @@ pub fn mpk_return_self_test(online: u8, bsp_id: u8) {
     }
     for id in 0..MAX_CPUS as u8 {
         if id != bsp_id && online_mask() & (1_u64 << id) != 0 {
-            wait_for_atomic(&MPK_APP_READY[usize::from(id)], 1);
+            wait_for_atomic(&remote_state(usize::from(id)).mpk_app_ready, 1);
         }
     }
     crate::println!(
@@ -737,9 +821,10 @@ fn user_text_address(address: u64) -> bool {
 
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     let lapic = LocalApic::current();
-    let id = usize::from(lapic.id());
+    let local = local_state();
+    let id = local.id();
     if id < MAX_CPUS
-        && let Some(vector) = NOTIFY_STATES[id].try_claim()
+        && let Some(vector) = local.notify.try_claim()
     {
         let interrupted_pkru = match super::pkru::enter_r0_domain() {
             Ok(pkru) => pkru,
@@ -753,9 +838,11 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
         };
         if vector == TLB_SHOOTDOWN_SOFT_VECTOR {
             super::tlb::flush_current();
-            let generation = TLB_REQUEST_GENERATIONS[id].load(Ordering::Acquire);
-            TLB_ACK_GENERATIONS[id].store(generation, Ordering::Release);
-            let _ = NOTIFY_STATES[id].complete(true);
+            let generation = local.tlb_request_generation.load(Ordering::Acquire);
+            local
+                .tlb_ack_generation
+                .store(generation, Ordering::Release);
+            let _ = local.notify.complete(true);
             if !super::pkru::restore_domain(interrupted_pkru) {
                 crate::println!("[gflux-r0] rejected TLB return PKRU on cpu{}", id);
                 super::halt();
@@ -764,8 +851,8 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
             return;
         }
         let frame = unsafe { &mut *frame };
-        if frame.cs & 3 == 3 && USER_RETURNS[id].save(frame, interrupted_pkru) {
-            let Some((notify_handler, _, handler_stack)) = USER_REGISTRATIONS[id].load() else {
+        if frame.cs & 3 == 3 && local.user_return.save(frame, interrupted_pkru) {
+            let Some((notify_handler, _, handler_stack)) = local.user_registration.load() else {
                 crate::println!("[gflux-r0] cpu{} has no notification handler", id);
                 super::halt();
             };
@@ -782,12 +869,12 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
             frame.rip = notify_handler;
             frame.rsp = tail_address;
         } else {
-            let _ = NOTIFY_STATES[id].complete(true);
+            let _ = local.notify.complete(true);
             if !super::pkru::restore_domain(interrupted_pkru) {
                 crate::println!("[gflux-r0] rejected interrupt return PKRU on cpu{}", id);
                 super::halt();
             }
-            IPI_COUNTS[id].fetch_add(1, Ordering::Release);
+            local.ipi_count.fetch_add(1, Ordering::Release);
         }
     }
     lapic.eoi();
@@ -798,7 +885,7 @@ fn send_soft_notification(lapic: &LocalApic, target: u8, vector: u8) -> bool {
     let Some(mask) = 1_u64.checked_shl(u32::from(vector)) else {
         return false;
     };
-    if target_index >= MAX_CPUS || !NOTIFY_STATES[target_index].notify(mask) {
+    if target_index >= MAX_CPUS || !remote_state(target_index).notify.notify(mask) {
         return false;
     }
     lapic.send_ipi(target, NOTIFY_VECTOR);
@@ -829,7 +916,9 @@ pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
         if shootdown.targets & (1_u64 << id) == 0 {
             continue;
         }
-        TLB_REQUEST_GENERATIONS[usize::from(id)].store(shootdown.generation, Ordering::Release);
+        remote_state(usize::from(id))
+            .tlb_request_generation
+            .store(shootdown.generation, Ordering::Release);
         assert!(send_soft_notification(
             &lapic,
             id,
@@ -840,7 +929,10 @@ pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
         if shootdown.targets & (1_u64 << id) == 0 {
             continue;
         }
-        wait_for_atomic(&TLB_ACK_GENERATIONS[usize::from(id)], shootdown.generation);
+        wait_for_atomic(
+            &remote_state(usize::from(id)).tlb_ack_generation,
+            shootdown.generation,
+        );
         spaces
             .acknowledge_tlb(handle, id, shootdown.generation)
             .unwrap();
@@ -860,10 +952,11 @@ pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
 }
 
 pub fn handle_fast_return(frame: *mut InterruptFrame) {
-    let id = usize::from(LocalApic::current().id());
+    let local = local_state();
+    let id = local.id();
     let frame = unsafe { &mut *frame };
     let interrupted_pkru = if id < MAX_CPUS && frame.cs & 3 == 3 {
-        USER_RETURNS[id].restore(frame)
+        local.user_return.restore(frame)
     } else {
         None
     };
@@ -871,12 +964,12 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
         crate::println!("[gflux-r0] invalid ring3 interrupt return on cpu{}", id);
         super::halt();
     };
-    let _ = NOTIFY_STATES[id].complete(true);
+    let _ = local.notify.complete(true);
     if !super::pkru::restore_domain(interrupted_pkru) {
         crate::println!("[gflux-r0] rejected notification return PKRU on cpu{}", id);
         super::halt();
     }
-    IPI_COUNTS[id].fetch_add(1, Ordering::Release);
+    local.ipi_count.fetch_add(1, Ordering::Release);
 }
 
 pub fn ipi_self_test(online: u8, bsp_id: u8) {
@@ -891,7 +984,7 @@ pub fn ipi_self_test(online: u8, bsp_id: u8) {
         .expect("online AP missing");
 
     let target_index = usize::from(target);
-    let before = IPI_COUNTS[target_index].load(Ordering::Acquire);
+    let before = remote_state(target_index).ipi_count.load(Ordering::Acquire);
     assert!(send_soft_notification(
         &lapic,
         target,
@@ -916,7 +1009,7 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
     let mut total = 0_u64;
 
     for _ in 0..IPI_BENCHMARK_SAMPLES {
-        let expected = IPI_COUNTS[index].load(Ordering::Acquire) + 1;
+        let expected = remote_state(index).ipi_count.load(Ordering::Acquire) + 1;
         let start = rdtsc_begin();
         assert!(send_soft_notification(
             &lapic,
@@ -941,11 +1034,11 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
 
 fn wait_for_count(index: usize, expected: u64) {
     let mut remaining = AP_START_TIMEOUT;
-    while IPI_COUNTS[index].load(Ordering::Acquire) < expected && remaining != 0 {
+    while remote_state(index).ipi_count.load(Ordering::Acquire) < expected && remaining != 0 {
         core::hint::spin_loop();
         remaining -= 1;
     }
-    assert!(IPI_COUNTS[index].load(Ordering::Acquire) >= expected);
+    assert!(remote_state(index).ipi_count.load(Ordering::Acquire) >= expected);
 }
 
 fn wait_for_atomic(counter: &AtomicU64, expected: u64) {

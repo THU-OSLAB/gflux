@@ -20,10 +20,13 @@ global_asm!(
 
 mod gdt;
 mod lapic;
+mod msr;
+mod percpu;
 mod pkru;
 mod sidecar;
 mod smp;
 mod tlb;
+mod user_gs;
 
 const IDT_ENTRIES: usize = 256;
 const PAGE_FAULT_VECTOR: usize = 14;

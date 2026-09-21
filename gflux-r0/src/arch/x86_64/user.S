@@ -34,6 +34,8 @@ gflux_enter_user:
     pushq $USER_INITIAL_RFLAGS
     pushq $USER_CODE_SELECTOR
     pushq %r8
+    /* Give CPL3 its GS base; interrupt entry restores the kernel GS base. */
+    swapgs
     iretq
 .size gflux_enter_user, . - gflux_enter_user
 

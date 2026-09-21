@@ -11,6 +11,7 @@ SECTIONS
     .text ALIGN(4K) : {
         *(.boot)
         KEEP(*(.ap_trampoline))
+        KEEP(*(.text.gflux_ap_main))
         *(.text .text.*)
     }
 
@@ -20,6 +21,21 @@ SECTIONS
 
     .data ALIGN(4K) : {
         *(.data .data.*)
+    }
+
+    .percpu_template ALIGN(4K) : {
+        __percpu_template_start = .;
+        KEEP(*(.percpu.00 .percpu.00.*))
+        KEEP(*(SORT_BY_NAME(.percpu.*)))
+        __percpu_template_end = .;
+    }
+    __percpu_template_size = ABSOLUTE(__percpu_template_end - __percpu_template_start);
+    __percpu_stride = ABSOLUTE((__percpu_template_size + 63) & ~63);
+
+    .percpu_areas ALIGN(4K) (NOLOAD) : {
+        __percpu_areas_start = .;
+        . = . + __percpu_stride * 16;
+        __percpu_areas_end = .;
     }
 
     .bss ALIGN(4K) (NOLOAD) : {
@@ -33,7 +49,7 @@ SECTIONS
 
     .user_text ALIGN(2M) : {
         __user_text_start = .;
-        *(.user_text)
+        KEEP(*(.user_text))
         . = ALIGN(2M);
         __user_text_end = .;
     }

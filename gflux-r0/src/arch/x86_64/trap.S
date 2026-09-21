@@ -31,6 +31,10 @@ gflux_page_fault_entry:
     pushq %r13
     pushq %r14
     pushq %r15
+    testb $3, 136(%rsp)
+    jz .Lpage_fault_kernel_gs
+    swapgs
+.Lpage_fault_kernel_gs:
     movq %rsp, %r12
     movq %cr2, %rdi
     movq %rsp, %rsi
@@ -53,6 +57,10 @@ gflux_page_fault_entry:
     popq %rcx
     popq %rax
     addq $8, %rsp
+    testb $3, 8(%rsp)
+    jz .Lpage_fault_iret
+    swapgs
+.Lpage_fault_iret:
     iretq
 .size gflux_page_fault_entry, . - gflux_page_fault_entry
 
@@ -76,6 +84,10 @@ gflux_page_fault_entry:
     pushq %r13
     pushq %r14
     pushq %r15
+    testb $3, 128(%rsp)
+    jz .Lkernel_gs_\@
+    swapgs
+.Lkernel_gs_\@:
     movq %rsp, %r12
     movl $\vector, %edi
     movq %rsp, %rsi
@@ -97,6 +109,10 @@ gflux_page_fault_entry:
     popq %rdx
     popq %rcx
     popq %rax
+    testb $3, 8(%rsp)
+    jz .Liret_\@
+    swapgs
+.Liret_\@:
     iretq
 .size \name, . - \name
 .endm

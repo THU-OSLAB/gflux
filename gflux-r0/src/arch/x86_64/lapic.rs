@@ -1,7 +1,7 @@
-use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 
-const IA32_APIC_BASE: u32 = 0x1b;
+use super::msr;
+
 const APIC_ENABLE: u64 = 1 << 11;
 const APIC_X2APIC_ENABLE: u64 = 1 << 10;
 const APIC_BASE_MASK: u64 = 0xffff_f000;
@@ -27,45 +27,18 @@ const APIC_ID_SHIFT: u32 = 24;
 const LVT_TIMER_PERIODIC: u32 = 1 << 17;
 const TIMER_DIVIDE_BY_16: u32 = 0b0011;
 
-fn rdmsr(msr: u32) -> u64 {
-    let low: u32;
-    let high: u32;
-    unsafe {
-        asm!(
-            "rdmsr",
-            in("ecx") msr,
-            out("eax") low,
-            out("edx") high,
-            options(nomem, nostack, preserves_flags)
-        )
-    };
-    (u64::from(high) << 32) | u64::from(low)
-}
-
-fn wrmsr(msr: u32, value: u64) {
-    unsafe {
-        asm!(
-            "wrmsr",
-            in("ecx") msr,
-            in("eax") value as u32,
-            in("edx") (value >> 32) as u32,
-            options(nomem, nostack, preserves_flags)
-        )
-    };
-}
-
 pub struct LocalApic {
     base: usize,
 }
 
 impl LocalApic {
     pub fn enable() -> Self {
-        let mut apic_base = rdmsr(IA32_APIC_BASE);
+        let mut apic_base = unsafe { msr::read(msr::IA32_APIC_BASE) };
         apic_base |= APIC_ENABLE;
         // Keep xAPIC mode even when x2APIC is available. It gives TCG and KVM
         // one bring-up path; x2APIC is a later fast-path optimization.
         apic_base &= !APIC_X2APIC_ENABLE;
-        wrmsr(IA32_APIC_BASE, apic_base);
+        unsafe { msr::write(msr::IA32_APIC_BASE, apic_base) };
 
         let apic = Self {
             base: (apic_base & APIC_BASE_MASK) as usize,
@@ -79,7 +52,7 @@ impl LocalApic {
 
     pub fn current() -> Self {
         Self {
-            base: (rdmsr(IA32_APIC_BASE) & APIC_BASE_MASK) as usize,
+            base: (unsafe { msr::read(msr::IA32_APIC_BASE) } & APIC_BASE_MASK) as usize,
         }
     }
 
