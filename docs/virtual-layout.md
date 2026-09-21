@@ -38,9 +38,10 @@ replacement would not preserve its behavior or security checks.
 
 Moving r0 removes the monitor's conflict with these runtime addresses without
 changing application syscalls into an r0 syscall path. It does **not** finish
-the rewrite port. Linux's runtime special mappings still need guest-backed
-pages, and rewrite records must be owned by each Linux mm rather than by a host
-mm. Decoder, invalidation, signal-restorer and MPK scanning tests remain needed.
+the rewrite port. Linux runtime pages and per-mm rewrite records are now
+connected for the non-MPK configuration, with application-level restoration,
+signal and fork tests; see `guest-rewrite.md`. Full decoder compatibility and
+native MPK scanning/residual emulation remain open.
 
 The remaining `2 MiB–1 GiB` probe/Linux image/RAM identity mappings and the low
 MMIO window are still reserved from application admission. Normal ELF layouts

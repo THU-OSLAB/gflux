@@ -29,9 +29,10 @@ building; Kconfig cannot infer renamed option values.
 `make build-r3-image` additionally links a fixed-address ELF from this same
 Linux tree. r0 validates, loads and enters it on one leased worker with guest
 boot metadata, stack, GS and runtime operations; see `docs/linux-image.md`.
-Real timer IRQs run Linux initialization through the initramfs ELF `/init` exec
-attempt. Native guest mm services now reach the executable rewrite callback,
-which rejects general application rewriting with `-EOPNOTSUPP`.
+Real timer IRQs run Linux initialization and the non-MPK initramfs ELF `/init`.
+Native guest mm services, runtime pages and the instruction rewriter pass
+application fault/signal/JIT/fork tests; see `docs/guest-rewrite.md`. MPK
+application rewriting still returns `-EOPNOTSUPP`.
 
 The legacy `defconfig` was saved with NOMMU and is not the tested port
 configuration. In this source version it normalizes to MMU without THP and
@@ -43,10 +44,10 @@ The remaining inherited dependencies are visible in the actual copied code:
 
 | Path in `arch/gflux` | Inherited mechanism | Required guest mechanism |
 | --- | --- | --- |
-| `kernel/x86/entry.S` | library mode retains UIRET | executable mode uses task-owned contexts and checked r0 resume, without UIRET; application return remains unverified |
-| `mm/mmu.c`, `mm/guest.c`, `kernel/x86/process.c` | library mode retains host projection | executable mode has r0-owned roots/handles, checked shared-software-PTE commits and CR3 switching; application fork/COW and Linux SMP are not yet exercised |
+| `kernel/x86/entry.S` | library mode retains UIRET | executable mode uses task-owned contexts and checked r0 resume, without UIRET; non-MPK application returns are verified |
+| `mm/mmu.c`, `mm/guest.c`, `kernel/x86/process.c` | library mode retains host projection | executable mode has r0-owned roots/handles, checked shared-software-PTE commits and CR3 switching; basic application fork/COW passes, Linux SMP remains |
 | `kernel/setup.c`, `kernel/x86/percpu.c`, `mm/numa.c` | library mode uses host identity/memory | guest boot metadata, leased memory and GS installation work for one Linux CPU; secondary Linux CPU startup remains |
-| `kernel/fault.c`, `kernel/guest_exception.c`, `kernel/x86/signal.c` | Linux MM/exception handling and application signals | direct registered entry and validated resume pass sleeping kernel faults; application signal round trips remain unverified |
+| `kernel/fault.c`, `kernel/guest_exception.c`, `kernel/x86/signal.c` | Linux MM/exception handling and application signals | direct entry and validated resume pass sleeping kernel faults and a non-MPK application signal/FS/SIMD round trip |
 | `kernel/time.c`, `kernel/x86/timer-uintr.c` | runtime timer callbacks | executable mode uses r0 sidecar deadlines/claims and software notifications; timer IRQ acknowledgement is verified |
 
 In particular, directly reusing Flux's current software PTE encoding as an
@@ -61,7 +62,8 @@ GS and re-registers its notification state after per-CPU relocation. The
 bootstrap test additionally observes an actual Linux timer IRQ acknowledgement;
 the direct-fault test additionally covers sleeping fault handoff with another
 faulting task, register/FS/SIMD restore, alias repair and IRQ-off fixup.
-Application return and Linux SMP are still unverified.
+The non-MPK application regression also checks user faults, signals, JIT
+restoration and fork/COW. Linux SMP and MPK isolation remain unverified.
 
 See `docs/direct-exceptions.md` in the project root for the direct exception
 contract, removed host-signal machinery and remaining entry/MM integration.

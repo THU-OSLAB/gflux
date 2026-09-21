@@ -90,22 +90,26 @@ GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_EXPECT_R3_BOOTSTRAP=1 \
 # Additionally require real sleeping Linux PF/context tests, without warnings.
 GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_EXPECT_R3_FAULT=1 \
   GFLUX_ACCEL=kvm GFLUX_CPUS=4 ./scripts/smoke-r0.sh
-# Stricter, not yet expected to pass: requires output from the ELF application.
+# Requires output from the ELF application and rejects application failures.
 GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_EXPECT_R3_APP=1 \
   GFLUX_ACCEL=kvm GFLUX_CPUS=2 ./scripts/smoke-r0.sh
+# Default-fixture user faults, signals, JIT restoration and fork/COW.
+GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_EXPECT_R3_REGRESSION=1 \
+  GFLUX_ACCEL=kvm GFLUX_CPUS=4 ./scripts/smoke-r0.sh
 ```
 
 The bootstrap gate checks Linux entry, real timer acknowledgement and the
 `/init` execution attempt. It explicitly permits a later exec failure; it is not
 a boot-complete test. Native guest mm creation, projection, invalidation and
-CR3 switching now let the real ELF reach the executable-rewriting callback.
-General rewriting deliberately fails with `-EOPNOTSUPP`; the old initial
-host alias/reservation ioctls are no longer the failure point. Other unported
+CR3 switching now let the non-MPK ELF execute through the guest rewriter and
+Linux-backed runtime pages. The stronger regression gate checks application
+behavior, not just entry; see `guest-rewrite.md`. MPK application rewriting
+still deliberately fails with `-EOPNOTSUPP`. Other unported
 host operations still fail with `-ENOSYS`, rather than forwarding syscalls.
 Linux direct exceptions now use registered, task-owned contexts and checked
 resume gates; the sleeping-kthread fault test is described in
-`direct-exceptions.md`. General executable rewriting, runtime/vvar mappings,
-application MPK return, full Linux SMP and instance teardown
+`direct-exceptions.md`. General ELF/libc compatibility, MPK scanning and
+application isolation, full Linux SMP and instance teardown
 remain incomplete. On panic r0 cancels timer delivery, drops the worker's active
 mm reference, removes it from future TLB targets and parks it. Its lease,
 address-space objects and memory are not yet reclaimed by instance teardown.

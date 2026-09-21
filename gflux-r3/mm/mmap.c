@@ -2327,6 +2327,10 @@ static void unmap_region(struct mm_struct *mm, struct ma_state *mas,
 	struct mmu_gather tlb;
 	unsigned long mt_start = mas->index;
 
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* VMAs are detached: a failed speculative unmap must not lose records. */
+	gflux_guest_discard_exec(mm, start, end);
+#endif
 	lru_add_drain();
 	tlb_gather_mmu(&tlb, mm);
 	update_hiwater_rss(mm);

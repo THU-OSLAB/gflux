@@ -12,8 +12,10 @@ initramfs=${GFLUX_INITRAMFS_SOURCE:-"$output/guest-rootfs"}
 if [[ -z ${GFLUX_INITRAMFS_SOURCE:-} ]]; then
     mkdir -p "$initramfs"
     "${CC:-cc}" -c -nostdlib "$repo_root/scripts/fixtures/linux-init.S" -o "$output/linux-init.o"
+    "${CC:-cc}" -c -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-pie -Wall -Wextra -Werror \
+        "$repo_root/scripts/fixtures/linux-init.c" -o "$output/linux-init-test.o"
     "${LD:-ld}" -static -z noexecstack -Ttext-segment=0x40000000 \
-        -o "$initramfs/init" "$output/linux-init.o"
+        -o "$initramfs/init" "$output/linux-init.o" "$output/linux-init-test.o"
 fi
 
 if [[ ! -f "$output/.config" ]]; then
@@ -25,4 +27,4 @@ make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux olddefconfig
 GFLUX_R3_OUTPUT="$output" "$repo_root/scripts/build-r3.sh"
 objcopy --strip-debug "$output/vmlinux" "$output/gflux.elf"
 cargo run --quiet --manifest-path "$repo_root/Cargo.toml" -p gflux-env -- inspect-r3 "$output/gflux.elf"
-echo "Guest ELF: $output/gflux.elf (guest bootstrap; application execution remains under development)"
+echo "Guest ELF: $output/gflux.elf (run the application regression smoke to verify execution)"

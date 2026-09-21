@@ -14,6 +14,9 @@
 
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest_rewrite.h>
+#endif
 
 #define GFLUX_PROCFS_IOCTL_MAGIC 'f'
 
@@ -59,6 +62,7 @@ struct gflux_procmap_query {
  * have no pages in gFlux's managed RAM: host execution inherits their backing
  * directly, and Linux must not populate a replacement page on a fault.
  */
+#ifndef CONFIG_GFLUX_EXECUTABLE
 static vm_fault_t gflux_runtime_fault(const struct vm_special_mapping *sm,
 				    struct vm_area_struct *vma,
 				    struct vm_fault *vmf)
@@ -93,6 +97,12 @@ out:
 	mmap_write_unlock(mm);
 	return ret;
 }
+#else
+int gflux_map_runtime(struct mm_struct *mm)
+{
+	return gflux_guest_map_runtime(mm);
+}
+#endif
 
 long arch_proc_maps_ioctl(struct mm_struct *mm, unsigned int cmd,
 			  unsigned long arg)

@@ -29,8 +29,9 @@ handoff. The handler can sleep and schedule another task, including one which
 also faults. Software IRQ enable state is captured separately from hardware
 RFLAGS.IF. Kernel atomic faults stay masked and take exception-table fixups.
 Application exit uses Linux signal/reschedule work before committing the final
-register state through the checked r0 context-resume ABI; application execution
-and signal delivery are not yet runtime-verified.
+register state through the checked r0 context-resume ABI. The non-MPK init
+fixture now verifies user faults and a SIGUSR1/rt_sigreturn round trip with
+FS/SIMD preservation; broader exception/signal coverage remains.
 
 ## Task-owned entry and return
 
@@ -97,8 +98,9 @@ least four actual Linux page faults, not just r0's synthetic boot probe.
 
 Run `GFLUX_EXPECT_R3_FAULT=1` with the Linux image in `scripts/smoke-r0.sh` to
 require the complete test marker and reject warnings or unexpected panics.
-This gate permits the known missing executable-rewriter failure after `/init`
-exec begins. The stricter application gate still does not pass. Full Linux SMP,
-application signals/fork/COW, MPK application entry and security hardening remain
-unverified. The guest executable rewriter must also supply any required residual
-emulation without reintroducing the removed host SIGILL receiver.
+This stage gate permits a later missing-init panic and does not alone prove
+application success. `GFLUX_EXPECT_R3_REGRESSION=1` additionally requires the
+non-MPK application's user-fault, signal/FS/SIMD, JIT and fork/COW checks, and
+rejects any panic; see `guest-rewrite.md`. Full Linux SMP, MPK application entry
+and security hardening remain unverified. The native MPK rewriter must supply
+residual emulation without reintroducing the removed host SIGILL receiver.

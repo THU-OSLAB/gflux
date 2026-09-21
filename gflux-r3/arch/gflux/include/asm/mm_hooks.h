@@ -7,6 +7,7 @@
 #include <asm/tlbflush.h>
 #ifdef CONFIG_GFLUX_EXECUTABLE
 #include <asm/guest_mm.h>
+#include <asm/guest_rewrite.h>
 #endif
 
 int gflux_init_host_mm(struct mm_struct *mm, bool for_fork);
@@ -48,7 +49,7 @@ static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 	 * dup_mmap() calls flush_tlb_mm(oldmm) before unlocking the parent, on
 	 * both success and failure; no second host fork transaction is needed.
 	 */
-	return mm->context.guest_handle ? 0 : -EINVAL;
+	return mm->context.guest_handle ? gflux_guest_rewrite_clone(oldmm, mm) : -EINVAL;
 #else
 	u64 start;
 	int ret;

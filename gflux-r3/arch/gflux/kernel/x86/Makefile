@@ -32,9 +32,14 @@ CFLAGS_xol.o += $(gflux-x86-includes)
 CFLAGS_xol-insn.o += $(gflux-x86-includes)
 CFLAGS_xol-inat.o += $(gflux-x86-includes)
 CFLAGS_ioport.o += $(gflux-x86-includes)
+CFLAGS_guest_rewrite.o += $(gflux-x86-includes)
 
 # Native Linux 6.6 instruction analysis shared by the MPK fault adapters.
-obj-$(CONFIG_GFLUX_MPK) += xol.o xol-insn.o xol-inat.o
+obj-$(CONFIG_GFLUX_MPK) += xol.o
+ifneq ($(filter y,$(CONFIG_GFLUX_MPK) $(CONFIG_GFLUX_EXECUTABLE)),)
+obj-y += xol-insn.o xol-inat.o
+endif
+obj-$(CONFIG_GFLUX_EXECUTABLE) += guest_rewrite.o
 
 quiet_cmd_gflux_xol_core = GEN     $@
       cmd_gflux_xol_core = $(PYTHON3) $(srctree)/arch/gflux/kernel/x86/gen-xol-core.py $(srctree)/arch/x86/kernel/uprobes.c $@

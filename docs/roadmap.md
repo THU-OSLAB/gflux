@@ -50,12 +50,13 @@
 - host signal receive, deferred-fault injection and its assembly trampolines
   are removed; task-owned direct Linux MM/exception entry and checked register
   resume now pass sleeping-kthread, nested-task-fault, alias-repair and atomic
-  fixup tests; application fault/signal and MPK return remain unverified;
+  fixup tests; the non-MPK init fixture now checks user faults and signal/FS/SIMD
+  restoration; MPK application return remains unverified;
 - the actual Linux ELF now boots on one leased CPU through initcalls and an
   initramfs `/init` exec attempt, with real sidecar timer IRQs and kernel return;
-  native per-mm roots and checked shared-software-PTE commits now reach the
-  executable rewrite callback, which still fails with `-EOPNOTSUPP`;
-- finish application MM/exec and return, then Linux SMP, fork, signals and
+  native per-mm roots, runtime pages and a guest rewriter now run the non-MPK
+  ELF, including JIT restoration and fork/COW/wait regression tests;
+- expand ELF/libc/application coverage and native MPK rewriting, then Linux SMP,
   per-instance isolation/teardown (r0 SMP alone does not prove these);
 - retain compile-time legacy Flux backend only where it helps differential tests.
 

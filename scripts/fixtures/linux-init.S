@@ -1,11 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /* A real ELF init for the guest boot test. This intentionally uses the Linux
  * application ABI: loading it is not evidence that application entry works.
- * Once syscall rewriting and application return are connected, the marker
- * proves execution; pause keeps PID 1 alive without consuming a worker core.
+ * The marker and C regressions require actual application execution; pause
+ * then keeps PID 1 alive without consuming a worker core.
  */
 #define SYS_WRITE 1
 #define SYS_PAUSE 34
+#define SYS_RT_SIGRETURN 15
+#define SYS_GETPID 39
+#define SYS_KILL 62
+#define SIGUSR1 10
 #define STDOUT_FILENO 1
 
 .section .text
@@ -16,10 +20,46 @@ _start:
     lea init_message(%rip), %rsi
     mov $init_message_end-init_message, %edx
     syscall
+    call gflux_init_tests
 .Linit_wait:
     mov $SYS_PAUSE, %eax
     syscall
     jmp .Linit_wait
+
+/* These remain ordinary Linux syscall instructions in the input ELF. */
+.global gflux_init_sigreturn
+gflux_init_sigreturn:
+    mov $SYS_RT_SIGRETURN, %rax
+    syscall
+    ud2
+
+.global gflux_init_redzone_probe
+gflux_init_redzone_probe:
+    movabs $0x123456789abcdef0, %rdx
+    mov %rdx, -8(%rsp)
+    mov $SYS_GETPID, %eax
+    syscall
+    cmp %rdx, -8(%rsp)
+    jne .Linit_redzone_failed
+    ret
+.Linit_redzone_failed:
+    mov $-1, %rax
+    ret
+
+.global gflux_init_signal_probe
+gflux_init_signal_probe:
+    movabs $0x13579bdf2468ace0, %rdx
+    movq %rdx, %xmm0
+    mov $SYS_KILL, %eax
+    mov $SIGUSR1, %esi
+    syscall
+    movq %xmm0, %rcx
+    cmp %rdx, %rcx
+    jne .Linit_signal_failed
+    ret
+.Linit_signal_failed:
+    mov $-1, %rax
+    ret
 
 .section .rodata
 init_message:

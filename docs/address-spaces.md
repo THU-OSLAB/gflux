@@ -95,17 +95,16 @@ APs in CPL0 gates with IF=0; their cooperative polling must acknowledge the
 BSP's shootdown before they are released. These tests exercise the real
 backend, but do not prove a multi-CPU Linux scheduler or application fork.
 
-The actual Linux initramfs ELF reaches executable rewriting with an accessible
-application mapping; the callback compares its bytes against the built-in
-vDSO before rejecting general rewriting with `-EOPNOTSUPP`. The old initial
-`ALIAS_PAGES`/`RESERVE_ALIAS_RANGE` host ioctls are no longer its failure point.
-General rewriting, guest-backed runtime/vvar mappings, application return,
-Linux SMP and end-to-end fork/COW tests remain. Task-owned direct-fault entry
+The actual non-MPK Linux initramfs ELF now executes with guest-backed runtime
+pages and rewritten Linux syscalls. Its application tests cover user faults,
+signal/FS/SIMD restoration, JIT rewrite records and fork/COW/wait, all on one
+Linux CPU. General ELF/libc compatibility, MPK isolation and Linux SMP remain.
+Task-owned direct-fault entry
 now passes a sleeping shmem-fault test with a second task faulting while the
 first sleeps, existing-PTE alias repair and IRQ-off exception-table fixup;
-see `direct-exceptions.md`. This is kernel-thread coverage, not application
-fork/COW coverage.
-No application-execution or fork-performance claim follows from these probes.
+see `direct-exceptions.md`. That test is kernel-thread coverage; the distinct
+application regression is described in `guest-rewrite.md`. Neither establishes
+fork performance or multi-CPU Linux correctness.
 The same initialization frontier has also been exercised with QEMU TCG's
 EPYC CPU model; physical AMD/AVIC validation and performance results remain open.
 

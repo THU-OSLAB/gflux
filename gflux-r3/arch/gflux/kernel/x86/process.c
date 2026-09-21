@@ -19,6 +19,7 @@
 #include <asm/host_dev.h>
 #ifdef CONFIG_GFLUX_EXECUTABLE
 #include <asm/guest_mm.h>
+#include <asm/guest_rewrite.h>
 #endif
 #include <asm/current.h>
 #include <asm/mmu.h>
@@ -223,6 +224,7 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	ctx->host_rewrite_end = 0;
 #ifdef CONFIG_GFLUX_EXECUTABLE
 	/* PID 1's first ELF exec starts from a kernel task, not TIF_USER. */
+	ctx->guest_rewrite = NULL;
 	return gflux_guest_mm_init(mm);
 #endif
 	if (!test_tsk_thread_flag(tsk, TIF_USER))
@@ -241,6 +243,9 @@ void destroy_context(struct mm_struct *mm)
 {
 	mm_context_t *ctx = &mm->context;
 
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	gflux_guest_rewrite_destroy(mm);
+#endif
 	gflux_release_host_mm(mm);
 	mutex_destroy(&ctx->host_rewrite_state_mutex);
 	mutex_destroy(&ctx->host_rewrite_mutex);

@@ -10,6 +10,7 @@
 #include <linux/uio.h>
 #include <asm/guest.h>
 #include <asm/guest_context.h>
+#include <asm/guest_rewrite.h>
 #include <asm/notify.h>
 #include <asm/x86/irqflags.h>
 #include <uapi/asm/gflux_ops.h>
@@ -223,20 +224,6 @@ static int guest_timer_set(void *handle, unsigned long delta)
 
 static void guest_timer_free(void *handle) { guest_timer_set(handle, 0); }
 
-static int guest_rewrite_exec(void *address, unsigned long length)
-{
-	extern const char gflux_vdso_start[], gflux_vdso_end[];
-	/* The built-in vDSO is part of the validated image, not application input.
-	 * General application rewriting remains an explicit unsupported operation.
-	 */
-	if (length == gflux_vdso_end - gflux_vdso_start &&
-	    !memcmp(address, gflux_vdso_start, length))
-		return 0;
-	guest_debug("[gflux-r3] application rewrite backend unavailable: address=%lx bytes=%lu\n",
-		    (unsigned long)address, length);
-	return -EOPNOTSUPP;
-}
-
 static struct gflux_host_operations guest_ops = {
 	.print = guest_print, .panic = guest_panic, .debug = guest_debug,
 	.mem_alloc = guest_mem_alloc, .mem_free = guest_mem_free,
@@ -244,7 +231,8 @@ static struct gflux_host_operations guest_ops = {
 	.gettid = guest_gettid, .getcpu = guest_getcpu,
 	.uintr_register_ipi = guest_register_ipi,
 	.timer_alloc = guest_timer_alloc, .timer_set_oneshot = guest_timer_set,
-	.timer_free = guest_timer_free, .rewrite_exec = guest_rewrite_exec,
+	.timer_free = guest_timer_free, .rewrite_exec = gflux_guest_rewrite_exec,
+	.invalidate_exec = gflux_guest_invalidate_exec,
 };
 
 static void guest_console_write(struct console *console, const char *text, unsigned int length)

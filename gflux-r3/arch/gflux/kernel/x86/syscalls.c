@@ -42,7 +42,9 @@ typedef long (*syscall_ptr_t)(long a1, ...);
  * per-mm. This is a gFlux kernel mutex, so a UINTR task switch can schedule
  * the owner instead of blocking the host worker behind a userspace lock.
  */
+#ifndef CONFIG_GFLUX_EXECUTABLE
 static DEFINE_MUTEX(gflux_rewrite_decoder_lock);
+#endif
 
 void gflux_rewrite_state_lock(void)
 {
@@ -64,12 +66,17 @@ void gflux_rewrite_state_unlock(void)
 
 static long gflux_rewrite_exec_serialized(void *addr, unsigned long len)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* Linux's instruction decoder has no process-global libopcodes state. */
+	return gflux_ops_rewrite_exec(addr, len);
+#else
 	long ret;
 
 	mutex_lock(&gflux_rewrite_decoder_lock);
 	ret = gflux_ops_rewrite_exec(addr, len);
 	mutex_unlock(&gflux_rewrite_decoder_lock);
 	return ret;
+#endif
 }
 
 #define GFLUX_MAP_FIXED_FLAGS (MAP_FIXED | MAP_FIXED_NOREPLACE)

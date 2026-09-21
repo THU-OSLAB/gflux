@@ -8,11 +8,13 @@
 #include <linux/seqlock.h>
 
 struct mm_struct;
+struct gflux_guest_rewrite_state;
 
 typedef struct {
 	int proc_key;
 #ifdef CONFIG_GFLUX_EXECUTABLE
 	u64 guest_handle;
+	struct gflux_guest_rewrite_state *guest_rewrite;
 #endif
 #ifdef CONFIG_GFLUX_FORK_STATS
 	u64 fork_copy_start;
