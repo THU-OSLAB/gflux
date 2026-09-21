@@ -54,10 +54,11 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     arch::x86_64::page_fault_self_test(online, bsp_id);
     arch::x86_64::ipi_self_test(online, bsp_id);
     arch::x86_64::benchmark_ipi(online, bsp_id);
+    let worker_mask = arch::x86_64::initialize_core_pool(bsp_id);
     let timer_ticks = arch::x86_64::initialize_sidecar();
     println!(
-        "[gflux-r0] sidecar ready: cpu={} timer_ticks={}",
-        bsp_id, timer_ticks
+        "[gflux-r0] sidecar ready: cpu={} workers={:#x} timer_ticks={}",
+        bsp_id, worker_mask, timer_ticks
     );
     println!("[gflux-r0] boot complete");
     arch::x86_64::run_sidecar()

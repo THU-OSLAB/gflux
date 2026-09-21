@@ -25,7 +25,7 @@ if [[ -n ${GFLUX_HOST_CPUS:-} ]]; then
 fi
 grep -Fq "[gflux-r0] smp ready: bsp=0 online=$cpus" "$log_file"
 grep -Fq '[gflux-r0] mpk ' "$log_file"
-grep -Fq '[gflux-r0] sidecar ready: cpu=0 timer_ticks=' "$log_file"
+grep -Fq '[gflux-r0] sidecar ready: cpu=0 workers=' "$log_file"
 if (( cpus > 1 )); then
     grep -Fq '[gflux-r0] cpu1 online (pinned ring3 idle)' "$log_file"
     grep -Fq "[gflux-r0] page-fault delegation passed: aps=$((cpus - 1)) faults_per_ap=$expected_faults_per_ap" "$log_file"

@@ -1,6 +1,9 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use gflux_r0::core_alloc::{CoreAllocator, CoreLease};
+
+use super::MAX_CPUS;
 use super::lapic::LocalApic;
 
 pub const TIMER_VECTOR: u8 = 0xf0;
@@ -12,6 +15,9 @@ const PIC_SLAVE_DATA_PORT: u16 = 0xa1;
 const PIC_MASK_ALL_IRQS: u8 = 0xff;
 
 static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
+static CORE_ALLOCATOR: CoreAllocator<MAX_CPUS> = CoreAllocator::new();
+
+const BRINGUP_GFLUX_ID: u32 = 1;
 
 pub fn initialize() -> u64 {
     mask_legacy_pic();
@@ -69,6 +75,22 @@ fn rdtsc() -> u64 {
 pub fn handle_timer_interrupt() {
     TIMER_TICKS.fetch_add(1, Ordering::Release);
     LocalApic::current().eoi();
+}
+
+pub fn initialize_core_pool(online: u64, sidecar: u8) -> CoreLease {
+    CORE_ALLOCATOR
+        .initialize(online, sidecar)
+        .expect("invalid sidecar core topology");
+    let workers = online.count_ones() as u8 - 1;
+    if workers == 0 {
+        return CoreLease {
+            owner: BRINGUP_GFLUX_ID,
+            cores: 0,
+        };
+    }
+    CORE_ALLOCATOR
+        .allocate(BRINGUP_GFLUX_ID, workers)
+        .expect("failed to assign bring-up gflux workers")
 }
 
 /// The BSP is the permanently pinned sidecar. It owns timer and future core

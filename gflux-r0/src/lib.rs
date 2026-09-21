@@ -2,6 +2,7 @@
 
 pub mod abi;
 pub mod address_space;
+pub mod core_alloc;
 pub mod mpk;
 pub mod notify;
 pub mod paging;

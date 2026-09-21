@@ -360,6 +360,10 @@ pub fn bring_up_aps() -> (u8, u8) {
     (online, bsp_id)
 }
 
+pub fn online_mask() -> u64 {
+    ONLINE_MASK.load(Ordering::Acquire)
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
     let lapic = LocalApic::enable();

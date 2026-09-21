@@ -172,6 +172,10 @@ pub fn initialize_sidecar() -> u64 {
     sidecar::initialize()
 }
 
+pub fn initialize_core_pool(bsp_id: u8) -> u64 {
+    sidecar::initialize_core_pool(smp::online_mask(), bsp_id).cores
+}
+
 pub fn run_sidecar() -> ! {
     sidecar::run()
 }

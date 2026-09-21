@@ -11,4 +11,10 @@ tick counter, covering IDT entry, EOI, and wakeup. The bring-up code has a
 bounded TSC timeout so a TCG implementation without a usable LAPIC timer still
 reaches the serial smoke-test marker with `timer_ticks=0`. This is the anchor for
 simulated Flux timer delivery and future core-allocation mailboxes; neither
-policy is implemented yet.
+mailboxes.
+
+The sidecar owns a fixed-capacity allocator initialized from the actual online
+APIC mask. Its core is permanently reserved; worker cores are leased by gflux
+instance ID and returned only by an owner-matching lease. The bring-up runtime
+assigns every AP to instance 1 and prints the resulting mask. Mailbox transport
+and dynamic policy remain future work.
