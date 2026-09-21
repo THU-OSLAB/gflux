@@ -3,6 +3,7 @@ use core::ptr::{copy_nonoverlapping, write_volatile};
 use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
 
 use gflux_r0::abi::{NOTIFY_VECTOR, SyntheticUintrFrame};
+use gflux_r0::address_space::AddressSpaceTable;
 use gflux_r0::mpk::{GFLUX_DATA_PKEY, pte_with_key};
 use gflux_r0::notify::SoftUintr;
 use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
@@ -36,6 +37,8 @@ const PF_ERROR_CLASS_MASK: u64 = PF_ERROR_PRESENT | PF_ERROR_WRITE | PF_ERROR_US
 const PF_USER_READ_NOT_PRESENT: u64 = PF_ERROR_USER;
 const IPI_BENCHMARK_SAMPLES: u64 = 64;
 const BENCHMARK_SOFT_VECTOR: u8 = 0;
+const TLB_SHOOTDOWN_SOFT_VECTOR: u8 = 1;
+const TLB_SELF_TEST_OWNER: u64 = 1;
 const CPUID_TOPOLOGY_LEAF: u32 = 0x0b;
 const CPUID_LEVEL_TYPE_SHIFT: u32 = 8;
 const CPUID_LEVEL_TYPE_MASK: u32 = 0xff;
@@ -78,6 +81,8 @@ static mut USER_STACKS: UserStacks = UserStacks([0; MAX_CPUS * USER_STACK_SIZE])
 static USER_CONTROLS: [UserControl; MAX_CPUS] = [const { UserControl::new() }; MAX_CPUS];
 static ONLINE_MASK: AtomicU64 = AtomicU64::new(0);
 static IPI_COUNTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static TLB_REQUEST_GENERATIONS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static TLB_ACK_GENERATIONS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static NOTIFY_STATES: [SoftUintr; MAX_CPUS] = [const { SoftUintr::new() }; MAX_CPUS];
 static USER_RETURNS: [UserReturn; MAX_CPUS] = [const { UserReturn::new() }; MAX_CPUS];
 static USER_REGISTRATIONS: [UserRegistration; MAX_CPUS] =
@@ -652,6 +657,14 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     if id < MAX_CPUS
         && let Some(vector) = NOTIFY_STATES[id].try_claim()
     {
+        if vector == TLB_SHOOTDOWN_SOFT_VECTOR {
+            super::tlb::flush_current();
+            let generation = TLB_REQUEST_GENERATIONS[id].load(Ordering::Acquire);
+            TLB_ACK_GENERATIONS[id].store(generation, Ordering::Release);
+            let _ = NOTIFY_STATES[id].complete(true);
+            lapic.eoi();
+            return;
+        }
         let frame = unsafe { &mut *frame };
         if frame.cs & 3 == 3 && USER_RETURNS[id].save(frame) {
             let Some((notify_handler, _, handler_stack)) = USER_REGISTRATIONS[id].load() else {
@@ -688,6 +701,60 @@ fn send_soft_notification(lapic: &LocalApic, target: u8, vector: u8) -> bool {
     }
     lapic.send_ipi(target, NOTIFY_VECTOR);
     true
+}
+
+pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
+    if online_count <= 1 {
+        crate::println!("[gflux-r0] TLB shootdown skipped (single vCPU)");
+        return;
+    }
+
+    let spaces = AddressSpaceTable::<1>::new();
+    let handle = spaces
+        .create(TLB_SELF_TEST_OWNER, super::tlb::current_root())
+        .expect("failed to create TLB test address space");
+    let online = online_mask();
+    for id in 0..MAX_CPUS as u8 {
+        if online & (1_u64 << id) != 0 {
+            spaces.activate(handle, id).unwrap();
+        }
+    }
+    let shootdown = spaces.page_table_changed(handle, bsp_id).unwrap();
+    assert_eq!(shootdown.targets, online & !(1_u64 << bsp_id));
+
+    let lapic = LocalApic::current();
+    for id in 0..MAX_CPUS as u8 {
+        if shootdown.targets & (1_u64 << id) == 0 {
+            continue;
+        }
+        TLB_REQUEST_GENERATIONS[usize::from(id)].store(shootdown.generation, Ordering::Release);
+        assert!(send_soft_notification(
+            &lapic,
+            id,
+            TLB_SHOOTDOWN_SOFT_VECTOR
+        ));
+    }
+    for id in 0..MAX_CPUS as u8 {
+        if shootdown.targets & (1_u64 << id) == 0 {
+            continue;
+        }
+        wait_for_atomic(&TLB_ACK_GENERATIONS[usize::from(id)], shootdown.generation);
+        spaces
+            .acknowledge_tlb(handle, id, shootdown.generation)
+            .unwrap();
+    }
+    assert_eq!(spaces.shootdown_pending(handle), Ok(0));
+    for id in 0..MAX_CPUS as u8 {
+        if online & (1_u64 << id) != 0 {
+            spaces.deactivate(handle, id).unwrap();
+        }
+    }
+    spaces.destroy(handle).unwrap();
+    crate::println!(
+        "[gflux-r0] TLB shootdown passed: generation={} targets={:#x}",
+        shootdown.generation,
+        shootdown.targets
+    );
 }
 
 pub fn handle_fast_return(frame: *mut InterruptFrame) {

@@ -16,15 +16,17 @@ an unchecked CR3 value at switch time.
 The current implementation is a fixed-capacity metadata table with unit tests
 for multi-vCPU activation, active-object destruction, stale handle reuse, fork
 identity, root alignment, and vCPU bounds. The boot self-test copies a second
-PML4 root, creates two generation-tagged
-objects, activates the alternate root with a real CR3 write, verifies it, and
+PML4 root, creates two generation-tagged objects, activates the alternate root
+with a real CR3 write, verifies it, and
 returns to the original root. PCID is enabled only when advertised; INVPCID
-invalidates the alternate context when available. Production frame allocation,
+invalidates the alternate context when available. Production frame allocation
 and general page-table construction remain.
 
 Every page-table mutation advances an r0-owned TLB generation and snapshots the
 active-vCPU mask minus the origin CPU. This produces an explicit remote
 shootdown target set independent of host threads. A matching generation and
 target bit are required for every acknowledgement; another mutation and target
-deactivation are rejected until the pending mask reaches zero. Posted-IPI
-transport and per-vCPU observed-generation caching remain to be wired in.
+deactivation are rejected until the pending mask reaches zero. The boot
+self-test publishes generation mailboxes, sends the shared LAPIC kick, reloads
+CR3 on every target AP, and waits for matching acknowledgements. Per-vCPU
+observed-generation caching and production batching remain.

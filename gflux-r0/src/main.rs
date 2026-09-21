@@ -56,6 +56,7 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     );
     let (online, bsp_id) = arch::x86_64::bring_up_aps();
     println!("[gflux-r0] smp ready: bsp={} online={}", bsp_id, online);
+    arch::x86_64::tlb_shootdown_self_test(online, bsp_id);
     arch::x86_64::page_fault_self_test(online, bsp_id);
     arch::x86_64::ipi_self_test(online, bsp_id);
     arch::x86_64::benchmark_ipi(online, bsp_id);

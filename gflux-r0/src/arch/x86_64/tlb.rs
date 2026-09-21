@@ -106,6 +106,15 @@ fn read_cr3() -> u64 {
     value
 }
 
+pub fn current_root() -> u64 {
+    read_cr3() & CR3_ROOT_MASK
+}
+
+pub fn flush_current() {
+    let current = read_cr3();
+    unsafe { asm!("mov cr3, {}", in(reg) current, options(nostack, preserves_flags)) };
+}
+
 unsafe fn load_cr3(root: u64, pcid: u16) {
     assert!(root != 0 && root.is_multiple_of(PAGE_SIZE));
     assert!(u64::from(pcid) <= CR3_PCID_MASK);

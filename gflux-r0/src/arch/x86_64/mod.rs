@@ -174,6 +174,10 @@ pub fn page_fault_self_test(online: u8, bsp_id: u8) {
     smp::page_fault_self_test(online, bsp_id);
 }
 
+pub fn tlb_shootdown_self_test(online: u8, bsp_id: u8) {
+    smp::tlb_shootdown_self_test(online, bsp_id);
+}
+
 pub fn initialize_sidecar() -> u64 {
     sidecar::initialize()
 }
