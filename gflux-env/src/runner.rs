@@ -159,6 +159,8 @@ impl QemuConfig {
             "none".to_owned(),
             "-serial".to_owned(),
             "stdio".to_owned(),
+            "-monitor".to_owned(),
+            "none".to_owned(),
             "-no-reboot".to_owned(),
             "-no-shutdown".to_owned(),
             "-cdrom".to_owned(),
@@ -168,11 +170,8 @@ impl QemuConfig {
             // Pause before the first guest instruction. vCPU threads exist at
             // this point, so every one can be pinned before measurements begin.
             args.push("-S".to_owned());
-            args.push("-monitor".to_owned());
+            args.push("-qmp".to_owned());
             args.push(format!("unix:{},server=on,wait=off", path.display()));
-        } else {
-            args.push("-monitor".to_owned());
-            args.push("none".to_owned());
         }
         args
     }
@@ -329,14 +328,17 @@ fn resume_qemu(path: &Path) -> io::Result<()> {
         match UnixStream::connect(path) {
             Ok(mut monitor) => {
                 monitor.set_read_timeout(Some(Duration::from_secs(1)))?;
-                let mut greeting = [0_u8; 512];
-                // HMP sends its prompt immediately. Waiting for it avoids
-                // closing the socket before QEMU has installed the client.
-                let _ = monitor.read(&mut greeting)?;
-                monitor.write_all(b"cont\n")?;
-                monitor.flush()?;
-                let mut response = [0_u8; 512];
-                let _ = monitor.read(&mut response)?;
+                // QMP provides acknowledged state transitions. Do not rely on
+                // a best-effort HMP write that can be lost when the socket closes.
+                let greeting = read_qmp_line(&mut monitor)?;
+                if !greeting.contains("\"QMP\"") {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "QEMU monitor did not send a QMP greeting",
+                    ));
+                }
+                qmp_execute(&mut monitor, "qmp_capabilities")?;
+                qmp_execute(&mut monitor, "cont")?;
                 return Ok(());
             }
             Err(_) if Instant::now() < deadline => {
@@ -345,6 +347,43 @@ fn resume_qemu(path: &Path) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
+}
+
+fn qmp_execute(stream: &mut UnixStream, command: &str) -> io::Result<()> {
+    writeln!(stream, "{{\"execute\":\"{command}\"}}")?;
+    stream.flush()?;
+    loop {
+        let response = read_qmp_line(stream)?;
+        if response.contains("\"return\"") {
+            return Ok(());
+        }
+        if response.contains("\"error\"") {
+            return Err(io::Error::other(format!(
+                "QMP command {command:?} failed: {response}"
+            )));
+        }
+        // Ignore asynchronous QMP events and wait for this command's reply.
+    }
+}
+
+fn read_qmp_line(stream: &mut UnixStream) -> io::Result<String> {
+    const MAX_QMP_LINE: usize = 64 * 1024;
+    let mut bytes = Vec::new();
+    let mut byte = [0_u8; 1];
+    while bytes.len() < MAX_QMP_LINE {
+        stream.read_exact(&mut byte)?;
+        if byte[0] == b'\n' {
+            return String::from_utf8(bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+        }
+        if byte[0] != b'\r' {
+            bytes.push(byte[0]);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "QMP response exceeds line-size limit",
+    ))
 }
 
 fn parse_cpu_list(value: &str) -> Result<Vec<usize>, String> {
