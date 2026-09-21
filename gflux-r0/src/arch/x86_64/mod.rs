@@ -9,6 +9,13 @@ global_asm!(include_str!("ap_trampoline.S"), options(att_syntax));
 global_asm!(include_str!("gdt.S"), options(att_syntax));
 global_asm!(include_str!("trap.S"), options(att_syntax));
 global_asm!(include_str!("user.S"), options(att_syntax));
+global_asm!(
+    concat!(
+        ".set GFLUX_R0_TEST, 1\n",
+        include_str!("../../../../gflux-r3/arch/gflux/kernel/entry.S")
+    ),
+    options(att_syntax)
+);
 
 mod gdt;
 mod lapic;

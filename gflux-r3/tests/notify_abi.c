@@ -6,6 +6,7 @@
 #include <stdio.h>
 
 #include <asm/notify.h>
+#include <asm/ptrace.h>
 
 #define STRESS_ITERATIONS 100000U
 #define TEST_VECTOR_MASK (1ULL << 7)
@@ -100,4 +101,3 @@ main(void)
 	puts("gflux-r3 notification ABI test passed");
 	return 0;
 }
-

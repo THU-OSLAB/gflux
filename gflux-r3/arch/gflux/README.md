@@ -17,3 +17,7 @@ prototype.
 `include/asm/notify.h` is the first executable ring-3 contract. It implements
 the enable/disable half of software-UINTR using the same SC rendezvous as r0;
 `tests/notify_abi.c` stress-tests concurrent producer/enabler races.
+
+`kernel/entry.S` consumes the Flux-compatible synthetic tail, builds the same
+160-byte GPR/orig_ax/UIRRV frame, and replaces UIRET with the r0 fast-return
+gate. `include/asm/ptrace.h` locks down every externally relevant offset.

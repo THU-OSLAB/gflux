@@ -35,7 +35,7 @@ gflux_enter_user:
 .type gflux_user_idle, @function
 gflux_user_idle:
     movq %rdi, %rbx
-    leaq gflux_user_notify_handler(%rip), %rdi
+    leaq gflux_notification_entry(%rip), %rdi
     leaq gflux_user_fault_handler(%rip), %rsi
     movq %rsp, %rdx
     int $REGISTER_HANDLERS_VECTOR
@@ -64,12 +64,12 @@ gflux_user_idle:
     jmp .Luser_idle
 .size gflux_user_idle, . - gflux_user_idle
 
-.global gflux_user_notify_handler
-.type gflux_user_notify_handler, @function
-gflux_user_notify_handler:
-    int $NOTIFY_RETURN_VECTOR
-    ud2
-.size gflux_user_notify_handler, . - gflux_user_notify_handler
+/* Minimal bring-up dispatcher; the real arch/gflux port dispatches Linux IRQs. */
+.global gflux_notification_dispatch
+.type gflux_notification_dispatch, @function
+gflux_notification_dispatch:
+    jmp gflux_return_from_notification
+.size gflux_notification_dispatch, . - gflux_notification_dispatch
 
 .global gflux_user_fault_handler
 .type gflux_user_fault_handler, @function

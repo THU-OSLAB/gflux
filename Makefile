@@ -1,6 +1,7 @@
 .PHONY: all build build-r0 build-env check check-r3-abi test run clean doctor
 
 R3_ABI_TEST := target/gflux-r3-notify-abi-test
+R3_ENTRY_OBJECT := target/gflux-r3-entry.o
 
 all: build
 
@@ -20,8 +21,9 @@ check:
 	cargo test -p gflux-r0 --lib --target x86_64-unknown-linux-gnu
 	$(MAKE) check-r3-abi
 
-check-r3-abi: $(R3_ABI_TEST)
+check-r3-abi: $(R3_ABI_TEST) $(R3_ENTRY_OBJECT)
 	./$(R3_ABI_TEST)
+	test -s $(R3_ENTRY_OBJECT)
 
 $(R3_ABI_TEST): gflux-r3/tests/notify_abi.c \
 		gflux-r3/arch/gflux/include/asm/notify.h \
@@ -29,6 +31,10 @@ $(R3_ABI_TEST): gflux-r3/tests/notify_abi.c \
 	mkdir -p target
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -pthread \
 		-Igflux-r3/arch/gflux/include $< -o $@
+
+$(R3_ENTRY_OBJECT): gflux-r3/arch/gflux/kernel/entry.S
+	mkdir -p target
+	$(CC) -c $< -o $@
 
 test: build-r0
 	./scripts/smoke-r0.sh
