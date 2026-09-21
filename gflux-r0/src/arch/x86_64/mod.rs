@@ -1,7 +1,8 @@
 use core::arch::{asm, global_asm};
 use gflux_r0::abi::{
     FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, MPK_APP_READY_VECTOR, NOTIFY_POLL_VECTOR,
-    NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR, REGISTER_HANDLERS_VECTOR, SIDECAR_REQUEST_VECTOR,
+    NOTIFY_RETURN_VECTOR, NOTIFY_SEND_VECTOR, NOTIFY_VECTOR, REGISTER_HANDLERS_VECTOR,
+    SIDECAR_REQUEST_VECTOR,
 };
 
 global_asm!(include_str!("boot.S"), options(att_syntax));
@@ -34,7 +35,7 @@ const SPURIOUS_VECTOR: u8 = 0xff;
 const KERNEL_CODE_SELECTOR: u16 = 0x08;
 const IDT_PRESENT_INTERRUPT_GATE: u8 = 0x8e;
 const IDT_PRESENT_DPL3_INTERRUPT_GATE: u8 = 0xee;
-pub const MAX_CPUS: usize = 16;
+pub const MAX_CPUS: usize = gflux_r0::abi::GFLUX_MAX_VCPUS;
 const CPUID_APIC: u32 = 1 << 9;
 const CPUID_VMX: u32 = 1 << 5;
 const CPUID_X2APIC: u32 = 1 << 21;
@@ -95,6 +96,7 @@ static mut IDT: [IdtEntry; IDT_ENTRIES] = [IdtEntry::MISSING; IDT_ENTRIES];
 unsafe extern "C" {
     fn gflux_page_fault_entry();
     fn gflux_sidecar_timer_entry();
+    fn gflux_tlb_shootdown_entry();
     fn gflux_notify_vector_entry();
     fn gflux_fast_return_entry();
     fn gflux_fault_return_entry();
@@ -103,6 +105,7 @@ unsafe extern "C" {
     fn gflux_mpk_app_ready_entry();
     fn gflux_sidecar_request_entry();
     fn gflux_notify_poll_entry();
+    fn gflux_notify_send_entry();
     fn gflux_spurious_vector_entry();
 }
 
@@ -111,6 +114,8 @@ pub fn init_idt() {
         IDT[PAGE_FAULT_VECTOR] = IdtEntry::interrupt(gflux_page_fault_entry as *const () as usize);
         IDT[usize::from(sidecar::TIMER_VECTOR)] =
             IdtEntry::interrupt(gflux_sidecar_timer_entry as *const () as usize);
+        IDT[usize::from(smp::TLB_SHOOTDOWN_VECTOR)] =
+            IdtEntry::interrupt(gflux_tlb_shootdown_entry as *const () as usize);
         IDT[usize::from(NOTIFY_VECTOR)] =
             IdtEntry::interrupt(gflux_notify_vector_entry as *const () as usize);
         IDT[usize::from(NOTIFY_RETURN_VECTOR)] =
@@ -127,6 +132,8 @@ pub fn init_idt() {
             IdtEntry::user_interrupt(gflux_sidecar_request_entry as *const () as usize);
         IDT[usize::from(NOTIFY_POLL_VECTOR)] =
             IdtEntry::user_interrupt(gflux_notify_poll_entry as *const () as usize);
+        IDT[usize::from(NOTIFY_SEND_VECTOR)] =
+            IdtEntry::user_interrupt(gflux_notify_send_entry as *const () as usize);
         IDT[usize::from(SPURIOUS_VECTOR)] =
             IdtEntry::interrupt(gflux_spurious_vector_entry as *const () as usize);
     }
@@ -190,6 +197,10 @@ pub fn irq_enable_self_test(online: u8, bsp_id: u8) {
     smp::irq_enable_self_test(online, bsp_id);
 }
 
+pub fn notification_send_self_test(worker_mask: u64) {
+    smp::notification_send_self_test(worker_mask);
+}
+
 pub fn page_fault_self_test(online: u8, bsp_id: u8) {
     smp::page_fault_self_test(online, bsp_id);
 }
@@ -207,7 +218,9 @@ pub fn initialize_sidecar() -> u64 {
 }
 
 pub fn initialize_core_pool(bsp_id: u8) -> u64 {
-    sidecar::initialize_core_pool(smp::online_mask(), bsp_id).cores
+    let lease = sidecar::initialize_core_pool(smp::online_mask(), bsp_id);
+    smp::bind_notification_lease(lease);
+    lease.cores
 }
 
 pub fn verify_worker_mailbox(worker_mask: u64) -> u64 {
@@ -222,6 +235,7 @@ pub fn run_sidecar() -> ! {
 extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
     match vector as u8 {
         sidecar::TIMER_VECTOR => sidecar::handle_timer_interrupt(),
+        smp::TLB_SHOOTDOWN_VECTOR => smp::handle_tlb_interrupt(),
         NOTIFY_VECTOR => {
             smp::handle_notify_interrupt(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
@@ -245,6 +259,9 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
         }
         NOTIFY_POLL_VECTOR => {
             smp::handle_notify_poll(_frame.cast::<smp::InterruptFrame>().cast_mut())
+        }
+        NOTIFY_SEND_VECTOR => {
+            smp::handle_notify_send(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         SPURIOUS_VECTOR => {}
         _ => halt(),

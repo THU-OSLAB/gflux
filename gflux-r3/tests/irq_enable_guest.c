@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <asm/notify.h>
 
-/* Matches the three trailing words of the r0 bring-up UserControl. */
+/* Matches irq_ready/release/result in the r0 bring-up UserControl. */
 struct irq_probe {
 	__u64 ready;
 	__u64 release;
@@ -38,6 +38,48 @@ void gflux_irq_enable_probe(struct gflux_notify_state *notify,
 	    gflux_notify_pending(notify) == 0 &&
 	    __atomic_load_n(entered, __ATOMIC_ACQUIRE) == before + 1)
 		result = 1;
+out:
+	__atomic_store_n(&probe->result, result, __ATOMIC_RELEASE);
+}
+
+struct send_probe {
+	__u64 logical_id;
+	__u64 target;
+	__u64 arm;
+	__u64 result;
+};
+
+/* Vector 1 is Flux's timer vector. It must reach CPL3, never r0 TLB work. */
+#define TEST_TIMER_VECTOR 1U
+
+__attribute__((section(".user_text")))
+void gflux_notification_send_probe(struct gflux_notify_state *notify,
+				   struct send_probe *probe, const __u64 *entered)
+{
+	unsigned long flags;
+	__u64 before, result = 2;
+
+	while (!__atomic_load_n(&probe->arm, __ATOMIC_ACQUIRE))
+		asm volatile("pause");
+	before = __atomic_load_n(entered, __ATOMIC_ACQUIRE);
+	flags = gflux_irq_save(notify);
+	if (gflux_notify_send(~0UL, TEST_TIMER_VECTOR) != GFLUX_GATE_INVALID_ARGUMENT ||
+	    gflux_notify_send(probe->logical_id, GFLUX_NOTIFICATION_BITS) != GFLUX_GATE_INVALID_ARGUMENT ||
+	    gflux_notify_send(GFLUX_MAX_VCPUS - 1, TEST_TIMER_VECTOR) != GFLUX_GATE_PERMISSION_DENIED)
+		goto out;
+	if (gflux_notify_pending(notify) != 0)
+		goto out;
+	if (gflux_notify_send(probe->logical_id, TEST_TIMER_VECTOR) != GFLUX_GATE_SUCCESS)
+		goto out;
+	if (gflux_notify_pending(notify) != (1ULL << TEST_TIMER_VECTOR))
+		goto out;
+	gflux_irq_restore(notify, flags);
+	if (__atomic_load_n(entered, __ATOMIC_ACQUIRE) != before + 1 ||
+	    gflux_notify_pending(notify) != 0)
+		goto out;
+	if (gflux_notify_send(probe->target, TEST_TIMER_VECTOR) != GFLUX_GATE_SUCCESS)
+		goto out;
+	result = 1;
 out:
 	__atomic_store_n(&probe->result, result, __ATOMIC_RELEASE);
 }

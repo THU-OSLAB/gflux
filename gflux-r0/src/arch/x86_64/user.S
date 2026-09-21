@@ -24,7 +24,10 @@
 .set CONTROL_NOTIFY_STATE_OFFSET, 40
 .set CONTROL_IRQ_PROBE_OFFSET,    48
 .set CONTROL_HANDLER_STACK_OFFSET, 72
+.set CONTROL_SEND_PROBE_OFFSET,    80
+.set CONTROL_NOTIFY_LAST_VECTOR_OFFSET, 112
 .set GFLUX_REG_RBX_OFFSET,       40
+.set GFLUX_REG_UIRRV_OFFSET,     128
 .set FLUX_MPK_APP_PKRU,         0xffffffe3
 
 .global gflux_enter_user
@@ -79,6 +82,10 @@ gflux_user_idle:
     leaq CONTROL_IRQ_PROBE_OFFSET(%rbx), %rsi
     leaq CONTROL_NOTIFY_ENTERED_OFFSET(%rbx), %rdx
     call gflux_irq_enable_probe
+    movq CONTROL_NOTIFY_STATE_OFFSET(%rbx), %rdi
+    leaq CONTROL_SEND_PROBE_OFFSET(%rbx), %rsi
+    leaq CONTROL_NOTIFY_ENTERED_OFFSET(%rbx), %rdx
+    call gflux_notification_send_probe
     movq $CONTROL_WORKER_READY, %rdi
     movq $BRINGUP_GFLUX_ID, %rsi
     int $SIDECAR_REQUEST_VECTOR
@@ -109,6 +116,8 @@ gflux_notification_dispatch:
      * posts more work. RDI remains the saved frame for the return trampoline.
      */
     movq GFLUX_REG_RBX_OFFSET(%rdi), %rax
+    movq GFLUX_REG_UIRRV_OFFSET(%rdi), %rcx
+    movq %rcx, CONTROL_NOTIFY_LAST_VECTOR_OFFSET(%rax)
     lock incq CONTROL_NOTIFY_ENTERED_OFFSET(%rax)
 .Lwait_for_notification_release:
     cmpq $0, CONTROL_NOTIFY_HOLD_OFFSET(%rax)

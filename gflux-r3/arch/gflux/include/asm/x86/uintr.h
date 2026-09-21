@@ -69,10 +69,6 @@ asmlinkage __noreturn void uintr_handler(struct pt_regs *regs,
 					 struct xregs_state *interrupted_xstate);
 #endif
 
-static __always_inline void senduipi(u64 index)
-{
-	asm volatile("senduipi %0" : : "r"(index) : "memory");
-}
 void flux_uintr_send_ipi(int from, int to, int vector);
 void flux_uintr_send_uvec(int from, int to, int vector);
 void flux_uintr_defer_signal_delivery(int cpu);

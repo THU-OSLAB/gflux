@@ -39,7 +39,8 @@
 - complete Flux Linux import, direct `arch/flux` copy as `arch/gflux`, and
   `ARCH=gflux` Linux compatibility-object build are implemented;
 - Linux C IRQ flags use GS per-CPU shared state and a tested r0 pending poll
-  gate; inherited assembly entry/return and IPI send still require porting;
+  gate; Linux IPI/vector send now uses a lease-checked r0 gate with no SENDUIPI;
+  inherited assembly entry/return still requires porting;
 - replace `/dev/flux_mm`, UINTR instructions, and signal fault bridge;
 - boot one CPU, then SMP, fork/exec, signals, timer, and sidecar integration;
 - retain compile-time legacy Flux backend only where it helps differential tests.

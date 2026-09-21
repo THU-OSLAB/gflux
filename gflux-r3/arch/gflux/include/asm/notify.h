@@ -4,6 +4,19 @@
 
 #include <uapi/gflux_abi.h>
 
+/* Destination is a Linux-instance-local CPU number, not an APIC ID or UITT
+ * index. r0 resolves it through the sender's protected pinned-core lease.
+ * Success means the pending bit was posted, even when delivery is disabled.
+ */
+static inline long gflux_notify_send(unsigned long cpu, unsigned long vector)
+{
+	long status;
+
+	asm volatile("int %3" : "=a"(status) : "D"(cpu), "S"(vector),
+		     "i"(GFLUX_NOTIFY_SEND_VECTOR) : "memory", "cc");
+	return status;
+}
+
 /*
  * Ring 3 owns only the ENABLED transition. r0 owns pending-bit consumption,
  * IN_HANDLER, frame construction, and handler return. GCC atomic builtins keep

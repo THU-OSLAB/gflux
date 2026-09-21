@@ -24,6 +24,7 @@
 #include <uapi/asm/flux_oci.h>
 #include <uapi/asm/mpk.h>
 #include <asm/x86/uintr.h>
+#include <asm/notify.h>
 
 extern int uintr_timer_irq;
 
@@ -102,13 +103,14 @@ int arch_show_interrupts(struct seq_file *p, int prec)
 
 void flux_uintr_send_ipi(int from, int to, int vector)
 {
-	senduipi(
-		flux_uipi[from].vecs[FLUX_UINTR_VEC_IPI_BASE + vector].uitt[to]);
+	/* r0 derives the sender from its GS state; `from` is no authority. */
+	BUG_ON(vector < 0 || vector >= FLUX_IPI_NR);
+	BUG_ON(gflux_notify_send(to, FLUX_UINTR_VEC_IPI_BASE + vector));
 }
 
 void flux_uintr_send_uvec(int from, int to, int vector)
 {
-	senduipi(flux_uipi[from].vecs[vector].uitt[to]);
+	BUG_ON(gflux_notify_send(to, vector));
 }
 
 #ifdef CONFIG_SMP

@@ -5,11 +5,41 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 const OWNER_FREE: u32 = 0;
 const OWNER_OFFLINE: u32 = u32::MAX - 1;
 const OWNER_SIDECAR: u32 = u32::MAX;
+pub const UNASSIGNED_VCPU: u8 = u8::MAX;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CoreLease {
     pub owner: u32,
     pub cores: u64,
+}
+
+impl CoreLease {
+    /// Build an immutable logical-CPU -> pinned-vCPU map at lease setup.
+    /// A sender later indexes its r0-owned map without scanning owners or
+    /// acquiring the sidecar allocator lock on every IPI.
+    pub fn notification_targets<const CORES: usize>(&self) -> Result<[u8; CORES], CoreAllocError> {
+        let valid_mask = match CORES {
+            1..=63 => (1_u64 << CORES) - 1,
+            64 => u64::MAX,
+            _ => return Err(CoreAllocError::InvalidLease),
+        };
+        if self.owner == OWNER_FREE
+            || self.owner >= OWNER_OFFLINE
+            || self.cores == 0
+            || self.cores & !valid_mask != 0
+        {
+            return Err(CoreAllocError::InvalidLease);
+        }
+        let mut targets = [UNASSIGNED_VCPU; CORES];
+        let mut remaining = self.cores;
+        let mut logical = 0;
+        while remaining != 0 {
+            targets[logical] = remaining.trailing_zeros() as u8;
+            remaining &= remaining - 1;
+            logical += 1;
+        }
+        Ok(targets)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,6 +235,36 @@ mod tests {
         assert_eq!(
             allocator.initialize(ONLINE_FOUR, 4),
             Err(CoreAllocError::InvalidSidecar)
+        );
+    }
+
+    #[test]
+    fn notification_routes_are_instance_local_and_exclude_sidecar() {
+        let allocator = CoreAllocator::<8>::new();
+        allocator.initialize(0b10101101, 0).unwrap();
+        let first = allocator.allocate(1, 2).unwrap();
+        let second = allocator.allocate(2, 2).unwrap();
+        assert_eq!(
+            first.notification_targets::<8>().unwrap(),
+            [
+                2,
+                3,
+                UNASSIGNED_VCPU,
+                UNASSIGNED_VCPU,
+                UNASSIGNED_VCPU,
+                UNASSIGNED_VCPU,
+                UNASSIGNED_VCPU,
+                UNASSIGNED_VCPU
+            ]
+        );
+        assert_eq!(&second.notification_targets::<8>().unwrap()[..2], &[5, 7]);
+        assert_eq!(
+            CoreLease {
+                owner: 1,
+                cores: 1 << 8
+            }
+            .notification_targets::<8>(),
+            Err(CoreAllocError::InvalidLease)
         );
     }
 }

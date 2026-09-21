@@ -2,6 +2,7 @@
 
 pub const GFLUX_ABI_MAGIC: u32 = 0x584c_4647; // "GFLX" in little endian.
 pub const GFLUX_ABI_VERSION: u16 = 1;
+pub const GFLUX_MAX_VCPUS: usize = 16;
 
 pub const NOTIFY_ENABLED: u64 = 1 << 0;
 pub const NOTIFY_IN_HANDLER: u64 = 1 << 1;
@@ -16,6 +17,10 @@ pub const REGISTER_HANDLERS_VECTOR: u8 = 0xf5;
 pub const MPK_APP_READY_VECTOR: u8 = 0xf6;
 pub const SIDECAR_REQUEST_VECTOR: u8 = 0xf7;
 pub const NOTIFY_POLL_VECTOR: u8 = 0xf8;
+pub const NOTIFY_SEND_VECTOR: u8 = 0xf9;
+pub const GATE_SUCCESS: i64 = 0;
+pub const GATE_PERMISSION_DENIED: i64 = -1;
+pub const GATE_INVALID_ARGUMENT: i64 = -22;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

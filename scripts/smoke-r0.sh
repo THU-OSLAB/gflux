@@ -39,5 +39,6 @@ if (( cpus > 1 )); then
     grep -Fq '[gflux-r0] ipi latency:' "$log_file"
     grep -Fq '[gflux-r0] pending notification passed:' "$log_file"
     grep -Fq '[gflux-r0] software IRQ enable passed:' "$log_file"
+    grep -Fq '[gflux-r0] notification send gate passed:' "$log_file"
 fi
 grep -Fq '[gflux-r0] boot complete' "$log_file"

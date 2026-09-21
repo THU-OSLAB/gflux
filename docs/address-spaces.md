@@ -27,6 +27,10 @@ active-vCPU mask minus the origin CPU. This produces an explicit remote
 shootdown target set independent of host threads. A matching generation and
 target bit are required for every acknowledgement; another mutation and target
 deactivation are rejected until the pending mask reaches zero. The boot
-self-test publishes generation mailboxes, sends the shared LAPIC kick, reloads
-CR3 on every target AP, and waits for matching acknowledgements. Per-vCPU
+self-test publishes private generation mailboxes, sends a dedicated DPL0
+LAPIC TLB interrupt, reloads CR3 on every target AP, and waits for matching
+acknowledgements. The generation is sampled before the flush. This control
+interrupt remains deliverable while r3 software IRQs are disabled or a CPL3
+notification handler is active; both cases are exercised by the smoke tests.
+Per-vCPU
 observed-generation caching and production batching remain.

@@ -21,4 +21,14 @@ fi
 # This is the Linux architecture port's relocatable object, not a bootable
 # image. Remaining host/UINTR dependencies must be replaced before r0 loading.
 test -s "$output_dir/gflux.o"
+send_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/x86/uintr.o")
+if grep -E '[[:space:]]senduipi([[:space:]]|$)' <<<"$send_instructions" >/dev/null; then
+    echo "arch/gflux notification send regressed to hardware SENDUIPI" >&2
+    exit 1
+fi
+irq_instructions=$(objdump -d "$output_dir/kernel/softirq.o")
+if grep -E '[[:space:]](testui|stui|clui)([[:space:]]|$)' <<<"$irq_instructions" >/dev/null; then
+    echo "Linux IRQ flags regressed to hardware UINTR controls" >&2
+    exit 1
+fi
 echo "Built gflux-r3 Linux object: $output_dir/gflux.o (guest boot not yet wired)"

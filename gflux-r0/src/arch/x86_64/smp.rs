@@ -1,9 +1,11 @@
 use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, write_volatile};
-use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering, compiler_fence};
 
+use gflux_r0::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS};
 use gflux_r0::abi::{NOTIFY_VECTOR, SyntheticUintrFrame};
 use gflux_r0::address_space::AddressSpaceTable;
+use gflux_r0::core_alloc::{CoreLease, UNASSIGNED_VCPU};
 use gflux_r0::mailbox::CONTROL_WORKER_READY;
 use gflux_r0::mpk::{GFLUX_APP_PKRU, GFLUX_DATA_PKEY, GFLUX_KERNEL_PKRU, pte_with_key};
 use gflux_r0::notify::SoftUintr;
@@ -38,8 +40,9 @@ const PF_ERROR_CLASS_MASK: u64 = PF_ERROR_PRESENT | PF_ERROR_WRITE | PF_ERROR_US
 const PF_USER_READ_NOT_PRESENT: u64 = PF_ERROR_USER;
 const IPI_BENCHMARK_SAMPLES: u64 = 64;
 const BENCHMARK_SOFT_VECTOR: u8 = 0;
-const TLB_SHOOTDOWN_SOFT_VECTOR: u8 = 1;
+pub const TLB_SHOOTDOWN_VECTOR: u8 = 0xef;
 const PENDING_TEST_SOFT_VECTOR: u8 = 2;
+const FLUX_TIMER_SOFT_VECTOR: u64 = 1;
 const TLB_SELF_TEST_OWNER: u64 = 1;
 const CPUID_TOPOLOGY_LEAF: u32 = 0x0b;
 const CPUID_LEVEL_TYPE_SHIFT: u32 = 8;
@@ -73,6 +76,11 @@ struct UserControl {
     irq_release: AtomicU64,
     irq_result: AtomicU64,
     handler_stack: AtomicU64,
+    logical_id: AtomicU64,
+    send_target: AtomicU64,
+    send_arm: AtomicU64,
+    send_result: AtomicU64,
+    notify_last_vector: AtomicU64,
 }
 
 impl UserControl {
@@ -88,6 +96,11 @@ impl UserControl {
             irq_release: AtomicU64::new(0),
             irq_result: AtomicU64::new(0),
             handler_stack: AtomicU64::new(0),
+            logical_id: AtomicU64::new(0),
+            send_target: AtomicU64::new(0),
+            send_arm: AtomicU64::new(0),
+            send_result: AtomicU64::new(0),
+            notify_last_vector: AtomicU64::new(0),
         }
     }
 }
@@ -99,6 +112,11 @@ const _: () = assert!(core::mem::offset_of!(UserControl, irq_ready) == 48);
 const _: () = assert!(core::mem::offset_of!(UserControl, irq_release) == 56);
 const _: () = assert!(core::mem::offset_of!(UserControl, irq_result) == 64);
 const _: () = assert!(core::mem::offset_of!(UserControl, handler_stack) == 72);
+const _: () = assert!(core::mem::offset_of!(UserControl, logical_id) == 80);
+const _: () = assert!(core::mem::offset_of!(UserControl, send_target) == 88);
+const _: () = assert!(core::mem::offset_of!(UserControl, send_arm) == 96);
+const _: () = assert!(core::mem::offset_of!(UserControl, send_result) == 104);
+const _: () = assert!(core::mem::offset_of!(UserControl, notify_last_vector) == 112);
 
 static mut AP_STACKS: ApStacks = ApStacks([0; MAX_CPUS * AP_STACK_SIZE]);
 #[unsafe(link_section = ".user_bss")]
@@ -334,6 +352,9 @@ impl UserReturn {
 #[repr(C, align(64))]
 struct PerCpuState {
     cpu_id: AtomicU64,
+    // Immutable after initial lease binding. Index is the destination's
+    // instance-local logical CPU; entries are r0-owned pinned vCPU identities.
+    notify_targets: [AtomicU8; MAX_CPUS],
     ipi_count: AtomicU64,
     tlb_request_generation: AtomicU64,
     tlb_ack_generation: AtomicU64,
@@ -354,6 +375,7 @@ impl PerCpuState {
     const fn new() -> Self {
         Self {
             cpu_id: AtomicU64::new(0),
+            notify_targets: [const { AtomicU8::new(UNASSIGNED_VCPU) }; MAX_CPUS],
             ipi_count: AtomicU64::new(0),
             tlb_request_generation: AtomicU64::new(0),
             tlb_ack_generation: AtomicU64::new(0),
@@ -475,6 +497,28 @@ pub fn bring_up_aps() -> (u8, u8) {
 
 pub fn online_mask() -> u64 {
     ONLINE_MASK.load(Ordering::Acquire)
+}
+
+pub fn bind_notification_lease(lease: CoreLease) {
+    if lease.cores == 0 {
+        return;
+    }
+    let targets = lease
+        .notification_targets::<MAX_CPUS>()
+        .expect("invalid notification lease");
+    for (logical, &vcpu) in targets.iter().enumerate() {
+        if vcpu == UNASSIGNED_VCPU {
+            break;
+        }
+        let local = remote_state(usize::from(vcpu));
+        for (slot, &target) in local.notify_targets.iter().zip(&targets) {
+            assert_eq!(slot.load(Ordering::Relaxed), UNASSIGNED_VCPU);
+            slot.store(target, Ordering::Release);
+        }
+        USER_CONTROLS[usize::from(vcpu)]
+            .logical_id
+            .store(logical as u64, Ordering::Release);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -879,6 +923,26 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     lapic.eoi();
 }
 
+/// r0 control traffic is independent of r3's software IRQ-enable state.
+/// Snapshot the request before invalidation; never acknowledge a newer
+/// generation read only after the flush has already completed.
+pub fn handle_tlb_interrupt() {
+    let local = local_state();
+    let generation = local.tlb_request_generation.load(Ordering::Acquire);
+    super::tlb::flush_current();
+    local
+        .tlb_ack_generation
+        .store(generation, Ordering::Release);
+    LocalApic::current().eoi();
+}
+
+fn request_tlb_flush(lapic: &LocalApic, target: u8, generation: u64) {
+    remote_state(usize::from(target))
+        .tlb_request_generation
+        .store(generation, Ordering::Release);
+    lapic.send_ipi(target, TLB_SHOOTDOWN_VECTOR);
+}
+
 /// Synchronous check after r3 enables notifications and observes pending work.
 /// It uses the CPU's registered state, never a caller-supplied state pointer,
 /// and does not acknowledge the LAPIC because this is a software interrupt.
@@ -896,6 +960,34 @@ pub fn handle_notify_poll(frame: *mut InterruptFrame) {
     if !dispatch_pending(local, frame, interrupted_pkru) {
         assert!(super::pkru::restore_domain(interrupted_pkru));
     }
+}
+
+pub fn handle_notify_send(frame: *mut InterruptFrame) {
+    let local = local_state();
+    let frame = unsafe { &mut *frame };
+    let interrupted_pkru =
+        super::pkru::enter_r0_domain().expect("invalid PKRU at notification send");
+    let status = if frame.cs & 3 != 3 {
+        GATE_PERMISSION_DENIED
+    } else if frame.rdi >= MAX_CPUS as u64 || frame.rsi >= u64::BITS as u64 {
+        GATE_INVALID_ARGUMENT
+    } else {
+        let target = local.notify_targets[frame.rdi as usize].load(Ordering::Acquire);
+        if target == UNASSIGNED_VCPU
+            || local.user_registration.load().is_none()
+            || remote_state(usize::from(target))
+                .user_registration
+                .load()
+                .is_none()
+        {
+            GATE_PERMISSION_DENIED
+        } else {
+            let _kicked = send_soft_notification(&LocalApic::current(), target, frame.rsi as u8);
+            GATE_SUCCESS
+        }
+    };
+    frame.rax = status as u64;
+    assert!(super::pkru::restore_domain(interrupted_pkru));
 }
 
 /// Called with guest interrupts masked and the kernel PKRU domain active.
@@ -917,17 +1009,6 @@ fn dispatch_pending(
         return false;
     }
     while let Some(vector) = local.notify().try_claim() {
-        if vector == TLB_SHOOTDOWN_SOFT_VECTOR {
-            super::tlb::flush_current();
-            let generation = local.tlb_request_generation.load(Ordering::Acquire);
-            local
-                .tlb_ack_generation
-                .store(generation, Ordering::Release);
-            if !local.notify().complete(true) {
-                return false;
-            }
-            continue;
-        }
         if frame.cs & 3 == 3 && local.user_return.save(frame, interrupted_pkru) {
             let Some((notify_handler, _, handler_stack)) = local.user_registration.load() else {
                 crate::println!("[gflux-r0] cpu{} has no notification handler", id);
@@ -994,14 +1075,7 @@ pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
         if shootdown.targets & (1_u64 << id) == 0 {
             continue;
         }
-        remote_state(usize::from(id))
-            .tlb_request_generation
-            .store(shootdown.generation, Ordering::Release);
-        assert!(send_soft_notification(
-            &lapic,
-            id,
-            TLB_SHOOTDOWN_SOFT_VECTOR
-        ));
+        request_tlb_flush(&lapic, id, shootdown.generation);
     }
     for id in 0..MAX_CPUS as u8 {
         if shootdown.targets & (1_u64 << id) == 0 {
@@ -1156,14 +1230,11 @@ pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
         target,
         BENCHMARK_SOFT_VECTOR
     ));
-    remote
-        .tlb_request_generation
-        .store(generation, Ordering::Release);
-    assert!(!send_soft_notification(
-        &lapic,
-        target,
-        TLB_SHOOTDOWN_SOFT_VECTOR
-    ));
+    // A privileged TLB kick must complete even while the user handler is
+    // held. It must not consume or re-enable the software notification bits.
+    request_tlb_flush(&lapic, target, generation);
+    wait_for_atomic(&remote.tlb_ack_generation, generation);
+    assert_eq!(control.notify_entered.load(Ordering::Acquire), entered + 1);
     assert!(!send_soft_notification(
         &lapic,
         target,
@@ -1178,7 +1249,7 @@ pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
     assert_eq!(remote.notify().pending(), 0);
     assert_eq!(remote.notify().state(), gflux_r0::abi::NOTIFY_ENABLED);
     crate::println!(
-        "[gflux-r0] pending notification passed: target={} handlers=3 kicks=1 tlb_generation={}",
+        "[gflux-r0] pending notification passed: target={} handlers=3 notify_kicks=1 tlb_generation={}",
         target,
         generation
     );
@@ -1198,6 +1269,11 @@ pub fn irq_enable_self_test(online: u8, bsp_id: u8) {
         wait_for_atomic(&control.irq_ready, 1);
         assert_eq!(remote.notify().state() & gflux_r0::abi::NOTIFY_ENABLED, 0);
         let completed = remote.ipi_count.load(Ordering::Acquire);
+        let generation = remote.tlb_ack_generation.load(Ordering::Acquire) + 1;
+        request_tlb_flush(&lapic, id, generation);
+        wait_for_atomic(&remote.tlb_ack_generation, generation);
+        assert_eq!(remote.notify().state() & gflux_r0::abi::NOTIFY_ENABLED, 0);
+        assert_eq!(remote.ipi_count.load(Ordering::Acquire), completed);
         assert!(!send_soft_notification(&lapic, id, BENCHMARK_SOFT_VECTOR));
         control.irq_release.store(1, Ordering::Release);
         wait_for_atomic(&control.irq_result, 1);
@@ -1207,6 +1283,42 @@ pub fn irq_enable_self_test(online: u8, bsp_id: u8) {
     crate::println!(
         "[gflux-r0] software IRQ enable passed: aps={} kicks=0",
         online - 1
+    );
+}
+
+pub fn notification_send_self_test(worker_mask: u64) {
+    let count = worker_mask.count_ones() as usize;
+    if count == 0 {
+        return;
+    }
+    for (source, control) in USER_CONTROLS.iter().enumerate() {
+        if worker_mask & (1_u64 << source) == 0 {
+            continue;
+        }
+        let logical = control.logical_id.load(Ordering::Acquire) as usize;
+        let destination_logical = (logical + 1) % count;
+        let destination = usize::from(
+            remote_state(source).notify_targets[destination_logical].load(Ordering::Acquire),
+        );
+        let before = remote_state(destination).ipi_count.load(Ordering::Acquire);
+        let expected = before + if destination == source { 2 } else { 1 };
+        control
+            .send_target
+            .store(destination_logical as u64, Ordering::Relaxed);
+        control.send_arm.store(1, Ordering::Release);
+        wait_for_atomic(&control.send_result, 1);
+        assert_eq!(control.send_result.load(Ordering::Acquire), 1);
+        wait_for_count(destination, expected);
+        assert_eq!(
+            USER_CONTROLS[destination]
+                .notify_last_vector
+                .load(Ordering::Acquire),
+            FLUX_TIMER_SOFT_VECTOR
+        );
+    }
+    crate::println!(
+        "[gflux-r0] notification send gate passed: workers={} timer_vector=1",
+        count
     );
 }
 

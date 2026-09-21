@@ -27,10 +27,10 @@ The remaining inherited dependencies are visible in the actual copied code:
 
 | Path in `arch/gflux` | Inherited mechanism | Required guest mechanism |
 | --- | --- | --- |
-| `kernel/x86/uintr.c`, `kernel/x86/entry.S` | SENDUIPI, UIRET and assembly IRQ controls / host signal returns | r0 notification/return gates; the C `include/asm/x86/irqflags.h` path now uses shared state and `int 0xf8` |
+| `kernel/x86/entry.S` | UIRET and host signal return/continuation machinery | r0 entry/return ABI; C IRQ flags use shared state and `int 0xf8`, and `uintr.c` sends through the lease-checked `int 0xf9` gate |
 | `mm/mmu.c`, `include/asm/mmu_context.h` | software PTE projection through `flux_host_dev_*`; empty `switch_mm` | r0-owned roots/handles, validated shared page tables, CR3 switching and shootdown acknowledgements |
 | `kernel/setup.c`, `kernel/x86/percpu.c`, `mm/numa.c` | host thread identity and host-allocated execution memory | boot metadata, dense pinned vCPU identity and r3 GS installation |
-| `kernel/signal.c`, `kernel/x86/signal.c` | host SIGSEGV fault bridge | r0 fault delegation into Linux MM and validated fault return |
+| `kernel/signal.c`, `kernel/x86/signal.c` | host SIGSEGV fault bridge | remove host signal delivery machinery; use direct r0 fault/interrupt delegation while retaining Linux's application signal semantics |
 | `kernel/time.c`, `kernel/x86/timer-uintr.c` | host timer callbacks and UINTR delivery | pinned sidecar timer requests and software notifications |
 
 In particular, directly reusing Flux's current software PTE encoding as an

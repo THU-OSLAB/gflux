@@ -2,6 +2,7 @@
 .code64
 
 .set STACK_ALIGNMENT,         16
+.set TLB_SHOOTDOWN_VECTOR,    0xef
 .set SIDECAR_TIMER_VECTOR,    0xf0
 .set NOTIFY_VECTOR,          0xf1
 .set NOTIFY_RETURN_VECTOR,   0xf2
@@ -11,6 +12,7 @@
 .set MPK_APP_READY_VECTOR,     0xf6
 .set SIDECAR_REQUEST_VECTOR,   0xf7
 .set NOTIFY_POLL_VECTOR,       0xf8
+.set NOTIFY_SEND_VECTOR,       0xf9
 .set SPURIOUS_VECTOR,        0xff
 
 .global gflux_page_fault_entry
@@ -119,6 +121,7 @@ gflux_page_fault_entry:
 .endm
 
 GFLUX_INTERRUPT_ENTRY gflux_sidecar_timer_entry, SIDECAR_TIMER_VECTOR
+GFLUX_INTERRUPT_ENTRY gflux_tlb_shootdown_entry, TLB_SHOOTDOWN_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_notify_vector_entry, NOTIFY_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_fast_return_entry, NOTIFY_RETURN_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_fault_return_entry, FAULT_RETURN_VECTOR
@@ -127,6 +130,7 @@ GFLUX_INTERRUPT_ENTRY gflux_register_handlers_entry, REGISTER_HANDLERS_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_mpk_app_ready_entry, MPK_APP_READY_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_sidecar_request_entry, SIDECAR_REQUEST_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_notify_poll_entry, NOTIFY_POLL_VECTOR
+GFLUX_INTERRUPT_ENTRY gflux_notify_send_entry, NOTIFY_SEND_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_spurious_vector_entry, SPURIOUS_VECTOR
 
 .section .note.GNU-stack,"",@progbits

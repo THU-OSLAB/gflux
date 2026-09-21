@@ -82,18 +82,19 @@ omits the LAPIC kick. Consequently `complete(true)` is a delivery rendezvous,
 not just cleanup. Its pending result must be acted on before resuming CPL3.
 The fast-return gate restores the r0-owned interrupted frame, completes the
 current delivery, and uses the same pending dispatcher as LAPIC entry. The
-dispatcher consumes r0-only TLB work in a loop, or saves the restored original
-context and constructs the next CPL3 notification entry. It retains the
+dispatcher saves the restored original context and constructs the next CPL3
+notification entry. It retains the
 original application's PKRU across this chain and restores that PKRU only
 when the application resumes. EOI belongs exclusively to actual LAPIC entry.
 
 The multicore boot regression holds a real CPL3 handler until the BSP has
 reposted its active vector twice, posted a different user vector, and posted a
-TLB generation request. Every post during the hold must suppress its IPI.
-Releasing the handler must complete three user handler invocations in total
-(the duplicate pending bit coalesces), acknowledge the TLB generation, and
-leave pending empty. Thus a single LAPIC kick drives the whole chain; no later
-interrupt can hide a missing return-path pending check.
+TLB generation request. Software notification posts during the hold suppress
+their IPI. A separate r0 TLB interrupt must acknowledge its generation while
+the handler is still held, without enabling software IRQs or dispatching a
+second handler. Releasing the handler then completes three user invocations
+in total (the duplicate pending bit coalesces) and leaves pending empty.
+The notification chain still has only one notification kick.
 
 ## Linux IRQ flags and the enable gate
 
@@ -106,10 +107,9 @@ Linux loader must register its per-vCPU instance before enabling delivery.
 `gflux_irq_enable()` performs the SC enable/pending rendezvous and enters the
 DPL3 `int 0xf8` poll gate only if work is pending. r0 uses its own registered
 state pointer and protected return slot to decide delivery, sharing the normal
-pending dispatcher without sending a LAPIC EOI. Hardware SENDUIPI/UIRET and
-some assembly-level IRQ controls in the inherited Flux entry paths still need
-porting; replacing the Linux C IRQ flags alone does not remove every UINTR
-instruction from the final Linux object.
+pending dispatcher without sending a LAPIC EOI. The inherited UIRET entry and
+continuation-return paths still need porting; replacing the Linux C IRQ flags
+alone does not remove every UINTR instruction from the final Linux object.
 
 The freestanding C guest probe is compiled against the same `asm/notify.h`
 helpers as Linux and linked into the r0 smoke payload. It nests two IRQ saves,
@@ -125,3 +125,33 @@ user data window and reached from r0 through GS-selected per-CPU pointers.
 Return frames and the active-handler authority remain supervisor-only. This
 bring-up mapping is not the final isolation of control pages between multiple
 Linux instances; the Linux loader and per-instance mappings are still pending.
+
+## Sending from Linux and separating r0 control interrupts
+
+`flux_uintr_send_ipi()` and `flux_uintr_send_uvec()` in the copied Linux
+`kernel/x86/uintr.c` now use `int 0xf9` through `gflux_notify_send()`. There is
+no SENDUIPI instruction or UITT-index lookup in these functions. RDI is the
+instance-local destination CPU number, RSI is the software vector (0..63),
+and RAX returns zero on an accepted post, `-EINVAL` for out-of-range arguments,
+or `-EPERM` for an unassigned destination. Accepted deferred work also returns
+zero: the absence of a hardware kick is not a failed send.
+
+r0 obtains the sender from its GS-selected state and translates the target
+through a supervisor-only route table derived from the pinned core lease.
+Logical CPU 0 is the first CPU leased to that Linux instance; it does not name
+the BSP sidecar. The route table is built once before tests release workers;
+the send path does not acquire the sidecar allocation lock or scan core owners.
+Dynamic lease revocation is not wired yet and must quiesce users of these
+routes before reassigning a core.
+
+Flux's timer vector is 1. All software vector numbers remain available to r3;
+r0 TLB requests use a separate DPL0 LAPIC vector `0xef` and private generation
+mailboxes. The receiver snapshots the generation before invalidating, then
+acknowledges that snapshot. Neither software IRQ disable nor an active CPL3
+notification handler can block a privileged TLB request.
+
+The C guest send probe rejects malformed destinations/vectors, checks an
+unassigned instance-local destination, self-posts vector 1 while disabled and
+receives it on re-enable, then sends vector 1 to the next worker through the
+same gate used by Linux. BSP checks actual destination entries and the UIRRV
+value. Core-lease unit tests cover sparse physical masks and disjoint instances.
