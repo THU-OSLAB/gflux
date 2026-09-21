@@ -17,6 +17,7 @@
 #define GFLUX_FAULT_SUCCESS_VECTOR 0xf4U
 #define GFLUX_REGISTER_HANDLERS_VECTOR 0xf5U
 #define GFLUX_MPK_APP_READY_VECTOR 0xf6U
+#define GFLUX_SIDECAR_REQUEST_VECTOR 0xf7U
 
 #define GFLUX_CACHE_LINE_SIZE 64U
 #define GFLUX_KERNEL_PKEY 0U
@@ -26,6 +27,7 @@
 #define GFLUX_DATA_PKEY GFLUX_APP_PKEY
 #define GFLUX_KERNEL_PKRU 0U
 #define GFLUX_APP_PKRU 0xffffffe3U
+#define GFLUX_CONTROL_WORKER_READY 1U
 #define GFLUX_UINTR_UIRRV_OFFSET 0U
 #define GFLUX_UINTR_RIP_OFFSET 8U
 #define GFLUX_UINTR_RFLAGS_OFFSET 16U
@@ -52,6 +54,16 @@ struct gflux_synthetic_uintr_frame {
 	__u64 rflags;
 	__u64 rsp;
 };
+
+struct gflux_control_request {
+	__u32 opcode;
+	__u32 instance;
+	__u32 vcpu;
+	__u32 reserved;
+};
+
+_Static_assert(sizeof(struct gflux_control_request) == 4U * sizeof(__u32),
+	       "gflux sidecar request layout changed");
 
 _Static_assert(sizeof(struct gflux_notify_state) == GFLUX_CACHE_LINE_SIZE,
 	       "gflux notification ABI must occupy one cache line");

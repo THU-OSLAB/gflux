@@ -17,7 +17,8 @@
   and the final Flux tail-frame layout remain;
 - unit/model tests for software-UINTR atomicity are implemented.
 - a permanently pinned BSP sidecar and verified periodic LAPIC tick are
-  implemented; core-allocation and gflux-r3 timer mailboxes remain.
+  implemented; core leases and worker-ready mailbox validation are implemented,
+  while dynamic allocation policy and gflux-r3 timer requests remain.
 
 ## M2: address spaces and fault delegation
 

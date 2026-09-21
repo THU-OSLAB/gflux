@@ -1,7 +1,7 @@
 use core::arch::{asm, global_asm};
 use gflux_r0::abi::{
     FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, MPK_APP_READY_VECTOR, NOTIFY_RETURN_VECTOR,
-    NOTIFY_VECTOR, REGISTER_HANDLERS_VECTOR,
+    NOTIFY_VECTOR, REGISTER_HANDLERS_VECTOR, SIDECAR_REQUEST_VECTOR,
 };
 
 global_asm!(include_str!("boot.S"), options(att_syntax));
@@ -98,6 +98,7 @@ unsafe extern "C" {
     fn gflux_fault_success_entry();
     fn gflux_register_handlers_entry();
     fn gflux_mpk_app_ready_entry();
+    fn gflux_sidecar_request_entry();
     fn gflux_spurious_vector_entry();
 }
 
@@ -118,6 +119,8 @@ pub fn init_idt() {
             IdtEntry::user_interrupt(gflux_register_handlers_entry as *const () as usize);
         IDT[usize::from(MPK_APP_READY_VECTOR)] =
             IdtEntry::user_interrupt(gflux_mpk_app_ready_entry as *const () as usize);
+        IDT[usize::from(SIDECAR_REQUEST_VECTOR)] =
+            IdtEntry::user_interrupt(gflux_sidecar_request_entry as *const () as usize);
         IDT[usize::from(SPURIOUS_VECTOR)] =
             IdtEntry::interrupt(gflux_spurious_vector_entry as *const () as usize);
     }
@@ -193,6 +196,10 @@ pub fn initialize_core_pool(bsp_id: u8) -> u64 {
     sidecar::initialize_core_pool(smp::online_mask(), bsp_id).cores
 }
 
+pub fn verify_worker_mailbox(worker_mask: u64) -> u64 {
+    sidecar::verify_worker_mailbox(worker_mask)
+}
+
 pub fn run_sidecar() -> ! {
     sidecar::run()
 }
@@ -218,6 +225,9 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
         }
         MPK_APP_READY_VECTOR => {
             smp::handle_mpk_app_ready(_frame.cast::<smp::InterruptFrame>().cast_mut())
+        }
+        SIDECAR_REQUEST_VECTOR => {
+            smp::handle_sidecar_request(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         SPURIOUS_VECTOR => {}
         _ => halt(),

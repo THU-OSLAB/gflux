@@ -2,6 +2,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use gflux_r0::core_alloc::{CoreAllocator, CoreLease};
+use gflux_r0::mailbox::{CONTROL_WORKER_READY, ControlMailbox, ControlRequest};
 
 use super::MAX_CPUS;
 use super::lapic::LocalApic;
@@ -16,6 +17,7 @@ const PIC_MASK_ALL_IRQS: u8 = 0xff;
 
 static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
 static CORE_ALLOCATOR: CoreAllocator<MAX_CPUS> = CoreAllocator::new();
+static CONTROL_MAILBOX: ControlMailbox<MAX_CPUS> = ControlMailbox::new();
 
 const BRINGUP_GFLUX_ID: u32 = 1;
 
@@ -91,6 +93,36 @@ pub fn initialize_core_pool(online: u64, sidecar: u8) -> CoreLease {
     CORE_ALLOCATOR
         .allocate(BRINGUP_GFLUX_ID, workers)
         .expect("failed to assign bring-up gflux workers")
+}
+
+pub fn submit_worker_ready(vcpu: u8, instance: u32) -> bool {
+    CONTROL_MAILBOX
+        .push(ControlRequest {
+            opcode: CONTROL_WORKER_READY,
+            instance,
+            vcpu: u32::from(vcpu),
+            reserved: 0,
+        })
+        .is_ok()
+}
+
+pub fn verify_worker_mailbox(worker_mask: u64) -> u64 {
+    let mut ready = 0_u64;
+    while let Ok(request) = CONTROL_MAILBOX.pop() {
+        if request.opcode != CONTROL_WORKER_READY
+            || request.instance != BRINGUP_GFLUX_ID
+            || request.vcpu >= u64::BITS
+        {
+            panic!("invalid sidecar control request");
+        }
+        let bit = 1_u64 << request.vcpu;
+        if worker_mask & bit == 0 || ready & bit != 0 {
+            panic!("worker-ready request violates active lease");
+        }
+        ready |= bit;
+    }
+    assert_eq!(ready, worker_mask);
+    ready
 }
 
 /// The BSP is the permanently pinned sidecar. It owns timer and future core

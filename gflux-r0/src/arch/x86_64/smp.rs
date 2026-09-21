@@ -4,6 +4,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, compiler_fence};
 
 use gflux_r0::abi::{NOTIFY_VECTOR, SyntheticUintrFrame};
 use gflux_r0::address_space::AddressSpaceTable;
+use gflux_r0::mailbox::CONTROL_WORKER_READY;
 use gflux_r0::mpk::{GFLUX_APP_PKRU, GFLUX_DATA_PKEY, GFLUX_KERNEL_PKRU, pte_with_key};
 use gflux_r0::notify::SoftUintr;
 use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
@@ -503,6 +504,26 @@ pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
         super::halt();
     }
     MPK_APP_READY[id].store(1, Ordering::Release);
+}
+
+pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
+    let id = usize::from(LocalApic::current().id());
+    let frame = unsafe { &*frame };
+    let pkru = if super::pkru::supported() {
+        super::pkru::read()
+    } else {
+        GFLUX_KERNEL_PKRU
+    };
+    let valid = id < MAX_CPUS
+        && frame.cs & 3 == 3
+        && frame.rdi == u64::from(CONTROL_WORKER_READY)
+        && frame.rsi <= u64::from(u32::MAX)
+        && pkru == GFLUX_KERNEL_PKRU
+        && super::sidecar::submit_worker_ready(id as u8, frame.rsi as u32);
+    if !valid {
+        crate::println!("[gflux-r0] rejected sidecar request on cpu{}", id);
+        super::halt();
+    }
 }
 
 pub fn handle_fault_return(frame: *mut InterruptFrame) {

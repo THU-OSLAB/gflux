@@ -13,6 +13,9 @@
 .set FAULT_SUCCESS_VECTOR,      0xf4
 .set REGISTER_HANDLERS_VECTOR,  0xf5
 .set MPK_APP_READY_VECTOR,      0xf6
+.set SIDECAR_REQUEST_VECTOR,    0xf7
+.set CONTROL_WORKER_READY,      1
+.set BRINGUP_GFLUX_ID,          1
 .set CONTROL_START_OFFSET,      0
 .set CONTROL_CPU_ID_OFFSET,     8
 .set CONTROL_MPK_ENABLED_OFFSET, 16
@@ -62,6 +65,10 @@ gflux_user_idle:
     incq %r12
     cmpq $FAULTS_PER_WORKER, %r12
     jne .Lrun_next_fault
+.Lreport_worker_ready:
+    movq $CONTROL_WORKER_READY, %rdi
+    movq $BRINGUP_GFLUX_ID, %rsi
+    int $SIDECAR_REQUEST_VECTOR
 .Lenter_app_mpk_domain:
     cmpq $0, CONTROL_MPK_ENABLED_OFFSET(%rbx)
     je .Lreport_app_mpk_ready
