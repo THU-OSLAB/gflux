@@ -24,6 +24,12 @@ _start:
     movl %ecx, %eax
     shll $21, %eax
     orl $0x083, %eax
+    cmpl $1, %ecx
+    jb 4f
+    cmpl $3, %ecx
+    jae 4f
+    orl $0x004, %eax          /* only 2-6 MiB is user accessible */
+4:
     movl %eax, (%edi, %ecx, 8)
     movl $0, 4(%edi, %ecx, 8)
     incl %ecx
@@ -31,7 +37,7 @@ _start:
     jne 1b
 
     movl $pd_table, %eax
-    orl $0x003, %eax
+    orl $0x007, %eax
     movl %eax, pdpt_table
     movl $0, pdpt_table + 4
 
@@ -50,12 +56,12 @@ _start:
     jne 3b
 
     movl $pd_high_table, %eax
-    orl $0x003, %eax
+    orl $0x007, %eax
     movl %eax, pdpt_table + 24
     movl $0, pdpt_table + 28
 
     movl $pdpt_table, %eax
-    orl $0x003, %eax
+    orl $0x007, %eax
     movl %eax, pml4_table
     movl $0, pml4_table + 4
 

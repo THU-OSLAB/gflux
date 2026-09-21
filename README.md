@@ -29,8 +29,9 @@ COM1 serial console, page tables, IDT, and local APIC, then starts each requeste
 vCPU through a low-memory INIT-SIPI trampoline. Every AP gets a private stack
 and enters a pinned interruptible idle state; there is deliberately no
 scheduler. A real LAPIC IPI is routed through the software-UINTR state machine
-and measured with an in-guest TSC probe on every multicore smoke run. ArceOS is
-a design reference, not a framework dependency.
+into a CPL3 handler, returned through a validated r0 fast gate, and measured
+with an in-guest TSC probe on every multicore smoke run. ArceOS is a design
+reference, not a framework dependency.
 
 On `oslab-ar200ca-225h`:
 

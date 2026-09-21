@@ -61,6 +61,7 @@ gflux_page_fault_entry:
 .endm
 
 GFLUX_INTERRUPT_ENTRY gflux_notify_vector_entry, 0xf1
+GFLUX_INTERRUPT_ENTRY gflux_fast_return_entry, 0xf2
 GFLUX_INTERRUPT_ENTRY gflux_spurious_vector_entry, 0xff
 
 .section .note.GNU-stack,"",@progbits

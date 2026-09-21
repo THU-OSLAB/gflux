@@ -3,12 +3,15 @@ use core::arch::{asm, global_asm};
 global_asm!(include_str!("boot.S"), options(att_syntax));
 global_asm!(include_str!("ap_trampoline.S"), options(att_syntax));
 global_asm!(include_str!("trap.S"), options(att_syntax));
+global_asm!(include_str!("user.S"), options(att_syntax));
 
+mod gdt;
 mod lapic;
 mod smp;
 
 const IDT_ENTRIES: usize = 256;
 const PAGE_FAULT_VECTOR: usize = 14;
+const FAST_RETURN_VECTOR: u8 = 0xf2;
 const SPURIOUS_VECTOR: usize = 0xff;
 
 #[repr(C, packed)]
@@ -35,11 +38,19 @@ impl IdtEntry {
     };
 
     fn interrupt(handler: usize) -> Self {
+        Self::new(handler, 0x8e)
+    }
+
+    fn user_interrupt(handler: usize) -> Self {
+        Self::new(handler, 0xee)
+    }
+
+    fn new(handler: usize, attributes: u8) -> Self {
         Self {
             offset_low: handler as u16,
             selector: 0x08,
             ist: 0,
-            attributes: 0x8e,
+            attributes,
             offset_mid: (handler >> 16) as u16,
             offset_high: (handler >> 32) as u32,
             reserved: 0,
@@ -58,6 +69,7 @@ static mut IDT: [IdtEntry; IDT_ENTRIES] = [IdtEntry::MISSING; IDT_ENTRIES];
 unsafe extern "C" {
     fn gflux_page_fault_entry();
     fn gflux_notify_vector_entry();
+    fn gflux_fast_return_entry();
     fn gflux_spurious_vector_entry();
 }
 
@@ -66,6 +78,8 @@ pub fn init_idt() {
         IDT[PAGE_FAULT_VECTOR] = IdtEntry::interrupt(gflux_page_fault_entry as *const () as usize);
         IDT[usize::from(smp::NOTIFY_VECTOR)] =
             IdtEntry::interrupt(gflux_notify_vector_entry as *const () as usize);
+        IDT[usize::from(FAST_RETURN_VECTOR)] =
+            IdtEntry::user_interrupt(gflux_fast_return_entry as *const () as usize);
         IDT[SPURIOUS_VECTOR] =
             IdtEntry::interrupt(gflux_spurious_vector_entry as *const () as usize);
     }
@@ -116,15 +130,14 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
 #[unsafe(no_mangle)]
 extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
     match vector as u8 {
-        smp::NOTIFY_VECTOR => smp::handle_notify_interrupt(),
+        smp::NOTIFY_VECTOR => {
+            smp::handle_notify_interrupt(_frame.cast::<smp::InterruptFrame>().cast_mut())
+        }
+        FAST_RETURN_VECTOR => {
+            smp::handle_fast_return(_frame.cast::<smp::InterruptFrame>().cast_mut())
+        }
         0xff => {}
         _ => halt(),
-    }
-}
-
-pub fn idle() -> ! {
-    loop {
-        unsafe { asm!("sti; hlt", options(nomem, nostack)) };
     }
 }
 

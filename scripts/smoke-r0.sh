@@ -21,6 +21,7 @@ fi
 cat "$log_file"
 grep -Fq "[gflux-r0] smp ready: bsp=0 online=$cpus" "$log_file"
 if (( cpus > 1 )); then
+    grep -Fq '[gflux-r0] cpu1 online (pinned ring3 idle)' "$log_file"
     grep -Fq '[gflux-r0] ipi self-test passed:' "$log_file"
     grep -Fq '[gflux-r0] ipi latency:' "$log_file"
 fi

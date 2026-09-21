@@ -29,6 +29,26 @@ SECTIONS
         __bss_end = .;
     }
 
+    __kernel_end = .;
+
+    .user_text ALIGN(2M) : {
+        __user_text_start = .;
+        *(.user_text)
+        . = ALIGN(2M);
+        __user_text_end = .;
+    }
+
+    .user_bss ALIGN(2M) (NOLOAD) : {
+        __user_bss_start = .;
+        *(.user_bss)
+        . = ALIGN(2M);
+        __user_bss_end = .;
+    }
+
+    ASSERT(__kernel_end <= 2M, "ring-0 image overlaps the user payload window")
+    ASSERT(__user_text_start == 2M, "user text must occupy the 2-4 MiB huge page")
+    ASSERT(__user_bss_start == 4M, "user data must occupy the 4-6 MiB huge page")
+
     /DISCARD/ : {
         *(.eh_frame .eh_frame_hdr)
         *(.comment)

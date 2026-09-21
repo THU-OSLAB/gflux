@@ -52,11 +52,18 @@ r0/r3 ABI.
 
 ## Executable bring-up test
 
-The current r0 assigns vector `0xf1` to the notification path. Each AP enables
-its own `SoftUintr`, enters `sti; hlt`, and receives a fixed LAPIC IPI from the
-BSP. Interrupt entry saves all general-purpose registers, posts vector bit 0,
-claims it through the state machine, completes the synthetic handler state, and
-only then publishes an acknowledgement. The BSP runs a correctness probe and a
-64-sample TSC latency probe. This validates architectural delivery plus the
-software rendezvous; construction of the CPL3 return frame remains the next
-step.
+The current r0 assigns vector `0xf1` to the notification path. Each AP installs
+a private GDT/TSS/RSP0, enables its own `SoftUintr`, and enters a CPL3 pinned
+idle loop. On IPI, the interrupt entry saves every GPR, posts vector bit 0, and
+claims it through the state machine. r0 copies the interrupted RIP/CS/RFLAGS/
+RSP/SS into an r0-only return slot and rewrites the hardware frame to enter the
+registered CPL3 handler. The handler invokes the DPL3 `int 0xf2` fast-return
+gate; r0 validates the active slot, restores the original frame, completes the
+notification state, and only then publishes an acknowledgement.
+
+The BSP runs a correctness probe and a 64-sample TSC latency probe over that
+complete IPI-to-CPL3-handler-to-resume path. User payload text and stacks occupy
+two dedicated user-accessible 2 MiB mappings; the identity-mapped r0 image and
+AP stacks remain supervisor-only. The current handler address is static bring-up
+code; the versioned registration call and Flux-compatible tail-frame layout are
+the next integration step.
