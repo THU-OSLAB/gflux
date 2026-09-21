@@ -19,4 +19,5 @@ if [[ $status -ne 0 && $status -ne 124 ]]; then
 fi
 
 cat "$log_file"
-grep -Fq '[gflux-r0] idt ready; boot milestone M0 complete' "$log_file"
+grep -Fq "[gflux-r0] smp ready: bsp=0 online=$cpus" "$log_file"
+grep -Fq '[gflux-r0] boot complete' "$log_file"

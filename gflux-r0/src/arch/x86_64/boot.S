@@ -35,6 +35,25 @@ _start:
     movl %eax, pdpt_table
     movl $0, pdpt_table + 4
 
+    /* Map 3-4 GiB so the xAPIC MMIO page at 0xfee00000 is reachable. */
+    movl $pd_high_table, %edi
+    xorl %ecx, %ecx
+3:
+    movl %ecx, %eax
+    shll $21, %eax
+    addl $0xc0000000, %eax
+    orl $0x083, %eax
+    movl %eax, (%edi, %ecx, 8)
+    movl $0, 4(%edi, %ecx, 8)
+    incl %ecx
+    cmpl $512, %ecx
+    jne 3b
+
+    movl $pd_high_table, %eax
+    orl $0x003, %eax
+    movl %eax, pdpt_table + 24
+    movl $0, pdpt_table + 28
+
     movl $pdpt_table, %eax
     orl $0x003, %eax
     movl %eax, pml4_table
@@ -105,6 +124,8 @@ pml4_table:
 pdpt_table:
     .skip 4096
 pd_table:
+    .skip 4096
+pd_high_table:
     .skip 4096
 
 .align 16

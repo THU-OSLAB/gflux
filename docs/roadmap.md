@@ -8,7 +8,8 @@
 
 ## M1: multicore r0 and control ABI
 
-- ACPI/MADT discovery, local APIC/x2APIC, INIT-SIPI AP startup;
+- local xAPIC, INIT-SIPI AP startup, private stacks, and verified 4-vCPU KVM
+  boot are implemented; ACPI/MADT discovery and x2APIC remain;
 - permanent vCPU identities and host pinning manifest;
 - versioned shared control pages, fast-gate entry, sidecar idle loop;
 - unit/model tests for software-UINTR atomicity.
@@ -43,4 +44,3 @@
   timer, page fault, fork, context switch, and macro workloads;
 - report median/p95/p99 cycles, VM exits, host syscalls, and core-normalized
   throughput with fixed CPU/memory placement.
-

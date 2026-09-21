@@ -1,7 +1,11 @@
 use core::arch::{asm, global_asm};
 
 global_asm!(include_str!("boot.S"), options(att_syntax));
+global_asm!(include_str!("ap_trampoline.S"), options(att_syntax));
 global_asm!(include_str!("trap.S"), options(att_syntax));
+
+mod lapic;
+mod smp;
 
 const IDT_ENTRIES: usize = 256;
 const PAGE_FAULT_VECTOR: usize = 14;
@@ -82,6 +86,10 @@ pub fn cpu_features() -> CpuFeatures {
         vmx: leaf1.ecx & (1 << 5) != 0,
         pku: leaf7.ecx & (1 << 3) != 0,
     }
+}
+
+pub fn bring_up_aps() -> (u8, u8) {
+    smp::bring_up_aps()
 }
 
 pub fn halt() -> ! {

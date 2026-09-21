@@ -25,9 +25,10 @@ The project has three goals:
 
 Milestone M0 establishes a clean repository and a measurable boot baseline.
 GRUB loads `gflux-r0` as a Multiboot ELF; r0 enters long mode, initializes a
-COM1 serial console and IDT, reports relevant CPU features, and halts. This is
-deliberately dependency-free: ArceOS is a design reference, not a framework
-dependency.
+COM1 serial console, page tables, IDT, and local APIC, then starts each requested
+vCPU through a low-memory INIT-SIPI trampoline. Every AP gets a private stack
+and enters a pinned idle state; there is deliberately no scheduler. ArceOS is a
+design reference, not a framework dependency.
 
 On `oslab-ar200ca-225h`:
 
@@ -37,6 +38,7 @@ make doctor
 make test                  # deterministic TCG smoke test
 GFLUX_ACCEL=kvm make run   # requires /dev/kvm access; sudo is supported below
 GFLUX_QEMU_SUDO=1 GFLUX_ACCEL=kvm make run
+GFLUX_QEMU_SUDO=1 GFLUX_ACCEL=kvm GFLUX_CPUS=4 make run
 ```
 
 The original Flux repository is a read-only reference at

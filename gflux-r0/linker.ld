@@ -10,6 +10,7 @@ SECTIONS
 
     .text ALIGN(4K) : {
         *(.boot)
+        KEEP(*(.ap_trampoline))
         *(.text .text.*)
     }
 
@@ -33,4 +34,3 @@ SECTIONS
         *(.comment)
     }
 }
-

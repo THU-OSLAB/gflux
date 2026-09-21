@@ -40,7 +40,9 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
         features.apic, features.x2apic, features.vmx, features.pku
     );
     println!("[gflux-r0] software-UINTR state machine ready");
-    println!("[gflux-r0] idt ready; boot milestone M0 complete");
+    let (online, bsp_id) = arch::x86_64::bring_up_aps();
+    println!("[gflux-r0] smp ready: bsp={} online={}", bsp_id, online);
+    println!("[gflux-r0] boot complete");
     arch::x86_64::halt()
 }
 
