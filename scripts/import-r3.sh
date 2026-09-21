@@ -33,6 +33,14 @@ mkdir -p "$destination/arch/gflux"
 rsync -a "$source_tree/arch/flux/" "$destination/arch/gflux/"
 rsync -a "$overlay/" "$destination/arch/gflux/"
 
+# Flux's kernel includes its public kmod/runtime ABI from outside the Linux
+# tree. Keep a provenance-preserving copy inside r3 for the transition; the
+# arch/gflux build must not depend on an adjacent original Flux checkout.
+if [[ -d "$source_repo/include/flux" ]]; then
+    mkdir -p "$destination/host-abi/include"
+    rsync -a "$source_repo/include/" "$destination/host-abi/include/"
+fi
+
 source_commit=unknown
 if git -C "$source_repo" rev-parse --verify HEAD >/dev/null 2>&1; then
     source_commit=$(git -C "$source_repo" rev-parse --verify HEAD)
