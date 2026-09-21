@@ -31,3 +31,25 @@ impl AbiHeader {
         }
     }
 }
+
+/// Software image of the four words created by x86 UINTR hardware. The layout
+/// matches Flux's `flux_uintr_handler`: UIRRV precedes the UIRET frame.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SyntheticUintrFrame {
+    pub uirrv: u64,
+    pub rip: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+}
+
+pub const UINTR_UIRRV_OFFSET: usize = 0;
+pub const UINTR_RIP_OFFSET: usize = size_of::<u64>();
+pub const UINTR_RFLAGS_OFFSET: usize = 2 * size_of::<u64>();
+pub const UINTR_RSP_OFFSET: usize = 3 * size_of::<u64>();
+
+const _: () = assert!(size_of::<SyntheticUintrFrame>() == 4 * size_of::<u64>());
+const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, uirrv) == UINTR_UIRRV_OFFSET);
+const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, rip) == UINTR_RIP_OFFSET);
+const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, rflags) == UINTR_RFLAGS_OFFSET);
+const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, rsp) == UINTR_RSP_OFFSET);

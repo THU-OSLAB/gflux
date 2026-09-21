@@ -20,6 +20,10 @@
 #define GFLUX_CACHE_LINE_SIZE 64U
 #define GFLUX_DEFAULT_PKEY 0U
 #define GFLUX_DATA_PKEY 1U
+#define GFLUX_UINTR_UIRRV_OFFSET 0U
+#define GFLUX_UINTR_RIP_OFFSET 8U
+#define GFLUX_UINTR_RFLAGS_OFFSET 16U
+#define GFLUX_UINTR_RSP_OFFSET 24U
 #define GFLUX_NOTIFY_ATOMIC_BYTES (2U * sizeof(__u64))
 #define GFLUX_NOTIFY_RESERVED_BYTES \
 	(GFLUX_CACHE_LINE_SIZE - GFLUX_NOTIFY_ATOMIC_BYTES)
@@ -35,9 +39,31 @@ struct gflux_notify_state {
 	__u8 reserved[GFLUX_NOTIFY_RESERVED_BYTES];
 } __attribute__((aligned(GFLUX_CACHE_LINE_SIZE)));
 
+/* UIRRV followed by the three-word frame consumed by hardware UIRET. */
+struct gflux_synthetic_uintr_frame {
+	__u64 uirrv;
+	__u64 rip;
+	__u64 rflags;
+	__u64 rsp;
+};
+
 _Static_assert(sizeof(struct gflux_notify_state) == GFLUX_CACHE_LINE_SIZE,
 	       "gflux notification ABI must occupy one cache line");
 _Static_assert(__alignof__(struct gflux_notify_state) == GFLUX_CACHE_LINE_SIZE,
 	       "gflux notification ABI must be cache-line aligned");
+_Static_assert(sizeof(struct gflux_synthetic_uintr_frame) == 4U * sizeof(__u64),
+	       "gflux synthetic UINTR frame layout changed");
+_Static_assert(__builtin_offsetof(struct gflux_synthetic_uintr_frame, uirrv) ==
+	       GFLUX_UINTR_UIRRV_OFFSET,
+	       "UIRRV offset changed");
+_Static_assert(__builtin_offsetof(struct gflux_synthetic_uintr_frame, rip) ==
+	       GFLUX_UINTR_RIP_OFFSET,
+	       "RIP offset changed");
+_Static_assert(__builtin_offsetof(struct gflux_synthetic_uintr_frame, rflags) ==
+	       GFLUX_UINTR_RFLAGS_OFFSET,
+	       "RFLAGS offset changed");
+_Static_assert(__builtin_offsetof(struct gflux_synthetic_uintr_frame, rsp) ==
+	       GFLUX_UINTR_RSP_OFFSET,
+	       "RSP offset changed");
 
 #endif /* _UAPI_GFLUX_ABI_H */

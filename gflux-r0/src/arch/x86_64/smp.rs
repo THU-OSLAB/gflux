@@ -2,7 +2,7 @@ use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, write_volatile};
 use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
 
-use gflux_r0::abi::NOTIFY_VECTOR;
+use gflux_r0::abi::{NOTIFY_VECTOR, SyntheticUintrFrame};
 use gflux_r0::mpk::{GFLUX_DATA_PKEY, pte_with_key};
 use gflux_r0::notify::SoftUintr;
 use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
@@ -644,15 +644,28 @@ fn user_text_address(address: u64) -> bool {
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     let lapic = LocalApic::current();
     let id = usize::from(lapic.id());
-    if id < MAX_CPUS && NOTIFY_STATES[id].notify(1) && NOTIFY_STATES[id].try_claim() == Some(0) {
+    if id < MAX_CPUS && NOTIFY_STATES[id].notify(1) {
         let frame = unsafe { &mut *frame };
-        if frame.cs & 3 == 3 && USER_RETURNS[id].save(frame) {
+        if let Some(vector) = NOTIFY_STATES[id].try_claim()
+            && frame.cs & 3 == 3
+            && USER_RETURNS[id].save(frame)
+        {
             let Some((notify_handler, _, handler_stack)) = USER_REGISTRATIONS[id].load() else {
                 crate::println!("[gflux-r0] cpu{} has no notification handler", id);
                 super::halt();
             };
+            let tail_address = handler_stack - size_of::<SyntheticUintrFrame>() as u64;
+            let tail = SyntheticUintrFrame {
+                uirrv: u64::from(vector),
+                rip: frame.rip,
+                rflags: frame.rflags,
+                rsp: frame.rsp,
+            };
+            unsafe {
+                core::ptr::write_volatile(tail_address as *mut SyntheticUintrFrame, tail);
+            }
             frame.rip = notify_handler;
-            frame.rsp = handler_stack;
+            frame.rsp = tail_address;
         } else {
             let _ = NOTIFY_STATES[id].complete(true);
             IPI_COUNTS[id].fetch_add(1, Ordering::Release);

@@ -64,6 +64,10 @@ notification state, and only then publishes an acknowledgement.
 The BSP runs a correctness probe and a 64-sample TSC latency probe over that
 complete IPI-to-CPL3-handler-to-resume path. User payload text and stacks occupy
 two dedicated user-accessible 2 MiB mappings; the identity-mapped r0 image and
-AP stacks remain supervisor-only. The current handler address is static bring-up
-code; the versioned registration call and Flux-compatible tail-frame layout are
-the next integration step.
+AP stacks remain supervisor-only. Handler addresses and stacks are registered
+and validated through the versioned gate.
+
+The synthetic entry writes the exact four-word hardware layout expected by
+Flux: `UIRRV`, interrupted `RIP`, `RFLAGS`, and `RSP`. Existing Flux entry code
+can therefore reuse its frame-copy and register-save logic. The `arch/gflux`
+return path must use the r0 fast gate instead of executing Intel-only `UIRET`.
