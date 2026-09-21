@@ -24,7 +24,8 @@
 - protected r3 fault entry/return, exact-one-fault retry test, NX data mapping,
   and end-to-end TSC probe are implemented; dedicated fault stack and COW
   benchmark remain;
-- lent page-table page protocol and TLB generation/shootdown.
+- one-shot lent page-table validate/revoke is implemented; retained loans, TLB
+  generations, and remote shootdown remain.
 
 ## M3: gflux-r3 bring-up
 

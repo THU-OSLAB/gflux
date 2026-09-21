@@ -8,6 +8,8 @@
 .set HUGE_PAGE_SHIFT,           21
 .set DELEGATED_PDE_FIRST,       4
 .set DELEGATED_PDE_END,         20
+.set DELEGATED_PT_COUNT,         (DELEGATED_PDE_END - DELEGATED_PDE_FIRST)
+.set SHARED_PT_ALIAS_PDE,        3
 .set USER_TEXT_PDE,             1
 .set USER_STACK_PDE,            2
 .set USER_PDE_END,              3
@@ -34,6 +36,7 @@
 .set GDT_KERNEL_DATA64,         0x00af92000000ffff
 .set PDPT_MMIO_ENTRY_OFFSET,    (3 * 8)
 .set ENTRY_HIGH_DWORD_OFFSET,   4
+.set PAGE_TABLE_ENTRY_SIZE,      8
 .long MULTIBOOT_MAGIC
 .long MULTIBOOT_FLAGS
 .long MULTIBOOT_CHECKSUM
@@ -78,6 +81,43 @@ _start:
     incl %ecx
     cmpl $PAGE_TABLE_ENTRIES, %ecx
     jne .Lfill_low_page_directory
+
+    /*
+     * Each AP owns one leaf PT for its delegated 2 MiB range. A second leaf PT
+     * maps those pages into a temporary CPL3 alias window for direct updates.
+     */
+    movl $shared_pt_alias_table, %eax
+    orl $TABLE_FLAGS, %eax
+    movl %eax, pd_table + SHARED_PT_ALIAS_PDE * PAGE_TABLE_ENTRY_SIZE
+    movl $0, pd_table + SHARED_PT_ALIAS_PDE * PAGE_TABLE_ENTRY_SIZE + ENTRY_HIGH_DWORD_OFFSET
+
+    movl $(pd_table + DELEGATED_PDE_FIRST * PAGE_TABLE_ENTRY_SIZE), %edi
+    movl $delegated_pt_pages, %esi
+    xorl %ecx, %ecx
+.Linstall_delegated_page_tables:
+    movl %esi, %eax
+    orl $TABLE_FLAGS, %eax
+    movl %eax, (%edi)
+    movl $0, ENTRY_HIGH_DWORD_OFFSET(%edi)
+    addl $PAGE_TABLE_ENTRY_SIZE, %edi
+    addl $PAGE_SIZE, %esi
+    incl %ecx
+    cmpl $DELEGATED_PT_COUNT, %ecx
+    jne .Linstall_delegated_page_tables
+
+    movl $shared_pt_alias_table, %edi
+    movl $delegated_pt_pages, %esi
+    xorl %ecx, %ecx
+.Linstall_shared_pt_aliases:
+    movl %esi, %eax
+    orl $TABLE_FLAGS, %eax
+    movl %eax, (%edi)
+    movl $PTE_NO_EXECUTE_HIGH, ENTRY_HIGH_DWORD_OFFSET(%edi)
+    addl $PAGE_TABLE_ENTRY_SIZE, %edi
+    addl $PAGE_SIZE, %esi
+    incl %ecx
+    cmpl $DELEGATED_PT_COUNT, %ecx
+    jne .Linstall_shared_pt_aliases
 
     movl $pd_table, %eax
     orl $TABLE_FLAGS, %eax
@@ -177,6 +217,12 @@ pd_table:
     .skip PAGE_SIZE
 pd_high_table:
     .skip PAGE_SIZE
+.global shared_pt_alias_table
+shared_pt_alias_table:
+    .skip PAGE_SIZE
+.global delegated_pt_pages
+delegated_pt_pages:
+    .skip (DELEGATED_PT_COUNT * PAGE_SIZE)
 
 .align 16
 boot_stack_bottom:

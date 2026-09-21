@@ -57,6 +57,8 @@ gflux_user_notify_handler:
 .global gflux_user_fault_handler
 .type gflux_user_fault_handler, @function
 gflux_user_fault_handler:
+    /* r0 supplies a lent PTE address in RDX and the capability-bound leaf in RCX. */
+    movq %rcx, (%rdx)
     int $FAULT_RETURN_VECTOR
     ud2
 .size gflux_user_fault_handler, . - gflux_user_fault_handler

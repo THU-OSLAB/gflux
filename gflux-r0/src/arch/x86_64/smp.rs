@@ -4,6 +4,7 @@ use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
 
 use gflux_r0::abi::NOTIFY_VECTOR;
 use gflux_r0::notify::SoftUintr;
+use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table};
 
 use super::MAX_CPUS;
 use super::lapic::LocalApic;
@@ -16,13 +17,13 @@ const AP_START_TIMEOUT: usize = 100_000_000;
 const HUGE_PAGE_SHIFT: u32 = 21;
 const PAGE_SIZE: usize = 4096;
 const DELEGATED_FAULT_BASE: u64 = 8 * 1024 * 1024;
+const SHARED_PT_ALIAS_BASE: u64 = 6 * 1024 * 1024;
+const DELEGATED_DATA_FRAME_BASE: u64 = 64 * 1024 * 1024;
 const PAGE_PRESENT: u64 = 1 << 0;
 const PAGE_WRITABLE: u64 = 1 << 1;
 const PAGE_USER: u64 = 1 << 2;
-const PAGE_HUGE: u64 = 1 << 7;
 const PAGE_NO_EXECUTE: u64 = 1 << 63;
-const DELEGATED_PAGE_FLAGS: u64 =
-    PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_HUGE | PAGE_NO_EXECUTE;
+const DELEGATED_PAGE_FLAGS: u64 = PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NO_EXECUTE;
 const PF_ERROR_PRESENT: u64 = 1 << 0;
 const PF_ERROR_WRITE: u64 = 1 << 1;
 const PF_ERROR_USER: u64 = 1 << 2;
@@ -264,7 +265,8 @@ unsafe extern "C" {
     fn gflux_user_idle();
     fn gflux_user_notify_handler();
     fn gflux_user_fault_handler();
-    static pd_table: u64;
+    static delegated_pt_pages: u8;
+    static shared_pt_alias_table: u64;
 }
 
 pub fn bring_up_aps() -> (u8, u8) {
@@ -368,6 +370,8 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
     FAULT_STARTS[id].store(entered_at, Ordering::Release);
     frame.rdi = address;
     frame.rsi = frame.error;
+    frame.rdx = shared_pt_alias(id);
+    frame.rcx = delegated_pte(id);
     frame.rip = gflux_user_fault_handler as *const () as u64;
 }
 
@@ -387,7 +391,10 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
         crate::println!("[gflux-r0] rejected delegated fault commit on cpu{}", id);
         super::halt();
     }
-    map_user_huge_page(address);
+    if !validate_and_revoke_lent_pt(id, address) {
+        crate::println!("[gflux-r0] rejected lent page-table update on cpu{}", id);
+        super::halt();
+    }
 }
 
 pub fn handle_fault_success(frame: *mut InterruptFrame) {
@@ -442,17 +449,47 @@ pub fn page_fault_self_test(online: u8, bsp_id: u8) {
     );
 }
 
-fn map_user_huge_page(address: u64) {
-    let index = (address >> HUGE_PAGE_SHIFT) as usize;
-    let entry = unsafe { core::ptr::addr_of!(pd_table).add(index).cast_mut() };
-    // The prototype is identity mapped, but the leaf is still constrained to
-    // user, writable data and NX. Later this PA comes from a frame capability.
-    unsafe { core::ptr::write_volatile(entry, address | DELEGATED_PAGE_FLAGS) };
-    unsafe { asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags)) };
+fn validate_and_revoke_lent_pt(id: usize, fault_address: u64) -> bool {
+    let page = unsafe {
+        core::ptr::addr_of!(delegated_pt_pages)
+            .add(id * PAGE_SIZE)
+            .cast::<u64>()
+    };
+    let expected = delegated_pte(id);
+
+    // Ring 3 is quiescent in the commit gate, so the page cannot change while
+    // this read-only validation snapshot is examined.
+    let entries = unsafe { &*page.cast::<[u64; PAGE_TABLE_ENTRIES]>() };
+    if !validate_lent_page_table(entries, 0, expected) {
+        return false;
+    }
+
+    // Revoke the user alias before the new leaf becomes usable. The page table
+    // remains reachable by the MMU and through its supervisor identity map.
+    let alias_entry = unsafe {
+        core::ptr::addr_of!(shared_pt_alias_table)
+            .add(id)
+            .cast_mut()
+    };
+    unsafe { core::ptr::write_volatile(alias_entry, 0) };
+    let alias = shared_pt_alias(id);
+    unsafe {
+        asm!("invlpg [{}]", in(reg) alias, options(nostack, preserves_flags));
+        asm!("invlpg [{}]", in(reg) fault_address, options(nostack, preserves_flags));
+    }
+    true
 }
 
 fn fault_address(id: usize) -> u64 {
     DELEGATED_FAULT_BASE + ((id as u64) << HUGE_PAGE_SHIFT)
+}
+
+fn shared_pt_alias(id: usize) -> u64 {
+    SHARED_PT_ALIAS_BASE + (id * PAGE_SIZE) as u64
+}
+
+fn delegated_pte(id: usize) -> u64 {
+    (DELEGATED_DATA_FRAME_BASE + (id * PAGE_SIZE) as u64) | DELEGATED_PAGE_FLAGS
 }
 
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {

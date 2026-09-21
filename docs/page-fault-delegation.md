@@ -6,17 +6,21 @@ fault is a non-present CPL3 read at the address assigned to that vCPU, stores th
 hardware return frame in supervisor-only memory, and redirects execution to the
 registered ring-3 fault handler.
 
-The handler returns through a DPL3 commit gate. r0 revalidates the saved request,
-installs a user/read-write/NX huge-page leaf, invalidates the local translation,
-and restores the original frame. The faulting load is retried by hardware. Only
-after that load succeeds does ring 3 enter a separate success gate. The smoke
-test requires exactly one #PF per AP and measures cycles from r0 #PF entry until
-the post-retry success gate.
+Each AP owns a dedicated 4 KiB leaf page-table page. r0 temporarily lends that
+page to the handler through a user/read-write/NX alias and supplies one
+capability-bound PTE value. Ring 3 writes the leaf directly and returns through
+the DPL3 commit gate. r0 validates all 512 entries (only PTE[0] may equal the
+authorized physical frame and flags), revokes the writable alias, invalidates
+the alias and fault translations, and restores the original frame. The faulting
+load is retried by hardware. Only after that load succeeds does ring 3 enter a
+separate success gate. The smoke test requires exactly one #PF per AP and
+measures cycles from r0 #PF entry until the post-retry success gate.
 
-This proves a single guest-exception delegation path without host signals. It
-does not yet prove the final shared-page-table fast path: the current commit gate
-asks r0 to install the leaf. The next step is to lend a dedicated leaf page-table
-page to gflux-r3, let it prepare the entry directly, and have r0 validate only
-ownership, U/S, W^X, MPK, physical-frame capability, and TLB generation on
-commit.
+This proves a single guest-exception delegation path and a lend/validate/revoke
+shared-page-table protocol without host signals. The next step is to replace
+the fixed per-vCPU test capability with address-space ownership metadata and
+TLB generations, then retain or batch writable loans safely for real gflux-r3
+fault and fork workloads.
 
+The validator has negative tests for an extra unowned slot, a substituted
+physical frame, executable permission, and an out-of-range capability index.
