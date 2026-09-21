@@ -56,3 +56,10 @@ When `GFLUX_HOST_CPUS` is set, `gflux-env` starts QEMU paused, discovers each
 `CPU N/KVM` thread, pins vCPU N to the corresponding host CPU in the declared
 list, and only then resumes the VM. The list length must exactly match
 `GFLUX_CPUS`; list order defines the mapping.
+
+Repeat the pinned bring-up microbenchmarks and emit CSV with:
+
+```sh
+GFLUX_CPUS=2 GFLUX_HOST_CPUS=4,5 GFLUX_BENCH_ITERATIONS=30 \
+  ./scripts/bench-r0.sh > results.csv
+```
