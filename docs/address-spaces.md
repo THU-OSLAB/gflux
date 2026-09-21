@@ -24,5 +24,7 @@ and general page-table construction remain.
 
 Every page-table mutation advances an r0-owned TLB generation and snapshots the
 active-vCPU mask minus the origin CPU. This produces an explicit remote
-shootdown target set independent of host threads. IPI acknowledgement and
-per-vCPU observed-generation tracking remain to be wired to this metadata.
+shootdown target set independent of host threads. A matching generation and
+target bit are required for every acknowledgement; another mutation and target
+deactivation are rejected until the pending mask reaches zero. Posted-IPI
+transport and per-vCPU observed-generation caching remain to be wired in.

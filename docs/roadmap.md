@@ -30,7 +30,8 @@
   and end-to-end TSC probe are implemented; dedicated fault stack and COW
   benchmark remain;
 - one-shot lent page-table validate/revoke and r0-owned TLB generations/remote
-  target masks are implemented; retained loans and IPI acknowledgement remain.
+  target masks/acknowledgements are implemented; retained loans and posted-IPI
+  transport remain.
 
 ## M3: gflux-r3 bring-up
 

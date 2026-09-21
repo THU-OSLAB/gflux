@@ -27,6 +27,8 @@ pub enum AddressSpaceError {
     StaleHandle,
     NotActive,
     Busy,
+    ShootdownInProgress,
+    InvalidAcknowledgement,
 }
 
 pub struct AddressSpaceTable<const SLOTS: usize> {
@@ -61,6 +63,7 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
             slot.root_frame.store(root_frame, Ordering::Relaxed);
             slot.active_vcpus.store(0, Ordering::Relaxed);
             slot.tlb_generation.store(1, Ordering::Relaxed);
+            slot.shootdown_pending.store(0, Ordering::Relaxed);
             slot.state.store(SLOT_LIVE, Ordering::Release);
             return Ok(AddressSpaceHandle {
                 slot: index as u16,
@@ -105,6 +108,9 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         if active & bit == 0 {
             return Err(AddressSpaceError::NotActive);
         }
+        if slot.shootdown_pending.load(Ordering::Relaxed) & bit != 0 {
+            return Err(AddressSpaceError::ShootdownInProgress);
+        }
         slot.active_vcpus.store(active & !bit, Ordering::Relaxed);
         Ok(())
     }
@@ -113,7 +119,9 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         let slot = self.slot(handle)?;
         let _guard = slot.lock();
         validate_locked(slot, handle)?;
-        if slot.active_vcpus.load(Ordering::Relaxed) != 0 {
+        if slot.active_vcpus.load(Ordering::Relaxed) != 0
+            || slot.shootdown_pending.load(Ordering::Relaxed) != 0
+        {
             return Err(AddressSpaceError::Busy);
         }
 
@@ -149,8 +157,12 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         let slot = self.slot(handle)?;
         let _guard = slot.lock();
         validate_locked(slot, handle)?;
+        if slot.shootdown_pending.load(Ordering::Relaxed) != 0 {
+            return Err(AddressSpaceError::ShootdownInProgress);
+        }
         let generation = next_tlb_generation(&slot.tlb_generation);
         let targets = slot.active_vcpus.load(Ordering::Relaxed) & !origin;
+        slot.shootdown_pending.store(targets, Ordering::Relaxed);
         Ok(TlbShootdown {
             generation,
             targets,
@@ -162,6 +174,34 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         let _guard = slot.lock();
         validate_locked(slot, handle)?;
         Ok(slot.tlb_generation.load(Ordering::Relaxed))
+    }
+
+    /// Acknowledge that one target vCPU has invalidated this exact generation.
+    /// Returns true only after every target in the snapshot has acknowledged.
+    pub fn acknowledge_tlb(
+        &self,
+        handle: AddressSpaceHandle,
+        vcpu: u8,
+        generation: u64,
+    ) -> Result<bool, AddressSpaceError> {
+        let bit = vcpu_bit(vcpu)?;
+        let slot = self.slot(handle)?;
+        let _guard = slot.lock();
+        validate_locked(slot, handle)?;
+        let pending = slot.shootdown_pending.load(Ordering::Relaxed);
+        if slot.tlb_generation.load(Ordering::Relaxed) != generation || pending & bit == 0 {
+            return Err(AddressSpaceError::InvalidAcknowledgement);
+        }
+        let remaining = pending & !bit;
+        slot.shootdown_pending.store(remaining, Ordering::Relaxed);
+        Ok(remaining == 0)
+    }
+
+    pub fn shootdown_pending(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
+        let slot = self.slot(handle)?;
+        let _guard = slot.lock();
+        validate_locked(slot, handle)?;
+        Ok(slot.shootdown_pending.load(Ordering::Relaxed))
     }
 
     fn validate(&self, handle: AddressSpaceHandle) -> Result<(), AddressSpaceError> {
@@ -191,6 +231,7 @@ struct AddressSpaceSlot {
     root_frame: AtomicU64,
     active_vcpus: AtomicU64,
     tlb_generation: AtomicU64,
+    shootdown_pending: AtomicU64,
 }
 
 impl AddressSpaceSlot {
@@ -203,6 +244,7 @@ impl AddressSpaceSlot {
             root_frame: AtomicU64::new(0),
             active_vcpus: AtomicU64::new(0),
             tlb_generation: AtomicU64::new(0),
+            shootdown_pending: AtomicU64::new(0),
         }
     }
 
@@ -378,6 +420,26 @@ mod tests {
         let first = table.page_table_changed(handle, 3).unwrap();
         assert_eq!(first.generation, 2);
         assert_eq!(first.targets, (1 << 1) | (1 << 5));
+        assert_eq!(
+            table.page_table_changed(handle, 1),
+            Err(AddressSpaceError::ShootdownInProgress)
+        );
+        assert_eq!(
+            table.acknowledge_tlb(handle, 1, first.generation + 1),
+            Err(AddressSpaceError::InvalidAcknowledgement)
+        );
+        assert_eq!(
+            table.acknowledge_tlb(handle, 1, first.generation),
+            Ok(false)
+        );
+        assert_eq!(table.shootdown_pending(handle), Ok(1 << 5));
+        assert_eq!(
+            table.deactivate(handle, 5),
+            Err(AddressSpaceError::ShootdownInProgress)
+        );
+        assert_eq!(table.acknowledge_tlb(handle, 5, first.generation), Ok(true));
+        assert_eq!(table.shootdown_pending(handle), Ok(0));
+
         let second = table.page_table_changed(handle, 1).unwrap();
         assert_eq!(second.generation, 3);
         assert_eq!(second.targets, (1 << 3) | (1 << 5));
