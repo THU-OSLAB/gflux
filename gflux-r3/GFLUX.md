@@ -27,7 +27,7 @@ The remaining inherited dependencies are visible in the actual copied code:
 
 | Path in `arch/gflux` | Inherited mechanism | Required guest mechanism |
 | --- | --- | --- |
-| `include/asm/x86/irqflags.h`, `kernel/x86/uintr.c`, `kernel/x86/entry.S` | TESTUI/STUI/CLUI, SENDUIPI, UIRET and host signal returns | shared software enable/pending state, r0 notification/return gates |
+| `kernel/x86/uintr.c`, `kernel/x86/entry.S` | SENDUIPI, UIRET and assembly IRQ controls / host signal returns | r0 notification/return gates; the C `include/asm/x86/irqflags.h` path now uses shared state and `int 0xf8` |
 | `mm/mmu.c`, `include/asm/mmu_context.h` | software PTE projection through `flux_host_dev_*`; empty `switch_mm` | r0-owned roots/handles, validated shared page tables, CR3 switching and shootdown acknowledgements |
 | `kernel/setup.c`, `kernel/x86/percpu.c`, `mm/numa.c` | host thread identity and host-allocated execution memory | boot metadata, dense pinned vCPU identity and r3 GS installation |
 | `kernel/signal.c`, `kernel/x86/signal.c` | host SIGSEGV fault bridge | r0 fault delegation into Linux MM and validated fault return |
@@ -36,6 +36,13 @@ The remaining inherited dependencies are visible in the actual copied code:
 In particular, directly reusing Flux's current software PTE encoding as an
 x86 hardware root would be incorrect. The MM adaptation must be reviewed
 against the actual page-table representation before wiring CR3 activation.
+
+The software IRQ-flags implementation defines `gflux_irq_state` as a normal
+Linux per-CPU object and accesses it with the r3 GS offset. Its shared-state
+helpers are exercised in a real CPL3 C probe under r0, including synchronous
+pending delivery on re-enable and nested save/restore. Linux boot must still
+install GS and register those per-CPU objects with r0; the C probe exercises
+the helpers, not a booted Linux scheduler.
 
 No DPDK, SPDK, hostfs, or general host syscall forwarding belongs in the first
 prototype.

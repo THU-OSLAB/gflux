@@ -78,6 +78,19 @@ main(void)
 	pthread_t producer;
 	pthread_t consumer;
 	unsigned int iteration;
+	unsigned long outer, inner;
+
+	/* Linux flags preserve the previous enable state across nested saves.
+	 * No pending work here, so enabling must not invoke the privileged gate.
+	 */
+	gflux_irq_enable(&context.notify);
+	outer = gflux_irq_save(&context.notify);
+	inner = gflux_irq_save(&context.notify);
+	assert(outer == GFLUX_NOTIFY_ENABLED && inner == 0);
+	gflux_irq_restore(&context.notify, inner);
+	assert(gflux_irq_flags(&context.notify) == 0);
+	gflux_irq_restore(&context.notify, outer);
+	assert(gflux_irq_flags(&context.notify) == GFLUX_NOTIFY_ENABLED);
 
 	assert(pthread_barrier_init(&context.begin, NULL, PARTICIPANTS) == 0);
 	assert(pthread_barrier_init(&context.end, NULL, PARTICIPANTS) == 0);

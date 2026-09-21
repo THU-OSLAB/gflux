@@ -1,7 +1,7 @@
 use core::arch::{asm, global_asm};
 use gflux_r0::abi::{
-    FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, MPK_APP_READY_VECTOR, NOTIFY_RETURN_VECTOR,
-    NOTIFY_VECTOR, REGISTER_HANDLERS_VECTOR, SIDECAR_REQUEST_VECTOR,
+    FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, MPK_APP_READY_VECTOR, NOTIFY_POLL_VECTOR,
+    NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR, REGISTER_HANDLERS_VECTOR, SIDECAR_REQUEST_VECTOR,
 };
 
 global_asm!(include_str!("boot.S"), options(att_syntax));
@@ -102,6 +102,7 @@ unsafe extern "C" {
     fn gflux_register_handlers_entry();
     fn gflux_mpk_app_ready_entry();
     fn gflux_sidecar_request_entry();
+    fn gflux_notify_poll_entry();
     fn gflux_spurious_vector_entry();
 }
 
@@ -124,6 +125,8 @@ pub fn init_idt() {
             IdtEntry::user_interrupt(gflux_mpk_app_ready_entry as *const () as usize);
         IDT[usize::from(SIDECAR_REQUEST_VECTOR)] =
             IdtEntry::user_interrupt(gflux_sidecar_request_entry as *const () as usize);
+        IDT[usize::from(NOTIFY_POLL_VECTOR)] =
+            IdtEntry::user_interrupt(gflux_notify_poll_entry as *const () as usize);
         IDT[usize::from(SPURIOUS_VECTOR)] =
             IdtEntry::interrupt(gflux_spurious_vector_entry as *const () as usize);
     }
@@ -183,6 +186,10 @@ pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
     smp::pending_notification_self_test(online, bsp_id);
 }
 
+pub fn irq_enable_self_test(online: u8, bsp_id: u8) {
+    smp::irq_enable_self_test(online, bsp_id);
+}
+
 pub fn page_fault_self_test(online: u8, bsp_id: u8) {
     smp::page_fault_self_test(online, bsp_id);
 }
@@ -235,6 +242,9 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
         }
         SIDECAR_REQUEST_VECTOR => {
             smp::handle_sidecar_request(_frame.cast::<smp::InterruptFrame>().cast_mut())
+        }
+        NOTIFY_POLL_VECTOR => {
+            smp::handle_notify_poll(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         SPURIOUS_VECTOR => {}
         _ => halt(),

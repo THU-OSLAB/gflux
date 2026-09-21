@@ -21,6 +21,9 @@
 .set CONTROL_MPK_ENABLED_OFFSET, 16
 .set CONTROL_NOTIFY_HOLD_OFFSET, 24
 .set CONTROL_NOTIFY_ENTERED_OFFSET, 32
+.set CONTROL_NOTIFY_STATE_OFFSET, 40
+.set CONTROL_IRQ_PROBE_OFFSET,    48
+.set CONTROL_HANDLER_STACK_OFFSET, 72
 .set GFLUX_REG_RBX_OFFSET,       40
 .set FLUX_MPK_APP_PKRU,         0xffffffe3
 
@@ -48,7 +51,7 @@ gflux_user_idle:
     movq %rdi, %rbx
     leaq gflux_notification_entry(%rip), %rdi
     leaq gflux_user_fault_handler(%rip), %rsi
-    movq %rsp, %rdx
+    movq CONTROL_HANDLER_STACK_OFFSET(%rbx), %rdx
     int $REGISTER_HANDLERS_VECTOR
     movq %rbx, %rdi
 .Lwait_for_fault_arm:
@@ -71,6 +74,11 @@ gflux_user_idle:
     cmpq $FAULTS_PER_WORKER, %r12
     jne .Lrun_next_fault
 .Lreport_worker_ready:
+    /* Run the same inline save/restore helpers used by Linux irqflags.h. */
+    movq CONTROL_NOTIFY_STATE_OFFSET(%rbx), %rdi
+    leaq CONTROL_IRQ_PROBE_OFFSET(%rbx), %rsi
+    leaq CONTROL_NOTIFY_ENTERED_OFFSET(%rbx), %rdx
+    call gflux_irq_enable_probe
     movq $CONTROL_WORKER_READY, %rdi
     movq $BRINGUP_GFLUX_ID, %rsi
     int $SIDECAR_REQUEST_VECTOR

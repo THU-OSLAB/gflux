@@ -1,6 +1,6 @@
 use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, write_volatile};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering, compiler_fence};
 
 use gflux_r0::abi::{NOTIFY_VECTOR, SyntheticUintrFrame};
 use gflux_r0::address_space::AddressSpaceTable;
@@ -68,6 +68,11 @@ struct UserControl {
     mpk_enabled: AtomicU64,
     notify_hold: AtomicU64,
     notify_entered: AtomicU64,
+    notify_state: AtomicU64,
+    irq_ready: AtomicU64,
+    irq_release: AtomicU64,
+    irq_result: AtomicU64,
+    handler_stack: AtomicU64,
 }
 
 impl UserControl {
@@ -78,18 +83,35 @@ impl UserControl {
             mpk_enabled: AtomicU64::new(0),
             notify_hold: AtomicU64::new(0),
             notify_entered: AtomicU64::new(0),
+            notify_state: AtomicU64::new(0),
+            irq_ready: AtomicU64::new(0),
+            irq_release: AtomicU64::new(0),
+            irq_result: AtomicU64::new(0),
+            handler_stack: AtomicU64::new(0),
         }
     }
 }
 
 const _: () = assert!(core::mem::offset_of!(UserControl, notify_hold) == 24);
 const _: () = assert!(core::mem::offset_of!(UserControl, notify_entered) == 32);
+const _: () = assert!(core::mem::offset_of!(UserControl, notify_state) == 40);
+const _: () = assert!(core::mem::offset_of!(UserControl, irq_ready) == 48);
+const _: () = assert!(core::mem::offset_of!(UserControl, irq_release) == 56);
+const _: () = assert!(core::mem::offset_of!(UserControl, irq_result) == 64);
+const _: () = assert!(core::mem::offset_of!(UserControl, handler_stack) == 72);
 
 static mut AP_STACKS: ApStacks = ApStacks([0; MAX_CPUS * AP_STACK_SIZE]);
 #[unsafe(link_section = ".user_bss")]
 static mut USER_STACKS: UserStacks = UserStacks([0; MAX_CPUS * USER_STACK_SIZE]);
 #[unsafe(link_section = ".user_bss")]
+static mut HANDLER_STACKS: UserStacks = UserStacks([0; MAX_CPUS * USER_STACK_SIZE]);
+#[unsafe(link_section = ".user_bss")]
 static USER_CONTROLS: [UserControl; MAX_CPUS] = [const { UserControl::new() }; MAX_CPUS];
+// Shared backing for the pinned test payload; current-CPU lookup is through
+// the pointer in GS-selected PerCpuState, not an ID-indexed hot path. A Linux
+// loader will bind the corresponding r3 per-CPU gflux_irq_state instead.
+#[unsafe(link_section = ".user_bss")]
+static USER_NOTIFICATIONS: [SoftUintr; MAX_CPUS] = [const { SoftUintr::new() }; MAX_CPUS];
 static ONLINE_MASK: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
@@ -316,7 +338,7 @@ struct PerCpuState {
     tlb_request_generation: AtomicU64,
     tlb_ack_generation: AtomicU64,
     mpk_app_ready: AtomicU64,
-    notify: SoftUintr,
+    notify: AtomicPtr<SoftUintr>,
     user_return: UserReturn,
     user_registration: UserRegistration,
     fault_return: FaultReturn,
@@ -336,7 +358,7 @@ impl PerCpuState {
             tlb_request_generation: AtomicU64::new(0),
             tlb_ack_generation: AtomicU64::new(0),
             mpk_app_ready: AtomicU64::new(0),
-            notify: SoftUintr::new(),
+            notify: AtomicPtr::new(core::ptr::null_mut()),
             user_return: UserReturn::new(),
             user_registration: UserRegistration::new(),
             fault_return: FaultReturn::new(),
@@ -351,6 +373,13 @@ impl PerCpuState {
 
     fn id(&self) -> usize {
         self.cpu_id.load(Ordering::Relaxed) as usize
+    }
+
+    fn notify(&self) -> &SoftUintr {
+        let pointer = self.notify.load(Ordering::Relaxed);
+        assert!(!pointer.is_null());
+        // Installed before this CPU is online, never changed during execution.
+        unsafe { &*pointer }
     }
 }
 
@@ -390,6 +419,11 @@ pub fn bring_up_aps() -> (u8, u8) {
     let area_count = super::percpu::init_in_place().expect("invalid per-CPU linker layout");
     for id in 0..MAX_CPUS {
         remote_state(id).cpu_id.store(id as u64, Ordering::Relaxed);
+        let notify = core::ptr::from_ref(&USER_NOTIFICATIONS[id]).cast_mut();
+        remote_state(id).notify.store(notify, Ordering::Relaxed);
+        USER_CONTROLS[id]
+            .notify_state
+            .store(notify as u64, Ordering::Relaxed);
     }
     super::percpu::init_percpu_reg(usize::from(bsp_id));
     super::user_gs::initialize();
@@ -468,13 +502,16 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
     let mpk_enabled = super::pkru::enable();
     super::load_idt();
     let local = local_state();
-    let _ = local.notify.enable();
+    let _ = local.notify().enable();
     USER_CONTROLS[usize::from(actual_id)]
         .cpu_id
         .store(u64::from(actual_id), Ordering::Release);
     USER_CONTROLS[usize::from(actual_id)]
         .mpk_enabled
         .store(u64::from(mpk_enabled), Ordering::Release);
+    USER_CONTROLS[usize::from(actual_id)]
+        .handler_stack
+        .store(unsafe { handler_stack_top(actual_id) }, Ordering::Release);
     ONLINE_MASK.fetch_or(1_u64 << actual_id, Ordering::Release);
     crate::println!(
         "[gflux-r0] cpu{} online (GS per-CPU, pinned ring3 idle)",
@@ -552,7 +589,7 @@ pub fn handle_handler_registration(frame: *mut InterruptFrame) {
         || frame.cs & 3 != 3
         || !user_text_address(notify_handler)
         || !user_text_address(fault_handler)
-        || handler_stack != unsafe { user_stack_top(id as u8) }
+        || handler_stack != unsafe { handler_stack_top(id as u8) }
         || !handler_stack.is_multiple_of(USER_STACK_ALIGNMENT)
     {
         crate::println!("[gflux-r0] rejected handler registration on cpu{}", id);
@@ -842,6 +879,25 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     lapic.eoi();
 }
 
+/// Synchronous check after r3 enables notifications and observes pending work.
+/// It uses the CPU's registered state, never a caller-supplied state pointer,
+/// and does not acknowledge the LAPIC because this is a software interrupt.
+pub fn handle_notify_poll(frame: *mut InterruptFrame) {
+    let local = local_state();
+    let frame = unsafe { &mut *frame };
+    assert_eq!(frame.cs & 3, 3);
+    assert!(local.user_registration.load().is_some());
+    // r0's protected slot is authoritative even if r3 tampers with shared bits.
+    if local.user_return.active.load(Ordering::Acquire) != RETURN_SLOT_FREE {
+        return;
+    }
+    let interrupted_pkru =
+        super::pkru::enter_r0_domain().expect("invalid PKRU at notification poll");
+    if !dispatch_pending(local, frame, interrupted_pkru) {
+        assert!(super::pkru::restore_domain(interrupted_pkru));
+    }
+}
+
 /// Called with guest interrupts masked and the kernel PKRU domain active.
 /// Returns true when the frame now enters a CPL3 notification handler.
 ///
@@ -855,14 +911,19 @@ fn dispatch_pending(
 ) -> bool {
     let id = local.id();
     assert!(id < MAX_CPUS);
-    while let Some(vector) = local.notify.try_claim() {
+    // r3 can write shared delivery flags, but cannot clear r0's protected
+    // return slot to force a nested entry over a live handler stack.
+    if local.user_return.active.load(Ordering::Acquire) != RETURN_SLOT_FREE {
+        return false;
+    }
+    while let Some(vector) = local.notify().try_claim() {
         if vector == TLB_SHOOTDOWN_SOFT_VECTOR {
             super::tlb::flush_current();
             let generation = local.tlb_request_generation.load(Ordering::Acquire);
             local
                 .tlb_ack_generation
                 .store(generation, Ordering::Release);
-            if !local.notify.complete(true) {
+            if !local.notify().complete(true) {
                 return false;
             }
             continue;
@@ -887,7 +948,7 @@ fn dispatch_pending(
             return true;
         } else {
             local.ipi_count.fetch_add(1, Ordering::Release);
-            if !local.notify.complete(true) {
+            if !local.notify().complete(true) {
                 return false;
             }
         }
@@ -902,7 +963,7 @@ fn send_soft_notification(lapic: &LocalApic, target: u8, vector: u8) -> bool {
     let Some(mask) = 1_u64.checked_shl(u32::from(vector)) else {
         return false;
     };
-    if target_index >= MAX_CPUS || !remote_state(target_index).notify.notify(mask) {
+    if target_index >= MAX_CPUS || !remote_state(target_index).notify().notify(mask) {
         return false;
     }
     lapic.send_ipi(target, NOTIFY_VECTOR);
@@ -984,7 +1045,7 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
     // Restore the protected interrupted frame before chaining another entry.
     // The new slot must save the original context and its PKRU, not the return
     // gate RIP/stack or the handler's permissive PKRU.
-    let pending = local.notify.complete(true);
+    let pending = local.notify().complete(true);
     let entered_handler = if pending {
         super::pkru::enter_r0_domain().expect("invalid PKRU at notification return");
         dispatch_pending(local, frame, interrupted_pkru)
@@ -1114,12 +1175,38 @@ pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
     wait_for_atomic(&remote.ipi_count, completed + 3);
     wait_for_atomic(&remote.tlb_ack_generation, generation);
     assert_eq!(control.notify_entered.load(Ordering::Acquire), entered + 3);
-    assert_eq!(remote.notify.pending(), 0);
-    assert_eq!(remote.notify.state(), gflux_r0::abi::NOTIFY_ENABLED);
+    assert_eq!(remote.notify().pending(), 0);
+    assert_eq!(remote.notify().state(), gflux_r0::abi::NOTIFY_ENABLED);
     crate::println!(
         "[gflux-r0] pending notification passed: target={} handlers=3 kicks=1 tlb_generation={}",
         target,
         generation
+    );
+}
+
+pub fn irq_enable_self_test(online: u8, bsp_id: u8) {
+    if online <= 1 {
+        return;
+    }
+    let lapic = LocalApic::current();
+    for id in 0..MAX_CPUS as u8 {
+        if id == bsp_id || online_mask() & (1_u64 << id) == 0 {
+            continue;
+        }
+        let control = &USER_CONTROLS[usize::from(id)];
+        let remote = remote_state(usize::from(id));
+        wait_for_atomic(&control.irq_ready, 1);
+        assert_eq!(remote.notify().state() & gflux_r0::abi::NOTIFY_ENABLED, 0);
+        let completed = remote.ipi_count.load(Ordering::Acquire);
+        assert!(!send_soft_notification(&lapic, id, BENCHMARK_SOFT_VECTOR));
+        control.irq_release.store(1, Ordering::Release);
+        wait_for_atomic(&control.irq_result, 1);
+        assert_eq!(control.irq_result.load(Ordering::Acquire), 1);
+        assert_eq!(remote.ipi_count.load(Ordering::Acquire), completed + 1);
+    }
+    crate::println!(
+        "[gflux-r0] software IRQ enable passed: aps={} kicks=0",
+        online - 1
     );
 }
 
@@ -1222,5 +1309,10 @@ unsafe fn stack_top(apic_id: u8) -> u64 {
 
 unsafe fn user_stack_top(apic_id: u8) -> u64 {
     let base = unsafe { core::ptr::addr_of_mut!(USER_STACKS.0) as *mut u8 as usize };
+    (base + (usize::from(apic_id) + 1) * USER_STACK_SIZE) as u64
+}
+
+unsafe fn handler_stack_top(apic_id: u8) -> u64 {
+    let base = unsafe { core::ptr::addr_of_mut!(HANDLER_STACKS.0) as *mut u8 as usize };
     (base + (usize::from(apic_id) + 1) * USER_STACK_SIZE) as u64
 }

@@ -15,6 +15,7 @@ pub const FAULT_SUCCESS_VECTOR: u8 = 0xf4;
 pub const REGISTER_HANDLERS_VECTOR: u8 = 0xf5;
 pub const MPK_APP_READY_VECTOR: u8 = 0xf6;
 pub const SIDECAR_REQUEST_VECTOR: u8 = 0xf7;
+pub const NOTIFY_POLL_VECTOR: u8 = 0xf8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

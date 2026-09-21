@@ -1,4 +1,5 @@
 obj-y += entry.o process.o match.o setup.o syscalls.o signal.o extable.o
+obj-y += gflux_irq.o
 
 obj-y += crypto/
 

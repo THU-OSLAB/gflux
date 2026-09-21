@@ -94,3 +94,34 @@ Releasing the handler must complete three user handler invocations in total
 (the duplicate pending bit coalesces), acknowledge the TLB generation, and
 leave pending empty. Thus a single LAPIC kick drives the whole chain; no later
 interrupt can hide a missing return-path pending check.
+
+## Linux IRQ flags and the enable gate
+
+`arch/gflux/include/asm/x86/irqflags.h` now implements Linux's save, disable,
+enable and restore operations using the shared notification state. SMP access
+adds Linux's GS-relative `this_cpu_off` to the per-CPU `gflux_irq_state` symbol;
+there is no CPU-ID array lookup. The object starts disabled and the future
+Linux loader must register its per-vCPU instance before enabling delivery.
+
+`gflux_irq_enable()` performs the SC enable/pending rendezvous and enters the
+DPL3 `int 0xf8` poll gate only if work is pending. r0 uses its own registered
+state pointer and protected return slot to decide delivery, sharing the normal
+pending dispatcher without sending a LAPIC EOI. Hardware SENDUIPI/UIRET and
+some assembly-level IRQ controls in the inherited Flux entry paths still need
+porting; replacing the Linux C IRQ flags alone does not remove every UINTR
+instruction from the final Linux object.
+
+The freestanding C guest probe is compiled against the same `asm/notify.h`
+helpers as Linux and linked into the r0 smoke payload. It nests two IRQ saves,
+waits for the BSP to post while disabled (which must send no IPI), restores the
+inner disabled state, and restores the outer enabled state. The latter must
+execute a complete CPL3 handler and return to the C call with pending empty.
+It then returns normally to the caller. Separate per-vCPU handler stacks keep
+synthetic frames from overwriting the interrupted C stack or its return
+address; r0 validates the registered handler stack against that allocation.
+
+The smoke payload's shared notification cache lines are backed in the mapped
+user data window and reached from r0 through GS-selected per-CPU pointers.
+Return frames and the active-handler authority remain supervisor-only. This
+bring-up mapping is not the final isolation of control pages between multiple
+Linux instances; the Linux loader and per-instance mappings are still pending.

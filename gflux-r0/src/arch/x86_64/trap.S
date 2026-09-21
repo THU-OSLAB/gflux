@@ -10,6 +10,7 @@
 .set REGISTER_HANDLERS_VECTOR, 0xf5
 .set MPK_APP_READY_VECTOR,     0xf6
 .set SIDECAR_REQUEST_VECTOR,   0xf7
+.set NOTIFY_POLL_VECTOR,       0xf8
 .set SPURIOUS_VECTOR,        0xff
 
 .global gflux_page_fault_entry
@@ -125,6 +126,7 @@ GFLUX_INTERRUPT_ENTRY gflux_fault_success_entry, FAULT_SUCCESS_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_register_handlers_entry, REGISTER_HANDLERS_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_mpk_app_ready_entry, MPK_APP_READY_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_sidecar_request_entry, SIDECAR_REQUEST_VECTOR
+GFLUX_INTERRUPT_ENTRY gflux_notify_poll_entry, NOTIFY_POLL_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_spurious_vector_entry, SPURIOUS_VECTOR
 
 .section .note.GNU-stack,"",@progbits

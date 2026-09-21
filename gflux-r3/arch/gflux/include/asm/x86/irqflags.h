@@ -6,30 +6,40 @@
 
 #ifndef __ASSEMBLY__
 
+#include <asm/notify.h>
+
+/*
+ * The symbol is defined with DEFINE_PER_CPU_SHARED_ALIGNED in gflux_irq.c.
+ * Use Linux's existing GS offset directly, without including percpu.h here:
+ * generic percpu/preemption headers themselves depend on irqflags.h.
+ * The boot path must initialize r3 GS before executing Linux code, as Flux
+ * already requires for current/task and its other per-CPU variables.
+ */
+static __always_inline struct gflux_notify_state *gflux_current_notify(void)
+{
+	struct gflux_notify_state *notify;
+
+	asm volatile("leaq gflux_irq_state(%%rip), %0\n\t"
+#ifdef CONFIG_SMP
+		     "addq %%gs:this_cpu_off(%%rip), %0"
+#endif
+		     : "=r"(notify) : : "memory", "cc");
+	return notify;
+}
 
 static __always_inline unsigned long native_save_flags(void)
 {
-	/*
-	 * The ZF, OF, AF, PF, SF flags are cleared and the CF flags to 
-	 * the value of the user interrupt flag.
-	 */
-	char flags;
-	asm volatile("testui\n\t"
-		     "setc %0\n\t"
-		     : "=r"(flags)
-		     :
-		     : "memory", "cc");
-	return (unsigned long)flags;
+	return gflux_irq_flags(gflux_current_notify());
 }
 
 static __always_inline void native_irq_enable(void)
 {
-	asm volatile("stui" : : : "memory");
+	gflux_irq_enable(gflux_current_notify());
 }
 
 static __always_inline void native_irq_disable(void)
 {
-	asm volatile("clui" : : : "memory");
+	gflux_notify_disable(gflux_current_notify());
 }
 
 static __always_inline unsigned long arch_local_save_flags(void)
@@ -61,12 +71,7 @@ static __always_inline int arch_irqs_disabled(void)
 
 static __always_inline unsigned long arch_local_irq_save(void)
 {
-	unsigned long flags;
-
-	flags = arch_local_save_flags();
-	arch_local_irq_disable();
-
-	return flags;
+	return gflux_irq_save(gflux_current_notify());
 }
 
 static __always_inline void arch_local_irq_restore(unsigned long flags)

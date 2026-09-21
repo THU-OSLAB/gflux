@@ -44,5 +44,36 @@ gflux_notify_pending(const struct gflux_notify_state *notify)
 	return __atomic_load_n(&notify->pending, __ATOMIC_ACQUIRE);
 }
 
-#endif /* _ASM_GFLUX_NOTIFY_H */
+/* Keep the Flux flags ABI: bit 0 is the software interrupt-enable state. */
+static inline unsigned long
+gflux_irq_flags(const struct gflux_notify_state *notify)
+{
+	return __atomic_load_n(&notify->state, __ATOMIC_ACQUIRE) &
+	       GFLUX_NOTIFY_ENABLED;
+}
 
+static inline void gflux_irq_enable(struct gflux_notify_state *notify)
+{
+	if (gflux_notify_enable(notify))
+		asm volatile("int %0" : : "i"(GFLUX_NOTIFY_POLL_VECTOR) :
+			     "memory", "cc");
+}
+
+static inline unsigned long gflux_irq_save(struct gflux_notify_state *notify)
+{
+	unsigned long flags = gflux_irq_flags(notify);
+
+	gflux_notify_disable(notify);
+	return flags;
+}
+
+static inline void gflux_irq_restore(struct gflux_notify_state *notify,
+				    unsigned long flags)
+{
+	if (flags & GFLUX_NOTIFY_ENABLED)
+		gflux_irq_enable(notify);
+	else
+		gflux_notify_disable(notify);
+}
+
+#endif /* _ASM_GFLUX_NOTIFY_H */
