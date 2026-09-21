@@ -23,6 +23,7 @@ if [[ -n ${GFLUX_HOST_CPUS:-} ]]; then
     grep -Fq 'gflux-env: pinned vcpu0' "$log_file"
 fi
 grep -Fq "[gflux-r0] smp ready: bsp=0 online=$cpus" "$log_file"
+grep -Fq '[gflux-r0] mpk ' "$log_file"
 if (( cpus > 1 )); then
     grep -Fq '[gflux-r0] cpu1 online (pinned ring3 idle)' "$log_file"
     grep -Fq "[gflux-r0] page-fault delegation passed: aps=$((cpus - 1)) faults_per_ap=1" "$log_file"

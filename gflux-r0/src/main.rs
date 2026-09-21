@@ -25,6 +25,7 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     }
 
     arch::x86_64::init_idt();
+    let mpk_enabled = arch::x86_64::enable_mpk();
     let posted_while_disabled = BOOT_NOTIFY.notify(1 << 5);
     let requested_on_enable = BOOT_NOTIFY.enable();
     let claimed = BOOT_NOTIFY.try_claim();
@@ -40,6 +41,14 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
         features.apic, features.x2apic, features.vmx, features.pku
     );
     println!("[gflux-r0] software-UINTR state machine ready");
+    println!(
+        "[gflux-r0] mpk {}",
+        if mpk_enabled {
+            "enabled"
+        } else {
+            "unavailable"
+        }
+    );
     let (online, bsp_id) = arch::x86_64::bring_up_aps();
     println!("[gflux-r0] smp ready: bsp={} online={}", bsp_id, online);
     arch::x86_64::page_fault_self_test(online, bsp_id);

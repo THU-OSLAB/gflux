@@ -3,6 +3,7 @@ use core::ptr::{copy_nonoverlapping, write_volatile};
 use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
 
 use gflux_r0::abi::NOTIFY_VECTOR;
+use gflux_r0::mpk::{GFLUX_DATA_PKEY, pte_with_key};
 use gflux_r0::notify::SoftUintr;
 use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table};
 
@@ -327,6 +328,7 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
 
     let kernel_stack = unsafe { stack_top(actual_id) };
     unsafe { super::gdt::init_cpu(usize::from(actual_id), kernel_stack) };
+    let _ = super::pkru::enable();
     super::load_idt();
     let _ = NOTIFY_STATES[usize::from(actual_id)].enable();
     USER_CONTROLS[usize::from(actual_id)]
@@ -489,7 +491,12 @@ fn shared_pt_alias(id: usize) -> u64 {
 }
 
 fn delegated_pte(id: usize) -> u64 {
-    (DELEGATED_DATA_FRAME_BASE + (id * PAGE_SIZE) as u64) | DELEGATED_PAGE_FLAGS
+    let entry = (DELEGATED_DATA_FRAME_BASE + (id * PAGE_SIZE) as u64) | DELEGATED_PAGE_FLAGS;
+    if super::pkru::supported() {
+        pte_with_key(entry, GFLUX_DATA_PKEY)
+    } else {
+        entry
+    }
 }
 
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {

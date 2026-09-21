@@ -11,6 +11,7 @@ global_asm!(include_str!("user.S"), options(att_syntax));
 
 mod gdt;
 mod lapic;
+mod pkru;
 mod smp;
 
 const IDT_ENTRIES: usize = 256;
@@ -134,6 +135,10 @@ pub fn cpu_features() -> CpuFeatures {
 
 pub fn bring_up_aps() -> (u8, u8) {
     smp::bring_up_aps()
+}
+
+pub fn enable_mpk() -> bool {
+    pkru::enable()
 }
 
 pub fn ipi_self_test(online: u8, bsp_id: u8) {
