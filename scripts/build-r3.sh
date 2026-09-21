@@ -18,8 +18,8 @@ if [[ ! -f "$output_dir/.config" ]]; then
 fi
 "${kernel_make[@]}" -j"$jobs"
 
-# This is the Linux architecture port's relocatable object, not a bootable
-# image. Remaining host/UINTR dependencies must be replaced before r0 loading.
+# Validate the Linux architecture artifact in either library or guest-image
+# configuration. The separate image script extracts/validates the boot ELF.
 test -s "$output_dir/gflux.o"
 send_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/x86/uintr.o")
 if grep -E '[[:space:]]senduipi([[:space:]]|$)' <<<"$send_instructions" >/dev/null; then
@@ -41,4 +41,4 @@ if ! grep -E '[[:space:]]gflux_handle_exception$' <<<"$gflux_symbols" >/dev/null
     echo "gflux-r3 is missing its direct exception entry" >&2
     exit 1
 fi
-echo "Built gflux-r3 Linux object: $output_dir/gflux.o (guest boot not yet wired)"
+echo "Built gflux-r3 Linux object: $output_dir/gflux.o"

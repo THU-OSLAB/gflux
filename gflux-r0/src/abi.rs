@@ -18,9 +18,54 @@ pub const MPK_APP_READY_VECTOR: u8 = 0xf6;
 pub const SIDECAR_REQUEST_VECTOR: u8 = 0xf7;
 pub const NOTIFY_POLL_VECTOR: u8 = 0xf8;
 pub const NOTIFY_SEND_VECTOR: u8 = 0xf9;
+pub const SERVICE_VECTOR: u8 = 0xfa;
+pub const SERVICE_PRINT: u64 = 1;
+pub const SERVICE_ABORT: u64 = 2;
+pub const SERVICE_UNSUPPORTED_HOST: u64 = 3;
+pub const SERVICE_TIMER: u64 = 4;
+pub const SERVICE_MAP_KERNEL: u64 = 5;
+pub const SERVICE_UNMAP_KERNEL: u64 = 6;
 pub const GATE_SUCCESS: i64 = 0;
 pub const GATE_PERMISSION_DENIED: i64 = -1;
 pub const GATE_INVALID_ARGUMENT: i64 = -22;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LinuxBootInfo {
+    pub magic: u32,
+    pub version: u16,
+    pub size: u16,
+    pub cpu_id: u32,
+    pub cpu_count: u32,
+    pub memory_start: u64,
+    pub memory_size: u64,
+    pub tsc_hz: u64,
+}
+
+const _: () = assert!(size_of::<LinuxBootInfo>() == 40);
+const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, memory_start) == 16);
+const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, tsc_hz) == 32);
+
+impl LinuxBootInfo {
+    pub const fn new() -> Self {
+        Self {
+            magic: GFLUX_ABI_MAGIC,
+            version: 1,
+            size: size_of::<Self>() as u16,
+            cpu_id: 0,
+            cpu_count: 1,
+            memory_start: 128 * 1024 * 1024,
+            memory_size: 64 * 1024 * 1024,
+            tsc_hz: 0,
+        }
+    }
+}
+
+impl Default for LinuxBootInfo {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -40,6 +40,7 @@ $(R3_EXCEPTION_TEST): gflux-r3/tests/exception_policy.c gflux-r3/arch/gflux/incl
 
 $(R3_ABI_TEST): gflux-r3/tests/notify_abi.c \
 		gflux-r3/arch/gflux/include/asm/notify.h \
+		gflux-r3/arch/gflux/include/uapi/asm/gflux_boot.h \
 		gflux-r3/arch/gflux/include/uapi/gflux_abi.h
 	mkdir -p target
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -pthread \

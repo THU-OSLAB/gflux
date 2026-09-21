@@ -18,6 +18,9 @@
 #include <asm/host_ops.h>
 #include <asm/current.h>
 #include <asm/processor.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest.h>
+#endif
 
 struct pglist_data *node_data[MAX_NUMNODES] __read_mostly;
 EXPORT_SYMBOL(node_data);
@@ -211,6 +214,9 @@ void __init setup_per_cpu_areas(void)
 		if (!cpu) {
 			per_cpu(tls_pcpu.host_tid, cpu) = gflux_ops_gettid_raw();
 			wrgsbase(per_cpu_offset(cpu));
+#ifdef CONFIG_GFLUX_EXECUTABLE
+			gflux_guest_rebind_notify();
+#endif
 		}
 	}
 }

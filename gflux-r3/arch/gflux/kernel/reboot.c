@@ -7,6 +7,9 @@
 #include <asm/current.h>
 #include <asm/smp.h>
 #include <asm/host_dev.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest.h>
+#endif
 
 atomic_t shutdown_cpu = ATOMIC_INIT(-1);
 static bool shutdown_cpu_done[NR_CPUS] = { false };
@@ -18,9 +21,13 @@ extern void fnet_shutdown(void);
 
 static __always_inline __noreturn void gflux_thread_longjmp_exit(int cpu)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	gflux_guest_stop(0);
+#else
 	gflux_host_call_restore_fsbase(gflux_host_fsbase());
 	gflux_ops->thread_longjmp(cpu);
 	unreachable();
+#endif
 }
 
 static void gflux_restore_host_mm(int cpu)
@@ -94,7 +101,9 @@ void machine_halt(void)
 		while (!READ_ONCE(shutdown_cpu_host_mm_done[i]))
 			cpu_relax();
 
+#ifndef CONFIG_GFLUX_EXECUTABLE
 	gflux_host_dev_exit();
+#endif
 
 	gflux_thread_longjmp_exit(cpu);
 }

@@ -9,6 +9,8 @@
 #include <asm/x86/processor-flags.h>
 #include <uapi/asm/mpk.h>
 #include <uapi/asm/unistd_64.h>
+#include <uapi/asm/gflux_boot.h>
+#include <uapi/gflux_abi.h>
 
 #ifdef CONFIG_GFLUX_MPK
 
@@ -690,6 +692,14 @@ SYM_FUNC_END(gflux_syscall_rewrite_fast)
  */
 .pushsection .text, "ax"
 SYM_FUNC_START(host_syscall)
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* r0 reports unsupported host operations explicitly; never execute the
+	 * host ABI's SYSCALL instruction inside the guest library kernel.
+	 */
+	movq $GFLUX_SERVICE_UNSUPPORTED_HOST, %rax
+	int $GFLUX_SERVICE_VECTOR
+	ret
+#else
 	movq %rdi, %rax
 	movq %rsi, %rdi
 	movq %rdx, %rsi
@@ -699,6 +709,7 @@ SYM_FUNC_START(host_syscall)
 	movq 0x8(%rsp), %r9
 	syscall
 	ret
+#endif
 SYM_FUNC_END(host_syscall)
 .popsection
 
@@ -824,7 +835,12 @@ SYM_CODE_START(__ret_from_uintr)
 	movq %rdi, %rsp
 	POP_ALL
 	add $0x10, %rsp /* skip orig_ax and uirrv */
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	int $GFLUX_NOTIFY_RETURN_VECTOR
+	ud2
+#else
 	uiret
+#endif
 SYM_CODE_END(__ret_from_uintr)
 .popsection
 

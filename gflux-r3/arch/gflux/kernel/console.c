@@ -37,6 +37,9 @@
 #include <asm/console.h>
 #include <asm/syscalls.h>
 #include <asm/unistd.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest.h>
+#endif
 
 #define GFLUX_RUNC_STATE_ROOT "/run/gflux-runc"
 #define GFLUX_RUNC_SESSION_DIR "sessions"
@@ -265,6 +268,7 @@ static ssize_t gflux_cons_file_write(struct file *file, const char __user *buf,
 	return host_syscall(__NR_write, file_ctx->host_fd, buf, len);
 }
 
+#ifndef CONFIG_GFLUX_EXECUTABLE
 static void gflux_cons_write_host(long host_fd, const char *buf, size_t len)
 {
 	size_t off = 0;
@@ -318,6 +322,7 @@ static void gflux_cons_write_host_crlf(long host_fd, const char *buf,
 	if (len)
 		*last_was_cr = buf[len - 1] == '\r';
 }
+#endif
 
 static struct gflux_cons_tty_session *
 gflux_cons_tty_session_from_port(struct tty_port *port)
@@ -1136,6 +1141,9 @@ int gflux_cons_install_boot_stdio(void)
 	int ret;
 	int fd;
 
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	return gflux_guest_install_stdio();
+#endif
 	if (gflux_cons_tty_driver && gflux_cons_tty_host_fd_is_tty(0)) {
 		ret = gflux_cons_tty_session_prepare_boot();
 		if (ret < 0)
@@ -1184,6 +1192,9 @@ int gflux_cons_install_session(u32 session_id)
  */
 static void gflux_cons0_write(struct console *con, const char *str, unsigned len)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	gflux_ops_print(str, len);
+#else
 	static int needs_crlf = -1;
 	static bool last_was_cr;
 
@@ -1196,6 +1207,7 @@ static void gflux_cons0_write(struct console *con, const char *str, unsigned len
 					  &last_was_cr);
 	else
 		gflux_cons_write_host(gflux_cons_boot_fds[1], str, len);
+#endif
 }
 
 static struct console gflux_cons0 = {

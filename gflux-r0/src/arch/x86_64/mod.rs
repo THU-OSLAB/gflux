@@ -20,6 +20,7 @@ global_asm!(
 );
 
 mod gdt;
+mod guest_cpu;
 mod image;
 mod lapic;
 mod msr;
@@ -107,6 +108,7 @@ unsafe extern "C" {
     fn gflux_sidecar_request_entry();
     fn gflux_notify_poll_entry();
     fn gflux_notify_send_entry();
+    fn gflux_service_entry();
     fn gflux_spurious_vector_entry();
 }
 
@@ -135,6 +137,8 @@ pub fn init_idt() {
             IdtEntry::user_interrupt(gflux_notify_poll_entry as *const () as usize);
         IDT[usize::from(NOTIFY_SEND_VECTOR)] =
             IdtEntry::user_interrupt(gflux_notify_send_entry as *const () as usize);
+        IDT[usize::from(gflux_r0::abi::SERVICE_VECTOR)] =
+            IdtEntry::user_interrupt(gflux_service_entry as *const () as usize);
         IDT[usize::from(SPURIOUS_VECTOR)] =
             IdtEntry::interrupt(gflux_spurious_vector_entry as *const () as usize);
     }
@@ -236,6 +240,11 @@ pub fn load_linux_image(multiboot_info: u32) -> Option<u64> {
     unsafe { image::load_multiboot_module(multiboot_info) }
 }
 
+pub fn start_linux(entry: u64, worker_mask: u64) {
+    let info = unsafe { image::prepare_runtime() };
+    smp::start_linux(entry, info, worker_mask);
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
     match vector as u8 {
@@ -267,6 +276,9 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
         }
         NOTIFY_SEND_VECTOR => {
             smp::handle_notify_send(_frame.cast::<smp::InterruptFrame>().cast_mut())
+        }
+        gflux_r0::abi::SERVICE_VECTOR => {
+            smp::handle_service(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         SPURIOUS_VECTOR => {}
         _ => halt(),

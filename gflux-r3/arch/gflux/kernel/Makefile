@@ -18,6 +18,7 @@ obj-y = setup.o \
 	vdso/
 
 obj-$(CONFIG_GFLUX_RUNC) += execd.o
+obj-$(CONFIG_GFLUX_EXECUTABLE) += guest.o guest_entry.o
 
 obj-$(CONFIG_MODULES) += module.o
 

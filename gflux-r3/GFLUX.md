@@ -27,24 +27,26 @@ from `linux66_compat_defconfig` (or migrate custom configuration symbols) before
 building; Kconfig cannot infer renamed option values.
 
 `make build-r3-image` additionally links a fixed-address ELF from this same
-Linux tree. r0 can validate and load it from a GRUB module; see the project's
-`docs/linux-image.md`. Runtime boot arguments and the handoff are still pending.
+Linux tree. r0 validates, loads and enters it on one leased worker with guest
+boot metadata, stack, GS and runtime operations; see `docs/linux-image.md`.
+Real timer IRQs run Linux initialization through the initramfs ELF `/init` exec
+attempt. Application alias/reservation operations currently fail with `-ENOSYS`.
 
 The legacy `defconfig` was saved with NOMMU and is not the tested port
 configuration. In this source version it normalizes to MMU without THP and
 fails the shmem `HPAGE_PMD_SIZE` build assertion. The Linux 6.6 compatibility
 configuration includes SMP, MMU, THP, and the intended compatibility features.
 
-Successful object compilation does not mean the guest can boot Linux yet.
+Successful object compilation does not prove full Linux/application boot.
 The remaining inherited dependencies are visible in the actual copied code:
 
 | Path in `arch/gflux` | Inherited mechanism | Required guest mechanism |
 | --- | --- | --- |
 | `kernel/x86/entry.S` | notification UIRET return/continuation machinery | r0 entry/return ABI; host signal trampolines and the host rt_sigreturn branch are removed |
 | `mm/mmu.c`, `include/asm/mmu_context.h` | software PTE projection through `gflux_host_dev_*`; empty `switch_mm` | r0-owned roots/handles, validated shared page tables, CR3 switching and shootdown acknowledgements |
-| `kernel/setup.c`, `kernel/x86/percpu.c`, `mm/numa.c` | host thread identity and host-allocated execution memory | boot metadata, dense pinned vCPU identity and r3 GS installation |
+| `kernel/setup.c`, `kernel/x86/percpu.c`, `mm/numa.c` | library mode uses host identity/memory | guest boot metadata, leased memory and GS installation work for one Linux CPU; secondary Linux CPU startup remains |
 | `kernel/fault.c`, `kernel/x86/signal.c` | direct Linux MM/exception handling and application signal semantics | connect the exported direct-exception entry to the r0 loader and validated register-return ABI; the old host signal receiver is removed |
-| `kernel/time.c`, `kernel/x86/timer-uintr.c` | host timer callbacks and UINTR delivery | pinned sidecar timer requests and software notifications |
+| `kernel/time.c`, `kernel/x86/timer-uintr.c` | runtime timer callbacks | executable mode uses r0 sidecar deadlines/claims and software notifications; timer IRQ acknowledgement is verified |
 
 In particular, directly reusing Flux's current software PTE encoding as an
 x86 hardware root would be incorrect. The MM adaptation must be reviewed
@@ -53,9 +55,10 @@ against the actual page-table representation before wiring CR3 activation.
 The software IRQ-flags implementation defines `gflux_irq_state` as a normal
 Linux per-CPU object and accesses it with the r3 GS offset. Its shared-state
 helpers are exercised in a real CPL3 C probe under r0, including synchronous
-pending delivery on re-enable and nested save/restore. Linux boot must still
-install GS and register those per-CPU objects with r0; the C probe exercises
-the helpers, not a booted Linux scheduler.
+pending delivery on re-enable and nested save/restore. Guest Linux now installs
+GS and re-registers its notification state after per-CPU relocation. The
+bootstrap test additionally observes an actual Linux timer IRQ acknowledgement;
+application return, Linux SMP and sleeping fault handoff are still unverified.
 
 See `docs/direct-exceptions.md` in the project root for the direct exception
 contract, removed host-signal machinery and remaining entry/MM integration.

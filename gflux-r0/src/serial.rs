@@ -75,6 +75,22 @@ pub fn write(args: fmt::Arguments<'_>) {
     LOCKED.store(false, Ordering::Release);
 }
 
+pub fn write_bytes(bytes: &[u8]) {
+    while LOCKED
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    for &byte in bytes {
+        if byte == b'\n' {
+            Serial.write_byte(b'\r');
+        }
+        Serial.write_byte(byte);
+    }
+    LOCKED.store(false, Ordering::Release);
+}
+
 #[macro_export]
 macro_rules! print {
     ($($arg:tt)*) => ($crate::serial::write(format_args!($($arg)*)));

@@ -10,6 +10,7 @@ use gflux_r0::mailbox::CONTROL_WORKER_READY;
 use gflux_r0::mpk::{GFLUX_APP_PKRU, GFLUX_DATA_PKEY, GFLUX_KERNEL_PKRU, pte_with_key};
 use gflux_r0::notify::SoftUintr;
 use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
+use gflux_r0::timer::DeadlineTimer;
 
 use super::MAX_CPUS;
 use super::lapic::LocalApic;
@@ -352,6 +353,11 @@ impl UserReturn {
 #[repr(C, align(64))]
 struct PerCpuState {
     cpu_id: AtomicU64,
+    linux_entry: AtomicU64,
+    linux_info: AtomicU64,
+    linux_active: AtomicU64,
+    timer: DeadlineTimer,
+    linux_timer_claims: AtomicU64,
     // Immutable after initial lease binding. Index is the destination's
     // instance-local logical CPU; entries are r0-owned pinned vCPU identities.
     notify_targets: [AtomicU8; MAX_CPUS],
@@ -375,6 +381,11 @@ impl PerCpuState {
     const fn new() -> Self {
         Self {
             cpu_id: AtomicU64::new(0),
+            linux_entry: AtomicU64::new(0),
+            linux_info: AtomicU64::new(0),
+            linux_active: AtomicU64::new(0),
+            timer: DeadlineTimer::new(),
+            linux_timer_claims: AtomicU64::new(0),
             notify_targets: [const { AtomicU8::new(UNASSIGNED_VCPU) }; MAX_CPUS],
             ipi_count: AtomicU64::new(0),
             tlb_request_generation: AtomicU64::new(0),
@@ -624,10 +635,46 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
 pub fn handle_handler_registration(frame: *mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
-    let frame = unsafe { &*frame };
+    let frame = unsafe { &mut *frame };
     let notify_handler = frame.rdi;
     let fault_handler = frame.rsi;
     let handler_stack = frame.rdx;
+
+    if local.linux_active.load(Ordering::Acquire) != 0 {
+        let Ok(original_pkru) = super::pkru::enter_r0_domain() else {
+            frame.rax = GATE_PERMISSION_DENIED as u64;
+            return;
+        };
+        if original_pkru != GFLUX_KERNEL_PKRU {
+            frame.rax = GATE_PERMISSION_DENIED as u64;
+            assert!(super::pkru::restore_domain(original_pkru));
+            return;
+        }
+        let stack_start = handler_stack.checked_sub(USER_STACK_SIZE as u64);
+        let valid = frame.cs & 3 == 3
+            && super::image::user_range(notify_handler, 1, false, true)
+            && fault_handler == 0
+            && handler_stack.is_multiple_of(USER_STACK_ALIGNMENT)
+            && stack_start.is_some_and(|start| {
+                super::image::user_range(start, USER_STACK_SIZE as u64, true, false)
+            })
+            && frame.rcx.is_multiple_of(align_of::<SoftUintr>() as u64)
+            && super::image::user_range(frame.rcx, size_of::<SoftUintr>() as u64, true, false);
+        if !valid {
+            frame.rax = GATE_INVALID_ARGUMENT as u64;
+            assert!(super::pkru::restore_domain(original_pkru));
+            return;
+        }
+        local
+            .notify
+            .store(frame.rcx as *mut SoftUintr, Ordering::Release);
+        local
+            .user_registration
+            .publish(notify_handler, fault_handler, handler_stack);
+        frame.rax = 0;
+        assert!(super::pkru::restore_domain(original_pkru));
+        return;
+    }
 
     if id >= MAX_CPUS
         || frame.cs & 3 != 3
@@ -914,6 +961,33 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     let frame = unsafe { &mut *frame };
     let interrupted_pkru =
         super::pkru::enter_r0_domain().expect("invalid PKRU at notification entry");
+    let entry = local.linux_entry.swap(0, Ordering::AcqRel);
+    if entry != 0 {
+        assert_eq!(frame.cs & 3, 3);
+        assert_eq!(
+            local.user_return.active.load(Ordering::Acquire),
+            RETURN_SLOT_FREE
+        );
+        super::guest_cpu::enable();
+        local.notify().disable();
+        local
+            .user_registration
+            .state
+            .store(REGISTRATION_EMPTY, Ordering::Release);
+        local.linux_active.store(1, Ordering::Release);
+        frame.rip = entry;
+        frame.rsp = unsafe { user_stack_top(local.id() as u8) };
+        frame.rdi = local.linux_info.load(Ordering::Acquire);
+        frame.rax = 0;
+        frame.rflags = 0x202;
+        crate::println!(
+            "[gflux-r0] Linux worker handoff: vcpu={} entry={:#x}",
+            local.id(),
+            entry
+        );
+        lapic.eoi();
+        return;
+    }
     let entered_handler = dispatch_pending(local, frame, interrupted_pkru);
     if !entered_handler {
         assert!(super::pkru::restore_domain(interrupted_pkru));
@@ -921,6 +995,120 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     // A return-gate continuation has no hardware interrupt to acknowledge.
     // Only the actual LAPIC entry issues EOI, once, after draining r0 work.
     lapic.eoi();
+}
+
+pub fn start_linux(entry: u64, info: u64, worker_mask: u64) {
+    assert!(worker_mask != 0 && super::image::user_range(entry, 1, false, true));
+    let worker = worker_mask.trailing_zeros() as u8;
+    let remote = remote_state(usize::from(worker));
+    remote.linux_info.store(info, Ordering::Relaxed);
+    remote.linux_entry.store(entry, Ordering::Release);
+    LocalApic::current().send_ipi(worker, NOTIFY_VECTOR);
+}
+
+pub fn handle_service(frame: *mut InterruptFrame) {
+    use gflux_r0::abi::{
+        SERVICE_ABORT, SERVICE_MAP_KERNEL, SERVICE_PRINT, SERVICE_TIMER, SERVICE_UNMAP_KERNEL,
+        SERVICE_UNSUPPORTED_HOST,
+    };
+    let local = local_state();
+    let frame = unsafe { &mut *frame };
+    if frame.cs & 3 != 3 || local.linux_active.load(Ordering::Acquire) == 0 {
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        return;
+    }
+    let original_pkru = super::pkru::enter_r0_domain().expect("invalid guest service PKRU");
+    if original_pkru != GFLUX_KERNEL_PKRU {
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        assert!(super::pkru::restore_domain(original_pkru));
+        return;
+    }
+    match frame.rax {
+        SERVICE_PRINT => {
+            if frame.rsi == 0 {
+                frame.rax = 0;
+            } else if frame.rsi <= 4096
+                && super::image::user_range(frame.rdi, frame.rsi, false, false)
+            {
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(frame.rdi as *const u8, frame.rsi as usize)
+                };
+                crate::serial::write_bytes(bytes);
+                frame.rax = frame.rsi;
+            } else {
+                frame.rax = (-14_i64) as u64;
+            }
+        }
+        SERVICE_ABORT => {
+            // Stop sidecar retries before parking this pinned worker. Its lease
+            // and mappings remain reserved until instance teardown is implemented.
+            local.linux_active.store(0, Ordering::Release);
+            local.timer.arm(super::guest_cpu::tsc(), 0);
+            crate::println!(
+                "[gflux-r0] Linux worker stopped: vcpu={} code={}",
+                local.id(),
+                frame.rdi
+            );
+            super::halt();
+        }
+        SERVICE_UNSUPPORTED_HOST => {
+            crate::println!(
+                "[gflux-r0] unsupported Linux host operation: nr={} arg1={:#x} arg2={:#x}",
+                frame.rdi,
+                frame.rsi,
+                frame.rdx
+            );
+            frame.rax = (-38_i64) as u64;
+        }
+        SERVICE_TIMER => {
+            if frame.rdi == u64::MAX {
+                let claimed = local.timer.claim();
+                frame.rax = u64::from(claimed);
+                if claimed && local.linux_timer_claims.fetch_add(1, Ordering::Relaxed) == 0 {
+                    crate::println!(
+                        "[gflux-r0] Linux timer delivery acknowledged: vcpu={}",
+                        local.id()
+                    );
+                }
+            } else {
+                let ticks = (u128::from(frame.rdi) * u128::from(super::image::runtime_tsc_hz()))
+                    .div_ceil(1_000_000_000);
+                let armed = u64::try_from(ticks)
+                    .is_ok_and(|delta| local.timer.arm(super::guest_cpu::tsc(), delta));
+                frame.rax = if armed {
+                    0
+                } else {
+                    GATE_INVALID_ARGUMENT as u64
+                };
+            }
+        }
+        SERVICE_MAP_KERNEL => {
+            frame.rax =
+                super::image::map_kernel_pages(frame.rdi, frame.rsi, frame.rdx, frame.rcx) as u64;
+        }
+        SERVICE_UNMAP_KERNEL => {
+            frame.rax = super::image::unmap_kernel_pages(frame.rdi, frame.rsi) as u64;
+        }
+        _ => frame.rax = GATE_INVALID_ARGUMENT as u64,
+    }
+    assert!(super::pkru::restore_domain(original_pkru));
+}
+
+pub fn poll_linux_timers(now: u64) {
+    let retry_ticks = super::image::runtime_tsc_hz() / 1000;
+    for id in 0..MAX_CPUS {
+        if online_mask() & (1_u64 << id) == 0 {
+            continue;
+        }
+        let remote = remote_state(id);
+        if remote.linux_active.load(Ordering::Acquire) != 0 && remote.timer.poll(now, retry_ticks) {
+            let _ = send_soft_notification(
+                &LocalApic::current(),
+                id as u8,
+                GFLUX_TIMER_SOFT_VECTOR as u8,
+            );
+        }
+    }
 }
 
 /// r0 control traffic is independent of r3's software IRQ-enable state.

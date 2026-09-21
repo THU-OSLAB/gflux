@@ -3,6 +3,9 @@
 #include <linux/mm.h>
 #include <linux/cpu.h>
 #include <asm/numa.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest.h>
+#endif
 
 DEFINE_PER_CPU_SHARED_ALIGNED(struct completion, cpu_running);
 DECLARE_EARLY_PER_CPU(bool, boot_flag);
@@ -60,6 +63,9 @@ void start_secondary(int cpu)
 
 	/* Set up %gs. */
 	wrgsbase(per_cpu_offset(cpu));
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	gflux_guest_rebind_notify();
+#endif
 
 	/* Cached physical CPU number. */
 	this_cpu_write(tls_pcpu.host_tid, (int)gflux_ops_gettid_raw());

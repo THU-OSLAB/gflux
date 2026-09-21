@@ -45,8 +45,12 @@
   fault bridge;
 - host signal receive, deferred-fault injection and its assembly trampolines
   are removed; typed direct Linux MM/exception handling is implemented but
-  still needs the r0 loader, task-stack entry and final register-return ABI;
-- boot one CPU, then SMP, fork/exec, signals, timer, and sidecar integration;
+  still needs task-stack exception entry and final register-return ABI;
+- the actual Linux ELF now boots on one leased CPU through initcalls and an
+  initramfs `/init` exec attempt, with real sidecar timer IRQs and kernel return;
+  application alias/reservation calls still fail with `-ENOSYS`;
+- finish application MM/exec and return, then Linux SMP, fork, signals and
+  per-instance isolation/teardown (r0 SMP alone does not prove these);
 - retain compile-time legacy Flux backend only where it helps differential tests.
 
 ## M4: security and portability

@@ -18,6 +18,7 @@ const PIC_MASK_ALL_IRQS: u8 = 0xff;
 static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
 static CORE_ALLOCATOR: CoreAllocator<MAX_CPUS> = CoreAllocator::new();
 static CONTROL_MAILBOX: ControlMailbox<MAX_CPUS> = ControlMailbox::new();
+static LINUX_TIMER_POLL_TICKS: AtomicU64 = AtomicU64::new(0);
 
 const BRINGUP_GFLUX_ID: u32 = 1;
 
@@ -128,7 +129,26 @@ pub fn verify_worker_mailbox(worker_mask: u64) -> u64 {
 /// The BSP is the permanently pinned sidecar. It owns timer and future core
 /// allocation work and never participates in a scheduler run queue.
 pub fn run() -> ! {
+    let poll_ticks = LINUX_TIMER_POLL_TICKS.load(Ordering::Acquire);
+    if poll_ticks != 0 {
+        // Like Flux iokd, the dedicated sidecar owns a bounded polling loop.
+        // Nominal 10 us polling and 1 ms pending retries match its timer path.
+        let mut next = rdtsc();
+        unsafe { asm!("sti", options(nomem, nostack)) };
+        loop {
+            let now = rdtsc();
+            if now >= next {
+                super::smp::poll_linux_timers(now);
+                next = now.saturating_add(poll_ticks);
+            }
+            core::hint::spin_loop();
+        }
+    }
     loop {
         unsafe { asm!("sti; hlt", options(nomem, nostack)) };
     }
+}
+
+pub fn enable_linux_timers(tsc_hz: u64) {
+    LINUX_TIMER_POLL_TICKS.store((tsc_hz / 100_000).max(1), Ordering::Release);
 }

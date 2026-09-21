@@ -185,11 +185,13 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 	for (i = 0; i < host->max_cpus; i++)
 		early_debug_buf[i] = (char *)gflux_ops->mem_alloc(4096);
 
+#ifndef CONFIG_GFLUX_EXECUTABLE
 	gflux_host_dev_init();
 
 #ifdef CONFIG_GFLUX_MPK
 	if (gflux_host_dev_enable_mpk())
 		panic("failed to enable host MPK policy");
+#endif
 #endif
 
 	/* init command line */
@@ -218,8 +220,10 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 #endif
 
 	/* copy uipi info after all init done */
+#ifndef CONFIG_GFLUX_EXECUTABLE
 	memcpy(&gflux_uipi, host->uipi,
 	       sizeof(struct gflux_uipi_pcpu) * gflux_nr_cpus);
+#endif
 
 	start_kernel();
 }
@@ -278,6 +282,8 @@ int gflux_is_kernel_memory(const void *ptr)
 	return addr >= memory_start && addr < memory_end;
 }
 
+#ifndef CONFIG_GFLUX_EXECUTABLE
+/* The library launcher supplies host->main; guest images use a real ELF init. */
 static int gflux_run_init(struct linux_binprm *bprm);
 
 static struct linux_binfmt gflux_run_init_binfmt = {
@@ -478,3 +484,4 @@ static int __init fs_setup(void)
 	return 0;
 }
 late_initcall(fs_setup);
+#endif /* !CONFIG_GFLUX_EXECUTABLE */

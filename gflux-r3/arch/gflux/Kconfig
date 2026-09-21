@@ -58,11 +58,12 @@ menu "gFlux configuration"
 config GFLUX_EXECUTABLE
 	bool "Link a fixed-address guest ELF image"
 	default n
+	select BUILDTIME_TABLE_SORT
 	help
 	  Produce an ELF executable from this Linux architecture for the r0
-	  loader instead of a relocatable library. The entry ABI is still
-	  gflux_start_kernel(host_info, cmdline); the guest boot adapter must
-	  provide its runtime operations, stack and initial per-CPU GS state.
+	  loader instead of a relocatable library. gflux_guest_entry receives
+	  a versioned gflux_boot_info and establishes stack and per-CPU GS state
+	  before calling the existing Linux entry with guest-backed operations.
 	  This option changes image layout, not Linux subsystem selection.
 
 config GFLUX_STATIC_HUGETLB_SHARE
@@ -391,6 +392,7 @@ config HZ
 
 config GFLUX_RUNC
 	bool "Build gFlux OCI/runc userspace support"
+	depends on !GFLUX_EXECUTABLE
 	default y
 	help
 	  Build the gFlux userspace OCI/runc integration, including the

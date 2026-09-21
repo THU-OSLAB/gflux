@@ -13,6 +13,9 @@
 #include <asm/smp.h>
 #include <asm/tlbflush.h>
 #include <asm/xol.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest.h>
+#endif
 
 pgd_t swapper_pg_dir[PTRS_PER_PGD];
 
@@ -244,6 +247,9 @@ static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 			return -EINVAL;
 		if (!src)
 			return -EFAULT;
+#ifdef CONFIG_GFLUX_EXECUTABLE
+		return gflux_guest_map_pages(va, src, nr, prot);
+#endif
 		/*
 		 * The kmod owns reservation plus installation under its alias
 		 * lock. Do not precede it with an independent per-page mmap.
@@ -535,10 +541,19 @@ int gflux_ensure_kernel_vmalloc_alias(unsigned long addr, bool write)
 	return __gflux_mmap_pages_for_ptes(&init_mm, addr, 1, pte, ptep);
 }
 
+static int gflux_unmap_kernel_pages(unsigned long address, unsigned long pages)
+{
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	return gflux_guest_unmap_pages(address, pages);
+#else
+	return gflux_host_dev_unalias_kernel_pages(address, pages);
+#endif
+}
+
 void munmap_page_for_pte(unsigned long addr, pte_t *ptep)
 {
 	if (addr >= VMALLOC_START && addr < VMALLOC_END)
-		BUG_ON(gflux_host_dev_unalias_kernel_pages(addr & PAGE_MASK, 1));
+		BUG_ON(gflux_unmap_kernel_pages(addr & PAGE_MASK, 1));
 }
 
 /*
@@ -567,7 +582,7 @@ void gflux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end)
 			}
 		}
 		if (last)
-			BUG_ON(gflux_host_dev_unalias_kernel_pages(first,
+			BUG_ON(gflux_unmap_kernel_pages(first,
 						(last - first) >> PAGE_SHIFT));
 		ptep += nr;
 		addr += (unsigned long)nr << PAGE_SHIFT;

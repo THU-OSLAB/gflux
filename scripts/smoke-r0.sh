@@ -8,7 +8,8 @@ accel=${GFLUX_ACCEL:-tcg}
 cpus=${GFLUX_CPUS:-1}
 expected_faults_per_ap=32
 default_timeout=5s
-if [[ ${GFLUX_EXPECT_R3_LOAD:-0} == 1 ]]; then
+if [[ ${GFLUX_EXPECT_R3_LOAD:-0} == 1 || ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 ||
+      ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
     default_timeout=20s
 fi
 run_timeout=${GFLUX_RUN_TIMEOUT:-$default_timeout}
@@ -47,7 +48,20 @@ if (( cpus > 1 )); then
     grep -Fq '[gflux-r0] notification send gate passed:' "$log_file"
 fi
 grep -Fq '[gflux-r0] boot complete' "$log_file"
-if [[ ${GFLUX_EXPECT_R3_LOAD:-0} == 1 ]]; then
+if [[ ${GFLUX_EXPECT_R3_LOAD:-0} == 1 || ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 ||
+      ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
     grep -Fq '[gflux-r0] Linux ELF loaded:' "$log_file"
     grep -Fq 'copy_and_bss_verified=true' "$log_file"
+fi
+if [[ ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 || ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
+    grep -Fq '[gflux-r3] guest entry:' "$log_file"
+    grep -Fq 'Linux version 6.6' "$log_file"
+    grep -Fq '[gflux-r0] Linux timer delivery acknowledged:' "$log_file"
+    grep -Fq 'Run /init as init process' "$log_file"
+    # This gate deliberately proves kernel initialization only, not exec or
+    # boot completion. The application gate must also observe userspace output.
+    echo 'Linux bootstrap reached init execution attempt (not application success)'
+fi
+if [[ ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
+    grep -Fq '[gflux-init] application entry reached' "$log_file"
 fi

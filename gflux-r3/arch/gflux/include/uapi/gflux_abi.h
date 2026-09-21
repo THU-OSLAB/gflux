@@ -2,7 +2,9 @@
 #ifndef _UAPI_GFLUX_ABI_H
 #define _UAPI_GFLUX_ABI_H
 
+#ifndef __ASSEMBLY__
 #include <linux/types.h>
+#endif
 
 #define GFLUX_ABI_MAGIC 0x584c4647U
 #define GFLUX_ABI_VERSION 1U
@@ -13,7 +15,7 @@
 #define GFLUX_NOTIFY_KICK (1ULL << 2)
 
 #define GFLUX_NOTIFY_VECTOR 0xf1U
-#define GFLUX_NOTIFY_RETURN_VECTOR 0xf2U
+#define GFLUX_NOTIFY_RETURN_VECTOR 0xf2
 #define GFLUX_FAULT_RETURN_VECTOR 0xf3U
 #define GFLUX_FAULT_SUCCESS_VECTOR 0xf4U
 #define GFLUX_REGISTER_HANDLERS_VECTOR 0xf5U
@@ -48,6 +50,7 @@
  * must use the ordering documented by gflux-r0/src/notify.rs; plain loads and
  * stores are not ABI compliant.
  */
+#ifndef __ASSEMBLY__
 struct gflux_notify_state {
 	__u64 state;
 	__u64 pending;
@@ -90,5 +93,5 @@ _Static_assert(__builtin_offsetof(struct gflux_synthetic_uintr_frame, rflags) ==
 _Static_assert(__builtin_offsetof(struct gflux_synthetic_uintr_frame, rsp) ==
 	       GFLUX_UINTR_RSP_OFFSET,
 	       "RSP offset changed");
-
+#endif /* !__ASSEMBLY__ */
 #endif /* _UAPI_GFLUX_ABI_H */

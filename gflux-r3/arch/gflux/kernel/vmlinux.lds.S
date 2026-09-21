@@ -10,7 +10,7 @@
 OUTPUT_FORMAT(CONFIG_OUTPUT_FORMAT)
 
 #ifdef CONFIG_GFLUX_EXECUTABLE
-ENTRY(gflux_start_kernel)
+ENTRY(gflux_guest_entry)
 #define GFLUX_IMAGE_BASE 0x04000000
 #endif
 

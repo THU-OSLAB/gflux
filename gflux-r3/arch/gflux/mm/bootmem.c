@@ -7,6 +7,9 @@
 #include <asm/host_ops.h>
 #include <asm/spdk.h>
 #include <asm/numa.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest.h>
+#endif
 #ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
 #include <asm/host_dev.h>
 #endif
@@ -104,7 +107,11 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 	dma_mem_size = ALIGN(dma_sz, mem_block_size);
 	normal_mem_size = ALIGN(mem_sz, PAGE_SIZE);
 	mem_size = dma_mem_size + normal_mem_size;
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	memory_start = gflux_guest_memory_start;
+#else
 	memory_start = GFLUX_MEMORY_ADDR;
+#endif
 	memory_end = memory_start + mem_size;
 	nblocks = DIV_ROUND_UP(mem_size, mem_block_size);
 	mem_blocks = gflux_ops_mem_alloc(nblocks * sizeof(*mem_blocks));

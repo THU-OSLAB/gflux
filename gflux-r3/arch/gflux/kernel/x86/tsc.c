@@ -10,6 +10,9 @@
 #include <asm/x86/cpufeature.h>
 #include <asm/x86/cpufeatures.h>
 #include <asm/x86/tsc.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest.h>
+#endif
 
 unsigned int __read_mostly cpu_khz; /* TSC clocks / usec, not used here */
 EXPORT_SYMBOL(cpu_khz);
@@ -255,6 +258,10 @@ static bool __init determine_cpu_tsc_frequencies(bool early)
 			tsc_khz = tsc_early_khz;
 		else
 			tsc_khz = tsc_khz_from_cpuid();
+#ifdef CONFIG_GFLUX_EXECUTABLE
+		if (!tsc_khz)
+			tsc_khz = gflux_guest_tsc_hz / KHZ;
+#endif
 	} else {
 		pr_warn("Non-early TSC frequency detection not implemented\n");
 	}

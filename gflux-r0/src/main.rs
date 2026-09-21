@@ -70,13 +70,16 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
         "[gflux-r0] sidecar mailbox ready: workers={:#x}",
         ready_mask
     );
-    let _linux_entry = arch::x86_64::load_linux_image(boot_info);
+    let linux_entry = arch::x86_64::load_linux_image(boot_info);
     let timer_ticks = arch::x86_64::initialize_sidecar();
     println!(
         "[gflux-r0] sidecar ready: cpu={} workers={:#x} timer_ticks={}",
         bsp_id, worker_mask, timer_ticks
     );
     println!("[gflux-r0] boot complete");
+    if let Some(entry) = linux_entry {
+        arch::x86_64::start_linux(entry, worker_mask);
+    }
     arch::x86_64::run_sidecar()
 }
 
