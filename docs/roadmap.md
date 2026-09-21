@@ -20,7 +20,9 @@
 ## M2: address spaces and fault delegation
 
 - frame allocator and four-level page-table manager with PCID/INVPCID;
-- address-space create/clone/activate/destroy and ownership validation;
+- generation-tagged address-space create/clone/activate/deactivate/destroy,
+  ownership, stale-handle rejection, and active-vCPU tracking are implemented;
+  CR3/PCID wiring remains;
 - protected r3 fault entry/return, exact-one-fault retry test, NX data mapping,
   and end-to-end TSC probe are implemented; dedicated fault stack and COW
   benchmark remain;
