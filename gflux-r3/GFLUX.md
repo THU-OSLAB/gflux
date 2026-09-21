@@ -36,10 +36,10 @@ The remaining inherited dependencies are visible in the actual copied code:
 
 | Path in `arch/gflux` | Inherited mechanism | Required guest mechanism |
 | --- | --- | --- |
-| `kernel/x86/entry.S` | UIRET and host signal return/continuation machinery | r0 entry/return ABI; C IRQ flags use shared state and `int 0xf8`, and `uintr.c` sends through the lease-checked `int 0xf9` gate |
+| `kernel/x86/entry.S` | notification UIRET return/continuation machinery | r0 entry/return ABI; host signal trampolines and the host rt_sigreturn branch are removed |
 | `mm/mmu.c`, `include/asm/mmu_context.h` | software PTE projection through `gflux_host_dev_*`; empty `switch_mm` | r0-owned roots/handles, validated shared page tables, CR3 switching and shootdown acknowledgements |
 | `kernel/setup.c`, `kernel/x86/percpu.c`, `mm/numa.c` | host thread identity and host-allocated execution memory | boot metadata, dense pinned vCPU identity and r3 GS installation |
-| `kernel/signal.c`, `kernel/x86/signal.c` | host SIGSEGV fault bridge | remove host signal delivery machinery; use direct r0 fault/interrupt delegation while retaining Linux's application signal semantics |
+| `kernel/fault.c`, `kernel/x86/signal.c` | direct Linux MM/exception handling and application signal semantics | connect the exported direct-exception entry to the r0 loader and validated register-return ABI; the old host signal receiver is removed |
 | `kernel/time.c`, `kernel/x86/timer-uintr.c` | host timer callbacks and UINTR delivery | pinned sidecar timer requests and software notifications |
 
 In particular, directly reusing Flux's current software PTE encoding as an
@@ -52,6 +52,9 @@ helpers are exercised in a real CPL3 C probe under r0, including synchronous
 pending delivery on re-enable and nested save/restore. Linux boot must still
 install GS and register those per-CPU objects with r0; the C probe exercises
 the helpers, not a booted Linux scheduler.
+
+See `docs/direct-exceptions.md` in the project root for the direct exception
+contract, removed host-signal machinery and remaining entry/MM integration.
 
 No DPDK, SPDK, hostfs, or general host syscall forwarding belongs in the first
 prototype.

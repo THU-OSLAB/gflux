@@ -2,6 +2,7 @@
 
 R3_ABI_TEST := target/gflux-r3-notify-abi-test
 R3_ENTRY_OBJECT := target/gflux-r3-entry.o
+R3_EXCEPTION_TEST := target/gflux-r3-exception-test
 
 all: build
 
@@ -24,9 +25,15 @@ check:
 	cargo test -p gflux-r0 --lib --target x86_64-unknown-linux-gnu
 	$(MAKE) check-r3-abi
 
-check-r3-abi: $(R3_ABI_TEST) $(R3_ENTRY_OBJECT)
+check-r3-abi: $(R3_ABI_TEST) $(R3_ENTRY_OBJECT) $(R3_EXCEPTION_TEST)
 	./$(R3_ABI_TEST)
+	./$(R3_EXCEPTION_TEST)
 	test -s $(R3_ENTRY_OBJECT)
+
+$(R3_EXCEPTION_TEST): gflux-r3/tests/exception_policy.c gflux-r3/arch/gflux/include/asm/exception.h \
+		gflux-r3/arch/gflux/include/uapi/asm/gflux_exception.h
+	mkdir -p target
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Igflux-r3/arch/gflux/include $< -o $@
 
 $(R3_ABI_TEST): gflux-r3/tests/notify_abi.c \
 		gflux-r3/arch/gflux/include/asm/notify.h \

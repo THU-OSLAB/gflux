@@ -53,10 +53,8 @@
 struct xregs_state;
 
 void __uintr_handler(void);
-struct gflux_user_fault_exit;
-__noreturn void __ret_from_uintr_user_exit(struct gflux_user_fault_exit *context);
-__noreturn void __ret_from_uintr_kernel_fault(void *context);
-__noreturn void __ret_from_kernel_fault(struct pt_regs *regs);
+struct gflux_irq_user_exit;
+__noreturn void __ret_from_uintr_user_exit(struct gflux_irq_user_exit *context);
 #ifdef CONFIG_GFLUX_MPK
 __noreturn void __ret_from_uintr(struct pt_regs *regs,
 				 unsigned int interrupted_pkru);
@@ -71,7 +69,6 @@ asmlinkage __noreturn void uintr_handler(struct pt_regs *regs,
 
 void gflux_uintr_send_ipi(int from, int to, int vector);
 void gflux_uintr_send_uvec(int from, int to, int vector);
-void gflux_uintr_defer_signal_delivery(int cpu);
 
 #endif /* !__ASSEMBLY__ */
 

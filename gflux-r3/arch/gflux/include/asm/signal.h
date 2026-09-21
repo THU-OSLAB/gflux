@@ -42,45 +42,6 @@ typedef struct {
 #include <linux/types.h>
 #include <linux/llist.h>
 
-struct pt_regs;
-struct gflux_deferred_fault {
-	unsigned long address;
-	unsigned long error;
-	int code;
-	int signal;
-};
-
-void gflux_take_deferred_fault(struct gflux_deferred_fault *fault);
-void gflux_complete_user_fault(struct pt_regs *regs,
-			      const struct gflux_deferred_fault *fault);
-void gflux_complete_kernel_fault(struct pt_regs *regs,
-				const struct gflux_deferred_fault *fault);
-
-struct task_struct;
-struct pid;
-
-struct gflux_sig_entry {
-	int sig_nr;
-	int ctrl_op;
-	unsigned int ctrl_arg;
-	int sig_code;
-	unsigned long sig_addr;
-	bool sig_has_info;
-	int sig_info_errno;
-	int sig_info_pid;
-	unsigned int sig_info_uid;
-	struct pid *sig_pid;
-	struct llist_node sig_node;
-};
-
-struct gflux_sig_list {
-	struct llist_head pending;
-};
-
-struct llist_node *gflux_sig_take_batch(int cpu);
-void gflux_signal_register_init_task(struct task_struct *task);
-void gflux_signal_unregister_init_task(struct task_struct *task);
-
 #ifdef CONFIG_GFLUX_RUNC
 int gflux_exec_init(void);
 void gflux_exec_wake(void);

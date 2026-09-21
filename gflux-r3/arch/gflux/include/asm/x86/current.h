@@ -38,8 +38,6 @@ struct tls_pcpu {
 			u8 __reserved0;
 			bool in_kernel;
 			unsigned int env_syscall_depth;
-			/* Live host signal frames belong to the CPU pthread. */
-			unsigned int host_signal_depth;
 		};
 		u8 pad0[64];
 	};

@@ -7,7 +7,7 @@
 
 struct pt_regs;
 struct task_struct;
-struct gflux_deferred_fault;
+struct gflux_exception;
 struct gflux_xol_state;
 
 static inline bool gflux_xol_required(unsigned long flags)
@@ -17,9 +17,10 @@ static inline bool gflux_xol_required(unsigned long flags)
 }
 
 #ifdef CONFIG_GFLUX_MPK
-bool gflux_xol_signal(int *sig, siginfo_t *si, void *context);
+bool gflux_xol_exception(int *sig, siginfo_t *si, struct pt_regs *regs,
+			 struct gflux_exception *exception);
 void gflux_xol_finish_fault(struct pt_regs *regs,
-			   const struct gflux_deferred_fault *fault);
+			   unsigned long error);
 void gflux_xol_interrupt(struct pt_regs *regs);
 void gflux_xol_release(struct task_struct *task);
 void __noreturn gflux_xol_syscall(struct pt_regs *regs);

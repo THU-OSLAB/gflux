@@ -149,8 +149,8 @@ __unsafe_setup_sigcontext(struct sigcontext __user *sc, void __user *fpstate,
 	unsafe_put_user(regs->r14, &sc->r14, efault);
 	unsafe_put_user(regs->r15, &sc->r15, efault);
 
-	unsafe_put_user(0, &sc->trapno, efault);
-	unsafe_put_user(0, &sc->err, efault);
+	unsafe_put_user(current->thread.trap_nr, &sc->trapno, efault);
+	unsafe_put_user(current->thread.error_code, &sc->err, efault);
 	unsafe_put_user(regs->ip, &sc->ip, efault);
 	/* The upper half also carries gFlux software mode, not user RFLAGS. */
 	unsafe_put_user((unsigned long)regs->eflags, &sc->flags, efault);
@@ -163,7 +163,7 @@ __unsafe_setup_sigcontext(struct sigcontext __user *sc, void __user *fpstate,
 
 	/* non-iBCS2 extensions.. */
 	unsafe_put_user(mask, &sc->oldmask, efault);
-	unsafe_put_user(0, &sc->cr2, efault);
+	unsafe_put_user(current->thread.cr2, &sc->cr2, efault);
 	return 0;
 efault:
 	return -EFAULT;

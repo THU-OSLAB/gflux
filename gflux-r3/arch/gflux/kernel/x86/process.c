@@ -240,7 +240,6 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	p->thread.mpk_uaccess_depth = 0;
 #endif
 
-	p->thread.fault_signal = 0;
 
 	regs = p->thread.regs = task_sys_regs(p);
 	fork_frame = container_of(regs, struct fork_frame, regs);
@@ -426,16 +425,6 @@ __visible void ret_from_fork(struct task_struct *prev, struct pt_regs *regs,
 
 void arch_cpu_idle_enter(void)
 {
-	/*
-	 * A synchronous host signal may schedule while kmod has quarantined the
-	 * receiver state until rt_sigreturn. If the signal-side task switches to
-	 * idle, schedule() clears any NEED edge posted before that switch. Recreate
-	 * the edge at the post-schedule, pre-idle boundary so the generic idle
-	 * protocol consumes an already queued CALLFUNC wakeup. This neither drains
-	 * the queue here nor reads or changes hardware UIF.
-	 */
-	if (unlikely(this_cpu_read(tls_pcpu.host_signal_depth)))
-		set_tsk_need_resched(current);
 }
 
 SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)

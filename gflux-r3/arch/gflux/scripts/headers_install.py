@@ -150,7 +150,7 @@ class Installer:
         self.headers.add("arch/gflux/include/uapi/asm/mpk.h")
         self.headers.add("arch/gflux/include/uapi/asm/rewrite.h")
         self.headers.add("arch/gflux/include/uapi/asm/host_ops.h")
-        self.headers.add("arch/gflux/include/uapi/asm/gflux_ops.h")
+        self.find_headers("arch/gflux/include/uapi/asm/gflux_ops.h")
         self.headers.add("arch/gflux/include/uapi/asm/gflux_oci.h")
         self.headers.add("arch/gflux/include/uapi/asm/spdk.h")
         self.headers.add("arch/gflux/include/uapi/asm/fnet.h")

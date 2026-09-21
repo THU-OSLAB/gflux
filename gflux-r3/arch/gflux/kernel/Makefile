@@ -13,7 +13,7 @@ obj-y = setup.o \
 	host_dev.o \
 	host_fs.o \
 	proc_maps.o \
-	signal.o \
+	fault.o \
 	vdso.o \
 	vdso/
 

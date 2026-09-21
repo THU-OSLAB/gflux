@@ -508,26 +508,12 @@ SYM_FUNC_START(gflux_syscall)
 SYM_FUNC_END(gflux_syscall)
 .popsection
 
-/*
- * Entry for a rewritten rt_sigreturn restorer that tail-jumps here without a
- * CALL.  A host signal restorer reaches this entry with kernel PKRU and its
- * Linux frame still live on the pkey-0 host signal stack.  Preserve that RSP
- * and invoke the real host rt_sigreturn so Linux consumes its frame and the
- * kmod hook completes the captured-UIF transition.
- *
- * A gFlux signal restorer reaches this entry with application PKRU.  Its RSP
- * is eight bytes above the gFlux struct rt_sigframe because the handler's RET
- * has consumed pretcode.  Save RSP-8 as the logical gFlux stack pointer
- * expected by syscall_prepare_regs(), reconstructing the normal CALL layout
- * entirely on the protected kernel stack.
+/* Application rt_sigreturn enters the Linux syscall path on its protected
+ * stack. There is no host signal frame or host rt_sigreturn transition.
  */
 .pushsection .text, "ax"
 SYM_FUNC_START(gflux_syscall_sigreturn_nostack)
 #ifdef CONFIG_GFLUX_MPK
-	xorl %ecx, %ecx
-	.byte 0x0f, 0x01, 0xee /* rdpkru */
-	testl %eax, %eax
-	jz .Lgflux_host_rt_sigreturn
 	GFLUX_MPK_ENTER_SYSCALL
 #endif
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
@@ -545,12 +531,6 @@ SYM_FUNC_START(gflux_syscall_sigreturn_nostack)
 	andq $-16, %rsp
 	call syscall_entry_slow
 	NORET
-#ifdef CONFIG_GFLUX_MPK
-.Lgflux_host_rt_sigreturn:
-	movl $__NR_rt_sigreturn, %eax
-	syscall
-	ud2
-#endif
 SYM_FUNC_END(gflux_syscall_sigreturn_nostack)
 .popsection
 
@@ -723,29 +703,6 @@ SYM_FUNC_END(host_syscall)
 .popsection
 
 .pushsection .text, "ax"
-/*
- * Host rt_sigreturn has restored the application context with UIF clear.
- * signal.c has saved the four scratch GPRs above a synthetic tail on the
- * protected task UINTR stack, followed by the interrupted PKRU. Open PKRU
- * before touching that stack, then
- * join the normal entry with every interrupted register preserved.
- */
-SYM_CODE_START(gflux_uintr_signal_stack)
-#ifdef CONFIG_GFLUX_MPK
-	xorl %eax, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	testl %eax, %eax
-	jne .Lgflux_mpk_bad_pkru
-	movq 0x38(%rsp), %rdx
-	movq 0x30(%rsp), %rcx
-	movq 0x28(%rsp), %rax
-	movl 0x40(%rsp), %esi
-#endif
-	jmp .Luintr_save_entry
-SYM_CODE_END(gflux_uintr_signal_stack)
-
 SYM_CODE_START(gflux_uintr_handler)
 #ifdef CONFIG_GFLUX_MPK
 	GFLUX_MPK_ENTER_UINTR_SCRATCH
@@ -903,45 +860,4 @@ SYM_CODE_START(__ret_from_uintr_user_exit)
 	movq %rax, 0x10(%rsp)
 	uiret
 SYM_CODE_END(__ret_from_uintr_user_exit)
-.popsection
-
-/*
- * Complete one synthetic UINTR into the sleepable kernel-fault continuation.
- * RDI points to its context in the caller's still-live protected stack frame.
- */
-.pushsection .text, "ax"
-SYM_CODE_START(__ret_from_uintr_kernel_fault)
-	leaq -0x10(%rsp), %rax
-	movq $0, (%rax)
-	subq $0x28, %rsp
-	leaq uintr_kernel_fault_exit(%rip), %rcx
-	movq %rcx, 0x00(%rsp)
-	movq $X86_EFLAGS_FIXED, 0x08(%rsp)
-	movq %rax, 0x10(%rsp)
-	uiret
-SYM_CODE_END(__ret_from_uintr_kernel_fault)
-
-/*
- * Resume the interrupted kernel instruction with all GPRs, RFLAGS and RSP.
- * The three words occupy the reserved return area below the SysV red zone.
- * Hardware delivery and MPK entry scratch both stay below that area, even
- * when interrupted after RSP has been restored but before the final JMP.
- * No per-CPU slot is shared.
- * PKRU remains kernel; the one UIRET already restored UIF.
- */
-SYM_CODE_START(__ret_from_kernel_fault)
-	movq REG_rsp(%rdi), %rax
-	movq REG_flags(%rdi), %rcx
-	movq %rcx, -152(%rax)
-	movq %rax, -144(%rax)
-	movq REG_ip(%rdi), %rcx
-	movq %rcx, -136(%rax)
-	movq %rdi, %rsp
-	POP_ALL
-	movq 0x20(%rsp), %rsp
-	leaq -152(%rsp), %rsp
-	popfq
-	popq %rsp
-	jmp *-136(%rsp)
-SYM_CODE_END(__ret_from_kernel_fault)
 .popsection

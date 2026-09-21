@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: GPL-2.0
+/* Direct r0 exception delivery into Linux MM, exception tables and signals.
+ * The mmap-lock retry/completion protocol follows arch/x86/mm/fault.c in this
+ * Linux tree; no host alias repair or signal-restorer retry is involved.
+ */
+#include <linux/mm.h>
+#include <linux/hugetlb.h>
+#include <linux/pkeys.h>
+#include <linux/sched/signal.h>
+#include <linux/uaccess.h>
+#include <asm/exception.h>
+#include <asm/extable.h>
+#include <asm/fault_stats.h>
+#include <asm/ioport.h>
+#include <asm/mmu.h>
+#include <asm/ptrace.h>
+#include <asm/xol.h>
+
+static void gflux_record_exception(const struct gflux_exception *exception)
+{
+	current->thread.trap_nr = exception->vector;
+	current->thread.error_code = exception->error;
+	if (exception->vector == GFLUX_TRAP_PF)
+		current->thread.cr2 = exception->address;
+}
+
+static void gflux_fault_signal(struct pt_regs *regs,
+			       const struct gflux_exception *exception,
+			       int signal, int code)
+{
+	if (user_mode(regs)) {
+		gflux_record_exception(exception);
+		force_sig_fault(signal, code, (void __user *)exception->address);
+		return;
+	}
+	if (fixup_exception(regs, exception->vector, exception->error,
+			    exception->address))
+		return;
+	panic("unhandled gFlux kernel exception %llu: ip=%lx address=%llx error=%llx",
+	      exception->vector, (unsigned long)regs->ip, exception->address,
+	      exception->error);
+}
+
+static bool gflux_vma_access_error(unsigned long error,
+				   const struct vm_area_struct *vma)
+{
+	return gflux_fault_access_error(error, vma->vm_flags & VM_READ,
+					vma->vm_flags & VM_WRITE, vma->vm_flags & VM_EXEC);
+}
+
+static void gflux_page_fault(struct pt_regs *regs,
+			     const struct gflux_exception *exception)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	unsigned long address = exception->address;
+	unsigned long error = exception->error;
+	unsigned int flags = FAULT_FLAG_DEFAULT;
+	vm_fault_t fault;
+
+	if (error & GFLUX_PF_RESERVED)
+		panic("reserved-bit violation in gFlux page table at %lx", address);
+	if (faulthandler_disabled() || (!user_mode(regs) && irqs_disabled()) ||
+	    !mm || !gflux_user_alias_addr_valid(address)) {
+		gflux_fault_note(GFLUX_FAULT_ATOMIC_GUARD);
+		gflux_fault_signal(regs, exception, SIGSEGV, SEGV_MAPERR);
+		return;
+	}
+	if (user_mode(regs)) {
+		flags |= FAULT_FLAG_USER;
+	}
+	if (error & GFLUX_PF_WRITE)
+		flags |= FAULT_FLAG_WRITE;
+	if (error & GFLUX_PF_INSTRUCTION)
+		flags |= FAULT_FLAG_INSTRUCTION;
+
+	/* Same per-VMA fast path as Linux x86: only RETRY falls back to mmap_lock.
+	 * Error decisions are rechecked under mmap_lock before signaling.
+	 */
+	if (flags & FAULT_FLAG_USER) {
+		vma = lock_vma_under_rcu(mm, address);
+		if (vma) {
+			if (gflux_vma_access_error(error, vma)) {
+				vma_end_read(vma);
+			} else {
+				fault = handle_mm_fault(vma, address, flags | FAULT_FLAG_VMA_LOCK, regs);
+				if (!(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED)))
+					vma_end_read(vma);
+				if (!(fault & VM_FAULT_RETRY))
+					goto done;
+				if (fault_signal_pending(fault, regs))
+					return;
+			}
+		}
+	}
+
+retry:
+	vma = lock_mm_and_find_vma(mm, address, regs);
+	if (!vma) {
+		gflux_fault_note(GFLUX_FAULT_VMA_MISSING);
+		gflux_fault_signal(regs, exception, SIGSEGV, SEGV_MAPERR);
+		return;
+	}
+	if (gflux_vma_access_error(error, vma)) {
+		u32 pkey = vma_pkey(vma);
+
+		mmap_read_unlock(mm);
+		gflux_fault_note(GFLUX_FAULT_VMA_DENIED);
+		if (user_mode(regs) && (error & GFLUX_PF_PKEY)) {
+			gflux_record_exception(exception);
+			force_sig_pkuerr((void __user *)address, pkey);
+			return;
+		}
+		gflux_fault_signal(regs, exception, SIGSEGV,
+				   error & GFLUX_PF_PKEY ? SEGV_PKUERR : SEGV_ACCERR);
+		return;
+	}
+
+	fault = handle_mm_fault(vma, address, flags, regs);
+	/* RETRY and COMPLETED release mmap_lock inside the MM core. */
+	if (fault_signal_pending(fault, regs)) {
+		if (!user_mode(regs))
+			gflux_fault_signal(regs, exception, SIGBUS, BUS_ADRERR);
+		return;
+	}
+	if (fault & VM_FAULT_COMPLETED)
+		return;
+	if (fault & VM_FAULT_RETRY) {
+		gflux_fault_note(GFLUX_FAULT_RESOLVER_RETRY);
+		flags |= FAULT_FLAG_TRIED;
+		goto retry;
+	}
+	mmap_read_unlock(mm);
+done:
+	if (!(fault & VM_FAULT_ERROR))
+		return;
+
+	gflux_fault_note(GFLUX_FAULT_RESOLVER_ERROR);
+	if (fault & VM_FAULT_OOM) {
+		if (user_mode(regs))
+			pagefault_out_of_memory();
+		else
+			gflux_fault_signal(regs, exception, SIGSEGV, SEGV_MAPERR);
+	} else if (fault & (VM_FAULT_SIGBUS | VM_FAULT_HWPOISON | VM_FAULT_HWPOISON_LARGE)) {
+		if (user_mode(regs) && (fault & (VM_FAULT_HWPOISON | VM_FAULT_HWPOISON_LARGE))) {
+			unsigned int lsb = fault & VM_FAULT_HWPOISON ? PAGE_SHIFT :
+				hstate_index_to_shift(VM_FAULT_GET_HINDEX(fault));
+
+			gflux_record_exception(exception);
+			force_sig_mceerr(BUS_MCEERR_AR, (void __user *)address, lsb);
+			return;
+		}
+		gflux_fault_signal(regs, exception, SIGBUS,
+				   fault & (VM_FAULT_HWPOISON | VM_FAULT_HWPOISON_LARGE) ?
+				   BUS_MCEERR_AR : BUS_ADRERR);
+	} else if (fault & VM_FAULT_SIGSEGV) {
+		gflux_fault_signal(regs, exception, SIGSEGV, SEGV_MAPERR);
+	} else {
+		BUG();
+	}
+}
+
+void gflux_handle_exception(struct pt_regs *regs,
+			    const struct gflux_exception *input)
+{
+	struct gflux_exception exception = *input;
+	siginfo_t info = { };
+	int signal, code;
+
+	switch (exception.vector) {
+	case GFLUX_TRAP_DE: signal = SIGFPE; code = FPE_INTDIV; break;
+	case GFLUX_TRAP_DB: signal = SIGTRAP; code = TRAP_TRACE; break;
+	case GFLUX_TRAP_BP: signal = SIGTRAP; code = TRAP_BRKPT; break;
+	case GFLUX_TRAP_UD: signal = SIGILL; code = ILL_ILLOPN; break;
+	case GFLUX_TRAP_GP: signal = SIGSEGV; code = SI_KERNEL; break;
+	case GFLUX_TRAP_PF: signal = SIGSEGV; code = SEGV_MAPERR; break;
+	default:
+		panic("unsupported r0 exception vector %llu", exception.vector);
+	}
+	if (exception.vector == GFLUX_TRAP_PF && (exception.error & GFLUX_PF_RESERVED))
+		panic("reserved-bit violation in r0 exception at %llx", exception.address);
+	if (exception.vector != GFLUX_TRAP_PF)
+		exception.address = exception.vector == GFLUX_TRAP_GP ? 0 : regs->ip;
+	info.si_signo = signal;
+	info.si_code = code;
+	info.si_addr = (void *)exception.address;
+	/* Entry has already detached the CPU-owned frame. Enable delivery before
+	 * a user fault's MM/XOL work can allocate or wait for another task.
+	 */
+	if (user_mode(regs) && !faulthandler_disabled())
+		local_irq_enable();
+#ifdef CONFIG_GFLUX_MPK
+	if (user_mode(regs) && current->mm && !faulthandler_disabled()) {
+		if (exception.vector == GFLUX_TRAP_GP &&
+		    gflux_io_exception(&signal, &info, regs, &exception))
+			return;
+		if (exception.vector == GFLUX_TRAP_PF &&
+		    (exception.error & GFLUX_PF_INSTRUCTION))
+			gflux_xol_finish_fault(regs, exception.error);
+		if (gflux_xol_exception(&signal, &info, regs, &exception))
+			return;
+	}
+#endif
+	if (exception.vector == GFLUX_TRAP_PF) {
+		gflux_page_fault(regs, &exception);
+		return;
+	}
+	exception.address = (unsigned long)info.si_addr;
+	gflux_fault_signal(regs, &exception, signal, info.si_code);
+}

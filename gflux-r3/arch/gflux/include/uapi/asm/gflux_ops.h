@@ -84,22 +84,10 @@ extern long gflux_syscall_env(int nr, long arg1, long arg2, long arg3, long arg4
 extern long gflux_syscall_fast(long nr, long arg1, long arg2, long arg3,
 			      long arg4, long arg5, long arg6);
 
-/**
- * gflux_signal_handler - delivers host signal to gFlux
- *
- * @sig: signal number
- * @info: siginfo_t pointer
- * @ucontext: ucontext_t pointer
- * @interrupted_pkru: PKRU captured by the host signal-frame hook
- * @gflux_cpu: registered gFlux CPU receiving the host signal
- * @captured_uif: UIF captured and cleared by kmod before host CPL3 entry
- */
-/* Return positive for a handled trap, negative for a rejected MPK operation. */
-extern int gflux_signal_handler(int sig, void *info, void *ucontext,
-					unsigned int interrupted_pkru,
-					int gflux_cpu, int captured_uif);
-
-extern long gflux_kernel_exec(const char *path, char **argv, char **envp);
+struct pt_regs;
+#include <asm/gflux_exception.h>
+extern void gflux_handle_exception(struct pt_regs *regs,
+				    const struct gflux_exception *exception);
 
 /**
  * gflux_sys_mmap - map through LibOS Linux MM and executable-byte policy
@@ -155,7 +143,6 @@ typedef enum {
  * gflux_uintr_handler - user interrupt handler.
  */
 extern void gflux_uintr_handler(void);
-extern void gflux_uintr_signal_stack(void);
 
 enum {
 	GFLUX_UINTR_VECTOR_TIMER = 1,

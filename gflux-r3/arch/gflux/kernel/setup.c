@@ -363,7 +363,6 @@ int init(void *unused)
 	/* I'm not a kthread! */
 	current->flags &= ~PF_KTHREAD;
 
-	gflux_signal_register_init_task(current);
 
 	/* init execd before main entry */
 	gflux_exec_init();
@@ -393,7 +392,6 @@ int init(void *unused)
 	ret = stat;
 
 out:
-	gflux_signal_unregister_init_task(current);
 
 	return ret;
 }

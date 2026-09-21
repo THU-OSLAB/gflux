@@ -43,6 +43,9 @@
   inherited assembly entry/return still requires porting;
 - replace the retained host-device interface, UINTR instructions, and signal
   fault bridge;
+- host signal receive, deferred-fault injection and its assembly trampolines
+  are removed; typed direct Linux MM/exception handling is implemented but
+  still needs the r0 loader, task-stack entry and final register-return ABI;
 - boot one CPU, then SMP, fork/exec, signals, timer, and sidecar integration;
 - retain compile-time legacy Flux backend only where it helps differential tests.
 

@@ -184,104 +184,6 @@ static void do_irq(struct pt_regs *regs, int irq)
 	set_irq_regs(old_regs);
 	irq_exit_rcu();
 }
-static void do_signal_irq(struct pt_regs *regs)
-{
-	struct pt_regs *old_regs;
-	struct gflux_sig_entry *entry;
-	struct llist_node *node = NULL;
-	struct task_struct *target;
-	kernel_siginfo_t info;
-	int ret, cpu = raw_smp_processor_id();
-
-	irq_enter_rcu();
-	old_regs = set_irq_regs(regs);
-	instrumentation_begin();
-
-	/*
-	 * Keep each detached batch cursor on this entry's stack. If a nested UINTR
-	 * drains a later batch, it cannot consume or free this entry's nodes.
-	 * Recheck the atomic head after every batch to drain arrivals that were not
-	 * handled by a nested entry.
-	 */
-	for (;;) {
-		if (!node) {
-			node = gflux_sig_take_batch(cpu);
-			if (!node)
-				break;
-		}
-		entry = llist_entry(node, struct gflux_sig_entry, sig_node);
-		node = node->next;
-
-		target = NULL;
-
-		if (IS_ENABLED(CONFIG_GFLUX_RUNC) &&
-		    (entry->ctrl_op == GFLUX_SIGNAL_CTRL_EXEC ||
-		     entry->ctrl_op == GFLUX_SIGNAL_CTRL_RESOURCE)) {
-			gflux_exec_wake();
-			goto out_entry;
-		}
-
-		/* A queued signal keeps its original PID even if that task exits. */
-		target = get_pid_task(entry->sig_pid, PIDTYPE_PID);
-		if (!target)
-			goto out_entry;
-
-		switch (entry->sig_nr) {
-		case SIGSEGV:
-		case SIGBUS:
-		case SIGILL:
-		case SIGFPE:
-		case SIGTRAP:
-			/*
-			 * Preserve fault-style metadata for synchronous traps,
-			 * so userspace receives a meaningful si_code/si_addr.
-			 */
-			ret = send_sig_fault(entry->sig_nr, entry->sig_code,
-					     (void __user *)entry->sig_addr,
-					     target);
-			break;
-		default:
-			if (entry->sig_has_info) {
-				clear_siginfo(&info);
-				info.si_signo = entry->sig_nr;
-				info.si_errno = entry->sig_info_errno;
-				info.si_code = entry->sig_code;
-				info.si_pid = entry->sig_info_pid;
-				info.si_uid = entry->sig_info_uid;
-				ret = send_sig_info(entry->sig_nr, &info, target);
-			} else {
-				ret = send_sig(entry->sig_nr, target, 1);
-			}
-			break;
-		}
-		if (ret)
-			pr_warn("failed to inject signal %d (ret=%d)\n",
-				entry->sig_nr, ret);
-
-out_entry:
-		if (entry->sig_pid)
-			put_pid(entry->sig_pid);
-		if (target)
-			put_task_struct(target);
-		kfree(entry);
-	}
-
-	instrumentation_end();
-	set_irq_regs(old_regs);
-	irq_exit_rcu();
-}
-
-void gflux_uintr_defer_signal_delivery(int cpu)
-{
-	/*
-	 * Signal entry has already cleared live UIF. Posting the real SIGNAL
-	 * vector therefore records hardware-pending work without forcing entry.
-	 * UIRR coalescing is safe because the per-CPU signal queue retains every
-	 * payload; a genuine later STUI admits one UINTR which drains the queue.
-	 */
-	gflux_uintr_send_uvec(cpu, cpu, GFLUX_UINTR_VECTOR_SIGNAL);
-}
-
 static void gflux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 {
 	u64 saved_uirrv = regs->uirrv;
@@ -290,8 +192,6 @@ static void gflux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 
 	if (UINTR_IS(TIMER, vector)) {
 		do_irq(regs, uintr_timer_irq);
-	} else if (UINTR_IS(SIGNAL, vector)) {
-		do_signal_irq(regs);
 	} else if (vector >= GFLUX_UINTR_VECTOR_IPI &&
 		   vector < GFLUX_UINTR_VECTOR_IPI + GFLUX_IPI_NR) {
 		do_irq(regs, GFLUX_IRQ_IPI);
@@ -308,19 +208,17 @@ static void gflux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
  * pending schedule, then use the ordinary JMP-based user return.  That return
  * path preserves live UIF and restores the context saved in this UINTR frame.
  */
-struct gflux_user_fault_exit {
+struct gflux_irq_user_exit {
 	struct pt_regs *regs;
 	struct pt_regs *old_regs;
-	struct gflux_deferred_fault fault;
 };
 
-asmlinkage __noreturn void uintr_user_exit(struct gflux_user_fault_exit *context)
+asmlinkage __noreturn void uintr_user_exit(struct gflux_irq_user_exit *context)
 {
-	struct gflux_user_fault_exit saved = *context;
+	struct gflux_irq_user_exit saved = *context;
 	struct pt_regs *regs = saved.regs;
 
 	regs->uirrv = 0;
-	gflux_complete_user_fault(regs, &saved.fault);
 	irqentry_exit_to_user_mode(regs);
 	current->thread.regs = saved.old_regs;
 	syscall_ret_to_user(regs);
@@ -328,12 +226,11 @@ asmlinkage __noreturn void uintr_user_exit(struct gflux_user_fault_exit *context
 }
 
 /*
- * User FPU and FSBASE state belongs to the task. Any sleepable fault, signal or
+ * User FPU and FSBASE state belongs to the task. Any sleepable signal or
  * reschedule work runs through uintr_user_exit, after UIRET restores UIF.
  */
 static __noreturn void uintr_handle_user(struct pt_regs *regs,
-				       unsigned long interrupted_fsbase,
-				       const struct gflux_deferred_fault *fault)
+				       unsigned long interrupted_fsbase)
 {
 	struct pt_regs *old_regs = current->thread.regs;
 	struct xregs_state *xstate = task_xstate(current);
@@ -352,11 +249,10 @@ static __noreturn void uintr_handle_user(struct pt_regs *regs,
 	irqentry_enter(regs);
 	gflux_uintr_dispatch_vector(regs, regs->uirrv & ~GFLUX_UINTR_SYNTHETIC_FLAG);
 
-	if (fault->signal || (read_thread_flags() & EXIT_TO_USER_MODE_WORK)) {
-		struct gflux_user_fault_exit context = {
+	if (read_thread_flags() & EXIT_TO_USER_MODE_WORK) {
+		struct gflux_irq_user_exit context = {
 			.regs = regs,
 			.old_regs = old_regs,
-			.fault = *fault,
 		};
 
 		__ret_from_uintr_user_exit(&context);
@@ -372,33 +268,6 @@ static __noreturn void uintr_handle_user(struct pt_regs *regs,
 	);
 }
 
-struct gflux_kernel_fault_exit {
-	struct gflux_deferred_fault fault;
-	struct pt_regs *regs;
-	struct pt_regs *old_regs;
-	struct xregs_state *xstate;
-	unsigned long fsbase;
-	bool restore_in_kernel;
-	bool restore_tsc;
-};
-
-/* UIRET has ended the synthetic entry before any fault work can sleep. */
-asmlinkage __noreturn void uintr_kernel_fault_exit(
-				struct gflux_kernel_fault_exit *context)
-{
-	struct gflux_kernel_fault_exit saved = *context;
-
-	gflux_complete_kernel_fault(saved.regs, &saved.fault);
-	preempt_check_resched();
-	current->thread.regs = saved.old_regs;
-	if (saved.restore_in_kernel)
-		this_cpu_write(tls_pcpu.in_kernel, false);
-	wrfsbase(saved.fsbase);
-	gflux_tsc_restore_user_mode(saved.restore_tsc);
-	BUG_ON(restore_xstate(saved.xstate));
-	__ret_from_kernel_fault(saved.regs);
-}
-
 /*
  * Kernel/runtime state belongs to this interruption frame. Keep one preempt
  * reference across IRQ exit: switching tasks before UIRET could strand the
@@ -406,7 +275,6 @@ asmlinkage __noreturn void uintr_kernel_fault_exit(
  * after UIRET; FSBASE, SIMD and a partial user-return transition resume exactly.
  */
 static __noreturn void uintr_handle_kernel(struct pt_regs *regs,
-					 const struct gflux_deferred_fault *fault,
 					 struct xregs_state *interrupted_xstate,
 					 unsigned long interrupted_fsbase,
 					 bool restore_in_kernel
@@ -430,19 +298,6 @@ static __noreturn void uintr_handle_kernel(struct pt_regs *regs,
 	gflux_uintr_dispatch_vector(regs, regs->uirrv & ~GFLUX_UINTR_SYNTHETIC_FLAG);
 	irqentry_exit(regs, irq_state);
 	preempt_enable_no_resched();
-	if (fault->signal) {
-		struct gflux_kernel_fault_exit context = {
-			.fault = *fault,
-			.regs = regs,
-			.old_regs = old_regs,
-			.xstate = interrupted_xstate,
-			.fsbase = interrupted_fsbase,
-			.restore_in_kernel = restore_in_kernel,
-			.restore_tsc = restore_tsc,
-		};
-
-		__ret_from_uintr_kernel_fault(&context);
-	}
 	current->thread.regs = old_regs;
 
 	if (restore_in_kernel)
@@ -476,17 +331,13 @@ asmlinkage __noreturn void uintr_handler(
 		regs->sp < task_stack_top(current);
 	bool on_user_return_path = gflux_uintr_on_user_return_path(regs->ip);
 	bool from_user, restore_in_kernel;
-	struct gflux_deferred_fault fault;
-
-	/* Claim before any dispatch can admit nesting; this helper uses only GPRs. */
-	gflux_take_deferred_fault(&fault);
 
 	/*
 	 * Both halves of the protected task stack are kernel context. A return
 	 * trampoline can already have cleared in_kernel or loaded APP PKRU while
 	 * still needing to resume its kernel-side transition. Preserve that PKRU
 	 * snapshot on a user stack; a protected stack always resumes with kernel
-	 * PKRU. Host POSIX frames have been consumed before this entry can run.
+	 * PKRU. Exceptions are handled separately by the direct r0 entry.
 	 */
 #ifdef CONFIG_GFLUX_MPK
 	if (on_task_stack)
@@ -507,8 +358,8 @@ asmlinkage __noreturn void uintr_handler(
 	regs->orig_ax = -1;
 
 	if (from_user)
-		uintr_handle_user(regs, interrupted_fsbase, &fault);
-	uintr_handle_kernel(regs, &fault, interrupted_xstate, interrupted_fsbase,
+		uintr_handle_user(regs, interrupted_fsbase);
+	uintr_handle_kernel(regs, interrupted_xstate, interrupted_fsbase,
 			    restore_in_kernel
 #ifdef CONFIG_GFLUX_MPK
 			    , interrupted_pkru

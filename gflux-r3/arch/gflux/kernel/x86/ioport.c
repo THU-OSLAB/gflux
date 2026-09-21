@@ -20,7 +20,7 @@
 #include <asm/syscalls.h>
 #include <asm/unistd.h>
 #include <asm/x86/processor-flags.h>
-#include <uapi/asm-generic/ucontext.h>
+#include <asm/exception.h>
 
 #define IO_BITMAP_BITS 65536UL
 #define IO_BITMAP_LONGS (IO_BITMAP_BITS / BITS_PER_LONG)
@@ -152,24 +152,25 @@ bool gflux_io_is_insn(const struct insn *insn)
 		(op >= 0x6c && op <= 0x6f));
 }
 
-static void io_general_fault(int *sig, siginfo_t *si, struct sigcontext *sc)
+static void io_general_fault(int *sig, siginfo_t *si, struct gflux_exception *exception)
 {
 	*sig = si->si_signo = SIGSEGV;
 	si->si_code = SI_KERNEL;
 	si->si_addr = NULL;
-	sc->trapno = 13;
-	sc->err = 0;
+	exception->vector = GFLUX_TRAP_GP;
+	exception->address = 0;
+	exception->error = 0;
 }
 
-static void io_memory_fault(int *sig, siginfo_t *si, struct sigcontext *sc,
+static void io_memory_fault(int *sig, siginfo_t *si, struct gflux_exception *exception,
 			    unsigned long address, unsigned long error, int code)
 {
 	*sig = si->si_signo = SIGSEGV;
 	si->si_code = code;
 	si->si_addr = (void *)address;
-	sc->trapno = 14;
-	sc->err = error;
-	sc->cr2 = address;
+	exception->vector = GFLUX_TRAP_PF;
+	exception->error = error;
+	exception->address = address;
 }
 
 /* The caller holds mmap_lock; check logical permissions before native uaccess. */
@@ -198,20 +199,19 @@ static bool io_memory_access(unsigned long address, unsigned int bytes,
 	return true;
 }
 
-bool gflux_io_handle(int *sig, siginfo_t *si, void *context,
-		    const struct insn *insn)
+bool gflux_io_handle(int *sig, siginfo_t *si, struct pt_regs *regs,
+		     struct gflux_exception *exception, const struct insn *insn)
 {
-	struct sigcontext *sc = &((struct ucontext *)context)->uc_mcontext;
 	struct io_bitmap *bitmap = current->thread.io_bitmap;
 	u8 op = insn->opcode.bytes[0];
 	bool string = op >= 0x6c && op <= 0x6f;
 	bool input = !(op & 2);
 	bool repeat = string && (io_prefix(insn, 0xf2) || io_prefix(insn, 0xf3));
 	bool address32 = insn->addr_bytes == 4;
-	bool backward = sc->flags & X86_EFLAGS_DF;
+	bool backward = regs->flags & X86_EFLAGS_DF;
 	unsigned int bytes = !(op & 1) ? 1 : io_prefix(insn, 0x66) ? 2 : 4;
 	unsigned int port = op >= 0xe4 && op <= 0xe7 ?
-			    (u8)insn->immediate.value : (u16)sc->dx;
+			    (u8)insn->immediate.value : (u16)regs->dx;
 	unsigned int i, budget = 64;
 
 	if (port + bytes > IO_BITMAP_BITS)
@@ -228,13 +228,13 @@ bool gflux_io_handle(int *sig, siginfo_t *si, void *context,
 		goto denied;
 
 	while (budget--) {
-		struct gflux_io_result result = { .value = sc->ax };
-		unsigned long pointer = input ? sc->di : sc->si;
+		struct gflux_io_result result = { .value = regs->ax };
+		unsigned long pointer = input ? regs->di : regs->si;
 		unsigned long bad;
 		int code;
 		long ret;
 
-		if (repeat && !(address32 ? (u32)sc->cx : sc->cx))
+		if (repeat && !(address32 ? (u32)regs->cx : regs->cx))
 			break;
 		if (string) {
 			pointer = address32 ? (u32)pointer : pointer;
@@ -246,7 +246,7 @@ bool gflux_io_handle(int *sig, siginfo_t *si, void *context,
 				return true;
 			if (!io_memory_access(pointer, bytes, input, &bad, &code)) {
 				mmap_read_unlock(current->mm);
-				io_memory_fault(sig, si, sc, bad, input ? 6 : 4, code);
+				io_memory_fault(sig, si, exception, bad, input ? 6 : 4, code);
 				return false;
 			}
 		}
@@ -259,53 +259,53 @@ bool gflux_io_handle(int *sig, siginfo_t *si, void *context,
 		if (result.trap) {
 			if ((result.trap & ~(1UL << 63)) != 14)
 				goto denied;
-			io_memory_fault(sig, si, sc, result.address,
+			io_memory_fault(sig, si, exception, result.address,
 					result.error | 4,
 					result.error & 1 ? SEGV_ACCERR : SEGV_MAPERR);
 			return false;
 		}
 		if (string) {
-			unsigned long next = (input ? sc->di : sc->si) +
+			unsigned long next = (input ? regs->di : regs->si) +
 					     (backward ? -(long)bytes : (long)bytes);
 
 			if (input)
-				sc->di = address32 ? (u32)next : next;
+				regs->di = address32 ? (u32)next : next;
 			else
-				sc->si = address32 ? (u32)next : next;
+				regs->si = address32 ? (u32)next : next;
 			if (repeat)
-				sc->cx = address32 ? (u32)(sc->cx - 1) : sc->cx - 1;
+				regs->cx = address32 ? (u32)(regs->cx - 1) : regs->cx - 1;
 		} else if (input) {
 			if (bytes == 4)
-				sc->ax = (u32)result.value;
+				regs->ax = (u32)result.value;
 			else {
 				unsigned long mask = (1UL << (8 * bytes)) - 1;
 
-				sc->ax = (sc->ax & ~mask) | (result.value & mask);
+				regs->ax = (regs->ax & ~mask) | (result.value & mask);
 			}
 		}
 		if (!repeat)
 			break;
 	}
-	if (!repeat || !(address32 ? (u32)sc->cx : sc->cx))
-		sc->ip += insn->length;
+	if (!repeat || !(address32 ? (u32)regs->cx : regs->cx))
+		regs->ip += insn->length;
 	return true;
 denied:
-	io_general_fault(sig, si, sc);
+	io_general_fault(sig, si, exception);
 	return false;
 }
 
-bool gflux_io_signal(int *sig, siginfo_t *si, void *context)
+bool gflux_io_exception(int *sig, siginfo_t *si, struct pt_regs *regs,
+			struct gflux_exception *exception)
 {
-	struct sigcontext *sc = &((struct ucontext *)context)->uc_mcontext;
 	u8 bytes[MAX_INSN_SIZE];
 	struct insn insn;
 	unsigned long remaining;
 
 	pagefault_disable();
-	remaining = copy_from_user(bytes, (void __user *)sc->ip, sizeof(bytes));
+	remaining = copy_from_user(bytes, (void __user *)regs->ip, sizeof(bytes));
 	pagefault_enable();
 	if (insn_decode(&insn, bytes, sizeof(bytes) - remaining, INSN_MODE_64) ||
 	    !gflux_io_is_insn(&insn))
 		return false;
-	return gflux_io_handle(sig, si, context, &insn);
+	return gflux_io_handle(sig, si, regs, exception, &insn);
 }

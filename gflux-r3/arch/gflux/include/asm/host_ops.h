@@ -163,8 +163,6 @@ GFLUX_HOST_CALL0(gflux_ops, gettid, long);
 GFLUX_HOST_CALL0(gflux_ops, getcpu, int);
 GFLUX_HOST_CALL_VOID0(gflux_ops, yield);
 GFLUX_HOST_CALLx(2, gflux_ops, uintr_register_ipi, int, int, cpu, int, vector);
-GFLUX_HOST_CALLx(3, gflux_ops, handle_mpk_fault, int, int, sig, void *, ucontext,
-		struct gflux_mpk_cmp64 *, cmp);
 GFLUX_HOST_CALLx(2, gflux_ops, rewrite_exec, int, void *, addr, unsigned long,
 		len);
 GFLUX_HOST_CALLx(3, gflux_ops, invalidate_exec, int, void *, addr,

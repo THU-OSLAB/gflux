@@ -91,10 +91,10 @@ struct thread_struct {
 	unsigned long sp;
 	unsigned long fsbase;
 	struct pt_regs *regs;
-	unsigned long fault_address;
-	unsigned long fault_error;
-	int fault_signal;
-	int fault_code;
+	/* Linux application signal-frame diagnostics, not a deferred host fault. */
+	unsigned long trap_nr;
+	unsigned long error_code;
+	unsigned long cr2;
 	unsigned int iopl_emul;
 #ifdef CONFIG_GFLUX_MPK
 	unsigned int mpk_uaccess_depth;

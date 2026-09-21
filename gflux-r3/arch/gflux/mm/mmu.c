@@ -221,12 +221,8 @@ static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 				      pte_t *expected_ptep)
 {
 	int prot = PROT_READ;
-	/*
-	 * A gFlux task switch does not consume a suspended Linux signal frame on
-	 * this CPU worker pthread.  Keep every alias operation nonblocking until
-	 * that frame's libc restorer and rt_sigreturn have completed.
-	 */
-	bool nowait = this_cpu_read(tls_pcpu.host_signal_depth) != 0;
+	/* The remaining projection backend has no host signal frame to unwind. */
+	bool nowait = false;
 
 	if (pte_exec(pte) && !(pte_val(pte) & _PAGE_XOL))
 		prot |= PROT_EXEC;

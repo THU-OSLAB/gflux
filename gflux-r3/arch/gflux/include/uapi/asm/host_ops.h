@@ -153,8 +153,6 @@ struct gflux_host_operations {
 	int (*uintr_register_ipi)(int cpu, int vector);
 
 	/* Caller holds the owning mm's host_rewrite_state_mutex. */
-	int (*handle_mpk_fault)(int sig, void *ucontext,
-				struct gflux_mpk_cmp64 *cmp);
 	int (*rewrite_exec)(void *addr, unsigned long len);
 	int (*invalidate_exec)(void *addr, unsigned long len, bool restore);
 };

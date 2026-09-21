@@ -31,4 +31,14 @@ if grep -E '[[:space:]](testui|stui|clui)([[:space:]]|$)' <<<"$irq_instructions"
     echo "Linux IRQ flags regressed to hardware UINTR controls" >&2
     exit 1
 fi
+gflux_symbols=$(nm --defined-only "$output_dir/gflux.o")
+if grep -E '[[:space:]](gflux_signal_handler|gflux_uintr_signal_stack|gflux_take_deferred_fault|uintr_kernel_fault_exit)$' \
+    <<<"$gflux_symbols" >/dev/null; then
+    echo "gflux-r3 still contains a removed host signal receiver" >&2
+    exit 1
+fi
+if ! grep -E '[[:space:]]gflux_handle_exception$' <<<"$gflux_symbols" >/dev/null; then
+    echo "gflux-r3 is missing its direct exception entry" >&2
+    exit 1
+fi
 echo "Built gflux-r3 Linux object: $output_dir/gflux.o (guest boot not yet wired)"
