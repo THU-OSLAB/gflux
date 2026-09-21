@@ -7,8 +7,10 @@ mod arch {
 mod serial;
 
 use core::panic::PanicInfo;
+use gflux_r0::notify::SoftUintr;
 
 const MULTIBOOT_BOOTLOADER_MAGIC: u32 = 0x2badb002;
+static BOOT_NOTIFY: SoftUintr = SoftUintr::new();
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
@@ -23,11 +25,21 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     }
 
     arch::x86_64::init_idt();
+    let posted_while_disabled = BOOT_NOTIFY.notify(1 << 5);
+    let requested_on_enable = BOOT_NOTIFY.enable();
+    let claimed = BOOT_NOTIFY.try_claim();
+    let pending_after_return = BOOT_NOTIFY.complete(false);
+    if posted_while_disabled || !requested_on_enable || claimed != Some(5) || pending_after_return {
+        println!("[gflux-r0] fatal: software-UINTR state self-check failed");
+        arch::x86_64::halt();
+    }
+
     let features = arch::x86_64::cpu_features();
     println!(
         "  cpu.apic={} cpu.x2apic={} cpu.vmx={} cpu.pku={}",
         features.apic, features.x2apic, features.vmx, features.pku
     );
+    println!("[gflux-r0] software-UINTR state machine ready");
     println!("[gflux-r0] idt ready; boot milestone M0 complete");
     arch::x86_64::halt()
 }

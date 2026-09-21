@@ -29,14 +29,23 @@ Handler return clears `in_handler` in r0 and repeats the claim before resuming
 the interrupted context. Pending bits coalesce like UIRR. Disabling is a single
 Release store; r0 checks `enabled` only with Acquire semantics.
 
-## Atomicity argument still to validate
+## Atomicity argument
 
 This removes the classic lost-wakeup race: either the producer observes enabled
 and prompts an r0 check, or the enabling consumer observes pending and enters
-r0. If both loads observe the old value, the Release/Acquire pairs alone are
-not a full cross-variable proof; the fast gate must therefore use a single
-combined atomic state word or a sequentially-consistent fence. The prototype
-will use one 64-bit state word (`enabled`, `in_handler`, generation) plus a
-separate pending bitmap, and validate the interleavings with a model test before
-benchmarking.
+r0. Release/Acquire pairs alone are not a full cross-variable proof. The
+prototype therefore uses one atomic state word (`enabled`, `in_handler`,
+`kick`) plus a pending bitmap and sequentially-consistent rendezvous operations.
+In the single global SC order, both sides cannot observe the other's old value.
+`notify.rs` contains an exhaustive test of all six order-preserving interleavings
+of the two producer steps and two enabler steps.
 
+## Relationship to posted interrupts
+
+Posted interrupts/APICv are a host KVM acceleration, not a guest-visible API.
+gflux-r0 programs ordinary LAPIC vectors and device MSI/MSI-X. When the host can
+post the corresponding virtual interrupt, KVM delivers it to the running vCPU
+without a VM exit; AMD can provide the analogous behavior through AVIC. The
+shared software-UINTR protocol begins after that architectural guest interrupt
+has entered r0, so no Intel PID address or KVM-private interface appears in the
+r0/r3 ABI.
