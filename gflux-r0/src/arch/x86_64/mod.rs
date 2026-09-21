@@ -179,6 +179,10 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
     smp::benchmark_ipi(online, bsp_id);
 }
 
+pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
+    smp::pending_notification_self_test(online, bsp_id);
+}
+
 pub fn page_fault_self_test(online: u8, bsp_id: u8) {
     smp::page_fault_self_test(online, bsp_id);
 }

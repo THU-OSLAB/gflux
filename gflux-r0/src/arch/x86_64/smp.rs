@@ -39,6 +39,7 @@ const PF_USER_READ_NOT_PRESENT: u64 = PF_ERROR_USER;
 const IPI_BENCHMARK_SAMPLES: u64 = 64;
 const BENCHMARK_SOFT_VECTOR: u8 = 0;
 const TLB_SHOOTDOWN_SOFT_VECTOR: u8 = 1;
+const PENDING_TEST_SOFT_VECTOR: u8 = 2;
 const TLB_SELF_TEST_OWNER: u64 = 1;
 const CPUID_TOPOLOGY_LEAF: u32 = 0x0b;
 const CPUID_LEVEL_TYPE_SHIFT: u32 = 8;
@@ -65,6 +66,8 @@ struct UserControl {
     start: AtomicU64,
     cpu_id: AtomicU64,
     mpk_enabled: AtomicU64,
+    notify_hold: AtomicU64,
+    notify_entered: AtomicU64,
 }
 
 impl UserControl {
@@ -73,9 +76,14 @@ impl UserControl {
             start: AtomicU64::new(0),
             cpu_id: AtomicU64::new(0),
             mpk_enabled: AtomicU64::new(0),
+            notify_hold: AtomicU64::new(0),
+            notify_entered: AtomicU64::new(0),
         }
     }
 }
+
+const _: () = assert!(core::mem::offset_of!(UserControl, notify_hold) == 24);
+const _: () = assert!(core::mem::offset_of!(UserControl, notify_entered) == 32);
 
 static mut AP_STACKS: ApStacks = ApStacks([0; MAX_CPUS * AP_STACK_SIZE]);
 #[unsafe(link_section = ".user_bss")]
@@ -822,35 +830,43 @@ fn user_text_address(address: u64) -> bool {
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     let lapic = LocalApic::current();
     let local = local_state();
+    let frame = unsafe { &mut *frame };
+    let interrupted_pkru =
+        super::pkru::enter_r0_domain().expect("invalid PKRU at notification entry");
+    let entered_handler = dispatch_pending(local, frame, interrupted_pkru);
+    if !entered_handler {
+        assert!(super::pkru::restore_domain(interrupted_pkru));
+    }
+    // A return-gate continuation has no hardware interrupt to acknowledge.
+    // Only the actual LAPIC entry issues EOI, once, after draining r0 work.
+    lapic.eoi();
+}
+
+/// Called with guest interrupts masked and the kernel PKRU domain active.
+/// Returns true when the frame now enters a CPL3 notification handler.
+///
+/// A completion can expose more pending bits without a producer sending an
+/// IPI. Drain r0 work here and construct at most one user entry; subsequent
+/// user entries are chained by the validated fast-return gate.
+fn dispatch_pending(
+    local: &PerCpuState,
+    frame: &mut InterruptFrame,
+    interrupted_pkru: u32,
+) -> bool {
     let id = local.id();
-    if id < MAX_CPUS
-        && let Some(vector) = local.notify.try_claim()
-    {
-        let interrupted_pkru = match super::pkru::enter_r0_domain() {
-            Ok(pkru) => pkru,
-            Err(()) => {
-                crate::println!(
-                    "[gflux-r0] rejected interrupt with invalid PKRU on cpu{}",
-                    id
-                );
-                super::halt();
-            }
-        };
+    assert!(id < MAX_CPUS);
+    while let Some(vector) = local.notify.try_claim() {
         if vector == TLB_SHOOTDOWN_SOFT_VECTOR {
             super::tlb::flush_current();
             let generation = local.tlb_request_generation.load(Ordering::Acquire);
             local
                 .tlb_ack_generation
                 .store(generation, Ordering::Release);
-            let _ = local.notify.complete(true);
-            if !super::pkru::restore_domain(interrupted_pkru) {
-                crate::println!("[gflux-r0] rejected TLB return PKRU on cpu{}", id);
-                super::halt();
+            if !local.notify.complete(true) {
+                return false;
             }
-            lapic.eoi();
-            return;
+            continue;
         }
-        let frame = unsafe { &mut *frame };
         if frame.cs & 3 == 3 && local.user_return.save(frame, interrupted_pkru) {
             let Some((notify_handler, _, handler_stack)) = local.user_registration.load() else {
                 crate::println!("[gflux-r0] cpu{} has no notification handler", id);
@@ -868,18 +884,19 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
             }
             frame.rip = notify_handler;
             frame.rsp = tail_address;
+            return true;
         } else {
-            let _ = local.notify.complete(true);
-            if !super::pkru::restore_domain(interrupted_pkru) {
-                crate::println!("[gflux-r0] rejected interrupt return PKRU on cpu{}", id);
-                super::halt();
-            }
             local.ipi_count.fetch_add(1, Ordering::Release);
+            if !local.notify.complete(true) {
+                return false;
+            }
         }
     }
-    lapic.eoi();
+    false
 }
 
+/// Posts a pending bit; true means an IPI was sent. False for a valid target
+/// and vector means delivery was deferred to enable/handler-return processing.
 fn send_soft_notification(lapic: &LocalApic, target: u8, vector: u8) -> bool {
     let target_index = usize::from(target);
     let Some(mask) = 1_u64.checked_shl(u32::from(vector)) else {
@@ -964,8 +981,17 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
         crate::println!("[gflux-r0] invalid ring3 interrupt return on cpu{}", id);
         super::halt();
     };
-    let _ = local.notify.complete(true);
-    if !super::pkru::restore_domain(interrupted_pkru) {
+    // Restore the protected interrupted frame before chaining another entry.
+    // The new slot must save the original context and its PKRU, not the return
+    // gate RIP/stack or the handler's permissive PKRU.
+    let pending = local.notify.complete(true);
+    let entered_handler = if pending {
+        super::pkru::enter_r0_domain().expect("invalid PKRU at notification return");
+        dispatch_pending(local, frame, interrupted_pkru)
+    } else {
+        false
+    };
+    if !entered_handler && !super::pkru::restore_domain(interrupted_pkru) {
         crate::println!("[gflux-r0] rejected notification return PKRU on cpu{}", id);
         super::halt();
     }
@@ -1029,6 +1055,71 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
         minimum,
         total / IPI_BENCHMARK_SAMPLES,
         maximum
+    );
+}
+
+/// Deterministically posts work while CPL3 is inside a notification handler.
+/// The three deferred posts generate no IPI, so only return-path delivery can
+/// make progress after the BSP releases the handler.
+pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
+    if online <= 1 {
+        return;
+    }
+    let target = (0..MAX_CPUS as u8)
+        .find(|id| *id != bsp_id && online_mask() & (1_u64 << id) != 0)
+        .expect("online AP missing");
+    let remote = remote_state(usize::from(target));
+    let control = &USER_CONTROLS[usize::from(target)];
+    let lapic = LocalApic::current();
+    let completed = remote.ipi_count.load(Ordering::Acquire);
+    let entered = control.notify_entered.load(Ordering::Acquire);
+    let generation = remote.tlb_ack_generation.load(Ordering::Acquire) + 1;
+
+    control.notify_hold.store(1, Ordering::Release);
+    assert!(send_soft_notification(
+        &lapic,
+        target,
+        BENCHMARK_SOFT_VECTOR
+    ));
+    wait_for_atomic(&control.notify_entered, entered + 1);
+
+    // Reposting the active vector must survive; repeated pending posts must
+    // coalesce. Also mix a distinct user vector with an r0-only TLB request.
+    assert!(!send_soft_notification(
+        &lapic,
+        target,
+        BENCHMARK_SOFT_VECTOR
+    ));
+    assert!(!send_soft_notification(
+        &lapic,
+        target,
+        BENCHMARK_SOFT_VECTOR
+    ));
+    remote
+        .tlb_request_generation
+        .store(generation, Ordering::Release);
+    assert!(!send_soft_notification(
+        &lapic,
+        target,
+        TLB_SHOOTDOWN_SOFT_VECTOR
+    ));
+    assert!(!send_soft_notification(
+        &lapic,
+        target,
+        PENDING_TEST_SOFT_VECTOR
+    ));
+    assert_eq!(remote.ipi_count.load(Ordering::Acquire), completed);
+    control.notify_hold.store(0, Ordering::Release);
+
+    wait_for_atomic(&remote.ipi_count, completed + 3);
+    wait_for_atomic(&remote.tlb_ack_generation, generation);
+    assert_eq!(control.notify_entered.load(Ordering::Acquire), entered + 3);
+    assert_eq!(remote.notify.pending(), 0);
+    assert_eq!(remote.notify.state(), gflux_r0::abi::NOTIFY_ENABLED);
+    crate::println!(
+        "[gflux-r0] pending notification passed: target={} handlers=3 kicks=1 tlb_generation={}",
+        target,
+        generation
     );
 }
 

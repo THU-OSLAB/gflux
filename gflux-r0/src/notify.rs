@@ -188,6 +188,26 @@ mod tests {
         assert_eq!(notify.try_claim(), Some(1));
     }
 
+    #[test]
+    fn handler_return_drains_deferred_posts_without_another_kick() {
+        let notify = SoftUintr::new();
+        assert!(!notify.enable());
+        assert!(notify.notify(1));
+        assert_eq!(notify.try_claim(), Some(0));
+        // All these producers see delivery disabled/in-handler and omit IPI.
+        // The active vector may be posted again; duplicates coalesce.
+        assert!(!notify.notify(1));
+        assert!(!notify.notify(1));
+        assert!(!notify.notify((1 << 1) | (1 << 2)));
+        for vector in 0..3 {
+            assert!(notify.complete(true));
+            assert_eq!(notify.try_claim(), Some(vector));
+        }
+        assert!(!notify.complete(true));
+        assert_eq!(notify.pending(), 0);
+        assert_eq!(notify.state(), NOTIFY_ENABLED);
+    }
+
     #[derive(Clone, Copy)]
     enum Step {
         PostPending,

@@ -19,6 +19,9 @@
 .set CONTROL_START_OFFSET,      0
 .set CONTROL_CPU_ID_OFFSET,     8
 .set CONTROL_MPK_ENABLED_OFFSET, 16
+.set CONTROL_NOTIFY_HOLD_OFFSET, 24
+.set CONTROL_NOTIFY_ENTERED_OFFSET, 32
+.set GFLUX_REG_RBX_OFFSET,       40
 .set FLUX_MPK_APP_PKRU,         0xffffffe3
 
 .global gflux_enter_user
@@ -93,6 +96,18 @@ gflux_user_idle:
 .global gflux_notification_dispatch
 .type gflux_notification_dispatch, @function
 gflux_notification_dispatch:
+    /* The bring-up idle context keeps its control-page pointer in RBX.
+     * Count real CPL3 entries and let the BSP hold the first handler while it
+     * posts more work. RDI remains the saved frame for the return trampoline.
+     */
+    movq GFLUX_REG_RBX_OFFSET(%rdi), %rax
+    lock incq CONTROL_NOTIFY_ENTERED_OFFSET(%rax)
+.Lwait_for_notification_release:
+    cmpq $0, CONTROL_NOTIFY_HOLD_OFFSET(%rax)
+    je .Lnotification_released
+    pause
+    jmp .Lwait_for_notification_release
+.Lnotification_released:
     jmp gflux_return_from_notification
 .size gflux_notification_dispatch, . - gflux_notification_dispatch
 

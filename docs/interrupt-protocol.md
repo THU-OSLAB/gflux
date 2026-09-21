@@ -5,10 +5,12 @@ level-triggered pending bit. The protocol must not rely on an interrupt edge
 being observed while ring 3 changes its enable flag.
 
 ```text
-producer/r0 interrupt:              consumer/r3 enable:
-  pending.fetch_or(mask, Release)     enabled.store(true, Release)
-  if enabled.load(Acquire):           if pending.load(Acquire) != 0:
-      request return-path delivery        enter r0 fast gate
+producer:                          consumer/r3 enable:
+  pending.fetch_or(mask, Release)     old = state.fetch_or(ENABLED, SeqCst)
+  old = state.fetch_or(KICK, SeqCst)   if !(old & IN_HANDLER):
+  if old & ENABLED &&                 if pending.load(SeqCst) != 0:
+     !(old & IN_HANDLER):                state.fetch_or(KICK, SeqCst)
+      send LAPIC kick                    enter r0 fast gate
 ```
 
 The r0 return path performs the serialized claim:
@@ -26,8 +28,8 @@ enable local guest interrupts as appropriate
 ```
 
 Handler return clears `in_handler` in r0 and repeats the claim before resuming
-the interrupted context. Pending bits coalesce like UIRR. Disabling is a single
-Release store; r0 checks `enabled` only with Acquire semantics.
+the interrupted context. Pending bits coalesce like UIRR. Disabling clears
+`ENABLED` with a Release fetch-and, preserving the other state-word bits.
 
 ## Atomicity argument
 
@@ -72,3 +74,23 @@ The synthetic entry writes the exact four-word hardware layout expected by
 Flux: `UIRRV`, interrupted `RIP`, `RFLAGS`, and `RSP`. Existing Flux entry code
 can therefore reuse its frame-copy and register-save logic. The `arch/gflux`
 return path must use the r0 fast gate instead of executing Intel-only `UIRET`.
+
+## Pending work at handler return
+
+A sender observing `IN_HANDLER` only posts its pending bit; it deliberately
+omits the LAPIC kick. Consequently `complete(true)` is a delivery rendezvous,
+not just cleanup. Its pending result must be acted on before resuming CPL3.
+The fast-return gate restores the r0-owned interrupted frame, completes the
+current delivery, and uses the same pending dispatcher as LAPIC entry. The
+dispatcher consumes r0-only TLB work in a loop, or saves the restored original
+context and constructs the next CPL3 notification entry. It retains the
+original application's PKRU across this chain and restores that PKRU only
+when the application resumes. EOI belongs exclusively to actual LAPIC entry.
+
+The multicore boot regression holds a real CPL3 handler until the BSP has
+reposted its active vector twice, posted a different user vector, and posted a
+TLB generation request. Every post during the hold must suppress its IPI.
+Releasing the handler must complete three user handler invocations in total
+(the duplicate pending bit coalesces), acknowledge the TLB generation, and
+leave pending empty. Thus a single LAPIC kick drives the whole chain; no later
+interrupt can hide a missing return-path pending check.
