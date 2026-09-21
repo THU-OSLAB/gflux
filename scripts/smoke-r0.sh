@@ -7,9 +7,14 @@ trap 'rm -f "$log_file"' EXIT
 accel=${GFLUX_ACCEL:-tcg}
 cpus=${GFLUX_CPUS:-1}
 expected_faults_per_ap=32
+default_timeout=5s
+if [[ ${GFLUX_EXPECT_R3_LOAD:-0} == 1 ]]; then
+    default_timeout=20s
+fi
+run_timeout=${GFLUX_RUN_TIMEOUT:-$default_timeout}
 
 set +e
-timeout --foreground 5s env GFLUX_ACCEL="$accel" GFLUX_CPUS="$cpus" \
+timeout --foreground "$run_timeout" env GFLUX_ACCEL="$accel" GFLUX_CPUS="$cpus" \
     "$repo_root/scripts/run-r0.sh" >"$log_file" 2>&1
 status=$?
 set -e
@@ -42,3 +47,7 @@ if (( cpus > 1 )); then
     grep -Fq '[gflux-r0] notification send gate passed:' "$log_file"
 fi
 grep -Fq '[gflux-r0] boot complete' "$log_file"
+if [[ ${GFLUX_EXPECT_R3_LOAD:-0} == 1 ]]; then
+    grep -Fq '[gflux-r0] Linux ELF loaded:' "$log_file"
+    grep -Fq 'copy_and_bss_verified=true' "$log_file"
+fi

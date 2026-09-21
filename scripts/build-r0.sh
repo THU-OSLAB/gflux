@@ -38,9 +38,19 @@ fi
 
 iso_root="$repo_root/build/iso-root"
 iso_image="$repo_root/build/gflux-r0.iso"
+grub_config="$repo_root/scripts/grub.cfg"
+if [[ -n ${GFLUX_R3_ELF:-} ]]; then
+    test -f "$GFLUX_R3_ELF"
+    iso_root="$repo_root/build/iso-root-r3"
+    iso_image="$repo_root/build/gflux-with-r3.iso"
+    grub_config="$repo_root/scripts/grub-r3.cfg"
+fi
 mkdir -p "$iso_root/boot/grub"
 install -m 0644 "$kernel" "$iso_root/boot/gflux-r0"
-install -m 0644 "$repo_root/scripts/grub.cfg" "$iso_root/boot/grub/grub.cfg"
+install -m 0644 "$grub_config" "$iso_root/boot/grub/grub.cfg"
+if [[ -n ${GFLUX_R3_ELF:-} ]]; then
+    install -m 0644 "$GFLUX_R3_ELF" "$iso_root/boot/gflux.elf"
+fi
 grub-mkrescue -o "$iso_image" "$iso_root" >/dev/null 2>&1
 
 echo "$iso_image"

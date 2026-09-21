@@ -943,6 +943,28 @@ fn request_tlb_flush(lapic: &LocalApic, target: u8, generation: u64) {
     lapic.send_ipi(target, TLB_SHOOTDOWN_VECTOR);
 }
 
+/// The loader reuses physical probe frames for Linux. Revoke the probe's
+/// user aliases and wait for every CPU's TLB before writing those frames.
+pub fn synchronize_loader_mappings() {
+    let current = local_state().id();
+    let online = online_mask();
+    let lapic = LocalApic::current();
+    super::tlb::flush_current();
+    for id in 0..MAX_CPUS {
+        if id == current || online & (1_u64 << id) == 0 {
+            continue;
+        }
+        let remote = remote_state(id);
+        let generation = remote
+            .tlb_request_generation
+            .load(Ordering::Acquire)
+            .checked_add(1)
+            .expect("TLB generation exhausted");
+        request_tlb_flush(&lapic, id as u8, generation);
+        wait_for_atomic(&remote.tlb_ack_generation, generation);
+    }
+}
+
 /// Synchronous check after r3 enables notifications and observes pending work.
 /// It uses the CPU's registered state, never a caller-supplied state pointer,
 /// and does not acknowledge the LAPIC because this is a software interrupt.

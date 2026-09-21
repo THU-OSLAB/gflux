@@ -20,6 +20,7 @@ global_asm!(
 );
 
 mod gdt;
+mod image;
 mod lapic;
 mod msr;
 mod percpu;
@@ -229,6 +230,10 @@ pub fn verify_worker_mailbox(worker_mask: u64) -> u64 {
 
 pub fn run_sidecar() -> ! {
     sidecar::run()
+}
+
+pub fn load_linux_image(multiboot_info: u32) -> Option<u64> {
+    unsafe { image::load_multiboot_module(multiboot_info) }
 }
 
 #[unsafe(no_mangle)]

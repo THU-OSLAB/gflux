@@ -12,6 +12,7 @@ fn main() -> ExitCode {
         Some("doctor") => doctor(),
         Some("qemu-command") => runner::print_command(args.collect()),
         Some("run-r0") => runner::run(args.collect()),
+        Some("inspect-r3") => inspect_r3(args.collect()),
         Some("help") | Some("--help") | Some("-h") | None => {
             usage();
             ExitCode::SUCCESS
@@ -28,10 +29,45 @@ fn usage() {
     println!(
         "gflux-env - gFlux guest lifecycle CLI\n\n\
          Usage:\n  gflux-env doctor\n  \
+         gflux-env inspect-r3 ELF_PATH\n  \
          gflux-env qemu-command [OPTIONS]\n  \
          gflux-env run-r0 [--name NAME] [--image PATH] [--cpus N] [--memory SIZE] \
          [--accel kvm|tcg] [--host-cpus LIST]"
     );
+}
+
+fn inspect_r3(args: Vec<String>) -> ExitCode {
+    use gflux_r0::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START};
+    if args.len() != 1 {
+        eprintln!("usage: gflux-env inspect-r3 ELF_PATH");
+        return ExitCode::from(2);
+    }
+    let bytes = match fs::read(&args[0]) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("gflux-env: {}: {error}", args[0]);
+            return ExitCode::FAILURE;
+        }
+    };
+    let image = match ElfImage::parse(&bytes, LINUX_IMAGE_START, LINUX_IMAGE_END) {
+        Ok(image) => image,
+        Err(error) => {
+            eprintln!("gflux-env: rejected Linux ELF: {error:?}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("Linux ELF entry={:#x}", image.entry());
+    for segment in image.segments() {
+        println!(
+            "  load pa={:#x} va={:#x} filesz={} memsz={} flags={:#x}",
+            segment.physical_address,
+            segment.virtual_address,
+            segment.file_size,
+            segment.memory_size,
+            segment.flags
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 fn command_exists(name: &str) -> bool {

@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "gflux-env"
 version = "0.1.0"
+dependencies = [
+ "gflux-r0",
+]
 
 [[package]]
 name = "gflux-r0"

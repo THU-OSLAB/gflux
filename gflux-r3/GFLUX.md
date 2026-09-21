@@ -26,6 +26,10 @@ When moving a pre-rename build directory forward, regenerate its configuration
 from `linux66_compat_defconfig` (or migrate custom configuration symbols) before
 building; Kconfig cannot infer renamed option values.
 
+`make build-r3-image` additionally links a fixed-address ELF from this same
+Linux tree. r0 can validate and load it from a GRUB module; see the project's
+`docs/linux-image.md`. Runtime boot arguments and the handoff are still pending.
+
 The legacy `defconfig` was saved with NOMMU and is not the tested port
 configuration. In this source version it normalizes to MMU without THP and
 fails the shmem `HPAGE_PMD_SIZE` build assertion. The Linux 6.6 compatibility

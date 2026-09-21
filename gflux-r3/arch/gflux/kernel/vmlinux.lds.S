@@ -9,6 +9,11 @@
 
 OUTPUT_FORMAT(CONFIG_OUTPUT_FORMAT)
 
+#ifdef CONFIG_GFLUX_EXECUTABLE
+ENTRY(gflux_start_kernel)
+#define GFLUX_IMAGE_BASE 0x04000000
+#endif
+
 jiffies = jiffies_64;
 
 /* FIXME: symbols defined here outside individual sections don't have a final
@@ -22,18 +27,23 @@ jiffies = jiffies_64;
  */
 PHDRS {
 	text PT_LOAD FLAGS(5);          /* R_E */
+	rodata PT_LOAD FLAGS(4);        /* R__ */
 	data PT_LOAD FLAGS(6);          /* RW_ */
 #ifdef CONFIG_X86_64
 #ifdef CONFIG_SMP
 	percpu PT_LOAD FLAGS(6);        /* RW_ */
 #endif
-	init PT_LOAD FLAGS(7);          /* RWE */
+	init PT_LOAD FLAGS(5);          /* R_E */
+	initdata PT_LOAD FLAGS(6);      /* RW_ */
 #endif
 	note PT_NOTE FLAGS(0);          /* ___ */
 }
 
 SECTIONS
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	. = GFLUX_IMAGE_BASE;
+#endif
 	/*
 	 * Keep all text symbols in the same section, including init, to keep
 	 * kallsyms partially working - at least for functions. This
@@ -55,6 +65,7 @@ SECTIONS
 	} :text
 	. = ALIGN(PAGE_SIZE);
 
+	.rodata.start ALIGN(PAGE_SIZE) : { } :rodata
 	RO_DATA(PAGE_SIZE)
 	. = ALIGN(PAGE_SIZE);
 
@@ -93,7 +104,11 @@ SECTIONS
 	 * start another segment - init.
 	 */
 	. = ALIGN(PAGE_SIZE);
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	PERCPU_VADDR(L1_CACHE_BYTES, 0, :percpu)
+#else
 	PERCPU_VADDR(L1_CACHE_BYTES, , :percpu)
+#endif
 #endif
 
 	INIT_TEXT_SECTION(PAGE_SIZE)
@@ -101,7 +116,11 @@ SECTIONS
 	:init
 #endif
 
+	. = ALIGN(PAGE_SIZE);
 	INIT_DATA_SECTION(16)
+#ifdef CONFIG_X86_64
+	:initdata
+#endif
 
 	. = ALIGN(PAGE_SIZE);
 
@@ -120,4 +139,3 @@ SECTIONS
 
 	DISCARDS
 }
-
