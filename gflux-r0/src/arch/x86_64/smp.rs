@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
 use gflux_r0::abi::NOTIFY_VECTOR;
 use gflux_r0::mpk::{GFLUX_DATA_PKEY, pte_with_key};
 use gflux_r0::notify::SoftUintr;
-use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table};
+use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
 
 use super::MAX_CPUS;
 use super::lapic::LocalApic;
@@ -16,10 +16,14 @@ const AP_STACK_SIZE: usize = 32 * 1024;
 const USER_STACK_SIZE: usize = 16 * 1024;
 const AP_START_TIMEOUT: usize = 100_000_000;
 const HUGE_PAGE_SHIFT: u32 = 21;
-const PAGE_SIZE: usize = 4096;
+const PAGE_SHIFT: u32 = 12;
+const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
+const PAGE_TABLE_ENTRY_SIZE: u64 = size_of::<u64>() as u64;
+const FAULTS_PER_WORKER: u64 = 32;
 const DELEGATED_FAULT_BASE: u64 = 8 * 1024 * 1024;
 const SHARED_PT_ALIAS_BASE: u64 = 6 * 1024 * 1024;
 const DELEGATED_DATA_FRAME_BASE: u64 = 64 * 1024 * 1024;
+const DELEGATED_DATA_FRAME_STRIDE: u64 = 1 << HUGE_PAGE_SHIFT;
 const PAGE_PRESENT: u64 = 1 << 0;
 const PAGE_WRITABLE: u64 = 1 << 1;
 const PAGE_USER: u64 = 1 << 2;
@@ -81,7 +85,9 @@ static FAULT_RETURNS: [FaultReturn; MAX_CPUS] = [const { FaultReturn::new() }; M
 static FAULT_COUNTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static FAULT_SUCCESSES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static FAULT_STARTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-static FAULT_LATENCIES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static FAULT_LATENCY_MIN: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(u64::MAX) }; MAX_CPUS];
+static FAULT_LATENCY_MAX: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static FAULT_LATENCY_TOTAL: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 #[repr(C)]
 pub struct InterruptFrame {
@@ -390,13 +396,13 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
     let id = usize::from(LocalApic::current().id());
     let entered_at = rdtsc_begin();
     let frame = unsafe { &mut *frame };
-    let expected = fault_address(id);
+    let fault_index = fault_index(id, address);
     // Only the per-vCPU test capability may be resolved. A real gflux-r3
     // registration will replace this fixed range with address-space metadata.
     let valid = id < MAX_CPUS
         && frame.cs & 3 == 3
         && frame.error & PF_ERROR_CLASS_MASK == PF_USER_READ_NOT_PRESENT
-        && address == expected
+        && fault_index.is_some()
         && FAULT_RETURNS[id].save(address, frame);
     if !valid {
         crate::println!(
@@ -413,13 +419,15 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
         crate::println!("[gflux-r0] cpu{} has no fault handler", id);
         super::halt();
     };
+    let fault_index = fault_index.expect("validated fault index missing");
+    lend_page_table(id);
 
     FAULT_COUNTS[id].fetch_add(1, Ordering::Release);
     FAULT_STARTS[id].store(entered_at, Ordering::Release);
     frame.rdi = address;
     frame.rsi = frame.error;
-    frame.rdx = shared_pt_alias(id);
-    frame.rcx = delegated_pte(id);
+    frame.rdx = shared_pt_alias(id) + fault_index * PAGE_TABLE_ENTRY_SIZE;
+    frame.rcx = delegated_pte(id, fault_index as usize);
     frame.rip = fault_handler;
     frame.rsp = handler_stack;
 }
@@ -456,7 +464,8 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
     };
 
     // Revalidate r0-owned metadata; never trust gate registers supplied by CPL3.
-    if error & PF_ERROR_CLASS_MASK != PF_USER_READ_NOT_PRESENT || address != fault_address(id) {
+    if error & PF_ERROR_CLASS_MASK != PF_USER_READ_NOT_PRESENT || fault_index(id, address).is_none()
+    {
         crate::println!("[gflux-r0] rejected delegated fault commit on cpu{}", id);
         super::halt();
     }
@@ -474,7 +483,10 @@ pub fn handle_fault_success(frame: *mut InterruptFrame) {
         super::halt();
     }
     let start = FAULT_STARTS[id].load(Ordering::Acquire);
-    FAULT_LATENCIES[id].store(rdtsc_end() - start, Ordering::Release);
+    let elapsed = rdtsc_end() - start;
+    FAULT_LATENCY_MIN[id].fetch_min(elapsed, Ordering::Relaxed);
+    FAULT_LATENCY_MAX[id].fetch_max(elapsed, Ordering::Relaxed);
+    FAULT_LATENCY_TOTAL[id].fetch_add(elapsed, Ordering::Release);
     FAULT_SUCCESSES[id].fetch_add(1, Ordering::Release);
 }
 
@@ -497,17 +509,20 @@ pub fn page_fault_self_test(online: u8, bsp_id: u8) {
         USER_CONTROLS[usize::from(id)]
             .start
             .store(1, Ordering::Release);
-        wait_for_atomic(&FAULT_SUCCESSES[usize::from(id)], 1);
-        assert_eq!(FAULT_COUNTS[usize::from(id)].load(Ordering::Acquire), 1);
-        let elapsed = FAULT_LATENCIES[usize::from(id)].load(Ordering::Acquire);
-        minimum = minimum.min(elapsed);
-        maximum = maximum.max(elapsed);
-        total += elapsed;
-        samples += 1;
+        wait_for_atomic(&FAULT_SUCCESSES[usize::from(id)], FAULTS_PER_WORKER);
+        assert_eq!(
+            FAULT_COUNTS[usize::from(id)].load(Ordering::Acquire),
+            FAULTS_PER_WORKER
+        );
+        minimum = minimum.min(FAULT_LATENCY_MIN[usize::from(id)].load(Ordering::Acquire));
+        maximum = maximum.max(FAULT_LATENCY_MAX[usize::from(id)].load(Ordering::Acquire));
+        total += FAULT_LATENCY_TOTAL[usize::from(id)].load(Ordering::Acquire);
+        samples += FAULTS_PER_WORKER;
     }
     crate::println!(
-        "[gflux-r0] page-fault delegation passed: aps={} faults_per_ap=1",
-        online - 1
+        "[gflux-r0] page-fault delegation passed: aps={} faults_per_ap={}",
+        online - 1,
+        FAULTS_PER_WORKER
     );
     crate::println!(
         "[gflux-r0] page-fault latency: samples={} min={} mean={} max={} cycles",
@@ -519,17 +534,43 @@ pub fn page_fault_self_test(online: u8, bsp_id: u8) {
 }
 
 fn validate_and_revoke_lent_pt(id: usize, fault_address: u64) -> bool {
+    let Some(index) = fault_index(id, fault_address) else {
+        return false;
+    };
     let page = unsafe {
         core::ptr::addr_of!(delegated_pt_pages)
             .add(id * PAGE_SIZE)
             .cast::<u64>()
     };
-    let expected = delegated_pte(id);
+    let pte_flags = delegated_pte_flags();
 
     // Ring 3 is quiescent in the commit gate, so the page cannot change while
     // this read-only validation snapshot is examined.
     let entries = unsafe { &*page.cast::<[u64; PAGE_TABLE_ENTRIES]>() };
-    if !validate_lent_page_table(entries, 0, expected) {
+    if !validate_lent_page_table_prefix(
+        entries,
+        index as usize + 1,
+        first_data_frame(id),
+        PAGE_SIZE as u64,
+        pte_flags,
+    ) {
+        for (entry_index, actual) in entries.iter().copied().enumerate() {
+            let expected = if entry_index <= index as usize {
+                delegated_pte(id, entry_index)
+            } else {
+                0
+            };
+            if actual != expected {
+                crate::println!(
+                    "[gflux-r0] lent PT mismatch: cpu={} index={} actual={:#x} expected={:#x}",
+                    id,
+                    entry_index,
+                    actual,
+                    expected
+                );
+                break;
+            }
+        }
         return false;
     }
 
@@ -549,20 +590,48 @@ fn validate_and_revoke_lent_pt(id: usize, fault_address: u64) -> bool {
     true
 }
 
+fn lend_page_table(id: usize) {
+    let page = unsafe { core::ptr::addr_of!(delegated_pt_pages).add(id * PAGE_SIZE) as u64 };
+    let alias_entry = unsafe {
+        core::ptr::addr_of!(shared_pt_alias_table)
+            .add(id)
+            .cast_mut()
+    };
+    unsafe { core::ptr::write_volatile(alias_entry, page | DELEGATED_PAGE_FLAGS) };
+    let alias = shared_pt_alias(id);
+    unsafe { asm!("invlpg [{}]", in(reg) alias, options(nostack, preserves_flags)) };
+}
+
 fn fault_address(id: usize) -> u64 {
     DELEGATED_FAULT_BASE + ((id as u64) << HUGE_PAGE_SHIFT)
+}
+
+fn fault_index(id: usize, address: u64) -> Option<u64> {
+    let offset = address.checked_sub(fault_address(id))?;
+    if !offset.is_multiple_of(PAGE_SIZE as u64) {
+        return None;
+    }
+    let index = offset >> PAGE_SHIFT;
+    (index < FAULTS_PER_WORKER).then_some(index)
 }
 
 fn shared_pt_alias(id: usize) -> u64 {
     SHARED_PT_ALIAS_BASE + (id * PAGE_SIZE) as u64
 }
 
-fn delegated_pte(id: usize) -> u64 {
-    let entry = (DELEGATED_DATA_FRAME_BASE + (id * PAGE_SIZE) as u64) | DELEGATED_PAGE_FLAGS;
+fn first_data_frame(id: usize) -> u64 {
+    DELEGATED_DATA_FRAME_BASE + id as u64 * DELEGATED_DATA_FRAME_STRIDE
+}
+
+fn delegated_pte(id: usize, index: usize) -> u64 {
+    (first_data_frame(id) + (index * PAGE_SIZE) as u64) | delegated_pte_flags()
+}
+
+fn delegated_pte_flags() -> u64 {
     if super::pkru::supported() {
-        pte_with_key(entry, GFLUX_DATA_PKEY)
+        pte_with_key(DELEGATED_PAGE_FLAGS, GFLUX_DATA_PKEY)
     } else {
-        entry
+        DELEGATED_PAGE_FLAGS
     }
 }
 

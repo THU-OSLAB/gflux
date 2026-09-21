@@ -1,9 +1,10 @@
 # Page-fault delegation
 
-The executable prototype gives every ring-3 AP a distinct initially absent
-2 MiB data mapping. Its first load traps once into r0. r0 validates that the
-fault is a non-present CPL3 read at the address assigned to that vCPU, stores the
-hardware return frame in supervisor-only memory, and redirects execution to the
+The executable prototype gives every ring-3 AP a distinct initially empty leaf
+page table covering a 2 MiB data range. The test touches 32 consecutive 4 KiB
+pages. Each load traps once into r0. r0 validates that the fault is a
+non-present CPL3 read in the range assigned to that vCPU, stores the hardware
+return frame in supervisor-only memory, and redirects execution to the
 registered ring-3 fault handler.
 
 Each AP owns a dedicated 4 KiB leaf page-table page. r0 temporarily lends that
@@ -16,7 +17,9 @@ load is retried by hardware. Only after that load succeeds does ring 3 enter a
 separate success gate. The smoke test requires exactly one #PF per AP and
 measures cycles from r0 #PF entry until the post-retry success gate.
 
-This proves a single guest-exception delegation path and a lend/validate/revoke
+The page is re-lent for every fault; validation accepts only the exact committed
+prefix and requires all later entries to remain empty. This proves a single
+guest-exception delegation path and a lend/validate/revoke
 shared-page-table protocol without host signals. The next step is to replace
 the fixed per-vCPU test capability with address-space ownership metadata and
 TLB generations, then retain or batch writable loans safely for real gflux-r3

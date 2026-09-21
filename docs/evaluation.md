@@ -7,7 +7,7 @@ run. KVM mode refuses to run without an explicit one-to-one host CPU list. Each
 row records the host, accelerator, vCPU count and mapping, plus guest TSC
 samples for:
 
-- one delegated #PF per worker, measured from r0 exception handling through
+- 32 delegated #PFs per worker, measured from r0 exception handling through
   ring-3 handling, direct lent-PTE update, r0 validation/revocation, hardware
   instruction retry, and the success gate;
 - 64 IPI notifications, measured from BSP LAPIC send through the synthetic
@@ -26,4 +26,3 @@ multi-process scaling, hackbench, Nginx/Redis, and application compatibility.
 Report median/p95/p99 cycles or latency, VM exits, host syscalls, and
 core-normalized throughput. DPDK/SPDK and hostfs remain outside the first
 milestone.
-

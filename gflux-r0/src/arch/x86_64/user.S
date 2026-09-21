@@ -5,7 +5,9 @@
 .set USER_CODE_SELECTOR,        0x23
 .set USER_INITIAL_RFLAGS,       0x202
 .set HUGE_PAGE_SHIFT,           21
+.set PAGE_SHIFT,                12
 .set DELEGATED_FAULT_BASE,      0x800000
+.set FAULTS_PER_WORKER,         32
 .set NOTIFY_RETURN_VECTOR,      0xf2
 .set FAULT_RETURN_VECTOR,       0xf3
 .set FAULT_SUCCESS_VECTOR,      0xf4
@@ -44,11 +46,19 @@ gflux_user_idle:
     pause
     jmp .Lwait_for_fault_arm
 .Lrun_fault_probe:
-    movq CONTROL_CPU_ID_OFFSET(%rdi), %rax
-    shlq $HUGE_PAGE_SHIFT, %rax
-    addq $DELEGATED_FAULT_BASE, %rax
+    movq CONTROL_CPU_ID_OFFSET(%rdi), %r13
+    shlq $HUGE_PAGE_SHIFT, %r13
+    addq $DELEGATED_FAULT_BASE, %r13
+    xorq %r12, %r12
+.Lrun_next_fault:
+    movq %r12, %rax
+    shlq $PAGE_SHIFT, %rax
+    addq %r13, %rax
     movq (%rax), %rax
     int $FAULT_SUCCESS_VECTOR
+    incq %r12
+    cmpq $FAULTS_PER_WORKER, %r12
+    jne .Lrun_next_fault
 .Luser_idle:
     pause
     jmp .Luser_idle

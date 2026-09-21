@@ -6,6 +6,7 @@ log_file=$(mktemp)
 trap 'rm -f "$log_file"' EXIT
 accel=${GFLUX_ACCEL:-tcg}
 cpus=${GFLUX_CPUS:-1}
+expected_faults_per_ap=32
 
 set +e
 timeout --foreground 5s env GFLUX_ACCEL="$accel" GFLUX_CPUS="$cpus" \
@@ -27,7 +28,7 @@ grep -Fq '[gflux-r0] mpk ' "$log_file"
 grep -Fq '[gflux-r0] sidecar ready: cpu=0 timer_ticks=' "$log_file"
 if (( cpus > 1 )); then
     grep -Fq '[gflux-r0] cpu1 online (pinned ring3 idle)' "$log_file"
-    grep -Fq "[gflux-r0] page-fault delegation passed: aps=$((cpus - 1)) faults_per_ap=1" "$log_file"
+    grep -Fq "[gflux-r0] page-fault delegation passed: aps=$((cpus - 1)) faults_per_ap=$expected_faults_per_ap" "$log_file"
     grep -Fq '[gflux-r0] page-fault latency:' "$log_file"
     grep -Fq '[gflux-r0] ipi self-test passed:' "$log_file"
     grep -Fq '[gflux-r0] ipi latency:' "$log_file"
