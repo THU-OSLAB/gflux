@@ -2,11 +2,16 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source_tree=${1:-/mnt/u/tiankaifu/flux-sosp26-ae/flux/kernel}
+source_repo=${1:-"$HOME/flux-sosp26-ae/flux"}
 destination="$repo_root/gflux-r3"
 
-if [[ ! -f "$source_tree/Makefile" || ! -d "$source_tree/arch/flux" ]]; then
-    echo "not a Flux Linux source tree: $source_tree" >&2
+if [[ -f "$source_repo/kernel/Makefile" && -d "$source_repo/kernel/arch/flux" ]]; then
+    source_tree="$source_repo/kernel"
+elif [[ -f "$source_repo/Makefile" && -d "$source_repo/arch/flux" ]]; then
+    source_tree="$source_repo"
+    source_repo=$(cd "$source_tree/.." && pwd)
+else
+    echo "not the Flux repository or its Linux tree: $source_repo" >&2
     exit 2
 fi
 if [[ -e "$destination/init/main.c" ]]; then
@@ -14,10 +19,23 @@ if [[ -e "$destination/init/main.c" ]]; then
     exit 1
 fi
 
+# Preserve the gFlux-specific ABI and entry work while arch/flux is copied as
+# the complete architectural baseline. No file in the Flux source is modified.
+overlay=$(mktemp -d /tmp/gflux-arch-overlay.XXXXXX)
+trap 'rm -rf "$overlay"' EXIT
+rsync -a "$destination/arch/gflux/" "$overlay/"
+
 rsync -a --exclude=.git --exclude='*.o' --exclude='*.cmd' \
     --exclude='*.ko' --exclude='*.mod' --exclude='Module.symvers' \
     "$source_tree/" "$destination/"
 
 mkdir -p "$destination/arch/gflux"
-echo "Imported read-only reference $source_tree into $destination"
+rsync -a "$source_tree/arch/flux/" "$destination/arch/gflux/"
+rsync -a "$overlay/" "$destination/arch/gflux/"
 
+source_commit=unknown
+if git -C "$source_repo" rev-parse --verify HEAD >/dev/null 2>&1; then
+    source_commit=$(git -C "$source_repo" rev-parse --verify HEAD)
+fi
+echo "Imported Flux $source_commit from $source_repo"
+echo "Copied kernel/arch/flux as kernel/arch/gflux and restored the gFlux overlay"

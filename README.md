@@ -46,7 +46,8 @@ GFLUX_ACCEL=kvm GFLUX_CPUS=4 GFLUX_HOST_CPUS=4-7 make run
 ```
 
 The original Flux repository is a read-only reference at
-`/mnt/u/tiankaifu/flux-sosp26-ae/flux`. No script writes to it.
+`~/flux-sosp26-ae/flux`. No script writes to it. `import-r3.sh` copies its Linux
+tree and uses `arch/flux` directly as the initial `arch/gflux` implementation.
 
 The boot-image toolchain needs QEMU, GRUB's BIOS modules, `xorriso`, and
 `mtools`; `setup-host.sh` installs these explicitly so a machine with only the

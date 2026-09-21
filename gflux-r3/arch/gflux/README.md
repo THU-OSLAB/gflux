@@ -1,12 +1,14 @@
 # `arch/gflux` contract
 
-The gFlux Linux port is a ring-3 architecture backend. It reuses Flux's Linux
-subsystems but replaces host-specific glue with four narrow mechanisms:
+The gFlux Linux port starts as a direct copy of Flux `arch/flux`, renamed to
+`arch/gflux`; it is not an independently designed runtime. It keeps Flux's
+Linux subsystems and architecture paths while replacing host-specific glue with
+four narrow mechanisms:
 
 1. synchronous `syscall`/hypercall-style calls into gflux-r0 for privileged
    address-space lifecycle operations;
 2. a shared per-vCPU control page for pending notifications and fast state;
-3. one-shot page-fault delegation that returns only after the fault is fixed or
+3. page-fault delegation that returns only after the fault is fixed or
    classified as an application-visible fault; and
 4. validated page-table-page sharing, with ownership and TLB-generation checks
    enforced by gflux-r0.
