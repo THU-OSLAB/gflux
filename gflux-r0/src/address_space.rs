@@ -14,6 +14,12 @@ pub struct AddressSpaceHandle {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TlbShootdown {
+    pub generation: u64,
+    pub targets: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AddressSpaceError {
     Full,
     InvalidRootFrame,
@@ -54,6 +60,7 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
             slot.owner.store(owner, Ordering::Relaxed);
             slot.root_frame.store(root_frame, Ordering::Relaxed);
             slot.active_vcpus.store(0, Ordering::Relaxed);
+            slot.tlb_generation.store(1, Ordering::Relaxed);
             slot.state.store(SLOT_LIVE, Ordering::Release);
             return Ok(AddressSpaceHandle {
                 slot: index as u16,
@@ -131,6 +138,32 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         Ok(slot.owner.load(Ordering::Relaxed))
     }
 
+    /// Publish a page-table mutation and return the currently active remote
+    /// vCPUs that must observe the new generation before stale entries are safe.
+    pub fn page_table_changed(
+        &self,
+        handle: AddressSpaceHandle,
+        origin_vcpu: u8,
+    ) -> Result<TlbShootdown, AddressSpaceError> {
+        let origin = vcpu_bit(origin_vcpu)?;
+        let slot = self.slot(handle)?;
+        let _guard = slot.lock();
+        validate_locked(slot, handle)?;
+        let generation = next_tlb_generation(&slot.tlb_generation);
+        let targets = slot.active_vcpus.load(Ordering::Relaxed) & !origin;
+        Ok(TlbShootdown {
+            generation,
+            targets,
+        })
+    }
+
+    pub fn tlb_generation(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
+        let slot = self.slot(handle)?;
+        let _guard = slot.lock();
+        validate_locked(slot, handle)?;
+        Ok(slot.tlb_generation.load(Ordering::Relaxed))
+    }
+
     fn validate(&self, handle: AddressSpaceHandle) -> Result<(), AddressSpaceError> {
         let slot = self.slot(handle)?;
         let _guard = slot.lock();
@@ -157,6 +190,7 @@ struct AddressSpaceSlot {
     owner: AtomicU64,
     root_frame: AtomicU64,
     active_vcpus: AtomicU64,
+    tlb_generation: AtomicU64,
 }
 
 impl AddressSpaceSlot {
@@ -168,6 +202,7 @@ impl AddressSpaceSlot {
             owner: AtomicU64::new(0),
             root_frame: AtomicU64::new(0),
             active_vcpus: AtomicU64::new(0),
+            tlb_generation: AtomicU64::new(0),
         }
     }
 
@@ -205,6 +240,15 @@ fn validate_locked(
 }
 
 fn next_generation(generation: &AtomicU32) -> u32 {
+    let mut next = generation.load(Ordering::Relaxed).wrapping_add(1);
+    if next == 0 {
+        next = 1;
+    }
+    generation.store(next, Ordering::Relaxed);
+    next
+}
+
+fn next_tlb_generation(generation: &AtomicU64) -> u64 {
     let mut next = generation.load(Ordering::Relaxed).wrapping_add(1);
     if next == 0 {
         next = 1;
@@ -321,5 +365,22 @@ mod tests {
             worker.join().unwrap();
         }
         assert_eq!(table.destroy(handle), Ok(()));
+    }
+
+    #[test]
+    fn page_table_change_targets_other_active_vcpus() {
+        let table = AddressSpaceTable::<1>::new();
+        let handle = table.create(OWNER, ROOT).unwrap();
+        table.activate(handle, 1).unwrap();
+        table.activate(handle, 3).unwrap();
+        table.activate(handle, 5).unwrap();
+
+        let first = table.page_table_changed(handle, 3).unwrap();
+        assert_eq!(first.generation, 2);
+        assert_eq!(first.targets, (1 << 1) | (1 << 5));
+        let second = table.page_table_changed(handle, 1).unwrap();
+        assert_eq!(second.generation, 3);
+        assert_eq!(second.targets, (1 << 3) | (1 << 5));
+        assert_eq!(table.tlb_generation(handle), Ok(3));
     }
 }
