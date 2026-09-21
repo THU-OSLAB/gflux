@@ -13,6 +13,7 @@ pub const NOTIFY_RETURN_VECTOR: u8 = 0xf2;
 pub const FAULT_RETURN_VECTOR: u8 = 0xf3;
 pub const FAULT_SUCCESS_VECTOR: u8 = 0xf4;
 pub const REGISTER_HANDLERS_VECTOR: u8 = 0xf5;
+pub const MPK_APP_READY_VECTOR: u8 = 0xf6;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -12,8 +12,11 @@
 .set FAULT_RETURN_VECTOR,       0xf3
 .set FAULT_SUCCESS_VECTOR,      0xf4
 .set REGISTER_HANDLERS_VECTOR,  0xf5
+.set MPK_APP_READY_VECTOR,      0xf6
 .set CONTROL_START_OFFSET,      0
 .set CONTROL_CPU_ID_OFFSET,     8
+.set CONTROL_MPK_ENABLED_OFFSET, 16
+.set FLUX_MPK_APP_PKRU,         0xffffffe3
 
 .global gflux_enter_user
 .type gflux_enter_user, @function
@@ -59,9 +62,22 @@ gflux_user_idle:
     incq %r12
     cmpq $FAULTS_PER_WORKER, %r12
     jne .Lrun_next_fault
+.Lenter_app_mpk_domain:
+    cmpq $0, CONTROL_MPK_ENABLED_OFFSET(%rbx)
+    je .Lreport_app_mpk_ready
+    movl $FLUX_MPK_APP_PKRU, %eax
+    xorl %ecx, %ecx
+    xorl %edx, %edx
+    wrpkru
+    cmpl $FLUX_MPK_APP_PKRU, %eax
+    jne .Linvalid_app_pkru
+.Lreport_app_mpk_ready:
+    int $MPK_APP_READY_VECTOR
 .Luser_idle:
     pause
     jmp .Luser_idle
+.Linvalid_app_pkru:
+    ud2
 .size gflux_user_idle, . - gflux_user_idle
 
 /* Minimal bring-up dispatcher; the real arch/gflux port dispatches Linux IRQs. */

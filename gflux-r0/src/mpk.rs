@@ -1,8 +1,13 @@
 //! Architecture-independent MPK entry and PKRU bit manipulation.
 
 pub const MAX_PKEYS: u8 = 16;
-pub const DEFAULT_PKEY: ProtectionKey = ProtectionKey(0);
-pub const GFLUX_DATA_PKEY: ProtectionKey = ProtectionKey(1);
+pub const GFLUX_KERNEL_PKEY: ProtectionKey = ProtectionKey(0);
+pub const GFLUX_APP_PKEY: ProtectionKey = ProtectionKey(1);
+pub const GFLUX_SHARED_PKEY: ProtectionKey = ProtectionKey(2);
+pub const DEFAULT_PKEY: ProtectionKey = GFLUX_KERNEL_PKEY;
+pub const GFLUX_DATA_PKEY: ProtectionKey = GFLUX_APP_PKEY;
+pub const GFLUX_KERNEL_PKRU: u32 = 0;
+pub const GFLUX_APP_PKRU: u32 = 0xffff_ffe3;
 
 const PTE_PKEY_SHIFT: u32 = 59;
 const PTE_PKEY_MASK: u64 = 0xf_u64 << PTE_PKEY_SHIFT;
@@ -57,6 +62,10 @@ pub const fn pkru_allows_write(pkru: u32, key: ProtectionKey) -> bool {
     pkru & denied == 0
 }
 
+pub const fn valid_flux_pkru(pkru: u32) -> bool {
+    pkru == GFLUX_KERNEL_PKRU || pkru == GFLUX_APP_PKRU
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +100,17 @@ mod tests {
         let pkru = pkru_disable_write(0, GFLUX_DATA_PKEY);
         assert!(pkru_allows_read(pkru, GFLUX_DATA_PKEY));
         assert!(!pkru_allows_write(pkru, GFLUX_DATA_PKEY));
+    }
+
+    #[test]
+    fn flux_app_policy_matches_kernel_app_and_shared_domains() {
+        assert!(!pkru_allows_read(GFLUX_APP_PKRU, GFLUX_KERNEL_PKEY));
+        assert!(pkru_allows_read(GFLUX_APP_PKRU, GFLUX_APP_PKEY));
+        assert!(pkru_allows_write(GFLUX_APP_PKRU, GFLUX_APP_PKEY));
+        assert!(pkru_allows_read(GFLUX_APP_PKRU, GFLUX_SHARED_PKEY));
+        assert!(!pkru_allows_write(GFLUX_APP_PKRU, GFLUX_SHARED_PKEY));
+        assert!(valid_flux_pkru(GFLUX_KERNEL_PKRU));
+        assert!(valid_flux_pkru(GFLUX_APP_PKRU));
+        assert!(!valid_flux_pkru(GFLUX_APP_PKRU ^ 1));
     }
 }

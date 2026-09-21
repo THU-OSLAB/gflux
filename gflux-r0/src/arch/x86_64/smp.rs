@@ -1,10 +1,10 @@
 use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, write_volatile};
-use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, compiler_fence};
 
 use gflux_r0::abi::{NOTIFY_VECTOR, SyntheticUintrFrame};
 use gflux_r0::address_space::AddressSpaceTable;
-use gflux_r0::mpk::{GFLUX_DATA_PKEY, pte_with_key};
+use gflux_r0::mpk::{GFLUX_APP_PKRU, GFLUX_DATA_PKEY, GFLUX_KERNEL_PKRU, pte_with_key};
 use gflux_r0::notify::SoftUintr;
 use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
 
@@ -63,6 +63,7 @@ struct UserControl {
     // Offsets are part of the temporary ring-3 assembly ABI in user.S.
     start: AtomicU64,
     cpu_id: AtomicU64,
+    mpk_enabled: AtomicU64,
 }
 
 impl UserControl {
@@ -70,6 +71,7 @@ impl UserControl {
         Self {
             start: AtomicU64::new(0),
             cpu_id: AtomicU64::new(0),
+            mpk_enabled: AtomicU64::new(0),
         }
     }
 }
@@ -83,6 +85,7 @@ static ONLINE_MASK: AtomicU64 = AtomicU64::new(0);
 static IPI_COUNTS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static TLB_REQUEST_GENERATIONS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static TLB_ACK_GENERATIONS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static MPK_APP_READY: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static NOTIFY_STATES: [SoftUintr; MAX_CPUS] = [const { SoftUintr::new() }; MAX_CPUS];
 static USER_RETURNS: [UserReturn; MAX_CPUS] = [const { UserReturn::new() }; MAX_CPUS];
 static USER_REGISTRATIONS: [UserRegistration; MAX_CPUS] =
@@ -153,6 +156,7 @@ struct UserReturn {
     rflags: AtomicU64,
     rsp: AtomicU64,
     ss: AtomicU64,
+    pkru: AtomicU32,
 }
 
 struct UserRegistration {
@@ -206,7 +210,7 @@ impl FaultReturn {
         }
     }
 
-    fn save(&self, address: u64, source: &PageFaultFrame) -> bool {
+    fn save(&self, address: u64, source: &PageFaultFrame, pkru: u32) -> bool {
         let frame = InterruptFrame {
             r15: source.r15,
             r14: source.r14,
@@ -229,7 +233,7 @@ impl FaultReturn {
             rsp: source.rsp,
             ss: source.ss,
         };
-        if !self.frame.begin_save(&frame) {
+        if !self.frame.begin_save(&frame, pkru) {
             return false;
         }
         self.address.store(address, Ordering::Relaxed);
@@ -238,13 +242,11 @@ impl FaultReturn {
         true
     }
 
-    fn restore(&self, target: &mut InterruptFrame) -> Option<(u64, u64)> {
-        if !self.frame.restore(target) {
-            return None;
-        }
+    fn restore(&self, target: &mut InterruptFrame) -> Option<(u64, u64, u32)> {
+        let pkru = self.frame.restore(target)?;
         let address = self.address.load(Ordering::Relaxed);
         let error = self.error.load(Ordering::Relaxed);
-        Some((address, error))
+        Some((address, error, pkru))
     }
 }
 
@@ -257,18 +259,19 @@ impl UserReturn {
             rflags: AtomicU64::new(0),
             rsp: AtomicU64::new(0),
             ss: AtomicU64::new(0),
+            pkru: AtomicU32::new(0),
         }
     }
 
-    fn save(&self, frame: &InterruptFrame) -> bool {
-        if !self.begin_save(frame) {
+    fn save(&self, frame: &InterruptFrame, pkru: u32) -> bool {
+        if !self.begin_save(frame, pkru) {
             return false;
         }
         self.finish_save();
         true
     }
 
-    fn begin_save(&self, frame: &InterruptFrame) -> bool {
+    fn begin_save(&self, frame: &InterruptFrame, pkru: u32) -> bool {
         if self
             .active
             .compare_exchange(
@@ -286,6 +289,7 @@ impl UserReturn {
         self.rflags.store(frame.rflags, Ordering::Relaxed);
         self.rsp.store(frame.rsp, Ordering::Relaxed);
         self.ss.store(frame.ss, Ordering::Relaxed);
+        self.pkru.store(pkru, Ordering::Relaxed);
         true
     }
 
@@ -294,17 +298,18 @@ impl UserReturn {
         self.active.store(RETURN_SLOT_READY, Ordering::Release);
     }
 
-    fn restore(&self, frame: &mut InterruptFrame) -> bool {
+    fn restore(&self, frame: &mut InterruptFrame) -> Option<u32> {
         if self.active.load(Ordering::Acquire) != RETURN_SLOT_READY {
-            return false;
+            return None;
         }
         frame.rip = self.rip.load(Ordering::Relaxed);
         frame.cs = self.cs.load(Ordering::Relaxed);
         frame.rflags = self.rflags.load(Ordering::Relaxed);
         frame.rsp = self.rsp.load(Ordering::Relaxed);
         frame.ss = self.ss.load(Ordering::Relaxed);
+        let pkru = self.pkru.load(Ordering::Relaxed);
         self.active.store(RETURN_SLOT_FREE, Ordering::Release);
-        true
+        Some(pkru)
     }
 }
 
@@ -385,12 +390,15 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
 
     let kernel_stack = unsafe { stack_top(actual_id) };
     unsafe { super::gdt::init_cpu(usize::from(actual_id), kernel_stack) };
-    let _ = super::pkru::enable();
+    let mpk_enabled = super::pkru::enable();
     super::load_idt();
     let _ = NOTIFY_STATES[usize::from(actual_id)].enable();
     USER_CONTROLS[usize::from(actual_id)]
         .cpu_id
         .store(u64::from(actual_id), Ordering::Release);
+    USER_CONTROLS[usize::from(actual_id)]
+        .mpk_enabled
+        .store(u64::from(mpk_enabled), Ordering::Release);
     ONLINE_MASK.fetch_or(1_u64 << actual_id, Ordering::Release);
     crate::println!("[gflux-r0] cpu{} online (pinned ring3 idle)", actual_id);
     unsafe {
@@ -406,6 +414,16 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
     let id = usize::from(LocalApic::current().id());
     let entered_at = rdtsc_begin();
     let frame = unsafe { &mut *frame };
+    let interrupted_pkru = match super::pkru::enter_r0_domain() {
+        Ok(pkru) => pkru,
+        Err(()) => {
+            crate::println!(
+                "[gflux-r0] rejected page fault with invalid PKRU on cpu{}",
+                id
+            );
+            super::halt();
+        }
+    };
     let fault_index = fault_index(id, address);
     // Only the per-vCPU test capability may be resolved. A real gflux-r3
     // registration will replace this fixed range with address-space metadata.
@@ -413,7 +431,7 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
         && frame.cs & 3 == 3
         && frame.error & PF_ERROR_CLASS_MASK == PF_USER_READ_NOT_PRESENT
         && fault_index.is_some()
-        && FAULT_RETURNS[id].save(address, frame);
+        && FAULT_RETURNS[id].save(address, frame, interrupted_pkru);
     if !valid {
         crate::println!(
             "[gflux-r0] fatal page fault: cpu={} address={:#x} error={:#x} rip={:#x}",
@@ -462,10 +480,35 @@ pub fn handle_handler_registration(frame: *mut InterruptFrame) {
     USER_REGISTRATIONS[id].publish(notify_handler, fault_handler, handler_stack);
 }
 
+pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
+    let id = usize::from(LocalApic::current().id());
+    let frame = unsafe { &*frame };
+    let expected = if super::pkru::supported() {
+        GFLUX_APP_PKRU
+    } else {
+        GFLUX_KERNEL_PKRU
+    };
+    let actual = if super::pkru::supported() {
+        super::pkru::read()
+    } else {
+        GFLUX_KERNEL_PKRU
+    };
+    if id >= MAX_CPUS || frame.cs & 3 != 3 || actual != expected {
+        crate::println!(
+            "[gflux-r0] rejected app MPK ready: cpu={} actual={:#x} expected={:#x}",
+            id,
+            actual,
+            expected
+        );
+        super::halt();
+    }
+    MPK_APP_READY[id].store(1, Ordering::Release);
+}
+
 pub fn handle_fault_return(frame: *mut InterruptFrame) {
     let id = usize::from(LocalApic::current().id());
     let frame = unsafe { &mut *frame };
-    let Some((address, error)) = (id < MAX_CPUS)
+    let Some((address, error, interrupted_pkru)) = (id < MAX_CPUS)
         .then(|| FAULT_RETURNS[id].restore(frame))
         .flatten()
     else {
@@ -481,6 +524,10 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
     }
     if !validate_and_revoke_lent_pt(id, address) {
         crate::println!("[gflux-r0] rejected lent page-table update on cpu{}", id);
+        super::halt();
+    }
+    if !super::pkru::restore_domain(interrupted_pkru) {
+        crate::println!("[gflux-r0] rejected fault return PKRU on cpu{}", id);
         super::halt();
     }
 }
@@ -540,6 +587,22 @@ pub fn page_fault_self_test(online: u8, bsp_id: u8) {
         minimum,
         total / samples,
         maximum
+    );
+}
+
+pub fn mpk_return_self_test(online: u8, bsp_id: u8) {
+    if online <= 1 {
+        crate::println!("[gflux-r0] MPK return skipped (single vCPU)");
+        return;
+    }
+    for id in 0..MAX_CPUS as u8 {
+        if id != bsp_id && online_mask() & (1_u64 << id) != 0 {
+            wait_for_atomic(&MPK_APP_READY[usize::from(id)], 1);
+        }
+    }
+    crate::println!(
+        "[gflux-r0] MPK return policy passed: app_domain={}",
+        super::pkru::supported()
     );
 }
 
@@ -657,16 +720,30 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     if id < MAX_CPUS
         && let Some(vector) = NOTIFY_STATES[id].try_claim()
     {
+        let interrupted_pkru = match super::pkru::enter_r0_domain() {
+            Ok(pkru) => pkru,
+            Err(()) => {
+                crate::println!(
+                    "[gflux-r0] rejected interrupt with invalid PKRU on cpu{}",
+                    id
+                );
+                super::halt();
+            }
+        };
         if vector == TLB_SHOOTDOWN_SOFT_VECTOR {
             super::tlb::flush_current();
             let generation = TLB_REQUEST_GENERATIONS[id].load(Ordering::Acquire);
             TLB_ACK_GENERATIONS[id].store(generation, Ordering::Release);
             let _ = NOTIFY_STATES[id].complete(true);
+            if !super::pkru::restore_domain(interrupted_pkru) {
+                crate::println!("[gflux-r0] rejected TLB return PKRU on cpu{}", id);
+                super::halt();
+            }
             lapic.eoi();
             return;
         }
         let frame = unsafe { &mut *frame };
-        if frame.cs & 3 == 3 && USER_RETURNS[id].save(frame) {
+        if frame.cs & 3 == 3 && USER_RETURNS[id].save(frame, interrupted_pkru) {
             let Some((notify_handler, _, handler_stack)) = USER_REGISTRATIONS[id].load() else {
                 crate::println!("[gflux-r0] cpu{} has no notification handler", id);
                 super::halt();
@@ -685,6 +762,10 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
             frame.rsp = tail_address;
         } else {
             let _ = NOTIFY_STATES[id].complete(true);
+            if !super::pkru::restore_domain(interrupted_pkru) {
+                crate::println!("[gflux-r0] rejected interrupt return PKRU on cpu{}", id);
+                super::halt();
+            }
             IPI_COUNTS[id].fetch_add(1, Ordering::Release);
         }
     }
@@ -760,11 +841,20 @@ pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
 pub fn handle_fast_return(frame: *mut InterruptFrame) {
     let id = usize::from(LocalApic::current().id());
     let frame = unsafe { &mut *frame };
-    if id >= MAX_CPUS || frame.cs & 3 != 3 || !USER_RETURNS[id].restore(frame) {
+    let interrupted_pkru = if id < MAX_CPUS && frame.cs & 3 == 3 {
+        USER_RETURNS[id].restore(frame)
+    } else {
+        None
+    };
+    let Some(interrupted_pkru) = interrupted_pkru else {
         crate::println!("[gflux-r0] invalid ring3 interrupt return on cpu{}", id);
         super::halt();
-    }
+    };
     let _ = NOTIFY_STATES[id].complete(true);
+    if !super::pkru::restore_domain(interrupted_pkru) {
+        crate::println!("[gflux-r0] rejected notification return PKRU on cpu{}", id);
+        super::halt();
+    }
     IPI_COUNTS[id].fetch_add(1, Ordering::Release);
 }
 

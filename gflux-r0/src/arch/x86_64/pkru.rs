@@ -1,9 +1,10 @@
 use core::arch::asm;
 
+use gflux_r0::mpk::{GFLUX_KERNEL_PKRU, valid_flux_pkru};
+
 const CPUID_EXTENDED_FEATURES: u32 = 7;
 const CPUID_PKU: u32 = 1 << 3;
 const CR4_PKE: u64 = 1 << 22;
-const PKRU_ALLOW_ALL: u32 = 0;
 
 pub fn supported() -> bool {
     core::arch::x86_64::__cpuid(0).eax >= CPUID_EXTENDED_FEATURES
@@ -22,9 +23,9 @@ pub fn enable() -> bool {
         asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
         cr4 |= CR4_PKE;
         asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
-        write(PKRU_ALLOW_ALL);
+        write(GFLUX_KERNEL_PKRU);
     }
-    read() == PKRU_ALLOW_ALL
+    read() == GFLUX_KERNEL_PKRU
 }
 
 pub fn read() -> u32 {
@@ -50,5 +51,29 @@ unsafe fn write(value: u32) {
             in("edx") 0_u32,
             options(nomem, nostack, preserves_flags)
         );
+    }
+}
+
+pub fn enter_r0_domain() -> Result<u32, ()> {
+    if !supported() {
+        return Ok(GFLUX_KERNEL_PKRU);
+    }
+    let interrupted = read();
+    if !valid_flux_pkru(interrupted) {
+        return Err(());
+    }
+    unsafe { write(GFLUX_KERNEL_PKRU) };
+    Ok(interrupted)
+}
+
+pub fn restore_domain(pkru: u32) -> bool {
+    if !valid_flux_pkru(pkru) {
+        return false;
+    }
+    if supported() {
+        unsafe { write(pkru) };
+        read() == pkru
+    } else {
+        pkru == GFLUX_KERNEL_PKRU
     }
 }

@@ -8,6 +8,7 @@
 .set FAULT_RETURN_VECTOR,    0xf3
 .set FAULT_SUCCESS_VECTOR,   0xf4
 .set REGISTER_HANDLERS_VECTOR, 0xf5
+.set MPK_APP_READY_VECTOR,     0xf6
 .set SPURIOUS_VECTOR,        0xff
 
 .global gflux_page_fault_entry
@@ -105,6 +106,7 @@ GFLUX_INTERRUPT_ENTRY gflux_fast_return_entry, NOTIFY_RETURN_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_fault_return_entry, FAULT_RETURN_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_fault_success_entry, FAULT_SUCCESS_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_register_handlers_entry, REGISTER_HANDLERS_VECTOR
+GFLUX_INTERRUPT_ENTRY gflux_mpk_app_ready_entry, MPK_APP_READY_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_spurious_vector_entry, SPURIOUS_VECTOR
 
 .section .note.GNU-stack,"",@progbits

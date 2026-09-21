@@ -43,8 +43,8 @@
 ## M4: security and portability
 
 - CPUID-gated CR4.PKE enablement, pkey-encoded delegated pages, shared ABI, and
-  PKRU/PTE unit tests are implemented; gflux-r3 WRPKRU control, transition
-  validation, and hostile-r3 tests remain;
+  PKRU/PTE tests plus notification/PF return validation are implemented;
+  gflux-r3 WRPKRU rewriting and hostile-r3 tests remain;
 - AMD/SVM host run with no UINTR exposure;
 - fuzz control messages and malformed page tables/return frames;
 - threat model and privilege-escalation comparison with Flux kmod.
