@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 const MAX_STRINGS: usize = 1024;
 const MAX_MOUNTS: usize = 64;
-const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI2";
+const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI3";
 const FLAG_ROOT_RO: u32 = 1;
 const FLAG_TERMINAL: u32 = 2;
 const FLAG_NO_NEW_PRIVS: u32 = 4;
@@ -56,6 +56,118 @@ struct Process {
     console_size: Option<ConsoleSize>,
     #[serde(default)]
     rlimits: Vec<ResourceLimit>,
+    capabilities: Option<Capabilities>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Capabilities {
+    bounding: Option<Vec<String>>,
+    permitted: Option<Vec<String>>,
+    effective: Option<Vec<String>>,
+    inheritable: Option<Vec<String>>,
+    ambient: Option<Vec<String>>,
+}
+
+// Linux uapi capability bit order (CAP_CHOWN=0 through CAP_CHECKPOINT_RESTORE=40).
+const CAPABILITY_NAMES: &[&str] = &[
+    "CAP_CHOWN",
+    "CAP_DAC_OVERRIDE",
+    "CAP_DAC_READ_SEARCH",
+    "CAP_FOWNER",
+    "CAP_FSETID",
+    "CAP_KILL",
+    "CAP_SETGID",
+    "CAP_SETUID",
+    "CAP_SETPCAP",
+    "CAP_LINUX_IMMUTABLE",
+    "CAP_NET_BIND_SERVICE",
+    "CAP_NET_BROADCAST",
+    "CAP_NET_ADMIN",
+    "CAP_NET_RAW",
+    "CAP_IPC_LOCK",
+    "CAP_IPC_OWNER",
+    "CAP_SYS_MODULE",
+    "CAP_SYS_RAWIO",
+    "CAP_SYS_CHROOT",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_PACCT",
+    "CAP_SYS_ADMIN",
+    "CAP_SYS_BOOT",
+    "CAP_SYS_NICE",
+    "CAP_SYS_RESOURCE",
+    "CAP_SYS_TIME",
+    "CAP_SYS_TTY_CONFIG",
+    "CAP_MKNOD",
+    "CAP_LEASE",
+    "CAP_AUDIT_WRITE",
+    "CAP_AUDIT_CONTROL",
+    "CAP_SETFCAP",
+    "CAP_MAC_OVERRIDE",
+    "CAP_MAC_ADMIN",
+    "CAP_SYSLOG",
+    "CAP_WAKE_ALARM",
+    "CAP_BLOCK_SUSPEND",
+    "CAP_AUDIT_READ",
+    "CAP_PERFMON",
+    "CAP_BPF",
+    "CAP_CHECKPOINT_RESTORE",
+];
+const CAP_BOUNDING: usize = 0;
+const CAP_PERMITTED: usize = 1;
+const CAP_EFFECTIVE: usize = 2;
+const CAP_INHERITABLE: usize = 3;
+const CAP_AMBIENT: usize = 4;
+const CAP_SET_COUNT: usize = 5;
+
+fn normalize_capabilities(
+    policy: Option<&Capabilities>,
+) -> io::Result<(u32, [u64; CAP_SET_COUNT])> {
+    let Some(policy) = policy else {
+        return Ok((0, [0; CAP_SET_COUNT]));
+    };
+    let mut present = 0;
+    let mut masks = [0; CAP_SET_COUNT];
+    for (set, names) in [
+        (CAP_BOUNDING, &policy.bounding),
+        (CAP_PERMITTED, &policy.permitted),
+        (CAP_EFFECTIVE, &policy.effective),
+        (CAP_INHERITABLE, &policy.inheritable),
+        (CAP_AMBIENT, &policy.ambient),
+    ] {
+        if let Some(names) = names {
+            present |= 1 << set;
+            for name in names {
+                let bit = CAPABILITY_NAMES
+                    .iter()
+                    .position(|known| known == name)
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "unknown capability {name}; refusing an unapplied policy"
+                        ))
+                    })?;
+                masks[set] |= 1u64 << bit;
+            }
+        }
+    }
+    if present & (1 << CAP_PERMITTED | 1 << CAP_EFFECTIVE)
+        == (1 << CAP_PERMITTED | 1 << CAP_EFFECTIVE)
+        && masks[CAP_EFFECTIVE] & !masks[CAP_PERMITTED] != 0
+    {
+        return Err(invalid(
+            "effective capabilities must be a subset of permitted",
+        ));
+    }
+    for required in [CAP_PERMITTED, CAP_INHERITABLE] {
+        if present & (1 << CAP_AMBIENT | 1 << required) == (1 << CAP_AMBIENT | 1 << required)
+            && masks[CAP_AMBIENT] & !masks[required] != 0
+        {
+            return Err(invalid(
+                "ambient capabilities must be permitted and inheritable",
+            ));
+        }
+    }
+    Ok((present, masks))
 }
 
 #[derive(Deserialize)]
@@ -319,6 +431,7 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
     }
     let mut process = config.process;
     let rlimits = normalize_rlimits(&process.rlimits)?;
+    let (cap_present, cap_masks) = normalize_capabilities(process.capabilities.as_ref())?;
     if process.args.is_empty()
         || process.args[0].is_empty()
         || process.args.len() > MAX_STRINGS
@@ -455,6 +568,10 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
         wide(&mut bytes, soft);
         wide(&mut bytes, hard);
     }
+    word(&mut bytes, cap_present);
+    for mask in cap_masks {
+        wide(&mut bytes, mask);
+    }
     if bytes.len() as u64 > CONFIG_LIMIT {
         return Err(invalid("normalized OCI launch exceeds 1 MiB"));
     }
@@ -524,6 +641,38 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_fields_preserve_absent_versus_empty_and_validate_subsets() {
+        assert_eq!(
+            normalize_capabilities(None).unwrap(),
+            (0, [0; CAP_SET_COUNT])
+        );
+        let empty: Capabilities =
+            serde_json::from_str(r#"{"bounding":[],"effective":[]}"#).unwrap();
+        assert_eq!(
+            normalize_capabilities(Some(&empty)).unwrap().0,
+            (1 << CAP_BOUNDING) | (1 << CAP_EFFECTIVE)
+        );
+        let cap: Capabilities = serde_json::from_str(r#"{"bounding":["CAP_SYS_NICE"],"permitted":["CAP_SYS_NICE"],"effective":["CAP_SYS_NICE"],"inheritable":["CAP_SYS_NICE"],"ambient":["CAP_SYS_NICE"]}"#).unwrap();
+        assert_eq!(
+            normalize_capabilities(Some(&cap)).unwrap(),
+            (31, [1 << 23; CAP_SET_COUNT])
+        );
+        let high: Capabilities =
+            serde_json::from_str(r#"{"bounding":["CAP_CHECKPOINT_RESTORE"]}"#).unwrap();
+        assert_eq!(
+            normalize_capabilities(Some(&high)).unwrap().1[CAP_BOUNDING],
+            1 << 40
+        );
+        for json in [
+            r#"{"effective":["CAP_KILL"],"permitted":[]}"#,
+            r#"{"ambient":["CAP_CHOWN"],"inheritable":[]}"#,
+            r#"{"permitted":["CAP_UNKNOWN"]}"#,
+        ] {
+            assert!(normalize_capabilities(Some(&serde_json::from_str(json).unwrap())).is_err());
+        }
+    }
 
     #[test]
     fn rlimits_preserve_u64_and_reject_invalid_policy() {

@@ -27,11 +27,12 @@
 #include <termios.h>
 #include <unistd.h>
 #include "../include/uapi/asm/mpk.h"
+#include "guest_caps.h"
 
 #define CONTROL "/gflux-control"
 #define ROOT "/gflux-root"
 #define RUNTIME "/gflux-runtime"
-#define LAUNCH_MAGIC "GFLXOCI2"
+#define LAUNCH_MAGIC "GFLXOCI3"
 #define CONFIG_LIMIT (1024U * 1024U)
 #define STRING_LIMIT 4096U
 #define VECTOR_LIMIT 1024U
@@ -55,6 +56,7 @@ struct launch {
 	char *cwd, *hostname, **argv, **env;
 	gid_t *gids;
 	struct guest_mount *mounts;
+	struct gflux_cap_policy caps;
 	struct guest_limit {
 		uint32_t resource;
 		struct rlimit value;
@@ -181,6 +183,9 @@ static struct launch load_config(void)
 		for (previous = 0; previous < i; previous++)
 			REQUIRE(cfg.limits[previous].resource != cfg.limits[i].resource, "duplicate resource limit");
 	}
+	cfg.caps.present = word();
+	for (i = 0; i < GFLUX_CAP_SET_COUNT; i++) cfg.caps.mask[i] = wide();
+	REQUIRE(caps_valid(&cfg.caps), "capability policy bounds");
 	REQUIRE(cursor == limit, "trailing launch bytes");
 	return cfg;
 }
@@ -360,9 +365,11 @@ static void child_exec(struct launch *cfg, int pipes[3][2], int handshake)
 			"application pipe stdio");
 	}
 	REQUIRE(!chdir(ROOT) && !chroot(".") && !chdir(cfg->cwd), "application root/cwd");
+	REQUIRE(!caps_prepare(&cfg->caps, cfg->uid), "prepare application capabilities");
 	REQUIRE(!setgroups(cfg->ngids, cfg->gids), "application supplementary groups");
 	REQUIRE(!setgid(cfg->gid), "application group");
 	REQUIRE(!setuid(cfg->uid), "application user");
+	REQUIRE(!caps_apply(&cfg->caps, cfg->uid), "apply application capabilities");
 	umask(cfg->mask);
 	/* Match Flux: set identity before resource limits. In particular, a new
 	 * NPROC ceiling must not mark setuid as an over-limit identity change and
