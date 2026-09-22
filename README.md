@@ -80,6 +80,55 @@ return tail, then nests a real R0 poll/UINTR delivery before resuming it. This
 probe is compiled out without `CONFIG_GFLUX_SELFTEST`; its injection marker is
 accepted only together with successful application regressions.
 
+## Application path measurements
+
+Enable `CONFIG_GFLUX_PATH_STATS=y` in the OCI image's R3 configuration before
+`make build-oci-image`. This adds a read-only `/proc/gflux_path_stats` snapshot
+ioctl for the calling Linux CPU, using the existing R0 observation service.
+The application pins itself before sampling. Each snapshot adds one counted
+service; the fixture subtracts the after-snapshot service from each delta and
+keeps both snapshot ioctls outside the TSC interval. This is a diagnostic image,
+not an instrumentation-free measurement.
+
+With an existing `build/oci-bash-bundle/rootfs` (including `/bin` and `/work`):
+
+```sh
+cc -O2 -Wall -Wextra -Werror scripts/fixtures/native-path-bench.c \
+  -o build/oci-bash-bundle/rootfs/bin/native-path-bench
+mkdir -p build/oci-native-bench
+cp scripts/fixtures/native-path-config.json build/oci-native-bench/config.json
+```
+
+On the test host, set the following paths to the copied artifacts and run:
+
+```sh
+GFLUX_ENV=/path/to/gflux-env GFLUX_IMAGE=/path/to/gflux-oci.iso \
+GFLUX_BUNDLE=/path/to/oci-native-bench \
+GFLUX_HOST_BENCH=/path/to/oci-bash-bundle/rootfs/bin/native-path-bench \
+GFLUX_VIRTIOFSD=/path/to/virtiofsd \
+GFLUX_HOST_CPUS=2,3,4,5 GFLUX_BENCH_HOST_CPU=3 GFLUX_BACKEND_CPU=0 \
+  bash scripts/bench-native-path.sh
+```
+
+The host binary must use the host toolchain/runtime, never Flux libc on the
+host. Native OCI exec uses the embedded Flux runtime. The harness runs five
+serial pairs by default, alternating order, with a fresh VM for each native
+run. It saves full per-run logs, summary lines, CPU/host metadata and artifact
+hashes in a new directory. It requires noninteractive sudo for native launch.
+Host Linux is a reference floor, **not the original Flux differential baseline**.
+No kernel modules are built or loaded by this harness.
+
+Each run measures 4,096 first writes to cold anonymous 4 KiB pages with a warmed
+leaf table, 4,096 warm writes, and 16 `mprotect`/unmap lifecycles. Native samples
+require exactly one page fault and no context-resume gate for each first write.
+Results are raw TSC ticks (fenced RDTSC overhead included), not core cycles or
+isolated IRET latency. They include Linux allocation and native exception handling.
+`quiet-window` has no additional service, notification, poll, TLB IPI or non-PF
+exception. All samples, including eventful windows and maxima, are retained in
+the summaries. Counter windows include syscall tails outside the TSC interval;
+an eventful window does **not** measure isolated notification latency. The
+single-thread MM operations do not establish remote-shootdown performance.
+
 ## Native PCID regression
 
 The same MPK-enabled images exercise an eight-slot, worker-local PCID cache.

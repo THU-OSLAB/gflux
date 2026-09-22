@@ -16,6 +16,7 @@ obj-y = setup.o \
 	vdso/
 
 obj-y += platform.o context.o runtime.o local_return.o
+obj-$(CONFIG_GFLUX_PATH_STATS) += path_stats.o
 
 obj-$(CONFIG_MODULES) += module.o
 

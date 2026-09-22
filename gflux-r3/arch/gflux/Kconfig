@@ -75,20 +75,29 @@ config GFLUX_SELFTEST
 	depends on SHMEM
 	default y
 	help
-	  Use a blocked shmem fault, a second kernel task, alias repair and
-	  IRQ-off uaccess fixups to test task-owned exception contexts. This
+	  Use native fault, notification, page-table/TLB and IRQ-off uaccess
+	  tests in arch/gflux/tests to verify task-owned exception contexts. This
 	  does not indicate successful application startup.
 
 
 config GFLUX_FAULT_STATS
-	bool "Collect gFlux fault bridge diagnostics"
+	bool "Collect gFlux native fault diagnostics"
 	depends on PROC_FS
 	default n
 	help
-	  Expose cumulative fault-entry, alias-repair attempt and MM-resolution
-	  counters in /proc/gflux_fault_stats. Counting is disabled at boot and
+	  Expose cumulative native fault rejection and resolver counters in
+	  /proc/gflux_fault_stats. Counting is disabled at boot and
 	  can be enabled by an administrator with "enable 1". This diagnostic
 	  option adds overhead when enabled; leave it off for timing runs.
+
+config GFLUX_PATH_STATS
+	bool "Expose native R0 path counter snapshots"
+	depends on PROC_FS
+	default n
+	help
+	  Provide a read-only /proc/gflux_path_stats ioctl for the current
+	  Linux CPU's existing R0 counters. A snapshot adds one counted R0
+	  service; applications must account for it outside measured intervals.
 
 config GFLUX_FORK_STATS
 	bool "Collect gFlux fork phase elapsed-time diagnostics"
