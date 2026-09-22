@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 const MAX_STRINGS: usize = 1024;
 const MAX_MOUNTS: usize = 64;
-const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI3";
+const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI4";
 const FLAG_ROOT_RO: u32 = 1;
 const FLAG_TERMINAL: u32 = 2;
 const FLAG_NO_NEW_PRIVS: u32 = 4;
@@ -309,6 +309,16 @@ fn container_path(value: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn validate_policy_paths(paths: &[String]) -> io::Result<()> {
+    if paths.len() > MAX_STRINGS {
+        return Err(invalid("too many OCI path policies"));
+    }
+    for path in paths {
+        container_path(path)?;
+    }
+    Ok(())
+}
+
 fn string(bytes: &mut Vec<u8>, value: &str) -> io::Result<()> {
     valid_string(value)?;
     word(bytes, value.len() as u32 + 1);
@@ -485,11 +495,8 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
             _ => return Err(invalid(format!("unsupported namespace {}", namespace.kind))),
         } as u32;
     }
-    if !config.linux.masked_paths.is_empty() || !config.linux.readonly_paths.is_empty() {
-        return Err(invalid(
-            "OCI maskedPaths/readonlyPaths are not implemented yet",
-        ));
-    }
+    validate_policy_paths(&config.linux.masked_paths)?;
+    validate_policy_paths(&config.linux.readonly_paths)?;
     if !config.hostname.is_empty() && namespaces & libc::CLONE_NEWUTS as u32 == 0 {
         return Err(invalid("hostname requires a UTS namespace"));
     }
@@ -571,6 +578,16 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
     word(&mut bytes, cap_present);
     for mask in cap_masks {
         wide(&mut bytes, mask);
+    }
+    word(&mut bytes, config.linux.masked_paths.len() as u32);
+    word(&mut bytes, config.linux.readonly_paths.len() as u32);
+    for path in config
+        .linux
+        .masked_paths
+        .iter()
+        .chain(&config.linux.readonly_paths)
+    {
+        string(&mut bytes, path)?;
     }
     if bytes.len() as u64 > CONFIG_LIMIT {
         return Err(invalid("normalized OCI launch exceeds 1 MiB"));
@@ -705,6 +722,9 @@ mod tests {
         assert!(container_path("/work/../outside").is_err());
         assert!(container_path("relative").is_err());
         assert!(container_path("/nul\0tail").is_err());
+        assert!(validate_policy_paths(&["/proc/sys".into(), "/missing".into()]).is_ok());
+        assert!(validate_policy_paths(&["../outside".into()]).is_err());
+        assert!(validate_policy_paths(&vec!["/same".into(); MAX_STRINGS + 1]).is_err());
     }
     #[test]
     fn wire_strings_are_length_bounded_and_nul_terminated() {

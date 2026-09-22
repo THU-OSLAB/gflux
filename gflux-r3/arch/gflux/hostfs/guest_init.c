@@ -8,6 +8,7 @@
 #include <grp.h>
 #include <limits.h>
 #include <linux/openat2.h>
+#include <linux/mount.h>
 #include <poll.h>
 #include <sched.h>
 #include <signal.h>
@@ -32,7 +33,8 @@
 #define CONTROL "/gflux-control"
 #define ROOT "/gflux-root"
 #define RUNTIME "/gflux-runtime"
-#define LAUNCH_MAGIC "GFLXOCI3"
+#define LAUNCH_MAGIC "GFLXOCI4"
+#define MASK_FILE "/gflux-mask-file"
 #define CONFIG_LIMIT (1024U * 1024U)
 #define STRING_LIMIT 4096U
 #define VECTOR_LIMIT 1024U
@@ -53,7 +55,9 @@ struct guest_mount {
 struct launch {
 	uint32_t flags, namespaces, uid, gid, mask, width, height;
 	uint32_t argc, envc, ngids, nmounts, nlimits;
+	uint32_t nmasked, nreadonly;
 	char *cwd, *hostname, **argv, **env;
+	char **masked, **readonly;
 	gid_t *gids;
 	struct guest_mount *mounts;
 	struct gflux_cap_policy caps;
@@ -186,6 +190,13 @@ static struct launch load_config(void)
 	cfg.caps.present = word();
 	for (i = 0; i < GFLUX_CAP_SET_COUNT; i++) cfg.caps.mask[i] = wide();
 	REQUIRE(caps_valid(&cfg.caps), "capability policy bounds");
+	cfg.nmasked = word(); cfg.nreadonly = word();
+	REQUIRE(cfg.nmasked <= VECTOR_LIMIT && cfg.nreadonly <= VECTOR_LIMIT, "path policy counts");
+	cfg.masked = calloc(cfg.nmasked ?: 1, sizeof(char *));
+	cfg.readonly = calloc(cfg.nreadonly ?: 1, sizeof(char *));
+	REQUIRE(cfg.masked && cfg.readonly, "path policy vectors");
+	for (i = 0; i < cfg.nmasked; i++) cfg.masked[i] = string();
+	for (i = 0; i < cfg.nreadonly; i++) cfg.readonly[i] = string();
 	REQUIRE(cursor == limit, "trailing launch bytes");
 	return cfg;
 }
@@ -276,6 +287,65 @@ static int bind_runtime_file(int root, const char *source, const char *target)
 	return 1;
 }
 
+static void path_policy(const char *path, int masked)
+{
+	struct mount_attr attr = { .attr_set = MOUNT_ATTR_RDONLY };
+	struct stat st;
+	char target[64];
+	int root = open(ROOT, O_PATH | O_DIRECTORY | O_CLOEXEC);
+	int fd;
+
+	/* A prior policy may have overmounted '/'. Always resolve against the
+	 * current visible root, never a descriptor into a covered old tree.
+	 */
+	REQUIRE(root >= 0, "path policy current root");
+	fd = in_root(root, path, O_PATH);
+	close(root);
+
+	/* As in Flux, absent optional paths are harmless; a resolution failure
+	 * (including proc magic links) is not silently treated as absence.
+	 */
+	if (fd < 0 && errno == ENOENT) return;
+	REQUIRE(fd >= 0 && !fstat(fd, &st), "path policy target resolution");
+	fd_path(fd, target, sizeof(target));
+	if (masked && S_ISDIR(st.st_mode)) {
+		REQUIRE(!mount("tmpfs", target, "tmpfs", MS_RDONLY | MS_NODEV | MS_NOSUID | MS_NOEXEC,
+			"mode=000,size=4k"), "mask directory");
+	} else {
+		int source, tree;
+		/* A private empty regular file has /dev/null's read-EOF behavior,
+		 * without relying on a caller-controlled /dev/null device or symlink.
+		 */
+		source = masked ? open(MASK_FILE, O_PATH | O_CLOEXEC) : fd;
+		REQUIRE(source >= 0, "path policy source");
+		tree = syscall(SYS_open_tree, source, "", AT_EMPTY_PATH | OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
+			(!masked && S_ISDIR(st.st_mode) ? AT_RECURSIVE : 0));
+		if (masked) close(source);
+		REQUIRE(tree >= 0, "clone path policy mount");
+		if (masked) attr.attr_set |= MOUNT_ATTR_NODEV | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NOEXEC;
+		/* Set only RDONLY; preserve existing restrictions on this mount and
+		 * every nested mount instead of silently leaving writable children.
+		 */
+		REQUIRE(!syscall(SYS_mount_setattr, tree, "", AT_EMPTY_PATH | AT_RECURSIVE,
+			&attr, sizeof(attr)), "readonly path attributes");
+		REQUIRE(!syscall(SYS_move_mount, tree, "", fd, "",
+			MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH), "attach path policy mount");
+		close(tree);
+	}
+	close(fd);
+}
+
+static void apply_path_policies(const struct launch *cfg)
+{
+	unsigned int i;
+	if (cfg->nmasked) {
+		int fd = open(MASK_FILE, O_RDONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0444);
+		REQUIRE(fd >= 0 && !close(fd), "private mask source");
+	}
+	for (i = 0; i < cfg->nmasked; i++) path_policy(cfg->masked[i], 1);
+	for (i = 0; i < cfg->nreadonly; i++) path_policy(cfg->readonly[i], 0);
+}
+
 static void install_runtime(int root)
 {
 	static const char *const directories[] = {
@@ -346,6 +416,7 @@ static void setup_filesystem(struct launch *cfg)
 			setup_dev(root);
 	}
 	install_runtime(root);
+	apply_path_policies(cfg);
 	close(root);
 }
 
