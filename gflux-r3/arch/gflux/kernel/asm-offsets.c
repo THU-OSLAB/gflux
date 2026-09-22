@@ -3,11 +3,13 @@
 #include <linux/kbuild.h>
 #include <linux/sched.h>
 #include <asm/ptrace.h>
+#include <uapi/asm/gflux_boot.h>
 
 void asm_offsets(void);
 
 void asm_offsets(void)
 {
+	OFFSET(BOOT_cpu_id, gflux_boot_info, cpu_id);
 	OFFSET(TASK_thread_sp, task_struct, thread.sp);
 	OFFSET(TASK_thread_regs, task_struct, thread.regs);
 

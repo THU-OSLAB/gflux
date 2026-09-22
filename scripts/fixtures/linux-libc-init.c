@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,6 +26,8 @@ static int mpk_enabled;
 #define TEST_APP_PKRU 0xffffffe3U
 #define THREAD_ROUNDS 16
 #define EXEC_ROUNDS 16
+#define SMP_MAX_THREADS 16
+#define SMP_ROUNDS 8
 #define PAGE_BYTES 4096
 #define MIB (1024UL * 1024)
 #define GIB (1024UL * MIB)
@@ -130,6 +133,84 @@ static void *worker(void *argument)
 	return argument;
 }
 
+static pthread_barrier_t smp_barrier;
+static unsigned char *smp_pages;
+static unsigned int smp_cpus[SMP_MAX_THREADS], smp_count;
+
+static void smp_sync(void)
+{
+	int result = pthread_barrier_wait(&smp_barrier);
+
+	CHECK(!result || result == PTHREAD_BARRIER_SERIAL_THREAD, "SMP barrier");
+}
+
+static void *smp_worker(void *argument)
+{
+	unsigned int index = (uintptr_t)argument, round, peer;
+	size_t bytes = smp_count * SMP_ROUNDS * PAGE_BYTES;
+	cpu_set_t affinity;
+
+	CHECK(tls_value == 7, "SMP TLS initializer");
+	tls_value = 1000 + index;
+	for (round = 0; round < SMP_ROUNDS; round++) {
+		unsigned int cpu = smp_cpus[(index + round) % smp_count];
+		unsigned int value = 0x10000 + round * smp_count + index;
+		volatile unsigned int *page = (void *)(smp_pages +
+			(round * smp_count + index) * PAGE_BYTES);
+
+		CPU_ZERO(&affinity);
+		CPU_SET(cpu, &affinity);
+		CHECK(!sched_setaffinity(0, sizeof(affinity), &affinity), "SMP set affinity");
+		CHECK(sched_getcpu() == (int)cpu, "SMP migrated CPU identity");
+		CHECK(tls_value == 1000 + (int)index, "SMP migrated TLS");
+		check_mpk_domain();
+		*page = value; /* A new anonymous page faults on every round. */
+		smp_sync();
+		if (!index)
+			CHECK(!mprotect(smp_pages, bytes, PROT_READ), "SMP protect shared mm");
+		smp_sync();
+		for (peer = 0; peer < smp_count; peer++) {
+			page = (void *)(smp_pages + (round * smp_count + peer) * PAGE_BYTES);
+			CHECK(*page == 0x10000 + round * smp_count + peer, "SMP peer page value");
+		}
+		smp_sync();
+		if (!index)
+			CHECK(!mprotect(smp_pages, bytes, PROT_READ | PROT_WRITE), "SMP unprotect shared mm");
+		smp_sync();
+		check_mpk_domain();
+	}
+	return argument;
+}
+
+static void test_smp_threads(void)
+{
+	pthread_t threads[SMP_MAX_THREADS];
+	cpu_set_t allowed;
+	size_t bytes;
+	unsigned int cpu, i;
+	void *result;
+
+	CHECK(!sched_getaffinity(0, sizeof(allowed), &allowed), "SMP get affinity");
+	for (cpu = 0; cpu < CPU_SETSIZE && smp_count < SMP_MAX_THREADS; cpu++)
+		if (CPU_ISSET(cpu, &allowed))
+			smp_cpus[smp_count++] = cpu;
+	CHECK(smp_count > 0, "SMP usable CPUs");
+	bytes = smp_count * SMP_ROUNDS * PAGE_BYTES;
+	smp_pages = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(smp_pages != MAP_FAILED, "SMP cold page mapping");
+	CHECK(!pthread_barrier_init(&smp_barrier, NULL, smp_count), "SMP barrier init");
+	for (i = 0; i < smp_count; i++)
+		CHECK(!pthread_create(&threads[i], NULL, smp_worker, (void *)(uintptr_t)i), "SMP pthread create");
+	for (i = 0; i < smp_count; i++)
+		CHECK(!pthread_join(threads[i], &result) && result == (void *)(uintptr_t)i, "SMP pthread join");
+	CHECK(!pthread_barrier_destroy(&smp_barrier), "SMP barrier destroy");
+	CHECK(!munmap(smp_pages, bytes), "SMP page teardown");
+	CHECK(tls_value == 99, "SMP parent TLS isolation");
+	printf("[gflux-libc] SMP passed: cpus=%u rounds=%u affinity=1 migration=%u tls=1 cold_fault=1 shared_mprotect=1 mpk=%d\n",
+		smp_count, SMP_ROUNDS, smp_count > 1, mpk_enabled);
+}
+
 int main(int argc, char **argv)
 {
 	struct utsname uts;
@@ -176,6 +257,7 @@ int main(int argc, char **argv)
 		CHECK(tls_value == 99, "parent TLS isolation");
 	}
 	puts("[gflux-libc] pthread/TLS/futex passed");
+	test_smp_threads();
 	CHECK(!sigemptyset(&action.sa_mask) && !sigaction(SIGUSR1, &action, NULL), "sigaction");
 	for (round = 0; round < THREAD_ROUNDS; round++)
 		CHECK(!raise(SIGUSR1) && signal_seen == round + 1 && tls_value == 99, "libc signal return");

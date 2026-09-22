@@ -40,9 +40,6 @@ static unsigned int gflux_nr_cpus __initdata = NR_CPUS;
 
 static char cmd_line[COMMAND_LINE_SIZE];
 
-DEFINE_EARLY_PER_CPU(bool, init_done, false);
-DEFINE_EARLY_PER_CPU(bool, boot_flag, false);
-
 long gflux_panic_blink(int state)
 {
 	gflux_stop(1);
@@ -114,8 +111,6 @@ subsys_initcall(topology_init);
 
 void __init __noreturn gflux_start_kernel(const struct gflux_boot_info *boot)
 {
-	int i;
-
 	if (boot->cpu_count < 1 || boot->cpu_count > NR_CPUS)
 		panic("invalid gFlux CPU count %u (expected 1..%d)",
 		      boot->cpu_count, NR_CPUS);
@@ -129,37 +124,8 @@ void __init __noreturn gflux_start_kernel(const struct gflux_boot_info *boot)
 	tls_pcpu.cpu_number = 0;
 #endif
 	gflux_rebind_notify();
-#ifdef CONFIG_SMP
-	early_per_cpu(init_done, 0) = true;
-	for (i = 1; i < gflux_nr_cpus; i++) {
-		while (!early_per_cpu(init_done, i))
-			cpu_relax();
-	}
-#else
-	early_per_cpu(init_done, 0) = true;
-#endif
-
-	/* copy uipi info after all init done */
-
 	start_kernel();
 }
-
-#ifdef CONFIG_SMP
-void __init __noreturn gflux_start_kernel_secondary(int cpu)
-{
-	gflux_rebind_notify();
-
-	while (!early_per_cpu(init_done, 0))
-		cpu_relax();
-
-	early_per_cpu(init_done, cpu) = true;
-
-	while (!early_per_cpu(boot_flag, cpu))
-		cpu_relax();
-
-	start_secondary(cpu);
-}
-#endif
 
 void gflux_may_change_sched_class(struct task_struct *p)
 {

@@ -100,6 +100,46 @@ mapping read/check, not just the MOV CR3 instruction. Counter snapshots are
 outside the timing interval; service and TLB IPI counts are reported explicitly.
 Compare results only on the same accelerator, host CPUs and feature settings.
 
+## Native Linux SMP regression
+
+R0 boots every leased worker with a distinct Linux logical CPU ID. Secondary
+CPUs wait without touching a Linux stack or per-CPU data until `__cpu_up`
+publishes their idle task. They then bind the common native kernel root, idle
+stack and GS before registering exceptions/notifications and starting RCU and
+CPU-hotplug callbacks. No host pthread startup handshake remains.
+
+With the MPK/selftest image configuration above and `CONFIG_NR_CPUS >= 3`:
+
+```sh
+scripts/build-libc-init.sh
+GFLUX_INITRAMFS_SOURCE="$PWD/build/libc-rootfs" \
+  GFLUX_R3_IMAGE_OUTPUT="$PWD/build/r3-mpk-image" make build-r3-image
+GFLUX_R3_ELF="$PWD/build/r3-mpk-image/gflux.elf" make build-r0
+GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_CPUS=4 \
+  GFLUX_ACCEL=kvm GFLUX_HOST_CPUS=2,3,4,5 GFLUX_RUN_TIMEOUT=40s \
+  GFLUX_EXPECT_R3_MPK=1 GFLUX_EXPECT_R3_LIBC=1 scripts/smoke-r0.sh
+```
+
+Four vCPUs mean one sidecar and three Linux CPUs. This fixed pinning is used
+on `oslab-ar200ca-225h`; it is not a claim of exclusive host-core ownership.
+Omit `GFLUX_INITRAMFS_SOURCE` and `GFLUX_EXPECT_R3_LIBC` for the raw MPK fixture.
+
+The Linux tests check synchronous call-function delivery and task-stack/CPU
+identity, plus real remote TLB invalidation while Linux notifications are
+disabled. The remote CPU warms an application translation, holds that mm
+active, and must read the replacement PFN after the fence. The output records
+remote TLB IPI/flush counts and the full service-plus-shootdown `fence_ticks`.
+`callback_ticks` averages complete synchronous callbacks (including local
+callbacks), not bare hardware IPI latency; these are smoke samples, not a
+statistical benchmark. MM reclamation explicitly drains Linux's lazy-mm
+references on every CPU before checking final page-table release.
+
+The patched-glibc fixture creates simultaneous threads on all allowed CPUs,
+rotates their affinity for eight rounds, checks TLS/PKRU after migration,
+faults fresh pages and changes shared-mm protections between barriers. It also
+retains the 16-round pthread/futex and fork/exec regressions. Cooperative core
+transfer between independent Linux instances is a separate, unfinished step.
+
 ## External design documents
 
 Project designs and experiment notes are intentionally kept outside this Git

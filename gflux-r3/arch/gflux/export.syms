@@ -1,5 +1,4 @@
 gflux_start_kernel
-gflux_start_kernel_secondary
 gflux_mpk_uaccess_init
 gflux_syscall
 gflux_syscall_dispatch

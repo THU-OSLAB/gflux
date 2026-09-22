@@ -16,10 +16,12 @@
 #include <linux/shmem_fs.h>
 #include <linux/uaccess.h>
 #include <linux/syscalls.h>
+#include <linux/workqueue.h>
 #include <asm/context.h>
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
 #include <asm/runtime.h>
+#include <asm/platform.h>
 #include <asm/irq.h>
 #include <asm/notify.h>
 #include <asm/syscalls.h>
@@ -238,6 +240,93 @@ static void native_pcid_test(struct mm_struct *mm)
 		after[GFLUX_PATH_CR3_FLUSHES] - before[GFLUX_PATH_CR3_FLUSHES],
 		after[GFLUX_PATH_SERVICES] - before[GFLUX_PATH_SERVICES] - 1,
 		after[GFLUX_PATH_TLB_IPIS] - before[GFLUX_PATH_TLB_IPIS], ticks / 32);
+}
+
+struct smp_tlb_probe {
+	struct mm_struct *mm;
+	struct completion ready, done;
+	unsigned int release;
+	u64 original, ipis, flushes;
+};
+
+static int smp_tlb_reader(void *argument)
+{
+	struct smp_tlb_probe *probe = argument;
+	u64 before[GFLUX_PATH_COUNTER_COUNT], after[GFLUX_PATH_COUNTER_COUNT];
+	u64 deadline;
+	unsigned long flags;
+
+	kthread_use_mm(probe->mm);
+	local_irq_save(flags);
+	/* Populate a real remote translation and keep this root active even
+	 * though Linux notifications are masked. R0 TLB control must progress. */
+	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != probe->original);
+	path_counters(before);
+	deadline = path_ticks() + 5 * gflux_tsc_hz;
+	complete(&probe->ready);
+	while (!smp_load_acquire(&probe->release)) {
+		BUG_ON(path_ticks() > deadline);
+		cpu_relax();
+	}
+	BUG_ON(!irqs_disabled());
+	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != TEST_FILE_VALUE);
+	path_counters(after);
+	probe->ipis = after[GFLUX_PATH_TLB_IPIS] - before[GFLUX_PATH_TLB_IPIS];
+	probe->flushes = after[GFLUX_PATH_TLB_ALL_FLUSHES] - before[GFLUX_PATH_TLB_ALL_FLUSHES];
+	BUG_ON(!probe->ipis || !probe->flushes);
+	local_irq_restore(flags);
+	kthread_unuse_mm(probe->mm);
+	/* Do not leave a Linux lazy-mm reference on this CPU after the test. */
+	kthread_use_mm(&init_mm);
+	kthread_unuse_mm(&init_mm);
+	complete(&probe->done);
+	return 0;
+}
+
+static void native_smp_tlb_test(struct mm_struct *mm)
+{
+	struct smp_tlb_probe probe = { .mm = mm };
+	struct task_struct *reader;
+	pte_t *ptep = test_pte(mm, TEST_ANON_ADDRESS), saved = READ_ONCE(*ptep);
+	unsigned long replacement, flags;
+	unsigned int target;
+	u64 ticks;
+
+	if (num_online_cpus() < 2)
+		return;
+	migrate_disable();
+	target = cpumask_any_but(cpu_online_mask, smp_processor_id());
+	probe.original = READ_ONCE(*(u64 *)TEST_ANON_ADDRESS);
+	BUG_ON(probe.original == TEST_FILE_VALUE);
+	init_completion(&probe.ready);
+	init_completion(&probe.done);
+	reader = kthread_create(smp_tlb_reader, &probe, "gflux-smp-tlb");
+	BUG_ON(IS_ERR(reader));
+	kthread_bind(reader, target);
+	get_task_struct(reader);
+	wake_up_process(reader);
+	wait_for_completion(&probe.ready);
+	/* Both base folios stay mapped/pinned by the original VMAs. Only these
+	 * two test tasks access this mm; neither can fault or write this leaf. */
+	local_irq_save(flags);
+	replacement = (pte_val(saved) & ~GFLUX_PFN_MASK) |
+		(pte_val(READ_ONCE(*test_pte(mm, TEST_FILE_ADDRESS))) & GFLUX_PFN_MASK);
+	set_pte_at(mm, TEST_ANON_ADDRESS, ptep, __pte(replacement));
+	ticks = path_ticks();
+	BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
+	ticks = path_ticks() - ticks;
+	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != TEST_FILE_VALUE);
+	smp_store_release(&probe.release, 1);
+	local_irq_restore(flags);
+	wait_for_completion(&probe.done);
+	kthread_stop(reader);
+	put_task_struct(reader);
+	set_pte_at(mm, TEST_ANON_ADDRESS, ptep, saved);
+	BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
+	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != probe.original);
+	migrate_enable();
+	pr_info("gflux Linux SMP TLB test passed: remote_cpu=%u active_root=1 irqoff_progress=1 replaced_pfn=1 restored=1 remote_ipis=%llu remote_flushes=%llu fence_ticks=%llu\n",
+		target, probe.ipis, probe.flushes, ticks);
 }
 
 static void native_huge_test(struct mm_struct *mm)
@@ -676,6 +765,15 @@ static int fault_unlock_worker(void *argument)
 	return 0;
 }
 
+static long test_drop_lazy_mm(void *unused)
+{
+	/* work_on_cpu runs a real kernel task. Switching it to init_mm drops
+	 * that CPU's inherited Linux lazy reference through the normal MM API. */
+	kthread_use_mm(&init_mm);
+	kthread_unuse_mm(&init_mm);
+	return 0;
+}
+
 static int fault_sync_reader(void *argument)
 {
 	struct reader_control *control = argument;
@@ -688,6 +786,7 @@ static int fault_sync_reader(void *argument)
 	u64 value = TEST_FILE_VALUE, faults = gflux_fault_count();
 	unsigned long address, irq_flags;
 	long result_code;
+	unsigned int cpu;
 
 	wait_for_completion(&control->start);
 	gs_service_test();
@@ -731,6 +830,7 @@ static int fault_sync_reader(void *argument)
 	copy_retry_test(test.mm);
 	native_pte_test(test.mm);
 	native_pcid_test(test.mm);
+	native_smp_tlb_test(test.mm);
 	native_huge_test(test.mm);
 	local_fault_path_test();
 
@@ -758,6 +858,12 @@ static int fault_sync_reader(void *argument)
 	 */
 	kthread_use_mm(&init_mm);
 	kthread_unuse_mm(&init_mm);
+	/* Other CPUs may also have borrowed this mm while running the test's
+	 * helpers. R0 has no lazy root, but Linux mm_count still owns those
+	 * software lifetimes. Drain each via ordinary scheduled kernel work. */
+	for_each_online_cpu(cpu)
+		BUG_ON(work_on_cpu(cpu, test_drop_lazy_mm, NULL));
+	BUG_ON(atomic_read(&test.mm->mm_count) != 1);
 	mmput(test.mm);
 	rcu_barrier();
 	gflux_pt_assert_reclaimed(test.mm);

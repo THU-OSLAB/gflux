@@ -1,17 +1,6 @@
 #ifndef _ASM_UAPI_GFLUX_OPS_H
 #define _ASM_UAPI_GFLUX_OPS_H
 
-#ifdef CONFIG_GFLUX_SMP
-/**
- * gflux_start_kernel_secondary - starts the kernel on a secondary CPU
- *
- * This function will wait for the primary CPU to finish initializing.
- *
- * @cpu - CPU number to start
- */
-extern void gflux_start_kernel_secondary(int cpu);
-#endif
-
 extern int gflux_mpk_uaccess_init(void);
 
 /**

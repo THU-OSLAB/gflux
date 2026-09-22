@@ -38,9 +38,10 @@ static PT_START: AtomicU64 = AtomicU64::new(0);
 static PT_SIZE: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C, align(4096))]
-struct BootPage(LinuxBootInfo);
+struct BootPage([LinuxBootInfo; super::MAX_CPUS]);
 #[unsafe(link_section = ".user_bss")]
-static mut BOOT_PAGE: BootPage = BootPage(LinuxBootInfo::new());
+static mut BOOT_PAGE: BootPage = BootPage([LinuxBootInfo::new(); super::MAX_CPUS]);
+const _: () = assert!(size_of::<LinuxBootInfo>() * super::MAX_CPUS <= PAGE_SIZE as usize);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -343,7 +344,8 @@ unsafe fn clone_r3_table(source: u64, level: u32, next: &mut u64, end: u64) -> u
     table
 }
 
-pub unsafe fn prepare_runtime() -> u64 {
+pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
+    assert!(cpu_count > 0 && cpu_count as usize <= super::MAX_CPUS);
     assert!(LOW_MEMORY_END.load(Ordering::Acquire) >= POOL_END);
     let mut mapper = IdentityMapper {
         next_table: NEXT_TABLE.load(Ordering::Acquire),
@@ -359,6 +361,7 @@ pub unsafe fn prepare_runtime() -> u64 {
     }
     let mut info = LinuxBootInfo {
         tsc_hz: super::guest_cpu::tsc_hz(),
+        cpu_count,
         ..LinuxBootInfo::new()
     };
     // Bootstrap reserve is a resource-policy fraction of the instance lease,
@@ -412,9 +415,13 @@ pub unsafe fn prepare_runtime() -> u64 {
     assert!(info.tsc_hz != 0, "TSC calibration failed");
     TSC_HZ.store(info.tsc_hz, Ordering::Release);
     super::sidecar::enable_linux_timers(info.tsc_hz);
-    let pointer = unsafe { core::ptr::addr_of_mut!(BOOT_PAGE.0) };
+    let pointer = unsafe { core::ptr::addr_of_mut!(BOOT_PAGE.0).cast::<LinuxBootInfo>() };
     unsafe {
-        pointer.write(info);
+        for cpu_id in 0..cpu_count {
+            pointer
+                .add(cpu_id as usize)
+                .write(LinuxBootInfo { cpu_id, ..info });
+        }
         mapper.map_page_to(
             pointer as u64,
             gflux_r0::layout::probe_physical(pointer as u64),

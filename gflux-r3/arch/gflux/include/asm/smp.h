@@ -49,7 +49,6 @@ void __noreturn start_secondary(int cpu);
 void gflux_tick_broadcast(int cpu);
 void gflux_shutdown(int cpu);
 void gflux_cpu_exit(void);
-void gflux_cpu_clock_init(int cpu);
 
 extern int gflux_ipi_init(void);
 
@@ -67,7 +66,6 @@ static inline u64 now_tsc(void)
 void gflux_tick_broadcast(int cpu);
 void gflux_shutdown(int cpu);
 void gflux_cpu_exit(void);
-void gflux_cpu_clock_init(int cpu);
 #endif /* CONFIG_SMP */
 
 extern void gflux_may_change_sched_class(struct task_struct *p);

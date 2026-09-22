@@ -310,7 +310,7 @@ pub fn load_linux_image(multiboot_info: u32) -> Option<u64> {
 }
 
 pub fn start_linux(entry: u64, worker_mask: u64) {
-    let info = unsafe { image::prepare_runtime() };
+    let info = unsafe { image::prepare_runtime(worker_mask.count_ones()) };
     smp::start_linux(entry, info, worker_mask);
 }
 

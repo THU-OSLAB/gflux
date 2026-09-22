@@ -171,7 +171,8 @@ void __noreturn gflux_start(const struct gflux_boot_info *boot)
 {
 	u32 low, high;
 	if (boot->magic != GFLUX_BOOT_MAGIC || boot->version != GFLUX_BOOT_VERSION ||
-	    boot->size != sizeof(*boot) || boot->cpu_id != 0 || boot->cpu_count != 1)
+	    boot->size != sizeof(*boot) || boot->cpu_id != 0 ||
+	    !boot->cpu_count || boot->cpu_count > NR_CPUS)
 		platform_panic();
 	gflux_memory_start = boot->memory_start;
 	if (gflux_layout_init(boot))

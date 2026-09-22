@@ -82,6 +82,12 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     grep -Fq 'gflux native PTE test passed: cr3_is_linux_pgd=1 hardware_ad=1 pfn_mask=1 swap=1 no_ad_fault=1 boot_probe_absent=1 shared_key2=1' "$log_file"
     grep -Fq 'gflux native PT lifecycle test passed: unlinked=1 fenced=1 rcu_reclaimed=1' "$log_file"
     grep -Fq 'gflux native PCID test passed:' "$log_file"
+    if (( cpus > 2 )); then
+        grep -Fq "smp: Brought up 1 node, $((cpus - 1)) CPUs" "$log_file"
+        grep -Fq "gflux Linux SMP test passed: cpus=$((cpus - 1)) callbacks=$((32 * (cpus - 1)))" "$log_file"
+        grep -Fq 'gflux Linux SMP TLB test passed:' "$log_file"
+        grep -Fq 'active_root=1 irqoff_progress=1 replaced_pfn=1 restored=1' "$log_file"
+    fi
     grep -Fq 'gflux native PT reserve test passed:' "$log_file"
     grep -Fq 'gflux native huge PTE test passed: hardware_pmd=1 protection=1 teardown=1' "$log_file"
     grep -Fq 'gflux rewrite transaction test passed: owner_copy=1 competing_copy=1 competing_gup=1 forced_rx_gup=1 kernel_uaccess=1 inflight_copy=1 outstanding_refs=1 owner_scope=1' "$log_file"
@@ -127,6 +133,9 @@ if [[ ${GFLUX_EXPECT_R3_MPK:-0} == 1 ]]; then
     fi
 fi
 if [[ ${GFLUX_EXPECT_R3_LIBC:-0} == 1 ]]; then
+    if (( cpus > 2 )); then
+        grep -Fq "[gflux-libc] SMP passed: cpus=$((cpus - 1)) rounds=8 affinity=1 migration=1 tls=1 cold_fault=1 shared_mprotect=1" "$log_file"
+    fi
     grep -Fq 'gflux VMA admission test passed: fixed=1 boundaries=1 hints=1 brk_aslr=256 stack_guard=1' "$log_file"
     grep -Fq '[gflux-libc] reserved mapping admission passed' "$log_file"
     grep -Fq '[gflux-libc] exec child passed' "$log_file"

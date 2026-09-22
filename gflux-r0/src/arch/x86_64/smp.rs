@@ -1256,11 +1256,18 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
 
 pub fn start_linux(entry: u64, info: u64, worker_mask: u64) {
     assert!(worker_mask != 0 && super::image::user_range(entry, 1, false, true));
-    let worker = worker_mask.trailing_zeros() as u8;
-    let remote = remote_state(usize::from(worker));
-    remote.linux_info.store(info, Ordering::Relaxed);
-    remote.linux_entry.store(entry, Ordering::Release);
-    LocalApic::current().send_ipi(worker, NOTIFY_VECTOR);
+    for (logical, worker) in (0..MAX_CPUS)
+        .filter(|worker| worker_mask & (1 << worker) != 0)
+        .enumerate()
+    {
+        let remote = remote_state(worker);
+        remote.linux_info.store(
+            info + (logical * size_of::<gflux_r0::abi::LinuxBootInfo>()) as u64,
+            Ordering::Relaxed,
+        );
+        remote.linux_entry.store(entry, Ordering::Release);
+        LocalApic::current().send_ipi(worker as u8, NOTIFY_VECTOR);
+    }
 }
 
 pub fn handle_service(frame: *mut InterruptFrame) {
