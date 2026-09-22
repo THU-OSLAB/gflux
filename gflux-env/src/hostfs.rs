@@ -1,4 +1,4 @@
-//! Host control plane, compiled into gflux-env, never into Linux/R0.
+//! Host control plane, owned by env, never compiled into Linux/R0.
 //! Explicit exports only. virtiofsd remains the sole host file-service backend.
 use crate::supervisor::{self, OwnedChild};
 use serde::Deserialize;
@@ -37,7 +37,7 @@ fn default_epoch() -> u64 {
     1
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Export {
     pub tag: String,
@@ -50,7 +50,7 @@ pub struct Export {
     pub epoch: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub version: u32,
@@ -60,6 +60,21 @@ pub struct Manifest {
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+pub fn authorized_source(path: &Path) -> io::Result<PathBuf> {
+    let path = fs::canonicalize(path)?;
+    if !path.is_dir()
+        || ["/", "/proc", "/sys", "/dev"]
+            .iter()
+            .any(|root| path == Path::new(root))
+    {
+        return Err(invalid(format!(
+            "refusing export source {}",
+            path.display()
+        )));
+    }
+    Ok(path)
 }
 
 impl Manifest {
@@ -75,22 +90,12 @@ impl Manifest {
         let mut manifest: Self = serde_json::from_slice(&bytes).map_err(invalid_json)?;
         manifest.validate()?;
         for export in &mut manifest.exports {
-            export.source = fs::canonicalize(path.parent().unwrap().join(&export.source))?;
-            if !export.source.is_dir()
-                || ["/", "/proc", "/sys", "/dev"]
-                    .iter()
-                    .any(|root| export.source == Path::new(root))
-            {
-                return Err(invalid(format!(
-                    "refusing export source {}",
-                    export.source.display()
-                )));
-            }
+            export.source = authorized_source(&path.parent().unwrap().join(&export.source))?;
         }
         Ok(manifest)
     }
 
-    fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> io::Result<()> {
         if self.version != 1
             || self.exports.is_empty()
             || self.exports.len() > gflux_r0::pci::MAX_DEVICES
@@ -403,6 +408,12 @@ fn private_runtime() -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_ambient_host_roots() {
+        for root in ["/", "/proc", "/sys", "/dev"] {
+            assert!(authorized_source(Path::new(root)).is_err());
+        }
+    }
     fn parse(text: &str) -> Manifest {
         serde_json::from_str(text).unwrap()
     }

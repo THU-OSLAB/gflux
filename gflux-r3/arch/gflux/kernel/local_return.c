@@ -30,45 +30,15 @@ struct gflux_return_state {
 	struct work_struct free_work;
 };
 
+#if defined(CONFIG_GFLUX_SELFTEST) && defined(CONFIG_GFLUX_MPK)
+#include "../tests/local_return.c"
+#else
 bool gflux_local_return_probe(struct gflux_context *context)
 {
-#if defined(CONFIG_GFLUX_SELFTEST) && defined(CONFIG_GFLUX_MPK)
-	extern const char __gflux_iret_probe[];
-	struct gflux_return_state *state = current->thread.return_state;
-
-	if (context->vector == GFLUX_TRAP_UD &&
-	    context->ip == (unsigned long)__gflux_iret_probe &&
-	    context->pkru == GFLUX_MPK_APP_PKRU &&
-	    gflux_local_return_source(context->ip, context->sp) && state->probe_inflight) {
-		state->probe_inflight = false;
-		context->ip = (unsigned long)__gflux_iret_pop;
-		return true;
-	}
-#endif
 	return false;
 }
-
-void gflux_local_return_probe_notify(void)
-{
-#if defined(CONFIG_GFLUX_SELFTEST) && defined(CONFIG_GFLUX_MPK)
-	unsigned long flags;
-	unsigned int cpu, before;
-
-	/* The test-only UD2 has entered the real exception path with App PKRU
-	 * and a live outer Shared frame. Nest a real R0 poll/UINTR delivery here,
-	 * then finish both returns. Application execution must still succeed.
-	 */
-	local_irq_save(flags);
-	cpu = smp_processor_id();
-	before = kstat_irqs_cpu(GFLUX_IRQ_IPI, cpu);
-	BUG_ON(gflux_notify_send(cpu,
-		GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_CALLFUNC));
-	local_irq_enable();
-	BUG_ON(kstat_irqs_cpu(GFLUX_IRQ_IPI, cpu) == before);
-	local_irq_restore(flags);
-	pr_info_once("gflux local return window injected: app_pkru_exception=1 nested_notify=1\n");
+void gflux_local_return_probe_notify(void) { }
 #endif
-}
 
 static bool local_return_frame_base(unsigned long ip, unsigned long sp,
 				    unsigned long *base)
@@ -323,11 +293,7 @@ void __noreturn gflux_return_regs(const struct pt_regs *regs,
 	if (pkru == GFLUX_MPK_APP_PKRU)
 		frame = shared_return_frame(regs, &alias);
 #ifdef CONFIG_GFLUX_SELFTEST
-	if (pkru == GFLUX_MPK_APP_PKRU && current->thread.return_state->probe_pending) {
-		current->thread.return_state->probe_pending = false;
-		current->thread.return_state->probe_inflight = true;
-		probe = true;
-	}
+	probe = local_return_probe_arm(pkru);
 #endif
 #endif
 #define COPY_GPR(name, field) frame->gprs[GFLUX_GPR_##name] = regs->field

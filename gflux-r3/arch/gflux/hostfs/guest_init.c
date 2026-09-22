@@ -1,0 +1,447 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/* Minimal OCI init, built with the fixed Flux glibc. No host syscalls/backend. */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <limits.h>
+#include <linux/openat2.h>
+#include <poll.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysmacros.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+#include "../include/uapi/asm/mpk.h"
+
+#define CONTROL "/gflux-control"
+#define ROOT "/gflux-root"
+#define RUNTIME "/gflux-runtime"
+#define LAUNCH_MAGIC "GFLXOCI1"
+#define CONFIG_LIMIT (1024U * 1024U)
+#define STRING_LIMIT 4096U
+#define VECTOR_LIMIT 1024U
+#define MOUNT_LIMIT 64U
+#define FLAG_ROOT_RO 1U
+#define FLAG_TERMINAL 2U
+#define FLAG_NO_NEW_PRIVS 4U
+
+volatile unsigned int gflux_libc_entry_pkru;
+static unsigned char *cursor, *limit;
+static int control_ready, child_process;
+
+struct guest_mount {
+	uint64_t flags;
+	char *target, *source, *type, *data;
+};
+
+struct launch {
+	uint32_t flags, namespaces, uid, gid, mask, width, height;
+	uint32_t argc, envc, ngids, nmounts;
+	char *cwd, *hostname, **argv, **env;
+	gid_t *gids;
+	struct guest_mount *mounts;
+};
+
+static int publish(const char *name, const char *contents)
+{
+	char staging[PATH_MAX], target[PATH_MAX];
+	int fd, saved;
+	size_t size = strlen(contents);
+
+	if (snprintf(staging, sizeof(staging), CONTROL "/%s.tmp", name) >= (int)sizeof(staging) ||
+	    snprintf(target, sizeof(target), CONTROL "/%s", name) >= (int)sizeof(target))
+		return -1;
+	fd = open(staging, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return -1;
+	if (write(fd, contents, size) != (ssize_t)size || fsync(fd)) {
+		saved = errno;
+		close(fd);
+		errno = saved;
+		return -1;
+	}
+	if (close(fd) || rename(staging, target))
+		return -1;
+	return 0;
+}
+
+static void failed(const char *operation)
+{
+	int saved = errno;
+
+	fprintf(stderr, "[gflux-oci] failed: %s errno=%d (%s)\n", operation, saved, strerror(saved));
+	if (child_process)
+		_exit(126);
+	if (control_ready)
+		publish("result", "exit 126\n");
+	/* PID 1 must not panic the kernel on a configuration failure. env owns
+	 * bounded bootstrap timeout and final VM/backend teardown.
+	 */
+	for (;;)
+		pause();
+}
+#define REQUIRE(test, operation) do { if (!(test)) failed(operation); } while (0)
+
+static uint32_t word(void)
+{
+	uint32_t value;
+
+	REQUIRE((size_t)(limit - cursor) >= sizeof(value), "truncated launch word");
+	memcpy(&value, cursor, sizeof(value));
+	cursor += sizeof(value);
+	return value;
+}
+
+static char *string(void)
+{
+	uint32_t size = word();
+	char *value = (char *)cursor;
+
+	REQUIRE(size && size <= STRING_LIMIT && size <= (size_t)(limit - cursor), "launch string size");
+	REQUIRE(!cursor[size - 1] && !memchr(cursor, 0, size - 1), "launch string termination");
+	cursor += size;
+	return value;
+}
+
+static struct launch load_config(void)
+{
+	struct launch cfg = {};
+	struct stat st;
+	unsigned char *bytes;
+	uint32_t i;
+	size_t received = 0;
+	int fd = open(CONTROL "/launch.bin", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+
+	REQUIRE(fd >= 0 && !fstat(fd, &st), "open launch description");
+	REQUIRE(S_ISREG(st.st_mode) && st.st_size >= 8 && st.st_size <= CONFIG_LIMIT, "launch size");
+	bytes = malloc(st.st_size);
+	REQUIRE(bytes, "allocate launch description");
+	while (received < (size_t)st.st_size) {
+		ssize_t got = read(fd, bytes + received, st.st_size - received);
+		REQUIRE(got > 0, "read launch description");
+		received += got;
+	}
+	REQUIRE(!close(fd) && !memcmp(bytes, LAUNCH_MAGIC, 8), "launch protocol version");
+	cursor = bytes + 8;
+	limit = bytes + received;
+	cfg.flags = word(); cfg.namespaces = word(); cfg.uid = word(); cfg.gid = word();
+	cfg.mask = word(); cfg.width = word(); cfg.height = word();
+	cfg.argc = word(); cfg.envc = word(); cfg.ngids = word(); cfg.nmounts = word();
+	REQUIRE(cfg.argc && cfg.argc <= VECTOR_LIMIT && cfg.envc <= VECTOR_LIMIT &&
+		cfg.ngids <= VECTOR_LIMIT && cfg.nmounts <= MOUNT_LIMIT && cfg.mask <= 0777 &&
+		!(cfg.flags & ~(FLAG_ROOT_RO | FLAG_TERMINAL | FLAG_NO_NEW_PRIVS)), "launch bounds");
+	cfg.cwd = string(); cfg.hostname = string();
+	cfg.argv = calloc(cfg.argc + 1, sizeof(char *));
+	cfg.env = calloc(cfg.envc + 1, sizeof(char *));
+	cfg.gids = calloc(cfg.ngids ?: 1, sizeof(gid_t));
+	cfg.mounts = calloc(cfg.nmounts ?: 1, sizeof(*cfg.mounts));
+	REQUIRE(cfg.argv && cfg.env && cfg.gids && cfg.mounts, "allocate launch vectors");
+	for (i = 0; i < cfg.argc; i++) cfg.argv[i] = string();
+	for (i = 0; i < cfg.envc; i++) cfg.env[i] = string();
+	for (i = 0; i < cfg.ngids; i++) cfg.gids[i] = word();
+	for (i = 0; i < cfg.nmounts; i++) {
+		uint64_t lo = word(), hi = word();
+		cfg.mounts[i].flags = lo | hi << 32;
+		cfg.mounts[i].target = string(); cfg.mounts[i].source = string();
+		cfg.mounts[i].type = string(); cfg.mounts[i].data = string();
+	}
+	REQUIRE(cursor == limit, "trailing launch bytes");
+	return cfg;
+}
+
+static int in_root(int root, const char *path, int flags)
+{
+	struct open_how how = {
+		.flags = flags | O_CLOEXEC,
+		.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS,
+	};
+	return syscall(SYS_openat2, root, path, &how, sizeof(how));
+}
+
+static void mkdir_tree(int root, const char *path)
+{
+	char copy[PATH_MAX];
+	char *position;
+	int parent;
+
+	REQUIRE(path[0] == '/' && strlen(path) < sizeof(copy), "mount target path");
+	strcpy(copy, path);
+	for (position = copy + 1;; position++) {
+		char last = *position;
+		char *slash;
+
+		if (last && last != '/') continue;
+		*position = 0;
+		parent = in_root(root, copy, O_PATH | O_DIRECTORY);
+		if (parent >= 0) {
+			close(parent);
+			*position = last;
+			if (!last) break;
+			continue;
+		}
+		REQUIRE(errno == ENOENT, "mount target existing directory");
+		slash = strrchr(copy, '/');
+		if (slash[1]) {
+			*slash = 0;
+			parent = in_root(root, copy[0] ? copy : "/", O_PATH | O_DIRECTORY);
+			REQUIRE(parent >= 0, "mount target parent");
+			REQUIRE(!mkdirat(parent, slash + 1, 0755) || errno == EEXIST, "mount target mkdir");
+			close(parent);
+			*slash = '/';
+		}
+		*position = last;
+		if (!last) break;
+	}
+}
+
+static void fd_path(int fd, char *buffer, size_t size)
+{
+	REQUIRE(snprintf(buffer, size, "/proc/self/fd/%d", fd) < (int)size, "mount fd path");
+}
+
+static void mount_at(int root, const struct guest_mount *entry)
+{
+	char target[64];
+	int fd;
+
+	mkdir_tree(root, entry->target);
+	fd = in_root(root, entry->target, O_PATH | O_DIRECTORY);
+	REQUIRE(fd >= 0, "mount target resolution");
+	fd_path(fd, target, sizeof(target));
+	REQUIRE(!mount(entry->source, target, entry->type, entry->flags,
+		entry->data[0] ? entry->data : NULL), entry->target);
+	close(fd);
+}
+
+static int bind_runtime_file(int root, const char *source, const char *target)
+{
+	char fdname[64];
+	struct stat st;
+	int fd = in_root(root, target, O_PATH);
+
+	if (fd < 0 && errno == ENOENT)
+		return 0;
+	REQUIRE(fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode), "runtime target resolution");
+	fd_path(fd, fdname, sizeof(fdname));
+	REQUIRE(!mount(source, fdname, NULL, MS_BIND, NULL), "bind Flux runtime file");
+	/* Reopen after mounting: the old fd refers to the covered inode. */
+	close(fd);
+	fd = in_root(root, target, O_PATH);
+	REQUIRE(fd >= 0, "runtime rebound target");
+	fd_path(fd, fdname, sizeof(fdname));
+	REQUIRE(!mount(NULL, fdname, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL),
+		"protect Flux runtime file");
+	close(fd);
+	return 1;
+}
+
+static void install_runtime(int root)
+{
+	static const char *const directories[] = {
+		"/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/lib", "/usr/lib"
+	};
+	DIR *directory = opendir(RUNTIME);
+	struct dirent *entry;
+	unsigned int i;
+	int libc_installed = 0, loader_installed = 0;
+
+	REQUIRE(directory, "Flux runtime directory");
+	while ((entry = readdir(directory))) {
+		char source[PATH_MAX], target[PATH_MAX];
+
+		if (!strstr(entry->d_name, ".so.")) continue;
+		REQUIRE(snprintf(source, sizeof(source), RUNTIME "/%s", entry->d_name) < (int)sizeof(source), "runtime source");
+		for (i = 0; i < sizeof(directories) / sizeof(directories[0]); i++) {
+			int installed;
+			REQUIRE(snprintf(target, sizeof(target), "%s/%s", directories[i], entry->d_name) < (int)sizeof(target), "runtime target");
+			installed = bind_runtime_file(root, source, target);
+			if (!strcmp(entry->d_name, "libc.so.6")) libc_installed += installed;
+			if (!strcmp(entry->d_name, "ld-linux-x86-64.so.2")) loader_installed += installed;
+		}
+	}
+	REQUIRE(!closedir(directory) && libc_installed && loader_installed, "bundle GNU libc/loader targets");
+	puts("[gflux-oci] Flux runtime installed in guest mount view");
+}
+
+static void setup_dev(int root)
+{
+	static const struct { const char *name; unsigned int major, minor; } nodes[] = {
+		{ "null", 1, 3 }, { "zero", 1, 5 }, { "full", 1, 7 },
+		{ "random", 1, 8 }, { "urandom", 1, 9 }, { "tty", 5, 0 },
+	};
+	int directory = in_root(root, "/dev", O_PATH | O_DIRECTORY);
+	unsigned int i;
+
+	REQUIRE(directory >= 0, "guest dev directory");
+	for (i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
+	{
+		REQUIRE(!mknodat(directory, nodes[i].name, S_IFCHR | 0666,
+			makedev(nodes[i].major, nodes[i].minor)) || errno == EEXIST, "guest device node");
+		REQUIRE(!fchmodat(directory, nodes[i].name, 0666, 0), "guest device permissions");
+	}
+	REQUIRE(!symlinkat("/proc/self/fd", directory, "fd") || errno == EEXIST, "guest dev fd link");
+	REQUIRE(!symlinkat("pts/ptmx", directory, "ptmx") || errno == EEXIST, "guest ptmx link");
+	close(directory);
+}
+
+static void setup_filesystem(struct launch *cfg)
+{
+	int root;
+	unsigned int i;
+
+	/* Mount proc after entering the child's PID namespace, not in PID 1's
+	 * outer namespace before fork. Mount order remains exactly the OCI order.
+	 */
+	REQUIRE(!mkdir("/proc", 0555) || errno == EEXIST, "bootstrap proc mountpoint");
+	REQUIRE(!mount("proc", "/proc", "proc", MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL), "bootstrap proc mount");
+	REQUIRE(!mkdir(ROOT, 0700) || errno == EEXIST, "root mountpoint");
+	REQUIRE(!mount("gflux-root", ROOT, "virtiofs", MS_NODEV | MS_NOSUID |
+		((cfg->flags & FLAG_ROOT_RO) ? MS_RDONLY : 0), NULL), "bundle root mount");
+	root = open(ROOT, O_PATH | O_DIRECTORY | O_CLOEXEC);
+	REQUIRE(root >= 0, "bundle root handle");
+	for (i = 0; i < cfg->nmounts; i++) {
+		mount_at(root, &cfg->mounts[i]);
+		if (!strcmp(cfg->mounts[i].target, "/dev") && !strcmp(cfg->mounts[i].type, "tmpfs"))
+			setup_dev(root);
+	}
+	install_runtime(root);
+	close(root);
+}
+
+static void child_exec(struct launch *cfg, int pipes[3][2], int handshake)
+{
+	struct winsize size = { .ws_col = cfg->width, .ws_row = cfg->height };
+
+	child_process = 1;
+	setup_filesystem(cfg);
+	REQUIRE(setsid() >= 0, "application session");
+	if (cfg->flags & FLAG_TERMINAL) {
+		REQUIRE(!ioctl(0, TIOCSCTTY, 1), "application controlling terminal");
+		REQUIRE(!ioctl(0, TIOCSWINSZ, &size), "application console size");
+	} else {
+		REQUIRE(dup2(pipes[0][0], 0) == 0 && dup2(pipes[1][1], 1) == 1 && dup2(pipes[2][1], 2) == 2,
+			"application pipe stdio");
+	}
+	REQUIRE(!chdir(ROOT) && !chroot(".") && !chdir(cfg->cwd), "application root/cwd");
+	REQUIRE(!setgroups(cfg->ngids, cfg->gids), "application supplementary groups");
+	REQUIRE(!setgid(cfg->gid), "application group");
+	REQUIRE(!setuid(cfg->uid), "application user");
+	umask(cfg->mask);
+	if (cfg->flags & FLAG_NO_NEW_PRIVS)
+		REQUIRE(!prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), "no_new_privileges");
+	if (handshake > 3)
+		REQUIRE(!syscall(SYS_close_range, 3U, (unsigned int)handshake - 1, 0U), "close inherited descriptors");
+	REQUIRE(!syscall(SYS_close_range, (unsigned int)handshake + 1, UINT_MAX, 0U), "close inherited descriptors");
+	environ = cfg->env;
+	execvp(cfg->argv[0], cfg->argv);
+	failed("application exec");
+}
+
+static int relay(pid_t child, int pipes[3][2])
+{
+	char input[4096], output[4096];
+	size_t pending = 0, sent = 0;
+	int status = 0, done = 0, outputs = 2;
+	struct pollfd fds[4] = {
+		{ .fd = 0 }, { .fd = pipes[0][1] },
+		{ .fd = pipes[1][0], .events = POLLIN }, { .fd = pipes[2][0], .events = POLLIN },
+	};
+
+	while (!done || outputs) {
+		int i, polled;
+		fds[0].events = !pending && fds[1].fd >= 0 ? POLLIN : 0;
+		fds[1].events = pending ? POLLOUT : 0;
+		polled = poll(fds, 4, 20);
+		REQUIRE(polled >= 0 || errno == EINTR, "stdio relay poll");
+		if (polled < 0) continue;
+		if (fds[0].revents & POLLIN) {
+			ssize_t got = read(0, input, sizeof(input));
+			if (got > 0) { pending = got; sent = 0; }
+			else if (!got) { close(fds[1].fd); fds[1].fd = -1; }
+		}
+		if (pending && fds[1].revents & POLLOUT) {
+			ssize_t got = write(fds[1].fd, input + sent, pending);
+			if (got > 0) { pending -= got; sent += got; }
+		}
+		if (fds[1].revents & (POLLERR | POLLHUP)) {
+			close(fds[1].fd); fds[1].fd = -1; pending = 0;
+		}
+		for (i = 2; i < 4; i++) {
+			if (!(fds[i].revents & (POLLIN | POLLHUP))) continue;
+			ssize_t got = read(fds[i].fd, output, sizeof(output));
+			if (got > 0) REQUIRE(write(i - 1, output, got) == got, "stdio relay output");
+			else if (!got) { close(fds[i].fd); fds[i].fd = -1; outputs--; }
+		}
+		if (!done) {
+			pid_t waited = waitpid(child, &status, WNOHANG);
+			REQUIRE(waited >= 0 || errno == EINTR, "application wait");
+			done = waited == child;
+		}
+	}
+	if (fds[1].fd >= 0) close(fds[1].fd);
+	return status;
+}
+
+int main(void)
+{
+	struct launch cfg;
+	struct termios saved, raw;
+	int status, pipes[3][2] = {}, handshake[2];
+	unsigned int i;
+	pid_t child;
+	char result[32], byte;
+
+	setbuf(stdout, NULL); setbuf(stderr, NULL);
+	REQUIRE(getpid() == 1 && gflux_libc_entry_pkru == GFLUX_MPK_APP_PKRU, "native MPK init domain");
+	REQUIRE(!mkdir(CONTROL, 0700) || errno == EEXIST, "control mountpoint");
+	REQUIRE(!mount("gflux-control", CONTROL, "virtiofs", MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL), "control mount");
+	control_ready = 1;
+	cfg = load_config();
+	REQUIRE(!unshare(cfg.namespaces | CLONE_NEWPID), "guest namespaces");
+	REQUIRE(!mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL), "private mount propagation");
+	if (cfg.hostname[0]) REQUIRE(!sethostname(cfg.hostname, strlen(cfg.hostname)), "guest hostname");
+	REQUIRE(!pipe2(handshake, O_CLOEXEC), "exec handshake");
+	if (!(cfg.flags & FLAG_TERMINAL)) {
+		for (i = 0; i < 3; i++) REQUIRE(!pipe2(pipes[i], O_CLOEXEC), "stdio pipes");
+		REQUIRE(!tcgetattr(0, &saved), "relay terminal attributes");
+		raw = saved; cfmakeraw(&raw);
+		REQUIRE(!tcsetattr(0, TCSANOW, &raw), "relay raw terminal");
+	}
+	child = fork();
+	REQUIRE(child >= 0, "application fork");
+	if (!child) { close(handshake[0]); child_exec(&cfg, pipes, handshake[1]); }
+	close(handshake[1]);
+	/* EOF means the CLOEXEC descriptor closed on exec or a failed child;
+	 * either way wait status below is authoritative, never parse console text.
+	 */
+	REQUIRE(read(handshake[0], &byte, 1) == 0 && !close(handshake[0]), "exec handshake completion");
+	REQUIRE(!publish("started", "started\n"), "publish application start");
+	if (cfg.flags & FLAG_TERMINAL) {
+		while (waitpid(child, &status, 0) < 0) REQUIRE(errno == EINTR, "application wait");
+	} else {
+		close(pipes[0][0]); close(pipes[1][1]); close(pipes[2][1]);
+		REQUIRE(fcntl(pipes[0][1], F_SETFL, O_NONBLOCK) >= 0, "nonblocking relay input");
+		status = relay(child, pipes);
+		REQUIRE(!tcsetattr(0, TCSANOW, &saved), "restore relay terminal");
+	}
+	status = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+	sync();
+	REQUIRE(snprintf(result, sizeof(result), "exit %d\n", status) < (int)sizeof(result), "exit status format");
+	REQUIRE(!publish("result", result), "publish application result");
+	printf("[gflux-oci] application exit=%d\n", status);
+	for (;;) pause();
+}

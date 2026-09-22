@@ -1,4 +1,4 @@
-use crate::{hostfs, supervisor};
+use crate::{hostfs, oci, supervisor};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -13,6 +13,9 @@ const DEFAULT_IMAGE: &str = "build/gflux-r0.iso";
 const DEFAULT_MEMORY: &str = "256M";
 const DEFAULT_GUEST_NAME: &str = "gflux";
 const DEFAULT_CPUS: usize = 1;
+// One native vCPU serves R0's sidecar; at least one more runs Linux.
+const MIN_APPLICATION_CPUS: usize = 2;
+const DEFAULT_OCI_IMAGE: &str = "build/gflux-oci.iso";
 const THREAD_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 const THREAD_DISCOVERY_INTERVAL: Duration = Duration::from_millis(10);
 const LINUX_CPU_SET_BITS: usize = 1024;
@@ -238,7 +241,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    match run_qemu(&config) {
+    match run_qemu(&config, None) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("gflux-env: {error}");
@@ -247,7 +250,73 @@ pub fn run(args: Vec<String>) -> ExitCode {
     }
 }
 
-fn run_qemu(config: &QemuConfig) -> io::Result<u8> {
+pub fn run_bundle(args: Vec<String>) -> ExitCode {
+    let result = (|| -> io::Result<u8> {
+        let mut common = Vec::new();
+        let mut bundle = None;
+        let mut backend_cpu = None;
+        let mut args = args.into_iter();
+        while let Some(option) = args.next() {
+            let value = args.next().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("missing value for {option}"),
+                )
+            })?;
+            match option.as_str() {
+                "--bundle" => bundle = Some(PathBuf::from(value)),
+                "--backend-cpu" => {
+                    backend_cpu = Some(value.parse::<usize>().map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "invalid backend CPU")
+                    })?)
+                }
+                "--hostfs" => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "run-bundle derives authorized exports from OCI; --hostfs is not accepted",
+                    ));
+                }
+                _ => common.extend([option, value]),
+            }
+        }
+        let bundle = bundle
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--bundle is required"))?;
+        if !common.iter().any(|arg| arg == "--cpus") {
+            common.extend(["--cpus".into(), MIN_APPLICATION_CPUS.to_string()]);
+        }
+        if !common.iter().any(|arg| arg == "--image") {
+            common.extend(["--image".into(), DEFAULT_OCI_IMAGE.into()]);
+        }
+        let mut config = QemuConfig::parse(common)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        if config.cpus < MIN_APPLICATION_CPUS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "native application boot requires a sidecar vCPU and at least one Linux vCPU",
+            ));
+        }
+        if !config.image.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "OCI bootstrap image not found",
+            ));
+        }
+        let prepared = oci::prepare(&bundle, backend_cpu)?;
+        prepared.manifest.check_cpus(config.host_cpus.as_deref())?;
+        config.hostfs = Some(prepared.manifest.clone());
+        eprintln!("gflux-env: OCI control {}", prepared.directory.display());
+        run_qemu(&config, Some(&prepared))
+    })();
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            eprintln!("gflux-env: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u8> {
     supervisor::install_signals()?;
     // Declare backends before QEMU so unwinding always reaps the VM first.
     let mut backends = config
@@ -305,6 +374,7 @@ fn run_qemu(config: &QemuConfig) -> io::Result<u8> {
         return Err(error);
     }
 
+    let started = Instant::now();
     let result = (|| -> io::Result<u8> {
         loop {
             supervisor::interrupted()?;
@@ -313,6 +383,19 @@ fn run_qemu(config: &QemuConfig) -> io::Result<u8> {
             }
             if let Some(backends) = &mut backends {
                 backends.check()?;
+            }
+            if let Some(bundle) = bundle {
+                if let Some(status) = bundle.result()? {
+                    return Ok(status);
+                }
+                if started.elapsed() > Duration::from_secs(30)
+                    && !bundle.directory.join("started").is_file()
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "guest OCI bootstrap did not start the application",
+                    ));
+                }
             }
             thread::sleep(Duration::from_millis(10));
         }

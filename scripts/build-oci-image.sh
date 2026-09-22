@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+prefix=${GFLUX_GLIBC_PREFIX:-"$repo_root/build/glibc-install"}
+rootfs=${GFLUX_OCI_INITRAMFS:-"$repo_root/build/oci-initramfs"}
+output=${GFLUX_R3_IMAGE_OUTPUT:-"$repo_root/build/r3-oci-image"}
+
+mkdir -p "$output"
+output=$(cd "$output" && pwd)
+if [[ ! -f "$output/.config" ]]; then
+    make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux linux66_compat_defconfig
+fi
+"$repo_root/gflux-r3/scripts/config" --file "$output/.config" -e GFLUX_MPK -e SMP
+test -s "$prefix/lib/ld-linux-x86-64.so.2"
+test -s "$prefix/lib/libc.so.6"
+GFLUX_LIBC_ROOTFS="$rootfs" \
+    GFLUX_LIBC_INIT_SOURCE="$repo_root/gflux-r3/arch/gflux/hostfs/guest_init.c" \
+    "$repo_root/scripts/build-libc-init.sh"
+mkdir -p "$rootfs/gflux-runtime"
+for library in "$prefix"/lib/*.so.*; do
+    install -m 0755 "$library" "$rootfs/gflux-runtime/$(basename "$library")"
+done
+GFLUX_R3_IMAGE_OUTPUT="$output" GFLUX_INITRAMFS_SOURCE="$rootfs" \
+    "$repo_root/scripts/build-r3-image.sh"
+GFLUX_R3_ELF="$output/gflux.elf" "$repo_root/scripts/build-r0.sh"
+install -m 0644 "$repo_root/build/gflux-with-r3.iso" "$repo_root/build/gflux-oci.iso"
+echo "OCI bootstrap image: $repo_root/build/gflux-oci.iso"

@@ -1,0 +1,478 @@
+//! Env's OCI control plane. No application runs on the host; guest_init.c consumes
+//! a bounded, versioned launch description and uses normal Linux syscalls.
+use crate::hostfs::{Cache, Export, Manifest, authorized_source};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const CONFIG_LIMIT: u64 = 1024 * 1024;
+const MAX_STRINGS: usize = 1024;
+const MAX_MOUNTS: usize = 64;
+const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI1";
+const FLAG_ROOT_RO: u32 = 1;
+const FLAG_TERMINAL: u32 = 2;
+const FLAG_NO_NEW_PRIVS: u32 = 4;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Config {
+    oci_version: String,
+    root: Root,
+    process: Process,
+    #[serde(default)]
+    mounts: Vec<Mount>,
+    #[serde(default)]
+    hostname: String,
+    #[serde(default)]
+    annotations: BTreeMap<String, String>,
+    #[serde(default)]
+    linux: Linux,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Root {
+    path: PathBuf,
+    #[serde(default)]
+    readonly: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Process {
+    args: Vec<String>,
+    #[serde(default)]
+    env: Vec<String>,
+    cwd: String,
+    user: User,
+    #[serde(default)]
+    terminal: bool,
+    #[serde(default)]
+    no_new_privileges: bool,
+    console_size: Option<ConsoleSize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct User {
+    uid: u32,
+    gid: u32,
+    #[serde(default)]
+    additional_gids: Vec<u32>,
+    umask: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConsoleSize {
+    width: u16,
+    height: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mount {
+    destination: String,
+    source: Option<String>,
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    options: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Linux {
+    #[serde(default)]
+    namespaces: Vec<Namespace>,
+    #[serde(default)]
+    masked_paths: Vec<String>,
+    #[serde(default)]
+    readonly_paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Namespace {
+    #[serde(rename = "type")]
+    kind: String,
+    path: Option<String>,
+}
+
+struct GuestMount {
+    target: String,
+    source: String,
+    kind: String,
+    data: String,
+    flags: u64,
+}
+
+pub struct Prepared {
+    pub manifest: Manifest,
+    pub directory: PathBuf,
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn valid_string(value: &str) -> io::Result<()> {
+    if value.len() > 4095 || value.as_bytes().contains(&0) {
+        return Err(invalid("OCI string exceeds 4095 bytes or contains NUL"));
+    }
+    Ok(())
+}
+
+fn container_path(value: &str) -> io::Result<()> {
+    valid_string(value)?;
+    if !value.starts_with('/')
+        || Path::new(value)
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        return Err(invalid(format!(
+            "container path must be absolute without '..': {value:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn string(bytes: &mut Vec<u8>, value: &str) -> io::Result<()> {
+    valid_string(value)?;
+    word(bytes, value.len() as u32 + 1);
+    bytes.extend_from_slice(value.as_bytes());
+    bytes.push(0);
+    Ok(())
+}
+
+fn word(bytes: &mut Vec<u8>, value: u32) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+fn wide(bytes: &mut Vec<u8>, value: u64) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn normalize_mount(mount: Mount, base: &Path, exports: &mut Vec<Export>) -> io::Result<GuestMount> {
+    container_path(&mount.destination)?;
+    if mount.destination == "/" {
+        return Err(invalid("mounts must not replace the OCI root"));
+    }
+    let mut flags = 0;
+    let mut data = Vec::new();
+    let mut bind = false;
+    for option in mount.options {
+        valid_string(&option)?;
+        match option.as_str() {
+            "bind" => bind = true,
+            "rbind" => return Err(invalid("recursive host bind exports are not implemented")),
+            "ro" => flags |= libc::MS_RDONLY,
+            "rw" => flags &= !libc::MS_RDONLY,
+            "nodev" => flags |= libc::MS_NODEV,
+            "dev" => flags &= !libc::MS_NODEV,
+            "nosuid" => flags |= libc::MS_NOSUID,
+            "suid" => flags &= !libc::MS_NOSUID,
+            "noexec" => flags |= libc::MS_NOEXEC,
+            "exec" => flags &= !libc::MS_NOEXEC,
+            "noatime" => flags |= libc::MS_NOATIME,
+            "atime" => flags &= !libc::MS_NOATIME,
+            "nodiratime" => flags |= libc::MS_NODIRATIME,
+            "diratime" => flags &= !libc::MS_NODIRATIME,
+            "relatime" => flags |= libc::MS_RELATIME,
+            "norelatime" => flags &= !libc::MS_RELATIME,
+            "strictatime" => flags |= libc::MS_STRICTATIME,
+            "nostrictatime" => flags &= !libc::MS_STRICTATIME,
+            "dirsync" => flags |= libc::MS_DIRSYNC,
+            "lazytime" => flags |= libc::MS_LAZYTIME,
+            "nolazytime" => flags &= !libc::MS_LAZYTIME,
+            "sync" => flags |= libc::MS_SYNCHRONOUS,
+            "async" => flags &= !libc::MS_SYNCHRONOUS,
+            "defaults" => (),
+            "private" | "rprivate" => (), // whole guest mount namespace is private
+            "shared" | "rshared" | "slave" | "rslave" | "unbindable" | "runbindable"
+            | "remount" | "idmap" | "ridmap" => {
+                return Err(invalid(format!("unsupported mount option {option}")));
+            }
+            _ if option.contains(',') => return Err(invalid("comma inside one mount option")),
+            _ => data.push(option),
+        }
+    }
+    let (source, kind) = if bind {
+        let source = authorized_source(
+            &base.join(
+                mount
+                    .source
+                    .ok_or_else(|| invalid("bind mount requires source"))?,
+            ),
+        )?;
+        let tag = format!("gflux-bind-{}", exports.len());
+        exports.push(Export {
+            tag: tag.clone(),
+            source,
+            read_only: flags & libc::MS_RDONLY != 0,
+            cache: Cache::Mutable,
+            epoch: 1,
+        });
+        flags |= libc::MS_NODEV | libc::MS_NOSUID;
+        (tag, "virtiofs".into())
+    } else {
+        match mount.kind.as_str() {
+            "proc" | "sysfs" | "tmpfs" | "devpts" | "mqueue" => (),
+            _ => {
+                return Err(invalid(format!(
+                    "unsupported guest filesystem {:?}",
+                    mount.kind
+                )));
+            }
+        }
+        (
+            mount.source.unwrap_or_else(|| mount.kind.clone()),
+            mount.kind,
+        )
+    };
+    Ok(GuestMount {
+        target: mount.destination,
+        source,
+        kind,
+        data: data.join(","),
+        flags,
+    })
+}
+
+pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared> {
+    let base = fs::canonicalize(bundle)?;
+    let mut json = Vec::new();
+    File::open(base.join("config.json"))?
+        .take(CONFIG_LIMIT + 1)
+        .read_to_end(&mut json)?;
+    if json.len() as u64 > CONFIG_LIMIT {
+        return Err(invalid("OCI config exceeds 1 MiB"));
+    }
+    let config: Config =
+        serde_json::from_slice(&json).map_err(|error| invalid(format!("OCI JSON: {error}")))?;
+    let version: Vec<_> = config.oci_version.split('.').collect();
+    if version.len() != 3
+        || version[0] != "1"
+        || version[1].parse::<u32>().is_err()
+        || version[2].parse::<u32>().is_err()
+    {
+        return Err(invalid("expected an OCI 1.x.y version"));
+    }
+    let mut process = config.process;
+    if process.args.is_empty()
+        || process.args[0].is_empty()
+        || process.args.len() > MAX_STRINGS
+        || process.env.len() > MAX_STRINGS
+        || process.user.additional_gids.len() > MAX_STRINGS
+        || config.mounts.len() > MAX_MOUNTS
+    {
+        return Err(invalid(
+            "OCI argument/environment/group/mount limits exceeded",
+        ));
+    }
+    container_path(&process.cwd)?;
+    for value in process.args.iter().chain(&process.env) {
+        valid_string(value)?;
+    }
+    for value in &process.env {
+        if !value
+            .split_once('=')
+            .is_some_and(|(name, _)| !name.is_empty())
+        {
+            return Err(invalid("OCI environment entries must be NAME=value"));
+        }
+    }
+    // Match Flux's configured runtime fallback only when OCI did not supply
+    // LD_LIBRARY_PATH. The image's Flux DSOs replace these files by guest bind
+    // mounts; no bundle file is overwritten and no host environment leaks in.
+    if !process
+        .env
+        .iter()
+        .any(|value| value.starts_with("LD_LIBRARY_PATH="))
+    {
+        if process.env.len() == MAX_STRINGS {
+            return Err(invalid("no room for runtime library path"));
+        }
+        process.env.push("LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/lib64:/usr/lib64:/lib:/usr/lib".into());
+    }
+    let mut namespaces: u32 = libc::CLONE_NEWNS as u32;
+    let mut seen = std::collections::BTreeSet::new();
+    for namespace in config.linux.namespaces {
+        if namespace.path.is_some() || !seen.insert(namespace.kind.clone()) {
+            return Err(invalid(
+                "namespace joining and duplicate namespace entries are unsupported",
+            ));
+        }
+        namespaces |= match namespace.kind.as_str() {
+            "mount" => libc::CLONE_NEWNS,
+            "pid" => libc::CLONE_NEWPID,
+            "uts" => libc::CLONE_NEWUTS,
+            "ipc" => libc::CLONE_NEWIPC,
+            "network" => libc::CLONE_NEWNET,
+            _ => return Err(invalid(format!("unsupported namespace {}", namespace.kind))),
+        } as u32;
+    }
+    if !config.linux.masked_paths.is_empty() || !config.linux.readonly_paths.is_empty() {
+        return Err(invalid(
+            "OCI maskedPaths/readonlyPaths are not implemented yet",
+        ));
+    }
+    if !config.hostname.is_empty() && namespaces & libc::CLONE_NEWUTS as u32 == 0 {
+        return Err(invalid("hostname requires a UTS namespace"));
+    }
+    if process.console_size.is_some() && !process.terminal {
+        return Err(invalid("consoleSize requires terminal=true"));
+    }
+    let umask = process.user.umask.unwrap_or(0o022);
+    if umask > 0o777 {
+        return Err(invalid("invalid process user umask"));
+    }
+    let root = authorized_source(&base.join(config.root.path))?;
+    let mut exports = vec![Export {
+        tag: "gflux-root".into(),
+        source: root,
+        read_only: config.root.readonly,
+        cache: Cache::Exclusive,
+        epoch: 1,
+    }];
+    let mut mounts = Vec::new();
+    for mount in config.mounts {
+        mounts.push(normalize_mount(mount, &base, &mut exports)?);
+    }
+    if exports.len() + 1 > gflux_r0::pci::MAX_DEVICES {
+        return Err(invalid("too many OCI host exports"));
+    }
+    let mut bytes = LAUNCH_MAGIC.to_vec();
+    let flags = if config.root.readonly {
+        FLAG_ROOT_RO
+    } else {
+        0
+    } | if process.terminal { FLAG_TERMINAL } else { 0 }
+        | if process.no_new_privileges {
+            FLAG_NO_NEW_PRIVS
+        } else {
+            0
+        };
+    let size = process.console_size.unwrap_or(ConsoleSize {
+        width: 80,
+        height: 24,
+    });
+    for value in [
+        flags,
+        namespaces,
+        process.user.uid,
+        process.user.gid,
+        umask,
+        size.width as u32,
+        size.height as u32,
+        process.args.len() as u32,
+        process.env.len() as u32,
+        process.user.additional_gids.len() as u32,
+        mounts.len() as u32,
+    ] {
+        word(&mut bytes, value);
+    }
+    string(&mut bytes, &process.cwd)?;
+    string(&mut bytes, &config.hostname)?;
+    for arg in &process.args {
+        string(&mut bytes, arg)?;
+    }
+    for env in &process.env {
+        string(&mut bytes, env)?;
+    }
+    for gid in &process.user.additional_gids {
+        word(&mut bytes, *gid);
+    }
+    for mount in mounts {
+        wide(&mut bytes, mount.flags);
+        for value in [mount.target, mount.source, mount.kind, mount.data] {
+            string(&mut bytes, &value)?;
+        }
+    }
+    if bytes.len() as u64 > CONFIG_LIMIT {
+        return Err(invalid("normalized OCI launch exceeds 1 MiB"));
+    }
+    // Annotations are metadata, not implicit host command execution/hooks.
+    let _annotations = config.annotations;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let directory = PathBuf::from(format!("/tmp/gflux-oci-{}-{nonce:x}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    let mut launch = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(directory.join("launch.bin"))?;
+    launch.write_all(&bytes)?;
+    launch.sync_all()?;
+    // This private control export is writable only for PID-1's atomic result
+    // publication. It never grants access to a caller's parent directory.
+    exports.push(Export {
+        tag: "gflux-control".into(),
+        source: directory.clone(),
+        read_only: false,
+        cache: Cache::Exclusive,
+        epoch: 1,
+    });
+    let manifest = Manifest {
+        version: 1,
+        exports,
+        backend_cpu,
+    };
+    manifest.validate()?;
+    Ok(Prepared {
+        manifest,
+        directory,
+    })
+}
+
+impl Prepared {
+    pub fn result(&self) -> io::Result<Option<u8>> {
+        let mut result = String::new();
+        match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.directory.join("result"))
+        {
+            Ok(file) => {
+                let metadata = file.metadata()?;
+                if !metadata.is_file() || metadata.len() > 64 {
+                    return Err(invalid("guest result must be a small regular file"));
+                }
+                file.take(64).read_to_string(&mut result)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        let status = result
+            .strip_prefix("exit ")
+            .and_then(|v| v.strip_suffix('\n'))
+            .and_then(|v| v.parse::<u8>().ok())
+            .ok_or_else(|| invalid("malformed guest exit result"))?;
+        Ok(Some(status))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checks_container_paths() {
+        assert!(container_path("/work").is_ok());
+        assert!(container_path("/work/../outside").is_err());
+        assert!(container_path("relative").is_err());
+        assert!(container_path("/nul\0tail").is_err());
+    }
+    #[test]
+    fn wire_strings_are_length_bounded_and_nul_terminated() {
+        let mut bytes = Vec::new();
+        string(&mut bytes, "arg").unwrap();
+        assert_eq!(bytes, b"\x04\0\0\0arg\0");
+        assert!(string(&mut bytes, &"x".repeat(4096)).is_err());
+    }
+}

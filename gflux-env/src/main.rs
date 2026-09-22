@@ -4,8 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 
-#[path = "../../gflux-r3/arch/gflux/hostfs/host.rs"]
 mod hostfs;
+mod oci;
 mod runner;
 mod supervisor;
 
@@ -15,6 +15,7 @@ fn main() -> ExitCode {
         Some("doctor") => doctor(),
         Some("qemu-command") => runner::print_command(args.collect()),
         Some("run-r0") => runner::run(args.collect()),
+        Some("run-bundle") => runner::run_bundle(args.collect()),
         Some("inspect-r3") => inspect_r3(args.collect()),
         Some("help") | Some("--help") | Some("-h") | None => {
             usage();
@@ -35,7 +36,9 @@ fn usage() {
          gflux-env inspect-r3 ELF_PATH\n  \
          gflux-env qemu-command [OPTIONS]\n  \
          gflux-env run-r0 [--name NAME] [--image PATH] [--cpus N] [--memory SIZE] \
-         [--accel kvm|tcg] [--host-cpus LIST] [--hostfs MANIFEST] [--virtiofsd PATH]"
+         [--accel kvm|tcg] [--host-cpus LIST] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
+         gflux-env run-bundle --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
+         [--backend-cpu CPU] [run-r0 options, except --hostfs]"
     );
 }
 

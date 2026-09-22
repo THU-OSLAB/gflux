@@ -3,6 +3,8 @@
 #include <linux/sched/debug.h>
 #include <linux/bug.h>
 #include <linux/stacktrace.h>
+#include <linux/sched/task_stack.h>
+#include <asm/switch_to.h>
 #include <asm/thread_info.h>
 #include <asm/kdebug.h>
 
@@ -67,7 +69,71 @@ void show_regs(struct pt_regs *regs)
 }
 
 #ifdef CONFIG_STACKTRACE
+static void trace_frames(struct task_struct *task, unsigned long frame,
+			 struct stack_trace *trace)
+{
+	unsigned long low = (unsigned long)task_stack_page(task);
+	unsigned long high = task_stack_top(task);
+	unsigned int walked = 0;
+
+	if (!IS_ENABLED(CONFIG_FRAME_POINTER))
+		return;
+	/* The saved bp/return-address pair uses the same SysV frame layout as
+	 * ordinary C. Stop at encoded pt_regs frames, cycles, and stack bounds;
+	 * never follow application frame pointers or an unchecked pointer.
+	 */
+	while (frame >= low && frame <= high - 2 * sizeof(unsigned long) &&
+	       !(frame & (sizeof(unsigned long) - 1)) &&
+	       walked++ < THREAD_SIZE / (2 * sizeof(unsigned long)) &&
+	       trace->nr_entries < trace->max_entries) {
+		unsigned long *record = (void *)frame;
+		unsigned long next = READ_ONCE(record[0]);
+		unsigned long address = READ_ONCE(record[1]);
+
+		if (__kernel_text_address(address)) {
+			if (trace->skip)
+				trace->skip--;
+			else
+				trace->entries[trace->nr_entries++] = address;
+		}
+		if (next <= frame)
+			break;
+		frame = next;
+	}
+}
+
 void save_stack_trace(struct stack_trace *trace)
 {
+	trace_frames(current, (unsigned long)__builtin_frame_address(0), trace);
+}
+
+void save_stack_trace_tsk(struct task_struct *task, struct stack_trace *trace)
+{
+	unsigned long flags, sp, low, high;
+
+	if (task == current) {
+		save_stack_trace(trace);
+		return;
+	}
+	if (!try_get_task_stack(task))
+		return;
+	/* A sleeping task's switch frame is stable while wakeup is excluded.
+	 * Do not pretend the stale saved frame describes a running task.
+	 */
+	raw_spin_lock_irqsave(&task->pi_lock, flags);
+	if (READ_ONCE(task->__state) == TASK_RUNNING)
+		goto unlock;
+#ifdef CONFIG_SMP
+	if (READ_ONCE(task->on_cpu))
+		goto unlock;
+#endif
+	sp = READ_ONCE(task->thread.sp);
+	low = (unsigned long)task_stack_page(task);
+	high = task_stack_top(task);
+	if (sp >= low && sp <= high - sizeof(struct inactive_task_frame))
+		trace_frames(task, sp + offsetof(struct inactive_task_frame, bp), trace);
+unlock:
+	raw_spin_unlock_irqrestore(&task->pi_lock, flags);
+	put_task_stack(task);
 }
 #endif

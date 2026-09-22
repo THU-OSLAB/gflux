@@ -66,8 +66,13 @@ static bool pin_range(phys_addr_t address, size_t size, u64 mask)
 	last = PFN_DOWN(address + size - 1);
 	for (pfn = first; pfn <= last; pfn++) {
 		struct page *page = pfn_to_page(pfn);
+		struct page *head = compound_head(page);
 
-		if (PageReserved(page) || !get_page_unless_zero(page))
+		/* Unlike get_page()/put_page(), get_page_unless_zero() does not
+		 * normalize compound tails. SLUB and page-cache SGs may start on
+		 * a tail whose own refcount is zero; pin its head, once per PFN.
+		 */
+		if (PageReserved(head) || !get_page_unless_zero(head))
 			goto undo;
 		atomic_inc(pin_slot(pfn));
 		atomic_long_inc(&pinned_pages);
@@ -192,43 +197,9 @@ static bool gflux_virtio_dma(const struct virtio_device *vdev)
 }
 #endif
 
-static void __init gflux_dma_selftest(void)
-{
 #ifdef CONFIG_GFLUX_SELFTEST
-	u64 mask = DMA_BIT_MASK(64);
-	struct device dev = { .dma_mask = &mask, .coherent_dma_mask = mask };
-	struct page *page = alloc_page(GFP_KERNEL);
-	struct scatterlist sg[2];
-	dma_addr_t handle;
-	void *buffer;
-	int refs;
-
-	BUG_ON(!page);
-	refs = page_ref_count(page);
-	BUG_ON(!pin_range(page_to_phys(page) + 7, PAGE_SIZE - 7, mask));
-	BUG_ON(page_ref_count(page) != refs + 1);
-	unpin_range(page_to_phys(page) + 7, PAGE_SIZE - 7);
-	BUG_ON(page_ref_count(page) != refs || atomic_long_read(&pinned_pages));
-	BUG_ON(pin_range(page_to_phys(page), 0, mask));
-	BUG_ON(pin_range(U64_MAX - 1, PAGE_SIZE, mask));
-	BUG_ON(pin_range(memory_start - PAGE_SIZE, PAGE_SIZE, mask));
-	BUG_ON(pin_range(memory_end, PAGE_SIZE, mask));
-	BUG_ON(pin_range(__pa(init_mm.pgd), PAGE_SIZE, mask));
-	BUG_ON(pin_range(page_to_phys(page), PAGE_SIZE, page_to_phys(page)));
-	sg_init_table(sg, ARRAY_SIZE(sg));
-	sg_set_page(&sg[0], page, PAGE_SIZE, 0);
-	/* The second invalid element must unwind the first element's pin. */
-	sg_set_page(&sg[1], page, 0, 0);
-	BUG_ON(gflux_dma_map_sg(&dev, sg, ARRAY_SIZE(sg), DMA_TO_DEVICE, 0) != -EIO);
-	BUG_ON(page_ref_count(page) != refs || atomic_long_read(&pinned_pages));
-	__free_page(page);
-	buffer = gflux_dma_alloc(&dev, PAGE_SIZE + 1, &handle, GFP_KERNEL, 0);
-	BUG_ON(!buffer || atomic_long_read(&pinned_pages) != 2);
-	gflux_dma_free(&dev, PAGE_SIZE + 1, buffer, handle, 0);
-	BUG_ON(atomic_long_read(&pinned_pages));
-	pr_info("gflux DMA lifetime passed: page_ref=1 range_reject=1 pt_reject=1 sg_rollback=1 ring_pin=1 balance=0\n");
+#include "../tests/dma.c"
 #endif
-}
 
 static int __init gflux_dma_init(void)
 {
@@ -236,7 +207,9 @@ static int __init gflux_dma_init(void)
 			    sizeof(*page_pins), GFP_KERNEL);
 	if (!page_pins)
 		panic("gflux: cannot allocate DMA lifetime ledger");
+#ifdef CONFIG_GFLUX_SELFTEST
 	gflux_dma_selftest();
+#endif
 #ifdef CONFIG_VIRTIO_ANCHOR
 	virtio_set_dma_api_cb(gflux_virtio_dma);
 #endif
