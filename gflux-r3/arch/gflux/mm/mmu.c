@@ -116,6 +116,19 @@ pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr,
 		BUG_ON(value & (_PAGE_XOL | _PAGE_UFFD_WP | _PAGE_EXEC));
 		return pte;
 	}
+	if (physical < memory_start || physical >= memory_end) {
+		/* Device PFNs are a separate admission class, never anonymous RAM.
+		 * UC, NX, Flux-key and vmalloc-only; no user or huge MMIO mappings.
+		 */
+		BUG_ON(mm != &init_mm || addr < VMALLOC_START || addr >= VMALLOC_END ||
+		       !gflux_mmio_pfn_allowed(physical));
+		BUG_ON(value & ~(GFLUX_PFN_MASK | _PAGE_PRESENT | _PAGE_RW |
+			_PAGE_USER | _PAGE_ACCESSED | _PAGE_DIRTY | _PAGE_NX |
+			_PAGE_PCD | _PAGE_PWT));
+		BUG_ON((value & (_PAGE_PRESENT | _PAGE_NX | _PAGE_PCD | _PAGE_PWT)) !=
+		       (_PAGE_PRESENT | _PAGE_NX | _PAGE_PCD | _PAGE_PWT));
+		return __pte(value | _PAGE_USER);
+	}
 	BUG_ON(value & ~(GFLUX_PFN_MASK | _PAGE_NX | _PAGE_PKEY_MASK |
 		_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED | _PAGE_DIRTY |
 		_PAGE_PROTNONE | _PAGE_XOL | _PAGE_UFFD_WP | _PAGE_EXEC | _PAGE_PSE));

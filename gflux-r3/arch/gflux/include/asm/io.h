@@ -4,19 +4,12 @@
 
 #include <linux/types.h>
 
-/* No device/MMIO capabilities are granted to R3 yet. A Linux driver must
- * observe mapping failure, not a host callback or an unchecked physical VA.
- */
+/* R0 grants only page-isolated virtio regions. MSI-X stays inaccessible. */
 #define ioremap ioremap
-static inline void __iomem *ioremap(phys_addr_t offset, size_t size)
-{
-	return NULL;
-}
-
-static inline void __iounmap(void __iomem *addr)
-{
-}
-#define iounmap __iounmap
+void __iomem *ioremap(phys_addr_t offset, size_t size);
+#define iounmap iounmap
+void iounmap(volatile void __iomem *addr);
+bool gflux_mmio_pfn_allowed(phys_addr_t physical);
 
 #define ARCH_HAS_VALID_PHYS_ADDR_RANGE
 extern int valid_phys_addr_range(phys_addr_t addr, size_t size);

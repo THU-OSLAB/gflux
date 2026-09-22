@@ -79,6 +79,94 @@ impl Device {
         Ok((value >> ((offset & 3) * 8)) & mask)
     }
 
+    fn bar_range(&self, bar: usize) -> Option<(u64, u64)> {
+        let mut index = 0;
+        while index < 6 {
+            let value = self.config[4 + index];
+            if index == bar && self.masks[index] != 0 {
+                let start = u64::from(value & !15);
+                let size = u64::from((!(self.masks[index] & !15)).wrapping_add(1));
+                return Some((start, size));
+            }
+            index += if value & 6 == 4 { 2 } else { 1 };
+        }
+        None
+    }
+
+    fn region(&self, bar: usize, offset: u64, size: u64) -> Option<(u64, u64)> {
+        let (base, bar_size) = self.bar_range(bar)?;
+        if size == 0 || offset.checked_add(size)? > bar_size {
+            return None;
+        }
+        Some((
+            (base + offset) & !4095,
+            (base + offset + size + 4095) & !4095,
+        ))
+    }
+
+    /// Authorize whole pages, never a byte range that aliases a protected
+    /// MSI-X table/PBA page. The initial transport rejects mixed pages rather
+    /// than exposing them; a bounded register gate can support those later.
+    pub fn direct_mmio_allowed(&self, address: u64, size: u64) -> bool {
+        let Some(end) = address.checked_add(size) else {
+            return false;
+        };
+        if size == 0 || address & 4095 != 0 || size & 4095 != 0 {
+            return false;
+        }
+        let mut next = (self.config[0x34 / 4] & 255) as usize;
+        let mut visited = 0u64;
+        let mut allowed = false;
+        while next != 0 {
+            if !(0x40..=0xfc).contains(&next) || next & 3 != 0 || visited & (1 << (next / 4)) != 0 {
+                return false;
+            }
+            visited |= 1 << (next / 4);
+            let header = self.config[next / 4];
+            let id = header & 255;
+            if id == 0x11 {
+                if next > 0xf4 {
+                    return false;
+                }
+                let entries = u64::from((header >> 16) & 0x7ff) + 1;
+                for (field, length) in [
+                    (next + 4, entries * 16),
+                    (next + 8, entries.div_ceil(64) * 8),
+                ] {
+                    let value = self.config[field / 4];
+                    let Some((start, limit)) =
+                        self.region((value & 7) as usize, u64::from(value & !7), length)
+                    else {
+                        return false;
+                    };
+                    if address < limit && end > start {
+                        return false;
+                    }
+                }
+            } else if id == 9 {
+                let length = ((header >> 16) & 255) as usize;
+                let kind = header >> 24;
+                if length < 16 || next + length > CONFIG_BYTES {
+                    return false;
+                }
+                if matches!(kind, 1..=4) {
+                    if kind == 2 && length < 20 {
+                        return false;
+                    }
+                    let bar = (self.config[next / 4 + 1] & 255) as usize;
+                    let offset = u64::from(self.config[next / 4 + 2]);
+                    let length = u64::from(self.config[next / 4 + 3]);
+                    let Some((start, limit)) = self.region(bar, offset, length) else {
+                        return false;
+                    };
+                    allowed |= address >= start && end <= limit;
+                }
+            }
+            next = ((header >> 8) & 255) as usize;
+        }
+        allowed
+    }
+
     /// True means an authorized command-register write must reach hardware.
     /// BAR size probing is local and cannot transiently relocate an active BAR.
     pub fn write(&mut self, offset: usize, width: usize, value: u32) -> Result<bool, i64> {
@@ -188,5 +276,52 @@ mod tests {
         let mut config = device.config;
         config[0] = 0x1000_1af4;
         assert!(Device::new(0, config, device.masks).is_err());
+    }
+
+    fn with_caps() -> Device {
+        let mut device = fixture();
+        device.config[0x34 / 4] = 0x40;
+        device.config[0x40 / 4] = 0x0110_6009; // vendor=9, next=0x60, common
+        device.config[0x44 / 4] = 4;
+        device.config[0x48 / 4] = 0;
+        device.config[0x4c / 4] = 56;
+        device.config[0x60 / 4] = 0x0002_0011; // MSI-X, three entries
+        device.config[0x64 / 4] = 0; // table BAR0 offset0
+        device.config[0x68 / 4] = 0x800; // PBA same protected page
+        device
+    }
+
+    #[test]
+    fn mmio_admits_only_virtio_pages_not_msix_or_ram() {
+        let device = with_caps();
+        assert!(device.direct_mmio_allowed(0xfd00_0000, 4096));
+        for (address, size) in [
+            (0xfd00_0000, 8192),
+            (0xfd00_0001, 4096),
+            (0xfe00_0000, 4096),
+            (0x800_0000, 4096),
+            (u64::MAX - 4095, 8192),
+            (0xfd00_0000, 0),
+        ] {
+            assert!(!device.direct_mmio_allowed(address, size));
+        }
+    }
+
+    #[test]
+    fn mmio_rejects_mixed_pages_and_malformed_capabilities() {
+        let device = with_caps();
+        for (word, value) in [
+            (0x64, 4 | 0x800),
+            (0x68, 4 | 0x800),
+            (0x44, 5),
+            (0x4c, 0x10000),
+            (0x60, 0x0002_4011),
+            (0x40, 0x0110_fd09),
+            (0x40, 0x0110_4009),
+        ] {
+            let mut bad = device;
+            bad.config[word / 4] = value;
+            assert!(!bad.direct_mmio_allowed(0xfd00_0000, 4096), "word={word:x}");
+        }
     }
 }

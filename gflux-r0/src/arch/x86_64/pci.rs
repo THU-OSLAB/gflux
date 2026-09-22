@@ -150,3 +150,16 @@ pub fn service(write: bool, bdf: u64, access: u64, value: u64) -> i64 {
         Err(error) => error,
     }
 }
+
+pub fn check_mmio(address: u64, size: u64) -> i64 {
+    let _guard = Guard::lock();
+    let inventory = unsafe { &*INVENTORY.0.get() };
+    if inventory.devices[..inventory.count]
+        .iter()
+        .any(|device| device.direct_mmio_allowed(address, size))
+    {
+        0
+    } else {
+        gflux_r0::pci::EPERM
+    }
+}

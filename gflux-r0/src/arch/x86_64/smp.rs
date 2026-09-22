@@ -1309,6 +1309,9 @@ pub fn handle_service(frame: *mut InterruptFrame) {
         local.linux_paths[counter].fetch_add(1, Ordering::Relaxed);
     }
     match frame.rax {
+        gflux_r0::abi::SERVICE_MMIO_CHECK => {
+            frame.rax = super::pci::check_mmio(frame.rdi, frame.rsi) as u64;
+        }
         gflux_r0::abi::SERVICE_PCI_READ | gflux_r0::abi::SERVICE_PCI_WRITE => {
             frame.rax = super::pci::service(
                 frame.rax == gflux_r0::abi::SERVICE_PCI_WRITE,
