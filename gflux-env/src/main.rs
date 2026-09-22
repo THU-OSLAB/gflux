@@ -4,7 +4,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 
+#[path = "../../gflux-r3/arch/gflux/hostfs/host.rs"]
+mod hostfs;
 mod runner;
+mod supervisor;
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
@@ -32,7 +35,7 @@ fn usage() {
          gflux-env inspect-r3 ELF_PATH\n  \
          gflux-env qemu-command [OPTIONS]\n  \
          gflux-env run-r0 [--name NAME] [--image PATH] [--cpus N] [--memory SIZE] \
-         [--accel kvm|tcg] [--host-cpus LIST]"
+         [--accel kvm|tcg] [--host-cpus LIST] [--hostfs MANIFEST] [--virtiofsd PATH]"
     );
 }
 

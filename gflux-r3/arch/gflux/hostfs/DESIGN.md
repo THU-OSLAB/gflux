@@ -3,7 +3,8 @@
 状态：按 2026-09-22 更新后的 goal 实施；本目录是 gFlux 专属 hostfs 设计和实现的位置。
 本文是当前单实例实施摘要；完整设计依据为工作区外层的
 `/home/oslab/flux-gr3/host-filesystem-design.md`，其中的安全、缓存、生命周期和验收约束仍适用。
-目前尚未接通设备和挂载，不把本设计或已有 Linux 驱动源码当作运行成功。
+设备、真实文件 I/O、正常 reset/rebind 及正式后端监督已接通并在 225H 验证；
+通用 OCI 配置/guest 启动与动态 bash 尚待完成，不把单项 I/O 回归当作完整验收。
 
 ## 目标与参考
 
@@ -56,6 +57,41 @@ Shared key 不表示“DMA 共享”。DMA 使用实际 GPA，缓冲区持有引
 同时解决任意宿主修改、mmap 和 exec 一致性。按原 Flux 的正式运行库约束处理 PT_INTERP
 和库查找，不用系统 libc/musl 替换既定 Flux runtime，也不特制静态 bash 规避动态装载。
 执行内容仍需 R3 rewrite/MPK 准入，后端不得直接覆盖已验证 RX 页。
+
+### env 导出清单 v1
+
+`gflux-env run-r0 ... --hostfs exports.json --virtiofsd /path/to/virtiofsd`
+直接监督后端与 VM，不需要额外 QEMU 包装器。清单中的相对 source 以清单目录为基准：
+
+```json
+{
+  "version": 1,
+  "backend_cpu": 0,
+  "exports": [
+    { "tag": "workspace", "source": "./workspace", "read_only": false, "cache": "mutable", "epoch": 1 },
+    { "tag": "runtime", "source": "./published-runtime", "cache": "immutable" }
+  ]
+}
+```
+
+- 未写 read_only 时为 true，未写 cache 时为 mutable，epoch 默认为 1；未知字段、重复 tag、
+  超限设备数、immutable+rw 和 QEMU 属性注入字符均拒绝。当前 UID/GID 是显式报告的 identity
+  映射；不声称支持未实现的 idmap。每次 run-r0 是独立 owner，设备和 epoch 不跨 VM 复用。
+- mutable 使用 cache=never；exclusive 使用 cache=auto，调用者承诺 VM 独占写；immutable
+  使用 cache=always，调用者承诺发布树不原地变化。缓存类别不是宿主文件不可变性的证明，
+  guest mount/nodev/nosuid/exec 策略仍由启动层落实。
+- 用 O_PATH 固定授权目录 inode，open_tree 克隆非递归 detached mount，再用 move_mount
+  装入子进程的 private mount namespace；不隐式导出嵌套 host mount。
+  readonly 在该 mount 上强制设置，独立于 guest 的 mount 标志；后端仍启用 namespace
+  sandbox 和 seccomp kill。当前要求 root（具备 CAP_SYS_ADMIN）、宿主 Linux >= 5.2。
+  依据：[open_tree](https://man7.org/linux/man-pages/man2/open_tree.2.html)、
+  [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html)。
+- 私有运行目录为 0700，socket 不用于探测连接；只等待 socket 节点出现并检查后端存活。
+  后端异常退出时先停止并回收 QEMU，再停止其余后端；这是一种 fail-stop 策略，不是假装
+  guest drain/reset 成功，也不是失联后继续运行或在线重连。正常 TERM 同样清理进程和 socket；
+  私有日志保留诊断。父进程死亡信号关闭进程失管窗口。
+- 固定 vCPU CPU 集合时要求 backend_cpu 单独指定且不与之重叠；后端和 QEMU emulator/I/O
+  线程使用该 CPU，vCPU 在 QMP cont 前逐一绑定。
 
 ## 当前范围与验收
 

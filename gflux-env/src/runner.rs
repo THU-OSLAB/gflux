@@ -1,3 +1,4 @@
+use crate::{hostfs, supervisor};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -17,12 +18,9 @@ const THREAD_DISCOVERY_INTERVAL: Duration = Duration::from_millis(10);
 const LINUX_CPU_SET_BITS: usize = 1024;
 const BITS_PER_WORD: usize = u64::BITS as usize;
 const CPU_SET_WORDS: usize = LINUX_CPU_SET_BITS / BITS_PER_WORD;
-const PR_SET_PDEATHSIG: i32 = 1;
-const SIGTERM: usize = 15;
 
 unsafe extern "C" {
     fn sched_setaffinity(pid: i32, cpusetsize: usize, mask: *const CpuSet) -> i32;
-    fn prctl(option: i32, arg2: usize, arg3: usize, arg4: usize, arg5: usize) -> i32;
 }
 
 #[repr(C)]
@@ -85,6 +83,8 @@ struct QemuConfig {
     memory: String,
     accelerator: Accelerator,
     host_cpus: Option<Vec<usize>>,
+    hostfs: Option<hostfs::Manifest>,
+    virtiofsd: PathBuf,
 }
 
 impl QemuConfig {
@@ -96,6 +96,8 @@ impl QemuConfig {
             memory: DEFAULT_MEMORY.to_owned(),
             accelerator: Accelerator::Kvm,
             host_cpus: None,
+            hostfs: None,
+            virtiofsd: PathBuf::from("virtiofsd"),
         };
 
         let mut iter = args.into_iter();
@@ -114,12 +116,27 @@ impl QemuConfig {
                 "--memory" => config.memory = value,
                 "--accel" => config.accelerator = Accelerator::parse(&value)?,
                 "--host-cpus" => config.host_cpus = Some(parse_cpu_list(&value)?),
+                "--hostfs" => {
+                    config.hostfs = Some(
+                        hostfs::Manifest::load(Path::new(&value))
+                            .map_err(|error| error.to_string())?,
+                    )
+                }
+                "--virtiofsd" => config.virtiofsd = PathBuf::from(value),
                 _ => return Err(format!("unknown option {option:?}")),
             }
         }
 
         if config.cpus == 0 {
             return Err("vCPU count must be non-zero".to_owned());
+        }
+        let memory_digits = config.memory.trim_end_matches(['K', 'M', 'G', 'T']);
+        if memory_digits.is_empty()
+            || !memory_digits.bytes().all(|b| b.is_ascii_digit())
+            || config.memory.len() - memory_digits.len() > 1
+            || !matches!(memory_digits.parse::<u64>(), Ok(1..))
+        {
+            return Err("memory must be a positive integer with optional K/M/G/T suffix".into());
         }
         if config.name.is_empty()
             || !config
@@ -140,10 +157,15 @@ impl QemuConfig {
                 config.cpus
             ));
         }
+        if let Some(manifest) = &config.hostfs {
+            manifest
+                .check_cpus(config.host_cpus.as_deref())
+                .map_err(|error| error.to_string())?;
+        }
         Ok(config)
     }
 
-    fn qemu_args(&self, monitor: Option<&Path>) -> Vec<String> {
+    fn qemu_args(&self, monitor: Option<&Path>, runtime: Option<&Path>) -> Vec<String> {
         let mut args = vec![
             "-name".to_owned(),
             format!("{},debug-threads=on", self.name),
@@ -175,6 +197,9 @@ impl QemuConfig {
             args.push("-qmp".to_owned());
             args.push(format!("unix:{},server=on,wait=off", path.display()));
         }
+        if let (Some(manifest), Some(runtime)) = (&self.hostfs, runtime) {
+            args.extend(manifest.qemu_args(runtime, &self.memory));
+        }
         args
     }
 }
@@ -182,8 +207,14 @@ impl QemuConfig {
 pub fn print_command(args: Vec<String>) -> ExitCode {
     match QemuConfig::parse(args) {
         Ok(config) => {
+            if config.hostfs.is_some() {
+                eprintln!(
+                    "gflux-env: hostfs requires run-r0 to supervise backends; no standalone QEMU command"
+                );
+                return ExitCode::from(2);
+            }
             let mut argv = vec!["qemu-system-x86_64".to_owned()];
-            argv.extend(config.qemu_args(None));
+            argv.extend(config.qemu_args(None, None));
             println!("{}", shell_join(&argv));
             ExitCode::SUCCESS
         }
@@ -217,20 +248,37 @@ pub fn run(args: Vec<String>) -> ExitCode {
 }
 
 fn run_qemu(config: &QemuConfig) -> io::Result<u8> {
-    let monitor = config.host_cpus.as_ref().map(|_| monitor_path());
+    supervisor::install_signals()?;
+    // Declare backends before QEMU so unwinding always reaps the VM first.
+    let mut backends = config
+        .hostfs
+        .as_ref()
+        .map(|manifest| hostfs::Backends::start(manifest, &config.virtiofsd))
+        .transpose()?;
+    let monitor = config.host_cpus.as_ref().map(|_| {
+        backends
+            .as_ref()
+            .map_or_else(monitor_path, |backends| backends.runtime.join("qmp.sock"))
+    });
     let mut command = Command::new("qemu-system-x86_64");
-    command.args(config.qemu_args(monitor.as_deref()));
-    unsafe {
-        command.pre_exec(|| {
-            // Do not leave an unsupervised VM behind if gflux-env is killed.
-            if prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
+    command.args(config.qemu_args(
+        monitor.as_deref(),
+        backends.as_ref().map(|b| b.runtime.as_path()),
+    ));
+    if let Some(cpu) = config
+        .hostfs
+        .as_ref()
+        .and_then(|manifest| manifest.backend_cpu)
+    {
+        // QEMU emulator/I/O threads remain off measured vCPU CPUs. Paused
+        // vCPU threads are repinned individually before the first instruction.
+        unsafe {
+            command.pre_exec(move || set_affinity(0, cpu));
+        }
     }
 
-    let mut child = command.spawn()?;
+    // Keep serial stdio in the foreground terminal process group.
+    let mut child = supervisor::OwnedChild::spawn(&mut command, false)?;
     let setup = (|| -> io::Result<()> {
         if let (Some(host_cpus), Some(monitor)) = (&config.host_cpus, &monitor) {
             let threads = wait_for_vcpu_threads(child.id(), config.cpus, &mut child)?;
@@ -250,28 +298,41 @@ fn run_qemu(config: &QemuConfig) -> io::Result<u8> {
     })();
 
     if let Err(error) = setup {
-        let _ = child.kill();
-        let _ = child.wait();
+        child.stop();
         if let Some(path) = &monitor {
             let _ = fs::remove_file(path);
         }
         return Err(error);
     }
 
-    let status = child.wait()?;
+    let result = (|| -> io::Result<u8> {
+        loop {
+            supervisor::interrupted()?;
+            if let Some(status) = child.try_wait()? {
+                return Ok(status.code().unwrap_or(1).clamp(0, u8::MAX as i32) as u8);
+            }
+            if let Some(backends) = &mut backends {
+                backends.check()?;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    })();
+    // Backend failure is fail-stop, not a fictitious DMA reset completion.
+    child.stop();
     if let Some(path) = &monitor {
         let _ = fs::remove_file(path);
     }
-    Ok(status.code().unwrap_or(1).clamp(0, u8::MAX as i32) as u8)
+    result
 }
 
 fn wait_for_vcpu_threads(
     pid: u32,
     expected: usize,
-    child: &mut std::process::Child,
+    child: &mut supervisor::OwnedChild,
 ) -> io::Result<BTreeMap<usize, i32>> {
     let deadline = Instant::now() + THREAD_DISCOVERY_TIMEOUT;
     loop {
+        supervisor::interrupted()?;
         let threads = discover_vcpu_threads(pid)?;
         if threads.len() == expected {
             return Ok(threads);
@@ -481,5 +542,13 @@ mod tests {
             "4-6".into(),
         ]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn rejects_memory_option_injection() {
+        for memory in ["", "0", "256M,id=other", "256MM", "-1G"] {
+            assert!(QemuConfig::parse(vec!["--memory".into(), memory.into()]).is_err());
+        }
+        assert!(QemuConfig::parse(vec!["--memory".into(), "256M".into()]).is_ok());
     }
 }

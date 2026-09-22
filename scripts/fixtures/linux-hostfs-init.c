@@ -68,11 +68,30 @@ static void driver_control(const char *action, const char *device)
 	CHECK(!close(fd), "driver control close");
 }
 
+static void test_readonly_export(void)
+{
+	int fd;
+
+	CHECK(!mkdir("/host-ro", 0700), "readonly mountpoint");
+	/* Deliberately request RW: the host backend must enforce RO anyway. */
+	CHECK(!mount("gflux-ro", "/host-ro", "virtiofs", MS_NODEV | MS_NOSUID, NULL),
+	      "readonly backend mount");
+	fd = open("/host-ro/forbidden-create", O_WRONLY | O_CREAT | O_EXCL, 0600);
+	CHECK(fd < 0 && errno == EROFS, "backend enforces readonly");
+	CHECK(!umount("/host-ro"), "readonly backend unmount");
+	CHECK(!mount("gflux-ro", "/host-ro", "virtiofs", MS_RDONLY | MS_NODEV | MS_NOSUID, NULL),
+	      "readonly guest mount");
+	fd = open("/host-ro/forbidden-create", O_WRONLY | O_CREAT | O_EXCL, 0600);
+	CHECK(fd < 0 && errno == EROFS, "guest enforces readonly");
+	CHECK(!umount("/host-ro"), "readonly guest unmount");
+	puts("[gflux-hostfs] readonly passed: backend=1 guest_mount=1");
+}
+
 static void test_device_reset(void)
 {
 	struct dirent *entry;
-	char device[32] = {};
-	unsigned int found = 0;
+	char devices[2][32] = {};
+	unsigned int found = 0, i;
 	long pins, maps, unmaps;
 	DIR *directory = opendir("/sys/bus/pci/drivers/virtio-pci");
 	FILE *stats;
@@ -81,19 +100,20 @@ static void test_device_reset(void)
 	while ((entry = readdir(directory))) {
 		if (!strchr(entry->d_name, ':'))
 			continue;
-		CHECK(strlen(entry->d_name) < sizeof(device), "PCI device name");
-		strcpy(device, entry->d_name);
-		found++;
+		CHECK(found < 2 && strlen(entry->d_name) < sizeof(devices[0]), "PCI device name");
+		strcpy(devices[found++], entry->d_name);
 	}
-	CHECK(found == 1 && !closedir(directory), "single assigned PCI endpoint");
-	driver_control("unbind", device);
+	CHECK(found == 2 && !closedir(directory), "two assigned PCI endpoints");
+	for (i = 0; i < found; i++)
+		driver_control("unbind", devices[i]);
 	stats = fopen("/proc/gflux_dma", "r");
 	CHECK(stats != NULL, "DMA stats open");
 	CHECK(fscanf(stats, "pinned_page_refs %ld\nmap_calls %ld\nunmap_calls %ld",
 		     &pins, &maps, &unmaps) == 3, "DMA stats parse");
 	CHECK(!fclose(stats) && pins == 0 && maps == unmaps, "reset releases all DMA refs");
 	puts("[gflux-hostfs] reset passed: pinned_page_refs=0 map_unmap_balanced=1");
-	driver_control("bind", device);
+	for (i = 0; i < found; i++)
+		driver_control("bind", devices[i]);
 	test_hostfs();
 	puts("[gflux-hostfs] rebind passed: second_mount_io=1");
 }
@@ -109,6 +129,7 @@ int main(int argc, char **argv)
 		CHECK(!mount("sysfs", "/sys", "sysfs", MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL), "sysfs mount");
 		test_hostfs();
 		test_device_reset();
+		test_readonly_export();
 	}
 	return libc_regression_main(argc, argv);
 }
