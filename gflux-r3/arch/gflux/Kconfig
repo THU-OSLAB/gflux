@@ -66,28 +66,6 @@ config GFLUX_SELFTEST
 	  IRQ-off uaccess fixups to test task-owned exception contexts. This
 	  does not indicate successful application startup.
 
-config GFLUX_STATIC_HUGETLB_SHARE
-	bool "Use shared hugetlb PMDs for static gFlux memory"
-	depends on !NUMA && !GFLUX_MPK && !GFLUX_FNET && !GFLUX_SPDK
-	default n
-	help
-	  Experimental native host hugetlb page-table sharing. Static memory
-	  (DMA plus normal memory minus the elastic pool) must be a multiple
-	  of 1 GiB. Requires a preallocated host 2 MiB hugepage pool. Allocation
-	  failure aborts boot; there is no silent base-page fallback. Elastic
-	  memory retains its separate reclaimable base-page backing.
-
-config GFLUX_HOST_FAULT_REPAIR
-	bool "Resolve fork-child read faults in the host with fault-around"
-	default n
-	help
-	  Bind the software page-table root and readable private-anonymous VMA
-	  ranges while constructing a fork child. A compatible host module can
-	  resolve read faults and project a bounded batch of neighboring pages
-	  without SIGSEGV or per-page ioctl round trips. Invalidation retires
-	  affected ranges before guest page/table reuse. Writes, executable or
-	  shared mappings, and failed registration retain the normal fault path.
-	  The module must enable fork_fault_repair separately.
 
 config GFLUX_FAULT_STATS
 	bool "Collect gFlux fault bridge diagnostics"
@@ -390,65 +368,6 @@ config HZ
 	default 10000 if HZ_10000
 	default 1000
 
-config GFLUX_SPDK
-	bool "SPDK support"
-	select BLOCK
-	default n
-	help
-	  Access block devices via SPDK.
-
-config BLK_DEV_SPDK
-	bool
-	default GFLUX_SPDK
-
-config GFLUX_FNET
-	bool "Fast network support"
-	default n
-	select ZONE_DMA
-	help
-	  Access network devices through external gflux_iokd.
-
-config NET_DEV_FNET
-	bool
-	default GFLUX_FNET
-
-config GFLUX_FNET_RX_SCHED_IDLE
-	bool "Run the FNet RX threads with SCHED_IDLE"
-	depends on GFLUX_FNET
-	default y
-	help
-	  Run the per-CPU FNet receive threads using the SCHED_IDLE policy.
-	  Disable this option to retain the default SCHED_NORMAL policy when
-	  measuring the idle-thread scheduling optimization independently. This
-	  changes scheduling priority only; receive processing is unchanged.
-
-config GFLUX_FAST_NET
-	bool "Fast network layer (replace default socket)"
-	depends on GFLUX_FNET
-	default n
-	help
-	  Use fast network layer for better performance. Requires GFLUX_FNET.
-
-menu "FastNet optimization options"
-	depends on GFLUX_FAST_NET
-
-config GFLUX_FAST_NET_EPOLL
-	bool "Poll FastNet before epoll waits"
-	default y
-	help
-	  Drain the current CPU's FastNet receive queue before entering the
-	  generic epoll wait path. Disable this option to measure the epoll
-	  integration overhead and benefit independently.
-
-config GFLUX_FAST_NET_LOCAL_CACHE
-	bool "Use per-CPU FastNet mbuf caches"
-	default y
-	help
-	  Cache recently released RX and TX mbufs on each CPU to avoid slab
-	  allocator traffic in the packet path. Disable this option to retain
-	  zero-copy networking while measuring allocation without local caches.
-
-endmenu
 
 config X86_TSC
 	depends on X86_64
@@ -459,42 +378,6 @@ config GENERIC_CALIBRATE_DELAY
 	depends on X86_TSC
 	def_bool y
 
-config GFLUX_CONSOLE_READ_PATH
-	bool "Enable gflux_console read path"
-	default y
-	help
-	  If this option is enabled then /dev/gflux_console0 will support
-	  reading console input from the host via a dedicated input thread.
-
-	  If this option is disabled then gflux_console still supports the
-	  printk and TTY write paths, but no console read path is compiled in.
-
-config GFLUX_ELASTIC_MEMORY
-	bool "Experimental extent-backed movable page pool"
-	depends on PROC_FS && !NUMA && !GFLUX_MPK && !DEBUG_PAGEALLOC && !KASAN
-	depends on !PAGE_POISONING
-	default n
-	help
-	  Reserve a separate bitmap-allocated pool at boot. Capacity changes
-	  revoke and release whole empty host extents without memory hotplug.
-	  Order-0 movable allocations opt in through /proc/gflux_elastic.
-	  This experimental pool has separate accounting from buddy memory.
-
-config GFLUX_ELASTIC_MIGRATION
-	bool "Evacuate live elastic pages and enable pressure control"
-	depends on GFLUX_ELASTIC_MEMORY && MIGRATION
-	default n
-	help
-	  Add explicit live-page draining and an opt-in host-pressure policy.
-	  Only ordinary order-0 LRU pages can migrate; unsupported or pinned
-	  pages leave the extent resident and return busy. Destinations use the
-	  normal buddy allocator, outside the elastic pool. DMA remains static.
-
-config GFLUX_ELASTIC_POOL_MB
-	int "Elastic pool capacity in MiB (multiple of 2)"
-	depends on GFLUX_ELASTIC_MEMORY
-	range 2 512
-	default 32
 
 menu "gFlux Debug Options"
 	depends on DEBUG_KERNEL

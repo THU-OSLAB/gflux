@@ -1,8 +1,6 @@
 gflux_start_kernel
 gflux_start_kernel_secondary
 gflux_mpk_uaccess_init
-gflux_rewrite_state_lock
-gflux_rewrite_state_unlock
 gflux_syscall
 gflux_syscall_dispatch
 gflux_syscall_sigreturn_nostack

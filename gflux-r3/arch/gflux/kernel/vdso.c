@@ -4,9 +4,8 @@
 #include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/time_namespace.h>
-#include <asm/host_dev.h>
 #include <asm/aspace.h>
-#include <asm/host_ops.h>
+#include <asm/rewrite.h>
 #include <asm/vdso.h>
 #include <vdso/datapage.h>
 
@@ -72,7 +71,7 @@ void __init gflux_vdso_init(void)
 	/* Before application tasks exist, validate the immutable shared image
 	 * through the same instruction backend used by executable mappings.
 	 */
-	if (gflux_ops_rewrite_exec(vdso_code, vdso_size))
+	if (gflux_rewrite_exec(vdso_code, vdso_size))
 		panic("invalid executable bytes in gFlux vDSO");
 }
 

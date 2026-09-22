@@ -1,18 +1,6 @@
 #ifndef _ASM_UAPI_GFLUX_OPS_H
 #define _ASM_UAPI_GFLUX_OPS_H
 
-struct gflux_host_info;
-
-/**
- * gflux_start_kernel - starts the kernel
- *
- * @host - host information including host operations
- * @cmd_line - format for command line string that is going to be used to
- * generate the Linux kernel command line
- */
-extern void gflux_start_kernel(struct gflux_host_info *host, const char *cmd_line,
-			      ...);
-
 #ifdef CONFIG_GFLUX_SMP
 /**
  * gflux_start_kernel_secondary - starts the kernel on a secondary CPU
@@ -25,10 +13,6 @@ extern void gflux_start_kernel_secondary(int cpu);
 #endif
 
 extern int gflux_mpk_uaccess_init(void);
-
-/* Runtime record updates contain no application-memory accesses. */
-extern void gflux_rewrite_state_lock(void);
-extern void gflux_rewrite_state_unlock(void);
 
 /**
  * gflux_syscall - entry point for syscalls from user space. This function

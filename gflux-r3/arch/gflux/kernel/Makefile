@@ -10,8 +10,6 @@ obj-y = setup.o \
 	stacktrace.o \
 	time.o \
 	reboot.o \
-	host_dev.o \
-	host_fs.o \
 	proc_maps.o \
 	fault.o \
 	vdso.o \

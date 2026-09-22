@@ -10,7 +10,6 @@
 #include <linux/slab.h>
 #include <asm/barrier.h>
 #include <asm/unistd.h>
-#include <asm/host_dev.h>
 #include <asm/mpk_uaccess.h>
 #include <asm/processor.h>
 #include <asm/aspace.h>

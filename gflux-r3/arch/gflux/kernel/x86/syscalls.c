@@ -21,9 +21,9 @@
 #include <asm/mmu.h>
 #include <asm/xol.h>
 #include <asm/syscalls.h>
-#include <asm/host_dev.h>
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
+#include <asm/runtime.h>
 #include <asm/mpk_uaccess.h>
 #include <asm/smp.h>
 #include <asm/x86/current.h>
@@ -38,31 +38,6 @@ typedef long (*syscall_ptr_t)(long a1, ...);
 
 #define GFLUX_IOPORT_COUNT 65536UL
 
-/* Rewrite metadata is serialized per mm; lock holders may be scheduled. */
-
-void gflux_rewrite_state_lock(void)
-{
-	/* The boot VDSO is rewritten before a user mm exists. */
-	struct mm_struct *mm = current->mm ?: &init_mm;
-
-	mutex_lock(&mm->context.host_rewrite_state_mutex);
-	/* Scheduling restores task TLS; the caller resumes native runtime C. */
-	wrfsbase(gflux_host_fsbase());
-}
-
-void gflux_rewrite_state_unlock(void)
-{
-	struct mm_struct *mm = current->mm ?: &init_mm;
-
-	mutex_unlock(&mm->context.host_rewrite_state_mutex);
-	wrfsbase(gflux_host_fsbase());
-}
-
-static long gflux_rewrite_exec_serialized(void *addr, unsigned long len)
-{
-	/* Linux's instruction decoder has no process-global libopcodes state. */
-	return gflux_ops_rewrite_exec(addr, len);
-}
 
 #define GFLUX_MAP_FIXED_FLAGS (MAP_FIXED | MAP_FIXED_NOREPLACE)
 
@@ -92,7 +67,7 @@ static long gflux_invalidate_exec_range(unsigned long start,
 		return 0;
 	if (len > ULONG_MAX - (PAGE_SIZE - 1))
 		return -EINVAL;
-	return gflux_ops_invalidate_exec((void *)start, PAGE_ALIGN(len),
+	return gflux_invalidate_exec((void *)start, PAGE_ALIGN(len),
 					       restore);
 }
 
@@ -305,7 +280,7 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 		goto out_failure_prot;
 #endif
 	if (final_prot & PROT_EXEC)
-		ret = gflux_rewrite_exec_serialized((void *)start, rewrite_len);
+		ret = gflux_rewrite_exec((void *)start, rewrite_len);
 	else
 		ret = gflux_invalidate_exec_range(start, rewrite_len, true);
 	if (ret)

@@ -8,7 +8,6 @@
 #include <linux/smp.h>
 #include <linux/sched/task.h>
 #include <linux/topology.h>
-#include <asm/host_ops.h>
 #include <asm/sections.h>
 #include <asm/platform.h>
 
@@ -52,7 +51,6 @@ void __init setup_per_cpu_areas(void)
 		per_cpu(tls_pcpu.cpu_number, cpu) = cpu;
 
 		if (!cpu) {
-			per_cpu(tls_pcpu.host_tid, cpu) = gflux_ops_gettid_raw();
 			wrgsbase(per_cpu_offset(cpu));
 			gflux_rebind_notify();
 		}

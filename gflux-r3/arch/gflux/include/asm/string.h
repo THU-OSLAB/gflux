@@ -3,7 +3,6 @@
 #define _ASM_GFLUX_STRING_H
 
 #include <asm/types.h>
-#include <asm/host_ops.h>
 
 #define __HAVE_ARCH_MEMCPY 1
 void *memcpy(void *to, const void *from ,size_t len);

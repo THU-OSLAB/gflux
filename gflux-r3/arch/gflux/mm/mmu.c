@@ -5,8 +5,6 @@
 #include <linux/pgtable.h>
 
 #include <asm/fault_stats.h>
-#include <asm/host_dev.h>
-#include <asm/host_ops.h>
 #include <asm/mmu.h>
 #include <asm/page.h>
 #include <asm/processor.h>
@@ -78,12 +76,6 @@ struct gflux_user_alias_state {
 	int prot;
 };
 
-static int gflux_unalias_user_range(struct mm_struct *mm,
-				   unsigned long addr, unsigned int nr)
-{
-	return gflux_aspace_invalidate(mm, addr, addr + (unsigned long)nr * PAGE_SIZE);
-}
-
 static bool gflux_read_user_alias_state(struct mm_struct *mm,
 				       unsigned long addr,
 				       struct gflux_user_alias_state *state)
@@ -139,8 +131,6 @@ static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 				      pte_t *expected_ptep)
 {
 	int prot = PROT_READ;
-	/* The remaining projection backend has no host signal frame to unwind. */
-	bool nowait = false;
 
 	if (pte_exec(pte) && !(pte_val(pte) & _PAGE_XOL))
 		prot |= PROT_EXEC;
@@ -163,18 +153,6 @@ static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 		if (!src)
 			return -EFAULT;
 		return gflux_r0_map_kernel_pages(va, src, nr, prot);
-		/*
-		 * The kmod owns reservation plus installation under its alias
-		 * lock. Do not precede it with an independent per-page mmap.
-		 * set_ptes supplies consecutive PFNs, so retain its range here;
-		 * checked fault repair keeps its single-PTE validation contract.
-		 */
-		if (expected_ptep)
-			return gflux_host_dev_alias_kernel_page_checked(
-				va, src, prot, nowait,
-				(unsigned long)expected_ptep, pte_val(pte),
-				~(u64)0);
-		return gflux_host_dev_alias_pages(va, src, nr, prot, false, nowait);
 	}
 
 	if (mm && mm != &init_mm && gflux_user_alias_addr_valid(va)) {
@@ -184,65 +162,6 @@ static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 		}
 		return gflux_aspace_sync(mm, va, nr);
 	}
-	return 0;
-	/*
-	 * skas gFlux USER memory: alias the user VA to the SAME host page that
-	 * backs the gFlux buddy page (via its direct-map alias), so there is ONE
-	 * physical backing shared with the gFlux kernel view. Keeps mm features
-	 * (numa/ksm) and host access consistent; a separate anon page diverges.
-	 */
-	/*
-	 * Gate skas user aliasing on mm == current->mm: the alias goes into the
-	 * ACTIVE host mm (current's). During fork, copy_pte_range() sets the
-	 * CHILD mm's ptes while current is the PARENT -> aliasing here would
-	 * corrupt the parent's host mm. The child is aliased lazily when it runs
-	 * and faults (gflux_ensure_alias, which passes current->mm).
-	 */
-	if (mm && gflux_user_alias_addr_valid(va) &&
-	    mm == current->mm) {
-		if (!pte_read(pte))
-			return gflux_unalias_user_range(mm, va, nr);
-
-		unsigned long src = (unsigned long)page_address(pte_page(pte));
-		bool huge = pte_huge(pte);
-
-		/*
-		 * The host PTE cannot update the gFlux PTE's hardware dirty bit.
-		 * Keep a clean, writable gFlux PTE read-only in the host so its
-		 * first write faults through handle_mm_fault(), which marks the
-		 * gFlux PTE dirty before restoring the writable alias.  In
-		 * particular, MADV_FREE depends on this transition to distinguish
-		 * pages that userspace touched again from reclaimable lazy-free pages.
-		 */
-		if (!pte_dirty(pte))
-			prot &= ~PROT_WRITE;
-
-		/*
-		 * A hugetlb entry lives at the PMD level and covers PMD_SIZE
-		 * (2MB = 512 constituent 4K pages, physically contiguous). It is
-		 * installed via set_huge_pte_at -> set_pte_at -> here with nr=1,
-		 * so expand it to the full 512-page span; va is HPAGE-aligned.
-		 */
-		if (huge) {
-			nr = PMD_SIZE / PAGE_SIZE;
-			va &= PMD_MASK;
-			src = (unsigned long)page_address(pte_page(pte));
-		}
-
-		if (src) {
-			/*
-			 * Let the kmod create any missing host reservation and install
-			 * the alias while holding gflux_alias_pages_lock. A separate raw
-			 * host mmap here would expose an ordinary pkey-0 PROT_NONE VMA
-			 * before the alias ioctl can acquire that lock, so a concurrent
-			 * app-range validator could reject the safe transition.
-			 */
-			return gflux_install_user_alias_stable(mm, va, src, nr,
-							      prot, huge, nowait, false);
-		}
-		return -EFAULT;
-	}
-
 	return 0;
 }
 

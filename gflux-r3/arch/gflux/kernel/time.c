@@ -9,20 +9,18 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/tick.h>
-#include <asm/host_ops.h>
+#include <asm/platform.h>
 #include <asm/ptrace.h>
 #include <asm/syscalls.h>
 #include <asm/unistd.h>
 
 void read_persistent_clock64(struct timespec64 *ts)
 {
-	long ret;
-
-	ret = host_syscall(__NR_clock_gettime, CLOCK_REALTIME, ts);
-	if (ret < 0) {
-		ts->tv_sec = 0;
-		ts->tv_nsec = 0;
-	}
+	/* R0 currently supplies monotonic time, not a persistent wall clock.
+	 * Let Linux initialize at the epoch until an RTC source is registered.
+	 */
+	ts->tv_sec = 0;
+	ts->tv_nsec = 0;
 }
 
 #ifdef CONFIG_X86_64
@@ -56,7 +54,7 @@ unsigned long profile_pc(struct pt_regs *regs)
 
 static u64 native_clock(void)
 {
-	return gflux_ops_time_raw();
+	return gflux_clock_read();
 }
 
 static u64 clock_read(struct clocksource *cs)

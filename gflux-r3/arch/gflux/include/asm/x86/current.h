@@ -33,8 +33,6 @@ struct tls_pcpu {
 			int preempt_count;
 			int cpu_number;
 			int current_proc_key;
-			int host_tid;
-			unsigned long host_fsbase;
 			u8 __reserved0;
 			bool in_kernel;
 			unsigned int env_syscall_depth;

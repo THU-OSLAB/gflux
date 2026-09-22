@@ -6,7 +6,6 @@
 #include <asm/setup.h>
 #include <asm/smp.h>
 #include <asm/processor.h>
-#include <asm/host_ops.h>
 #include <asm/x86/cpufeature.h>
 #include <asm/x86/cpuid.h>
 #include <asm/x86/tsc.h>

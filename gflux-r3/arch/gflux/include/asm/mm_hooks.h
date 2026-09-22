@@ -3,7 +3,6 @@
 #define _ASM_GFLUX_MM_HOOKS_H
 
 #include <asm/fork_stats.h>
-#include <asm/host_dev.h>
 #include <asm/tlbflush.h>
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
@@ -12,13 +11,9 @@
 int gflux_init_host_mm(struct mm_struct *mm, bool for_fork);
 void gflux_release_host_mm(struct mm_struct *mm);
 
-#ifdef CONFIG_GFLUX_HOST_FAULT_REPAIR
-void gflux_prepare_fork_projection(struct mm_struct *mm);
-#else
 static inline void gflux_prepare_fork_projection(struct mm_struct *mm)
 {
 }
-#endif
 
 /*
  * Acquire the parent alias gate with both gFlux mmap write locks held, before
@@ -74,10 +69,6 @@ static inline void arch_unmap(struct mm_struct *mm, unsigned long start,
 			      unsigned long end)
 {
 	BUG_ON(gflux_aspace_invalidate(mm, start, end));
-#ifdef CONFIG_GFLUX_HOST_FAULT_REPAIR
-	/* Retire admission even when the removed VMA has no present PTEs. */
-	gflux_flush_tlb_gather(mm, start, end);
-#endif
 }
 
 static inline bool arch_vma_access_permitted(struct vm_area_struct *vma,

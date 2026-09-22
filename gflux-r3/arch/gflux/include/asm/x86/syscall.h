@@ -13,7 +13,6 @@
 #include <uapi/linux/audit.h>
 #include <linux/sched.h>
 #include <linux/err.h>
-#include <asm/host_ops.h>
 #include <asm/thread_info.h> /* for TS_COMPAT */
 #include <asm/unistd.h>
 #include <asm/x86/processor.h>

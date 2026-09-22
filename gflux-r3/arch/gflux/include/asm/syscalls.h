@@ -2,7 +2,6 @@
 #define _ASM_GFLUX_SYSCALLS_H
 
 #include <asm-generic/syscalls.h>
-#include <uapi/asm/host_ops.h>
 #include <linux/types.h>
 #include <linux/sched.h>
 
@@ -30,7 +29,6 @@ asmlinkage long sys_gflux_pkey_free(int pkey);
 asmlinkage long sys_gflux_mprotect(unsigned long start, size_t len,
 				 unsigned long prot);
 asmlinkage long sys_gflux_munmap(unsigned long addr, size_t len);
-extern const char *gflux_elf_interpreter;
 
 #ifdef CONFIG_GFLUX_FAST_NET
 

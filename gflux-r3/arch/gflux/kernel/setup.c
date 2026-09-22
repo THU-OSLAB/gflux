@@ -16,15 +16,13 @@
 #include <uapi/linux/sched/types.h>
 #include <linux/tick.h>
 #include <linux/memblock.h>
-#include <asm/host_ops.h>
+#include <asm/platform.h>
 #include <asm/unistd.h>
 #include <asm/setup.h>
 #include <asm/syscalls.h>
 #include <asm/smp.h>
 #include <asm/kasan.h>
-#include <asm/spdk.h>
 #include <asm/gflux_ops.h>
-#include <asm/host_dev.h>
 #include <asm/signal.h>
 #include <asm/vdso.h>
 
@@ -36,29 +34,18 @@ extern struct gflux_uipi_pcpu gflux_uipi[NR_CPUS];
 
 int is_running;
 
-struct gflux_host_operations *gflux_ops __read_mostly;
-unsigned long *gflux_host_fsbases __read_mostly;
-struct gflux_spdk *gflux_spdk __read_mostly;
-struct gflux_spdk_operations *gflux_spdk_ops __read_mostly;
-static void (*gflux_main_entry)(void *);
-const char *gflux_elf_interpreter;
 unsigned long gflux_elf_hwcap, gflux_elf_hwcap2;
 
 static unsigned int gflux_nr_cpus __initdata = NR_CPUS;
 
 static char cmd_line[COMMAND_LINE_SIZE];
-static char *cmd_line_ptr __initdata = boot_command_line;
-static int cmd_line_len __initdata = COMMAND_LINE_SIZE;
 
 DEFINE_EARLY_PER_CPU(bool, init_done, false);
 DEFINE_EARLY_PER_CPU(bool, boot_flag, false);
 
-char **early_debug_buf;
-
 long gflux_panic_blink(int state)
 {
-	gflux_ops_panic();
-	return 0;
+	gflux_stop(1);
 }
 
 static unsigned long mem_size = MIN_MEMORY_BLOCK_SIZE;
@@ -125,82 +112,23 @@ static int __init topology_init(void)
 subsys_initcall(topology_init);
 #endif
 
-static __init void cmd_line_append_va(const char *fmt, va_list ap)
-{
-	int ret;
-
-	ret = vsnprintf(cmd_line_ptr, cmd_line_len, fmt, ap);
-
-	if (ret > 0) {
-		cmd_line_ptr += ret;
-		cmd_line_len -= ret;
-	}
-}
-
-static inline __init void cmd_line_append(const char *fmt, ...)
-{
-	va_list ap;
-
-	va_start(ap, fmt);
-	cmd_line_append_va(fmt, ap);
-	va_end(ap);
-}
-
-static void gflux_uintr_init_ipi(int cpu)
-{
-	while (!gflux_ops)
-		cpu_relax();
-	gflux_ops->uintr_register_ipi(cpu, GFLUX_IPI_RESCHED);
-	gflux_ops->uintr_register_ipi(cpu, GFLUX_IPI_CALLFUNC);
-	gflux_ops->uintr_register_ipi(cpu, GFLUX_IPI_TICKBC);
-	gflux_ops->uintr_register_ipi(cpu, GFLUX_IPI_SHUTDOWN);
-}
-
-void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
-					 const char *fmt, ...)
+void __init __noreturn gflux_start_kernel(const struct gflux_boot_info *boot)
 {
 	int i;
-	va_list ap;
 
-	/* init host ops */
-	gflux_ops = host->ops;
-	gflux_elf_interpreter = host->elf_interpreter;
-	gflux_elf_hwcap = host->hwcap;
-	gflux_elf_hwcap2 = host->hwcap2;
-	if (host->nr_cpus < 1 || host->nr_cpus > NR_CPUS)
-		panic("invalid gFlux CPU count %d (expected 1..%d)",
-		      host->nr_cpus, NR_CPUS);
-	gflux_nr_cpus = host->nr_cpus;
+	if (boot->cpu_count < 1 || boot->cpu_count > NR_CPUS)
+		panic("invalid gFlux CPU count %u (expected 1..%d)",
+		      boot->cpu_count, NR_CPUS);
+	gflux_nr_cpus = boot->cpu_count;
 
-	gflux_host_fsbases = host->fsbases;
-#ifdef CONFIG_GFLUX_SPDK
-	gflux_spdk = host->spdk;
-	gflux_spdk_ops = &gflux_spdk->ops;
-#endif
-	gflux_main_entry = host->main;
-
-	/* init early debug buffer */
-	early_debug_buf =
-		(char **)gflux_ops->mem_alloc(host->max_cpus * sizeof(char *));
-	for (i = 0; i < host->max_cpus; i++)
-		early_debug_buf[i] = (char *)gflux_ops->mem_alloc(4096);
-
-
-	/* init command line */
-	cmd_line_append("%s ", CONFIG_BUILTIN_CMDLINE);
-	va_start(ap, fmt);
-	cmd_line_append_va(fmt, ap);
-	va_end(ap);
+	scnprintf(boot_command_line, COMMAND_LINE_SIZE, "%s mem=%llu keep_bootcon",
+		  CONFIG_BUILTIN_CMDLINE, boot->memory_size);
 	memcpy(cmd_line, boot_command_line, COMMAND_LINE_SIZE);
 
 #ifndef CONFIG_SMP
 	tls_pcpu.cpu_number = 0;
-	tls_pcpu.host_tid = gflux_ops_gettid_raw();
 #endif
-
-	/* init uintr ipi */
-	gflux_uintr_init_ipi(0);
-
+	gflux_rebind_notify();
 #ifdef CONFIG_SMP
 	early_per_cpu(init_done, 0) = true;
 	for (i = 1; i < gflux_nr_cpus; i++) {
@@ -219,7 +147,7 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 #ifdef CONFIG_SMP
 void __init __noreturn gflux_start_kernel_secondary(int cpu)
 {
-	gflux_uintr_init_ipi(cpu);
+	gflux_rebind_notify();
 
 	while (!early_per_cpu(init_done, 0))
 		cpu_relax();

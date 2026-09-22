@@ -9,9 +9,7 @@
 #include <linux/mman.h>
 #include <linux/sched/task_stack.h>
 #include <linux/syscalls.h>
-#include <asm/host_dev.h>
 #include <asm/aspace.h>
-#include <asm/host_ops.h>
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
 #include <asm/vdso.h>

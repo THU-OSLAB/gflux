@@ -8,7 +8,6 @@
 #include <linux/sched/task_stack.h>
 #include <asm/exception.h>
 #include <asm/context.h>
-#include <asm/host_ops.h>
 #include <asm/x86/fpu.h>
 #include <asm/x86/syscall.h>
 #include <uapi/asm/gflux_boot.h>
@@ -154,7 +153,7 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 		atomic64_inc(&fault_sync_count);
 	memset(&xstate->header, 0, sizeof(xstate->header));
 	save_xstate_full(xstate);
-	wrfsbase(gflux_host_fsbase());
+	wrfsbase(0);
 	context_to_regs(context, &regs);
 #ifdef CONFIG_GFLUX_MPK
 	from_user = !on_stack && !context_return_instruction(regs.ip) && pkru == GFLUX_MPK_APP_PKRU;

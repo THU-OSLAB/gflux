@@ -14,9 +14,7 @@
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
 #include <linux/uaccess.h>
-#include <asm/host_ops.h>
 #include <asm/syscalls.h>
-#include <asm/host_dev.h>
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
 #include <asm/mpk_uaccess.h>
@@ -53,7 +51,6 @@ DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 	.uintr_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
 	.preempt_count = INIT_PREEMPT_COUNT,
 	.current_proc_key = 0,
-	.host_tid = -1,
 	.in_kernel = true,
 };
 EXPORT_PER_CPU_SYMBOL(tls_pcpu);
@@ -305,7 +302,7 @@ void flush_thread(void)
 {
 	gflux_xol_release(current);
 	current->thread.fsbase = 0;
-	wrfsbase(gflux_host_fsbase());
+	wrfsbase(0);
 	memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
 	set_thread_flag(TIF_NEED_FPU_LOAD);
 }
@@ -353,7 +350,7 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 	if (next_p->thread.fsbase)
 		wrfsbase(next_p->thread.fsbase);
 	else
-		wrfsbase(gflux_host_fsbase());
+		wrfsbase(0);
 
 	return prev_p;
 }

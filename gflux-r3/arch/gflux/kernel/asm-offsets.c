@@ -17,7 +17,6 @@ void asm_offsets(void)
 	OFFSET(PCPU_preempt_count, tls_pcpu, preempt_count);
 	OFFSET(PCPU_cpu_number, tls_pcpu, cpu_number);
 	OFFSET(PCPU_in_kernel, tls_pcpu, in_kernel);
-	OFFSET(PCPU_host_fsbase, tls_pcpu, host_fsbase);
 
 	OFFSET(PCPU_uintr_entry_busy, tls_pcpu, uintr_entry_busy);
 	OFFSET(PCPU_uintr_entry, tls_pcpu, uintr_entry);

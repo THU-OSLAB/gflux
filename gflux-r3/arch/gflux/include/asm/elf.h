@@ -18,12 +18,8 @@
 #define STACK_RND_MASK 0x3fffff
 #define ARCH_HAS_SETUP_ADDITIONAL_PAGES 1
 #define ARCH_DLINFO NEW_AUX_ENT(AT_SYSINFO_EHDR, current->mm->context.vdso)
-#define arch_elf_interpreter(path) \
-	(gflux_elf_interpreter && *gflux_elf_interpreter ? \
-	 gflux_elf_interpreter : (path))
 
 struct linux_binprm;
-extern const char *gflux_elf_interpreter;
 extern unsigned long gflux_elf_hwcap, gflux_elf_hwcap2;
 int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp);
 

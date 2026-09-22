@@ -31,6 +31,11 @@ if grep -E '[[:space:]](testui|stui|clui)([[:space:]]|$)' <<<"$irq_instructions"
     exit 1
 fi
 gflux_symbols=$(nm --defined-only "$output_dir/gflux.o")
+if grep -E '[[:space:]](gflux_ops|platform_ops|gflux_host_fsbases|gflux_host_dev_fd|gflux_hostfs_type)$' \
+    <<<"$gflux_symbols" >/dev/null; then
+    echo "gflux-r3 still links a removed host backend" >&2
+    exit 1
+fi
 if grep -E '[[:space:]](gflux_signal_handler|gflux_uintr_signal_stack|gflux_take_deferred_fault|uintr_kernel_fault_exit)$' \
     <<<"$gflux_symbols" >/dev/null; then
     echo "gflux-r3 still contains a removed host signal receiver" >&2

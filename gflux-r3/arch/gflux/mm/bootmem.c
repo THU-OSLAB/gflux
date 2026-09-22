@@ -4,16 +4,8 @@
 #include <linux/memory.h>
 #include <linux/sizes.h>
 #include <linux/swap.h>
-#include <asm/host_ops.h>
-#include <asm/spdk.h>
 #include <asm/numa.h>
 #include <asm/platform.h>
-#ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
-#include <asm/host_dev.h>
-#endif
-#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
-#include <asm/elastic.h>
-#endif
 
 unsigned long memory_start, memory_end;
 
@@ -21,25 +13,9 @@ void *empty_zero_page;
 EXPORT_SYMBOL(empty_zero_page);
 
 unsigned long mem_size;
-unsigned long mem_block_size;
-unsigned long *mem_blocks;
 static unsigned long dma_mem_size;
 
-#ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
-/* 0: base pages, 1: 512 MiB hugetlb VMAs, 2: shareable 1 GiB VMAs. */
-static unsigned int static_hugetlb = 2;
 
-static int __init setup_static_hugetlb(char *str)
-{
-	unsigned int value;
-
-	if (kstrtouint(str, 0, &value) || value > 2)
-		return -EINVAL;
-	static_hugetlb = value;
-	return 0;
-}
-early_param("static_hugetlb", setup_static_hugetlb);
-#endif
 
 static inline void update_max_low_pfn(phys_addr_t end)
 {
@@ -61,144 +37,54 @@ static unsigned long __init bootmem_node_chunk(unsigned long size,
 	return (unsigned long)chunk_units * unit;
 }
 
-static void __init __maybe_unused
-bootmem_alloc_region(unsigned long *base, unsigned long size,
-		     unsigned long alloc_align, unsigned long split_align,
-		     unsigned int alloc_flags)
+/* R0 has already leased and mapped this RAM; Linux only registers its own
+ * allocator's ranges. There is no host page-allocation callback or mmap.
+ */
+static void __init bootmem_add_region(unsigned long *base, unsigned long size,
+				      unsigned long unit)
 {
-	int nid, nr_nodes;
+	int nid, nr_nodes = 1;
 
 #ifdef CONFIG_NUMA
 	nr_nodes = gflux_max_nodes;
-#else
-	nr_nodes = 1;
 #endif
 	for (nid = 0; nid < nr_nodes; nid++) {
-		unsigned long chunk_size;
-		phys_addr_t chunk_start;
-		unsigned long chunk_base = *base;
+		unsigned long chunk = bootmem_node_chunk(size, unit, nid, nr_nodes);
 
-		chunk_size =
-			bootmem_node_chunk(size, split_align, nid, nr_nodes);
-		if (!chunk_size)
+		if (!chunk)
 			continue;
-
-		chunk_start = (phys_addr_t)gflux_ops_page_alloc(
-			(void *)chunk_base, chunk_size, alloc_align,
-			GFLUX_PAGE_ALLOC_MAKE_FLAGS(nid, alloc_flags));
-		if (!chunk_start || chunk_start != chunk_base) {
-			gflux_debug("failed to allocate memory\n");
-			gflux_ops_panic();
-		}
-
-		memblock_add_node(chunk_start, chunk_size, nid, 0);
-		*base += chunk_size;
+		if (memblock_add_node(*base, chunk, nid, 0))
+			panic("cannot register R0 RAM with memblock");
+		*base += chunk;
 	}
 }
 
 void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 {
-	unsigned long base_addr, nblocks, normal_mem_size;
-	int i;
+	unsigned long base_addr, normal_mem_size;
 
-	mem_block_size = MIN_MEMORY_BLOCK_SIZE;
-	dma_mem_size = ALIGN(dma_sz, mem_block_size);
+	dma_mem_size = ALIGN(dma_sz, MIN_MEMORY_BLOCK_SIZE);
 	normal_mem_size = ALIGN(mem_sz, PAGE_SIZE);
+	if (dma_mem_size < dma_sz || normal_mem_size < mem_sz ||
+	    dma_mem_size > gflux_memory_size ||
+	    normal_mem_size > gflux_memory_size - dma_mem_size)
+		panic("boot memory exceeds R0 RAM lease");
 	mem_size = dma_mem_size + normal_mem_size;
 	memory_start = gflux_memory_start;
+	if (!mem_size || memory_start > ULONG_MAX - mem_size)
+		panic("invalid R0 RAM lease");
 	memory_end = memory_start + mem_size;
-	nblocks = DIV_ROUND_UP(mem_size, mem_block_size);
-	mem_blocks = gflux_ops_mem_alloc(nblocks * sizeof(*mem_blocks));
-	if (!mem_blocks) {
-		gflux_debug("failed to allocate mem_blocks\n");
-		gflux_ops_panic();
-	}
 
 	base_addr = memory_start;
-#ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
-	{
-		unsigned long pool_size = 0, static_size, left, chunk;
-		phys_addr_t allocated;
-
-#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
-		pool_size = CONFIG_GFLUX_ELASTIC_POOL_MB * SZ_1M;
-		if (pool_size % SZ_2M || normal_mem_size < pool_size + SZ_64M)
-			panic("invalid gFlux elastic pool layout");
-#endif
-		if (static_hugetlb == 2) {
-			long features = gflux_host_dev_call_mm(GFLUX_DEV_IO_MM_FEATURES, 0);
-
-			if (features < 0 || !(features & GFLUX_MM_FEATURE_HUGETLB_PMD_SHARE)) {
-				gflux_debug("host hugetlb PMD sharing is unavailable\n");
-				gflux_ops_panic();
-			}
-		}
-		static_size = mem_size - pool_size;
-		if (!static_size || static_size % SZ_1G || memory_start % SZ_1G)
-			panic("gFlux static hugetlb memory must be 1 GiB aligned");
-		left = static_size;
-		while (left) {
-			chunk = static_hugetlb == 1 ? SZ_512M : left;
-			allocated = (phys_addr_t)gflux_ops_page_alloc((void *)base_addr,
-				chunk, static_hugetlb ? SZ_2M : PAGE_SIZE,
-				static_hugetlb ? GFLUX_PAGE_ALLOC_STATIC_HUGE : 0);
-			if (allocated != base_addr)
-				panic("gFlux static memory allocation failed");
-			memblock_add_node(base_addr, chunk, 0, 0);
-			base_addr += chunk;
-			left -= chunk;
-		}
-		pr_info("gFlux static memory: mode %u, %lu MiB\n",
-			static_hugetlb, static_size >> 20);
-#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
-		gflux_elastic_bootmem(base_addr, pool_size);
-		memblock_add_node(base_addr, pool_size, 0, 0);
-		memblock_reserve(base_addr, pool_size);
-		base_addr += pool_size;
-#endif
-	}
-#else
-	bootmem_alloc_region(&base_addr, dma_mem_size, mem_block_size,
-			     mem_block_size, GFLUX_PAGE_ALLOC_DMA);
-#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
-	/* Reserve once; these pages never enter buddy or its per-CPU caches. */
-	{
-		unsigned long pool_size = CONFIG_GFLUX_ELASTIC_POOL_MB * SZ_1M;
-
-		if (pool_size % SZ_2M || normal_mem_size < pool_size + SZ_64M ||
-		    memory_end % SZ_2M)
-			panic("invalid gFlux elastic pool layout");
-		bootmem_alloc_region(&base_addr, normal_mem_size - pool_size,
-				     PAGE_SIZE, PAGE_SIZE, 0);
-		gflux_elastic_bootmem(base_addr, pool_size);
-		memblock_add_node(base_addr, pool_size, 0, 0);
-		memblock_reserve(base_addr, pool_size);
-		base_addr += pool_size;
-	}
-#else
-	bootmem_alloc_region(&base_addr, normal_mem_size, PAGE_SIZE, PAGE_SIZE,
-			     0);
-#endif
-#endif
-	if (base_addr != memory_end) {
-		gflux_debug("bootmem layout mismatch: 0x%lx != 0x%lx\n",
-			   base_addr, memory_end);
-		gflux_ops_panic();
-	}
-
-	for (i = 0; i < nblocks; i++)
-		mem_blocks[i] = memory_start + i * mem_block_size;
+	bootmem_add_region(&base_addr, dma_mem_size, MIN_MEMORY_BLOCK_SIZE);
+	bootmem_add_region(&base_addr, normal_mem_size, PAGE_SIZE);
+	BUG_ON(base_addr != memory_end);
 
 	update_max_low_pfn(memory_end);
 	min_low_pfn = PFN_DOWN(memory_start);
-
 	gflux_debug("kernel memory: 0x%lx - 0x%lx\n", memory_start, memory_end);
-	gflux_debug("kernel dma memory: 0x%lx - 0x%lx\n", memory_start,
-		   memory_start + dma_mem_size);
-
 	empty_zero_page = memblock_alloc(PAGE_SIZE, PAGE_SIZE);
 	memset(empty_zero_page, 0, PAGE_SIZE);
-
 	max_pfn = max_low_pfn;
 	high_memory = (void *)(max_low_pfn << PAGE_SHIFT);
 	set_max_mapnr(max_low_pfn - ARCH_PFN_OFFSET);

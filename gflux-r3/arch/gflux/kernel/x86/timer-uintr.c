@@ -12,37 +12,22 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/tick.h>
-#include <asm/host_ops.h>
+#include <asm/platform.h>
 #include <asm/ptrace.h>
 #include <asm/x86/uintr.h>
 #include <asm/x86/irqflags.h>
 
 int uintr_timer_irq;
 
-struct uintr_timer {
-	int cpu;
-	void *handle;
-	char name[64];
-	struct clock_event_device *ce;
-};
-
 static int uintr_clock_next_event(unsigned long delta,
 				  struct clock_event_device *ce)
 {
-	struct uintr_timer *timer =
-		container_of((char (*)[64])ce->name, struct uintr_timer, name);
-
-	gflux_ops_timer_set_oneshot(timer->handle, delta);
-
-	return 0;
+	return gflux_timer_set(delta);
 }
 
 static int uintr_clock_shutdown(struct clock_event_device *ce)
 {
-	struct uintr_timer *timer =
-		container_of((char (*)[64])ce->name, struct uintr_timer, name);
-
-	return gflux_ops_timer_set_oneshot(timer->handle, 0);
+	return gflux_timer_set(0);
 }
 
 static void uintr_clock_broadcast(const struct cpumask *mask)
@@ -56,8 +41,6 @@ static void uintr_clock_broadcast(const struct cpumask *mask)
 #endif
 }
 
-static DEFINE_PER_CPU(struct uintr_timer, uintr_timer);
-
 static DEFINE_PER_CPU(struct clock_event_device, uintr_clock_event) = {
 	.name = "uintr_timer",
 	.features = CLOCK_EVT_FEAT_ONESHOT,
@@ -70,22 +53,9 @@ static DEFINE_PER_CPU(struct clock_event_device, uintr_clock_event) = {
 static int uintr_timer_starting_cpu(unsigned int cpu)
 {
 	struct clock_event_device *ce = per_cpu_ptr(&uintr_clock_event, cpu);
-	struct uintr_timer *timer = per_cpu_ptr(&uintr_timer, cpu);
-	struct gflux_timer_args args;
-
-	snprintf(timer->name, sizeof(timer->name), "uintr_timer%d", cpu);
-	timer->ce = ce;
-	timer->cpu = cpu;
-	args.cpu = cpu;
-	args.oneshot = 1; /* support periodic ? */
-	timer->handle = gflux_ops_timer_alloc(&args);
-	if (!timer->handle) {
-		gflux_debug("failed to allocate uintr timer\n");
-		return -ENODEV;
-	}
-
-	/* hack: ce->name implies the address of uintr_timer! */
-	ce->name = timer->name;
+	/* R0 resolves this CPU from the current worker binding; no timer handle. */
+	if (WARN_ON(cpu != smp_processor_id()))
+		return -EINVAL;
 	ce->cpumask = cpumask_of(cpu);
 	ce->irq = uintr_timer_irq;
 
@@ -105,14 +75,13 @@ static int uintr_timer_dying_cpu(unsigned int cpu)
 static irqreturn_t uintr_timer_interrupt(int irq, void *dev_id)
 {
 	struct clock_event_device *dev = this_cpu_ptr(&uintr_clock_event);
-	struct uintr_timer *timer = this_cpu_ptr(&uintr_timer);
 
 	/*
 	 * Claim this delivery before the event handler optionally arms its next
 	 * event.  A stale retry returns zero and must not run the handler or clear
 	 * the newer deadline.  ULONG_MAX is reserved as the claim operation.
 	 */
-	if (gflux_ops_timer_set_oneshot(timer->handle, ~0UL) <= 0)
+	if (gflux_timer_set(~0UL) <= 0)
 		return IRQ_HANDLED;
 
 	dev->event_handler(dev);

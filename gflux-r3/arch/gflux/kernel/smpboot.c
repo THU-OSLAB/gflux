@@ -63,8 +63,6 @@ void start_secondary(int cpu)
 	wrgsbase(per_cpu_offset(cpu));
 	gflux_rebind_notify();
 
-	/* Cached physical CPU number. */
-	this_cpu_write(tls_pcpu.host_tid, (int)gflux_ops_gettid_raw());
 	BUG_ON(cpu != smp_processor_id());
 
 	/* All kernel threads share the same mm context.  */

@@ -5,21 +5,13 @@
 
 #include <asm/current.h>
 #include <asm/cpu.h>
-#include <uapi/asm/host_ops.h>
 
-extern char **early_debug_buf;
-#define gflux_debug_buf early_debug_buf[get_host_cpu_id()]
-#define gflux_debug(fmt, ...)                                          \
-	do {                                                         \
-		sprintf(gflux_debug_buf, "[%2d] <gflux kernel>: " fmt,   \
-			get_host_cpu_id(), ##__VA_ARGS__);           \
-		gflux_ops_print(gflux_debug_buf, strlen(gflux_debug_buf)); \
-	} while (0)
-#define gflux_bug(fmt, ...)                                                    \
-	do {                                                                 \
-		printk("[%2d] gflux: " fmt, get_host_cpu_id(), ##__VA_ARGS__); \
-		BUG();                                                       \
-	} while (0)
+/* printk uses the R0 serial console even during early initialization. */
+#define gflux_debug(fmt, ...) printk(KERN_DEBUG "gflux: " fmt, ##__VA_ARGS__)
+#define gflux_bug(fmt, ...) do { \
+	printk(KERN_ERR "gflux: " fmt, ##__VA_ARGS__); \
+	BUG(); \
+} while (0)
 
 #ifdef CONFIG_SMP
 

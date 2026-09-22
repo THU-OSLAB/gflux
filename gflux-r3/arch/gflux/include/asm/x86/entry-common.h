@@ -3,7 +3,6 @@
 #define _ASM_X86_ENTRY_COMMON_H
 
 #include <asm/x86/fpu.h>
-#include <asm/host_ops.h>
 #include <asm/x86/processor.h>
 #include <asm/ptrace.h>
 
