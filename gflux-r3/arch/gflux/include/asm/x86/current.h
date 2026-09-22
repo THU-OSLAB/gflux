@@ -32,8 +32,8 @@ struct tls_pcpu {
 			unsigned long uintr_stack_top;
 			int preempt_count;
 			int cpu_number;
-			int current_proc_key;
-			u8 __reserved0;
+			/* Keep live entry offsets stable after retiring the host key. */
+			u8 __reserved0[5];
 			bool in_kernel;
 			unsigned int env_syscall_depth;
 		};
@@ -57,11 +57,6 @@ static __always_inline struct task_struct *get_current(void)
 }
 
 #define current get_current()
-
-static __always_inline int current_proc_key(void)
-{
-	return this_cpu_read(tls_pcpu.current_proc_key);
-}
 
 #endif /* __ASSEMBLY__ */
 

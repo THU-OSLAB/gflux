@@ -16,7 +16,16 @@ original is recoverable from the import commit or the source repository.
 The outer public ABI headers are retained in `host-abi/include` so the port
 can compile without depending on the original Flux checkout.
 
-This is a source baseline, not evidence that Linux boots under gflux-r0.
-The inherited host runtime calls, UINTR instructions, and signal bridge still
-require replacement in `arch/gflux`; subsequent commits record those changes.
+This is an import baseline, not itself evidence that Linux boots under gflux-r0.
+At import, the inherited host runtime calls, UINTR instructions, and signal
+bridge required replacement in `arch/gflux`; subsequent commits record that work.
 The original Flux repository has not been modified.
+
+## Generic-source restorations
+
+`fs/proc/base.c` and `fs/proc/task_nommu.c` now exactly match the upstream
+Linux `v6.6` tag. Their retired gFlux additions exported NOMMU host-backed
+smaps data, not the native MMU's VMA accounting. The repository-level
+`patches/linux/restored.sha256` is checked by `make check` to prevent silently
+reintroducing those differences. This is a two-file audit, not a claim that
+all inherited generic-source differences have been eliminated.

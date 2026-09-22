@@ -99,16 +99,6 @@ config GFLUX_PATH_STATS
 	  Linux CPU's existing R0 counters. A snapshot adds one counted R0
 	  service; applications must account for it outside measured intervals.
 
-config GFLUX_FORK_STATS
-	bool "Collect gFlux fork phase elapsed-time diagnostics"
-	depends on PROC_FS
-	default n
-	help
-	  Expose cumulative count and nanoseconds per fork phase through
-	  /proc/gflux_fork_stats. Disabled at boot; an administrator can enable
-	  observations with "enable 1". These are inclusive elapsed times,
-	  not exclusive CPU costs. Build without this option for a baseline.
-
 config GFLUX_LINUX66_COMPAT
 	bool "Enable the Linux 6.6 compatibility profile"
 	default n

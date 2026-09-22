@@ -192,16 +192,3 @@ unsigned long arch_get_unmapped_area(struct file *filp, unsigned long addr,
 {
 	return layout_get_unmapped_area(addr, len, flags, false);
 }
-
-/* Linux has selected/unmapped the interval; prepare only its host projection. */
-int arch_prepare_mmap(unsigned long addr, unsigned long len, vm_flags_t flags)
-{
-	return gflux_aspace_reserve(current->mm, addr, len);
-}
-
-void arch_complete_mmap(struct vm_area_struct *vma)
-{
-	/* First-touch signal handling uses the existing per-VMA fault path. */
-	if (vma_is_anonymous(vma))
-		(void)anon_vma_prepare(vma);
-}

@@ -31,6 +31,7 @@ build-env:
 
 check:
 	git apply --reverse --check --directory=gflux-r3 patches/linux/0001-virtio-platform-dma-api.patch
+	sha256sum --check patches/linux/restored.sha256
 	cargo fmt --all -- --check
 	cargo clippy -p gflux-env --all-targets -- -D warnings
 	cargo test -p gflux-env

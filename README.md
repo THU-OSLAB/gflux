@@ -21,6 +21,14 @@ make build-r3-image
 Run scripts describe their required environment variables. Linux import
 provenance remains in `gflux-r3/GFLUX_BASELINE.md`.
 
+`make check` also verifies `patches/linux/restored.sha256`: generic procfs
+`base.c` and `task_nommu.c` have been restored byte-for-byte to Linux v6.6,
+including upstream whitespace. These checks cover only the named files, not
+the entire imported Linux delta. The obsolete NOMMU host-smaps proxy and
+uncalled projection hooks are removed. `GFLUX_FORK_STATS`, whose old projection
+phases no longer had callers, is retired; native path measurements continue
+to use `GFLUX_PATH_STATS` below.
+
 ## Flux glibc
 
 The runtime libc is [FastLKL/glibc](https://github.com/FastLKL/glibc), pinned

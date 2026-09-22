@@ -150,11 +150,6 @@ void gflux_aspace_release(struct mm_struct *mm)
 	local_irq_restore(flags);
 }
 
-int gflux_aspace_reserve(struct mm_struct *mm, unsigned long address, unsigned long length)
-{
-	return mm && gflux_range_valid(address, length) ? 0 : -EINVAL;
-}
-
 int gflux_aspace_invalidate(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
 	if (!mm || !mm->context.aspace_handle || start >= end)

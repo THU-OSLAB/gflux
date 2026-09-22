@@ -137,9 +137,10 @@ int gflux_map_vdso(struct mm_struct *mm)
 	ret = (long)base;
 	if (IS_ERR_VALUE(base))
 		goto out;
-	ret = gflux_aspace_reserve(mm, base, vvar_size + vdso_size);
-	if (ret)
+	if (!gflux_range_valid(base, vvar_size + vdso_size)) {
+		ret = -EINVAL;
 		goto out;
+	}
 	vma = _install_special_mapping(mm, base, vvar_size,
 		VM_READ | VM_MAYREAD | VM_IO | VM_PFNMAP | VM_DONTDUMP,
 		&vvar_mapping);

@@ -2,39 +2,10 @@
 #ifndef _ASM_GFLUX_MM_HOOKS_H
 #define _ASM_GFLUX_MM_HOOKS_H
 
-#include <asm/fork_stats.h>
 #include <asm/tlbflush.h>
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
 #include <asm/mpk_uaccess.h>
-
-int gflux_init_host_mm(struct mm_struct *mm, bool for_fork);
-void gflux_release_host_mm(struct mm_struct *mm);
-
-static inline void gflux_prepare_fork_projection(struct mm_struct *mm)
-{
-}
-
-/*
- * Acquire the parent alias gate with both gFlux mmap write locks held, before
- * copy_page_range establishes COW PTEs. The child slot has no host mm yet:
- * failed VMA admission must not copy a potentially huge host reservation tree.
- */
-static inline int arch_dup_mmap_prepare(struct mm_struct *oldmm,
-					struct mm_struct *mm)
-{
-	u64 start;
-	int ret;
-
-	start = gflux_fork_stats_start();
-	ret = gflux_init_host_mm(mm, true);
-	gflux_fork_stats_end(GFLUX_FORK_PREPARE, start);
-#ifdef CONFIG_GFLUX_FORK_STATS
-	mm->context.fork_copy_start = ret ? 0 : gflux_fork_stats_start();
-#endif
-	return ret;
-}
-#define arch_dup_mmap_prepare arch_dup_mmap_prepare
 
 static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {
@@ -44,20 +15,6 @@ static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 	 */
 	return mm->context.aspace_handle ? gflux_rewrite_clone(oldmm, mm) : -EINVAL;
 }
-
-/*
- * Finish under the parent mmap write lock. A rejected fork releases its slot
- * before exit_mmap: there is no child host mm whose aliases need revocation.
- * On success the gate has already flushed downgraded parent host PTEs, so
- * unchanged aliases survive fork. Other TLB flushes keep normal revocation.
- */
-static inline int arch_dup_mmap_finish(struct mm_struct *oldmm,
-				       struct mm_struct *mm, int error)
-{
-	/* The copied Linux generic dup_mmap already performs the parent flush. */
-	return error;
-}
-#define arch_dup_mmap_finish arch_dup_mmap_finish
 
 static inline void arch_exit_mmap(struct mm_struct *mm)
 {

@@ -53,16 +53,9 @@ DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 		,
 	.uintr_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
 	.preempt_count = INIT_PREEMPT_COUNT,
-	.current_proc_key = 0,
 	.in_kernel = true,
 };
 EXPORT_PER_CPU_SYMBOL(tls_pcpu);
-
-static inline int task_proc_key(const struct task_struct *task)
-{
-	struct mm_struct *mm = task->mm;
-	return mm ? mm->context.proc_key : 0;
-}
 
 /* PR_SET_TSC applies to the Linux thread; gFlux task state is tracked separately. */
 DEFINE_PER_CPU(bool, gflux_host_tsc_disabled);
@@ -133,7 +126,7 @@ int copy_fpstate(struct task_struct *p)
 	struct xregs_state *child_xstate = task_xstate(p);
 	struct xregs_state *current_xstate = task_xstate(current);
 
-	/* Eager entry saves must survive fork's host calls and scheduling. */
+	/* Eager entry saves must survive fork's kernel work and scheduling. */
 	if (!test_thread_flag(TIF_NEED_FPU_LOAD)) {
 		save_xstate_full(current_xstate);
 		set_thread_flag(TIF_NEED_FPU_LOAD);
@@ -165,17 +158,6 @@ void arch_release_task_struct(struct task_struct *tsk)
 #endif
 }
 
-int gflux_init_host_mm(struct mm_struct *mm, bool for_fork)
-{
-	/* init_new_context already allocated the child's independent r0 root. */
-	return mm->context.aspace_handle ? 0 : -EINVAL;
-}
-
-void gflux_release_host_mm(struct mm_struct *mm)
-{
-	gflux_aspace_release(mm);
-}
-
 int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 {
 	mm_context_t *ctx = &mm->context;
@@ -183,7 +165,6 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 
 	mm->task_size = TASK_SIZE;
 	WARN_ON(mm == &init_mm);
-	ctx->proc_key = 0;
 	mutex_init(&ctx->return_mutex);
 	ctx->return_slots = NULL;
 	mutex_init(&ctx->host_rewrite_mutex);
@@ -215,16 +196,6 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 		gflux_uaccess_destroy(mm);
 	}
 	return ret;
-	if (!test_tsk_thread_flag(tsk, TIF_USER))
-		return 0;
-
-	/* Fork copies its host mm later, inside dup_mmap's gFlux write locks. */
-	if (tsk == current) {
-		ret = gflux_init_host_mm(mm, false);
-		if (ret)
-			return ret;
-	}
-	return 0;
 }
 
 void destroy_context(struct mm_struct *mm)
@@ -234,7 +205,7 @@ void destroy_context(struct mm_struct *mm)
 	/* Normally retired by exit_mmap; this also covers later mm_init failure. */
 	gflux_uaccess_destroy(mm);
 	gflux_rewrite_destroy(mm);
-	gflux_release_host_mm(mm);
+	gflux_aspace_release(mm);
 	ida_destroy(ctx->return_slots);
 	kfree(ctx->return_slots);
 	mutex_destroy(&ctx->return_mutex);

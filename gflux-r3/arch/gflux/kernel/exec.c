@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Linux binfmt_elf owns the image. gFlux prepares only its host projection
- * and validates executable bytes before Linux enters the application.
+/* Linux binfmt_elf owns the image and hardware mappings. gFlux validates
+ * executable bytes before Linux enters the application.
  */
 #include <linux/binfmts.h>
 #include <linux/elf.h>
@@ -23,12 +23,12 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	unsigned long cursor = 0;
 	int ret;
 
-	/* setup_arg_pages has moved Linux's validated argument PTEs. Their new
-	 * stack VMA needs a host reservation before create_elf_tables touches it.
+	/* setup_arg_pages moved the argument PTEs. Check the final stack against
+	 * the native application layout before create_elf_tables touches it.
 	 */
 	mmap_write_lock(mm);
-	ret = gflux_aspace_reserve(mm, bprm->vma->vm_start,
-				     bprm->vma->vm_end - bprm->vma->vm_start);
+	ret = gflux_range_valid(bprm->vma->vm_start,
+				bprm->vma->vm_end - bprm->vma->vm_start) ? 0 : -EINVAL;
 	mmap_write_unlock(mm);
 	if (ret)
 		return ret;

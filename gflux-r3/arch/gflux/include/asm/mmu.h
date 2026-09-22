@@ -17,7 +17,6 @@ int gflux_arch_mmap_check(unsigned long address, unsigned long length,
 struct gflux_rewrite_state;
 
 typedef struct {
-	int proc_key;
 	u64 aspace_handle;
 	struct mutex return_mutex;
 	struct ida *return_slots;
@@ -27,9 +26,6 @@ typedef struct {
 	bool exec_publish;
 	bool rewrite_quarantined;
 	struct srcu_struct *uaccess_srcu;
-#ifdef CONFIG_GFLUX_FORK_STATS
-	u64 fork_copy_start;
-#endif
 	unsigned long vdso;
 	/* Serializes executable-byte transactions across Linux MM calls. */
 	struct mutex host_rewrite_mutex;
@@ -42,7 +38,6 @@ typedef struct {
 } mm_context_t;
 
 #define INIT_MM_CONTEXT(name) \
-	.context.proc_key = 0, \
 	.context.host_rewrite_mutex = \
 		__MUTEX_INITIALIZER(name.context.host_rewrite_mutex), \
 	.context.host_rewrite_state_mutex = \
