@@ -11,10 +11,21 @@
 #define SYS_KILL 62
 #define SIGUSR1 10
 #define STDOUT_FILENO 1
+#define RFLAGS_DF 0x400
+#define CPUID_OSPKE (1 << 4)
 
 .section .text
 .global _start
 _start:
+    mov $7, %eax
+    xor %ecx, %ecx
+    cpuid
+    test $CPUID_OSPKE, %ecx
+    jz .Linitial_domain_recorded
+    xor %ecx, %ecx
+    rdpkru
+    mov %eax, gflux_init_entry_pkru(%rip)
+.Linitial_domain_recorded:
     mov $SYS_WRITE, %eax
     mov $STDOUT_FILENO, %edi
     lea init_message(%rip), %rsi
@@ -61,7 +72,31 @@ gflux_init_signal_probe:
     mov $-1, %rax
     ret
 
+.global gflux_init_df_probe
+gflux_init_df_probe:
+    mov $SYS_WRITE, %eax
+    mov $STDOUT_FILENO, %edi
+    lea .Ldf_message(%rip), %rsi
+    mov $.Ldf_message_end-.Ldf_message, %edx
+    std
+    syscall
+    pushfq
+    pop %rcx
+    cld
+    test $RFLAGS_DF, %ecx
+    jz .Ldf_failed
+    cmp $.Ldf_message_end-.Ldf_message, %rax
+    jne .Ldf_failed
+    xor %eax, %eax
+    ret
+.Ldf_failed:
+    mov $-1, %rax
+    ret
+
 .section .rodata
+.Ldf_message:
+    .ascii "[gflux-init] DF copy probe\n"
+.Ldf_message_end:
 init_message:
     .ascii "[gflux-init] application entry reached\n"
 init_message_end:

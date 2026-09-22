@@ -285,7 +285,12 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 		ret = gflux_invalidate_exec_range(start, rewrite_len, true);
 	if (ret)
 		goto out_failure_prot;
+	/* Only this checked publication may install fresh directly executable
+	 * PTEs. Later file refaults/userfaultfd fills must not inherit admission.
+	 */
+	WRITE_ONCE(current->mm->context.exec_publish, true);
 	ret = sys_mprotect(start, rewrite_len, final_prot);
+	WRITE_ONCE(current->mm->context.exec_publish, false);
 	if (!ret)
 		goto out_release_protection;
 

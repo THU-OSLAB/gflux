@@ -1,4 +1,4 @@
-.PHONY: all build build-r0 build-r3 build-r3-image build-env check check-r3-abi test run clean doctor
+.PHONY: all build build-r0 build-r3 build-r3-image build-glibc build-libc-init build-env check check-r3-abi test run clean doctor
 
 R3_ABI_TEST := target/gflux-r3-notify-abi-test
 R0_NOTIFY_PROBE_OBJECT := target/gflux-r0-notification-probe.o
@@ -16,6 +16,12 @@ build-r3:
 
 build-r3-image:
 	./scripts/build-r3-image.sh
+
+build-glibc:
+	./scripts/build-glibc.sh
+
+build-libc-init: build-glibc
+	./scripts/build-libc-init.sh
 
 build-env:
 	cargo build --release -p gflux-env

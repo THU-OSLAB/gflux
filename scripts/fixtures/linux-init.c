@@ -4,31 +4,40 @@
  */
 typedef unsigned long word;
 #define SYS_WRITE 1
+#define SYS_CLOSE 3
 #define SYS_MMAP 9
 #define SYS_MPROTECT 10
 #define SYS_MUNMAP 11
 #define SYS_BRK 12
 #define SYS_RT_SIGACTION 13
+#define SYS_PWRITE64 18
 #define SYS_GETPID 39
 #define SYS_FORK 57
 #define SYS_EXIT 60
 #define SYS_WAIT4 61
 #define SYS_KILL 62
+#define SYS_FTRUNCATE 77
 #define SYS_ARCH_PRCTL 158
 #define SYS_EXIT_GROUP 231
+#define SYS_MEMFD_CREATE 319
 #define PROT_READ 1
 #define PROT_WRITE 2
 #define PROT_EXEC 4
 #define MAP_PRIVATE 2
 #define MAP_ANONYMOUS 32
+#define MAP_FIXED_NOREPLACE 0x100000
+#define MFD_EXEC 0x0010
 #define PAGE_SIZE 4096
 #define SIGUSR1 10
+#define SIGILL 4
 #define SIGSEGV 11
 #define ENOEXEC 8
 #define WAIT_SIGNAL_MASK 0x7f
 #define SA_RESTORER 0x04000000
 #define ARCH_SET_FS 0x1002
 #define TEST_FSBASE 0x600000006000UL
+#define TEST_APP_PKRU 0xffffffe3U
+#define TEST_SHARED_HEADER 0x100000UL
 
 static inline long syscall6(long nr, word a, word b, word c, word d, word e, word f)
 {
@@ -44,9 +53,12 @@ static inline long syscall6(long nr, word a, word b, word c, word d, word e, wor
 #define sc3(n,a,b,c) syscall6(n, (word)(a), (word)(b), (word)(c), 0, 0, 0)
 
 static volatile unsigned int signal_seen;
+volatile unsigned int gflux_init_entry_pkru;
+static const char *mpk_stage;
 extern void gflux_init_sigreturn(void);
 extern long gflux_init_redzone_probe(void);
 extern long gflux_init_signal_probe(long pid);
+extern long gflux_init_df_probe(void);
 
 static void signal_handler(int signal)
 {
@@ -58,6 +70,12 @@ static void signal_handler(int signal)
 static __attribute__((noreturn)) void fail(void)
 {
 	static const char message[] = "[gflux-init] application regression FAILED\n";
+	if (mpk_stage) {
+		word length = 0;
+		while (mpk_stage[length])
+			length++;
+		sc3(SYS_WRITE, 1, mpk_stage, length);
+	}
 	sc3(SYS_WRITE, 1, message, sizeof(message) - 1);
 	sc2(SYS_EXIT_GROUP, 1, 0);
 	for (;;) { }
@@ -68,6 +86,208 @@ static word fsbase(void)
 	word value;
 	__asm__ volatile("rdfsbase %0" : "=r"(value));
 	return value;
+}
+
+static unsigned int read_pkru(void)
+{
+	unsigned int eax, edx;
+	__asm__ volatile("rdpkru" : "=a"(eax), "=d"(edx) : "c"(0));
+	return eax;
+}
+
+static void expect_fault(word (*function)(word), int signal)
+{
+	int status = 0;
+	long child = sc0(SYS_FORK);
+
+	if (child < 0)
+		fail();
+	if (!child) {
+		/* Prefault the child's zero-page trampoline and shared gate header.
+		 * Otherwise that legitimate #PF can repair GS before the target
+		 * reaches the entry guard, masking the condition being exercised.
+		 */
+		sc0(SYS_GETPID);
+		function(0);
+		sc2(SYS_EXIT, 42, 0);
+		fail();
+	}
+	if (syscall6(SYS_WAIT4, child, (word)&status, 0, 0, 0, 0) != child ||
+	    (status & WAIT_SIGNAL_MASK) != (unsigned int)signal) {
+		char text[] = "[gflux-init] unexpected child status: 00\n";
+		static const char hex[] = "0123456789abcdef";
+
+		text[sizeof(text) - 4] = hex[((unsigned int)status >> 4) & 15];
+		text[sizeof(text) - 3] = hex[status & 15];
+		sc3(SYS_WRITE, 1, text, sizeof(text) - 1);
+		fail();
+	}
+}
+
+static word read_kernel_key(word unused)
+{
+	word entry = *(volatile word *)TEST_SHARED_HEADER;
+	(void)unused;
+	/* The public gate pointer names Flux-key text, including UP kernels
+	 * where the per-CPU GS offset is legitimately zero.
+	 */
+	return *(volatile word *)entry;
+}
+
+static word write_shared_key(word unused)
+{
+	(void)unused;
+	*(volatile word *)TEST_SHARED_HEADER = 0;
+	return 0;
+}
+
+static void publish_code(volatile unsigned char *code,
+			 const volatile unsigned char *bytes, word count, int protection)
+{
+	word i;
+
+	if (sc3(SYS_MPROTECT, code, PAGE_SIZE, PROT_READ | PROT_WRITE))
+		fail();
+	for (i = 0; i < PAGE_SIZE; i++)
+		code[i] = i < count ? bytes[i] : 0x90;
+	if (sc3(SYS_MPROTECT, code, PAGE_SIZE, protection))
+		fail();
+}
+
+static void mpk_tests(void)
+{
+	/* Volatile sources keep deliberate gadget bytes out of compiler-created
+	 * instruction immediates; the runtime copies are the admission subjects.
+	 */
+	static const volatile unsigned char mov[] = { 0xb8, 0x0f, 0x01, 0xef, 0x12, 0xc3 };
+	static const volatile unsigned char mov_ext[] = { 0x41, 0xb8, 0x0f, 0x01, 0xef, 0x12, 0x4c, 0x89, 0xc0, 0xc3 };
+	static const volatile unsigned char cmp[] = { 0x48, 0x3b, 0x3d, 0x0f, 0x01, 0xef, 0, 0x9c, 0x58, 0xc3 };
+	static const volatile unsigned char wrpkru[] = { 0x31, 0xc0, 0x31, 0xc9, 0x31, 0xd2, 0x0f, 0x01, 0xef, 0xc3 };
+	static const volatile unsigned char wrgsbase[] = { 0x31, 0xc0, 0xf3, 0x48, 0x0f, 0xae, 0xd8, 0xc3 };
+	/* Load the current flat data selector, not a null selector whose hidden
+	 * base handling differs between implementations: mov SS,AX; mov AX,GS.
+	 */
+	static const volatile unsigned char gs_reset[] = { 0x8c, 0xd0, 0x8e, 0xe8, 0x0f, 0x0b, 0xc3 };
+	static const volatile unsigned char gs_syscall[] = { 0x8c, 0xd0, 0x8e, 0xe8, 0xb8, SYS_GETPID, 0, 0, 0, 0x0f, 0x05, 0xc3 };
+	static const volatile unsigned char result42[] = { 0xb8, 42, 0, 0, 0, 0xc3 };
+	static const volatile unsigned char result7[] = { 0xb8, 7, 0, 0, 0, 0xc3 };
+	static const volatile unsigned char getpid[] = { 0xb8, SYS_GETPID, 0, 0, 0, 0x0f, 0x05, 0xc3 };
+	static volatile word expected_mov = 0x12ef010fUL;
+	static unsigned char empty_xstate[576] __attribute__((aligned(64)));
+	static const char message[] = "[gflux-init] MPK regressions passed: app_pkru=1 kernel_key=1 shared_ro=1 wrpkru=1 wrgsbase=1 residual_mov=1 residual_cmp=1 cross_page=1 gs_repair=1 xrstor=1 xol=1 file_refault=1\n";
+	static const char memfd_name[] = "gflux-exec-refault";
+	unsigned int a = 7, b, c = 0, d;
+	volatile unsigned char *code;
+	word (*jit)(word);
+	word data_address, data_page, i, initial_gs;
+	long fd;
+	void *file_code;
+
+	__asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+	if (!(c & (1U << 4)) || read_pkru() != TEST_APP_PKRU)
+		return;
+	mpk_stage = "[gflux-init] MPK stage: domain permissions\n";
+	if (gflux_init_entry_pkru != TEST_APP_PKRU)
+		fail();
+	expect_fault(read_kernel_key, SIGSEGV);
+	expect_fault(write_shared_key, SIGSEGV);
+	code = (void *)syscall6(SYS_MMAP, 0, 2 * PAGE_SIZE, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS, -1UL, 0);
+	if ((word)code >= -4095UL)
+		fail();
+	jit = (void *)code;
+	mpk_stage = "[gflux-init] MPK stage: MOV residual\n";
+	publish_code(code, mov, sizeof(mov), PROT_READ | PROT_EXEC);
+	if (jit(0) != expected_mov)
+		fail();
+	publish_code(code, mov_ext, sizeof(mov_ext), PROT_READ | PROT_EXEC);
+	if (jit(0) != expected_mov)
+		fail();
+	mpk_stage = "[gflux-init] MPK stage: CMP residual\n";
+	data_address = (word)code + 7 + 0x00ef010fUL;
+	data_page = data_address & -PAGE_SIZE;
+	if ((word)syscall6(SYS_MMAP, data_page, PAGE_SIZE, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1UL, 0) != data_page)
+		fail();
+	*(volatile word *)data_address = 42;
+	publish_code(code, cmp, sizeof(cmp), PROT_READ | PROT_EXEC);
+	if ((jit(42) & 0x8c1) != 0x40 || (jit(41) & 0x8c1) != 0x81)
+		fail();
+	if (sc2(SYS_MUNMAP, data_page, PAGE_SIZE))
+		fail();
+	mpk_stage = "[gflux-init] MPK stage: forbidden instructions\n";
+	publish_code(code, wrpkru, sizeof(wrpkru), PROT_READ | PROT_EXEC);
+	expect_fault(jit, SIGILL);
+	publish_code(code, wrgsbase, sizeof(wrgsbase), PROT_READ | PROT_EXEC);
+	expect_fault(jit, SIGILL);
+	mpk_stage = "[gflux-init] MPK stage: GS exception repair\n";
+	__asm__ volatile("rdgsbase %0" : "=r"(initial_gs));
+	publish_code(code, gs_reset, sizeof(gs_reset), PROT_READ | PROT_EXEC);
+	expect_fault(jit, SIGILL);
+	if (initial_gs) {
+		mpk_stage = "[gflux-init] MPK stage: GS syscall guard\n";
+		publish_code(code, gs_syscall, sizeof(gs_syscall), PROT_READ | PROT_EXEC);
+		expect_fault(jit, SIGILL);
+	}
+	mpk_stage = "[gflux-init] MPK stage: XRSTOR\n";
+	__asm__ volatile("xrstor (%0)" : : "r"(empty_xstate), "a"(1U << 9), "d"(0) : "memory");
+	if (read_pkru() != TEST_APP_PKRU)
+		fail();
+	mpk_stage = "[gflux-init] MPK stage: XOL\n";
+	publish_code(code, result42, sizeof(result42), PROT_READ | PROT_WRITE | PROT_EXEC);
+	for (i = 0; i < 16; i++)
+		if (jit(0) != 42)
+			fail();
+	publish_code(code, getpid, sizeof(getpid), PROT_READ | PROT_WRITE | PROT_EXEC);
+	if (jit(0) != (word)sc0(SYS_GETPID))
+		fail();
+	mpk_stage = "[gflux-init] MPK stage: executable page boundary\n";
+	if (sc3(SYS_MPROTECT, code, 2 * PAGE_SIZE, PROT_READ | PROT_WRITE))
+		fail();
+	for (i = 0; i < 2 * PAGE_SIZE; i++)
+		code[i] = 0x90;
+	code[PAGE_SIZE - 5] = 0xb8;
+	code[PAGE_SIZE - 4] = 1;
+	code[PAGE_SIZE - 3] = 2;
+	code[PAGE_SIZE - 2] = 0x0f;
+	code[PAGE_SIZE - 1] = 0x01;
+	code[PAGE_SIZE] = 0xef;
+	code[PAGE_SIZE + 1] = 0xc3;
+	mpk_stage = "[gflux-init] MPK stage: boundary first page\n";
+	if (sc3(SYS_MPROTECT, code, PAGE_SIZE, PROT_READ | PROT_EXEC))
+		fail();
+	mpk_stage = "[gflux-init] MPK stage: boundary second page\n";
+	if (sc3(SYS_MPROTECT, code + PAGE_SIZE, PAGE_SIZE, PROT_READ | PROT_EXEC) != -ENOEXEC)
+		fail();
+	mpk_stage = "[gflux-init] MPK stage: boundary NX probe\n";
+	expect_fault((void *)(code + PAGE_SIZE - 2), SIGSEGV);
+	if (sc2(SYS_MUNMAP, code, 2 * PAGE_SIZE) || read_pkru() != TEST_APP_PKRU)
+		fail();
+	mpk_stage = "[gflux-init] MPK stage: file refault\n";
+	fd = sc2(SYS_MEMFD_CREATE, memfd_name, MFD_EXEC);
+	if (fd < 0 || sc2(SYS_FTRUNCATE, fd, PAGE_SIZE) ||
+	    syscall6(SYS_PWRITE64, fd, (word)result42, sizeof(result42), 0, 0, 0) != sizeof(result42))
+		fail();
+	file_code = (void *)syscall6(SYS_MMAP, 0, PAGE_SIZE, PROT_READ | PROT_EXEC,
+		MAP_PRIVATE, fd, 0);
+	if ((word)file_code >= -4095UL)
+		fail();
+	jit = file_code;
+	if (jit(0) != 42 || sc2(SYS_FTRUNCATE, fd, 0) || sc2(SYS_FTRUNCATE, fd, PAGE_SIZE) ||
+	    syscall6(SYS_PWRITE64, fd, (word)result7, sizeof(result7), 0, 0, 0) != sizeof(result7) ||
+	    jit(0) != 7)
+		fail();
+	/* Replace the backing after admission, with no executable-mmap/mprotect
+	 * call. A refault must not turn these fresh bytes directly executable.
+	 */
+	if (sc2(SYS_FTRUNCATE, fd, 0) || sc2(SYS_FTRUNCATE, fd, PAGE_SIZE) ||
+	    syscall6(SYS_PWRITE64, fd, (word)wrpkru, sizeof(wrpkru), 0, 0, 0) != sizeof(wrpkru))
+		fail();
+	expect_fault(jit, SIGILL);
+	if (sc2(SYS_MUNMAP, file_code, PAGE_SIZE) || sc2(SYS_CLOSE, fd, 0))
+		fail();
+	sc3(SYS_WRITE, 1, message, sizeof(message) - 1);
+	mpk_stage = 0;
 }
 
 void gflux_init_tests(void)
@@ -88,7 +308,7 @@ void gflux_init_tests(void)
 	long (*jit)(void);
 	word old_brk, heap_page;
 
-	if (pid != 1 || gflux_init_redzone_probe() != pid)
+	if (pid != 1 || gflux_init_redzone_probe() != pid || gflux_init_df_probe())
 		fail();
 	data = (void *)syscall6(SYS_MMAP, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANONYMOUS, -1UL, 0);
@@ -179,6 +399,7 @@ void gflux_init_tests(void)
 	if (sc3(SYS_MPROTECT, code, PAGE_SIZE, PROT_READ | PROT_EXEC) || jit() != 42 ||
 	    (word)sc2(SYS_BRK, old_brk, 0) != old_brk)
 		fail();
+	mpk_tests();
 	if (sc3(SYS_WRITE, 1, message, sizeof(message) - 1) != sizeof(message) - 1)
 		fail();
 }

@@ -190,6 +190,8 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	ctx->aspace_handle = 0;
 	ctx->rewrite_state = NULL;
 	ctx->rewrite_owner = NULL;
+	ctx->exec_fork_source = NULL;
+	ctx->exec_publish = false;
 	ctx->uaccess_srcu = NULL;
 	ret = gflux_uaccess_init(mm);
 	if (ret)

@@ -7,12 +7,14 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
+#include <linux/workqueue.h>
 #include <asm/insn.h>
 #include <asm/processor.h>
 #include <asm/ptrace.h>
 #include <asm/signal.h>
 #include <asm/xol.h>
 #include <asm/ioport.h>
+#include <asm/rewrite.h>
 #include <asm/x86/processor-flags.h>
 #include <asm/exception.h>
 
@@ -23,6 +25,8 @@ struct gflux_xol_state {
 	struct arch_uprobe_task autask;
 	unsigned long vaddr;
 	unsigned long xol_vaddr;
+	struct page *slot_page;
+	struct work_struct free_work;
 	struct arch_uprobe auprobe;
 	bool pending;
 	bool syscall;
@@ -69,8 +73,8 @@ static bool gflux_xol_vma(struct mm_struct *mm, unsigned long address)
 {
 	struct vm_area_struct *vma = find_vma(mm, address);
 
-	return vma && address >= vma->vm_start &&
-	       gflux_xol_required(vma->vm_flags);
+	return vma && address >= vma->vm_start && (vma->vm_flags & VM_EXEC) &&
+	       (gflux_xol_required(vma->vm_flags) || gflux_user_pte_xol(mm, address));
 }
 
 static void gflux_xol_memory_fault(struct gflux_exception *exception, siginfo_t *si,
@@ -97,6 +101,34 @@ static bool gflux_xol_instruction_allowed(const struct insn *insn)
 			return false;
 	}
 	return true;
+}
+
+/* Publish only a fully checked instruction. The old executable alias must
+ * be revoked (including its TLB entries) before modifying the NX direct-map
+ * backing. Never map a W+X kernel page or expose a partially copied gadget.
+ */
+static int gflux_xol_publish(struct gflux_xol_state *state, unsigned int length)
+{
+	u8 bytes[MAX_UINSN_BYTES];
+	void *slot;
+
+	if (!length || length > MAX_INSN_SIZE)
+		return -EINVAL;
+	memset(bytes, 0xcc, sizeof(bytes));
+	memcpy(bytes, state->auprobe.ixol, length);
+	if (!gflux_exec_bytes_safe(bytes, sizeof(bytes)))
+		return -ENOEXEC;
+	if (state->xol_vaddr) {
+		vunmap((void *)state->xol_vaddr);
+		state->xol_vaddr = 0;
+	}
+	memcpy(page_address(state->slot_page), bytes, sizeof(bytes));
+	slot = vmap(&state->slot_page, 1, VM_MAP,
+		    __pgprot(pgprot_val(PAGE_KERNEL_EXEC) & ~_PAGE_RW));
+	if (!slot)
+		return -ENOMEM;
+	state->xol_vaddr = (unsigned long)slot;
+	return 0;
 }
 
 /* Work on the task-owned register image supplied by direct exception entry.
@@ -214,7 +246,9 @@ bool gflux_xol_exception(int *sig, siginfo_t *si, struct pt_regs *interrupted,
 		*interrupted = regs;
 		return true;
 	}
-	memcpy((void *)state->xol_vaddr, state->auprobe.ixol, MAX_UINSN_BYTES);
+	ret = gflux_xol_publish(state, insn.length);
+	if (ret)
+		goto illegal;
 	if (state->auprobe.ops->pre_xol) {
 		ret = state->auprobe.ops->pre_xol(&state->auprobe, &regs);
 		if (ret)
@@ -251,20 +285,15 @@ void gflux_xol_finish_fault(struct pt_regs *regs,
 	if (!required)
 		return;
 	if (!state) {
-		void *slot;
-
 		state = kzalloc(sizeof(*state), GFP_KERNEL);
 		if (!state)
 			goto nomem;
-		slot = __vmalloc_node_range(PAGE_SIZE, PAGE_SIZE, VMALLOC_START,
-					    VMALLOC_END, GFP_KERNEL | __GFP_ZERO,
-					    PAGE_KERNEL_EXEC, 0, NUMA_NO_NODE,
-					    __builtin_return_address(0));
-		if (!slot) {
+		state->slot_page = alloc_page(GFP_KERNEL);
+		if (!state->slot_page) {
 			kfree(state);
 			goto nomem;
 		}
-		state->xol_vaddr = (unsigned long)slot;
+		memset(page_address(state->slot_page), 0xcc, PAGE_SIZE);
 		current->thread.xol = state;
 	}
 	if (state->syscall && state->vaddr == regs->ip) {
@@ -289,6 +318,16 @@ void gflux_xol_interrupt(struct pt_regs *regs)
 		force_sig_fault(SIGTRAP, TRAP_TRACE, (void __user *)regs->ip);
 }
 
+static void gflux_xol_free_work(struct work_struct *work)
+{
+	struct gflux_xol_state *state = container_of(work, struct gflux_xol_state, free_work);
+
+	if (state->xol_vaddr)
+		vunmap((void *)state->xol_vaddr);
+	__free_page(state->slot_page);
+	kfree(state);
+}
+
 void gflux_xol_release(struct task_struct *task)
 {
 	struct gflux_xol_state *state = task->thread.xol;
@@ -296,6 +335,9 @@ void gflux_xol_release(struct task_struct *task)
 	task->thread.xol = NULL;
 	if (!state)
 		return;
-	vfree((void *)state->xol_vaddr);
-	kfree(state);
+	/* release_thread can run from an RCU softirq. Revoking the executable
+	 * alias and waiting for its TLB invalidation must run in task context.
+	 */
+	INIT_WORK(&state->free_work, gflux_xol_free_work);
+	schedule_work(&state->free_work);
 }

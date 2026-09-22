@@ -13,6 +13,9 @@
 #include <asm/xol.h>
 #include <asm/platform.h>
 #include <asm/aspace.h>
+#include <asm/rewrite.h>
+#include <asm/runtime.h>
+#include <asm/vdso.h>
 
 pgd_t swapper_pg_dir[PTRS_PER_PGD];
 
@@ -56,6 +59,46 @@ pgd_t *pgd_alloc(struct mm_struct *mm)
  * project init_mm into each host execution mm; the direct map is host-backed.
  */
 static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr);
+
+static bool admitted_exec_copy(pte_t old, pte_t next)
+{
+	return pte_present(old) && pte_exec(old) &&
+		!(pte_val(old) & (_PAGE_XOL | _PAGE_RW)) && pte_pfn(old) == pte_pfn(next);
+}
+
+pte_t gflux_filter_exec_pte(struct mm_struct *mm, unsigned long addr,
+			   pte_t old, pte_t pte)
+{
+	struct mm_struct *source;
+	pte_t *parent;
+
+	if (!mm || mm == &init_mm || !gflux_user_alias_addr_valid(addr) ||
+	    (pte_val(pte) & _PAGE_XOL))
+		return pte;
+	if (pte_write(pte))
+		goto xol;
+	if (mm == current->mm && READ_ONCE(mm->context.exec_publish) &&
+	    gflux_rewrite_owned_range(addr, addr + PAGE_SIZE))
+		return pte;
+	if (gflux_runtime_exec_page(pte_page(pte)) || gflux_vdso_exec_page(pte_page(pte)) ||
+	    admitted_exec_copy(old, pte))
+		return pte;
+	/* fork may copy admission only for the same VA/PFN while its source
+	 * rewrite mutex and page-table lock protect the inherited instruction.
+	 */
+	source = READ_ONCE(mm->context.exec_fork_source);
+	if (source) {
+		parent = gflux_walk_user_pte(source, addr);
+		if (parent && admitted_exec_copy(READ_ONCE(*parent), pte))
+			return pte;
+	}
+xol:
+	/* A new physical page is not certified by its VMA's VM_EXEC bit. This
+	 * covers file truncation/refault, userfaultfd fills and page replacement.
+	 * Keep it NX and execute checked instruction snapshots through XOL.
+	 */
+	return __pte(pte_val(pte) | _PAGE_XOL);
+}
 
 /*
  * TASK_SIZE includes gFlux's kernel direct map and vmalloc window.  Neither is
@@ -267,6 +310,17 @@ bool gflux_user_pte_present(struct mm_struct *mm, unsigned long addr)
 		return false;
 	ptep = gflux_walk_user_pte(mm, addr & PAGE_MASK);
 	return ptep && pte_present(*ptep);
+}
+
+bool gflux_user_pte_xol(struct mm_struct *mm, unsigned long addr)
+{
+	pte_t *ptep = gflux_walk_user_pte(mm, addr);
+	pte_t pte;
+
+	if (!ptep)
+		return false;
+	pte = READ_ONCE(*ptep);
+	return pte_present(pte) && (pte_val(pte) & _PAGE_XOL);
 }
 
 bool gflux_user_pte_uffd_wp(struct mm_struct *mm, unsigned long addr)

@@ -20,6 +20,9 @@ static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
 static int ready, release_worker;
 static volatile sig_atomic_t signal_seen;
+volatile unsigned int gflux_libc_entry_pkru;
+static int mpk_enabled;
+#define TEST_APP_PKRU 0xffffffe3U
 #define THREAD_ROUNDS 16
 #define EXEC_ROUNDS 16
 #define PAGE_BYTES 4096
@@ -40,8 +43,25 @@ static void fail(const char *what)
 }
 #define CHECK(condition, message) do { if (!(condition)) fail(message); } while (0)
 
+static unsigned int current_pkru(void)
+{
+	unsigned int a = 7, b, c = 0, d;
+
+	__asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+	if (!(c & (1U << 4)))
+		return 0;
+	__asm__ volatile("rdpkru" : "=a"(a), "=d"(d) : "c"(0));
+	return a;
+}
+
+static void check_mpk_domain(void)
+{
+	CHECK(!mpk_enabled || current_pkru() == TEST_APP_PKRU, "application MPK domain");
+}
+
 static void handler(int signal)
 {
+	check_mpk_domain();
 	if (signal == SIGUSR1)
 		signal_seen++;
 }
@@ -78,6 +98,7 @@ static void *worker(void *argument)
 {
 	unsigned char *buffer;
 
+	check_mpk_domain();
 	CHECK(tls_value == 7, "new thread TLS initializer");
 	tls_value = 42;
 	buffer = malloc(8192);
@@ -92,6 +113,7 @@ static void *worker(void *argument)
 		CHECK(!pthread_cond_wait(&condition, &mutex), "worker cond wait");
 	CHECK(tls_value == 42, "thread TLS across futex wait");
 	CHECK(!pthread_mutex_unlock(&mutex), "worker mutex unlock");
+	check_mpk_domain();
 	return argument;
 }
 
@@ -108,6 +130,10 @@ int main(int argc, char **argv)
 	pid_t child;
 	int fd, status, round;
 
+	mpk_enabled = current_pkru() == TEST_APP_PKRU;
+	CHECK(!mpk_enabled || gflux_libc_entry_pkru == TEST_APP_PKRU, "initial ELF MPK domain");
+	if (getenv("GFLUX_EXPECT_MPK_DOMAIN") && !strcmp(getenv("GFLUX_EXPECT_MPK_DOMAIN"), "1"))
+		CHECK(mpk_enabled, "exec lost MPK domain");
 	setbuf(stdout, NULL);
 	setbuf(stderr, NULL);
 	CHECK(argc >= 1 && argv[0] != NULL && tls_value == 7, "libc startup stack/TLS");
@@ -158,8 +184,10 @@ int main(int argc, char **argv)
 		CHECK(child >= 0, "libc fork");
 		if (!child) {
 			char *args[] = { "/init", "--exec-child", NULL };
-			char *environment[] = { "GFLUX_LIBC_TEST=1", NULL };
+			char *environment[] = { "GFLUX_LIBC_TEST=1", mpk_enabled ?
+				"GFLUX_EXPECT_MPK_DOMAIN=1" : "GFLUX_EXPECT_MPK_DOMAIN=0", NULL };
 
+			check_mpk_domain();
 			execve(args[0], args, environment);
 			fail("libc execve");
 		}
@@ -167,6 +195,9 @@ int main(int argc, char **argv)
 		      "exec child wait");
 	}
 	CHECK(printf("[gflux-libc] formatted %s=%d\n", "stdio", 7) > 0, "formatted stdio");
+	check_mpk_domain();
+	if (mpk_enabled)
+		puts("[gflux-libc] MPK domain passed: startup=1 threads=1 signal=1 fork_exec=1");
 	puts("[gflux-libc] regressions passed: startup_tls=1 pthread_futex=1 signal=1 clock=1 ramfs=1 fork_exec=1 thread_rounds=16 exec_rounds=16");
 	for (;;)
 		pause();

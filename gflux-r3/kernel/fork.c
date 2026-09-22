@@ -658,6 +658,7 @@ static __latent_entropy int dup_mmap(struct mm_struct *mm,
 	 * Take the transaction lock before mmap_lock: rewrites can fault/sleep.
 	 */
 	mutex_lock(&oldmm->context.host_rewrite_mutex);
+	WRITE_ONCE(mm->context.exec_fork_source, oldmm);
 #endif
 	uprobe_start_dup_mmap();
 	if (mmap_write_lock_killable(oldmm)) {
@@ -783,6 +784,7 @@ out:
 fail_uprobe_end:
 	uprobe_end_dup_mmap();
 #ifdef CONFIG_GFLUX
+	WRITE_ONCE(mm->context.exec_fork_source, NULL);
 	mutex_unlock(&oldmm->context.host_rewrite_mutex);
 #endif
 	return retval;

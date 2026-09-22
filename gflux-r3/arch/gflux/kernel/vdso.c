@@ -14,6 +14,14 @@ struct vdso_data *gflux_vdso_data __read_mostly;
 static void *vdso_code;
 static unsigned long vdso_size;
 
+bool gflux_vdso_exec_page(const struct page *page)
+{
+	unsigned long address = (unsigned long)page_address(page);
+
+	return vdso_code && address >= (unsigned long)vdso_code &&
+		address - (unsigned long)vdso_code < vdso_size;
+}
+
 static int vdso_mremap(const struct vm_special_mapping *sm,
 		      struct vm_area_struct *vma)
 {

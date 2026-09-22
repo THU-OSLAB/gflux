@@ -15,6 +15,25 @@
 
 #ifdef CONFIG_GFLUX_MPK
 
+/* Each admitted WRPKRU is followed immediately by its value check. The R3
+ * image audit rejects every WRPKRU byte sequence outside this explicit list.
+ */
+.pushsection .rodata.gflux_mpk_gates, "a"
+.balign 8
+.globl __gflux_mpk_gates
+__gflux_mpk_gates:
+.popsection
+
+.macro GFLUX_WRPKRU_CHECK value
+.Lmpk_gate\@:
+	.byte 0x0f, 0x01, 0xef /* wrpkru */
+	cmpl $\value, %eax
+	jne .Lgflux_mpk_bad_pkru
+.pushsection .rodata.gflux_mpk_gates, "a"
+	.quad .Lmpk_gate\@, \value
+.popsection
+.endm
+
 .macro GFLUX_MPK_ENTER_SYSCALL
 	/*
 	 * A rewritten syscall reaches this entry through call *%rax.  Do not
@@ -30,13 +49,19 @@
 	shrq $32, %rcx
 	shlq $32, %rcx
 	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $GFLUX_MPK_KERNEL_PKRU, %eax
-	jne .Lgflux_mpk_bad_pkru
+	GFLUX_WRPKRU_CHECK GFLUX_MPK_KERNEL_PKRU
 	shrq $32, %rax
 	movq %rcx, %rdx
 	orq %rax, %rdx
 	movq %r11, %rax
+#ifdef CONFIG_SMP
+	/* WRGSBASE is excluded from application code. A segment-selector load
+	 * can still clear GS; fail closed before touching per-CPU state.
+	 */
+	rdgsbase %rcx
+	testq %rcx, %rcx
+	jz .Lgflux_mpk_bad_pkru
+#endif
 .endm
 
 .macro GFLUX_MPK_ENTER_SYSCALL_FAST
@@ -45,9 +70,12 @@
 	xorl %eax, %eax
 	xorl %ecx, %ecx
 	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $GFLUX_MPK_KERNEL_PKRU, %eax
-	jne .Lgflux_mpk_bad_pkru
+	GFLUX_WRPKRU_CHECK GFLUX_MPK_KERNEL_PKRU
+#ifdef CONFIG_SMP
+	rdgsbase %rax
+	testq %rax, %rax
+	jz .Lgflux_mpk_bad_pkru
+#endif
 	movq %r10, %rcx
 	movq %r11, %rdx
 .endm
@@ -61,9 +89,7 @@
 	movl $GFLUX_MPK_APP_PKRU, %eax
 	xorl %ecx, %ecx
 	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $GFLUX_MPK_APP_PKRU, %eax
-	jne .Lgflux_mpk_bad_pkru
+	GFLUX_WRPKRU_CHECK GFLUX_MPK_APP_PKRU
 	popq %rdx
 	popq %rcx
 	popq %rax
@@ -74,9 +100,7 @@
 	movl $GFLUX_MPK_APP_PKRU, %eax
 	xorl %ecx, %ecx
 	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $GFLUX_MPK_APP_PKRU, %eax
-	jne .Lgflux_mpk_bad_pkru
+	GFLUX_WRPKRU_CHECK GFLUX_MPK_APP_PKRU
 	movq %r10, %rax
 .endm
 
@@ -94,9 +118,7 @@
 	shrq $32, %rcx
 	shlq $32, %rcx
 	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $GFLUX_MPK_APP_PKRU, %eax
-	jne .Lgflux_mpk_bad_pkru
+	GFLUX_WRPKRU_CHECK GFLUX_MPK_APP_PKRU
 	shrq $32, %rax
 	movq %rcx, %rdx
 	orq %rax, %rdx
@@ -105,6 +127,8 @@
 
 
 .pushsection .text, "ax"
+.globl __gflux_mpk_bad_pkru
+__gflux_mpk_bad_pkru:
 .Lgflux_mpk_bad_pkru:
 	ud2
 .popsection
@@ -169,6 +193,16 @@
 	popq %rax
 .endm
 
+
+/* Restore DF only after C has finished. Other flags remain syscall-clobbered;
+ * POPFQ here would incorrectly enable single-stepping in the return code.
+ */
+.macro GFLUX_RESTORE_USER_DF offset
+	testq $X86_EFLAGS_DF, \offset(%rsp)
+	jz .Ldf_restored\@
+	std
+.Ldf_restored\@:
+.endm
 
 /* No return, just halt the CPU. */
 .macro NORET
@@ -241,6 +275,7 @@ SYM_CODE_END(syscall_ret_to_env)
 .macro SYSCALL_PUSH_REGS
 	pushq %rsp
 	pushfq /* save rflags */
+	cld
 	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
 	PUSH_ALL
 .endm
@@ -329,6 +364,7 @@ SYM_FUNC_START(gflux_syscall)
 
 	/* user rsp already saved */
 	pushfq /* save rflags */
+	cld
 	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
 	PUSH_ALL
 
@@ -355,6 +391,7 @@ SYM_FUNC_START(gflux_syscall_sigreturn_nostack)
 	movq %r11, %rsp
 
 	pushfq
+	cld
 	subq $0x18, %rsp
 	PUSH_ALL
 
@@ -420,6 +457,7 @@ SYM_FUNC_START(gflux_syscall_fast)
 
 	/* user rsp already saved */
 	pushfq /* save rflags */
+	cld
 	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
 	PUSH_ALL
 
@@ -436,6 +474,7 @@ SYM_FUNC_START(gflux_syscall_fast)
 
 	/* restore user rsp */
 	addq $0x10, %rsp
+	GFLUX_RESTORE_USER_DF REG_flags
 	movq REG_rsp(%rsp), %rsp
 
 	/*
@@ -479,6 +518,7 @@ SYM_FUNC_START(gflux_syscall_rewrite_fast)
 	/* switch to the kernel stack and build pt_regs */
 	movq %r11, %rsp
 	pushfq
+	cld
 	subq $0x18, %rsp
 	PUSH_ALL
 
@@ -500,6 +540,7 @@ SYM_FUNC_START(gflux_syscall_rewrite_fast)
 	addq $0x10, %rsp
 	movq %rax, REG_rax(%rsp)
 	POP_ALL
+	GFLUX_RESTORE_USER_DF (REG_flags-REG_orig_ax)
 	addq $0x20, %rsp /* skip orig_ax, uirrv, ip and flags */
 	movq (%rsp), %rsp
 	subq $0x8, %rsp
@@ -682,3 +723,10 @@ SYM_CODE_START(gflux_entry)
 SYM_CODE_END(gflux_entry)
 
 .popsection
+
+#ifdef CONFIG_GFLUX_MPK
+.pushsection .rodata.gflux_mpk_gates, "a"
+.globl __gflux_mpk_gates_end
+__gflux_mpk_gates_end:
+.popsection
+#endif

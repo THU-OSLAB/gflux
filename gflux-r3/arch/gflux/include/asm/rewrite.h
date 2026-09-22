@@ -4,6 +4,10 @@
 #include <linux/types.h>
 
 struct mm_struct;
+struct pt_regs;
+int gflux_rewrite_init(void);
+bool gflux_rewrite_exception(struct pt_regs *regs);
+bool gflux_exec_bytes_safe(const u8 *code, size_t length);
 int gflux_rewrite_exec(void *address, unsigned long length);
 int gflux_invalidate_exec(void *address, unsigned long length, bool restore);
 int gflux_rewrite_clone(struct mm_struct *oldmm, struct mm_struct *mm);

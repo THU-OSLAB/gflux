@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ ${GFLUX_EXPECT_R3_MPK:-0} == 1 && ${GFLUX_EXPECT_R3_LIBC:-0} != 1 ]]; then
+    GFLUX_EXPECT_R3_REGRESSION=1
+fi
+
 if [[ ${GFLUX_EXPECT_R3_REGRESSION:-0} == 1 || ${GFLUX_EXPECT_R3_LIBC:-0} == 1 ]]; then
     GFLUX_EXPECT_R3_APP=1
     GFLUX_EXPECT_R3_FAULT=1
@@ -103,9 +107,18 @@ if [[ ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
     fi
 fi
 if [[ ${GFLUX_EXPECT_R3_REGRESSION:-0} == 1 ]]; then
+    grep -Fq '[gflux-init] DF copy probe' "$log_file"
     grep -Fq '[gflux-init] regressions passed: user_fault=1 redzone=1 fs_signal_simd=1 jit_restore=1 fork_cow=1 brk_discard=1 rejection_nx=1' "$log_file"
     grep -Fq 'gflux rewrite analysis passed:' "$log_file"
     echo 'Linux application fault/signal/JIT/fork regressions passed'
+fi
+if [[ ${GFLUX_EXPECT_R3_MPK:-0} == 1 ]]; then
+    grep -Fq 'gflux MPK image admission passed: gates=' "$log_file"
+    if [[ ${GFLUX_EXPECT_R3_LIBC:-0} == 1 ]]; then
+        grep -Fq '[gflux-libc] MPK domain passed: startup=1 threads=1 signal=1 fork_exec=1' "$log_file"
+    else
+        grep -Fq '[gflux-init] MPK regressions passed: app_pkru=1 kernel_key=1 shared_ro=1 wrpkru=1 wrgsbase=1 residual_mov=1 residual_cmp=1 cross_page=1 gs_repair=1 xrstor=1 xol=1 file_refault=1' "$log_file"
+    fi
 fi
 if [[ ${GFLUX_EXPECT_R3_LIBC:-0} == 1 ]]; then
     grep -Fq 'gflux VMA admission test passed: fixed=1 boundaries=1 hints=1 brk_aslr=256 stack_guard=1' "$log_file"

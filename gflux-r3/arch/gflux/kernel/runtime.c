@@ -7,6 +7,11 @@
 #include <uapi/asm/gflux_ops.h>
 
 static struct page *zero_pages[2], *header_pages[2];
+
+bool gflux_runtime_exec_page(const struct page *page)
+{
+	return page == zero_pages[0];
+}
 static const struct vm_special_mapping zero_mapping = {
 	.name = "[gflux-syscall]", .pages = zero_pages,
 };
@@ -30,6 +35,8 @@ static int __init runtime_init(void)
 	struct gflux_rodata *header;
 	u8 *zero;
 
+	if (gflux_rewrite_init())
+		panic("gflux MPK image admission failed");
 	BUILD_BUG_ON(sizeof(*header) != PAGE_SIZE);
 	BUILD_BUG_ON(GFLUX_RODATA_ADDR != 0x100000);
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, syscall_rewrite) != 0x10);
@@ -45,6 +52,8 @@ static int __init runtime_init(void)
 	memset(zero, 0x90, PAGE_SIZE);
 	memcpy(zero + GFLUX_REWRITE_SYSCALL_SLOTS, syscall_entry, sizeof(syscall_entry));
 	memcpy(zero + GFLUX_REWRITE_SIGRETURN_NOSTACK, sigreturn_entry, sizeof(sigreturn_entry));
+	if (IS_ENABLED(CONFIG_GFLUX_MPK) && !gflux_exec_bytes_safe(zero, PAGE_SIZE))
+		panic("gflux rejects unsafe syscall trampoline bytes");
 	header = page_address(header_pages[0]);
 	header->syscall_fast = gflux_syscall_fast;
 	header->syscall = gflux_syscall;

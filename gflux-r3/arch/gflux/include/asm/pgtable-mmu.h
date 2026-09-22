@@ -490,6 +490,9 @@ static inline pte_t __pte_next_pfn(pte_t pte)
 	return __pte(pte_val(pte) + (1UL << PFN_PTE_SHIFT));
 }
 
+pte_t gflux_filter_exec_pte(struct mm_struct *mm, unsigned long addr,
+			   pte_t old, pte_t pte);
+
 static inline void __set_ptes(struct mm_struct *mm, unsigned long addr,
 		pte_t *ptep, pte_t pte, unsigned int nr)
 {
@@ -498,9 +501,14 @@ static inline void __set_ptes(struct mm_struct *mm, unsigned long addr,
 	pte_t first_pte = pte;
 
 	for (;;) {
-		__set_pte(ptep, pte);
+		pte_t installed = pte;
+
+		if (IS_ENABLED(CONFIG_GFLUX_MPK) && pte_present(pte) && pte_exec(pte))
+			installed = gflux_filter_exec_pte(mm, addr, READ_ONCE(*ptep), pte);
+		__set_pte(ptep, installed);
 		if (--nr == 0)
 			break;
+		addr += PAGE_SIZE;
 		ptep++;
 		pte = __pte_next_pfn(pte);
 	}

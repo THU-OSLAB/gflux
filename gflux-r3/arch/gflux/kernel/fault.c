@@ -18,6 +18,7 @@
 #include <asm/xol.h>
 #include <asm/x86/fpu.h>
 #include <asm/aspace.h>
+#include <asm/rewrite.h>
 
 static void gflux_record_exception(const struct gflux_exception *exception)
 {
@@ -242,6 +243,8 @@ void gflux_handle_exception(struct pt_regs *regs,
 		local_irq_enable();
 #ifdef CONFIG_GFLUX_MPK
 	if (user_mode(regs) && current->mm && !faulthandler_disabled()) {
+		if (exception.vector == GFLUX_TRAP_UD && gflux_rewrite_exception(regs))
+			return;
 		if (exception.vector == GFLUX_TRAP_GP &&
 		    gflux_io_exception(&signal, &info, regs, &exception))
 			return;

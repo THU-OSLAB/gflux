@@ -363,6 +363,8 @@ struct PerCpuState {
     linux_entry: AtomicU64,
     linux_info: AtomicU64,
     linux_active: AtomicU64,
+    // Registered by trusted R3, never inferred from interrupted user GS.
+    linux_gs_base: AtomicU64,
     timer: DeadlineTimer,
     linux_timer_claims: AtomicU64,
     linux_exceptions: AtomicU64,
@@ -396,6 +398,7 @@ impl PerCpuState {
             linux_entry: AtomicU64::new(0),
             linux_info: AtomicU64::new(0),
             linux_active: AtomicU64::new(0),
+            linux_gs_base: AtomicU64::new(0),
             timer: DeadlineTimer::new(),
             linux_timer_claims: AtomicU64::new(0),
             linux_exceptions: AtomicU64::new(0),
@@ -753,6 +756,7 @@ fn deliver_linux_exception(
     frame.cs = super::gdt::USER_CODE_SELECTOR;
     frame.ss = super::gdt::USER_DATA_SELECTOR;
     frame.rflags = guest_context::RFLAGS_FIXED | guest_context::RFLAGS_IF;
+    restore_linux_gs(local);
     if local.linux_exceptions.fetch_add(1, Ordering::Relaxed) == 0 {
         crate::println!(
             "[gflux-r0] Linux exception delegated: vector={} address={:#x} task_owned=true",
@@ -841,6 +845,7 @@ fn resume_context(local: &PerCpuState, frame: &mut InterruptFrame) -> Result<(),
     frame.cs = super::gdt::USER_CODE_SELECTOR;
     frame.ss = super::gdt::USER_DATA_SELECTOR;
     frame.rflags = context.hardware_flags();
+    restore_linux_gs(local);
     unsafe { asm!("wrfsbase {}", in(reg) context.fsbase, options(nostack, preserves_flags)) };
     if context.software_flags & guest_context::SOFT_IRQ_ENABLED != 0 {
         local.notify().enable();
@@ -1394,6 +1399,7 @@ pub fn handle_service(frame: *mut InterruptFrame) {
                 frame.rax = GATE_INVALID_ARGUMENT as u64;
             } else {
                 unsafe { super::msr::write(super::msr::IA32_KERNEL_GS_BASE, frame.rdi) };
+                local.linux_gs_base.store(frame.rdi, Ordering::Release);
                 frame.rax = 0;
             }
         }
@@ -1636,6 +1642,17 @@ pub fn handle_notify_send(frame: *mut InterruptFrame) {
     assert!(super::pkru::restore_domain(interrupted_pkru));
 }
 
+fn restore_linux_gs(local: &PerCpuState) {
+    // Entry has SWAPGS'd to R0. Repair the inactive CPL3 base before R3
+    // uses GS, including after an application's segment-selector write.
+    unsafe {
+        super::msr::write(
+            super::msr::IA32_KERNEL_GS_BASE,
+            local.linux_gs_base.load(Ordering::Acquire),
+        )
+    };
+}
+
 /// Called with guest interrupts masked and the kernel PKRU domain active.
 /// Returns true when the frame now enters a CPL3 notification handler.
 ///
@@ -1691,6 +1708,7 @@ fn dispatch_pending(
                 // clear until Linux has copied GPR/FP state to its task stack.
                 // Re-enabling can then admit nesting or schedule another task.
                 local.notify().complete(false);
+                restore_linux_gs(local);
                 address
             } else {
                 let address = handler_stack - size_of::<SyntheticUintrFrame>() as u64;
@@ -1699,6 +1717,10 @@ fn dispatch_pending(
             };
             frame.rip = notify_handler;
             frame.rsp = tail_address;
+            // The interrupted flags belong to the UINTR tail, not to the
+            // handler's execution. In particular TF must not single-step
+            // its first instruction, and C entry requires DF clear.
+            frame.rflags = guest_context::RFLAGS_FIXED | guest_context::RFLAGS_IF;
             return true;
         } else {
             local.ipi_count.fetch_add(1, Ordering::Release);

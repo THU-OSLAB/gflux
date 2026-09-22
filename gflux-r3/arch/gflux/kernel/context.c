@@ -125,6 +125,9 @@ void __noreturn gflux_notify_return(struct pt_regs *regs
 
 extern char __gflux_syscall_fast_end[], __gflux_syscall_rewrite_fast_end[];
 extern void gflux_syscall_rewrite_fast(void);
+#ifdef CONFIG_GFLUX_MPK
+extern const char __gflux_mpk_bad_pkru[];
+#endif
 
 static bool context_return_instruction(unsigned long ip)
 {
@@ -157,6 +160,14 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	context_to_regs(context, &regs);
 #ifdef CONFIG_GFLUX_MPK
 	from_user = !on_stack && !context_return_instruction(regs.ip) && pkru == GFLUX_MPK_APP_PKRU;
+	/* A rejected domain-gate entry is an application fault, even if the
+	 * attempt reached WRPKRU before failing its immediate value/GS check.
+	 * Never resume that application with the temporary kernel PKRU.
+	 */
+	if (regs.ip == (unsigned long)__gflux_mpk_bad_pkru) {
+		from_user = true;
+		pkru = GFLUX_MPK_APP_PKRU;
+	}
 #else
 	from_user = !on_stack && !context_return_instruction(regs.ip) &&
 		!(context->software_flags & GFLUX_CONTEXT_IN_KERNEL);

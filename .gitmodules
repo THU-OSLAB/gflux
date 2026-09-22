@@ -1,0 +1,3 @@
+[submodule "third-party/glibc"]
+	path = third-party/glibc
+	url = https://github.com/FastLKL/glibc.git
