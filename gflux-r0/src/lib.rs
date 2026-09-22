@@ -11,5 +11,6 @@ pub mod mailbox;
 pub mod mpk;
 pub mod notify;
 pub mod paging;
+pub mod pci;
 pub mod pcid;
 pub mod timer;

@@ -1309,6 +1309,14 @@ pub fn handle_service(frame: *mut InterruptFrame) {
         local.linux_paths[counter].fetch_add(1, Ordering::Relaxed);
     }
     match frame.rax {
+        gflux_r0::abi::SERVICE_PCI_READ | gflux_r0::abi::SERVICE_PCI_WRITE => {
+            frame.rax = super::pci::service(
+                frame.rax == gflux_r0::abi::SERVICE_PCI_WRITE,
+                frame.rdi,
+                frame.rsi,
+                frame.rdx,
+            ) as u64;
+        }
         SERVICE_CONSOLE_NOTIFY | SERVICE_CONSOLE_READ | SERVICE_CONSOLE_WRITE => {
             frame.rax = super::console::service(frame.rax, frame.rdi, frame.rsi, vcpu) as u64;
         }

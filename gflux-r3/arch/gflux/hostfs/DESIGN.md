@@ -1,6 +1,8 @@
 # gFlux hostfs：单实例目录共享与 OCI rootfs
 
 状态：按 2026-09-22 更新后的 goal 实施；本目录是 gFlux 专属 hostfs 设计和实现的位置。
+本文是当前单实例实施摘要；完整设计依据为工作区外层的
+`/home/oslab/flux-gr3/host-filesystem-design.md`，其中的安全、缓存、生命周期和验收约束仍适用。
 目前尚未接通设备和挂载，不把本设计或已有 Linux 驱动源码当作运行成功。
 
 ## 目标与参考

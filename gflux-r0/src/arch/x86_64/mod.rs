@@ -24,12 +24,17 @@ mod guest_mm;
 mod image;
 mod lapic;
 mod msr;
+mod pci;
 mod percpu;
 mod pkru;
 mod sidecar;
 mod smp;
 mod tlb;
 mod user_gs;
+
+pub fn initialize_devices() {
+    pci::initialize();
+}
 
 pub fn retire_boot_identity() {
     image::retire_boot_identity();
