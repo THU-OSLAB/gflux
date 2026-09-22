@@ -96,12 +96,42 @@ static void check_syscall_gate(unsigned int notrack)
 	CHECK(!munmap(code, 4096));
 }
 
+static void check_nops(void)
+{
+	static const struct { unsigned int length; unsigned char bytes[10]; } nops[] = {
+		{ 3, { 0x0f, 0x1f, 0x00 } },
+		{ 6, { 0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00 } },
+		{ 9, { 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0, 0, 0, 0 } },
+		{ 10, { 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0, 0, 0, 0 } },
+	};
+	const uint64_t noncanonical = 0x0000800000000011ULL;
+	unsigned int i;
+
+	for (i = 0; i < sizeof(nops) / sizeof(nops[0]); i++) {
+		unsigned char *code = code_page();
+		unsigned int offset = 0;
+		uint64_t (*run)(void) = (void *)code;
+
+		code[offset++] = 0x48; code[offset++] = 0xb8; /* movabs bad address,rax */
+		memcpy(code + offset, &noncanonical, sizeof(noncanonical)); offset += sizeof(noncanonical);
+		code[offset++] = 0xf9; /* stc */
+		memcpy(code + offset, nops[i].bytes, nops[i].length); offset += nops[i].length;
+		code[offset++] = 0x73; code[offset++] = 1; /* jnc failure */
+		code[offset++] = 0xc3;
+		code[offset++] = 0x31; code[offset++] = 0xc0; code[offset++] = 0xc3;
+		CHECK(!mprotect(code, 4096, PROT_READ | PROT_WRITE | PROT_EXEC));
+		CHECK(run() == noncanonical); /* NOP preserves RAX/CF and never dereferences it. */
+		CHECK(!munmap(code, 4096));
+	}
+}
+
 int main(int argc, char **argv)
 {
 	/* Keep deliberate forbidden bytes out of compiler-generated immediates. */
 	static const volatile unsigned char wrpkru[] = { 0x3e, 0x0f, 0x01, 0xef };
 	static const volatile unsigned char far_branch[] = { 0x3e, 0xff, 0xd8 };
 	static const volatile unsigned char lock_branch[] = { 0x3e, 0xf0, 0xff, 0xe0 };
+	static const volatile unsigned char lock_nop[] = { 0xf0, 0x0f, 0x1f, 0x00 };
 	unsigned int call;
 
 	if (argc == 2 && !strcmp(argv[1], "gate-only")) {
@@ -119,8 +149,10 @@ int main(int argc, char **argv)
 	check_rejected(wrpkru, sizeof(wrpkru));
 	check_rejected(far_branch, sizeof(far_branch));
 	check_rejected(lock_branch, sizeof(lock_branch));
+	check_nops();
+	check_rejected(lock_nop, sizeof(lock_nop));
 	check_syscall_gate(0);
 	check_syscall_gate(1);
-	puts("[native-xol-branch] passed: notrack_jmp=3 notrack_call=3 rejected=3 syscall_gate_calls=200");
+	puts("[native-xol-branch] passed: notrack_jmp=3 notrack_call=3 nops=4 rejected=4 syscall_gate_calls=200");
 	return 0;
 }

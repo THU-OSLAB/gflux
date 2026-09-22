@@ -46,9 +46,97 @@ static bool gflux_xol_notrack(const struct insn *insn)
 {
 	unsigned int operation = X86_MODRM_REG(insn->modrm.value);
 
-	return insn->prefixes.nbytes == 1 && insn->prefixes.bytes[0] == 0x3e &&
+	return !insn->vex_prefix.nbytes && insn->prefixes.nbytes == 1 && insn->prefixes.bytes[0] == 0x3e &&
 	       insn->opcode.nbytes == 1 && insn->opcode.bytes[0] == 0xff &&
 	       (operation == 2 || operation == 4);
+}
+
+static bool gflux_xol_locked_rmw(const struct insn *insn)
+{
+	unsigned int i, seen = 0, bit, extension = X86_MODRM_REG(insn->modrm.value);
+	u8 opcode;
+
+	/* Intel SDM LOCK list. Execute the complete memory RMW in hardware,
+	 * with App PKRU and normal TF handling. Never emulate its atomicity.
+	 * Reject register operands, duplicate prefix groups and other opcodes.
+	 */
+	if (!insn->opcode.nbytes || insn->vex_prefix.nbytes || !insn->modrm.nbytes ||
+	    X86_MODRM_MOD(insn->modrm.value) == 3)
+		return false;
+	opcode = insn->opcode.bytes[insn->opcode.nbytes - 1];
+	for (i = 0; i < insn->prefixes.nbytes; i++) {
+		switch (insn->kaddr[i]) {
+		case 0xf0: bit = 1; break;
+		case 0x66: bit = 2; break;
+		case 0x67: bit = 4; break;
+		case 0x64: case 0x65: bit = 8; break;
+		default: return false;
+		}
+		if (seen & bit) return false;
+		seen |= bit;
+	}
+	if (!(seen & 1)) return false;
+	if (insn->opcode.nbytes == 1) {
+		/* ADD/OR/ADC/SBB/AND/SUB/XOR with memory destination. */
+		if (opcode <= 0x31 && (opcode & 7) <= 1) return true;
+		switch (opcode) {
+		case 0x80: case 0x81: case 0x83: return extension < 7; /* not CMP */
+		case 0x86: case 0x87: return true; /* XCHG */
+		case 0xf6: case 0xf7: return extension == 2 || extension == 3; /* NOT/NEG */
+		case 0xfe: case 0xff: return extension <= 1; /* INC/DEC */
+		default: return false;
+		}
+	}
+	if (insn->opcode.nbytes != 2 || insn->opcode.bytes[0] != 0x0f) return false;
+	switch (opcode) {
+	case 0xab: case 0xb3: case 0xbb: /* BTS/BTR/BTC */
+	case 0xb0: case 0xb1: /* CMPXCHG */
+	case 0xc0: case 0xc1: return true; /* XADD */
+	case 0xba: return extension >= 5; /* not BT */
+	case 0xc7: return extension == 1; /* CMPXCHG8B/16B, not xstate */
+	default: return false;
+	}
+}
+
+/* Compiler alignment padding: 0f 1f /0 is a true multi-byte NOP, not a
+ * memory access (Intel SDM Vol. 2B, NOP). Allow only its 66/CS prefixes;
+ * retain hardware execution and normal XOL TF/RIP fixups, including when
+ * the apparent memory operand is non-canonical. LOCK remains rejected.
+ */
+static bool gflux_xol_prefixed_nop(const struct insn *insn)
+{
+	unsigned int i;
+
+	if (insn->rex_prefix.nbytes || insn->vex_prefix.nbytes ||
+	    insn->opcode.nbytes != 2 || insn->opcode.bytes[0] != 0x0f ||
+	    insn->opcode.bytes[1] != 0x1f || !insn->modrm.nbytes ||
+	    X86_MODRM_REG(insn->modrm.value) != 0)
+		return false;
+	for (i = 0; i < insn->prefixes.nbytes; i++)
+		if (insn->kaddr[i] != 0x66 && insn->kaddr[i] != 0x2e)
+			return false;
+	return true;
+}
+
+/* Intel SDM Vol. 1 sections 10.5 and 13.7-13.10. These memory forms only
+ * access user FP/SIMD state. R0 keeps XCR0[9] clear on every worker, so even
+ * XRSTOR with EDX:EAX requesting PKRU cannot change that domain register.
+ * Match the existing executable-byte admission policy, not the old blanket
+ * denial of group 0f ae/c7. Supervisor XSAVES/XRSTORS and prefixed forms
+ * remain rejected. The actual memory access still executes with App PKRU.
+ */
+static bool gflux_xol_fp_memory(const struct insn *insn)
+{
+	unsigned int operation = X86_MODRM_REG(insn->modrm.value);
+
+	if (insn->prefixes.nbytes || insn->vex_prefix.nbytes ||
+	    insn->opcode.nbytes != 2 || insn->opcode.bytes[0] != 0x0f ||
+	    !insn->modrm.nbytes || X86_MODRM_MOD(insn->modrm.value) == 3)
+		return false;
+	/* FXSAVE, FXRSTOR, LDMXCSR, STMXCSR, XSAVE, XRSTOR, XSAVEOPT. */
+	if (insn->opcode.bytes[1] == 0xae)
+		return operation <= 6;
+	return insn->opcode.bytes[1] == 0xc7 && operation == 4; /* XSAVEC */
 }
 
 #include "xol-core.inc"
@@ -110,6 +198,8 @@ static void gflux_xol_memory_fault(struct gflux_exception *exception, siginfo_t 
 
 static bool gflux_xol_instruction_allowed(const struct insn *insn)
 {
+	if (gflux_xol_fp_memory(insn) || gflux_xol_locked_rmw(insn))
+		return true;
 	/* The existing MPK/GS/UINTR state remains owned by gFlux entry code. */
 	if (insn->opcode.nbytes == 2 && insn->opcode.bytes[0] == 0x0f) {
 		u8 opcode = insn->opcode.bytes[1];
@@ -162,6 +252,7 @@ bool gflux_xol_exception(int *sig, siginfo_t *si, struct pt_regs *interrupted,
 	struct pt_regs regs;
 	struct insn insn;
 	unsigned long remaining, available, limit;
+	const char *rejection = "decode";
 	int ret;
 
 	if (state && state->pending) {
@@ -234,7 +325,7 @@ bool gflux_xol_exception(int *sig, siginfo_t *si, struct pt_regs *interrupted,
 		state->syscall = true;
 		return false;
 	}
-	if (insn.opcode.nbytes == 1 && insn.opcode.bytes[0] == 0x9c) {
+	if (!insn.vex_prefix.nbytes && insn.opcode.nbytes == 1 && insn.opcode.bytes[0] == 0x9c) {
 		unsigned long flags = regs.eflags & ~(X86_EFLAGS_VM | X86_EFLAGS_RF);
 		unsigned int bytes = insn.opnd_bytes == 2 ? 2 : 8;
 
@@ -253,8 +344,10 @@ bool gflux_xol_exception(int *sig, siginfo_t *si, struct pt_regs *interrupted,
 	}
 	if (gflux_io_is_insn(&insn))
 		return gflux_io_handle(sig, si, interrupted, exception, &insn);
+	rejection = "instruction-policy";
 	if (!gflux_xol_instruction_allowed(&insn))
 		goto illegal;
+	rejection = "uprobe-analysis";
 	ret = gflux_xol_analyze_insn(&state->auprobe, current->mm, regs.ip);
 	if (ret)
 		goto illegal;
@@ -266,10 +359,12 @@ bool gflux_xol_exception(int *sig, siginfo_t *si, struct pt_regs *interrupted,
 		*interrupted = regs;
 		return true;
 	}
+	rejection = "publish";
 	ret = gflux_xol_publish(state, insn.length);
 	if (ret)
 		goto illegal;
 	if (state->auprobe.ops->pre_xol) {
+		rejection = "pre-xol";
 		ret = state->auprobe.ops->pre_xol(&state->auprobe, &regs);
 		if (ret)
 			goto illegal;
@@ -282,6 +377,9 @@ bool gflux_xol_exception(int *sig, siginfo_t *si, struct pt_regs *interrupted,
 	return true;
 
 illegal:
+	if (show_unhandled_signals && unhandled_signal(current, SIGILL) && printk_ratelimit())
+		pr_warn("gflux XOL rejection: comm=%s pid=%d ip=%lx stage=%s\n",
+			current->comm, task_pid_nr(current), interrupted->ip, rejection);
 	*sig = SIGILL;
 	si->si_signo = SIGILL;
 	si->si_code = ILL_ILLOPN;

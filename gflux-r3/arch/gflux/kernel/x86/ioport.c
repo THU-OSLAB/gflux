@@ -147,7 +147,10 @@ bool gflux_io_is_insn(const struct insn *insn)
 {
 	u8 op = insn->opcode.bytes[0];
 
-	return insn->opcode.nbytes == 1 && !io_prefix(insn, 0xf0) &&
+	/* VEX/EVEX stores an opcode-map selector in the prefix. Its one-byte
+	 * opcode is not a legacy IN/OUT/INS/OUTS (e.g. VPXOR has byte ef).
+	 */
+	return !insn->vex_prefix.nbytes && insn->opcode.nbytes == 1 && !io_prefix(insn, 0xf0) &&
 	       ((op >= 0xe4 && op <= 0xe7) || (op >= 0xec && op <= 0xef) ||
 		(op >= 0x6c && op <= 0x6f));
 }

@@ -58,6 +58,13 @@ static void gflux_fault_signal(struct pt_regs *regs,
 			       int signal, int code)
 {
 	if (user_mode(regs)) {
+		if (show_unhandled_signals && unhandled_signal(current, signal) && printk_ratelimit()) {
+			pr_warn("gflux unhandled user signal: comm=%s pid=%d signal=%d vector=%llu ip=%lx address=%llx error=%llx",
+				current->comm, task_pid_nr(current), signal, exception->vector,
+				regs->ip, exception->address, exception->error);
+			print_vma_addr(KERN_CONT " in ", regs->ip);
+			pr_cont("\n");
+		}
 		gflux_record_exception(exception);
 		force_sig_fault(signal, code, (void __user *)exception->address);
 		return;

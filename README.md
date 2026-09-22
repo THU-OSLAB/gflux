@@ -190,9 +190,15 @@ missing test prerequisites or filesystem failures by dropping affected cases.
 For a focused XOL regression, build `scripts/fixtures/native-xol-branch.c` with
 `cc -O2 -Wall -Wextra -Werror`, then run it via the ordinary OCI launcher. Its
 shared executable mappings force checked XOL for NOTRACK register/RIP-relative
-CALL/JMP. WRPKRU, far branches and LOCK combinations must still receive SIGILL.
+CALL/JMP. WRPKRU, far branches and invalid LOCK combinations must still receive SIGILL.
 It also makes 200 single-stepped calls to the public Flux syscall gate; those
 completions must be handled as App XOL work before the gate's first instruction.
+`native-xol-xstate.c` additionally checks FXSAVE/XSAVE/XSAVEOPT/XSAVEC roundtrips,
+MXCSR, disabled PKRU restoration, malformed restore images and protected-memory
+faults. `native-xol-ops.c` (compile with `-pthread`) checks VEX map handling using
+AVX2/FMA values, YMM upper-half clearing, RIP-relative operands, and two pinned
+threads performing 4,000 atomic increments through shared-code XOL. These are
+guest-only, fixed-target tests; unsupported CPU features fail explicitly.
 
 ## Native PCID regression
 
