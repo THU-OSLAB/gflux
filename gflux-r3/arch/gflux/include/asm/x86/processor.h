@@ -90,6 +90,7 @@ void flush_thread(void);
 
 
 struct thread_struct {
+	struct gflux_return_state *return_state;
 	unsigned long sp;
 	unsigned long fsbase;
 	struct pt_regs *regs;

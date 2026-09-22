@@ -29,11 +29,14 @@ typedef unsigned long word;
 #define MFD_EXEC 0x0010
 #define PAGE_SIZE 4096
 #define SIGUSR1 10
+#define SIGUSR2 12
+#define SIGTRAP 5
 #define SIGILL 4
 #define SIGSEGV 11
 #define ENOEXEC 8
 #define WAIT_SIGNAL_MASK 0x7f
 #define SA_RESTORER 0x04000000
+#define SA_SIGINFO 4
 #define ARCH_SET_FS 0x1002
 #define TEST_APP_PKRU 0xffffffe3U
 #define TEST_SHARED_HEADER 0x100000UL
@@ -58,6 +61,49 @@ extern void gflux_init_sigreturn(void);
 extern long gflux_init_redzone_probe(void);
 extern long gflux_init_signal_probe(long pid);
 extern long gflux_init_df_probe(void);
+extern long gflux_init_step_probe(long pid);
+extern const char gflux_init_step_target[], gflux_init_step_after[], gflux_init_step_done[];
+
+/* Linux x86-64 ucontext prefix, not the library kernel's private pt_regs. */
+struct test_ucontext {
+	word flags, link;
+	struct { word sp; unsigned int flags, pad; word size; } stack;
+	word gregs[23];
+};
+_Static_assert(__builtin_offsetof(struct test_ucontext, gregs) == 40, "ucontext ABI");
+#define CTX_DI 8
+#define CTX_AX 13
+#define CTX_SP 15
+#define CTX_IP 16
+#define CTX_FLAGS 17
+static volatile word step_address;
+static volatile unsigned int step_seen, step_bad;
+
+static void step_handler(int signal, void *info, void *opaque)
+{
+	struct test_ucontext *context = opaque;
+	(void)info;
+	if (signal == SIGUSR2) {
+		context->gregs[CTX_IP] = (word)gflux_init_step_target;
+		context->gregs[CTX_DI] = step_address;
+		context->gregs[CTX_FLAGS] |= 0x501; /* TF, DF, CF */
+	} else {
+		step_seen++;
+		if (signal != SIGTRAP || context->gregs[CTX_IP] != (word)gflux_init_step_after ||
+		    (context->gregs[CTX_FLAGS] & 0x501) != 0x501 || context->gregs[CTX_AX])
+			step_bad = 1;
+		context->gregs[CTX_FLAGS] &= ~0x500UL;
+		context->gregs[CTX_IP] = (word)gflux_init_step_done;
+	}
+}
+
+static void bad_return_handler(int signal, void *info, void *opaque)
+{
+	struct test_ucontext *context = opaque;
+	(void)signal;
+	(void)info;
+	context->gregs[CTX_IP] = 0x800000000000UL;
+}
 
 static void signal_handler(int signal)
 {
@@ -121,6 +167,61 @@ static void expect_fault(word (*function)(word), int signal)
 		sc3(SYS_WRITE, 1, text, sizeof(text) - 1);
 		fail();
 	}
+}
+
+static word bad_signal_return(word unused)
+{
+	struct {
+		void (*handler)(int, void *, void *);
+		word flags;
+		void (*restorer)(void);
+		word mask;
+	} action = { bad_return_handler, SA_RESTORER | SA_SIGINFO, gflux_init_sigreturn, 0 };
+	(void)unused;
+	if (syscall6(SYS_RT_SIGACTION, SIGUSR2, (word)&action, 0, sizeof(word), 0, 0))
+		fail();
+	return sc2(SYS_KILL, sc0(SYS_GETPID), SIGUSR2);
+}
+
+static word write_return_frame(word unused)
+{
+	(void)unused;
+	/* Each fork has its own slot zero. The last word is the SS in the
+	 * child's live Shared tail, not an absent-page rejection probe.
+	 */
+	if (*(volatile word *)(0x600000000000UL + PAGE_SIZE - sizeof(word)) != 0x1b)
+		fail();
+	*(volatile word *)(0x600000000000UL + PAGE_SIZE - sizeof(word)) = 0;
+	return 0;
+}
+
+static void local_return_tests(void)
+{
+	struct {
+		void (*handler)(int, void *, void *);
+		word flags;
+		void (*restorer)(void);
+		word mask;
+	} action = { step_handler, SA_RESTORER | SA_SIGINFO, gflux_init_sigreturn, 0 };
+	static const char message[] = "[gflux-init] local return passed: bad_iret_signal=1 tf_after_pf=1 df_cf=1 shared_tail_ro=1\n";
+
+	expect_fault(bad_signal_return, SIGSEGV);
+	expect_fault(write_return_frame, SIGSEGV);
+	step_address = syscall6(SYS_MMAP, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS, -1UL, 0);
+	if (step_address >= -4095UL ||
+	    syscall6(SYS_RT_SIGACTION, SIGUSR2, (word)&action, 0, sizeof(word), 0, 0) ||
+	    syscall6(SYS_RT_SIGACTION, SIGTRAP, (word)&action, 0, sizeof(word), 0, 0))
+		fail();
+	/* The target's first load is both cold and single-stepped. #PF must
+	 * return with TF intact; #DB must identify the next App instruction,
+	 * never any instruction in a kernel return trampoline.
+	 */
+	if (gflux_init_step_probe(sc0(SYS_GETPID)) || step_seen != 1 || step_bad ||
+	    sc2(SYS_MUNMAP, step_address, PAGE_SIZE))
+		fail();
+	if (sc3(SYS_WRITE, 1, message, sizeof(message) - 1) != sizeof(message) - 1)
+		fail();
 }
 
 static word read_kernel_key(word unused)
@@ -403,6 +504,7 @@ void gflux_init_tests(void)
 	    (word)sc2(SYS_BRK, old_brk, 0) != old_brk)
 		fail();
 	mpk_tests();
+	local_return_tests();
 	if (sc3(SYS_WRITE, 1, message, sizeof(message) - 1) != sizeof(message) - 1)
 		fail();
 }

@@ -28,7 +28,7 @@ static inline _Bool gflux_fault_access_error(unsigned long error,
  * save interrupted FS/FPU state, classify regs->umode from the interrupted
  * gFlux domain (both domains are CPL3), and release any CPU-owned r0 entry
  * slot before permitting this handler to sleep. Exit consumes Linux pending
- * signals and commits the resulting register frame through the r0 return ABI.
+ * signals and restores the resulting register frame locally in CPL3.
  */
 void gflux_handle_exception(struct pt_regs *regs,
 			    const struct gflux_exception *exception);

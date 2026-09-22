@@ -179,7 +179,9 @@ pub fn invalidate(owner: u64, vcpu: u8, raw: u64, start: u64, end: u64) -> i64 {
             // worker. All execution CPUs must invalidate before reuse.
             super::smp::synchronize_loader_mappings();
         } else {
-            if end > USER_END {
+            // The existing gap below vmalloc holds per-mm Shared return tails.
+            // It is not an application mmap range or a shared kernel mapping.
+            if end > USER_END && !(start >= USER_END && end <= 0x6800_0000_0000) {
                 return Err(EINVAL);
             }
             let transaction = SPACES.page_table_changed(handle, vcpu).map_err(|_| EBUSY)?;

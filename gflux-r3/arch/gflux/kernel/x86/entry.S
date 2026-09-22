@@ -711,6 +711,70 @@ SYM_CODE_START(__ret_from_uintr_user_exit)
 SYM_CODE_END(__ret_from_uintr_user_exit)
 .popsection
 
+/* Same-CPL IA-32e IRET always pops SS:RSP. Intel SDM Vol. 2A, IRETQ;
+ * Vol. 3A 7.14.3. Hardware IF stays set (CPL3, IOPL0); software IRQ state
+ * is already published by C. The frame is task-owned, not per-worker.
+ * RDI=frame alias, ESI=target PKRU, RDX=FSBASE.
+ */
+.pushsection .text, "ax"
+SYM_CODE_START(gflux_iret_local)
+#ifdef CONFIG_GFLUX_SELFTEST
+	movl %ecx, %r11d
+#endif
+	wrfsbase %rdx
+	movq %rdi, %rsp
+#ifdef CONFIG_GFLUX_MPK
+	cmpl $GFLUX_MPK_KERNEL_PKRU, %esi
+	je .Llocal_pop
+	cmpl $GFLUX_MPK_APP_PKRU, %esi
+	jne .Lgflux_mpk_bad_pkru
+	movl $GFLUX_MPK_APP_PKRU, %eax
+	xorl %ecx, %ecx
+	xorl %edx, %edx
+	.globl __gflux_iret_app_gate
+__gflux_iret_app_gate:
+	GFLUX_WRPKRU_CHECK GFLUX_MPK_APP_PKRU
+#ifdef CONFIG_GFLUX_SELFTEST
+	testl %r11d, %r11d
+	jz .Llocal_pop
+	.globl __gflux_iret_probe
+__gflux_iret_probe:
+	ud2 /* Armed once in protected task state; no R0 test-only shortcut. */
+#endif
+#endif
+.Llocal_pop:
+	.globl __gflux_iret_pop
+__gflux_iret_pop:
+	/* gflux_context GPR order, deliberately independent of Linux pt_regs. */
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	popq %r11
+	popq %r10
+	popq %r9
+	popq %r8
+	popq %rdi
+	popq %rsi
+	popq %rbp
+	popq %rbx
+	popq %rdx
+	popq %rcx
+	popq %rax
+	.globl __gflux_iret_instruction
+__gflux_iret_instruction:
+	/* local_return_source derives the consumed words from this pop layout:
+	 * eight two-byte extended-register POPs, then seven one-byte POPs.
+	 */
+	.if (__gflux_iret_instruction - __gflux_iret_pop) != 23
+	.error "update local return PC/RSP validation for the new pop layout"
+	.endif
+	iretq
+	.globl __gflux_iret_local_end
+__gflux_iret_local_end:
+SYM_CODE_END(gflux_iret_local)
+.popsection
+
 /* R0 enters the user-space Linux runtime through this sole boot entry. */
 .pushsection .text, "ax"
 SYM_CODE_START(gflux_entry)

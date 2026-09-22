@@ -10,6 +10,7 @@
 struct mm_struct;
 struct task_struct;
 struct srcu_struct;
+struct ida;
 int gflux_arch_mmap_check(unsigned long address, unsigned long length,
 			  unsigned long flags);
 #define arch_mmap_check gflux_arch_mmap_check
@@ -18,6 +19,8 @@ struct gflux_rewrite_state;
 typedef struct {
 	int proc_key;
 	u64 aspace_handle;
+	struct mutex return_mutex;
+	struct ida *return_slots;
 	struct gflux_rewrite_state *rewrite_state;
 	struct task_struct *rewrite_owner;
 	struct mm_struct *exec_fork_source;

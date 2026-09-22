@@ -14,8 +14,11 @@
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
 #include <linux/uaccess.h>
+#include <linux/idr.h>
+#include <linux/slab.h>
 #include <asm/syscalls.h>
 #include <asm/aspace.h>
+#include <asm/local_return.h>
 #include <asm/rewrite.h>
 #include <asm/mpk_uaccess.h>
 #include <asm/current.h>
@@ -143,6 +146,7 @@ int copy_fpstate(struct task_struct *p)
 int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	memcpy(dst, src, arch_task_struct_size);
+	dst->thread.return_state = NULL;
 #ifdef CONFIG_GFLUX_MPK
 	dst->thread.xol = NULL;
 	if (unlikely(src->thread.io_bitmap))
@@ -153,6 +157,7 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 
 void arch_release_task_struct(struct task_struct *tsk)
 {
+	gflux_return_release(tsk);
 	gflux_xol_release(tsk);
 #ifdef CONFIG_GFLUX_MPK
 	if (unlikely(tsk->thread.io_bitmap))
@@ -179,6 +184,8 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	mm->task_size = TASK_SIZE;
 	WARN_ON(mm == &init_mm);
 	ctx->proc_key = 0;
+	mutex_init(&ctx->return_mutex);
+	ctx->return_slots = NULL;
 	mutex_init(&ctx->host_rewrite_mutex);
 	mutex_init(&ctx->host_rewrite_state_mutex);
 	seqlock_init(&ctx->host_rewrite_range_lock);
@@ -195,9 +202,18 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	ret = gflux_uaccess_init(mm);
 	if (ret)
 		return ret;
-	ret = gflux_aspace_init(mm);
-	if (ret)
+	ctx->return_slots = kmalloc(sizeof(*ctx->return_slots), GFP_KERNEL);
+	if (!ctx->return_slots) {
 		gflux_uaccess_destroy(mm);
+		return -ENOMEM;
+	}
+	ida_init(ctx->return_slots);
+	ret = gflux_aspace_init(mm);
+	if (ret) {
+		kfree(ctx->return_slots);
+		ctx->return_slots = NULL;
+		gflux_uaccess_destroy(mm);
+	}
 	return ret;
 	if (!test_tsk_thread_flag(tsk, TIF_USER))
 		return 0;
@@ -219,6 +235,9 @@ void destroy_context(struct mm_struct *mm)
 	gflux_uaccess_destroy(mm);
 	gflux_rewrite_destroy(mm);
 	gflux_release_host_mm(mm);
+	ida_destroy(ctx->return_slots);
+	kfree(ctx->return_slots);
+	mutex_destroy(&ctx->return_mutex);
 	mutex_destroy(&ctx->host_rewrite_state_mutex);
 	mutex_destroy(&ctx->host_rewrite_mutex);
 }
@@ -296,11 +315,12 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	if (clone_flags & CLONE_SETTLS)
 		p->thread.fsbase = tls;
 
-	return 0;
+	return gflux_return_alloc(p);
 }
 
 void flush_thread(void)
 {
+	gflux_return_release(current);
 	gflux_xol_release(current);
 	current->thread.fsbase = 0;
 	wrfsbase(0);

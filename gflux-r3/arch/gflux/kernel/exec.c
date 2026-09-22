@@ -10,6 +10,7 @@
 #include <linux/sched/task_stack.h>
 #include <linux/syscalls.h>
 #include <asm/aspace.h>
+#include <asm/local_return.h>
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
 #include <asm/vdso.h>
@@ -44,7 +45,9 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		if (!vma) {
 			mmap_read_unlock(mm);
 			ret = gflux_map_vdso(mm);
-			return ret ? ret : gflux_map_runtime(mm);
+			if (!ret)
+				ret = gflux_map_runtime(mm);
+			return ret ? ret : gflux_return_alloc(current);
 		}
 		start = vma->vm_start;
 		end = vma->vm_end;

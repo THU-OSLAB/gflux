@@ -92,17 +92,6 @@ pub fn read_stack_state(config: &ExceptionRegistration) -> Option<(u64, bool)> {
     Some((u64::from_le_bytes(top), mode[0] != 0))
 }
 
-pub fn read_context(address: u64) -> Option<GuestContext> {
-    let mut context = GuestContext::empty();
-    let bytes = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(context).cast(),
-            size_of::<GuestContext>(),
-        )
-    };
-    super::image::copy_from_kernel_buffer(address, bytes).then_some(context)
-}
-
 pub fn write_context(address: u64, context: &GuestContext) -> bool {
     let bytes = unsafe {
         core::slice::from_raw_parts(

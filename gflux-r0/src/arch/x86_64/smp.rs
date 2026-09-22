@@ -368,6 +368,7 @@ struct PerCpuState {
     timer: DeadlineTimer,
     linux_timer_claims: AtomicU64,
     linux_exceptions: AtomicU64,
+    linux_paths: [AtomicU64; gflux_r0::abi::PATH_COUNTER_COUNT],
     exceptions: super::guest_exception::Registration,
     // Immutable after initial lease binding. Index is the destination's
     // instance-local logical CPU; entries are r0-owned pinned vCPU identities.
@@ -402,6 +403,7 @@ impl PerCpuState {
             timer: DeadlineTimer::new(),
             linux_timer_claims: AtomicU64::new(0),
             linux_exceptions: AtomicU64::new(0),
+            linux_paths: [const { AtomicU64::new(0) }; gflux_r0::abi::PATH_COUNTER_COUNT],
             exceptions: super::guest_exception::Registration::new(),
             notify_targets: [const { AtomicU8::new(UNASSIGNED_VCPU) }; MAX_CPUS],
             ipi_count: AtomicU64::new(0),
@@ -757,6 +759,10 @@ fn deliver_linux_exception(
     frame.ss = super::gdt::USER_DATA_SELECTOR;
     frame.rflags = guest_context::RFLAGS_FIXED | guest_context::RFLAGS_IF;
     restore_linux_gs(local);
+    local.linux_paths[gflux_r0::abi::PATH_EXCEPTIONS].fetch_add(1, Ordering::Relaxed);
+    if vector == 14 {
+        local.linux_paths[gflux_r0::abi::PATH_PAGE_FAULTS].fetch_add(1, Ordering::Relaxed);
+    }
     if local.linux_exceptions.fetch_add(1, Ordering::Relaxed) == 0 {
         crate::println!(
             "[gflux-r0] Linux exception delegated: vector={} address={:#x} task_owned=true",
@@ -822,41 +828,6 @@ pub fn validate_interrupt_return(frame: *mut InterruptFrame) {
         return;
     }
     stop_linux_worker(local, 1);
-}
-
-fn resume_context(local: &PerCpuState, frame: &mut InterruptFrame) -> Result<(), i64> {
-    let flags = frame.rsi;
-    let Some(context) = super::guest_exception::read_context(frame.rdi) else {
-        return Err(-14);
-    };
-    if flags != 0 || !context.valid_resume(super::pkru::supported()) {
-        return Err(GATE_INVALID_ARGUMENT);
-    }
-    // repr(C) and the assertions below bind these fifteen words to trap.S.
-    unsafe {
-        copy_nonoverlapping(
-            context.gprs.as_ptr(),
-            core::ptr::addr_of_mut!(frame.r15),
-            guest_context::GENERAL_REGISTERS,
-        )
-    };
-    frame.rip = context.rip;
-    frame.rsp = context.rsp;
-    frame.cs = super::gdt::USER_CODE_SELECTOR;
-    frame.ss = super::gdt::USER_DATA_SELECTOR;
-    frame.rflags = context.hardware_flags();
-    restore_linux_gs(local);
-    unsafe { asm!("wrfsbase {}", in(reg) context.fsbase, options(nostack, preserves_flags)) };
-    if context.software_flags & guest_context::SOFT_IRQ_ENABLED != 0 {
-        local.notify().enable();
-        if dispatch_pending(local, frame, context.pkru as u32) {
-            return Ok(());
-        }
-    } else {
-        local.notify().disable();
-    }
-    assert!(super::pkru::restore_domain(context.pkru as u32));
-    Ok(())
 }
 
 const _: () = assert!(
@@ -1236,6 +1207,7 @@ fn user_text_address(address: u64) -> bool {
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     let lapic = LocalApic::current();
     let local = local_state();
+    local.linux_paths[gflux_r0::abi::PATH_NOTIFY_IPIS].fetch_add(1, Ordering::Relaxed);
     let frame = unsafe { &mut *frame };
     let interrupted_pkru =
         super::pkru::enter_r0_domain().expect("invalid PKRU at notification entry");
@@ -1286,12 +1258,12 @@ pub fn start_linux(entry: u64, info: u64, worker_mask: u64) {
 }
 
 pub fn handle_service(frame: *mut InterruptFrame) {
-    use gflux_r0::abi::SERVICE_MM_ROOT;
     use gflux_r0::abi::{
         SERVICE_ABORT, SERVICE_CONTEXT_RESUME, SERVICE_EXCEPTION_REGISTER, SERVICE_MM_CREATE,
         SERVICE_MM_DESTROY, SERVICE_MM_INVALIDATE, SERVICE_MM_SWITCH, SERVICE_PRINT,
         SERVICE_SET_GSBASE, SERVICE_TIMER, SERVICE_UNSUPPORTED_HOST,
     };
+    use gflux_r0::abi::{SERVICE_MM_ROOT, SERVICE_PATH_COUNTERS};
     let local = local_state();
     let frame = unsafe { &mut *frame };
     if frame.cs & 3 != 3 || local.linux_active.load(Ordering::Acquire) == 0 {
@@ -1309,7 +1281,34 @@ pub fn handle_service(frame: *mut InterruptFrame) {
     }
     let owner = local.lease_owner.load(Ordering::Acquire);
     let vcpu = local.id() as u8;
+    local.linux_paths[gflux_r0::abi::PATH_SERVICES].fetch_add(1, Ordering::Relaxed);
+    let counter = match frame.rax {
+        SERVICE_CONTEXT_RESUME => Some(gflux_r0::abi::PATH_CONTEXT_RESUME),
+        SERVICE_MM_INVALIDATE => Some(gflux_r0::abi::PATH_MM_FENCES),
+        SERVICE_MM_SWITCH => Some(gflux_r0::abi::PATH_MM_SWITCHES),
+        SERVICE_TIMER => Some(gflux_r0::abi::PATH_TIMER_SERVICES),
+        _ => None,
+    };
+    if let Some(counter) = counter {
+        local.linux_paths[counter].fetch_add(1, Ordering::Relaxed);
+    }
     match frame.rax {
+        SERVICE_PATH_COUNTERS => {
+            let counters = local
+                .linux_paths
+                .each_ref()
+                .map(|c| c.load(Ordering::Relaxed));
+            let bytes = unsafe {
+                core::slice::from_raw_parts(counters.as_ptr().cast(), size_of_val(&counters))
+            };
+            frame.rax = if frame.rsi == bytes.len() as u64
+                && super::image::copy_to_kernel_buffer(frame.rdi, bytes)
+            {
+                0
+            } else {
+                GATE_INVALID_ARGUMENT as u64
+            };
+        }
         SERVICE_PRINT => {
             let mut buffer = [0_u8; 4096];
             if frame.rsi == 0 {
@@ -1383,10 +1382,6 @@ pub fn handle_service(frame: *mut InterruptFrame) {
             }
         }
         SERVICE_EXCEPTION_REGISTER => frame.rax = local.exceptions.register(frame.rdi) as u64,
-        SERVICE_CONTEXT_RESUME => match resume_context(local, frame) {
-            Ok(()) => return, // Resume installed the destination PKRU, not the caller's.
-            Err(error) => frame.rax = error as u64,
-        },
         _ => frame.rax = GATE_INVALID_ARGUMENT as u64,
     }
     assert!(super::pkru::restore_domain(original_pkru));
@@ -1434,6 +1429,7 @@ pub fn poll_linux_timers(now: u64) {
 /// Snapshot the request before invalidation; never acknowledge a newer
 /// generation read only after the flush has already completed.
 pub fn handle_tlb_interrupt() {
+    local_state().linux_paths[gflux_r0::abi::PATH_TLB_IPIS].fetch_add(1, Ordering::Relaxed);
     poll_tlb_request();
     LocalApic::current().eoi();
 }
@@ -1568,6 +1564,7 @@ pub fn synchronize_mappings(mask: u64) {
 /// and does not acknowledge the LAPIC because this is a software interrupt.
 pub fn handle_notify_poll(frame: *mut InterruptFrame) {
     let local = local_state();
+    local.linux_paths[gflux_r0::abi::PATH_NOTIFY_POLLS].fetch_add(1, Ordering::Relaxed);
     let frame = unsafe { &mut *frame };
     let Ok(interrupted_pkru) = super::pkru::enter_r0_domain() else {
         frame.rax = GATE_PERMISSION_DENIED as u64;
@@ -1637,7 +1634,7 @@ fn restore_linux_gs(local: &PerCpuState) {
 ///
 /// A completion can expose more pending bits without a producer sending an
 /// IPI. Drain r0 work here and construct at most one user entry; subsequent
-/// user entries are chained by the validated fast-return gate.
+/// Linux re-enables via the shared protocol after detaching the entry frame.
 fn dispatch_pending(
     local: &PerCpuState,
     frame: &mut InterruptFrame,
@@ -1687,6 +1684,8 @@ fn dispatch_pending(
                 // clear until Linux has copied GPR/FP state to its task stack.
                 // Re-enabling can then admit nesting or schedule another task.
                 local.notify().complete(false);
+                local.linux_paths[gflux_r0::abi::PATH_NOTIFICATIONS]
+                    .fetch_add(1, Ordering::Relaxed);
                 restore_linux_gs(local);
                 address
             } else {

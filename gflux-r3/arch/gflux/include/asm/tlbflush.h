@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Linux TLB hooks synchronously revoke host projections before source-page
- * reuse. Faults rebuild aliases from current Linux PTEs; there is no second
- * page-table scan or acknowledgement protocol.
+ * Linux owns the hardware tables. These hooks fence translations through R0
+ * before page/table reuse; no host projection or alias-repair path exists.
  */
 #ifndef _ASM_GFLUX_TLBFLUSH_H
 #define _ASM_GFLUX_TLBFLUSH_H

@@ -91,8 +91,6 @@ int gflux_map_runtime(struct mm_struct *mm)
 		error = PTR_ERR_OR_ZERO(vma);
 	}
 	mmap_write_unlock(mm);
-	/* exec owns rollback of a failed new mm. No legacy per-CPU UIRET/flags
-	 * pages are needed: guest returns use the task-owned context-resume ABI.
-	 */
+	/* exec owns rollback of a failed new mm. */
 	return error;
 }

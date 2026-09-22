@@ -47,6 +47,39 @@ Use `GFLUX_LIBC_ROOTFS` to keep those fixtures in separate output directories.
 The default `make build-r3-image` payload remains the small raw-syscall
 bring-up fixture; use the explicit initramfs above for Flux glibc testing.
 
+## Native local-return regression
+
+Use a dedicated R3 image configuration with `CONFIG_GFLUX_MPK=y` and
+`CONFIG_GFLUX_SELFTEST=y`. The raw fixture additionally tests a rejected IRET,
+single-stepping across a cold page fault, DF/CF restoration, and writes to a
+present read-only Shared return frame.
+
+```sh
+GFLUX_R3_IMAGE_OUTPUT="$PWD/build/r3-mpk-image" make build-r3-image
+GFLUX_R3_ELF="$PWD/build/r3-mpk-image/gflux.elf" make build-r0
+GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_CPUS=2 \
+  GFLUX_ACCEL=kvm GFLUX_HOST_CPUS=2,3 GFLUX_RUN_TIMEOUT=30s \
+  GFLUX_EXPECT_R3_MPK=1 scripts/smoke-r0.sh
+```
+
+For the formal libc run, build with `GFLUX_INITRAMFS_SOURCE="$PWD/build/libc-rootfs"`
+and add `GFLUX_EXPECT_R3_LIBC=1` to the smoke command. For unpinned emulation,
+use `GFLUX_ACCEL=tcg` and omit `GFLUX_HOST_CPUS`.
+
+`gflux local PF path passed` reports 64 cold anonymous page faults originating
+in Flux context in real R3 Linux. Each fault is sampled separately; counter
+snapshot gates are outside the timed interval. Fast samples have no additional
+R0 service, notification poll/delivery, or TLB IPI. Samples with scheduling or
+notification work retain their counters and are reported separately as slow.
+Times are raw TSC ticks, including fault entry, Linux MM allocation, state
+save/restore and local return—not isolated IRET cost or an App-fault benchmark.
+The retired context-resume opcode is rejected and counted if accidentally used.
+
+The selftest also injects one exception after lowering PKRU in each new task's
+return tail, then nests a real R0 poll/UINTR delivery before resuming it. This
+probe is compiled out without `CONFIG_GFLUX_SELFTEST`; its injection marker is
+accepted only together with successful application regressions.
+
 ## External design documents
 
 Project designs and experiment notes are intentionally kept outside this Git

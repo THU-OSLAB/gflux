@@ -24,6 +24,7 @@
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
 #include <asm/runtime.h>
+#include <asm/local_return.h>
 #include <asm/mpk_uaccess.h>
 #include <asm/smp.h>
 #include <asm/x86/current.h>
@@ -35,6 +36,13 @@
 #include <uapi/asm/rewrite.h>
 
 typedef long (*syscall_ptr_t)(long a1, ...);
+
+void __noreturn gflux_syscall_return(struct pt_regs *regs)
+{
+	gflux_return_regs(regs, current->thread.fsbase,
+		IS_ENABLED(CONFIG_GFLUX_MPK) ? GFLUX_MPK_APP_PKRU : GFLUX_MPK_KERNEL_PKRU,
+		true);
+}
 
 #define GFLUX_IOPORT_COUNT 65536UL
 

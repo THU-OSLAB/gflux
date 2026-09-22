@@ -15,7 +15,7 @@ obj-y = setup.o \
 	vdso.o \
 	vdso/
 
-obj-y += platform.o context.o runtime.o
+obj-y += platform.o context.o runtime.o local_return.o
 obj-$(CONFIG_GFLUX_SELFTEST) += fault_test.o fault_probe.o
 
 obj-$(CONFIG_MODULES) += module.o

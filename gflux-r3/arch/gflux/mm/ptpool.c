@@ -6,6 +6,7 @@
 #include <linux/spinlock.h>
 #include <asm/aspace.h>
 #include <asm/ptpool.h>
+#include <asm/local_return.h>
 #include <uapi/asm/gflux_boot.h>
 
 struct pt_slot {
@@ -177,6 +178,8 @@ unsigned long gflux_pt_link(void *pointer, unsigned long entry, unsigned int lev
 		(((unsigned long)pointer & ~PAGE_MASK) / sizeof(long) <<
 		 (PAGE_SHIFT + 9 * (level - 1)));
 	BUG_ON(level == 4 && address >= TASK_SIZE &&
+	       !(address >= GFLUX_RETURN_BASE && address < GFLUX_RETURN_END &&
+		 parent->owner != &init_mm) &&
 	       (parent->owner != &init_mm || address < VMALLOC_START || address >= VMALLOC_END));
 	if (leaf) {
 		unsigned long physical = entry & GFLUX_PFN_MASK;

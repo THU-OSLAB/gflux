@@ -26,8 +26,21 @@
 #include <asm/x86/uintr.h>
 #include <asm/notify.h>
 #include <asm/context.h>
+#include <asm/local_return.h>
 
 extern int uintr_timer_irq;
+
+void __noreturn gflux_notify_return(struct pt_regs *regs
+#ifdef CONFIG_GFLUX_MPK
+				 , unsigned int pkru
+#endif
+)
+{
+#ifndef CONFIG_GFLUX_MPK
+	unsigned int pkru = GFLUX_MPK_KERNEL_PKRU;
+#endif
+	gflux_return_regs(regs, rdfsbase(), pkru, true);
+}
 
 #define UINTR_IS(name, v) ((v) == (GFLUX_UINTR_VECTOR_##name))
 
@@ -37,9 +50,9 @@ extern char __gflux_syscall_fast_end[];
 extern char __gflux_syscall_rewrite_fast_end[];
 extern void gflux_syscall_rewrite_fast(void);
 
-static __always_inline bool gflux_uintr_on_user_return_path(unsigned long ip)
+static __always_inline bool gflux_uintr_on_user_return_path(unsigned long ip, unsigned long sp)
 {
-	return gflux_syscall_on_user_return_path(ip) ||
+	return gflux_local_return_source(ip, sp) || gflux_syscall_on_user_return_path(ip) ||
 	       (ip >= (unsigned long)gflux_syscall_fast &&
 		ip < (unsigned long)__gflux_syscall_fast_end) ||
 	       (ip >= (unsigned long)gflux_syscall_rewrite_fast &&
@@ -205,8 +218,8 @@ static void gflux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 /*
  * Finish generic exit work, including a pending schedule, with task-owned
  * state. R0 has released its receiver claim; mark the captured frame for
- * software-IRQ exit work. The current return implementation still commits
- * the context through the checked R0 resume gate.
+ * software-IRQ exit work. The final architecture tail restores this task's
+ * context locally; it does not acknowledge or consume an R0 return token.
  */
 struct gflux_irq_user_exit {
 	struct pt_regs *regs;
@@ -328,26 +341,21 @@ asmlinkage __noreturn void uintr_handler(
 )
 {
 	unsigned long interrupted_fsbase = regs->orig_ax;
+#ifndef CONFIG_GFLUX_MPK
 	bool on_task_stack =
 		regs->sp >= (unsigned long)task_stack_page(current) &&
 		regs->sp < task_stack_top(current);
-	bool on_user_return_path = gflux_uintr_on_user_return_path(regs->ip);
+#endif
+	bool on_user_return_path = gflux_uintr_on_user_return_path(regs->ip, regs->sp);
 	bool from_user, restore_in_kernel;
 
-	/*
-	 * Both halves of the protected task stack are kernel context. A return
-	 * trampoline can already have cleared in_kernel or loaded APP PKRU while
-	 * still needing to resume its kernel-side transition. Preserve that PKRU
-	 * snapshot on a user stack; a protected stack always resumes with kernel
-	 * PKRU. Exceptions are handled separately by the direct r0 entry.
+	/* Only the captured domain and audited transition PC identify source
+	 * privilege. An App-selected RSP inside a kernel stack is not authority.
 	 */
 #ifdef CONFIG_GFLUX_MPK
-	if (on_task_stack)
-		interrupted_pkru = GFLUX_MPK_KERNEL_PKRU;
-	else
-		BUG_ON(interrupted_pkru != GFLUX_MPK_KERNEL_PKRU &&
-		       interrupted_pkru != GFLUX_MPK_APP_PKRU);
-	from_user = !on_task_stack && !on_user_return_path &&
+	BUG_ON(interrupted_pkru != GFLUX_MPK_KERNEL_PKRU &&
+	       interrupted_pkru != GFLUX_MPK_APP_PKRU);
+	from_user = !on_user_return_path &&
 		    interrupted_pkru == GFLUX_MPK_APP_PKRU;
 #else
 	from_user = !on_task_stack && !on_user_return_path &&

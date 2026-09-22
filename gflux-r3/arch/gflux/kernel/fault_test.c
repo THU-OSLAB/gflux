@@ -52,6 +52,73 @@ static pte_t *test_pte(struct mm_struct *mm, unsigned long address)
 	return pte_offset_kernel(pmd, address);
 }
 
+static void path_counters(u64 *counters)
+{
+	long result = GFLUX_SERVICE_PATH_COUNTERS;
+
+	asm volatile("int %3" : "+a"(result) : "D"(counters),
+		     "S"(GFLUX_PATH_COUNTER_COUNT * sizeof(*counters)),
+		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	BUG_ON(result);
+}
+
+static u64 path_ticks(void)
+{
+	u32 lo, hi;
+
+	asm volatile("lfence; rdtsc; lfence" : "=a"(lo), "=d"(hi) : : "memory");
+	return ((u64)hi << 32) | lo;
+}
+
+static void local_fault_path_test(void)
+{
+	const unsigned int pages = 64;
+	unsigned long address = TEST_ANON_ADDRESS + 16 * PMD_SIZE;
+	u64 before[GFLUX_PATH_COUNTER_COUNT], after[GFLUX_PATH_COUNTER_COUNT];
+	u64 total[GFLUX_PATH_COUNTER_COUNT] = { }, ticks, fast_ticks = 0, slow_ticks = 0;
+	unsigned int i, j, fast = 0, slow = 0;
+
+	BUG_ON(vm_mmap(NULL, address, (pages + 1) * PAGE_SIZE, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0) != address);
+	/* Prepare the leaf table; the measured pages themselves stay absent. */
+	WRITE_ONCE(*(u64 *)address, 1);
+	migrate_disable();
+	for (i = 1; i <= pages; i++) {
+		path_counters(before);
+		ticks = path_ticks();
+		WRITE_ONCE(*(u64 *)(address + i * PAGE_SIZE), i);
+		ticks = path_ticks() - ticks;
+		path_counters(after);
+		for (j = 0; j < GFLUX_PATH_COUNTER_COUNT; j++)
+			after[j] -= before[j];
+		/* Counter gates are outside the timed interval. Scheduling remains
+		 * legal: report such samples separately, never hide their gates.
+		 */
+		BUG_ON(after[GFLUX_PATH_SERVICES] < 1);
+		after[GFLUX_PATH_SERVICES]--;
+		BUG_ON(after[GFLUX_PATH_PAGE_FAULTS] != 1 || after[GFLUX_PATH_CONTEXT_RESUME]);
+		for (j = 0; j < GFLUX_PATH_COUNTER_COUNT; j++)
+			total[j] += after[j];
+		if (!after[GFLUX_PATH_SERVICES] && !after[GFLUX_PATH_NOTIFY_POLLS] &&
+		    !after[GFLUX_PATH_NOTIFICATIONS] && !after[GFLUX_PATH_TLB_IPIS]) {
+			fast++;
+			fast_ticks += ticks;
+		} else {
+			slow++;
+			slow_ticks += ticks;
+		}
+	}
+	migrate_enable();
+	BUG_ON(!fast || fast + slow != pages || total[GFLUX_PATH_MM_FENCES]);
+	pr_info("gflux local PF path passed: pages=%u resume_gate=%llu fence=%llu switch=%llu tlb_ipi=%llu services=%llu timer_services=%llu notify_poll=%llu notifications=%llu fast=%u slow=%u fast_ticks=%llu slow_ticks=%llu\n",
+		pages, total[GFLUX_PATH_CONTEXT_RESUME], total[GFLUX_PATH_MM_FENCES],
+		total[GFLUX_PATH_MM_SWITCHES], total[GFLUX_PATH_TLB_IPIS],
+		total[GFLUX_PATH_SERVICES], total[GFLUX_PATH_TIMER_SERVICES],
+		total[GFLUX_PATH_NOTIFY_POLLS], total[GFLUX_PATH_NOTIFICATIONS],
+		fast, slow, fast_ticks / fast, slow ? slow_ticks / slow : 0);
+	BUG_ON(vm_munmap(address, (pages + 1) * PAGE_SIZE));
+}
+
 static void native_pte_test(struct mm_struct *mm)
 {
 	unsigned long old, next, root = GFLUX_SERVICE_MM_ROOT;
@@ -589,6 +656,7 @@ static int fault_sync_reader(void *argument)
 	copy_retry_test(test.mm);
 	native_pte_test(test.mm);
 	native_huge_test(test.mm);
+	local_fault_path_test();
 
 	/* A fence invalidates TLB state, never revokes the actual Linux PTE. */
 	BUG_ON(gflux_aspace_invalidate(test.mm, TEST_FILE_ADDRESS, TEST_FILE_ADDRESS + PAGE_SIZE));

@@ -29,9 +29,24 @@ pub const SERVICE_MM_DESTROY: u64 = 8;
 pub const SERVICE_MM_SWITCH: u64 = 9;
 pub const SERVICE_MM_INVALIDATE: u64 = 11;
 pub const SERVICE_EXCEPTION_REGISTER: u64 = 13;
+// Retired opcode: count accidental use, but never resume a Linux context.
 pub const SERVICE_CONTEXT_RESUME: u64 = 14;
 pub const SERVICE_SET_GSBASE: u64 = 15;
 pub const SERVICE_MM_ROOT: u64 = 18;
+pub const SERVICE_PATH_COUNTERS: u64 = 19;
+// Per-worker native Linux path counters, sampled only by that worker's Flux.
+pub const PATH_SERVICES: usize = 0;
+pub const PATH_CONTEXT_RESUME: usize = 1;
+pub const PATH_EXCEPTIONS: usize = 2;
+pub const PATH_NOTIFICATIONS: usize = 3;
+pub const PATH_MM_FENCES: usize = 4;
+pub const PATH_MM_SWITCHES: usize = 5;
+pub const PATH_TLB_IPIS: usize = 6;
+pub const PATH_NOTIFY_IPIS: usize = 7;
+pub const PATH_NOTIFY_POLLS: usize = 8;
+pub const PATH_PAGE_FAULTS: usize = 9;
+pub const PATH_TIMER_SERVICES: usize = 10;
+pub const PATH_COUNTER_COUNT: usize = 11;
 pub const GATE_SUCCESS: i64 = 0;
 pub const GATE_PERMISSION_DENIED: i64 = -1;
 pub const GATE_INVALID_ARGUMENT: i64 = -22;

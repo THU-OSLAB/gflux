@@ -93,6 +93,23 @@ gflux_init_df_probe:
     mov $-1, %rax
     ret
 
+.global gflux_init_step_probe
+gflux_init_step_probe:
+    mov $SYS_KILL, %eax
+    mov $12, %esi
+    syscall
+    ud2 /* SIGUSR2 redirects its return to the following cold load. */
+.global gflux_init_step_target
+gflux_init_step_target:
+    movq (%rdi), %rax
+.global gflux_init_step_after
+gflux_init_step_after:
+    ud2 /* A TF trap must precede this instruction. */
+.global gflux_init_step_done
+gflux_init_step_done:
+    xor %eax, %eax
+    ret
+
 .section .rodata
 .Ldf_message:
     .ascii "[gflux-init] DF copy probe\n"
