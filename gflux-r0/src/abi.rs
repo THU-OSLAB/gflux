@@ -34,6 +34,10 @@ pub const SERVICE_CONTEXT_RESUME: u64 = 14;
 pub const SERVICE_SET_GSBASE: u64 = 15;
 pub const SERVICE_MM_ROOT: u64 = 18;
 pub const SERVICE_PATH_COUNTERS: u64 = 19;
+pub const SERVICE_CONSOLE_READ: u64 = 20;
+pub const SERVICE_CONSOLE_WRITE: u64 = 21;
+pub const SERVICE_CONSOLE_NOTIFY: u64 = 22;
+pub const CONSOLE_SOFT_VECTOR: u8 = 7;
 // Per-worker native Linux path counters, sampled only by that worker's Flux.
 pub const PATH_SERVICES: usize = 0;
 pub const PATH_CONTEXT_RESUME: usize = 1;

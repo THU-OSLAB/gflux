@@ -1276,7 +1276,10 @@ pub fn handle_service(frame: *mut InterruptFrame) {
         SERVICE_MM_DESTROY, SERVICE_MM_INVALIDATE, SERVICE_MM_SWITCH, SERVICE_PRINT,
         SERVICE_SET_GSBASE, SERVICE_TIMER, SERVICE_UNSUPPORTED_HOST,
     };
-    use gflux_r0::abi::{SERVICE_MM_ROOT, SERVICE_PATH_COUNTERS};
+    use gflux_r0::abi::{
+        SERVICE_CONSOLE_NOTIFY, SERVICE_CONSOLE_READ, SERVICE_CONSOLE_WRITE, SERVICE_MM_ROOT,
+        SERVICE_PATH_COUNTERS,
+    };
     let local = local_state();
     let frame = unsafe { &mut *frame };
     if frame.cs & 3 != 3 || local.linux_active.load(Ordering::Acquire) == 0 {
@@ -1306,6 +1309,9 @@ pub fn handle_service(frame: *mut InterruptFrame) {
         local.linux_paths[counter].fetch_add(1, Ordering::Relaxed);
     }
     match frame.rax {
+        SERVICE_CONSOLE_NOTIFY | SERVICE_CONSOLE_READ | SERVICE_CONSOLE_WRITE => {
+            frame.rax = super::console::service(frame.rax, frame.rdi, frame.rsi, vcpu) as u64;
+        }
         SERVICE_PATH_COUNTERS => {
             let counters = local
                 .linux_paths
@@ -1435,6 +1441,19 @@ pub fn poll_linux_timers(now: u64) {
                 GFLUX_TIMER_SOFT_VECTOR as u8,
             );
         }
+    }
+}
+
+pub fn post_linux_notification(target: u8, vector: u8) -> bool {
+    if usize::from(target) < MAX_CPUS
+        && remote_state(usize::from(target))
+            .linux_active
+            .load(Ordering::Acquire)
+            != 0
+    {
+        send_soft_notification(&LocalApic::current(), target, vector)
+    } else {
+        false
     }
 }
 

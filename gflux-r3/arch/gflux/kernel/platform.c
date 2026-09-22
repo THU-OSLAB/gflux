@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 /* R0 platform services for the user-space Linux runtime. */
 #include <linux/console.h>
-#include <linux/anon_inodes.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/init_syscalls.h>
 #include <linux/init_task.h>
 #include <linux/kernel.h>
+#include <linux/kdev_t.h>
+#include <linux/sched/signal.h>
 #include <linux/slab.h>
-#include <linux/uio.h>
+#include <linux/syscalls.h>
 #include <asm/platform.h>
 #include <asm/ptpool.h>
 #include <asm/aspace.h>
@@ -22,6 +24,7 @@
 unsigned long gflux_memory_start;
 unsigned long gflux_memory_size;
 u64 gflux_tsc_hz;
+int gflux_console_irq = -1;
 static u64 platform_tsc_origin;
 static unsigned char landing_stack[NR_CPUS][GFLUX_LANDING_STACK_BYTES] __aligned(PAGE_SIZE);
 
@@ -44,62 +47,39 @@ void gflux_console_write(const char *text, unsigned int len)
 	}
 }
 
-/* Output-only bootstrap console: no inherited host descriptors or poll thread.
- * Stdin is EOF until a serial receive queue is implemented.
- */
-static ssize_t platform_stdio_read(struct kiocb *iocb, struct iov_iter *to)
+int __init gflux_install_stdio(void)
 {
-	return 0;
-}
+	struct file *file;
+	int fd, ret;
+	dev_t device = MKDEV(229, 0); /* Linux hvc0 */
 
-static ssize_t platform_stdio_write(struct kiocb *iocb, struct iov_iter *from)
-{
-	char buffer[256];
-	ssize_t done = 0;
-
-	while (iov_iter_count(from)) {
-		size_t bytes = copy_from_iter(buffer, sizeof(buffer), from);
-		long result;
-
-		if (!bytes)
-			return done ? done : -EFAULT;
-		result = platform_service(GFLUX_SERVICE_PRINT, (unsigned long)buffer, bytes);
-		if (result < 0) {
-			iov_iter_revert(from, bytes);
-			return done ? done : result;
-		}
-		done += result;
-		if (result != bytes) {
-			iov_iter_revert(from, bytes - result);
-			break;
-		}
+	if (gflux_console_irq < 0)
+		return -ENODEV;
+	ret = init_mkdir("/dev", 0755);
+	if (ret && ret != -EEXIST)
+		return ret;
+	ret = init_mknod("/dev/hvc0", S_IFCHR | 0600, new_encode_dev(device));
+	if (ret && ret != -EEXIST)
+		return ret;
+	if (!current->signal->leader) {
+		ret = ksys_setsid();
+		if (ret < 0)
+			return ret;
 	}
-	return done;
-}
-
-static const struct file_operations platform_stdio_ops = {
-	.read_iter = platform_stdio_read,
-	.write_iter = platform_stdio_write,
-	.llseek = no_llseek,
-};
-
-int gflux_install_stdio(void)
-{
-	int fd;
-
-	for (fd = 0; fd < 3; fd++) {
-		struct file *file = anon_inode_getfile("gflux-r0-stdio",
-				&platform_stdio_ops, NULL, fd ? O_WRONLY : O_RDONLY);
-		int error;
-
-		if (IS_ERR(file))
-			return PTR_ERR(file);
-		error = replace_fd(fd, file, 0);
+	file = filp_open("/dev/hvc0", O_RDWR, 0);
+	if (IS_ERR(file))
+		return PTR_ERR(file);
+	if (!S_ISCHR(file_inode(file)->i_mode) || file_inode(file)->i_rdev != device) {
 		fput(file);
-		if (error)
-			return error;
+		return -EINVAL;
 	}
-	return 0;
+	for (fd = 0; fd < 3; fd++) {
+		ret = replace_fd(fd, file, 0);
+		if (ret < 0)
+			break;
+	}
+	fput(file);
+	return ret < 0 ? ret : 0;
 }
 
 void __noreturn gflux_stop(unsigned long code)

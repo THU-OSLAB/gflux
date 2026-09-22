@@ -14,8 +14,10 @@ const LINE_CONTROL_8N1: u8 = 0x03;
 const FIFO_ENABLE_CLEAR_14B: u8 = 0xc7;
 const MODEM_DTR_RTS_AUX2: u8 = 0x0b;
 const TRANSMIT_EMPTY: u8 = 1 << 5;
+const DATA_READY: u8 = 1;
 const BAUD_DIVISOR_115200: u8 = 1;
 static LOCKED: AtomicBool = AtomicBool::new(false);
+static RX_LOCKED: AtomicBool = AtomicBool::new(false);
 
 #[inline]
 unsafe fn outb(port: u16, value: u8) {
@@ -76,6 +78,15 @@ pub fn write(args: fmt::Arguments<'_>) {
 }
 
 pub fn write_bytes(bytes: &[u8]) {
+    transmit(bytes, true);
+}
+
+/// TTY and hvc already apply their own output processing. Do not add CR.
+pub fn write_raw(bytes: &[u8]) {
+    transmit(bytes, false);
+}
+
+fn transmit(bytes: &[u8], translate_newline: bool) {
     while LOCKED
         .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
@@ -83,12 +94,32 @@ pub fn write_bytes(bytes: &[u8]) {
         core::hint::spin_loop();
     }
     for &byte in bytes {
-        if byte == b'\n' {
+        if translate_newline && byte == b'\n' {
             Serial.write_byte(b'\r');
         }
         Serial.write_byte(byte);
     }
     LOCKED.store(false, Ordering::Release);
+}
+
+pub fn input_ready() -> bool {
+    unsafe { inb(COM1 + LINE_STATUS) & DATA_READY != 0 }
+}
+
+pub fn read_bytes(output: &mut [u8]) -> usize {
+    if RX_LOCKED
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        return 0;
+    }
+    let mut count = 0;
+    while count < output.len() && input_ready() {
+        output[count] = unsafe { inb(COM1 + DATA) };
+        count += 1;
+    }
+    RX_LOCKED.store(false, Ordering::Release);
+    count
 }
 
 #[macro_export]

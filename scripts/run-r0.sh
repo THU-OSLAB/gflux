@@ -48,7 +48,8 @@ qemu=(
     -smp "$cpus"
     -m "$memory"
     -display none
-    -serial stdio
+    -chardev stdio,id=gflux-stdio,signal=off
+    -serial chardev:gflux-stdio
     -monitor none
     -no-reboot
     -no-shutdown

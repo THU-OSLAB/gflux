@@ -58,6 +58,16 @@ config ARCH_HAS_PROC_MAPS
 
 menu "gFlux configuration"
 
+config GFLUX_CONSOLE_TTY
+	bool "Native gFlux TTY console"
+	depends on TTY
+	default y
+	select HVC_DRIVER
+	select HVC_IRQ
+	help
+	  Use Linux hvc and N_TTY through the arch/gflux console transport.
+	  Application input, termios and terminal signals remain Linux-owned.
+
 config GFLUX_SELFTEST
 	bool "Exercise R3 exception and interrupt paths at boot"
 	depends on SHMEM

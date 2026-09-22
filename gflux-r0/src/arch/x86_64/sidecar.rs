@@ -134,12 +134,19 @@ pub fn run() -> ! {
         // Like Flux iokd, the dedicated sidecar owns a bounded polling loop.
         // Nominal 10 us polling and 1 ms pending retries match its timer path.
         let mut next = rdtsc();
+        let mut next_console = next;
         unsafe { asm!("sti", options(nomem, nostack)) };
         loop {
             let now = rdtsc();
             if now >= next {
                 super::smp::poll_linux_timers(now);
                 next = now.saturating_add(poll_ticks);
+            }
+            if now >= next_console {
+                super::console::poll();
+                // Input latency is bounded without interrupting a throttled
+                // Linux TTY at the high-frequency timer polling rate.
+                next_console = now.saturating_add(poll_ticks.saturating_mul(100));
             }
             core::hint::spin_loop();
         }

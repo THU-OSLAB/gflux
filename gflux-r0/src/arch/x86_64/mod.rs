@@ -16,6 +16,7 @@ global_asm!(
     options(att_syntax)
 );
 
+mod console;
 mod gdt;
 mod guest_cpu;
 mod guest_exception;

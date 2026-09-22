@@ -27,6 +27,8 @@
 #include <asm/notify.h>
 #include <asm/context.h>
 #include <asm/local_return.h>
+#include <asm/platform.h>
+#include <uapi/asm/gflux_boot.h>
 
 extern int uintr_timer_irq;
 
@@ -206,6 +208,8 @@ static void gflux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 
 	if (UINTR_IS(TIMER, vector)) {
 		do_irq(regs, uintr_timer_irq);
+	} else if (vector == GFLUX_CONSOLE_SOFT_VECTOR && gflux_console_irq >= 0) {
+		do_irq(regs, gflux_console_irq);
 	} else if (vector >= GFLUX_UINTR_VECTOR_IPI &&
 		   vector < GFLUX_UINTR_VECTOR_IPI + GFLUX_IPI_NR) {
 		do_irq(regs, GFLUX_IRQ_IPI);

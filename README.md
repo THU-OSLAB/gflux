@@ -140,6 +140,35 @@ faults fresh pages and changes shared-mm protections between barriers. It also
 retains the 16-round pthread/futex and fork/exec regressions. Cooperative core
 transfer between independent Linux instances is a separate, unfinished step.
 
+## Native TTY regression
+
+The console backend lives in `arch/gflux/drivers/hvc.c`, using unmodified Linux
+hvc/N_TTY. R0 console transport/services are separate from SMP startup. UART
+receive readiness is sampled by the sidecar at roughly 1 ms intervals and
+delivered through the existing software notification path. The raw TTY output
+gate does not repeat Linux's CR/LF processing. This is a VM console, not yet a
+complete OCI non-terminal stdio or host-window-resize transport.
+
+Build the guest-only test with the existing patched Flux glibc:
+
+```sh
+GFLUX_LIBC_ROOTFS="$PWD/build/tty-rootfs" \
+  GFLUX_LIBC_INIT_SOURCE="$PWD/scripts/fixtures/linux-tty-init.c" \
+  scripts/build-libc-init.sh
+GFLUX_INITRAMFS_SOURCE="$PWD/build/tty-rootfs" \
+  GFLUX_R3_IMAGE_OUTPUT="$PWD/build/r3-mpk-image" make build-r3-image
+GFLUX_R3_ELF="$PWD/build/r3-mpk-image/gflux.elf" make build-r0
+GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_CPUS=4 GFLUX_ACCEL=tcg \
+  python3 scripts/test-console.py -- scripts/run-r0.sh
+```
+
+The host driver waits for guest prompts before sending canonical input,
+Ctrl-D, raw control bytes, Ctrl-C and Ctrl-Z. Success requires real guest
+read/termios/signal/wait results, controlling-terminal ownership, window
+ioctls/SIGWINCH and MPK. Init remains the reaper while an ordinary child owns
+the job-control test. Use the same driver with `gflux-env run-r0 --accel kvm
+--host-cpus 2,3,4,5 --cpus 4 ...` for fixed-placement hardware testing.
+
 ## External design documents
 
 Project designs and experiment notes are intentionally kept outside this Git
@@ -147,6 +176,11 @@ repository. The approved design files on i9-9900 are:
 
 - [Native R0/R3 interfaces](/home/oslab/flux-gr3/native-r0-interface-proposal.md)
 - [Cooperative core leasing](/home/oslab/flux-gr3/core-leasing-design.md)
+
+Core leasing is currently paused; the active scope is one VM, one R3 Linux
+and application/OCI compatibility. The explicitly requested formal hostfs
+design and implementation belong to `gflux-r3/arch/gflux/hostfs/`. Intermediate
+analysis and experiment documents stay outside this repository.
 
 Do not recreate an in-repository design archive or treat old bring-up notes
 from Git history as the current implementation specification.

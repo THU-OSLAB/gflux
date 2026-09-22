@@ -63,6 +63,7 @@ GFLUX_ENTRY_POINTS := $(shell cat $(srctree)/arch/gflux/export.syms)
 
 core-y += arch/gflux/kernel/
 core-y += arch/gflux/mm/
+core-y += arch/gflux/drivers/
 
 all: gflux.o arch/gflux/include/generated/uapi/asm/syscall_defs.h
 
