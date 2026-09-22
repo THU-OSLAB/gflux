@@ -6,6 +6,7 @@
 #include <linux/percpu.h>
 #include <linux/sched.h>
 #include <asm/aspace.h>
+#include <asm/local_return.h>
 #include <asm/rewrite.h>
 #include <linux/slab.h>
 #include <linux/swap.h>
@@ -92,8 +93,20 @@ int gflux_aspace_init(struct mm_struct *mm)
 
 	mm->context.aspace_handle = 0;
 	result = mm_service(GFLUX_SERVICE_MM_CREATE, __pa(mm->pgd), mm == &init_mm, 0);
-	if (result < 0)
+	if (result == -ENOMEM && mm != &init_mm) {
+		/* The bounded R0 capability table can fill before the PT reserve.
+		 * Retired task tails still own mm_count until RCU and their deferred
+		 * cleanup finish. Do not reclaim a live root or increase the limit.
+		 * mm_init has not published this new mm or taken its return_mutex.
+		 */
+		gflux_return_reclaim();
+		result = mm_service(GFLUX_SERVICE_MM_CREATE, __pa(mm->pgd), 0, 0);
+		pr_info_ratelimited("gflux root reclaim: recovered=%u\n", result >= 0);
+	}
+	if (result < 0) {
+		pr_warn_ratelimited("gflux root registration failed: error=%ld\n", result);
 		return result;
+	}
 	mm->context.aspace_handle = result;
 	return 0;
 }

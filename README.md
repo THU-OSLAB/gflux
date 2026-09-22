@@ -199,6 +199,16 @@ checks their contents across fork, and verifies sparse child COW leaves the
 parent unchanged. This is an allocation/lifecycle regression, not a bandwidth
 benchmark or proof that every provisioned QEMU byte is usable application RAM.
 
+`scripts/fixtures/native-mm-capacity.c` (same compiler flags, ordinary OCI
+bundle, 256 MiB VM) fills the current R0 root-capability budget with live,
+pipe-blocked children. Repeated admission must fail while they remain alive;
+after releasing and reaping them, four times that many serial fork/wait calls
+must succeed. It also checks private COW contents. Root admission can drain
+already-retired task tails through RCU and a dedicated reclaim-safe workqueue
+before retrying once; it never retires a live root to manufacture capacity.
+This slow path is distinct from normal local page-fault return and does not
+raise the finite concurrent-root limit.
+
 For a focused XOL regression, build `scripts/fixtures/native-xol-branch.c` with
 `cc -O2 -Wall -Wextra -Werror`, then run it via the ordinary OCI launcher. Its
 shared executable mappings force checked XOL for NOTRACK register/RIP-relative

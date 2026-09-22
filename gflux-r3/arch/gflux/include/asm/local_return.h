@@ -22,6 +22,8 @@ struct gflux_return_frame {
 
 int gflux_return_alloc(struct task_struct *task);
 void gflux_return_release(struct task_struct *task);
+/* Sleepable new-mm admission only; never while holding a return_mutex. */
+void gflux_return_reclaim(void);
 void gflux_return_free_tables(struct mm_struct *mm);
 void __noreturn gflux_return_regs(const struct pt_regs *regs,
 		unsigned long fsbase, unsigned int pkru, bool enable_irqs);

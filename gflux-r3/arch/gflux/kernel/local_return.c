@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Task-owned Shared tails; complete exception records stay on Flux stacks. */
 #include <linux/mm.h>
+#include <linux/init.h>
 #include <linux/idr.h>
 #include <linux/bitmap.h>
 #include <linux/kernel_stat.h>
+#include <linux/rcupdate.h>
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
@@ -29,6 +31,33 @@ struct gflux_return_state {
 #endif
 	struct work_struct free_work;
 };
+
+/* A task tail pins its mm (and R0 root capability) past the last mmput.
+ * Keep its deferred destruction in a flushable, reclaim-safe domain, rather
+ * than making an address-space allocation wait for unrelated system work.
+ */
+static struct workqueue_struct *return_free_wq;
+
+static int __init return_work_init(void)
+{
+	return_free_wq = alloc_workqueue("gflux-return-free", WQ_MEM_RECLAIM, 0);
+	return return_free_wq ? 0 : -ENOMEM;
+}
+core_initcall(return_work_init);
+
+void gflux_return_reclaim(void)
+{
+	/* Called only from new-mm admission, with no return_mutex held. Task
+	 * destruction first runs from call_rcu, then enqueues return_free_work.
+	 * A grace period alone does not finish either stage. Work queued after
+	 * this barrier/flush snapshot may remain; admission retries only once.
+	 */
+	might_sleep();
+	if (!return_free_wq)
+		return;
+	rcu_barrier();
+	flush_workqueue(return_free_wq);
+}
 
 #if defined(CONFIG_GFLUX_SELFTEST) && defined(CONFIG_GFLUX_MPK)
 #include "../tests/local_return.c"
@@ -145,6 +174,8 @@ int gflux_return_alloc(struct task_struct *task)
 
 	if (!mm)
 		return 0;
+	if (!return_free_wq)
+		return -ENOMEM;
 	BUG_ON(task->thread.return_state);
 	state = kzalloc(sizeof(*state), GFP_KERNEL);
 	if (!state)
@@ -214,7 +245,7 @@ void gflux_return_release(struct task_struct *task)
 	if (state) {
 		/* arch_release_task_struct may run from an RCU softirq. */
 		INIT_WORK(&state->free_work, return_free_work);
-		schedule_work(&state->free_work);
+		queue_work(return_free_wq, &state->free_work);
 	}
 }
 
