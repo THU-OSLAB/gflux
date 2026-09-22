@@ -4,6 +4,9 @@
 #ifndef __ASSEMBLY__
 
 #include <asm/x86/cpufeatures.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <uapi/asm/gflux_boot.h>
+#endif
 
 /*
  *  CPU type and hardware bug flags. Kept separately for each CPU.
@@ -156,7 +159,17 @@ extern void fill_cpuinfo(struct cpuinfo_x86 *c);
 /* write gs base */
 static __always_inline void wrgsbase(u64 val)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	long result = GFLUX_SERVICE_SET_GSBASE;
+
+	/* Route this GS update through R0 instead of a CPL3 WRGSBASE. */
+	asm volatile("int %2" : "+a"(result) : "D"(val),
+		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	if (result)
+		__builtin_trap();
+#else
 	asm volatile("wrgsbase %0" : : "r"(val));
+#endif
 }
 
 /* read physical cpu id through rdtscp */

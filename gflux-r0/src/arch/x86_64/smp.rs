@@ -1284,8 +1284,8 @@ pub fn handle_service(frame: *mut InterruptFrame) {
     use gflux_r0::abi::{
         SERVICE_ABORT, SERVICE_CONTEXT_RESUME, SERVICE_EXCEPTION_REGISTER, SERVICE_MAP_KERNEL,
         SERVICE_MM_CREATE, SERVICE_MM_DESTROY, SERVICE_MM_INVALIDATE, SERVICE_MM_RESERVE,
-        SERVICE_MM_SWITCH, SERVICE_MM_SYNC, SERVICE_PRINT, SERVICE_TIMER, SERVICE_UNMAP_KERNEL,
-        SERVICE_UNSUPPORTED_HOST,
+        SERVICE_MM_SWITCH, SERVICE_MM_SYNC, SERVICE_PRINT, SERVICE_SET_GSBASE, SERVICE_TIMER,
+        SERVICE_UNMAP_KERNEL, SERVICE_UNSUPPORTED_HOST,
     };
     let local = local_state();
     let frame = unsafe { &mut *frame };
@@ -1374,6 +1374,17 @@ pub fn handle_service(frame: *mut InterruptFrame) {
         }
         SERVICE_MM_RESERVE => {
             frame.rax = super::guest_mm::reserve(owner, frame.rdi, frame.rsi, frame.rdx) as u64
+        }
+        SERVICE_SET_GSBASE => {
+            // trap.S has swapped GS: update the inactive CPL3 base, never
+            // this monitor's active per-CPU base. Authorization above must
+            // precede the MSR write, including for canonical but hostile input.
+            if frame.rdi >= guest_context::USER_LIMIT {
+                frame.rax = GATE_INVALID_ARGUMENT as u64;
+            } else {
+                unsafe { super::msr::write(super::msr::IA32_KERNEL_GS_BASE, frame.rdi) };
+                frame.rax = 0;
+            }
         }
         SERVICE_EXCEPTION_REGISTER => frame.rax = local.exceptions.register(frame.rdi) as u64,
         SERVICE_CONTEXT_RESUME => match resume_context(local, frame) {

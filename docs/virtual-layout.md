@@ -21,7 +21,8 @@ CR3. Boot and Linux smoke tests require `low_boot_unmapped=true`.
 
 Each Linux hardware root borrows the protected upper-half mappings, but owns
 both low directories. It clears every low PDE outside the actual shared
-Linux image/RAM and boot-payload ranges. Instance-backed low application pages
+Linux image/RAM range, including the obsolete boot-payload aliases.
+Instance-backed low application pages
 are independent of the kernel template. The real MM self-test switches
 between two roots with distinct zero-page and `0x100000` aliases, checks the
 data, verifies that writes do not alter the physical boot image, and frees all
@@ -48,5 +49,6 @@ The boot payload now uses RX text and RW/NX data at 196–200 MiB, backed by the
 original physical 2–6 MiB. Its CPL0 handoff stub stays in r0 high-half text.
 Splitting a payload huge page preserves its physical base, including the
 read-only boot-info page. Normal static ELF layouts near 4 MiB now run; see
-`libc-compat.md`. Shared Linux image/RAM at 64–192 MiB, the payload, low MMIO and
-vmalloc remain reserved. This is not unrestricted ELF/address-space compatibility.
+`libc-compat.md`. Shared Linux image/RAM at 64–192 MiB, low MMIO and vmalloc
+remain reserved. The payload's 196–200 MiB interval remains reserved by policy
+but is unmapped in Linux roots. This is not unrestricted ELF compatibility.

@@ -18,6 +18,13 @@ const XSTATE_X87: u32 = 1;
 const XSTATE_SSE: u32 = 1 << 1;
 const XSTATE_YMM: u32 = 1 << 2;
 const XSTATE_AVX512: u32 = (1 << 5) | (1 << 6) | (1 << 7);
+const XSTATE_PKRU: u32 = 1 << 9;
+const XSAVE_LEGACY_BYTES: usize = 512;
+const XSAVE_HEADER_BYTES: usize = 64;
+
+#[repr(C, align(64))]
+struct EmptyXstate([u8; XSAVE_LEGACY_BYTES + XSAVE_HEADER_BYTES]);
+static EMPTY_XSTATE: EmptyXstate = EmptyXstate([0; XSAVE_LEGACY_BYTES + XSAVE_HEADER_BYTES]);
 
 pub fn enable() {
     let basic = core::arch::x86_64::__cpuid(CPUID_FEATURES);
@@ -48,6 +55,33 @@ pub fn enable() {
     unsafe {
         asm!("xsetbv", in("ecx") 0_u32, in("eax") xcr0, in("edx") 0_u32, options(nostack));
         asm!("fninit", options(nostack));
+    }
+    // PKRU is saved explicitly by the r0 entry/return protocol. Never enable
+    // its XSAVE component: CPL3 XRSTOR must not become a second WRPKRU gate.
+    let observed: u32;
+    unsafe {
+        asm!("xgetbv", in("ecx") 0_u32, out("eax") observed, out("edx") _,
+             options(nomem, nostack, preserves_flags));
+    }
+    assert_eq!(observed, xcr0);
+    assert_eq!(observed & XSTATE_PKRU, 0);
+    if super::pkru::supported() {
+        assert!(super::pkru::restore_domain(gflux_r0::mpk::GFLUX_APP_PKRU));
+        // RFBM = EDX:EAX & XCR0. Requesting only the disabled PKRU component
+        // must leave PKRU unchanged, even with an all-initial-state header.
+        // This probe runs on r0's supervisor stack, not a pkey-0 CPL3 stack.
+        unsafe {
+            asm!("xrstor [{}]", in(reg) core::ptr::addr_of!(EMPTY_XSTATE),
+                 in("eax") XSTATE_PKRU, in("edx") 0_u32, options(nostack));
+        }
+        let pkru = super::pkru::read();
+        assert!(super::pkru::restore_domain(
+            gflux_r0::mpk::GFLUX_KERNEL_PKRU
+        ));
+        assert_eq!(pkru, gflux_r0::mpk::GFLUX_APP_PKRU);
+        crate::println!(
+            "[gflux-r0] Linux xstate isolation passed: pkru_disabled=1 xrstor_preserves_pkru=1"
+        );
     }
 }
 

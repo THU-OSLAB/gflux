@@ -96,6 +96,7 @@ not performance measurements or Linux SMP coverage.
 
 Remaining work includes dynamic-loader/shared-library cases, broader workloads,
 concurrent MM stress on Linux SMP, native MPK scanning/isolation and performance
-measurements. Fixed shared ranges at 64–192 MiB and 196–200 MiB, low MMIO and
-kernel vmalloc remain excluded from application admission; this is not an
+measurements. Fixed shared ranges at 64–192 MiB, the reserved (now unmapped)
+196–200 MiB boot-probe interval, low MMIO and kernel vmalloc remain excluded
+from application admission; this is not an
 unrestricted Linux address-space implementation.

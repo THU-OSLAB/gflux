@@ -75,6 +75,11 @@ if [[ ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 || ${GFLUX_EXPECT_R3_FAULT:-0} == 1 |
     echo 'Linux bootstrap reached init execution attempt (not application success)'
 fi
 if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
+    grep -Fq 'low_runtime_isolated=true boot_probe_absent=true' "$log_file"
+    grep -Fq 'gflux GS service test passed: restore=1 rejected_base_unchanged=1' "$log_file"
+    if grep -Fq '[gflux-r0] mpk enabled' "$log_file"; then
+        grep -Fq '[gflux-r0] Linux xstate isolation passed: pkru_disabled=1 xrstor_preserves_pkru=1' "$log_file"
+    fi
     grep -Fq 'gflux direct fault test passed: file_wait=1 task_switch=1 regs_fs_simd=1 alias_repair=1 irqoff_fixup=1' "$log_file"
     # This stage still permits the known missing executable-rewriter frontier,
     # but no warning, kernel bug, protected-r0 failure or unrelated panic.

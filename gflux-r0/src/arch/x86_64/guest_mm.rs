@@ -107,7 +107,8 @@ impl State {
         };
         // Infrastructure PML4 entries are shared. Both low directories are
         // private so runtime and ordinary low ELF mappings cannot alter the
-        // template or another mm. Keep only actual shared CPL3 infrastructure.
+        // template or another mm. Boot probes stay in the template, not in
+        // application roots; Linux exception entry no longer needs them.
         unsafe {
             copy_nonoverlapping(
                 physical_pointer::<u64>(super::image::kernel_root()),
@@ -133,7 +134,7 @@ impl State {
                 "low bootstrap alias is still live"
             );
             for index in 0..ENTRIES {
-                if !gflux_r0::layout::shared_low_address((index as u64) << PMD_SHIFT) {
+                if !gflux_r0::layout::linux_shared_address((index as u64) << PMD_SHIFT) {
                     write_entry(low_pd, index, 0);
                 }
             }
@@ -197,7 +198,7 @@ impl State {
             || (shift == PUD_SHIFT && prefix == 0 && index == (MMIO_START >> PUD_SHIFT) as usize)
             || (shift == PMD_SHIFT
                 && prefix == 0
-                && gflux_r0::layout::shared_low_address((index as u64) << PMD_SHIFT))
+                && gflux_r0::layout::linux_shared_address((index as u64) << PMD_SHIFT))
     }
 
     fn free_tree(&mut self, table: u64, shift: u32, prefix: u64) {
@@ -514,6 +515,23 @@ pub fn self_test(vcpu: u8) {
             write_volatile(physical_pointer::<u64>(frame), index as u64 + 100);
         }
         *handle = state.create(OWNER, software).expect("construct mm");
+        let root = state
+            .spaces
+            .root(state.authorize(OWNER, *handle).unwrap())
+            .unwrap();
+        unsafe {
+            let pdpt = read_entry(root, 0) & HW_ADDRESS_MASK;
+            let pd = read_entry(pdpt, 0) & HW_ADDRESS_MASK;
+            for address in (gflux_r0::layout::PROBE_START..gflux_r0::layout::PROBE_END)
+                .step_by(PMD_SIZE as usize)
+            {
+                assert_eq!(
+                    read_entry(pd, (address >> PMD_SHIFT) as usize),
+                    0,
+                    "Linux root retained a boot-probe alias"
+                );
+            }
+        }
         assert_eq!(state.authorize(OTHER_OWNER, *handle), Err(EPERM));
         state
             .sync(OWNER, vcpu, *handle, ADDRESS, 1)
@@ -629,6 +647,6 @@ pub fn self_test(vcpu: u8) {
         )
     };
     crate::println!(
-        "[gflux-r0] Linux mm isolation passed: distinct_roots=true shared_pte_decode=true frames_reclaimed=true low_runtime_isolated=true"
+        "[gflux-r0] Linux mm isolation passed: distinct_roots=true shared_pte_decode=true frames_reclaimed=true low_runtime_isolated=true boot_probe_absent=true"
     );
 }

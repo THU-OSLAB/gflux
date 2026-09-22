@@ -47,10 +47,12 @@ and per-instance address spaces will replace these reserved arenas.
 
 After the loader probes, r0 hands the first leased worker a read-only, versioned
 112-byte version-2 `gflux_boot_info`, including R0's reserved virtual ranges.
-The assembly entry initializes GS, the initial
+The assembly entry initializes GS through the checked R0 service, the initial
 per-CPU offset and the Linux stack, then calls the original `gflux_start_kernel`
 through a guest-backed operation table. r0 supplies 64 MiB of zeroed RAM at
-128–192 MiB. XSAVE/FSGSBASE are enabled before entry; TSC frequency comes from
+128–192 MiB. XSAVE/FSGSBASE are enabled before entry, but XCR0 excludes PKRU;
+R0 saves/restores PKRU explicitly. See `guest-mpk.md` for this invariant and
+the remaining MPK prerequisites. TSC frequency comes from
 CPUID or a bounded PIT channel-2 calibration. This boot does not require UINTR.
 
 The current handoff admits **one Linux CPU**. r0 still boots multiple pinned

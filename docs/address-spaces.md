@@ -31,8 +31,9 @@ allocator. Common vmalloc PDPTs are created before cloning roots, so later
 kernel vmalloc mappings are visible in every mm. The low PDPT is private because
 applications and the remaining identity/MMIO mappings occupy the same PML4
 slot. Its first PD is also private: ordinary low ELF mappings and runtime pages
-replace no shared entry. Only Linux image/RAM and relocated probe ranges are
-retained from the low template. Protected upper-half r0/direct-map
+replace no shared entry. Only Linux image/RAM is retained from the low
+template; boot-probe text/data is absent from Linux process roots.
+Protected upper-half r0/direct-map
 entries are borrowed and excluded from clearing/freeing; see `virtual-layout.md`.
 Kernel threads switch to the template instead of retaining a hidden lazy-mm
 reference. `pgd_free` unregisters the software root before Linux recycles it.

@@ -17,6 +17,7 @@
 #include <asm/guest_context.h>
 #include <asm/guest_mm.h>
 #include <asm/x86/fpu.h>
+#include <uapi/asm/gflux_boot.h>
 
 #define TEST_FILE_ADDRESS ((1UL << 30) + (8UL << 20))
 #define TEST_ANON_ADDRESS (TEST_FILE_ADDRESS + PMD_SIZE)
@@ -48,6 +49,24 @@ struct fault_test {
 struct reader_control {
 	struct completion start, done;
 };
+
+static void guest_gs_service_test(void)
+{
+	unsigned long original, after, flags;
+	long result = GFLUX_SERVICE_SET_GSBASE;
+
+	local_irq_save(flags);
+	asm volatile("rdgsbase %0" : "=r"(original));
+	asm volatile("int %2" : "+a"(result) : "D"(~0UL),
+		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	asm volatile("rdgsbase %0" : "=r"(after));
+	BUG_ON(result != -EINVAL || original != after);
+	wrgsbase(original);
+	asm volatile("rdgsbase %0" : "=r"(after));
+	BUG_ON(original != after);
+	local_irq_restore(flags);
+	pr_info("gflux GS service test passed: restore=1 rejected_base_unchanged=1\n");
+}
 
 static bool probe_valid(const struct probe_result *result, u64 value, u64 tag,
 			unsigned int mxcsr)
@@ -94,6 +113,7 @@ static int guest_fault_reader(void *argument)
 	long result_code;
 
 	wait_for_completion(&control->start);
+	guest_gs_service_test();
 	file = shmem_file_setup("gflux-fault-test", PAGE_SIZE, VM_NORESERVE);
 	BUG_ON(IS_ERR(file));
 	BUG_ON(kernel_write(file, &value, sizeof(value), &position) != sizeof(value));

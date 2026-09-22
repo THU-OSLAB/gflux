@@ -48,9 +48,8 @@ pub const fn probe_physical(address: u64) -> u64 {
     address - PROBE_START + PROBE_PHYSICAL_START
 }
 
-pub const fn shared_low_address(address: u64) -> bool {
-    (address >= LINUX_SHARED_START && address < LINUX_SHARED_END)
-        || (address >= PROBE_START && address < PROBE_END)
+pub const fn linux_shared_address(address: u64) -> bool {
+    address >= LINUX_SHARED_START && address < LINUX_SHARED_END
 }
 
 pub const fn kernel_physical(address: u64) -> u64 {
@@ -107,6 +106,10 @@ mod tests {
         assert_eq!(DIRECT_PML4_SLOT, 256);
         assert_eq!(probe_physical(PROBE_START), PROBE_PHYSICAL_START);
         assert_eq!(probe_physical(PROBE_END - 1), 6 * 1024 * 1024 - 1);
+        assert!(linux_shared_address(LINUX_SHARED_START));
+        assert!(linux_shared_address(LINUX_SHARED_END - 1));
+        assert!(!linux_shared_address(PROBE_START));
+        assert!(!linux_shared_address(PROBE_END - 1));
     }
 
     #[test]
