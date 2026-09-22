@@ -86,7 +86,7 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 	empty_zero_page = memblock_alloc(PAGE_SIZE, PAGE_SIZE);
 	memset(empty_zero_page, 0, PAGE_SIZE);
 	max_pfn = max_low_pfn;
-	high_memory = (void *)(max_low_pfn << PAGE_SHIFT);
+	high_memory = __va(max_low_pfn << PAGE_SHIFT);
 	set_max_mapnr(max_low_pfn - ARCH_PFN_OFFSET);
 }
 

@@ -35,7 +35,6 @@ typedef unsigned long word;
 #define WAIT_SIGNAL_MASK 0x7f
 #define SA_RESTORER 0x04000000
 #define ARCH_SET_FS 0x1002
-#define TEST_FSBASE 0x600000006000UL
 #define TEST_APP_PKRU 0xffffffe3U
 #define TEST_SHARED_HEADER 0x100000UL
 
@@ -306,7 +305,7 @@ void gflux_init_tests(void)
 	long pid = sc0(SYS_GETPID), child;
 	unsigned int status = ~0U, i;
 	long (*jit)(void);
-	word old_brk, heap_page;
+	word old_brk, heap_page, test_fsbase;
 
 	if (pid != 1 || gflux_init_redzone_probe() != pid || gflux_init_df_probe())
 		fail();
@@ -319,11 +318,15 @@ void gflux_init_tests(void)
 	*data = 0x12345678;
 	if (*data != 0x12345678)
 		fail();
-	if (sc2(SYS_ARCH_PRCTL, ARCH_SET_FS, TEST_FSBASE) || fsbase() != TEST_FSBASE)
+	/* Use a real application VA: the previous fixed 96 TiB address is now
+	 * beyond TASK_SIZE after splitting application and kernel PGD slots.
+	 */
+	test_fsbase = (word)data;
+	if (sc2(SYS_ARCH_PRCTL, ARCH_SET_FS, test_fsbase) || fsbase() != test_fsbase)
 		fail();
 	if (syscall6(SYS_RT_SIGACTION, SIGUSR1, (word)&action, 0, sizeof(word), 0, 0))
 		fail();
-	if (gflux_init_signal_probe(pid) || signal_seen != 1 || fsbase() != TEST_FSBASE)
+	if (gflux_init_signal_probe(pid) || signal_seen != 1 || fsbase() != test_fsbase)
 		fail();
 	if (sc2(SYS_ARCH_PRCTL, ARCH_SET_FS, 0) || fsbase())
 		fail();

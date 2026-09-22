@@ -12,9 +12,9 @@ pub const ENTRIES: usize = 512;
 pub const INDEX_MASK: u64 = ENTRIES as u64 - 1;
 pub const PAGE_MASK: u64 = !(PAGE_SIZE - 1);
 pub const PMD_SIZE: u64 = 1 << PMD_SHIFT;
-pub const USER_END: u64 = 0x8000_0000_0000;
-pub const VMALLOC_START: u64 = 0x1000_0000_0000;
-pub const VMALLOC_END: u64 = 0x2000_0000_0000;
+pub const USER_END: u64 = 0x6000_0000_0000;
+pub const VMALLOC_START: u64 = 0x6800_0000_0000;
+pub const VMALLOC_END: u64 = 0x7000_0000_0000;
 // Only the actual shared low ranges remain reserved, not the entire first GiB.
 // Linux image/RAM and the relocated boot payload still need separate VMAs.
 #[cfg(test)]
@@ -230,11 +230,11 @@ mod tests {
     fn accepts_only_nonoverlapping_application_intervals() {
         assert!(user_range_valid(0, PAGE_SIZE));
         assert!(user_range_valid(0x100000, PAGE_SIZE));
-        assert!(user_range_valid(0, LINUX_SHARED_START));
+        assert!(user_range_valid(0, PROBE_START));
         assert!(user_range_valid(4 * 1024 * 1024, PAGE_SIZE));
         assert!(user_range_valid(PROBE_END, PAGE_SIZE));
         assert!(user_range_valid(ADDRESS, PAGE_SIZE));
-        assert!(user_range_valid(VMALLOC_END, PAGE_SIZE));
+        assert!(user_range_valid(USER_END - PAGE_SIZE, PAGE_SIZE));
         for (address, length) in [
             (LINUX_SHARED_START, PAGE_SIZE),
             (LINUX_SHARED_START - PAGE_SIZE, 2 * PAGE_SIZE),

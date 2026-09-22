@@ -3,6 +3,9 @@
 # Public gFlux ABI headers are shared with the runtime and host module.
 KBUILD_CPPFLAGS += -I$(srctree)/host-abi/include
 KBUILD_CFLAGS += -fno-builtin
+# The image is outside the signed-32-bit range; do not relax GOT loads into
+# absolute 32-bit immediates. Per-CPU symbols remain zero-based offsets.
+KBUILD_LDFLAGS += --no-relax
 
 # gFlux uses the x86-64 ABI even though the build ARCH is "gflux".  Expose the
 # hardware ABI through uname(2) so userspace feature probes do not treat gFlux as
@@ -16,7 +19,10 @@ exec_format = $(firstword $(subst -, ,$(CONFIG_OUTPUT_FORMAT)))
 KBUILD_CFLAGS_MODULE += -fno-pic -fno-PIE -mcmodel=large
 
 ifneq (,$(filter elf64 elf32,$(exec_format)))
-KBUILD_CFLAGS += -fPIC
+# Image addresses and zero-based per-CPU offsets are more than 2 GiB apart.
+# Large PIC keeps even file-local per-CPU address materialization correct;
+# hand-written hot entry accesses use direct GS offsets below 2 GiB.
+KBUILD_CFLAGS += -fPIC -mcmodel=large
 else ifneq (,$(filter pe,$(exec_format)))
 ifneq ($(CONFIG_OUTPUT_FORMAT),pe-x86-64)
 prefix=_

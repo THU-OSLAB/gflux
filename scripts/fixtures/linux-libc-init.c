@@ -68,9 +68,10 @@ static void handler(int signal)
 
 static void test_reserved_mappings(void)
 {
-	static const uintptr_t reserved[] = { 64 * MIB, 192 * MIB - PAGE_BYTES,
+	static const uintptr_t reserved[] = {
 		196 * MIB, 200 * MIB - PAGE_BYTES, 3 * GIB, 4 * GIB - PAGE_BYTES,
-		16 * TIB, 32 * TIB - PAGE_BYTES };
+		96 * TIB, 104 * TIB, 112 * TIB + 64 * MIB };
+	static const uintptr_t reclaimed[] = { 64 * MIB, 128 * MIB, 16 * TIB };
 	size_t i;
 	void *mapping;
 
@@ -85,12 +86,24 @@ static void test_reserved_mappings(void)
 		*(volatile unsigned char *)mapping = 0x5a;
 		CHECK(!munmap(mapping, PAGE_BYTES), "hint mapping unmap");
 	}
-	mapping = mmap((void *)(64 * MIB - PAGE_BYTES), PAGE_BYTES, PROT_READ | PROT_WRITE,
+	mapping = mmap((void *)(196 * MIB - PAGE_BYTES), PAGE_BYTES, PROT_READ | PROT_WRITE,
 		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-	CHECK(mapping == (void *)(64 * MIB - PAGE_BYTES), "reserved boundary adjacent mapping");
+	CHECK(mapping == (void *)(196 * MIB - PAGE_BYTES), "reserved boundary adjacent mapping");
 	CHECK(mremap(mapping, PAGE_BYTES, 2 * PAGE_BYTES, 0) == MAP_FAILED,
 	      "mremap growth into reserved range");
 	CHECK(!munmap(mapping, PAGE_BYTES), "boundary mapping unmap");
+	/* These VAs used to be kernel identity/vmalloc mappings. Application
+	 * writes here must now use private frames, never the kernel's backing.
+	 */
+	for (i = 0; i < sizeof(reclaimed) / sizeof(reclaimed[0]); i++) {
+		mapping = mmap((void *)reclaimed[i], PAGE_BYTES, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+		CHECK(mapping == (void *)reclaimed[i], "reclaimed low kernel VA");
+		memset(mapping, 0xa5, PAGE_BYTES);
+		CHECK(((volatile unsigned char *)mapping)[PAGE_BYTES - 1] == 0xa5,
+		      "reclaimed low VA private backing");
+		CHECK(!munmap(mapping, PAGE_BYTES), "reclaimed low VA unmap");
+	}
 	puts("[gflux-libc] reserved mapping admission passed");
 }
 

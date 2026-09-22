@@ -320,7 +320,8 @@ static void rewrite_state_transaction_test(struct mm_struct *mm)
 	/* Kernel stack and static-image bytes are not application uaccess. */
 	BUG_ON(put_user(0, (u64 __user *)&value) != -EFAULT);
 	BUG_ON(value != TEST_MAIN_TAG);
-	BUG_ON(gflux_mpk_uaccess_range_ok((void __user *)((64UL << 20) - 1), 2));
+	BUG_ON(gflux_mpk_uaccess_range_ok((void __user *)(TASK_SIZE - 1), 2));
+	BUG_ON(gflux_mpk_uaccess_range_ok((void __user *)rewrite_state_transaction_test, 2));
 	mutex_lock(&mm->context.host_rewrite_mutex);
 	init_completion(&test.armed);
 	init_completion(&test.done);

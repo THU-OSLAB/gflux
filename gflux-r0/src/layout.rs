@@ -12,8 +12,11 @@ pub const DIRECT_PML4_SLOT: usize = (DIRECT_BASE >> 39) as usize & 511;
 pub const PROBE_PHYSICAL_START: u64 = 2 * 1024 * 1024;
 pub const PROBE_START: u64 = 196 * 1024 * 1024;
 pub const PROBE_END: u64 = PROBE_START + 4 * 1024 * 1024;
-pub const LINUX_SHARED_START: u64 = crate::elf::LINUX_IMAGE_START;
-pub const LINUX_SHARED_END: u64 = 192 * 1024 * 1024;
+// R3 remains CPL3: use the upper part of the *lower canonical half*,
+// disjoint from application PGD slots. The upper canonical half is R0-only.
+pub const R3_DIRECT_BASE: u64 = 0x7000_0000_0000;
+pub const LINUX_SHARED_START: u64 = R3_DIRECT_BASE + crate::elf::LINUX_IMAGE_START;
+pub const LINUX_SHARED_END: u64 = R3_DIRECT_BASE + 192 * 1024 * 1024;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ReservedRange {
@@ -22,11 +25,7 @@ pub struct ReservedRange {
 }
 
 // Export exactly the hardware-root exclusions to Linux's VMA allocator.
-pub const USER_RESERVED: [ReservedRange; 4] = [
-    ReservedRange {
-        start: LINUX_SHARED_START,
-        end: LINUX_SHARED_END,
-    },
+pub const USER_RESERVED: [ReservedRange; 2] = [
     ReservedRange {
         start: PROBE_START,
         end: PROBE_END,
@@ -35,12 +34,10 @@ pub const USER_RESERVED: [ReservedRange; 4] = [
         start: crate::linux_mm::MMIO_START,
         end: crate::linux_mm::MMIO_END,
     },
-    ReservedRange {
-        start: crate::linux_mm::VMALLOC_START,
-        end: crate::linux_mm::VMALLOC_END,
-    },
 ];
-const _: () = assert!(LINUX_SHARED_END <= PROBE_START);
+const _: () = assert!(crate::linux_mm::USER_END <= crate::linux_mm::VMALLOC_START);
+const _: () = assert!(crate::linux_mm::VMALLOC_END <= R3_DIRECT_BASE);
+const _: () = assert!(LINUX_SHARED_END < 1 << 47);
 const _: () = assert!(KERNEL_WINDOW <= PROBE_PHYSICAL_START);
 
 pub const fn probe_physical(address: u64) -> u64 {
@@ -74,7 +71,7 @@ mod tests {
     fn boot_ranges_match_monitor_admission() {
         let boot = crate::abi::LinuxBootInfo::new();
         assert_eq!(boot.version, crate::abi::GFLUX_BOOT_VERSION);
-        assert_eq!(boot.size, 112);
+        assert_eq!(boot.size, 80);
         assert_eq!(boot.reserved_count as usize, USER_RESERVED.len());
         let mut previous = 0;
         for range in boot.reserved {

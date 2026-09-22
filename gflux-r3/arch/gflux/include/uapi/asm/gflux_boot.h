@@ -2,8 +2,8 @@
 #ifndef _UAPI_ASM_GFLUX_BOOT_H
 #define _UAPI_ASM_GFLUX_BOOT_H
 #define GFLUX_BOOT_MAGIC 0x584c4647U
-#define GFLUX_BOOT_VERSION 2U
-#define GFLUX_BOOT_RESERVED_MAX 4
+#define GFLUX_BOOT_VERSION 3U
+#define GFLUX_BOOT_RESERVED_MAX 2
 #define GFLUX_SERVICE_VECTOR 0xfa
 #define GFLUX_SERVICE_PRINT 1
 #define GFLUX_SERVICE_ABORT 2
@@ -41,7 +41,7 @@ struct gflux_boot_info {
 	__u64 reserved_count;
 	struct gflux_reserved_range reserved[GFLUX_BOOT_RESERVED_MAX];
 };
-_Static_assert(sizeof(struct gflux_boot_info) == 112, "gFlux boot ABI size changed");
+_Static_assert(sizeof(struct gflux_boot_info) == 80, "gFlux boot ABI size changed");
 _Static_assert(__builtin_offsetof(struct gflux_boot_info, reserved) == 48,
 	       "gFlux boot reserved-range offset changed");
 _Static_assert(__builtin_offsetof(struct gflux_boot_info, memory_start) == 16,

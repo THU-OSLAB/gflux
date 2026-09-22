@@ -19,9 +19,11 @@ static __always_inline struct gflux_notify_state *gflux_current_notify(void)
 {
 	struct gflux_notify_state *notify;
 
-	asm volatile("leaq gflux_irq_state(%%rip), %0\n\t"
 #ifdef CONFIG_SMP
-		     "addq %%gs:this_cpu_off(%%rip), %0"
+	asm volatile("movq $gflux_irq_state, %0\n\t"
+		     "addq %%gs:this_cpu_off, %0"
+#else
+	asm volatile("leaq gflux_irq_state(%%rip), %0"
 #endif
 		     : "=r"(notify) : : "memory", "cc");
 	return notify;

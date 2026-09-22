@@ -2,7 +2,7 @@
 
 pub const GFLUX_ABI_MAGIC: u32 = 0x584c_4647; // "GFLX" in little endian.
 pub const GFLUX_ABI_VERSION: u16 = 1;
-pub const GFLUX_BOOT_VERSION: u16 = 2;
+pub const GFLUX_BOOT_VERSION: u16 = 3;
 pub const GFLUX_MAX_VCPUS: usize = 16;
 
 pub const NOTIFY_ENABLED: u64 = 1 << 0;
@@ -56,7 +56,7 @@ pub struct LinuxBootInfo {
     pub reserved: [crate::layout::ReservedRange; crate::layout::USER_RESERVED.len()],
 }
 
-const _: () = assert!(size_of::<LinuxBootInfo>() == 112);
+const _: () = assert!(size_of::<LinuxBootInfo>() == 80);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, reserved) == 48);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, memory_start) == 16);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, tsc_hz) == 32);

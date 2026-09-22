@@ -142,7 +142,7 @@ int gflux_aspace_init(struct mm_struct *mm)
 	long result;
 
 	mm->context.aspace_handle = 0;
-	result = mm_service(GFLUX_SERVICE_MM_CREATE, (unsigned long)mm->pgd, 0, 0);
+	result = mm_service(GFLUX_SERVICE_MM_CREATE, __pa(mm->pgd), 0, 0);
 	if (result < 0)
 		return result;
 	mm->context.aspace_handle = result;

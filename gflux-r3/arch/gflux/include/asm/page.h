@@ -8,11 +8,9 @@
 #define ARCH_PFN_OFFSET (memory_start >> PAGE_SHIFT)
 
 /*
- * Real MMU page.h for gFlux, derived from arch/um/include/asm/page.h.
- * gFlux uses a direct (identity) map: gFlux kernel physical address ==
- * kernel virtual address, with PAGE_OFFSET == memory_start (the base of
- * the gflux physical memory window, e.g. 0x700000000000). __pa/__va are
- * therefore identities; the buddy allocator hands out real page frames.
+ * R3's image and RAM use a biased direct map above TASK_SIZE, still in the
+ * lower canonical half for CPL3. PTE PFNs and memblock ranges are physical;
+ * kernel pointers must never be used as page-table frame addresses.
  */
 
 #include <linux/const.h>
@@ -21,6 +19,7 @@
 #define PAGE_SHIFT	12
 #define PAGE_SIZE	(_AC(1, UL) << PAGE_SHIFT)
 #define PAGE_MASK	(~(PAGE_SIZE - 1))
+#define GFLUX_DIRECT_BASE _AC(0x700000000000, UL)
 
 #ifdef CONFIG_HUGETLB_PAGE
 /* Huge pages use PMD-level 2MB leaves (PMD_SHIFT=21). */
@@ -72,10 +71,10 @@ typedef unsigned long phys_t;
 
 extern unsigned long memory_start, memory_end;
 
-#define PAGE_OFFSET	(memory_start)
+#define PAGE_OFFSET	(GFLUX_DIRECT_BASE + memory_start)
 
-#define __va(x)		((void *)((unsigned long)(x)))
-#define __pa(x)		((unsigned long)(x))
+#define __va(x)		((void *)(GFLUX_DIRECT_BASE + (unsigned long)(x)))
+#define __pa(x)		((unsigned long)(x) - GFLUX_DIRECT_BASE)
 
 #define phys_to_pfn(p)	((unsigned long)((p) >> PAGE_SHIFT))
 #define pfn_to_phys(pfn)	((phys_t)(pfn) << PAGE_SHIFT)
@@ -97,7 +96,7 @@ static inline void *pfn_to_virt(unsigned long pfn)
  * asm/pgtable-mmu.h (UML-canonical) to avoid duplicate definitions.
  */
 #define virt_addr_valid(kaddr)	(((void *)(kaddr) >= (void *)PAGE_OFFSET) && \
-				 ((void *)(kaddr) < (void *)memory_end))
+				 ((void *)(kaddr) < __va(memory_end)))
 
 void bootmem_init(unsigned long mem_size, unsigned long dma_size);
 void misc_mem_init(void);

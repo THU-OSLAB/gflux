@@ -208,7 +208,7 @@ impl State {
     /// For all other entries this module alone can publish child-table frames.
     fn borrowed(shift: u32, prefix: u64, index: usize) -> bool {
         (shift == PGD_SHIFT
-            && (index >= ENTRIES / 2
+            && (index >= (USER_END >> PGD_SHIFT) as usize
                 || ((VMALLOC_START >> PGD_SHIFT)..(VMALLOC_END >> PGD_SHIFT))
                     .contains(&(index as u64))))
             || (shift == PUD_SHIFT && prefix == 0 && index == (MMIO_START >> PUD_SHIFT) as usize)
@@ -594,7 +594,7 @@ pub fn self_test(vcpu: u8) {
     const OTHER_OWNER: u64 = 2;
     const TEST_PAGES: u64 = 10;
     const ADDRESS: u64 = IDENTITY_END;
-    const HIGH_ADDRESS: u64 = VMALLOC_END + PMD_SIZE;
+    const HIGH_ADDRESS: u64 = 0x3000_0000_0000 + PMD_SIZE;
     const RUNTIME_ADDRESS: u64 = 0x100000;
     let mut state = Guard::lock();
     let mut handles = [0; 2];

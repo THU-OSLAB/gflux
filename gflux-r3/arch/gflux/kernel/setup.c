@@ -193,7 +193,5 @@ void gflux_kfree(const void *addr)
 
 int gflux_is_kernel_memory(const void *ptr)
 {
-	unsigned long addr = (unsigned long)ptr;
-
-	return addr >= memory_start && addr < memory_end;
+	return virt_addr_valid(ptr);
 }

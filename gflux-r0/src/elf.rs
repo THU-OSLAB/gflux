@@ -48,7 +48,7 @@ pub struct ElfImage<'a> {
 }
 
 impl<'a> ElfImage<'a> {
-    /// Ordinary segments are identity mapped in a reserved r3 arena. Linux's
+    /// Ordinary segments use the R3 direct-map bias over a physical arena. Linux's
     /// zero-VMA per-CPU template is copied to its nonzero physical load address;
     /// the GS bias selects it, without creating a user mapping at address zero.
     pub fn parse(bytes: &'a [u8], arena_start: u64, arena_end: u64) -> Result<Self, ElfError> {
@@ -132,7 +132,14 @@ impl<'a> ElfImage<'a> {
             {
                 return Err(ElfError::Alignment);
             }
-            if segment.virtual_address != segment.physical_address
+            let mapped_start = crate::layout::R3_DIRECT_BASE
+                .checked_add(segment.physical_address)
+                .ok_or(ElfError::VirtualAddress)?;
+            let mapped_end = crate::layout::R3_DIRECT_BASE
+                .checked_add(memory_end)
+                .filter(|end| *end <= 1 << 47)
+                .ok_or(ElfError::VirtualAddress)?;
+            if segment.virtual_address != mapped_start
                 && !(segment.virtual_address == 0 && segment.flags == PF_READ | PF_WRITE)
             {
                 return Err(ElfError::VirtualAddress);
@@ -150,9 +157,9 @@ impl<'a> ElfImage<'a> {
                 }
             }
             entry_valid |= segment.flags & PF_EXECUTE != 0
-                && segment.virtual_address == segment.physical_address
+                && segment.virtual_address == mapped_start
                 && image.entry >= segment.virtual_address
-                && image.entry < memory_end;
+                && image.entry < mapped_end;
         }
         if !entry_valid {
             return Err(ElfError::Entry);
@@ -218,7 +225,7 @@ mod tests {
         bytes[16..18].copy_from_slice(&2_u16.to_le_bytes());
         bytes[18..20].copy_from_slice(&62_u16.to_le_bytes());
         bytes[20..24].copy_from_slice(&1_u32.to_le_bytes());
-        put64(&mut bytes, 24, BASE);
+        put64(&mut bytes, 24, crate::layout::R3_DIRECT_BASE + BASE);
         put64(&mut bytes, 32, 64);
         bytes[52..54].copy_from_slice(&64_u16.to_le_bytes());
         bytes[54..56].copy_from_slice(&56_u16.to_le_bytes());
@@ -226,7 +233,7 @@ mod tests {
         bytes[64..68].copy_from_slice(&PT_LOAD.to_le_bytes());
         bytes[68..72].copy_from_slice(&(PF_READ | PF_EXECUTE).to_le_bytes());
         put64(&mut bytes, 72, 4096);
-        put64(&mut bytes, 80, BASE);
+        put64(&mut bytes, 80, crate::layout::R3_DIRECT_BASE + BASE);
         put64(&mut bytes, 88, BASE);
         put64(&mut bytes, 96, 16);
         put64(&mut bytes, 104, 4096);
@@ -237,7 +244,7 @@ mod tests {
     fn accepts_bss_and_valid_entry() {
         let data = fixture();
         let image = ElfImage::parse(&data, BASE, LIMIT).unwrap();
-        assert_eq!(image.entry(), BASE);
+        assert_eq!(image.entry(), crate::layout::R3_DIRECT_BASE + BASE);
         let segment = image.segments().next().unwrap();
         assert_eq!(image.segment_bytes(&segment).len(), 16);
         assert_eq!(segment.memory_size, 4096);
@@ -307,10 +314,28 @@ mod tests {
     #[test]
     fn entry_must_be_executable() {
         let mut data = fixture();
-        put64(&mut data, 24, BASE + 4096);
+        put64(&mut data, 24, crate::layout::R3_DIRECT_BASE + BASE + 4096);
         assert!(matches!(
             ElfImage::parse(&data, BASE, LIMIT),
             Err(ElfError::Entry)
+        ));
+    }
+
+    #[test]
+    fn rejects_old_identity_image_and_keeps_physical_backing_distinct() {
+        let mut data = fixture();
+        let image = ElfImage::parse(&data, BASE, LIMIT).unwrap();
+        let segment = image.segments().next().unwrap();
+        assert_eq!(segment.physical_address, BASE);
+        assert_eq!(
+            segment.virtual_address,
+            crate::layout::R3_DIRECT_BASE + BASE
+        );
+        put64(&mut data, 80, BASE);
+        put64(&mut data, 24, BASE);
+        assert!(matches!(
+            ElfImage::parse(&data, BASE, LIMIT),
+            Err(ElfError::VirtualAddress)
         ));
     }
 }

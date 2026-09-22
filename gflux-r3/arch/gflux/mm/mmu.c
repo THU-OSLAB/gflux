@@ -189,7 +189,7 @@ static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 	 * otherwise wrongly grab it.
 	 */
 	if (va >= VMALLOC_START && va < VMALLOC_END) {
-		unsigned long src = (unsigned long)page_address(pte_page(pte));
+		unsigned long src = page_to_phys(pte_page(pte));
 
 		if (WARN_ON_ONCE(expected_ptep && nr != 1))
 			return -EINVAL;

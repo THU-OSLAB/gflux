@@ -5,12 +5,14 @@
 #include <asm/cache.h>
 #include <linux/export.h>
 
+#define LOAD_OFFSET 0x700000000000
+
 #define RO_EXCEPTION_TABLE_ALIGN	16
 
 OUTPUT_FORMAT(CONFIG_OUTPUT_FORMAT)
 
 ENTRY(gflux_entry)
-#define GFLUX_IMAGE_BASE 0x04000000
+#define GFLUX_IMAGE_BASE (LOAD_OFFSET + 0x04000000)
 
 jiffies = jiffies_64;
 

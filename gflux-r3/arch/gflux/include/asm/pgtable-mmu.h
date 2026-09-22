@@ -36,7 +36,7 @@
  * although we don't distinguish between user space and kernel space
  * reserver half of PGD for user space
  */
-#define USER_PTRS_PER_PGD 256
+#define USER_PTRS_PER_PGD 192
 #define FIRST_USER_ADDRESS	0UL
 
 

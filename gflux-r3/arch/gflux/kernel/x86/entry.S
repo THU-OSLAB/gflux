@@ -280,41 +280,54 @@ SYM_CODE_END(syscall_ret_to_env)
 	PUSH_ALL
 .endm
 
-.macro PER_CPU_VAR base offset reg
+#ifdef CONFIG_SMP
+/* Zero-based per-CPU symbols are offsets, not RIP-relative image addresses. */
+#define PCPU_MEM(symbol) %gs:symbol
+.macro PER_CPU_ADDR base reg
+	movq $\base, \reg
+.endm
+#else
+#define PCPU_MEM(symbol) %gs:symbol(%rip)
+.macro PER_CPU_ADDR base reg
 	leaq \base(%rip), \reg
+.endm
+#endif
+
+.macro PER_CPU_VAR base offset reg
+	PER_CPU_ADDR \base, \reg
 	movq %gs:\offset(\reg), \reg
 .endm
 
 .macro PER_CPU_DIRECT_LOAD base offset dst
-	movq %gs:\base+\offset(%rip), \dst
+	movq PCPU_MEM(\base+\offset), \dst
 .endm
 
 .macro UINTR_SAVE_ENTRY
-	lock btsq $0, %gs:tls_pcpu+PCPU_uintr_entry_busy(%rip)
+	lock btsq $0, PCPU_MEM(tls_pcpu+PCPU_uintr_entry_busy)
 	jnc .Luintr_entry_reserved
 	ud2 /* Entry overlap with live UIF clear violates the entry invariant. */
 .Luintr_entry_reserved:
-	movq %rax, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_rax(%rip)
-	movq %r10, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_r10(%rip)
-	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_r11(%rip)
+	movq %rax, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_rax)
+	movq %r10, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_r10)
+	movq %r11, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_r11)
 #ifdef CONFIG_GFLUX_MPK
 	/* r0 has opened kernel PKRU; retain the original domain from its tail. */
-	movq %rsi, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_rsi(%rip)
+	movq %rsi, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_rsi)
 	movq GFLUX_NOTIFY_PKRU_OFFSET(%rsp), %r11
-	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_pkru(%rip)
+	movq %r11, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_pkru)
 	movq %rsp, %r11
-	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_hw_rsp(%rip)
+	movq %r11, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_hw_rsp)
 #else
-	movq %rsp, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_hw_rsp(%rip)
+	movq %rsp, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_hw_rsp)
 #endif
-	leaq tls_pcpu+PCPU_uintr_entry(%rip), %r10
+	PER_CPU_ADDR tls_pcpu+PCPU_uintr_entry, %r10
 #ifdef CONFIG_GFLUX_MPK
 	movq %gs:UENTRY_rsi(%r10), %rsi
 #endif
 .endm
 
 .macro UINTR_RELEASE_ENTRY
-	lock btrq $0, %gs:tls_pcpu+PCPU_uintr_entry_busy(%rip)
+	lock btrq $0, PCPU_MEM(tls_pcpu+PCPU_uintr_entry_busy)
 .endm
 
 /*
@@ -704,7 +717,7 @@ SYM_CODE_START(gflux_entry)
 	cld
 	movq %rdi, %rbx /* Boot-info pointer survives the GS service arguments. */
 #ifdef CONFIG_SMP
-	movq $__per_cpu_load, %rax
+	movabsq $__per_cpu_load, %rax
 	movq %rax, __per_cpu_offset(%rip)
 #else
 	xorl %eax, %eax

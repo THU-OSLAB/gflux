@@ -6,8 +6,10 @@ use core::ptr::{copy_nonoverlapping, read_unaligned, read_volatile, write_bytes,
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, compiler_fence};
 use gflux_r0::abi::LinuxBootInfo;
 use gflux_r0::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START, PF_EXECUTE, PF_WRITE};
-use gflux_r0::layout::{kernel_physical, physical_pointer};
-use gflux_r0::linux_mm::PGD_SHIFT;
+use gflux_r0::layout::{
+    LINUX_SHARED_END, LINUX_SHARED_START, R3_DIRECT_BASE, kernel_physical, physical_pointer,
+};
+use gflux_r0::linux_mm::{PGD_SHIFT, VMALLOC_END, VMALLOC_START};
 
 const PAGE_SIZE: u64 = 4096;
 const HUGE_SIZE: u64 = 2 * 1024 * 1024;
@@ -27,13 +29,11 @@ const MULTIBOOT_MEMORY: u32 = 1 << 0;
 const MULTIBOOT_MODULES: u32 = 1 << 3;
 const POOL_START: u64 = 128 * 1024 * 1024;
 const POOL_END: u64 = 192 * 1024 * 1024;
-const _: () = assert!(POOL_END == gflux_r0::layout::LINUX_SHARED_END);
+const _: () = assert!(R3_DIRECT_BASE + POOL_END == LINUX_SHARED_END);
 static NEXT_TABLE: AtomicU64 = AtomicU64::new(0);
 static LOW_MEMORY_END: AtomicU64 = AtomicU64::new(0);
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
 static MAPPING_LOCK: AtomicBool = AtomicBool::new(false);
-const VMALLOC_START: u64 = 0x1000_0000_0000;
-const VMALLOC_END: u64 = 0x2000_0000_0000;
 
 #[repr(C, align(4096))]
 struct BootPage(LinuxBootInfo);
@@ -137,6 +137,39 @@ struct IdentityMapper {
 }
 
 impl IdentityMapper {
+    // Construct the distinct R3 mapping without creating a low identity alias
+    // of its image/RAM. Only the pre-Linux boot probes use map_page_to below.
+    unsafe fn map_r3_range(&mut self, start: u64, end: u64, flags: u64) {
+        let mut physical = start;
+        while physical < end {
+            let address = R3_DIRECT_BASE + physical;
+            let mut table = kernel_root();
+            for shift in [39, 30, 21] {
+                let slot = unsafe {
+                    physical_pointer::<u64>(table).add(((address >> shift) & 511) as usize)
+                };
+                let mut entry = unsafe { read_volatile(slot) };
+                if entry & PRESENT == 0 {
+                    assert!(self.next_table + PAGE_SIZE <= TABLE_END);
+                    let next = self.next_table;
+                    self.next_table += PAGE_SIZE;
+                    unsafe { write_bytes(physical_pointer::<u8>(next), 0, PAGE_SIZE as usize) };
+                    entry = next | PRESENT | WRITABLE | USER;
+                    unsafe { write_volatile(slot, entry) };
+                }
+                assert_eq!(entry & (PRESENT | USER | HUGE), PRESENT | USER);
+                table = entry & ADDRESS_MASK;
+            }
+            unsafe {
+                write_volatile(
+                    physical_pointer::<u64>(table).add(((address >> 12) & 511) as usize),
+                    physical | flags,
+                )
+            };
+            physical += PAGE_SIZE;
+        }
+    }
+
     unsafe fn map_page(&mut self, address: u64, flags: u64) {
         unsafe { self.map_page_to(address, address, flags) };
     }
@@ -248,7 +281,7 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
                 0
             };
         unsafe {
-            mapper.map_range(
+            mapper.map_r3_range(
                 segment.physical_address,
                 segment.physical_address + segment.memory_size,
                 flags,
@@ -294,7 +327,7 @@ pub unsafe fn prepare_runtime() -> u64 {
             0,
             (POOL_END - POOL_START) as usize,
         );
-        mapper.map_range(POOL_START, POOL_END, PRESENT | WRITABLE | USER | NX);
+        mapper.map_r3_range(POOL_START, POOL_END, PRESENT | WRITABLE | USER | NX);
         // Every process root borrows these PDPTs. Allocate the top-level
         // vmalloc entries before cloning any root so later kernel mappings
         // become visible everywhere without changing per-process PML4 pages.
@@ -341,14 +374,14 @@ pub fn kernel_root() -> u64 {
     kernel_physical(core::ptr::addr_of!(pml4_table) as u64)
 }
 
-/// The bootstrap's image and leased memory pool are identity mapped. Validate
+/// The image and leased memory pool use the biased R3 direct map. Validate
 /// every leaf, not merely the arena bounds, before r0 touches a CPL3 buffer.
 pub fn user_range(address: u64, length: u64, writable: bool, executable: bool) -> bool {
     let Some(end) = address.checked_add(length) else {
         return false;
     };
     if length == 0
-        || !((address >= LINUX_IMAGE_START && end <= POOL_END)
+        || !((address >= LINUX_SHARED_START && end <= LINUX_SHARED_END)
             || (address >= VMALLOC_START && end <= VMALLOC_END))
     {
         return false;
@@ -402,7 +435,7 @@ fn user_translation(address: u64) -> Option<(u64, u64)> {
 
 fn kernel_buffer_range(address: u64, length: usize) -> bool {
     address.checked_add(length as u64).is_some_and(|end| {
-        (address >= LINUX_IMAGE_START && end <= POOL_END)
+        (address >= LINUX_SHARED_START && end <= LINUX_SHARED_END)
             || (address >= VMALLOC_START && end <= VMALLOC_END)
     })
 }

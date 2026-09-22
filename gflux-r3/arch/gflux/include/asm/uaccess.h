@@ -3,6 +3,7 @@
 #define _ASM_GFLUX_UACCESS_H
 
 #include <asm/mpk_uaccess.h>
+#include <asm/processor.h>
 
 /*
  * The begin helpers receive a maximum range, not necessarily the bytes that
@@ -51,7 +52,7 @@ static __always_inline int gflux_access_ok(const void __user *ptr,
 					  unsigned long size)
 {
 	unsigned long addr = (unsigned long)ptr;
-	unsigned long limit = 0x0000800000000000UL;
+	unsigned long limit = TASK_SIZE;
 
 	if (size > limit || addr > limit - size)
 		return 0;
@@ -59,11 +60,9 @@ static __always_inline int gflux_access_ok(const void __user *ptr,
 		return 1;
 
 	/*
-	 * Keep gFlux compatible with runtime/internal host C pointers and early
-	 * gFlux startup: a full gFlux-VMA access_ok() rejects valid loader argv/env
-	 * paths before user code is running.  Still reject the low guard page so
-	 * NULL/0x1 bad-user-pointer tests fault before host alias mappings can turn
-	 * them into EINVAL/EBADF.
+	 * VMA and MPK checks belong to the exact copy operation. This coarse
+	 * check excludes kernel PGD slots and the low guard page even before
+	 * a process has populated its VMAs.
 	 */
 	if (addr < PAGE_SIZE)
 		return 0;
