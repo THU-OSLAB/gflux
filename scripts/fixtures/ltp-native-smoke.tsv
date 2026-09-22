@@ -1,0 +1,27 @@
+# LTP 20260130: initial process/MM/futex/fs compatibility tranche, not the full suite.
+# Commands preserved from the original Flux commands-20260130-x86_64.tsv.
+syscalls	getpid01	getpid01
+syscalls	fork01	fork01
+syscalls	fork04	fork04
+syscalls	mmap01	mmap01
+syscalls	mprotect01	mprotect01
+syscalls	mremap01	mremap01
+syscalls	munmap01	munmap01
+syscalls	process_vm_readv02	process_vm_readv02
+syscalls	execveat01	execveat01
+syscalls	ptrace11	ptrace11
+syscalls	futex_wait01	futex_wait01
+syscalls	futex_wake01	futex_wake01
+syscalls	sigaction01	sigaction01
+syscalls	pipe01	pipe01
+syscalls	dup01	dup01
+syscalls	open01	open01
+syscalls	read01	read01
+syscalls	write01	write01
+syscalls	lseek01	lseek01
+syscalls	stat01	stat01
+syscalls	fsync01	fsync01
+syscalls	rename01	rename01
+syscalls	link02	link02
+syscalls	unlink05	unlink05
+syscalls	waitpid01	waitpid01

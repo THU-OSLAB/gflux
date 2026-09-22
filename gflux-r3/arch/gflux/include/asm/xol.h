@@ -17,6 +17,7 @@ static inline bool gflux_xol_required(unsigned long flags)
 }
 
 #ifdef CONFIG_GFLUX_MPK
+bool gflux_xol_pending(void);
 bool gflux_xol_exception(int *sig, siginfo_t *si, struct pt_regs *regs,
 			 struct gflux_exception *exception);
 void gflux_xol_finish_fault(struct pt_regs *regs,

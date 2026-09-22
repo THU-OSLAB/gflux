@@ -150,6 +150,50 @@ separately. No subtraction of unrelated single-thread medians is used to
 claim an isolated shootdown cost. The fixture also checks v1 ioctl compatibility
 and rejects unknown commands/invalid pointers before measured samples.
 
+## Native LTP regression
+
+`scripts/run-ltp-native.py` runs each manifest row in a fresh OCI VM, never on
+the host. Use the original Flux LTP 20260130 installation read-only. The initial
+25-case manifest covers process/MM, signal/futex and filesystem calls; it is
+not the complete LTP suite. The separate stress manifest runs the unchanged
+`getpid01 -i 10` three times (1,000 fork/wait checks per fresh VM).
+
+Prepare a dedicated bash rootfs with `/proc`, `/dev`, `/tmp`, `/ltp`, `/bin/sh`
+pointing to bash, and `cp` plus its non-libc dynamic dependencies. Minimal
+`passwd`, `group` and `nsswitch.conf` fixtures are in `scripts/fixtures/ltp-rootfs`;
+copy them to that test rootfs's `/etc`, not over a user's existing account files.
+The guest still uses the embedded Flux libc, not the host libc. On the test host:
+
+```sh
+python3 scripts/run-ltp-native.py \
+  --env /path/to/gflux-env --image /path/to/gflux-oci.iso \
+  --rootfs /path/to/dedicated-rootfs --ltp /path/to/install-20260130 \
+  --virtiofsd /path/to/virtiofsd --tests scripts/fixtures/ltp-native-smoke.tsv
+```
+
+The default pinning is host CPUs 2,3,4,5, backend CPU 0. Artifacts, test ELF
+hashes, generated configs, full logs and per-case status/subtest counts are
+saved in a new directory. Unknown legacy subtest counts stay `unknown`.
+Nonzero exit codes remain failures even if the test printed passing assertions;
+SKIP/WARN and partial coverage are not promoted to PASS. A shell parent is
+required because LTP's heartbeat interprets `getppid()==1` as a dead supervisor.
+This matches the original runner's process shape without changing LTP binaries.
+
+By default `/tmp` is a 64 MiB guest tmpfs. `--disk-tmp` instead creates and exports
+a new per-case writable scratch directory; the LTP installation stays read-only.
+These are distinct backing configurations, not interchangeable results. Current
+OCI mutable bind exports reject shared mmap under the upstream FUSE direct-I/O
+policy. Device-based cases also require real guest loop devices and mkfs tools.
+The current R3 RAM lease is 64 MiB even when QEMU has more RAM; do not hide OOM,
+missing test prerequisites or filesystem failures by dropping affected cases.
+
+For a focused XOL regression, build `scripts/fixtures/native-xol-branch.c` with
+`cc -O2 -Wall -Wextra -Werror`, then run it via the ordinary OCI launcher. Its
+shared executable mappings force checked XOL for NOTRACK register/RIP-relative
+CALL/JMP. WRPKRU, far branches and LOCK combinations must still receive SIGILL.
+It also makes 200 single-stepped calls to the public Flux syscall gate; those
+completions must be handled as App XOL work before the gate's first instruction.
+
 ## Native PCID regression
 
 The same MPK-enabled images exercise an eight-slot, worker-local PCID cache.

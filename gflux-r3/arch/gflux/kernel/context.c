@@ -9,6 +9,7 @@
 #include <asm/exception.h>
 #include <asm/context.h>
 #include <asm/local_return.h>
+#include <asm/xol.h>
 #include <asm/x86/fpu.h>
 #include <asm/x86/syscall.h>
 #include <uapi/asm/gflux_boot.h>
@@ -111,6 +112,18 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	/* RSP is application-controlled: stack placement is not domain proof. */
 	from_user = (bad_return || !context_return_instruction(regs.ip, regs.sp)) &&
 		pkru == GFLUX_MPK_APP_PKRU;
+	/* A single-stepped App CALL may land at the first byte of a syscall
+	 * gate. No gate instruction has executed yet: consume its task-owned
+	 * XOL completion (including the CALL return-address fixup) as App work,
+	 * before the audited transition-PC rule treats it as a kernel tail.
+	 * Only exact entry PCs and captured App PKRU qualify; a middle-of-gate
+	 * exception never gains authority from an application-selected RIP.
+	 */
+	if (pkru == GFLUX_MPK_APP_PKRU && exception.vector == GFLUX_TRAP_DB &&
+	    gflux_xol_pending() &&
+	    (regs.ip == (unsigned long)gflux_syscall_fast ||
+	     regs.ip == (unsigned long)gflux_syscall_rewrite_fast))
+		from_user = true;
 	/* A rejected domain-gate entry is an application fault, even if the
 	 * attempt reached WRPKRU before failing its immediate value/GS check.
 	 * Never resume that application with the temporary kernel PKRU.

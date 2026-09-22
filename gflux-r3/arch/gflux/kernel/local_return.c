@@ -124,7 +124,7 @@ static unsigned long *return_pte(struct mm_struct *mm, unsigned long address,
 
 			if (!allocate)
 				return NULL;
-			child = gflux_pt_alloc(mm, level - 1);
+			child = gflux_pt_alloc_reclaim(mm, level - 1);
 			if (!child)
 				return NULL;
 			gflux_pt_link(entry, __pa(child) | _PAGE_TABLE, level);

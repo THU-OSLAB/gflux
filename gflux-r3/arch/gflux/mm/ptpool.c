@@ -3,6 +3,7 @@
 #include <linux/bitmap.h>
 #include <linux/memblock.h>
 #include <linux/mm.h>
+#include <linux/rcupdate.h>
 #include <linux/spinlock.h>
 #include <asm/aspace.h>
 #include <asm/ptpool.h>
@@ -121,6 +122,29 @@ void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 	raw_spin_unlock_irqrestore(&pool_lock, flags);
 	table = __va(pool_start + index * PAGE_SIZE);
 	clear_page(table);
+	return table;
+}
+
+void *gflux_pt_alloc_reclaim(struct mm_struct *mm, unsigned int level)
+{
+	void *table;
+
+	/* Only for normal, sleepable GFP_PGTABLE_{USER,KERNEL} allocation sites.
+	 * R0's TLB IPIs do not wait for R3 software IRQ-off page-table walkers,
+	 * so MMU_GATHER_RCU_TABLE_FREE must remain enabled. Its unlinked tables
+	 * can fill this bounded reserve before their callbacks run. Wait for
+	 * those callbacks, not just a grace period, then retry once. The pool
+	 * lock is never held here; callbacks only take it to return pages.
+	 * Raw/IRQ-off callers keep the fallible non-sleeping allocator above.
+	 */
+	might_sleep();
+	table = gflux_pt_alloc(mm, level);
+	if (table)
+		return table;
+	rcu_barrier();
+	table = gflux_pt_alloc(mm, level);
+	pr_info_ratelimited("gflux native PT reclaim: level=%u recovered=%u\n",
+			    level, !!table);
 	return table;
 }
 

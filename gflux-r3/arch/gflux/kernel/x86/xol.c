@@ -36,7 +36,27 @@ struct gflux_xol_state {
 static bool is_64bit_mm(struct mm_struct *mm) { return true; }
 static bool user_64bit_mode(struct pt_regs *regs) { return true; }
 
+/* Intel SDM Vol. 1, 18.3.1: 3e is NOTRACK on near indirect CALL/JMP.
+ * Linux 6.6 uprobes conservatively rejects all DS prefixes. Admit only this
+ * 64-bit form, without any other legacy prefix (in particular FS/GS/LOCK).
+ * Keep the byte in the copied instruction: relocation, CALL return fixup,
+ * the MPK byte scan and hardware branch semantics remain unchanged.
+ */
+static bool gflux_xol_notrack(const struct insn *insn)
+{
+	unsigned int operation = X86_MODRM_REG(insn->modrm.value);
+
+	return insn->prefixes.nbytes == 1 && insn->prefixes.bytes[0] == 0x3e &&
+	       insn->opcode.nbytes == 1 && insn->opcode.bytes[0] == 0xff &&
+	       (operation == 2 || operation == 4);
+}
+
 #include "xol-core.inc"
+
+bool gflux_xol_pending(void)
+{
+	return current->thread.xol && current->thread.xol->pending;
+}
 
 static void gflux_xol_abort(struct gflux_xol_state *state, struct pt_regs *regs)
 {

@@ -1,0 +1,4 @@
+# Extra repeated coverage of the unchanged getpid01 binary, beyond the upstream default command.
+stress	getpid01-repeat1	getpid01 -i 10
+stress	getpid01-repeat2	getpid01 -i 10
+stress	getpid01-repeat3	getpid01 -i 10

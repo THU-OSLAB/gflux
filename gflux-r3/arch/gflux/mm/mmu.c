@@ -50,7 +50,7 @@ EXPORT_SYMBOL(vm_get_page_prot);
 
 pgd_t *pgd_alloc(struct mm_struct *mm)
 {
-	pgd_t *root = gflux_pt_alloc(mm, 4);
+	pgd_t *root = gflux_pt_alloc_reclaim(mm, 4);
 
 	if (root)
 		memcpy(root + USER_PTRS_PER_PGD, init_mm.pgd + USER_PTRS_PER_PGD,
