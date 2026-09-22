@@ -8,6 +8,17 @@
 
 static struct page *zero_pages[2], *header_pages[2];
 
+bool gflux_runtime_shared_page(const struct page *page)
+{
+	return page == zero_pages[0] || page == header_pages[0];
+}
+
+bool gflux_runtime_mapping_allowed(const struct page *page, unsigned long addr)
+{
+	return (addr == 0 && page == zero_pages[0]) ||
+		(addr == GFLUX_RODATA_ADDR && page == header_pages[0]);
+}
+
 bool gflux_runtime_exec_page(const struct page *page)
 {
 	return page == zero_pages[0];

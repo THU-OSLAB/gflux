@@ -1,22 +1,68 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/*
- * gFlux page-table allocation, derived from arch/um/include/asm/pgalloc.h.
- * lower-level allocators come from asm-generic; mmu.c provides pgd_alloc.
- */
+/* Instance PAGE_TABLE reserve; no table is allocated or freed through buddy. */
 #ifndef _ASM_GFLUX_PGALLOC_H
 #define _ASM_GFLUX_PGALLOC_H
 
 #include <linux/mm.h>
 
-#define __HAVE_ARCH_PGD_FREE
 #include <asm/aspace.h>
+#include <asm/ptpool.h>
 static inline void pgd_free(struct mm_struct *mm, pgd_t *pgd)
 {
 	gflux_aspace_release(mm);
-	free_page((unsigned long)pgd);
+	gflux_pt_free(pgd);
 }
 
-#include <asm-generic/pgalloc.h>
+static inline pte_t *pte_alloc_one_kernel(struct mm_struct *mm)
+{
+	return gflux_pt_alloc(mm, 1);
+}
+static inline void pte_free_kernel(struct mm_struct *mm, pte_t *pte)
+{
+	gflux_pt_free(pte);
+}
+static inline pgtable_t pte_alloc_one(struct mm_struct *mm)
+{
+	void *table = gflux_pt_alloc(mm, 1);
+
+	if (!table)
+		return NULL;
+	if (!pagetable_pte_ctor(virt_to_ptdesc(table))) {
+		gflux_pt_free(table);
+		return NULL;
+	}
+	return virt_to_page(table);
+}
+static inline void pte_free(struct mm_struct *mm, struct page *page)
+{
+	pagetable_pte_dtor(page_ptdesc(page));
+	gflux_pt_free(page_address(page));
+}
+static inline pmd_t *pmd_alloc_one(struct mm_struct *mm, unsigned long addr)
+{
+	void *table = gflux_pt_alloc(mm, 2);
+
+	if (!table)
+		return NULL;
+	if (!pagetable_pmd_ctor(virt_to_ptdesc(table))) {
+		gflux_pt_free(table);
+		return NULL;
+	}
+	return table;
+}
+static inline void pmd_free(struct mm_struct *mm, pmd_t *pmd)
+{
+	pagetable_pmd_dtor(virt_to_ptdesc(pmd));
+	gflux_pt_free(pmd);
+}
+static inline pud_t *pud_alloc_one(struct mm_struct *mm, unsigned long addr)
+{
+	return gflux_pt_alloc(mm, 3);
+}
+static inline void pud_free(struct mm_struct *mm, pud_t *pud)
+{
+	gflux_pt_free(pud);
+}
 
 #define p4d_populate(mm, p4d, pud) \
 	set_p4d(p4d, __p4d(_PAGE_TABLE + (unsigned long)__pa(pud)))
@@ -35,16 +81,16 @@ extern pgd_t *pgd_alloc(struct mm_struct *);
 #define __pte_free_tlb(tlb, pte, address)			\
 do {								\
 	pagetable_pte_dtor(page_ptdesc(pte));			\
-	tlb_remove_page_ptdesc((tlb), (page_ptdesc(pte)));	\
+	tlb_remove_table((tlb), page_address(pte));	\
 } while (0)
 
 /* P4D is folded; PUD, PMD and PTE are real allocated levels. */
-#define __pud_free_tlb(tlb, pud, address) pud_free((tlb)->mm, pud)
+#define __pud_free_tlb(tlb, pud, address) tlb_remove_table((tlb), pud)
 
 #define __pmd_free_tlb(tlb, pmd, address)			\
 do {								\
 	pagetable_pmd_dtor(virt_to_ptdesc(pmd));		\
-	tlb_remove_page_ptdesc((tlb), virt_to_ptdesc(pmd));	\
+	tlb_remove_table((tlb), pmd);	\
 } while (0)
 
 #endif /* _ASM_GFLUX_PGALLOC_H */

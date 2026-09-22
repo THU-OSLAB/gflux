@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Linux owns software PTEs and COW; r0 owns CR3 roots and hardware entries. */
+/* Linux owns native hardware PTEs/COW; R0 binds roots and fences TLBs. */
 #include <linux/mm.h>
 #include <linux/irqflags.h>
 #include <linux/overflow.h>
@@ -9,6 +9,7 @@
 #include <asm/rewrite.h>
 #include <linux/slab.h>
 #include <linux/swap.h>
+#include <linux/pagewalk.h>
 #include <uapi/asm/gflux_boot.h>
 
 static DEFINE_PER_CPU(u64, gflux_active_mm_handle);
@@ -75,58 +76,6 @@ fail:
 	return result;
 }
 
-static void note_fault_commit(struct mm_struct *mm, unsigned long address,
-			      unsigned long end, bool committed)
-{
-	struct gflux_fault_sync_ctx *transaction = current->thread.fault_sync;
-
-	if (transaction && transaction->mm == mm && transaction->address >= address &&
-	    transaction->address < end)
-		transaction->committed = committed;
-}
-
-void gflux_fault_sync_begin(struct gflux_fault_sync_ctx *transaction,
-			    struct mm_struct *mm, unsigned long address)
-{
-	*transaction = (struct gflux_fault_sync_ctx) {
-		.mm = mm, .address = address & PAGE_MASK,
-		.previous = current->thread.fault_sync,
-	};
-	current->thread.fault_sync = transaction;
-}
-
-void gflux_fault_sync_end(struct gflux_fault_sync_ctx *transaction)
-{
-	BUG_ON(current->thread.fault_sync != transaction);
-	current->thread.fault_sync = transaction->previous;
-}
-
-int gflux_fault_sync_commit(struct mm_struct *mm, unsigned long address)
-{
-	struct gflux_fault_sync_ctx *transaction = current->thread.fault_sync;
-	int result;
-
-	address &= PAGE_MASK;
-	if (transaction && transaction->mm == mm && transaction->address == address &&
-	    transaction->committed)
-		return 0;
-	/* An existing software PTE can outlive its revoked hardware alias.
-	 * Pin the VMA/tree lifetime while r0 walks it; do not add another gate
-	 * when handle_mm_fault's PTE setter already committed this address.
-	 */
-	mmap_read_lock(mm);
-	result = gflux_aspace_sync(mm, address, 1);
-	mmap_read_unlock(mm);
-	return result;
-}
-
-/* Keep the r0 software-PTE decoder tied to the real architecture encoding. */
-static_assert(_PAGE_PRESENT == 0x001 && _PAGE_XOL == 0x004);
-static_assert(_PAGE_PSE == 0x008 && _PAGE_PROTNONE == 0x010);
-static_assert(_PAGE_RW == 0x020 && _PAGE_USER == 0x040);
-static_assert(_PAGE_ACCESSED == 0x080 && _PAGE_DIRTY == 0x100);
-static_assert(_PAGE_UFFD_WP == 0x200 && _PAGE_EXEC == 0x800);
-
 static long mm_service(unsigned long operation, unsigned long first,
 		       unsigned long second, unsigned long third)
 {
@@ -142,7 +91,7 @@ int gflux_aspace_init(struct mm_struct *mm)
 	long result;
 
 	mm->context.aspace_handle = 0;
-	result = mm_service(GFLUX_SERVICE_MM_CREATE, __pa(mm->pgd), 0, 0);
+	result = mm_service(GFLUX_SERVICE_MM_CREATE, __pa(mm->pgd), mm == &init_mm, 0);
 	if (result < 0)
 		return result;
 	mm->context.aspace_handle = result;
@@ -188,46 +137,9 @@ void gflux_aspace_release(struct mm_struct *mm)
 	local_irq_restore(flags);
 }
 
-int gflux_aspace_sync(struct mm_struct *mm, unsigned long address, unsigned long pages)
-{
-	unsigned long length, end;
-
-	if (!mm || !mm->context.aspace_handle)
-		return -EINVAL;
-	if (check_mul_overflow(pages, PAGE_SIZE, &length) ||
-	    check_add_overflow(address, length, &end))
-		return -EINVAL;
-	while (pages) {
-		unsigned long batch = min(pages, (unsigned long)PTRS_PER_PTE);
-		long result = mm_service(GFLUX_SERVICE_MM_SYNC, mm->context.aspace_handle,
-					 address, batch);
-
-		if (result) {
-			/* PTE setters cannot propagate installation errors. Never
-			 * leave an older hardware alias after Linux publishes a new
-			 * PFN and drops the old page's reference. Revoke the failed
-			 * batch and all not-yet-attempted pages before returning.
-			 */
-			BUG_ON(gflux_aspace_invalidate(mm, address, end));
-			note_fault_commit(mm, address, end, false);
-			return result;
-		}
-		note_fault_commit(mm, address, address + batch * PAGE_SIZE, true);
-		address += batch * PAGE_SIZE;
-		pages -= batch;
-	}
-	return 0;
-}
-
 int gflux_aspace_reserve(struct mm_struct *mm, unsigned long address, unsigned long length)
 {
-	if (!mm || !mm->context.aspace_handle)
-		return -EINVAL;
-	/* No second VMA tree is required in r0: this validates that Linux's
-	 * chosen interval cannot replace infrastructure, without a host mmap.
-	 */
-	return mm_service(GFLUX_SERVICE_MM_RESERVE, mm->context.aspace_handle,
-			  address, length);
+	return mm && gflux_range_valid(address, length) ? 0 : -EINVAL;
 }
 
 int gflux_aspace_invalidate(struct mm_struct *mm, unsigned long start, unsigned long end)
@@ -237,18 +149,77 @@ int gflux_aspace_invalidate(struct mm_struct *mm, unsigned long start, unsigned 
 	return mm_service(GFLUX_SERVICE_MM_INVALIDATE, mm->context.aspace_handle, start, end);
 }
 
+struct rekey_walk {
+	bool check, begin;
+};
+
+static int rekey_pte(pte_t *ptep, unsigned long address, unsigned long end,
+		     struct mm_walk *walk)
+{
+	struct rekey_walk *state = walk->private;
+	unsigned long old = READ_ONCE(ptep->pte), next;
+
+	if (state->check)
+		return !(old & _PAGE_PRESENT) ||
+		       (state->begin && !(old & _PAGE_NX)) ? -EPERM : 0;
+	do {
+		BUG_ON(!(old & _PAGE_PRESENT));
+		next = old & ~_PAGE_PKEY_MASK;
+		if (!state->begin)
+			next |= _PAGE_APP_KEY;
+	} while (!try_cmpxchg(&ptep->pte, &old, next));
+	return 0;
+}
+
+static int rekey_hole(unsigned long address, unsigned long end, int depth,
+		      struct mm_walk *walk)
+{
+	return -EFAULT;
+}
+
+static int rekey_test(unsigned long address, unsigned long end, struct mm_walk *walk)
+{
+	/* The preceding pin step admits only private anonymous base pages. */
+	return walk->vma->vm_flags & (VM_HUGETLB | VM_PFNMAP | VM_SHARED) ? -EPERM : 0;
+}
+
+static const struct mm_walk_ops rekey_ops = {
+	.pte_entry = rekey_pte, .pte_hole = rekey_hole, .test_walk = rekey_test,
+};
+
+static int rewrite_change(struct mm_struct *mm, unsigned long address,
+			  unsigned long length, bool begin)
+{
+	struct rekey_walk state = { .check = true, .begin = begin };
+	int error;
+
+	if (!mm || !gflux_range_valid(address, length) ||
+	    !gflux_rewrite_owned_range(address, address + length))
+		return -EINVAL;
+	lockdep_assert_held(&mm->context.host_rewrite_mutex);
+	if (READ_ONCE(mm->context.rewrite_quarantined) == begin)
+		return -EINVAL;
+	mmap_read_lock(mm);
+	error = walk_page_range(mm, address, address + length, &rekey_ops, &state);
+	if (!error) {
+		WRITE_ONCE(mm->context.rewrite_quarantined, begin);
+		state.check = false;
+		BUG_ON(walk_page_range(mm, address, address + length, &rekey_ops, &state));
+		/* Pkey changes also need a fence before other CPUs can use the
+		 * range. No R0 rewrite operation or shadow state exists.
+		 */
+		BUG_ON(gflux_aspace_invalidate(mm, address, address + length));
+	}
+	mmap_read_unlock(mm);
+	return error;
+}
+
 int gflux_aspace_rewrite_begin(struct mm_struct *mm, unsigned long address, unsigned long length)
 {
-	if (!mm || !mm->context.aspace_handle)
-		return -EINVAL;
-	return mm_service(GFLUX_SERVICE_MM_REWRITE_BEGIN, mm->context.aspace_handle,
-			  address, length);
+	return rewrite_change(mm, address, length, true);
 }
 
 int gflux_aspace_rewrite_end(struct mm_struct *mm, unsigned long address, unsigned long length)
 {
-	if (!mm || !mm->context.aspace_handle)
-		return -EINVAL;
-	return mm_service(GFLUX_SERVICE_MM_REWRITE_END, mm->context.aspace_handle,
-			  address, length);
+	return rewrite_change(mm, address, length, false);
 }

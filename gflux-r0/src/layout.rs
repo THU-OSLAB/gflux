@@ -71,7 +71,7 @@ mod tests {
     fn boot_ranges_match_monitor_admission() {
         let boot = crate::abi::LinuxBootInfo::new();
         assert_eq!(boot.version, crate::abi::GFLUX_BOOT_VERSION);
-        assert_eq!(boot.size, 80);
+        assert_eq!(boot.size, 104);
         assert_eq!(boot.reserved_count as usize, USER_RESERVED.len());
         let mut previous = 0;
         for range in boot.reserved {

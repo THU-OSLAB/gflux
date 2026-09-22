@@ -43,21 +43,21 @@ pgprot_t vm_get_page_prot(unsigned long flags)
 		(VM_READ | VM_WRITE | VM_EXEC | VM_SHARED)];
 
 	if (gflux_xol_required(flags))
-		prot = __pgprot(pgprot_val(prot) | _PAGE_XOL);
+		prot = __pgprot(pgprot_val(prot) | _PAGE_XOL | _PAGE_NX);
 	return prot;
 }
 EXPORT_SYMBOL(vm_get_page_prot);
 
 pgd_t *pgd_alloc(struct mm_struct *mm)
 {
-	/* Each LibOS mm owns its complete software page-table tree. */
-	return (pgd_t *)get_zeroed_page(GFP_KERNEL);
+	pgd_t *root = gflux_pt_alloc(mm, 4);
+
+	if (root)
+		memcpy(root + USER_PTRS_PER_PGD, init_mm.pgd + USER_PTRS_PER_PGD,
+		       (PTRS_PER_PGD - USER_PTRS_PER_PGD) * sizeof(*root));
+	return root;
 }
 
-/*
- * Application aliases project the owning Linux PTEs. Kernel vmalloc aliases
- * project init_mm into each host execution mm; the direct map is host-backed.
- */
 static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr);
 
 static bool admitted_exec_copy(pte_t old, pte_t next)
@@ -100,181 +100,58 @@ xol:
 	return __pte(pte_val(pte) | _PAGE_XOL);
 }
 
-/*
- * TASK_SIZE includes gFlux's kernel direct map and vmalloc window.  Neither is
- * SKAS user memory: the direct map is already present in every host mm with
- * pkey 0, while vmalloc aliases are handled explicitly through init_mm.
- */
 bool gflux_user_alias_addr_valid(unsigned long addr)
 {
-	return addr < TASK_SIZE && !virt_addr_valid((void *)addr) &&
-	       (addr < VMALLOC_START || addr >= VMALLOC_END);
+	return addr < TASK_SIZE;
 }
 
-
-struct gflux_user_alias_state {
-	unsigned long addr;
-	unsigned long src;
-	unsigned int nr;
-	int prot;
-};
-
-static bool gflux_read_user_alias_state(struct mm_struct *mm,
-				       unsigned long addr,
-				       struct gflux_user_alias_state *state)
+pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr,
+			pte_t old, pte_t pte)
 {
-	pte_t *ptep;
-	pte_t pte;
+	unsigned long value = pte_val(pte), physical = value & GFLUX_PFN_MASK;
+	bool app = mm != &init_mm && addr < TASK_SIZE;
+	bool shared;
 
-	addr &= PAGE_MASK;
-	ptep = gflux_walk_user_pte(mm, addr);
-	if (!ptep)
-		return false;
-
-	pte = READ_ONCE(*ptep);
-	if (!pte_present(pte) || !pte_read(pte))
-		return false;
-
-	state->addr = addr;
-	state->nr = 1;
-	state->prot = PROT_READ;
-	if (pte_exec(pte) && !(pte_val(pte) & _PAGE_XOL))
-		state->prot |= PROT_EXEC;
-	if (pte_write(pte) && pte_dirty(pte))
-		state->prot |= PROT_WRITE;
-	if (pte_huge(pte)) {
-		state->addr &= PMD_MASK;
-		state->nr = PMD_SIZE / PAGE_SIZE;
+	if (!pte_present(pte)) {
+		BUG_ON(value & (_PAGE_XOL | _PAGE_UFFD_WP | _PAGE_EXEC));
+		return pte;
 	}
-	state->src = (unsigned long)page_address(pte_page(pte));
-
-	return state->src != 0;
-}
-
-/*
- * The gFlux PTE is the authority. After installing a host alias, re-read the
- * PTE and correct the alias if another CPU changed the PFN or permission.
- */
-
-static int gflux_install_user_alias_stable(struct mm_struct *mm,
-					  unsigned long addr,
-					  unsigned long src,
-					  unsigned int nr,
-					  int prot, bool huge, bool nowait,
-					  bool repeat_source)
-{
-	/* Source and permissions come from the registered Linux PGD, not these
-	 * legacy host-alias arguments. This also works for an inactive fork mm.
+	BUG_ON(value & ~(GFLUX_PFN_MASK | _PAGE_NX | _PAGE_PKEY_MASK |
+		_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED | _PAGE_DIRTY |
+		_PAGE_PROTNONE | _PAGE_XOL | _PAGE_UFFD_WP | _PAGE_EXEC | _PAGE_PSE));
+	BUG_ON((value & (_PAGE_PRESENT | _PAGE_PROTNONE)) ==
+	       (_PAGE_PRESENT | _PAGE_PROTNONE));
+	BUG_ON(physical < memory_start || physical >= memory_end);
+	if (pte_huge(pte))
+		BUG_ON((physical & ~PMD_MASK) || (addr & ~PMD_MASK) ||
+		       physical + PMD_SIZE > memory_end ||
+		       (app && gflux_pt_overlaps(physical, PMD_SIZE)));
+	BUG_ON(app && (gflux_pt_frame(physical) ||
+		       (!gflux_range_valid(addr, PAGE_SIZE) &&
+			!gflux_runtime_mapping_allowed(pte_page(pte), addr))));
+	if (IS_ENABLED(CONFIG_GFLUX_MPK) && app && pte_exec(pte))
+		pte = gflux_filter_exec_pte(mm, addr, old, pte);
+	value = pte_val(pte);
+	shared = app && (gflux_runtime_shared_page(pte_page(pte)) ||
+			 gflux_vdso_shared_page(pte_page(pte)));
+	BUG_ON(shared && (value & _PAGE_RW));
+	value &= ~_PAGE_PKEY_MASK;
+	if (app && !(READ_ONCE(mm->context.rewrite_quarantined) &&
+		     gflux_rewrite_range_busy(mm, addr, addr + PAGE_SIZE)))
+		value |= shared ? _PAGE_SHARED_KEY : _PAGE_APP_KEY;
+	if (!(value & _PAGE_EXEC) || (value & _PAGE_XOL))
+		value |= _PAGE_NX;
+	else
+		value &= ~_PAGE_NX;
+	BUG_ON(app && (value & _PAGE_RW) && !(value & _PAGE_NX));
+	/* R3 itself executes at CPL3: kernel tables also require U/S=1.
+	 * PKRU, not the U/S bit, separates Flux/App/Shared domains.
 	 */
-	return gflux_aspace_sync(mm, addr, nr);
+	if (value & _PAGE_PRESENT)
+		value |= _PAGE_USER;
+	return __pte(value);
 }
 
-static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
-				      unsigned int nr, pte_t pte,
-				      pte_t *expected_ptep)
-{
-	int prot = PROT_READ;
-
-	if (pte_exec(pte) && !(pte_val(pte) & _PAGE_XOL))
-		prot |= PROT_EXEC;
-	if (pte_flags(pte) & _PAGE_RW)
-		prot |= PROT_WRITE;
-
-	/*
-	 * Kernel vmalloc/module window: alias each VA to the gFlux PTE's buddy
-	 * page.  This keeps one backing page across host mms and lets a missing
-	 * alias be reconstructed lazily by the synchronous-fault handler. Check
-	 * this FIRST:
-	 * VMALLOC_START..END lies BELOW TASK_SIZE, so the user test below would
-	 * otherwise wrongly grab it.
-	 */
-	if (va >= VMALLOC_START && va < VMALLOC_END) {
-		unsigned long src = page_to_phys(pte_page(pte));
-
-		if (WARN_ON_ONCE(expected_ptep && nr != 1))
-			return -EINVAL;
-		if (!src)
-			return -EFAULT;
-		return gflux_r0_map_kernel_pages(va, src, nr, prot);
-	}
-
-	if (mm && mm != &init_mm && gflux_user_alias_addr_valid(va)) {
-		if (pte_huge(pte)) {
-			va &= PMD_MASK;
-			nr = PMD_SIZE / PAGE_SIZE;
-		}
-		return gflux_aspace_sync(mm, va, nr);
-	}
-	return 0;
-}
-
-static int gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
-				    unsigned int nr, pte_t pte)
-{
-	return __gflux_mmap_pages_for_ptes(mm, va, nr, pte, NULL);
-}
-
-void mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
-			 unsigned int nr, pte_t pte)
-{
-	/*
-	 * Setters cannot return alias errors. A missing projection faults and is
-	 * rebuilt from the Linux PTE; revocation never depends on a PTE marker.
-	 */
-	gflux_mmap_pages_for_ptes(mm, va, nr, pte);
-}
-
-/*
- * vmalloc owns these empty kernel PTE slots until this call returns. Unlike
- * generic set_ptes(), this interface may span separate folios: validate each
- * page, publish its own PTE, then submit a bounded linear source run.
- * No mapping is deferred past the existing vmap completion point.
- */
-int gflux_vmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end,
-		       pgprot_t prot, struct page **pages, int *index)
-{
-	while (addr < end) {
-		struct page *page = pages[*index];
-		unsigned int run = 1, i;
-
-		if (WARN_ON(!pte_none(ptep_get(ptep))))
-			return -EBUSY;
-		if (WARN_ON(!page))
-			return -ENOMEM;
-		if (WARN_ON(!pfn_valid(page_to_pfn(page))))
-			return -EINVAL;
-
-		while (run < 32 && run < ((end - addr) >> PAGE_SHIFT)) {
-			struct page *next = pages[*index + run];
-
-			/* Leave an invalid/conflicting slot for the next iteration,
-			 * after publishing the same valid prefix as the scalar path.
-			 */
-			if (!next || !pfn_valid(page_to_pfn(next)) ||
-			    page_to_pfn(next) != page_to_pfn(page) + run ||
-			    !pte_none(ptep_get(ptep + run)))
-				break;
-			run++;
-		}
-		for (i = 0; i < run; i++)
-			__set_pte(ptep + i, mk_pte(pages[*index + i], prot));
-		mmap_pages_for_ptes(&init_mm, addr, run, mk_pte(page, prot));
-		*index += run;
-		ptep += run;
-		addr += (unsigned long)run << PAGE_SHIFT;
-	}
-	return 0;
-}
-
-/*
- * Ensure the host alias exists for a faulting user address. handle_mm_fault
- * only calls mmap_pages_for_ptes() via set_ptes() when it installs a NEW pte.
- * A fork child inherits the host alias snapshot taken before gFlux dup_mmap(),
- * but an alias installed in the parent after that snapshot can still be absent
- * while the child's gFlux PTE is already PRESENT.  In that case a read fault
- * resolves in handle_mm_fault without touching set_ptes.  Walk the gFlux PTE
- * here and install the missing alias explicitly.
- */
 static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr)
 {
 	pgd_t *pgd;
@@ -342,152 +219,11 @@ bool gflux_user_pte_uffd_wp(struct mm_struct *mm, unsigned long addr)
 #endif
 }
 
-/*
- * A fault can only repair permissions already granted by the Linux PTE.
- * Revalidate source and permissions after installation before retrying the
- * faulting instruction.
- */
-static bool gflux_alias_repair_result(bool nowait, enum gflux_fault_event event)
-{
-	bool repaired = event == GFLUX_FAULT_ATOMIC_REPAIRED;
-
-	gflux_fault_note(nowait ? event : repaired ?
-			GFLUX_FAULT_BLOCKING_REPAIRED : GFLUX_FAULT_BLOCKING_FAILED);
-	return repaired;
-}
-
-static bool gflux_repair_present_user_alias(struct mm_struct *mm,
-					   unsigned long addr, bool nowait,
-					   unsigned long fault_err)
-{
-	struct gflux_user_alias_state before, after;
-	int ret;
-
-	if (!mm || mm != current->mm ||
-	    !gflux_user_alias_addr_valid(addr) ||
-	    !gflux_read_user_alias_state(mm, addr, &before))
-		return gflux_alias_repair_result(nowait, GFLUX_FAULT_ATOMIC_NO_STATE);
-	if (((fault_err & 0x2) && !(before.prot & PROT_WRITE)) ||
-	    ((fault_err & 0x10) && !(before.prot & PROT_EXEC)))
-		return gflux_alias_repair_result(nowait, GFLUX_FAULT_ATOMIC_ACCESS_BLOCKED);
-	ret = gflux_install_user_alias_stable(mm, before.addr, before.src,
-					    before.nr, before.prot, before.nr > 1,
-					    nowait, false);
-	if (ret)
-		return gflux_alias_repair_result(nowait, GFLUX_FAULT_ATOMIC_INSTALL_FAILED);
-	if (!gflux_read_user_alias_state(mm, addr, &after) ||
-	    before.addr != after.addr || before.src != after.src ||
-	    before.nr != after.nr || before.prot != after.prot)
-		return gflux_alias_repair_result(nowait, GFLUX_FAULT_ATOMIC_STATE_CHANGED);
-	return gflux_alias_repair_result(nowait, GFLUX_FAULT_ATOMIC_REPAIRED);
-}
-
-bool gflux_repair_present_user_alias_atomic(struct mm_struct *mm,
-					   unsigned long addr, unsigned long err)
-{
-	return gflux_repair_present_user_alias(mm, addr, true, err);
-}
-
-bool gflux_repair_present_user_alias_blocking(struct mm_struct *mm,
-					     unsigned long addr)
-{
-	return gflux_repair_present_user_alias(mm, addr, false, 0);
-}
-
-void gflux_ensure_alias(struct mm_struct *mm, unsigned long addr)
-{
-	pte_t *ptep;
-
-	if (!(mm &&
-	      gflux_user_alias_addr_valid(addr)))
-		return;
-	addr &= PAGE_MASK;
-	ptep = gflux_walk_user_pte(mm, addr);
-	if (ptep && pte_present(*ptep))
-		gflux_mmap_pages_for_ptes(mm, addr, 1, *ptep);
-}
-
-/*
- * Recreate a dynamic kernel-vmalloc alias in the active host mm.  Multiproc
- * host address spaces inherit boot-time kernel mappings, but a vmalloc made
- * later by a user task (for example a BPF program) initially exists only in
- * that task's host mm.  Kernel workers can subsequently run in proc0, so a
- * synchronous host fault must install the same gFlux-PTE-backed page there.
- */
-int gflux_ensure_kernel_vmalloc_alias(unsigned long addr, bool write)
-{
-	pte_t *ptep;
-	pte_t pte;
-
-	if (addr < VMALLOC_START || addr >= VMALLOC_END)
-		return -EINVAL;
-	addr &= PAGE_MASK;
-	ptep = gflux_walk_user_pte(&init_mm, addr);
-	if (!ptep)
-		return -ENOENT;
-	pte = READ_ONCE(*ptep);
-	if (!pte_present(pte))
-		return -ENOENT;
-	/* Do not turn a genuine gFlux read-only mapping into a writable alias. */
-	if (write && !(pte_flags(pte) & _PAGE_RW))
-		return -EACCES;
-
-	return __gflux_mmap_pages_for_ptes(&init_mm, addr, 1, pte, ptep);
-}
-
-static int gflux_unmap_kernel_pages(unsigned long address, unsigned long pages)
-{
-	return gflux_r0_unmap_kernel_pages(address, pages);
-}
-
-void munmap_page_for_pte(unsigned long addr, pte_t *ptep)
-{
-	if (addr >= VMALLOC_START && addr < VMALLOC_END)
-		BUG_ON(gflux_unmap_kernel_pages(addr & PAGE_MASK, 1));
-}
-
-/*
- * Retire bounded gFlux-PTE groups before revoking every host-mm projection.
- * vmalloc retains backing pages until this call returns. The host operation
- * completes its TLB invalidation before releasing the corresponding pins.
- */
-void gflux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end)
-{
-	while (addr < end) {
-		unsigned int nr = min_t(unsigned long, 32,
-					    (end - addr) >> PAGE_SHIFT);
-		unsigned long first = 0, last = 0;
-		unsigned int i;
-
-		for (i = 0; i < nr; i++) {
-			unsigned long va = addr + (unsigned long)i * PAGE_SIZE;
-			pte_t old = gflux_pte_clear_raw(ptep + i);
-
-			WARN_ON(!pte_none(old) && !pte_present(old));
-			if (pte_present(old) &&
-			    va >= VMALLOC_START && va < VMALLOC_END) {
-				if (!last)
-					first = va;
-				last = va + PAGE_SIZE;
-			}
-		}
-		if (last)
-			BUG_ON(gflux_unmap_kernel_pages(first,
-						(last - first) >> PAGE_SHIFT));
-		ptep += nr;
-		addr += (unsigned long)nr << PAGE_SHIFT;
-	}
-}
-
 void flush_tlb_all(void)
 {
+	BUG_ON(gflux_aspace_invalidate(&init_mm, 0, ULONG_MAX & PAGE_MASK));
 }
 
-/*
- * A Linux TLB flush revokes projections, including holes left by removed PTE
- * tables. Rebuilding belongs to the fault path; never infer invalidation from
- * a second snapshot of the already modified page tables.
- */
 void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 		     unsigned long end)
 {
@@ -497,7 +233,6 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 void flush_tlb_mm(struct mm_struct *mm)
 {
 	BUG_ON(gflux_aspace_invalidate(mm, 0, TASK_SIZE));
-	return;
 }
 
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
@@ -508,19 +243,21 @@ void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
 
 void flush_tlb_kernel_vm(void)
 {
+	flush_tlb_all();
 }
 
 void flush_tlb_kernel_range(unsigned long start, unsigned long end)
 {
+	BUG_ON(gflux_aspace_invalidate(&init_mm, start, end));
 }
 
 void __flush_tlb_one(unsigned long addr)
 {
+	flush_tlb_kernel_range(addr & PAGE_MASK, (addr & PAGE_MASK) + PAGE_SIZE);
 }
 
 void gflux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,
 			   unsigned long end)
 {
-	BUG_ON(gflux_aspace_invalidate(mm, start, min_t(unsigned long, end, TASK_SIZE)));
-	return;
+	BUG_ON(gflux_aspace_invalidate(mm, start, end));
 }

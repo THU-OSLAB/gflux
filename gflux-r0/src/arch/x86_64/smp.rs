@@ -1286,12 +1286,11 @@ pub fn start_linux(entry: u64, info: u64, worker_mask: u64) {
 }
 
 pub fn handle_service(frame: *mut InterruptFrame) {
+    use gflux_r0::abi::SERVICE_MM_ROOT;
     use gflux_r0::abi::{
-        SERVICE_ABORT, SERVICE_CONTEXT_RESUME, SERVICE_EXCEPTION_REGISTER, SERVICE_MAP_KERNEL,
-        SERVICE_MM_CREATE, SERVICE_MM_DESTROY, SERVICE_MM_INVALIDATE, SERVICE_MM_RESERVE,
-        SERVICE_MM_REWRITE_BEGIN, SERVICE_MM_REWRITE_END, SERVICE_MM_SWITCH, SERVICE_MM_SYNC,
-        SERVICE_PRINT, SERVICE_SET_GSBASE, SERVICE_TIMER, SERVICE_UNMAP_KERNEL,
-        SERVICE_UNSUPPORTED_HOST,
+        SERVICE_ABORT, SERVICE_CONTEXT_RESUME, SERVICE_EXCEPTION_REGISTER, SERVICE_MM_CREATE,
+        SERVICE_MM_DESTROY, SERVICE_MM_INVALIDATE, SERVICE_MM_SWITCH, SERVICE_PRINT,
+        SERVICE_SET_GSBASE, SERVICE_TIMER, SERVICE_UNSUPPORTED_HOST,
     };
     let local = local_state();
     let frame = unsafe { &mut *frame };
@@ -1361,35 +1360,15 @@ pub fn handle_service(frame: *mut InterruptFrame) {
                 };
             }
         }
-        SERVICE_MAP_KERNEL => {
-            frame.rax =
-                super::image::map_kernel_pages(frame.rdi, frame.rsi, frame.rdx, frame.rcx) as u64;
+        SERVICE_MM_CREATE => {
+            frame.rax = super::guest_mm::create(owner, frame.rdi, frame.rsi) as u64
         }
-        SERVICE_UNMAP_KERNEL => {
-            frame.rax = super::image::unmap_kernel_pages(frame.rdi, frame.rsi) as u64;
-        }
-        SERVICE_MM_CREATE => frame.rax = super::guest_mm::create(owner, frame.rdi) as u64,
         SERVICE_MM_DESTROY => frame.rax = super::guest_mm::destroy(owner, frame.rdi) as u64,
         SERVICE_MM_SWITCH => frame.rax = super::guest_mm::switch(owner, vcpu, frame.rdi) as u64,
-        SERVICE_MM_SYNC => {
-            frame.rax = super::guest_mm::sync(owner, vcpu, frame.rdi, frame.rsi, frame.rdx) as u64
-        }
+        SERVICE_MM_ROOT => frame.rax = super::guest_mm::current_root(owner, vcpu, frame.rdi) as u64,
         SERVICE_MM_INVALIDATE => {
             frame.rax =
                 super::guest_mm::invalidate(owner, vcpu, frame.rdi, frame.rsi, frame.rdx) as u64
-        }
-        SERVICE_MM_RESERVE => {
-            frame.rax = super::guest_mm::reserve(owner, frame.rdi, frame.rsi, frame.rdx) as u64
-        }
-        SERVICE_MM_REWRITE_BEGIN | SERVICE_MM_REWRITE_END => {
-            frame.rax = super::guest_mm::rewrite_change(
-                owner,
-                vcpu,
-                frame.rdi,
-                frame.rsi,
-                frame.rdx,
-                frame.rax == SERVICE_MM_REWRITE_BEGIN,
-            ) as u64;
         }
         SERVICE_SET_GSBASE => {
             // trap.S has swapped GS: update the inactive CPL3 base, never

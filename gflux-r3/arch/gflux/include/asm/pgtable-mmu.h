@@ -8,24 +8,30 @@
 #include <asm/page.h>
 #include <asm-generic/pgtable-nop4d.h>
 #include <linux/mm_types.h>
+#include <asm/ptpool.h>
 
 #ifndef CONFIG_64BIT
 #error Not supported bittness for gFlux MMU.
 #endif
 
 #define _PAGE_PRESENT	0x001
-#define _PAGE_RW	0x020
-#define _PAGE_USER	0x040
-#define _PAGE_ACCESSED	0x080
-#define _PAGE_DIRTY	0x100
-#define _PAGE_UFFD_WP	0x200	/* userfaultfd write-protected present entry */
-#define _PAGE_XOL	0x004	/* logical execution through a task instruction slot */
+#define _PAGE_RW	0x002
+#define _PAGE_USER	0x004
+#define _PAGE_ACCESSED	0x020
+#define _PAGE_DIRTY	0x040
+#define _PAGE_UFFD_WP	0x400	/* software available bit 10 */
+#define _PAGE_XOL	0x200	/* logical execution through a task instruction slot */
 #define _PAGE_EXEC	0x800	/* executable present PTE; swap uses it as offset */
+#define _PAGE_NX	(1UL << 63)
+#define _PAGE_PKEY_MASK (15UL << 59)
+#define _PAGE_APP_KEY (1UL << 59)
+#define _PAGE_SHARED_KEY (2UL << 59)
+#define GFLUX_PFN_MASK 0x000ffffffffff000UL
 /* If _PAGE_PRESENT is clear, we use these: */
-#define _PAGE_PROTNONE	0x010	/* if the user mapped it with PROT_NONE; pte_present gives true */
-#define _PAGE_SWP_UFFD_WP 0x008	/* userfaultfd write-protected swap entry */
-#define _PAGE_SWP_EXCLUSIVE	0x400
-#define _PAGE_PSE	0x008	/* huge (2MB PMD) page marker for hugetlb */
+#define _PAGE_PROTNONE	0x100
+#define _PAGE_SWP_UFFD_WP 0x040
+#define _PAGE_SWP_EXCLUSIVE	0x080
+#define _PAGE_PSE	0x080
 
 /* PFN shift within a pte value (gflux stores phys addr in the high bits). */
 #ifndef PFN_PTE_SHIFT
@@ -75,40 +81,41 @@
 
 /* P4D is folded into PGD; each entry points at a real PUD page. */
 #define p4d_none(x)	(!p4d_val(x))
-#define p4d_bad(x)	((p4d_val(x) & (~PAGE_MASK & ~_PAGE_USER)) != \
-			 _KERNPG_TABLE)
+#define gflux_table_bad(value) \
+	(((value) & ~(GFLUX_PFN_MASK | _PAGE_USER | _PAGE_ACCESSED | _PAGE_DIRTY)) != \
+	 (_PAGE_PRESENT | _PAGE_RW))
+#define p4d_bad(x) gflux_table_bad(p4d_val(x))
 #define p4d_present(x)	(p4d_val(x) & _PAGE_PRESENT)
-#define set_p4d(p4dptr, p4dval) (*(p4dptr) = (p4dval))
+#define set_p4d(p4dptr, entry) gflux_pt_link(p4dptr, p4d_val(entry), 4)
 
 static inline void p4d_clear(p4d_t *p4d)
 {
 	set_p4d(p4d, __p4d(0));
 }
 
-#define p4d_page(p4d) phys_to_page(p4d_val(p4d) & PAGE_MASK)
-#define p4d_pgtable(p4d) ((pud_t *)__va(p4d_val(p4d) & PAGE_MASK))
+#define p4d_page(p4d) phys_to_page(p4d_val(p4d) & GFLUX_PFN_MASK)
+#define p4d_pgtable(p4d) ((pud_t *)__va(p4d_val(p4d) & GFLUX_PFN_MASK))
 
 #define pud_none(x)	(!pud_val(x))
-#define	pud_bad(x)	((pud_val(x) & (~PAGE_MASK & ~_PAGE_USER)) != _KERNPG_TABLE)
+#define pud_bad(x) gflux_table_bad(pud_val(x))
 #define pud_present(x)	(pud_val(x) & _PAGE_PRESENT)
 #define pud_populate(mm, pud, pmd) \
 	set_pud(pud, __pud(_PAGE_TABLE + __pa(pmd)))
 
-#define set_pud(pudptr, pudval) (*(pudptr) = (pudval))
-
-#define set_pmd(pmdptr, pmdval) (*(pmdptr) = (pmdval))
+#define set_pud(pudptr, entry) gflux_pt_link(pudptr, pud_val(entry), 3)
+#define set_pmd(pmdptr, entry) gflux_pt_link(pmdptr, pmd_val(entry), 2)
 
 static inline void pud_clear(pud_t *pud)
 {
 	set_pud(pud, __pud(0));
 }
 
-#define pud_page(pud) phys_to_page(pud_val(pud) & PAGE_MASK)
-#define pud_pgtable(pud) ((pmd_t *) __va(pud_val(pud) & PAGE_MASK))
+#define pud_page(pud) phys_to_page(pud_val(pud) & GFLUX_PFN_MASK)
+#define pud_pgtable(pud) ((pmd_t *) __va(pud_val(pud) & GFLUX_PFN_MASK))
 
 static inline unsigned long pte_pfn(pte_t pte)
 {
-	return phys_to_pfn(pte_val(pte));
+	return phys_to_pfn(pte_val(pte) & GFLUX_PFN_MASK);
 }
 
 typedef unsigned long phys_t;
@@ -127,13 +134,7 @@ static inline pmd_t pfn_pmd(unsigned long page_nr, pgprot_t pgprot)
 	return __pmd((page_nr << PAGE_SHIFT) | pgprot_val(pgprot));
 }
 
-#define set_pmd(pmdptr, pmdval) (*(pmdptr) = (pmdval))
-
-#define pte_pfn(x) phys_to_pfn(pte_val(x))
-#define pfn_pte(pfn, prot) __pte(pfn_to_phys(pfn) | pgprot_val(prot))
-#define pfn_pmd(pfn, prot) __pmd(pfn_to_phys(pfn) | pgprot_val(prot))
-
-#define pmd_pfn(pmd) (pmd_val(pmd) >> PAGE_SHIFT)
+#define pmd_pfn(pmd) ((pmd_val(pmd) & GFLUX_PFN_MASK) >> PAGE_SHIFT)
 
 extern pgd_t swapper_pg_dir[PTRS_PER_PGD];
 
@@ -149,24 +150,24 @@ extern unsigned long memory_end;
 
 #define _PAGE_TABLE	(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED | _PAGE_DIRTY)
 #define _KERNPG_TABLE	(_PAGE_PRESENT | _PAGE_RW | _PAGE_ACCESSED | _PAGE_DIRTY)
-#define _PAGE_CHG_MASK	(PAGE_MASK | _PAGE_ACCESSED | _PAGE_DIRTY | \
+#define _PAGE_CHG_MASK	(GFLUX_PFN_MASK | _PAGE_PKEY_MASK | _PAGE_ACCESSED | _PAGE_DIRTY | \
 			 _PAGE_UFFD_WP)
-#define _HPAGE_CHG_MASK	(PAGE_MASK | _PAGE_ACCESSED | _PAGE_DIRTY | \
+#define _HPAGE_CHG_MASK	(GFLUX_PFN_MASK | _PAGE_PKEY_MASK | _PAGE_ACCESSED | _PAGE_DIRTY | \
 			 _PAGE_PSE | _PAGE_UFFD_WP)
 #define __PAGE_KERNEL_EXEC                                              \
 	 (_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY | _PAGE_ACCESSED |       \
-	  _PAGE_EXEC)
-#define PAGE_NONE	__pgprot(_PAGE_PROTNONE | _PAGE_ACCESSED)
-#define PAGE_SHARED	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED)
-#define PAGE_COPY	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED)
-#define PAGE_READONLY	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED)
+	  _PAGE_EXEC | _PAGE_USER)
+#define PAGE_NONE	__pgprot(_PAGE_PROTNONE | _PAGE_ACCESSED | _PAGE_NX | _PAGE_APP_KEY)
+#define PAGE_SHARED	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED | _PAGE_NX | _PAGE_APP_KEY)
+#define PAGE_COPY	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED | _PAGE_NX | _PAGE_APP_KEY)
+#define PAGE_READONLY PAGE_COPY
 #define PAGE_SHARED_EXEC	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | \
-				 _PAGE_ACCESSED | _PAGE_EXEC)
+				 _PAGE_ACCESSED | _PAGE_EXEC | _PAGE_APP_KEY)
 #define PAGE_COPY_EXEC	__pgprot(_PAGE_PRESENT | _PAGE_USER | \
-			       _PAGE_ACCESSED | _PAGE_EXEC)
+			       _PAGE_ACCESSED | _PAGE_EXEC | _PAGE_APP_KEY)
 #define PAGE_READONLY_EXEC __pgprot(_PAGE_PRESENT | _PAGE_USER | \
-				    _PAGE_ACCESSED | _PAGE_EXEC)
-#define PAGE_KERNEL	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY | _PAGE_ACCESSED)
+				    _PAGE_ACCESSED | _PAGE_EXEC | _PAGE_APP_KEY)
+#define PAGE_KERNEL	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_DIRTY | _PAGE_ACCESSED | _PAGE_NX)
 #define PAGE_KERNEL_EXEC	__pgprot(__PAGE_KERNEL_EXEC)
 
 /*
@@ -177,50 +178,35 @@ extern unsigned long memory_end;
 
 
 #define pmd_none(x)	(!pmd_val(x))
-#define	pmd_bad(x)	((pmd_val(x) & (~PAGE_MASK & ~_PAGE_USER)) != _KERNPG_TABLE)
+#define pmd_bad(x) gflux_table_bad(pmd_val(x))
 
-#define pmd_present(x)	(pmd_val(x) & _PAGE_PRESENT)
-#define pmd_clear(xp)	do { pmd_val(*(xp)) = 0; } while (0)
+/* Splitting temporarily clears P while retaining PSE; PROT_NONE likewise
+ * remains a logical huge mapping that Linux must still be able to reclaim.
+ */
+#define pmd_present(x) (pmd_val(x) & (_PAGE_PRESENT | _PAGE_PROTNONE | _PAGE_PSE))
+#define pmd_clear(xp) set_pmd(xp, __pmd(0))
 
-#define pmd_page(pmd) phys_to_page(pmd_val(pmd) & PAGE_MASK)
+#define pmd_page(pmd) phys_to_page(pmd_val(pmd) & GFLUX_PFN_MASK)
 
 #define pte_page(x) pfn_to_page(pte_pfn(x))
 
 #define pte_present(x)	pte_get_bits(x, (_PAGE_PRESENT | _PAGE_PROTNONE))
 
-void mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va, unsigned int nr, pte_t pte);
-void munmap_page_for_pte(unsigned long addr, pte_t *xp);
-
-int gflux_vmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end,
-		       pgprot_t prot, struct page **pages, int *index);
-#define arch_vmap_pte_range gflux_vmap_pte_range
-void gflux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end);
-#define arch_vunmap_pte_range gflux_vunmap_pte_range
-
 static inline void set_pmd_at(struct mm_struct *mm, unsigned long addr,
 			      pmd_t *pmdp, pmd_t pmd)
 {
-	WRITE_ONCE(*pmdp, pmd);
-	if ((pmd_val(pmd) & (_PAGE_PRESENT | _PAGE_PSE)) ==
-	    (_PAGE_PRESENT | _PAGE_PSE))
-		mmap_pages_for_ptes(mm, addr & PMD_MASK, 1,
-				     __pte(pmd_val(pmd)));
+	set_pmd(pmdp, pmd);
 }
 
 /* Clear the gFlux entry without issuing a host operation. */
 static inline pte_t gflux_pte_clear_raw(pte_t *xp)
 {
-	pte_t old = READ_ONCE(*xp);
-	WRITE_ONCE(*xp, __pte(0));
-	return old;
+	return __pte(gflux_pt_exchange(xp, 0));
 }
 
 static inline void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *xp)
 {
-	pte_t old = gflux_pte_clear_raw(xp);
-
-	if (pte_present(old))
-		munmap_page_for_pte(addr, xp);
+	gflux_pte_clear_raw(xp);
 }
 
 /*
@@ -287,11 +273,40 @@ static inline int pmd_young(pmd_t pmd)
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 static inline int pmd_trans_huge(pmd_t pmd)
 {
-	return (pmd_val(pmd) & (_PAGE_PRESENT | _PAGE_PSE)) ==
-	       (_PAGE_PRESENT | _PAGE_PSE);
+	return !!(pmd_val(pmd) & _PAGE_PSE);
 }
 #define pmd_trans_huge pmd_trans_huge
-#define pmdp_establish generic_pmdp_establish
+#define pmdp_establish pmdp_establish
+static inline pmd_t pmdp_establish(struct vm_area_struct *vma, unsigned long addr,
+				  pmd_t *pmdp, pmd_t pmd)
+{
+	return __pmd(gflux_pt_link(pmdp, pmd_val(pmd), 2));
+}
+#define __HAVE_ARCH_PMDP_HUGE_GET_AND_CLEAR
+static inline pmd_t pmdp_huge_get_and_clear(struct mm_struct *mm,
+					  unsigned long addr, pmd_t *pmdp)
+{
+	return __pmd(gflux_pt_link(pmdp, 0, 2));
+}
+#define __HAVE_ARCH_PMDP_TEST_AND_CLEAR_YOUNG
+static inline int pmdp_test_and_clear_young(struct vm_area_struct *vma,
+					   unsigned long addr, pmd_t *pmdp)
+{
+	unsigned long old = READ_ONCE(pmdp->pmd);
+
+	while (!try_cmpxchg(&pmdp->pmd, &old, old & ~_PAGE_ACCESSED))
+		;
+	return !!(old & _PAGE_ACCESSED);
+}
+#define __HAVE_ARCH_PMDP_SET_WRPROTECT
+static inline void pmdp_set_wrprotect(struct mm_struct *mm, unsigned long addr,
+				     pmd_t *pmdp)
+{
+	unsigned long old = READ_ONCE(pmdp->pmd);
+
+	while (!try_cmpxchg(&pmdp->pmd, &old, old & ~_PAGE_RW))
+		;
+}
 #endif
 
 static inline pte_t pte_mkclean(pte_t pte)
@@ -482,7 +497,42 @@ static inline void update_mmu_cache_range(struct vm_fault *vmf,
 
 static inline void __set_pte(pte_t *pteptr, pte_t pteval)
 {
-	WRITE_ONCE(*pteptr, pteval);
+	unsigned long old = READ_ONCE(pteptr->pte), next;
+
+	do {
+		next = pte_val(pteval);
+		if ((old & _PAGE_PRESENT) && (next & _PAGE_PRESENT) &&
+		    !((old ^ next) & GFLUX_PFN_MASK))
+			next |= old & (_PAGE_ACCESSED | _PAGE_DIRTY);
+	} while (!try_cmpxchg(&pteptr->pte, &old, next));
+}
+
+#define __HAVE_ARCH_PTEP_GET_AND_CLEAR
+static inline pte_t ptep_get_and_clear(struct mm_struct *mm, unsigned long addr,
+				      pte_t *ptep)
+{
+	return gflux_pte_clear_raw(ptep);
+}
+
+#define __HAVE_ARCH_PTEP_SET_WRPROTECT
+static inline void ptep_set_wrprotect(struct mm_struct *mm, unsigned long addr,
+				     pte_t *ptep)
+{
+	unsigned long old = READ_ONCE(ptep->pte);
+
+	while (!try_cmpxchg(&ptep->pte, &old, old & ~_PAGE_RW))
+		;
+}
+
+#define __HAVE_ARCH_PTEP_TEST_AND_CLEAR_YOUNG
+static inline int ptep_test_and_clear_young(struct vm_area_struct *vma,
+					   unsigned long addr, pte_t *ptep)
+{
+	unsigned long old = READ_ONCE(ptep->pte);
+
+	while (!try_cmpxchg(&ptep->pte, &old, old & ~_PAGE_ACCESSED))
+		;
+	return !!(old & _PAGE_ACCESSED);
 }
 
 static inline pte_t __pte_next_pfn(pte_t pte)
@@ -492,19 +542,22 @@ static inline pte_t __pte_next_pfn(pte_t pte)
 
 pte_t gflux_filter_exec_pte(struct mm_struct *mm, unsigned long addr,
 			   pte_t old, pte_t pte);
+pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr,
+			pte_t old, pte_t pte);
 
 static inline void __set_ptes(struct mm_struct *mm, unsigned long addr,
 		pte_t *ptep, pte_t pte, unsigned int nr)
 {
-	unsigned long first_addr = addr;
-	unsigned int first_nr = nr;
-	pte_t first_pte = pte;
+	unsigned int i;
+
+	/* Validate the whole batch before publishing any entry. */
+	gflux_pt_check_mapping(mm, addr, ptep, nr);
+	for (i = 0; i < nr; i++)
+		gflux_prepare_pte(mm, addr + i * PAGE_SIZE, READ_ONCE(ptep[i]),
+			__pte(pte_val(pte) + (unsigned long)i * PAGE_SIZE));
 
 	for (;;) {
-		pte_t installed = pte;
-
-		if (IS_ENABLED(CONFIG_GFLUX_MPK) && pte_present(pte) && pte_exec(pte))
-			installed = gflux_filter_exec_pte(mm, addr, READ_ONCE(*ptep), pte);
+		pte_t installed = gflux_prepare_pte(mm, addr, READ_ONCE(*ptep), pte);
 		__set_pte(ptep, installed);
 		if (--nr == 0)
 			break;
@@ -512,20 +565,8 @@ static inline void __set_ptes(struct mm_struct *mm, unsigned long addr,
 		ptep++;
 		pte = __pte_next_pfn(pte);
 	}
-
-	if (pte_present(first_pte))
-		mmap_pages_for_ptes(mm, first_addr, first_nr, first_pte);
 }
 #define set_ptes(mm, addr, ptep, pte, nr) __set_ptes(mm, addr, ptep, pte, nr)
-
-/*
- * Access-flag faults only make an existing PTE more permissive. set_ptes()
- * synchronizes its active host alias; fault completion repairs an absent
- * projection if that installation could not finish. A spurious-fault flush
- * would revoke the synchronized alias and force the same work again.
- * Page replacement and permission downgrades retain normal TLB revocation.
- */
-#define flush_tlb_fix_spurious_fault(vma, address, ptep) do { } while (0)
 
 #define __HAVE_ARCH_PTE_SAME
 static inline int pte_same(pte_t pte_a, pte_t pte_b)
@@ -552,8 +593,7 @@ static inline int pte_huge(pte_t pte)
 #ifdef CONFIG_HUGETLB_PAGE
 static inline int pmd_huge(pmd_t pmd)
 {
-	return (pmd_val(pmd) & (_PAGE_PRESENT | _PAGE_PSE)) ==
-	       (_PAGE_PRESENT | _PAGE_PSE);
+	return !!(pmd_val(pmd) & _PAGE_PSE);
 }
 
 static inline int pud_huge(pud_t pud)
@@ -565,8 +605,7 @@ static inline int pud_huge(pud_t pud)
 
 static inline int pmd_leaf(pmd_t pmd)
 {
-	return (pmd_val(pmd) & (_PAGE_PRESENT | _PAGE_PSE)) ==
-	       (_PAGE_PRESENT | _PAGE_PSE);
+	return !!(pmd_val(pmd) & _PAGE_PSE);
 }
 #define pmd_leaf pmd_leaf
 
@@ -586,7 +625,8 @@ static inline int pmd_leaf(pmd_t pmd)
 
 static inline pte_t pte_modify(pte_t pte, pgprot_t newprot)
 {
-	pte_set_val(pte, (pte_val(pte) & _PAGE_CHG_MASK), newprot);
+	pte_val(pte) = (pte_val(pte) & _PAGE_CHG_MASK) |
+		(pgprot_val(newprot) & ~_PAGE_CHG_MASK);
 	return pte;
 }
 
@@ -605,7 +645,7 @@ static inline pmd_t pmd_modify(pmd_t pmd, pgprot_t newprot)
  * this macro returns the index of the entry in the pmd page which would
  * control the given virtual address
  */
-#define pmd_page_vaddr(pmd) ((unsigned long) __va(pmd_val(pmd) & PAGE_MASK))
+#define pmd_page_vaddr(pmd) ((unsigned long) __va(pmd_val(pmd) & GFLUX_PFN_MASK))
 
 #define update_mmu_cache(vma, address, ptep) do { } while (0)
 
@@ -615,11 +655,11 @@ static inline void update_mmu_cache_pmd(struct vm_area_struct *vma,
 }
 
 /* Encode and de-code a swap entry */
-#define __swp_type(x)			(((x).val >> 5) & 0x1f)
-#define __swp_offset(x)			((x).val >> 11)
+#define __swp_type(x)			(((x).val >> 1) & 0x1f)
+#define __swp_offset(x)			((x).val >> 12)
 
 #define __swp_entry(type, offset) \
-	((swp_entry_t) { ((type) << 5) | ((offset) << 11) })
+	((swp_entry_t) { ((unsigned long)(type) << 1) | ((unsigned long)(offset) << 12) })
 #define __pte_to_swp_entry(pte) \
 	((swp_entry_t) { pte_val(pte) })
 #define __swp_entry_to_pte(x)		((pte_t) { (x).val })

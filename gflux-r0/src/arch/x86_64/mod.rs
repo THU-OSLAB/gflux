@@ -311,7 +311,6 @@ pub fn load_linux_image(multiboot_info: u32) -> Option<u64> {
 
 pub fn start_linux(entry: u64, worker_mask: u64) {
     let info = unsafe { image::prepare_runtime() };
-    guest_mm::self_test(lapic::LocalApic::current().id());
     smp::start_linux(entry, info, worker_mask);
 }
 

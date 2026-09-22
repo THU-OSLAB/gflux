@@ -14,6 +14,12 @@ struct vdso_data *gflux_vdso_data __read_mostly;
 static void *vdso_code;
 static unsigned long vdso_size;
 
+bool gflux_vdso_shared_page(const struct page *page)
+{
+	return gflux_vdso_exec_page(page) ||
+		(gflux_vdso_data && page == virt_to_page(gflux_vdso_data));
+}
+
 bool gflux_vdso_exec_page(const struct page *page)
 {
 	unsigned long address = (unsigned long)page_address(page);

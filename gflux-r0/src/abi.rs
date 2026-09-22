@@ -2,7 +2,7 @@
 
 pub const GFLUX_ABI_MAGIC: u32 = 0x584c_4647; // "GFLX" in little endian.
 pub const GFLUX_ABI_VERSION: u16 = 1;
-pub const GFLUX_BOOT_VERSION: u16 = 3;
+pub const GFLUX_BOOT_VERSION: u16 = 4;
 pub const GFLUX_MAX_VCPUS: usize = 16;
 
 pub const NOTIFY_ENABLED: u64 = 1 << 0;
@@ -24,19 +24,14 @@ pub const SERVICE_PRINT: u64 = 1;
 pub const SERVICE_ABORT: u64 = 2;
 pub const SERVICE_UNSUPPORTED_HOST: u64 = 3;
 pub const SERVICE_TIMER: u64 = 4;
-pub const SERVICE_MAP_KERNEL: u64 = 5;
-pub const SERVICE_UNMAP_KERNEL: u64 = 6;
 pub const SERVICE_MM_CREATE: u64 = 7;
 pub const SERVICE_MM_DESTROY: u64 = 8;
 pub const SERVICE_MM_SWITCH: u64 = 9;
-pub const SERVICE_MM_SYNC: u64 = 10;
 pub const SERVICE_MM_INVALIDATE: u64 = 11;
-pub const SERVICE_MM_RESERVE: u64 = 12;
 pub const SERVICE_EXCEPTION_REGISTER: u64 = 13;
 pub const SERVICE_CONTEXT_RESUME: u64 = 14;
 pub const SERVICE_SET_GSBASE: u64 = 15;
-pub const SERVICE_MM_REWRITE_BEGIN: u64 = 16;
-pub const SERVICE_MM_REWRITE_END: u64 = 17;
+pub const SERVICE_MM_ROOT: u64 = 18;
 pub const GATE_SUCCESS: i64 = 0;
 pub const GATE_PERMISSION_DENIED: i64 = -1;
 pub const GATE_INVALID_ARGUMENT: i64 = -22;
@@ -54,9 +49,12 @@ pub struct LinuxBootInfo {
     pub tsc_hz: u64,
     pub reserved_count: u64,
     pub reserved: [crate::layout::ReservedRange; crate::layout::USER_RESERVED.len()],
+    pub pt_start: u64,
+    pub pt_size: u64,
+    pub pt_bootstrap_pages: u64,
 }
 
-const _: () = assert!(size_of::<LinuxBootInfo>() == 80);
+const _: () = assert!(size_of::<LinuxBootInfo>() == 104);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, reserved) == 48);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, memory_start) == 16);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, tsc_hz) == 32);
@@ -74,6 +72,9 @@ impl LinuxBootInfo {
             tsc_hz: 0,
             reserved_count: crate::layout::USER_RESERVED.len() as u64,
             reserved: crate::layout::USER_RESERVED,
+            pt_start: 0,
+            pt_size: 0,
+            pt_bootstrap_pages: 0,
         }
     }
 }

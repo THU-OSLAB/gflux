@@ -69,8 +69,7 @@ fi
 if [[ ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 || ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ||
       ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
     grep -Fq '[gflux-r3] entry:' "$log_file"
-    grep -Fq '[gflux-r0] Linux mm isolation passed:' "$log_file"
-    grep -Fq 'low_runtime_isolated=true' "$log_file"
+    grep -Fq 'gflux native PT pool:' "$log_file"
     grep -Fq 'Linux version 6.6' "$log_file"
     grep -Fq '[gflux-r0] Linux timer delivery acknowledged:' "$log_file"
     grep -Fq 'Run /init as init process' "$log_file"
@@ -79,17 +78,20 @@ if [[ ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 || ${GFLUX_EXPECT_R3_FAULT:-0} == 1 |
     echo 'Linux bootstrap reached init execution attempt (not application success)'
 fi
 if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
-    grep -Fq '[gflux-r0] rewrite projection test passed: reject_rx_atomic=1 repair_key=1 final_rx=1 teardown=1' "$log_file"
+    grep -Fq 'gflux native rewrite test passed: key0_during_publish=1 key1_after_fence=1' "$log_file"
+    grep -Fq 'gflux native PTE test passed: cr3_is_linux_pgd=1 hardware_ad=1 pfn_mask=1 swap=1 no_ad_fault=1 boot_probe_absent=1 shared_key2=1' "$log_file"
+    grep -Fq 'gflux native PT lifecycle test passed: unlinked=1 fenced=1 rcu_reclaimed=1' "$log_file"
+    grep -Fq 'gflux native PT reserve test passed:' "$log_file"
+    grep -Fq 'gflux native huge PTE test passed: hardware_pmd=1 protection=1 teardown=1' "$log_file"
     grep -Fq 'gflux rewrite transaction test passed: owner_copy=1 competing_copy=1 competing_gup=1 forced_rx_gup=1 kernel_uaccess=1 inflight_copy=1 outstanding_refs=1 owner_scope=1' "$log_file"
     grep -Fq 'gflux copy fault drain: blocked=1 drained=1 value=1 mmap_released=1' "$log_file"
     grep -Fq 'gflux copy retry test passed: cold_write=1 cross_page=1 cold_clear=1 nofault=1 partial=1 zero_tail=1 stack_growth=1 permissions=1' "$log_file"
-    grep -Fq 'low_runtime_isolated=true boot_probe_absent=true' "$log_file"
     grep -Fq 'gflux GS service test passed: restore=1 rejected_base_unchanged=1' "$log_file"
     grep -Fq 'gflux notification test passed: irqoff_pending=1 same_bit_coalesced=1 two_vectors=1 r0_uintr_entry=1 rounds=64' "$log_file"
     if grep -Fq '[gflux-r0] mpk enabled' "$log_file"; then
         grep -Fq '[gflux-r0] Linux xstate isolation passed: pkru_disabled=1 xrstor_preserves_pkru=1' "$log_file"
     fi
-    grep -Fq 'gflux direct fault test passed: file_wait=1 task_switch=1 regs_fs_simd=1 alias_repair=1 irqoff_fixup=1' "$log_file"
+    grep -Fq 'gflux direct fault test passed: file_wait=1 task_switch=1 regs_fs_simd=1 fence_preserves_pte=1 irqoff_fixup=1' "$log_file"
     # This stage still permits the known missing executable-rewriter frontier,
     # but no warning, kernel bug, protected-r0 failure or unrelated panic.
     if grep -E 'WARNING:|BUG:|fatal|panic:|panicked at|Kernel panic|rejected Linux exception context' "$log_file" |

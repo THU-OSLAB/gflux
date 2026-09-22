@@ -6,6 +6,7 @@
 #include <linux/swap.h>
 #include <asm/numa.h>
 #include <asm/platform.h>
+#include <asm/ptpool.h>
 
 unsigned long memory_start, memory_end;
 
@@ -79,6 +80,7 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 	bootmem_add_region(&base_addr, dma_mem_size, MIN_MEMORY_BLOCK_SIZE);
 	bootmem_add_region(&base_addr, normal_mem_size, PAGE_SIZE);
 	BUG_ON(base_addr != memory_end);
+	gflux_pt_reserve();
 
 	update_max_low_pfn(memory_end);
 	min_low_pfn = PFN_DOWN(memory_start);
@@ -108,6 +110,7 @@ void __init misc_mem_init(void)
 	arch_numa_init();
 	sparse_init();
 	zone_sizes_init();
+	gflux_pt_init();
 	memblock_dump_all();
 }
 

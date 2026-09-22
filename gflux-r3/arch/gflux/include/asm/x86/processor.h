@@ -88,10 +88,8 @@ static inline unsigned long __get_wchan(struct task_struct *p)
 
 void flush_thread(void);
 
-struct gflux_fault_sync_ctx;
 
 struct thread_struct {
-	struct gflux_fault_sync_ctx *fault_sync;
 	unsigned long sp;
 	unsigned long fsbase;
 	struct pt_regs *regs;

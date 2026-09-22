@@ -22,6 +22,7 @@ typedef struct {
 	struct task_struct *rewrite_owner;
 	struct mm_struct *exec_fork_source;
 	bool exec_publish;
+	bool rewrite_quarantined;
 	struct srcu_struct *uaccess_srcu;
 #ifdef CONFIG_GFLUX_FORK_STATS
 	u64 fork_copy_start;
@@ -50,12 +51,6 @@ bool gflux_user_alias_addr_valid(unsigned long addr);
 bool gflux_user_pte_present(struct mm_struct *mm, unsigned long addr);
 bool gflux_user_pte_xol(struct mm_struct *mm, unsigned long addr);
 bool gflux_user_pte_uffd_wp(struct mm_struct *mm, unsigned long addr);
-bool gflux_repair_present_user_alias_atomic(struct mm_struct *mm,
-					   unsigned long addr, unsigned long err);
-bool gflux_repair_present_user_alias_blocking(struct mm_struct *mm,
-					     unsigned long addr);
-void gflux_ensure_alias(struct mm_struct *mm, unsigned long addr);
-int gflux_ensure_kernel_vmalloc_alias(unsigned long addr, bool write);
 
 #endif
 

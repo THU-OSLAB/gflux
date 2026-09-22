@@ -19,6 +19,7 @@
 #include <asm/context.h>
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
+#include <asm/runtime.h>
 #include <asm/irq.h>
 #include <asm/notify.h>
 #include <asm/syscalls.h>
@@ -39,6 +40,95 @@
 #define TEST_READ_MXCSR 0x5f80
 #define TEST_WRITE_MXCSR 0x3f80
 #define TEST_NOTIFY_ROUNDS 64
+
+static pte_t *test_pte(struct mm_struct *mm, unsigned long address)
+{
+	pgd_t *pgd = pgd_offset(mm, address);
+	p4d_t *p4d = p4d_offset(pgd, address);
+	pud_t *pud = pud_offset(p4d, address);
+	pmd_t *pmd = pmd_offset(pud, address);
+
+	BUG_ON(!pmd_present(*pmd) || pmd_leaf(*pmd));
+	return pte_offset_kernel(pmd, address);
+}
+
+static void native_pte_test(struct mm_struct *mm)
+{
+	unsigned long old, next, root = GFLUX_SERVICE_MM_ROOT;
+	pte_t *ptep = test_pte(mm, TEST_ANON_ADDRESS);
+	spinlock_t *ptl = pte_lockptr(mm, pmd_off(mm, TEST_ANON_ADDRESS));
+	u64 value, faults;
+
+	asm volatile("int %2" : "+a"(root) : "D"(mm->context.aspace_handle),
+		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	BUG_ON(root != __pa(mm->pgd));
+	BUG_ON(gflux_user_pte_present(mm, 0x0c400000UL));
+	old = pte_val(READ_ONCE(*test_pte(&init_mm, (unsigned long)mm->pgd)));
+	BUG_ON((old & GFLUX_PFN_MASK) != root || (old & _PAGE_PKEY_MASK) ||
+	       !(old & _PAGE_NX));
+	spin_lock(ptl);
+	old = READ_ONCE(ptep->pte);
+	BUG_ON((old & (_PAGE_PRESENT | _PAGE_RW | _PAGE_NX | _PAGE_PKEY_MASK)) !=
+	       (_PAGE_PRESENT | _PAGE_RW | _PAGE_NX | _PAGE_APP_KEY));
+	BUG_ON(pte_pfn(*ptep) != ((old & GFLUX_PFN_MASK) >> PAGE_SHIFT));
+	do {
+		next = old & ~(_PAGE_ACCESSED | _PAGE_DIRTY);
+	} while (!try_cmpxchg(&ptep->pte, &old, next));
+	spin_unlock(ptl);
+	BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
+	faults = gflux_fault_count();
+	value = READ_ONCE(*(u64 *)TEST_ANON_ADDRESS);
+	BUG_ON(!(READ_ONCE(ptep->pte) & _PAGE_ACCESSED));
+	BUG_ON(READ_ONCE(ptep->pte) & _PAGE_DIRTY);
+	WRITE_ONCE(*(u64 *)TEST_ANON_ADDRESS, value);
+	BUG_ON(!(READ_ONCE(ptep->pte) & _PAGE_DIRTY));
+	BUG_ON(gflux_fault_count() != faults);
+	/* Swap software bits must never collide with PRESENT or PROTNONE. */
+	BUG_ON(pte_present(__swp_entry_to_pte(__swp_entry(31, 12345))));
+	BUG_ON(__swp_type(__swp_entry(31, 12345)) != 31 ||
+	       __swp_offset(__swp_entry(31, 12345)) != 12345);
+	BUG_ON(gflux_map_runtime(mm));
+	/* The ABI header is readable but cannot be overwritten by App. Inspect
+	 * its actual native entry, not just the expected application fault.
+	 */
+	value = READ_ONCE(*(u64 *)GFLUX_RODATA_ADDR);
+	BUG_ON(!value);
+	old = pte_val(READ_ONCE(*test_pte(mm, GFLUX_RODATA_ADDR)));
+	BUG_ON((old & (_PAGE_PKEY_MASK | _PAGE_RW)) != _PAGE_SHARED_KEY);
+	pr_info("gflux native PTE test passed: cr3_is_linux_pgd=1 hardware_ad=1 pfn_mask=1 swap=1 no_ad_fault=1 boot_probe_absent=1 shared_key2=1\n");
+}
+
+static void native_huge_test(struct mm_struct *mm)
+{
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+	unsigned long address = TEST_ANON_ADDRESS + 8 * PMD_SIZE;
+	unsigned long old;
+	pmd_t *pmd;
+	u64 value = TEST_MAIN_TAG;
+
+	BUG_ON(vm_mmap(NULL, address, PMD_SIZE, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0) != address);
+	BUG_ON(sys_madvise(address, PMD_SIZE, MADV_HUGEPAGE));
+	BUG_ON(put_user(value, (u64 __user *)address));
+	/* Linux disables automatic THP below 512 MiB. MADV_COLLAPSE is the
+	 * explicit, synchronous API and does not change global THP policy.
+	 */
+	BUG_ON(sys_madvise(address, PMD_SIZE, MADV_COLLAPSE));
+	pmd = pmd_off(mm, address);
+	old = pmd_val(READ_ONCE(*pmd));
+	BUG_ON(!pmd_trans_huge(__pmd(old)) ||
+	       (old & _PAGE_PKEY_MASK) != _PAGE_APP_KEY || !(old & _PAGE_NX));
+	BUG_ON(sys_mprotect(address, PMD_SIZE, PROT_READ));
+	BUG_ON(put_user(value, (u64 __user *)address) != -EFAULT);
+	BUG_ON(sys_mprotect(address, PMD_SIZE, PROT_READ | PROT_WRITE));
+	BUG_ON(put_user(value, (u64 __user *)(address + PMD_SIZE - sizeof(value))));
+	BUG_ON(sys_mprotect(address, PMD_SIZE, PROT_NONE));
+	BUG_ON(!pmd_trans_huge(READ_ONCE(*pmd)));
+	BUG_ON(get_user(value, (u64 __user *)address) != -EFAULT);
+	BUG_ON(vm_munmap(address, PMD_SIZE));
+	pr_info("gflux native huge PTE test passed: hardware_pmd=1 protection=1 teardown=1 protnone=1\n");
+#endif
+}
 
 static void notify_pending_test(void)
 {
@@ -213,7 +303,7 @@ static void copy_retry_test(struct mm_struct *mm)
 
 	BUG_ON(vm_mmap(NULL, address, length, PROT_READ | PROT_WRITE,
 		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0) != address);
-	/* Both scalar store and load straddle a cold projection boundary. */
+	/* Both scalar store and load straddle a cold page boundary. */
 	BUG_ON(put_user(value, cross));
 	BUG_ON(gflux_aspace_invalidate(mm, address, address + 2 * PAGE_SIZE));
 	BUG_ON(get_user(result, cross) || result != value);
@@ -341,6 +431,7 @@ static void rewrite_state_transaction_test(struct mm_struct *mm)
 	put_page(external);
 	BUG_ON(gflux_rewrite_pin(TEST_ANON_ADDRESS, PAGE_SIZE, &hold));
 	BUG_ON(gflux_aspace_rewrite_begin(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
+	BUG_ON(pte_val(READ_ONCE(*test_pte(mm, TEST_ANON_ADDRESS))) & _PAGE_PKEY_MASK);
 	BUG_ON(get_user_pages_unlocked(TEST_ANON_ADDRESS, 1, NULL, FOLL_WRITE) != 1);
 	reinit_completion(&test.done);
 	mmget(mm);
@@ -358,7 +449,11 @@ static void rewrite_state_transaction_test(struct mm_struct *mm)
 				 (void __user *)TEST_ANON_ADDRESS, sizeof(value)));
 	BUG_ON(value != TEST_MAIN_TAG);
 	BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_EXEC));
+	BUG_ON(pte_val(READ_ONCE(*test_pte(mm, TEST_ANON_ADDRESS))) & _PAGE_PKEY_MASK);
 	BUG_ON(gflux_aspace_rewrite_end(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
+	BUG_ON((pte_val(READ_ONCE(*test_pte(mm, TEST_ANON_ADDRESS))) & _PAGE_PKEY_MASK) !=
+	       _PAGE_APP_KEY);
+	pr_info("gflux native rewrite test passed: key0_during_publish=1 key1_after_fence=1\n");
 	gflux_rewrite_unpin(&hold);
 	gflux_rewrite_range_publish(0, 0);
 	mutex_unlock(&mm->context.host_rewrite_mutex);
@@ -492,11 +587,15 @@ static int fault_sync_reader(void *argument)
 	BUG_ON(!probe_valid(&test.worker_result, TEST_WORKER_TAG, TEST_WORKER_TAG, TEST_WRITE_MXCSR));
 	copy_fault_drain_test(test.mm, file, test.folio);
 	copy_retry_test(test.mm);
+	native_pte_test(test.mm);
+	native_huge_test(test.mm);
 
-	/* An already-present Linux PTE also needs repair after explicit revoke. */
+	/* A fence invalidates TLB state, never revokes the actual Linux PTE. */
 	BUG_ON(gflux_aspace_invalidate(test.mm, TEST_FILE_ADDRESS, TEST_FILE_ADDRESS + PAGE_SIZE));
 	memset(&result, 0, sizeof(result));
+	value = gflux_fault_count();
 	gflux_fault_probe(TEST_FILE_ADDRESS, &result, TEST_MAIN_TAG, 0);
+	BUG_ON(gflux_fault_count() != value);
 	BUG_ON(!probe_valid(&result, TEST_FILE_VALUE, TEST_MAIN_TAG, TEST_READ_MXCSR));
 
 	/* IRQ-off kernel uaccess must use the exception table, never sleep or
@@ -509,12 +608,21 @@ static int fault_sync_reader(void *argument)
 	BUG_ON(vm_munmap(TEST_FILE_ADDRESS, PAGE_SIZE));
 	BUG_ON(vm_munmap(TEST_ANON_ADDRESS, PAGE_SIZE));
 	kthread_unuse_mm(test.mm);
+	/* unuse_mm retains a Linux lazy-active-mm reference even after R0 has
+	 * switched to the kernel root. Drop that real software lifetime before
+	 * checking reclamation, rather than mistaking it for a leaked PT page.
+	 */
+	kthread_use_mm(&init_mm);
+	kthread_unuse_mm(&init_mm);
 	mmput(test.mm);
+	rcu_barrier();
+	gflux_pt_assert_reclaimed(test.mm);
+	pr_info("gflux native PT lifecycle test passed: unlinked=1 fenced=1 rcu_reclaimed=1\n");
 	folio_put(test.folio);
 	fput(file);
 	faults = gflux_fault_count() - faults;
 	BUG_ON(faults < 4);
-	pr_info("gflux direct fault test passed: file_wait=1 task_switch=1 regs_fs_simd=1 alias_repair=1 irqoff_fixup=1 faults=%llu\n",
+	pr_info("gflux direct fault test passed: file_wait=1 task_switch=1 regs_fs_simd=1 fence_preserves_pte=1 irqoff_fixup=1 faults=%llu\n",
 		faults);
 	complete(&control->done);
 	return 0;

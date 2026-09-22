@@ -4,6 +4,11 @@
 
 #include <linux/mm.h>
 #include <asm/tlbflush.h>
+#include <asm/ptpool.h>
+static inline void __tlb_remove_table(void *table)
+{
+	gflux_pt_free(table);
+}
 /* The generic flush also handles fullmm forced by concurrent PTE gathers. */
 #include <asm-generic/tlb.h>
 

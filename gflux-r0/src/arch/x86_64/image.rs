@@ -3,7 +3,7 @@
 //! reused to read the Multiboot module. Linux entry is a separate boot phase.
 
 use core::ptr::{copy_nonoverlapping, read_unaligned, read_volatile, write_bytes, write_volatile};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicU64, Ordering};
 use gflux_r0::abi::LinuxBootInfo;
 use gflux_r0::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START, PF_EXECUTE, PF_WRITE};
 use gflux_r0::layout::{
@@ -33,7 +33,9 @@ const _: () = assert!(R3_DIRECT_BASE + POOL_END == LINUX_SHARED_END);
 static NEXT_TABLE: AtomicU64 = AtomicU64::new(0);
 static LOW_MEMORY_END: AtomicU64 = AtomicU64::new(0);
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
-static MAPPING_LOCK: AtomicBool = AtomicBool::new(false);
+static NATIVE_ROOT: AtomicU64 = AtomicU64::new(0);
+static PT_START: AtomicU64 = AtomicU64::new(0);
+static PT_SIZE: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C, align(4096))]
 struct BootPage(LinuxBootInfo);
@@ -315,6 +317,32 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
     Some(image.entry())
 }
 
+// Clone only the R3 half of the template into its typed reserve. The R0
+// supervisor half remains borrowed and never gets a writable R3 table view.
+unsafe fn clone_r3_table(source: u64, level: u32, next: &mut u64, end: u64) -> u64 {
+    assert!(*next + PAGE_SIZE <= end, "bootstrap PT reserve exhausted");
+    let table = *next;
+    *next += PAGE_SIZE;
+    unsafe {
+        copy_nonoverlapping(
+            physical_pointer::<u64>(source),
+            physical_pointer::<u64>(table),
+            512,
+        );
+        if level > 1 {
+            for index in 0..512 {
+                let slot = physical_pointer::<u64>(table).add(index);
+                let entry = read_volatile(slot);
+                if entry & PRESENT != 0 && entry & HUGE == 0 {
+                    let child = clone_r3_table(entry & ADDRESS_MASK, level - 1, next, end);
+                    write_volatile(slot, child | (entry & !ADDRESS_MASK));
+                }
+            }
+        }
+    }
+    table
+}
+
 pub unsafe fn prepare_runtime() -> u64 {
     assert!(LOW_MEMORY_END.load(Ordering::Acquire) >= POOL_END);
     let mut mapper = IdentityMapper {
@@ -328,27 +356,59 @@ pub unsafe fn prepare_runtime() -> u64 {
             (POOL_END - POOL_START) as usize,
         );
         mapper.map_r3_range(POOL_START, POOL_END, PRESENT | WRITABLE | USER | NX);
-        // Every process root borrows these PDPTs. Allocate the top-level
-        // vmalloc entries before cloning any root so later kernel mappings
-        // become visible everywhere without changing per-process PML4 pages.
-        for index in (VMALLOC_START >> PGD_SHIFT)..(VMALLOC_END >> PGD_SHIFT) {
-            let slot = core::ptr::addr_of_mut!(pml4_table).add(index as usize);
-            if read_volatile(slot) & PRESENT == 0 {
-                assert!(mapper.next_table + PAGE_SIZE <= TABLE_END);
-                write_bytes(
-                    physical_pointer::<u8>(mapper.next_table),
-                    0,
-                    PAGE_SIZE as usize,
-                );
-                write_volatile(slot, mapper.next_table | PRESENT | WRITABLE | USER);
-                mapper.next_table += PAGE_SIZE;
-            }
-        }
     }
-    let info = LinuxBootInfo {
+    let mut info = LinuxBootInfo {
         tsc_hz: super::guest_cpu::tsc_hz(),
         ..LinuxBootInfo::new()
     };
+    // Bootstrap reserve is a resource-policy fraction of the instance lease,
+    // not another fixed physical arena. The remaining pages stay Linux data.
+    info.pt_size = (info.memory_size / 16) & !(PAGE_SIZE - 1);
+    info.pt_start = info.memory_start + info.memory_size - info.pt_size;
+    info.pt_bootstrap_pages = 1 + ((VMALLOC_END - VMALLOC_START) >> PGD_SHIFT);
+    assert!(info.pt_size > info.pt_bootstrap_pages * PAGE_SIZE);
+    unsafe {
+        let root = physical_pointer::<u64>(info.pt_start);
+        let first = (gflux_r0::linux_mm::USER_END >> PGD_SHIFT) as usize;
+        copy_nonoverlapping(
+            physical_pointer::<u64>(kernel_root()).add(first),
+            root.add(first),
+            512 - first,
+        );
+        for (offset, index) in
+            ((VMALLOC_START >> PGD_SHIFT)..(VMALLOC_END >> PGD_SHIFT)).enumerate()
+        {
+            write_volatile(
+                root.add(index as usize),
+                (info.pt_start + (offset as u64 + 1) * PAGE_SIZE)
+                    | PRESENT
+                    | WRITABLE
+                    | USER
+                    | ACCESSED
+                    | DIRTY,
+            );
+        }
+        let mut next = info.pt_start + info.pt_bootstrap_pages * PAGE_SIZE;
+        for index in first..256 {
+            if ((VMALLOC_START >> PGD_SHIFT)..(VMALLOC_END >> PGD_SHIFT)).contains(&(index as u64))
+            {
+                continue;
+            }
+            let entry = read_volatile(root.add(index));
+            if entry & PRESENT != 0 {
+                let child = clone_r3_table(
+                    entry & ADDRESS_MASK,
+                    3,
+                    &mut next,
+                    info.pt_start + info.pt_size,
+                );
+                write_volatile(root.add(index), child | (entry & !ADDRESS_MASK));
+            }
+        }
+        info.pt_bootstrap_pages = (next - info.pt_start) / PAGE_SIZE;
+    }
+    PT_SIZE.store(info.pt_size, Ordering::Relaxed);
+    PT_START.store(info.pt_start, Ordering::Release);
     assert!(info.tsc_hz != 0, "TSC calibration failed");
     TSC_HZ.store(info.tsc_hz, Ordering::Release);
     super::sidecar::enable_linux_timers(info.tsc_hz);
@@ -371,7 +431,28 @@ pub fn runtime_tsc_hz() -> u64 {
 }
 
 pub fn kernel_root() -> u64 {
-    kernel_physical(core::ptr::addr_of!(pml4_table) as u64)
+    let native = NATIVE_ROOT.load(Ordering::Acquire);
+    if native != 0 {
+        native
+    } else {
+        kernel_physical(core::ptr::addr_of!(pml4_table) as u64)
+    }
+}
+
+pub fn pt_frame(frame: u64) -> bool {
+    let start = PT_START.load(Ordering::Acquire);
+    start != 0
+        && frame.is_multiple_of(PAGE_SIZE)
+        && frame >= start
+        && frame - start < PT_SIZE.load(Ordering::Relaxed)
+}
+
+pub fn adopt_kernel_root(root: u64) -> bool {
+    root == PT_START.load(Ordering::Acquire)
+        && root != 0
+        && NATIVE_ROOT
+            .compare_exchange(0, root, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
 }
 
 /// The image and leased memory pool use the biased R3 direct map. Validate
@@ -502,155 +583,4 @@ pub fn copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
         done += count;
     }
     true
-}
-
-/// Initial kernel-vmalloc service: only fresh mappings (or identical retries)
-/// of this instance's RAM are accepted. Partial batches remain installed on
-/// error. Unmap completes a shootdown before the single Linux CPU can reuse
-/// backing pages; multi-CPU mappings need the address-space generation protocol.
-pub fn map_kernel_pages(address: u64, physical: u64, pages: u64, prot: u64) -> i64 {
-    const PROT_READ: u64 = 1;
-    const PROT_WRITE: u64 = 2;
-    const PROT_EXEC: u64 = 4;
-    if pages == 0
-        || pages > 512
-        || !address.is_multiple_of(PAGE_SIZE)
-        || !physical.is_multiple_of(PAGE_SIZE)
-        || prot & PROT_READ == 0
-        || prot & !7 != 0
-        || prot & (PROT_WRITE | PROT_EXEC) == PROT_WRITE | PROT_EXEC
-    {
-        return -22;
-    }
-    let length = pages * PAGE_SIZE;
-    if address < VMALLOC_START
-        || address
-            .checked_add(length)
-            .is_none_or(|end| end > VMALLOC_END)
-        || physical < POOL_START
-        || physical
-            .checked_add(length)
-            .is_none_or(|end| end > POOL_END)
-    {
-        return -1;
-    }
-    while MAPPING_LOCK
-        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        super::smp::poll_tlb_request();
-        core::hint::spin_loop();
-    }
-    let flags = PRESENT
-        | USER
-        | if prot & PROT_WRITE != 0 { WRITABLE } else { 0 }
-        | if prot & PROT_EXEC == 0 { NX } else { 0 };
-    let mut result = 0;
-    let mut next = NEXT_TABLE.load(Ordering::Relaxed);
-    // At most two paths of three new tables for a <=2 MiB batch.
-    if next + 6 * PAGE_SIZE > TABLE_END {
-        result = -12;
-    }
-    for index in 0..pages {
-        if result != 0 {
-            break;
-        }
-        let va = address + index * PAGE_SIZE;
-        let pa = physical + index * PAGE_SIZE;
-        let expected = pa | flags;
-        if let Some(old) = user_leaf(va) {
-            if old & !(ACCESSED | DIRTY) != expected {
-                result = -17;
-                break;
-            }
-            continue;
-        }
-        let mut table = kernel_root();
-        for shift in [39, 30, 21] {
-            let slot =
-                unsafe { physical_pointer::<u64>(table).add(((va >> shift) & 511) as usize) };
-            let mut entry = unsafe { read_volatile(slot) };
-            if entry & PRESENT == 0 {
-                unsafe { write_bytes(physical_pointer::<u8>(next), 0, PAGE_SIZE as usize) };
-                compiler_fence(Ordering::Release);
-                entry = next | PRESENT | WRITABLE | USER;
-                unsafe { write_volatile(slot, entry) };
-                next += PAGE_SIZE;
-            }
-            if entry & (PRESENT | USER | WRITABLE) != PRESENT | USER | WRITABLE || entry & HUGE != 0
-            {
-                result = -1;
-                break;
-            }
-            table = entry & ADDRESS_MASK;
-        }
-        if result != 0 {
-            break;
-        }
-        unsafe {
-            let old =
-                read_volatile(physical_pointer::<u64>(table).add(((va >> 12) & 511) as usize));
-            if old & PRESENT != 0 && old & !(ACCESSED | DIRTY) != expected {
-                result = -17;
-                break;
-            }
-            write_volatile(
-                physical_pointer::<u64>(table).add(((va >> 12) & 511) as usize),
-                expected,
-            );
-            core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
-        }
-    }
-    NEXT_TABLE.store(next, Ordering::Release);
-    MAPPING_LOCK.store(false, Ordering::Release);
-    result
-}
-
-pub fn unmap_kernel_pages(address: u64, pages: u64) -> i64 {
-    if pages == 0
-        || pages > 512
-        || !address.is_multiple_of(PAGE_SIZE)
-        || address < VMALLOC_START
-        || address
-            .checked_add(pages * PAGE_SIZE)
-            .is_none_or(|end| end > VMALLOC_END)
-    {
-        return -22;
-    }
-    while MAPPING_LOCK
-        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        super::smp::poll_tlb_request();
-        core::hint::spin_loop();
-    }
-    for index in 0..pages {
-        let va = address + index * PAGE_SIZE;
-        let mut table = kernel_root();
-        let mut exists = true;
-        for shift in [39, 30, 21] {
-            let entry = unsafe {
-                read_volatile(physical_pointer::<u64>(table).add(((va >> shift) & 511) as usize))
-            };
-            if entry & PRESENT == 0 {
-                exists = false;
-                break;
-            }
-            assert!(entry & USER != 0 && entry & HUGE == 0);
-            table = entry & ADDRESS_MASK;
-        }
-        if exists {
-            unsafe {
-                write_volatile(
-                    physical_pointer::<u64>(table).add(((va >> 12) & 511) as usize),
-                    0,
-                )
-            };
-        }
-    }
-    MAPPING_LOCK.store(false, Ordering::Release);
-    // The bootstrap currently admits one Linux CPU. Complete the private
-    // shootdown before Linux can free backing pages; keep page-table frames.
-    super::smp::synchronize_loader_mappings();
-    0
 }

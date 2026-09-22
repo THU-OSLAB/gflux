@@ -260,19 +260,6 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 #endif
 	if (ret)
 		goto out_failure_prot;
-	/*
-	 * Linux population can find an existing PTE after mprotect revoked its
-	 * host projection. Recreate it before the rewrite backend/rekey reads it.
-	 */
-	{
-		unsigned long addr;
-
-		for (addr = start; addr < start + rewrite_len; addr += PAGE_SIZE)
-			if (!gflux_repair_present_user_alias_blocking(current->mm, addr)) {
-				ret = -EFAULT;
-				goto out_failure_prot;
-			}
-	}
 #ifdef CONFIG_GFLUX_MPK
 	ret = gflux_rewrite_protect_begin(start, rewrite_len);
 	kernel_pkey = !ret;

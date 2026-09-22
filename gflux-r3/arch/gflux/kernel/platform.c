@@ -9,6 +9,7 @@
 #include <linux/slab.h>
 #include <linux/uio.h>
 #include <asm/platform.h>
+#include <asm/ptpool.h>
 #include <asm/aspace.h>
 #include <asm/context.h>
 #include <asm/rewrite.h>
@@ -30,20 +31,6 @@ static long platform_service(unsigned long operation, unsigned long first, unsig
 	asm volatile("int %3" : "+a"(result) : "D"(first), "S"(second),
 		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
 	return result;
-}
-
-long gflux_r0_map_kernel_pages(unsigned long address, unsigned long physical,
-			  unsigned long pages, unsigned long protection)
-{
-	long result = GFLUX_SERVICE_MAP_KERNEL;
-	asm volatile("int %5" : "+a"(result) : "D"(address), "S"(physical),
-		     "d"(pages), "c"(protection), "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
-	return result;
-}
-
-long gflux_r0_unmap_kernel_pages(unsigned long address, unsigned long pages)
-{
-	return platform_service(GFLUX_SERVICE_UNMAP_KERNEL, address, pages);
 }
 
 void gflux_console_write(const char *text, unsigned int len)
@@ -190,6 +177,7 @@ void __noreturn gflux_start(const struct gflux_boot_info *boot)
 	if (gflux_layout_init(boot))
 		platform_panic();
 	gflux_memory_size = boot->memory_size;
+	gflux_pt_boot_info(boot);
 	gflux_tsc_hz = boot->tsc_hz;
 	asm volatile("rdtsc" : "=a"(low), "=d"(high));
 	platform_tsc_origin = ((u64)high << 32) | low;

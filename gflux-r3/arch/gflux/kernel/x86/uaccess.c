@@ -91,7 +91,6 @@ EXPORT_SYMBOL(gflux_uaccess_end);
 static bool uaccess_srcu_resolve(void __user *user, bool write)
 {
 	struct mm_struct *mm = current->mm;
-	struct gflux_fault_sync_ctx transaction;
 	struct vm_area_struct *vma;
 	unsigned long address = (unsigned long)user;
 	unsigned int flags = FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_KILLABLE;
@@ -100,7 +99,6 @@ static bool uaccess_srcu_resolve(void __user *user, bool write)
 
 	if (write)
 		flags |= FAULT_FLAG_WRITE;
-	gflux_fault_sync_begin(&transaction, mm, address);
 	for (;;) {
 		if (fatal_signal_pending(current))
 			break;
@@ -134,12 +132,6 @@ static bool uaccess_srcu_resolve(void __user *user, bool write)
 		resolved = true;
 		break;
 	}
-	/* Reuse the direct fault path's projection tracking: a newly installed
-	 * PTE needs no duplicate MM_SYNC, but an old revoked alias still does.
-	 */
-	if (resolved)
-		resolved = !gflux_fault_sync_commit(mm, address);
-	gflux_fault_sync_end(&transaction);
 	return resolved;
 }
 

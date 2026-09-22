@@ -143,7 +143,6 @@ int copy_fpstate(struct task_struct *p)
 int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	memcpy(dst, src, arch_task_struct_size);
-	dst->thread.fault_sync = NULL;
 #ifdef CONFIG_GFLUX_MPK
 	dst->thread.xol = NULL;
 	if (unlikely(src->thread.io_bitmap))

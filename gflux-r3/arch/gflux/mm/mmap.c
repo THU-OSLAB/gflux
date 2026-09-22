@@ -221,13 +221,13 @@ void gflux_layout_selftest(struct mm_struct *mm)
 	pr_info("gflux VMA admission test passed: fixed=1 boundaries=1 hints=1 brk_aslr=256 stack_guard=1\n");
 }
 
-/* gFlux physical addresses are identity-mapped inside this host-backed window. */
+/* Raw physical access must never expose PAGE_TABLE reserve pages. */
 int valid_phys_addr_range(phys_addr_t addr, size_t size)
 {
 	if (addr < memory_start || addr > memory_end)
 		return 0;
 
-	return size <= memory_end - addr;
+	return size <= memory_end - addr && !gflux_pt_overlaps(addr, size);
 }
 
 int valid_mmap_phys_addr_range(unsigned long pfn, size_t size)

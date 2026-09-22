@@ -77,13 +77,6 @@ static bool gflux_vma_access_error(unsigned long error,
 					vma->vm_flags & VM_WRITE, vma->vm_flags & VM_EXEC);
 }
 
-static void gflux_fault_commit(struct pt_regs *regs,
-			       const struct gflux_exception *exception)
-{
-	if (gflux_fault_sync_commit(current->mm, exception->address))
-		gflux_fault_signal(regs, exception, SIGBUS, BUS_ADRERR);
-}
-
 static void gflux_page_fault(struct pt_regs *regs,
 			     const struct gflux_exception *exception)
 {
@@ -160,7 +153,6 @@ retry:
 		return;
 	}
 	if (fault & VM_FAULT_COMPLETED) {
-		gflux_fault_commit(regs, exception);
 		return;
 	}
 	if (fault & VM_FAULT_RETRY) {
@@ -171,7 +163,6 @@ retry:
 	mmap_read_unlock(mm);
 done:
 	if (!(fault & VM_FAULT_ERROR)) {
-		gflux_fault_commit(regs, exception);
 		return;
 	}
 
@@ -256,11 +247,7 @@ void gflux_handle_exception(struct pt_regs *regs,
 	}
 #endif
 	if (exception.vector == GFLUX_TRAP_PF) {
-		struct gflux_fault_sync_ctx transaction;
-
-		gflux_fault_sync_begin(&transaction, current->mm, exception.address);
 		gflux_page_fault(regs, &exception);
-		gflux_fault_sync_end(&transaction);
 		return;
 	}
 	exception.address = (unsigned long)info.si_addr;
