@@ -25,6 +25,7 @@ mod gdt;
 mod guest_cpu;
 mod guest_exception;
 mod guest_mm;
+mod guest_service;
 mod image;
 mod lapic;
 mod msr;
@@ -363,7 +364,7 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
             smp::handle_notify_send(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         gflux_r0::abi::SERVICE_VECTOR => {
-            smp::handle_service(_frame.cast::<smp::InterruptFrame>().cast_mut())
+            guest_service::handle(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         SPURIOUS_VECTOR => {}
         vector if device_irq::handles(vector) => device_irq::interrupt(vector),
