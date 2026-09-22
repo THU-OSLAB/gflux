@@ -59,6 +59,7 @@ config GFLUX_EXECUTABLE
 	bool "Link a fixed-address guest ELF image"
 	default n
 	select BUILDTIME_TABLE_SORT
+	select SRCU
 	help
 	  Produce an ELF executable from this Linux architecture for the r0
 	  loader instead of a relocatable library. gflux_guest_entry receives

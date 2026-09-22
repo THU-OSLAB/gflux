@@ -8,7 +8,9 @@ obj-y += lib/
 obj-$(CONFIG_SMP) += percpu.o
 
 obj-y += uintr.o timer-uintr.o
-obj-$(CONFIG_GFLUX_MPK) += uaccess.o
+ifneq ($(filter y,$(CONFIG_GFLUX_MPK) $(CONFIG_GFLUX_EXECUTABLE)),)
+obj-y += uaccess.o
+endif
 
 obj-$(CONFIG_X86_TSC) += tsc.o
 

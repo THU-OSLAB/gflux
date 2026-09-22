@@ -68,6 +68,9 @@ These remaining layout restrictions preclude an unrestricted compatibility claim
 R0 exports these exclusions through boot ABI v2; Linux checks them during
 VMA admission, stack growth and randomized heap placement, before any hardware
 fault commit. See `libc-compat.md` for the diagnosed glibc failure and tests.
+Native rewrite BEGIN/END also retains a per-mm protected interval so later
+fault repairs cannot silently restore the application pkey during validation;
+see `rewrite-transactions.md`.
 
 Every required invalidation advances an r0-owned TLB generation and snapshots the
 active-vCPU mask minus the origin CPU. This produces an explicit remote

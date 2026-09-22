@@ -6,9 +6,74 @@
 #include <linux/percpu.h>
 #include <linux/sched.h>
 #include <asm/guest_mm.h>
+#include <asm/guest_rewrite.h>
+#include <linux/slab.h>
+#include <linux/swap.h>
 #include <uapi/asm/gflux_boot.h>
 
 static DEFINE_PER_CPU(u64, gflux_active_mm_handle);
+
+void gflux_guest_rewrite_unpin(struct gflux_rewrite_pages *hold)
+{
+	unsigned long i;
+
+	for (i = 0; i < hold->count; i++)
+		put_page(hold->pages[i]);
+	kvfree(hold->pages);
+	*hold = (struct gflux_rewrite_pages) { };
+}
+
+int gflux_guest_rewrite_pin(unsigned long address, unsigned long length,
+			    struct gflux_rewrite_pages *hold)
+{
+	unsigned long count = length >> PAGE_SHIFT, i;
+	long result;
+	bool drained_all = false;
+
+	*hold = (struct gflux_rewrite_pages) { };
+	if (!gflux_guest_range_valid(address, length) ||
+	    !gflux_guest_rewrite_owned_range(address, address + length))
+		return -EINVAL;
+	hold->pages = kvmalloc_array(count, sizeof(*hold->pages), GFP_KERNEL);
+	if (!hold->pages)
+		return -ENOMEM;
+	while (hold->count < count) {
+		result = get_user_pages_unlocked(address + hold->count * PAGE_SIZE,
+			count - hold->count, hold->pages + hold->count, FOLL_WRITE);
+		if (result <= 0) {
+			result = result ?: -EFAULT;
+			goto fail;
+		}
+		hold->count += result;
+	}
+	/* GUP/faults can leave ordinary LRU batch references behind. Drain the
+	 * local batch first; only an unexpected count needs a cross-CPU drain.
+	 */
+	lru_add_drain();
+	for (i = 0; i < count; i++) {
+		struct page *page = hold->pages[i];
+
+		if (page_count(page) != 2 && !drained_all) {
+			lru_add_drain_all();
+			drained_all = true;
+		}
+		/* Publication excludes new external GUPs; writable COW has run.
+		 * Accept a sole anonymous base-page mapping and our one GUP ref.
+		 * Pre-existing pins/references (including asynchronous I/O writers)
+		 * cannot be revoked with a pkey. Refuse them, never certify mutable
+		 * backing. Large-folio splitting/copying is a separate extension.
+		 */
+		if (PageCompound(page) || !PageAnon(page) || !PageAnonExclusive(page) ||
+		    page_mapcount(page) != 1 || page_count(page) != 2) {
+			result = -EBUSY;
+			goto fail;
+		}
+	}
+	return 0;
+fail:
+	gflux_guest_rewrite_unpin(hold);
+	return result;
+}
 
 static void note_fault_commit(struct mm_struct *mm, unsigned long address,
 			      unsigned long end, bool committed)
@@ -170,4 +235,20 @@ int gflux_guest_mm_invalidate(struct mm_struct *mm, unsigned long start, unsigne
 	if (!mm || !mm->context.guest_handle || start >= end)
 		return 0;
 	return mm_service(GFLUX_SERVICE_MM_INVALIDATE, mm->context.guest_handle, start, end);
+}
+
+int gflux_guest_mm_rewrite_begin(struct mm_struct *mm, unsigned long address, unsigned long length)
+{
+	if (!mm || !mm->context.guest_handle)
+		return -EINVAL;
+	return mm_service(GFLUX_SERVICE_MM_REWRITE_BEGIN, mm->context.guest_handle,
+			  address, length);
+}
+
+int gflux_guest_mm_rewrite_end(struct mm_struct *mm, unsigned long address, unsigned long length)
+{
+	if (!mm || !mm->context.guest_handle)
+		return -EINVAL;
+	return mm_service(GFLUX_SERVICE_MM_REWRITE_END, mm->context.guest_handle,
+			  address, length);
 }

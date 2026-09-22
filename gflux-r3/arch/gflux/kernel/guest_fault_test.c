@@ -14,8 +14,11 @@
 #include <linux/sched/mm.h>
 #include <linux/shmem_fs.h>
 #include <linux/uaccess.h>
+#include <linux/syscalls.h>
 #include <asm/guest_context.h>
 #include <asm/guest_mm.h>
+#include <asm/guest_rewrite.h>
+#include <asm/syscalls.h>
 #include <asm/x86/fpu.h>
 #include <uapi/asm/gflux_boot.h>
 
@@ -49,6 +52,139 @@ struct fault_test {
 struct reader_control {
 	struct completion start, done;
 };
+
+struct rewrite_test {
+	struct mm_struct *mm;
+	struct completion armed, done;
+	bool copy_blocked, gup_blocked, inflight_done;
+};
+
+static int guest_rewrite_inflight_copy(void *argument)
+{
+	struct rewrite_test *test = argument;
+	struct gflux_uaccess_guard guard;
+	u64 value = TEST_MAIN_TAG;
+
+	kthread_use_mm(test->mm);
+	BUG_ON(!gflux_guest_uaccess_begin((void __user *)TEST_ANON_ADDRESS,
+					 sizeof(value), &guard));
+	complete(&test->armed);
+	msleep(20);
+	/* Model a copy preempted after admission but before the actual store. */
+	BUG_ON(copy_user_generic((void *)TEST_ANON_ADDRESS, &value, sizeof(value)));
+	WRITE_ONCE(test->inflight_done, true);
+	gflux_guest_uaccess_end(&guard);
+	kthread_unuse_mm(test->mm);
+	mmput(test->mm);
+	complete(&test->done);
+	return 0;
+}
+
+static int guest_rewrite_competitor(void *argument)
+{
+	struct rewrite_test *test = argument;
+	u64 __user *address = (u64 __user *)TEST_ANON_ADDRESS;
+
+	kthread_use_mm(test->mm);
+	/* This kthread has no syscall uaccess-depth scope: it must still obey
+	 * the published transaction, including its software-PTE GUP path.
+	 */
+	test->copy_blocked = put_user(TEST_WORKER_TAG, address) == -EFAULT;
+	test->copy_blocked &= clear_user(address, sizeof(*address)) == sizeof(*address);
+	{
+		u64 value = TEST_WORKER_TAG;
+
+		test->copy_blocked &= gflux_guest_rewrite_copy_to_user(address,
+					&value, sizeof(value)) == sizeof(value);
+	}
+	test->gup_blocked = get_user_pages_unlocked(TEST_ANON_ADDRESS, 1, NULL,
+						  FOLL_WRITE) == -EFAULT;
+	kthread_unuse_mm(test->mm);
+	mmput(test->mm);
+	complete(&test->done);
+	return 0;
+}
+
+static void guest_rewrite_transaction_test(struct mm_struct *mm)
+{
+	struct rewrite_test test = { .mm = mm };
+	struct gflux_rewrite_pages hold;
+	struct task_struct *worker;
+	struct page *external;
+	u64 value = TEST_MAIN_TAG;
+
+	BUG_ON(put_user(value, (u64 __user *)TEST_ANON_ADDRESS));
+	/* Kernel stack and static-image bytes are not application uaccess. */
+	BUG_ON(put_user(0, (u64 __user *)&value) != -EFAULT);
+	BUG_ON(value != TEST_MAIN_TAG);
+	BUG_ON(gflux_mpk_uaccess_range_ok((void __user *)((64UL << 20) - 1), 2));
+	mutex_lock(&mm->context.host_rewrite_mutex);
+	init_completion(&test.armed);
+	init_completion(&test.done);
+	mmget(mm);
+	worker = kthread_create(guest_rewrite_inflight_copy, &test, "gflux-old-copy");
+	BUG_ON(IS_ERR(worker));
+	get_task_struct(worker);
+	wake_up_process(worker);
+	wait_for_completion(&test.armed);
+	gflux_rewrite_range_publish(TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE);
+	BUG_ON(!READ_ONCE(test.inflight_done));
+	wait_for_completion(&test.done);
+	kthread_stop(worker);
+	put_task_struct(worker);
+	BUG_ON(get_user_pages_unlocked(TEST_ANON_ADDRESS, 1, &external, FOLL_WRITE) != 1);
+	BUG_ON(gflux_guest_rewrite_pin(TEST_ANON_ADDRESS, PAGE_SIZE, &hold) != -EBUSY);
+	put_page(external);
+	BUG_ON(gflux_guest_rewrite_pin(TEST_ANON_ADDRESS, PAGE_SIZE, &hold));
+	BUG_ON(gflux_guest_mm_rewrite_begin(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
+	BUG_ON(get_user_pages_unlocked(TEST_ANON_ADDRESS, 1, NULL, FOLL_WRITE) != 1);
+	reinit_completion(&test.done);
+	mmget(mm);
+	worker = kthread_create(guest_rewrite_competitor, &test, "gflux-rewrite-test");
+	BUG_ON(IS_ERR(worker));
+	get_task_struct(worker);
+	wake_up_process(worker);
+	wait_for_completion(&test.done);
+	kthread_stop(worker);
+	put_task_struct(worker);
+	BUG_ON(!test.copy_blocked || !test.gup_blocked);
+	/* A generic callback in the owner's task is not an internal rewrite copy. */
+	BUG_ON(get_user(value, (u64 __user *)TEST_ANON_ADDRESS) != -EFAULT);
+	BUG_ON(gflux_guest_rewrite_copy_from_user(&value,
+				 (void __user *)TEST_ANON_ADDRESS, sizeof(value)));
+	BUG_ON(value != TEST_MAIN_TAG);
+	BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_EXEC));
+	BUG_ON(gflux_guest_mm_rewrite_end(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
+	gflux_guest_rewrite_unpin(&hold);
+	gflux_rewrite_range_publish(0, 0);
+	mutex_unlock(&mm->context.host_rewrite_mutex);
+	BUG_ON(get_user_pages_unlocked(TEST_ANON_ADDRESS, 1, NULL,
+				      FOLL_WRITE | FOLL_FORCE) != -EFAULT);
+	BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_WRITE));
+	pr_info("gflux rewrite transaction test passed: owner_copy=1 competing_copy=1 competing_gup=1 forced_rx_gup=1 kernel_uaccess=1 inflight_copy=1 outstanding_refs=1 owner_scope=1\n");
+#ifdef CONFIG_GFLUX_MPK
+	{
+		/* Overlong nonzero instruction: rejected by the current stub or by
+		 * a future real decoder, never certified as executable application code.
+		 */
+		u8 bad[16] = { [0 ... 14] = 0x66, [15] = 0x90 };
+		long error;
+
+		BUG_ON(copy_to_user((void __user *)TEST_ANON_ADDRESS, bad, sizeof(bad)));
+		error = sys_gflux_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_EXEC);
+		BUG_ON(error != -EOPNOTSUPP && error != -ENOEXEC);
+		mutex_lock(&mm->context.host_rewrite_mutex);
+		gflux_rewrite_range_publish(TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE);
+		/* A leaked prior transaction would make BEGIN return EBUSY. */
+		BUG_ON(gflux_guest_mm_rewrite_begin(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
+		BUG_ON(gflux_guest_mm_rewrite_end(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
+		gflux_rewrite_range_publish(0, 0);
+		mutex_unlock(&mm->context.host_rewrite_mutex);
+		BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_WRITE));
+		pr_info("gflux MPK failed-rewrite cleanup passed: transaction_reusable=1\n");
+	}
+#endif
+}
 
 static void guest_gs_service_test(void)
 {
@@ -104,6 +240,7 @@ static int guest_fault_reader(void *argument)
 	struct reader_control *control = argument;
 	struct fault_test test = { .reader = current };
 	struct probe_result result = { };
+	struct gflux_uaccess_guard guard;
 	struct task_struct *worker;
 	struct file *file;
 	struct rlimit stack_limit = current->signal->rlim[RLIMIT_STACK];
@@ -131,6 +268,7 @@ static int guest_fault_reader(void *argument)
 	BUG_ON(address != TEST_ANON_ADDRESS);
 	/* Like exec's allocator, test against an initialized, nonempty VMA tree. */
 	gflux_guest_layout_selftest(test.mm);
+	guest_rewrite_transaction_test(test.mm);
 
 	init_completion(&test.armed);
 	init_completion(&test.done);
@@ -141,7 +279,10 @@ static int guest_fault_reader(void *argument)
 	/* Worker cannot exit until we arm it, so pin its task before that point. */
 	get_task_struct(worker);
 	complete(&test.armed);
+	BUG_ON(!gflux_guest_uaccess_begin((void __user *)TEST_FILE_ADDRESS,
+					 sizeof(value), &guard));
 	gflux_guest_fault_probe(TEST_FILE_ADDRESS, &result, TEST_MAIN_TAG, 0);
+	gflux_guest_uaccess_end(&guard);
 	wait_for_completion(&test.done);
 	kthread_stop(worker);
 	put_task_struct(worker);

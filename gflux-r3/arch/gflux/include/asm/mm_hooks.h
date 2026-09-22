@@ -8,6 +8,7 @@
 #ifdef CONFIG_GFLUX_EXECUTABLE
 #include <asm/guest_mm.h>
 #include <asm/guest_rewrite.h>
+#include <asm/mpk_uaccess.h>
 #endif
 
 int gflux_init_host_mm(struct mm_struct *mm, bool for_fork);
@@ -112,6 +113,7 @@ static inline int arch_dup_mmap_finish(struct mm_struct *oldmm,
 static inline void arch_exit_mmap(struct mm_struct *mm)
 {
 #ifdef CONFIG_GFLUX_EXECUTABLE
+	gflux_guest_uaccess_destroy(mm);
 	BUG_ON(gflux_guest_mm_invalidate(mm, 0, TASK_SIZE));
 #else
 	u64 start = gflux_fork_stats_start();
@@ -139,7 +141,14 @@ static inline bool arch_vma_access_permitted(struct vm_area_struct *vma,
 					     bool write, bool execute,
 					     bool foreign)
 {
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* A forced writable GUP must not bypass executable-byte validation. */
+	if (write && (vma->vm_flags & VM_EXEC))
+		return false;
+	return !gflux_guest_rewrite_conflicts(vma->vm_mm, vma->vm_start, vma->vm_end);
+#else
 	return true;
+#endif
 }
 
 #endif /* _ASM_GFLUX_MM_HOOKS_H */

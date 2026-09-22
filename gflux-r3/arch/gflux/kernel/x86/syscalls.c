@@ -22,6 +22,10 @@
 #include <asm/xol.h>
 #include <asm/syscalls.h>
 #include <asm/host_dev.h>
+#ifdef CONFIG_GFLUX_EXECUTABLE
+#include <asm/guest_mm.h>
+#include <asm/guest_rewrite.h>
+#endif
 #include <asm/mpk_uaccess.h>
 #include <asm/smp.h>
 #include <asm/x86/current.h>
@@ -141,23 +145,36 @@ static bool gflux_user_range_has_direct_exec(unsigned long start, unsigned long 
 }
 
 /*
- * The PTE lock orders this publication against the following slow GUP walk.
- * Reclaim which passed the check first finishes before GUP installs the PTE;
- * reclaim which follows GUP sees the active range and leaves that PTE intact.
- * The range stays published through final protection or failure rollback.
- * Neither the mmap lock nor this small publication lock is held across faults,
- * decoder work, or host alias operations; userfaultfd handlers remain runnable.
+ * Publish the task that owns this mm's rewrite transaction. Competing uaccess
+ * and GUP operations must not write through the kernel domain while aliases
+ * are temporarily writable. The owner can still populate, inspect and patch
+ * its own interval. Neither this seqlock nor mmap_lock spans faultable copies.
  */
-static void gflux_rewrite_range_publish(unsigned long start, unsigned long end)
+void gflux_rewrite_range_publish(unsigned long start, unsigned long end)
 {
 	mm_context_t *ctx = &current->mm->context;
 	unsigned long flags;
 
 	lockdep_assert_held(&ctx->host_rewrite_mutex);
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* Finish GUP walks admitted before publication before inspecting pages. */
+	if (start < end)
+		mmap_write_lock(current->mm);
+#endif
 	write_seqlock_irqsave(&ctx->host_rewrite_range_lock, flags);
 	ctx->host_rewrite_start = start;
 	ctx->host_rewrite_end = end;
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	ctx->guest_rewrite_owner = start < end ? current : NULL;
+#endif
 	write_sequnlock_irqrestore(&ctx->host_rewrite_range_lock, flags);
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	if (start < end) {
+		mmap_write_unlock(current->mm);
+		/* Existing user copies may fault or sleep; never wait under mmap_lock. */
+		gflux_guest_uaccess_drain(current->mm);
+	}
+#endif
 }
 
 bool gflux_rewrite_range_busy(struct mm_struct *mm, unsigned long start,
@@ -176,7 +193,62 @@ bool gflux_rewrite_range_busy(struct mm_struct *mm, unsigned long start,
 	return start < last && end > first;
 }
 
+#ifdef CONFIG_GFLUX_EXECUTABLE
+bool gflux_guest_rewrite_conflicts(struct mm_struct *mm, unsigned long start,
+				  unsigned long end)
+{
+	struct task_struct *owner;
+	unsigned long first, last;
+	unsigned int seq;
+
+	if (!mm)
+		return false;
+	do {
+		seq = read_seqbegin(&mm->context.host_rewrite_range_lock);
+		first = mm->context.host_rewrite_start;
+		last = mm->context.host_rewrite_end;
+		owner = mm->context.guest_rewrite_owner;
+	} while (read_seqretry(&mm->context.host_rewrite_range_lock, seq));
+	return start < last && end > first && (current != owner || in_interrupt());
+}
+
+bool gflux_guest_rewrite_owned_range(unsigned long start, unsigned long end)
+{
+	struct mm_struct *mm = current->mm;
+	mm_context_t *ctx;
+
+	if (!mm || in_interrupt())
+		return false;
+	ctx = &mm->context;
+	if (READ_ONCE(ctx->guest_rewrite_owner) != current)
+		return false;
+	lockdep_assert_held(&ctx->host_rewrite_mutex);
+	return start < end && start >= ctx->host_rewrite_start && end <= ctx->host_rewrite_end;
+}
+#endif
+
+#ifdef CONFIG_GFLUX_MPK
+static long gflux_rewrite_protect_begin(unsigned long start, unsigned long len)
+{
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	return gflux_guest_mm_rewrite_begin(current->mm, start, len);
+#else
+	return gflux_host_dev_rekey_aliases(start, len >> PAGE_SHIFT, GFLUX_MPK_KERNEL_PKEY);
+#endif
+}
+
+static long gflux_rewrite_protect_end(unsigned long start, unsigned long len)
+{
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	return gflux_guest_mm_rewrite_end(current->mm, start, len);
+#else
+	return gflux_host_dev_rekey_aliases(start, len >> PAGE_SHIFT, GFLUX_MPK_APP_PKEY);
+#endif
+}
+#endif
+
 /* Rewriting must fault pages in even when the VMA has VM_LOCKONFAULT. */
+#if !defined(CONFIG_GFLUX_MPK) || !defined(CONFIG_GFLUX_EXECUTABLE)
 static long gflux_populate_rewrite_range(unsigned long start, unsigned long len)
 {
 	unsigned long nr_pages = len >> PAGE_SHIFT;
@@ -192,6 +264,7 @@ static long gflux_populate_rewrite_range(unsigned long start, unsigned long len)
 	}
 	return 0;
 }
+#endif
 
 static long gflux_protect_user_range(unsigned long start, unsigned long len,
 				     unsigned long final_prot)
@@ -205,6 +278,9 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 	bool range_published = false;
 #ifdef CONFIG_GFLUX_MPK
 	bool kernel_pkey = false;
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	struct gflux_rewrite_pages rewrite_pages = { };
+#endif
 #endif
 
 	if (!len)
@@ -239,7 +315,11 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 	ret = sys_mprotect(start, rewrite_len, rewrite_prot);
 	if (ret)
 		goto out_restore_personality;
+#if defined(CONFIG_GFLUX_MPK) && defined(CONFIG_GFLUX_EXECUTABLE)
+	ret = gflux_guest_rewrite_pin(start, rewrite_len, &rewrite_pages);
+#else
 	ret = gflux_populate_rewrite_range(start, rewrite_len);
+#endif
 	if (ret)
 		goto out_failure_prot;
 	/*
@@ -256,8 +336,7 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 			}
 	}
 #ifdef CONFIG_GFLUX_MPK
-	ret = gflux_host_dev_rekey_aliases(start, rewrite_len >> PAGE_SHIFT,
-					  GFLUX_MPK_KERNEL_PKEY);
+	ret = gflux_rewrite_protect_begin(start, rewrite_len);
 	kernel_pkey = !ret;
 	if (ret)
 		goto out_failure_prot;
@@ -268,32 +347,42 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 		ret = gflux_invalidate_exec_range(start, rewrite_len, true);
 	if (ret)
 		goto out_failure_prot;
-#ifdef CONFIG_GFLUX_MPK
-	ret = gflux_host_dev_rekey_aliases(start, rewrite_len >> PAGE_SHIFT,
-					  GFLUX_MPK_APP_PKEY);
+#if defined(CONFIG_GFLUX_MPK) && !defined(CONFIG_GFLUX_EXECUTABLE)
+	/* Retain the legacy host backend's projected-alias lifecycle. */
+	ret = gflux_rewrite_protect_end(start, rewrite_len);
 	if (ret)
 		goto out_failure_prot;
 	kernel_pkey = false;
 #endif
 	ret = sys_mprotect(start, rewrite_len, final_prot);
 	if (!ret)
-		goto out_restore_personality;
+		goto out_release_protection;
 
 out_failure_prot:
+#if defined(CONFIG_GFLUX_MPK) && !defined(CONFIG_GFLUX_EXECUTABLE)
+	if (kernel_pkey) {
+		long rekey_ret = gflux_rewrite_protect_end(start, rewrite_len);
+
+		if (!ret)
+			ret = rekey_ret;
+		kernel_pkey = false;
+	}
+#endif
+	/* Revoke W/X before releasing the temporary kernel-only data key. */
+	sys_mprotect(start, rewrite_len, failure_prot);
+out_release_protection:
 #ifdef CONFIG_GFLUX_MPK
 	if (kernel_pkey) {
-		long rekey_ret;
+		long rekey_ret = gflux_rewrite_protect_end(start, rewrite_len);
 
-		rekey_ret = gflux_host_dev_rekey_aliases(
-			start, rewrite_len >> PAGE_SHIFT,
-			GFLUX_MPK_APP_PKEY);
 		if (!ret)
 			ret = rekey_ret;
 	}
 #endif
-	/* Do not return a failed rewrite range to userspace as writable code. */
-	sys_mprotect(start, rewrite_len, failure_prot);
 out_restore_personality:
+#if defined(CONFIG_GFLUX_MPK) && defined(CONFIG_GFLUX_EXECUTABLE)
+	gflux_guest_rewrite_unpin(&rewrite_pages);
+#endif
 	if (range_published)
 		gflux_rewrite_range_publish(0, 0);
 	current->personality |= read_implies_exec;
@@ -791,6 +880,8 @@ SYSCALL_DEFINE5(gflux_mremap, unsigned long, addr, unsigned long, old_len,
 		unsigned long, new_len, unsigned long, flags,
 		unsigned long, new_addr)
 {
+	long ret;
+
 	if (!PAGE_ALIGNED(addr))
 		return -EINVAL;
 	if (gflux_rewrite_reserved_range(addr, old_len) ||
@@ -803,23 +894,55 @@ SYSCALL_DEFINE5(gflux_mremap, unsigned long, addr, unsigned long, old_len,
 	 * that neighbor must not turn EFAULT into an architecture policy error.
 	 * Moving the executable source itself still needs rewrite relocation.
 	 */
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	mutex_lock(&current->mm->context.host_rewrite_mutex);
+#endif
 	if ((flags || new_len > old_len) &&
 	    gflux_user_range_has_direct_exec(addr, 1))
-		return -EPERM;
-	return sys_mremap(addr, old_len, new_len, flags, new_addr);
+		ret = -EPERM;
+	else
+		ret = sys_mremap(addr, old_len, new_len, flags, new_addr);
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	mutex_unlock(&current->mm->context.host_rewrite_mutex);
+#endif
+	return ret;
 }
 
 SYSCALL_DEFINE3(gflux_madvise, unsigned long, start, size_t, len, int, behavior)
 {
+	long ret;
+
 	if (!PAGE_ALIGNED(start))
 		return -EINVAL;
 	if (gflux_rewrite_reserved_range(start, len))
 		return -EPERM;
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	mutex_lock(&current->mm->context.host_rewrite_mutex);
+#endif
 	if ((behavior == MADV_DONTNEED || behavior == MADV_DONTNEED_LOCKED ||
 	     behavior == MADV_FREE) &&
 	    gflux_user_range_has_direct_exec(start, len))
-		return -EPERM;
-	return sys_madvise(start, len, behavior);
+		ret = -EPERM;
+	else
+		ret = sys_madvise(start, len, behavior);
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	mutex_unlock(&current->mm->context.host_rewrite_mutex);
+#endif
+	return ret;
+}
+
+SYSCALL_DEFINE1(gflux_brk, unsigned long, brk)
+{
+	long ret;
+
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	mutex_lock(&current->mm->context.host_rewrite_mutex);
+#endif
+	ret = sys_brk(brk);
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	mutex_unlock(&current->mm->context.host_rewrite_mutex);
+#endif
+	return ret;
 }
 
 long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,

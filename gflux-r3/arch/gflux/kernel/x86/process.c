@@ -20,6 +20,7 @@
 #ifdef CONFIG_GFLUX_EXECUTABLE
 #include <asm/guest_mm.h>
 #include <asm/guest_rewrite.h>
+#include <asm/mpk_uaccess.h>
 #endif
 #include <asm/current.h>
 #include <asm/mmu.h>
@@ -224,8 +225,18 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	ctx->host_rewrite_end = 0;
 #ifdef CONFIG_GFLUX_EXECUTABLE
 	/* PID 1's first ELF exec starts from a kernel task, not TIF_USER. */
+	/* A failed allocation below must never release a handle copied by fork. */
+	ctx->guest_handle = 0;
 	ctx->guest_rewrite = NULL;
-	return gflux_guest_mm_init(mm);
+	ctx->guest_rewrite_owner = NULL;
+	ctx->guest_uaccess = NULL;
+	ret = gflux_guest_uaccess_init(mm);
+	if (ret)
+		return ret;
+	ret = gflux_guest_mm_init(mm);
+	if (ret)
+		gflux_guest_uaccess_destroy(mm);
+	return ret;
 #endif
 	if (!test_tsk_thread_flag(tsk, TIF_USER))
 		return 0;
@@ -244,6 +255,8 @@ void destroy_context(struct mm_struct *mm)
 	mm_context_t *ctx = &mm->context;
 
 #ifdef CONFIG_GFLUX_EXECUTABLE
+	/* Normally retired by exit_mmap; this also covers later mm_init failure. */
+	gflux_guest_uaccess_destroy(mm);
 	gflux_guest_rewrite_destroy(mm);
 #endif
 	gflux_release_host_mm(mm);

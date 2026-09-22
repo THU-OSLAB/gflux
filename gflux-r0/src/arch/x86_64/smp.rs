@@ -1284,8 +1284,9 @@ pub fn handle_service(frame: *mut InterruptFrame) {
     use gflux_r0::abi::{
         SERVICE_ABORT, SERVICE_CONTEXT_RESUME, SERVICE_EXCEPTION_REGISTER, SERVICE_MAP_KERNEL,
         SERVICE_MM_CREATE, SERVICE_MM_DESTROY, SERVICE_MM_INVALIDATE, SERVICE_MM_RESERVE,
-        SERVICE_MM_SWITCH, SERVICE_MM_SYNC, SERVICE_PRINT, SERVICE_SET_GSBASE, SERVICE_TIMER,
-        SERVICE_UNMAP_KERNEL, SERVICE_UNSUPPORTED_HOST,
+        SERVICE_MM_REWRITE_BEGIN, SERVICE_MM_REWRITE_END, SERVICE_MM_SWITCH, SERVICE_MM_SYNC,
+        SERVICE_PRINT, SERVICE_SET_GSBASE, SERVICE_TIMER, SERVICE_UNMAP_KERNEL,
+        SERVICE_UNSUPPORTED_HOST,
     };
     let local = local_state();
     let frame = unsafe { &mut *frame };
@@ -1374,6 +1375,16 @@ pub fn handle_service(frame: *mut InterruptFrame) {
         }
         SERVICE_MM_RESERVE => {
             frame.rax = super::guest_mm::reserve(owner, frame.rdi, frame.rsi, frame.rdx) as u64
+        }
+        SERVICE_MM_REWRITE_BEGIN | SERVICE_MM_REWRITE_END => {
+            frame.rax = super::guest_mm::rewrite_change(
+                owner,
+                vcpu,
+                frame.rdi,
+                frame.rsi,
+                frame.rdx,
+                frame.rax == SERVICE_MM_REWRITE_BEGIN,
+            ) as u64;
         }
         SERVICE_SET_GSBASE => {
             // trap.S has swapped GS: update the inactive CPL3 base, never

@@ -21,6 +21,7 @@ asmlinkage long sys_host_iopl(unsigned int level);
 asmlinkage long sys_host_ioperm(unsigned long from, unsigned long num,
 				int turn_on);
 asmlinkage long sys_gflux_madvise(unsigned long start, size_t len_in, int behavior);
+asmlinkage long sys_gflux_brk(unsigned long brk);
 asmlinkage long sys_gflux_pkey_mprotect(unsigned long start, size_t len,
 				       unsigned long prot, int pkey);
 asmlinkage long sys_gflux_pkey_alloc(unsigned long flags,

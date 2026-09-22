@@ -268,7 +268,8 @@ int gflux_guest_invalidate_exec(void *address, unsigned long length, bool restor
 	for (read = 0; read < count; read++) {
 		struct rewrite_site *site = &snapshot[read];
 
-		if (copy_to_user((void __user *)site->address, site->original, site->length)) {
+		if (gflux_guest_rewrite_copy_to_user((void __user *)site->address,
+						   site->original, site->length)) {
 			error = -EFAULT;
 			break;
 		}
@@ -319,7 +320,7 @@ int gflux_guest_rewrite_exec(void *address, unsigned long length)
 	code = kvmalloc(length, GFP_KERNEL);
 	if (!code)
 		return -ENOMEM;
-	if (copy_from_user(code, (const void __user *)address, length)) {
+	if (gflux_guest_rewrite_copy_from_user(code, (const void __user *)address, length)) {
 		error = -EFAULT;
 		goto out;
 	}
@@ -354,7 +355,8 @@ unlock:
 	for (i = 0; i < plan.count; i++) {
 		const struct rewrite_patch *patch = &plan.patches[i];
 
-		if (copy_to_user((u8 __user *)address + patch->offset, patch->bytes, patch->length)) {
+		if (gflux_guest_rewrite_copy_to_user((u8 __user *)address + patch->offset,
+						   patch->bytes, patch->length)) {
 			error = -EFAULT;
 			/* Failure leaves the caller's range NX, even if rollback faults. */
 			gflux_guest_invalidate_exec(address, length, true);

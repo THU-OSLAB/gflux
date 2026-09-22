@@ -65,6 +65,13 @@ bool gflux_guest_range_valid(unsigned long addr, unsigned long len)
 		PAGE_ALIGNED(addr) && PAGE_ALIGNED(len) && !guest_range_overlap(addr, len, false);
 }
 
+/* Unlike VMA admission, uaccess checks the exact (possibly unaligned) bytes. */
+bool gflux_guest_data_range_valid(unsigned long addr, unsigned long len)
+{
+	return !len || (len <= TASK_SIZE && addr <= TASK_SIZE - len &&
+			!guest_range_overlap(addr, len, false));
+}
+
 int gflux_arch_mmap_check(unsigned long addr, unsigned long len, unsigned long flags)
 {
 	if ((flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) &&

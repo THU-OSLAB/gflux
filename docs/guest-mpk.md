@@ -61,12 +61,12 @@ Similarly, a kernel-only pkey prevents data access, not instruction fetch.
 - Establish GS integrity at every application-to-Linux entry, including
   exceptions after an application has changed GS. Merely replacing intended
   kernel GS writers does not establish that invariant.
-- Replace the host rekey ioctl with guest-owned protection transactions.
-  Fault repair must retain the temporary key, and application access must
-  remain blocked until final RX permissions are installed. Restoring the
-  application key before the final mprotect would leave a writable window.
-- Replace host base-VMA uaccess discovery and reject competing kernel writes
-  into an active rewrite interval without blocking the rewriter's own copies.
+- Guest-owned rekey and uaccess transactions are now implemented and tested;
+  see `rewrite-transactions.md`. Large folios, outstanding references, broader
+  userfaultfd/SMP cases and their compatibility/performance costs remain.
+- Audit privileged physical-memory/device aliases and kernel code-generation
+  interfaces together with the container capability policy. Managed VMA/GUP
+  reference checks are not sufficient for those paths.
 - Run actual MPK applications, adversarial entry/rewrite/return tests, SMP
   races and performance comparisons. Current functional tests cover neither
   all these attack surfaces nor secure multi-instance operation.

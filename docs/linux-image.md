@@ -54,6 +54,9 @@ through a guest-backed operation table. r0 supplies 64 MiB of zeroed RAM at
 R0 saves/restores PKRU explicitly. See `guest-mpk.md` for this invariant and
 the remaining MPK prerequisites. TSC frequency comes from
 CPUID or a bounded PIT channel-2 calibration. This boot does not require UINTR.
+Monotonic time uses that guest TSC source. Persistent wall-clock initialization
+still has an inherited host `clock_gettime` attempt that fails and falls back
+to zero in executable mode; a native wall-clock source remains to be supplied.
 
 The current handoff admits **one Linux CPU**. r0 still boots multiple pinned
 workers, but other workers remain in the r0 probe payload; building Linux with

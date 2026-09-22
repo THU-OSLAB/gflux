@@ -4,7 +4,7 @@
 
 #include <asm/mpk_uaccess.h>
 
-#ifdef CONFIG_GFLUX_MPK
+#if defined(CONFIG_GFLUX_MPK) || defined(CONFIG_GFLUX_EXECUTABLE)
 /*
  * The begin helpers receive a maximum range, not necessarily the bytes that
  * will be touched. strnlen_user(), for example, passes the remainder of the

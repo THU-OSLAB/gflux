@@ -42,6 +42,13 @@ cache. Allocation/decoder cost and contended fork/rewrite behavior still need
 measurement and optimization. No performance advantage follows from the
 functional tests.
 
+Native transactions now publish an owning range, drain earlier kernel copies
+through per-mm SRCU, and reject competing uaccess/GUP operations. The MPK
+protection adapter uses R0 BEGIN/END rather than the host rekey ioctl, with
+temporary keys inherited by fault repair and retained until final permissions
+are installed. See `rewrite-transactions.md` for page-reference admission,
+failure cleanup, tests, and remaining security/compatibility restrictions.
+
 ## Runtime regression scope
 
 Run the default fixture with:
@@ -67,6 +74,6 @@ CRT, TLS, pthread/futex and fork/exec coverage; see `libc-compat.md` for their
 precise scope and the randomized-heap admission fix. General loader/workload coverage
 is pending.
 MPK application rewriting explicitly returns `-EOPNOTSUPP`: the full native
-scanner, residual emulation, rekey/uaccess paths and concurrent executable-byte
-protection must be completed before enabling that configuration. Passing this
+scanner, residual emulation, entry-integrity checks and remaining transaction
+audit must be completed before enabling that configuration. Passing this
 non-MPK regression does **not** establish secure-container isolation.

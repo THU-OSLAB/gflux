@@ -18,6 +18,7 @@ struct mm_struct;
 bool gflux_rewrite_range_busy(struct mm_struct *mm, unsigned long start,
                              unsigned long end);
 #define arch_preserve_user_mapping gflux_rewrite_range_busy
+void gflux_rewrite_range_publish(unsigned long start, unsigned long end);
 
 int arch_prepare_mmap(unsigned long addr, unsigned long len, unsigned long flags);
 #define arch_prepare_mmap arch_prepare_mmap

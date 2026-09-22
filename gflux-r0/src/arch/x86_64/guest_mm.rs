@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 use gflux_r0::address_space::{AddressSpaceHandle, AddressSpaceTable};
 use gflux_r0::layout::physical_pointer;
 use gflux_r0::linux_mm::{self, *};
-use gflux_r0::mpk::{GFLUX_DATA_PKEY, pte_with_key};
+use gflux_r0::mpk::{GFLUX_DATA_PKEY, GFLUX_KERNEL_PKEY, ProtectionKey, pte_with_key};
 
 const MAX_SPACES: usize = 64;
 const MAX_SYNC_PAGES: usize = ENTRIES;
@@ -33,11 +33,24 @@ const ENOMEM: i64 = -12;
 const ESTALE: i64 = -116;
 const EBUSY: i64 = -16;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RewriteRange {
+    start: u64,
+    end: u64,
+}
+
+impl RewriteRange {
+    fn contains(self, address: u64) -> bool {
+        address >= self.start && address < self.end
+    }
+}
+
 struct State {
     spaces: AddressSpaceTable<MAX_SPACES>,
     software_roots: [u64; MAX_SPACES],
     active: [u64; super::MAX_CPUS],
     allocated: [u64; BITMAP_WORDS],
+    rewrite: [Option<RewriteRange>; MAX_SPACES],
 }
 
 impl State {
@@ -47,6 +60,7 @@ impl State {
             software_roots: [0; MAX_SPACES],
             active: [0; super::MAX_CPUS],
             allocated: [0; BITMAP_WORDS],
+            rewrite: [None; MAX_SPACES],
         }
     }
 
@@ -150,6 +164,7 @@ impl State {
             }
         };
         self.software_roots[usize::from(handle.slot)] = software_root;
+        self.rewrite[usize::from(handle.slot)] = None;
         Ok(handle.to_raw())
     }
 
@@ -184,6 +199,7 @@ impl State {
         let root = self.spaces.root(handle).map_err(|_| ESTALE)?;
         self.spaces.destroy(handle).map_err(|_| EBUSY)?;
         self.software_roots[usize::from(handle.slot)] = 0;
+        self.rewrite[usize::from(handle.slot)] = None;
         self.free_tree(root, PGD_SHIFT, 0);
         Ok(())
     }
@@ -283,6 +299,7 @@ impl State {
         }
         let root = self.spaces.root(handle).map_err(|_| ESTALE)?;
         let software_root = self.software_roots[usize::from(handle.slot)];
+        let rewrite = self.rewrite[usize::from(handle.slot)];
         let mut leaves = [0_u64; MAX_SYNC_PAGES];
         // Validate the entire batch before publishing any leaf. Allocation can
         // retain empty intermediate tables on failure, but never a partial set
@@ -296,7 +313,14 @@ impl State {
             )
             .map_err(|_| EPERM)?;
             if *leaf != 0 {
-                *leaf = pte_with_key(*leaf, GFLUX_DATA_PKEY);
+                let key = if rewrite
+                    .is_some_and(|range| range.contains(address + index as u64 * PAGE_SIZE))
+                {
+                    GFLUX_KERNEL_PKEY
+                } else {
+                    GFLUX_DATA_PKEY
+                };
+                *leaf = pte_with_key(*leaf, key);
             }
         }
         for (index, leaf) in leaves.iter().take(pages as usize).enumerate() {
@@ -317,6 +341,93 @@ impl State {
         // earlier removals were flushed. invalidate() waits before releasing
         // this lock, so a new fault mapping does not flush the whole TLB.
         if needs_invalidation {
+            self.changed(handle, vcpu);
+        }
+        Ok(())
+    }
+
+    // Walk populated subtrees, not every page in a potentially sparse range.
+    // None performs the admission pass: no executable alias may survive the
+    // start of a rewrite. A key performs the infallible publication pass.
+    fn rekey_tree(
+        table: u64,
+        shift: u32,
+        prefix: u64,
+        range: RewriteRange,
+        key: Option<ProtectionKey>,
+    ) -> Result<bool, i64> {
+        let mut changed = false;
+        for index in 0..ENTRIES {
+            let address = prefix | ((index as u64) << shift);
+            if address >= range.end
+                || address + (1_u64 << shift) <= range.start
+                || Self::borrowed(shift, prefix, index)
+            {
+                continue;
+            }
+            let entry = unsafe { read_entry(table, index) };
+            if entry & HW_PRESENT == 0 {
+                continue;
+            }
+            if shift == PAGE_SHIFT {
+                if let Some(key) = key {
+                    let next = pte_with_key(entry, key);
+                    if next != entry {
+                        unsafe { write_entry(table, index, next) };
+                        changed = true;
+                    }
+                } else if entry & HW_NX == 0 {
+                    return Err(EPERM);
+                }
+            } else {
+                assert!(entry & HW_HUGE == 0);
+                changed |= Self::rekey_tree(
+                    entry & HW_ADDRESS_MASK,
+                    shift - INDEX_BITS,
+                    address,
+                    range,
+                    key,
+                )?;
+            }
+        }
+        Ok(changed)
+    }
+
+    fn rewrite_change(
+        &mut self,
+        owner: u64,
+        vcpu: u8,
+        raw: u64,
+        start: u64,
+        length: u64,
+        begin: bool,
+    ) -> Result<(), i64> {
+        let handle = self.authorize(owner, raw)?;
+        if !user_range_valid(start, length) {
+            return Err(EINVAL);
+        }
+        let range = RewriteRange {
+            start,
+            end: start + length,
+        };
+        let slot = usize::from(handle.slot);
+        let root = self.spaces.root(handle).map_err(|_| ESTALE)?;
+        let key = if begin {
+            if self.rewrite[slot].is_some() {
+                return Err(EBUSY);
+            }
+            Self::rekey_tree(root, PGD_SHIFT, 0, range, None)?;
+            self.rewrite[slot] = Some(range);
+            GFLUX_KERNEL_PKEY
+        } else {
+            if self.rewrite[slot] != Some(range) {
+                return Err(EINVAL);
+            }
+            self.rewrite[slot] = None;
+            GFLUX_DATA_PKEY
+        };
+        // No allocation or fallible external input remains after admission.
+        if Self::rekey_tree(root, PGD_SHIFT, 0, range, Some(key)).expect("R0-owned rewrite tree") {
             self.changed(handle, vcpu);
         }
         Ok(())
@@ -449,6 +560,18 @@ pub fn sync(owner: u64, vcpu: u8, handle: u64, address: u64, pages: u64) -> i64 
 pub fn invalidate(owner: u64, vcpu: u8, handle: u64, start: u64, end: u64) -> i64 {
     Guard::lock()
         .invalidate(owner, vcpu, handle, start, end)
+        .map_or_else(|error| error, |()| 0)
+}
+pub fn rewrite_change(
+    owner: u64,
+    vcpu: u8,
+    handle: u64,
+    start: u64,
+    length: u64,
+    begin: bool,
+) -> i64 {
+    Guard::lock()
+        .rewrite_change(owner, vcpu, handle, start, length, begin)
         .map_or_else(|error| error, |()| 0)
 }
 pub fn reserve(owner: u64, handle: u64, address: u64, length: u64) -> i64 {
@@ -631,6 +754,104 @@ pub fn self_test(vcpu: u8) {
     let slot = state.leaf_slot(root, ADDRESS, false).unwrap().unwrap();
     assert_eq!(unsafe { read_volatile(slot) }, 0);
     assert_eq!(state.spaces.tlb_generation(first), Ok(2));
+    // Failed admission cannot rekey a valid prefix before discovering RX.
+    unsafe {
+        write_volatile(
+            physical_pointer::<u64>(first_pte).add(1),
+            (MEMORY.start + 9 * PAGE_SIZE) | SW_PRESENT | SW_READ | SW_EXEC,
+        );
+    }
+    state.sync(OWNER, vcpu, handles[0], ADDRESS, 2).unwrap();
+    assert_eq!(
+        state.rewrite_change(OTHER_OWNER, vcpu, handles[0], ADDRESS, 2 * PAGE_SIZE, true),
+        Err(EPERM)
+    );
+    assert_eq!(
+        state.rewrite_change(OWNER, vcpu, handles[0], ADDRESS, 2 * PAGE_SIZE, true),
+        Err(EPERM)
+    );
+    assert!(state.rewrite[usize::from(first.slot)].is_none());
+    assert_eq!(
+        gflux_r0::mpk::pte_key(unsafe { read_volatile(slot) }),
+        GFLUX_DATA_PKEY
+    );
+    unsafe { write_volatile(physical_pointer::<u64>(first_pte).add(1), 0) };
+    state
+        .invalidate(
+            OWNER,
+            vcpu,
+            handles[0],
+            ADDRESS + PAGE_SIZE,
+            ADDRESS + 2 * PAGE_SIZE,
+        )
+        .unwrap();
+    state
+        .rewrite_change(OWNER, vcpu, handles[0], ADDRESS, 2 * PAGE_SIZE, true)
+        .unwrap();
+    assert_eq!(
+        gflux_r0::mpk::pte_key(unsafe { read_volatile(slot) }),
+        GFLUX_KERNEL_PKEY
+    );
+    assert_eq!(
+        state.rewrite_change(OWNER, vcpu, handles[0], ADDRESS, PAGE_SIZE, true),
+        Err(EBUSY)
+    );
+    assert_eq!(
+        state.rewrite_change(OWNER, vcpu, handles[0], ADDRESS, PAGE_SIZE, false),
+        Err(EINVAL)
+    );
+    // Revoke/repair and a newly populated page both inherit the active key.
+    state
+        .invalidate(OWNER, vcpu, handles[0], ADDRESS, ADDRESS + PAGE_SIZE)
+        .unwrap();
+    unsafe {
+        write_volatile(
+            physical_pointer::<u64>(first_pte).add(1),
+            (MEMORY.start + 9 * PAGE_SIZE) | (saved & !PAGE_MASK),
+        );
+    }
+    state.sync(OWNER, vcpu, handles[0], ADDRESS, 2).unwrap();
+    let second_slot = state
+        .leaf_slot(root, ADDRESS + PAGE_SIZE, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        gflux_r0::mpk::pte_key(unsafe { read_volatile(slot) }),
+        GFLUX_KERNEL_PKEY
+    );
+    assert_eq!(
+        gflux_r0::mpk::pte_key(unsafe { read_volatile(second_slot) }),
+        GFLUX_KERNEL_PKEY
+    );
+    // Linux publishes final RX while the data key remains closed.
+    unsafe {
+        write_volatile(
+            physical_pointer::<u64>(first_pte),
+            (saved & !SW_WRITE) | SW_EXEC,
+        );
+    }
+    state.sync(OWNER, vcpu, handles[0], ADDRESS, 1).unwrap();
+    assert_eq!(unsafe { read_volatile(slot) } & (HW_WRITE | HW_NX), 0);
+    assert_eq!(
+        gflux_r0::mpk::pte_key(unsafe { read_volatile(slot) }),
+        GFLUX_KERNEL_PKEY
+    );
+    state
+        .rewrite_change(OWNER, vcpu, handles[0], ADDRESS, 2 * PAGE_SIZE, false)
+        .unwrap();
+    assert_eq!(
+        gflux_r0::mpk::pte_key(unsafe { read_volatile(slot) }),
+        GFLUX_DATA_PKEY
+    );
+    assert_eq!(unsafe { read_volatile(slot) } & (HW_WRITE | HW_NX), 0);
+    assert_eq!(
+        gflux_r0::mpk::pte_key(unsafe { read_volatile(second_slot) }),
+        GFLUX_DATA_PKEY
+    );
+    // Inactive-mm teardown must also retire a transaction before slot reuse.
+    state
+        .rewrite_change(OWNER, vcpu, handles[1], ADDRESS, PAGE_SIZE, true)
+        .unwrap();
     state
         .switch(OWNER, vcpu, 0)
         .expect("restore kernel template");
@@ -639,6 +860,7 @@ pub fn self_test(vcpu: u8) {
         assert_eq!(state.authorize(OWNER, handle), Err(ESTALE));
     }
     assert!(state.allocated.iter().all(|word| *word == 0));
+    assert!(state.rewrite.iter().all(Option::is_none));
     unsafe {
         write_bytes(
             physical_pointer::<u8>(MEMORY.start),
@@ -648,5 +870,8 @@ pub fn self_test(vcpu: u8) {
     };
     crate::println!(
         "[gflux-r0] Linux mm isolation passed: distinct_roots=true shared_pte_decode=true frames_reclaimed=true low_runtime_isolated=true boot_probe_absent=true"
+    );
+    crate::println!(
+        "[gflux-r0] rewrite projection test passed: reject_rx_atomic=1 repair_key=1 final_rx=1 teardown=1"
     );
 }

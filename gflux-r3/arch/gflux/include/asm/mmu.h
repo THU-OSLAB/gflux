@@ -8,6 +8,8 @@
 #include <linux/seqlock.h>
 
 struct mm_struct;
+struct task_struct;
+struct srcu_struct;
 #ifdef CONFIG_GFLUX_EXECUTABLE
 int gflux_arch_mmap_check(unsigned long address, unsigned long length,
 			  unsigned long flags);
@@ -20,6 +22,8 @@ typedef struct {
 #ifdef CONFIG_GFLUX_EXECUTABLE
 	u64 guest_handle;
 	struct gflux_guest_rewrite_state *guest_rewrite;
+	struct task_struct *guest_rewrite_owner;
+	struct srcu_struct *guest_uaccess;
 #endif
 #ifdef CONFIG_GFLUX_FORK_STATS
 	u64 fork_copy_start;
