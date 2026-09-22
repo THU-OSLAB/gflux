@@ -2,9 +2,14 @@
 
 Each application processor has a private GDT, 64-bit TSS, ring-0 stack, and
 ring-3 stack. The TSS I/O bitmap starts beyond the TSS limit, so CPL3 has no I/O
-port access. Only the dedicated 2-4 MiB user-text huge page and 4-6 MiB
-user-stack huge page have the page-table U/S bit; the r0 image, IDT, GDTs, TSSs,
+port access. During boot probes, only the relocated 196–198 MiB RX text and
+198–200 MiB RW/NX data windows have the page-table U/S bit (physical 2–6 MiB);
+the r0 image, IDT, GDTs, TSSs,
 return slots, and AP stacks are supervisor-only.
+
+The private-slot protocol below describes the boot probe. Actual Linux uses
+task-owned exception/notification contexts and the checked context-resume ABI
+described in `direct-exceptions.md`, without retaining those r0 return slots.
 
 The external interrupt path saves all GPRs before calling Rust. For a CPL3
 interruption, r0 records the five hardware-return words in an atomic per-vCPU

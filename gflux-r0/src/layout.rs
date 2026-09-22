@@ -7,6 +7,51 @@ pub const DIRECT_BASE: u64 = 0xffff_8000_0000_0000;
 pub const DIRECT_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 pub const KERNEL_PML4_SLOT: usize = (KERNEL_BASE >> 39) as usize & 511;
 pub const DIRECT_PML4_SLOT: usize = (DIRECT_BASE >> 39) as usize & 511;
+// Keep the boot payload's physical backing below the GRUB module, but move
+// its CPL3 addresses away from normal static ELF text/data at 4 MiB.
+pub const PROBE_PHYSICAL_START: u64 = 2 * 1024 * 1024;
+pub const PROBE_START: u64 = 196 * 1024 * 1024;
+pub const PROBE_END: u64 = PROBE_START + 4 * 1024 * 1024;
+pub const LINUX_SHARED_START: u64 = crate::elf::LINUX_IMAGE_START;
+pub const LINUX_SHARED_END: u64 = 192 * 1024 * 1024;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ReservedRange {
+    pub start: u64,
+    pub end: u64,
+}
+
+// Export exactly the hardware-root exclusions to Linux's VMA allocator.
+pub const USER_RESERVED: [ReservedRange; 4] = [
+    ReservedRange {
+        start: LINUX_SHARED_START,
+        end: LINUX_SHARED_END,
+    },
+    ReservedRange {
+        start: PROBE_START,
+        end: PROBE_END,
+    },
+    ReservedRange {
+        start: crate::linux_mm::MMIO_START,
+        end: crate::linux_mm::MMIO_END,
+    },
+    ReservedRange {
+        start: crate::linux_mm::VMALLOC_START,
+        end: crate::linux_mm::VMALLOC_END,
+    },
+];
+const _: () = assert!(LINUX_SHARED_END <= PROBE_START);
+const _: () = assert!(KERNEL_WINDOW <= PROBE_PHYSICAL_START);
+
+pub const fn probe_physical(address: u64) -> u64 {
+    assert!(address >= PROBE_START && address < PROBE_END);
+    address - PROBE_START + PROBE_PHYSICAL_START
+}
+
+pub const fn shared_low_address(address: u64) -> bool {
+    (address >= LINUX_SHARED_START && address < LINUX_SHARED_END)
+        || (address >= PROBE_START && address < PROBE_END)
+}
 
 pub const fn kernel_physical(address: u64) -> u64 {
     assert!(address >= KERNEL_BASE && address - KERNEL_BASE < KERNEL_WINDOW);
@@ -27,6 +72,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn boot_ranges_match_monitor_admission() {
+        let boot = crate::abi::LinuxBootInfo::new();
+        assert_eq!(boot.version, crate::abi::GFLUX_BOOT_VERSION);
+        assert_eq!(boot.size, 112);
+        assert_eq!(boot.reserved_count as usize, USER_RESERVED.len());
+        let mut previous = 0;
+        for range in boot.reserved {
+            assert!(range.start >= previous && range.end > range.start);
+            assert!(range.end <= crate::linux_mm::USER_END);
+            assert!(range.start.is_multiple_of(crate::linux_mm::PAGE_SIZE));
+            assert!(range.end.is_multiple_of(crate::linux_mm::PAGE_SIZE));
+            assert!(!crate::linux_mm::user_range_valid(
+                range.start,
+                crate::linux_mm::PAGE_SIZE
+            ));
+            assert!(!crate::linux_mm::user_range_valid(
+                range.end - crate::linux_mm::PAGE_SIZE,
+                crate::linux_mm::PAGE_SIZE
+            ));
+            previous = range.end;
+        }
+    }
+
+    #[test]
     fn physical_and_virtual_domains_are_distinct() {
         assert_eq!(kernel_physical(KERNEL_BASE + 0x101000), 0x101000);
         assert_eq!(direct_address(0), DIRECT_BASE);
@@ -36,6 +105,8 @@ mod tests {
         );
         assert_eq!(KERNEL_PML4_SLOT, 511);
         assert_eq!(DIRECT_PML4_SLOT, 256);
+        assert_eq!(probe_physical(PROBE_START), PROBE_PHYSICAL_START);
+        assert_eq!(probe_physical(PROBE_END - 1), 6 * 1024 * 1024 - 1);
     }
 
     #[test]

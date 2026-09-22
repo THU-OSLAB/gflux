@@ -9,6 +9,7 @@
 #include <linux/slab.h>
 #include <linux/uio.h>
 #include <asm/guest.h>
+#include <asm/guest_mm.h>
 #include <asm/guest_context.h>
 #include <asm/guest_rewrite.h>
 #include <asm/notify.h>
@@ -257,6 +258,8 @@ void __noreturn gflux_guest_start(const struct gflux_boot_info *boot)
 	    boot->size != sizeof(*boot) || boot->cpu_id != 0 || boot->cpu_count != 1)
 		guest_panic();
 	gflux_guest_memory_start = boot->memory_start;
+	if (gflux_guest_layout_init(boot))
+		guest_panic();
 	guest_memory_size = boot->memory_size;
 	gflux_guest_tsc_hz = boot->tsc_hz;
 	asm volatile("rdtsc" : "=a"(low), "=d"(high));

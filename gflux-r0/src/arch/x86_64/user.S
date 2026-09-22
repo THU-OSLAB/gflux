@@ -32,6 +32,10 @@
 .set GFLUX_REG_UIRRV_OFFSET,     128
 .set GFLUX_APP_PKRU,         0xffffffe3
 
+/* Only this privilege-changing stub executes at CPL0. Keep it in the r0
+ * high-half text rather than exposing privileged entry code in the payload.
+ */
+.pushsection .text, "ax"
 .global gflux_enter_user
 .type gflux_enter_user, @function
 gflux_enter_user:
@@ -49,6 +53,7 @@ gflux_enter_user:
     swapgs
     iretq
 .size gflux_enter_user, . - gflux_enter_user
+.popsection
 
 .global gflux_user_idle
 .type gflux_user_idle, @function

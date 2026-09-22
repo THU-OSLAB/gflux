@@ -1835,6 +1835,12 @@ get_unmapped_area(struct file *file, unsigned long addr, unsigned long len,
 	if (offset_in_page(addr))
 		return -EINVAL;
 
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	/* File-specific allocators can bypass arch_get_unmapped_area(). */
+	error = arch_mmap_check(addr, len, flags | MAP_FIXED);
+	if (error)
+		return error;
+#endif
 	error = security_mmap_addr(addr);
 	return error ? error : addr;
 }
@@ -1966,6 +1972,11 @@ static int expand_upwards(struct vm_area_struct *vma, unsigned long address)
 		return -ENOMEM;
 	address += PAGE_SIZE;
 
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	if (address > vma->vm_end &&
+	    arch_mmap_check(vma->vm_end, address - vma->vm_end, MAP_FIXED))
+		return -ENOMEM;
+#endif
 	/* Enforce stack_guard_gap */
 	gap_addr = address + stack_guard_gap;
 
@@ -2063,6 +2074,11 @@ int expand_downwards(struct vm_area_struct *vma, unsigned long address)
 	if (address < mmap_min_addr || address < FIRST_USER_ADDRESS)
 		return -EPERM;
 
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	if (address < vma->vm_start &&
+	    arch_mmap_check(address, vma->vm_start - address, MAP_FIXED))
+		return -ENOMEM;
+#endif
 	/* Enforce stack_guard_gap */
 	prev = mas_prev(&mas, 0);
 	/* Check that both stack segments have the same anon_vma? */

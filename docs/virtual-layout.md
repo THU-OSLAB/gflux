@@ -20,8 +20,9 @@ upper-level supervisor permissions, direct-map NX/MMIO attributes and physical
 CR3. Boot and Linux smoke tests require `low_boot_unmapped=true`.
 
 Each Linux hardware root borrows the protected upper-half mappings, but owns
-both low directories. Its first 2 MiB can now hold instance-backed application
-pages independently of the kernel template. The real MM self-test switches
+both low directories. It clears every low PDE outside the actual shared
+Linux image/RAM and boot-payload ranges. Instance-backed low application pages
+are independent of the kernel template. The real MM self-test switches
 between two roots with distinct zero-page and `0x100000` aliases, checks the
 data, verifies that writes do not alter the physical boot image, and frees all
 private tables without freeing borrowed supervisor mappings.
@@ -43,8 +44,9 @@ connected for the non-MPK configuration, with application-level restoration,
 signal and fork tests; see `guest-rewrite.md`. Full decoder compatibility and
 native MPK scanning/residual emulation remain open.
 
-The remaining `2 MiB–1 GiB` probe/Linux image/RAM identity mappings and the low
-MMIO window are still reserved from application admission. Normal ELF layouts
-such as 4 MiB therefore remain unsupported until the remaining CPL3
-infrastructure is relocated. No general ELF compatibility or application boot
-claim follows from the low-runtime isolation test.
+The boot payload now uses RX text and RW/NX data at 196–200 MiB, backed by the
+original physical 2–6 MiB. Its CPL0 handoff stub stays in r0 high-half text.
+Splitting a payload huge page preserves its physical base, including the
+read-only boot-info page. Normal static ELF layouts near 4 MiB now run; see
+`libc-compat.md`. Shared Linux image/RAM at 64–192 MiB, the payload, low MMIO and
+vmalloc remain reserved. This is not unrestricted ELF/address-space compatibility.

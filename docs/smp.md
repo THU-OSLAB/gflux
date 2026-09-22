@@ -24,8 +24,11 @@ indexes. Before entering CPL3, `swapgs` moves the kernel area into
 `IA32_KERNEL_GS_BASE`; entries whose saved CS is user mode swap it back for the
 duration of the r0 handler. Ring 3 consequently retains an independent GS base.
 
-The early page tables identity-map 0-1 GiB plus an uncached 3-4 GiB MMIO window;
-the latter is required for the xAPIC page at `0xfee00000`. The initial
+The early page tables initially cover low memory and the 3–4 GiB MMIO window,
+with the CPL3 probe relocated to 196–200 MiB. r0 now uses high-half code and an
+NX supervisor direct map for physical/xAPIC access; its old 0–2 MiB identity
+mapping is retired after AP startup. Linux roots retain only the actual shared
+low ranges (see `virtual-layout.md`). The initial
 implementation intentionally keeps xAPIC mode even when x2APIC is advertised so
 TCG and KVM exercise the same code.
 

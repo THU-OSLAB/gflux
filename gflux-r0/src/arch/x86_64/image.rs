@@ -27,6 +27,7 @@ const MULTIBOOT_MEMORY: u32 = 1 << 0;
 const MULTIBOOT_MODULES: u32 = 1 << 3;
 const POOL_START: u64 = 128 * 1024 * 1024;
 const POOL_END: u64 = 192 * 1024 * 1024;
+const _: () = assert!(POOL_END == gflux_r0::layout::LINUX_SHARED_END);
 static NEXT_TABLE: AtomicU64 = AtomicU64::new(0);
 static LOW_MEMORY_END: AtomicU64 = AtomicU64::new(0);
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
@@ -69,6 +70,17 @@ unsafe extern "C" {
 /// this alias makes accidental physical-as-virtual r0 accesses fail visibly,
 /// and frees the zero-page/runtime-header window for future process mappings.
 pub fn retire_boot_identity() {
+    let (text_flags, text_physical) =
+        user_translation(gflux_r0::layout::PROBE_START).expect("probe text missing");
+    let (data_flags, data_physical) =
+        user_translation(gflux_r0::layout::PROBE_START + HUGE_SIZE).expect("probe data missing");
+    assert_eq!(text_physical, gflux_r0::layout::PROBE_PHYSICAL_START);
+    assert_eq!(
+        data_physical,
+        gflux_r0::layout::PROBE_PHYSICAL_START + HUGE_SIZE
+    );
+    assert_eq!(text_flags & (WRITABLE | NX), 0);
+    assert_eq!(data_flags & (WRITABLE | NX), WRITABLE | NX);
     let mut gdt = super::DescriptorTablePointer { limit: 0, base: 0 };
     let mut idt = super::DescriptorTablePointer { limit: 0, base: 0 };
     unsafe {
@@ -126,7 +138,12 @@ struct IdentityMapper {
 
 impl IdentityMapper {
     unsafe fn map_page(&mut self, address: u64, flags: u64) {
+        unsafe { self.map_page_to(address, address, flags) };
+    }
+
+    unsafe fn map_page_to(&mut self, address: u64, physical: u64, flags: u64) {
         assert!(address < 1024 * 1024 * 1024 && address.is_multiple_of(PAGE_SIZE));
+        assert!(physical.is_multiple_of(PAGE_SIZE));
         let directory =
             unsafe { core::ptr::addr_of_mut!(pd_table).add((address / HUGE_SIZE) as usize) };
         let old = unsafe { read_volatile(directory) };
@@ -139,7 +156,7 @@ impl IdentityMapper {
             );
             let table = self.next_table;
             self.next_table += PAGE_SIZE;
-            let base = address & !(HUGE_SIZE - 1);
+            let base = old & ADDRESS_MASK & !(HUGE_SIZE - 1);
             for index in 0..512 {
                 let entry = if old & PRESENT != 0 {
                     (base + index * PAGE_SIZE) | (old & (PRESENT | WRITABLE | USER | NX))
@@ -154,10 +171,10 @@ impl IdentityMapper {
             table
         };
         let slot = ((address % HUGE_SIZE) / PAGE_SIZE) as usize;
-        unsafe { write_volatile(physical_pointer::<u64>(table).add(slot), address | flags) };
+        unsafe { write_volatile(physical_pointer::<u64>(table).add(slot), physical | flags) };
         assert_eq!(
             unsafe { read_volatile(physical_pointer::<u64>(table).add(slot)) },
-            address | flags
+            physical | flags
         );
     }
 
@@ -305,7 +322,11 @@ pub unsafe fn prepare_runtime() -> u64 {
     let pointer = unsafe { core::ptr::addr_of_mut!(BOOT_PAGE.0) };
     unsafe {
         pointer.write(info);
-        mapper.map_page(pointer as u64, PRESENT | USER | NX);
+        mapper.map_page_to(
+            pointer as u64,
+            gflux_r0::layout::probe_physical(pointer as u64),
+            PRESENT | USER | NX,
+        );
     }
     NEXT_TABLE.store(mapper.next_table, Ordering::Release);
     super::smp::synchronize_loader_mappings();

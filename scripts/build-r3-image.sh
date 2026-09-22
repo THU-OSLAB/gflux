@@ -14,7 +14,7 @@ if [[ -z ${GFLUX_INITRAMFS_SOURCE:-} ]]; then
     "${CC:-cc}" -c -nostdlib "$repo_root/scripts/fixtures/linux-init.S" -o "$output/linux-init.o"
     "${CC:-cc}" -c -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-pie -Wall -Wextra -Werror \
         "$repo_root/scripts/fixtures/linux-init.c" -o "$output/linux-init-test.o"
-    "${LD:-ld}" -static -z noexecstack -Ttext-segment=0x40000000 \
+    "${LD:-ld}" -static -z noexecstack \
         -o "$initramfs/init" "$output/linux-init.o" "$output/linux-init-test.o"
 fi
 

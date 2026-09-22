@@ -46,7 +46,8 @@ and per-instance address spaces will replace these reserved arenas.
 ## Guest bootstrap
 
 After the loader probes, r0 hands the first leased worker a read-only, versioned
-40-byte `gflux_boot_info`. The assembly entry initializes GS, the initial
+112-byte version-2 `gflux_boot_info`, including R0's reserved virtual ranges.
+The assembly entry initializes GS, the initial
 per-CPU offset and the Linux stack, then calls the original `gflux_start_kernel`
 through a guest-backed operation table. r0 supplies 64 MiB of zeroed RAM at
 128–192 MiB. XSAVE/FSGSBASE are enabled before entry; TSC frequency comes from
@@ -81,6 +82,8 @@ build embeds a small **real ELF** `/init`, or accepts `GFLUX_INITRAMFS_SOURCE`
 using Linux's initramfs-source format. Linux follows its normal ELF exec path.
 The supplied fixture uses ordinary Linux syscalls; its presence or loading does
 not prove that rewriting, application entry or application isolation works.
+It is linked at the ordinary low static ELF address. Optional static musl/glibc
+tests and `GFLUX_EXPECT_R3_LIBC=1` are described in `libc-compat.md`.
 
 To test kernel initialization separately from application execution:
 

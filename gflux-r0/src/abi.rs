@@ -2,6 +2,7 @@
 
 pub const GFLUX_ABI_MAGIC: u32 = 0x584c_4647; // "GFLX" in little endian.
 pub const GFLUX_ABI_VERSION: u16 = 1;
+pub const GFLUX_BOOT_VERSION: u16 = 2;
 pub const GFLUX_MAX_VCPUS: usize = 16;
 
 pub const NOTIFY_ENABLED: u64 = 1 << 0;
@@ -48,9 +49,12 @@ pub struct LinuxBootInfo {
     pub memory_start: u64,
     pub memory_size: u64,
     pub tsc_hz: u64,
+    pub reserved_count: u64,
+    pub reserved: [crate::layout::ReservedRange; crate::layout::USER_RESERVED.len()],
 }
 
-const _: () = assert!(size_of::<LinuxBootInfo>() == 40);
+const _: () = assert!(size_of::<LinuxBootInfo>() == 112);
+const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, reserved) == 48);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, memory_start) == 16);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, tsc_hz) == 32);
 
@@ -58,13 +62,15 @@ impl LinuxBootInfo {
     pub const fn new() -> Self {
         Self {
             magic: GFLUX_ABI_MAGIC,
-            version: 1,
+            version: GFLUX_BOOT_VERSION,
             size: size_of::<Self>() as u16,
             cpu_id: 0,
             cpu_count: 1,
             memory_start: 128 * 1024 * 1024,
             memory_size: 64 * 1024 * 1024,
             tsc_hz: 0,
+            reserved_count: crate::layout::USER_RESERVED.len() as u64,
+            reserved: crate::layout::USER_RESERVED,
         }
     }
 }

@@ -62,8 +62,10 @@ normal syscall instructions and uses no private r0 services. PID 1 then sleeps
 in `pause`; warnings, panics or a failed regression reject the test.
 
 This remains one Linux CPU on a multi-vCPU r0 VM, not Linux SMP coverage. The
-fixture is linked at 1 GiB; remaining low CPL3 infrastructure still excludes
-ordinary 4-MiB ELF layouts. General loader/libc/workload coverage is pending.
+fixture now uses ordinary low static ELF addresses. Static musl/glibc tests add
+CRT, TLS, pthread/futex and fork/exec coverage; see `libc-compat.md` for their
+precise scope and the randomized-heap admission fix. General loader/workload coverage
+is pending.
 MPK application rewriting explicitly returns `-EOPNOTSUPP`: the full native
 scanner, residual emulation, rekey/uaccess paths and concurrent executable-byte
 protection must be completed before enabling that configuration. Passing this

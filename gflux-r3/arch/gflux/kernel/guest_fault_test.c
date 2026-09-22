@@ -109,6 +109,8 @@ static int guest_fault_reader(void *argument)
 	address = vm_mmap(NULL, TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_WRITE,
 			  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0);
 	BUG_ON(address != TEST_ANON_ADDRESS);
+	/* Like exec's allocator, test against an initialized, nonempty VMA tree. */
+	gflux_guest_layout_selftest(test.mm);
 
 	init_completion(&test.armed);
 	init_completion(&test.done);

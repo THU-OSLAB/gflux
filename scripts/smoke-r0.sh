@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ ${GFLUX_EXPECT_R3_REGRESSION:-0} == 1 ]]; then
+if [[ ${GFLUX_EXPECT_R3_REGRESSION:-0} == 1 || ${GFLUX_EXPECT_R3_LIBC:-0} == 1 ]]; then
     GFLUX_EXPECT_R3_APP=1
     GFLUX_EXPECT_R3_FAULT=1
 fi
@@ -87,7 +87,7 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
 fi
 if [[ ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
     grep -Fq '[gflux-init] application entry reached' "$log_file"
-    if grep -E 'application regression FAILED|Kernel panic|WARNING:|BUG:|fatal|panic:' "$log_file"; then
+    if grep -E 'application regression FAILED|\[gflux-libc\] FAILED|Kernel panic|WARNING:|BUG:|fatal|panic:' "$log_file"; then
         echo 'Linux application smoke encountered a failure' >&2
         exit 1
     fi
@@ -96,4 +96,11 @@ if [[ ${GFLUX_EXPECT_R3_REGRESSION:-0} == 1 ]]; then
     grep -Fq '[gflux-init] regressions passed: user_fault=1 redzone=1 fs_signal_simd=1 jit_restore=1 fork_cow=1 brk_discard=1 rejection_nx=1' "$log_file"
     grep -Fq 'gflux guest rewrite analysis passed:' "$log_file"
     echo 'Linux application fault/signal/JIT/fork regressions passed'
+fi
+if [[ ${GFLUX_EXPECT_R3_LIBC:-0} == 1 ]]; then
+    grep -Fq 'gflux VMA admission test passed: fixed=1 boundaries=1 hints=1 brk_aslr=256 stack_guard=1' "$log_file"
+    grep -Fq '[gflux-libc] reserved mapping admission passed' "$log_file"
+    grep -Fq '[gflux-libc] exec child passed' "$log_file"
+    grep -Fq '[gflux-libc] regressions passed: startup_tls=1 pthread_futex=1 signal=1 clock=1 ramfs=1 fork_exec=1 thread_rounds=16 exec_rounds=16' "$log_file"
+    echo 'Linux static-libc application regressions passed'
 fi

@@ -4,6 +4,13 @@
 
 #include <linux/types.h>
 struct mm_struct;
+struct gflux_boot_info;
+
+int gflux_guest_layout_init(const struct gflux_boot_info *boot);
+void gflux_guest_layout_selftest(struct mm_struct *mm);
+bool gflux_guest_range_valid(unsigned long address, unsigned long length);
+int gflux_arch_mmap_check(unsigned long address, unsigned long length,
+			  unsigned long flags);
 
 struct gflux_guest_fault_transaction {
 	struct mm_struct *mm;

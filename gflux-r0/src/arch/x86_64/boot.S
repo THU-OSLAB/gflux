@@ -10,9 +10,11 @@
 .set DELEGATED_PDE_END,         20
 .set DELEGATED_PT_COUNT,         (DELEGATED_PDE_END - DELEGATED_PDE_FIRST)
 .set SHARED_PT_ALIAS_PDE,        3
-.set USER_TEXT_PDE,             1
-.set USER_STACK_PDE,            2
-.set USER_PDE_END,              3
+.set PROBE_VIRTUAL_START,       (196 * 1024 * 1024)
+.set PROBE_PHYSICAL_START,      (2 * 1024 * 1024)
+.set USER_TEXT_PDE,             (PROBE_VIRTUAL_START >> HUGE_PAGE_SHIFT)
+.set USER_STACK_PDE,            (USER_TEXT_PDE + 1)
+.set USER_PDE_END,              (USER_STACK_PDE + 1)
 .set MMIO_GIB_BASE,             0xc0000000
 .set PTE_PRESENT,               (1 << 0)
 .set PTE_WRITABLE,              (1 << 1)
@@ -76,7 +78,12 @@ _start:
     jb .Lstore_low_page
     cmpl $USER_PDE_END, %ecx
     jae .Lstore_low_page
-    orl $PTE_USER, %eax       /* only user text and stacks have U/S */
+    /* Relocated CPL3 payload; its load addresses remain physical 2..6 MiB. */
+    subl $(PROBE_VIRTUAL_START - PROBE_PHYSICAL_START), %eax
+    orl $PTE_USER, %eax
+    cmpl $USER_TEXT_PDE, %ecx
+    jne .Lstore_low_page
+    andl $~PTE_WRITABLE, %eax
 .Lstore_low_page:
     movl %eax, (%edi, %ecx, 8)
     movl $0, ENTRY_HIGH_DWORD_OFFSET(%edi, %ecx, 8)

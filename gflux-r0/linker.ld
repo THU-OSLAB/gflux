@@ -1,5 +1,7 @@
 ENTRY(_start)
 KERNEL_BASE = 0xffffffffc0000000;
+PROBE_START = 196M;
+PROBE_PHYSICAL_START = 2M;
 
 SECTIONS
 {
@@ -53,15 +55,15 @@ SECTIONS
 
     __kernel_end = .;
 
-    . = 2M;
-    .user_text ALIGN(2M) : AT(ADDR(.user_text)) {
+    . = PROBE_START;
+    .user_text ALIGN(2M) : AT(PROBE_PHYSICAL_START) {
         __user_text_start = .;
         KEEP(*(.user_text))
         . = ALIGN(2M);
         __user_text_end = .;
     }
 
-    .user_bss ALIGN(2M) (NOLOAD) : AT(ADDR(.user_bss)) {
+    .user_bss ALIGN(2M) (NOLOAD) : AT(PROBE_PHYSICAL_START + 2M) {
         __user_bss_start = .;
         *(.user_bss)
         . = ALIGN(2M);
@@ -69,8 +71,9 @@ SECTIONS
     }
 
     ASSERT(__kernel_end - KERNEL_BASE <= 2M, "ring-0 image overlaps the user payload window")
-    ASSERT(__user_text_start == 2M, "user text must occupy the 2-4 MiB huge page")
-    ASSERT(__user_bss_start == 4M, "user data must occupy the 4-6 MiB huge page")
+    ASSERT(__user_text_start == PROBE_START, "unexpected probe text VMA")
+    ASSERT(__user_bss_start == PROBE_START + 2M, "unexpected probe data VMA")
+    ASSERT(__user_bss_end == PROBE_START + 4M, "probe backing exceeds reserved pages")
 
     /DISCARD/ : {
         *(.eh_frame .eh_frame_hdr)

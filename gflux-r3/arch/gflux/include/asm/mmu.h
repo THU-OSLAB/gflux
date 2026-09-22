@@ -8,6 +8,11 @@
 #include <linux/seqlock.h>
 
 struct mm_struct;
+#ifdef CONFIG_GFLUX_EXECUTABLE
+int gflux_arch_mmap_check(unsigned long address, unsigned long length,
+			  unsigned long flags);
+#define arch_mmap_check gflux_arch_mmap_check
+#endif
 struct gflux_guest_rewrite_state;
 
 typedef struct {

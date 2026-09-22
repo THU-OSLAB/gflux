@@ -106,8 +106,8 @@ impl State {
             }
         };
         // Infrastructure PML4 entries are shared. Both low directories are
-        // private so zero-page and 1-MiB runtime mappings cannot alter the
-        // template or another mm. The retired boot entry must remain absent.
+        // private so runtime and ordinary low ELF mappings cannot alter the
+        // template or another mm. Keep only actual shared CPL3 infrastructure.
         unsafe {
             copy_nonoverlapping(
                 physical_pointer::<u64>(super::image::kernel_root()),
@@ -132,6 +132,11 @@ impl State {
                 0,
                 "low bootstrap alias is still live"
             );
+            for index in 0..ENTRIES {
+                if !gflux_r0::layout::shared_low_address((index as u64) << PMD_SHIFT) {
+                    write_entry(low_pd, index, 0);
+                }
+            }
             write_entry(low_pdpt, 0, low_pd | HW_TABLE_FLAGS);
         }
         let handle = match self.spaces.create(owner, root) {
@@ -190,7 +195,9 @@ impl State {
                 || ((VMALLOC_START >> PGD_SHIFT)..(VMALLOC_END >> PGD_SHIFT))
                     .contains(&(index as u64))))
             || (shift == PUD_SHIFT && prefix == 0 && index == (MMIO_START >> PUD_SHIFT) as usize)
-            || (shift == PMD_SHIFT && prefix == 0 && index != 0)
+            || (shift == PMD_SHIFT
+                && prefix == 0
+                && gflux_r0::layout::shared_low_address((index as u64) << PMD_SHIFT))
     }
 
     fn free_tree(&mut self, table: u64, shift: u32, prefix: u64) {
