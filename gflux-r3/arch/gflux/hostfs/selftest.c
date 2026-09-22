@@ -21,6 +21,9 @@ static void check_msix(struct pci_dev *dev, phys_addr_t table)
 {
 	void __iomem *cookie = ioremap(table, PCI_MSIX_ENTRY_SIZE);
 	u32 value, source = 0x12345678;
+#ifdef CONFIG_PCI_MSI
+	void *resources;
+#endif
 
 	BUG_ON(!cookie || !gflux_mmio_cookie(cookie));
 	BUG_ON(gflux_mmio_pfn_allowed(table & PAGE_MASK));
@@ -38,11 +41,18 @@ static void check_msix(struct pci_dev *dev, phys_addr_t table)
 	/* Exercise real generic MSI-X setup/teardown, not a private table writer.
 	 * No DMA queue yet: this checks programming/lifetime, not hardware IRQs.
 	 */
+	resources = devres_open_group(&dev->dev, NULL, GFP_KERNEL);
+	BUG_ON(!resources);
 	BUG_ON(pci_alloc_irq_vectors(dev, 1, 1, PCI_IRQ_MSIX) != 1);
 	pci_free_irq_vectors(dev);
 	BUG_ON(pci_alloc_irq_vectors(dev, 1, 1, PCI_IRQ_MSIX) != 1);
 	pci_free_irq_vectors(dev);
 	pr_info("gflux MSI-X lifecycle passed: generic_alloc=1 free=1 rebind=1\n");
+	/* MSI core allocates persistent device data even for unmanaged vectors.
+	 * Drop only this test's resources before the real driver's probe.
+	 */
+	devres_release_group(&dev->dev, resources);
+	BUG_ON(dev->dev.msi.data || !list_empty(&dev->dev.devres_head));
 #endif
 }
 
