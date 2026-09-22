@@ -18,6 +18,7 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
@@ -30,7 +31,7 @@
 #define CONTROL "/gflux-control"
 #define ROOT "/gflux-root"
 #define RUNTIME "/gflux-runtime"
-#define LAUNCH_MAGIC "GFLXOCI1"
+#define LAUNCH_MAGIC "GFLXOCI2"
 #define CONFIG_LIMIT (1024U * 1024U)
 #define STRING_LIMIT 4096U
 #define VECTOR_LIMIT 1024U
@@ -50,10 +51,14 @@ struct guest_mount {
 
 struct launch {
 	uint32_t flags, namespaces, uid, gid, mask, width, height;
-	uint32_t argc, envc, ngids, nmounts;
+	uint32_t argc, envc, ngids, nmounts, nlimits;
 	char *cwd, *hostname, **argv, **env;
 	gid_t *gids;
 	struct guest_mount *mounts;
+	struct guest_limit {
+		uint32_t resource;
+		struct rlimit value;
+	} *limits;
 };
 
 static int publish(const char *name, const char *contents)
@@ -117,6 +122,12 @@ static char *string(void)
 	return value;
 }
 
+static uint64_t wide(void)
+{
+	uint64_t low = word(), high = word();
+	return low | high << 32;
+}
+
 static struct launch load_config(void)
 {
 	struct launch cfg = {};
@@ -141,23 +152,34 @@ static struct launch load_config(void)
 	cfg.flags = word(); cfg.namespaces = word(); cfg.uid = word(); cfg.gid = word();
 	cfg.mask = word(); cfg.width = word(); cfg.height = word();
 	cfg.argc = word(); cfg.envc = word(); cfg.ngids = word(); cfg.nmounts = word();
+	cfg.nlimits = word();
 	REQUIRE(cfg.argc && cfg.argc <= VECTOR_LIMIT && cfg.envc <= VECTOR_LIMIT &&
-		cfg.ngids <= VECTOR_LIMIT && cfg.nmounts <= MOUNT_LIMIT && cfg.mask <= 0777 &&
+		cfg.ngids <= VECTOR_LIMIT && cfg.nmounts <= MOUNT_LIMIT && cfg.nlimits <= RLIM_NLIMITS && cfg.mask <= 0777 &&
 		!(cfg.flags & ~(FLAG_ROOT_RO | FLAG_TERMINAL | FLAG_NO_NEW_PRIVS)), "launch bounds");
 	cfg.cwd = string(); cfg.hostname = string();
 	cfg.argv = calloc(cfg.argc + 1, sizeof(char *));
 	cfg.env = calloc(cfg.envc + 1, sizeof(char *));
 	cfg.gids = calloc(cfg.ngids ?: 1, sizeof(gid_t));
 	cfg.mounts = calloc(cfg.nmounts ?: 1, sizeof(*cfg.mounts));
-	REQUIRE(cfg.argv && cfg.env && cfg.gids && cfg.mounts, "allocate launch vectors");
+	cfg.limits = calloc(cfg.nlimits ?: 1, sizeof(*cfg.limits));
+	REQUIRE(cfg.argv && cfg.env && cfg.gids && cfg.mounts && cfg.limits, "allocate launch vectors");
 	for (i = 0; i < cfg.argc; i++) cfg.argv[i] = string();
 	for (i = 0; i < cfg.envc; i++) cfg.env[i] = string();
 	for (i = 0; i < cfg.ngids; i++) cfg.gids[i] = word();
 	for (i = 0; i < cfg.nmounts; i++) {
-		uint64_t lo = word(), hi = word();
-		cfg.mounts[i].flags = lo | hi << 32;
+		cfg.mounts[i].flags = wide();
 		cfg.mounts[i].target = string(); cfg.mounts[i].source = string();
 		cfg.mounts[i].type = string(); cfg.mounts[i].data = string();
+	}
+	for (i = 0; i < cfg.nlimits; i++) {
+		uint32_t previous;
+		cfg.limits[i].resource = word();
+		cfg.limits[i].value.rlim_cur = wide();
+		cfg.limits[i].value.rlim_max = wide();
+		REQUIRE(sizeof(rlim_t) == sizeof(uint64_t) && cfg.limits[i].resource < RLIM_NLIMITS &&
+			cfg.limits[i].value.rlim_cur <= cfg.limits[i].value.rlim_max, "resource limit bounds");
+		for (previous = 0; previous < i; previous++)
+			REQUIRE(cfg.limits[previous].resource != cfg.limits[i].resource, "duplicate resource limit");
 	}
 	REQUIRE(cursor == limit, "trailing launch bytes");
 	return cfg;
@@ -324,6 +346,7 @@ static void setup_filesystem(struct launch *cfg)
 
 static void child_exec(struct launch *cfg, int pipes[3][2], int handshake)
 {
+	unsigned int i;
 	struct winsize size = { .ws_col = cfg->width, .ws_row = cfg->height };
 
 	child_process = 1;
@@ -341,6 +364,24 @@ static void child_exec(struct launch *cfg, int pipes[3][2], int handshake)
 	REQUIRE(!setgid(cfg->gid), "application group");
 	REQUIRE(!setuid(cfg->uid), "application user");
 	umask(cfg->mask);
+	/* Match Flux: set identity before resource limits. In particular, a new
+	 * NPROC ceiling must not mark setuid as an over-limit identity change and
+	 * reject the initial exec. Parent init retains its own supervision limits.
+	 */
+	for (i = 0; i < cfg->nlimits; i++) {
+		struct rlimit actual;
+		if (setrlimit(cfg->limits[i].resource, &cfg->limits[i].value)) {
+			int saved = errno;
+			fprintf(stderr, "[gflux-oci] rlimit resource=%u soft=%llu hard=%llu rejected\n",
+				cfg->limits[i].resource, (unsigned long long)cfg->limits[i].value.rlim_cur,
+				(unsigned long long)cfg->limits[i].value.rlim_max);
+			errno = saved;
+			failed("application resource limit");
+		}
+		REQUIRE(!getrlimit(cfg->limits[i].resource, &actual) &&
+			actual.rlim_cur == cfg->limits[i].value.rlim_cur &&
+			actual.rlim_max == cfg->limits[i].value.rlim_max, "resource limit verification");
+	}
 	if (cfg->flags & FLAG_NO_NEW_PRIVS)
 		REQUIRE(!prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), "no_new_privileges");
 	if (handshake > 3)
