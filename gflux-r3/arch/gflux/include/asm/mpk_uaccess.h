@@ -17,6 +17,13 @@ void gflux_guest_uaccess_drain(struct mm_struct *mm);
 bool gflux_guest_uaccess_begin(const void __user *addr, unsigned long len,
 			      struct gflux_uaccess_guard *guard);
 void gflux_guest_uaccess_end(struct gflux_uaccess_guard *guard);
+enum gflux_uaccess_op {
+	GFLUX_UACCESS_READ,
+	GFLUX_UACCESS_WRITE,
+	GFLUX_UACCESS_CLEAR,
+};
+unsigned long gflux_guest_uaccess_retry(void *kernel, void __user *user,
+				      unsigned long len, enum gflux_uaccess_op op);
 #endif
 
 #if defined(CONFIG_GFLUX_MPK) || defined(CONFIG_GFLUX_EXECUTABLE)

@@ -25,6 +25,8 @@
 #define TEST_FILE_ADDRESS ((1UL << 30) + (8UL << 20))
 #define TEST_ANON_ADDRESS (TEST_FILE_ADDRESS + PMD_SIZE)
 #define TEST_BAD_ADDRESS (TEST_ANON_ADDRESS + PMD_SIZE)
+#define TEST_COPY_ADDRESS (TEST_BAD_ADDRESS + PMD_SIZE)
+#define TEST_COPY_PAGES 4
 #define TEST_FILE_VALUE 0x123456789abcdef0ULL
 #define TEST_MAIN_TAG 0x13579bdf2468ace0ULL
 #define TEST_WORKER_TAG 0xfedcba9876543210ULL
@@ -52,6 +54,165 @@ struct fault_test {
 struct reader_control {
 	struct completion start, done;
 };
+
+struct copy_fault_test {
+	struct mm_struct *mm;
+	struct folio *folio;
+	struct task_struct *reader;
+	struct completion start, published, resolved;
+	bool reader_blocked, mmap_released, drained;
+};
+
+static int copy_fault_writer(void *argument)
+{
+	struct copy_fault_test *test = argument;
+
+	wait_for_completion(&test->start);
+	msleep(20);
+	test->reader_blocked = !!READ_ONCE(test->reader->__state);
+	kthread_use_mm(test->mm);
+	/* Distinguish a genuine SRCU dependency from a fault still holding
+	 * mmap_lock, which would stall the publisher before the grace period.
+	 */
+	test->mmap_released = down_write_trylock(&test->mm->mmap_lock);
+	if (test->mmap_released)
+		up_write(&test->mm->mmap_lock);
+	mutex_lock(&test->mm->context.host_rewrite_mutex);
+	/* Even an unrelated range drains this mm's old copies. */
+	gflux_rewrite_range_publish(TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE);
+	gflux_rewrite_range_publish(0, 0);
+	mutex_unlock(&test->mm->context.host_rewrite_mutex);
+	kthread_unuse_mm(test->mm);
+	complete(&test->published);
+	return 0;
+}
+
+static int copy_fault_resolver(void *argument)
+{
+	struct copy_fault_test *test = argument;
+
+	/* Model a resolver which must change a mapping in the faulting mm.
+	 * The timeout releases the folio only to recover a broken implementation;
+	 * the caller then fails the test instead of leaving the VM hung forever.
+	 */
+	test->drained = !!wait_for_completion_timeout(&test->published, HZ);
+	if (test->drained) {
+		kthread_use_mm(test->mm);
+		BUG_ON(sys_gflux_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE,
+					 PROT_READ | PROT_WRITE));
+		kthread_unuse_mm(test->mm);
+	}
+	folio_unlock(test->folio);
+	complete(&test->resolved);
+	return 0;
+}
+
+static void guest_copy_fault_drain_test(struct mm_struct *mm, struct file *file,
+				      struct folio *folio)
+{
+	struct copy_fault_test test = { .mm = mm, .folio = folio, .reader = current };
+	struct task_struct *writer, *resolver;
+	struct vm_operations_struct operations;
+	struct vm_area_struct *vma;
+	unsigned long address = TEST_FILE_ADDRESS + PAGE_SIZE;
+	u64 value = 0;
+
+	BUG_ON(vm_mmap(file, address, PAGE_SIZE, PROT_READ,
+		       MAP_PRIVATE | MAP_FIXED_NOREPLACE, 0) != address);
+	/* Use the common file fault path on this resident, uptodate page.
+	 * Unlike shmem's folio_lock(), filemap_fault drops mmap_lock while
+	 * waiting. This scoped VMA adapter does not alter the backing file's
+	 * operations, and is kept alive until both workers and the VMA retire.
+	 */
+	BUG_ON(!folio_test_uptodate(folio));
+	mmap_write_lock(mm);
+	vma = vma_lookup(mm, address);
+	BUG_ON(!vma);
+	operations = *vma->vm_ops;
+	operations.fault = filemap_fault;
+	vma->vm_ops = &operations;
+	mmap_write_unlock(mm);
+	init_completion(&test.start);
+	init_completion(&test.published);
+	init_completion(&test.resolved);
+	folio_lock(folio);
+	writer = kthread_create(copy_fault_writer, &test, "gflux-copy-writer");
+	resolver = kthread_create(copy_fault_resolver, &test, "gflux-copy-resolver");
+	BUG_ON(IS_ERR(writer) || IS_ERR(resolver));
+	get_task_struct(writer);
+	get_task_struct(resolver);
+	wake_up_process(writer);
+	wake_up_process(resolver);
+	complete(&test.start);
+	BUG_ON(copy_from_user(&value, (void __user *)address, sizeof(value)));
+	wait_for_completion(&test.resolved);
+	kthread_stop(writer);
+	kthread_stop(resolver);
+	put_task_struct(writer);
+	put_task_struct(resolver);
+	pr_info("gflux copy fault drain: blocked=%u drained=%u value=%u mmap_released=%u\n",
+		test.reader_blocked, test.drained, value == TEST_FILE_VALUE, test.mmap_released);
+	BUG_ON(!test.reader_blocked || !test.mmap_released || !test.drained ||
+	       value != TEST_FILE_VALUE);
+	BUG_ON(vm_munmap(address, PAGE_SIZE));
+}
+
+static void guest_copy_retry_test(struct mm_struct *mm)
+{
+	unsigned long address = TEST_COPY_ADDRESS;
+	unsigned long length = TEST_COPY_PAGES * PAGE_SIZE;
+	unsigned long stack = address + PMD_SIZE, irq_flags;
+	u64 value = TEST_MAIN_TAG, result = 0;
+	u64 __user *cross = (u64 __user *)(address + PAGE_SIZE - sizeof(value) / 2);
+	void __user *tail = (void __user *)(address + length - sizeof(value) / 2);
+	void __user *cold = (void __user *)(address + 3 * PAGE_SIZE);
+	u8 bytes[sizeof(value)];
+	unsigned int i;
+
+	BUG_ON(vm_mmap(NULL, address, length, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0) != address);
+	/* Both scalar store and load straddle a cold projection boundary. */
+	BUG_ON(put_user(value, cross));
+	BUG_ON(gflux_guest_mm_invalidate(mm, address, address + 2 * PAGE_SIZE));
+	BUG_ON(get_user(result, cross) || result != value);
+	BUG_ON(clear_user((void __user *)(address + 2 * PAGE_SIZE), PAGE_SIZE));
+	local_irq_save(irq_flags);
+	BUG_ON(raw_copy_to_user(cold, &value, sizeof(value)) != sizeof(value));
+	BUG_ON(!irqs_disabled());
+	local_irq_restore(irq_flags);
+	/* Nested pagefault-disable must not accidentally become sleepable. */
+	pagefault_disable();
+	BUG_ON(raw_copy_to_user(cold, &value, sizeof(value)) != sizeof(value));
+	BUG_ON(!pagefault_disabled());
+	pagefault_enable();
+	BUG_ON(copy_to_user(cold, &value, sizeof(value)));
+	/* A mapped/unmapped boundary keeps the exact residual and untouched
+	 * destination tail; copy_from_user alone adds its documented zero fill.
+	 */
+	BUG_ON(raw_copy_to_user(tail, &value, sizeof(value)) != sizeof(value) / 2);
+	memset(bytes, 0xa5, sizeof(bytes));
+	BUG_ON(raw_copy_from_user(bytes, tail, sizeof(bytes)) != sizeof(bytes) / 2);
+	BUG_ON(memcmp(bytes, &value, sizeof(value) / 2));
+	for (i = sizeof(bytes) / 2; i < sizeof(bytes); i++)
+		BUG_ON(bytes[i] != 0xa5);
+	BUG_ON(copy_from_user(bytes, tail, sizeof(bytes)) != sizeof(bytes) / 2);
+	for (i = sizeof(bytes) / 2; i < sizeof(bytes); i++)
+		BUG_ON(bytes[i]);
+	BUG_ON(clear_user(tail, sizeof(value)) != sizeof(value) / 2);
+	/* x86 data loads from a write-only VMA remain legal after revocation. */
+	BUG_ON(sys_mprotect(address, PAGE_SIZE, PROT_WRITE));
+	BUG_ON(get_user(result, (u64 __user *)address));
+	BUG_ON(sys_mprotect(address, PAGE_SIZE, PROT_NONE));
+	BUG_ON(get_user(result, (u64 __user *)address) != -EFAULT);
+	BUG_ON(vm_munmap(address, length));
+	BUG_ON(vm_mmap(NULL, stack, PAGE_SIZE, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_GROWSDOWN,
+		       0) != stack);
+	BUG_ON(put_user(value, (u64 __user *)(stack - sizeof(value))));
+	BUG_ON(get_user(result, (u64 __user *)(stack - sizeof(value))) || result != value);
+	BUG_ON(vm_munmap(stack - PAGE_SIZE, 2 * PAGE_SIZE));
+	pr_info("gflux copy retry test passed: cold_write=1 cross_page=1 cold_clear=1 nofault=1 partial=1 zero_tail=1 stack_growth=1 permissions=1\n");
+}
 
 struct rewrite_test {
 	struct mm_struct *mm;
@@ -240,7 +401,6 @@ static int guest_fault_reader(void *argument)
 	struct reader_control *control = argument;
 	struct fault_test test = { .reader = current };
 	struct probe_result result = { };
-	struct gflux_uaccess_guard guard;
 	struct task_struct *worker;
 	struct file *file;
 	struct rlimit stack_limit = current->signal->rlim[RLIMIT_STACK];
@@ -279,16 +439,15 @@ static int guest_fault_reader(void *argument)
 	/* Worker cannot exit until we arm it, so pin its task before that point. */
 	get_task_struct(worker);
 	complete(&test.armed);
-	BUG_ON(!gflux_guest_uaccess_begin((void __user *)TEST_FILE_ADDRESS,
-					 sizeof(value), &guard));
 	gflux_guest_fault_probe(TEST_FILE_ADDRESS, &result, TEST_MAIN_TAG, 0);
-	gflux_guest_uaccess_end(&guard);
 	wait_for_completion(&test.done);
 	kthread_stop(worker);
 	put_task_struct(worker);
 	BUG_ON(!test.reader_blocked);
 	BUG_ON(!probe_valid(&result, TEST_FILE_VALUE, TEST_MAIN_TAG, TEST_READ_MXCSR));
 	BUG_ON(!probe_valid(&test.worker_result, TEST_WORKER_TAG, TEST_WORKER_TAG, TEST_WRITE_MXCSR));
+	guest_copy_fault_drain_test(test.mm, file, test.folio);
+	guest_copy_retry_test(test.mm);
 
 	/* An already-present Linux PTE also needs repair after explicit revoke. */
 	BUG_ON(gflux_guest_mm_invalidate(test.mm, TEST_FILE_ADDRESS, TEST_FILE_ADDRESS + PAGE_SIZE));

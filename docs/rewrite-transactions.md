@@ -53,6 +53,25 @@ after their final access or exception-table fixup. The publisher releases
 `mmap_lock` before waiting for the old SRCU readers to complete. There is no
 global reader domain coupling unrelated process address spaces.
 
+Releasing `mmap_lock` is not sufficient: a reader can wait for a fault
+resolver which itself needs the publisher's rewrite mutex. Native copy and
+clear attempts therefore disable page faults inside their SRCU lifetime.
+On an exception-table fixup they leave SRCU and restore the caller's fault
+state before resolving the missing page. The resolver follows the MM
+retry/lock-release protocol used by `fixup_user_fault`, but preserves the
+direct x86 handler's permission rules (including data reads from write-only
+VMAs); `lock_mm_and_find_vma` preserves grow-down stack behavior.
+The existing task-owned projection transaction avoids a duplicate MM_SYNC
+when the Linux PTE setter already installed the hardware mapping.
+
+Every retry enters a new read-side section and rechecks exact-byte admission.
+A scalar straddling two pages switches to bytewise REP on the slow path,
+which reports the exact unfinished byte. Partial-copy counts and the generic
+copy_from_user zero-tail contract are retained. IRQ-off, atomic and explicitly
+pagefault-disabled callers never enter the sleeping resolver. The normal
+resident scalar/REP paths remain inline, but the added fault-disable counter
+updates still require performance measurement.
+
 Generic uaccess into the published interval is rejected even in the owner's
 task. Only explicit backend copy helpers accept the mutex owner, process
 context and a wholly contained interval. This avoids granting an unrelated
@@ -101,7 +120,18 @@ transactions, repaired/new-page key inheritance, final RX preservation and
 inactive teardown. Linux tests cover a paused admitted reader, competing
 copy/clear and GUP operations, owner-only explicit copies, kernel-address
 rejection, an outstanding page reference, and forced writable GUP into RX.
-The existing sleeping file-fault probe also spans an SRCU read-side section.
+The direct sleeping file-fault probe remains outside the nofault copy guard.
+A separate copy test attaches the common `filemap_fault` operation to a
+scoped read-only VMA over a resident shmem folio. Unlike shmem's own folio
+wait, this path drops mmap_lock while waiting. The writer verifies that it
+can acquire mmap_lock, publishes an unrelated interval and drains old copies;
+the resolver must then execute an mm protection operation before unlocking
+the folio. A bounded timeout releases the folio for diagnostic recovery but
+fails the test. This isolates the SRCU dependency from an unrelated mmap-lock
+dependency; it is not an end-to-end userfaultfd test.
+Additional tests cover cold stores/clear, cross-page scalar accesses, revoked
+aliases, nested pagefault-disable, IRQ-off cold access, mapped/unmapped partial
+copies, zero filling, stack growth and write-only/PROT_NONE permissions.
 The MPK build additionally checks that a rejected rewrite leaves the transaction
 reusable. These are real kernel tasks and VMAs, not a substitute application.
 
@@ -109,6 +139,9 @@ This remains one Linux scheduler CPU on a multi-vCPU R0 VM. Linux SMP stress,
 userfaultfd corner cases, broad large-folio workloads and performance costs
 still need evaluation. In particular, per-copy SRCU and per-mm initialization
 have costs; no speedup follows from these correctness tests.
+The publisher's own population/backend-copy faults remain a separate audit:
+moving ordinary copy faults out of SRCU does not make every userfaultfd or
+filesystem-resolver dependency under the rewrite mutex safe.
 
 Managed VMA/GUP reference checks do not cover arbitrary privileged physical
 memory aliases or all device/kernel code-generation interfaces. The container
@@ -140,3 +173,26 @@ unsupported in guest mode and falls back to zero wall time; the libc clock
 test covers monotonic time, not valid UTC initialization. Supplying a native
 guest wall-clock source remains a separate compatibility task. The audit
 must not hide this diagnostic or equate it with a rekey failure.
+
+### Fault-drain follow-up (2026-09-22)
+
+With only the paired pagefault-disable/enable calls removed for a diagnostic
+build, the common-file-fault regression reported
+`blocked=1 drained=0 value=1 mmap_released=1` and failed after its recovery
+timeout. Restoring them reported
+`blocked=1 drained=1 value=1 mmap_released=1`. The mmap-lock observation is
+important: the original shmem-fault version held that lock and could not
+isolate an SRCU deadlock, so it is not used as the causal baseline.
+
+The final default image passed four-vCPU KVM and two-vCPU TCG application
+regressions, including all copy-retry/permission markers. `make check` passed
+54 R0 tests, four environment tests, and the C ABI/exception checks; the
+non-executable Linux object rebuilt. The final glibc and musl images passed KVM/TCG
+with 16 pthread and 16 fork/exec rounds per run.
+
+The MPK image passed the fault/copy/transaction kernel-stage tests on TCG and
+on the 225H with four KVM vCPUs pinned to CPUs 0–3. Both then reached the
+known scanner `-95` failure for `/init`; this remains a negative startup
+test, not MPK application success. Actual userfaultfd integration, faults
+originating inside the writer's own transaction, Linux SMP and measured
+copy-path overhead remain outside this regression's evidence.

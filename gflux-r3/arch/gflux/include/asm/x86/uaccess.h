@@ -75,7 +75,8 @@ raw_copy_from_user(void *dst, const void __user *src, unsigned long size)
 		return size;
 	left = copy_user_generic(dst, (__force void *)src, size);
 	gflux_guest_uaccess_end(&guard);
-	return left;
+	return unlikely(left) ? gflux_guest_uaccess_retry(dst + size - left,
+		(__force void __user *)src + size - left, left, GFLUX_UACCESS_READ) : 0;
 #else
 #ifdef CONFIG_GFLUX_MPK
 	if (unlikely(!gflux_mpk_uaccess_ok(src, size)))
@@ -96,7 +97,8 @@ raw_copy_to_user(void __user *dst, const void *src, unsigned long size)
 		return size;
 	left = copy_user_generic((__force void *)dst, src, size);
 	gflux_guest_uaccess_end(&guard);
-	return left;
+	return unlikely(left) ? gflux_guest_uaccess_retry((void *)src + size - left,
+		dst + size - left, left, GFLUX_UACCESS_WRITE) : 0;
 #else
 #ifdef CONFIG_GFLUX_MPK
 	if (unlikely(!gflux_mpk_uaccess_ok(dst, size)))
@@ -111,28 +113,37 @@ raw_copy_to_user(void __user *dst, const void *src, unsigned long size)
  */
 
 static __always_inline __must_check unsigned long
-__clear_user(void __user *addr, unsigned long size)
+gflux_clear_user_generic(void __user *addr, unsigned long size)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	struct gflux_uaccess_guard guard;
-
-	if (!gflux_guest_uaccess_begin(addr, size, &guard))
-		return size;
-#elif defined(CONFIG_GFLUX_MPK)
-	if (unlikely(!gflux_mpk_uaccess_ok(addr, size)))
-		return size;
-#endif
 	/* Keep the faultable memory write inside its admitted reader lifetime. */
 	asm volatile("1:\n\t"
 		     "rep stosb\n\t"
 		     "2:\n\t" _ASM_EXTABLE_UA(1b, 2b)
 		     : "+c"(size), "+D"(addr), ASM_CALL_CONSTRAINT
 		     : "a"(0) : "memory");
-
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	gflux_guest_uaccess_end(&guard);
-#endif
 	return size;
+}
+
+static __always_inline __must_check unsigned long
+__clear_user(void __user *addr, unsigned long size)
+{
+#ifdef CONFIG_GFLUX_EXECUTABLE
+	struct gflux_uaccess_guard guard;
+	unsigned long left;
+
+	if (!gflux_guest_uaccess_begin(addr, size, &guard))
+		return size;
+	left = gflux_clear_user_generic(addr, size);
+	gflux_guest_uaccess_end(&guard);
+	return unlikely(left) ? gflux_guest_uaccess_retry(NULL,
+		addr + size - left, left, GFLUX_UACCESS_CLEAR) : 0;
+#else
+#ifdef CONFIG_GFLUX_MPK
+	if (unlikely(!gflux_mpk_uaccess_ok(addr, size)))
+		return size;
+#endif
+	return gflux_clear_user_generic(addr, size);
+#endif
 }
 #define __clear_user __clear_user
 

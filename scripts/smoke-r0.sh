@@ -77,6 +77,8 @@ fi
 if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     grep -Fq '[gflux-r0] rewrite projection test passed: reject_rx_atomic=1 repair_key=1 final_rx=1 teardown=1' "$log_file"
     grep -Fq 'gflux rewrite transaction test passed: owner_copy=1 competing_copy=1 competing_gup=1 forced_rx_gup=1 kernel_uaccess=1 inflight_copy=1 outstanding_refs=1 owner_scope=1' "$log_file"
+    grep -Fq 'gflux copy fault drain: blocked=1 drained=1 value=1 mmap_released=1' "$log_file"
+    grep -Fq 'gflux copy retry test passed: cold_write=1 cross_page=1 cold_clear=1 nofault=1 partial=1 zero_tail=1 stack_growth=1 permissions=1' "$log_file"
     grep -Fq 'low_runtime_isolated=true boot_probe_absent=true' "$log_file"
     grep -Fq 'gflux GS service test passed: restore=1 rejected_base_unchanged=1' "$log_file"
     if grep -Fq '[gflux-r0] mpk enabled' "$log_file"; then
