@@ -8,7 +8,10 @@ use gflux_r0::abi::{
 global_asm!(include_str!("boot.S"), options(att_syntax));
 global_asm!(include_str!("ap_trampoline.S"), options(att_syntax));
 global_asm!(include_str!("gdt.S"), options(att_syntax));
-global_asm!(include_str!("trap.S"), options(att_syntax));
+global_asm!(include_str!("trap.S"),
+    device_vector = const gflux_r0::device_irq::HARD_VECTOR,
+    device_slots = const gflux_r0::device_irq::SLOTS,
+    options(att_syntax));
 global_asm!(include_str!("tlb.S"), options(att_syntax));
 global_asm!(include_str!("user.S"), options(att_syntax));
 global_asm!(
@@ -17,6 +20,7 @@ global_asm!(
 );
 
 mod console;
+mod device_irq;
 mod gdt;
 mod guest_cpu;
 mod guest_exception;
@@ -33,6 +37,7 @@ mod tlb;
 mod user_gs;
 
 pub fn initialize_devices() {
+    device_irq::initialize();
     pci::initialize();
 }
 
@@ -117,6 +122,7 @@ struct DescriptorTablePointer {
 static mut IDT: [IdtEntry; IDT_ENTRIES] = [IdtEntry::MISSING; IDT_ENTRIES];
 
 unsafe extern "C" {
+    static gflux_device_irq_entries: [usize; gflux_r0::device_irq::SLOTS];
     fn gflux_page_fault_entry();
     fn gflux_divide_entry();
     fn gflux_debug_entry();
@@ -212,6 +218,10 @@ pub fn init_idt() {
             IdtEntry::user_interrupt(gflux_service_entry as *const () as usize);
         IDT[usize::from(SPURIOUS_VECTOR)] =
             IdtEntry::interrupt(gflux_spurious_vector_entry as *const () as usize);
+        for (slot, entry) in gflux_device_irq_entries.iter().enumerate() {
+            IDT[usize::from(gflux_r0::device_irq::HARD_VECTOR) + slot] =
+                IdtEntry::interrupt(*entry);
+        }
     }
     load_idt();
 }
@@ -356,6 +366,7 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
             smp::handle_service(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         SPURIOUS_VECTOR => {}
+        vector if device_irq::handles(vector) => device_irq::interrupt(vector),
         _ => halt(),
     }
     smp::validate_interrupt_return(_frame.cast::<smp::InterruptFrame>().cast_mut());

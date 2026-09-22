@@ -40,6 +40,14 @@ pub const SERVICE_CONSOLE_NOTIFY: u64 = 22;
 pub const SERVICE_PCI_READ: u64 = 23;
 pub const SERVICE_PCI_WRITE: u64 = 24;
 pub const SERVICE_MMIO_CHECK: u64 = 25;
+pub const SERVICE_MSIX_CHECK: u64 = 26;
+pub const SERVICE_MSIX_READ: u64 = 27;
+pub const SERVICE_MSIX_WRITE: u64 = 28;
+pub const SERVICE_IRQ_BIND: u64 = 29;
+pub const SERVICE_IRQ_UNBIND: u64 = 30;
+pub const SERVICE_IRQ_MESSAGE: u64 = 31;
+pub const DEVICE_SOFT_VECTOR: u8 = 8;
+pub const DEVICE_IRQ_COUNT: usize = 32;
 pub const CONSOLE_SOFT_VECTOR: u8 = 7;
 // Per-worker native Linux path counters, sampled only by that worker's Flux.
 pub const PATH_SERVICES: usize = 0;

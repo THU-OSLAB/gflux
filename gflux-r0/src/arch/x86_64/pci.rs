@@ -57,9 +57,12 @@ fn write32(devfn: u8, offset: usize, value: u32) {
     }
 }
 fn command(devfn: u8, value: u16) {
-    select(devfn, 4);
+    write16(devfn, 4, value);
+}
+fn write16(devfn: u8, offset: usize, value: u16) {
+    select(devfn, offset);
     unsafe {
-        asm!("out dx, ax", in("dx") 0xcfcu16, in("ax") value, options(nostack, preserves_flags));
+        asm!("out dx, ax", in("dx") 0xcfcu16 + (offset & 2) as u16, in("ax") value, options(nostack, preserves_flags));
     }
 }
 
@@ -143,12 +146,36 @@ pub fn service(write: bool, bdf: u64, access: u64, value: u64) -> i64 {
     }
     match device.write(offset, width, value as u32) {
         Ok(true) => {
-            command(device.devfn, value as u16);
+            write16(device.devfn, offset, value as u16);
             0
         }
         Ok(false) => 0,
         Err(error) => error,
     }
+}
+
+pub fn msix_layout(bdf: u64) -> Option<gflux_r0::pci::MsixLayout> {
+    let _guard = Guard::lock();
+    let inventory = unsafe { &*INVENTORY.0.get() };
+    inventory.devices[..inventory.count]
+        .iter()
+        .find(|device| u64::from(device.devfn) == bdf)?
+        .msix_layout()
+        .ok()
+        .flatten()
+}
+
+pub fn msix_address(address: u64, size: u64) -> Option<(u8, gflux_r0::pci::MsixLayout)> {
+    let _guard = Guard::lock();
+    let inventory = unsafe { &*INVENTORY.0.get() };
+    inventory.devices[..inventory.count]
+        .iter()
+        .find_map(|device| {
+            let layout = device.msix_layout().ok().flatten()?;
+            layout
+                .contains(address, size)
+                .then_some((device.devfn, layout))
+        })
 }
 
 pub fn check_mmio(address: u64, size: u64) -> i64 {

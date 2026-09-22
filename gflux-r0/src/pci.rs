@@ -7,6 +7,23 @@ pub const CONFIG_BYTES: usize = 256;
 pub const EINVAL: i64 = -22;
 pub const EPERM: i64 = -1;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MsixLayout {
+    pub capability: usize,
+    pub table: u64,
+    pub entries: u16,
+}
+
+impl MsixLayout {
+    pub fn contains(&self, address: u64, size: u64) -> bool {
+        size != 0
+            && address >= self.table
+            && address
+                .checked_add(size)
+                .is_some_and(|end| end <= self.table + u64::from(self.entries) * 16)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Device {
     pub devfn: u8,
@@ -104,6 +121,48 @@ impl Device {
         ))
     }
 
+    /// Exact table bounds for scalar register gates (never a CPL3 mapping).
+    pub fn msix_layout(&self) -> Result<Option<MsixLayout>, i64> {
+        let mut next = (self.config[0x34 / 4] & 255) as usize;
+        let mut visited = 0u64;
+        let mut layout = None;
+        while next != 0 {
+            if !(0x40..=0xfc).contains(&next) || next & 3 != 0 || visited & (1 << (next / 4)) != 0 {
+                return Err(EINVAL);
+            }
+            visited |= 1 << (next / 4);
+            let header = self.config[next / 4];
+            if header & 255 == 0x11 {
+                if next > 0xf4 || layout.is_some() {
+                    return Err(EINVAL);
+                }
+                let entries = ((header >> 16) & 0x7ff) as u16 + 1;
+                let table = self.config[next / 4 + 1];
+                let pba = self.config[next / 4 + 2];
+                let (base, size) = self.bar_range((table & 7) as usize).ok_or(EINVAL)?;
+                let offset = u64::from(table & !7);
+                if offset + u64::from(entries) * 16 > size
+                    || self
+                        .region(
+                            (pba & 7) as usize,
+                            u64::from(pba & !7),
+                            u64::from(entries).div_ceil(64) * 8,
+                        )
+                        .is_none()
+                {
+                    return Err(EINVAL);
+                }
+                layout = Some(MsixLayout {
+                    capability: next,
+                    table: base + offset,
+                    entries,
+                });
+            }
+            next = ((header >> 8) & 255) as usize;
+        }
+        Ok(layout)
+    }
+
     /// Authorize whole pages, never a byte range that aliases a protected
     /// MSI-X table/PBA page. The initial transport rejects mixed pages rather
     /// than exposing them; a bounded register gate can support those later.
@@ -167,7 +226,7 @@ impl Device {
         allowed
     }
 
-    /// True means an authorized command-register write must reach hardware.
+    /// True means an authorized 16-bit control write must reach hardware.
     /// BAR size probing is local and cannot transiently relocate an active BAR.
     pub fn write(&mut self, offset: usize, width: usize, value: u32) -> Result<bool, i64> {
         let mask = access_mask(offset, width)?;
@@ -192,6 +251,17 @@ impl Device {
                 return Err(EPERM);
             }
             self.config[1] = (self.config[1] & 0xffff_0000) | value;
+            return Ok(true);
+        }
+        if let Some(layout) = self.msix_layout()?
+            && offset == layout.capability + 2
+            && width == 2
+        {
+            // Only MSI-X enable/function-mask; table size is immutable.
+            if (self.read(offset, width)? ^ value) & !0xc000 != 0 {
+                return Err(EPERM);
+            }
+            self.config[offset / 4] = (self.config[offset / 4] & 0xffff) | value << 16;
             return Ok(true);
         }
         // Generic probing may restore unchanged fields (including ROM=0).
@@ -305,6 +375,23 @@ mod tests {
         ] {
             assert!(!device.direct_mmio_allowed(address, size));
         }
+    }
+
+    #[test]
+    fn msix_exact_bounds_and_control_only() {
+        let mut device = with_caps();
+        let layout = device.msix_layout().unwrap().unwrap();
+        assert_eq!(layout.entries, 3);
+        assert!(layout.contains(0xfe00_0000, 48));
+        assert!(!layout.contains(0xfe00_0000, 49));
+        assert!(!layout.contains(0xfe00_0800, 4));
+        assert!(!layout.contains(u64::MAX, 4));
+        assert_eq!(device.write(0x62, 2, 0xc002), Ok(true));
+        assert_eq!(device.write(0x62, 2, 0x8002), Ok(true));
+        assert_eq!(device.write(0x62, 2, 0x8003), Err(EPERM));
+        assert_eq!(device.write(0x64, 4, 4), Err(EPERM));
+        device.config[0x64 / 4] = 0xff8;
+        assert_eq!(device.msix_layout(), Err(EINVAL));
     }
 
     #[test]

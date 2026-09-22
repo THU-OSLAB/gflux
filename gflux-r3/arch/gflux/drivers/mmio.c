@@ -19,6 +19,31 @@ static struct {
 static unsigned int grant_count;
 static DEFINE_SPINLOCK(grant_lock);
 
+static long msix_service(unsigned long operation, unsigned long first,
+			 unsigned long second, unsigned long value)
+{
+	long result = operation;
+
+	asm volatile("int %4" : "+a"(result) : "D"(first), "S"(second), "d"(value),
+		"i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	return result;
+}
+
+u32 gflux_msix_read(const volatile void __iomem *address)
+{
+	long result = msix_service(GFLUX_SERVICE_MSIX_READ, (unsigned long)address, 0, 0);
+
+	WARN_ON_ONCE(result < 0);
+	return result < 0 ? ~0U : result;
+}
+EXPORT_SYMBOL(gflux_msix_read);
+
+void gflux_msix_write(u32 value, volatile void __iomem *address)
+{
+	WARN_ON_ONCE(msix_service(GFLUX_SERVICE_MSIX_WRITE, (unsigned long)address, 0, value));
+}
+EXPORT_SYMBOL(gflux_msix_write);
+
 static int grant_mmio(phys_addr_t start, size_t size)
 {
 	long result = GFLUX_SERVICE_MMIO_CHECK;
@@ -72,6 +97,11 @@ void __iomem *ioremap(phys_addr_t physical, size_t size)
 	if (!size || check_add_overflow(physical, size, &end) ||
 	    check_add_overflow(size, offset + PAGE_SIZE - 1, &size))
 		return NULL;
+	/* Authorize the original byte range, not its page-rounded neighbours.
+	 * No PTE and no DMA grant is created for this cookie.
+	 */
+	if (!msix_service(GFLUX_SERVICE_MSIX_CHECK, physical, end - physical, 0))
+		return (void __iomem *)(unsigned long)physical;
 	physical &= PAGE_MASK;
 	size &= PAGE_MASK;
 	if (grant_mmio(physical, size))
@@ -93,6 +123,8 @@ void iounmap(volatile void __iomem *address)
 {
 	void *base = (void *)((unsigned long)address & PAGE_MASK);
 
+	if (gflux_mmio_cookie(address))
+		return;
 	if (is_ioremap_addr(base))
 		vunmap(base);
 }

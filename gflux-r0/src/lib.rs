@@ -3,6 +3,7 @@
 pub mod abi;
 pub mod address_space;
 pub mod core_alloc;
+pub mod device_irq;
 pub mod elf;
 pub mod guest_context;
 pub mod layout;

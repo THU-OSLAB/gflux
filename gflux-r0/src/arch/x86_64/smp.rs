@@ -1309,6 +1309,10 @@ pub fn handle_service(frame: *mut InterruptFrame) {
         local.linux_paths[counter].fetch_add(1, Ordering::Relaxed);
     }
     match frame.rax {
+        gflux_r0::abi::SERVICE_MSIX_CHECK..=gflux_r0::abi::SERVICE_IRQ_MESSAGE => {
+            frame.rax =
+                super::device_irq::service(frame.rax, frame.rdi, frame.rsi, frame.rdx, vcpu) as u64;
+        }
         gflux_r0::abi::SERVICE_MMIO_CHECK => {
             frame.rax = super::pci::check_mmio(frame.rdi, frame.rsi) as u64;
         }

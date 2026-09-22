@@ -5,6 +5,46 @@
 #include <linux/mm.h>
 #include <linux/pci.h>
 #include <linux/virtio_pci.h>
+#include <linux/uaccess.h>
+#include <uapi/asm/gflux_boot.h>
+
+static long msix_write_test(unsigned long address, u32 value)
+{
+	long result = GFLUX_SERVICE_MSIX_WRITE;
+
+	asm volatile("int %3" : "+a"(result) : "D"(address), "d"((unsigned long)value),
+		"i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	return result;
+}
+
+static void check_msix(struct pci_dev *dev, phys_addr_t table)
+{
+	void __iomem *cookie = ioremap(table, PCI_MSIX_ENTRY_SIZE);
+	u32 value, source = 0x12345678;
+
+	BUG_ON(!cookie || !gflux_mmio_cookie(cookie));
+	BUG_ON(gflux_mmio_pfn_allowed(table & PAGE_MASK));
+	BUG_ON(copy_from_kernel_nofault(&value, &source, sizeof(value)) || value != source);
+	BUG_ON(copy_from_kernel_nofault(&value, (void *)(unsigned long)cookie, sizeof(value)) != -EFAULT);
+	BUG_ON(copy_to_kernel_nofault((void *)(unsigned long)cookie, &value, sizeof(value)) != -EFAULT);
+	/* An unbound entry may be masked/read, never armed or redirected. */
+	BUG_ON(msix_write_test(table + PCI_MSIX_ENTRY_VECTOR_CTRL, 1));
+	BUG_ON(readl(cookie + PCI_MSIX_ENTRY_VECTOR_CTRL) != 1);
+	BUG_ON(msix_write_test(table + PCI_MSIX_ENTRY_VECTOR_CTRL, 0) != -EPERM);
+	BUG_ON(msix_write_test(table + PCI_MSIX_ENTRY_LOWER_ADDR, 0xfee00000) != -EPERM);
+	BUG_ON(msix_write_test(table + 1, 0) != -EINVAL);
+	iounmap(cookie);
+#ifdef CONFIG_PCI_MSI
+	/* Exercise real generic MSI-X setup/teardown, not a private table writer.
+	 * No DMA queue yet: this checks programming/lifetime, not hardware IRQs.
+	 */
+	BUG_ON(pci_alloc_irq_vectors(dev, 1, 1, PCI_IRQ_MSIX) != 1);
+	pci_free_irq_vectors(dev);
+	BUG_ON(pci_alloc_irq_vectors(dev, 1, 1, PCI_IRQ_MSIX) != 1);
+	pci_free_irq_vectors(dev);
+	pr_info("gflux MSI-X lifecycle passed: generic_alloc=1 free=1 rebind=1\n");
+#endif
+}
 
 static void check_mmio_pte(void __iomem *mapping, phys_addr_t physical)
 {
@@ -64,12 +104,12 @@ static int __init gflux_hostfs_mmio_test(void)
 		msix = pci_find_capability(dev, PCI_CAP_ID_MSIX);
 		BUG_ON(!tested || !msix);
 		pci_read_config_dword(dev, msix + PCI_MSIX_TABLE, &table);
-		BUG_ON(ioremap(pci_resource_start(dev, table & PCI_MSIX_TABLE_BIR) +
-			      (table & PCI_MSIX_TABLE_OFFSET), 16));
+		check_msix(dev, pci_resource_start(dev, table & PCI_MSIX_TABLE_BIR) +
+			   (table & PCI_MSIX_TABLE_OFFSET));
 		BUG_ON(ioremap(0xfee00000, PAGE_SIZE));
 		BUG_ON(ioremap(memory_start, PAGE_SIZE));
 		pci_disable_device(dev);
-		pr_info("gflux hostfs MMIO passed: device_config=1 uc=1 nx=1 flux_key=1 remap=1 msix_denied=1 lapic_denied=1 ram_denied=1\n");
+		pr_info("gflux hostfs MMIO/MSI-X passed: device_config=1 uc=1 nx=1 flux_key=1 remap=1 msix_cookie_unmapped=1 msix_policy=1 lapic_denied=1 ram_denied=1\n");
 	}
 	return 0;
 }

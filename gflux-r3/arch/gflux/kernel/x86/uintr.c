@@ -210,6 +210,15 @@ static void gflux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 		do_irq(regs, uintr_timer_irq);
 	} else if (vector == GFLUX_CONSOLE_SOFT_VECTOR && gflux_console_irq >= 0) {
 		do_irq(regs, gflux_console_irq);
+	} else if (vector >= GFLUX_DEVICE_SOFT_VECTOR &&
+		   vector < GFLUX_DEVICE_SOFT_VECTOR + GFLUX_DEVICE_IRQ_COUNT) {
+		struct pt_regs *old_regs;
+
+		irq_enter_rcu();
+		old_regs = set_irq_regs(regs);
+		gflux_handle_device_irq(vector - GFLUX_DEVICE_SOFT_VECTOR);
+		set_irq_regs(old_regs);
+		irq_exit_rcu();
 	} else if (vector >= GFLUX_UINTR_VECTOR_IPI &&
 		   vector < GFLUX_UINTR_VECTOR_IPI + GFLUX_IPI_NR) {
 		do_irq(regs, GFLUX_IRQ_IPI);

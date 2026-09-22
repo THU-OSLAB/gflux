@@ -97,19 +97,18 @@ static __always_inline int __put_user_fn(size_t size, void __user *to,
 }
 #define __put_user_fn(sz, u, k) __put_user_fn(sz, u, k)
 
-#define __get_kernel_nofault(dst, src, type, err_label)                     \
-	do {                                                                \
-		*((type *)dst) = get_unaligned((type *)(src));              \
-		if (0) /* make sure the label looks used to the compiler */ \
-			goto err_label;                                     \
+/* Like x86's kernel-nofault helpers, keep every access in the exception
+ * table. Reuse our exact-width load/store primitive without user-VMA checks;
+ * callers disable page faults and a missing mapping must return -EFAULT.
+ */
+#define __get_kernel_nofault(dst, src, type, err_label)             \
+	do {                                                        \
+		if (copy_user_generic((dst), (src), sizeof(type)))    \
+			goto err_label;                              \
 	} while (0)
 
-#define __put_kernel_nofault(dst, src, type, err_label)                     \
-	do {                                                                \
-		put_unaligned(*((type *)src), (type *)(dst));               \
-		if (0) /* make sure the label looks used to the compiler */ \
-			goto err_label;                                     \
-	} while (0)
+#define __put_kernel_nofault(dst, src, type, err_label)             \
+	__get_kernel_nofault(dst, src, type, err_label)
 
 #define INLINE_COPY_FROM_USER
 #define INLINE_COPY_TO_USER

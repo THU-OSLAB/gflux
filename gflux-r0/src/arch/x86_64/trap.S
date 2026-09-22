@@ -15,6 +15,9 @@
 .set NOTIFY_SEND_VECTOR,       0xf9
 .set SERVICE_VECTOR,           0xfa
 .set SPURIOUS_VECTOR,        0xff
+/* The device range and its generated entry table share Rust's allocation. */
+.set DEVICE_VECTOR_FIRST,    {device_vector}
+.set DEVICE_VECTOR_COUNT,    {device_slots}
 
 .set EXCEPTION_CS_OFFSET, (15 * 8 + 8 + 8)
 .set DIVIDE_ERROR_VECTOR, 0
@@ -174,5 +177,28 @@ GFLUX_INTERRUPT_ENTRY gflux_notify_poll_entry, NOTIFY_POLL_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_notify_send_entry, NOTIFY_SEND_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_service_entry, SERVICE_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_spurious_vector_entry, SPURIOUS_VECTOR
+
+.altmacro
+.macro GFLUX_DEVICE_ENTRY slot
+GFLUX_INTERRUPT_ENTRY gflux_device_irq_\slot, (DEVICE_VECTOR_FIRST + \slot)
+.endm
+.set device_slot, 0
+.rept DEVICE_VECTOR_COUNT
+GFLUX_DEVICE_ENTRY %device_slot
+.set device_slot, device_slot + 1
+.endr
+.section .rodata,"a"
+.balign 8
+.global gflux_device_irq_entries
+gflux_device_irq_entries:
+.macro GFLUX_DEVICE_ADDRESS slot
+    .quad gflux_device_irq_\slot
+.endm
+.set device_slot, 0
+.rept DEVICE_VECTOR_COUNT
+GFLUX_DEVICE_ADDRESS %device_slot
+.set device_slot, device_slot + 1
+.endr
+.noaltmacro
 
 .section .note.GNU-stack,"",@progbits
