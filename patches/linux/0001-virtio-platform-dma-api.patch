@@ -1,0 +1,65 @@
+Subject: [PATCH] virtio: allow a platform to select GPA-preserving DMA ops
+
+An architecture may need DMA lifetime accounting even when a device has the
+legacy DMA bypass quirk. Add an opt-in callback before the existing choice.
+Default NULL preserves upstream behavior. The callback is installed before
+probing, remains fixed for queue lifetime, and does not change feature bits.
+A platform using it without ACCESS_PLATFORM must provide identity/GPA DMA ops.
+
+Approved for gFlux hostfs on 2026-09-22. Pinning and validation stay in arch;
+this patch has no gFlux-specific branch and does not change FUSE or VFS.
+
+diff --git a/drivers/virtio/virtio_anchor.c b/drivers/virtio/virtio_anchor.c
+index 4d6a5d269..c180f69cc 100644
+--- a/drivers/virtio/virtio_anchor.c
++++ b/drivers/virtio/virtio_anchor.c
+@@ -16,3 +16,6 @@ static bool virtio_no_restricted_mem_acc(struct virtio_device *dev)
+ bool (*virtio_check_mem_acc_cb)(struct virtio_device *dev) =
+ 	virtio_no_restricted_mem_acc;
+ EXPORT_SYMBOL_GPL(virtio_check_mem_acc_cb);
++
++bool (*virtio_force_dma_api_cb)(const struct virtio_device *dev) __ro_after_init;
++EXPORT_SYMBOL_GPL(virtio_force_dma_api_cb);
+diff --git a/drivers/virtio/virtio_ring.c b/drivers/virtio/virtio_ring.c
+index 51d8f3299..3d173bbc7 100644
+--- a/drivers/virtio/virtio_ring.c
++++ b/drivers/virtio/virtio_ring.c
+@@ -6,6 +6,7 @@
+ #include <linux/virtio.h>
+ #include <linux/virtio_ring.h>
+ #include <linux/virtio_config.h>
++#include <linux/virtio_anchor.h>
+ #include <linux/device.h>
+ #include <linux/slab.h>
+ #include <linux/module.h>
+@@ -279,6 +280,9 @@ static bool virtqueue_use_indirect(const struct vring_virtqueue *vq,
+ 
+ static bool vring_use_dma_api(const struct virtio_device *vdev)
+ {
++	if (virtio_force_dma_api_cb && virtio_force_dma_api_cb(vdev))
++		return true;
++
+ 	if (!virtio_has_dma_quirk(vdev))
+ 		return true;
+ 
+diff --git a/include/linux/virtio_anchor.h b/include/linux/virtio_anchor.h
+index 432e6c00b..009830896 100644
+--- a/include/linux/virtio_anchor.h
++++ b/include/linux/virtio_anchor.h
+@@ -8,6 +8,16 @@ struct virtio_device;
+ bool virtio_require_restricted_mem_acc(struct virtio_device *dev);
+ extern bool (*virtio_check_mem_acc_cb)(struct virtio_device *dev);
+ 
++/* Install before virtio probing; never change while queues exist. This only
++ * selects the driver's DMA API, without changing negotiated device features.
++ * For devices without ACCESS_PLATFORM, the DMA ops must still return GPAs.
++ */
++extern bool (*virtio_force_dma_api_cb)(const struct virtio_device *dev);
++static inline void virtio_set_dma_api_cb(bool (*func)(const struct virtio_device *))
++{
++	virtio_force_dma_api_cb = func;
++}
++
+ static inline void virtio_set_mem_acc_cb(bool (*func)(struct virtio_device *))
+ {
+ 	virtio_check_mem_acc_cb = func;

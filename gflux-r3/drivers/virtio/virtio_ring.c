@@ -6,6 +6,7 @@
 #include <linux/virtio.h>
 #include <linux/virtio_ring.h>
 #include <linux/virtio_config.h>
+#include <linux/virtio_anchor.h>
 #include <linux/device.h>
 #include <linux/slab.h>
 #include <linux/module.h>
@@ -279,6 +280,9 @@ static bool virtqueue_use_indirect(const struct vring_virtqueue *vq,
 
 static bool vring_use_dma_api(const struct virtio_device *vdev)
 {
+	if (virtio_force_dma_api_cb && virtio_force_dma_api_cb(vdev))
+		return true;
+
 	if (!virtio_has_dma_quirk(vdev))
 		return true;
 

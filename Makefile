@@ -27,6 +27,7 @@ build-env:
 	cargo build --release -p gflux-env
 
 check:
+	git apply --reverse --check --directory=gflux-r3 patches/linux/0001-virtio-platform-dma-api.patch
 	cargo fmt --all -- --check
 	cargo clippy -p gflux-env --all-targets -- -D warnings
 	cargo test -p gflux-env
