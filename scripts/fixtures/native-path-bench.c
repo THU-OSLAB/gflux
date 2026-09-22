@@ -75,6 +75,8 @@ static void record(struct sample *sample, uint64_t elapsed,
 		!sample->counters[GFLUX_PATH_NOTIFICATIONS] &&
 		!sample->counters[GFLUX_PATH_NOTIFY_IPIS] &&
 		!sample->counters[GFLUX_PATH_NOTIFY_POLLS] &&
+		!sample->counters[GFLUX_PATH_NOTIFY_SENDS] &&
+		!sample->counters[GFLUX_PATH_NOTIFY_RETURNS] &&
 		!sample->counters[GFLUX_PATH_TLB_IPIS] &&
 		sample->counters[GFLUX_PATH_EXCEPTIONS] == sample->counters[GFLUX_PATH_PAGE_FAULTS];
 }
@@ -109,7 +111,7 @@ static void report(const char *label, const char *operation, const struct sample
 		static const char *const names[GFLUX_PATH_COUNTER_COUNT] = {
 			"services", "resume", "exceptions", "notifications", "fences", "switches",
 			"tlb_ipis", "notify_ipis", "polls", "faults", "timer_services", "pcid_hits",
-			"cr3_flushes", "all_flushes"
+			"cr3_flushes", "all_flushes", "notify_sends", "notify_returns"
 		};
 		for (c = 0; c < GFLUX_PATH_COUNTER_COUNT; c++) printf(" %s=%" PRIu64, names[c], total[c]);
 	}

@@ -78,8 +78,14 @@ static void local_fault_path_test(void)
 	unsigned long address = TEST_ANON_ADDRESS + 16 * PMD_SIZE;
 	u64 before[GFLUX_PATH_COUNTER_COUNT], after[GFLUX_PATH_COUNTER_COUNT];
 	u64 total[GFLUX_PATH_COUNTER_COUNT] = { }, ticks, fast_ticks = 0, slow_ticks = 0;
+	u64 legacy[GFLUX_PATH_COUNTER_COUNT_V1];
+	long result = GFLUX_SERVICE_PATH_COUNTERS;
 	unsigned int i, j, fast = 0, slow = 0;
 
+	/* The old observation ABI must remain usable by an older R3 image. */
+	asm volatile("int %3" : "+a"(result) : "D"(legacy), "S"(sizeof(legacy)),
+		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	BUG_ON(result);
 	BUG_ON(vm_mmap(NULL, address, (pages + 1) * PAGE_SIZE, PROT_READ | PROT_WRITE,
 		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0) != address);
 	/* Prepare the leaf table; the measured pages themselves stay absent. */
@@ -102,7 +108,8 @@ static void local_fault_path_test(void)
 		for (j = 0; j < GFLUX_PATH_COUNTER_COUNT; j++)
 			total[j] += after[j];
 		if (!after[GFLUX_PATH_SERVICES] && !after[GFLUX_PATH_NOTIFY_POLLS] &&
-		    !after[GFLUX_PATH_NOTIFICATIONS] && !after[GFLUX_PATH_TLB_IPIS]) {
+		    !after[GFLUX_PATH_NOTIFICATIONS] && !after[GFLUX_PATH_TLB_IPIS] &&
+		    !after[GFLUX_PATH_NOTIFY_SENDS] && !after[GFLUX_PATH_NOTIFY_RETURNS]) {
 			fast++;
 			fast_ticks += ticks;
 		} else {
@@ -112,11 +119,12 @@ static void local_fault_path_test(void)
 	}
 	migrate_enable();
 	BUG_ON(!fast || fast + slow != pages || total[GFLUX_PATH_MM_FENCES]);
-	pr_info("gflux local PF path passed: pages=%u resume_gate=%llu fence=%llu switch=%llu tlb_ipi=%llu services=%llu timer_services=%llu notify_poll=%llu notifications=%llu fast=%u slow=%u fast_ticks=%llu slow_ticks=%llu\n",
+	pr_info("gflux local PF path passed: pages=%u resume_gate=%llu fence=%llu switch=%llu tlb_ipi=%llu services=%llu timer_services=%llu notify_poll=%llu notifications=%llu notify_sends=%llu notify_returns=%llu legacy_snapshot=1 fast=%u slow=%u fast_ticks=%llu slow_ticks=%llu\n",
 		pages, total[GFLUX_PATH_CONTEXT_RESUME], total[GFLUX_PATH_MM_FENCES],
 		total[GFLUX_PATH_MM_SWITCHES], total[GFLUX_PATH_TLB_IPIS],
 		total[GFLUX_PATH_SERVICES], total[GFLUX_PATH_TIMER_SERVICES],
 		total[GFLUX_PATH_NOTIFY_POLLS], total[GFLUX_PATH_NOTIFICATIONS],
+		total[GFLUX_PATH_NOTIFY_SENDS], total[GFLUX_PATH_NOTIFY_RETURNS],
 		fast, slow, fast_ticks / fast, slow ? slow_ticks / slow : 0);
 	BUG_ON(vm_munmap(address, (pages + 1) * PAGE_SIZE));
 }

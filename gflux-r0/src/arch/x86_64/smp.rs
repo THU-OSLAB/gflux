@@ -1335,8 +1335,12 @@ pub fn handle_service(frame: *mut InterruptFrame) {
             let bytes = unsafe {
                 core::slice::from_raw_parts(counters.as_ptr().cast(), size_of_val(&counters))
             };
-            frame.rax = if frame.rsi == bytes.len() as u64
-                && super::image::copy_to_kernel_buffer(frame.rdi, bytes)
+            // Keep the original 14-counter prefix available to older R3s.
+            let length = frame.rsi as usize;
+            let valid_length = length == bytes.len()
+                || length == gflux_r0::abi::PATH_COUNTER_COUNT_V1 * size_of::<u64>();
+            frame.rax = if valid_length
+                && super::image::copy_to_kernel_buffer(frame.rdi, &bytes[..length])
             {
                 0
             } else {
@@ -1637,6 +1641,7 @@ pub fn handle_notify_poll(frame: *mut InterruptFrame) {
 
 pub fn handle_notify_send(frame: *mut InterruptFrame) {
     let local = local_state();
+    local.linux_paths[gflux_r0::abi::PATH_NOTIFY_SENDS].fetch_add(1, Ordering::Relaxed);
     let frame = unsafe { &mut *frame };
     let Ok(interrupted_pkru) = super::pkru::enter_r0_domain() else {
         frame.rax = GATE_PERMISSION_DENIED as u64;
@@ -1825,6 +1830,7 @@ pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
 
 pub fn handle_fast_return(frame: *mut InterruptFrame) {
     let local = local_state();
+    local.linux_paths[gflux_r0::abi::PATH_NOTIFY_RETURNS].fetch_add(1, Ordering::Relaxed);
     let id = local.id();
     let frame = unsafe { &mut *frame };
     if local.linux_active.load(Ordering::Acquire) != 0 {

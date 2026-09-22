@@ -25,13 +25,18 @@ static int snapshot(struct gflux_path_snapshot *data)
 static long path_stats_ioctl(struct file *file, unsigned int command, unsigned long argument)
 {
 	struct gflux_path_snapshot data = {};
+	size_t size = sizeof(data);
 	int error;
 
-	if (command != GFLUX_PATH_STATS_SNAPSHOT)
+	if (command == GFLUX_PATH_STATS_SNAPSHOT_V1)
+		size = sizeof(struct gflux_path_snapshot_v1);
+	else if (command != GFLUX_PATH_STATS_SNAPSHOT)
 		return -ENOTTY;
 	error = snapshot(&data);
 	if (error) return error;
-	return copy_to_user((void __user *)argument, &data, sizeof(data)) ? -EFAULT : 0;
+	if (command == GFLUX_PATH_STATS_SNAPSHOT_V1)
+		data.version = 1;
+	return copy_to_user((void __user *)argument, &data, size) ? -EFAULT : 0;
 }
 
 static int path_stats_show(struct seq_file *seq, void *unused)

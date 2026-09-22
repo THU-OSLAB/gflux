@@ -85,7 +85,10 @@ accepted only together with successful application regressions.
 Enable `CONFIG_GFLUX_PATH_STATS=y` in the OCI image's R3 configuration before
 `make build-oci-image`. This adds a read-only `/proc/gflux_path_stats` snapshot
 ioctl for the calling Linux CPU, using the existing R0 observation service.
-The application pins itself before sampling. Each snapshot adds one counted
+The v2 ioctl returns 16 counters, including independent notification-send and
+legacy notification-return gates; the original 14-counter v1 ioctl remains
+supported. `services` counts only the multiplexed service vector, not every
+R0 entry. The application pins itself before sampling. Each snapshot adds one counted
 service; the fixture subtracts the after-snapshot service from each delta and
 keeps both snapshot ioctls outside the TSC interval. This is a diagnostic image,
 not an instrumentation-free measurement.
@@ -123,11 +126,29 @@ leaf table, 4,096 warm writes, and 16 `mprotect`/unmap lifecycles. Native sample
 require exactly one page fault and no context-resume gate for each first write.
 Results are raw TSC ticks (fenced RDTSC overhead included), not core cycles or
 isolated IRET latency. They include Linux allocation and native exception handling.
-`quiet-window` has no additional service, notification, poll, TLB IPI or non-PF
-exception. All samples, including eventful windows and maxima, are retained in
+`quiet-window` has no additional service, notification-send/return gate,
+notification, poll, TLB IPI or non-PF exception. All samples, including eventful windows and maxima, are retained in
 the summaries. Counter windows include syscall tails outside the TSC interval;
 an eventful window does **not** measure isolated notification latency. The
 single-thread MM operations do not establish remote-shootdown performance.
+
+For the two-worker measurement, compile `scripts/fixtures/native-smp-bench.c`
+with the same flags plus `-pthread` to `rootfs/bin/native-smp-bench`, and copy
+`scripts/fixtures/native-smp-config.json` to `build/oci-native-smp-bench/config.json`.
+Run the same harness with `GFLUX_BENCH_SUITE=smp`, that bundle path and host
+binary path. It pairs guest Linux CPUs 0/1 with host CPUs 3/4 under the above
+configuration. Each run excludes one initial RO/RW pair and one initial signal,
+then records 64 RO + 64 RW `mprotect` calls and 256 `pthread_kill` roundtrips.
+The receiving application thread spins, keeping the shared mm active, and
+publishes completion only after the signal handler returns to ordinary code.
+The signal timing includes the send gate, target notification/handler/return
+and shared-memory acknowledgement, not a pure hardware IPI measurement.
+Both workers snapshot their own counters outside the sender's TSC interval;
+the two windows differ and can also include timer/scheduler work. Send gates,
+receiver TLB/notification IPIs, services, polls and flushes are reported
+separately. No subtraction of unrelated single-thread medians is used to
+claim an isolated shootdown cost. The fixture also checks v1 ioctl compatibility
+and rejects unknown commands/invalid pointers before measured samples.
 
 ## Native PCID regression
 
