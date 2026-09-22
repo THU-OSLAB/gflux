@@ -30,6 +30,8 @@ def main():
                         help="use a new per-test writable virtio-fs scratch directory instead of tmpfs")
     parser.add_argument("--disk-cache", choices=("mutable", "exclusive"),
                         help="cache contract for --disk-tmp (default: mutable); exclusive permits shared mmap")
+    parser.add_argument("--guest-fs-devices", action="store_true",
+                        help="prepare guest-only loop/FUSE/Btrfs nodes with /bin/ltp-devices, then exec original LTP argv")
     parser.add_argument("--output-parent", type=Path, default=Path("/tmp"))
     args = parser.parse_args()
     if args.disk_cache is not None and not args.disk_tmp:
@@ -73,9 +75,20 @@ def main():
         metadata["artifacts"][name] = dict(path=str(path), sha256=digest(path))
     metadata["ltp_install"] = str(args.ltp)
     metadata["rootfs"] = str(args.rootfs)
+    metadata["guest_fs_setup"] = args.guest_fs_devices
+    if args.guest_fs_devices:
+        metadata["guest_fs_helper_sha256"] = digest(args.rootfs / "bin/ltp-devices")
+    mtab = args.rootfs / "etc/mtab"
+    metadata["rootfs_mtab_link"] = os.readlink(mtab) if mtab.is_symlink() else None
     support = ("bin/bash", "bin/sh", "bin/cp", "etc/passwd", "etc/group", "etc/nsswitch.conf",
                "lib/x86_64-linux-gnu/libselinux.so.1", "lib/x86_64-linux-gnu/libacl.so.1",
                "lib/x86_64-linux-gnu/libattr.so.1", "lib/x86_64-linux-gnu/libpcre2-8.so.0")
+    support += ("bin/ltp-devices", "bin/mke2fs", "bin/mkfs.ext2", "bin/mkfs.ext3", "bin/mkfs.ext4",
+                "bin/mkfs.xfs", "bin/mkfs.btrfs", "bin/mkfs.vfat", "bin/mkfs.ntfs",
+                "bin/mount.ntfs", "etc/mke2fs.conf")
+    support += tuple("lib/x86_64-linux-gnu/" + library for library in (
+        "libext2fs.so.2", "libcom_err.so.2", "libblkid.so.1", "libuuid.so.1", "libe2p.so.2",
+        "libinih.so.1", "liburcu.so.8", "libudev.so.1", "libcap.so.2", "libntfs-3g.so.89"))
     metadata["rootfs_support_sha256"] = {
         name: digest(args.rootfs / name) if (args.rootfs / name).is_file() else None for name in support
     }
@@ -94,6 +107,7 @@ def main():
                     # Keep a shell parent, as in the original Flux LTP runner;
                     # the trailing status commands prevent shell exec elision.
                     "args": ["/bin/bash", "-c", '"$@"; result=$?; exit "$result"', "ltp-driver",
+                             *(["/bin/ltp-devices"] if args.guest_fs_devices else []),
                              "/ltp/testcases/bin/" + case["argv"][0], *case["argv"][1:]],
                     "env": ["PATH=/ltp/testcases/bin:/ltp/bin:/bin:/usr/bin", "LTPROOT=/ltp", "TMPDIR=/tmp"],
                     "cwd": "/ltp/testcases/bin", "noNewPrivileges": True,

@@ -224,6 +224,34 @@ policy. `--disk-tmp --disk-cache exclusive` explicitly selects cached mmap for
 the harness's fresh, per-case scratch tree; no host writer is allowed until
 that VM exits. The selected policy is recorded in metadata and the generated
 OCI config. Device-based cases also require real guest loop devices and mkfs tools.
+
+For those cases, compile `arch/gflux/hostfs/tests/ltp-devices.c` from the R3 tree
+with `cc -O2 -Wall -Wextra -Werror` into the dedicated rootfs as
+`/bin/ltp-devices`. Use a native image with `GFLUX_PATH_STATS=y`, the built-in
+loop driver and its default `max_part=0`. The helper first verifies the native
+stats ioctl and a private tmpfs `/dev`, then creates only the guest loop-control,
+selected free loop, FUSE and Btrfs-control nodes. It `exec`s the original LTP
+argv under the existing shell parent; it does not attach or format host devices.
+Never execute this helper or a Flux-linked binary on the host.
+
+Populate that rootfs's `/bin` with the host-packaged `mke2fs`, `mkfs.ext2`,
+`mkfs.ext3`, `mkfs.ext4`, `mkfs.xfs`, `mkfs.btrfs`, `mkfs.vfat`, `mkfs.ntfs`,
+and `mount.ntfs` (the ntfs-3g executable). Copy their matching **non-glibc**
+shared-library dependencies to the rootfs and `mke2fs.conf` into its `/etc`.
+Do not replace the embedded Flux libc/loader. Use `/etc/mtab` as a symlink to
+`/proc/self/mounts` inside the guest. Install only into a dedicated test rootfs,
+not over an existing user's tools or configuration. The harness records the
+setup helper, mkfs/mount binaries, support-library/config hashes and mtab link.
+
+With these prerequisites, add
+`--memory 1G --disk-tmp --disk-cache exclusive --guest-fs-devices` to the
+command above. LTP allocates its original 300 MiB per-case test device; the
+larger RAM budget accommodates guest caches. The test's ELF, argv, internal
+timeout and filesystem selection remain unchanged. Current coverage is ext2,
+ext3, ext4, XFS, Btrfs, VFAT, NTFS via guest ntfs-3g, and tmpfs—not every
+filesystem or the entire LTP suite. NTFS's guest FUSE fallback does not replace
+the virtio-fs host export transport. Tool diagnostics remain in the raw logs.
+
 R0 leases page-aligned, contiguous low RAM above the 128 MiB image arena,
 using Multiboot's first-hole-bounded capacity. `--memory 512M`, for example,
 provides approximately 384 MiB to R3 before its PT reserve and Linux overhead;
