@@ -165,6 +165,81 @@ static void native_pte_test(struct mm_struct *mm)
 	pr_info("gflux native PTE test passed: cr3_is_linux_pgd=1 hardware_ad=1 pfn_mask=1 swap=1 no_ad_fault=1 boot_probe_absent=1 shared_key2=1\n");
 }
 
+static void native_pcid_test(struct mm_struct *mm)
+{
+	struct mm_struct *other[9];
+	pte_t *ptep = test_pte(mm, TEST_ANON_ADDRESS);
+	pte_t saved = READ_ONCE(*ptep);
+	u64 before[GFLUX_PATH_COUNTER_COUNT], after[GFLUX_PATH_COUNTER_COUNT];
+	u64 original = READ_ONCE(*(u64 *)TEST_ANON_ADDRESS), ticks;
+	u64 stale_before[GFLUX_PATH_COUNTER_COUNT], stale_after[GFLUX_PATH_COUNTER_COUNT];
+	unsigned long flags, replacement;
+	u32 eax = 1, ebx, ecx, edx;
+	unsigned int i;
+
+	asm volatile("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+	for (i = 0; i < ARRAY_SIZE(other); i++) {
+		other[i] = mm_alloc();
+		BUG_ON(!other[i]);
+	}
+	/* These roots share protected kernel mappings. During this bounded,
+	 * IRQ-off test there is no application execution, fault or scheduling
+	 * while the diagnostic root differs from current->mm.
+	 */
+	local_irq_save(flags);
+	BUG_ON(gflux_aspace_switch(other[0]));
+	BUG_ON(gflux_aspace_switch(mm));
+	path_counters(before);
+	ticks = path_ticks();
+	for (i = 0; i < 32; i++) {
+		BUG_ON(gflux_aspace_switch(other[0]));
+		BUG_ON(gflux_aspace_switch(mm));
+		BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != original);
+	}
+	ticks = path_ticks() - ticks;
+	path_counters(after);
+	BUG_ON(after[GFLUX_PATH_PCID_HITS] - before[GFLUX_PATH_PCID_HITS] !=
+	       ((ecx & BIT(17)) ? 64 : 0));
+	BUG_ON(after[GFLUX_PATH_CR3_FLUSHES] - before[GFLUX_PATH_CR3_FLUSHES] !=
+	       ((ecx & BIT(17)) ? 0 : 64));
+	BUG_ON(after[GFLUX_PATH_TLB_ALL_FLUSHES] != before[GFLUX_PATH_TLB_ALL_FLUSHES]);
+
+	/* Populate A's translation, leave A inactive, then replace its leaf.
+	 * No active CPU needs an IPI; a tagged reactivation MUST flush stale A.
+	 * Both folios remain pinned by their original VMAs throughout the probe.
+	 */
+	BUG_ON(original == TEST_FILE_VALUE);
+	BUG_ON(gflux_aspace_switch(other[0]));
+	path_counters(stale_before);
+	replacement = (pte_val(saved) & ~GFLUX_PFN_MASK) |
+		(pte_val(READ_ONCE(*test_pte(mm, TEST_FILE_ADDRESS))) & GFLUX_PFN_MASK);
+	set_pte_at(mm, TEST_ANON_ADDRESS, ptep, __pte(replacement));
+	BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
+	BUG_ON(gflux_aspace_switch(mm));
+	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != TEST_FILE_VALUE);
+	path_counters(stale_after);
+	BUG_ON(stale_after[GFLUX_PATH_CR3_FLUSHES] - stale_before[GFLUX_PATH_CR3_FLUSHES] != 1);
+	BUG_ON(stale_after[GFLUX_PATH_PCID_HITS] != stale_before[GFLUX_PATH_PCID_HITS] ||
+	       stale_after[GFLUX_PATH_TLB_ALL_FLUSHES] != stale_before[GFLUX_PATH_TLB_ALL_FLUSHES] ||
+	       stale_after[GFLUX_PATH_TLB_IPIS] != stale_before[GFLUX_PATH_TLB_IPIS]);
+	set_pte_at(mm, TEST_ANON_ADDRESS, ptep, saved);
+	BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
+	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != original);
+	/* Exceed the worker's cache capacity, then reuse an old hardware tag. */
+	for (i = 0; i < ARRAY_SIZE(other); i++)
+		BUG_ON(gflux_aspace_switch(other[i]));
+	BUG_ON(gflux_aspace_switch(mm));
+	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != original);
+	local_irq_restore(flags);
+	for (i = 0; i < ARRAY_SIZE(other); i++)
+		mmput(other[i]);
+	pr_info("gflux native PCID test passed: enabled=%u switches=64 hits=%llu cr3_flush=%llu all_flush=0 inactive_remap=1 tag_reuse=1 services=%llu tlb_ipi=%llu roundtrip_ticks=%llu\n",
+		!!(ecx & BIT(17)), after[GFLUX_PATH_PCID_HITS] - before[GFLUX_PATH_PCID_HITS],
+		after[GFLUX_PATH_CR3_FLUSHES] - before[GFLUX_PATH_CR3_FLUSHES],
+		after[GFLUX_PATH_SERVICES] - before[GFLUX_PATH_SERVICES] - 1,
+		after[GFLUX_PATH_TLB_IPIS] - before[GFLUX_PATH_TLB_IPIS], ticks / 32);
+}
+
 static void native_huge_test(struct mm_struct *mm)
 {
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
@@ -655,6 +730,7 @@ static int fault_sync_reader(void *argument)
 	copy_fault_drain_test(test.mm, file, test.folio);
 	copy_retry_test(test.mm);
 	native_pte_test(test.mm);
+	native_pcid_test(test.mm);
 	native_huge_test(test.mm);
 	local_fault_path_test();
 

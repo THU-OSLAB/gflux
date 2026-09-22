@@ -1,4 +1,5 @@
 use core::arch::asm;
+use core::cell::UnsafeCell;
 use core::ptr::copy_nonoverlapping;
 
 use gflux_r0::address_space::AddressSpaceTable;
@@ -8,6 +9,8 @@ const PAGE_TABLE_ENTRIES: usize = 512;
 const CR3_PCID_MASK: u64 = PAGE_SIZE - 1;
 const CR3_ROOT_MASK: u64 = !CR3_PCID_MASK;
 const CR4_PCIDE: u64 = 1 << 17;
+const CR4_PGE: u64 = 1 << 7;
+const CR3_NO_FLUSH: u64 = 1 << 63;
 const CPUID_PCID: u32 = 1 << 17;
 const CPUID_STRUCTURED_FEATURES: u32 = 7;
 const CPUID_INVPCID: u32 = 1 << 10;
@@ -26,6 +29,45 @@ unsafe extern "C" {
     static pml4_table: u64;
     static mut alternate_pml4_table: u64;
     fn gflux_invpcid_single_context(descriptor: *const InvpcidDescriptor);
+    fn gflux_invpcid_all_contexts(descriptor: *const InvpcidDescriptor);
+}
+
+struct WorkerTlb {
+    cache: gflux_r0::pcid::PcidCache<8>,
+    pcid: bool,
+    invpcid: bool,
+}
+
+struct LocalTlb(UnsafeCell<WorkerTlb>);
+// Access only the current worker's copy, with hardware interrupts masked.
+// No NMI path or remote CPU accesses this object.
+unsafe impl Sync for LocalTlb {}
+
+#[used]
+#[unsafe(link_section = ".percpu.20.tlb")]
+static LOCAL_TLB: LocalTlb = LocalTlb(UnsafeCell::new(WorkerTlb {
+    cache: gflux_r0::pcid::PcidCache::new(),
+    pcid: false,
+    invpcid: false,
+}));
+
+fn with_local<T>(operation: impl FnOnce(&mut WorkerTlb) -> T) -> T {
+    let flags: u64;
+    unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(preserves_flags)) };
+    assert_eq!(flags & (1 << 9), 0, "PCID state requires IRQ exclusion");
+    // No callbacks, lock waits or interrupt enabling while this borrow lives.
+    operation(unsafe { &mut *super::percpu::current(&LOCAL_TLB).0.get() })
+}
+
+pub fn init_cpu() {
+    let caps = capabilities();
+    if caps.pcid {
+        enable_pcid();
+    }
+    with_local(|local| {
+        local.pcid = caps.pcid;
+        local.invpcid = caps.invpcid;
+    });
 }
 
 #[derive(Clone, Copy)]
@@ -111,15 +153,52 @@ pub fn current_root() -> u64 {
     read_cr3() & CR3_ROOT_MASK
 }
 
-/// Every process switch flushes PCID 0. Do not retain tagged translations until
-/// per-vCPU observed generations and PCID reuse are wired into the real mm path.
-pub unsafe fn activate_root(root: u64) {
-    unsafe { load_cr3(root, ORIGINAL_PCID) };
+/// Intel SDM Vol. 3A 5.10.1/5.10.4: bit 63 can retain a tag only for the same
+/// live address space at its observed generation. Reuse always clears bit 63.
+/// The caller holds the mm lock through hardware activation and publication.
+pub unsafe fn activate_root(owner: u64, handle: u64, root: u64, generation: u64) {
+    with_local(|local| {
+        if !local.pcid || handle == 0 {
+            unsafe { load_cr3(root, ORIGINAL_PCID) };
+            super::smp::count_path(gflux_r0::abi::PATH_CR3_FLUSHES);
+            return;
+        }
+        let activation = local.cache.activate(owner, handle, root, generation);
+        let value =
+            root | u64::from(activation.pcid) | if activation.retain { CR3_NO_FLUSH } else { 0 };
+        unsafe { asm!("mov cr3, {}", in(reg) value, options(nostack, preserves_flags)) };
+        super::smp::count_path(if activation.retain {
+            gflux_r0::abi::PATH_PCID_HITS
+        } else {
+            gflux_r0::abi::PATH_CR3_FLUSHES
+        });
+    });
 }
 
-pub fn flush_current() {
-    let current = read_cr3();
-    unsafe { asm!("mov cr3, {}", in(reg) current, options(nostack, preserves_flags)) };
+/// Shootdowns currently invalidate all local tags (including globals). Merely
+/// reloading current CR3 would leave cached roots with stale shared mappings.
+/// Inactive private roots need no IPI: their generation forces a flush on bind.
+pub fn flush_all() {
+    with_local(|local| {
+        if local.invpcid {
+            let descriptor = InvpcidDescriptor {
+                pcid: 0,
+                address: 0,
+            };
+            unsafe { gflux_invpcid_all_contexts(&descriptor) };
+        } else {
+            // SDM 5.10.4.1: changing PGE invalidates all PCIDs, even if PGE was
+            // initially zero. Keep PCIDE and the current CR3/PCID unchanged.
+            let cr4: u64;
+            unsafe {
+                asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+                asm!("mov cr4, {}", in(reg) cr4 ^ CR4_PGE, options(nostack, preserves_flags));
+                asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags));
+            }
+        }
+        local.cache.clear();
+        super::smp::count_path(gflux_r0::abi::PATH_TLB_ALL_FLUSHES);
+    });
 }
 
 unsafe fn load_cr3(root: u64, pcid: u16) {

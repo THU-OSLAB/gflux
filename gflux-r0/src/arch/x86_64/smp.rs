@@ -446,6 +446,10 @@ fn local_state() -> &'static PerCpuState {
     super::percpu::current(&PERCPU_STATE)
 }
 
+pub fn count_path(index: usize) {
+    local_state().linux_paths[index].fetch_add(1, Ordering::Relaxed);
+}
+
 /// Remote per-CPU references are restricted to cross-CPU producer and
 /// observation paths. All fields touched remotely are atomic.
 fn remote_state(cpu: usize) -> &'static PerCpuState {
@@ -481,6 +485,7 @@ pub fn bring_up_aps() -> (u8, u8) {
     }
     super::percpu::init_percpu_reg(usize::from(bsp_id));
     super::user_gs::initialize();
+    super::tlb::init_cpu();
     assert_eq!(local_state().id(), usize::from(bsp_id));
     // Replace the temporary low bootstrap GDT before retiring its identity
     // mapping. APs install the same high-half GDT/TSS layout on arrival.
@@ -574,6 +579,7 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
 
     super::percpu::init_percpu_reg(usize::from(actual_id));
     super::user_gs::initialize();
+    super::tlb::init_cpu();
     if local_state().id() != usize::from(actual_id) {
         crate::println!("[gflux-r0] cpu{} GS per-CPU mismatch", actual_id);
         super::halt();
@@ -1442,7 +1448,7 @@ pub fn poll_tlb_request() {
     if local.tlb_ack_generation.load(Ordering::Acquire) == generation {
         return;
     }
-    super::tlb::flush_current();
+    super::tlb::flush_all();
     local
         .tlb_ack_generation
         .fetch_max(generation, Ordering::Release);
@@ -1527,7 +1533,7 @@ pub fn synchronize_mappings(mask: u64) {
     let current = local_state().id();
     let mut requested = [0_u64; MAX_CPUS];
     if online & (1_u64 << current) != 0 {
-        super::tlb::flush_current();
+        super::tlb::flush_all();
     }
     if online & !(1_u64 << current) == 0 {
         TLB_COORDINATOR.store(false, Ordering::Release);

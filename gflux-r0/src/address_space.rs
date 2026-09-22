@@ -317,10 +317,12 @@ fn next_generation(generation: &AtomicU32) -> Option<u32> {
 }
 
 fn next_tlb_generation(generation: &AtomicU64) -> u64 {
-    let mut next = generation.load(Ordering::Relaxed).wrapping_add(1);
-    if next == 0 {
-        next = 1;
-    }
+    // A cached inactive PCID may retain any earlier generation indefinitely.
+    // Never wrap back to a value that could falsely validate that old tag.
+    let next = generation
+        .load(Ordering::Relaxed)
+        .checked_add(1)
+        .expect("address-space TLB generation exhausted");
     generation.store(next, Ordering::Relaxed);
     next
 }

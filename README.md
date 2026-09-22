@@ -80,6 +80,26 @@ return tail, then nests a real R0 poll/UINTR delivery before resuming it. This
 probe is compiled out without `CONFIG_GFLUX_SELFTEST`; its injection marker is
 accepted only together with successful application regressions.
 
+## Native PCID regression
+
+The same MPK-enabled images exercise an eight-slot, worker-local PCID cache.
+Its key includes the instance, generation-bearing address-space handle, root
+PFN, and observed TLB generation. Reusing a tag or reactivating an invalidated
+inactive mm flushes that tag before execution. Shared-kernel fences currently
+invalidate all local tags on every online worker; private-mm fences target
+active workers and leave inactive workers to check the generation on bind.
+Range-selective invalidation is not implemented yet. The hardware rules are
+Intel SDM Vol. 3A sections 5.10.1 and 5.10.4 (CR3 no-flush, INVPCID, and PGE).
+
+`gflux native PCID test passed` measures 32 roundtrips (64 real address-space
+switch gates), verifies inactive-mm physical-page replacement, and exceeds
+the cache capacity to exercise tag reuse. With PCID support, the warmed loop
+requires 64 hits and no flushing CR3 loads; without it, the fallback requires
+64 flushing loads. `roundtrip_ticks` includes both gates and an application
+mapping read/check, not just the MOV CR3 instruction. Counter snapshots are
+outside the timing interval; service and TLB IPI counts are reported explicitly.
+Compare results only on the same accelerator, host CPUs and feature settings.
+
 ## External design documents
 
 Project designs and experiment notes are intentionally kept outside this Git

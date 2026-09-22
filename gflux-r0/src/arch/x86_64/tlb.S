@@ -13,5 +13,12 @@ gflux_invpcid_single_context:
 	ret
 .size gflux_invpcid_single_context, . - gflux_invpcid_single_context
 
-.section .note.GNU-stack,"",@progbits
+.global gflux_invpcid_all_contexts
+.type gflux_invpcid_all_contexts, @function
+gflux_invpcid_all_contexts:
+	movl $2, %eax
+	invpcid (%rdi), %rax
+	ret
+.size gflux_invpcid_all_contexts, . - gflux_invpcid_all_contexts
 
+.section .note.GNU-stack,"",@progbits

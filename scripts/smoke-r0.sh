@@ -81,6 +81,7 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     grep -Fq 'gflux native rewrite test passed: key0_during_publish=1 key1_after_fence=1' "$log_file"
     grep -Fq 'gflux native PTE test passed: cr3_is_linux_pgd=1 hardware_ad=1 pfn_mask=1 swap=1 no_ad_fault=1 boot_probe_absent=1 shared_key2=1' "$log_file"
     grep -Fq 'gflux native PT lifecycle test passed: unlinked=1 fenced=1 rcu_reclaimed=1' "$log_file"
+    grep -Fq 'gflux native PCID test passed:' "$log_file"
     grep -Fq 'gflux native PT reserve test passed:' "$log_file"
     grep -Fq 'gflux native huge PTE test passed: hardware_pmd=1 protection=1 teardown=1' "$log_file"
     grep -Fq 'gflux rewrite transaction test passed: owner_copy=1 competing_copy=1 competing_gup=1 forced_rx_gup=1 kernel_uaccess=1 inflight_copy=1 outstanding_refs=1 owner_scope=1' "$log_file"

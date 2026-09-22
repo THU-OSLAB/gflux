@@ -112,11 +112,12 @@ pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
                 return Ok(());
             }
             let root = SPACES.activate(handle, vcpu).map_err(|_| ESTALE)?;
-            unsafe { super::tlb::activate_root(root) };
+            let generation = SPACES.tlb_generation(handle).map_err(|_| ESTALE)?;
+            unsafe { super::tlb::activate_root(owner, raw, root, generation) };
             assert_eq!(super::tlb::current_root(), root);
             active.store(raw, Ordering::Release);
         } else {
-            unsafe { super::tlb::activate_root(super::image::kernel_root()) };
+            unsafe { super::tlb::activate_root(owner, 0, super::image::kernel_root(), 0) };
             active.store(0, Ordering::Release);
         }
         // Retain the old active reference until CR3 has actually changed.
