@@ -103,8 +103,9 @@ impl LinuxBootInfo {
             size: size_of::<Self>() as u16,
             cpu_id: 0,
             cpu_count: 1,
-            memory_start: 128 * 1024 * 1024,
-            memory_size: 64 * 1024 * 1024,
+            memory_start: crate::layout::LINUX_RAM_START,
+            // Filled from the bootloader's actual RAM capacity before entry.
+            memory_size: 0,
             tsc_hz: 0,
             reserved_count: crate::layout::USER_RESERVED.len() as u64,
             reserved: crate::layout::USER_RESERVED,

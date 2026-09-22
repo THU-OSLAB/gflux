@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use gflux_r0::abi::LinuxBootInfo;
 use gflux_r0::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START, PF_EXECUTE, PF_WRITE};
 use gflux_r0::layout::{
-    LINUX_SHARED_END, LINUX_SHARED_START, R3_DIRECT_BASE, kernel_physical, physical_pointer,
+    LINUX_RAM_START, LINUX_SHARED_START, R3_DIRECT_BASE, kernel_physical, physical_pointer,
 };
 use gflux_r0::linux_mm::{PGD_SHIFT, VMALLOC_END, VMALLOC_START};
 
@@ -15,7 +15,9 @@ const PAGE_SIZE: u64 = 4096;
 const HUGE_SIZE: u64 = 2 * 1024 * 1024;
 const MODULE_MIN: u64 = 6 * 1024 * 1024;
 const TABLE_START: u64 = 40 * 1024 * 1024;
-const TABLE_END: u64 = 42 * 1024 * 1024;
+// The module ends before TABLE_START and the ELF destination starts at
+// LINUX_IMAGE_START. Use that reserved gap, including for larger RAM leases.
+const TABLE_END: u64 = LINUX_IMAGE_START;
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
@@ -27,11 +29,8 @@ const NX: u64 = 1 << 63;
 const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 const MULTIBOOT_MEMORY: u32 = 1 << 0;
 const MULTIBOOT_MODULES: u32 = 1 << 3;
-const POOL_START: u64 = 128 * 1024 * 1024;
-const POOL_END: u64 = 192 * 1024 * 1024;
-const _: () = assert!(R3_DIRECT_BASE + POOL_END == LINUX_SHARED_END);
 static NEXT_TABLE: AtomicU64 = AtomicU64::new(0);
-static LOW_MEMORY_END: AtomicU64 = AtomicU64::new(0);
+static POOL_END: AtomicU64 = AtomicU64::new(0);
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
 static NATIVE_ROOT: AtomicU64 = AtomicU64::new(0);
 static PT_START: AtomicU64 = AtomicU64::new(0);
@@ -235,10 +234,19 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
     assert_eq!(info.module_count, 1, "expected one gflux-r3 ELF module");
     assert!(info.flags & MULTIBOOT_MEMORY != 0);
     let memory_end = (u64::from(info.mem_upper) + 1024) * 1024;
-    LOW_MEMORY_END.store(memory_end, Ordering::Release);
     assert!(
         memory_end >= LINUX_IMAGE_END,
         "insufficient low RAM for Linux image arena"
+    );
+    let pool_end = gflux_r0::layout::linux_ram_end(info.mem_upper)
+        .expect("no low RAM remains after the Linux image arena");
+    POOL_END.store(pool_end, Ordering::Release);
+    crate::println!(
+        "[gflux-r0] Linux RAM lease: start={:#x} end={:#x} bytes={} boot_low_end={:#x}",
+        LINUX_RAM_START,
+        pool_end,
+        pool_end - LINUX_RAM_START,
+        memory_end,
     );
     assert!((info.modules as usize) < 0x100000 - size_of::<Module>());
     let module = unsafe { read_unaligned(physical_pointer::<Module>(u64::from(info.modules))) };
@@ -346,22 +354,24 @@ unsafe fn clone_r3_table(source: u64, level: u32, next: &mut u64, end: u64) -> u
 
 pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
     assert!(cpu_count > 0 && cpu_count as usize <= super::MAX_CPUS);
-    assert!(LOW_MEMORY_END.load(Ordering::Acquire) >= POOL_END);
+    let pool_end = POOL_END.load(Ordering::Acquire);
+    assert!(pool_end > LINUX_RAM_START);
     let mut mapper = IdentityMapper {
         next_table: NEXT_TABLE.load(Ordering::Acquire),
     };
     assert!(mapper.next_table >= TABLE_START);
     unsafe {
         write_bytes(
-            physical_pointer::<u8>(POOL_START),
+            physical_pointer::<u8>(LINUX_RAM_START),
             0,
-            (POOL_END - POOL_START) as usize,
+            (pool_end - LINUX_RAM_START) as usize,
         );
-        mapper.map_r3_range(POOL_START, POOL_END, PRESENT | WRITABLE | USER | NX);
+        mapper.map_r3_range(LINUX_RAM_START, pool_end, PRESENT | WRITABLE | USER | NX);
     }
     let mut info = LinuxBootInfo {
         tsc_hz: super::guest_cpu::tsc_hz(),
         cpu_count,
+        memory_size: pool_end - LINUX_RAM_START,
         ..LinuxBootInfo::new()
     };
     // Bootstrap reserve is a resource-policy fraction of the instance lease,
@@ -469,7 +479,7 @@ pub fn user_range(address: u64, length: u64, writable: bool, executable: bool) -
         return false;
     };
     if length == 0
-        || !((address >= LINUX_SHARED_START && end <= LINUX_SHARED_END)
+        || !((address >= LINUX_SHARED_START && end <= linux_shared_end())
             || (address >= VMALLOC_START && end <= VMALLOC_END))
     {
         return false;
@@ -523,9 +533,13 @@ fn user_translation(address: u64) -> Option<(u64, u64)> {
 
 fn kernel_buffer_range(address: u64, length: usize) -> bool {
     address.checked_add(length as u64).is_some_and(|end| {
-        (address >= LINUX_SHARED_START && end <= LINUX_SHARED_END)
+        (address >= LINUX_SHARED_START && end <= linux_shared_end())
             || (address >= VMALLOC_START && end <= VMALLOC_END)
     })
+}
+
+fn linux_shared_end() -> u64 {
+    R3_DIRECT_BASE + POOL_END.load(Ordering::Acquire)
 }
 
 /// Snapshot through owned physical backing, not a checked-then-dereferenced
@@ -547,7 +561,7 @@ pub fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
         if physical < LINUX_IMAGE_START
             || physical
                 .checked_add(count as u64)
-                .is_none_or(|end| end > POOL_END)
+                .is_none_or(|end| end > POOL_END.load(Ordering::Acquire))
         {
             return false;
         }
@@ -575,7 +589,7 @@ pub fn copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
             || physical < LINUX_IMAGE_START
             || physical
                 .checked_add(count as u64)
-                .is_none_or(|end| end > POOL_END)
+                .is_none_or(|end| end > POOL_END.load(Ordering::Acquire))
         {
             return false;
         }

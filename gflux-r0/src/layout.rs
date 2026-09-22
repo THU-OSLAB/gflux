@@ -16,7 +16,21 @@ pub const PROBE_END: u64 = PROBE_START + 4 * 1024 * 1024;
 // disjoint from application PGD slots. The upper canonical half is R0-only.
 pub const R3_DIRECT_BASE: u64 = 0x7000_0000_0000;
 pub const LINUX_SHARED_START: u64 = R3_DIRECT_BASE + crate::elf::LINUX_IMAGE_START;
-pub const LINUX_SHARED_END: u64 = R3_DIRECT_BASE + 192 * 1024 * 1024;
+pub const LINUX_RAM_START: u64 = crate::elf::LINUX_IMAGE_END;
+// This bootstrap only leases contiguous low RAM. The PCI/MMIO aperture and
+// RAM above it are not part of the R3 direct map, even on a larger machine.
+pub const LINUX_PHYSICAL_LIMIT: u64 = crate::linux_mm::MMIO_START;
+// Layout ceiling only: runtime buffer admission uses the actual lease end.
+pub const LINUX_SHARED_END: u64 = R3_DIRECT_BASE + LINUX_PHYSICAL_LIMIT;
+
+/// Multiboot v1 mem_upper is KiB above 1 MiB, bounded by the first RAM hole.
+/// Round down, never up into firmware memory. This is a capacity, not a claim
+/// that all QEMU -m bytes are usable (firmware and the loaded image consume RAM).
+pub fn linux_ram_end(mem_upper_kib: u32) -> Option<u64> {
+    let end = ((u64::from(mem_upper_kib) + 1024) * 1024).min(LINUX_PHYSICAL_LIMIT)
+        & crate::linux_mm::PAGE_MASK;
+    (end > LINUX_RAM_START).then_some(end)
+}
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ReservedRange {
@@ -66,6 +80,27 @@ pub fn physical_pointer<T>(physical: u64) -> *mut T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ram_lease_tracks_boot_capacity_without_including_holes() {
+        const MIB: u64 = 1024 * 1024;
+        for size in [256, 512, 1024, 2048] {
+            // A typical PC firmware reserves 128 KiB at the end of low RAM.
+            let upper = size * 1024 - 1024 - 128;
+            assert_eq!(
+                linux_ram_end(upper),
+                Some(u64::from(size) * MIB - 128 * 1024)
+            );
+        }
+        assert_eq!(linux_ram_end(128 * 1024 - 1024), None);
+        assert_eq!(linux_ram_end(0), None);
+        assert_eq!(linux_ram_end(128 * 1024 - 1023), None);
+        assert_eq!(
+            linux_ram_end(128 * 1024 - 1017),
+            Some(LINUX_RAM_START + 4096)
+        );
+        assert_eq!(linux_ram_end(u32::MAX), Some(LINUX_PHYSICAL_LIMIT));
+    }
 
     #[test]
     fn boot_ranges_match_monitor_admission() {

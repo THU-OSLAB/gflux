@@ -184,8 +184,20 @@ a new per-case writable scratch directory; the LTP installation stays read-only.
 These are distinct backing configurations, not interchangeable results. Current
 OCI mutable bind exports reject shared mmap under the upstream FUSE direct-I/O
 policy. Device-based cases also require real guest loop devices and mkfs tools.
-The current R3 RAM lease is 64 MiB even when QEMU has more RAM; do not hide OOM,
-missing test prerequisites or filesystem failures by dropping affected cases.
+R0 leases page-aligned, contiguous low RAM above the 128 MiB image arena,
+using Multiboot's first-hole-bounded capacity. `--memory 512M`, for example,
+provides approximately 384 MiB to R3 before its PT reserve and Linux overhead;
+it no longer leaves the Linux allocator fixed at 64 MiB. RAM above the first
+hole or the 3 GiB PCI aperture is not leased by this bootstrap. The separate
+64 MiB tmpfs quota does not grow with RAM. Do not hide OOM, missing test
+prerequisites or filesystem failures by dropping affected cases.
+
+Build `scripts/fixtures/native-ram.c` with `cc -O2 -Wall -Wextra -Werror` and
+run it in an ordinary OCI bundle with `--memory 512M` or larger. It requires
+at least 256 MiB reported by `sysinfo`, touches 160 MiB of private pages,
+checks their contents across fork, and verifies sparse child COW leaves the
+parent unchanged. This is an allocation/lifecycle regression, not a bandwidth
+benchmark or proof that every provisioned QEMU byte is usable application RAM.
 
 For a focused XOL regression, build `scripts/fixtures/native-xol-branch.c` with
 `cc -O2 -Wall -Wextra -Werror`, then run it via the ordinary OCI launcher. Its

@@ -792,7 +792,8 @@ static int fault_sync_reader(void *argument)
 	struct rlimit stack_limit = current->signal->rlim[RLIMIT_STACK];
 	loff_t position = 0;
 	u64 value = TEST_FILE_VALUE, faults = gflux_fault_count();
-	unsigned long address, irq_flags;
+	unsigned long address, irq_flags, deadline;
+	int before_exit_refs;
 	long result_code;
 	unsigned int cpu;
 
@@ -871,11 +872,25 @@ static int fault_sync_reader(void *argument)
 	 * software lifetimes. Drain each via ordinary scheduled kernel work. */
 	for_each_online_cpu(cpu)
 		BUG_ON(work_on_cpu(cpu, test_drop_lazy_mm, NULL));
-	BUG_ON(atomic_read(&test.mm->mm_count) != 1);
+	/* With >=512 MiB usable RAM, generic Linux enables THP and khugepaged
+	 * can own an mm_count reference until mmput invokes khugepaged_exit.
+	 * Keep our own structural reference across that real teardown; require
+	 * all other references to drain before the final mmdrop, not before
+	 * mmput has had a chance to release subsystem-owned references.
+	 */
+	BUG_ON(atomic_read(&test.mm->mm_users) != 1);
+	before_exit_refs = atomic_read(&test.mm->mm_count);
+	mmgrab(test.mm);
 	mmput(test.mm);
+	deadline = jiffies + 5 * HZ;
+	while (atomic_read(&test.mm->mm_count) != 1 && time_before(jiffies, deadline))
+		msleep(1);
+	BUG_ON(atomic_read(&test.mm->mm_count) != 1);
+	mmdrop(test.mm);
 	rcu_barrier();
 	gflux_pt_assert_reclaimed(test.mm);
-	pr_info("gflux native PT lifecycle test passed: unlinked=1 fenced=1 rcu_reclaimed=1\n");
+	pr_info("gflux native PT lifecycle test passed: unlinked=1 fenced=1 rcu_reclaimed=1 before_exit_refs=%d final_ref_only=1\n",
+		before_exit_refs);
 	folio_put(test.folio);
 	fput(file);
 	faults = gflux_fault_count() - faults;
