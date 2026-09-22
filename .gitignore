@@ -6,3 +6,8 @@ build/
 .idea/
 .vscode/
 
+# Project designs and experiment notes are maintained outside this repository.
+/docs/
+/native-r0-interface-proposal.md
+/core-leasing-design.md
+/gflux-r3/GFLUX.md
