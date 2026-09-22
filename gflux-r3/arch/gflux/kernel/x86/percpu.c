@@ -10,9 +10,7 @@
 #include <linux/topology.h>
 #include <asm/host_ops.h>
 #include <asm/sections.h>
-#ifdef CONFIG_GFLUX_EXECUTABLE
-#include <asm/guest.h>
-#endif
+#include <asm/platform.h>
 
 #define BOOT_PERCPU_OFFSET ((unsigned long)__per_cpu_load)
 
@@ -56,9 +54,7 @@ void __init setup_per_cpu_areas(void)
 		if (!cpu) {
 			per_cpu(tls_pcpu.host_tid, cpu) = gflux_ops_gettid_raw();
 			wrgsbase(per_cpu_offset(cpu));
-#ifdef CONFIG_GFLUX_EXECUTABLE
-			gflux_guest_rebind_notify();
-#endif
+			gflux_rebind_notify();
 		}
 	}
 }

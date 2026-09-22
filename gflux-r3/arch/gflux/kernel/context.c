@@ -7,7 +7,7 @@
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 #include <asm/exception.h>
-#include <asm/guest_context.h>
+#include <asm/context.h>
 #include <asm/host_ops.h>
 #include <asm/x86/fpu.h>
 #include <asm/x86/syscall.h>
@@ -15,13 +15,13 @@
 #include <uapi/asm/mpk.h>
 #include <uapi/asm/gflux_ops.h>
 
-#define GFLUX_GUEST_RFLAGS_MASK 0x00250fd7UL
+#define GFLUX_RFLAGS_MASK 0x00250fd7UL
 
-static atomic64_t guest_fault_count = ATOMIC64_INIT(0);
+static atomic64_t fault_sync_count = ATOMIC64_INIT(0);
 
-u64 gflux_guest_fault_count(void)
+u64 gflux_fault_count(void)
 {
-	return atomic64_read(&guest_fault_count);
+	return atomic64_read(&fault_sync_count);
 }
 
 static long context_service(unsigned long operation, unsigned long first,
@@ -33,12 +33,12 @@ static long context_service(unsigned long operation, unsigned long first,
 	return result;
 }
 
-void gflux_guest_register_exceptions(void)
+void gflux_register_exceptions(void)
 {
 	struct tls_pcpu *cpu = this_cpu_ptr(&tls_pcpu);
 	struct gflux_exception_registration config = {
 		.version = GFLUX_CONTEXT_VERSION, .size = sizeof(config),
-		.handler = (unsigned long)gflux_guest_exception_entry,
+		.handler = (unsigned long)gflux_exception_entry,
 		.stack_top_pointer = (unsigned long)&cpu->stack_top,
 		.in_kernel_pointer = (unsigned long)&cpu->in_kernel,
 		.stack_bytes = THREAD_SIZE, .top_gap = PAGE_SIZE,
@@ -50,7 +50,7 @@ void gflux_guest_register_exceptions(void)
 		panic("guest exception registration failed: %ld", result);
 }
 
-static void context_to_regs(const struct gflux_guest_context *context,
+static void context_to_regs(const struct gflux_context *context,
 			    struct pt_regs *regs)
 {
 	memset(regs, 0, sizeof(*regs));
@@ -62,13 +62,13 @@ static void context_to_regs(const struct gflux_guest_context *context,
 #undef COPY_GPR
 	regs->ip = context->ip;
 	regs->sp = context->sp;
-	regs->flags = (context->flags & GFLUX_GUEST_RFLAGS_MASK) | GFLUX_REGS_R0_ENTRY;
+	regs->flags = (context->flags & GFLUX_RFLAGS_MASK) | GFLUX_REGS_R0_ENTRY;
 	if (!(context->software_flags & GFLUX_CONTEXT_IRQ_ENABLED))
 		regs->flags |= GFLUX_REGS_IRQ_DISABLED;
 	regs->orig_ax = -1;
 }
 
-static void context_from_regs(struct gflux_guest_context *context,
+static void context_from_regs(struct gflux_context *context,
 			      const struct pt_regs *regs, unsigned long fsbase,
 			      unsigned int pkru, bool enable_irqs)
 {
@@ -82,14 +82,14 @@ static void context_from_regs(struct gflux_guest_context *context,
 #undef COPY_GPR
 	context->ip = regs->ip;
 	context->sp = regs->sp;
-	context->flags = regs->eflags & GFLUX_GUEST_RFLAGS_MASK;
+	context->flags = regs->eflags & GFLUX_RFLAGS_MASK;
 	context->fsbase = fsbase;
 	context->pkru = pkru;
 	context->software_flags = (enable_irqs ? GFLUX_CONTEXT_IRQ_ENABLED : 0) |
 		(this_cpu_read(tls_pcpu.in_kernel) ? GFLUX_CONTEXT_IN_KERNEL : 0);
 }
 
-void __noreturn gflux_guest_resume_context(struct gflux_guest_context *context,
+void __noreturn gflux_resume_context(struct gflux_context *context,
 					 unsigned long flags)
 {
 	long result = context_service(GFLUX_SERVICE_CONTEXT_RESUME,
@@ -97,9 +97,9 @@ void __noreturn gflux_guest_resume_context(struct gflux_guest_context *context,
 	panic("guest context resume rejected: %ld", result);
 }
 
-void __noreturn gflux_guest_syscall_return(struct pt_regs *regs)
+void __noreturn gflux_syscall_return(struct pt_regs *regs)
 {
-	struct gflux_guest_context context = { };
+	struct gflux_context context = { };
 	unsigned int pkru = GFLUX_MPK_KERNEL_PKRU;
 
 #ifdef CONFIG_GFLUX_MPK
@@ -107,34 +107,34 @@ void __noreturn gflux_guest_syscall_return(struct pt_regs *regs)
 #endif
 	local_irq_disable();
 	context_from_regs(&context, regs, current->thread.fsbase, pkru, true);
-	gflux_guest_resume_context(&context, 0);
+	gflux_resume_context(&context, 0);
 }
 
-void __noreturn gflux_guest_notify_return(struct pt_regs *regs
+void __noreturn gflux_notify_return(struct pt_regs *regs
 #ifdef CONFIG_GFLUX_MPK
 					, unsigned int pkru
 #endif
 )
 {
-	struct gflux_guest_context context = { };
+	struct gflux_context context = { };
 #ifndef CONFIG_GFLUX_MPK
 	unsigned int pkru = GFLUX_MPK_KERNEL_PKRU;
 #endif
 	context_from_regs(&context, regs, rdfsbase(), pkru, true);
-	gflux_guest_resume_context(&context, 0);
+	gflux_resume_context(&context, 0);
 }
 
 extern char __gflux_syscall_fast_end[], __gflux_syscall_rewrite_fast_end[];
 extern void gflux_syscall_rewrite_fast(void);
 
-static bool guest_return_instruction(unsigned long ip)
+static bool context_return_instruction(unsigned long ip)
 {
 	return gflux_syscall_on_user_return_path(ip) ||
 		(ip >= (unsigned long)gflux_syscall_fast && ip < (unsigned long)__gflux_syscall_fast_end) ||
 		(ip >= (unsigned long)gflux_syscall_rewrite_fast && ip < (unsigned long)__gflux_syscall_rewrite_fast_end);
 }
 
-asmlinkage __noreturn void gflux_guest_exception_entry(struct gflux_guest_context *context,
+asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 						    struct xregs_state *xstate)
 {
 	struct pt_regs regs, *old_regs = current->thread.regs;
@@ -151,15 +151,15 @@ asmlinkage __noreturn void gflux_guest_exception_entry(struct gflux_guest_contex
 
 	/* No SIMD instructions are emitted by this architecture's C compiler. */
 	if (exception.vector == GFLUX_TRAP_PF)
-		atomic64_inc(&guest_fault_count);
+		atomic64_inc(&fault_sync_count);
 	memset(&xstate->header, 0, sizeof(xstate->header));
 	save_xstate_full(xstate);
 	wrfsbase(gflux_host_fsbase());
 	context_to_regs(context, &regs);
 #ifdef CONFIG_GFLUX_MPK
-	from_user = !on_stack && !guest_return_instruction(regs.ip) && pkru == GFLUX_MPK_APP_PKRU;
+	from_user = !on_stack && !context_return_instruction(regs.ip) && pkru == GFLUX_MPK_APP_PKRU;
 #else
-	from_user = !on_stack && !guest_return_instruction(regs.ip) &&
+	from_user = !on_stack && !context_return_instruction(regs.ip) &&
 		!(context->software_flags & GFLUX_CONTEXT_IN_KERNEL);
 #endif
 	regs.umode = from_user;
@@ -187,5 +187,5 @@ asmlinkage __noreturn void gflux_guest_exception_entry(struct gflux_guest_contex
 		BUG_ON(restore_xstate(xstate));
 	}
 	context_from_regs(context, &regs, fsbase, pkru, from_user || irq_enabled);
-	gflux_guest_resume_context(context, 0);
+	gflux_resume_context(context, 0);
 }

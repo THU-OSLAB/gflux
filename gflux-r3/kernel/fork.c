@@ -653,7 +653,7 @@ static __latent_entropy int dup_mmap(struct mm_struct *mm,
 	VMA_ITERATOR(old_vmi, oldmm, 0);
 	VMA_ITERATOR(vmi, mm, 0);
 
-#ifdef CONFIG_GFLUX_EXECUTABLE
+#ifdef CONFIG_GFLUX
 	/* Snapshot executable bytes and their rewrite records as one mm state.
 	 * Take the transaction lock before mmap_lock: rewrites can fault/sleep.
 	 */
@@ -782,7 +782,7 @@ out:
 	dup_userfaultfd_complete(&uf);
 fail_uprobe_end:
 	uprobe_end_dup_mmap();
-#ifdef CONFIG_GFLUX_EXECUTABLE
+#ifdef CONFIG_GFLUX
 	mutex_unlock(&oldmm->context.host_rewrite_mutex);
 #endif
 	return retval;

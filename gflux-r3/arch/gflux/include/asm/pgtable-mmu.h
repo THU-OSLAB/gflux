@@ -617,8 +617,6 @@ static inline void update_mmu_cache_pmd(struct vm_area_struct *vma,
 #define __swp_entry_to_pte(x)		((pte_t) { (x).val })
 
 #define HAVE_ARCH_UNMAPPED_AREA
-#ifdef CONFIG_GFLUX_EXECUTABLE
 #define HAVE_ARCH_UNMAPPED_AREA_TOPDOWN
-#endif
 
 #endif /* _ASM_GFLUX_PGTABLE_MMU_H */

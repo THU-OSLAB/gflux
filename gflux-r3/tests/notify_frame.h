@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_GFLUX_ENTRY_H
-#define _ASM_GFLUX_ENTRY_H
+#ifndef _GFLUX_TEST_NOTIFY_FRAME_H
+#define _GFLUX_TEST_NOTIFY_FRAME_H
 
 #include <linux/types.h>
 
@@ -14,7 +14,7 @@
 #define GFLUX_REGS_SIZE 160U
 
 /* PUSH_ALL plus orig_ax and the four-word synthetic UINTR tail. */
-struct gflux_r3_regs {
+struct gflux_test_regs {
 	__u64 r15;
 	__u64 r14;
 	__u64 r13;
@@ -38,7 +38,7 @@ struct gflux_r3_regs {
 };
 
 #define GFLUX_ASSERT_REG_OFFSET(member, expected) \
-	_Static_assert(__builtin_offsetof(struct gflux_r3_regs, member) == \
+	_Static_assert(__builtin_offsetof(struct gflux_test_regs, member) == \
 		       (expected), #member " offset changed")
 
 GFLUX_ASSERT_REG_OFFSET(r15, GFLUX_REG_R15_OFFSET);
@@ -48,7 +48,7 @@ GFLUX_ASSERT_REG_OFFSET(uirrv, GFLUX_REG_UIRRV_OFFSET);
 GFLUX_ASSERT_REG_OFFSET(rip, GFLUX_REG_RIP_OFFSET);
 GFLUX_ASSERT_REG_OFFSET(rflags, GFLUX_REG_RFLAGS_OFFSET);
 GFLUX_ASSERT_REG_OFFSET(rsp, GFLUX_REG_RSP_OFFSET);
-_Static_assert(sizeof(struct gflux_r3_regs) == GFLUX_REGS_SIZE,
+_Static_assert(sizeof(struct gflux_test_regs) == GFLUX_REGS_SIZE,
 	       "gflux ring-3 register frame size changed");
 
-#endif /* _ASM_GFLUX_ENTRY_H */
+#endif /* _GFLUX_TEST_NOTIFY_FRAME_H */

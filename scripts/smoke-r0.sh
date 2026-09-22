@@ -64,7 +64,7 @@ if [[ ${GFLUX_EXPECT_R3_LOAD:-0} == 1 || ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 ||
 fi
 if [[ ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 || ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ||
       ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
-    grep -Fq '[gflux-r3] guest entry:' "$log_file"
+    grep -Fq '[gflux-r3] entry:' "$log_file"
     grep -Fq '[gflux-r0] Linux mm isolation passed:' "$log_file"
     grep -Fq 'low_runtime_isolated=true' "$log_file"
     grep -Fq 'Linux version 6.6' "$log_file"
@@ -81,6 +81,7 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     grep -Fq 'gflux copy retry test passed: cold_write=1 cross_page=1 cold_clear=1 nofault=1 partial=1 zero_tail=1 stack_growth=1 permissions=1' "$log_file"
     grep -Fq 'low_runtime_isolated=true boot_probe_absent=true' "$log_file"
     grep -Fq 'gflux GS service test passed: restore=1 rejected_base_unchanged=1' "$log_file"
+    grep -Fq 'gflux notification test passed: irqoff_pending=1 same_bit_coalesced=1 two_vectors=1 r0_uintr_entry=1 rounds=64' "$log_file"
     if grep -Fq '[gflux-r0] mpk enabled' "$log_file"; then
         grep -Fq '[gflux-r0] Linux xstate isolation passed: pkru_disabled=1 xrstor_preserves_pkru=1' "$log_file"
     fi
@@ -103,7 +104,7 @@ if [[ ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
 fi
 if [[ ${GFLUX_EXPECT_R3_REGRESSION:-0} == 1 ]]; then
     grep -Fq '[gflux-init] regressions passed: user_fault=1 redzone=1 fs_signal_simd=1 jit_restore=1 fork_cow=1 brk_discard=1 rejection_nx=1' "$log_file"
-    grep -Fq 'gflux guest rewrite analysis passed:' "$log_file"
+    grep -Fq 'gflux rewrite analysis passed:' "$log_file"
     echo 'Linux application fault/signal/JIT/fork regressions passed'
 fi
 if [[ ${GFLUX_EXPECT_R3_LIBC:-0} == 1 ]]; then

@@ -17,9 +17,7 @@
 #include <asm/ptrace.h>
 #include <asm/xol.h>
 #include <asm/x86/fpu.h>
-#ifdef CONFIG_GFLUX_EXECUTABLE
-#include <asm/guest_mm.h>
-#endif
+#include <asm/aspace.h>
 
 static void gflux_record_exception(const struct gflux_exception *exception)
 {
@@ -81,10 +79,8 @@ static bool gflux_vma_access_error(unsigned long error,
 static void gflux_fault_commit(struct pt_regs *regs,
 			       const struct gflux_exception *exception)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	if (gflux_guest_fault_commit(current->mm, exception->address))
+	if (gflux_fault_sync_commit(current->mm, exception->address))
 		gflux_fault_signal(regs, exception, SIGBUS, BUS_ADRERR);
-#endif
 }
 
 static void gflux_page_fault(struct pt_regs *regs,
@@ -257,15 +253,11 @@ void gflux_handle_exception(struct pt_regs *regs,
 	}
 #endif
 	if (exception.vector == GFLUX_TRAP_PF) {
-#ifdef CONFIG_GFLUX_EXECUTABLE
-		struct gflux_guest_fault_transaction transaction;
+		struct gflux_fault_sync_ctx transaction;
 
-		gflux_guest_fault_begin(&transaction, current->mm, exception.address);
+		gflux_fault_sync_begin(&transaction, current->mm, exception.address);
 		gflux_page_fault(regs, &exception);
-		gflux_guest_fault_end(&transaction);
-#else
-		gflux_page_fault(regs, &exception);
-#endif
+		gflux_fault_sync_end(&transaction);
 		return;
 	}
 	exception.address = (unsigned long)info.si_addr;

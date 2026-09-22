@@ -9,7 +9,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
-#include <asm/guest_rewrite.h>
+#include <asm/rewrite.h>
 #include <asm/insn.h>
 
 enum patch_kind { PATCH_SYSCALL, PATCH_REDZONE };
@@ -25,7 +25,7 @@ struct rewrite_site {
 	unsigned long address;
 	u8 length, original[MAX_INSN_SIZE];
 };
-struct gflux_guest_rewrite_state {
+struct gflux_rewrite_state {
 	struct rewrite_site *sites;
 	size_t count, capacity;
 	u64 epoch;
@@ -211,13 +211,13 @@ static bool contains(unsigned long start, unsigned long end, const struct rewrit
  * syscall wrapper. Lock ordering is mmap_lock -> record mutex; never fault on
  * application memory while holding the latter.
  */
-void gflux_guest_discard_exec(struct mm_struct *mm, unsigned long start, unsigned long end)
+void gflux_discard_exec(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
-	struct gflux_guest_rewrite_state *state;
+	struct gflux_rewrite_state *state;
 	size_t read, write;
 
 	mutex_lock(&mm->context.host_rewrite_state_mutex);
-	state = mm->context.guest_rewrite;
+	state = mm->context.rewrite_state;
 	if (state) {
 		state->epoch++;
 		for (read = 0, write = 0; read < state->count; read++) {
@@ -231,9 +231,9 @@ void gflux_guest_discard_exec(struct mm_struct *mm, unsigned long start, unsigne
 	mutex_unlock(&mm->context.host_rewrite_state_mutex);
 }
 
-int gflux_guest_invalidate_exec(void *address, unsigned long length, bool restore)
+int gflux_invalidate_exec(void *address, unsigned long length, bool restore)
 {
-	struct gflux_guest_rewrite_state *state;
+	struct gflux_rewrite_state *state;
 	struct rewrite_site *snapshot = NULL;
 	unsigned long start = (unsigned long)address, end;
 	size_t read, count = 0;
@@ -245,11 +245,11 @@ int gflux_guest_invalidate_exec(void *address, unsigned long length, bool restor
 		return -EINVAL;
 	lockdep_assert_held(&current->mm->context.host_rewrite_mutex);
 	if (!restore) {
-		gflux_guest_discard_exec(current->mm, start, end);
+		gflux_discard_exec(current->mm, start, end);
 		return 0;
 	}
 	mutex_lock(&current->mm->context.host_rewrite_state_mutex);
-	state = current->mm->context.guest_rewrite;
+	state = current->mm->context.rewrite_state;
 	if (state && state->count) {
 		snapshot = kvmalloc_array(state->count, sizeof(*snapshot), GFP_KERNEL);
 		if (!snapshot)
@@ -268,22 +268,22 @@ int gflux_guest_invalidate_exec(void *address, unsigned long length, bool restor
 	for (read = 0; read < count; read++) {
 		struct rewrite_site *site = &snapshot[read];
 
-		if (gflux_guest_rewrite_copy_to_user((void __user *)site->address,
+		if (gflux_rewrite_copy_to_user((void __user *)site->address,
 						   site->original, site->length)) {
 			error = -EFAULT;
 			break;
 		}
 	}
 	if (!error)
-		gflux_guest_discard_exec(current->mm, start, end);
+		gflux_discard_exec(current->mm, start, end);
 	kvfree(snapshot);
 	return error;
 }
 
-int gflux_guest_rewrite_exec(void *address, unsigned long length)
+int gflux_rewrite_exec(void *address, unsigned long length)
 {
 	extern const char gflux_vdso_start[], gflux_vdso_end[];
-	struct gflux_guest_rewrite_state *state;
+	struct gflux_rewrite_state *state;
 	struct rewrite_plan plan = { };
 	unsigned long end;
 	u8 *code;
@@ -304,14 +304,14 @@ int gflux_guest_rewrite_exec(void *address, unsigned long length)
 	if (!current->mm || !address || check_add_overflow((unsigned long)address, length, &end))
 		return -EINVAL;
 	lockdep_assert_held(&current->mm->context.host_rewrite_mutex);
-	error = gflux_guest_invalidate_exec(address, length, true);
+	error = gflux_invalidate_exec(address, length, true);
 	if (error)
 		return error;
 	mutex_lock(&current->mm->context.host_rewrite_state_mutex);
-	state = current->mm->context.guest_rewrite;
+	state = current->mm->context.rewrite_state;
 	if (!state) {
 		state = kzalloc(sizeof(*state), GFP_KERNEL);
-		current->mm->context.guest_rewrite = state;
+		current->mm->context.rewrite_state = state;
 	}
 	epoch = state ? state->epoch : 0;
 	mutex_unlock(&current->mm->context.host_rewrite_state_mutex);
@@ -320,7 +320,7 @@ int gflux_guest_rewrite_exec(void *address, unsigned long length)
 	code = kvmalloc(length, GFP_KERNEL);
 	if (!code)
 		return -ENOMEM;
-	if (gflux_guest_rewrite_copy_from_user(code, (const void __user *)address, length)) {
+	if (gflux_rewrite_copy_from_user(code, (const void __user *)address, length)) {
 		error = -EFAULT;
 		goto out;
 	}
@@ -355,11 +355,11 @@ unlock:
 	for (i = 0; i < plan.count; i++) {
 		const struct rewrite_patch *patch = &plan.patches[i];
 
-		if (gflux_guest_rewrite_copy_to_user((u8 __user *)address + patch->offset,
+		if (gflux_rewrite_copy_to_user((u8 __user *)address + patch->offset,
 						   patch->bytes, patch->length)) {
 			error = -EFAULT;
 			/* Failure leaves the caller's range NX, even if rollback faults. */
-			gflux_guest_invalidate_exec(address, length, true);
+			gflux_invalidate_exec(address, length, true);
 			break;
 		}
 	}
@@ -373,9 +373,9 @@ out:
 	return error;
 }
 
-int gflux_guest_rewrite_clone(struct mm_struct *oldmm, struct mm_struct *mm)
+int gflux_rewrite_clone(struct mm_struct *oldmm, struct mm_struct *mm)
 {
-	struct gflux_guest_rewrite_state *old = oldmm->context.guest_rewrite, *state;
+	struct gflux_rewrite_state *old = oldmm->context.rewrite_state, *state;
 	size_t bytes;
 
 	lockdep_assert_held(&oldmm->context.host_rewrite_mutex);
@@ -393,22 +393,22 @@ int gflux_guest_rewrite_clone(struct mm_struct *oldmm, struct mm_struct *mm)
 	}
 	memcpy(state->sites, old->sites, bytes);
 	state->count = state->capacity = old->count;
-	mm->context.guest_rewrite = state;
+	mm->context.rewrite_state = state;
 	return 0;
 }
 
-void gflux_guest_rewrite_destroy(struct mm_struct *mm)
+void gflux_rewrite_destroy(struct mm_struct *mm)
 {
-	struct gflux_guest_rewrite_state *state = mm->context.guest_rewrite;
+	struct gflux_rewrite_state *state = mm->context.rewrite_state;
 
 	if (state) {
 		kvfree(state->sites);
 		kfree(state);
-		mm->context.guest_rewrite = NULL;
+		mm->context.rewrite_state = NULL;
 	}
 }
 
-#ifdef CONFIG_GFLUX_GUEST_SELFTEST
+#ifdef CONFIG_GFLUX_SELFTEST
 static void __init check_plan(const u8 *input, size_t length, unsigned long address,
 			      const u8 *expected, int error)
 {
@@ -431,7 +431,7 @@ static void __init check_plan(const u8 *input, size_t length, unsigned long addr
 	kvfree(plan.patches);
 }
 
-static int __init guest_rewrite_selftest(void)
+static int __init rewrite_state_selftest(void)
 {
 	static const u8 simple[] = { 0xb8, 1, 0, 0, 0, 0x0f, 0x05, 0xc3 };
 	static const u8 simple_result[] = { 0xb8, 1, 0, 0, 0, 0xff, 0xd0, 0xc3 };
@@ -457,8 +457,8 @@ static int __init guest_rewrite_selftest(void)
 	check_plan(syscall, sizeof(syscall), PAGE_SIZE - 1, NULL, -ENOEXEC);
 	check_plan(padding, sizeof(padding), PAGE_SIZE, padding, 0);
 	check_plan(truncated, sizeof(truncated), PAGE_SIZE, NULL, -ENOEXEC);
-	pr_info("gflux guest rewrite analysis passed: boundaries=1 redzone=1 sigreturn=1 rejection=1\n");
+	pr_info("gflux rewrite analysis passed: boundaries=1 redzone=1 sigreturn=1 rejection=1\n");
 	return 0;
 }
-late_initcall(guest_rewrite_selftest);
+late_initcall(rewrite_state_selftest);
 #endif

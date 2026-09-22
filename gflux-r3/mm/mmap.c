@@ -1835,7 +1835,7 @@ get_unmapped_area(struct file *file, unsigned long addr, unsigned long len,
 	if (offset_in_page(addr))
 		return -EINVAL;
 
-#ifdef CONFIG_GFLUX_EXECUTABLE
+#ifdef CONFIG_GFLUX
 	/* File-specific allocators can bypass arch_get_unmapped_area(). */
 	error = arch_mmap_check(addr, len, flags | MAP_FIXED);
 	if (error)
@@ -1972,7 +1972,7 @@ static int expand_upwards(struct vm_area_struct *vma, unsigned long address)
 		return -ENOMEM;
 	address += PAGE_SIZE;
 
-#ifdef CONFIG_GFLUX_EXECUTABLE
+#ifdef CONFIG_GFLUX
 	if (address > vma->vm_end &&
 	    arch_mmap_check(vma->vm_end, address - vma->vm_end, MAP_FIXED))
 		return -ENOMEM;
@@ -2074,7 +2074,7 @@ int expand_downwards(struct vm_area_struct *vma, unsigned long address)
 	if (address < mmap_min_addr || address < FIRST_USER_ADDRESS)
 		return -EPERM;
 
-#ifdef CONFIG_GFLUX_EXECUTABLE
+#ifdef CONFIG_GFLUX
 	if (address < vma->vm_start &&
 	    arch_mmap_check(address, vma->vm_start - address, MAP_FIXED))
 		return -ENOMEM;
@@ -2343,9 +2343,9 @@ static void unmap_region(struct mm_struct *mm, struct ma_state *mas,
 	struct mmu_gather tlb;
 	unsigned long mt_start = mas->index;
 
-#ifdef CONFIG_GFLUX_EXECUTABLE
+#ifdef CONFIG_GFLUX
 	/* VMAs are detached: a failed speculative unmap must not lose records. */
-	gflux_guest_discard_exec(mm, start, end);
+	gflux_discard_exec(mm, start, end);
 #endif
 	lru_add_drain();
 	tlb_gather_mmu(&tlb, mm);

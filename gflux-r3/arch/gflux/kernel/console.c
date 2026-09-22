@@ -37,13 +37,8 @@
 #include <asm/console.h>
 #include <asm/syscalls.h>
 #include <asm/unistd.h>
-#ifdef CONFIG_GFLUX_EXECUTABLE
-#include <asm/guest.h>
-#endif
+#include <asm/platform.h>
 
-#define GFLUX_RUNC_STATE_ROOT "/run/gflux-runc"
-#define GFLUX_RUNC_SESSION_DIR "sessions"
-#define GFLUX_RUNC_USER_STATE_ROOT_FMT "/run/user/%lu/gflux-runc"
 #define GFLUX_CONSOLE_INPUT_BUF_SIZE 4096
 #define GFLUX_CONSOLE_EOF_SLEEP_MS 100
 #define GFLUX_CONS_TTY_MAX_SESSIONS 256
@@ -94,9 +89,6 @@ struct gflux_cons_tty_session {
 static struct gflux_cons_tty_session gflux_cons_tty0;
 
 static int gflux_cons_install_files(struct file *files[3], u32 session_id);
-#ifdef CONFIG_GFLUX_RUNC
-static int gflux_cons_host_open_file(u32 session_id, const char *name, int flags);
-#endif
 
 static size_t gflux_cons_input_copy_to_user(struct gflux_cons_input_buf *input,
 					   char __user *buf, size_t len)
@@ -268,61 +260,6 @@ static ssize_t gflux_cons_file_write(struct file *file, const char __user *buf,
 	return host_syscall(__NR_write, file_ctx->host_fd, buf, len);
 }
 
-#ifndef CONFIG_GFLUX_EXECUTABLE
-static void gflux_cons_write_host(long host_fd, const char *buf, size_t len)
-{
-	size_t off = 0;
-
-	if (host_fd < 0 || !buf)
-		return;
-
-	while (off < len) {
-		long ret =
-			host_syscall(__NR_write, host_fd, buf + off, len - off);
-
-		if (ret <= 0)
-			break;
-		off += (size_t)ret;
-	}
-}
-
-static bool gflux_cons_host_fd_needs_crlf(long host_fd)
-{
-	struct termios host_termios = {};
-
-	if (host_syscall(__NR_ioctl, host_fd, TCGETS, &host_termios) < 0)
-		return false;
-
-	return (host_termios.c_oflag & (OPOST | ONLCR)) !=
-	       (OPOST | ONLCR);
-}
-
-static void gflux_cons_write_host_crlf(long host_fd, const char *buf,
-				      size_t len, bool *last_was_cr)
-{
-	size_t start = 0;
-	size_t i;
-
-	for (i = 0; i < len; i++) {
-		bool preceded_by_cr;
-
-		if (buf[i] != '\n')
-			continue;
-
-		preceded_by_cr = i ? buf[i - 1] == '\r' : *last_was_cr;
-		if (preceded_by_cr)
-			continue;
-
-		gflux_cons_write_host(host_fd, buf + start, i - start);
-		gflux_cons_write_host(host_fd, "\r\n", 2);
-		start = i + 1;
-	}
-
-	gflux_cons_write_host(host_fd, buf + start, len - start);
-	if (len)
-		*last_was_cr = buf[len - 1] == '\r';
-}
-#endif
 
 static struct gflux_cons_tty_session *
 gflux_cons_tty_session_from_port(struct tty_port *port)
@@ -477,40 +414,6 @@ static void gflux_cons_tty_session_init(struct gflux_cons_tty_session *sess,
 	sess->port.ops = &gflux_cons_tty_port_ops;
 }
 
-#ifdef CONFIG_GFLUX_RUNC
-static void gflux_cons_tty_host_fds_close(long fds[3])
-{
-	int i;
-
-	for (i = 0; i < 3; i++) {
-		if (fds[i] >= 0)
-			host_syscall(__NR_close, fds[i]);
-	}
-}
-
-static int gflux_cons_tty_host_fds_open(u32 session_id, long fds[3])
-{
-	static const char *const names[3] = { "stdin", "stdout", "stderr" };
-	static const int flags[3] = {
-		O_RDONLY | O_CLOEXEC,
-		O_WRONLY | O_CLOEXEC,
-		O_WRONLY | O_CLOEXEC,
-	};
-	int i;
-
-	for (i = 0; i < 3; i++) {
-		fds[i] = gflux_cons_host_open_file(session_id, names[i], flags[i]);
-		if (fds[i] >= 0)
-			continue;
-
-		gflux_cons_tty_host_fds_close(fds);
-		return (int)fds[i];
-	}
-
-	return 0;
-}
-
-#endif
 
 static int gflux_cons_tty_session_store_locked(struct gflux_cons_tty_session *sess,
 					      bool store_id)
@@ -532,53 +435,6 @@ static int gflux_cons_tty_session_store_locked(struct gflux_cons_tty_session *se
 	return ret;
 }
 
-#ifdef CONFIG_GFLUX_RUNC
-static int
-gflux_cons_tty_session_create_dynamic(u32 session_id,
-				     struct gflux_cons_tty_session **out)
-{
-	struct gflux_cons_tty_session *sess;
-	long fds[3] = { -1, -1, -1 };
-	int line;
-	int ret;
-
-	line = ida_alloc_range(&gflux_cons_tty_lines, 1,
-			       GFLUX_CONS_TTY_MAX_SESSIONS - 1, GFP_KERNEL);
-	if (line < 0)
-		return line;
-
-	ret = gflux_cons_tty_host_fds_open(session_id, fds);
-	if (ret < 0)
-		goto err_line;
-
-	sess = kzalloc(sizeof(*sess), GFP_KERNEL);
-	if (!sess) {
-		ret = -ENOMEM;
-		goto err_fds;
-	}
-
-	gflux_cons_tty_session_init(sess, session_id, (unsigned int)line, fds,
-				   false);
-
-	mutex_lock(&gflux_cons_tty_lock);
-	ret = gflux_cons_tty_session_store_locked(sess, true);
-	mutex_unlock(&gflux_cons_tty_lock);
-	if (ret < 0)
-		goto err_sess;
-
-	*out = sess;
-	return 0;
-
-err_sess:
-	tty_port_destroy(&sess->port);
-	kfree(sess);
-err_fds:
-	gflux_cons_tty_host_fds_close(fds);
-err_line:
-	ida_free(&gflux_cons_tty_lines, line);
-	return ret;
-}
-#endif
 
 static int gflux_cons_tty_session_prepare_boot(void)
 {
@@ -887,108 +743,6 @@ static const struct file_operations gflux_cons_file_fops = {
 	.llseek = no_llseek,
 };
 
-#ifdef CONFIG_GFLUX_RUNC
-
-struct gflux_cons_stdio_spec {
-	const char *path_name;
-	const char *file_name;
-	int flags;
-};
-
-static const struct gflux_cons_stdio_spec gflux_cons_stdio_specs[3] = {
-	{ "stdin", "gflux-stdin", O_RDONLY | O_CLOEXEC },
-	{ "stdout", "gflux-stdout", O_WRONLY | O_CLOEXEC },
-	{ "stderr", "gflux-stderr", O_WRONLY | O_CLOEXEC },
-};
-
-static bool gflux_cons_is_dynamic_stdio(u32 session_id)
-{
-	return session_id >= GFLUX_EXEC_SESSION_DYNAMIC_STDIO_BASE &&
-	       session_id < GFLUX_EXEC_SESSION_DYNAMIC_TTY_BASE;
-}
-
-static bool gflux_cons_is_dynamic_tty(u32 session_id)
-{
-	return session_id >= GFLUX_EXEC_SESSION_DYNAMIC_TTY_BASE;
-}
-
-static int gflux_cons_path(char *buf, size_t size, const char *root,
-			  u32 session_id, const char *name)
-{
-	if (snprintf(buf, size, "%s/%s/%u/%s", root, GFLUX_RUNC_SESSION_DIR,
-		     session_id, name) >= (int)size)
-		return -ENAMETOOLONG;
-
-	return 0;
-}
-
-static int gflux_cons_host_getuid(uid_t *uid_out)
-{
-	long ret;
-
-	if (!uid_out)
-		return -EINVAL;
-
-	ret = host_syscall(__NR_getuid);
-	if (ret < 0)
-		return (int)ret;
-
-	*uid_out = (uid_t)ret;
-	return 0;
-}
-
-static int gflux_cons_host_try_open_file(const char *root, u32 session_id,
-					const char *name, int flags)
-{
-	char *path;
-	int ret;
-
-	path = kmalloc(PATH_MAX, GFP_KERNEL);
-	if (!path)
-		return -ENOMEM;
-
-	ret = gflux_cons_path(path, PATH_MAX, root, session_id, name);
-	if (ret < 0)
-		goto out;
-
-	ret = (int)host_syscall(__NR_openat, AT_FDCWD, path, flags, 0);
-out:
-	kfree(path);
-	return ret;
-}
-
-static int gflux_cons_host_open_file(u32 session_id, const char *name, int flags)
-{
-	char *user_root = NULL;
-	uid_t uid;
-	int ret;
-
-	ret = gflux_cons_host_try_open_file(GFLUX_RUNC_STATE_ROOT, session_id,
-					   name, flags);
-	if (ret >= 0 || ret != -ENOENT)
-		return ret;
-
-	ret = gflux_cons_host_getuid(&uid);
-	if (ret < 0)
-		return ret;
-
-	user_root = kmalloc(PATH_MAX, GFP_KERNEL);
-	if (!user_root)
-		return -ENOMEM;
-
-	if (snprintf(user_root, PATH_MAX, GFLUX_RUNC_USER_STATE_ROOT_FMT,
-		     (unsigned long)uid) >= PATH_MAX) {
-		ret = -ENAMETOOLONG;
-		goto out;
-	}
-
-	ret = gflux_cons_host_try_open_file(user_root, session_id, name, flags);
-out:
-	kfree(user_root);
-	return ret;
-}
-
-#endif /* CONFIG_GFLUX_RUNC */
 
 static struct file *gflux_cons_file_wrap(long host_fd, const char *file_name,
 					int flags, bool close_on_release,
@@ -1033,18 +787,6 @@ static struct file *gflux_cons_file_wrap(long host_fd, const char *file_name,
 	return file;
 }
 
-#ifdef CONFIG_GFLUX_RUNC
-static struct file *gflux_cons_file_create(u32 session_id, const char *path_name,
-					  const char *file_name, int flags)
-{
-	long host_fd;
-
-	host_fd = gflux_cons_host_open_file(session_id, path_name, flags);
-	return gflux_cons_file_wrap(host_fd, file_name, flags, true,
-				   !strcmp(path_name, "stdin"));
-}
-
-#endif /* CONFIG_GFLUX_RUNC */
 
 static void gflux_cons_put_files(struct file *files[3])
 {
@@ -1075,55 +817,6 @@ static int gflux_cons_install_files(struct file *files[3], u32 session_id)
 	return ret;
 }
 
-#ifdef CONFIG_GFLUX_RUNC
-static int gflux_cons_install_host_stdio(u32 session_id)
-{
-	struct file *stdio[3] = { NULL, NULL, NULL };
-	int ret;
-	int fd;
-
-	for (fd = 0; fd < 3; fd++) {
-		const struct gflux_cons_stdio_spec *spec =
-			&gflux_cons_stdio_specs[fd];
-
-		stdio[fd] = gflux_cons_file_create(session_id, spec->path_name,
-						  spec->file_name, spec->flags);
-		if (!IS_ERR(stdio[fd]))
-			continue;
-
-		ret = PTR_ERR(stdio[fd]);
-		stdio[fd] = NULL;
-		pr_err("failed to open stdio session %u %s: %d\n",
-		       session_id, spec->path_name, ret);
-		gflux_cons_put_files(stdio);
-		return ret;
-	}
-
-	return gflux_cons_install_files(stdio, session_id);
-}
-
-static int gflux_cons_install_host_tty(u32 session_id)
-{
-	struct gflux_cons_tty_session *sess;
-	int ret;
-
-	if (!gflux_cons_tty_driver)
-		return -ENODEV;
-
-	mutex_lock(&gflux_cons_tty_lock);
-	sess = xa_load(&gflux_cons_tty_by_id, session_id);
-	mutex_unlock(&gflux_cons_tty_lock);
-
-	if (!sess) {
-		ret = gflux_cons_tty_session_create_dynamic(session_id, &sess);
-		if (ret < 0)
-			return ret;
-	}
-
-	return gflux_cons_install_tty_files(sess, session_id);
-}
-
-#endif /* CONFIG_GFLUX_RUNC */
 
 int gflux_cons_install_boot_stdio(void)
 {
@@ -1141,9 +834,7 @@ int gflux_cons_install_boot_stdio(void)
 	int ret;
 	int fd;
 
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	return gflux_guest_install_stdio();
-#endif
+	return gflux_install_stdio();
 	if (gflux_cons_tty_driver && gflux_cons_tty_host_fd_is_tty(0)) {
 		ret = gflux_cons_tty_session_prepare_boot();
 		if (ret < 0)
@@ -1176,13 +867,6 @@ int gflux_cons_install_session(u32 session_id)
 	if (session_id == GFLUX_EXEC_SESSION_NONE)
 		return 0;
 
-#ifdef CONFIG_GFLUX_RUNC
-	if (gflux_cons_is_dynamic_stdio(session_id))
-		return gflux_cons_install_host_stdio(session_id);
-
-	if (gflux_cons_is_dynamic_tty(session_id))
-		return gflux_cons_install_host_tty(session_id);
-#endif
 
 	return -EINVAL;
 }
@@ -1192,22 +876,7 @@ int gflux_cons_install_session(u32 session_id)
  */
 static void gflux_cons0_write(struct console *con, const char *str, unsigned len)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	gflux_ops_print(str, len);
-#else
-	static int needs_crlf = -1;
-	static bool last_was_cr;
-
-	if (needs_crlf < 0)
-		needs_crlf = gflux_cons_host_fd_needs_crlf(
-			gflux_cons_boot_fds[1]);
-
-	if (needs_crlf)
-		gflux_cons_write_host_crlf(gflux_cons_boot_fds[1], str, len,
-					  &last_was_cr);
-	else
-		gflux_cons_write_host(gflux_cons_boot_fds[1], str, len);
-#endif
 }
 
 static struct console gflux_cons0 = {

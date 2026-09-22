@@ -4,9 +4,7 @@
 #ifndef __ASSEMBLY__
 
 #include <asm/x86/cpufeatures.h>
-#ifdef CONFIG_GFLUX_EXECUTABLE
 #include <uapi/asm/gflux_boot.h>
-#endif
 
 /*
  *  CPU type and hardware bug flags. Kept separately for each CPU.
@@ -90,12 +88,10 @@ static inline unsigned long __get_wchan(struct task_struct *p)
 
 void flush_thread(void);
 
-struct gflux_guest_fault_transaction;
+struct gflux_fault_sync_ctx;
 
 struct thread_struct {
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	struct gflux_guest_fault_transaction *guest_fault;
-#endif
+	struct gflux_fault_sync_ctx *fault_sync;
 	unsigned long sp;
 	unsigned long fsbase;
 	struct pt_regs *regs;
@@ -159,7 +155,6 @@ extern void fill_cpuinfo(struct cpuinfo_x86 *c);
 /* write gs base */
 static __always_inline void wrgsbase(u64 val)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	long result = GFLUX_SERVICE_SET_GSBASE;
 
 	/* Route this GS update through R0 instead of a CPL3 WRGSBASE. */
@@ -167,9 +162,6 @@ static __always_inline void wrgsbase(u64 val)
 		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
 	if (result)
 		__builtin_trap();
-#else
-	asm volatile("wrgsbase %0" : : "r"(val));
-#endif
 }
 
 /* read physical cpu id through rdtscp */

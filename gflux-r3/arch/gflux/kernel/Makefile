@@ -17,10 +17,8 @@ obj-y = setup.o \
 	vdso.o \
 	vdso/
 
-obj-$(CONFIG_GFLUX_RUNC) += execd.o
-obj-$(CONFIG_GFLUX_EXECUTABLE) += guest.o guest_entry.o guest_exception.o
-obj-$(CONFIG_GFLUX_EXECUTABLE) += guest_runtime.o
-obj-$(CONFIG_GFLUX_GUEST_SELFTEST) += guest_fault_test.o guest_fault_probe.o
+obj-y += platform.o context.o runtime.o
+obj-$(CONFIG_GFLUX_SELFTEST) += fault_test.o fault_probe.o
 
 obj-$(CONFIG_MODULES) += module.o
 

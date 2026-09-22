@@ -59,7 +59,7 @@ gflux_enter_user:
 .type gflux_user_idle, @function
 gflux_user_idle:
     movq %rdi, %rbx
-    leaq gflux_notification_entry(%rip), %rdi
+    leaq gflux_probe_notification_entry(%rip), %rdi
     leaq gflux_user_fault_handler(%rip), %rsi
     movq CONTROL_HANDLER_STACK_OFFSET(%rbx), %rdx
     int $REGISTER_HANDLERS_VECTOR
@@ -123,9 +123,9 @@ gflux_user_idle:
 .size gflux_user_idle, . - gflux_user_idle
 
 /* Minimal bring-up dispatcher; the real arch/gflux port dispatches Linux IRQs. */
-.global gflux_notification_dispatch
-.type gflux_notification_dispatch, @function
-gflux_notification_dispatch:
+.global gflux_probe_notification_dispatch
+.type gflux_probe_notification_dispatch, @function
+gflux_probe_notification_dispatch:
     /* The bring-up idle context keeps its control-page pointer in RBX.
      * Count real CPL3 entries and let the BSP hold the first handler while it
      * posts more work. RDI remains the saved frame for the return trampoline.
@@ -140,8 +140,8 @@ gflux_notification_dispatch:
     pause
     jmp .Lwait_for_notification_release
 .Lnotification_released:
-    jmp gflux_return_from_notification
-.size gflux_notification_dispatch, . - gflux_notification_dispatch
+    jmp gflux_probe_return_from_notification
+.size gflux_probe_notification_dispatch, . - gflux_probe_notification_dispatch
 
 .global gflux_user_fault_handler
 .type gflux_user_fault_handler, @function

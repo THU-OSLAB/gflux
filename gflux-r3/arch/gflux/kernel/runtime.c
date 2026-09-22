@@ -2,7 +2,7 @@
 /* Immutable runtime backing belongs to Linux, not an inherited host VMA. */
 #include <linux/init.h>
 #include <linux/mm.h>
-#include <asm/guest_rewrite.h>
+#include <asm/rewrite.h>
 #include <asm/host_ops.h>
 #include <uapi/asm/gflux_ops.h>
 
@@ -14,7 +14,7 @@ static const struct vm_special_mapping header_mapping = {
 	.name = "[gflux-runtime]", .pages = header_pages,
 };
 
-static int __init guest_runtime_init(void)
+static int __init runtime_init(void)
 {
 	/* Flux's zpoline entry: tag the two-byte syscall's synthetic return
 	 * address and enter the existing r3 Linux syscall-ABI dispatcher.
@@ -52,9 +52,9 @@ static int __init guest_runtime_init(void)
 	header->syscall_sigreturn_nostack = gflux_syscall_sigreturn_nostack;
 	return 0;
 }
-arch_initcall(guest_runtime_init);
+arch_initcall(runtime_init);
 
-int gflux_guest_map_runtime(struct mm_struct *mm)
+int gflux_map_runtime(struct mm_struct *mm)
 {
 	struct vm_area_struct *vma;
 	unsigned long flags = VM_READ | VM_MAYREAD | VM_DONTDUMP;

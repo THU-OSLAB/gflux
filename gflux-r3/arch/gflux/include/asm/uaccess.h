@@ -4,7 +4,6 @@
 
 #include <asm/mpk_uaccess.h>
 
-#if defined(CONFIG_GFLUX_MPK) || defined(CONFIG_GFLUX_EXECUTABLE)
 /*
  * The begin helpers receive a maximum range, not necessarily the bytes that
  * will be touched. strnlen_user(), for example, passes the remainder of the
@@ -37,7 +36,6 @@ static inline unsigned long user_access_save(void)
 static inline void user_access_restore(unsigned long flags)
 {
 }
-#endif
 
 #ifdef CONFIG_X86_64
 #include <asm/x86/uaccess.h>

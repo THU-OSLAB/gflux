@@ -18,8 +18,7 @@ if [[ ! -f "$output_dir/.config" ]]; then
 fi
 "${kernel_make[@]}" -j"$jobs"
 
-# Validate the Linux architecture artifact in either library or guest-image
-# configuration. The separate image script extracts/validates the boot ELF.
+# Validate the R0-loaded Linux image and its notification instructions.
 test -s "$output_dir/gflux.o"
 send_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/x86/uintr.o")
 if grep -E '[[:space:]]senduipi([[:space:]]|$)' <<<"$send_instructions" >/dev/null; then
@@ -41,11 +40,9 @@ if ! grep -E '[[:space:]]gflux_handle_exception$' <<<"$gflux_symbols" >/dev/null
     echo "gflux-r3 is missing its direct exception entry" >&2
     exit 1
 fi
-if grep -q '^CONFIG_GFLUX_EXECUTABLE=y$' "$output_dir/.config"; then
-    entry_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/x86/entry.o")
-    if grep -E '[[:space:]]uiret([[:space:]]|$)' <<<"$entry_instructions" >/dev/null; then
-        echo "Guest Linux entry regressed to hardware UIRET" >&2
-        exit 1
-    fi
+entry_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/x86/entry.o")
+if grep -E '[[:space:]]uiret([[:space:]]|$)' <<<"$entry_instructions" >/dev/null; then
+    echo "R3 Linux entry regressed to hardware UIRET" >&2
+    exit 1
 fi
 echo "Built gflux-r3 Linux object: $output_dir/gflux.o"

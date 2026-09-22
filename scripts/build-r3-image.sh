@@ -6,7 +6,7 @@ output=${GFLUX_R3_IMAGE_OUTPUT:-"$repo_root/build/r3-image"}
 mkdir -p "$output"
 output=$(cd "$output" && pwd)
 
-# No host launcher owns /init in the executable configuration. Embed either
+# R3 boots on R0 with no host launcher. Embed either
 # the caller's initramfs source or a small real ELF for end-to-end bring-up.
 initramfs=${GFLUX_INITRAMFS_SOURCE:-"$output/guest-rootfs"}
 if [[ -z ${GFLUX_INITRAMFS_SOURCE:-} ]]; then
@@ -22,7 +22,7 @@ if [[ ! -f "$output/.config" ]]; then
     make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux linux66_compat_defconfig
 fi
 "$repo_root/gflux-r3/scripts/config" --file "$output/.config" \
-    -e GFLUX_EXECUTABLE -e BLK_DEV_INITRD --set-str INITRAMFS_SOURCE "$initramfs"
+    -e BLK_DEV_INITRD --set-str INITRAMFS_SOURCE "$initramfs"
 make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux olddefconfig
 GFLUX_R3_OUTPUT="$output" "$repo_root/scripts/build-r3.sh"
 objcopy --strip-debug "$output/vmlinux" "$output/gflux.elf"

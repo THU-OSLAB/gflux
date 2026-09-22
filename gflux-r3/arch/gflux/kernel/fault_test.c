@@ -7,6 +7,7 @@
 #include <linux/file.h>
 #include <linux/init.h>
 #include <linux/kthread.h>
+#include <linux/kernel_stat.h>
 #include <linux/mman.h>
 #include <linux/mm.h>
 #include <linux/pagemap.h>
@@ -15,11 +16,14 @@
 #include <linux/shmem_fs.h>
 #include <linux/uaccess.h>
 #include <linux/syscalls.h>
-#include <asm/guest_context.h>
-#include <asm/guest_mm.h>
-#include <asm/guest_rewrite.h>
+#include <asm/context.h>
+#include <asm/aspace.h>
+#include <asm/rewrite.h>
+#include <asm/irq.h>
+#include <asm/notify.h>
 #include <asm/syscalls.h>
 #include <asm/x86/fpu.h>
+#include <uapi/asm/gflux_ops.h>
 #include <uapi/asm/gflux_boot.h>
 
 #define TEST_FILE_ADDRESS ((1UL << 30) + (8UL << 20))
@@ -34,12 +38,50 @@
 #define TEST_FLAGS 0x441UL
 #define TEST_READ_MXCSR 0x5f80
 #define TEST_WRITE_MXCSR 0x3f80
+#define TEST_NOTIFY_ROUNDS 64
+
+static void notify_pending_test(void)
+{
+#ifdef CONFIG_SMP
+	struct gflux_notify_state *notify;
+	unsigned long flags;
+	u64 pending_mask = BIT_ULL(GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_RESCHED) |
+			   BIT_ULL(GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_CALLFUNC);
+	unsigned int cpu, before, round;
+
+	/* Stay on this logical CPU while enabling IRQs exercises the real R0
+	 * poll -> UINTR entry -> Linux IRQ -> return path. Empty call-function
+	 * and reschedule IPIs are safe; no synthetic C handler is involved.
+	 */
+	preempt_disable();
+	cpu = smp_processor_id();
+	notify = gflux_current_notify();
+	BUG_ON(irqs_disabled());
+	for (round = 0; round < TEST_NOTIFY_ROUNDS; round++) {
+		local_irq_save(flags);
+		before = kstat_irqs_cpu(GFLUX_IRQ_IPI, cpu);
+		BUG_ON(gflux_notify_send(cpu, GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_RESCHED));
+		BUG_ON(gflux_notify_send(cpu, GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_RESCHED));
+		BUG_ON(gflux_notify_send(cpu, GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_CALLFUNC));
+		BUG_ON(!irqs_disabled());
+		BUG_ON(kstat_irqs_cpu(GFLUX_IRQ_IPI, cpu) != before);
+		BUG_ON((gflux_notify_pending(notify) & pending_mask) != pending_mask);
+		local_irq_restore(flags);
+		BUG_ON(irqs_disabled());
+		BUG_ON(gflux_notify_pending(notify) & pending_mask);
+		BUG_ON(kstat_irqs_cpu(GFLUX_IRQ_IPI, cpu) != before + 2);
+	}
+	preempt_enable();
+	pr_info("gflux notification test passed: irqoff_pending=1 same_bit_coalesced=1 two_vectors=1 r0_uintr_entry=1 rounds=%u\n",
+		TEST_NOTIFY_ROUNDS);
+#endif
+}
 
 struct probe_result {
 	u64 value, fsbase, xmm, mxcsr, flags, bad_gprs;
 };
 static_assert(sizeof(struct probe_result) == 48);
-extern void gflux_guest_fault_probe(unsigned long address,
+extern void gflux_fault_probe(unsigned long address,
 				   struct probe_result *result, u64 tag, int write);
 
 struct fault_test {
@@ -107,7 +149,7 @@ static int copy_fault_resolver(void *argument)
 	return 0;
 }
 
-static void guest_copy_fault_drain_test(struct mm_struct *mm, struct file *file,
+static void copy_fault_drain_test(struct mm_struct *mm, struct file *file,
 				      struct folio *folio)
 {
 	struct copy_fault_test test = { .mm = mm, .folio = folio, .reader = current };
@@ -157,7 +199,7 @@ static void guest_copy_fault_drain_test(struct mm_struct *mm, struct file *file,
 	BUG_ON(vm_munmap(address, PAGE_SIZE));
 }
 
-static void guest_copy_retry_test(struct mm_struct *mm)
+static void copy_retry_test(struct mm_struct *mm)
 {
 	unsigned long address = TEST_COPY_ADDRESS;
 	unsigned long length = TEST_COPY_PAGES * PAGE_SIZE;
@@ -173,7 +215,7 @@ static void guest_copy_retry_test(struct mm_struct *mm)
 		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0) != address);
 	/* Both scalar store and load straddle a cold projection boundary. */
 	BUG_ON(put_user(value, cross));
-	BUG_ON(gflux_guest_mm_invalidate(mm, address, address + 2 * PAGE_SIZE));
+	BUG_ON(gflux_aspace_invalidate(mm, address, address + 2 * PAGE_SIZE));
 	BUG_ON(get_user(result, cross) || result != value);
 	BUG_ON(clear_user((void __user *)(address + 2 * PAGE_SIZE), PAGE_SIZE));
 	local_irq_save(irq_flags);
@@ -220,28 +262,28 @@ struct rewrite_test {
 	bool copy_blocked, gup_blocked, inflight_done;
 };
 
-static int guest_rewrite_inflight_copy(void *argument)
+static int rewrite_state_inflight_copy(void *argument)
 {
 	struct rewrite_test *test = argument;
 	struct gflux_uaccess_guard guard;
 	u64 value = TEST_MAIN_TAG;
 
 	kthread_use_mm(test->mm);
-	BUG_ON(!gflux_guest_uaccess_begin((void __user *)TEST_ANON_ADDRESS,
+	BUG_ON(!gflux_uaccess_begin((void __user *)TEST_ANON_ADDRESS,
 					 sizeof(value), &guard));
 	complete(&test->armed);
 	msleep(20);
 	/* Model a copy preempted after admission but before the actual store. */
 	BUG_ON(copy_user_generic((void *)TEST_ANON_ADDRESS, &value, sizeof(value)));
 	WRITE_ONCE(test->inflight_done, true);
-	gflux_guest_uaccess_end(&guard);
+	gflux_uaccess_end(&guard);
 	kthread_unuse_mm(test->mm);
 	mmput(test->mm);
 	complete(&test->done);
 	return 0;
 }
 
-static int guest_rewrite_competitor(void *argument)
+static int rewrite_state_competitor(void *argument)
 {
 	struct rewrite_test *test = argument;
 	u64 __user *address = (u64 __user *)TEST_ANON_ADDRESS;
@@ -255,7 +297,7 @@ static int guest_rewrite_competitor(void *argument)
 	{
 		u64 value = TEST_WORKER_TAG;
 
-		test->copy_blocked &= gflux_guest_rewrite_copy_to_user(address,
+		test->copy_blocked &= gflux_rewrite_copy_to_user(address,
 					&value, sizeof(value)) == sizeof(value);
 	}
 	test->gup_blocked = get_user_pages_unlocked(TEST_ANON_ADDRESS, 1, NULL,
@@ -266,7 +308,7 @@ static int guest_rewrite_competitor(void *argument)
 	return 0;
 }
 
-static void guest_rewrite_transaction_test(struct mm_struct *mm)
+static void rewrite_state_transaction_test(struct mm_struct *mm)
 {
 	struct rewrite_test test = { .mm = mm };
 	struct gflux_rewrite_pages hold;
@@ -283,7 +325,7 @@ static void guest_rewrite_transaction_test(struct mm_struct *mm)
 	init_completion(&test.armed);
 	init_completion(&test.done);
 	mmget(mm);
-	worker = kthread_create(guest_rewrite_inflight_copy, &test, "gflux-old-copy");
+	worker = kthread_create(rewrite_state_inflight_copy, &test, "gflux-old-copy");
 	BUG_ON(IS_ERR(worker));
 	get_task_struct(worker);
 	wake_up_process(worker);
@@ -294,14 +336,14 @@ static void guest_rewrite_transaction_test(struct mm_struct *mm)
 	kthread_stop(worker);
 	put_task_struct(worker);
 	BUG_ON(get_user_pages_unlocked(TEST_ANON_ADDRESS, 1, &external, FOLL_WRITE) != 1);
-	BUG_ON(gflux_guest_rewrite_pin(TEST_ANON_ADDRESS, PAGE_SIZE, &hold) != -EBUSY);
+	BUG_ON(gflux_rewrite_pin(TEST_ANON_ADDRESS, PAGE_SIZE, &hold) != -EBUSY);
 	put_page(external);
-	BUG_ON(gflux_guest_rewrite_pin(TEST_ANON_ADDRESS, PAGE_SIZE, &hold));
-	BUG_ON(gflux_guest_mm_rewrite_begin(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
+	BUG_ON(gflux_rewrite_pin(TEST_ANON_ADDRESS, PAGE_SIZE, &hold));
+	BUG_ON(gflux_aspace_rewrite_begin(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
 	BUG_ON(get_user_pages_unlocked(TEST_ANON_ADDRESS, 1, NULL, FOLL_WRITE) != 1);
 	reinit_completion(&test.done);
 	mmget(mm);
-	worker = kthread_create(guest_rewrite_competitor, &test, "gflux-rewrite-test");
+	worker = kthread_create(rewrite_state_competitor, &test, "gflux-rewrite-test");
 	BUG_ON(IS_ERR(worker));
 	get_task_struct(worker);
 	wake_up_process(worker);
@@ -311,12 +353,12 @@ static void guest_rewrite_transaction_test(struct mm_struct *mm)
 	BUG_ON(!test.copy_blocked || !test.gup_blocked);
 	/* A generic callback in the owner's task is not an internal rewrite copy. */
 	BUG_ON(get_user(value, (u64 __user *)TEST_ANON_ADDRESS) != -EFAULT);
-	BUG_ON(gflux_guest_rewrite_copy_from_user(&value,
+	BUG_ON(gflux_rewrite_copy_from_user(&value,
 				 (void __user *)TEST_ANON_ADDRESS, sizeof(value)));
 	BUG_ON(value != TEST_MAIN_TAG);
 	BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_EXEC));
-	BUG_ON(gflux_guest_mm_rewrite_end(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
-	gflux_guest_rewrite_unpin(&hold);
+	BUG_ON(gflux_aspace_rewrite_end(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
+	gflux_rewrite_unpin(&hold);
 	gflux_rewrite_range_publish(0, 0);
 	mutex_unlock(&mm->context.host_rewrite_mutex);
 	BUG_ON(get_user_pages_unlocked(TEST_ANON_ADDRESS, 1, NULL,
@@ -337,8 +379,8 @@ static void guest_rewrite_transaction_test(struct mm_struct *mm)
 		mutex_lock(&mm->context.host_rewrite_mutex);
 		gflux_rewrite_range_publish(TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE);
 		/* A leaked prior transaction would make BEGIN return EBUSY. */
-		BUG_ON(gflux_guest_mm_rewrite_begin(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
-		BUG_ON(gflux_guest_mm_rewrite_end(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
+		BUG_ON(gflux_aspace_rewrite_begin(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
+		BUG_ON(gflux_aspace_rewrite_end(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
 		gflux_rewrite_range_publish(0, 0);
 		mutex_unlock(&mm->context.host_rewrite_mutex);
 		BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_WRITE));
@@ -347,7 +389,7 @@ static void guest_rewrite_transaction_test(struct mm_struct *mm)
 #endif
 }
 
-static void guest_gs_service_test(void)
+static void gs_service_test(void)
 {
 	unsigned long original, after, flags;
 	long result = GFLUX_SERVICE_SET_GSBASE;
@@ -383,7 +425,7 @@ static int fault_unlock_worker(void *argument)
 	test->reader_blocked = !!READ_ONCE(test->reader->__state);
 	kthread_use_mm(test->mm);
 	/* A second fault must work while the first task sleeps in file fault. */
-	gflux_guest_fault_probe(TEST_ANON_ADDRESS, &test->worker_result,
+	gflux_fault_probe(TEST_ANON_ADDRESS, &test->worker_result,
 				TEST_WORKER_TAG, 1);
 	kthread_unuse_mm(test->mm);
 	/* Leave different SIMD/control state behind: restoring the first task
@@ -396,7 +438,7 @@ static int fault_unlock_worker(void *argument)
 	return 0;
 }
 
-static int guest_fault_reader(void *argument)
+static int fault_sync_reader(void *argument)
 {
 	struct reader_control *control = argument;
 	struct fault_test test = { .reader = current };
@@ -405,12 +447,13 @@ static int guest_fault_reader(void *argument)
 	struct file *file;
 	struct rlimit stack_limit = current->signal->rlim[RLIMIT_STACK];
 	loff_t position = 0;
-	u64 value = TEST_FILE_VALUE, faults = gflux_guest_fault_count();
+	u64 value = TEST_FILE_VALUE, faults = gflux_fault_count();
 	unsigned long address, irq_flags;
 	long result_code;
 
 	wait_for_completion(&control->start);
-	guest_gs_service_test();
+	gs_service_test();
+	notify_pending_test();
 	file = shmem_file_setup("gflux-fault-test", PAGE_SIZE, VM_NORESERVE);
 	BUG_ON(IS_ERR(file));
 	BUG_ON(kernel_write(file, &value, sizeof(value), &position) != sizeof(value));
@@ -427,8 +470,8 @@ static int guest_fault_reader(void *argument)
 			  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0);
 	BUG_ON(address != TEST_ANON_ADDRESS);
 	/* Like exec's allocator, test against an initialized, nonempty VMA tree. */
-	gflux_guest_layout_selftest(test.mm);
-	guest_rewrite_transaction_test(test.mm);
+	gflux_layout_selftest(test.mm);
+	rewrite_state_transaction_test(test.mm);
 
 	init_completion(&test.armed);
 	init_completion(&test.done);
@@ -439,20 +482,20 @@ static int guest_fault_reader(void *argument)
 	/* Worker cannot exit until we arm it, so pin its task before that point. */
 	get_task_struct(worker);
 	complete(&test.armed);
-	gflux_guest_fault_probe(TEST_FILE_ADDRESS, &result, TEST_MAIN_TAG, 0);
+	gflux_fault_probe(TEST_FILE_ADDRESS, &result, TEST_MAIN_TAG, 0);
 	wait_for_completion(&test.done);
 	kthread_stop(worker);
 	put_task_struct(worker);
 	BUG_ON(!test.reader_blocked);
 	BUG_ON(!probe_valid(&result, TEST_FILE_VALUE, TEST_MAIN_TAG, TEST_READ_MXCSR));
 	BUG_ON(!probe_valid(&test.worker_result, TEST_WORKER_TAG, TEST_WORKER_TAG, TEST_WRITE_MXCSR));
-	guest_copy_fault_drain_test(test.mm, file, test.folio);
-	guest_copy_retry_test(test.mm);
+	copy_fault_drain_test(test.mm, file, test.folio);
+	copy_retry_test(test.mm);
 
 	/* An already-present Linux PTE also needs repair after explicit revoke. */
-	BUG_ON(gflux_guest_mm_invalidate(test.mm, TEST_FILE_ADDRESS, TEST_FILE_ADDRESS + PAGE_SIZE));
+	BUG_ON(gflux_aspace_invalidate(test.mm, TEST_FILE_ADDRESS, TEST_FILE_ADDRESS + PAGE_SIZE));
 	memset(&result, 0, sizeof(result));
-	gflux_guest_fault_probe(TEST_FILE_ADDRESS, &result, TEST_MAIN_TAG, 0);
+	gflux_fault_probe(TEST_FILE_ADDRESS, &result, TEST_MAIN_TAG, 0);
 	BUG_ON(!probe_valid(&result, TEST_FILE_VALUE, TEST_MAIN_TAG, TEST_READ_MXCSR));
 
 	/* IRQ-off kernel uaccess must use the exception table, never sleep or
@@ -468,7 +511,7 @@ static int guest_fault_reader(void *argument)
 	mmput(test.mm);
 	folio_put(test.folio);
 	fput(file);
-	faults = gflux_guest_fault_count() - faults;
+	faults = gflux_fault_count() - faults;
 	BUG_ON(faults < 4);
 	pr_info("gflux direct fault test passed: file_wait=1 task_switch=1 regs_fs_simd=1 alias_repair=1 irqoff_fixup=1 faults=%llu\n",
 		faults);
@@ -476,7 +519,7 @@ static int guest_fault_reader(void *argument)
 	return 0;
 }
 
-static int __init guest_fault_selftest(void)
+static int __init fault_sync_selftest(void)
 {
 	struct reader_control control;
 	struct task_struct *reader;
@@ -486,7 +529,7 @@ static int __init guest_fault_selftest(void)
 	 */
 	init_completion(&control.start);
 	init_completion(&control.done);
-	reader = kthread_run(guest_fault_reader, &control, "gflux-fault-reader");
+	reader = kthread_run(fault_sync_reader, &control, "gflux-fault-reader");
 	BUG_ON(IS_ERR(reader));
 	get_task_struct(reader);
 	complete(&control.start);
@@ -495,4 +538,4 @@ static int __init guest_fault_selftest(void)
 	put_task_struct(reader);
 	return 0;
 }
-late_initcall(guest_fault_selftest);
+late_initcall(fault_sync_selftest);

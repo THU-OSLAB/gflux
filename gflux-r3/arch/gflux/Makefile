@@ -53,9 +53,6 @@ GFLUX_INSTALL_JOBS = $(strip $(if $(GFLUX_INSTALL_JOB_FLAG),\
 #
 KBUILD_CFLAGS += -mno-sse -mno-mmx -mno-sse2 -mno-3dnow -mno-avx
 
-ifneq ($(CONFIG_GFLUX_EXECUTABLE),y)
-LDFLAGS_vmlinux += -r
-endif
 GFLUX_ENTRY_POINTS := $(shell cat $(srctree)/arch/gflux/export.syms)
 
 core-y += arch/gflux/kernel/

@@ -16,23 +16,19 @@
 static inline void local_irq_enable_exit_to_user(unsigned long ti_work)
 {
 	(void)ti_work;
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	/* Direct r0 entries disabled software IRQs; their task-owned frames can
 	 * enable delivery during exit work, including a sleeping signal handler.
 	 * CALL-based syscall frames retain their original preserve-UIF protocol.
 	 */
 	if (current->thread.regs->flags & GFLUX_REGS_R0_ENTRY)
 		local_irq_enable();
-#endif
 }
 #define local_irq_enable_exit_to_user local_irq_enable_exit_to_user
 
 static inline void local_irq_disable_exit_to_user(void)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	if (current->thread.regs->flags & GFLUX_REGS_R0_ENTRY)
 		local_irq_disable();
-#endif
 }
 #define local_irq_disable_exit_to_user local_irq_disable_exit_to_user
 

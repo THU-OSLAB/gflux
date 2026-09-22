@@ -67,45 +67,29 @@ copy_user_generic(void *to, const void *from, unsigned long len)
 static __always_inline __must_check unsigned long
 raw_copy_from_user(void *dst, const void __user *src, unsigned long size)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	struct gflux_uaccess_guard guard;
 	unsigned long left;
 
-	if (!gflux_guest_uaccess_begin(src, size, &guard))
+	if (!gflux_uaccess_begin(src, size, &guard))
 		return size;
 	left = copy_user_generic(dst, (__force void *)src, size);
-	gflux_guest_uaccess_end(&guard);
-	return unlikely(left) ? gflux_guest_uaccess_retry(dst + size - left,
+	gflux_uaccess_end(&guard);
+	return unlikely(left) ? gflux_uaccess_retry(dst + size - left,
 		(__force void __user *)src + size - left, left, GFLUX_UACCESS_READ) : 0;
-#else
-#ifdef CONFIG_GFLUX_MPK
-	if (unlikely(!gflux_mpk_uaccess_ok(src, size)))
-		return size;
-#endif
-	return copy_user_generic(dst, (__force void *)src, size);
-#endif
 }
 
 static __always_inline __must_check unsigned long
 raw_copy_to_user(void __user *dst, const void *src, unsigned long size)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	struct gflux_uaccess_guard guard;
 	unsigned long left;
 
-	if (!gflux_guest_uaccess_begin(dst, size, &guard))
+	if (!gflux_uaccess_begin(dst, size, &guard))
 		return size;
 	left = copy_user_generic((__force void *)dst, src, size);
-	gflux_guest_uaccess_end(&guard);
-	return unlikely(left) ? gflux_guest_uaccess_retry((void *)src + size - left,
+	gflux_uaccess_end(&guard);
+	return unlikely(left) ? gflux_uaccess_retry((void *)src + size - left,
 		dst + size - left, left, GFLUX_UACCESS_WRITE) : 0;
-#else
-#ifdef CONFIG_GFLUX_MPK
-	if (unlikely(!gflux_mpk_uaccess_ok(dst, size)))
-		return size;
-#endif
-	return copy_user_generic((__force void *)dst, src, size);
-#endif
 }
 
 /*
@@ -127,23 +111,15 @@ gflux_clear_user_generic(void __user *addr, unsigned long size)
 static __always_inline __must_check unsigned long
 __clear_user(void __user *addr, unsigned long size)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	struct gflux_uaccess_guard guard;
 	unsigned long left;
 
-	if (!gflux_guest_uaccess_begin(addr, size, &guard))
+	if (!gflux_uaccess_begin(addr, size, &guard))
 		return size;
 	left = gflux_clear_user_generic(addr, size);
-	gflux_guest_uaccess_end(&guard);
-	return unlikely(left) ? gflux_guest_uaccess_retry(NULL,
+	gflux_uaccess_end(&guard);
+	return unlikely(left) ? gflux_uaccess_retry(NULL,
 		addr + size - left, left, GFLUX_UACCESS_CLEAR) : 0;
-#else
-#ifdef CONFIG_GFLUX_MPK
-	if (unlikely(!gflux_mpk_uaccess_ok(addr, size)))
-		return size;
-#endif
-	return gflux_clear_user_generic(addr, size);
-#endif
 }
 #define __clear_user __clear_user
 

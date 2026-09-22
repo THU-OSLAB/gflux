@@ -1,7 +1,7 @@
 .PHONY: all build build-r0 build-r3 build-r3-image build-env check check-r3-abi test run clean doctor
 
 R3_ABI_TEST := target/gflux-r3-notify-abi-test
-R3_ENTRY_OBJECT := target/gflux-r3-entry.o
+R0_NOTIFY_PROBE_OBJECT := target/gflux-r0-notification-probe.o
 R3_EXCEPTION_TEST := target/gflux-r3-exception-test
 
 all: build
@@ -28,10 +28,10 @@ check:
 	cargo test -p gflux-r0 --lib --target x86_64-unknown-linux-gnu
 	$(MAKE) check-r3-abi
 
-check-r3-abi: $(R3_ABI_TEST) $(R3_ENTRY_OBJECT) $(R3_EXCEPTION_TEST)
+check-r3-abi: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST)
 	./$(R3_ABI_TEST)
 	./$(R3_EXCEPTION_TEST)
-	test -s $(R3_ENTRY_OBJECT)
+	test -s $(R0_NOTIFY_PROBE_OBJECT)
 
 $(R3_EXCEPTION_TEST): gflux-r3/tests/exception_policy.c gflux-r3/arch/gflux/include/asm/exception.h \
 		gflux-r3/arch/gflux/include/uapi/asm/gflux_exception.h
@@ -39,6 +39,7 @@ $(R3_EXCEPTION_TEST): gflux-r3/tests/exception_policy.c gflux-r3/arch/gflux/incl
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Igflux-r3/arch/gflux/include $< -o $@
 
 $(R3_ABI_TEST): gflux-r3/tests/notify_abi.c \
+		gflux-r3/tests/notify_frame.h \
 		gflux-r3/arch/gflux/include/asm/notify.h \
 		gflux-r3/arch/gflux/include/uapi/asm/gflux_boot.h \
 		gflux-r3/arch/gflux/include/uapi/asm/gflux_context.h \
@@ -47,7 +48,7 @@ $(R3_ABI_TEST): gflux-r3/tests/notify_abi.c \
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -pthread \
 		-Igflux-r3/arch/gflux/include $< -o $@
 
-$(R3_ENTRY_OBJECT): gflux-r3/arch/gflux/kernel/x86/gflux_entry.S
+$(R0_NOTIFY_PROBE_OBJECT): gflux-r0/tests/notification_entry.S
 	mkdir -p target
 	$(CC) -c $< -o $@
 

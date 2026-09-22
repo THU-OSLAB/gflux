@@ -52,31 +52,6 @@
 	movq %r11, %rdx
 .endm
 
-/*
- * Kmod reserves a 32-byte kernel-return area below the SysV red zone,
- * followed by a separate 32-byte entry area. The hardware frame starts below
- * both areas. Preserve the WRPKRU operands at positive frame offsets,
- * instead of pushing
- * below it.  This neither overwrites the hardware frame nor assumes that the
- * page below it is mapped.
- */
-.macro GFLUX_MPK_ENTER_UINTR_SCRATCH
-	movq %rsi, 0x20(%rsp)
-	movq %rax, 0x28(%rsp)
-	movq %rcx, 0x30(%rsp)
-	movq %rdx, 0x38(%rsp)
-	xorl %ecx, %ecx
-	.byte 0x0f, 0x01, 0xee /* rdpkru */
-	movl %eax, %esi
-	xorl %eax, %eax
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	testl %eax, %eax
-	jne .Lgflux_mpk_bad_pkru
-	movq 0x38(%rsp), %rdx
-	movq 0x30(%rsp), %rcx
-	movq 0x28(%rsp), %rax
-.endm
 
 .macro GFLUX_MPK_EXIT_USER
 	/* Preserve the value at (%rsp); scratch space is below it. */
@@ -128,58 +103,6 @@
 	movq %r11, %rax
 .endm
 
-/*
- * Return from a hardware UINTR without touching an application-controlled
- * stack. Entries are admitted only with prior UIF=1; UIRET re-enables it.
- * The saved frame retains the interrupted RIP, RFLAGS and RSP.
- * Shared pkey 2 is writable with the kernel PKRU and read-only with the
- * application PKRU.  Populate this CPU's slot while the kernel PKRU is
- * active, restore every register except the three WRPKRU operands, then
- * switch RSP to the slot before lowering PKRU.  One final UIRET restores the
- * user RIP, RFLAGS and RSP; no intermediate return or UIF transition exists.
- *
- * Slot layout: saved rdx, saved rcx, saved rax, final rip, final flags,
- * final rsp.
- */
-.macro GFLUX_MPK_UIRET_TO_USER regs tmp val
-
-	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \tmp
-	shlq $6, \tmp
-	addq $GFLUX_MPK_RETURN_ADDR, \tmp
-
-	movq REG_rdx(\regs), \val
-	movq \val, 0x00(\tmp)
-	movq REG_rcx(\regs), \val
-	movq \val, 0x08(\tmp)
-	movq REG_rax(\regs), \val
-	movq \val, 0x10(\tmp)
-	movq REG_rip(\regs), \val
-	movq \val, 0x18(\tmp)
-	movq REG_flags(\regs), \val
-	movq \val, 0x20(\tmp)
-	movq REG_rsp(\regs), \val
-	movq \val, 0x28(\tmp)
-
-	movq \regs, %rsp
-	POP_ALL
-
-	/* Recompute the slot after restoring the user's general registers. */
-	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), %rax
-	shlq $6, %rax
-	addq $GFLUX_MPK_RETURN_ADDR, %rax
-	movq %rax, %rsp
-
-	movl $GFLUX_MPK_APP_PKRU, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $GFLUX_MPK_APP_PKRU, %eax
-	jne .Lgflux_mpk_bad_pkru
-	popq %rdx
-	popq %rcx
-	popq %rax
-	uiret
-.endm
 
 .pushsection .text, "ax"
 .Lgflux_mpk_bad_pkru:
@@ -187,102 +110,6 @@
 .popsection
 #endif
 
-/*
- * Return from a CALL-based syscall without involving UIF or writing the
- * application stack. Each CPU has an application-read-only flags word at
- * the start of a page. The preceding page is writable to the application
- * domain so hardware UINTR delivery from this temporary RSP has valid stack
- * space. Neither a concurrent mprotect of the signal stack nor an exhausted
- * application stack can prevent POPFQ and the final MOV/JMP return.
- *
- * Both the register slot and flags word remain read-only with application
- * PKRU. Return-path UINTRs use the existing kernel continuation and cannot
- * schedule another task through the live per-CPU return data.
- *
- * Slot layout: saved rdx, saved rcx, saved rax, final flags, final rsp,
- * final rip.
- */
-.macro GFLUX_RET_TO_USER_SLOT regs slot
-	movq \regs, %rsp
-	POP_ALL
-	movq $GFLUX_SYSCALL_FLAGS_ADDR + (\slot * GFLUX_SYSCALL_FLAGS_STACK_SIZE), %rsp
-#ifdef CONFIG_GFLUX_MPK
-	movl $GFLUX_MPK_APP_PKRU, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $GFLUX_MPK_APP_PKRU, %eax
-	jne .Lgflux_mpk_bad_pkru
-#endif
-	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_MPK_RETURN_SLOT_SIZE) + 0x00, %rdx
-	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_MPK_RETURN_SLOT_SIZE) + 0x08, %rcx
-	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_MPK_RETURN_SLOT_SIZE) + 0x10, %rax
-	popfq
-	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_MPK_RETURN_SLOT_SIZE) + 0x20, %rsp
-	jmp *GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_MPK_RETURN_SLOT_SIZE) + 0x28
-.endm
-
-#define GFLUX_RET_TO_USER_CODE_SLOT_SIZE 128
-#define GFLUX_RET_TO_USER_CODE_SLOT_SHIFT 7
-
-.macro GFLUX_RET_TO_USER regs tmp val
-
-	/*
-	 * The fixed runtime area is populated at startup. Prepare both pages
-	 * before publishing register slots; if resolving a mapping fault moves
-	 * the task, prepare the destination CPU's pages before continuing.
-	 */
-.Lgflux_prepare_return_flags\@:
-	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \tmp
-	shlq $GFLUX_SYSCALL_FLAGS_STACK_SHIFT, \tmp
-	addq $GFLUX_SYSCALL_FLAGS_ADDR, \tmp
-	movq REG_flags(\regs), \val
-	movq \val, -(GFLUX_UINTR_STACK_ADJUST + GFLUX_UINTR_FRAME_BYTES)(\tmp)
-	movq \val, 0x00(\tmp)
-	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \val
-	shlq $GFLUX_SYSCALL_FLAGS_STACK_SHIFT, \val
-	addq $GFLUX_SYSCALL_FLAGS_ADDR, \val
-	cmpq \val, \tmp
-	jne .Lgflux_prepare_return_flags\@
-
-	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \tmp
-	shlq $6, \tmp
-	addq $GFLUX_SYSCALL_RETURN_ADDR, \tmp
-
-	movq REG_rdx(\regs), \val
-	movq \val, 0x00(\tmp)
-	movq REG_rcx(\regs), \val
-	movq \val, 0x08(\tmp)
-	movq REG_rax(\regs), \val
-	movq \val, 0x10(\tmp)
-	movq REG_flags(\regs), \val
-	movq \val, 0x18(\tmp)
-	movq REG_rsp(\regs), \val
-	movq \val, 0x20(\tmp)
-	movq REG_rip(\regs), \val
-	movq \val, 0x28(\tmp)
-
-	movl %gs:tls_pcpu+PCPU_cpu_number(%rip), %eax
-	cmpl $CONFIG_GFLUX_MAX_CPUS, %eax
-	jae .Lgflux_ret_bad_cpu\@
-	shlq $GFLUX_RET_TO_USER_CODE_SLOT_SHIFT, %rax
-	leaq .Lgflux_ret_slots\@(%rip), \val
-	addq \val, %rax
-	jmp *%rax
-
-.Lgflux_ret_bad_cpu\@:
-	ud2
-
-	.balign GFLUX_RET_TO_USER_CODE_SLOT_SIZE, 0xcc
-.Lgflux_ret_slots\@:
-	.set .Lgflux_ret_slot_index\@, 0
-	.rept CONFIG_GFLUX_MAX_CPUS
-		.set .Lgflux_ret_slot_start\@, .
-		GFLUX_RET_TO_USER_SLOT \regs .Lgflux_ret_slot_index\@
-		.org .Lgflux_ret_slot_start\@ + GFLUX_RET_TO_USER_CODE_SLOT_SIZE, 0xcc
-		.set .Lgflux_ret_slot_index\@, .Lgflux_ret_slot_index\@ + 1
-	.endr
-.endm
 
 /* Save callee-saved registers */
 .macro PUSH_CALLEE
@@ -342,6 +169,7 @@
 	popq %rax
 .endm
 
+
 /* No return, just halt the CPU. */
 .macro NORET
 	hlt
@@ -387,11 +215,7 @@ SYM_CODE_END(ret_from_fork_asm)
  */
 .pushsection .text, "ax"
 SYM_CODE_START(syscall_ret_to_user)
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	jmp gflux_guest_syscall_return
-#else
-	GFLUX_RET_TO_USER %rdi %rax %rcx
-#endif
+	jmp gflux_syscall_return
 	.globl __gflux_syscall_ret_to_user_end
 __gflux_syscall_ret_to_user_end:
 SYM_CODE_END(syscall_ret_to_user)
@@ -439,16 +263,10 @@ SYM_CODE_END(syscall_ret_to_env)
 	movq %r10, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_r10(%rip)
 	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_r11(%rip)
 #ifdef CONFIG_GFLUX_MPK
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	/* r0 has opened kernel PKRU; retain the original domain from its tail. */
 	movq %rsi, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_rsi(%rip)
-	movq GFLUX_GUEST_NOTIFY_PKRU_OFFSET(%rsp), %r11
+	movq GFLUX_NOTIFY_PKRU_OFFSET(%rsp), %r11
 	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_pkru(%rip)
-#else
-	movq 0x20(%rsp), %r11
-	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_rsi(%rip)
-	movq %rsi, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_pkru(%rip)
-#endif
 	movq %rsp, %r11
 	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_hw_rsp(%rip)
 #else
@@ -704,32 +522,17 @@ SYM_FUNC_END(gflux_syscall_rewrite_fast)
  */
 .pushsection .text, "ax"
 SYM_FUNC_START(host_syscall)
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	/* r0 reports unsupported host operations explicitly; never execute the
-	 * host ABI's SYSCALL instruction inside the guest library kernel.
+	/* R0 reports unmigrated host operations explicitly; never execute the
+	 * host ABI's SYSCALL instruction inside the R3 kernel.
 	 */
 	movq $GFLUX_SERVICE_UNSUPPORTED_HOST, %rax
 	int $GFLUX_SERVICE_VECTOR
 	ret
-#else
-	movq %rdi, %rax
-	movq %rsi, %rdi
-	movq %rdx, %rsi
-	movq %rcx, %rdx
-	movq %r8,  %r10
-	movq %r9,  %r8
-	movq 0x8(%rsp), %r9
-	syscall
-	ret
-#endif
 SYM_FUNC_END(host_syscall)
 .popsection
 
 .pushsection .text, "ax"
 SYM_CODE_START(gflux_uintr_handler)
-#if defined(CONFIG_GFLUX_MPK) && !defined(CONFIG_GFLUX_EXECUTABLE)
-	GFLUX_MPK_ENTER_UINTR_SCRATCH
-#endif
 
 	/*
 	 * The hardware return frame can end exactly at the bottom of a mapped
@@ -754,12 +557,10 @@ SYM_CODE_START(gflux_uintr_handler)
 
 .Luintr_select_stack:
 	movq %gs:UENTRY_hw_rsp(%r10), %rax
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	/* A temporary r0 landing stack is not the interrupted task stack.
 	 * A nested entry after detach must grow below the saved task RSP.
 	 */
 	movq 0x18(%rax), %rax
-#endif
 	subq $(THREAD_SIZE / 2), %r11
 	cmpq %r11, %rax
 	jb .Luintr_use_stack_top
@@ -773,9 +574,7 @@ SYM_CODE_START(gflux_uintr_handler)
 	jmp .Luintr_have_stack
 
 .Luintr_build_regs:
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	subq $GFLUX_CONTEXT_RED_ZONE, %rax
-#endif
 	movq %rax, %rsp
 	jmp .Luintr_have_stack
 
@@ -841,63 +640,45 @@ SYM_CODE_END(gflux_uintr_handler)
  */
 .pushsection .text, "ax"
 SYM_CODE_START(__ret_from_uintr)
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	jmp gflux_guest_notify_return
-#else
-#ifdef CONFIG_GFLUX_MPK
-	testl %esi, %esi
-	jz .Luintr_ret_kernel
-	cmpl $GFLUX_MPK_APP_PKRU, %esi
-	jne .Lgflux_mpk_bad_pkru
-	/*
-	 * The shared-pkey slot lets us restore the WRPKRU operands after lowering
-	 * PKRU and return with one UIRET, without writing the interrupted stack.
-	 */
-	GFLUX_MPK_UIRET_TO_USER %rdi %rax %rcx
-.Luintr_ret_kernel:
-#endif
-	movq %rdi, %rsp
-	POP_ALL
-	add $0x10, %rsp /* skip orig_ax and uirrv */
-	uiret
-#endif
+	jmp gflux_notify_return
 SYM_CODE_END(__ret_from_uintr)
 .popsection
 
 /*
- * Complete the hardware UINTR before generic user-exit work can schedule.
- * The one UIRET enables UIF into a continuation which still has kernel
- * PKRU and a protected stack.  Generic exit work may
- * then schedule safely, and syscall_ret_to_user restores the interrupted
- * context without reading or changing UIF.  A pending nested UINTR at the
- * continuation boundary therefore also sees kernel PKRU and a writable
- * protected entry stack.
+ * R0 has released the receiver claim and R3 has captured the interrupted
+ * state. Generic user-exit work can schedule with task-owned registers;
+ * the software IRQ protocol governs nested delivery.
  *
  * rdi: protected user-exit context with the register and fault snapshots
  */
 .pushsection .text, "ax"
 SYM_CODE_START(__ret_from_uintr_user_exit)
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	jmp gflux_guest_uintr_user_exit
-#else
-	/* Keep the continuation stack below its live context and SysV aligned. */
-	movq %rdi, %rax
-	andq $-16, %rax
-	subq $0x8, %rax
-	movq $0, (%rax)
-
-	/*
-	 * Build a private UIRET frame without overwriting the saved context.
-	 * Enter C with DF/TF clear. Bit 1 also enables UIF on flexible-UIRET
-	 * CPUs; older CPUs enable UIF unconditionally. The original application
-	 * flags remain in pt_regs for the final application return.
-	 */
-	subq $0x18, %rsp
-	leaq uintr_user_exit(%rip), %rcx
-	movq %rcx, 0x00(%rsp)
-	movq $X86_EFLAGS_FIXED, 0x08(%rsp)
-	movq %rax, 0x10(%rsp)
-	uiret
-#endif
+	jmp gflux_uintr_user_exit
 SYM_CODE_END(__ret_from_uintr_user_exit)
+.popsection
+
+/* R0 enters the user-space Linux runtime through this sole boot entry. */
+.pushsection .text, "ax"
+SYM_CODE_START(gflux_entry)
+	cld
+	movq %rdi, %rbx /* Boot-info pointer survives the GS service arguments. */
+#ifdef CONFIG_SMP
+	movq $__per_cpu_load, %rax
+	movq %rax, __per_cpu_offset(%rip)
+#else
+	xorl %eax, %eax
+#endif
+	movq %rax, %rdi
+	movl $GFLUX_SERVICE_SET_GSBASE, %eax
+	int $GFLUX_SERVICE_VECTOR
+	testq %rax, %rax
+	jne .Lgflux_boot_gs_rejected
+	movq %rbx, %rdi
+	leaq init_stack + THREAD_SIZE - PAGE_SIZE(%rip), %rsp
+	xorq %rbp, %rbp
+	call gflux_start
+.Lgflux_boot_gs_rejected:
+	ud2
+SYM_CODE_END(gflux_entry)
+
 .popsection

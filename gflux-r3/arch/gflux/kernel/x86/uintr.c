@@ -25,9 +25,7 @@
 #include <uapi/asm/mpk.h>
 #include <asm/x86/uintr.h>
 #include <asm/notify.h>
-#ifdef CONFIG_GFLUX_EXECUTABLE
-#include <asm/guest_context.h>
-#endif
+#include <asm/context.h>
 
 extern int uintr_timer_irq;
 
@@ -204,23 +202,24 @@ static void gflux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 	}
 	regs->uirrv = saved_uirrv;
 }
-
 /*
  * Finish generic exit work, including a pending schedule, with task-owned
- * state. Library mode enters after UIRET restores UIF. Guest mode has already
- * released r0's receiver claim and marks the frame for software-IRQ exit work;
- * its final return commits the context through the checked r0 resume gate.
+ * state. R0 has released its receiver claim; mark the captured frame for
+ * software-IRQ exit work. The current return implementation still commits
+ * the context through the checked R0 resume gate.
  */
 struct gflux_irq_user_exit {
 	struct pt_regs *regs;
 	struct pt_regs *old_regs;
 };
 
-asmlinkage __noreturn void uintr_user_exit(struct gflux_irq_user_exit *context)
+asmlinkage __noreturn void gflux_uintr_user_exit(struct gflux_irq_user_exit *context)
 {
 	struct gflux_irq_user_exit saved = *context;
 	struct pt_regs *regs = saved.regs;
 
+	/* The task owns its registers before generic exit work can schedule. */
+	regs->flags |= GFLUX_REGS_R0_ENTRY;
 	regs->uirrv = 0;
 	irqentry_exit_to_user_mode(regs);
 	current->thread.regs = saved.old_regs;
@@ -228,18 +227,9 @@ asmlinkage __noreturn void uintr_user_exit(struct gflux_irq_user_exit *context)
 	unreachable();
 }
 
-#ifdef CONFIG_GFLUX_EXECUTABLE
-asmlinkage __noreturn void gflux_guest_uintr_user_exit(struct gflux_irq_user_exit *context)
-{
-	/* The task owns its registers before generic exit work can schedule. */
-	context->regs->flags |= GFLUX_REGS_R0_ENTRY;
-	uintr_user_exit(context);
-}
-#endif
-
 /*
  * User FPU and FSBASE state belongs to the task. Any sleepable signal or
- * reschedule work runs through uintr_user_exit after releasing the receiver.
+ * reschedule work runs through gflux_uintr_user_exit after releasing the receiver.
  */
 static __noreturn void uintr_handle_user(struct pt_regs *regs,
 				       unsigned long interrupted_fsbase)
@@ -259,7 +249,7 @@ static __noreturn void uintr_handle_user(struct pt_regs *regs,
 	gflux_tsc_enter_kernel_mode();
 
 	irqentry_enter(regs);
-	gflux_uintr_dispatch_vector(regs, regs->uirrv & ~GFLUX_UINTR_SYNTHETIC_FLAG);
+	gflux_uintr_dispatch_vector(regs, regs->uirrv);
 
 	if (read_thread_flags() & EXIT_TO_USER_MODE_WORK) {
 		struct gflux_irq_user_exit context = {
@@ -282,10 +272,9 @@ static __noreturn void uintr_handle_user(struct pt_regs *regs,
 
 /*
  * Kernel/runtime state belongs to this interruption frame. Keep one preempt
- * reference across IRQ exit, retaining the library-mode no-switch-before-UIRET
- * contract. Guest mode has no live r0 slot, but uses the same kernel-boundary
- * reschedule policy. FSBASE, SIMD and a partial user-return transition resume
- * exactly through the mode's return mechanism.
+ * reference across IRQ exit so FSBASE, SIMD and a partial user-return
+ * transition are restored before any kernel-boundary rescheduling. No R0
+ * return slot remains live while this handler runs.
  */
 static __noreturn void uintr_handle_kernel(struct pt_regs *regs,
 					 struct xregs_state *interrupted_xstate,
@@ -308,7 +297,7 @@ static __noreturn void uintr_handle_kernel(struct pt_regs *regs,
 	current->thread.regs = regs;
 	preempt_disable();
 	irq_state = irqentry_enter(regs);
-	gflux_uintr_dispatch_vector(regs, regs->uirrv & ~GFLUX_UINTR_SYNTHETIC_FLAG);
+	gflux_uintr_dispatch_vector(regs, regs->uirrv);
 	irqentry_exit(regs, irq_state);
 	preempt_enable_no_resched();
 	current->thread.regs = old_regs;
@@ -326,9 +315,9 @@ static __noreturn void uintr_handle_kernel(struct pt_regs *regs,
 }
 
 /*
- * Assembly captures GPRs, FSBASE and PKRU with UIF clear. Classify the context
+ * Assembly captures GPRs, FSBASE and PKRU with software IRQs disabled. Classify the context
  * using only integer state; each path saves SIMD to its owner before calling
- * any IRQ or host code.
+ * any IRQ code.
  */
 asmlinkage __noreturn void uintr_handler(
 	struct pt_regs *regs

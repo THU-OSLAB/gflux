@@ -13,10 +13,8 @@
 #include <asm/smp.h>
 #include <asm/tlbflush.h>
 #include <asm/xol.h>
-#ifdef CONFIG_GFLUX_EXECUTABLE
-#include <asm/guest.h>
-#include <asm/guest_mm.h>
-#endif
+#include <asm/platform.h>
+#include <asm/aspace.h>
 
 pgd_t swapper_pg_dir[PTRS_PER_PGD];
 
@@ -72,22 +70,6 @@ bool gflux_user_alias_addr_valid(unsigned long addr)
 	       (addr < VMALLOC_START || addr >= VMALLOC_END);
 }
 
-#ifndef CONFIG_GFLUX_EXECUTABLE
-static bool gflux_user_alias_get_shared(struct mm_struct *mm,
-				       unsigned long addr, bool *shared)
-{
-	struct vm_area_struct *vma;
-
-	if (!mm || addr >= TASK_SIZE)
-		return false;
-	vma = find_vma(mm, addr);
-	if (!vma || addr < vma->vm_start)
-		return false;
-
-	*shared = vma->vm_flags & VM_SHARED;
-	return true;
-}
-#endif
 
 struct gflux_user_alias_state {
 	unsigned long addr;
@@ -99,20 +81,7 @@ struct gflux_user_alias_state {
 static int gflux_unalias_user_range(struct mm_struct *mm,
 				   unsigned long addr, unsigned int nr)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	return gflux_guest_mm_invalidate(mm, addr, addr + (unsigned long)nr * PAGE_SIZE);
-#else
-	int proc_key;
-
-	if (!nr)
-		return 0;
-
-	proc_key = mm ? READ_ONCE(mm->context.proc_key) : 0;
-	if (mm)
-		return gflux_host_dev_unalias_pages(proc_key, addr, nr);
-
-	return -EINVAL;
-#endif
+	return gflux_aspace_invalidate(mm, addr, addr + (unsigned long)nr * PAGE_SIZE);
 }
 
 static bool gflux_read_user_alias_state(struct mm_struct *mm,
@@ -151,44 +120,6 @@ static bool gflux_read_user_alias_state(struct mm_struct *mm,
  * The gFlux PTE is the authority. After installing a host alias, re-read the
  * PTE and correct the alias if another CPU changed the PFN or permission.
  */
-#ifndef CONFIG_GFLUX_EXECUTABLE
-static int gflux_revalidate_user_alias(struct mm_struct *mm,
-				      unsigned long expected_addr,
-				      unsigned long expected_src,
-				      unsigned int expected_nr,
-				      int expected_prot, bool shared,
-				      bool nowait)
-{
-	struct gflux_user_alias_state state;
-	unsigned int attempt;
-	int ret;
-
-	for (attempt = 0; attempt < 8; attempt++) {
-		smp_rmb();
-		if (!gflux_read_user_alias_state(mm, expected_addr, &state))
-			return gflux_unalias_user_range(mm, expected_addr,
-						       expected_nr);
-
-		if (state.addr == expected_addr &&
-		    state.src == expected_src &&
-		    state.nr == expected_nr &&
-		    state.prot == expected_prot)
-			return 0;
-
-		ret = gflux_host_dev_alias_pages(state.addr, state.src, state.nr,
-						state.prot, shared, nowait);
-		if (ret)
-			return ret;
-
-		expected_addr = state.addr;
-		expected_src = state.src;
-		expected_nr = state.nr;
-		expected_prot = state.prot;
-	}
-
-	return gflux_unalias_user_range(mm, expected_addr, expected_nr);
-}
-#endif
 
 static int gflux_install_user_alias_stable(struct mm_struct *mm,
 					  unsigned long addr,
@@ -197,42 +128,10 @@ static int gflux_install_user_alias_stable(struct mm_struct *mm,
 					  int prot, bool huge, bool nowait,
 					  bool repeat_source)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	/* Source and permissions come from the registered Linux PGD, not these
 	 * legacy host-alias arguments. This also works for an inactive fork mm.
 	 */
-	return gflux_guest_mm_sync(mm, addr, nr);
-#else
-	bool shared;
-	unsigned int i;
-	int ret;
-
-	if (!gflux_user_alias_get_shared(mm, addr, &shared))
-		return -EAGAIN;
-
-	if (repeat_source)
-		ret = gflux_host_dev_alias_repeated_pages(addr, src, nr, prot, shared);
-	else
-		ret = gflux_host_dev_alias_pages(addr, src, nr, prot, shared, nowait);
-	if (ret)
-		return ret;
-
-	if (huge)
-		return gflux_revalidate_user_alias(mm, addr, src, nr, prot,
-						  shared, nowait);
-
-	for (i = 0; i < nr; i++) {
-		ret = gflux_revalidate_user_alias(mm,
-						 addr + (unsigned long)i * PAGE_SIZE,
-						 src + (repeat_source ? 0 :
-							(unsigned long)i * PAGE_SIZE),
-						 1, prot, shared, nowait);
-		if (ret)
-			return ret;
-	}
-
-	return 0;
-#endif
+	return gflux_aspace_sync(mm, addr, nr);
 }
 
 static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
@@ -263,9 +162,7 @@ static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 			return -EINVAL;
 		if (!src)
 			return -EFAULT;
-#ifdef CONFIG_GFLUX_EXECUTABLE
-		return gflux_guest_map_pages(va, src, nr, prot);
-#endif
+		return gflux_r0_map_kernel_pages(va, src, nr, prot);
 		/*
 		 * The kmod owns reservation plus installation under its alias
 		 * lock. Do not precede it with an independent per-page mmap.
@@ -280,16 +177,14 @@ static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 		return gflux_host_dev_alias_pages(va, src, nr, prot, false, nowait);
 	}
 
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	if (mm && mm != &init_mm && gflux_user_alias_addr_valid(va)) {
 		if (pte_huge(pte)) {
 			va &= PMD_MASK;
 			nr = PMD_SIZE / PAGE_SIZE;
 		}
-		return gflux_guest_mm_sync(mm, va, nr);
+		return gflux_aspace_sync(mm, va, nr);
 	}
 	return 0;
-#endif
 	/*
 	 * skas gFlux USER memory: alias the user VA to the SAME host page that
 	 * backs the gFlux buddy page (via its direct-map alias), so there is ONE
@@ -569,11 +464,7 @@ int gflux_ensure_kernel_vmalloc_alias(unsigned long addr, bool write)
 
 static int gflux_unmap_kernel_pages(unsigned long address, unsigned long pages)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	return gflux_guest_unmap_pages(address, pages);
-#else
-	return gflux_host_dev_unalias_kernel_pages(address, pages);
-#endif
+	return gflux_r0_unmap_kernel_pages(address, pages);
 }
 
 void munmap_page_for_pte(unsigned long addr, pte_t *ptep)
@@ -632,35 +523,8 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 
 void flush_tlb_mm(struct mm_struct *mm)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	BUG_ON(gflux_guest_mm_invalidate(mm, 0, TASK_SIZE));
+	BUG_ON(gflux_aspace_invalidate(mm, 0, TASK_SIZE));
 	return;
-#else
-	struct vm_area_struct *vma;
-	VMA_ITERATOR(vmi, mm, 0);
-
-	if (!mm)
-		return;
-	/*
-	 * arch_exit_mmap() revokes each VMA before page release. An exiting mm
-	 * must not be walked again; live inactive mms still need revocation.
-	 */
-	if (!atomic_read(&mm->mm_users))
-		return;
-#ifdef CONFIG_GFLUX_HOST_FAULT_REPAIR
-	/* A full flush must fence host walkers even after the last VMA vanished. */
-	if (mm->context.proc_key > 0) {
-		int ret = gflux_host_dev_flush_user_mm(mm->context.proc_key);
-
-		if (!ret)
-			return;
-		/* Old modules cannot bind roots and retain the legacy flush path. */
-		BUG_ON(ret != -ENOTTY && ret != -EINVAL);
-	}
-#endif
-	for_each_vma(vmi, vma)
-		gflux_flush_tlb_gather(mm, vma->vm_start, vma->vm_end);
-#endif
 }
 
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
@@ -684,25 +548,6 @@ void __flush_tlb_one(unsigned long addr)
 void gflux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,
 			   unsigned long end)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	BUG_ON(gflux_guest_mm_invalidate(mm, start, min_t(unsigned long, end, TASK_SIZE)));
+	BUG_ON(gflux_aspace_invalidate(mm, start, min_t(unsigned long, end, TASK_SIZE)));
 	return;
-#else
-	if (!mm || mm->context.proc_key <= 0 || start >= end)
-		return;
-	end = min_t(unsigned long, end, TASK_SIZE);
-	while (start < end) {
-		unsigned long pages = min_t(unsigned long,
-					    (end - start) >> PAGE_SHIFT, 1UL << 20);
-		int ret;
-
-		if (!pages)
-			break;
-		ret = gflux_host_dev_unalias_pages(mm->context.proc_key, start, pages);
-		/* A failed revoke cannot acknowledge reuse of the physical pages. */
-		if (WARN_ON_ONCE(ret))
-			BUG();
-		start += pages << PAGE_SHIFT;
-	}
-#endif
 }

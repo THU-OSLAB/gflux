@@ -13,14 +13,13 @@
 #include <asm/host_dev.h>
 #include <asm/mpk_uaccess.h>
 #include <asm/processor.h>
-#ifdef CONFIG_GFLUX_EXECUTABLE
-#include <asm/guest_mm.h>
+#include <asm/aspace.h>
 #include <linux/srcu.h>
 #include <linux/uaccess.h>
-#include <asm/guest_rewrite.h>
+#include <asm/rewrite.h>
 #include <asm/exception.h>
 
-int gflux_guest_uaccess_init(struct mm_struct *mm)
+int gflux_uaccess_init(struct mm_struct *mm)
 {
 	struct srcu_struct *srcu = kzalloc(sizeof(*srcu), GFP_KERNEL);
 	int error;
@@ -34,13 +33,13 @@ int gflux_guest_uaccess_init(struct mm_struct *mm)
 		kfree(srcu);
 		return error;
 	}
-	mm->context.guest_uaccess = srcu;
+	mm->context.uaccess_srcu = srcu;
 	return 0;
 }
 
-void gflux_guest_uaccess_destroy(struct mm_struct *mm)
+void gflux_uaccess_destroy(struct mm_struct *mm)
 {
-	struct srcu_struct *srcu = mm->context.guest_uaccess;
+	struct srcu_struct *srcu = mm->context.uaccess_srcu;
 
 	if (!srcu)
 		return;
@@ -48,18 +47,18 @@ void gflux_guest_uaccess_destroy(struct mm_struct *mm)
 	 * Cleanup can sleep, so it must normally precede final mmdrop.
 	 */
 	cleanup_srcu_struct(srcu);
-	mm->context.guest_uaccess = NULL;
+	mm->context.uaccess_srcu = NULL;
 	kfree(srcu);
 }
 
-void gflux_guest_uaccess_drain(struct mm_struct *mm)
+void gflux_uaccess_drain(struct mm_struct *mm)
 {
 	lockdep_assert_held(&mm->context.host_rewrite_mutex);
-	BUG_ON(!mm->context.guest_uaccess);
-	synchronize_srcu(mm->context.guest_uaccess);
+	BUG_ON(!mm->context.uaccess_srcu);
+	synchronize_srcu(mm->context.uaccess_srcu);
 }
 
-bool gflux_guest_uaccess_begin(const void __user *addr, unsigned long len,
+bool gflux_uaccess_begin(const void __user *addr, unsigned long len,
 			      struct gflux_uaccess_guard *guard)
 {
 	struct mm_struct *mm = current->mm;
@@ -69,7 +68,7 @@ bool gflux_guest_uaccess_begin(const void __user *addr, unsigned long len,
 	 * fix up the copy first, then resolve outside the reader lifetime.
 	 */
 	pagefault_disable();
-	guard->srcu = mm ? mm->context.guest_uaccess : NULL;
+	guard->srcu = mm ? mm->context.uaccess_srcu : NULL;
 	if (guard->srcu)
 		guard->index = srcu_read_lock(guard->srcu);
 	/* Register before checking admission: publication then a grace period
@@ -77,23 +76,23 @@ bool gflux_guest_uaccess_begin(const void __user *addr, unsigned long len,
 	 */
 	if (gflux_mpk_uaccess_range_ok(addr, len))
 		return true;
-	gflux_guest_uaccess_end(guard);
+	gflux_uaccess_end(guard);
 	return false;
 }
 
-void gflux_guest_uaccess_end(struct gflux_uaccess_guard *guard)
+void gflux_uaccess_end(struct gflux_uaccess_guard *guard)
 {
 	if (guard->srcu)
 		srcu_read_unlock(guard->srcu, guard->index);
 	pagefault_enable();
 }
-EXPORT_SYMBOL(gflux_guest_uaccess_begin);
-EXPORT_SYMBOL(gflux_guest_uaccess_end);
+EXPORT_SYMBOL(gflux_uaccess_begin);
+EXPORT_SYMBOL(gflux_uaccess_end);
 
-static bool guest_uaccess_resolve(void __user *user, bool write)
+static bool uaccess_srcu_resolve(void __user *user, bool write)
 {
 	struct mm_struct *mm = current->mm;
-	struct gflux_guest_fault_transaction transaction;
+	struct gflux_fault_sync_ctx transaction;
 	struct vm_area_struct *vma;
 	unsigned long address = (unsigned long)user;
 	unsigned int flags = FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_KILLABLE;
@@ -102,7 +101,7 @@ static bool guest_uaccess_resolve(void __user *user, bool write)
 
 	if (write)
 		flags |= FAULT_FLAG_WRITE;
-	gflux_guest_fault_begin(&transaction, mm, address);
+	gflux_fault_sync_begin(&transaction, mm, address);
 	for (;;) {
 		if (fatal_signal_pending(current))
 			break;
@@ -140,12 +139,12 @@ static bool guest_uaccess_resolve(void __user *user, bool write)
 	 * PTE needs no duplicate MM_SYNC, but an old revoked alias still does.
 	 */
 	if (resolved)
-		resolved = !gflux_guest_fault_commit(mm, address);
-	gflux_guest_fault_end(&transaction);
+		resolved = !gflux_fault_sync_commit(mm, address);
+	gflux_fault_sync_end(&transaction);
 	return resolved;
 }
 
-unsigned long gflux_guest_uaccess_retry(void *kernel, void __user *user,
+unsigned long gflux_uaccess_retry(void *kernel, void __user *user,
 				      unsigned long len, enum gflux_uaccess_op op)
 {
 	struct gflux_uaccess_guard guard;
@@ -156,10 +155,10 @@ unsigned long gflux_guest_uaccess_retry(void *kernel, void __user *user,
 		return len;
 	while (len) {
 		if (fatal_signal_pending(current) ||
-		    !guest_uaccess_resolve(user, op != GFLUX_UACCESS_READ))
+		    !uaccess_srcu_resolve(user, op != GFLUX_UACCESS_READ))
 			break;
 		/* Recheck admission after every sleeping resolution. */
-		if (!gflux_guest_uaccess_begin(user, len, &guard))
+		if (!gflux_uaccess_begin(user, len, &guard))
 			break;
 		/* An initial scalar access can straddle a page boundary. Resolving
 		 * its first page may leave the second absent; bytewise REP then
@@ -172,7 +171,7 @@ unsigned long gflux_guest_uaccess_retry(void *kernel, void __user *user,
 			left = copy_user_generic((__force void *)user, kernel, len);
 		else
 			left = copy_user_generic(kernel, (__force void *)user, len);
-		gflux_guest_uaccess_end(&guard);
+		gflux_uaccess_end(&guard);
 		copied = len - left;
 		user += copied;
 		if (kernel)
@@ -181,109 +180,45 @@ unsigned long gflux_guest_uaccess_retry(void *kernel, void __user *user,
 	}
 	return len;
 }
-EXPORT_SYMBOL(gflux_guest_uaccess_retry);
+EXPORT_SYMBOL(gflux_uaccess_retry);
 
-static bool guest_rewrite_copy_allowed(const void __user *address, unsigned long len)
+static bool rewrite_state_copy_allowed(const void __user *address, unsigned long len)
 {
 	unsigned long start = (unsigned long)address;
 
-	return gflux_guest_data_range_valid(start, len) &&
-		gflux_guest_rewrite_owned_range(start, start + len);
+	return gflux_data_range_valid(start, len) &&
+		gflux_rewrite_owned_range(start, start + len);
 }
 
 /* Only these explicit backend copies bypass the published exclusion. An
  * unrelated callback running in the owner's task must use normal uaccess.
  */
-unsigned long gflux_guest_rewrite_copy_from_user(void *to, const void __user *from,
+unsigned long gflux_rewrite_copy_from_user(void *to, const void __user *from,
 						unsigned long len)
 {
 	if (!len)
 		return 0;
-	if (!guest_rewrite_copy_allowed(from, len))
+	if (!rewrite_state_copy_allowed(from, len))
 		return len;
 	return copy_user_generic(to, (__force void *)from, len);
 }
 
-unsigned long gflux_guest_rewrite_copy_to_user(void __user *to, const void *from,
+unsigned long gflux_rewrite_copy_to_user(void __user *to, const void *from,
 					      unsigned long len)
 {
 	if (!len)
 		return 0;
-	if (!guest_rewrite_copy_allowed(to, len))
+	if (!rewrite_state_copy_allowed(to, len))
 		return len;
 	return copy_user_generic((__force void *)to, from, len);
 }
-#endif
 
-#ifndef CONFIG_GFLUX_EXECUTABLE
-static struct gflux_mpk_base_map *gflux_mpk_base_maps;
-static unsigned int gflux_mpk_base_map_count;
-
-static bool gflux_mpk_ranges_compact(struct gflux_mpk_base_map *maps,
-				    unsigned int *nr)
-{
-	unsigned int i, out = 0;
-
-	for (i = 0; i < *nr; i++) {
-		if (maps[i].start >= maps[i].end)
-			return false;
-		if (i && maps[i - 1].start > maps[i].start)
-			return false;
-
-		if (out && maps[out - 1].end >= maps[i].start) {
-			if (maps[i].end > maps[out - 1].end)
-				maps[out - 1].end = maps[i].end;
-			continue;
-		}
-		if (out != i)
-			maps[out] = maps[i];
-		out++;
-	}
-	*nr = out;
-	return true;
-}
-#endif
 
 #ifdef CONFIG_GFLUX_MPK
 int gflux_mpk_uaccess_init(void)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	/* Boot admission already validated R0's immutable reserved-range table. */
 	return 0;
-#else
-	struct gflux_mpk_base_map *maps;
-	unsigned int nr = 0, fetched = 0;
-	int ret;
-
-	ret = gflux_host_dev_get_base_maps(NULL, 0, &nr);
-	if (ret != -ENOSPC || !nr) {
-		if (!ret)
-			ret = -ENOENT;
-		return ret;
-	}
-
-	maps = kcalloc(nr, sizeof(*maps), GFP_KERNEL);
-	if (!maps)
-		return -ENOMEM;
-
-	ret = gflux_host_dev_get_base_maps(maps, nr, &fetched);
-	if (ret || fetched != nr) {
-		kfree(maps);
-		if (!ret)
-			ret = -EAGAIN;
-		return ret;
-	}
-	if (!gflux_mpk_ranges_compact(maps, &fetched)) {
-		kfree(maps);
-		return -EINVAL;
-	}
-
-	WRITE_ONCE(gflux_mpk_base_maps, maps);
-	smp_store_release(&gflux_mpk_base_map_count, fetched);
-	pr_info("protecting %u pre-application host VMA ranges (%u raw)\n",
-		fetched, nr);
-	return 0;
-#endif
 }
 
 void gflux_mpk_uaccess_enter(void)
@@ -317,47 +252,14 @@ void gflux_mpk_uaccess_reset(void)
 
 bool gflux_mpk_uaccess_range_ok(const void __user *addr, unsigned long len)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	unsigned long start = (unsigned long)addr;
 
-	return gflux_guest_data_range_valid(start, len) &&
+	return gflux_data_range_valid(start, len) &&
 		(!len || !current->mm || !gflux_rewrite_range_busy(current->mm, start, start + len));
-#else
-	const struct gflux_mpk_base_map *maps;
-	unsigned long start = (unsigned long)addr;
-	unsigned long end;
-	unsigned int lo, hi, nr;
-
-	if (!len)
-		return true;
-	if (start >= TASK_SIZE || len > TASK_SIZE - start ||
-	    check_add_overflow(start, len, &end))
-		return false;
-
-	nr = smp_load_acquire(&gflux_mpk_base_map_count);
-	maps = READ_ONCE(gflux_mpk_base_maps);
-
-	lo = 0;
-	hi = nr;
-	while (lo < hi) {
-		unsigned int mid = lo + (hi - lo) / 2;
-
-		if (maps[mid].end <= start)
-			lo = mid + 1;
-		else
-			hi = mid;
-	}
-
-	return lo == nr || maps[lo].start >= end;
-#endif
 }
 
 bool gflux_mpk_uaccess_ok(const void __user *addr, unsigned long len)
 {
-#ifndef CONFIG_GFLUX_EXECUTABLE
-	if (!current->thread.mpk_uaccess_depth)
-		return true;
-#endif
 	return gflux_mpk_uaccess_range_ok(addr, len);
 }
 EXPORT_SYMBOL(gflux_mpk_uaccess_ok);

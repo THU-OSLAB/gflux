@@ -11,6 +11,8 @@ config GFLUX
 	select ARCH_WANT_FRAME_POINTERS
 	select ARCH_WANT_IRQS_OFF_ACTIVATE_MM
 	select BUG
+	select BUILDTIME_TABLE_SORT
+	select SRCU
 	select DEVTMPFS
 	select FLAT_NODE_MEM_MAP
 	select LOCK_MM_AND_FIND_VMA 	if MMU
@@ -55,21 +57,9 @@ config ARCH_HAS_PROC_MAPS
 
 menu "gFlux configuration"
 
-config GFLUX_EXECUTABLE
-	bool "Link a fixed-address guest ELF image"
-	default n
-	select BUILDTIME_TABLE_SORT
-	select SRCU
-	help
-	  Produce an ELF executable from this Linux architecture for the r0
-	  loader instead of a relocatable library. gflux_guest_entry receives
-	  a versioned gflux_boot_info and establishes stack and per-CPU GS state
-	  before calling the existing Linux entry with guest-backed operations.
-	  This option changes image layout, not Linux subsystem selection.
-
-config GFLUX_GUEST_SELFTEST
-	bool "Exercise Linux guest fault delegation at boot"
-	depends on GFLUX_EXECUTABLE && SHMEM
+config GFLUX_SELFTEST
+	bool "Exercise R3 exception and interrupt paths at boot"
+	depends on SHMEM
 	default y
 	help
 	  Use a blocked shmem fault, a second kernel task, alias repair and
@@ -399,15 +389,6 @@ config HZ
 	default 1000 if HZ_1000
 	default 10000 if HZ_10000
 	default 1000
-
-config GFLUX_RUNC
-	bool "Build gFlux OCI/runc userspace support"
-	depends on !GFLUX_EXECUTABLE
-	default y
-	help
-	  Build the gFlux userspace OCI/runc integration, including the
-	  gflux-runc binary and OCI bundle parsing/rootfs setup helpers used
-	  by the gFlux launcher.
 
 config GFLUX_SPDK
 	bool "SPDK support"

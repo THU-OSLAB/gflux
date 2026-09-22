@@ -18,9 +18,9 @@ static inline long gflux_notify_send(unsigned long cpu, unsigned long vector)
 }
 
 /*
- * Ring 3 owns only the ENABLED transition. r0 owns pending-bit consumption,
- * IN_HANDLER, frame construction, and handler return. GCC atomic builtins keep
- * this header usable by both the Linux port and the host-side ABI test.
+ * R3 publishes software IRQ enable and checks pending. R0 alone claims
+ * pending bits and constructs the UINTR frame, for both IPI and poll entry.
+ * GCC atomic builtins keep this header usable by Linux and ABI model tests.
  */
 static inline _Bool
 gflux_notify_enable(struct gflux_notify_state *notify)
@@ -65,11 +65,13 @@ gflux_irq_flags(const struct gflux_notify_state *notify)
 	       GFLUX_NOTIFY_ENABLED;
 }
 
+
 static inline void gflux_irq_enable(struct gflux_notify_state *notify)
 {
-	if (gflux_notify_enable(notify))
+	if (gflux_notify_enable(notify)) {
 		asm volatile("int %0" : : "i"(GFLUX_NOTIFY_POLL_VECTOR) :
 			     "memory", "cc");
+	}
 }
 
 static inline unsigned long gflux_irq_save(struct gflux_notify_state *notify)

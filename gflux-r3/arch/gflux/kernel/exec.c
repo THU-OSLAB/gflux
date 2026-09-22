@@ -10,9 +10,7 @@
 #include <linux/sched/task_stack.h>
 #include <linux/syscalls.h>
 #include <asm/host_dev.h>
-#ifdef CONFIG_GFLUX_EXECUTABLE
-#include <asm/guest_mm.h>
-#endif
+#include <asm/aspace.h>
 #include <asm/host_ops.h>
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
@@ -30,14 +28,8 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	 * stack VMA needs a host reservation before create_elf_tables touches it.
 	 */
 	mmap_write_lock(mm);
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	ret = gflux_guest_mm_reserve(mm, bprm->vma->vm_start,
+	ret = gflux_aspace_reserve(mm, bprm->vma->vm_start,
 				     bprm->vma->vm_end - bprm->vma->vm_start);
-#else
-	ret = gflux_host_dev_reserve_alias_range(bprm->vma->vm_start,
-					       bprm->vma->vm_end -
-					       bprm->vma->vm_start, false);
-#endif
 	mmap_write_unlock(mm);
 	if (ret)
 		return ret;

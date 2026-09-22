@@ -6,7 +6,7 @@
 #define GFLUX_CONTEXT_IRQ_ENABLED (1ULL << 0)
 #define GFLUX_CONTEXT_IN_KERNEL (1ULL << 1)
 #define GFLUX_CONTEXT_RED_ZONE 128
-#define GFLUX_GUEST_NOTIFY_PKRU_OFFSET 32
+#define GFLUX_NOTIFY_PKRU_OFFSET 32
 
 /* Order matches the protected r0 trap frame, not Linux's pt_regs order. */
 #define GFLUX_GPR_R15 0
@@ -30,12 +30,12 @@
 #include <linux/types.h>
 
 /* The first four words retain the synthetic UINTR entry layout. */
-struct gflux_guest_notification_frame {
+struct gflux_notification_frame {
 	__u64 vector, ip, flags, sp;
 	__u64 pkru, reserved;
 };
 
-struct gflux_guest_context {
+struct gflux_context {
 	__u64 version, size;
 	__u64 gprs[GFLUX_GPR_COUNT];
 	__u64 ip, flags, sp, fsbase, pkru;
@@ -48,13 +48,13 @@ struct gflux_exception_registration {
 	__u64 stack_bytes, top_gap, user_regs_bytes;
 };
 
-_Static_assert(sizeof(struct gflux_guest_context) == 208, "guest context size");
-_Static_assert(__builtin_offsetof(struct gflux_guest_context, gprs) == 16, "guest GPR offset");
-_Static_assert(__builtin_offsetof(struct gflux_guest_context, ip) == 136, "guest IP offset");
-_Static_assert(__builtin_offsetof(struct gflux_guest_context, software_flags) == 200, "guest flags offset");
+_Static_assert(sizeof(struct gflux_context) == 208, "guest context size");
+_Static_assert(__builtin_offsetof(struct gflux_context, gprs) == 16, "guest GPR offset");
+_Static_assert(__builtin_offsetof(struct gflux_context, ip) == 136, "guest IP offset");
+_Static_assert(__builtin_offsetof(struct gflux_context, software_flags) == 200, "guest flags offset");
 _Static_assert(sizeof(struct gflux_exception_registration) == 64, "guest registration size");
-_Static_assert(sizeof(struct gflux_guest_notification_frame) == 48, "guest notification size");
-_Static_assert(__builtin_offsetof(struct gflux_guest_notification_frame, pkru) ==
-	       GFLUX_GUEST_NOTIFY_PKRU_OFFSET, "guest notification PKRU offset");
+_Static_assert(sizeof(struct gflux_notification_frame) == 48, "guest notification size");
+_Static_assert(__builtin_offsetof(struct gflux_notification_frame, pkru) ==
+	       GFLUX_NOTIFY_PKRU_OFFSET, "notification PKRU offset");
 #endif
 #endif

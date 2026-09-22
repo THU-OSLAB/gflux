@@ -20,7 +20,7 @@
  * live value below while another Linux task runs on this same pinned CPU.
  */
 .section .text, "ax"
-SYM_FUNC_START(gflux_guest_fault_probe)
+SYM_FUNC_START(gflux_fault_probe)
     pushq %rbx
     pushq %r12
     pushq %r13
@@ -41,16 +41,16 @@ SYM_FUNC_START(gflux_guest_fault_probe)
     movabsq $0x445566778899aabb, %r11
     movabsq $0x5566778899aabbcc, %r15
     testl %ecx, %ecx
-    jnz .Lguest_probe_arm_write
+    jnz .Lfault_probe_arm_write
     movl $PROBE_READ_MXCSR, PROBE_NEW_MXCSR(%rsp)
     ldmxcsr PROBE_NEW_MXCSR(%rsp)
     xorl %eax, %eax
     stc
     std
-.Lguest_probe_read:
+.Lfault_probe_read:
     movq (%rdi), %rax
-    jmp .Lguest_probe_record
-.Lguest_probe_arm_write:
+    jmp .Lfault_probe_record
+.Lfault_probe_arm_write:
     movl $PROBE_WRITE_MXCSR, PROBE_NEW_MXCSR(%rsp)
     ldmxcsr PROBE_NEW_MXCSR(%rsp)
     xorl %eax, %eax
@@ -58,7 +58,7 @@ SYM_FUNC_START(gflux_guest_fault_probe)
     std
     movq %rdx, (%rdi)
     movq (%rdi), %rax
-.Lguest_probe_record:
+.Lfault_probe_record:
     movq %rax, RESULT_VALUE(%rbx)
     pushfq
     popq %rax
@@ -73,23 +73,23 @@ SYM_FUNC_START(gflux_guest_fault_probe)
     movq $0, RESULT_GPRS(%rbx)
     movabsq $0x1122334455667788, %rdx
     cmpq %rdx, %r8
-    jne .Lguest_probe_bad_gprs
+    jne .Lfault_probe_bad_gprs
     movabsq $0x2233445566778899, %rdx
     cmpq %rdx, %r9
-    jne .Lguest_probe_bad_gprs
+    jne .Lfault_probe_bad_gprs
     movabsq $0x33445566778899aa, %rdx
     cmpq %rdx, %r10
-    jne .Lguest_probe_bad_gprs
+    jne .Lfault_probe_bad_gprs
     movabsq $0x445566778899aabb, %rdx
     cmpq %rdx, %r11
-    jne .Lguest_probe_bad_gprs
+    jne .Lfault_probe_bad_gprs
     movabsq $0x5566778899aabbcc, %rdx
     cmpq %rdx, %r15
-    jne .Lguest_probe_bad_gprs
-    jmp .Lguest_probe_restore
-.Lguest_probe_bad_gprs:
+    jne .Lfault_probe_bad_gprs
+    jmp .Lfault_probe_restore
+.Lfault_probe_bad_gprs:
     movq $1, RESULT_GPRS(%rbx)
-.Lguest_probe_restore:
+.Lfault_probe_restore:
     wrfsbase %r12
     movdqu (%rsp), %xmm0
     ldmxcsr PROBE_OLD_MXCSR(%rsp)
@@ -100,5 +100,5 @@ SYM_FUNC_START(gflux_guest_fault_probe)
     popq %r12
     popq %rbx
     ret
-SYM_FUNC_END(gflux_guest_fault_probe)
+SYM_FUNC_END(gflux_fault_probe)
 .section .note.GNU-stack,"",@progbits

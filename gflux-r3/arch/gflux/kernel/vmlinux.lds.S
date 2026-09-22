@@ -9,22 +9,11 @@
 
 OUTPUT_FORMAT(CONFIG_OUTPUT_FORMAT)
 
-#ifdef CONFIG_GFLUX_EXECUTABLE
-ENTRY(gflux_guest_entry)
+ENTRY(gflux_entry)
 #define GFLUX_IMAGE_BASE 0x04000000
-#endif
 
 jiffies = jiffies_64;
 
-/* FIXME: symbols defined here outside individual sections don't have a final
- * address assigned because vmlinux is linked incrementally. In the final
- * linking step (when linked against an application) they can be rearranged away
- * from the other adjacent symbols or sections in this file which makes them
- * bogus.
- *
- * Fortunatelly, in most cases their are used for informational purposes only,
- * e.g. printing the init/code/data size early during boot.
- */
 PHDRS {
 	text PT_LOAD FLAGS(5);          /* R_E */
 	rodata PT_LOAD FLAGS(4);        /* R__ */
@@ -41,9 +30,7 @@ PHDRS {
 
 SECTIONS
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	. = GFLUX_IMAGE_BASE;
-#endif
 	/*
 	 * Keep all text symbols in the same section, including init, to keep
 	 * kallsyms partially working - at least for functions. This
@@ -104,11 +91,7 @@ SECTIONS
 	 * start another segment - init.
 	 */
 	. = ALIGN(PAGE_SIZE);
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	PERCPU_VADDR(L1_CACHE_BYTES, 0, :percpu)
-#else
-	PERCPU_VADDR(L1_CACHE_BYTES, , :percpu)
-#endif
 #endif
 
 	INIT_TEXT_SECTION(PAGE_SIZE)

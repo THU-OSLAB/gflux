@@ -6,7 +6,7 @@
 #include <stdio.h>
 
 #include <asm/notify.h>
-#include <asm/gflux_entry.h>
+#include "notify_frame.h"
 #include <uapi/asm/gflux_boot.h>
 #include <uapi/asm/gflux_context.h>
 
@@ -21,6 +21,7 @@ struct stress_context {
 	_Bool producer_requests_entry;
 	_Bool consumer_requests_entry;
 };
+
 
 static _Bool
 post_notification(struct gflux_notify_state *notify, __u64 mask)

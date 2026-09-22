@@ -17,11 +17,9 @@
 #include <asm/host_ops.h>
 #include <asm/syscalls.h>
 #include <asm/host_dev.h>
-#ifdef CONFIG_GFLUX_EXECUTABLE
-#include <asm/guest_mm.h>
-#include <asm/guest_rewrite.h>
+#include <asm/aspace.h>
+#include <asm/rewrite.h>
 #include <asm/mpk_uaccess.h>
-#endif
 #include <asm/current.h>
 #include <asm/mmu.h>
 #include <asm/smp.h>
@@ -50,9 +48,7 @@
 DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 	.current_task = &init_task,
 	.stack_top = (unsigned long)init_stack + THREAD_SIZE
-#ifdef CONFIG_GFLUX_EXECUTABLE
 		- PAGE_SIZE
-#endif
 		,
 	.uintr_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
 	.preempt_count = INIT_PREEMPT_COUNT,
@@ -150,9 +146,7 @@ int copy_fpstate(struct task_struct *p)
 int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	memcpy(dst, src, arch_task_struct_size);
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	dst->thread.guest_fault = NULL;
-#endif
+	dst->thread.fault_sync = NULL;
 #ifdef CONFIG_GFLUX_MPK
 	dst->thread.xol = NULL;
 	if (unlikely(src->thread.io_bitmap))
@@ -172,42 +166,13 @@ void arch_release_task_struct(struct task_struct *tsk)
 
 int gflux_init_host_mm(struct mm_struct *mm, bool for_fork)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	/* init_new_context already allocated the child's independent r0 root. */
-	return mm->context.guest_handle ? 0 : -EINVAL;
-#else
-	mm_context_t *ctx = &mm->context;
-	int proc_key;
-
-	if (WARN_ON_ONCE(ctx->proc_key))
-		return -EINVAL;
-
-	proc_key = gflux_host_dev_copy_mm(for_fork);
-	if (proc_key < 0) {
-		pr_warn_ratelimited("create proc failed: err=%d\n", proc_key);
-		return proc_key;
-	}
-
-	ctx->proc_key = proc_key;
-	dbg_create(proc_key);
-	return 0;
-#endif
+	return mm->context.aspace_handle ? 0 : -EINVAL;
 }
 
 void gflux_release_host_mm(struct mm_struct *mm)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	gflux_guest_mm_release(mm);
-#else
-	mm_context_t *ctx = &mm->context;
-
-	if (!ctx->proc_key)
-		return;
-
-	dbg_exit(ctx->proc_key);
-	gflux_host_dev_release_mm(ctx->proc_key);
-	ctx->proc_key = 0;
-#endif
+	gflux_aspace_release(mm);
 }
 
 int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
@@ -223,21 +188,19 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	seqlock_init(&ctx->host_rewrite_range_lock);
 	ctx->host_rewrite_start = 0;
 	ctx->host_rewrite_end = 0;
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	/* PID 1's first ELF exec starts from a kernel task, not TIF_USER. */
 	/* A failed allocation below must never release a handle copied by fork. */
-	ctx->guest_handle = 0;
-	ctx->guest_rewrite = NULL;
-	ctx->guest_rewrite_owner = NULL;
-	ctx->guest_uaccess = NULL;
-	ret = gflux_guest_uaccess_init(mm);
+	ctx->aspace_handle = 0;
+	ctx->rewrite_state = NULL;
+	ctx->rewrite_owner = NULL;
+	ctx->uaccess_srcu = NULL;
+	ret = gflux_uaccess_init(mm);
 	if (ret)
 		return ret;
-	ret = gflux_guest_mm_init(mm);
+	ret = gflux_aspace_init(mm);
 	if (ret)
-		gflux_guest_uaccess_destroy(mm);
+		gflux_uaccess_destroy(mm);
 	return ret;
-#endif
 	if (!test_tsk_thread_flag(tsk, TIF_USER))
 		return 0;
 
@@ -254,11 +217,9 @@ void destroy_context(struct mm_struct *mm)
 {
 	mm_context_t *ctx = &mm->context;
 
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	/* Normally retired by exit_mmap; this also covers later mm_init failure. */
-	gflux_guest_uaccess_destroy(mm);
-	gflux_guest_rewrite_destroy(mm);
-#endif
+	gflux_uaccess_destroy(mm);
+	gflux_rewrite_destroy(mm);
 	gflux_release_host_mm(mm);
 	mutex_destroy(&ctx->host_rewrite_state_mutex);
 	mutex_destroy(&ctx->host_rewrite_mutex);
@@ -365,63 +326,13 @@ void start_thread(struct pt_regs *regs, unsigned long new_ip,
 /* exec_mmap publishes the new LibOS mm with interrupts disabled. */
 void activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
-	BUG_ON(gflux_guest_mm_switch(next));
-#else
-	int from = current_proc_key();
-	int to = next->context.proc_key;
-
-	if (from == to)
-		return;
-	BUG_ON(gflux_host_dev_switch_mm(to, from));
-	raw_cpu_write(tls_pcpu.current_proc_key, to);
-#endif
+	BUG_ON(gflux_aspace_switch(next));
 }
 
 void __switch_mm(struct task_struct *prev, struct task_struct *next)
 {
-#ifdef CONFIG_GFLUX_EXECUTABLE
 	/* No hidden lazy-root lifetime beyond Linux's mm_count. */
-	BUG_ON(gflux_guest_mm_switch(next->mm));
-#else
-	int prev_proc_key = current_proc_key();
-	int next_proc_key = task_proc_key(next);
-	int err;
-
-	if (likely(prev_proc_key == next_proc_key))
-		return;
-
-	/*
-	 * Switch address space: -> user (kernel threads are shared in gFlux Kernel).
-	 * We don't use task_proc_key(prev_p) because we may switch from a kernel
-	 * thread whose proc_key is the same as the next thread but in a different
-	 * host mm. We only switch back to proc 0 when the previous task is exiting;
-	 * release_mm() may already have been issued, but the host keeps the old
-	 * proc visible until this final switch drops its last active user.
-	 */
-	if (test_tsk_thread_flag(next, TIF_USER)) {
-		if (next_proc_key != prev_proc_key)
-			goto do_switch;
-	} else if (prev_proc_key != 0 &&
-		   (READ_ONCE(prev->exit_state) & (EXIT_DEAD | EXIT_ZOMBIE))) {
-		/* Kernel threads should run on default proc 0. */
-		next_proc_key = 0;
-		goto do_switch;
-	}
-
-	return;
-do_switch:
-	dbg_switch(prev_proc_key, next_proc_key);
-	err = gflux_host_dev_switch_mm(next_proc_key, prev_proc_key);
-	if (unlikely(err)) {
-		pr_warn_ratelimited("switch_mm failed: from=%d to=%d err=%d\n",
-				    prev_proc_key, next_proc_key, err);
-		BUG();
-	} else {
-		/* Update current running process only on success. */
-		raw_cpu_write(tls_pcpu.current_proc_key, next_proc_key);
-	}
-#endif
+	BUG_ON(gflux_aspace_switch(next->mm));
 }
 
 __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
