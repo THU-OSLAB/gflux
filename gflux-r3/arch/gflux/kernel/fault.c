@@ -248,7 +248,7 @@ void gflux_handle_exception(struct pt_regs *regs,
 			return;
 		if (exception.vector == GFLUX_TRAP_PF &&
 		    (exception.error & GFLUX_PF_INSTRUCTION))
-			gflux_xol_finish_fault(regs, exception.error);
+			gflux_xol_finish_fault(regs, exception.error, exception.address);
 		if (gflux_xol_exception(&signal, &info, regs, &exception))
 			return;
 	}

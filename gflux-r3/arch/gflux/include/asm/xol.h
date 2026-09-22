@@ -21,7 +21,7 @@ bool gflux_xol_pending(void);
 bool gflux_xol_exception(int *sig, siginfo_t *si, struct pt_regs *regs,
 			 struct gflux_exception *exception);
 void gflux_xol_finish_fault(struct pt_regs *regs,
-			   unsigned long error);
+			   unsigned long error, unsigned long fault_address);
 void gflux_xol_interrupt(struct pt_regs *regs);
 void gflux_xol_release(struct task_struct *task);
 void __noreturn gflux_xol_syscall(struct pt_regs *regs);

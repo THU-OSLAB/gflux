@@ -199,6 +199,10 @@ faults. `native-xol-ops.c` (compile with `-pthread`) checks VEX map handling usi
 AVX2/FMA values, YMM upper-half clearing, RIP-relative operands, and two pinned
 threads performing 4,000 atomic increments through shared-code XOL. These are
 guest-only, fixed-target tests; unsupported CPU features fail explicitly.
+`native-xol-boundary.c` covers instructions whose first bytes are on certified
+RX pages while later bytes require XOL, including a second file page refaulted
+after truncation. It verifies completion without loosening NX, rejection of a
+non-executable continuation, and rejection of WRPKRU assembled across pages.
 
 ## Native PCID regression
 

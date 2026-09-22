@@ -185,6 +185,19 @@ static bool gflux_xol_vma(struct mm_struct *mm, unsigned long address)
 	       (gflux_xol_required(vma->vm_flags) || gflux_user_pte_xol(mm, address));
 }
 
+static bool gflux_xol_fetch(struct mm_struct *mm, unsigned long ip,
+			    unsigned long fault_address)
+{
+	/* CR2 may name the next page, not the instruction's first byte. A
+	 * certified RX first page can border a refaulted/writable XOL page.
+	 * Route that whole instruction through validation without changing
+	 * either page's NX policy. An unrelated address is not provenance.
+	 */
+	return gflux_xol_vma(mm, ip) ||
+		(fault_address >= ip && fault_address - ip < MAX_INSN_SIZE &&
+		 gflux_xol_vma(mm, fault_address));
+}
+
 static void gflux_xol_memory_fault(struct gflux_exception *exception, siginfo_t *si,
 				  unsigned long address, bool write)
 {
@@ -281,7 +294,7 @@ bool gflux_xol_exception(int *sig, siginfo_t *si, struct pt_regs *interrupted,
 		return false;
 	if (!mmap_read_trylock(current->mm))
 		return false;
-	if (!gflux_xol_vma(current->mm, interrupted->ip)) {
+	if (!gflux_xol_fetch(current->mm, interrupted->ip, exception->address)) {
 		mmap_read_unlock(current->mm);
 		return false;
 	}
@@ -390,7 +403,7 @@ illegal:
 
 /* Sleepable Linux exception context, after detaching the CPU-owned entry. */
 void gflux_xol_finish_fault(struct pt_regs *regs,
-			   unsigned long error)
+			   unsigned long error, unsigned long fault_address)
 {
 	struct gflux_xol_state *state = current->thread.xol;
 	bool required;
@@ -398,7 +411,7 @@ void gflux_xol_finish_fault(struct pt_regs *regs,
 	if (!(error & GFLUX_PF_INSTRUCTION))
 		return;
 	mmap_read_lock(current->mm);
-	required = gflux_xol_vma(current->mm, regs->ip);
+	required = gflux_xol_fetch(current->mm, regs->ip, fault_address);
 	mmap_read_unlock(current->mm);
 	if (!required)
 		return;
