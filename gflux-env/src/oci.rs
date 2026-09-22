@@ -16,6 +16,7 @@ const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI4";
 const FLAG_ROOT_RO: u32 = 1;
 const FLAG_TERMINAL: u32 = 2;
 const FLAG_NO_NEW_PRIVS: u32 = 4;
+const BIND_CACHE_ANNOTATION: &str = "org.gflux.hostfs.bind-cache";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -279,6 +280,50 @@ struct GuestMount {
     flags: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BindCache {
+    destination: String,
+    cache: Cache,
+}
+
+fn bind_cache_policies(
+    annotations: &BTreeMap<String, String>,
+    mounts: &[Mount],
+) -> io::Result<BTreeMap<String, Cache>> {
+    let mut policies = BTreeMap::new();
+    let Some(json) = annotations.get(BIND_CACHE_ANNOTATION) else {
+        return Ok(policies);
+    };
+    let entries: Vec<BindCache> = serde_json::from_str(json)
+        .map_err(|error| invalid(format!("{BIND_CACHE_ANNOTATION}: {error}")))?;
+    if entries.len() > MAX_MOUNTS {
+        return Err(invalid("too many bind cache policies"));
+    }
+    for entry in entries {
+        container_path(&entry.destination)?;
+        let mut targets = mounts
+            .iter()
+            .filter(|m| Path::new(&m.destination) == Path::new(&entry.destination));
+        let target = targets
+            .next()
+            .filter(|m| m.options.iter().any(|o| o == "bind"));
+        let Some(target) = target else {
+            return Err(invalid("cache policy must name an OCI bind destination"));
+        };
+        if targets.next().is_some()
+            || policies
+                .insert(target.destination.clone(), entry.cache)
+                .is_some()
+        {
+            return Err(invalid(
+                "cache policy must name one unique OCI bind destination",
+            ));
+        }
+    }
+    Ok(policies)
+}
+
 pub struct Prepared {
     pub manifest: Manifest,
     pub directory: PathBuf,
@@ -334,7 +379,12 @@ fn wide(bytes: &mut Vec<u8>, value: u64) {
     bytes.extend_from_slice(&value.to_le_bytes());
 }
 
-fn normalize_mount(mount: Mount, base: &Path, exports: &mut Vec<Export>) -> io::Result<GuestMount> {
+fn normalize_mount(
+    mount: Mount,
+    base: &Path,
+    exports: &mut Vec<Export>,
+    cache: Cache,
+) -> io::Result<GuestMount> {
     container_path(&mount.destination)?;
     if mount.destination == "/" {
         return Err(invalid("mounts must not replace the OCI root"));
@@ -379,6 +429,9 @@ fn normalize_mount(mount: Mount, base: &Path, exports: &mut Vec<Export>) -> io::
         }
     }
     let (source, kind) = if bind {
+        if cache == Cache::Immutable && flags & libc::MS_RDONLY == 0 {
+            return Err(invalid("immutable bind exports require ro"));
+        }
         let source = authorized_source(
             &base.join(
                 mount
@@ -391,7 +444,7 @@ fn normalize_mount(mount: Mount, base: &Path, exports: &mut Vec<Export>) -> io::
             tag: tag.clone(),
             source,
             read_only: flags & libc::MS_RDONLY != 0,
-            cache: Cache::Mutable,
+            cache,
             epoch: 1,
         });
         flags |= libc::MS_NODEV | libc::MS_NOSUID;
@@ -515,10 +568,13 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
         cache: Cache::Exclusive,
         epoch: 1,
     }];
+    let mut caches = bind_cache_policies(&config.annotations, &config.mounts)?;
     let mut mounts = Vec::new();
     for mount in config.mounts {
-        mounts.push(normalize_mount(mount, &base, &mut exports)?);
+        let cache = caches.remove(&mount.destination).unwrap_or_default();
+        mounts.push(normalize_mount(mount, &base, &mut exports, cache)?);
     }
+    crate::hostfs::validate_cache_aliases(&exports)?;
     if exports.len() + 1 > gflux_r0::pci::MAX_DEVICES {
         return Err(invalid("too many OCI host exports"));
     }
@@ -592,21 +648,12 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
     if bytes.len() as u64 > CONFIG_LIMIT {
         return Err(invalid("normalized OCI launch exceeds 1 MiB"));
     }
-    // Annotations are metadata, not implicit host command execution/hooks.
-    let _annotations = config.annotations;
+    // Other annotations remain metadata, never host command execution/hooks.
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let directory = PathBuf::from(format!("/tmp/gflux-oci-{}-{nonce:x}", std::process::id()));
-    fs::DirBuilder::new().mode(0o700).create(&directory)?;
-    let mut launch = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o400)
-        .open(directory.join("launch.bin"))?;
-    launch.write_all(&bytes)?;
-    launch.sync_all()?;
     // This private control export is writable only for PID-1's atomic result
     // publication. It never grants access to a caller's parent directory.
     exports.push(Export {
@@ -622,6 +669,15 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
         backend_cpu,
     };
     manifest.validate()?;
+    crate::hostfs::validate_cache_aliases(&manifest.exports)?;
+    fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    let mut launch = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(directory.join("launch.bin"))?;
+    launch.write_all(&bytes)?;
+    launch.sync_all()?;
     Ok(Prepared {
         manifest,
         directory,
@@ -658,6 +714,81 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cache_mounts() -> Vec<Mount> {
+        serde_json::from_str(
+            r#"[
+            {"destination":"/scratch","source":"/tmp","type":"bind","options":["bind","rw"]},
+            {"destination":"/proc","source":"proc","type":"proc","options":[]}
+        ]"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn bind_cache_is_explicit_and_destination_scoped() {
+        let mounts = cache_mounts();
+        assert!(
+            bind_cache_policies(&BTreeMap::new(), &mounts)
+                .unwrap()
+                .is_empty()
+        );
+        let annotations = BTreeMap::from([(
+            BIND_CACHE_ANNOTATION.into(),
+            r#"[{"destination":"/scratch","cache":"exclusive"}]"#.into(),
+        )]);
+        let policies = bind_cache_policies(&annotations, &mounts).unwrap();
+        assert_eq!(policies["/scratch"], Cache::Exclusive);
+        let mut exports = Vec::new();
+        let guest = normalize_mount(
+            cache_mounts().remove(0),
+            Path::new("/"),
+            &mut exports,
+            policies["/scratch"],
+        )
+        .unwrap();
+        assert_eq!(guest.kind, "virtiofs");
+        assert_eq!(guest.data, "");
+        assert_eq!(exports[0].cache, Cache::Exclusive);
+        assert!(!exports[0].read_only);
+        assert!(
+            normalize_mount(
+                cache_mounts().remove(0),
+                Path::new("/"),
+                &mut Vec::new(),
+                Cache::Immutable
+            )
+            .is_err()
+        );
+        let mut ro = cache_mounts().remove(0);
+        ro.options.push("ro".into());
+        normalize_mount(ro, Path::new("/"), &mut exports, Cache::Immutable).unwrap();
+        assert!(exports[1].read_only);
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_mistyped_bind_cache_annotations() {
+        for json in [
+            r#"[{"destination":"/missing","cache":"exclusive"}]"#,
+            r#"[{"destination":"/proc","cache":"exclusive"}]"#,
+            r#"[{"destination":"/scratch","cache":"unsafe"}]"#,
+            r#"[{"destination":"/scratch","cache":"exclusive","writeback":true}]"#,
+            r#"[{"destination":"/scratch","cache":"mutable"},{"destination":"/scratch","cache":"exclusive"}]"#,
+            r#"{"/scratch":"exclusive"}"#,
+        ] {
+            let annotations = BTreeMap::from([(BIND_CACHE_ANNOTATION.into(), json.into())]);
+            assert!(bind_cache_policies(&annotations, &cache_mounts()).is_err());
+        }
+        let annotations = BTreeMap::from([(
+            BIND_CACHE_ANNOTATION.into(),
+            r#"[{"destination":"/scratch","cache":"exclusive"}]"#.into(),
+        )]);
+        let mut mounts = cache_mounts();
+        mounts.push(cache_mounts().remove(0));
+        assert!(bind_cache_policies(&annotations, &mounts).is_err());
+        mounts[2].destination = "/scratch/./".into();
+        assert!(bind_cache_policies(&annotations, &mounts).is_err());
+    }
 
     #[test]
     fn capability_fields_preserve_absent_versus_empty_and_validate_subsets() {

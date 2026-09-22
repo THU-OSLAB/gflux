@@ -28,8 +28,13 @@ def main():
     parser.add_argument("--memory", default="256M")
     parser.add_argument("--disk-tmp", action="store_true",
                         help="use a new per-test writable virtio-fs scratch directory instead of tmpfs")
+    parser.add_argument("--disk-cache", choices=("mutable", "exclusive"),
+                        help="cache contract for --disk-tmp (default: mutable); exclusive permits shared mmap")
     parser.add_argument("--output-parent", type=Path, default=Path("/tmp"))
     args = parser.parse_args()
+    if args.disk_cache is not None and not args.disk_tmp:
+        parser.error("--disk-cache requires --disk-tmp")
+    args.disk_cache = args.disk_cache or "mutable"
     cpus = args.host_cpus.split(",")
     if (len(cpus) < 2 or any(not cpu.isdecimal() for cpu in cpus)
             or len(set(cpus)) != len(cpus) or args.timeout <= 0):
@@ -61,6 +66,7 @@ def main():
                     backend_cpu=args.backend_cpu, vm_memory=args.memory,
                     external_timeout=args.timeout, cases=cases,
                     tmp_backend="virtiofs" if args.disk_tmp else "tmpfs",
+                    tmp_cache=args.disk_cache if args.disk_tmp else None,
                     harness_sha256=digest(__file__), artifacts={})
     for name in ("env", "image", "tests", "virtiofsd"):
         path = getattr(args, name)
@@ -107,6 +113,11 @@ def main():
                 scratch.chmod(0o1777)
                 config["mounts"][3] = dict(destination="/tmp", type="bind", source=str(scratch),
                                            options=["bind", "rw", "nosuid", "nodev"])
+                if args.disk_cache == "exclusive":
+                    # This fresh scratch tree belongs to this case alone. No
+                    # host/other VM writer is allowed until the VM has exited.
+                    config["annotations"] = {"org.gflux.hostfs.bind-cache": json.dumps([
+                        {"destination": "/tmp", "cache": "exclusive"}])}
             (bundle / "config.json").write_text(json.dumps(config, indent=2) + "\n")
             log = output / f"{index:03d}-{case['suite']}-{case['tag']}.log"
             command = ["sudo", "-n", "env", "PATH=/usr/sbin:/usr/bin:/sbin:/bin",

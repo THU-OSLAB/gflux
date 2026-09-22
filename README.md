@@ -150,6 +150,43 @@ separately. No subtraction of unrelated single-thread medians is used to
 claim an isolated shootdown cost. The fixture also checks v1 ioctl compatibility
 and rejects unknown commands/invalid pointers before measured samples.
 
+## OCI hostfs cache contracts
+
+OCI bind exports default to `mutable` (`virtiofsd --cache never`): host changes
+are permitted, but shared mmap is not promised. For a guest-owned data tree,
+opt in through this annotation on an otherwise ordinary bundle config:
+
+```json
+{
+  "annotations": {
+    "org.gflux.hostfs.bind-cache": "[{\"destination\":\"/scratch\",\"cache\":\"exclusive\"}]"
+  }
+}
+```
+
+Each entry must identify one unique bind-mount destination. `exclusive` uses
+`cache auto`; the caller must prevent host/other-VM writers for the export's
+entire lifetime. `immutable` uses `cache always`, requires a `ro` mount and a
+publication never modified in place while exported. These are explicit caller
+contracts, not enforced host inode locks. Neither mode enables writeback or
+`allow-mmap`. Backend namespace/seccomp isolation and backend/guest read-only
+enforcement remain enabled. The dedicated OCI root keeps its existing exclusive
+contract; the annotation only selects bind policies.
+
+Cached sources may not overlap other exported trees, except when both exports
+are immutable and read-only. Canonical paths catch symlink aliases; callers
+must also exclude hard-link aliases and external writers. Invalid, duplicate,
+missing-target, non-bind or immutable-writable selections fail before launch.
+
+Compile `gflux-r3/arch/gflux/hostfs/tests/cache.c` with
+`cc -O2 -Wall -Wextra -Werror` into the dedicated bundle, then run it with
+`mutable` or `exclusive` as argv[1] and a fresh host directory bound at `/tmp`.
+The former must reject shared mmap; the latter checks shared views, fork,
+msync/fsync, truncate/SIGBUS, extension and rename/link/unlink. After the VM
+exits, inspect `result.bin` (8192 bytes, `X` at offset 0, `Z` at 4096, zeros
+after 4096), then use that stable tree read-only with `immutable` to verify
+shared reads and denied writes. Readback is not a crash-durability test.
+
 ## Native LTP regression
 
 `scripts/run-ltp-native.py` runs each manifest row in a fresh OCI VM, never on
@@ -183,7 +220,10 @@ By default `/tmp` is a 64 MiB guest tmpfs. `--disk-tmp` instead creates and expo
 a new per-case writable scratch directory; the LTP installation stays read-only.
 These are distinct backing configurations, not interchangeable results. Current
 OCI mutable bind exports reject shared mmap under the upstream FUSE direct-I/O
-policy. Device-based cases also require real guest loop devices and mkfs tools.
+policy. `--disk-tmp --disk-cache exclusive` explicitly selects cached mmap for
+the harness's fresh, per-case scratch tree; no host writer is allowed until
+that VM exits. The selected policy is recorded in metadata and the generated
+OCI config. Device-based cases also require real guest loop devices and mkfs tools.
 R0 leases page-aligned, contiguous low RAM above the 128 MiB image arena,
 using Multiboot's first-hole-bounded capacity. `--memory 512M`, for example,
 provides approximately 384 MiB to R3 before its PT reserve and Linux overhead;

@@ -92,6 +92,7 @@ impl Manifest {
         for export in &mut manifest.exports {
             export.source = authorized_source(&path.parent().unwrap().join(&export.source))?;
         }
+        validate_cache_aliases(&manifest.exports)?;
         Ok(manifest)
     }
 
@@ -169,6 +170,30 @@ impl Manifest {
         }
         args
     }
+}
+
+/// Distinct FUSE devices have distinct page caches. A second export of the
+/// same tree (or a subtree) can otherwise write behind a cached export's back.
+/// Sources must be canonicalized first; hard-link aliases and outside writers
+/// still require the caller's exclusive/immutable lifetime contract.
+pub fn validate_cache_aliases(exports: &[Export]) -> io::Result<()> {
+    for (index, left) in exports.iter().enumerate() {
+        for right in &exports[index + 1..] {
+            if (left.source.starts_with(&right.source) || right.source.starts_with(&left.source))
+                && (left.cache != Cache::Mutable || right.cache != Cache::Mutable)
+                && !(left.cache == Cache::Immutable
+                    && right.cache == Cache::Immutable
+                    && left.read_only
+                    && right.read_only)
+            {
+                return Err(invalid(format!(
+                    "cached exports {} and {} overlap; use disjoint trees or immutable read-only exports",
+                    left.tag, right.tag
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn invalid_json(error: serde_json::Error) -> io::Error {
@@ -423,6 +448,27 @@ mod tests {
         manifest.validate().unwrap();
         assert!(manifest.exports[0].read_only);
         assert_eq!(manifest.exports[0].cache, Cache::Mutable);
+    }
+    #[test]
+    fn cached_exports_cannot_have_writable_aliases() {
+        let mut manifest = parse(
+            r#"{"version":1,"exports":[
+            {"tag":"a","source":"/data","cache":"exclusive"},
+            {"tag":"b","source":"/data/child","read_only":false}
+        ]}"#,
+        );
+        assert!(validate_cache_aliases(&manifest.exports).is_err());
+        manifest.exports[1].source = "/data-other".into();
+        assert!(validate_cache_aliases(&manifest.exports).is_ok());
+        manifest.exports[1].source = "/data".into();
+        assert!(validate_cache_aliases(&manifest.exports).is_err());
+        manifest.exports[0].cache = Cache::Mutable;
+        assert!(validate_cache_aliases(&manifest.exports).is_ok());
+        for export in &mut manifest.exports {
+            export.cache = Cache::Immutable;
+            export.read_only = true;
+        }
+        assert!(validate_cache_aliases(&manifest.exports).is_ok());
     }
     #[test]
     fn denies_ambiguous_or_unsafe_policy() {
