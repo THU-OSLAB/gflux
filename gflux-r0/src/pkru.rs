@@ -1,14 +1,26 @@
 use core::arch::asm;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use gflux_r0::mpk::{GFLUX_KERNEL_PKRU, valid_gflux_pkru};
 
 const CPUID_EXTENDED_FEATURES: u32 = 7;
 const CPUID_PKU: u32 = 1 << 3;
 const CR4_PKE: u64 = 1 << 22;
+/* CPUID traps under KVM. Discover once, not on every R3/R0 service,
+ * notification, or exception transition. 0 = unknown, 1 = no, 2 = yes.
+ */
+static PKU_SUPPORT: AtomicU8 = AtomicU8::new(0);
 
 pub fn supported() -> bool {
-    core::arch::x86_64::__cpuid(0).eax >= CPUID_EXTENDED_FEATURES
-        && core::arch::x86_64::__cpuid_count(CPUID_EXTENDED_FEATURES, 0).ecx & CPUID_PKU != 0
+    match PKU_SUPPORT.load(Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let present = core::arch::x86_64::__cpuid(0).eax >= CPUID_EXTENDED_FEATURES
+        && core::arch::x86_64::__cpuid_count(CPUID_EXTENDED_FEATURES, 0).ecx & CPUID_PKU != 0;
+    PKU_SUPPORT.store(if present { 2 } else { 1 }, Ordering::Release);
+    present
 }
 
 /// Enable protection-key checks while initially allowing every key. gflux-r3

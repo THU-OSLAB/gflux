@@ -9,7 +9,7 @@ use gflux_r0::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START, PF_EXECUTE, PF
 use gflux_r0::layout::{
     LINUX_RAM_START, LINUX_SHARED_START, R3_DIRECT_BASE, kernel_physical, physical_pointer,
 };
-use gflux_r0::linux_mm::{PGD_SHIFT, VMALLOC_END, VMALLOC_START};
+use gflux_r0::mm::{PGD_SHIFT, VMALLOC_END, VMALLOC_START};
 
 const PAGE_SIZE: u64 = 4096;
 const HUGE_SIZE: u64 = 2 * 1024 * 1024;
@@ -37,10 +37,10 @@ static PT_START: AtomicU64 = AtomicU64::new(0);
 static PT_SIZE: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C, align(4096))]
-struct BootPage([LinuxBootInfo; super::MAX_CPUS]);
+struct BootPage([LinuxBootInfo; crate::MAX_CPUS]);
 #[unsafe(link_section = ".user_bss")]
-static mut BOOT_PAGE: BootPage = BootPage([LinuxBootInfo::new(); super::MAX_CPUS]);
-const _: () = assert!(size_of::<LinuxBootInfo>() * super::MAX_CPUS <= PAGE_SIZE as usize);
+static mut BOOT_PAGE: BootPage = BootPage([LinuxBootInfo::new(); crate::MAX_CPUS]);
+const _: () = assert!(size_of::<LinuxBootInfo>() * crate::MAX_CPUS <= PAGE_SIZE as usize);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -83,8 +83,8 @@ pub fn retire_boot_identity() {
     );
     assert_eq!(text_flags & (WRITABLE | NX), 0);
     assert_eq!(data_flags & (WRITABLE | NX), WRITABLE | NX);
-    let mut gdt = super::DescriptorTablePointer { limit: 0, base: 0 };
-    let mut idt = super::DescriptorTablePointer { limit: 0, base: 0 };
+    let mut gdt = crate::DescriptorTablePointer { limit: 0, base: 0 };
+    let mut idt = crate::DescriptorTablePointer { limit: 0, base: 0 };
     unsafe {
         core::arch::asm!("sgdt [{}]", "sidt [{}]", in(reg) &mut gdt, in(reg) &mut idt,
             options(nostack, preserves_flags));
@@ -93,12 +93,12 @@ pub fn retire_boot_identity() {
     verify_supervisor_mapping(gflux_r0::layout::KERNEL_BASE, false, false);
     verify_supervisor_mapping(gflux_r0::layout::DIRECT_BASE, true, false);
     verify_supervisor_mapping(
-        gflux_r0::layout::DIRECT_BASE + gflux_r0::linux_mm::MMIO_START,
+        gflux_r0::layout::DIRECT_BASE + gflux_r0::mm::MMIO_START,
         true,
         true,
     );
     unsafe { write_volatile(core::ptr::addr_of_mut!(pd_table), 0) };
-    super::smp::synchronize_loader_mappings();
+    crate::smp::synchronize_loader_mappings();
     let ip: u64;
     let sp: u64;
     unsafe {
@@ -109,7 +109,7 @@ pub fn retire_boot_identity() {
     }
     assert!(ip >= gflux_r0::layout::KERNEL_BASE && sp >= gflux_r0::layout::KERNEL_BASE);
     assert_eq!(unsafe { read_volatile(core::ptr::addr_of!(pd_table)) }, 0);
-    assert_eq!(super::tlb::current_root(), kernel_root());
+    assert_eq!(crate::tlb::current_root(), kernel_root());
     crate::println!(
         "[gflux-r0] high-half ready: ip={:#x} sp={:#x} cr3={:#x} low_boot_unmapped=true",
         ip,
@@ -264,7 +264,7 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
     // those aliases can otherwise still write the physical Linux image arena.
     // Every AP must acknowledge the revocation before destination bytes change.
     unsafe { mapper.map_range(MODULE_MIN, TABLE_START, PRESENT | NX) };
-    super::smp::synchronize_loader_mappings();
+    crate::smp::synchronize_loader_mappings();
     let source = unsafe {
         core::slice::from_raw_parts(physical_pointer::<u8>(start), (end - start) as usize)
     };
@@ -312,7 +312,7 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
         );
         segments += 1;
     }
-    super::smp::synchronize_loader_mappings();
+    crate::smp::synchronize_loader_mappings();
     assert_eq!(
         unsafe { read_volatile(core::ptr::addr_of!(pd_table)) } & USER,
         0
@@ -353,7 +353,7 @@ unsafe fn clone_r3_table(source: u64, level: u32, next: &mut u64, end: u64) -> u
 }
 
 pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
-    assert!(cpu_count > 0 && cpu_count as usize <= super::MAX_CPUS);
+    assert!(cpu_count > 0 && cpu_count as usize <= crate::MAX_CPUS);
     let pool_end = POOL_END.load(Ordering::Acquire);
     assert!(pool_end > LINUX_RAM_START);
     let mut mapper = IdentityMapper {
@@ -369,7 +369,7 @@ pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
         mapper.map_r3_range(LINUX_RAM_START, pool_end, PRESENT | WRITABLE | USER | NX);
     }
     let mut info = LinuxBootInfo {
-        tsc_hz: super::guest_cpu::tsc_hz(),
+        tsc_hz: crate::cpu::tsc_hz(),
         cpu_count,
         memory_size: pool_end - LINUX_RAM_START,
         ..LinuxBootInfo::new()
@@ -382,7 +382,7 @@ pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
     assert!(info.pt_size > info.pt_bootstrap_pages * PAGE_SIZE);
     unsafe {
         let root = physical_pointer::<u64>(info.pt_start);
-        let first = (gflux_r0::linux_mm::USER_END >> PGD_SHIFT) as usize;
+        let first = (gflux_r0::mm::USER_END >> PGD_SHIFT) as usize;
         copy_nonoverlapping(
             physical_pointer::<u64>(kernel_root()).add(first),
             root.add(first),
@@ -424,7 +424,7 @@ pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
     PT_START.store(info.pt_start, Ordering::Release);
     assert!(info.tsc_hz != 0, "TSC calibration failed");
     TSC_HZ.store(info.tsc_hz, Ordering::Release);
-    super::sidecar::enable_linux_timers(info.tsc_hz);
+    crate::sidecar::enable_linux_timers(info.tsc_hz);
     let pointer = unsafe { core::ptr::addr_of_mut!(BOOT_PAGE.0).cast::<LinuxBootInfo>() };
     unsafe {
         for cpu_id in 0..cpu_count {
@@ -439,7 +439,7 @@ pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
         );
     }
     NEXT_TABLE.store(mapper.next_table, Ordering::Release);
-    super::smp::synchronize_loader_mappings();
+    crate::smp::synchronize_loader_mappings();
     pointer as u64
 }
 

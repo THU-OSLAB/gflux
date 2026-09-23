@@ -33,8 +33,9 @@ impl SoftUintr {
         }
     }
 
-    /// Post one or more vectors. Returns true when r0 should arrange an entry
-    /// check immediately (for example on interrupt return or through a gate).
+    /// Post one or more vectors. Like a UPID's ON bit, KICK suppresses a
+    /// second hardware notification while the first is still outstanding.
+    /// The pending bitmap retains every distinct vector for later claiming.
     pub fn notify(&self, mask: u64) -> bool {
         if mask == 0 {
             return false;
@@ -42,7 +43,7 @@ impl SoftUintr {
 
         self.pending.fetch_or(mask, Ordering::Release);
         let old = self.state.fetch_or(NOTIFY_KICK, Ordering::SeqCst);
-        old & NOTIFY_ENABLED != 0 && old & NOTIFY_IN_HANDLER == 0
+        old & (NOTIFY_ENABLED | NOTIFY_IN_HANDLER | NOTIFY_KICK) == NOTIFY_ENABLED
     }
 
     /// Enable delivery. Returns true when pending work requires the caller to
@@ -178,6 +179,34 @@ mod tests {
         assert_eq!(notify.try_claim(), Some(2));
         assert!(notify.complete(true));
         assert_eq!(notify.try_claim(), Some(9));
+        assert!(!notify.complete(true));
+    }
+
+    #[test]
+    fn outstanding_kick_coalesces_distinct_posts_into_one_ipi() {
+        let notify = SoftUintr::new();
+        assert!(!notify.enable());
+        assert!(notify.notify(1 << 1));
+        assert!(!notify.notify(1 << 2));
+        assert!(!notify.notify(1 << 1));
+        assert_eq!(notify.pending(), (1 << 1) | (1 << 2));
+        assert_eq!(notify.try_claim(), Some(1));
+        assert!(notify.complete(true));
+        assert_eq!(notify.try_claim(), Some(2));
+        assert!(!notify.complete(true));
+    }
+
+    #[test]
+    fn disabled_receiver_recovers_outstanding_kick_without_resend() {
+        let notify = SoftUintr::new();
+        assert!(!notify.enable());
+        assert!(notify.notify(1 << 1));
+        notify.disable();
+        assert!(!notify.notify(1 << 2));
+        assert!(notify.enable());
+        assert_eq!(notify.try_claim(), Some(1));
+        assert!(notify.complete(true));
+        assert_eq!(notify.try_claim(), Some(2));
         assert!(!notify.complete(true));
     }
 

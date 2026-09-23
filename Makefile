@@ -59,7 +59,7 @@ $(R3_ABI_TEST): tests/abi/notify_abi.c \
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -pthread \
 		-Igflux-r3/arch/gflux/include $< -o $@
 
-$(R0_NOTIFY_PROBE_OBJECT): gflux-r0/tests/notification_entry.S
+$(R0_NOTIFY_PROBE_OBJECT): tests/r0/notification_entry.S
 	mkdir -p target
 	$(CC) -c $< -o $@
 

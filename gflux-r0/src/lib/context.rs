@@ -1,4 +1,4 @@
-//! Task-owned exception snapshots and the architectural CPL3 resume contract.
+//! R3 task exception snapshots and the architectural CPL3 resume contract.
 //! Neither a guest selector nor a guest CR3 value is part of this interface.
 
 use crate::mpk::{GFLUX_KERNEL_PKRU, valid_gflux_pkru};

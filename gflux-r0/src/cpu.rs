@@ -1,5 +1,6 @@
-//! CPU facilities used by the existing x86 Linux library-kernel entry.
+//! CPU features, XSTATE, and TSC facilities for each worker.
 use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 const CPUID_FEATURES: u32 = 1;
 const CPUID_EXTENDED_FEATURES: u32 = 7;
@@ -21,6 +22,7 @@ const XSTATE_AVX512: u32 = (1 << 5) | (1 << 6) | (1 << 7);
 const XSTATE_PKRU: u32 = 1 << 9;
 const XSAVE_LEGACY_BYTES: usize = 512;
 const XSAVE_HEADER_BYTES: usize = 64;
+static TSC_HZ: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C, align(64))]
 struct EmptyXstate([u8; XSAVE_LEGACY_BYTES + XSAVE_HEADER_BYTES]);
@@ -65,8 +67,8 @@ pub fn enable() {
     }
     assert_eq!(observed, xcr0);
     assert_eq!(observed & XSTATE_PKRU, 0);
-    if super::pkru::supported() {
-        assert!(super::pkru::restore_domain(gflux_r0::mpk::GFLUX_APP_PKRU));
+    if crate::pkru::supported() {
+        assert!(crate::pkru::restore_domain(gflux_r0::mpk::GFLUX_APP_PKRU));
         // RFBM = EDX:EAX & XCR0. Requesting only the disabled PKRU component
         // must leave PKRU unchanged, even with an all-initial-state header.
         // This probe runs on r0's supervisor stack, not a pkey-0 CPL3 stack.
@@ -74,8 +76,8 @@ pub fn enable() {
             asm!("xrstor [{}]", in(reg) core::ptr::addr_of!(EMPTY_XSTATE),
                  in("eax") XSTATE_PKRU, in("edx") 0_u32, options(nostack));
         }
-        let pkru = super::pkru::read();
-        assert!(super::pkru::restore_domain(
+        let pkru = crate::pkru::read();
+        assert!(crate::pkru::restore_domain(
             gflux_r0::mpk::GFLUX_KERNEL_PKRU
         ));
         assert_eq!(pkru, gflux_r0::mpk::GFLUX_APP_PKRU);
@@ -86,13 +88,21 @@ pub fn enable() {
 }
 
 pub fn tsc_hz() -> u64 {
+    let cached = TSC_HZ.load(Ordering::Acquire);
+    if cached != 0 {
+        return cached;
+    }
     if core::arch::x86_64::__cpuid(0).eax >= CPUID_TSC_RATIO {
         let leaf = core::arch::x86_64::__cpuid(CPUID_TSC_RATIO);
         if leaf.eax != 0 && leaf.ebx != 0 && leaf.ecx != 0 {
-            return u64::from(leaf.ecx) * u64::from(leaf.ebx) / u64::from(leaf.eax);
+            let hz = u64::from(leaf.ecx) * u64::from(leaf.ebx) / u64::from(leaf.eax);
+            TSC_HZ.store(hz, Ordering::Release);
+            return hz;
         }
     }
-    calibrate_pit()
+    let hz = calibrate_pit();
+    TSC_HZ.store(hz, Ordering::Release);
+    hz
 }
 
 // Q35 legacy-PIT fallback, following Linux arch/x86/kernel/tsc.c's mode-0

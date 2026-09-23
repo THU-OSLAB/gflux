@@ -1,4 +1,4 @@
-use super::MAX_CPUS;
+use crate::MAX_CPUS;
 
 pub const USER_DATA_SELECTOR: u64 = 0x1b;
 pub const USER_CODE_SELECTOR: u64 = 0x23;

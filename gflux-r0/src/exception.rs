@@ -1,8 +1,8 @@
-//! Checked task-stack placement for Linux exceptions; no per-CPU return slot
+//! R3 exception-handler registration and checked task-stack placement; no return slot
 //! remains live while Linux resolves a fault or sleeps.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use gflux_r0::guest_context::{ExceptionRegistration, GuestContext};
+use gflux_r0::context::{ExceptionRegistration, GuestContext};
 
 pub struct Registration {
     ready: AtomicBool,
@@ -29,16 +29,16 @@ impl Registration {
                 size_of::<ExceptionRegistration>(),
             )
         };
-        if !super::image::copy_from_kernel_buffer(address, bytes)
+        if !crate::image::copy_from_kernel_buffer(address, bytes)
             || !config.valid_layout()
-            || !super::image::user_range(config.handler, 1, false, true)
-            || !super::image::user_range(
+            || !crate::image::user_range(config.handler, 1, false, true)
+            || !crate::image::user_range(
                 config.stack_top_pointer,
                 size_of::<u64>() as u64,
                 false,
                 false,
             )
-            || !super::image::user_range(config.in_kernel_pointer, 1, false, false)
+            || !crate::image::user_range(config.in_kernel_pointer, 1, false, false)
         {
             return -22;
         }
@@ -83,8 +83,8 @@ impl Registration {
 pub fn read_stack_state(config: &ExceptionRegistration) -> Option<(u64, bool)> {
     let mut top = [0_u8; size_of::<u64>()];
     let mut mode = [0_u8; 1];
-    if !super::image::copy_from_kernel_buffer(config.stack_top_pointer, &mut top)
-        || !super::image::copy_from_kernel_buffer(config.in_kernel_pointer, &mut mode)
+    if !crate::image::copy_from_kernel_buffer(config.stack_top_pointer, &mut top)
+        || !crate::image::copy_from_kernel_buffer(config.in_kernel_pointer, &mut mode)
         || mode[0] > 1
     {
         return None;
@@ -99,5 +99,5 @@ pub fn write_context(address: u64, context: &GuestContext) -> bool {
             size_of::<GuestContext>(),
         )
     };
-    super::image::copy_to_kernel_buffer(address, bytes)
+    crate::image::copy_to_kernel_buffer(address, bytes)
 }

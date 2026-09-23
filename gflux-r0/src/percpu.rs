@@ -11,7 +11,7 @@ use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, write_bytes};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use super::{MAX_CPUS, msr};
+use crate::{MAX_CPUS, msr};
 
 const AREA_ALIGN: usize = 64;
 

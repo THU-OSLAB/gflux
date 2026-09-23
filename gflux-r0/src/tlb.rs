@@ -56,7 +56,7 @@ fn with_local<T>(operation: impl FnOnce(&mut WorkerTlb) -> T) -> T {
     unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(preserves_flags)) };
     assert_eq!(flags & (1 << 9), 0, "PCID state requires IRQ exclusion");
     // No callbacks, lock waits or interrupt enabling while this borrow lives.
-    operation(unsafe { &mut *super::percpu::current(&LOCAL_TLB).0.get() })
+    operation(unsafe { &mut *crate::percpu::current(&LOCAL_TLB).0.get() })
 }
 
 pub fn init_cpu() {
@@ -160,14 +160,14 @@ pub unsafe fn activate_root(owner: u64, handle: u64, root: u64, generation: u64)
     with_local(|local| {
         if !local.pcid || handle == 0 {
             unsafe { load_cr3(root, ORIGINAL_PCID) };
-            super::smp::count_path(gflux_r0::abi::PATH_CR3_FLUSHES);
+            crate::smp::count_path(gflux_r0::abi::PATH_CR3_FLUSHES);
             return;
         }
         let activation = local.cache.activate(owner, handle, root, generation);
         let value =
             root | u64::from(activation.pcid) | if activation.retain { CR3_NO_FLUSH } else { 0 };
         unsafe { asm!("mov cr3, {}", in(reg) value, options(nostack, preserves_flags)) };
-        super::smp::count_path(if activation.retain {
+        crate::smp::count_path(if activation.retain {
             gflux_r0::abi::PATH_PCID_HITS
         } else {
             gflux_r0::abi::PATH_CR3_FLUSHES
@@ -197,7 +197,7 @@ pub fn flush_all() {
             }
         }
         local.cache.clear();
-        super::smp::count_path(gflux_r0::abi::PATH_TLB_ALL_FLUSHES);
+        crate::smp::count_path(gflux_r0::abi::PATH_TLB_ALL_FLUSHES);
     });
 }
 

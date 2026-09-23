@@ -4,13 +4,16 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use gflux_r0::core_alloc::{CoreAllocator, CoreLease};
 use gflux_r0::mailbox::{CONTROL_WORKER_READY, ControlMailbox, ControlRequest};
 
-use super::MAX_CPUS;
-use super::lapic::LocalApic;
+use crate::MAX_CPUS;
+use crate::irq;
+use crate::lapic::LocalApic;
 
 pub const TIMER_VECTOR: u8 = 0xf0;
 const TIMER_SELF_TEST_COUNT: u32 = 1_000;
 const TIMER_PERIODIC_COUNT: u32 = 10_000_000;
 const TIMER_SELF_TEST_TIMEOUT_CYCLES: u64 = 50_000_000;
+const TIMER_POLL_HZ: u64 = 500_000;
+const CONSOLE_POLL_HZ: u64 = 1_000;
 const PIC_MASTER_DATA_PORT: u16 = 0x21;
 const PIC_SLAVE_DATA_PORT: u16 = 0xa1;
 const PIC_MASK_ALL_IRQS: u8 = 0xff;
@@ -19,6 +22,7 @@ static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
 static CORE_ALLOCATOR: CoreAllocator<MAX_CPUS> = CoreAllocator::new();
 static CONTROL_MAILBOX: ControlMailbox<MAX_CPUS> = ControlMailbox::new();
 static LINUX_TIMER_POLL_TICKS: AtomicU64 = AtomicU64::new(0);
+static LINUX_CONSOLE_POLL_TICKS: AtomicU64 = AtomicU64::new(0);
 
 const BRINGUP_GFLUX_ID: u32 = 1;
 
@@ -31,11 +35,11 @@ pub fn initialize() -> u64 {
     // Keep TCG from hanging indefinitely if its LAPIC timer model is absent or
     // too slow. KVM must observe the hardware-backed tick within this budget.
     let deadline = rdtsc().wrapping_add(TIMER_SELF_TEST_TIMEOUT_CYCLES);
-    unsafe { asm!("sti", options(nomem, nostack)) };
+    irq::enable();
     while TIMER_TICKS.load(Ordering::Acquire) == before && rdtsc() < deadline {
         core::hint::spin_loop();
     }
-    unsafe { asm!("cli", options(nomem, nostack)) };
+    irq::disable();
     let observed = TIMER_TICKS.load(Ordering::Acquire);
     lapic.configure_periodic_timer(TIMER_VECTOR, TIMER_PERIODIC_COUNT);
     observed
@@ -131,31 +135,35 @@ pub fn verify_worker_mailbox(worker_mask: u64) -> u64 {
 pub fn run() -> ! {
     let poll_ticks = LINUX_TIMER_POLL_TICKS.load(Ordering::Acquire);
     if poll_ticks != 0 {
-        // Like Flux iokd, the dedicated sidecar owns a bounded polling loop.
-        // Nominal 10 us polling and 1 ms pending retries match its timer path.
+        // A dedicated sidecar polls timer deadlines every 2 us. Console I/O
+        // retains its independent 1 ms cadence, rather than accelerating
+        // when timer polling is tuned.
+        let console_ticks = LINUX_CONSOLE_POLL_TICKS.load(Ordering::Acquire);
+        assert!(console_ticks != 0);
         let mut next = rdtsc();
         let mut next_console = next;
-        unsafe { asm!("sti", options(nomem, nostack)) };
+        irq::enable();
         loop {
             let now = rdtsc();
             if now >= next {
-                super::smp::poll_linux_timers(now);
+                crate::smp::poll_linux_timers(now);
                 next = now.saturating_add(poll_ticks);
             }
             if now >= next_console {
-                super::console::poll();
+                crate::console::poll();
                 // Input latency is bounded without interrupting a throttled
                 // Linux TTY at the high-frequency timer polling rate.
-                next_console = now.saturating_add(poll_ticks.saturating_mul(100));
+                next_console = now.saturating_add(console_ticks);
             }
             core::hint::spin_loop();
         }
     }
     loop {
-        unsafe { asm!("sti; hlt", options(nomem, nostack)) };
+        irq::enable_and_halt();
     }
 }
 
 pub fn enable_linux_timers(tsc_hz: u64) {
-    LINUX_TIMER_POLL_TICKS.store((tsc_hz / 100_000).max(1), Ordering::Release);
+    LINUX_CONSOLE_POLL_TICKS.store((tsc_hz / CONSOLE_POLL_HZ).max(1), Ordering::Release);
+    LINUX_TIMER_POLL_TICKS.store((tsc_hz / TIMER_POLL_HZ).max(1), Ordering::Release);
 }

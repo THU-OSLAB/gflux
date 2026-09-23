@@ -1,430 +1,192 @@
-//! Admission for fixed, firmware-assigned virtio file and stdio transports.
-//! This is not a PCI bus emulator: ungranted functions and writes fail closed.
+//! PCI configuration mechanism #1 stays in R0. R3 sees only admitted endpoints.
+use core::arch::asm;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
+use gflux_r0::pci::{Device, EINVAL, MAX_DEVICES, access_mask, transport_id};
 
-pub const HOSTFS_ID: u32 = 0x105a_1af4;
-pub const CONSOLE_ID: u32 = 0x1043_1af4;
-
-pub const fn transport_id(id: u32) -> bool {
-    id == HOSTFS_ID || id == CONSOLE_ID
+struct Inventory {
+    devices: [Device; MAX_DEVICES],
+    count: usize,
 }
-pub const MAX_DEVICES: usize = 8;
-pub const CONFIG_BYTES: usize = 256;
-pub const EINVAL: i64 = -22;
-pub const EPERM: i64 = -1;
+struct LockedInventory(UnsafeCell<Inventory>);
+// Every access is serialized by LOCK; hardware CF8/CFC is in the same region.
+unsafe impl Sync for LockedInventory {}
+static INVENTORY: LockedInventory = LockedInventory(UnsafeCell::new(Inventory {
+    devices: [Device::EMPTY; MAX_DEVICES],
+    count: 0,
+}));
+static LOCK: AtomicBool = AtomicBool::new(false);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MsixLayout {
-    pub capability: usize,
-    pub table: u64,
-    pub entries: u16,
+struct Guard;
+impl Guard {
+    fn lock() -> Self {
+        while LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            crate::smp::poll_tlb_request();
+            core::hint::spin_loop();
+        }
+        Self
+    }
 }
-
-impl MsixLayout {
-    pub fn contains(&self, address: u64, size: u64) -> bool {
-        size != 0
-            && address >= self.table
-            && address
-                .checked_add(size)
-                .is_some_and(|end| end <= self.table + u64::from(self.entries) * 16)
+impl Drop for Guard {
+    fn drop(&mut self) {
+        LOCK.store(false, Ordering::Release);
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Device {
-    pub devfn: u8,
-    config: [u32; CONFIG_BYTES / 4],
-    masks: [u32; 6],
-    probing: u8,
+fn select(devfn: u8, offset: usize) {
+    let address = 0x8000_0000u32 | u32::from(devfn) << 8 | (offset as u32 & 0xfc);
+    unsafe {
+        asm!("out dx, eax", in("dx") 0xcf8u16, in("eax") address, options(nostack, preserves_flags));
+    }
+}
+fn read32(devfn: u8, offset: usize) -> u32 {
+    select(devfn, offset);
+    let value;
+    unsafe {
+        asm!("in eax, dx", in("dx") 0xcfcu16, out("eax") value, options(nostack, preserves_flags));
+    }
+    value
+}
+fn write32(devfn: u8, offset: usize, value: u32) {
+    select(devfn, offset);
+    unsafe {
+        asm!("out dx, eax", in("dx") 0xcfcu16, in("eax") value, options(nostack, preserves_flags));
+    }
+}
+fn command(devfn: u8, value: u16) {
+    write16(devfn, 4, value);
+}
+fn write16(devfn: u8, offset: usize, value: u16) {
+    select(devfn, offset);
+    unsafe {
+        asm!("out dx, ax", in("dx") 0xcfcu16 + (offset & 2) as u16, in("ax") value, options(nostack, preserves_flags));
+    }
 }
 
-impl Device {
-    pub const EMPTY: Self = Self {
-        devfn: 0,
-        config: [0; CONFIG_BYTES / 4],
-        masks: [0; 6],
-        probing: 0,
-    };
-
-    pub fn new(devfn: u8, config: [u32; CONFIG_BYTES / 4], masks: [u32; 6]) -> Result<Self, i64> {
-        // Only modern file/console endpoints on the root bus. Bridges, legacy I/O,
-        // DAX BARs above the R0 direct window and unassigned BARs are not admitted.
-        if !transport_id(config[0]) || (config[3] >> 16) & 0x7f != 0 {
-            return Err(EPERM);
+pub fn initialize() {
+    let _guard = Guard::lock();
+    let inventory = unsafe { &mut *INVENTORY.0.get() };
+    assert_eq!(inventory.count, 0);
+    for devfn in 0..=255u8 {
+        if !transport_id(read32(devfn, 0)) {
+            continue;
         }
-        let mut bar = 0;
-        while bar < 6 {
-            let value = config[4 + bar];
-            let mask = masks[bar];
-            if mask == 0 {
-                if value != 0 {
-                    return Err(EINVAL);
-                }
-                bar += 1;
+        let mut config = [0; 64];
+        // At boot no driver has programmed PCI_CFG's indirect BAR window.
+        for (index, value) in config.iter_mut().enumerate() {
+            *value = read32(devfn, index * 4);
+        }
+        if (config[3] >> 16) & 0x7f != 0 {
+            continue;
+        }
+        // Firmware resources are frozen before any Linux DMA can start.
+        command(devfn, 0x400);
+        config[1] = (config[1] & 0xffff_0000) | 0x400;
+        let mut masks = [0; 6];
+        for (bar, mask) in masks.iter_mut().enumerate() {
+            let offset = 0x10 + bar * 4;
+            write32(devfn, offset, u32::MAX);
+            *mask = read32(devfn, offset);
+            write32(devfn, offset, config[4 + bar]);
+        }
+        let device = match Device::new(devfn, config, masks) {
+            Ok(device) => device,
+            Err(error) => {
+                crate::println!(
+                    "[gflux-r0] PCI hostfs rejected: devfn={:#x} error={}",
+                    devfn,
+                    error
+                );
                 continue;
             }
-            if value & 1 != 0 || value & 6 != 0 && value & 6 != 4 {
-                return Err(EPERM);
-            }
-            let wide = value & 6 == 4;
-            if wide && (bar == 5 || config[5 + bar] != 0 || masks[bar + 1] != u32::MAX) {
-                return Err(EPERM);
-            }
-            let start = u64::from(value & !15);
-            let size = u64::from((!(mask & !15)).wrapping_add(1));
-            if size == 0
-                || !size.is_power_of_two()
-                || start % size != 0
-                || start < 0xc000_0000
-                || start + size > 0xfec0_0000
-            {
-                return Err(EPERM);
-            }
-            bar += if wide { 2 } else { 1 };
-        }
-        Ok(Self {
-            devfn,
-            config,
-            masks,
-            probing: 0,
-        })
-    }
-
-    pub fn read(&self, offset: usize, width: usize) -> Result<u32, i64> {
-        let mask = access_mask(offset, width)?;
-        let mut value = self.config[offset / 4];
-        if (0x10..0x28).contains(&offset) {
-            let bar = (offset - 0x10) / 4;
-            if self.probing & (1 << bar) != 0 {
-                value = self.masks[bar];
-            }
-        }
-        Ok((value >> ((offset & 3) * 8)) & mask)
-    }
-
-    fn bar_range(&self, bar: usize) -> Option<(u64, u64)> {
-        let mut index = 0;
-        while index < 6 {
-            let value = self.config[4 + index];
-            if index == bar && self.masks[index] != 0 {
-                let start = u64::from(value & !15);
-                let size = u64::from((!(self.masks[index] & !15)).wrapping_add(1));
-                return Some((start, size));
-            }
-            index += if value & 6 == 4 { 2 } else { 1 };
-        }
-        None
-    }
-
-    fn region(&self, bar: usize, offset: u64, size: u64) -> Option<(u64, u64)> {
-        let (base, bar_size) = self.bar_range(bar)?;
-        if size == 0 || offset.checked_add(size)? > bar_size {
-            return None;
-        }
-        Some((
-            (base + offset) & !4095,
-            (base + offset + size + 4095) & !4095,
-        ))
-    }
-
-    /// Exact table bounds for scalar register gates (never a CPL3 mapping).
-    pub fn msix_layout(&self) -> Result<Option<MsixLayout>, i64> {
-        let mut next = (self.config[0x34 / 4] & 255) as usize;
-        let mut visited = 0u64;
-        let mut layout = None;
-        while next != 0 {
-            if !(0x40..=0xfc).contains(&next) || next & 3 != 0 || visited & (1 << (next / 4)) != 0 {
-                return Err(EINVAL);
-            }
-            visited |= 1 << (next / 4);
-            let header = self.config[next / 4];
-            if header & 255 == 0x11 {
-                if next > 0xf4 || layout.is_some() {
-                    return Err(EINVAL);
-                }
-                let entries = ((header >> 16) & 0x7ff) as u16 + 1;
-                let table = self.config[next / 4 + 1];
-                let pba = self.config[next / 4 + 2];
-                let (base, size) = self.bar_range((table & 7) as usize).ok_or(EINVAL)?;
-                let offset = u64::from(table & !7);
-                if offset + u64::from(entries) * 16 > size
-                    || self
-                        .region(
-                            (pba & 7) as usize,
-                            u64::from(pba & !7),
-                            u64::from(entries).div_ceil(64) * 8,
-                        )
-                        .is_none()
-                {
-                    return Err(EINVAL);
-                }
-                layout = Some(MsixLayout {
-                    capability: next,
-                    table: base + offset,
-                    entries,
-                });
-            }
-            next = ((header >> 8) & 255) as usize;
-        }
-        Ok(layout)
-    }
-
-    /// Authorize whole pages, never a byte range that aliases a protected
-    /// MSI-X table/PBA page. The initial transport rejects mixed pages rather
-    /// than exposing them; a bounded register gate can support those later.
-    pub fn direct_mmio_allowed(&self, address: u64, size: u64) -> bool {
-        let Some(end) = address.checked_add(size) else {
-            return false;
         };
-        if size == 0 || address & 4095 != 0 || size & 4095 != 0 {
-            return false;
+        if inventory.count == MAX_DEVICES {
+            crate::println!("[gflux-r0] PCI hostfs rejected: inventory full");
+            continue;
         }
-        let mut next = (self.config[0x34 / 4] & 255) as usize;
-        let mut visited = 0u64;
-        let mut allowed = false;
-        while next != 0 {
-            if !(0x40..=0xfc).contains(&next) || next & 3 != 0 || visited & (1 << (next / 4)) != 0 {
-                return false;
-            }
-            visited |= 1 << (next / 4);
-            let header = self.config[next / 4];
-            let id = header & 255;
-            if id == 0x11 {
-                if next > 0xf4 {
-                    return false;
-                }
-                let entries = u64::from((header >> 16) & 0x7ff) + 1;
-                for (field, length) in [
-                    (next + 4, entries * 16),
-                    (next + 8, entries.div_ceil(64) * 8),
-                ] {
-                    let value = self.config[field / 4];
-                    let Some((start, limit)) =
-                        self.region((value & 7) as usize, u64::from(value & !7), length)
-                    else {
-                        return false;
-                    };
-                    if address < limit && end > start {
-                        return false;
-                    }
-                }
-            } else if id == 9 {
-                let length = ((header >> 16) & 255) as usize;
-                let kind = header >> 24;
-                if length < 16 || next + length > CONFIG_BYTES {
-                    return false;
-                }
-                if matches!(kind, 1..=4) {
-                    if kind == 2 && length < 20 {
-                        return false;
-                    }
-                    let bar = (self.config[next / 4 + 1] & 255) as usize;
-                    let offset = u64::from(self.config[next / 4 + 2]);
-                    let length = u64::from(self.config[next / 4 + 3]);
-                    let Some((start, limit)) = self.region(bar, offset, length) else {
-                        return false;
-                    };
-                    allowed |= address >= start && end <= limit;
-                }
-            }
-            next = ((header >> 8) & 255) as usize;
-        }
-        allowed
+        inventory.devices[inventory.count] = device;
+        inventory.count += 1;
+        crate::println!(
+            "[gflux-r0] PCI hostfs admitted: 00:{:02x}.{} BARs={:x?}",
+            devfn >> 3,
+            devfn & 7,
+            &config[4..10]
+        );
     }
-
-    /// True means an authorized 16-bit control write must reach hardware.
-    /// BAR size probing is local and cannot transiently relocate an active BAR.
-    pub fn write(&mut self, offset: usize, width: usize, value: u32) -> Result<bool, i64> {
-        let mask = access_mask(offset, width)?;
-        if value & !mask != 0 {
-            return Err(EINVAL);
-        }
-        if (0x10..0x28).contains(&offset) && width == 4 {
-            let bar = (offset - 0x10) / 4;
-            if value == u32::MAX {
-                self.probing |= 1 << bar;
-            } else if value == self.config[offset / 4] {
-                self.probing &= !(1 << bar);
-            } else {
-                return Err(EPERM);
-            }
-            return Ok(false);
-        }
-        if offset == 4 && width == 2 {
-            // Memory decode, bus mastering, INTx disable only. R3 remains the
-            // trusted DMA producer; this is not an IOMMU isolation guarantee.
-            if value & !0x406 != 0 {
-                return Err(EPERM);
-            }
-            self.config[1] = (self.config[1] & 0xffff_0000) | value;
-            return Ok(true);
-        }
-        if let Some(layout) = self.msix_layout()?
-            && offset == layout.capability + 2
-            && width == 2
-        {
-            // Only MSI-X enable/function-mask; table size is immutable.
-            if (self.read(offset, width)? ^ value) & !0xc000 != 0 {
-                return Err(EPERM);
-            }
-            self.config[offset / 4] = (self.config[offset / 4] & 0xffff) | value << 16;
-            return Ok(true);
-        }
-        // Generic probing may restore unchanged fields (including ROM=0).
-        // Do not forward these: W1C and indirect PCI_CFG accesses have effects.
-        if self.read(offset, width)? == value {
-            Ok(false)
-        } else {
-            Err(EPERM)
-        }
-    }
+    crate::println!("[gflux-r0] PCI inventory ready: hostfs={}", inventory.count);
 }
 
-pub fn access_mask(offset: usize, width: usize) -> Result<u32, i64> {
-    if !matches!(width, 1 | 2 | 4)
-        || offset >= CONFIG_BYTES
-        || !offset.is_multiple_of(width)
-        || width > CONFIG_BYTES - offset
+/// BDF is bus<<8|devfn, access is offset<<8|width. Arguments are scalar only.
+pub fn service(write: bool, bdf: u64, access: u64, value: u64) -> i64 {
+    let offset = (access >> 8) as usize;
+    let width = (access & 255) as usize;
+    if bdf > 255
+        || access > 0xffff
+        || value > u32::MAX as u64
+        || access_mask(offset, width).is_err()
     {
-        return Err(EINVAL);
+        return EINVAL;
     }
-    Ok(u32::MAX >> (32 - width * 8))
+    let _guard = Guard::lock();
+    let inventory = unsafe { &mut *INVENTORY.0.get() };
+    let count = inventory.count;
+    let Some(device) = inventory.devices[..count]
+        .iter_mut()
+        .find(|d| u64::from(d.devfn) == bdf)
+    else {
+        return -19;
+    };
+    if !write {
+        return device
+            .read(offset, width)
+            .map_or_else(|error| error, i64::from);
+    }
+    match device.write(offset, width, value as u32) {
+        Ok(true) => {
+            write16(device.devfn, offset, value as u16);
+            0
+        }
+        Ok(false) => 0,
+        Err(error) => error,
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub fn msix_layout(bdf: u64) -> Option<gflux_r0::pci::MsixLayout> {
+    let _guard = Guard::lock();
+    let inventory = unsafe { &*INVENTORY.0.get() };
+    inventory.devices[..inventory.count]
+        .iter()
+        .find(|device| u64::from(device.devfn) == bdf)?
+        .msix_layout()
+        .ok()
+        .flatten()
+}
 
-    fn fixture() -> Device {
-        let mut config = [0; 64];
-        config[0] = HOSTFS_ID;
-        config[4] = 0xfe00_0000;
-        config[8] = 0xfd00_000c;
-        Device::new(0x20, config, [0xffff_f000, 0, 0, 0, 0xffff_c00c, u32::MAX]).unwrap()
-    }
+pub fn msix_address(address: u64, size: u64) -> Option<(u8, gflux_r0::pci::MsixLayout)> {
+    let _guard = Guard::lock();
+    let inventory = unsafe { &*INVENTORY.0.get() };
+    inventory.devices[..inventory.count]
+        .iter()
+        .find_map(|device| {
+            let layout = device.msix_layout().ok().flatten()?;
+            layout
+                .contains(address, size)
+                .then_some((device.devfn, layout))
+        })
+}
 
-    #[test]
-    fn admits_the_virtio_console_transport_id() {
-        let mut config = [0; 64];
-        config[0] = CONSOLE_ID;
-        config[4] = 0xfebd_0000;
-        assert!(Device::new(0x21, config, [0xffff_f000, 0, 0, 0, 0, 0]).is_ok());
-        assert!(transport_id(HOSTFS_ID));
-        assert!(transport_id(CONSOLE_ID));
-        assert!(!transport_id(0x1000_1af4));
-    }
-
-    #[test]
-    fn config_access_is_bounded_and_aligned() {
-        let device = fixture();
-        assert_eq!(device.read(0, 2), Ok(0x1af4));
-        assert_eq!(device.read(2, 2), Ok(0x105a));
-        for (off, width) in [
-            (1, 2),
-            (2, 4),
-            (255, 2),
-            (256, 1),
-            (0, 0),
-            (0, 8),
-            (usize::MAX, 4),
-        ] {
-            assert_eq!(device.read(off, width), Err(EINVAL));
-        }
-    }
-
-    #[test]
-    fn sizing_never_writes_hardware_or_relocates() {
-        let mut device = fixture();
-        assert_eq!(device.write(0x10, 4, u32::MAX), Ok(false));
-        assert_eq!(device.read(0x10, 4), Ok(0xffff_f000));
-        assert_eq!(device.write(0x10, 4, 0xfd00_0000), Err(EPERM));
-        assert_eq!(device.write(0x10, 4, 0xfe00_0000), Ok(false));
-        assert_eq!(device.read(0x10, 4), Ok(0xfe00_0000));
-        assert_eq!(device.write(0x24, 4, u32::MAX), Ok(false));
-        assert_eq!(device.read(0x24, 4), Ok(u32::MAX));
-        assert_eq!(device.write(0x24, 4, 0), Ok(false));
-    }
-
-    #[test]
-    fn reject_foreign_resources_and_configuration() {
-        let mut device = fixture();
-        assert_eq!(device.write(4, 2, 0x406), Ok(true));
-        assert_eq!(device.write(4, 2, 1), Err(EPERM));
-        assert_eq!(device.write(4, 4, 0x406), Ok(false));
-        assert_eq!(device.write(4, 4, 0x400), Err(EPERM));
-        assert_eq!(device.write(0x40, 4, 1), Err(EPERM));
-        assert_eq!(device.write(0x30, 4, u32::MAX), Err(EPERM));
-        assert_eq!(device.write(0, 1, 0x100), Err(EINVAL));
-        for bad in [0, 0xbfff_f000, 0xfec0_0000, 0xfe00_0001, 0xfe00_0002] {
-            let mut config = device.config;
-            config[4] = bad;
-            assert!(Device::new(0, config, device.masks).is_err());
-        }
-        let mut config = device.config;
-        config[0] = 0x1000_1af4;
-        assert!(Device::new(0, config, device.masks).is_err());
-    }
-
-    fn with_caps() -> Device {
-        let mut device = fixture();
-        device.config[0x34 / 4] = 0x40;
-        device.config[0x40 / 4] = 0x0110_6009; // vendor=9, next=0x60, common
-        device.config[0x44 / 4] = 4;
-        device.config[0x48 / 4] = 0;
-        device.config[0x4c / 4] = 56;
-        device.config[0x60 / 4] = 0x0002_0011; // MSI-X, three entries
-        device.config[0x64 / 4] = 0; // table BAR0 offset0
-        device.config[0x68 / 4] = 0x800; // PBA same protected page
-        device
-    }
-
-    #[test]
-    fn mmio_admits_only_virtio_pages_not_msix_or_ram() {
-        let device = with_caps();
-        assert!(device.direct_mmio_allowed(0xfd00_0000, 4096));
-        for (address, size) in [
-            (0xfd00_0000, 8192),
-            (0xfd00_0001, 4096),
-            (0xfe00_0000, 4096),
-            (0x800_0000, 4096),
-            (u64::MAX - 4095, 8192),
-            (0xfd00_0000, 0),
-        ] {
-            assert!(!device.direct_mmio_allowed(address, size));
-        }
-    }
-
-    #[test]
-    fn msix_exact_bounds_and_control_only() {
-        let mut device = with_caps();
-        let layout = device.msix_layout().unwrap().unwrap();
-        assert_eq!(layout.entries, 3);
-        assert!(layout.contains(0xfe00_0000, 48));
-        assert!(!layout.contains(0xfe00_0000, 49));
-        assert!(!layout.contains(0xfe00_0800, 4));
-        assert!(!layout.contains(u64::MAX, 4));
-        assert_eq!(device.write(0x62, 2, 0xc002), Ok(true));
-        assert_eq!(device.write(0x62, 2, 0x8002), Ok(true));
-        assert_eq!(device.write(0x62, 2, 0x8003), Err(EPERM));
-        assert_eq!(device.write(0x64, 4, 4), Err(EPERM));
-        device.config[0x64 / 4] = 0xff8;
-        assert_eq!(device.msix_layout(), Err(EINVAL));
-    }
-
-    #[test]
-    fn mmio_rejects_mixed_pages_and_malformed_capabilities() {
-        let device = with_caps();
-        for (word, value) in [
-            (0x64, 4 | 0x800),
-            (0x68, 4 | 0x800),
-            (0x44, 5),
-            (0x4c, 0x10000),
-            (0x60, 0x0002_4011),
-            (0x40, 0x0110_fd09),
-            (0x40, 0x0110_4009),
-        ] {
-            let mut bad = device;
-            bad.config[word / 4] = value;
-            assert!(!bad.direct_mmio_allowed(0xfd00_0000, 4096), "word={word:x}");
-        }
+pub fn check_mmio(address: u64, size: u64) -> i64 {
+    let _guard = Guard::lock();
+    let inventory = unsafe { &*INVENTORY.0.get() };
+    if inventory.devices[..inventory.count]
+        .iter()
+        .any(|device| device.direct_mmio_allowed(address, size))
+    {
+        0
+    } else {
+        gflux_r0::pci::EPERM
     }
 }

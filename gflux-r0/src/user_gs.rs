@@ -1,6 +1,6 @@
 //! Kernel/user GS ownership for CPL3 entry.
 
-use super::msr;
+use crate::msr;
 
 /// Starts with a zero user GS base in `IA32_KERNEL_GS_BASE`.
 ///

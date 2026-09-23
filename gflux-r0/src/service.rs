@@ -1,9 +1,9 @@
-//! Authorized R3 service-gate dispatch. SMP owns worker storage/lifecycle;
+//! Authorized R3 service-gate dispatch. Worker state owns storage/lifecycle;
 //! this module borrows that storage and routes operations to their owners.
-use super::smp::InterruptFrame;
+use crate::smp::InterruptFrame;
 use core::sync::atomic::{AtomicU64, Ordering};
 use gflux_r0::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, PATH_COUNTER_COUNT};
-use gflux_r0::guest_context;
+use gflux_r0::context;
 use gflux_r0::mpk::GFLUX_KERNEL_PKRU;
 use gflux_r0::timer::DeadlineTimer;
 
@@ -17,7 +17,7 @@ pub(super) struct LocalState<'a> {
     pub(super) timer: &'a DeadlineTimer,
     pub(super) linux_timer_claims: &'a AtomicU64,
     pub(super) linux_paths: &'a [AtomicU64; PATH_COUNTER_COUNT],
-    pub(super) exceptions: &'a super::guest_exception::Registration,
+    pub(super) exceptions: &'a crate::exception::Registration,
 }
 
 impl LocalState<'_> {
@@ -36,19 +36,19 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
         SERVICE_CONSOLE_NOTIFY, SERVICE_CONSOLE_READ, SERVICE_CONSOLE_WRITE, SERVICE_MM_ROOT,
         SERVICE_PATH_COUNTERS,
     };
-    let local = super::smp::service_state();
+    let local = crate::smp::service_state();
     let frame = unsafe { &mut *frame };
     if frame.cs & 3 != 3 || local.linux_active.load(Ordering::Acquire) == 0 {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
-    let Ok(original_pkru) = super::pkru::enter_r0_domain() else {
+    let Ok(original_pkru) = crate::pkru::enter_r0_domain() else {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     };
     if original_pkru != GFLUX_KERNEL_PKRU {
         frame.rax = GATE_PERMISSION_DENIED as u64;
-        assert!(super::pkru::restore_domain(original_pkru));
+        assert!(crate::pkru::restore_domain(original_pkru));
         return;
     }
     let owner = local.lease_owner.load(Ordering::Acquire);
@@ -67,13 +67,13 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
     match frame.rax {
         gflux_r0::abi::SERVICE_MSIX_CHECK..=gflux_r0::abi::SERVICE_IRQ_MESSAGE => {
             frame.rax =
-                super::device_irq::service(frame.rax, frame.rdi, frame.rsi, frame.rdx, vcpu) as u64;
+                crate::device_irq::service(frame.rax, frame.rdi, frame.rsi, frame.rdx, vcpu) as u64;
         }
         gflux_r0::abi::SERVICE_MMIO_CHECK => {
-            frame.rax = super::pci::check_mmio(frame.rdi, frame.rsi) as u64;
+            frame.rax = crate::pci::check_mmio(frame.rdi, frame.rsi) as u64;
         }
         gflux_r0::abi::SERVICE_PCI_READ | gflux_r0::abi::SERVICE_PCI_WRITE => {
-            frame.rax = super::pci::service(
+            frame.rax = crate::pci::service(
                 frame.rax == gflux_r0::abi::SERVICE_PCI_WRITE,
                 frame.rdi,
                 frame.rsi,
@@ -81,7 +81,7 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
             ) as u64;
         }
         SERVICE_CONSOLE_NOTIFY | SERVICE_CONSOLE_READ | SERVICE_CONSOLE_WRITE => {
-            frame.rax = super::console::service(frame.rax, frame.rdi, frame.rsi, vcpu) as u64;
+            frame.rax = crate::console::service(frame.rax, frame.rdi, frame.rsi, vcpu) as u64;
         }
         SERVICE_PATH_COUNTERS => {
             let counters = local
@@ -96,7 +96,7 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
             let valid_length = length == bytes.len()
                 || length == gflux_r0::abi::PATH_COUNTER_COUNT_V1 * size_of::<u64>();
             frame.rax = if valid_length
-                && super::image::copy_to_kernel_buffer(frame.rdi, &bytes[..length])
+                && crate::image::copy_to_kernel_buffer(frame.rdi, &bytes[..length])
             {
                 0
             } else {
@@ -108,7 +108,7 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
             if frame.rsi == 0 {
                 frame.rax = 0;
             } else if frame.rsi <= buffer.len() as u64
-                && super::image::copy_from_kernel_buffer(
+                && crate::image::copy_from_kernel_buffer(
                     frame.rdi,
                     &mut buffer[..frame.rsi as usize],
                 )
@@ -120,7 +120,7 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
             }
         }
         SERVICE_ABORT => {
-            super::smp::stop_current_linux_worker(frame.rdi);
+            crate::smp::stop_current_linux_worker(frame.rdi);
         }
         SERVICE_UNSUPPORTED_HOST => {
             crate::println!(
@@ -142,10 +142,10 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
                     );
                 }
             } else {
-                let ticks = (u128::from(frame.rdi) * u128::from(super::image::runtime_tsc_hz()))
+                let ticks = (u128::from(frame.rdi) * u128::from(crate::image::runtime_tsc_hz()))
                     .div_ceil(1_000_000_000);
                 let armed = u64::try_from(ticks)
-                    .is_ok_and(|delta| local.timer.arm(super::guest_cpu::tsc(), delta));
+                    .is_ok_and(|delta| local.timer.arm(crate::cpu::tsc(), delta));
                 frame.rax = if armed {
                     0
                 } else {
@@ -153,24 +153,21 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
                 };
             }
         }
-        SERVICE_MM_CREATE => {
-            frame.rax = super::guest_mm::create(owner, frame.rdi, frame.rsi) as u64
-        }
-        SERVICE_MM_DESTROY => frame.rax = super::guest_mm::destroy(owner, frame.rdi) as u64,
-        SERVICE_MM_SWITCH => frame.rax = super::guest_mm::switch(owner, vcpu, frame.rdi) as u64,
-        SERVICE_MM_ROOT => frame.rax = super::guest_mm::current_root(owner, vcpu, frame.rdi) as u64,
+        SERVICE_MM_CREATE => frame.rax = crate::mm::create(owner, frame.rdi, frame.rsi) as u64,
+        SERVICE_MM_DESTROY => frame.rax = crate::mm::destroy(owner, frame.rdi) as u64,
+        SERVICE_MM_SWITCH => frame.rax = crate::mm::switch(owner, vcpu, frame.rdi) as u64,
+        SERVICE_MM_ROOT => frame.rax = crate::mm::current_root(owner, vcpu, frame.rdi) as u64,
         SERVICE_MM_INVALIDATE => {
-            frame.rax =
-                super::guest_mm::invalidate(owner, vcpu, frame.rdi, frame.rsi, frame.rdx) as u64
+            frame.rax = crate::mm::invalidate(owner, vcpu, frame.rdi, frame.rsi, frame.rdx) as u64
         }
         SERVICE_SET_GSBASE => {
             // trap.S has swapped GS: update the inactive CPL3 base, never
             // this monitor's active per-CPU base. Authorization above must
             // precede the MSR write, including for canonical but hostile input.
-            if frame.rdi >= guest_context::USER_LIMIT {
+            if frame.rdi >= context::USER_LIMIT {
                 frame.rax = GATE_INVALID_ARGUMENT as u64;
             } else {
-                unsafe { super::msr::write(super::msr::IA32_KERNEL_GS_BASE, frame.rdi) };
+                unsafe { crate::msr::write(crate::msr::IA32_KERNEL_GS_BASE, frame.rdi) };
                 local.linux_gs_base.store(frame.rdi, Ordering::Release);
                 frame.rax = 0;
             }
@@ -178,5 +175,5 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
         SERVICE_EXCEPTION_REGISTER => frame.rax = local.exceptions.register(frame.rdi) as u64,
         _ => frame.rax = GATE_INVALID_ARGUMENT as u64,
     }
-    assert!(super::pkru::restore_domain(original_pkru));
+    assert!(crate::pkru::restore_domain(original_pkru));
 }

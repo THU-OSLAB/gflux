@@ -38,7 +38,10 @@ pub unsafe fn write(msr: u32, value: u64) {
             in("ecx") msr,
             in("eax") value as u32,
             in("edx") (value >> u32::BITS) as u32,
-            options(nomem, nostack, preserves_flags)
+            // x2APIC ICR writes publish previously stored cross-CPU state.
+            // Keep the compiler memory clobber so it cannot move the WRMSR
+            // before a pending bit or TLB request is published.
+            options(nostack, preserves_flags)
         );
     }
 }

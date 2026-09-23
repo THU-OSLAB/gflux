@@ -19,7 +19,7 @@ pub const LINUX_SHARED_START: u64 = R3_DIRECT_BASE + crate::elf::LINUX_IMAGE_STA
 pub const LINUX_RAM_START: u64 = crate::elf::LINUX_IMAGE_END;
 // This bootstrap only leases contiguous low RAM. The PCI/MMIO aperture and
 // RAM above it are not part of the R3 direct map, even on a larger machine.
-pub const LINUX_PHYSICAL_LIMIT: u64 = crate::linux_mm::MMIO_START;
+pub const LINUX_PHYSICAL_LIMIT: u64 = crate::mm::MMIO_START;
 // Layout ceiling only: runtime buffer admission uses the actual lease end.
 pub const LINUX_SHARED_END: u64 = R3_DIRECT_BASE + LINUX_PHYSICAL_LIMIT;
 
@@ -27,8 +27,8 @@ pub const LINUX_SHARED_END: u64 = R3_DIRECT_BASE + LINUX_PHYSICAL_LIMIT;
 /// Round down, never up into firmware memory. This is a capacity, not a claim
 /// that all QEMU -m bytes are usable (firmware and the loaded image consume RAM).
 pub fn linux_ram_end(mem_upper_kib: u32) -> Option<u64> {
-    let end = ((u64::from(mem_upper_kib) + 1024) * 1024).min(LINUX_PHYSICAL_LIMIT)
-        & crate::linux_mm::PAGE_MASK;
+    let end =
+        ((u64::from(mem_upper_kib) + 1024) * 1024).min(LINUX_PHYSICAL_LIMIT) & crate::mm::PAGE_MASK;
     (end > LINUX_RAM_START).then_some(end)
 }
 #[repr(C)]
@@ -45,12 +45,12 @@ pub const USER_RESERVED: [ReservedRange; 2] = [
         end: PROBE_END,
     },
     ReservedRange {
-        start: crate::linux_mm::MMIO_START,
-        end: crate::linux_mm::MMIO_END,
+        start: crate::mm::MMIO_START,
+        end: crate::mm::MMIO_END,
     },
 ];
-const _: () = assert!(crate::linux_mm::USER_END <= crate::linux_mm::VMALLOC_START);
-const _: () = assert!(crate::linux_mm::VMALLOC_END <= R3_DIRECT_BASE);
+const _: () = assert!(crate::mm::USER_END <= crate::mm::VMALLOC_START);
+const _: () = assert!(crate::mm::VMALLOC_END <= R3_DIRECT_BASE);
 const _: () = assert!(LINUX_SHARED_END < 1 << 47);
 const _: () = assert!(KERNEL_WINDOW <= PROBE_PHYSICAL_START);
 
@@ -111,16 +111,16 @@ mod tests {
         let mut previous = 0;
         for range in boot.reserved {
             assert!(range.start >= previous && range.end > range.start);
-            assert!(range.end <= crate::linux_mm::USER_END);
-            assert!(range.start.is_multiple_of(crate::linux_mm::PAGE_SIZE));
-            assert!(range.end.is_multiple_of(crate::linux_mm::PAGE_SIZE));
-            assert!(!crate::linux_mm::user_range_valid(
+            assert!(range.end <= crate::mm::USER_END);
+            assert!(range.start.is_multiple_of(crate::mm::PAGE_SIZE));
+            assert!(range.end.is_multiple_of(crate::mm::PAGE_SIZE));
+            assert!(!crate::mm::user_range_valid(
                 range.start,
-                crate::linux_mm::PAGE_SIZE
+                crate::mm::PAGE_SIZE
             ));
-            assert!(!crate::linux_mm::user_range_valid(
-                range.end - crate::linux_mm::PAGE_SIZE,
-                crate::linux_mm::PAGE_SIZE
+            assert!(!crate::mm::user_range_valid(
+                range.end - crate::mm::PAGE_SIZE,
+                crate::mm::PAGE_SIZE
             ));
             previous = range.end;
         }

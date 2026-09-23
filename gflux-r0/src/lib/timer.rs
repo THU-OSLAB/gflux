@@ -1,4 +1,4 @@
-//! Flux iokd's deadline/pending-claim protocol, owned by the r0 sidecar.
+//! R0 sidecar one-shot deadlines and pending-claim state.
 use core::sync::atomic::{AtomicU64, Ordering};
 
 const DELIVERY_PENDING: u64 = 1 << 63;
@@ -26,21 +26,18 @@ impl DeadlineTimer {
         true
     }
 
-    pub fn poll(&self, now: u64, retry_delay: u64) -> bool {
+    /// Claim an expired deadline for exactly one notification. R0's software
+    /// pending bit retains delivery across disabled IRQs and handler returns,
+    /// so the sidecar need not periodically resend an unclaimed timer.
+    pub fn poll(&self, now: u64) -> bool {
         let old = self.0.load(Ordering::Acquire);
-        if old == 0 || old & !DELIVERY_PENDING > now {
+        if old == 0 || old & DELIVERY_PENDING != 0 || old > now {
             return false;
         }
-        let Some(retry) = now
-            .checked_add(retry_delay)
-            .filter(|time| *time < DELIVERY_PENDING)
-        else {
-            return false;
-        };
         self.0
             .compare_exchange(
                 old,
-                retry | DELIVERY_PENDING,
+                old | DELIVERY_PENDING,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
@@ -69,22 +66,22 @@ mod tests {
     fn expires_and_claims_once() {
         let timer = DeadlineTimer::new();
         assert!(timer.arm(10, 10));
-        assert!(!timer.poll(19, 5));
-        assert!(timer.poll(20, 5));
-        assert!(!timer.poll(24, 5));
+        assert!(!timer.poll(19));
+        assert!(timer.poll(20));
+        assert!(!timer.poll(24));
         assert!(timer.claim());
         assert!(!timer.claim());
-        assert!(!timer.poll(100, 5));
+        assert!(!timer.poll(100));
     }
     #[test]
     fn delayed_delivery_cannot_clear_rearmed_deadline() {
         let timer = DeadlineTimer::new();
         assert!(timer.arm(10, 10));
-        assert!(timer.poll(20, 5));
+        assert!(timer.poll(20));
         assert!(timer.arm(21, 50));
         assert!(!timer.claim());
-        assert!(!timer.poll(70, 5));
-        assert!(timer.poll(71, 5));
+        assert!(!timer.poll(70));
+        assert!(timer.poll(71));
         assert!(timer.claim());
     }
     #[test]
@@ -92,8 +89,18 @@ mod tests {
         let timer = DeadlineTimer::new();
         assert!(timer.arm(1, 2));
         assert!(!timer.arm(DELIVERY_PENDING - 1, 2));
-        assert!(timer.poll(3, 1));
+        assert!(timer.poll(3));
         assert!(timer.arm(4, 0));
         assert!(!timer.claim());
+    }
+
+    #[test]
+    fn pending_delivery_is_not_sent_again_until_claimed() {
+        let timer = DeadlineTimer::new();
+        assert!(timer.arm(10, 10));
+        assert!(timer.poll(20));
+        assert!(!timer.poll(1_000_000));
+        assert!(timer.claim());
+        assert!(!timer.poll(1_000_000));
     }
 }

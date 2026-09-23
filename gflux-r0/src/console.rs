@@ -34,11 +34,11 @@ fn read(address: u64, length: u64) -> i64 {
     if length == 0 {
         return 0;
     }
-    if length > buffer.len() as u64 || !super::image::user_range(address, length, true, false) {
+    if length > buffer.len() as u64 || !crate::image::user_range(address, length, true, false) {
         return -14;
     }
     let count = crate::serial::read_bytes(&mut buffer[..length as usize]);
-    if count == 0 || super::image::copy_to_kernel_buffer(address, &buffer[..count]) {
+    if count == 0 || crate::image::copy_to_kernel_buffer(address, &buffer[..count]) {
         count as i64
     } else {
         -14
@@ -51,7 +51,7 @@ fn write(address: u64, length: u64) -> i64 {
         return 0;
     }
     if length > buffer.len() as u64
-        || !super::image::copy_from_kernel_buffer(address, &mut buffer[..length as usize])
+        || !crate::image::copy_from_kernel_buffer(address, &mut buffer[..length as usize])
     {
         return -14;
     }
@@ -62,6 +62,6 @@ fn write(address: u64, length: u64) -> i64 {
 pub fn poll() {
     let target = TARGET.load(Ordering::Acquire);
     if target != UNASSIGNED_VCPU && crate::serial::input_ready() {
-        let _ = super::smp::post_linux_notification(target, CONSOLE_SOFT_VECTOR);
+        let _ = crate::smp::post_linux_notification(target, CONSOLE_SOFT_VECTOR);
     }
 }

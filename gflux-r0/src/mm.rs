@@ -1,4 +1,4 @@
-//! Native Linux hardware roots. R3 publishes PTEs; R0 never projects them.
+//! Authorized native Linux hardware roots. R3 publishes PTEs; R0 never projects them.
 //! Per-address-space locks serialize activation, fencing and destruction.
 //! The management lock is used only for root registration, not PTE updates.
 
@@ -6,7 +6,7 @@ use core::ptr::read_volatile;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use gflux_r0::address_space::{AddressSpaceHandle, AddressSpaceTable};
 use gflux_r0::layout::physical_pointer;
-use gflux_r0::linux_mm::{PAGE_SIZE, PGD_SHIFT, USER_END};
+use gflux_r0::mm::{PAGE_SIZE, PGD_SHIFT, USER_END};
 
 const MAX_SPACES: usize = 64;
 const EINVAL: i64 = -22;
@@ -17,7 +17,7 @@ const EBUSY: i64 = -16;
 static SPACES: AddressSpaceTable<MAX_SPACES> = AddressSpaceTable::new();
 static LOCKS: [AtomicBool; MAX_SPACES] = [const { AtomicBool::new(false) }; MAX_SPACES];
 static ROOTS: [AtomicU64; MAX_SPACES] = [const { AtomicU64::new(0) }; MAX_SPACES];
-static ACTIVE: [AtomicU64; super::MAX_CPUS] = [const { AtomicU64::new(0) }; super::MAX_CPUS];
+static ACTIVE: [AtomicU64; crate::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::MAX_CPUS];
 static MANAGER: AtomicBool = AtomicBool::new(false);
 static FENCES: AtomicU64 = AtomicU64::new(0);
 static SWITCHES: AtomicU64 = AtomicU64::new(0);
@@ -29,7 +29,7 @@ impl<'a> Guard<'a> {
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            super::smp::poll_tlb_request();
+            crate::smp::poll_tlb_request();
             core::hint::spin_loop();
         }
         Self(lock)
@@ -59,7 +59,7 @@ fn result(result: Result<(), i64>) -> i64 {
 }
 
 pub fn create(owner: u64, root: u64, kernel: u64) -> i64 {
-    if owner == 0 || !super::image::pt_frame(root) || kernel > 1 {
+    if owner == 0 || !crate::image::pt_frame(root) || kernel > 1 {
         return EINVAL;
     }
     let _manager = Guard::lock(&MANAGER);
@@ -79,7 +79,7 @@ pub fn create(owner: u64, root: u64, kernel: u64) -> i64 {
             }
         } else if kernel == 0 {
             let template = unsafe {
-                read_volatile(physical_pointer::<u64>(super::image::kernel_root()).add(index))
+                read_volatile(physical_pointer::<u64>(crate::image::kernel_root()).add(index))
             };
             // Hardware can set A while an existing root is executing.
             if (entry ^ template) & !(1 << 5) != 0 {
@@ -92,7 +92,7 @@ pub fn create(owner: u64, root: u64, kernel: u64) -> i64 {
         Err(_) => return ENOMEM,
     };
     let _guard = Guard::lock(&LOCKS[usize::from(handle.slot)]);
-    if kernel == 1 && !super::image::adopt_kernel_root(root) {
+    if kernel == 1 && !crate::image::adopt_kernel_root(root) {
         SPACES.destroy(handle).expect("unpublished root");
         return EPERM;
     }
@@ -113,11 +113,11 @@ pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
             }
             let root = SPACES.activate(handle, vcpu).map_err(|_| ESTALE)?;
             let generation = SPACES.tlb_generation(handle).map_err(|_| ESTALE)?;
-            unsafe { super::tlb::activate_root(owner, raw, root, generation) };
-            assert_eq!(super::tlb::current_root(), root);
+            unsafe { crate::tlb::activate_root(owner, raw, root, generation) };
+            assert_eq!(crate::tlb::current_root(), root);
             active.store(raw, Ordering::Release);
         } else {
-            unsafe { super::tlb::activate_root(owner, 0, super::image::kernel_root(), 0) };
+            unsafe { crate::tlb::activate_root(owner, 0, crate::image::kernel_root(), 0) };
             active.store(0, Ordering::Release);
         }
         // Retain the old active reference until CR3 has actually changed.
@@ -140,7 +140,7 @@ pub fn destroy(owner: u64, raw: u64) -> i64 {
         let _guard = Guard::lock(&LOCKS[usize::from(handle.slot)]);
         authorize(owner, handle)?;
         let root = SPACES.root(handle).map_err(|_| ESTALE)?;
-        if root == super::image::kernel_root() {
+        if root == crate::image::kernel_root() {
             return Err(EBUSY);
         }
         SPACES.destroy(handle).map_err(|_| EBUSY)?;
@@ -163,7 +163,7 @@ pub fn current_root(owner: u64, vcpu: u8, raw: u64) -> i64 {
         return EBUSY;
     }
     let root = SPACES.root(handle).expect("authorized root");
-    assert_eq!(super::tlb::current_root(), root);
+    assert_eq!(crate::tlb::current_root(), root);
     root as i64
 }
 
@@ -175,10 +175,10 @@ pub fn invalidate(owner: u64, vcpu: u8, raw: u64, start: u64, end: u64) -> i64 {
         let handle = decode(raw)?;
         let _guard = Guard::lock(&LOCKS[usize::from(handle.slot)]);
         authorize(owner, handle)?;
-        if SPACES.root(handle).map_err(|_| ESTALE)? == super::image::kernel_root() {
+        if SPACES.root(handle).map_err(|_| ESTALE)? == crate::image::kernel_root() {
             // Kernel PDPTs are shared by every application root and raw-0
             // worker. All execution CPUs must invalidate before reuse.
-            super::smp::synchronize_loader_mappings();
+            crate::smp::synchronize_loader_mappings();
         } else {
             // The existing gap below vmalloc holds per-mm Shared return tails.
             // It is not an application mmap range or a shared kernel mapping.
@@ -187,8 +187,8 @@ pub fn invalidate(owner: u64, vcpu: u8, raw: u64, start: u64, end: u64) -> i64 {
             }
             let transaction = SPACES.page_table_changed(handle, vcpu).map_err(|_| EBUSY)?;
             let active = SPACES.active_vcpus(handle).map_err(|_| ESTALE)?;
-            super::smp::synchronize_mappings(active);
-            for cpu in 0..super::MAX_CPUS {
+            crate::smp::synchronize_mappings(active);
+            for cpu in 0..crate::MAX_CPUS {
                 if transaction.targets & (1_u64 << cpu) != 0 {
                     SPACES
                         .acknowledge_tlb(handle, cpu as u8, transaction.generation)
