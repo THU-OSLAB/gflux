@@ -47,6 +47,7 @@ volatile unsigned int gflux_libc_entry_pkru;
 static unsigned char *cursor, *limit;
 static int control_ready, child_process;
 static int exec_error_fd = -1;
+static int diagnostic_fd = STDERR_FILENO;
 
 struct guest_mount {
 	uint64_t flags;
@@ -95,7 +96,7 @@ static void failed(const char *operation)
 {
 	int saved = errno;
 
-	fprintf(stderr, "[gflux-oci] failed: %s errno=%d (%s)\n", operation, saved, strerror(saved));
+	dprintf(diagnostic_fd, "[gflux-oci] failed: %s errno=%d (%s)\n", operation, saved, strerror(saved));
 	if (child_process) {
 		if (exec_error_fd >= 0) {
 			ssize_t ignored = write(exec_error_fd, "E", 1);
@@ -381,7 +382,7 @@ static void install_runtime(int root)
 		}
 	}
 	REQUIRE(!closedir(directory) && libc_installed && loader_installed, "bundle GNU libc/loader targets");
-	fprintf(stderr, "[gflux-oci] Flux runtime installed in guest mount view\n");
+	dprintf(diagnostic_fd, "[gflux-oci] Flux runtime installed in guest mount view\n");
 }
 
 static void setup_dev(int root)
@@ -437,9 +438,8 @@ static void child_exec(struct launch *cfg, int pipes[3][2], int handshake)
 
 	child_process = 1;
 	if (!(cfg->flags & FLAG_TERMINAL)) {
-		/* Bootstrap diagnostics and the application share the declared
-		 * non-terminal streams. This makes mount/exec failures observable
-		 * on stderr instead of disappearing into the debug UART. */
+		/* Only the executed application owns these streams. Bootstrap
+		 * diagnostics retain a separate CLOEXEC descriptor to the UART. */
 		REQUIRE(dup2(pipes[0][0], 0) == 0 && dup2(pipes[1][1], 1) == 1 && dup2(pipes[2][1], 2) == 2,
 			"application pipe stdio");
 	}
@@ -464,7 +464,7 @@ static void child_exec(struct launch *cfg, int pipes[3][2], int handshake)
 		struct rlimit actual;
 		if (setrlimit(cfg->limits[i].resource, &cfg->limits[i].value)) {
 			int saved = errno;
-			fprintf(stderr, "[gflux-oci] rlimit resource=%u soft=%llu hard=%llu rejected\n",
+			dprintf(diagnostic_fd, "[gflux-oci] rlimit resource=%u soft=%llu hard=%llu rejected\n",
 				cfg->limits[i].resource, (unsigned long long)cfg->limits[i].value.rlim_cur,
 				(unsigned long long)cfg->limits[i].value.rlim_max);
 			errno = saved;
@@ -476,8 +476,11 @@ static void child_exec(struct launch *cfg, int pipes[3][2], int handshake)
 	}
 	if (cfg->flags & FLAG_NO_NEW_PRIVS)
 		REQUIRE(!prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), "no_new_privileges");
-	if (handshake > 3)
-		REQUIRE(!syscall(SYS_close_range, 3U, (unsigned int)handshake - 1, 0U), "close inherited descriptors");
+	REQUIRE(diagnostic_fd >= 3 && diagnostic_fd < handshake, "bootstrap descriptor order");
+	if (diagnostic_fd > 3)
+		REQUIRE(!syscall(SYS_close_range, 3U, (unsigned int)diagnostic_fd - 1, 0U), "close inherited descriptors");
+	if (diagnostic_fd + 1 < handshake)
+		REQUIRE(!syscall(SYS_close_range, (unsigned int)diagnostic_fd + 1, (unsigned int)handshake - 1, 0U), "close inherited descriptors");
 	REQUIRE(!syscall(SYS_close_range, (unsigned int)handshake + 1, UINT_MAX, 0U), "close inherited descriptors");
 	environ = cfg->env;
 	execvp(cfg->argv[0], cfg->argv);
@@ -495,6 +498,8 @@ int main(void)
 
 	setbuf(stdout, NULL); setbuf(stderr, NULL);
 	REQUIRE(getpid() == 1 && gflux_libc_entry_pkru == GFLUX_MPK_APP_PKRU, "native MPK init domain");
+	diagnostic_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+	REQUIRE(diagnostic_fd >= 3, "bootstrap diagnostic descriptor");
 	REQUIRE(!mkdir(CONTROL, 0700) || errno == EEXIST, "control mountpoint");
 	REQUIRE(!mount("gflux-control", CONTROL, "virtiofs", MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL), "control mount");
 	control_ready = 1;
@@ -514,8 +519,8 @@ int main(void)
 	if (!(cfg.flags & FLAG_TERMINAL)) {
 		close(pipes[0][0]); close(pipes[1][1]); close(pipes[2][1]);
 	}
-	/* EOF means the CLOEXEC descriptor closed on exec or a failed child;
-	 * either way wait status below is authoritative, never parse console text.
+	/* Successful exec closes the CLOEXEC pipe; checked setup failures send
+	 * an error byte. The application wait status remains authoritative.
 	 */
 	REQUIRE(read(handshake[0], &byte, 1) == 0 && !close(handshake[0]), "exec handshake completion");
 	REQUIRE(!publish("started", "started\n"), "publish application start");

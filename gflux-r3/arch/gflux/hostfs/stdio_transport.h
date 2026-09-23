@@ -92,7 +92,7 @@ static int stream_relay(pid_t child, int pipes[3][2])
 			fds[2 + i] = (struct pollfd) { .fd = out[i].eof || out[i].count != out[i].sent ? -1 : pipes[i + 1][0],
 				.events = out[i].count == out[i].sent ? POLLIN : 0 };
 			fds[4 + i] = (struct pollfd) { .fd = out[i].acknowledged && done ? -1 : stream_ports[i + 1],
-				.events = POLLIN | (out[i].sent < out[i].count ? POLLOUT : 0) };
+				.events = POLLIN | (!out[i].acknowledged && out[i].sent < out[i].count ? POLLOUT : 0) };
 		}
 		fds[6] = (struct pollfd) { .fd = done ? -1 : pidfd, .events = POLLIN };
 		if (poll(fds, 7, -1) < 0) { REQUIRE(errno == EINTR, "stdio relay poll"); continue; }

@@ -226,6 +226,10 @@ impl QemuConfig {
 pub fn print_command(args: Vec<String>) -> ExitCode {
     match QemuConfig::parse(args) {
         Ok(config) => {
+            if config.console_log.is_some() {
+                eprintln!("gflux-env: --console-log requires run-bundle with terminal=false");
+                return ExitCode::from(2);
+            }
             if config.hostfs.is_some() {
                 eprintln!(
                     "gflux-env: hostfs requires run-r0 to supervise backends; no standalone QEMU command"
@@ -430,7 +434,16 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
         if let Some(path) = &monitor {
             let _ = fs::remove_file(path);
         }
-        return Err(error);
+        return Err(io::Error::new(
+            error.kind(),
+            format!(
+                "{error}; diagnostics: {}",
+                backends.as_ref().map_or_else(
+                    || "QEMU stderr".into(),
+                    |backend| backend.runtime.display().to_string()
+                )
+            ),
+        ));
     }
 
     let started = Instant::now();
@@ -458,6 +471,19 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                 supervisor::interrupted()?;
             }
             if let Some(status) = child.try_wait()? {
+                if let Some(bundle) = bundle {
+                    // A monitor/host-side QEMU exit is not the application's
+                    // exit status, even if QEMU happens to return zero.
+                    if let Some(code) = bundle.result()?
+                        && !bundle.directory.join("failed").is_file()
+                        && bridge.as_ref().is_none_or(|bridge| bridge.outputs_done())
+                    {
+                        return Ok(code);
+                    }
+                    return Err(io::Error::other(format!(
+                        "VM exited before a drained OCI result: {status}"
+                    )));
+                }
                 return Ok(status.code().unwrap_or(1).clamp(0, u8::MAX as i32) as u8);
             }
             if let Some(backends) = &mut backends {

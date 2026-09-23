@@ -387,13 +387,37 @@ Reproduce the independent-stream check with the tracked fixture:
 mkdir -p build/oci-stdio
 cp scripts/fixtures/oci-stdio-config.json build/oci-stdio/config.json
 python3 scripts/test-oci-stdio.py -- sudo -n env PATH=/usr/sbin:/usr/bin:/sbin:/bin \
-  build/gflux-env run-bundle --name gflux-stdio --image build/gflux-oci.iso \
+  target/release/gflux-env run-bundle --name gflux-stdio --image build/gflux-oci.iso \
   --bundle build/oci-stdio --backend-cpu 0 --cpus 4 --memory 256M \
   --accel kvm --host-cpus 2,3,4,5 --virtiofsd /path/to/virtiofsd
 ```
 
 The fixture consumes stdin EOF, produces `OUT:hello` only on stdout and `ERR`
 only on stderr, then exits 7.
+
+Bootstrap diagnostics use a separate CLOEXEC UART descriptor; application
+streams contain only application bytes. LTP captures this UART with
+`--console-log` in a separate `.boot.log` and validates the native runtime
+there. An emulator exit without a drained guest result is a runtime failure.
+
+For binary, backpressure, early-close and signal regressions, compile
+`gflux-r3/arch/gflux/hostfs/tests/stdio.c` with `cc -O2 -Wall -Wextra -Werror`
+as `/bin/stdio-check` in the dedicated guest rootfs. On the VM host, run the
+whole harness as root so an intermediate sudo process cannot keep child
+stdio pipes open:
+
+```sh
+sudo -n python3 scripts/test-oci-streams.py --env /path/to/gflux-env \
+  --image /path/to/gflux-oci.iso --rootfs /path/to/dedicated-rootfs \
+  --virtiofsd /path/to/virtiofsd
+```
+
+This checks 2 MiB plus 137 binary bytes in each direction, delayed stdout
+consumption, pipe/epoll behavior, EOF before process exit, EPIPE when the
+receiver closes, signals after both outputs close, and no inherited bootstrap
+FDs. It also checks failed exec diagnostics and deliberately quits only its
+own QEMU via QMP to verify that emulator exit 0 cannot imply application
+success. Each case saves its config, boot log, raw streams and artifact hashes.
 
 Build the guest-only test with the existing patched Flux glibc:
 

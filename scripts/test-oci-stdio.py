@@ -2,6 +2,8 @@
 """Verify independent non-terminal stdin/stdout/stderr over virtio-console."""
 import subprocess
 import sys
+import os
+import signal
 
 def main():
     command = sys.argv[1:]
@@ -14,10 +16,14 @@ def main():
     try:
         stdout, stderr = process.communicate(b"hello\n", timeout=60)
     except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.communicate(timeout=8)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
         raise RuntimeError("OCI stdio test timed out")
-    if process.returncode != 7 or stdout != b"OUT:hello\n" or stderr != b"[gflux-oci] Flux runtime installed in guest mount view\nERR\n":
+    if process.returncode != 7 or stdout != b"OUT:hello\n" or stderr != b"ERR\n":
         raise RuntimeError(f"OCI stdio mismatch: status={process.returncode} stdout={stdout!r} stderr={stderr!r}")
     print("OCI non-terminal stdio passed: stdin=1 stdout=1 stderr=1 eof=1 exit_status=7")
 

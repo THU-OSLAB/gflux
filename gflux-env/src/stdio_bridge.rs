@@ -142,7 +142,7 @@ impl Bridge {
     }
 
     fn close_host(&mut self, fd: usize) -> io::Result<()> {
-        if let Some(flags) = self.flags[fd].take() {
+        if let Some(flags) = self.flags[fd] {
             unsafe {
                 if libc::fcntl(fd as i32, libc::F_SETFL, flags) < 0
                     || libc::dup2(self.null.as_raw_fd(), fd as i32) < 0
@@ -150,6 +150,7 @@ impl Bridge {
                     return Err(io::Error::last_os_error());
                 }
             }
+            self.flags[fd] = None;
         }
         Ok(())
     }
@@ -233,6 +234,25 @@ impl Bridge {
             let error = io::Error::last_os_error();
             return if retry(&error) { Ok(()) } else { Err(error) };
         }
+        let disconnected = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
+        if poll[3].revents & disconnected != 0 {
+            return Err(invalid("stdio input transport disconnected"));
+        }
+        for index in 0..2 {
+            if poll[4 + index].revents & disconnected != 0 {
+                if !self.outputs[index].done {
+                    return Err(invalid(
+                        "stdio output transport disconnected before acknowledgement",
+                    ));
+                }
+                if index == 0 {
+                    self.signals.clear();
+                }
+            }
+        }
+        if poll[0].revents & libc::POLLNVAL != 0 {
+            return Err(invalid("host stdin unavailable"));
+        }
         if poll[3].revents & libc::POLLIN != 0 {
             let mut byte = [0];
             match self.input.as_mut().unwrap().read(&mut byte) {
@@ -246,7 +266,8 @@ impl Bridge {
                 _ => return Err(invalid("invalid guest stdin close response")),
             }
         }
-        if !self.input_eof && poll[0].revents & (libc::POLLIN | libc::POLLHUP) != 0 {
+        if !self.input_eof && poll[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
+        {
             self.nonblocking(0)?;
             let mut bytes = [0; CHUNK];
             let count = unsafe { libc::read(0, bytes.as_mut_ptr().cast(), bytes.len()) };

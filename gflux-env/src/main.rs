@@ -39,7 +39,7 @@ fn usage() {
          gflux-env run-r0 [--name NAME] [--image PATH] [--cpus N] [--memory SIZE] \
          [--accel kvm|tcg] [--host-cpus LIST] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
          gflux-env run-bundle --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
-         [--backend-cpu CPU] [run-r0 options, except --hostfs]"
+         [--backend-cpu CPU] [--console-log NEW_PATH] [run-r0 options, except --hostfs]"
     );
 }
 

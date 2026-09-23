@@ -134,10 +134,12 @@ def main():
                         {"destination": "/tmp", "cache": "exclusive"}])}
             (bundle / "config.json").write_text(json.dumps(config, indent=2) + "\n")
             log = output / f"{index:03d}-{case['suite']}-{case['tag']}.log"
+            boot_log = log.with_suffix(".boot.log")
             command = ["sudo", "-n", "env", "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
                        "timeout", "--foreground", f"{args.timeout}s", str(args.env), "run-bundle",
                        "--name", f"gflux-ltp-{os.getpid()}-{index}", "--image", str(args.image),
-                       "--bundle", str(bundle), "--backend-cpu", str(args.backend_cpu),
+                       "--bundle", str(bundle), "--console-log", str(boot_log),
+                       "--backend-cpu", str(args.backend_cpu),
                        "--cpus", str(len(cpus)), "--memory", args.memory, "--accel", "kvm",
                        "--host-cpus", args.host_cpus, "--virtiofsd", str(args.virtiofsd)]
             started = time.monotonic()
@@ -146,15 +148,25 @@ def main():
             elapsed = time.monotonic() - started
             code = process.returncode
             content = log.read_text(errors="replace")
+            # Runtime/native-kernel evidence belongs to the diagnostic UART,
+            # not the application's binary-transparent stdout/stderr streams.
+            boot_content = ""
+            if boot_log.is_file():
+                try:
+                    boot_content = boot_log.read_text(errors="replace")
+                except PermissionError:
+                    boot = subprocess.run(["sudo", "-n", "cat", "--", str(boot_log)],
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+                    boot_content = boot.stdout.decode(errors="replace")
             counts = {}
             for kind in ("passed", "failed", "broken", "skipped", "warnings"):
                 matches = re.findall(r"^" + kind + r"\s+(\d+)\s*$", content, re.MULTILINE)
                 counts[kind] = int(matches[-1]) if matches else None
-            if "Kernel panic" in content or "[gflux-r0] panic:" in content:
+            if "Kernel panic" in boot_content or "[gflux-r0] panic:" in boot_content:
                 status = "KERNEL_FAILURE"
             elif code == 124:
                 status = "TIMEOUT"
-            elif code == 0 and "TPASS" in content and "Flux runtime installed in guest mount view" in content:
+            elif code == 0 and "TPASS" in content and "Flux runtime installed in guest mount view" in boot_content:
                 status = "PASS_WITH_SKIPS" if counts["skipped"] else "PASS"
             elif code == 32:
                 status = "SKIP"

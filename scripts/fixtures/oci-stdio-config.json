@@ -4,7 +4,7 @@
   "process": {
     "terminal": false,
     "user": {"uid": 0, "gid": 0},
-    "args": ["/bin/bash", "-c", "read -r line; printf 'OUT:%s\\n' \"$line\"; printf 'ERR\\n' >&2; exit 7"],
+    "args": ["/bin/bash", "-c", "IFS= read -r line; if IFS= read -r extra; then exit 8; fi; test -z \"$extra\" || exit 8; printf 'OUT:%s\\n' \"$line\"; printf 'ERR\\n' >&2; exit 7"],
     "env": ["PATH=/bin:/usr/bin"], "cwd": "/work", "noNewPrivileges": true
   },
   "mounts": [
