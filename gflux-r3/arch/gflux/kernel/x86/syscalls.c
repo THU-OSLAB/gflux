@@ -424,8 +424,48 @@ static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
 	}
 }
 
+/* Linux register view of the arguments decoded by either native entry ABI. */
+static inline void syscall_set_args(struct pt_regs *regs, long a1, long a2,
+				   long a3, long a4, long a5, long a6)
+{
+	regs->di = a1;
+	regs->si = a2;
+	regs->dx = a3;
+	regs->r10 = a4;
+	regs->r8 = a5;
+	regs->r9 = a6;
+}
+
+static void __noreturn syscall_return_work(struct pt_regs *regs)
+{
+	syscall_exit_to_user_mode(regs);
+#ifdef CONFIG_GFLUX_MPK
+	gflux_mpk_uaccess_exit();
+#endif
+	syscall_ret_to_user(regs);
+	unreachable();
+}
+
+/* Entered after register preparation and the user-to-kernel transition.
+ * All syscall work uses one Linux-ABI frame through dispatch and return.
+ */
+static void __noreturn syscall_dispatch_work(struct pt_regs *regs, int nr)
+{
+	nr = syscall_enter_from_user_mode_work(regs, nr);
+	instrumentation_begin();
+#ifdef CONFIG_GFLUX_MPK
+	gflux_mpk_uaccess_enter();
+#endif
+	if (!do_syscall_inst(regs, nr) && nr != -1)
+		regs->ax = sys_ni_syscall();
+	dbg_sys(nr, regs->di, regs->si, regs->dx, regs->r10, regs->r8, regs->r9,
+		regs->ax);
+	instrumentation_end();
+	syscall_return_work(regs);
+}
+
 /**
- * syscall_entry_fast - very fast path for syscalls.
+ * syscall_entry_fast - very fast path for syscalls without entry work.
  */
 asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 				   long a5, long a6)
@@ -450,8 +490,12 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 	if (unlikely(current->seccomp.mode != SECCOMP_MODE_DISABLED))
 		set_syscall_work(SECCOMP);
 #endif
-	if (unlikely(current_thread_info()->syscall_work & SYSCALL_WORK_ENTER))
-		nr = syscall_enter_from_user_mode_work(regs, nr);
+	if (unlikely(current_thread_info()->syscall_work & SYSCALL_WORK_ENTER)) {
+		/* Decode the libc C ABI once; slow dispatch reads the frame. */
+		syscall_set_args(regs, a1, a2, a3, a4, a5, a6);
+		instrumentation_end();
+		syscall_dispatch_work(regs, nr);
+	}
 
 	unr = nr;
 #ifdef CONFIG_GFLUX_MPK
@@ -494,7 +538,8 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 	 * (e.g. rseq) also require Linux to prepare the return context.
 	 */
 	ti_work = read_thread_flags();
-	if (unlikely(ret == -EINTR ||
+	if (unlikely((current_thread_info()->syscall_work & SYSCALL_WORK_EXIT) ||
+		     ret == -EINTR ||
 		     (unsigned long)ret + ERESTART_RESTARTBLOCK <=
 		     ERESTART_RESTARTBLOCK - ERESTARTSYS ||
 		     current->self_exec_id != exec_id ||
@@ -518,12 +563,7 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 
 slow_exit:
 	regs->ax = ret;
-	syscall_exit_to_user_mode(regs);
-#ifdef CONFIG_GFLUX_MPK
-	gflux_mpk_uaccess_exit();
-#endif
-	syscall_ret_to_user(regs);
-	unreachable();
+	syscall_return_work(regs);
 }
 
 /**
@@ -534,23 +574,7 @@ asmlinkage void syscall_entry_slow(struct pt_regs *regs, int nr)
 {
 	syscall_prepare_regs(regs, nr, true);
 	enter_from_user_mode(regs);
-	nr = syscall_enter_from_user_mode_work(regs, nr);
-	instrumentation_begin();
-
-#ifdef CONFIG_GFLUX_MPK
-	gflux_mpk_uaccess_enter();
-#endif
-	if (!do_syscall_inst(regs, nr) && nr != -1)
-		regs->ax = sys_ni_syscall();
-	dbg_sys(nr, regs->di, regs->si, regs->dx, regs->r10, regs->r8, regs->r9,
-		regs->ax);
-
-	instrumentation_end();
-	syscall_exit_to_user_mode(regs);
-#ifdef CONFIG_GFLUX_MPK
-	gflux_mpk_uaccess_exit();
-#endif
-	syscall_ret_to_user(regs);
+	syscall_dispatch_work(regs, nr);
 }
 
 #ifdef CONFIG_GFLUX_MPK
@@ -571,16 +595,7 @@ void __noreturn gflux_xol_syscall(struct pt_regs *interrupted)
 	if (current->seccomp.mode != SECCOMP_MODE_DISABLED)
 		set_syscall_work(SECCOMP);
 #endif
-	nr = syscall_enter_from_user_mode_work(regs, nr);
-	instrumentation_begin();
-	gflux_mpk_uaccess_enter();
-	if (!do_syscall_inst(regs, nr) && nr != -1)
-		regs->ax = sys_ni_syscall();
-	instrumentation_end();
-	syscall_exit_to_user_mode(regs);
-	gflux_mpk_uaccess_exit();
-	syscall_ret_to_user(regs);
-	unreachable();
+	syscall_dispatch_work(regs, nr);
 }
 #endif
 

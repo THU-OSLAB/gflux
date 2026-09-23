@@ -43,7 +43,20 @@ struct mm_struct;
 void start_thread(struct pt_regs *regs, unsigned long new_ip,
 		  unsigned long new_sp);
 
-#define KSTK_EIP(tsk) (0)
-#define KSTK_ESP(tsk) (0)
+/* Native user entries save a task-owned frame. Kernel threads may have no
+ * user frame; do not report a fabricated zero PC for a live user syscall.
+ */
+static inline unsigned long gflux_saved_ip(const struct pt_regs *regs)
+{
+	return regs ? regs->ip : 0;
+}
+
+static inline unsigned long gflux_saved_sp(const struct pt_regs *regs)
+{
+	return regs ? regs->sp : 0;
+}
+
+#define KSTK_EIP(tsk) gflux_saved_ip(READ_ONCE(task_pt_regs(tsk)))
+#define KSTK_ESP(tsk) gflux_saved_sp(READ_ONCE(task_pt_regs(tsk)))
 
 #endif

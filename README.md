@@ -209,6 +209,34 @@ shared reads and denied writes. Readback is not a crash-durability test.
 
 ## Native LTP regression
 
+### Syscall-work probes
+
+`tests/apps/syscall-work.c` checks application-installed seccomp ERRNO (also
+across fork/exec), TRAP with complete SIGSYS metadata, KILL_PROCESS,
+cross-CPU pthread TSYNC, all six 64-bit filter arguments, and ptrace
+entry/exit notifications. It exercises both Flux libc's call gate and rewritten
+raw syscall instructions. Compile with `cc -O2 -Wall -Wextra -Werror -pthread` into the
+dedicated rootfs as `/bin/syscall-work`, then run on the test host:
+
+```sh
+sudo -n python3 tests/test-oci-syscall-work.py --env /path/to/gflux-env \
+  --image /path/to/gflux-oci.iso --rootfs /path/to/dedicated-rootfs \
+  --virtiofsd /path/to/virtiofsd \
+  --case seccomp-errno --case seccomp-trap --case seccomp-kill --case seccomp-tsync \
+  --case seccomp-args \
+  --case trace-events-libc --case trace-events-raw
+```
+
+Without `--case`, the tool additionally probes register-oriented tracing and
+SYSEMU. These four capability probes currently fail: the existing architecture
+does not expose `PTRACE_GET_SYSCALL_INFO`/regsets or SYSEMU. They are retained as
+failing probes, not converted to PASS or SKIP. This does not advertise complete
+x86 ptrace support or OCI seccomp configuration parsing. Generic seccomp
+dispatch is restored directly to the upstream Linux logic; arch owns the
+saved register metadata and the return-work decision.
+
+### LTP manifest
+
 `tests/run-ltp-native.py` runs each manifest row in a fresh OCI VM, never on
 the host. Use the original Flux LTP 20260130 installation read-only. The initial
 25-case manifest covers process/MM, signal/futex and filesystem calls; it is

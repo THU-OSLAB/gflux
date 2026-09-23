@@ -68,11 +68,11 @@ static long syscall_trace_enter(struct pt_regs *regs, long syscall,
 	}
 
 	/* Do seccomp after ptrace, to catch any tracer changes. */
-	// if (work & SYSCALL_WORK_SECCOMP) {
-	// 	ret = __secure_computing(NULL);
-	// 	if (ret == -1L)
-	// 		return ret;
-	// }
+	if (work & SYSCALL_WORK_SECCOMP) {
+		ret = __secure_computing(NULL);
+		if (ret == -1L)
+			return ret;
+	}
 
 	/* Either of the above might have changed the syscall number */
 	syscall = syscall_get_nr(current, regs);
