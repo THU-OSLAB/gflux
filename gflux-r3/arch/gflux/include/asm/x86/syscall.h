@@ -61,7 +61,15 @@ static inline void syscall_get_arguments(struct task_struct *task,
 					 struct pt_regs *regs,
 					 unsigned long *args)
 {
-	{
+	if (regs->flags & GFLUX_REGS_SYSCALL_C_ABI) {
+		/* The direct CALL gate captured stack arg6 in r10 before entry. */
+		*args++ = regs->si;
+		*args++ = regs->dx;
+		*args++ = regs->cx;
+		*args++ = regs->r8;
+		*args++ = regs->r9;
+		*args = regs->r10;
+	} else {
 		*args++ = regs->di;
 		*args++ = regs->si;
 		*args++ = regs->dx;

@@ -242,6 +242,14 @@ static inline unsigned long restart_syscall_instruction_size(
 	return regs->uirrv ? 2 : RESTART_SYSCALL_INSTRUCTION_SIZE;
 }
 
+static void gflux_restart_syscall(struct pt_regs *regs, unsigned long nr)
+{
+	regs->ax = nr;
+	if (regs->flags & GFLUX_REGS_SYSCALL_C_ABI)
+		regs->di = nr;
+	regs->ip -= restart_syscall_instruction_size(regs);
+}
+
 static bool handle_signal(struct ksignal *ksig, struct pt_regs *regs)
 {
 	bool failed;
@@ -262,8 +270,7 @@ static bool handle_signal(struct ksignal *ksig, struct pt_regs *regs)
 			}
 			fallthrough;
 		case -ERESTARTNOINTR:
-			regs->ax = regs->orig_ax;
-			regs->ip -= restart_syscall_instruction_size(regs);
+			gflux_restart_syscall(regs, regs->orig_ax);
 			break;
 		}
 	}
@@ -317,13 +324,11 @@ void arch_do_signal_or_restart(struct pt_regs *regs)
 		case -ERESTARTNOHAND:
 		case -ERESTARTSYS:
 		case -ERESTARTNOINTR:
-			regs->ax = regs->orig_ax;
-			regs->ip -= restart_syscall_instruction_size(regs);
+			gflux_restart_syscall(regs, regs->orig_ax);
 			break;
 
 		case -ERESTART_RESTARTBLOCK:
-			regs->ax = __NR_restart_syscall;
-			regs->ip -= restart_syscall_instruction_size(regs);
+			gflux_restart_syscall(regs, __NR_restart_syscall);
 			break;
 		}
 	}

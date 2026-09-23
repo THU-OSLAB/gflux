@@ -213,9 +213,10 @@ shared reads and denied writes. Readback is not a crash-durability test.
 
 `tests/apps/syscall-work.c` checks application-installed seccomp ERRNO (also
 across fork/exec), TRAP with complete SIGSYS metadata, KILL_PROCESS,
-cross-CPU pthread TSYNC, all six 64-bit filter arguments, and ptrace
-entry/exit notifications. It exercises both Flux libc's call gate and rewritten
-raw syscall instructions. Compile with `cc -O2 -Wall -Wextra -Werror -pthread` into the
+cross-CPU pthread TSYNC, all six 64-bit filter arguments, ptrace entry/exit
+notifications, and signal-driven syscall restart. It exercises both Flux libc's
+call gate and rewritten raw syscall instructions. Compile with
+`cc -O2 -Wall -Wextra -Werror -pthread` into the
 dedicated rootfs as `/bin/syscall-work`, then run on the test host:
 
 ```sh
@@ -224,7 +225,10 @@ sudo -n python3 tests/test-oci-syscall-work.py --env /path/to/gflux-env \
   --virtiofsd /path/to/virtiofsd \
   --case seccomp-errno --case seccomp-trap --case seccomp-kill --case seccomp-tsync \
   --case seccomp-args \
-  --case trace-events-libc --case trace-events-raw
+  --case trace-events-libc --case trace-events-raw \
+  --case restart-libc --case restart-raw \
+  --case seccomp-restart-libc --case seccomp-restart-raw \
+  --case restart-block-libc --case restart-block-raw
 ```
 
 Without `--case`, the tool additionally probes register-oriented tracing and
@@ -234,6 +238,12 @@ failing probes, not converted to PASS or SKIP. This does not advertise complete
 x86 ptrace support or OCI seccomp configuration parsing. Generic seccomp
 dispatch is restored directly to the upstream Linux logic; arch owns the
 saved register metadata and the return-work decision.
+
+The restart probes require a blocked pipe read to survive `SA_RESTART`, and
+use stop/continue plus a filter on `restart_syscall` to verify restart-block
+dispatch. Stop/continue runs in a child because the OCI entry process is PID 1.
+The architecture keeps the original CALL/raw register view for signal return;
+its argument accessor decodes a private entry-ABI flag for generic syscall work.
 
 ### LTP manifest
 

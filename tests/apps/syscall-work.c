@@ -19,6 +19,7 @@
 #include <sys/syscall.h>
 #include <sys/user.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -168,6 +169,80 @@ static void sigsys(int signal, siginfo_t *info, void *context)
 	trapped++;
 }
 
+static int restart_write_fd;
+static volatile sig_atomic_t restart_signal;
+
+static void restart_handler(int signal)
+{
+	char byte = 'R';
+	(void)signal;
+	restart_signal++;
+	if (write(restart_write_fd, &byte, 1) != 1)
+		_exit(6);
+}
+
+/* The pipe is empty until the handler runs, so success requires the blocked
+ * read to restart with the original fd, buffer and length after sigreturn.
+ */
+static void restart_case(int raw, int filtered)
+{
+	int pipefd[2];
+	char byte = 0;
+	struct sigaction action = { .sa_handler = restart_handler, .sa_flags = SA_RESTART };
+	CHECK(!pipe(pipefd));
+	restart_write_fd = pipefd[1];
+	sigemptyset(&action.sa_mask);
+	CHECK(!sigaction(SIGALRM, &action, NULL));
+	if (filtered) filter(SECCOMP_RET_ALLOW);
+	alarm(1);
+	long result = raw ? raw_call(SYS_read, pipefd[0], (long)&byte, 1) :
+		syscall(SYS_read, pipefd[0], &byte, 1);
+	CHECK(result == 1 && byte == 'R' && restart_signal == 1);
+	close(pipefd[0]);
+	close(pipefd[1]);
+}
+
+/* A stop/continue interrupts nanosleep without a user handler. Its restart
+ * must enter __NR_restart_syscall, not replay the original nanosleep number.
+ * Denying just that number makes this observable without a timing threshold.
+ */
+static void restart_block_case(int raw)
+{
+	int status;
+	/* The OCI entry process is PID 1 and intentionally ignores SIGSTOP. */
+	pid_t subject = fork();
+	CHECK(subject >= 0);
+	if (subject) {
+		CHECK(waitpid(subject, &status, 0) == subject && WIFEXITED(status) && !WEXITSTATUS(status));
+		return;
+	}
+	struct sock_filter code[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_restart_syscall, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog program = { .len = sizeof(code) / sizeof(code[0]), .filter = code };
+	struct timespec pause = { .tv_nsec = 100000000 }, request = { .tv_sec = 5 };
+	pid_t parent = getpid(), child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		CHECK(!nanosleep(&pause, NULL));
+		CHECK(!kill(parent, SIGSTOP));
+		CHECK(!nanosleep(&pause, NULL));
+		CHECK(!kill(parent, SIGCONT));
+		_exit(0);
+	}
+	CHECK(!prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+	CHECK(!prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program));
+	errno = 0;
+	long result = raw ? raw_call(SYS_nanosleep, (long)&request, 0, 0) :
+		syscall(SYS_nanosleep, &request, NULL);
+	CHECK(raw ? result == -EACCES : result == -1 && errno == EACCES);
+	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+	_exit(0);
+}
+
 static void seccomp_case(const char *mode)
 {
 	int status;
@@ -296,7 +371,13 @@ int main(int argc, char **argv)
 		errno_calls();
 		return 0;
 	}
-	if (!strncmp(argv[1], "seccomp-", 8)) seccomp_case(argv[1]);
+	if (!strcmp(argv[1], "restart-libc")) restart_case(0, 0);
+	else if (!strcmp(argv[1], "restart-raw")) restart_case(1, 0);
+	else if (!strcmp(argv[1], "seccomp-restart-libc")) restart_case(0, 1);
+	else if (!strcmp(argv[1], "seccomp-restart-raw")) restart_case(1, 1);
+	else if (!strcmp(argv[1], "restart-block-libc")) restart_block_case(0);
+	else if (!strcmp(argv[1], "restart-block-raw")) restart_block_case(1);
+	else if (!strncmp(argv[1], "seccomp-", 8)) seccomp_case(argv[1]);
 	else if (!strcmp(argv[1], "trace-events-libc")) ptrace_events_case(0);
 	else if (!strcmp(argv[1], "trace-events-raw")) ptrace_events_case(1);
 	else if (!strcmp(argv[1], "trace-libc")) ptrace_case(0, 0);

@@ -361,6 +361,7 @@ asmlinkage const char *syscall_names[] __read_mostly = {
 
 static __always_inline bool do_syscall_inst(struct pt_regs *regs, int nr)
 {
+	unsigned long args[6];
 	/*
 	 * Convert negative numbers to very high and thus out of range
 	 * numbers for comparisons.
@@ -371,8 +372,8 @@ static __always_inline bool do_syscall_inst(struct pt_regs *regs, int nr)
 	if (likely(unr < NR_syscalls)) {
 		unr = array_index_nospec(unr, NR_syscalls);
 		sys_fn = (syscall_ptr_t)syscall_table[unr];
-		regs->ax = sys_fn(regs->di, regs->si, regs->dx,
-				  regs->r10, regs->r8, regs->r9);
+		syscall_get_arguments(current, regs, args);
+		regs->ax = sys_fn(args[0], args[1], args[2], args[3], args[4], args[5]);
 		return true;
 	}
 	return false;
@@ -424,18 +425,6 @@ static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
 	}
 }
 
-/* Linux register view of the arguments decoded by either native entry ABI. */
-static inline void syscall_set_args(struct pt_regs *regs, long a1, long a2,
-				   long a3, long a4, long a5, long a6)
-{
-	regs->di = a1;
-	regs->si = a2;
-	regs->dx = a3;
-	regs->r10 = a4;
-	regs->r8 = a5;
-	regs->r9 = a6;
-}
-
 static void __noreturn syscall_return_work(struct pt_regs *regs)
 {
 	syscall_exit_to_user_mode(regs);
@@ -447,7 +436,7 @@ static void __noreturn syscall_return_work(struct pt_regs *regs)
 }
 
 /* Entered after register preparation and the user-to-kernel transition.
- * All syscall work uses one Linux-ABI frame through dispatch and return.
+ * Argument accessors decode the entry ABI without changing the return frame.
  */
 static void __noreturn syscall_dispatch_work(struct pt_regs *regs, int nr)
 {
@@ -491,8 +480,6 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 		set_syscall_work(SECCOMP);
 #endif
 	if (unlikely(current_thread_info()->syscall_work & SYSCALL_WORK_ENTER)) {
-		/* Decode the libc C ABI once; slow dispatch reads the frame. */
-		syscall_set_args(regs, a1, a2, a3, a4, a5, a6);
 		instrumentation_end();
 		syscall_dispatch_work(regs, nr);
 	}

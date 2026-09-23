@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 
 CASES = ("seccomp-errno", "seccomp-trap", "seccomp-kill", "seccomp-tsync", "seccomp-args", "trace-events-libc", "trace-events-raw",
+         "restart-libc", "restart-raw", "seccomp-restart-libc", "seccomp-restart-raw",
+         "restart-block-libc", "restart-block-raw",
          "trace-libc", "trace-raw", "sysemu-libc", "sysemu-raw")
 
 

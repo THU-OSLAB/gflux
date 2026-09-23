@@ -7,6 +7,7 @@
 #include <asm/thread_info.h>
 #include <asm/x86/uintr.h>
 #include <asm/x86/processor-flags.h>
+#include <asm/x86/ptrace.h>
 #include <uapi/asm/mpk.h>
 #include <uapi/asm/unistd_64.h>
 #include <uapi/asm/gflux_boot.h>
@@ -483,6 +484,8 @@ SYM_FUNC_START(gflux_syscall_fast)
 	/* push arg6 */
 	pushq %r10
 
+	/* Preserve the CALL register view for signal return and restart. */
+	btsq $GFLUX_REGS_SYSCALL_C_ABI_BIT, REG_flags+0x10(%rsp)
 	call syscall_entry_fast
 
 	/* restore user rsp */
