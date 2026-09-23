@@ -122,7 +122,10 @@ static void gflux_page_fault(struct pt_regs *regs,
 				fault = handle_mm_fault(vma, address, flags | FAULT_FLAG_VMA_LOCK, regs);
 				if (!(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED)))
 					vma_end_read(vma);
-				if (!(fault & VM_FAULT_RETRY))
+				/* The VMA-only access hook can reject a transient rewrite
+				 * overlap. Recheck under mmap_lock before signaling it.
+				 */
+				if (!(fault & (VM_FAULT_RETRY | VM_FAULT_SIGSEGV)))
 					goto done;
 				if (fault_signal_pending(fault, regs))
 					return;
@@ -135,6 +138,25 @@ retry:
 	if (!vma) {
 		gflux_fault_note(GFLUX_FAULT_VMA_MISSING);
 		gflux_fault_signal(regs, exception, SIGSEGV, SEGV_MAPERR);
+		return;
+	}
+	if (gflux_rewrite_conflicts(mm, vma->vm_start, vma->vm_end)) {
+		/* Temporary RW protection can merge the code VMA with adjacent
+		 * data. The address-less GUP/MM access hook conservatively rejects
+		 * that whole VMA; a real fault must retry after the transaction,
+		 * not turn an unrelated COW access into SIGSEGV. Never wait while
+		 * holding mmap_lock: the publisher needs it to finish.
+		 */
+		mmap_read_unlock(mm);
+		if (mutex_lock_killable(&mm->context.host_rewrite_mutex)) {
+			if (!user_mode(regs))
+				gflux_fault_signal(regs, exception, SIGBUS, BUS_ADRERR);
+			return;
+		}
+		mutex_unlock(&mm->context.host_rewrite_mutex);
+		/* Retry the instruction, not its stale hardware error bits (the
+		 * publisher may have restored NX/PKRU permissions in the meantime).
+		 */
 		return;
 	}
 	if (gflux_vma_access_error(error, vma)) {

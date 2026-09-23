@@ -1,0 +1,201 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/sched.h>
+#include <linux/magic.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "../../gflux-r3/arch/gflux/include/uapi/asm/gflux_path_stats.h"
+
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s errno=%d\n", __func__, __LINE__, #c, errno); _exit(2); } } while (0)
+static unsigned char *code;
+static atomic_int ready, stop;
+static atomic_uint rewrites;
+static int worker_cpu;
+
+static void timeout_handler(int signal)
+{
+	(void)signal;
+	_exit(124);
+}
+
+static void setup_code(void)
+{
+	static const unsigned char bytes[] = { 0xb8, SYS_getpid, 0, 0, 0, 0x0f, 0x05, 0xc3 };
+	code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(code != MAP_FAILED);
+	memcpy(code, bytes, sizeof(bytes));
+	CHECK(!mprotect(code, 4096, PROT_READ | PROT_EXEC));
+	CHECK(((long (*)(void))code)() == getpid());
+}
+
+static void check_child_code(void)
+{
+	CHECK(((long (*)(void))code)() == getpid());
+	CHECK(!mprotect(code, 4096, PROT_READ | PROT_WRITE));
+	/* Unpublishing inherited code must restore its original syscall bytes. */
+	CHECK(code[5] == 0x0f && code[6] == 0x05);
+	CHECK(!mprotect(code, 4096, PROT_READ | PROT_EXEC));
+	CHECK(((long (*)(void))code)() == getpid());
+}
+
+static void wait_child(pid_t child)
+{
+	int status;
+	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+}
+
+static void fork_case(const char *mode)
+{
+	for (int round = 0; round < 32; round++) {
+		pid_t child;
+		if (!strcmp(mode, "clone-vfork"))
+			child = syscall(SYS_clone, CLONE_VFORK | SIGCHLD, NULL, NULL, NULL, 0);
+		else if (!strcmp(mode, "clone"))
+			child = syscall(SYS_clone, SIGCHLD, NULL, NULL, NULL, 0);
+		else if (!strcmp(mode, "clone3") || !strcmp(mode, "clone3-vfork")) {
+			struct clone_args args = { .exit_signal = SIGCHLD,
+				.flags = !strcmp(mode, "clone3-vfork") ? CLONE_VFORK : 0 };
+			child = syscall(SYS_clone3, &args, sizeof(args));
+		} else if (!strcmp(mode, "vfork"))
+			child = vfork();
+		else
+			child = fork();
+		CHECK(child >= 0);
+		if (!child) {
+			if (!strcmp(mode, "vfork")) {
+				execl("/bin/fork-rewrite", "fork-rewrite", "exec", NULL);
+				_exit(3);
+			}
+			check_child_code();
+			_exit(0);
+		}
+		wait_child(child);
+		CHECK(((long (*)(void))code)() == getpid());
+	}
+}
+
+static void *rewrite_worker(void *unused)
+{
+	cpu_set_t cpus;
+	(void)unused;
+	CPU_ZERO(&cpus); CPU_SET(worker_cpu, &cpus);
+	CHECK(!sched_setaffinity(0, sizeof(cpus), &cpus));
+	atomic_store(&ready, 1);
+	while (!atomic_load(&stop)) {
+		/* One transaction: externally the page remains RX, internally its
+		 * bytes, admission and rewrite records are temporarily changing.
+		 */
+		CHECK(!mprotect(code, 4096, PROT_READ | PROT_EXEC));
+		atomic_fetch_add(&rewrites, 1);
+	}
+	return NULL;
+}
+
+static void race_case(void)
+{
+	cpu_set_t available, cpus;
+	pthread_t thread;
+	int first = -1;
+	worker_cpu = -1;
+	CHECK(!sched_getaffinity(0, sizeof(available), &available));
+	for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) if (CPU_ISSET(cpu, &available)) {
+		if (first < 0) first = cpu;
+		else { worker_cpu = cpu; break; }
+	}
+	CHECK(worker_cpu >= 0);
+	CPU_ZERO(&cpus); CPU_SET(first, &cpus);
+	CHECK(!sched_setaffinity(0, sizeof(cpus), &cpus));
+	CHECK(!pthread_create(&thread, NULL, rewrite_worker, NULL));
+	while (!atomic_load(&ready)) asm volatile("pause");
+	fork_case("fork");
+	atomic_store(&stop, 1);
+	CHECK(!pthread_join(thread, NULL));
+	CHECK(atomic_load(&rewrites) > 0);
+	printf("concurrent rewrites=%u\n", atomic_load(&rewrites));
+}
+
+static void write_setting(const char *path, const char *value)
+{
+	int fd = open(path, O_WRONLY);
+	CHECK(fd >= 0 && write(fd, value, strlen(value)) == (ssize_t)strlen(value));
+	CHECK(!close(fd));
+}
+
+static void fail_nth_case(void)
+{
+	unsigned int failures = 0, successes = 0;
+	struct gflux_path_snapshot snapshot = { };
+	struct statfs filesystem;
+	/* Prove this is the native test VM before configuring fault injection.
+	 * Never arm the host kernel if this fixture is invoked accidentally.
+	 */
+	int stats = open("/proc/gflux_path_stats", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	CHECK(stats >= 0 && !ioctl(stats, GFLUX_PATH_STATS_SNAPSHOT, &snapshot));
+	CHECK(snapshot.version == GFLUX_PATH_STATS_VERSION && snapshot.tsc_hz);
+	CHECK(!close(stats) && !statfs("/dev", &filesystem) && filesystem.f_type == TMPFS_MAGIC);
+	CHECK(!mkdir("/dev/fault", 0700));
+	CHECK(!mount("none", "/dev/fault", "debugfs", 0, NULL));
+	/* Global probability stays zero: only this task's fail-nth is armed. */
+	write_setting("/dev/fault/failslab/probability", "0");
+	write_setting("/dev/fault/failslab/ignore-gfp-wait", "0");
+	write_setting("/dev/fault/failslab/verbose", "2");
+	unsigned char *pages = mmap(NULL, 32 * 4096, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(pages != MAP_FAILED);
+	memset(pages, 0x5a, 32 * 4096);
+	for (int i = 0; i < 32; i += 2)
+		CHECK(!mprotect(pages + i * 4096, 4096, PROT_READ));
+	int fd = open("/proc/self/fail-nth", O_WRONLY);
+	CHECK(fd >= 0);
+	for (unsigned int nth = 1; nth <= 192; nth++) {
+		char number[16];
+		int length = snprintf(number, sizeof(number), "%u", nth);
+		printf("fail-nth attempt=%u\n", nth);
+		CHECK(write(fd, number, length) == length);
+		pid_t child = syscall(SYS_fork);
+		int error = errno;
+		if (!child) _exit(0); /* Linux clears fail-nth in the new task. */
+		CHECK(write(fd, "0", 1) == 1);
+		if (child < 0) { CHECK(error == ENOMEM); failures++; }
+		else { wait_child(child); successes++; }
+		/* A leaked parent transaction lock hangs here, even after an
+		 * allocation failure before the final arch_dup_mmap hook.
+		 */
+		check_child_code();
+	}
+	CHECK(failures >= 8 && successes > 0);
+	printf("fail-nth failures=%u successes=%u recovery=192\n", failures, successes);
+	CHECK(!close(fd) && !munmap(pages, 32 * 4096));
+	CHECK(!umount("/dev/fault"));
+}
+
+int main(int argc, char **argv)
+{
+	CHECK(argc == 2);
+	setvbuf(stdout, NULL, _IONBF, 0);
+	CHECK(signal(SIGALRM, timeout_handler) != SIG_ERR);
+	alarm(90);
+	setup_code();
+	if (!strcmp(argv[1], "exec")) _exit(0);
+	if (!strcmp(argv[1], "race")) race_case();
+	else if (!strcmp(argv[1], "fail-nth")) fail_nth_case();
+	else fork_case(argv[1]);
+	CHECK(!munmap(code, 4096));
+	printf("fork-rewrite %s passed\n", argv[1]);
+	return 0;
+}

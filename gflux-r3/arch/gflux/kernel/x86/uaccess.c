@@ -109,8 +109,23 @@ static bool uaccess_srcu_resolve(void __user *user, bool write)
 		vma = lock_mm_and_find_vma(mm, address, NULL);
 		if (!vma)
 			break;
-		if (!gflux_mpk_uaccess_range_ok(user, 1) ||
-		    gflux_fault_access_error(write ? GFLUX_PF_WRITE : 0,
+		if (!gflux_mpk_uaccess_range_ok(user, 1)) {
+			mmap_read_unlock(mm);
+			break;
+		}
+		if (gflux_rewrite_conflicts(mm, vma->vm_start, vma->vm_end)) {
+			/* The requested byte is admitted, but a temporary VMA merge
+			 * includes a neighboring rewrite. Wait outside mmap_lock and
+			 * the SRCU copy guard before retrying the MM permission hook.
+			 * Actual overlap remains denied by range_ok above.
+			 */
+			mmap_read_unlock(mm);
+			if (mutex_lock_killable(&mm->context.host_rewrite_mutex))
+				break;
+			mutex_unlock(&mm->context.host_rewrite_mutex);
+			continue;
+		}
+		if (gflux_fault_access_error(write ? GFLUX_PF_WRITE : 0,
 			vma->vm_flags & VM_READ, vma->vm_flags & VM_WRITE,
 			vma->vm_flags & VM_EXEC)) {
 			mmap_read_unlock(mm);

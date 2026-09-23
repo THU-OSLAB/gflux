@@ -245,6 +245,33 @@ dispatch. Stop/continue runs in a child because the OCI entry process is PID 1.
 The architecture keeps the original CALL/raw register view for signal return;
 its argument accessor decodes a private entry-ABI flag for generic syscall work.
 
+### Fork/rewrite concurrency probes
+
+`tests/apps/fork-rewrite.c` checks fork, clone, clone3, vfork, non-CLONE_VM
+vfork variants, and concurrent RX republishing on a second Linux CPU. Each
+child executes inherited rewritten code, restores its original bytes with
+mprotect, republishes it, and checks its own PID. The concurrent case also
+exercises COW on adjacent TLS while temporary RW VMAs merge and split.
+
+Build the fixture with `cc -O2 -Wall -Wextra -Werror -pthread` and install it
+as `/bin/fork-rewrite` only in the dedicated guest rootfs. For the full suite,
+merge `tests/configs/fork-fail.fragment` into a dedicated native test image:
+
+```sh
+sudo -n python3 tests/test-oci-fork-rewrite.py --env /path/to/gflux-env \
+  --image /path/to/fault-injection-test.iso --rootfs /path/to/dedicated-rootfs \
+  --virtiofsd /path/to/virtiofsd
+```
+
+`fail-nth` arms only the guest fixture's `/proc/self/fail-nth`, with global
+failslab probability zero. It verifies recovery after 192 successive allocation
+positions; boot logs retain the injected-failure stacks. A native stats ioctl
+and tmpfs `/dev` check precede debugfs configuration, guarding against accidental
+host execution. Do not use this instrumented image for performance comparisons.
+Individual cases may be selected with `--case`; `fail-nth` requires the fragment.
+These tests do not cover userfaultfd fork-event notification or establish that
+the generic fork/rewrite synchronization can be removed.
+
 ### LTP manifest
 
 `tests/run-ltp-native.py` runs each manifest row in a fresh OCI VM, never on

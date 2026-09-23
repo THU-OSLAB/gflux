@@ -179,6 +179,10 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	ctx->rewrite_owner = NULL;
 	ctx->exec_fork_source = NULL;
 	ctx->exec_publish = false;
+	/* dup_mm copies this context before acquiring the rewrite transaction
+	 * lock. A concurrent publisher's temporary quarantine is not inherited.
+	 */
+	ctx->rewrite_quarantined = false;
 	ctx->uaccess_srcu = NULL;
 	ret = gflux_uaccess_init(mm);
 	if (ret)
