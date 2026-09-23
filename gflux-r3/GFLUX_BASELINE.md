@@ -23,7 +23,7 @@ The original Flux repository has not been modified.
 
 ## Generic-source restorations
 
-Eight files now exactly match the upstream Linux `v6.6` tag:
+Twenty-three files now exactly match the upstream Linux `v6.6` tag:
 
 - `fs/proc/base.c` and `fs/proc/task_nommu.c`: retired NOMMU host-smaps proxy.
 - `init/main.c`: boot stdio uses ordinary `/dev/console`, with HVC console
@@ -33,6 +33,19 @@ Eight files now exactly match the upstream Linux `v6.6` tag:
   `include/trace/events/mmflags.h`: retired elastic/UBUF allocator integration
   and NOMMU-only changes; the native backend always uses the MMU allocator.
 - `fs/eventpoll.c`: retired disabled fast-net polling hook.
+- `fs/buffer.c` and `mm/percpu.c`: restore the IRQ-enabled and per-CPU
+  template alignment assertions; native entry and layout must satisfy them.
+- `include/linux/thread_info.h`: restore zeroed, memory-accounted task stacks.
+- `include/linux/fs.h` and `include/linux/mm_types.h`: remove unreferenced
+  UBUF and host-page-table fields.
+- `fs/xfs/xfs_buf.c`: remove the inherited NOMMU allocation/mapping branches.
+- `fs/ext4/page-io.c`, `fs/read_write.c`, `mm/filemap.c`, and `init/calibrate.c`:
+  restore upstream diagnostics, comments and whitespace.
+- `include/asm-generic/atomic64.h` and `include/asm-generic/pgalloc.h`: retire
+  overrides not used by gFlux's native atomic and page-table allocators.
+- `crypto/xor.c`, `kernel/cpu.c`, and `include/linux/cpu.h`: retire the
+  cooperative IRQ-yield API. Its RAID6 caller and cpu_relax-only arch wrapper
+  are also removed; RAID6's separate architecture-selection deltas remain.
 
 The repository-level `patches/linux/restored.sha256` is checked by both
 `make check` and the R3 build script. The latter also checks that the required

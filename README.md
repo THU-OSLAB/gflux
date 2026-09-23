@@ -32,9 +32,10 @@ Run scripts describe their required environment variables. Linux import
 provenance remains in `gflux-r3/GFLUX_BASELINE.md`.
 
 `make check` and the R3 build script verify `patches/linux/restored.sha256`:
-eight named generic files have been restored byte-for-byte to Linux v6.6,
+23 named generic files have been restored byte-for-byte to Linux v6.6,
 including upstream whitespace. They cover procfs, standard init console setup,
-the page allocator/GFP flags, memory initialization, and eventpoll; provenance
+the page allocator/GFP flags, task stacks, per-CPU setup, filesystem I/O,
+retired runtime fields and IRQ-yield hooks, and eventpoll; provenance
 and limits are listed in `gflux-r3/GFLUX_BASELINE.md`. These checks do not cover
 the entire imported Linux delta. The obsolete NOMMU host-smaps proxy and
 uncalled projection hooks are removed. `GFLUX_FORK_STATS`, whose old projection

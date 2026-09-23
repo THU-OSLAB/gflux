@@ -424,7 +424,6 @@ struct ptdesc {
 	union {
 		struct mm_struct *pt_mm;
 		atomic_t pt_frag_refcount;
-		unsigned long host_pgtable; /* Used by LKL */
 	};
 
 	union {

@@ -77,8 +77,7 @@ static inline long set_restart_fn(struct restart_block *restart,
 #define THREAD_ALIGN	THREAD_SIZE
 #endif
 
-// #define THREADINFO_GFP		(GFP_KERNEL_ACCOUNT | __GFP_ZERO)
-#define THREADINFO_GFP		(GFP_KERNEL)
+#define THREADINFO_GFP		(GFP_KERNEL_ACCOUNT | __GFP_ZERO)
 
 /*
  * flag set/clear/test wrappers

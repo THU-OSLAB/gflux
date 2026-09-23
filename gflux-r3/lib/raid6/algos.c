@@ -18,7 +18,6 @@
 #else
 #include <linux/module.h>
 #include <linux/gfp.h>
-#include <linux/cpu.h>
 /* In .bss so it's zeroed */
 const char raid6_empty_zero_page[PAGE_SIZE] __attribute__((aligned(256)));
 EXPORT_SYMBOL(raid6_empty_zero_page);
@@ -185,7 +184,6 @@ static inline const struct raid6_calls *raid6_choose_gen(
 					    j1 + (1<<RAID6_TIME_JIFFIES_LG2))) {
 				(*algo)->gen_syndrome(disks, PAGE_SIZE, *dptrs);
 				perf++;
-				cpu_yield_to_irqs();
 			}
 			preempt_enable();
 

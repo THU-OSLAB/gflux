@@ -385,8 +385,7 @@ int filemap_fdatawrite_wbc(struct address_space *mapping,
 	if (!mapping_can_writeback(mapping) ||
 	    !mapping_tagged(mapping, PAGECACHE_TAG_DIRTY))
 		return 0;
-	// pr_info("filemap_fdatawrite_wbc: mapping %p, wbc %p\n",
-	// 	mapping, wbc);
+
 	wbc_attach_fdatawrite_inode(wbc, mapping->host);
 	ret = do_writepages(mapping, wbc);
 	wbc_detach_inode(wbc);
@@ -1934,11 +1933,11 @@ no_page:
 				order = 0;
 			if (order > 0)
 				alloc_gfp |= __GFP_NORETRY | __GFP_NOWARN;
-
 			folio = filemap_alloc_folio(alloc_gfp, order);
 			if (!folio)
 				continue;
 
+			/* Init accessed so avoid atomic mark_page_accessed later */
 			if (fgp_flags & FGP_ACCESSED)
 				__folio_set_referenced(folio);
 

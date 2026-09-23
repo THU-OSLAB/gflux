@@ -584,7 +584,6 @@ ssize_t vfs_write(struct file *file, const char __user *buf, size_t count, loff_
 		ret = new_sync_write(file, buf, count, pos);
 	else
 		ret = -EINVAL;
-	
 	if (ret > 0) {
 		fsnotify_modify(file);
 		add_wchar(current, ret);

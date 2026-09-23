@@ -96,7 +96,6 @@ static inline pgtable_t pte_alloc_one(struct mm_struct *mm)
  * done with a reference count in struct page.
  */
 
-#ifndef __HAVE_ARCH_PTE_FREE
 /**
  * pte_free - free PTE-level user page table memory
  * @mm: the mm_struct of the current context
@@ -109,7 +108,6 @@ static inline void pte_free(struct mm_struct *mm, struct page *pte_page)
 	pagetable_pte_dtor(ptdesc);
 	pagetable_free(ptdesc);
 }
-#endif
 
 
 #if CONFIG_PGTABLE_LEVELS > 2

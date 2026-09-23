@@ -375,8 +375,6 @@ void ext4_io_submit(struct ext4_io_submit *io)
 	if (bio) {
 		if (io->io_wbc->sync_mode == WB_SYNC_ALL)
 			io->io_bio->bi_opf |= REQ_SYNC;
-		// pr_info("bio_vecs %d, bio->bi_opf %x\n",
-		// 	bio->bi_vcnt, bio->bi_opf);
 		submit_bio(io->io_bio);
 	}
 	io->io_bio = NULL;
