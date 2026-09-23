@@ -213,7 +213,7 @@ pub struct Backends {
 }
 
 impl Backends {
-    pub fn start(manifest: &Manifest, executable: &Path) -> io::Result<Self> {
+    pub fn start(manifest: &Manifest, executable: &Path, quiet: bool) -> io::Result<Self> {
         // Native host mount namespaces provide read-only enforcement independent
         // of guest mount flags. No sandbox=none or silent writable fallback.
         if unsafe { libc::geteuid() } != 0 {
@@ -222,17 +222,19 @@ impl Backends {
             ));
         }
         let runtime = private_runtime()?;
-        eprintln!(
-            "gflux-env: hostfs runtime {} (identity UID/GID mapping)",
-            runtime.display()
-        );
+        if !quiet {
+            eprintln!(
+                "gflux-env: hostfs runtime {} (identity UID/GID mapping)",
+                runtime.display()
+            );
+        }
         let mut instance = Self {
             runtime,
             backends: Vec::new(),
             prepared: 0,
         };
         for (index, export) in manifest.exports.iter().enumerate() {
-            instance.start_one(export, index, manifest.backend_cpu, executable)?;
+            instance.start_one(export, index, manifest.backend_cpu, executable, quiet)?;
         }
         let deadline = Instant::now() + SOCKET_TIMEOUT;
         loop {
@@ -260,6 +262,7 @@ impl Backends {
         index: usize,
         cpu: Option<usize>,
         executable: &Path,
+        quiet: bool,
     ) -> io::Result<()> {
         let source = OpenOptions::new()
             .read(true)
@@ -371,14 +374,16 @@ impl Backends {
             });
         }
         let process = OwnedChild::spawn(&mut command, true)?;
-        eprintln!(
-            "gflux-env: export {} epoch={} source={} read_only={} cache={:?} backend_cpu={cpu:?}",
-            export.tag,
-            export.epoch,
-            export.source.display(),
-            export.read_only,
-            export.cache
-        );
+        if !quiet {
+            eprintln!(
+                "gflux-env: export {} epoch={} source={} read_only={} cache={:?} backend_cpu={cpu:?}",
+                export.tag,
+                export.epoch,
+                export.source.display(),
+                export.read_only,
+                export.cache
+            );
+        }
         self.backends.push(Backend {
             process,
             tag: export.tag.clone(),

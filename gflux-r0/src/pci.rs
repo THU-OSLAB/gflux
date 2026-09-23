@@ -1,7 +1,12 @@
-//! Admission for the fixed, firmware-assigned PCI hostfs transport.
+//! Admission for fixed, firmware-assigned virtio file and stdio transports.
 //! This is not a PCI bus emulator: ungranted functions and writes fail closed.
 
 pub const HOSTFS_ID: u32 = 0x105a_1af4;
+pub const CONSOLE_ID: u32 = 0x1043_1af4;
+
+pub const fn transport_id(id: u32) -> bool {
+    id == HOSTFS_ID || id == CONSOLE_ID
+}
 pub const MAX_DEVICES: usize = 8;
 pub const CONFIG_BYTES: usize = 256;
 pub const EINVAL: i64 = -22;
@@ -41,9 +46,9 @@ impl Device {
     };
 
     pub fn new(devfn: u8, config: [u32; CONFIG_BYTES / 4], masks: [u32; 6]) -> Result<Self, i64> {
-        // Only modern virtio-fs endpoints on the root bus. Bridges, legacy I/O,
+        // Only modern file/console endpoints on the root bus. Bridges, legacy I/O,
         // DAX BARs above the R0 direct window and unassigned BARs are not admitted.
-        if config[0] != HOSTFS_ID || (config[3] >> 16) & 0x7f != 0 {
+        if !transport_id(config[0]) || (config[3] >> 16) & 0x7f != 0 {
             return Err(EPERM);
         }
         let mut bar = 0;
@@ -295,6 +300,17 @@ mod tests {
         config[4] = 0xfe00_0000;
         config[8] = 0xfd00_000c;
         Device::new(0x20, config, [0xffff_f000, 0, 0, 0, 0xffff_c00c, u32::MAX]).unwrap()
+    }
+
+    #[test]
+    fn admits_the_virtio_console_transport_id() {
+        let mut config = [0; 64];
+        config[0] = CONSOLE_ID;
+        config[4] = 0xfebd_0000;
+        assert!(Device::new(0x21, config, [0xffff_f000, 0, 0, 0, 0, 0]).is_ok());
+        assert!(transport_id(HOSTFS_ID));
+        assert!(transport_id(CONSOLE_ID));
+        assert!(!transport_id(0x1000_1af4));
     }
 
     #[test]

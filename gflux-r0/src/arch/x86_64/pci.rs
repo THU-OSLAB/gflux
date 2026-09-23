@@ -2,7 +2,7 @@
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
-use gflux_r0::pci::{Device, EINVAL, HOSTFS_ID, MAX_DEVICES, access_mask};
+use gflux_r0::pci::{Device, EINVAL, MAX_DEVICES, access_mask, transport_id};
 
 struct Inventory {
     devices: [Device; MAX_DEVICES],
@@ -71,7 +71,7 @@ pub fn initialize() {
     let inventory = unsafe { &mut *INVENTORY.0.get() };
     assert_eq!(inventory.count, 0);
     for devfn in 0..=255u8 {
-        if read32(devfn, 0) != HOSTFS_ID {
+        if !transport_id(read32(devfn, 0)) {
             continue;
         }
         let mut config = [0; 64];

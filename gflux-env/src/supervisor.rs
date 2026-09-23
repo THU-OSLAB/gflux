@@ -36,6 +36,13 @@ pub fn interrupted() -> io::Result<()> {
     }
 }
 
+pub fn take_signal() -> Option<i32> {
+    match STOP_SIGNAL.swap(0, Ordering::Relaxed) {
+        0 => None,
+        signal => Some(signal),
+    }
+}
+
 /// Backends get private process groups; the interactive VM retains the
 /// foreground group. Both get a parent-death signal and a post-prctl check.
 fn own(command: &mut Command, process_group: bool) {

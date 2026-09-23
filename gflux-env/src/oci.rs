@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 const MAX_STRINGS: usize = 1024;
 const MAX_MOUNTS: usize = 64;
-const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI4";
+const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI5";
 const FLAG_ROOT_RO: u32 = 1;
 const FLAG_TERMINAL: u32 = 2;
 const FLAG_NO_NEW_PRIVS: u32 = 4;
@@ -327,6 +327,7 @@ fn bind_cache_policies(
 pub struct Prepared {
     pub manifest: Manifest,
     pub directory: PathBuf,
+    pub terminal: bool,
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -575,7 +576,7 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
         mounts.push(normalize_mount(mount, &base, &mut exports, cache)?);
     }
     crate::hostfs::validate_cache_aliases(&exports)?;
-    if exports.len() + 1 > gflux_r0::pci::MAX_DEVICES {
+    if exports.len() + 1 + usize::from(!process.terminal) > gflux_r0::pci::MAX_DEVICES {
         return Err(invalid("too many OCI host exports"));
     }
     let mut bytes = LAUNCH_MAGIC.to_vec();
@@ -681,6 +682,7 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
     Ok(Prepared {
         manifest,
         directory,
+        terminal: process.terminal,
     })
 }
 

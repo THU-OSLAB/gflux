@@ -7,6 +7,7 @@ use std::process::ExitCode;
 mod hostfs;
 mod oci;
 mod runner;
+mod stdio_bridge;
 mod supervisor;
 
 fn main() -> ExitCode {

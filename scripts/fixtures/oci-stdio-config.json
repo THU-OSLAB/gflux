@@ -1,0 +1,15 @@
+{
+  "ociVersion": "1.2.0",
+  "root": {"path": "../oci-bash-bundle/rootfs", "readonly": true},
+  "process": {
+    "terminal": false,
+    "user": {"uid": 0, "gid": 0},
+    "args": ["/bin/bash", "-c", "read -r line; printf 'OUT:%s\\n' \"$line\"; printf 'ERR\\n' >&2; exit 7"],
+    "env": ["PATH=/bin:/usr/bin"], "cwd": "/work", "noNewPrivileges": true
+  },
+  "mounts": [
+    {"destination":"/proc","type":"proc","source":"proc","options":["nosuid","nodev","noexec"]},
+    {"destination":"/dev","type":"tmpfs","source":"tmpfs","options":["nosuid","mode=755","size=1m"]}
+  ],
+  "linux": {"namespaces":[{"type":"mount"},{"type":"pid"}]}
+}

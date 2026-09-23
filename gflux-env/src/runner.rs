@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -88,6 +88,7 @@ struct QemuConfig {
     host_cpus: Option<Vec<usize>>,
     hostfs: Option<hostfs::Manifest>,
     virtiofsd: PathBuf,
+    console_log: Option<PathBuf>,
 }
 
 impl QemuConfig {
@@ -101,6 +102,7 @@ impl QemuConfig {
             host_cpus: None,
             hostfs: None,
             virtiofsd: PathBuf::from("virtiofsd"),
+            console_log: None,
         };
 
         let mut iter = args.into_iter();
@@ -126,6 +128,12 @@ impl QemuConfig {
                     )
                 }
                 "--virtiofsd" => config.virtiofsd = PathBuf::from(value),
+                "--console-log" => {
+                    if value.contains([',', '\0']) {
+                        return Err("invalid console-log path".into());
+                    }
+                    config.console_log = Some(PathBuf::from(value));
+                }
                 _ => return Err(format!("unknown option {option:?}")),
             }
         }
@@ -168,7 +176,12 @@ impl QemuConfig {
         Ok(config)
     }
 
-    fn qemu_args(&self, monitor: Option<&Path>, runtime: Option<&Path>) -> Vec<String> {
+    fn qemu_args(
+        &self,
+        monitor: Option<&Path>,
+        runtime: Option<&Path>,
+        console_log: Option<&Path>,
+    ) -> Vec<String> {
         let mut args = vec![
             "-name".to_owned(),
             format!("{},debug-threads=on", self.name),
@@ -185,7 +198,10 @@ impl QemuConfig {
             "-serial".to_owned(),
             "chardev:gflux-stdio".to_owned(),
             "-chardev".to_owned(),
-            "stdio,id=gflux-stdio,signal=off".to_owned(),
+            console_log.map_or_else(
+                || "stdio,id=gflux-stdio,signal=off".to_owned(),
+                |path| format!("file,id=gflux-stdio,path={},append=on", path.display()),
+            ),
             "-monitor".to_owned(),
             "none".to_owned(),
             "-no-reboot".to_owned(),
@@ -217,7 +233,7 @@ pub fn print_command(args: Vec<String>) -> ExitCode {
                 return ExitCode::from(2);
             }
             let mut argv = vec!["qemu-system-x86_64".to_owned()];
-            argv.extend(config.qemu_args(None, None));
+            argv.extend(config.qemu_args(None, None, None));
             println!("{}", shell_join(&argv));
             ExitCode::SUCCESS
         }
@@ -304,7 +320,9 @@ pub fn run_bundle(args: Vec<String>) -> ExitCode {
         let prepared = oci::prepare(&bundle, backend_cpu)?;
         prepared.manifest.check_cpus(config.host_cpus.as_deref())?;
         config.hostfs = Some(prepared.manifest.clone());
-        eprintln!("gflux-env: OCI control {}", prepared.directory.display());
+        if prepared.terminal {
+            eprintln!("gflux-env: OCI control {}", prepared.directory.display());
+        }
         run_qemu(&config, Some(&prepared))
     })();
     match result {
@@ -318,12 +336,40 @@ pub fn run_bundle(args: Vec<String>) -> ExitCode {
 
 fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u8> {
     supervisor::install_signals()?;
+    let pipe_stdio = bundle.is_some_and(|bundle| !bundle.terminal);
+    if !pipe_stdio && config.console_log.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--console-log requires a non-terminal OCI bundle",
+        ));
+    }
     // Declare backends before QEMU so unwinding always reaps the VM first.
     let mut backends = config
         .hostfs
         .as_ref()
-        .map(|manifest| hostfs::Backends::start(manifest, &config.virtiofsd))
+        .map(|manifest| hostfs::Backends::start(manifest, &config.virtiofsd, pipe_stdio))
         .transpose()?;
+    let console_log = pipe_stdio.then(|| {
+        config
+            .console_log
+            .clone()
+            .unwrap_or_else(|| backends.as_ref().unwrap().runtime.join("console.log"))
+    });
+    if let Some(path) = &console_log {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+    }
+    let mut bridge = if pipe_stdio {
+        Some(crate::stdio_bridge::Bridge::new(
+            &backends.as_ref().unwrap().runtime,
+        )?)
+    } else {
+        None
+    };
     let monitor = config.host_cpus.as_ref().map(|_| {
         backends
             .as_ref()
@@ -333,7 +379,15 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     command.args(config.qemu_args(
         monitor.as_deref(),
         backends.as_ref().map(|b| b.runtime.as_path()),
+        console_log.as_deref(),
     ));
+    if let Some(bridge) = &bridge {
+        command.args(bridge.qemu_args());
+        command.stdin(Stdio::null()).stdout(Stdio::null());
+        command.stderr(fs::File::create(
+            backends.as_ref().unwrap().runtime.join("qemu.log"),
+        )?);
+    }
     if let Some(cpu) = config
         .hostfs
         .as_ref()
@@ -349,6 +403,9 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     // Keep serial stdio in the foreground terminal process group.
     let mut child = supervisor::OwnedChild::spawn(&mut command, false)?;
     let setup = (|| -> io::Result<()> {
+        if let Some(bridge) = &mut bridge {
+            bridge.connect(&mut child)?;
+        }
         if let (Some(host_cpus), Some(monitor)) = (&config.host_cpus, &monitor) {
             let threads = wait_for_vcpu_threads(child.id(), config.cpus, &mut child)?;
             for (vcpu, host_cpu) in host_cpus.iter().copied().enumerate() {
@@ -359,7 +416,9 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                     )
                 })?;
                 set_affinity(tid, host_cpu)?;
-                eprintln!("gflux-env: pinned vcpu{vcpu} tid={tid} to host cpu{host_cpu}");
+                if !pipe_stdio {
+                    eprintln!("gflux-env: pinned vcpu{vcpu} tid={tid} to host cpu{host_cpu}");
+                }
             }
             resume_qemu(monitor)?;
         }
@@ -375,9 +434,29 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     }
 
     let started = Instant::now();
+    let mut signal_deadline = None;
     let result = (|| -> io::Result<u8> {
         loop {
-            supervisor::interrupted()?;
+            if let Some(bridge) = &mut bridge {
+                if let Some(signal) = supervisor::take_signal() {
+                    if signal_deadline.is_some() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "repeated supervisor signal",
+                        ));
+                    }
+                    bridge.signal(signal)?;
+                    signal_deadline = Some(Instant::now() + Duration::from_secs(5));
+                }
+                if signal_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "application did not exit after forwarded signal",
+                    ));
+                }
+            } else {
+                supervisor::interrupted()?;
+            }
             if let Some(status) = child.try_wait()? {
                 return Ok(status.code().unwrap_or(1).clamp(0, u8::MAX as i32) as u8);
             }
@@ -385,7 +464,17 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                 backends.check()?;
             }
             if let Some(bundle) = bundle {
+                if bundle.directory.join("failed").is_file() {
+                    return Err(io::Error::other(
+                        "guest OCI bootstrap failed (see console log)",
+                    ));
+                }
                 if let Some(status) = bundle.result()? {
+                    if bridge.as_ref().is_some_and(|bridge| !bridge.outputs_done()) {
+                        return Err(io::Error::other(
+                            "guest result arrived before stdio drain acknowledgement",
+                        ));
+                    }
                     return Ok(status);
                 }
                 if started.elapsed() > Duration::from_secs(30)
@@ -397,11 +486,20 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                     ));
                 }
             }
-            thread::sleep(Duration::from_millis(10));
+            if let Some(bridge) = &mut bridge {
+                bridge.pump()?;
+            } else {
+                thread::sleep(Duration::from_millis(10));
+            }
         }
     })();
     // Backend failure is fail-stop, not a fictitious DMA reset completion.
     child.stop();
+    if let Some(path) = &console_log
+        && let Err(error) = &result
+    {
+        eprintln!("gflux-env: {error}; console log: {}", path.display());
+    }
     if let Some(path) = &monitor {
         let _ = fs::remove_file(path);
     }

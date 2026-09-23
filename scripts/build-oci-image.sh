@@ -15,7 +15,7 @@ output=$(cd "$output" && pwd)
 if [[ ! -f "$output/.config" ]]; then
     make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux linux66_compat_defconfig
 fi
-"$repo_root/gflux-r3/scripts/config" --file "$output/.config" -e GFLUX_MPK -e SMP
+"$repo_root/gflux-r3/scripts/config" --file "$output/.config" -e GFLUX_MPK -e SMP -e VIRTIO_CONSOLE
 GFLUX_LIBC_ROOTFS="$rootfs" \
     GFLUX_LIBC_INIT_SOURCE="$repo_root/gflux-r3/arch/gflux/hostfs/guest_init.c" \
     "$repo_root/scripts/build-libc-init.sh"

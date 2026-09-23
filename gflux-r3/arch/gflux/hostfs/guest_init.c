@@ -33,7 +33,7 @@
 #define CONTROL "/gflux-control"
 #define ROOT "/gflux-root"
 #define RUNTIME "/gflux-runtime"
-#define LAUNCH_MAGIC "GFLXOCI4"
+#define LAUNCH_MAGIC "GFLXOCI5"
 #define MASK_FILE "/gflux-mask-file"
 #define CONFIG_LIMIT (1024U * 1024U)
 #define STRING_LIMIT 4096U
@@ -46,6 +46,7 @@
 volatile unsigned int gflux_libc_entry_pkru;
 static unsigned char *cursor, *limit;
 static int control_ready, child_process;
+static int exec_error_fd = -1;
 
 struct guest_mount {
 	uint64_t flags;
@@ -95,10 +96,17 @@ static void failed(const char *operation)
 	int saved = errno;
 
 	fprintf(stderr, "[gflux-oci] failed: %s errno=%d (%s)\n", operation, saved, strerror(saved));
-	if (child_process)
+	if (child_process) {
+		if (exec_error_fd >= 0) {
+			ssize_t ignored = write(exec_error_fd, "E", 1);
+			(void)ignored;
+		}
 		_exit(126);
-	if (control_ready)
+	}
+	if (control_ready) {
+		publish("failed", "bootstrap failure\n");
 		publish("result", "exit 126\n");
+	}
 	/* PID 1 must not panic the kernel on a configuration failure. env owns
 	 * bounded bootstrap timeout and final VM/backend teardown.
 	 */
@@ -106,6 +114,8 @@ static void failed(const char *operation)
 		pause();
 }
 #define REQUIRE(test, operation) do { if (!(test)) failed(operation); } while (0)
+
+#include "stdio_transport.h"
 
 static uint32_t word(void)
 {
@@ -371,7 +381,7 @@ static void install_runtime(int root)
 		}
 	}
 	REQUIRE(!closedir(directory) && libc_installed && loader_installed, "bundle GNU libc/loader targets");
-	puts("[gflux-oci] Flux runtime installed in guest mount view");
+	fprintf(stderr, "[gflux-oci] Flux runtime installed in guest mount view\n");
 }
 
 static void setup_dev(int root)
@@ -426,14 +436,18 @@ static void child_exec(struct launch *cfg, int pipes[3][2], int handshake)
 	struct winsize size = { .ws_col = cfg->width, .ws_row = cfg->height };
 
 	child_process = 1;
+	if (!(cfg->flags & FLAG_TERMINAL)) {
+		/* Bootstrap diagnostics and the application share the declared
+		 * non-terminal streams. This makes mount/exec failures observable
+		 * on stderr instead of disappearing into the debug UART. */
+		REQUIRE(dup2(pipes[0][0], 0) == 0 && dup2(pipes[1][1], 1) == 1 && dup2(pipes[2][1], 2) == 2,
+			"application pipe stdio");
+	}
 	setup_filesystem(cfg);
 	REQUIRE(setsid() >= 0, "application session");
 	if (cfg->flags & FLAG_TERMINAL) {
 		REQUIRE(!ioctl(0, TIOCSCTTY, 1), "application controlling terminal");
 		REQUIRE(!ioctl(0, TIOCSWINSZ, &size), "application console size");
-	} else {
-		REQUIRE(dup2(pipes[0][0], 0) == 0 && dup2(pipes[1][1], 1) == 1 && dup2(pipes[2][1], 2) == 2,
-			"application pipe stdio");
 	}
 	REQUIRE(!chdir(ROOT) && !chroot(".") && !chdir(cfg->cwd), "application root/cwd");
 	REQUIRE(!caps_prepare(&cfg->caps, cfg->uid), "prepare application capabilities");
@@ -470,55 +484,10 @@ static void child_exec(struct launch *cfg, int pipes[3][2], int handshake)
 	failed("application exec");
 }
 
-static int relay(pid_t child, int pipes[3][2])
-{
-	char input[4096], output[4096];
-	size_t pending = 0, sent = 0;
-	int status = 0, done = 0, outputs = 2;
-	struct pollfd fds[4] = {
-		{ .fd = 0 }, { .fd = pipes[0][1] },
-		{ .fd = pipes[1][0], .events = POLLIN }, { .fd = pipes[2][0], .events = POLLIN },
-	};
-
-	while (!done || outputs) {
-		int i, polled;
-		fds[0].events = !pending && fds[1].fd >= 0 ? POLLIN : 0;
-		fds[1].events = pending ? POLLOUT : 0;
-		polled = poll(fds, 4, 20);
-		REQUIRE(polled >= 0 || errno == EINTR, "stdio relay poll");
-		if (polled < 0) continue;
-		if (fds[0].revents & POLLIN) {
-			ssize_t got = read(0, input, sizeof(input));
-			if (got > 0) { pending = got; sent = 0; }
-			else if (!got) { close(fds[1].fd); fds[1].fd = -1; }
-		}
-		if (pending && fds[1].revents & POLLOUT) {
-			ssize_t got = write(fds[1].fd, input + sent, pending);
-			if (got > 0) { pending -= got; sent += got; }
-		}
-		if (fds[1].revents & (POLLERR | POLLHUP)) {
-			close(fds[1].fd); fds[1].fd = -1; pending = 0;
-		}
-		for (i = 2; i < 4; i++) {
-			if (!(fds[i].revents & (POLLIN | POLLHUP))) continue;
-			ssize_t got = read(fds[i].fd, output, sizeof(output));
-			if (got > 0) REQUIRE(write(i - 1, output, got) == got, "stdio relay output");
-			else if (!got) { close(fds[i].fd); fds[i].fd = -1; outputs--; }
-		}
-		if (!done) {
-			pid_t waited = waitpid(child, &status, WNOHANG);
-			REQUIRE(waited >= 0 || errno == EINTR, "application wait");
-			done = waited == child;
-		}
-	}
-	if (fds[1].fd >= 0) close(fds[1].fd);
-	return status;
-}
 
 int main(void)
 {
 	struct launch cfg;
-	struct termios saved, raw;
 	int status, pipes[3][2] = {}, handshake[2];
 	unsigned int i;
 	pid_t child;
@@ -535,15 +504,16 @@ int main(void)
 	if (cfg.hostname[0]) REQUIRE(!sethostname(cfg.hostname, strlen(cfg.hostname)), "guest hostname");
 	REQUIRE(!pipe2(handshake, O_CLOEXEC), "exec handshake");
 	if (!(cfg.flags & FLAG_TERMINAL)) {
+		open_stream_ports();
 		for (i = 0; i < 3; i++) REQUIRE(!pipe2(pipes[i], O_CLOEXEC), "stdio pipes");
-		REQUIRE(!tcgetattr(0, &saved), "relay terminal attributes");
-		raw = saved; cfmakeraw(&raw);
-		REQUIRE(!tcsetattr(0, TCSANOW, &raw), "relay raw terminal");
 	}
 	child = fork();
 	REQUIRE(child >= 0, "application fork");
-	if (!child) { close(handshake[0]); child_exec(&cfg, pipes, handshake[1]); }
+	if (!child) { close(handshake[0]); exec_error_fd = handshake[1]; child_exec(&cfg, pipes, handshake[1]); }
 	close(handshake[1]);
+	if (!(cfg.flags & FLAG_TERMINAL)) {
+		close(pipes[0][0]); close(pipes[1][1]); close(pipes[2][1]);
+	}
 	/* EOF means the CLOEXEC descriptor closed on exec or a failed child;
 	 * either way wait status below is authoritative, never parse console text.
 	 */
@@ -552,10 +522,7 @@ int main(void)
 	if (cfg.flags & FLAG_TERMINAL) {
 		while (waitpid(child, &status, 0) < 0) REQUIRE(errno == EINTR, "application wait");
 	} else {
-		close(pipes[0][0]); close(pipes[1][1]); close(pipes[2][1]);
-		REQUIRE(fcntl(pipes[0][1], F_SETFL, O_NONBLOCK) >= 0, "nonblocking relay input");
-		status = relay(child, pipes);
-		REQUIRE(!tcsetattr(0, TCSANOW, &saved), "restore relay terminal");
+		status = stream_relay(child, pipes);
 	}
 	status = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 	sync();

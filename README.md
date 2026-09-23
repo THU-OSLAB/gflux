@@ -368,8 +368,32 @@ The console backend lives in `arch/gflux/drivers/hvc.c`, using unmodified Linux
 hvc/N_TTY. R0 console transport/services are separate from SMP startup. UART
 receive readiness is sampled by the sidecar at roughly 1 ms intervals and
 delivered through the existing software notification path. The raw TTY output
-gate does not repeat Linux's CR/LF processing. This is a VM console, not yet a
-complete OCI non-terminal stdio or host-window-resize transport.
+gate does not repeat Linux's CR/LF processing. Non-terminal OCI bundles use
+three named virtio-console ports (`gflux.stdin`, `gflux.stdout`,
+`gflux.stderr`) and keep the debug UART separate. Bounded little-endian frames,
+explicit EOF and output acknowledgements preserve stream ordering and drain
+output before the supervisor accepts the published exit result. Host signals
+are sent on the stdout port to the guest process group.
+
+The transport follows the VIRTIO 1.2 multiport control protocol (`DEVICE_READY`,
+`PORT_READY`, `PORT_OPEN` and port names), and adds no R0 file-service gate.
+For non-terminal runs QEMU's debug UART is written to a private log; stdout
+and stderr remain independent. `--console-log PATH` is available for that log
+and is rejected for terminal bundles.
+
+Reproduce the independent-stream check with the tracked fixture:
+
+```sh
+mkdir -p build/oci-stdio
+cp scripts/fixtures/oci-stdio-config.json build/oci-stdio/config.json
+python3 scripts/test-oci-stdio.py -- sudo -n env PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+  build/gflux-env run-bundle --name gflux-stdio --image build/gflux-oci.iso \
+  --bundle build/oci-stdio --backend-cpu 0 --cpus 4 --memory 256M \
+  --accel kvm --host-cpus 2,3,4,5 --virtiofsd /path/to/virtiofsd
+```
+
+The fixture consumes stdin EOF, produces `OUT:hello` only on stdout and `ERR`
+only on stderr, then exits 7.
 
 Build the guest-only test with the existing patched Flux glibc:
 
