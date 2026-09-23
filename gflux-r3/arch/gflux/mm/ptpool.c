@@ -282,5 +282,5 @@ void gflux_pt_assert_reclaimed(struct mm_struct *mm)
 }
 
 #ifdef CONFIG_GFLUX_SELFTEST
-#include "../tests/ptpool.c"
+#include "../../../../tests/kernel/ptpool.c"
 #endif

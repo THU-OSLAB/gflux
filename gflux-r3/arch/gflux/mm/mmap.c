@@ -166,7 +166,7 @@ unsigned long arch_randomize_brk(struct mm_struct *mm)
 }
 
 #ifdef CONFIG_GFLUX_SELFTEST
-#include "../tests/mmap.c"
+#include "../../../../tests/kernel/mmap.c"
 #endif
 
 /* Raw physical access must never expose PAGE_TABLE reserve pages. */

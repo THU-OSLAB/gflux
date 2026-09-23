@@ -11,9 +11,9 @@ output=$(cd "$output" && pwd)
 initramfs=${GFLUX_INITRAMFS_SOURCE:-"$output/guest-rootfs"}
 if [[ -z ${GFLUX_INITRAMFS_SOURCE:-} ]]; then
     mkdir -p "$initramfs"
-    "${CC:-cc}" -c -nostdlib "$repo_root/scripts/fixtures/linux-init.S" -o "$output/linux-init.o"
+    "${CC:-cc}" -c -nostdlib "$repo_root/tests/apps/linux-init.S" -o "$output/linux-init.o"
     "${CC:-cc}" -c -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-pie -Wall -Wextra -Werror \
-        "$repo_root/scripts/fixtures/linux-init.c" -o "$output/linux-init-test.o"
+        "$repo_root/tests/apps/linux-init.c" -o "$output/linux-init-test.o"
     "${LD:-ld}" -static -z noexecstack \
         -o "$initramfs/init" "$output/linux-init.o" "$output/linux-init-test.o"
 fi

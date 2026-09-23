@@ -7,8 +7,18 @@ Source repository for the gFlux native guest-kernel and Linux-runtime work.
 - `gflux-r0/`: Rust guest kernel.
 - `gflux-r3/`: Linux tree with the `arch/gflux` backend.
 - `gflux-env/`: Rust host-side CLI.
-- `scripts/`: build, run, and experiment entry points.
+- `scripts/`: production build and launch entry points.
+- `tests/`: test drivers, benchmarks, and R3 test sources.
 - `third-party/glibc/`: the original Flux-modified glibc (Git submodule).
+
+R3 tests are centralized in the project-level `tests/` directory: `kernel/`
+contains kernel selftests, `abi/` contains standalone ABI checks, and `apps/`
+contains guest regression programs, init fixtures and their launch data.
+`arch/gflux/test-build/Makefile` is only Kbuild wiring; objects remain inside
+each selected `O=` build directory.
+Test and benchmark drivers live directly under `tests/`; production build and
+launch scripts remain in `scripts/`. Production hostfs code stays in
+`arch/gflux/hostfs/`.
 
 ## Build and checks
 
@@ -67,7 +77,7 @@ GFLUX_R3_IMAGE_OUTPUT="$PWD/build/r3-mpk-image" make build-r3-image
 GFLUX_R3_ELF="$PWD/build/r3-mpk-image/gflux.elf" make build-r0
 GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_CPUS=2 \
   GFLUX_ACCEL=kvm GFLUX_HOST_CPUS=2,3 GFLUX_RUN_TIMEOUT=30s \
-  GFLUX_EXPECT_R3_MPK=1 scripts/smoke-r0.sh
+  GFLUX_EXPECT_R3_MPK=1 tests/smoke-r0.sh
 ```
 
 For the formal libc run, build with `GFLUX_INITRAMFS_SOURCE="$PWD/build/libc-rootfs"`
@@ -104,10 +114,10 @@ not an instrumentation-free measurement.
 With an existing `build/oci-bash-bundle/rootfs` (including `/bin` and `/work`):
 
 ```sh
-cc -O2 -Wall -Wextra -Werror scripts/fixtures/native-path-bench.c \
+cc -O2 -Wall -Wextra -Werror tests/apps/native-path-bench.c \
   -o build/oci-bash-bundle/rootfs/bin/native-path-bench
 mkdir -p build/oci-native-bench
-cp scripts/fixtures/native-path-config.json build/oci-native-bench/config.json
+cp tests/apps/native-path-config.json build/oci-native-bench/config.json
 ```
 
 On the test host, set the following paths to the copied artifacts and run:
@@ -118,7 +128,7 @@ GFLUX_BUNDLE=/path/to/oci-native-bench \
 GFLUX_HOST_BENCH=/path/to/oci-bash-bundle/rootfs/bin/native-path-bench \
 GFLUX_VIRTIOFSD=/path/to/virtiofsd \
 GFLUX_HOST_CPUS=2,3,4,5 GFLUX_BENCH_HOST_CPU=3 GFLUX_BACKEND_CPU=0 \
-  bash scripts/bench-native-path.sh
+  bash tests/bench-native-path.sh
 ```
 
 The host binary must use the host toolchain/runtime, never Flux libc on the
@@ -140,9 +150,9 @@ the summaries. Counter windows include syscall tails outside the TSC interval;
 an eventful window does **not** measure isolated notification latency. The
 single-thread MM operations do not establish remote-shootdown performance.
 
-For the two-worker measurement, compile `scripts/fixtures/native-smp-bench.c`
+For the two-worker measurement, compile `tests/apps/native-smp-bench.c`
 with the same flags plus `-pthread` to `rootfs/bin/native-smp-bench`, and copy
-`scripts/fixtures/native-smp-config.json` to `build/oci-native-smp-bench/config.json`.
+`tests/apps/native-smp-config.json` to `build/oci-native-smp-bench/config.json`.
 Run the same harness with `GFLUX_BENCH_SUITE=smp`, that bundle path and host
 binary path. It pairs guest Linux CPUs 0/1 with host CPUs 3/4 under the above
 configuration. Each run excludes one initial RO/RW pair and one initial signal,
@@ -186,7 +196,7 @@ are immutable and read-only. Canonical paths catch symlink aliases; callers
 must also exclude hard-link aliases and external writers. Invalid, duplicate,
 missing-target, non-bind or immutable-writable selections fail before launch.
 
-Compile `gflux-r3/arch/gflux/hostfs/tests/cache.c` with
+Compile `tests/apps/hostfs-cache.c` with
 `cc -O2 -Wall -Wextra -Werror` into the dedicated bundle, then run it with
 `mutable` or `exclusive` as argv[1] and a fresh host directory bound at `/tmp`.
 The former must reject shared mmap; the latter checks shared views, fork,
@@ -197,7 +207,7 @@ shared reads and denied writes. Readback is not a crash-durability test.
 
 ## Native LTP regression
 
-`scripts/run-ltp-native.py` runs each manifest row in a fresh OCI VM, never on
+`tests/run-ltp-native.py` runs each manifest row in a fresh OCI VM, never on
 the host. Use the original Flux LTP 20260130 installation read-only. The initial
 25-case manifest covers process/MM, signal/futex and filesystem calls; it is
 not the complete LTP suite. The separate stress manifest runs the unchanged
@@ -205,15 +215,15 @@ not the complete LTP suite. The separate stress manifest runs the unchanged
 
 Prepare a dedicated bash rootfs with `/proc`, `/dev`, `/tmp`, `/ltp`, `/bin/sh`
 pointing to bash, and `cp` plus its non-libc dynamic dependencies. Minimal
-`passwd`, `group` and `nsswitch.conf` fixtures are in `scripts/fixtures/ltp-rootfs`;
+`passwd`, `group` and `nsswitch.conf` fixtures are in `tests/apps/ltp-rootfs`;
 copy them to that test rootfs's `/etc`, not over a user's existing account files.
 The guest still uses the embedded Flux libc, not the host libc. On the test host:
 
 ```sh
-python3 scripts/run-ltp-native.py \
+python3 tests/run-ltp-native.py \
   --env /path/to/gflux-env --image /path/to/gflux-oci.iso \
   --rootfs /path/to/dedicated-rootfs --ltp /path/to/install-20260130 \
-  --virtiofsd /path/to/virtiofsd --tests scripts/fixtures/ltp-native-smoke.tsv
+  --virtiofsd /path/to/virtiofsd --tests tests/apps/ltp-native-smoke.tsv
 ```
 
 The default pinning is host CPUs 2,3,4,5, backend CPU 0. Artifacts, test ELF
@@ -233,7 +243,7 @@ the harness's fresh, per-case scratch tree; no host writer is allowed until
 that VM exits. The selected policy is recorded in metadata and the generated
 OCI config. Device-based cases also require real guest loop devices and mkfs tools.
 
-For those cases, compile `arch/gflux/hostfs/tests/ltp-devices.c` from the R3 tree
+For those cases, compile `tests/apps/ltp-devices.c`
 with `cc -O2 -Wall -Wextra -Werror` into the dedicated rootfs as
 `/bin/ltp-devices`. Use a native image with `GFLUX_PATH_STATS=y`, the built-in
 loop driver and its default `max_part=0`. The helper first verifies the native
@@ -268,14 +278,14 @@ hole or the 3 GiB PCI aperture is not leased by this bootstrap. The separate
 64 MiB tmpfs quota does not grow with RAM. Do not hide OOM, missing test
 prerequisites or filesystem failures by dropping affected cases.
 
-Build `scripts/fixtures/native-ram.c` with `cc -O2 -Wall -Wextra -Werror` and
+Build `tests/apps/native-ram.c` with `cc -O2 -Wall -Wextra -Werror` and
 run it in an ordinary OCI bundle with `--memory 512M` or larger. It requires
 at least 256 MiB reported by `sysinfo`, touches 160 MiB of private pages,
 checks their contents across fork, and verifies sparse child COW leaves the
 parent unchanged. This is an allocation/lifecycle regression, not a bandwidth
 benchmark or proof that every provisioned QEMU byte is usable application RAM.
 
-`scripts/fixtures/native-mm-capacity.c` (same compiler flags, ordinary OCI
+`tests/apps/native-mm-capacity.c` (same compiler flags, ordinary OCI
 bundle, 256 MiB VM) fills the current R0 root-capability budget with live,
 pipe-blocked children. Repeated admission must fail while they remain alive;
 after releasing and reaping them, four times that many serial fork/wait calls
@@ -285,7 +295,7 @@ before retrying once; it never retires a live root to manufacture capacity.
 This slow path is distinct from normal local page-fault return and does not
 raise the finite concurrent-root limit.
 
-For a focused XOL regression, build `scripts/fixtures/native-xol-branch.c` with
+For a focused XOL regression, build `tests/apps/native-xol-branch.c` with
 `cc -O2 -Wall -Wextra -Werror`, then run it via the ordinary OCI launcher. Its
 shared executable mappings force checked XOL for NOTRACK register/RIP-relative
 CALL/JMP. WRPKRU, far branches and invalid LOCK combinations must still receive SIGILL.
@@ -339,7 +349,7 @@ GFLUX_INITRAMFS_SOURCE="$PWD/build/libc-rootfs" \
 GFLUX_R3_ELF="$PWD/build/r3-mpk-image/gflux.elf" make build-r0
 GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_CPUS=4 \
   GFLUX_ACCEL=kvm GFLUX_HOST_CPUS=2,3,4,5 GFLUX_RUN_TIMEOUT=40s \
-  GFLUX_EXPECT_R3_MPK=1 GFLUX_EXPECT_R3_LIBC=1 scripts/smoke-r0.sh
+  GFLUX_EXPECT_R3_MPK=1 GFLUX_EXPECT_R3_LIBC=1 tests/smoke-r0.sh
 ```
 
 Four vCPUs mean one sidecar and three Linux CPUs. This fixed pinning is used
@@ -385,8 +395,8 @@ Reproduce the independent-stream check with the tracked fixture:
 
 ```sh
 mkdir -p build/oci-stdio
-cp scripts/fixtures/oci-stdio-config.json build/oci-stdio/config.json
-python3 scripts/test-oci-stdio.py -- sudo -n env PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+cp tests/apps/oci-stdio-config.json build/oci-stdio/config.json
+python3 tests/test-oci-stdio.py -- sudo -n env PATH=/usr/sbin:/usr/bin:/sbin:/bin \
   target/release/gflux-env run-bundle --name gflux-stdio --image build/gflux-oci.iso \
   --bundle build/oci-stdio --backend-cpu 0 --cpus 4 --memory 256M \
   --accel kvm --host-cpus 2,3,4,5 --virtiofsd /path/to/virtiofsd
@@ -401,13 +411,13 @@ streams contain only application bytes. LTP captures this UART with
 there. An emulator exit without a drained guest result is a runtime failure.
 
 For binary, backpressure, early-close and signal regressions, compile
-`gflux-r3/arch/gflux/hostfs/tests/stdio.c` with `cc -O2 -Wall -Wextra -Werror`
+`tests/apps/stdio.c` with `cc -O2 -Wall -Wextra -Werror`
 as `/bin/stdio-check` in the dedicated guest rootfs. On the VM host, run the
 whole harness as root so an intermediate sudo process cannot keep child
 stdio pipes open:
 
 ```sh
-sudo -n python3 scripts/test-oci-streams.py --env /path/to/gflux-env \
+sudo -n python3 tests/test-oci-streams.py --env /path/to/gflux-env \
   --image /path/to/gflux-oci.iso --rootfs /path/to/dedicated-rootfs \
   --virtiofsd /path/to/virtiofsd
 ```
@@ -423,13 +433,13 @@ Build the guest-only test with the existing patched Flux glibc:
 
 ```sh
 GFLUX_LIBC_ROOTFS="$PWD/build/tty-rootfs" \
-  GFLUX_LIBC_INIT_SOURCE="$PWD/scripts/fixtures/linux-tty-init.c" \
+  GFLUX_LIBC_INIT_SOURCE="$PWD/tests/apps/linux-tty-init.c" \
   scripts/build-libc-init.sh
 GFLUX_INITRAMFS_SOURCE="$PWD/build/tty-rootfs" \
   GFLUX_R3_IMAGE_OUTPUT="$PWD/build/r3-mpk-image" make build-r3-image
 GFLUX_R3_ELF="$PWD/build/r3-mpk-image/gflux.elf" make build-r0
 GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_CPUS=4 GFLUX_ACCEL=tcg \
-  python3 scripts/test-console.py -- scripts/run-r0.sh
+  python3 tests/test-console.py -- scripts/run-r0.sh
 ```
 
 The host driver waits for guest prompts before sending canonical input,

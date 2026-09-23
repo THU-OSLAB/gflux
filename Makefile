@@ -44,13 +44,13 @@ check-r3-abi: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST)
 	./$(R3_EXCEPTION_TEST)
 	test -s $(R0_NOTIFY_PROBE_OBJECT)
 
-$(R3_EXCEPTION_TEST): gflux-r3/tests/exception_policy.c gflux-r3/arch/gflux/include/asm/exception.h \
+$(R3_EXCEPTION_TEST): tests/abi/exception_policy.c gflux-r3/arch/gflux/include/asm/exception.h \
 		gflux-r3/arch/gflux/include/uapi/asm/gflux_exception.h
 	mkdir -p target
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Igflux-r3/arch/gflux/include $< -o $@
 
-$(R3_ABI_TEST): gflux-r3/tests/notify_abi.c \
-		gflux-r3/tests/notify_frame.h \
+$(R3_ABI_TEST): tests/abi/notify_abi.c \
+		tests/abi/notify_frame.h \
 		gflux-r3/arch/gflux/include/asm/notify.h \
 		gflux-r3/arch/gflux/include/uapi/asm/gflux_boot.h \
 		gflux-r3/arch/gflux/include/uapi/asm/gflux_context.h \
@@ -64,7 +64,7 @@ $(R0_NOTIFY_PROBE_OBJECT): gflux-r0/tests/notification_entry.S
 	$(CC) -c $< -o $@
 
 test: build-r0
-	./scripts/smoke-r0.sh
+	./tests/smoke-r0.sh
 
 run: build-r0
 	./scripts/run-r0.sh

@@ -60,7 +60,7 @@ void gflux_return_reclaim(void)
 }
 
 #if defined(CONFIG_GFLUX_SELFTEST) && defined(CONFIG_GFLUX_MPK)
-#include "../tests/local_return.c"
+#include "../../../../tests/kernel/local_return.c"
 #else
 bool gflux_local_return_probe(struct gflux_context *context)
 {

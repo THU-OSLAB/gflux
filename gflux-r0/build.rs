@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-changed=../gflux-r3/tests/irq_enable_guest.c");
+    println!("cargo:rerun-if-changed=../tests/abi/irq_enable_guest.c");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/asm/notify.h");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/uapi/gflux_abi.h");
     println!("cargo:rerun-if-env-changed=CC");
@@ -27,7 +27,7 @@ fn main() {
             "-Werror",
             "-I../gflux-r3/arch/gflux/include",
             "-c",
-            "../gflux-r3/tests/irq_enable_guest.c",
+            "../tests/abi/irq_enable_guest.c",
             "-o",
         ])
         .arg(&output)

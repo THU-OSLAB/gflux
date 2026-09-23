@@ -4,7 +4,7 @@ repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 kind=${GFLUX_LIBC_KIND:-flux}
 compiler=${GFLUX_LIBC_CC:-gcc}
 output=${GFLUX_LIBC_ROOTFS:-"$repo_root/build/libc-rootfs"}
-source=${GFLUX_LIBC_INIT_SOURCE:-"$repo_root/scripts/fixtures/linux-libc-init.c"}
+source=${GFLUX_LIBC_INIT_SOURCE:-"$repo_root/tests/apps/linux-libc-init.c"}
 link_flags=()
 start_files=()
 end_files=()
@@ -37,6 +37,6 @@ mkdir -p "$output"
 "$compiler" -static -O2 -pthread -fno-pie -no-pie -Wall -Wextra -Werror \
     "${link_flags[@]}" "${start_files[@]}" \
     "$source" \
-    "$repo_root/scripts/fixtures/linux-libc-entry.S" "${end_files[@]}" \
+    "$repo_root/tests/apps/linux-libc-entry.S" "${end_files[@]}" \
     -Wl,-e,gflux_libc_start -Wl,-Map,"$output/init.map" -o "$output/init"
 echo "Built static libc init ($kind): $output/init (guest use only)"

@@ -198,7 +198,7 @@ static bool gflux_virtio_dma(const struct virtio_device *vdev)
 #endif
 
 #ifdef CONFIG_GFLUX_SELFTEST
-#include "../tests/dma.c"
+#include "../../../../tests/kernel/dma.c"
 #endif
 
 static int __init gflux_dma_init(void)

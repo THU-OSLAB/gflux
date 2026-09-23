@@ -5,6 +5,7 @@ build/
 *.pid
 .idea/
 .vscode/
+__pycache__/
 
 # Project designs and experiment notes are maintained outside this repository.
 /docs/
