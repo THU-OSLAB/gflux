@@ -33,7 +33,7 @@
 #define CONTROL "/gflux-control"
 #define ROOT "/gflux-root"
 #define RUNTIME "/gflux-runtime"
-#define LAUNCH_MAGIC "GFLXOCI5"
+#define LAUNCH_MAGIC "GFLXOCI6"
 #define MASK_FILE "/gflux-mask-file"
 #define CONFIG_LIMIT (1024U * 1024U)
 #define STRING_LIMIT 4096U
@@ -116,7 +116,9 @@ static void failed(const char *operation)
 }
 #define REQUIRE(test, operation) do { if (!(test)) failed(operation); } while (0)
 
+#include "virtio_ports.h"
 #include "stdio_transport.h"
+#include "terminal_transport.h"
 
 static uint32_t word(void)
 {
@@ -437,7 +439,10 @@ static void child_exec(struct launch *cfg, int pipes[3][2], int handshake)
 	struct winsize size = { .ws_col = cfg->width, .ws_row = cfg->height };
 
 	child_process = 1;
-	if (!(cfg->flags & FLAG_TERMINAL)) {
+	if (cfg->flags & FLAG_TERMINAL) {
+		REQUIRE(dup2(terminal_fd, 0) == 0 && dup2(terminal_fd, 1) == 1 && dup2(terminal_fd, 2) == 2,
+			"application terminal stdio");
+	} else {
 		/* Only the executed application owns these streams. Bootstrap
 		 * diagnostics retain a separate CLOEXEC descriptor to the UART. */
 		REQUIRE(dup2(pipes[0][0], 0) == 0 && dup2(pipes[1][1], 1) == 1 && dup2(pipes[2][1], 2) == 2,
@@ -511,6 +516,8 @@ int main(void)
 	if (!(cfg.flags & FLAG_TERMINAL)) {
 		open_stream_ports();
 		for (i = 0; i < 3; i++) REQUIRE(!pipe2(pipes[i], O_CLOEXEC), "stdio pipes");
+	} else {
+		open_terminal_port();
 	}
 	child = fork();
 	REQUIRE(child >= 0, "application fork");
@@ -525,7 +532,7 @@ int main(void)
 	REQUIRE(read(handshake[0], &byte, 1) == 0 && !close(handshake[0]), "exec handshake completion");
 	REQUIRE(!publish("started", "started\n"), "publish application start");
 	if (cfg.flags & FLAG_TERMINAL) {
-		while (waitpid(child, &status, 0) < 0) REQUIRE(errno == EINTR, "application wait");
+		status = terminal_wait(child);
 	} else {
 		status = stream_relay(child, pipes);
 	}

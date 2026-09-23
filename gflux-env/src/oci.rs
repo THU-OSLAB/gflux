@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 const MAX_STRINGS: usize = 1024;
 const MAX_MOUNTS: usize = 64;
-const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI5";
+const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI6";
 const FLAG_ROOT_RO: u32 = 1;
 const FLAG_TERMINAL: u32 = 2;
 const FLAG_NO_NEW_PRIVS: u32 = 4;

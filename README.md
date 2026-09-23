@@ -391,6 +391,32 @@ For non-terminal runs QEMU's debug UART is written to a private log; stdout
 and stderr remain independent. `--console-log PATH` is available for that log
 and is rejected for terminal bundles.
 
+For `terminal=true`, env owns the host terminal in raw mode and forwards UART
+bytes through a bounded socket bridge. QEMU has a separate process group and
+no host TTY descriptors, so closing the host PTY does not kill the VM before
+guest hangup processing. A separate named `gflux.terminal` virtio port carries
+resize/hangup/control messages to guest PID1; Linux `TIOCSWINSZ` and
+`TIOCVHANGUP` provide the actual signals and descriptor behavior. Keyboard
+Ctrl-C/Ctrl-Z still pass through guest N_TTY. Initial size comes from OCI
+`consoleSize`; subsequent host `SIGWINCH` updates it. Host terminal attributes
+and fd flags are restored on normal exit and setup failure. The private launch
+description is `GFLXOCI6`; rebuild the image and env together.
+
+Compile `tests/apps/terminal.c` with `cc -O2 -Wall -Wextra -Werror` as
+`/bin/terminal-check` in the dedicated rootfs (with `/work` present), then run:
+
+```sh
+sudo -n python3 tests/test-oci-terminal.py --env /path/to/gflux-env \
+  --image /path/to/gflux-oci.iso --rootfs /path/to/dedicated-rootfs \
+  --virtiofsd /path/to/virtiofsd
+```
+
+The harness uses a real host PTY: two size changes must generate guest SIGWINCH;
+closing its master must generate SIGHUP/SIGCONT, read EOF and write/ioctl EIO.
+It verifies terminal/flag restoration after normal exit and failed exec, and
+records hashes, configs, terminal logs and a guest-written hangup result.
+The PTY harness must run as root, not wrap only the env child in sudo.
+
 Reproduce the independent-stream check with the tracked fixture:
 
 ```sh

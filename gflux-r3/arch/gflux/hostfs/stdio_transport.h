@@ -12,54 +12,8 @@ static int stream_ports[3] = { -1, -1, -1 };
 
 static void open_stream_ports(void)
 {
-	static const char *names[] = { "gflux.stdin", "gflux.stdout", "gflux.stderr" };
-	unsigned int ready = 0, attempt;
-
-	REQUIRE(!mkdir("/gflux-sys", 0700), "stdio sysfs directory");
-	REQUIRE(!mount("sysfs", "/gflux-sys", "sysfs", MS_RDONLY | MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL), "stdio sysfs");
-	for (attempt = 0; ready != 7 && attempt < 10000; attempt++) {
-		DIR *dir = opendir("/gflux-sys/class/virtio-ports");
-		struct dirent *entry;
-
-		while (dir && (entry = readdir(dir))) {
-			char path[PATH_MAX], name[64], node[64];
-			unsigned int major, minor, i;
-			FILE *file;
-
-			if (entry->d_name[0] == '.') continue;
-			REQUIRE(snprintf(path, sizeof(path), "/gflux-sys/class/virtio-ports/%s/name", entry->d_name) < (int)sizeof(path), "stdio name path");
-			file = fopen(path, "r");
-			if (!file) continue; /* PORT_NAME can follow DEVICE_ADD. */
-			if (!fgets(name, sizeof(name), file)) { fclose(file); continue; }
-			fclose(file);
-			name[strcspn(name, "\n")] = 0;
-			for (i = 0; i < 3; i++) {
-				if (stream_ports[i] >= 0 || strcmp(name, names[i])) continue;
-				REQUIRE(snprintf(path, sizeof(path), "/gflux-sys/class/virtio-ports/%s/dev", entry->d_name) < (int)sizeof(path), "stdio dev path");
-				file = fopen(path, "r");
-				REQUIRE(file && fscanf(file, "%u:%u", &major, &minor) == 2, "stdio device number");
-				fclose(file);
-				snprintf(node, sizeof(node), "/gflux-stream-%u", i);
-				REQUIRE(!mknod(node, S_IFCHR | 0600, makedev(major, minor)), "stdio device node");
-				stream_ports[i] = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-				REQUIRE(stream_ports[i] >= 0, "stdio port open");
-			}
-		}
-		if (dir) closedir(dir);
-		for (unsigned int i = 0; i < 3; i++) {
-			unsigned char hello;
-			ssize_t got;
-			if (stream_ports[i] < 0 || (ready & (1U << i))) continue;
-			got = read(stream_ports[i], &hello, 1);
-			if (got == 1) {
-				REQUIRE(hello == STDIO_HELLO, "stdio protocol hello");
-				ready |= 1U << i;
-			} else REQUIRE(!got || errno == EAGAIN || errno == EINTR, "stdio hello read");
-		}
-		if (ready != 7) usleep(1000);
-	}
-	REQUIRE(ready == 7, "stdio ports ready");
-	REQUIRE(!umount("/gflux-sys") && !rmdir("/gflux-sys"), "stdio sysfs cleanup");
+	static const char *const names[] = { "gflux.stdin", "gflux.stdout", "gflux.stderr" };
+	open_virtio_ports(names, stream_ports, 3, STDIO_HELLO);
 }
 
 struct stream_output {

@@ -2,18 +2,23 @@
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 static STOP_SIGNAL: AtomicI32 = AtomicI32::new(0);
+static RESIZED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn stop_signal(signal: i32) {
-    STOP_SIGNAL.store(signal, Ordering::Relaxed);
+    if signal == libc::SIGWINCH {
+        RESIZED.store(true, Ordering::Relaxed);
+    } else {
+        STOP_SIGNAL.store(signal, Ordering::Relaxed);
+    }
 }
 
 pub fn install_signals() -> io::Result<()> {
-    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGWINCH] {
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction = stop_signal as *const () as usize;
         unsafe {
@@ -43,8 +48,13 @@ pub fn take_signal() -> Option<i32> {
     }
 }
 
-/// Backends get private process groups; the interactive VM retains the
-/// foreground group. Both get a parent-death signal and a post-prctl check.
+pub fn take_resize() -> bool {
+    RESIZED.swap(false, Ordering::Relaxed)
+}
+
+/// Backends and bridged OCI terminal VMs get private process groups. Raw
+/// bring-up VMs may retain the foreground group for direct stdio. Both get a
+/// parent-death signal and a post-prctl check.
 fn own(command: &mut Command, process_group: bool) {
     let parent = std::process::id() as libc::pid_t;
     unsafe {

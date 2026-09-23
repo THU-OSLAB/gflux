@@ -9,6 +9,7 @@ mod oci;
 mod runner;
 mod stdio_bridge;
 mod supervisor;
+mod terminal_bridge;
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);

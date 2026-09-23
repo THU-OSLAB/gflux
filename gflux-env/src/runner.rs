@@ -181,6 +181,7 @@ impl QemuConfig {
         monitor: Option<&Path>,
         runtime: Option<&Path>,
         console_log: Option<&Path>,
+        console_socket: Option<&Path>,
     ) -> Vec<String> {
         let mut args = vec![
             "-name".to_owned(),
@@ -198,9 +199,14 @@ impl QemuConfig {
             "-serial".to_owned(),
             "chardev:gflux-stdio".to_owned(),
             "-chardev".to_owned(),
-            console_log.map_or_else(
-                || "stdio,id=gflux-stdio,signal=off".to_owned(),
-                |path| format!("file,id=gflux-stdio,path={},append=on", path.display()),
+            console_socket.map_or_else(
+                || {
+                    console_log.map_or_else(
+                        || "stdio,id=gflux-stdio,signal=off".to_owned(),
+                        |path| format!("file,id=gflux-stdio,path={},append=on", path.display()),
+                    )
+                },
+                |path| format!("socket,id=gflux-stdio,path={}", path.display()),
             ),
             "-monitor".to_owned(),
             "none".to_owned(),
@@ -237,7 +243,7 @@ pub fn print_command(args: Vec<String>) -> ExitCode {
                 return ExitCode::from(2);
             }
             let mut argv = vec!["qemu-system-x86_64".to_owned()];
-            argv.extend(config.qemu_args(None, None, None));
+            argv.extend(config.qemu_args(None, None, None, None));
             println!("{}", shell_join(&argv));
             ExitCode::SUCCESS
         }
@@ -374,6 +380,13 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     } else {
         None
     };
+    let mut terminal = if bundle.is_some_and(|bundle| bundle.terminal) {
+        Some(crate::terminal_bridge::Bridge::new(
+            &backends.as_ref().unwrap().runtime,
+        )?)
+    } else {
+        None
+    };
     let monitor = config.host_cpus.as_ref().map(|_| {
         backends
             .as_ref()
@@ -384,9 +397,15 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
         monitor.as_deref(),
         backends.as_ref().map(|b| b.runtime.as_path()),
         console_log.as_deref(),
+        terminal.as_ref().map(|terminal| terminal.serial_path()),
     ));
     if let Some(bridge) = &bridge {
         command.args(bridge.qemu_args());
+    }
+    if let Some(terminal) = &terminal {
+        command.args(terminal.qemu_args());
+    }
+    if bridge.is_some() || terminal.is_some() {
         command.stdin(Stdio::null()).stdout(Stdio::null());
         command.stderr(fs::File::create(
             backends.as_ref().unwrap().runtime.join("qemu.log"),
@@ -404,11 +423,15 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
         }
     }
 
-    // Keep serial stdio in the foreground terminal process group.
-    let mut child = supervisor::OwnedChild::spawn(&mut command, false)?;
+    // OCI terminal ownership stays in the supervisor. A host PTY hangup
+    // must reach guest Linux before QEMU is stopped and its result is lost.
+    let mut child = supervisor::OwnedChild::spawn(&mut command, terminal.is_some())?;
     let setup = (|| -> io::Result<()> {
         if let Some(bridge) = &mut bridge {
             bridge.connect(&mut child)?;
+        }
+        if let Some(terminal) = &mut terminal {
+            terminal.connect(&mut child)?;
         }
         if let (Some(host_cpus), Some(monitor)) = (&config.host_cpus, &monitor) {
             let threads = wait_for_vcpu_threads(child.id(), config.cpus, &mut child)?;
@@ -450,15 +473,23 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     let mut signal_deadline = None;
     let result = (|| -> io::Result<u8> {
         loop {
-            if let Some(bridge) = &mut bridge {
-                if let Some(signal) = supervisor::take_signal() {
+            if bridge.is_some() || terminal.is_some() {
+                if let Some(signal) = supervisor::take_signal()
+                    && !(signal == libc::SIGHUP
+                        && terminal.as_ref().is_some_and(|terminal| terminal.hung_up()))
+                {
                     if signal_deadline.is_some() {
                         return Err(io::Error::new(
                             io::ErrorKind::Interrupted,
                             "repeated supervisor signal",
                         ));
                     }
-                    bridge.signal(signal)?;
+                    if let Some(bridge) = &mut bridge {
+                        bridge.signal(signal)?;
+                    }
+                    if let Some(terminal) = &mut terminal {
+                        terminal.signal(signal)?;
+                    }
                     signal_deadline = Some(Instant::now() + Duration::from_secs(5));
                 }
                 if signal_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -469,6 +500,15 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                 }
             } else {
                 supervisor::interrupted()?;
+            }
+            if let Some(terminal) = &mut terminal {
+                if supervisor::take_resize() {
+                    terminal.resize()?;
+                }
+                terminal.pump()?;
+                if terminal.hung_up() && signal_deadline.is_none() {
+                    signal_deadline = Some(Instant::now() + Duration::from_secs(5));
+                }
             }
             if let Some(status) = child.try_wait()? {
                 if let Some(bundle) = bundle {
@@ -501,6 +541,11 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                             "guest result arrived before stdio drain acknowledgement",
                         ));
                     }
+                    if let Some(terminal) = &terminal
+                        && terminal.output_pending()?
+                    {
+                        continue;
+                    }
                     return Ok(status);
                 }
                 if started.elapsed() > Duration::from_secs(30)
@@ -514,7 +559,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
             }
             if let Some(bridge) = &mut bridge {
                 bridge.pump()?;
-            } else {
+            } else if terminal.is_none() {
                 thread::sleep(Duration::from_millis(10));
             }
         }
