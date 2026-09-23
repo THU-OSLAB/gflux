@@ -6,6 +6,7 @@
 #include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/init.h>
+#include <linux/printk.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/tick.h>
@@ -110,7 +111,7 @@ void __init time_init(void)
 
 	ret = clocksource_register_hz(&gflux_clocksource, NSEC_PER_SEC);
 	if (ret) {
-		gflux_debug("failed to register clocksource %d\n", ret);
+		pr_err("gflux: failed to register clocksource %d\n", ret);
 		return;
 	}
 

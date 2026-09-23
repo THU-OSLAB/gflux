@@ -2,6 +2,8 @@
 /* R0 platform services for the user-space Linux runtime. */
 #include <linux/console.h>
 #include <linux/kernel.h>
+#include <linux/math64.h>
+#include <linux/time64.h>
 #include <asm/platform.h>
 #include <asm/ptpool.h>
 #include <asm/aspace.h>

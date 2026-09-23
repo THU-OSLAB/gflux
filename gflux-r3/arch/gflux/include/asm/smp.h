@@ -6,13 +6,6 @@
 #include <asm/current.h>
 #include <asm/cpu.h>
 
-/* printk uses the R0 serial console even during early initialization. */
-#define gflux_debug(fmt, ...) printk(KERN_DEBUG "gflux: " fmt, ##__VA_ARGS__)
-#define gflux_bug(fmt, ...) do { \
-	printk(KERN_ERR "gflux: " fmt, ##__VA_ARGS__); \
-	BUG(); \
-} while (0)
-
 #ifdef CONFIG_SMP
 
 struct task_struct;
@@ -70,7 +63,6 @@ void gflux_cpu_exit(void);
 
 extern void gflux_may_change_sched_class(struct task_struct *p);
 
-extern int uintr_timer_init(void);
 
 #endif /* !__ASSEMBLY__ */
 

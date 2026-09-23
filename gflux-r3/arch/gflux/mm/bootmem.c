@@ -2,6 +2,7 @@
 #include <linux/mm.h>
 #include <linux/memblock.h>
 #include <linux/memory.h>
+#include <linux/printk.h>
 #include <linux/sizes.h>
 #include <linux/swap.h>
 #include <asm/numa.h>
@@ -84,7 +85,7 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 
 	update_max_low_pfn(memory_end);
 	min_low_pfn = PFN_DOWN(memory_start);
-	gflux_debug("kernel memory: 0x%lx - 0x%lx\n", memory_start, memory_end);
+	pr_debug("gflux: kernel memory: 0x%lx - 0x%lx\n", memory_start, memory_end);
 	empty_zero_page = memblock_alloc(PAGE_SIZE, PAGE_SIZE);
 	memset(empty_zero_page, 0, PAGE_SIZE);
 	max_pfn = max_low_pfn;

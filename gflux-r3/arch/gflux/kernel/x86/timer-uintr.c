@@ -9,6 +9,7 @@
 #include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/init.h>
+#include <linux/printk.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/tick.h>
@@ -95,7 +96,7 @@ int __init uintr_timer_init(void)
 
 	uintr_timer_irq = irq_alloc_desc(NUMA_NO_NODE);
 	if (uintr_timer_irq < 0) {
-		gflux_debug("failed to allocate uintr timer irq %d\n",
+		pr_err("failed to allocate uintr timer irq %d\n",
 			  uintr_timer_irq);
 		goto out;
 	}
@@ -106,7 +107,7 @@ int __init uintr_timer_init(void)
 	ret = request_percpu_irq(uintr_timer_irq, uintr_timer_interrupt,
 				 "unitr-timer", &uintr_clock_event);
 	if (ret) {
-		gflux_debug("failed to register uintr timer irq %d\n", ret);
+		pr_err("failed to register uintr timer irq %d\n", ret);
 		goto out;
 	}
 
@@ -115,7 +116,7 @@ int __init uintr_timer_init(void)
 				uintr_timer_starting_cpu,
 				uintr_timer_dying_cpu);
 	if (ret) {
-		gflux_debug("cpuhp setup state failed %d\n", ret);
+		pr_err("cpuhp setup state failed %d\n", ret);
 		goto out_free_irq;
 	}
 
@@ -125,6 +126,6 @@ int __init uintr_timer_init(void)
 out_free_irq:
 	free_percpu_irq(uintr_timer_irq, &uintr_clock_event);
 out:
-	gflux_debug("failed to init timer\n");
+	pr_err("failed to init timer\n");
 	return ret;
 }
