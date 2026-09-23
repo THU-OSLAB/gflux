@@ -3,6 +3,7 @@
 #define _ASM_GFLUX_NOTIFY_H
 
 #include <uapi/gflux_abi.h>
+#include <asm/r0_call.h>
 
 /* Destination is a Linux-instance-local CPU number, not an APIC ID or UITT
  * index. r0 resolves it through the sender's protected pinned-core lease.
@@ -10,11 +11,7 @@
  */
 static inline long gflux_notify_send(unsigned long cpu, unsigned long vector)
 {
-	long status;
-
-	asm volatile("int %3" : "=a"(status) : "D"(cpu), "S"(vector),
-		     "i"(GFLUX_NOTIFY_SEND_VECTOR) : "memory", "cc");
-	return status;
+	return gflux_r0_notify_send(cpu, vector);
 }
 
 /*
@@ -69,8 +66,7 @@ gflux_irq_flags(const struct gflux_notify_state *notify)
 static inline void gflux_irq_enable(struct gflux_notify_state *notify)
 {
 	if (gflux_notify_enable(notify)) {
-		asm volatile("int %0" : : "i"(GFLUX_NOTIFY_POLL_VECTOR) :
-			     "memory", "cc");
+		gflux_r0_notify_poll();
 	}
 }
 

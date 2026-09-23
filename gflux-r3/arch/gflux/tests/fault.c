@@ -24,6 +24,7 @@
 #include <asm/platform.h>
 #include <asm/irq.h>
 #include <asm/notify.h>
+#include <asm/r0_call.h>
 #include <asm/syscalls.h>
 #include <asm/x86/fpu.h>
 #include <uapi/asm/gflux_ops.h>
@@ -56,12 +57,9 @@ static pte_t *test_pte(struct mm_struct *mm, unsigned long address)
 
 static void path_counters(u64 *counters)
 {
-	long result = GFLUX_SERVICE_PATH_COUNTERS;
-
-	asm volatile("int %3" : "+a"(result) : "D"(counters),
-		     "S"(GFLUX_PATH_COUNTER_COUNT * sizeof(*counters)),
-		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
-	BUG_ON(result);
+	BUG_ON(gflux_r0_service2(GFLUX_SERVICE_PATH_COUNTERS,
+				 (unsigned long)counters,
+				 GFLUX_PATH_COUNTER_COUNT * sizeof(*counters)));
 }
 
 static u64 path_ticks(void)
@@ -79,12 +77,12 @@ static void local_fault_path_test(void)
 	u64 before[GFLUX_PATH_COUNTER_COUNT], after[GFLUX_PATH_COUNTER_COUNT];
 	u64 total[GFLUX_PATH_COUNTER_COUNT] = { }, ticks, fast_ticks = 0, slow_ticks = 0;
 	u64 legacy[GFLUX_PATH_COUNTER_COUNT_V1];
-	long result = GFLUX_SERVICE_PATH_COUNTERS;
+	long result;
 	unsigned int i, j, fast = 0, slow = 0;
 
 	/* The old observation ABI must remain usable by an older R3 image. */
-	asm volatile("int %3" : "+a"(result) : "D"(legacy), "S"(sizeof(legacy)),
-		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	result = gflux_r0_service2(GFLUX_SERVICE_PATH_COUNTERS,
+				   (unsigned long)legacy, sizeof(legacy));
 	BUG_ON(result);
 	BUG_ON(vm_mmap(NULL, address, (pages + 1) * PAGE_SIZE, PROT_READ | PROT_WRITE,
 		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0) != address);
@@ -131,13 +129,12 @@ static void local_fault_path_test(void)
 
 static void native_pte_test(struct mm_struct *mm)
 {
-	unsigned long old, next, root = GFLUX_SERVICE_MM_ROOT;
+	unsigned long old, next, root;
 	pte_t *ptep = test_pte(mm, TEST_ANON_ADDRESS);
 	spinlock_t *ptl = pte_lockptr(mm, pmd_off(mm, TEST_ANON_ADDRESS));
 	u64 value, faults;
 
-	asm volatile("int %2" : "+a"(root) : "D"(mm->context.aspace_handle),
-		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	root = gflux_r0_service1(GFLUX_SERVICE_MM_ROOT, mm->context.aspace_handle);
 	BUG_ON(root != __pa(mm->pgd));
 	BUG_ON(gflux_user_pte_present(mm, 0x0c400000UL));
 	old = pte_val(READ_ONCE(*test_pte(&init_mm, (unsigned long)mm->pgd)));
@@ -743,12 +740,11 @@ static void rewrite_state_transaction_test(struct mm_struct *mm)
 static void gs_service_test(void)
 {
 	unsigned long original, after, flags;
-	long result = GFLUX_SERVICE_SET_GSBASE;
+	long result;
 
 	local_irq_save(flags);
 	asm volatile("rdgsbase %0" : "=r"(original));
-	asm volatile("int %2" : "+a"(result) : "D"(~0UL),
-		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	result = gflux_r0_service1(GFLUX_SERVICE_SET_GSBASE, ~0UL);
 	asm volatile("rdgsbase %0" : "=r"(after));
 	BUG_ON(result != -EINVAL || original != after);
 	wrgsbase(original);

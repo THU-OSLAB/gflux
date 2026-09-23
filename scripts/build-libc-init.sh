@@ -5,6 +5,11 @@ kind=${GFLUX_LIBC_KIND:-flux}
 compiler=${GFLUX_LIBC_CC:-gcc}
 output=${GFLUX_LIBC_ROOTFS:-"$repo_root/build/libc-rootfs"}
 source=${GFLUX_LIBC_INIT_SOURCE:-"$repo_root/tests/apps/linux-libc-init.c"}
+expected_pkru=${GFLUX_LIBC_ENTRY_PKRU:-GFLUX_MPK_APP_PKRU}
+case "$expected_pkru" in
+    GFLUX_MPK_APP_PKRU | GFLUX_MPK_KERNEL_PKRU) ;;
+    *) echo "unsupported GFLUX_LIBC_ENTRY_PKRU=$expected_pkru" >&2; exit 2 ;;
+esac
 link_flags=()
 start_files=()
 end_files=()
@@ -35,6 +40,7 @@ if [[ "$kind" == flux ]]; then
 fi
 mkdir -p "$output"
 "$compiler" -static -O2 -pthread -fno-pie -no-pie -Wall -Wextra -Werror \
+    "-DGFLUX_EXPECTED_APP_PKRU=$expected_pkru" \
     "${link_flags[@]}" "${start_files[@]}" \
     "$source" \
     "$repo_root/tests/apps/linux-libc-entry.S" "${end_files[@]}" \

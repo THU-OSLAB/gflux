@@ -76,7 +76,7 @@ config GFLUX_SELFTEST
 	default y
 	help
 	  Use native fault, notification, page-table/TLB and IRQ-off uaccess
-	  tests in the project-level tests/kernel directory to verify task-owned
+	  tests in arch/gflux/tests to verify task-owned
 	  exception contexts. This does not indicate successful application startup.
 
 

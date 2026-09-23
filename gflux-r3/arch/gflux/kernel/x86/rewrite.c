@@ -830,5 +830,5 @@ void gflux_rewrite_destroy(struct mm_struct *mm)
 }
 
 #ifdef CONFIG_GFLUX_SELFTEST
-#include "../../../../../tests/kernel/rewrite.c"
+#include "../../tests/rewrite.c"
 #endif

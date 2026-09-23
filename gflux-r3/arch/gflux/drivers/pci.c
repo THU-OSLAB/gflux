@@ -2,17 +2,15 @@
 /* Firmware-assigned, R0-authorized endpoints; no raw port I/O in R3. */
 #include <linux/init.h>
 #include <linux/pci.h>
+#include <asm/r0_call.h>
 #include <uapi/asm/gflux_boot.h>
 
 static long config_service(bool write, unsigned int bdf, int where, int size, u32 value)
 {
-	long result = write ? GFLUX_SERVICE_PCI_WRITE : GFLUX_SERVICE_PCI_READ;
 	unsigned long access = ((unsigned long)where << 8) | size;
 
-	asm volatile("int %4" : "+a"(result) : "D"((unsigned long)bdf),
-		"S"(access), "d"((unsigned long)value), "i"(GFLUX_SERVICE_VECTOR)
-		: "memory", "cc");
-	return result;
+	return gflux_r0_service3(write ? GFLUX_SERVICE_PCI_WRITE : GFLUX_SERVICE_PCI_READ,
+				 (unsigned long)bdf, access, value);
 }
 
 static int gflux_pci_read(struct pci_bus *bus, unsigned int devfn, int where,

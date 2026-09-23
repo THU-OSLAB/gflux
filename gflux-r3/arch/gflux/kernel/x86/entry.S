@@ -8,6 +8,7 @@
 #include <asm/x86/uintr.h>
 #include <asm/x86/processor-flags.h>
 #include <asm/x86/ptrace.h>
+#include <asm/r0_call.h>
 #include <uapi/asm/mpk.h>
 #include <uapi/asm/unistd_64.h>
 #include <uapi/asm/gflux_boot.h>
@@ -583,7 +584,7 @@ SYM_FUNC_START(host_syscall)
 	 * host ABI's SYSCALL instruction inside the R3 kernel.
 	 */
 	movq $GFLUX_SERVICE_UNSUPPORTED_HOST, %rax
-	int $GFLUX_SERVICE_VECTOR
+	GFLUX_R0_SERVICE_GATE
 	ret
 SYM_FUNC_END(host_syscall)
 .popsection
@@ -796,7 +797,7 @@ SYM_CODE_START(gflux_entry)
 #endif
 	movq %rax, %rdi
 	movl $GFLUX_SERVICE_SET_GSBASE, %eax
-	int $GFLUX_SERVICE_VECTOR
+	GFLUX_R0_SERVICE_GATE
 	testq %rax, %rax
 	jne .Lgflux_boot_gs_rejected
 	movq %rbx, %rdi
@@ -821,14 +822,14 @@ SYM_CODE_START(gflux_entry)
 	 * Leave the bootstrap root before accessing newly allocated mappings. */
 	xorl %edi, %edi
 	movl $GFLUX_SERVICE_MM_SWITCH, %eax
-	int $GFLUX_SERVICE_VECTOR
+	GFLUX_R0_SERVICE_GATE
 	testq %rax, %rax
 	jne .Lgflux_boot_gs_rejected
 	movq %r12, %rsp
 	leaq __per_cpu_offset(%rip), %rax
 	movq (%rax,%rbx,8), %rdi
 	movl $GFLUX_SERVICE_SET_GSBASE, %eax
-	int $GFLUX_SERVICE_VECTOR
+	GFLUX_R0_SERVICE_GATE
 	testq %rax, %rax
 	jne .Lgflux_boot_gs_rejected
 	movl %ebx, %edi

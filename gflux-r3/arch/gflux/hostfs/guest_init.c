@@ -43,6 +43,13 @@
 #define FLAG_TERMINAL 2U
 #define FLAG_NO_NEW_PRIVS 4U
 
+/* The benchmark-only MPK-off image expects key 0; production images keep
+ * the restricted application domain check at the earliest libc entry.
+ */
+#ifndef GFLUX_EXPECTED_APP_PKRU
+#define GFLUX_EXPECTED_APP_PKRU GFLUX_MPK_APP_PKRU
+#endif
+
 volatile unsigned int gflux_libc_entry_pkru;
 static unsigned char *cursor, *limit;
 static int control_ready, child_process;
@@ -502,7 +509,7 @@ int main(void)
 	char result[32], byte;
 
 	setbuf(stdout, NULL); setbuf(stderr, NULL);
-	REQUIRE(getpid() == 1 && gflux_libc_entry_pkru == GFLUX_MPK_APP_PKRU, "native MPK init domain");
+	REQUIRE(getpid() == 1 && gflux_libc_entry_pkru == GFLUX_EXPECTED_APP_PKRU, "native MPK init domain");
 	diagnostic_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
 	REQUIRE(diagnostic_fd >= 3, "bootstrap diagnostic descriptor");
 	REQUIRE(!mkdir(CONTROL, 0700) || errno == EEXIST, "control mountpoint");

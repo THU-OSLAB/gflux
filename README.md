@@ -8,15 +8,21 @@ Source repository for the gFlux native guest-kernel and Linux-runtime work.
 - `gflux-r3/`: Linux tree with the `arch/gflux` backend.
 - `gflux-env/`: Rust host-side CLI.
 - `scripts/`: production build and launch entry points.
-- `tests/`: test drivers, benchmarks, and R3 test sources.
+- `tests/`: application tests, standalone ABI checks, and test drivers.
 - `third-party/glibc/`: the original Flux-modified glibc (Git submodule).
 
-R3 tests are centralized in the project-level `tests/` directory: `kernel/`
-contains kernel selftests, `abi/` contains standalone ABI checks, and `apps/`
-contains guest regression programs, init fixtures and their launch data.
-`arch/gflux/test-build/Makefile` is only Kbuild wiring; objects remain inside
-each selected `O=` build directory.
-Test and benchmark drivers live directly under `tests/`; production build and
+R0's privileged x86 sources are flat under `gflux-r0/src/`, with reusable
+policy in `gflux-r0/src/lib/`. Modules use direct responsibility names
+(`cpu.rs`, `exception.rs`, `mm.rs`, `service.rs`). The coupled AP/notification state machines remain in
+`smp.rs`; they are not split into a nested `smp/` hierarchy. R3 C callers use
+`arch/gflux/include/asm/r0_call.h` as the single R0 gate transport; early
+assembly tails retain their explicit gate macro and the existing R0 ABI.
+
+Kernel-linked R3 tests live in `gflux-r3/arch/gflux/tests/`; Kbuild selects them
+with `CONFIG_GFLUX_SELFTEST` and writes objects to the selected `O=` directory.
+Project-level `tests/abi/` contains standalone ABI checks, while `tests/apps/`
+contains guest programs, init fixtures and launch data. Test and benchmark
+drivers live directly under `tests/`; production build and
 launch scripts remain in `scripts/`. Production hostfs code stays in
 `arch/gflux/hostfs/`.
 

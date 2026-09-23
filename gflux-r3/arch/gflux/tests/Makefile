@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0
-# Kernel selftests only. Other project tests are built by host-side harnesses.
-obj-y += fault.o fault_probe.o
+# Kernel selftests only; application and host ABI probes stay in project tests/.
+obj-y += fault.o fault_probe.o service.o
 obj-$(CONFIG_PCI) += hostfs.o
 obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_STACKTRACE) += stacktrace.o

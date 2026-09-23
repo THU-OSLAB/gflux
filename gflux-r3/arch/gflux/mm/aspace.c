@@ -8,6 +8,7 @@
 #include <asm/aspace.h>
 #include <asm/local_return.h>
 #include <asm/rewrite.h>
+#include <asm/r0_call.h>
 #include <linux/slab.h>
 #include <linux/swap.h>
 #include <linux/pagewalk.h>
@@ -77,22 +78,13 @@ fail:
 	return result;
 }
 
-static long mm_service(unsigned long operation, unsigned long first,
-		       unsigned long second, unsigned long third)
-{
-	long result = operation;
-
-	asm volatile("int %4" : "+a"(result) : "D"(first), "S"(second),
-		     "d"(third), "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
-	return result;
-}
-
 int gflux_aspace_init(struct mm_struct *mm)
 {
 	long result;
 
 	mm->context.aspace_handle = 0;
-	result = mm_service(GFLUX_SERVICE_MM_CREATE, __pa(mm->pgd), mm == &init_mm, 0);
+	result = gflux_r0_service3(GFLUX_SERVICE_MM_CREATE, __pa(mm->pgd),
+				   mm == &init_mm, 0);
 	if (result == -ENOMEM && mm != &init_mm) {
 		/* The bounded R0 capability table can fill before the PT reserve.
 		 * Retired task tails still own mm_count until RCU and their deferred
@@ -100,7 +92,7 @@ int gflux_aspace_init(struct mm_struct *mm)
 		 * mm_init has not published this new mm or taken its return_mutex.
 		 */
 		gflux_return_reclaim();
-		result = mm_service(GFLUX_SERVICE_MM_CREATE, __pa(mm->pgd), 0, 0);
+		result = gflux_r0_service3(GFLUX_SERVICE_MM_CREATE, __pa(mm->pgd), 0, 0);
 		pr_info_ratelimited("gflux root reclaim: recovered=%u\n", result >= 0);
 	}
 	if (result < 0) {
@@ -123,7 +115,7 @@ int gflux_aspace_switch(struct mm_struct *mm)
 	local_irq_save(flags);
 	if (this_cpu_read(gflux_active_mm_handle) == handle)
 		goto out;
-	result = mm_service(GFLUX_SERVICE_MM_SWITCH, handle, 0, 0);
+	result = gflux_r0_service3(GFLUX_SERVICE_MM_SWITCH, handle, 0, 0);
 	if (!result)
 		this_cpu_write(gflux_active_mm_handle, handle);
 out:
@@ -145,7 +137,7 @@ void gflux_aspace_release(struct mm_struct *mm)
 	local_irq_save(flags);
 	if (this_cpu_read(gflux_active_mm_handle) == handle)
 		BUG_ON(gflux_aspace_switch(NULL));
-	BUG_ON(mm_service(GFLUX_SERVICE_MM_DESTROY, handle, 0, 0));
+	BUG_ON(gflux_r0_service3(GFLUX_SERVICE_MM_DESTROY, handle, 0, 0));
 	mm->context.aspace_handle = 0;
 	local_irq_restore(flags);
 }
@@ -154,7 +146,8 @@ int gflux_aspace_invalidate(struct mm_struct *mm, unsigned long start, unsigned 
 {
 	if (!mm || !mm->context.aspace_handle || start >= end)
 		return 0;
-	return mm_service(GFLUX_SERVICE_MM_INVALIDATE, mm->context.aspace_handle, start, end);
+	return gflux_r0_service3(GFLUX_SERVICE_MM_INVALIDATE,
+				 mm->context.aspace_handle, start, end);
 }
 
 struct rekey_walk {

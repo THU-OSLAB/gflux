@@ -6,18 +6,19 @@
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
 #include <asm/platform.h>
+#include <asm/r0_call.h>
 #include <uapi/asm/gflux_path_stats.h>
 
 static int snapshot(struct gflux_path_snapshot *data)
 {
-	long result = GFLUX_SERVICE_PATH_COUNTERS;
+	long result;
 
 	data->version = GFLUX_PATH_STATS_VERSION;
 	data->tsc_hz = gflux_tsc_hz;
 	preempt_disable();
 	data->cpu = raw_smp_processor_id();
-	asm volatile("int %3" : "+a"(result) : "D"(data->counters),
-		"S"(sizeof(data->counters)), "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	result = gflux_r0_service2(GFLUX_SERVICE_PATH_COUNTERS,
+				   (unsigned long)data->counters, sizeof(data->counters));
 	preempt_enable();
 	return result;
 }

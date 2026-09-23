@@ -7,6 +7,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/vmalloc.h>
+#include <asm/r0_call.h>
 #include <uapi/asm/gflux_boot.h>
 
 /* Fixed boot inventory: grants outlive aliases, until whole VM teardown.
@@ -19,19 +20,10 @@ static struct {
 static unsigned int grant_count;
 static DEFINE_SPINLOCK(grant_lock);
 
-static long msix_service(unsigned long operation, unsigned long first,
-			 unsigned long second, unsigned long value)
-{
-	long result = operation;
-
-	asm volatile("int %4" : "+a"(result) : "D"(first), "S"(second), "d"(value),
-		"i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
-	return result;
-}
-
 u32 gflux_msix_read(const volatile void __iomem *address)
 {
-	long result = msix_service(GFLUX_SERVICE_MSIX_READ, (unsigned long)address, 0, 0);
+	long result = gflux_r0_service3(GFLUX_SERVICE_MSIX_READ,
+					(unsigned long)address, 0, 0);
 
 	WARN_ON_ONCE(result < 0);
 	return result < 0 ? ~0U : result;
@@ -40,18 +32,18 @@ EXPORT_SYMBOL(gflux_msix_read);
 
 void gflux_msix_write(u32 value, volatile void __iomem *address)
 {
-	WARN_ON_ONCE(msix_service(GFLUX_SERVICE_MSIX_WRITE, (unsigned long)address, 0, value));
+	WARN_ON_ONCE(gflux_r0_service3(GFLUX_SERVICE_MSIX_WRITE,
+				       (unsigned long)address, 0, value));
 }
 EXPORT_SYMBOL(gflux_msix_write);
 
 static int grant_mmio(phys_addr_t start, size_t size)
 {
-	long result = GFLUX_SERVICE_MMIO_CHECK;
+	long result;
 	unsigned long flags;
 	unsigned int i;
 
-	asm volatile("int %3" : "+a"(result) : "D"(start), "S"(size),
-		"i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	result = gflux_r0_service2(GFLUX_SERVICE_MMIO_CHECK, start, size);
 	if (result)
 		return result;
 	spin_lock_irqsave(&grant_lock, flags);
@@ -100,7 +92,7 @@ void __iomem *ioremap(phys_addr_t physical, size_t size)
 	/* Authorize the original byte range, not its page-rounded neighbours.
 	 * No PTE and no DMA grant is created for this cookie.
 	 */
-	if (!msix_service(GFLUX_SERVICE_MSIX_CHECK, physical, end - physical, 0))
+	if (!gflux_r0_service3(GFLUX_SERVICE_MSIX_CHECK, physical, end - physical, 0))
 		return (void __iomem *)(unsigned long)physical;
 	physical &= PAGE_MASK;
 	size &= PAGE_MASK;

@@ -8,6 +8,7 @@
 #include <linux/sched/task_stack.h>
 #include <asm/exception.h>
 #include <asm/context.h>
+#include <asm/r0_call.h>
 #include <asm/local_return.h>
 #include <asm/xol.h>
 #include <asm/x86/fpu.h>
@@ -23,15 +24,6 @@ u64 gflux_fault_count(void)
 	return atomic64_read(&fault_sync_count);
 }
 
-static long context_service(unsigned long operation, unsigned long first,
-			    unsigned long second)
-{
-	long result = operation;
-	asm volatile("int %3" : "+a"(result) : "D"(first), "S"(second),
-		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
-	return result;
-}
-
 void gflux_register_exceptions(void)
 {
 	struct tls_pcpu *cpu = this_cpu_ptr(&tls_pcpu);
@@ -43,7 +35,7 @@ void gflux_register_exceptions(void)
 		.stack_bytes = THREAD_SIZE, .top_gap = PAGE_SIZE,
 		.user_regs_bytes = sizeof(struct pt_regs),
 	};
-	long result = context_service(GFLUX_SERVICE_EXCEPTION_REGISTER,
+	long result = gflux_r0_service2(GFLUX_SERVICE_EXCEPTION_REGISTER,
 				      (unsigned long)&config, 0);
 	if (result)
 		panic("guest exception registration failed: %ld", result);

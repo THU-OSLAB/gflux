@@ -6,15 +6,12 @@
 #include <linux/pci.h>
 #include <linux/virtio_pci.h>
 #include <linux/uaccess.h>
+#include <asm/r0_call.h>
 #include <uapi/asm/gflux_boot.h>
 
 static long msix_write_test(unsigned long address, u32 value)
 {
-	long result = GFLUX_SERVICE_MSIX_WRITE;
-
-	asm volatile("int %3" : "+a"(result) : "D"(address), "d"((unsigned long)value),
-		"i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
-	return result;
+	return gflux_r0_service3(GFLUX_SERVICE_MSIX_WRITE, address, 0, value);
 }
 
 static void check_msix(struct pci_dev *dev, phys_addr_t table)

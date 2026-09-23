@@ -52,6 +52,7 @@ $(R3_EXCEPTION_TEST): tests/abi/exception_policy.c gflux-r3/arch/gflux/include/a
 $(R3_ABI_TEST): tests/abi/notify_abi.c \
 		tests/abi/notify_frame.h \
 		gflux-r3/arch/gflux/include/asm/notify.h \
+		gflux-r3/arch/gflux/include/asm/r0_call.h \
 		gflux-r3/arch/gflux/include/uapi/asm/gflux_boot.h \
 		gflux-r3/arch/gflux/include/uapi/asm/gflux_context.h \
 		gflux-r3/arch/gflux/include/uapi/gflux_abi.h

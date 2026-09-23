@@ -10,6 +10,7 @@
 #include <asm/context.h>
 #include <asm/rewrite.h>
 #include <asm/notify.h>
+#include <asm/r0_call.h>
 #include <asm/x86/irqflags.h>
 #include <uapi/asm/gflux_ops.h>
 
@@ -22,19 +23,11 @@ int gflux_console_irq = -1;
 static u64 platform_tsc_origin;
 static unsigned char landing_stack[NR_CPUS][GFLUX_LANDING_STACK_BYTES] __aligned(PAGE_SIZE);
 
-static long platform_service(unsigned long operation, unsigned long first, unsigned long second)
-{
-	long result = operation;
-	asm volatile("int %3" : "+a"(result) : "D"(first), "S"(second),
-		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
-	return result;
-}
-
 void gflux_console_write(const char *text, unsigned int len)
 {
 	while (len > 0) {
 		unsigned int bytes = min(len, 4096U);
-		if (platform_service(GFLUX_SERVICE_PRINT, (unsigned long)text, bytes) < 0)
+		if (gflux_r0_service2(GFLUX_SERVICE_PRINT, (unsigned long)text, bytes) < 0)
 			break;
 		text += bytes;
 		len -= bytes;
@@ -43,7 +36,7 @@ void gflux_console_write(const char *text, unsigned int len)
 
 void __noreturn gflux_stop(unsigned long code)
 {
-	platform_service(GFLUX_SERVICE_ABORT, code, 0);
+	gflux_r0_service2(GFLUX_SERVICE_ABORT, code, 0);
 	for (;;) cpu_relax();
 }
 
@@ -82,8 +75,8 @@ void gflux_rebind_notify(void)
 	unsigned long cpu = raw_smp_processor_id();
 	unsigned long stack = (unsigned long)&landing_stack[cpu][GFLUX_LANDING_STACK_BYTES];
 	long status;
-	asm volatile("int %5" : "=a"(status) : "D"(gflux_uintr_handler), "S"(0UL), "d"(stack),
-		     "c"(gflux_current_notify()), "i"(GFLUX_REGISTER_HANDLERS_VECTOR) : "memory", "cc");
+	status = gflux_r0_register_handlers((unsigned long)gflux_uintr_handler, 0,
+					    stack, (unsigned long)gflux_current_notify());
 	if (status) {
 		platform_debug("[gflux-r3] notify registration failed: %ld\n", status);
 		platform_panic();
@@ -93,7 +86,7 @@ void gflux_rebind_notify(void)
 
 long gflux_timer_set(unsigned long delta)
 {
-	return platform_service(GFLUX_SERVICE_TIMER, delta, 0);
+	return gflux_r0_service2(GFLUX_SERVICE_TIMER, delta, 0);
 }
 
 static void platform_console_write(struct console *console, const char *text, unsigned int length)
