@@ -2,6 +2,7 @@
 # Probability remains zero; the fixture arms only its own /proc/self/fail-nth.
 CONFIG_DEBUG_KERNEL=y
 CONFIG_GFLUX_PATH_STATS=y
+CONFIG_GFLUX_SELFTEST=y
 CONFIG_DEBUG_FS=y
 CONFIG_FAULT_INJECTION=y
 CONFIG_FAILSLAB=y

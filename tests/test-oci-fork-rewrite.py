@@ -9,7 +9,8 @@ import signal
 import subprocess
 import tempfile
 
-CASES = ("fork", "clone", "clone3", "vfork", "clone-vfork", "clone3-vfork", "race", "fail-nth")
+CASES = ("fork", "clone", "clone3", "vfork", "clone-vfork", "clone3-vfork", "race", "fail-nth",
+         "rwx-demand", "rwx-cow", "rwx-gup")
 
 
 def digest(path):

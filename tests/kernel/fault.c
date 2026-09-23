@@ -701,6 +701,22 @@ static void rewrite_state_transaction_test(struct mm_struct *mm)
 	BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_WRITE));
 	pr_info("gflux rewrite transaction test passed: owner_copy=1 competing_copy=1 competing_gup=1 forced_rx_gup=1 kernel_uaccess=1 inflight_copy=1 outstanding_refs=1 owner_scope=1\n");
 #ifdef CONFIG_GFLUX_MPK
+	/* Writable executable VMAs use NX XOL backing, so writable GUP is no
+	 * stronger than an ordinary application store. A retained writer must
+	 * nevertheless block later direct-execution publication.
+	 */
+	BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE,
+			    PROT_READ | PROT_WRITE | PROT_EXEC));
+	BUG_ON(get_user_pages_unlocked(TEST_ANON_ADDRESS, 1, &external,
+				      FOLL_WRITE | FOLL_FORCE) != 1);
+	BUG_ON((pte_val(READ_ONCE(*test_pte(mm, TEST_ANON_ADDRESS))) &
+		(_PAGE_XOL | _PAGE_NX)) != (_PAGE_XOL | _PAGE_NX));
+	BUG_ON(sys_gflux_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE,
+				 PROT_READ | PROT_EXEC) != -EBUSY);
+	BUG_ON(!(pte_val(READ_ONCE(*test_pte(mm, TEST_ANON_ADDRESS))) & _PAGE_NX));
+	put_page(external);
+	BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_WRITE));
+	pr_info("gflux XOL write admission passed: writable_gup=1 hardware_nx=1 retained_writer_blocks_rx=1\n");
 	{
 		/* Overlong nonzero instruction: rejected by the current stub or by
 		 * a future real decoder, never certified as executable application code.

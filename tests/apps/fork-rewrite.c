@@ -59,6 +59,64 @@ static void wait_child(pid_t child)
 	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
 }
 
+static const unsigned char answer7[] = { 0xb8, 7, 0, 0, 0, 0xc3 };
+static const unsigned char answer42[] = { 0xb8, 42, 0, 0, 0, 0xc3 };
+
+static void rwx_demand_case(void)
+{
+	unsigned char *fresh = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(fresh != MAP_FAILED);
+	memcpy(fresh, answer42, sizeof(answer42)); /* First write must demand-fault. */
+	CHECK(((long (*)(void))fresh)() == 42);
+	CHECK(!madvise(fresh, 4096, MADV_DONTNEED));
+	memcpy(fresh, answer7, sizeof(answer7));
+	CHECK(((long (*)(void))fresh)() == 7);
+	CHECK(!munmap(fresh, 4096));
+}
+
+static void rwx_cow_case(void)
+{
+	CHECK(!mprotect(code, 4096, PROT_READ | PROT_WRITE | PROT_EXEC));
+	pid_t child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		memcpy(code, answer7, sizeof(answer7)); /* Private child COW. */
+		CHECK(((long (*)(void))code)() == 7);
+		_exit(0);
+	}
+	wait_child(child);
+	CHECK(((long (*)(void))code)() == getpid());
+	memcpy(code, answer42, sizeof(answer42)); /* Parent write-protected PTE. */
+	CHECK(((long (*)(void))code)() == 42);
+}
+
+static void rwx_gup_case(void)
+{
+	int status, memory = open("/proc/self/mem", O_RDWR);
+	CHECK(memory >= 0);
+	CHECK(!mprotect(code, 4096, PROT_READ | PROT_WRITE | PROT_EXEC));
+	CHECK(pwrite(memory, answer7, sizeof(answer7), (off_t)code) == sizeof(answer7));
+	CHECK(((long (*)(void))code)() == 7);
+	CHECK(!mprotect(code, 4096, PROT_READ | PROT_EXEC));
+	errno = 0;
+	CHECK(pwrite(memory, answer42, sizeof(answer42), (off_t)code) == -1 && errno == EIO);
+	CHECK(((long (*)(void))code)() == 7);
+	CHECK(!close(memory));
+	CHECK(!mprotect(code, 4096, PROT_READ | PROT_WRITE | PROT_EXEC));
+	pid_t child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		static const unsigned char forbidden[] = {
+			0x31, 0xc0, 0x31, 0xc9, 0x31, 0xd2, 0x0f, 0x01, 0xef, 0xc3 };
+		memcpy(code, forbidden, sizeof(forbidden));
+		((void (*)(void))code)();
+		_exit(4);
+	}
+	CHECK(waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGILL);
+	CHECK(((long (*)(void))code)() == 7);
+}
+
 static void fork_case(const char *mode)
 {
 	for (int round = 0; round < 32; round++) {
@@ -193,8 +251,15 @@ int main(int argc, char **argv)
 	setup_code();
 	if (!strcmp(argv[1], "exec")) _exit(0);
 	if (!strcmp(argv[1], "race")) race_case();
+	else if (!strcmp(argv[1], "rwx-demand")) rwx_demand_case();
+	else if (!strcmp(argv[1], "rwx-cow")) rwx_cow_case();
+	else if (!strcmp(argv[1], "rwx-gup")) rwx_gup_case();
 	else if (!strcmp(argv[1], "fail-nth")) fail_nth_case();
-	else fork_case(argv[1]);
+	else if (!strcmp(argv[1], "fork") || !strcmp(argv[1], "clone") ||
+		 !strcmp(argv[1], "clone3") || !strcmp(argv[1], "vfork") ||
+		 !strcmp(argv[1], "clone-vfork") || !strcmp(argv[1], "clone3-vfork"))
+		fork_case(argv[1]);
+	else CHECK(0);
 	CHECK(!munmap(code, 4096));
 	printf("fork-rewrite %s passed\n", argv[1]);
 	return 0;

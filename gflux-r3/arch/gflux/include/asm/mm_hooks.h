@@ -6,6 +6,7 @@
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
 #include <asm/mpk_uaccess.h>
+#include <asm/xol.h>
 
 static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {
@@ -32,8 +33,12 @@ static inline bool arch_vma_access_permitted(struct vm_area_struct *vma,
 					     bool write, bool execute,
 					     bool foreign)
 {
-	/* A forced writable GUP must not bypass executable-byte validation. */
-	if (write && (vma->vm_flags & VM_EXEC))
+	/* A forced writable GUP must not modify directly executable bytes.
+	 * XOL mappings remain hardware NX: writes (including demand/COW faults)
+	 * cannot bypass snapshot validation. Publishing them as direct RX still
+	 * requires exclusive backing with no outstanding writable references.
+	 */
+	if (write && (vma->vm_flags & VM_EXEC) && !gflux_xol_required(vma->vm_flags))
 		return false;
 	return !gflux_rewrite_conflicts(vma->vm_mm, vma->vm_start, vma->vm_end);
 }

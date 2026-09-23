@@ -252,6 +252,11 @@ vfork variants, and concurrent RX republishing on a second Linux CPU. Each
 child executes inherited rewritten code, restores its original bytes with
 mprotect, republishes it, and checks its own PID. The concurrent case also
 exercises COW on adjacent TLS while temporary RW VMAs merge and split.
+The RWX cases cover first-write/refault, parent/child COW, writable GUP through
+`/proc/self/mem`, and rejection of both forced writes to direct RX and execution
+of injected WRPKRU. RWX backing remains hardware NX and executes via validated
+XOL snapshots. The kernel selftest also checks NX after writable GUP and rejects
+direct RX publication while an external writable reference is retained.
 
 Build the fixture with `cc -O2 -Wall -Wextra -Werror -pthread` and install it
 as `/bin/fork-rewrite` only in the dedicated guest rootfs. For the full suite,
