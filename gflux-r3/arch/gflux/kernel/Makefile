@@ -6,7 +6,6 @@ KASAN_SANITIZE_stacktrace.o := n
 obj-y = setup.o \
 	exec.o \
 	misc.o \
-	console.o \
 	stacktrace.o \
 	time.o \
 	reboot.o \

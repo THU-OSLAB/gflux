@@ -44,6 +44,9 @@ int main(void)
 	setbuf(stderr, NULL);
 	CHECK(gflux_libc_entry_pkru == 0xffffffe3U, "MPK entry domain");
 	CHECK(isatty(0) && isatty(1) && isatty(2), "stdio TTY");
+	/* Like an ordinary Linux init, userspace establishes its own session;
+	 * the kernel only opens /dev/console for initial standard descriptors. */
+	CHECK(setsid() >= 0 && !ioctl(0, TIOCSCTTY, 1), "init controlling TTY");
 	CHECK(tcgetpgrp(0) == getpgrp(), "controlling TTY foreground group");
 	CHECK(!tcgetattr(0, &normal), "tcgetattr");
 	CHECK((normal.c_lflag & (ICANON | ISIG | ECHO)) == (ICANON | ISIG | ECHO), "Linux line discipline");

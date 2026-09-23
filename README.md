@@ -31,9 +31,11 @@ make build-r3-image
 Run scripts describe their required environment variables. Linux import
 provenance remains in `gflux-r3/GFLUX_BASELINE.md`.
 
-`make check` also verifies `patches/linux/restored.sha256`: generic procfs
-`base.c` and `task_nommu.c` have been restored byte-for-byte to Linux v6.6,
-including upstream whitespace. These checks cover only the named files, not
+`make check` and the R3 build script verify `patches/linux/restored.sha256`:
+eight named generic files have been restored byte-for-byte to Linux v6.6,
+including upstream whitespace. They cover procfs, standard init console setup,
+the page allocator/GFP flags, memory initialization, and eventpoll; provenance
+and limits are listed in `gflux-r3/GFLUX_BASELINE.md`. These checks do not cover
 the entire imported Linux delta. The obsolete NOMMU host-smaps proxy and
 uncalled projection hooks are removed. `GFLUX_FORK_STATS`, whose old projection
 phases no longer had callers, is retired; native path measurements continue
@@ -384,6 +386,15 @@ three named virtio-console ports (`gflux.stdin`, `gflux.stdout`,
 explicit EOF and output acknowledgements preserve stream ordering and drain
 output before the supervisor accepts the published exit result. Host signals
 are sent on the stdout port to the guest process group.
+
+HVC registers its console using the standard early-discovery hook, so Linux's
+unmodified `console_on_rootfs()` opens `/dev/console` for PID1. The image builder
+prepends the upstream default cpio device list when a source directory lacks
+that node; no host device node is created and the supplied tree is untouched.
+Explicit cpio archives/file lists must provide `/dev/console` themselves. Init
+programs establish their own sessions/controlling terminals, as on ordinary
+Linux. Early printk hands off from the R0 boot console to HVC, without forcing
+`keep_bootcon` or installing application FDs from generic kernel startup code.
 
 The transport follows the VIRTIO 1.2 multiport control protocol (`DEVICE_READY`,
 `PORT_READY`, `PORT_OPEN` and port names), and adds no R0 file-service gate.

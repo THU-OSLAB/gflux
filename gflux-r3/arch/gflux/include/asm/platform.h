@@ -11,6 +11,5 @@ u64 gflux_clock_read(void);
 long gflux_timer_set(unsigned long delta);
 void gflux_rebind_notify(void);
 void __noreturn gflux_stop(unsigned long code);
-int gflux_install_stdio(void);
 extern int gflux_console_irq;
 #endif

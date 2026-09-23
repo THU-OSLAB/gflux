@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /* gFlux device transport only. Unmodified Linux hvc/N_TTY own TTY semantics. */
+#include <linux/console.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
@@ -53,6 +54,20 @@ static const struct hv_ops gflux_hvc_ops = {
 	.notifier_del = gflux_hvc_close,
 	.notifier_hangup = gflux_hvc_close,
 };
+
+/* Follow the HVC early-console discovery contract. The console device is
+ * registered here; hvc_alloc later attaches its TTY driver before /init.
+ * Generic console_on_rootfs can then open the ordinary /dev/console node.
+ */
+static int __init gflux_hvc_console_init(void)
+{
+	int ret = add_preferred_console("hvc", 0, NULL);
+
+	if (ret)
+		return ret;
+	return hvc_instantiate(0, 0, &gflux_hvc_ops);
+}
+console_initcall(gflux_hvc_console_init);
 
 static int __init gflux_hvc_init(void)
 {

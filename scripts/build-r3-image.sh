@@ -21,8 +21,15 @@ fi
 if [[ ! -f "$output/.config" ]]; then
     make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux linux66_compat_defconfig
 fi
+# Linux's standard /dev/console bootstrap needs its device node in the cpio.
+# Reuse the upstream file list; never create host device nodes or alter the
+# supplied directory. Explicit cpio/file-list inputs keep their own contents.
+initramfs_source="$initramfs"
+if [[ -d "$initramfs" && ! -e "$initramfs/dev/console" && ! -L "$initramfs/dev/console" ]]; then
+    initramfs_source="$repo_root/gflux-r3/usr/default_cpio_list $initramfs"
+fi
 "$repo_root/gflux-r3/scripts/config" --file "$output/.config" \
-    -e BLK_DEV_INITRD --set-str INITRAMFS_SOURCE "$initramfs"
+    -e BLK_DEV_INITRD --set-str INITRAMFS_SOURCE "$initramfs_source"
 make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux olddefconfig
 GFLUX_R3_OUTPUT="$output" "$repo_root/scripts/build-r3.sh"
 objcopy --strip-debug "$output/vmlinux" "$output/gflux.elf"

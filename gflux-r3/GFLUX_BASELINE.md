@@ -23,9 +23,19 @@ The original Flux repository has not been modified.
 
 ## Generic-source restorations
 
-`fs/proc/base.c` and `fs/proc/task_nommu.c` now exactly match the upstream
-Linux `v6.6` tag. Their retired gFlux additions exported NOMMU host-backed
-smaps data, not the native MMU's VMA accounting. The repository-level
-`patches/linux/restored.sha256` is checked by `make check` to prevent silently
-reintroducing those differences. This is a two-file audit, not a claim that
-all inherited generic-source differences have been eliminated.
+Eight files now exactly match the upstream Linux `v6.6` tag:
+
+- `fs/proc/base.c` and `fs/proc/task_nommu.c`: retired NOMMU host-smaps proxy.
+- `init/main.c`: boot stdio uses ordinary `/dev/console`, with HVC console
+  discovery entirely in `arch/gflux` and the device node in the initramfs.
+- `mm/mm_init.c`: physical RAM no longer starts at a host virtual address.
+- `mm/page_alloc.c`, `include/linux/gfp_types.h`, and
+  `include/trace/events/mmflags.h`: retired elastic/UBUF allocator integration
+  and NOMMU-only changes; the native backend always uses the MMU allocator.
+- `fs/eventpoll.c`: retired disabled fast-net polling hook.
+
+The repository-level `patches/linux/restored.sha256` is checked by both
+`make check` and the R3 build script. The latter also checks that the required
+virtio DMA patch is applied. This is a named-file audit, not a claim that all
+inherited generic-source differences have been eliminated. In particular,
+native fork/rewrite and VMA lifecycle integration still require further review.

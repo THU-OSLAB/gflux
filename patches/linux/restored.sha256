@@ -1,2 +1,8 @@
 d9167b9f2318e5dbd63f1fc77a534f8efee5b4056daa52c1c9c8926f11c0f01c  gflux-r3/fs/proc/base.c
 2abb0f541f13dd39309216b1785290d893d563df3e41e2d30b29bfc1aeceb48c  gflux-r3/fs/proc/task_nommu.c
+c81e14e12af6758462fc07bb32b04417fdd5a6ccfa69eb98a9bd5bdc5e9bb1af  gflux-r3/init/main.c
+687bf71f83139f9ef977c768f4fd129a33e205615c3ae4f083a2b8a059e1ec37  gflux-r3/mm/page_alloc.c
+e9ab88ca104fd6f01722eaa52d8a6c38283ab261b0769489be77719c25868f0b  gflux-r3/mm/mm_init.c
+4dfd193f2ac1bd99565b4db85fa1521ce36512e2fbf51c05413401ffd6a36706  gflux-r3/fs/eventpoll.c
+a1320908be40e9e7dc493dc829020d8e3e0caafa20ceec7fa39ee70d6537e102  gflux-r3/include/linux/gfp_types.h
+98617b6abaef7e5b8d5ab503309307890ab39dfa8bc9703d5705b9455ed5b143  gflux-r3/include/trace/events/mmflags.h

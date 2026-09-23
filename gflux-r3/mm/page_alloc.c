@@ -52,7 +52,6 @@
 #include <linux/psi.h>
 #include <linux/khugepaged.h>
 #include <linux/delayacct.h>
-#include <linux/gflux_elastic.h>
 #include <asm/div64.h>
 #include "internal.h"
 #include "shuffle.h"
@@ -1266,8 +1265,6 @@ static void __free_pages_ok(struct page *page, unsigned int order,
 
 	if (!free_pages_prepare(page, order, fpi_flags))
 		return;
-	if (gflux_elastic_free(page, order))
-		return;
 
 	/*
 	 * Calling get_pfnblock_migratetype() without spin_lock_irqsave() here
@@ -2407,8 +2404,6 @@ void free_unref_page(struct page *page, unsigned int order)
 
 	if (!free_unref_page_prepare(page, pfn, order))
 		return;
-	if (gflux_elastic_free(page, order))
-		return;
 
 	/*
 	 * We only track unmovable, reclaimable and movable on pcp lists.
@@ -2455,13 +2450,6 @@ void free_unref_page_list(struct list_head *list)
 		unsigned long pfn = page_to_pfn(page);
 		if (!free_unref_page_prepare(page, pfn, 0)) {
 			list_del(&page->lru);
-			continue;
-		}
-
-		if (gflux_elastic_contains(page)) {
-			/* Unlink before publishing: allocation can immediately reuse lru. */
-			list_del(&page->lru);
-			gflux_elastic_free(page, 0);
 			continue;
 		}
 
@@ -3125,13 +3113,6 @@ retry:
 				alloc_flags &= ~ALLOC_NOFRAGMENT;
 				goto retry;
 			}
-		}
-
-		/* Separate inventory: buddy watermarks do not count these pages. */
-		page = gflux_elastic_alloc(zone, order, gfp_mask);
-		if (page) {
-			prep_new_page(page, order, gfp_mask, alloc_flags);
-			return page;
 		}
 
 		mark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK);
@@ -4312,29 +4293,25 @@ unsigned long __alloc_pages_bulk(gfp_t gfp, int preferred_nid,
 		goto out;
 	gfp = alloc_gfp;
 
-	if (gfp & __GFP_UBUF) {
-		zone = &NODE_DATA(page_to_nid(page))->node_zones[gfp_zone(gfp)];
-	} else {
-		/* Find an allowed local zone that meets the low watermark. */
-		for_each_zone_zonelist_nodemask(zone, z, ac.zonelist, ac.highest_zoneidx, ac.nodemask) {
-			unsigned long mark;
-	
-			if (cpusets_enabled() && (alloc_flags & ALLOC_CPUSET) &&
-				!__cpuset_zone_allowed(zone, gfp)) {
-				continue;
-			}
-	
-			if (nr_online_nodes > 1 && zone != ac.preferred_zoneref->zone &&
-				zone_to_nid(zone) != zone_to_nid(ac.preferred_zoneref->zone)) {
-				goto failed;
-			}
-	
-			mark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK) + nr_pages;
-			if (zone_watermark_fast(zone, 0,  mark,
-					zonelist_zone_idx(ac.preferred_zoneref),
-					alloc_flags, gfp)) {
-				break;
-			}
+	/* Find an allowed local zone that meets the low watermark. */
+	for_each_zone_zonelist_nodemask(zone, z, ac.zonelist, ac.highest_zoneidx, ac.nodemask) {
+		unsigned long mark;
+
+		if (cpusets_enabled() && (alloc_flags & ALLOC_CPUSET) &&
+		    !__cpuset_zone_allowed(zone, gfp)) {
+			continue;
+		}
+
+		if (nr_online_nodes > 1 && zone != ac.preferred_zoneref->zone &&
+		    zone_to_nid(zone) != zone_to_nid(ac.preferred_zoneref->zone)) {
+			goto failed;
+		}
+
+		mark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK) + nr_pages;
+		if (zone_watermark_fast(zone, 0,  mark,
+				zonelist_zone_idx(ac.preferred_zoneref),
+				alloc_flags, gfp)) {
+			break;
 		}
 	}
 
@@ -4422,10 +4399,8 @@ struct page *__alloc_pages(gfp_t gfp, unsigned int order, int preferred_nid,
 	 * There are several places where we assume that the order value is sane
 	 * so bail out early if the request is out of bound.
 	 */
-	if (WARN_ON_ONCE_GFP(order > MAX_ORDER, gfp)) {
-		pr_err("order %u is out of bounds\n", order);
+	if (WARN_ON_ONCE_GFP(order > MAX_ORDER, gfp))
 		return NULL;
-	}
 
 	gfp &= gfp_allowed_mask;
 	/*
@@ -5233,7 +5208,7 @@ void __ref build_all_zonelists(pg_data_t *pgdat)
 
 static int zone_batchsize(struct zone *zone)
 {
-// #ifdef CONFIG_MMU
+#ifdef CONFIG_MMU
 	int batch;
 
 	/*
@@ -5261,7 +5236,7 @@ static int zone_batchsize(struct zone *zone)
 
 	return batch;
 
-// #else
+#else
 	/* The deferral and batching of frees should be suppressed under NOMMU
 	 * conditions.
 	 *
@@ -5275,14 +5250,14 @@ static int zone_batchsize(struct zone *zone)
 	 * recycled, this leads to the once large chunks of space being
 	 * fragmented and becoming unavailable for high-order allocations.
 	 */
-// 	return 0;
-// #endif
+	return 0;
+#endif
 }
 
 static int percpu_pagelist_high_fraction;
 static int zone_highsize(struct zone *zone, int batch, int cpu_online)
 {
-// #ifdef CONFIG_MMU
+#ifdef CONFIG_MMU
 	int high;
 	int nr_split_cpus;
 	unsigned long total_pages;
@@ -5323,9 +5298,9 @@ static int zone_highsize(struct zone *zone, int batch, int cpu_online)
 	high = max(high, batch << 2);
 
 	return high;
-// #else
-// 	return 0;
-// #endif
+#else
+	return 0;
+#endif
 }
 
 /*
@@ -5399,9 +5374,6 @@ static void zone_set_pageset_high_and_batch(struct zone *zone, int cpu_online)
 	if (zone->pageset_high == new_high &&
 	    zone->pageset_batch == new_batch)
 		return;
-
-	pr_info("  %s zone: %lu pages batch=%x high=%x\n", zone->name,
-		zone->present_pages, new_batch, new_high);
 
 	zone->pageset_high = new_high;
 	zone->pageset_batch = new_batch;

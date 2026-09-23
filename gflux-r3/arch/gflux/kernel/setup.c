@@ -116,7 +116,7 @@ void __init __noreturn gflux_start_kernel(const struct gflux_boot_info *boot)
 		      boot->cpu_count, NR_CPUS);
 	gflux_nr_cpus = boot->cpu_count;
 
-	scnprintf(boot_command_line, COMMAND_LINE_SIZE, "%s mem=%llu keep_bootcon",
+	scnprintf(boot_command_line, COMMAND_LINE_SIZE, "%s mem=%llu",
 		  CONFIG_BUILTIN_CMDLINE, boot->memory_size);
 	memcpy(cmd_line, boot_command_line, COMMAND_LINE_SIZE);
 
