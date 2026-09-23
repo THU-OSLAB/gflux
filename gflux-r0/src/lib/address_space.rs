@@ -1,6 +1,6 @@
 //! r0-owned address spaces independent from pinned vCPU execution contexts.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use crate::sync::{CacheAligned, SpinLock, SpinLockGuard};
 
 const PAGE_SIZE: u64 = 4096;
 const MAX_VCPUS: u8 = u64::BITS as u8;
@@ -71,22 +71,22 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         }
 
         for (index, slot) in self.slots.iter().enumerate() {
-            let _guard = slot.lock();
-            if slot.state.load(Ordering::Relaxed) != SLOT_FREE {
+            let mut data = slot.lock();
+            if data.state != SLOT_FREE {
                 continue;
             }
 
-            let Some(generation) = next_generation(&slot.generation) else {
+            let Some(generation) = next_generation(&mut data.generation) else {
                 // Permanently retire exhausted slots rather than resurrecting
                 // an old capability after generation wraparound.
                 continue;
             };
-            slot.owner.store(owner, Ordering::Relaxed);
-            slot.root_frame.store(root_frame, Ordering::Relaxed);
-            slot.active_vcpus.store(0, Ordering::Relaxed);
-            slot.tlb_generation.store(1, Ordering::Relaxed);
-            slot.shootdown_pending.store(0, Ordering::Relaxed);
-            slot.state.store(SLOT_LIVE, Ordering::Release);
+            data.owner = owner;
+            data.root_frame = root_frame;
+            data.active_vcpus = 0;
+            data.tlb_generation = 1;
+            data.shootdown_pending = 0;
+            data.state = SLOT_LIVE;
             return Ok(AddressSpaceHandle {
                 slot: index as u16,
                 generation,
@@ -111,10 +111,12 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
     pub fn activate(&self, handle: AddressSpaceHandle, vcpu: u8) -> Result<u64, AddressSpaceError> {
         let bit = vcpu_bit(vcpu)?;
         let slot = self.slot(handle)?;
-        let _guard = slot.lock();
-        validate_locked(slot, handle)?;
-        slot.active_vcpus.fetch_or(bit, Ordering::Relaxed);
-        Ok(slot.root_frame.load(Ordering::Relaxed))
+        let mut data = slot.lock();
+        validate_locked(&data, handle)?;
+        // The slot lock already serializes writers. A locked RMW here adds
+        // a full cache-coherence round trip without protecting new state.
+        data.active_vcpus |= bit;
+        Ok(data.root_frame)
     }
 
     pub fn deactivate(
@@ -124,55 +126,53 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
     ) -> Result<(), AddressSpaceError> {
         let bit = vcpu_bit(vcpu)?;
         let slot = self.slot(handle)?;
-        let _guard = slot.lock();
-        validate_locked(slot, handle)?;
-        let active = slot.active_vcpus.load(Ordering::Relaxed);
+        let mut data = slot.lock();
+        validate_locked(&data, handle)?;
+        let active = data.active_vcpus;
         if active & bit == 0 {
             return Err(AddressSpaceError::NotActive);
         }
-        if slot.shootdown_pending.load(Ordering::Relaxed) & bit != 0 {
+        if data.shootdown_pending & bit != 0 {
             return Err(AddressSpaceError::ShootdownInProgress);
         }
-        slot.active_vcpus.store(active & !bit, Ordering::Relaxed);
+        data.active_vcpus = active & !bit;
         Ok(())
     }
 
     pub fn destroy(&self, handle: AddressSpaceHandle) -> Result<(), AddressSpaceError> {
         let slot = self.slot(handle)?;
-        let _guard = slot.lock();
-        validate_locked(slot, handle)?;
-        if slot.active_vcpus.load(Ordering::Relaxed) != 0
-            || slot.shootdown_pending.load(Ordering::Relaxed) != 0
-        {
+        let mut data = slot.lock();
+        validate_locked(&data, handle)?;
+        if data.active_vcpus != 0 || data.shootdown_pending != 0 {
             return Err(AddressSpaceError::Busy);
         }
 
         // Clear authority-bearing metadata before publishing the free slot.
-        slot.owner.store(0, Ordering::Relaxed);
-        slot.root_frame.store(0, Ordering::Relaxed);
-        slot.state.store(SLOT_FREE, Ordering::Release);
+        data.owner = 0;
+        data.root_frame = 0;
+        data.state = SLOT_FREE;
         Ok(())
     }
 
     pub fn active_vcpus(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
         let slot = self.slot(handle)?;
-        let _guard = slot.lock();
-        validate_locked(slot, handle)?;
-        Ok(slot.active_vcpus.load(Ordering::Relaxed))
+        let data = slot.lock();
+        validate_locked(&data, handle)?;
+        Ok(data.active_vcpus)
     }
 
     pub fn owner(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
         let slot = self.slot(handle)?;
-        let _guard = slot.lock();
-        validate_locked(slot, handle)?;
-        Ok(slot.owner.load(Ordering::Relaxed))
+        let data = slot.lock();
+        validate_locked(&data, handle)?;
+        Ok(data.owner)
     }
 
     pub fn root(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
         let slot = self.slot(handle)?;
-        let _guard = slot.lock();
-        validate_locked(slot, handle)?;
-        Ok(slot.root_frame.load(Ordering::Relaxed))
+        let data = slot.lock();
+        validate_locked(&data, handle)?;
+        Ok(data.root_frame)
     }
 
     /// Publish a page-table mutation and return the currently active remote
@@ -184,14 +184,14 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
     ) -> Result<TlbShootdown, AddressSpaceError> {
         let origin = vcpu_bit(origin_vcpu)?;
         let slot = self.slot(handle)?;
-        let _guard = slot.lock();
-        validate_locked(slot, handle)?;
-        if slot.shootdown_pending.load(Ordering::Relaxed) != 0 {
+        let mut data = slot.lock();
+        validate_locked(&data, handle)?;
+        if data.shootdown_pending != 0 {
             return Err(AddressSpaceError::ShootdownInProgress);
         }
-        let generation = next_tlb_generation(&slot.tlb_generation);
-        let targets = slot.active_vcpus.load(Ordering::Relaxed) & !origin;
-        slot.shootdown_pending.store(targets, Ordering::Relaxed);
+        let generation = next_tlb_generation(&mut data.tlb_generation);
+        let targets = data.active_vcpus & !origin;
+        data.shootdown_pending = targets;
         Ok(TlbShootdown {
             generation,
             targets,
@@ -200,9 +200,9 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
 
     pub fn tlb_generation(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
         let slot = self.slot(handle)?;
-        let _guard = slot.lock();
-        validate_locked(slot, handle)?;
-        Ok(slot.tlb_generation.load(Ordering::Relaxed))
+        let data = slot.lock();
+        validate_locked(&data, handle)?;
+        Ok(data.tlb_generation)
     }
 
     /// Acknowledge that one target vCPU has invalidated this exact generation.
@@ -215,28 +215,28 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
     ) -> Result<bool, AddressSpaceError> {
         let bit = vcpu_bit(vcpu)?;
         let slot = self.slot(handle)?;
-        let _guard = slot.lock();
-        validate_locked(slot, handle)?;
-        let pending = slot.shootdown_pending.load(Ordering::Relaxed);
-        if slot.tlb_generation.load(Ordering::Relaxed) != generation || pending & bit == 0 {
+        let mut data = slot.lock();
+        validate_locked(&data, handle)?;
+        let pending = data.shootdown_pending;
+        if data.tlb_generation != generation || pending & bit == 0 {
             return Err(AddressSpaceError::InvalidAcknowledgement);
         }
         let remaining = pending & !bit;
-        slot.shootdown_pending.store(remaining, Ordering::Relaxed);
+        data.shootdown_pending = remaining;
         Ok(remaining == 0)
     }
 
     pub fn shootdown_pending(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
         let slot = self.slot(handle)?;
-        let _guard = slot.lock();
-        validate_locked(slot, handle)?;
-        Ok(slot.shootdown_pending.load(Ordering::Relaxed))
+        let data = slot.lock();
+        validate_locked(&data, handle)?;
+        Ok(data.shootdown_pending)
     }
 
     fn validate(&self, handle: AddressSpaceHandle) -> Result<(), AddressSpaceError> {
         let slot = self.slot(handle)?;
-        let _guard = slot.lock();
-        validate_locked(slot, handle)
+        let data = slot.lock();
+        validate_locked(&data, handle)
     }
 
     fn slot(&self, handle: AddressSpaceHandle) -> Result<&AddressSpaceSlot, AddressSpaceError> {
@@ -252,78 +252,65 @@ impl<const SLOTS: usize> Default for AddressSpaceTable<SLOTS> {
     }
 }
 
-struct AddressSpaceSlot {
-    locked: AtomicBool,
-    state: AtomicU8,
-    generation: AtomicU32,
-    owner: AtomicU64,
-    root_frame: AtomicU64,
-    active_vcpus: AtomicU64,
-    tlb_generation: AtomicU64,
-    shootdown_pending: AtomicU64,
+// Slots are independently owned by different address spaces; the aligned
+// wrapper keeps distinct slot locks off one cache line.
+#[repr(transparent)]
+struct AddressSpaceSlot(CacheAligned<SpinLock<SlotData>>);
+
+// The lock is the sole synchronization boundary for these fields. No raw
+// reference to SlotData escapes the private guard.
+struct SlotData {
+    state: u8,
+    generation: u32,
+    owner: u64,
+    root_frame: u64,
+    active_vcpus: u64,
+    tlb_generation: u64,
+    shootdown_pending: u64,
 }
+
+const _: () = assert!(size_of::<AddressSpaceSlot>() == 64);
+const _: () = assert!(align_of::<AddressSpaceSlot>() == 64);
 
 impl AddressSpaceSlot {
     const fn new() -> Self {
-        Self {
-            locked: AtomicBool::new(false),
-            state: AtomicU8::new(SLOT_FREE),
-            generation: AtomicU32::new(0),
-            owner: AtomicU64::new(0),
-            root_frame: AtomicU64::new(0),
-            active_vcpus: AtomicU64::new(0),
-            tlb_generation: AtomicU64::new(0),
-            shootdown_pending: AtomicU64::new(0),
-        }
+        Self(CacheAligned::new(SpinLock::new(SlotData {
+            state: SLOT_FREE,
+            generation: 0,
+            owner: 0,
+            root_frame: 0,
+            active_vcpus: 0,
+            tlb_generation: 0,
+            shootdown_pending: 0,
+        })))
     }
 
-    fn lock(&self) -> SlotGuard<'_> {
-        while self
-            .locked
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            core::hint::spin_loop();
-        }
-        SlotGuard(&self.locked)
+    fn lock(&self) -> SpinLockGuard<'_, SlotData> {
+        self.0.lock()
     }
 }
 
-struct SlotGuard<'a>(&'a AtomicBool);
-
-impl Drop for SlotGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
-fn validate_locked(
-    slot: &AddressSpaceSlot,
-    handle: AddressSpaceHandle,
-) -> Result<(), AddressSpaceError> {
-    if slot.state.load(Ordering::Acquire) != SLOT_LIVE
-        || slot.generation.load(Ordering::Relaxed) != handle.generation
-    {
+fn validate_locked(slot: &SlotData, handle: AddressSpaceHandle) -> Result<(), AddressSpaceError> {
+    if slot.state != SLOT_LIVE || slot.generation != handle.generation {
         Err(AddressSpaceError::StaleHandle)
     } else {
         Ok(())
     }
 }
 
-fn next_generation(generation: &AtomicU32) -> Option<u32> {
-    let next = generation.load(Ordering::Relaxed).checked_add(1)?;
-    generation.store(next, Ordering::Relaxed);
+fn next_generation(generation: &mut u32) -> Option<u32> {
+    let next = generation.checked_add(1)?;
+    *generation = next;
     Some(next)
 }
 
-fn next_tlb_generation(generation: &AtomicU64) -> u64 {
+fn next_tlb_generation(generation: &mut u64) -> u64 {
     // A cached inactive PCID may retain any earlier generation indefinitely.
     // Never wrap back to a value that could falsely validate that old tag.
     let next = generation
-        .load(Ordering::Relaxed)
         .checked_add(1)
         .expect("address-space TLB generation exhausted");
-    generation.store(next, Ordering::Relaxed);
+    *generation = next;
     next
 }
 
@@ -357,9 +344,7 @@ mod tests {
             assert_eq!(AddressSpaceHandle::from_raw(raw), None);
         }
         let table = AddressSpaceTable::<1>::new();
-        table.slots[0]
-            .generation
-            .store(u32::MAX - 1, Ordering::Relaxed);
+        table.slots[0].lock().generation = u32::MAX - 1;
         let last = table.create(OWNER, ROOT).unwrap();
         table.destroy(last).unwrap();
         assert_eq!(table.create(OWNER, ROOT), Err(AddressSpaceError::Full));

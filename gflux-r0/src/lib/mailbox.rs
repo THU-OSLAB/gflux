@@ -1,6 +1,6 @@
 //! Fixed-capacity sidecar control mailbox with serialized multi-producer access.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use crate::sync::SpinLock;
 
 pub const CONTROL_WORKER_READY: u32 = 1;
 
@@ -19,117 +19,71 @@ pub enum MailboxError {
     Empty,
 }
 
-struct MailboxSlot {
-    opcode: AtomicU32,
-    instance: AtomicU32,
-    vcpu: AtomicU32,
-    reserved: AtomicU32,
-}
-
-impl MailboxSlot {
-    const fn new() -> Self {
-        Self {
-            opcode: AtomicU32::new(0),
-            instance: AtomicU32::new(0),
-            vcpu: AtomicU32::new(0),
-            reserved: AtomicU32::new(0),
-        }
-    }
-
-    fn write(&self, request: ControlRequest) {
-        self.opcode.store(request.opcode, Ordering::Relaxed);
-        self.instance.store(request.instance, Ordering::Relaxed);
-        self.vcpu.store(request.vcpu, Ordering::Relaxed);
-        self.reserved.store(request.reserved, Ordering::Relaxed);
-    }
-
-    fn read(&self) -> ControlRequest {
-        ControlRequest {
-            opcode: self.opcode.load(Ordering::Relaxed),
-            instance: self.instance.load(Ordering::Relaxed),
-            vcpu: self.vcpu.load(Ordering::Relaxed),
-            reserved: self.reserved.load(Ordering::Relaxed),
-        }
-    }
-}
-
 pub struct ControlMailbox<const SLOTS: usize> {
-    locked: AtomicBool,
-    head: AtomicUsize,
-    tail: AtomicUsize,
-    count: AtomicUsize,
-    slots: [MailboxSlot; SLOTS],
+    state: SpinLock<MailboxState<SLOTS>>,
+}
+
+struct MailboxState<const SLOTS: usize> {
+    head: usize,
+    tail: usize,
+    count: usize,
+    slots: [ControlRequest; SLOTS],
 }
 
 impl<const SLOTS: usize> ControlMailbox<SLOTS> {
     pub const fn new() -> Self {
         assert!(SLOTS > 0);
         Self {
-            locked: AtomicBool::new(false),
-            head: AtomicUsize::new(0),
-            tail: AtomicUsize::new(0),
-            count: AtomicUsize::new(0),
-            slots: [const { MailboxSlot::new() }; SLOTS],
+            state: SpinLock::new(MailboxState {
+                head: 0,
+                tail: 0,
+                count: 0,
+                slots: [ControlRequest {
+                    opcode: 0,
+                    instance: 0,
+                    vcpu: 0,
+                    reserved: 0,
+                }; SLOTS],
+            }),
         }
     }
 
     pub fn push(&self, request: ControlRequest) -> Result<(), MailboxError> {
-        let _guard = self.lock();
-        let count = self.count.load(Ordering::Relaxed);
-        if count == SLOTS {
+        let mut state = self.state.lock();
+        if state.count == SLOTS {
             return Err(MailboxError::Full);
         }
-        let tail = self.tail.load(Ordering::Relaxed);
-        self.slots[tail].write(request);
-        self.tail.store((tail + 1) % SLOTS, Ordering::Relaxed);
-        self.count.store(count + 1, Ordering::Relaxed);
+        let tail = state.tail;
+        state.slots[tail] = request;
+        state.tail = (tail + 1) % SLOTS;
+        state.count += 1;
         Ok(())
     }
 
     pub fn pop(&self) -> Result<ControlRequest, MailboxError> {
-        let _guard = self.lock();
-        let count = self.count.load(Ordering::Relaxed);
-        if count == 0 {
+        let mut state = self.state.lock();
+        if state.count == 0 {
             return Err(MailboxError::Empty);
         }
-        let head = self.head.load(Ordering::Relaxed);
-        let request = self.slots[head].read();
-        self.head.store((head + 1) % SLOTS, Ordering::Relaxed);
-        self.count.store(count - 1, Ordering::Relaxed);
+        let head = state.head;
+        let request = state.slots[head];
+        state.head = (head + 1) % SLOTS;
+        state.count -= 1;
         Ok(request)
     }
 
     pub fn len(&self) -> usize {
-        self.count.load(Ordering::Acquire)
+        self.state.lock().count
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
-    }
-
-    fn lock(&self) -> MailboxGuard<'_> {
-        while self
-            .locked
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            core::hint::spin_loop();
-        }
-        MailboxGuard(&self.locked)
     }
 }
 
 impl<const SLOTS: usize> Default for ControlMailbox<SLOTS> {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-struct MailboxGuard<'a>(&'a AtomicBool);
-
-impl Drop for MailboxGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
     }
 }
 

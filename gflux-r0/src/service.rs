@@ -1,7 +1,7 @@
 //! Authorized R3 service-gate dispatch. Worker state owns storage/lifecycle;
 //! this module borrows that storage and routes operations to their owners.
 use crate::smp::InterruptFrame;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use gflux_r0::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, PATH_COUNTER_COUNT};
 use gflux_r0::context;
 use gflux_r0::mpk::GFLUX_KERNEL_PKRU;
@@ -15,7 +15,7 @@ pub(super) struct LocalState<'a> {
     pub(super) linux_active: &'a AtomicU64,
     pub(super) linux_gs_base: &'a AtomicU64,
     pub(super) timer: &'a DeadlineTimer,
-    pub(super) linux_timer_claims: &'a AtomicU64,
+    pub(super) linux_timer_logged: &'a AtomicBool,
     pub(super) linux_paths: &'a [AtomicU64; PATH_COUNTER_COUNT],
     pub(super) exceptions: &'a crate::exception::Registration,
 }
@@ -53,7 +53,7 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
     }
     let owner = local.lease_owner.load(Ordering::Acquire);
     let vcpu = local.id() as u8;
-    local.linux_paths[gflux_r0::abi::PATH_SERVICES].fetch_add(1, Ordering::Relaxed);
+    crate::smp::count_local_path(&local.linux_paths[gflux_r0::abi::PATH_SERVICES]);
     let counter = match frame.rax {
         SERVICE_CONTEXT_RESUME => Some(gflux_r0::abi::PATH_CONTEXT_RESUME),
         SERVICE_MM_INVALIDATE => Some(gflux_r0::abi::PATH_MM_FENCES),
@@ -62,7 +62,7 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
         _ => None,
     };
     if let Some(counter) = counter {
-        local.linux_paths[counter].fetch_add(1, Ordering::Relaxed);
+        crate::smp::count_local_path(&local.linux_paths[counter]);
     }
     match frame.rax {
         gflux_r0::abi::SERVICE_MSIX_CHECK..=gflux_r0::abi::SERVICE_IRQ_MESSAGE => {
@@ -135,7 +135,13 @@ pub(super) fn handle(frame: *mut InterruptFrame) {
             if frame.rdi == u64::MAX {
                 let claimed = local.timer.claim();
                 frame.rax = u64::from(claimed);
-                if claimed && local.linux_timer_claims.fetch_add(1, Ordering::Relaxed) == 0 {
+                if claimed
+                    && !local.linux_timer_logged.load(Ordering::Relaxed)
+                    && local
+                        .linux_timer_logged
+                        .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok()
+                {
                     crate::println!(
                         "[gflux-r0] Linux timer delivery acknowledged: vcpu={}",
                         local.id()

@@ -1,6 +1,6 @@
 //! Fixed-core allocation owned by the pinned sidecar.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use crate::sync::SpinLock;
 
 const OWNER_FREE: u32 = 0;
 const OWNER_OFFLINE: u32 = u32::MAX - 1;
@@ -54,24 +54,28 @@ pub enum CoreAllocError {
 }
 
 pub struct CoreAllocator<const CORES: usize> {
-    locked: AtomicBool,
-    initialized: AtomicBool,
-    owners: [AtomicU32; CORES],
+    state: SpinLock<CoreAllocState<CORES>>,
+}
+
+struct CoreAllocState<const CORES: usize> {
+    initialized: bool,
+    owners: [u32; CORES],
 }
 
 impl<const CORES: usize> CoreAllocator<CORES> {
     pub const fn new() -> Self {
         assert!(CORES > 0 && CORES <= u64::BITS as usize);
         Self {
-            locked: AtomicBool::new(false),
-            initialized: AtomicBool::new(false),
-            owners: [const { AtomicU32::new(OWNER_OFFLINE) }; CORES],
+            state: SpinLock::new(CoreAllocState {
+                initialized: false,
+                owners: [OWNER_OFFLINE; CORES],
+            }),
         }
     }
 
     pub fn initialize(&self, online: u64, sidecar: u8) -> Result<(), CoreAllocError> {
-        let _guard = self.lock();
-        if self.initialized.load(Ordering::Relaxed) {
+        let mut state = self.state.lock();
+        if state.initialized {
             return Err(CoreAllocError::AlreadyInitialized);
         }
         let valid_mask = if CORES == u64::BITS as usize {
@@ -87,7 +91,7 @@ impl<const CORES: usize> CoreAllocator<CORES> {
             .filter(|bit| online & bit != 0)
             .ok_or(CoreAllocError::InvalidSidecar)?;
 
-        for (core, owner) in self.owners.iter().enumerate() {
+        for (core, owner) in state.owners.iter_mut().enumerate() {
             let bit = 1_u64 << core;
             let value = if bit == sidecar_bit {
                 OWNER_SIDECAR
@@ -96,9 +100,9 @@ impl<const CORES: usize> CoreAllocator<CORES> {
             } else {
                 OWNER_OFFLINE
             };
-            owner.store(value, Ordering::Relaxed);
+            *owner = value;
         }
-        self.initialized.store(true, Ordering::Release);
+        state.initialized = true;
         Ok(())
     }
 
@@ -110,20 +114,20 @@ impl<const CORES: usize> CoreAllocator<CORES> {
             return Err(CoreAllocError::InvalidCount);
         }
 
-        let _guard = self.lock();
+        let mut state = self.state.lock();
         let mut mask = 0_u64;
         let mut remaining = count;
-        for (core, current) in self.owners.iter().enumerate() {
-            if remaining != 0 && current.load(Ordering::Relaxed) == OWNER_FREE {
-                current.store(owner, Ordering::Relaxed);
+        for (core, current) in state.owners.iter_mut().enumerate() {
+            if remaining != 0 && *current == OWNER_FREE {
+                *current = owner;
                 mask |= 1_u64 << core;
                 remaining -= 1;
             }
         }
         if remaining != 0 {
-            for (core, current) in self.owners.iter().enumerate() {
+            for (core, current) in state.owners.iter_mut().enumerate() {
                 if mask & (1_u64 << core) != 0 {
-                    current.store(OWNER_FREE, Ordering::Relaxed);
+                    *current = OWNER_FREE;
                 }
             }
             return Err(CoreAllocError::InsufficientCores);
@@ -135,36 +139,22 @@ impl<const CORES: usize> CoreAllocator<CORES> {
         if lease.cores == 0 || lease.owner == OWNER_FREE || lease.owner >= OWNER_OFFLINE {
             return Err(CoreAllocError::InvalidLease);
         }
-        let _guard = self.lock();
-        for (core, current) in self.owners.iter().enumerate() {
-            if lease.cores & (1_u64 << core) != 0 && current.load(Ordering::Relaxed) != lease.owner
-            {
+        let mut state = self.state.lock();
+        for (core, current) in state.owners.iter().enumerate() {
+            if lease.cores & (1_u64 << core) != 0 && *current != lease.owner {
                 return Err(CoreAllocError::InvalidLease);
             }
         }
-        for (core, current) in self.owners.iter().enumerate() {
+        for (core, current) in state.owners.iter_mut().enumerate() {
             if lease.cores & (1_u64 << core) != 0 {
-                current.store(OWNER_FREE, Ordering::Relaxed);
+                *current = OWNER_FREE;
             }
         }
         Ok(())
     }
 
     pub fn owner(&self, core: u8) -> Option<u32> {
-        self.owners
-            .get(usize::from(core))
-            .map(|owner| owner.load(Ordering::Acquire))
-    }
-
-    fn lock(&self) -> CoreAllocGuard<'_> {
-        while self
-            .locked
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            core::hint::spin_loop();
-        }
-        CoreAllocGuard(&self.locked)
+        self.state.lock().owners.get(usize::from(core)).copied()
     }
 }
 
@@ -174,17 +164,13 @@ impl<const CORES: usize> Default for CoreAllocator<CORES> {
     }
 }
 
-struct CoreAllocGuard<'a>(&'a AtomicBool);
-
-impl Drop for CoreAllocGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use std::sync::Arc;
+    use std::thread;
 
     const ONLINE_FOUR: u64 = 0b1111;
 
@@ -197,6 +183,25 @@ mod tests {
         assert_eq!(allocator.owner(0), Some(OWNER_SIDECAR));
         assert_eq!(first.cores, 0b0110);
         assert_eq!(second.cores, 0b1000);
+    }
+
+    #[test]
+    fn concurrent_allocations_never_assign_the_same_core() {
+        let allocator = Arc::new(CoreAllocator::<8>::new());
+        allocator.initialize(0xff, 0).unwrap();
+        let mut workers = std::vec::Vec::new();
+        for owner in 1..=7 {
+            let allocator = Arc::clone(&allocator);
+            workers.push(thread::spawn(move || allocator.allocate(owner, 1).unwrap()));
+        }
+        let mut assigned = 0_u64;
+        for worker in workers {
+            let lease = worker.join().unwrap();
+            assert_eq!(lease.cores.count_ones(), 1);
+            assert_eq!(assigned & lease.cores, 0);
+            assigned |= lease.cores;
+        }
+        assert_eq!(assigned, 0xfe);
     }
 
     #[test]

@@ -14,4 +14,5 @@ pub mod notify;
 pub mod paging;
 pub mod pci;
 pub mod pcid;
+pub mod sync;
 pub mod timer;

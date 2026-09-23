@@ -1,12 +1,13 @@
 //! Authorized native Linux hardware roots. R3 publishes PTEs; R0 never projects them.
 //! Per-address-space locks serialize activation, fencing and destruction.
-//! The management lock is used only for root registration, not PTE updates.
+//! Root registration is serialized separately from per-address-space PTE work.
 
 use core::ptr::read_volatile;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use gflux_r0::address_space::{AddressSpaceHandle, AddressSpaceTable};
 use gflux_r0::layout::physical_pointer;
 use gflux_r0::mm::{PAGE_SIZE, PGD_SHIFT, USER_END};
+use gflux_r0::sync::{CacheAligned, SpinLock};
 
 const MAX_SPACES: usize = 64;
 const EINVAL: i64 = -22;
@@ -14,32 +15,22 @@ const EPERM: i64 = -1;
 const ENOMEM: i64 = -12;
 const ESTALE: i64 = -116;
 const EBUSY: i64 = -16;
-static SPACES: AddressSpaceTable<MAX_SPACES> = AddressSpaceTable::new();
-static LOCKS: [AtomicBool; MAX_SPACES] = [const { AtomicBool::new(false) }; MAX_SPACES];
-static ROOTS: [AtomicU64; MAX_SPACES] = [const { AtomicU64::new(0) }; MAX_SPACES];
-static ACTIVE: [AtomicU64; crate::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::MAX_CPUS];
-static MANAGER: AtomicBool = AtomicBool::new(false);
-static FENCES: AtomicU64 = AtomicU64::new(0);
-static SWITCHES: AtomicU64 = AtomicU64::new(0);
 
-struct Guard<'a>(&'a AtomicBool);
-impl<'a> Guard<'a> {
-    fn lock(lock: &'a AtomicBool) -> Self {
-        while lock
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            crate::smp::poll_tlb_request();
-            core::hint::spin_loop();
-        }
-        Self(lock)
-    }
-}
-impl Drop for Guard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
+// Different address spaces and different workers must not bounce the same
+// cache line when acquiring a slot lock or publishing their active handle.
+type SlotLock = CacheAligned<SpinLock<()>>;
+const _: () = assert!(size_of::<SlotLock>() == 64);
+const _: () = assert!(align_of::<SlotLock>() == 64);
+const _: () = assert!(size_of::<CacheAligned<AtomicU64>>() == 64);
+
+static SPACES: AddressSpaceTable<MAX_SPACES> = AddressSpaceTable::new();
+static LOCKS: [SlotLock; MAX_SPACES] = [const { CacheAligned::new(SpinLock::new(())) }; MAX_SPACES];
+// The root registry lock is always taken before a slot lock. Create/destroy
+// both hold it until the slot's lifetime transition is complete, so no
+// atomic access to individual roots is needed.
+static ROOTS: SpinLock<[u64; MAX_SPACES]> = SpinLock::new([0; MAX_SPACES]);
+static ACTIVE: [CacheAligned<AtomicU64>; crate::MAX_CPUS] =
+    [const { CacheAligned::new(AtomicU64::new(0)) }; crate::MAX_CPUS];
 
 fn decode(raw: u64) -> Result<AddressSpaceHandle, i64> {
     let handle = AddressSpaceHandle::from_raw(raw).ok_or(ESTALE)?;
@@ -62,11 +53,8 @@ pub fn create(owner: u64, root: u64, kernel: u64) -> i64 {
     if owner == 0 || !crate::image::pt_frame(root) || kernel > 1 {
         return EINVAL;
     }
-    let _manager = Guard::lock(&MANAGER);
-    if ROOTS
-        .iter()
-        .any(|entry| entry.load(Ordering::Acquire) == root)
-    {
+    let mut roots = ROOTS.lock_with(crate::smp::poll_tlb_request);
+    if roots.contains(&root) {
         return EBUSY;
     }
     // R3 roots start with an empty application half and the approved template.
@@ -91,12 +79,12 @@ pub fn create(owner: u64, root: u64, kernel: u64) -> i64 {
         Ok(handle) => handle,
         Err(_) => return ENOMEM,
     };
-    let _guard = Guard::lock(&LOCKS[usize::from(handle.slot)]);
+    let _guard = LOCKS[usize::from(handle.slot)].lock_with(crate::smp::poll_tlb_request);
     if kernel == 1 && !crate::image::adopt_kernel_root(root) {
         SPACES.destroy(handle).expect("unpublished root");
         return EPERM;
     }
-    ROOTS[usize::from(handle.slot)].store(root, Ordering::Release);
+    roots[usize::from(handle.slot)] = root;
     handle.to_raw() as i64
 }
 
@@ -106,7 +94,7 @@ pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
         let previous = active.load(Ordering::Acquire);
         if raw != 0 {
             let handle = decode(raw)?;
-            let _guard = Guard::lock(&LOCKS[usize::from(handle.slot)]);
+            let _guard = LOCKS[usize::from(handle.slot)].lock_with(crate::smp::poll_tlb_request);
             authorize(owner, handle)?;
             if previous == raw {
                 return Ok(());
@@ -124,12 +112,11 @@ pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
         // A concurrent fence may over-flush, but cannot miss an old user.
         if previous != 0 {
             let old = decode(previous)?;
-            let _guard = Guard::lock(&LOCKS[usize::from(old.slot)]);
+            let _guard = LOCKS[usize::from(old.slot)].lock_with(crate::smp::poll_tlb_request);
             SPACES
                 .deactivate(old, vcpu)
                 .expect("old root still referenced");
         }
-        SWITCHES.fetch_add(1, Ordering::Relaxed);
         Ok(())
     })())
 }
@@ -137,14 +124,15 @@ pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
 pub fn destroy(owner: u64, raw: u64) -> i64 {
     result((|| {
         let handle = decode(raw)?;
-        let _guard = Guard::lock(&LOCKS[usize::from(handle.slot)]);
+        let mut roots = ROOTS.lock_with(crate::smp::poll_tlb_request);
+        let _guard = LOCKS[usize::from(handle.slot)].lock_with(crate::smp::poll_tlb_request);
         authorize(owner, handle)?;
         let root = SPACES.root(handle).map_err(|_| ESTALE)?;
         if root == crate::image::kernel_root() {
             return Err(EBUSY);
         }
         SPACES.destroy(handle).map_err(|_| EBUSY)?;
-        ROOTS[usize::from(handle.slot)].store(0, Ordering::Release);
+        roots[usize::from(handle.slot)] = 0;
         // R3 owns/reclaims the root after this return, not a second R0 tree.
         Ok(())
     })())
@@ -155,7 +143,7 @@ pub fn current_root(owner: u64, vcpu: u8, raw: u64) -> i64 {
     let Ok(handle) = decode(raw) else {
         return ESTALE;
     };
-    let _guard = Guard::lock(&LOCKS[usize::from(handle.slot)]);
+    let _guard = LOCKS[usize::from(handle.slot)].lock_with(crate::smp::poll_tlb_request);
     if let Err(error) = authorize(owner, handle) {
         return error;
     }
@@ -173,7 +161,7 @@ pub fn invalidate(owner: u64, vcpu: u8, raw: u64, start: u64, end: u64) -> i64 {
             return Err(EINVAL);
         }
         let handle = decode(raw)?;
-        let _guard = Guard::lock(&LOCKS[usize::from(handle.slot)]);
+        let _guard = LOCKS[usize::from(handle.slot)].lock_with(crate::smp::poll_tlb_request);
         authorize(owner, handle)?;
         if SPACES.root(handle).map_err(|_| ESTALE)? == crate::image::kernel_root() {
             // Kernel PDPTs are shared by every application root and raw-0
@@ -196,7 +184,6 @@ pub fn invalidate(owner: u64, vcpu: u8, raw: u64, start: u64, end: u64) -> i64 {
                 }
             }
         }
-        FENCES.fetch_add(1, Ordering::Relaxed);
         Ok(())
     })())
 }

@@ -1,6 +1,8 @@
 use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, write_volatile};
-use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering, compiler_fence};
+use core::sync::atomic::{
+    AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering, compiler_fence,
+};
 
 use gflux_r0::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS};
 use gflux_r0::abi::{NOTIFY_VECTOR, SyntheticUintrFrame};
@@ -11,6 +13,7 @@ use gflux_r0::mailbox::CONTROL_WORKER_READY;
 use gflux_r0::mpk::{GFLUX_APP_PKRU, GFLUX_DATA_PKEY, GFLUX_KERNEL_PKRU, pte_with_key};
 use gflux_r0::notify::SoftUintr;
 use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
+use gflux_r0::sync::{CacheAligned, SpinLock};
 use gflux_r0::timer::DeadlineTimer;
 
 use crate::MAX_CPUS;
@@ -374,8 +377,8 @@ struct PerCpuState {
     // Registered by trusted R3, never inferred from interrupted user GS.
     linux_gs_base: AtomicU64,
     timer: DeadlineTimer,
-    linux_timer_claims: AtomicU64,
-    linux_exceptions: AtomicU64,
+    linux_timer_logged: AtomicBool,
+    linux_exception_logged: AtomicBool,
     linux_paths: [AtomicU64; gflux_r0::abi::PATH_COUNTER_COUNT],
     exceptions: crate::exception::Registration,
     // Immutable after initial lease binding. Index is the destination's
@@ -416,8 +419,8 @@ impl PerCpuState {
             linux_active: AtomicU64::new(0),
             linux_gs_base: AtomicU64::new(0),
             timer: DeadlineTimer::new(),
-            linux_timer_claims: AtomicU64::new(0),
-            linux_exceptions: AtomicU64::new(0),
+            linux_timer_logged: AtomicBool::new(false),
+            linux_exception_logged: AtomicBool::new(false),
             linux_paths: [const { AtomicU64::new(0) }; gflux_r0::abi::PATH_COUNTER_COUNT],
             exceptions: crate::exception::Registration::new(),
             notify_targets: [const { AtomicU8::new(UNASSIGNED_VCPU) }; MAX_CPUS],
@@ -466,7 +469,16 @@ fn local_state() -> &'static PerCpuState {
 }
 
 pub fn count_path(index: usize) {
-    local_state().linux_paths[index].fetch_add(1, Ordering::Relaxed);
+    count_local_path(&local_state().linux_paths[index]);
+}
+
+/// Only the owning vCPU writes a path counter. R0 interrupt gates mask local
+/// IRQs, so a plain atomic load/store cannot lose a nested writer; remote
+/// diagnostic readers remain data-race-free without a locked RMW per event.
+#[inline(always)]
+pub(super) fn count_local_path(counter: &AtomicU64) {
+    let value = counter.load(Ordering::Relaxed);
+    counter.store(value.wrapping_add(1), Ordering::Relaxed);
 }
 
 /// Remote per-CPU references are restricted to cross-CPU producer and
@@ -800,11 +812,16 @@ fn deliver_linux_exception(
     frame.ss = crate::gdt::USER_DATA_SELECTOR;
     frame.rflags = context::RFLAGS_FIXED | context::RFLAGS_IF;
     restore_linux_gs(local);
-    local.linux_paths[gflux_r0::abi::PATH_EXCEPTIONS].fetch_add(1, Ordering::Relaxed);
+    count_local_path(&local.linux_paths[gflux_r0::abi::PATH_EXCEPTIONS]);
     if vector == 14 {
-        local.linux_paths[gflux_r0::abi::PATH_PAGE_FAULTS].fetch_add(1, Ordering::Relaxed);
+        count_local_path(&local.linux_paths[gflux_r0::abi::PATH_PAGE_FAULTS]);
     }
-    if local.linux_exceptions.fetch_add(1, Ordering::Relaxed) == 0 {
+    if !local.linux_exception_logged.load(Ordering::Relaxed)
+        && local
+            .linux_exception_logged
+            .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
         crate::println!(
             "[gflux-r0] Linux exception delegated: vector={} address={:#x} task_owned=true",
             vector,
@@ -1250,7 +1267,7 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     if local.ipi_probe_armed.load(Ordering::Relaxed) != 0 {
         local.ipi_entry_tsc.store(rdtsc_begin(), Ordering::Release);
     }
-    local.linux_paths[gflux_r0::abi::PATH_NOTIFY_IPIS].fetch_add(1, Ordering::Relaxed);
+    count_local_path(&local.linux_paths[gflux_r0::abi::PATH_NOTIFY_IPIS]);
     let frame = unsafe { &mut *frame };
     let interrupted_pkru =
         crate::pkru::enter_r0_domain().expect("invalid PKRU at notification entry");
@@ -1315,7 +1332,7 @@ pub(super) fn service_state() -> crate::service::LocalState<'static> {
         linux_active: &local.linux_active,
         linux_gs_base: &local.linux_gs_base,
         timer: &local.timer,
-        linux_timer_claims: &local.linux_timer_claims,
+        linux_timer_logged: &local.linux_timer_logged,
         linux_paths: &local.linux_paths,
         exceptions: &local.exceptions,
     }
@@ -1379,7 +1396,7 @@ pub fn post_linux_notification(target: u8, vector: u8) -> bool {
 /// Snapshot the request before invalidation; never acknowledge a newer
 /// generation read only after the flush has already completed.
 pub fn handle_tlb_interrupt() {
-    local_state().linux_paths[gflux_r0::abi::PATH_TLB_IPIS].fetch_add(1, Ordering::Relaxed);
+    count_path(gflux_r0::abi::PATH_TLB_IPIS);
     poll_tlb_request();
     LocalApic::current().eoi();
 }
@@ -1442,26 +1459,15 @@ pub fn cooperative_tlb_self_test(online_count: u8, bsp_id: u8) {
     );
 }
 
-static TLB_COORDINATOR: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-fn lock_tlb_coordinator() {
-    while TLB_COORDINATOR
-        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        poll_tlb_request();
-        core::hint::spin_loop();
-    }
-}
+static TLB_COORDINATOR: CacheAligned<SpinLock<()>> = CacheAligned::new(SpinLock::new(()));
 
 /// A permanently halted worker cannot acknowledge future IPIs. Finish any
 /// earlier request and remove it from target snapshots under the same lock
 /// used by publishers. Its core lease and Linux memory remain reserved.
 fn retire_stopped_worker() {
-    lock_tlb_coordinator();
+    let _coordinator = TLB_COORDINATOR.lock_with(poll_tlb_request);
     poll_tlb_request();
     ONLINE_MASK.fetch_and(!(1_u64 << local_state().id()), Ordering::Release);
-    TLB_COORDINATOR.store(false, Ordering::Release);
 }
 
 /// Serialize generation publication across all roots, including the shared
@@ -1471,7 +1477,7 @@ pub fn synchronize_mappings(mask: u64) {
     if mask == 0 {
         return;
     }
-    lock_tlb_coordinator();
+    let _coordinator = TLB_COORDINATOR.lock_with(poll_tlb_request);
     // A worker may have retired while this sender waited for the coordinator.
     let online = online_mask() & mask;
     let current = local_state().id();
@@ -1480,7 +1486,6 @@ pub fn synchronize_mappings(mask: u64) {
         crate::tlb::flush_all();
     }
     if online & !(1_u64 << current) == 0 {
-        TLB_COORDINATOR.store(false, Ordering::Release);
         return;
     }
     let lapic = LocalApic::current();
@@ -1506,7 +1511,6 @@ pub fn synchronize_mappings(mask: u64) {
             core::hint::spin_loop();
         }
     }
-    TLB_COORDINATOR.store(false, Ordering::Release);
 }
 
 /// Synchronous check after r3 enables notifications and observes pending work.
@@ -1514,7 +1518,7 @@ pub fn synchronize_mappings(mask: u64) {
 /// and does not acknowledge the LAPIC because this is a software interrupt.
 pub fn handle_notify_poll(frame: *mut InterruptFrame) {
     let local = local_state();
-    local.linux_paths[gflux_r0::abi::PATH_NOTIFY_POLLS].fetch_add(1, Ordering::Relaxed);
+    count_local_path(&local.linux_paths[gflux_r0::abi::PATH_NOTIFY_POLLS]);
     let frame = unsafe { &mut *frame };
     let Ok(interrupted_pkru) = crate::pkru::enter_r0_domain() else {
         frame.rax = GATE_PERMISSION_DENIED as u64;
@@ -1540,7 +1544,7 @@ pub fn handle_notify_poll(frame: *mut InterruptFrame) {
 
 pub fn handle_notify_send(frame: *mut InterruptFrame) {
     let local = local_state();
-    local.linux_paths[gflux_r0::abi::PATH_NOTIFY_SENDS].fetch_add(1, Ordering::Relaxed);
+    count_local_path(&local.linux_paths[gflux_r0::abi::PATH_NOTIFY_SENDS]);
     let frame = unsafe { &mut *frame };
     let Ok(interrupted_pkru) = crate::pkru::enter_r0_domain() else {
         frame.rax = GATE_PERMISSION_DENIED as u64;
@@ -1635,8 +1639,7 @@ fn dispatch_pending(
                 // clear until Linux has copied GPR/FP state to its task stack.
                 // Re-enabling can then admit nesting or schedule another task.
                 local.notify().complete(false);
-                local.linux_paths[gflux_r0::abi::PATH_NOTIFICATIONS]
-                    .fetch_add(1, Ordering::Relaxed);
+                count_local_path(&local.linux_paths[gflux_r0::abi::PATH_NOTIFICATIONS]);
                 restore_linux_gs(local);
                 address
             } else {
@@ -1729,7 +1732,7 @@ pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
 
 pub fn handle_fast_return(frame: *mut InterruptFrame) {
     let local = local_state();
-    local.linux_paths[gflux_r0::abi::PATH_NOTIFY_RETURNS].fetch_add(1, Ordering::Relaxed);
+    count_local_path(&local.linux_paths[gflux_r0::abi::PATH_NOTIFY_RETURNS]);
     let id = local.id();
     let frame = unsafe { &mut *frame };
     if local.linux_active.load(Ordering::Acquire) != 0 {

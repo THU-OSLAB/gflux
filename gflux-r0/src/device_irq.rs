@@ -2,14 +2,14 @@
 //! Slots keep a fixed (BDF, table entry) identity until VM teardown. Unbinding
 //! never recycles a hardware vector for a different device: a delayed MSI is
 //! only a spurious hint to drain the same device, not a new owner's interrupt.
-use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
 use gflux_r0::abi::*;
 use gflux_r0::device_irq::{
     CONTROL_OFFSET, ENTRY_BYTES, HARD_VECTOR, MASKED, REGISTER_BYTES, SLOTS, message, write_allowed,
 };
 use gflux_r0::pci::{EINVAL, EPERM};
+use gflux_r0::sync::SpinLock;
 
 const NONE: u8 = u8::MAX;
 #[derive(Clone, Copy)]
@@ -17,35 +17,15 @@ struct Route {
     identity: Option<(u8, u16)>,
     table: u64,
 }
-struct Routes(UnsafeCell<[Route; SLOTS]>);
-unsafe impl Sync for Routes {} // Only accessed under LOCK, never by the IRQ handler.
-static ROUTES: Routes = Routes(UnsafeCell::new(
+// The IRQ handler only reads TARGETS; route metadata remains under this lock.
+static ROUTES: SpinLock<[Route; SLOTS]> = SpinLock::new(
     [Route {
         identity: None,
         table: 0,
     }; SLOTS],
-));
+);
 static TARGETS: [AtomicU8; SLOTS] = [const { AtomicU8::new(NONE) }; SLOTS];
 static DESTINATION: AtomicU8 = AtomicU8::new(NONE);
-static LOCK: AtomicBool = AtomicBool::new(false);
-struct Guard;
-impl Guard {
-    fn lock() -> Self {
-        while LOCK
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            crate::smp::poll_tlb_request();
-            core::hint::spin_loop();
-        }
-        Self
-    }
-}
-impl Drop for Guard {
-    fn drop(&mut self) {
-        LOCK.store(false, Ordering::Release);
-    }
-}
 
 pub fn initialize() {
     DESTINATION.store(crate::lapic::LocalApic::current().id(), Ordering::Release);
@@ -69,8 +49,7 @@ pub fn service(operation: u64, first: u64, second: u64, value: u64, cpu: u8) -> 
             EPERM
         };
     }
-    let _guard = Guard::lock();
-    let routes = unsafe { &mut *ROUTES.0.get() };
+    let mut routes = ROUTES.lock_with(crate::smp::poll_tlb_request);
     match operation {
         SERVICE_IRQ_BIND => {
             let Some(layout) = crate::pci::msix_layout(first) else {

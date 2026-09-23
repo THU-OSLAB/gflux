@@ -1,40 +1,17 @@
 //! PCI configuration mechanism #1 stays in R0. R3 sees only admitted endpoints.
 use core::arch::asm;
-use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
 use gflux_r0::pci::{Device, EINVAL, MAX_DEVICES, access_mask, transport_id};
+use gflux_r0::sync::SpinLock;
 
 struct Inventory {
     devices: [Device; MAX_DEVICES],
     count: usize,
 }
-struct LockedInventory(UnsafeCell<Inventory>);
-// Every access is serialized by LOCK; hardware CF8/CFC is in the same region.
-unsafe impl Sync for LockedInventory {}
-static INVENTORY: LockedInventory = LockedInventory(UnsafeCell::new(Inventory {
+// The guard protects both the inventory and the CF8/CFC selector transaction.
+static INVENTORY: SpinLock<Inventory> = SpinLock::new(Inventory {
     devices: [Device::EMPTY; MAX_DEVICES],
     count: 0,
-}));
-static LOCK: AtomicBool = AtomicBool::new(false);
-
-struct Guard;
-impl Guard {
-    fn lock() -> Self {
-        while LOCK
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            crate::smp::poll_tlb_request();
-            core::hint::spin_loop();
-        }
-        Self
-    }
-}
-impl Drop for Guard {
-    fn drop(&mut self) {
-        LOCK.store(false, Ordering::Release);
-    }
-}
+});
 
 fn select(devfn: u8, offset: usize) {
     let address = 0x8000_0000u32 | u32::from(devfn) << 8 | (offset as u32 & 0xfc);
@@ -67,8 +44,7 @@ fn write16(devfn: u8, offset: usize, value: u16) {
 }
 
 pub fn initialize() {
-    let _guard = Guard::lock();
-    let inventory = unsafe { &mut *INVENTORY.0.get() };
+    let mut inventory = INVENTORY.lock_with(crate::smp::poll_tlb_request);
     assert_eq!(inventory.count, 0);
     for devfn in 0..=255u8 {
         if !transport_id(read32(devfn, 0)) {
@@ -107,7 +83,8 @@ pub fn initialize() {
             crate::println!("[gflux-r0] PCI hostfs rejected: inventory full");
             continue;
         }
-        inventory.devices[inventory.count] = device;
+        let index = inventory.count;
+        inventory.devices[index] = device;
         inventory.count += 1;
         crate::println!(
             "[gflux-r0] PCI hostfs admitted: 00:{:02x}.{} BARs={:x?}",
@@ -130,8 +107,7 @@ pub fn service(write: bool, bdf: u64, access: u64, value: u64) -> i64 {
     {
         return EINVAL;
     }
-    let _guard = Guard::lock();
-    let inventory = unsafe { &mut *INVENTORY.0.get() };
+    let mut inventory = INVENTORY.lock_with(crate::smp::poll_tlb_request);
     let count = inventory.count;
     let Some(device) = inventory.devices[..count]
         .iter_mut()
@@ -155,8 +131,7 @@ pub fn service(write: bool, bdf: u64, access: u64, value: u64) -> i64 {
 }
 
 pub fn msix_layout(bdf: u64) -> Option<gflux_r0::pci::MsixLayout> {
-    let _guard = Guard::lock();
-    let inventory = unsafe { &*INVENTORY.0.get() };
+    let inventory = INVENTORY.lock_with(crate::smp::poll_tlb_request);
     inventory.devices[..inventory.count]
         .iter()
         .find(|device| u64::from(device.devfn) == bdf)?
@@ -166,8 +141,7 @@ pub fn msix_layout(bdf: u64) -> Option<gflux_r0::pci::MsixLayout> {
 }
 
 pub fn msix_address(address: u64, size: u64) -> Option<(u8, gflux_r0::pci::MsixLayout)> {
-    let _guard = Guard::lock();
-    let inventory = unsafe { &*INVENTORY.0.get() };
+    let inventory = INVENTORY.lock_with(crate::smp::poll_tlb_request);
     inventory.devices[..inventory.count]
         .iter()
         .find_map(|device| {
@@ -179,8 +153,7 @@ pub fn msix_address(address: u64, size: u64) -> Option<(u8, gflux_r0::pci::MsixL
 }
 
 pub fn check_mmio(address: u64, size: u64) -> i64 {
-    let _guard = Guard::lock();
-    let inventory = unsafe { &*INVENTORY.0.get() };
+    let inventory = INVENTORY.lock_with(crate::smp::poll_tlb_request);
     if inventory.devices[..inventory.count]
         .iter()
         .any(|device| device.direct_mmio_allowed(address, size))
