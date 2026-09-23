@@ -1,0 +1,16 @@
+# Table 5 single-CPU configuration with MPK isolation disabled for timing.
+# CONFIG_GFLUX_SMP is not set
+# CONFIG_SMP is not set
+CONFIG_GFLUX_MAX_CPUS=1
+# CONFIG_GFLUX_NUMA_EMULATION is not set
+# CONFIG_NUMA is not set
+# CONFIG_PREEMPT is not set
+# CONFIG_PREEMPT_VOLUNTARY is not set
+CONFIG_PREEMPT_NONE=y
+# CONFIG_HZ_1000 is not set
+CONFIG_HZ_100=y
+CONFIG_HZ=100
+# CONFIG_GFLUX_MPK is not set
+CONFIG_VIRTIO_CONSOLE=y
+# CONFIG_GFLUX_SELFTEST is not set
+# CONFIG_GFLUX_PATH_STATS is not set
