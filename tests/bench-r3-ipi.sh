@@ -47,6 +47,7 @@ for ((run=1; run<=iterations; run++)); do
     result=$?
     set -e
     if [[ $result != 124 ]] ||
+       ! rg -Fq 'gflux R3 IPI benchmark: sender=0 receiver=1 ' "$log" ||
        ! rg -Fq 'gflux R3 IPI benchmark passed: production_return=1 cross_cpu=1' "$log" ||
        rg -q 'Kernel panic|BUG:|\[gflux-r0\] (fatal|panic)' "$log"; then
         echo "R3 IPI run failed: $log (exit=$result)" >&2; exit 1;

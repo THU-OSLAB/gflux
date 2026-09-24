@@ -4,7 +4,50 @@ Baseline: `b129978a2`, with only the identical R3 IPI benchmark and its Kconfig/
 Kbuild entries added. New implementation: the working-tree software-return
 refactor. All builds ran on 5418 with 16 R3 build jobs, never locally.
 
-## Checkpoint: Linux per-CPU records and hardware-root tracking
+## Headline: fixed sender and receiver direction
+
+Implementation checkpoint: `297c770fb`. A benchmark-only follow-up explicitly
+pins the sender to Linux CPU0 and restores its old affinity afterward; the
+receiver is Linux CPU1. The runner rejects a boot with another direction.
+Both baseline and checkpoint use the identical updated benchmark source.
+This corrects the earlier test, which prevented migration during samples but
+could start on another CPU after preceding initcalls.
+
+All six fresh runs below used physical CPU21 to CPU22 on 5418 (CPU20 sidecar),
+MPK-on, 64 warmups, and 1,024 samples per boot. The receiver is an interrupted
+R3 kernel thread, not an App. Three alternating baseline/checkpoint pairs;
+the table reports medians of the per-boot medians, in TSC cycles.
+
+| Interval | b129978a2 + pinned benchmark | 297c770fb + pinned benchmark |
+| --- | ---: | ---: |
+| Send call | 1550 | 1514 |
+| Send to handler callback | 5682 | 5566 |
+| Handler callback to receiver resuming | 780 | 450 |
+| Send to receiver resuming | 6460 | 6028 |
+| Sender observes completion | 6874 | 6394 |
+
+The receiver-resume endpoint improves about 6.7%; handler/return about 42.3%.
+End-to-end per-boot p95 values are 6544/6526/6582 before and 6000/6240/6106
+after. The new maximum across these runs is 29,922 cycles. This is still a
+shared-host experiment, not a worst-case latency guarantee.
+
+Evidence parent on 5418: `/tmp/gflux-build.pJfdnPJQ/evidence-return/`.
+
+- Baseline directories: `gflux-r3-ipi.2TwEMscT`, `gflux-r3-ipi.lM0rPndn`,
+  `gflux-r3-ipi.NAh93OBs`.
+- Checkpoint directories: `gflux-r3-ipi.tolngJQV`, `gflux-r3-ipi.s2tT2U1k`,
+  `gflux-r3-ipi.ipMyt8YO`.
+- New ISO `checkpoint-pinned.iso` SHA256:
+  `507f8acffa0861cf87cabf7b73df23a1fe895d6c5ee76f42029652674ffcab1d`.
+- Baseline ISO `/tmp/gflux-return-baseline.EEeToB/build/gflux-with-r3.iso` SHA256:
+  `ad8867968e88dba81be7973be0fa0d866a0387239553662ce6277f8ad0d284de`.
+- Identical benchmark source SHA256:
+  `2f0a588259ce8542b0357aa4e17fb20cac0e87bfadbfc769a261292aa6a8541c`.
+
+## Earlier checkpoint run (direction not explicitly pinned)
+
+One new run below, `Ge8H6hn3`, used Linux CPU1 to CPU0. These earlier results
+are retained for provenance but superseded by the fixed-direction headline.
 
 This is the version selected for the checkpoint commit. It uses
 `DEFINE_PER_CPU_ALIGNED`, one GS-relative kernel return tail, and a per-CPU

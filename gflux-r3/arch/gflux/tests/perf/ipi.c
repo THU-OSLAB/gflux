@@ -85,11 +85,19 @@ static void report(const char *name, u64 *end, u64 *start)
 static int __init ipi_benchmark(void)
 {
 	call_single_data_t csd;
+	cpumask_t saved_affinity;
 	unsigned int cpu, round;
 	if (num_online_cpus() < 2)
 		return 0;
+	/* init may have migrated during earlier tests. Pin the sender explicitly
+	 * so paired boots compare the same physical direction, not merely two
+	 * different cores. Restore the caller's mask when the benchmark ends.
+	 */
+	cpumask_copy(&saved_affinity, current->cpus_ptr);
+	cpu = cpumask_first(cpu_online_mask);
+	BUG_ON(set_cpus_allowed_ptr(current, cpumask_of(cpu)));
 	migrate_disable();
-	cpu = raw_smp_processor_id();
+	BUG_ON(raw_smp_processor_id() != cpu);
 	receiver_cpu = cpumask_any_but(cpu_online_mask, cpu);
 	receiver = kthread_create(receive, NULL, "gflux-ipi-recv");
 	BUG_ON(IS_ERR(receiver));
@@ -116,6 +124,7 @@ static int __init ipi_benchmark(void)
 	report("send-to-resume", resumed, sent);
 	report("sender-observed", observed, sent);
 	migrate_enable();
+	BUG_ON(set_cpus_allowed_ptr(current, &saved_affinity));
 	pr_info("gflux R3 IPI benchmark passed: production_return=1 cross_cpu=1\n");
 	return 0;
 }
