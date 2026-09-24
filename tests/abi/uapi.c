@@ -5,11 +5,13 @@
 #include <kernel/gflux/boot.h>
 #include <kernel/gflux/context.h>
 #include <kernel/gflux/path_stats.h>
+#include <kernel/gflux/return.h>
 #else
 #include <uapi/gflux/abi.h>
 #include <uapi/gflux/boot.h>
 #include <uapi/gflux/context.h>
 #include <uapi/gflux/path_stats.h>
+#include <uapi/gflux/return.h>
 #endif
 
 _Static_assert(GFLUX_PATH_COUNTER_COUNT == 16, "counter ABI count");
@@ -26,6 +28,8 @@ _Static_assert(GFLUX_R0_SYSCALL_PRINT == 1 &&
 	GFLUX_R0_SYSCALL_PATH_COUNTERS == 19 &&
 	GFLUX_R0_SYSCALL_NOTIFY_SEND == 0x100, "syscall wire numbers");
 _Static_assert(sizeof(struct gflux_path_snapshot) == 144, "snapshot ABI");
+_Static_assert(sizeof(struct gflux_return_context) == 184, "return context ABI");
+_Static_assert(sizeof(struct gflux_return_registration) == 32, "return window ABI");
 
 int main(void)
 {

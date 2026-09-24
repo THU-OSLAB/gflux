@@ -7,7 +7,6 @@ pub const GFLUX_MAX_VCPUS: usize = 16;
 
 pub const NOTIFY_ENABLED: u64 = 1 << 0;
 pub const NOTIFY_IN_HANDLER: u64 = 1 << 1;
-pub const NOTIFY_KICK: u64 = 1 << 2; // Software analogue of UPID.ON.
 
 /// Guest vectors that form the r0/r3 notification and fault fast gates.
 pub const NOTIFY_VECTOR: u8 = 0xf1;
@@ -174,7 +173,7 @@ mod tests {
             14,
             16,
             17,
-            32,
+            35,
             255,
             257,
             R0_SYSCALL_TAG,

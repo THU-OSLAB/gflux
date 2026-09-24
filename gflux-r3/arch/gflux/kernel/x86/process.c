@@ -167,6 +167,7 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	WARN_ON(mm == &init_mm);
 	mutex_init(&ctx->return_mutex);
 	ctx->return_slots = NULL;
+	ctx->runtime_header = NULL;
 	mutex_init(&ctx->host_rewrite_mutex);
 	mutex_init(&ctx->host_rewrite_state_mutex);
 	seqlock_init(&ctx->host_rewrite_range_lock);
@@ -210,6 +211,8 @@ void destroy_context(struct mm_struct *mm)
 	gflux_uaccess_destroy(mm);
 	gflux_rewrite_destroy(mm);
 	gflux_aspace_release(mm);
+	if (ctx->runtime_header)
+		put_page(ctx->runtime_header);
 	ida_destroy(ctx->return_slots);
 	kfree(ctx->return_slots);
 	mutex_destroy(&ctx->return_mutex);
@@ -332,6 +335,7 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 						  struct task_struct *next_p)
 {
 	WARN_ON(current != prev_p);
+	gflux_return_invalidate();
 
 	raw_cpu_write(tls_pcpu.current_task, next_p);
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));

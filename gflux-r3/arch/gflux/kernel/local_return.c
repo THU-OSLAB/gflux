@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Task-owned Shared tails; complete exception records stay on Flux stacks. */
+/* Task-owned shared restore operands; per-CPU committed return descriptors. */
 #include <linux/mm.h>
 #include <linux/init.h>
 #include <linux/idr.h>
-#include <linux/bitmap.h>
+#include <asm/runtime.h>
+#include <asm/r0_call.h>
+#include <asm/x86/current.h>
 #include <linux/kernel_stat.h>
+#include <linux/percpu.h>
 #include <linux/rcupdate.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/task_stack.h>
@@ -25,10 +28,8 @@ struct gflux_return_state {
 	struct mm_struct *mm;
 	struct page *page;
 	unsigned long address;
-	/* Protected provenance, never inferred from an App-selected RSP alone. */
-	DECLARE_BITMAP(frames, PAGE_SIZE / sizeof(u64));
 #ifdef CONFIG_GFLUX_SELFTEST
-	bool probe_pending, probe_inflight;
+	bool probe_pending;
 #endif
 	struct work_struct free_work;
 };
@@ -58,105 +59,6 @@ void gflux_return_reclaim(void)
 		return;
 	rcu_barrier();
 	flush_workqueue(return_free_wq);
-}
-
-#if defined(CONFIG_GFLUX_SELFTEST) && defined(CONFIG_GFLUX_MPK)
-#include "../tests/local_return.c"
-#else
-bool gflux_local_return_probe(struct gflux_context *context)
-{
-	return false;
-}
-void gflux_local_return_probe_notify(void) { }
-#endif
-
-static bool local_return_frame_base(unsigned long ip, unsigned long sp,
-				    unsigned long *base)
-{
-	/* MPK-off has no protected shared return page. The exact local IRET PC
-	 * and the current task stack bound still identify a failed return tail;
-	 * this is classification for signal delivery, not an isolation check.
-	 */
-#ifndef CONFIG_GFLUX_MPK
-	unsigned long bottom = (unsigned long)task_stack_page(current);
-	unsigned long top = task_stack_top(current);
-
-	if (ip != (unsigned long)__gflux_iret_instruction || (sp & 7) ||
-	    sp < bottom + 15 * sizeof(u64) || sp > top - 5 * sizeof(u64))
-		return false;
-	*base = sp - 15 * sizeof(u64);
-	return true;
-#else
-	struct gflux_return_state *state = current->thread.return_state;
-	unsigned long consumed = 0, offset;
-
-	if (!state || state->mm != current->mm ||
-	    ip < (unsigned long)__gflux_iret_app_gate + 3 ||
-	    ip > (unsigned long)__gflux_iret_instruction ||
-	    sp < state->address || sp >= state->address + PAGE_SIZE || (sp & 7))
-		return false;
-	if (ip >= (unsigned long)__gflux_iret_pop) {
-		offset = ip - (unsigned long)__gflux_iret_pop;
-		if (offset < 16) {
-			if (offset & 1)
-				return false;
-			consumed = offset * 4;
-		} else {
-			consumed = 64 + (offset - 16) * 8;
-		}
-	}
-	if (sp - state->address < consumed)
-		return false;
-	*base = sp - consumed;
-	return *base - state->address <= PAGE_SIZE - sizeof(struct gflux_return_frame) &&
-		test_bit((*base - state->address) / sizeof(u64), state->frames);
-#endif
-}
-
-bool gflux_local_return_source(unsigned long ip, unsigned long sp)
-{
-	unsigned long base;
-
-#ifndef CONFIG_GFLUX_MPK
-	return local_return_frame_base(ip, sp, &base);
-#else
-	/* A forged near-bottom RSP is not a nested kernel continuation. Natural
-	 * nesting hits the protected task-stack bound well before this tail bound.
-	 */
-	return local_return_frame_base(ip, sp, &base) &&
-		sp - current->thread.return_state->address >= sizeof(struct gflux_return_frame);
-#endif
-}
-
-bool gflux_local_return_fault(struct gflux_context *context)
-{
-#ifdef CONFIG_GFLUX_MPK
-	struct gflux_return_state *state = current->thread.return_state;
-#endif
-	const u64 *iret;
-
-	if (context->ip != (unsigned long)__gflux_iret_instruction ||
-	    context->pkru != (IS_ENABLED(CONFIG_GFLUX_MPK) ?
-			      GFLUX_MPK_APP_PKRU : GFLUX_MPK_KERNEL_PKRU) ||
-	    (context->vector != GFLUX_TRAP_GP && context->vector != GFLUX_TRAP_SS) ||
-	    !gflux_local_return_source(context->ip, context->sp))
-		return false;
-#ifdef CONFIG_GFLUX_MPK
-	if (context->sp - state->address > PAGE_SIZE - 5 * sizeof(u64))
-		return false;
-	/* IRET has already restored all GPRs, but not the five architectural
-	 * return words. Attribute rejection to the attempted App continuation,
-	 * as Linux does for a bad user IRET, not to this trusted instruction.
-	 */
-	iret = page_address(state->page) + context->sp - state->address;
-#else
-	iret = (const u64 *)context->sp;
-#endif
-	context->ip = iret[0];
-	context->flags = iret[2];
-	context->sp = iret[3];
-	context->address = 0;
-	return true;
 }
 
 /* These private directories are outside the Linux VMA tree. Allocation and
@@ -198,6 +100,10 @@ int gflux_return_alloc(struct task_struct *task)
 
 	if (!mm)
 		return 0;
+	error = gflux_runtime_prepare(mm);
+	if (error)
+		return error;
+	error = -ENOMEM;
 	if (!return_free_wq)
 		return -ENOMEM;
 	BUG_ON(task->thread.return_state);
@@ -307,65 +213,91 @@ void gflux_return_free_tables(struct mm_struct *mm)
 	}
 }
 
-static struct gflux_return_frame *shared_return_frame(const struct pt_regs *regs,
-						     unsigned long *alias)
-{
-	struct gflux_return_state *state = current->thread.return_state;
-	unsigned long top, base;
+/*
+ * Only the final, non-scheduling return sequence owns this CPU slot. A new
+ * task invalidates it at switch time. R0 also checks the current task/root and
+ * never upgrades an App-domain interruption to a kernel-domain continuation.
+ */
+DEFINE_PER_CPU_ALIGNED(struct gflux_return_context, gflux_return_record);
 
-	BUG_ON(!state || state->mm != current->mm);
-	top = state->address + PAGE_SIZE;
-	/* A nested return tail grows below the interrupted RSP. Consumed words
-	 * may be reused; unconsumed outer registers and IRET words stay intact.
-	 */
-	if (gflux_local_return_source(regs->ip, regs->sp)) {
-		top = regs->sp;
-		BUG_ON(!local_return_frame_base(regs->ip, regs->sp, &base));
-		/* Returning to an outer tail retires all deeper frames, but never
-		 * its own unread words. Preserve the outer provenance as well.
-		 */
-		bitmap_clear(state->frames, 0, (base - state->address) / sizeof(u64));
-	} else {
-		bitmap_zero(state->frames, PAGE_SIZE / sizeof(u64));
-	}
-	BUG_ON(top - state->address < sizeof(struct gflux_return_frame));
-	*alias = top - sizeof(struct gflux_return_frame);
-	__set_bit((*alias - state->address) / sizeof(u64), state->frames);
-	return page_address(state->page) + (*alias - state->address);
+void gflux_register_return(void)
+{
+	struct gflux_return_registration config = {
+		.record = (unsigned long)this_cpu_ptr(&gflux_return_record),
+		.current_task = (unsigned long)&this_cpu_ptr(&tls_pcpu)->current_task,
+		.start = (unsigned long)__gflux_return_committed,
+		.end = (unsigned long)__gflux_return_end,
+	};
+
+	BUG_ON(gflux_r0_syscall1(GFLUX_R0_SYSCALL_RETURN_REGISTER, (unsigned long)&config));
+}
+
+void gflux_return_invalidate(void)
+{
+	this_cpu_write(gflux_return_record.root, 0);
 }
 
 void __noreturn gflux_return_regs(const struct pt_regs *regs,
 		unsigned long fsbase, unsigned int pkru, bool enable_irqs)
 {
-	struct gflux_return_frame local, *frame = &local;
-	unsigned long alias = (unsigned long)&local;
-	bool probe = false;
-
-	BUILD_BUG_ON(sizeof(local) != 160);
-	BUG_ON(pkru != GFLUX_MPK_KERNEL_PKRU && pkru != GFLUX_MPK_APP_PKRU);
-	local_irq_disable();
+	struct gflux_return_context *record;
+	unsigned long alias, variant;
 #ifdef CONFIG_GFLUX_MPK
-	if (pkru == GFLUX_MPK_APP_PKRU)
-		frame = shared_return_frame(regs, &alias);
-#ifdef CONFIG_GFLUX_SELFTEST
-	probe = local_return_probe_arm(pkru);
+	struct gflux_return_state *state = current->thread.return_state;
 #endif
-#endif
-#define COPY_GPR(name, field) frame->gprs[GFLUX_GPR_##name] = regs->field
+
+	local_irq_disable();
+	record = this_cpu_ptr(&gflux_return_record);
+	BUG_ON(pkru != GFLUX_MPK_KERNEL_PKRU && pkru != GFLUX_MPK_APP_PKRU);
+#define COPY_GPR(name, field) record->gprs[GFLUX_GPR_##name] = regs->field
 	COPY_GPR(R15, r15); COPY_GPR(R14, r14); COPY_GPR(R13, r13); COPY_GPR(R12, r12);
 	COPY_GPR(R11, r11); COPY_GPR(R10, r10); COPY_GPR(R9, r9); COPY_GPR(R8, r8);
 	COPY_GPR(RDI, di); COPY_GPR(RSI, si); COPY_GPR(RBP, bp); COPY_GPR(RBX, bx);
 	COPY_GPR(RDX, dx); COPY_GPR(RCX, cx); COPY_GPR(RAX, ax);
 #undef COPY_GPR
-	frame->ip = regs->ip;
-	frame->cs = 0x23;
-	frame->flags = (regs->flags & GFLUX_RETURN_RFLAGS_MASK) | 0x202;
-	frame->sp = regs->sp;
-	frame->ss = 0x1b;
-	/* Until the assembly stack switch, an interrupt sees a protected C
-	 * frame and kernel PKRU. Shared-tail nesting starts only after that.
+	record->ip = regs->ip;
+	record->flags = (regs->flags & GFLUX_RETURN_RFLAGS_MASK) | 0x202;
+	record->sp = regs->sp;
+	record->fsbase = fsbase;
+	record->pkru = pkru;
+	record->enabled = enable_irqs;
+	record->task = (unsigned long)current;
+	record->root = gflux_aspace_root();
+	barrier();
+
+	/* POPF cannot reproduce RF, and setting TF here would single-step the
+	 * return trampoline. Keep exact debug/invalid-target semantics in R0.
 	 */
-	if (enable_irqs)
-		local_irq_enable();
-	gflux_iret_local(alias, pkru, fsbase, probe);
+	if ((record->flags & (X86_EFLAGS_TF | X86_EFLAGS_RF)) ||
+		((long)(record->ip << 16) >> 16) != (long)record->ip ||
+		((long)(record->sp << 16) >> 16) != (long)record->sp) {
+		long error = gflux_r0_syscall1(GFLUX_R0_SYSCALL_CONTEXT_RESUME, 0);
+		panic("gflux context resume returned: %ld", error);
+	}
+
+	alias = (unsigned long)record;
+	variant = 0;
+#ifdef CONFIG_GFLUX_MPK
+	if (pkru == GFLUX_MPK_APP_PKRU) {
+		unsigned int cpu = raw_smp_processor_id();
+
+		variant = cpu * GFLUX_RETURN_VARIANTS;
+		BUG_ON(!state || state->mm != current->mm);
+		/* App can read but never alter these operands. No App stack write,
+		 * no red-zone scratch, and no live R3 return-tail nesting.
+		 */
+		memcpy(page_address(state->page), record, 17 * sizeof(u64));
+		alias = state->address;
+		gflux_runtime_return_target(cpu, record->ip);
+#ifdef CONFIG_GFLUX_SELFTEST
+		if (state->probe_pending) {
+			static atomic_t next_probe = ATOMIC_INIT(0);
+			state->probe_pending = false;
+			variant += 1 + (unsigned int)atomic_inc_return(&next_probe) % 5;
+		}
+#endif
+	}
+#endif
+	gflux_return_local(alias, pkru, fsbase,
+		enable_irqs ? gflux_current_notify() : NULL, variant);
 }

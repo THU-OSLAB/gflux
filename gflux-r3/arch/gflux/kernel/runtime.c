@@ -2,21 +2,29 @@
 /* Immutable runtime backing belongs to Linux, not an inherited host VMA. */
 #include <linux/init.h>
 #include <linux/mm.h>
+#include <linux/sched/mm.h>
 #include <asm/rewrite.h>
 #include <asm/runtime.h>
 #include <uapi/gflux/ops.h>
 
-static struct page *zero_pages[2], *header_pages[2];
+static struct page *zero_pages[2];
 
-bool gflux_runtime_shared_page(const struct page *page)
+void gflux_runtime_return_target(unsigned int cpu, unsigned long ip)
 {
-	return page == zero_pages[0] || page == header_pages[0];
+	struct gflux_rodata *header = page_address(current->mm->context.runtime_header);
+	BUG_ON(cpu >= ARRAY_SIZE(header->return_ip));
+	WRITE_ONCE(header->return_ip[cpu].ip, ip);
 }
 
-bool gflux_runtime_mapping_allowed(const struct page *page, unsigned long addr)
+bool gflux_runtime_shared_page(struct mm_struct *mm, const struct page *page)
+{
+	return page == zero_pages[0] || page == mm->context.runtime_header;
+}
+
+bool gflux_runtime_mapping_allowed(struct mm_struct *mm, const struct page *page, unsigned long addr)
 {
 	return (addr == 0 && page == zero_pages[0]) ||
-		(addr == GFLUX_RODATA_ADDR && page == header_pages[0]);
+		(addr == GFLUX_RODATA_ADDR && page == mm->context.runtime_header);
 }
 
 bool gflux_runtime_exec_page(const struct page *page)
@@ -26,9 +34,78 @@ bool gflux_runtime_exec_page(const struct page *page)
 static const struct vm_special_mapping zero_mapping = {
 	.name = "[gflux-syscall]", .pages = zero_pages,
 };
+static vm_fault_t header_fault(const struct vm_special_mapping *mapping,
+		struct vm_area_struct *vma, struct vm_fault *vmf)
+{
+	struct page *page = vma->vm_mm->context.runtime_header;
+	if (!page || vmf->pgoff)
+		return VM_FAULT_SIGBUS;
+	get_page(page);
+	vmf->page = page;
+	return 0;
+}
+
 static const struct vm_special_mapping header_mapping = {
-	.name = "[gflux-runtime]", .pages = header_pages,
+	.name = "[gflux-runtime]", .fault = header_fault,
 };
+
+int gflux_runtime_prepare(struct mm_struct *mm)
+{
+	struct gflux_rodata *header;
+	struct vm_area_struct *vma;
+	struct page *page;
+	long result;
+
+	if (mmap_write_lock_killable(mm))
+		return -EINTR;
+	if (mm->context.runtime_header) {
+		mmap_write_unlock(mm);
+		return 0;
+	}
+	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+	if (!page) {
+		mmap_write_unlock(mm);
+		return -ENOMEM;
+	}
+	header = page_address(page);
+	header->syscall_fast = gflux_syscall_fast;
+	header->syscall = gflux_syscall;
+	header->syscall_rewrite = gflux_syscall_dispatch;
+	header->syscall_sigreturn_nostack = gflux_syscall_sigreturn_nostack;
+	mm->context.runtime_header = page;
+	/* A fork must install a fresh page, not inherit its parent's live IPs.
+	 * Threads sharing an mm intentionally share its per-CPU cacheline slots.
+	 */
+	vma = _install_special_mapping(mm, GFLUX_RODATA_ADDR, PAGE_SIZE,
+		VM_READ | VM_MAYREAD | VM_DONTDUMP | VM_DONTCOPY, &header_mapping);
+	result = PTR_ERR_OR_ZERO(vma);
+	if (result) {
+		mm->context.runtime_header = NULL;
+		put_page(page);
+		mmap_write_unlock(mm);
+		return result;
+	}
+	/* Fault using the explicit mm, including a not-yet-running fork child.
+	 * Keep the write lock until it is resident: another thread must not see
+	 * an initialized pointer with a still-absent final JMP operand mapping.
+	 */
+	result = get_user_pages_remote(mm, GFLUX_RODATA_ADDR, 1, FOLL_FORCE, &page, NULL);
+	if (result == 1) {
+		put_page(page);
+		if (IS_ENABLED(CONFIG_GFLUX_SELFTEST) && current->mm && mm != current->mm &&
+		    current->mm->context.runtime_header) {
+			BUG_ON(mm->context.runtime_header == current->mm->context.runtime_header);
+			pr_info_once("gflux runtime header isolation passed: fork_private=1 per_cpu_cacheline=1\n");
+		}
+	} else {
+		/* Do not publish a half-prepared header to another CLONE_VM task. */
+		BUG_ON(do_munmap(mm, GFLUX_RODATA_ADDR, PAGE_SIZE, NULL));
+		put_page(mm->context.runtime_header);
+		mm->context.runtime_header = NULL;
+	}
+	mmap_write_unlock(mm);
+	return result == 1 ? 0 : result < 0 ? result : -EFAULT;
+}
 
 static int __init runtime_init(void)
 {
@@ -52,12 +129,13 @@ static int __init runtime_init(void)
 	BUILD_BUG_ON(GFLUX_RODATA_ADDR != 0x100000);
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, syscall_rewrite) != 0x10);
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, syscall_sigreturn_nostack) != 0x18);
+	BUILD_BUG_ON(offsetof(struct gflux_rodata, return_ip) != 64);
+	BUILD_BUG_ON(NR_CPUS > ARRAY_SIZE(header->return_ip));
 	BUILD_BUG_ON(GFLUX_REWRITE_SYSCALL_SLOTS + sizeof(syscall_entry) >
 		     GFLUX_REWRITE_SIGRETURN_NOSTACK);
 	BUILD_BUG_ON(GFLUX_REWRITE_SIGRETURN_NOSTACK + sizeof(sigreturn_entry) > PAGE_SIZE);
 	zero_pages[0] = alloc_page(GFP_KERNEL);
-	header_pages[0] = alloc_page(GFP_KERNEL | __GFP_ZERO);
-	if (!zero_pages[0] || !header_pages[0])
+	if (!zero_pages[0])
 		panic("cannot allocate guest runtime pages");
 	zero = page_address(zero_pages[0]);
 	memset(zero, 0x90, PAGE_SIZE);
@@ -65,11 +143,6 @@ static int __init runtime_init(void)
 	memcpy(zero + GFLUX_REWRITE_SIGRETURN_NOSTACK, sigreturn_entry, sizeof(sigreturn_entry));
 	if (IS_ENABLED(CONFIG_GFLUX_MPK) && !gflux_exec_bytes_safe(zero, PAGE_SIZE))
 		panic("gflux rejects unsafe syscall trampoline bytes");
-	header = page_address(header_pages[0]);
-	header->syscall_fast = gflux_syscall_fast;
-	header->syscall = gflux_syscall;
-	header->syscall_rewrite = gflux_syscall_dispatch;
-	header->syscall_sigreturn_nostack = gflux_syscall_sigreturn_nostack;
 	return 0;
 }
 arch_initcall(runtime_init);
@@ -85,12 +158,10 @@ int gflux_map_runtime(struct mm_struct *mm)
 	vma = _install_special_mapping(mm, 0, PAGE_SIZE,
 		flags | VM_EXEC | VM_MAYEXEC, &zero_mapping);
 	error = PTR_ERR_OR_ZERO(vma);
-	if (!error) {
-		vma = _install_special_mapping(mm, GFLUX_RODATA_ADDR, PAGE_SIZE,
-			flags, &header_mapping);
-		error = PTR_ERR_OR_ZERO(vma);
-	}
 	mmap_write_unlock(mm);
-	/* exec owns rollback of a failed new mm. */
-	return error;
+	/* The final register-free JMP reads this pinned read-only page. Populate
+	 * it during exec, never take a demand fault in the committed return tail.
+	 * Fork gets its own header page before its first return to App.
+	 */
+	return error ?: gflux_runtime_prepare(mm);
 }

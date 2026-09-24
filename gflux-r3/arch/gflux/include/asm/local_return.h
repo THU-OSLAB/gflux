@@ -9,17 +9,14 @@
 
 #ifndef __ASSEMBLY__
 #include <linux/types.h>
+#include <uapi/gflux/return.h>
 struct mm_struct;
 struct task_struct;
 struct gflux_context;
 struct pt_regs;
 
-/* Exactly the pop order in gflux_iret_local followed by the IA-32e frame. */
-struct gflux_return_frame {
-	u64 gprs[15];
-	u64 ip, cs, flags, sp, ss;
-};
-
+void gflux_register_return(void);
+void gflux_return_invalidate(void);
 int gflux_return_alloc(struct task_struct *task);
 void gflux_return_release(struct task_struct *task);
 /* Sleepable new-mm admission only; never while holding a return_mutex. */
@@ -33,13 +30,8 @@ void __noreturn gflux_notify_return(struct pt_regs *regs
 				 , unsigned int pkru
 #endif
 );
-bool gflux_local_return_source(unsigned long ip, unsigned long sp);
-bool gflux_local_return_fault(struct gflux_context *context);
-bool gflux_local_return_probe(struct gflux_context *context);
-void gflux_local_return_probe_notify(void);
-void __noreturn gflux_iret_local(unsigned long frame, unsigned int pkru,
-				unsigned long fsbase, bool probe);
-extern const char __gflux_iret_instruction[];
-extern const char __gflux_iret_app_gate[], __gflux_iret_pop[];
+void __noreturn gflux_return_local(unsigned long frame, unsigned int pkru,
+	unsigned long fsbase, void *notify, unsigned long variant);
+extern const char __gflux_return_committed[], __gflux_return_end[];
 #endif
 #endif

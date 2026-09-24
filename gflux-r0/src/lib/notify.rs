@@ -1,13 +1,11 @@
-//! Lossless software replacement for the UINTR enable/pending state.
-//!
-//! `notify()` and `enable()` use sequentially-consistent operations at the
-//! cross-variable rendezvous. This gives them one global order: if the enabler
-//! misses a pending bit, the producer must observe enabled state; if the
-//! producer misses enabled state, the enabler must observe the pending bit.
+//! Reliable-IPI notification protocol. Every post is followed by a hardware
+//! IPI, ordered after the pending write by the LAPIC sender. Only the receiving
+//! CPU updates state; masked arrivals retain pending until its local enable
+//! check. No producer reads ENABLED, and no cross-CPU KICK handshake is needed.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::abi::{NOTIFY_ENABLED, NOTIFY_IN_HANDLER, NOTIFY_KICK};
+use crate::abi::{NOTIFY_ENABLED, NOTIFY_IN_HANDLER};
 
 const CACHE_LINE_BYTES: usize = 64;
 const ATOMIC_FIELDS_BYTES: usize = 2 * size_of::<AtomicU64>();
@@ -33,83 +31,59 @@ impl SoftUintr {
         }
     }
 
-    /// Post one or more vectors. Like a UPID's ON bit, KICK suppresses a
-    /// second hardware notification while the first is still outstanding.
-    /// The pending bitmap retains every distinct vector for later claiming.
+    /// Publish vectors before an unconditional, ordered hardware IPI. Repeated
+    /// posts of the same bit coalesce, just as APIC IRR bits do.
     pub fn notify(&self, mask: u64) -> bool {
         if mask == 0 {
             return false;
         }
-
         self.pending.fetch_or(mask, Ordering::Release);
-        let old = self.state.fetch_or(NOTIFY_KICK, Ordering::SeqCst);
-        old & (NOTIFY_ENABLED | NOTIFY_IN_HANDLER | NOTIFY_KICK) == NOTIFY_ENABLED
+        true
     }
 
     /// Enable delivery. Returns true when pending work requires the caller to
     /// enter the r0 fast gate rather than resume ordinary ring-3 execution.
     pub fn enable(&self) -> bool {
-        let old = self.state.fetch_or(NOTIFY_ENABLED, Ordering::SeqCst);
-        if old & NOTIFY_IN_HANDLER != 0 {
-            return false;
-        }
-
-        if self.pending.load(Ordering::SeqCst) != 0 {
-            self.state.fetch_or(NOTIFY_KICK, Ordering::SeqCst);
-            true
-        } else {
-            false
-        }
+        let old = self.state.load(Ordering::Relaxed);
+        self.state.store(old | NOTIFY_ENABLED, Ordering::Release);
+        old & NOTIFY_IN_HANDLER == 0 && self.pending.load(Ordering::Acquire) != 0
     }
 
     pub fn disable(&self) {
-        self.state.fetch_and(!NOTIFY_ENABLED, Ordering::Release);
+        self.state.store(
+            self.state.load(Ordering::Relaxed) & !NOTIFY_ENABLED,
+            Ordering::Release,
+        );
     }
 
     pub fn disable_snapshot(&self) -> u64 {
-        self.state.fetch_and(!NOTIFY_ENABLED, Ordering::AcqRel)
+        let old = self.state.load(Ordering::Relaxed);
+        self.state.store(old & !NOTIFY_ENABLED, Ordering::Release);
+        old
     }
 
     /// Claim the lowest numbered pending vector and enter handler state.
     ///
     /// The caller must be r0 on the target vCPU with local interrupts masked.
     pub fn try_claim(&self) -> Option<u8> {
-        loop {
-            let old = self.state.load(Ordering::Acquire);
-            if old & NOTIFY_ENABLED == 0 || old & NOTIFY_IN_HANDLER != 0 {
-                return None;
-            }
-
-            let claimed_state = (old | NOTIFY_IN_HANDLER) & !(NOTIFY_ENABLED | NOTIFY_KICK);
-            if self
-                .state
-                .compare_exchange_weak(old, claimed_state, Ordering::SeqCst, Ordering::Acquire)
-                .is_err()
-            {
-                continue;
-            }
-
-            match self
-                .pending
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
-                    (pending != 0).then(|| pending & !(1_u64 << pending.trailing_zeros()))
-                }) {
-                Ok(pending) => return Some(pending.trailing_zeros() as u8),
-                Err(0) => {
-                    // A spurious gate raced with the last consumer. Restore
-                    // enabled state without overwriting a producer's KICK.
-                    self.state
-                        .fetch_update(Ordering::SeqCst, Ordering::Acquire, |state| {
-                            Some((state | NOTIFY_ENABLED) & !NOTIFY_IN_HANDLER)
-                        })
-                        .ok();
-
-                    if self.pending.load(Ordering::SeqCst) == 0 {
-                        return None;
-                    }
-                    self.state.fetch_or(NOTIFY_KICK, Ordering::SeqCst);
-                }
-                Err(_) => unreachable!(),
+        let old = self.state.load(Ordering::Relaxed);
+        if old & NOTIFY_ENABLED == 0 || old & NOTIFY_IN_HANDLER != 0 {
+            return None;
+        }
+        self.state.store(
+            (old | NOTIFY_IN_HANDLER) & !NOTIFY_ENABLED,
+            Ordering::Release,
+        );
+        match self
+            .pending
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+                (pending != 0).then(|| pending & !(1_u64 << pending.trailing_zeros()))
+            }) {
+            Ok(pending) => Some(pending.trailing_zeros() as u8),
+            Err(_) => {
+                self.state.store(old, Ordering::Release);
+                // A concurrent later post carries its own hardware IPI.
+                None
             }
         }
     }
@@ -118,23 +92,8 @@ impl SoftUintr {
     /// another pending vector and r0 should immediately claim it.
     pub fn complete(&self, reenable: bool) -> bool {
         self.state
-            .fetch_update(Ordering::SeqCst, Ordering::Acquire, |state| {
-                let mut next = state & !NOTIFY_IN_HANDLER;
-                if reenable {
-                    next |= NOTIFY_ENABLED;
-                } else {
-                    next &= !NOTIFY_ENABLED;
-                }
-                Some(next)
-            })
-            .ok();
-
-        if reenable && self.pending.load(Ordering::SeqCst) != 0 {
-            self.state.fetch_or(NOTIFY_KICK, Ordering::SeqCst);
-            true
-        } else {
-            false
-        }
+            .store(if reenable { NOTIFY_ENABLED } else { 0 }, Ordering::Release);
+        reenable && self.pending.load(Ordering::Acquire) != 0
     }
 
     pub fn state(&self) -> u64 {
@@ -162,7 +121,7 @@ mod tests {
     #[test]
     fn disabled_notification_is_delivered_on_enable() {
         let notify = SoftUintr::new();
-        assert!(!notify.notify(1 << 7));
+        assert!(notify.notify(1 << 7));
         assert_eq!(notify.pending(), 1 << 7);
         assert!(notify.enable());
         assert_eq!(notify.try_claim(), Some(7));
@@ -173,8 +132,8 @@ mod tests {
     #[test]
     fn vectors_coalesce_and_claim_in_priority_order() {
         let notify = SoftUintr::new();
-        assert!(!notify.notify((1 << 9) | (1 << 2)));
-        assert!(!notify.notify(1 << 2));
+        assert!(notify.notify((1 << 9) | (1 << 2)));
+        assert!(notify.notify(1 << 2));
         assert!(notify.enable());
         assert_eq!(notify.try_claim(), Some(2));
         assert!(notify.complete(true));
@@ -183,12 +142,12 @@ mod tests {
     }
 
     #[test]
-    fn outstanding_kick_coalesces_distinct_posts_into_one_ipi() {
+    fn every_post_requests_ipi_while_pending_bits_coalesce() {
         let notify = SoftUintr::new();
         assert!(!notify.enable());
         assert!(notify.notify(1 << 1));
-        assert!(!notify.notify(1 << 2));
-        assert!(!notify.notify(1 << 1));
+        assert!(notify.notify(1 << 2));
+        assert!(notify.notify(1 << 1));
         assert_eq!(notify.pending(), (1 << 1) | (1 << 2));
         assert_eq!(notify.try_claim(), Some(1));
         assert!(notify.complete(true));
@@ -197,12 +156,12 @@ mod tests {
     }
 
     #[test]
-    fn disabled_receiver_recovers_outstanding_kick_without_resend() {
+    fn disabled_receiver_drains_pending_on_enable() {
         let notify = SoftUintr::new();
         assert!(!notify.enable());
         assert!(notify.notify(1 << 1));
         notify.disable();
-        assert!(!notify.notify(1 << 2));
+        assert!(notify.notify(1 << 2));
         assert!(notify.enable());
         assert_eq!(notify.try_claim(), Some(1));
         assert!(notify.complete(true));
@@ -215,23 +174,23 @@ mod tests {
         let notify = SoftUintr::new();
         assert!(!notify.enable());
         notify.disable();
-        assert!(!notify.notify(1 << 1));
+        assert!(notify.notify(1 << 1));
         assert_eq!(notify.try_claim(), None);
         assert!(notify.enable());
         assert_eq!(notify.try_claim(), Some(1));
     }
 
     #[test]
-    fn handler_return_drains_deferred_posts_without_another_kick() {
+    fn handler_return_drains_masked_arrivals() {
         let notify = SoftUintr::new();
         assert!(!notify.enable());
         assert!(notify.notify(1));
         assert_eq!(notify.try_claim(), Some(0));
-        // All these producers see delivery disabled/in-handler and omit IPI.
+        // Hardware arrivals during the handler cannot admit another handler.
         // The active vector may be posted again; duplicates coalesce.
-        assert!(!notify.notify(1));
-        assert!(!notify.notify(1));
-        assert!(!notify.notify((1 << 1) | (1 << 2)));
+        assert!(notify.notify(1));
+        assert!(notify.notify(1));
+        assert!(notify.notify((1 << 1) | (1 << 2)));
         for vector in 0..3 {
             assert!(notify.complete(true));
             assert_eq!(notify.try_claim(), Some(vector));
@@ -244,50 +203,52 @@ mod tests {
     #[derive(Clone, Copy)]
     enum Step {
         PostPending,
-        ProducerChecksEnabled,
+        HardwareIpiArrives,
         SetEnabled,
         ConsumerChecksPending,
     }
 
     #[test]
-    fn enable_notify_rendezvous_has_no_lost_wakeup_interleaving() {
+    fn reliable_ipi_and_local_enable_cover_every_arrival_order() {
         use Step::*;
-        // All interleavings that preserve producer P1<P2 and consumer E1<E2.
+        // Ordered pending publication P < hardware arrival I; local enable E < check C.
+        // If I precedes E, C observes P. If I follows E, I admits delivery.
+        // Pending is retained when I arrives masked, not retried by the sender.
         let schedules = [
             [
                 PostPending,
-                ProducerChecksEnabled,
+                HardwareIpiArrives,
                 SetEnabled,
                 ConsumerChecksPending,
             ],
             [
                 PostPending,
                 SetEnabled,
-                ProducerChecksEnabled,
+                HardwareIpiArrives,
                 ConsumerChecksPending,
             ],
             [
                 PostPending,
                 SetEnabled,
                 ConsumerChecksPending,
-                ProducerChecksEnabled,
+                HardwareIpiArrives,
             ],
             [
                 SetEnabled,
                 ConsumerChecksPending,
                 PostPending,
-                ProducerChecksEnabled,
+                HardwareIpiArrives,
             ],
             [
                 SetEnabled,
                 PostPending,
                 ConsumerChecksPending,
-                ProducerChecksEnabled,
+                HardwareIpiArrives,
             ],
             [
                 SetEnabled,
                 PostPending,
-                ProducerChecksEnabled,
+                HardwareIpiArrives,
                 ConsumerChecksPending,
             ],
         ];
@@ -299,7 +260,7 @@ mod tests {
             for step in schedule {
                 match step {
                     PostPending => pending = true,
-                    ProducerChecksEnabled => entry_requested |= enabled,
+                    HardwareIpiArrives => entry_requested |= enabled,
                     SetEnabled => enabled = true,
                     ConsumerChecksPending => entry_requested |= pending,
                 }

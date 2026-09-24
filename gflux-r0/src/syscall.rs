@@ -66,28 +66,41 @@ extern "C" fn gflux_syscall_bad_return() -> ! {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
+extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> bool {
     let local = crate::smp::syscall_state();
     let frame = unsafe { &mut *frame };
+    // The return window may already have lowered PKRU. Authorization is the
+    // registered window + protected task/root-bound record, never this opcode
+    // alone. Recovery also restores the RCX/R11 clobbered by SYSCALL.
+    if frame.rax == R0_SYSCALL_TAG | Syscall::ReturnPoll as u64 {
+        let phase = frame.rdi;
+        if crate::return_path::assist(frame) {
+            crate::return_path::record_probe(phase);
+            crate::smp::handle_notify_poll(frame, true);
+            return true;
+        }
+        frame.rax = GATE_PERMISSION_DENIED as u64;
+        return false;
+    }
     if frame.cs & 3 != 3 || frame.rax & R0_SYSCALL_TAG == 0 {
         frame.rax = GATE_PERMISSION_DENIED as u64;
-        return;
+        return false;
     }
     frame.rax &= !R0_SYSCALL_TAG;
     // Bootstrap CPL3 probes own notification leases before a Linux image is
     // admitted. All calls still share this entry, PKRU check and return path.
     if !local.is_linux() && frame.rax != Syscall::NotifySend as u64 {
         frame.rax = GATE_PERMISSION_DENIED as u64;
-        return;
+        return false;
     }
     let Ok(original_pkru) = crate::pkru::enter_r0_domain() else {
         frame.rax = GATE_PERMISSION_DENIED as u64;
-        return;
+        return false;
     };
     if crate::smp::linux_mpk_filter() && original_pkru != GFLUX_KERNEL_PKRU {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         assert!(crate::pkru::restore_domain(original_pkru));
-        return;
+        return false;
     }
     local.count(gflux_r0::abi::PathCounter::Syscalls);
     let operation = match Syscall::try_from(frame.rax) {
@@ -95,10 +108,19 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
         Err(()) => {
             frame.rax = GATE_INVALID_ARGUMENT as u64;
             assert!(crate::pkru::restore_domain(original_pkru));
-            return;
+            return false;
         }
     };
     match operation {
+        Syscall::ReturnPoll => frame.rax = GATE_PERMISSION_DENIED as u64,
+        Syscall::ReturnRegister => frame.rax = crate::return_path::register(frame.rdi) as u64,
+        Syscall::ContextResume => match crate::return_path::resume(frame) {
+            Ok(()) => {
+                local.count(gflux_r0::abi::PathCounter::ContextResume);
+                return true;
+            }
+            Err(error) => frame.rax = error as u64,
+        },
         Syscall::NotifySend => {
             local.count(gflux_r0::abi::PathCounter::NotifySends);
             frame.rax = crate::smp::send_notification(frame.rdi, frame.rsi) as u64;
@@ -225,6 +247,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
         }
     }
     assert!(crate::pkru::restore_domain(original_pkru));
+    false
 }
 
 // Keep the large console-copy buffer off the common syscall/IPI stack path.

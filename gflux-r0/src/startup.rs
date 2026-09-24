@@ -23,7 +23,8 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     let requested_on_enable = BOOT_NOTIFY.enable();
     let claimed = BOOT_NOTIFY.try_claim();
     let pending_after_return = BOOT_NOTIFY.complete(false);
-    if posted_while_disabled || !requested_on_enable || claimed != Some(5) || pending_after_return {
+    if !posted_while_disabled || !requested_on_enable || claimed != Some(5) || pending_after_return
+    {
         println!("[gflux-r0] fatal: software-UINTR state self-check failed");
         crate::halt();
     }

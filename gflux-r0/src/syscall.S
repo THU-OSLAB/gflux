@@ -75,10 +75,17 @@ gflux_syscall_entry:
     cld
     movq %rsp, %rdi
     call gflux_syscall_dispatch
+    testb %al, %al
+    jnz .Lcontext_return
     RESTORE_GPRS
     movq %gs:GFLUX_SYSCALL_USER_RSP, %rsp
     swapgs
     sysretq
+
+.Lcontext_return:
+    RESTORE_GPRS
+    swapgs
+    iretq
 
 .Lsave_raw:
     SAVE_GPRS

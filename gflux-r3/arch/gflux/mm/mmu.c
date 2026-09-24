@@ -141,11 +141,11 @@ pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr,
 		       (app && gflux_pt_overlaps(physical, PMD_SIZE)));
 	BUG_ON(app && (gflux_pt_frame(physical) ||
 		       (!gflux_range_valid(addr, PAGE_SIZE) &&
-			!gflux_runtime_mapping_allowed(pte_page(pte), addr))));
+			!gflux_runtime_mapping_allowed(mm, pte_page(pte), addr))));
 	if (IS_ENABLED(CONFIG_GFLUX_MPK) && app && pte_exec(pte))
 		pte = gflux_filter_exec_pte(mm, addr, old, pte);
 	value = pte_val(pte);
-	shared = app && (gflux_runtime_shared_page(pte_page(pte)) ||
+	shared = app && (gflux_runtime_shared_page(mm, pte_page(pte)) ||
 			 gflux_vdso_shared_page(pte_page(pte)));
 	BUG_ON(shared && (value & _PAGE_RW));
 	value &= ~_PAGE_PKEY_MASK;

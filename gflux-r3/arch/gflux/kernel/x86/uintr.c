@@ -54,7 +54,7 @@ extern void gflux_syscall_rewrite_fast(void);
 
 static __always_inline bool gflux_uintr_on_user_return_path(unsigned long ip, unsigned long sp)
 {
-	return gflux_local_return_source(ip, sp) || gflux_syscall_on_user_return_path(ip) ||
+	return gflux_syscall_on_user_return_path(ip) ||
 	       (ip >= (unsigned long)gflux_syscall_fast &&
 		ip < (unsigned long)__gflux_syscall_fast_end) ||
 	       (ip >= (unsigned long)gflux_syscall_rewrite_fast &&

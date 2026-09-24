@@ -13,6 +13,7 @@
 #include <uapi/asm/unistd_64.h>
 #include <uapi/gflux/boot.h>
 #include <uapi/gflux/context.h>
+#include <uapi/gflux/return.h>
 #include <uapi/gflux/abi.h>
 
 #ifdef CONFIG_GFLUX_MPK
@@ -715,41 +716,67 @@ SYM_CODE_START(__ret_from_uintr_user_exit)
 SYM_CODE_END(__ret_from_uintr_user_exit)
 .popsection
 
-/* Same-CPL IA-32e IRET always pops SS:RSP. Intel SDM Vol. 2A, IRETQ;
- * Vol. 3A 7.14.3. Hardware IF stays set (CPL3, IOPL0); software IRQ state
- * is already published by C. The frame is task-owned, not per-worker.
- * RDI=frame alias, ESI=target PKRU, RDX=FSBASE.
+/*
+ * Software UIRET: publish ENABLED in a known return window, then restore and
+ * jump locally. Any R0 interrupt in the committed range completes the saved
+ * target context FIRST; it never delegates the half-restored trampoline.
+ * RDI=POP operands, ESI=PKRU, RDX=FSBASE, RCX=notify or NULL,
+ * R8=App CPU-tail index (cpu*GFLUX_RETURN_VARIANTS + injection variant).
+ * Kernel returns share one GS-relative tail and do not use this index.
  */
 .pushsection .text, "ax"
-SYM_CODE_START(gflux_iret_local)
-#ifdef CONFIG_GFLUX_SELFTEST
-	movl %ecx, %r11d
-#endif
+SYM_CODE_START(gflux_return_local)
 	wrfsbase %rdx
 	movq %rdi, %rsp
+	testq %rcx, %rcx
+	jz __gflux_return_committed
+	/* State has only one writer CPU. A sender always issues an ordered IPI. */
+	orq $1, (%rcx)
+	.globl __gflux_return_committed
+__gflux_return_committed:
+	testq %rcx, %rcx
+	jz .Lreturn_select
+	cmpq $0, 8(%rcx)
+	jne .Lreturn_pending
+.Lreturn_select:
 #ifdef CONFIG_GFLUX_MPK
-	cmpl $GFLUX_MPK_KERNEL_PKRU, %esi
-	je .Llocal_pop
+	testl %esi, %esi
+	jz .Lreturn_kernel
 	cmpl $GFLUX_MPK_APP_PKRU, %esi
 	jne .Lgflux_mpk_bad_pkru
-	movl $GFLUX_MPK_APP_PKRU, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	.globl __gflux_iret_app_gate
-__gflux_iret_app_gate:
-	GFLUX_WRPKRU_CHECK GFLUX_MPK_APP_PKRU
-#ifdef CONFIG_GFLUX_SELFTEST
-	testl %r11d, %r11d
-	jz .Llocal_pop
-	.globl __gflux_iret_probe
-__gflux_iret_probe:
-	ud2 /* Armed once in protected task state; no R0 test-only shortcut. */
+	shlq $7, %r8
+	leaq .Lreturn_app_tails(%rip), %rax
+	addq %r8, %rax
+	jmp *%rax
 #endif
+.Lreturn_kernel:
+	jmp .Lreturn_kernel_tail
+.Lreturn_pending:
+	movq $GFLUX_R0_SYSCALL_RETURN_POLL, %rax
+	GFLUX_R0_SYSCALL_GATE
+	ud2 /* R0 completes the committed target; this continuation is abandoned. */
+
+.macro RETURN_PROBE phase, probe
+	.if \phase == \probe
+		movl $\phase, %edi /* Diagnostic only; the protected record restores RDI. */
+		movq $GFLUX_R0_SYSCALL_RETURN_POLL, %rax
+		GFLUX_R0_SYSCALL_GATE
+		ud2
+	.endif
+.endm
+
+.macro LOCAL_RETURN_TAIL cpu, probe, app
+.Lreturn_tail_start\@:
+	RETURN_PROBE 1, \probe
+	.if \app
+#ifdef CONFIG_GFLUX_MPK
+		movl $GFLUX_MPK_APP_PKRU, %eax
+		xorl %ecx, %ecx
+		xorl %edx, %edx
+		GFLUX_WRPKRU_CHECK GFLUX_MPK_APP_PKRU
 #endif
-.Llocal_pop:
-	.globl __gflux_iret_pop
-__gflux_iret_pop:
-	/* gflux_context GPR order, deliberately independent of Linux pt_regs. */
+	.endif
+	RETURN_PROBE 2, \probe
 	popq %r15
 	popq %r14
 	popq %r13
@@ -758,6 +785,7 @@ __gflux_iret_pop:
 	popq %r10
 	popq %r9
 	popq %r8
+	RETURN_PROBE 3, \probe
 	popq %rdi
 	popq %rsi
 	popq %rbp
@@ -765,18 +793,41 @@ __gflux_iret_pop:
 	popq %rdx
 	popq %rcx
 	popq %rax
-	.globl __gflux_iret_instruction
-__gflux_iret_instruction:
-	/* local_return_source derives the consumed words from this pop layout:
-	 * eight two-byte extended-register POPs, then seven one-byte POPs.
-	 */
-	.if (__gflux_iret_instruction - __gflux_iret_pop) != 23
-	.error "update local return PC/RSP validation for the new pop layout"
+	popfq
+	RETURN_PROBE 4, \probe
+	popq %rsp
+	RETURN_PROBE 5, \probe
+	.if \app
+		jmp *0x100000 + GFLUX_RETURN_HEADER_OFFSET + (\cpu * GFLUX_RETURN_TARGET_STRIDE)
+	.else
+		jmp *PCPU_MEM(gflux_return_record+RETURN_ip)
 	.endif
-	iretq
-	.globl __gflux_iret_local_end
-__gflux_iret_local_end:
-SYM_CODE_END(gflux_iret_local)
+	.org .Lreturn_tail_start\@ + GFLUX_RETURN_TAIL_STRIDE, 0x90
+.endm
+
+/* GS selects the protected kernel target without a live scratch register.
+ * Only App tails need CPU-specific addresses: App PKRU cannot read per-CPU
+ * kernel data, so their targets remain in the mm-private read-only mapping.
+ */
+.balign GFLUX_RETURN_TAIL_STRIDE
+.Lreturn_kernel_tail:
+LOCAL_RETURN_TAIL 0, 0, 0
+#ifdef CONFIG_GFLUX_MPK
+.balign GFLUX_RETURN_TAIL_STRIDE
+.Lreturn_app_tails:
+.set return_cpu, 0
+.rept RETURN_CPUS
+	.set return_probe, 0
+	.rept GFLUX_RETURN_VARIANTS
+		LOCAL_RETURN_TAIL return_cpu, return_probe, 1
+		.set return_probe, return_probe + 1
+	.endr
+	.set return_cpu, return_cpu + 1
+.endr
+#endif
+.globl __gflux_return_end
+__gflux_return_end:
+SYM_CODE_END(gflux_return_local)
 .popsection
 
 /* R0 enters the user-space Linux runtime through this sole boot entry. */

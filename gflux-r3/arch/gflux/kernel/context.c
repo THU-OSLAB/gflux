@@ -68,7 +68,7 @@ extern const char __gflux_mpk_bad_pkru[];
 
 static bool context_return_instruction(unsigned long ip, unsigned long sp)
 {
-	return gflux_local_return_source(ip, sp) || gflux_syscall_on_user_return_path(ip) ||
+	return gflux_syscall_on_user_return_path(ip) ||
 		(ip >= (unsigned long)gflux_syscall_fast && ip < (unsigned long)__gflux_syscall_fast_end) ||
 		(ip >= (unsigned long)gflux_syscall_rewrite_fast && ip < (unsigned long)__gflux_syscall_rewrite_fast_end);
 }
@@ -84,7 +84,7 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	bool on_stack = context->sp >= (unsigned long)task_stack_page(current) &&
 		context->sp < task_stack_top(current);
 #endif
-	bool from_user, restore_in_kernel, bad_return, return_probe;
+	bool from_user, restore_in_kernel;
 	bool irq_enabled = context->software_flags & GFLUX_CONTEXT_IRQ_ENABLED;
 	unsigned long fsbase = context->fsbase;
 	unsigned int pkru = context->pkru;
@@ -96,14 +96,10 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	memset(&xstate->header, 0, sizeof(xstate->header));
 	save_xstate_full(xstate);
 	wrfsbase(0);
-	bad_return = gflux_local_return_fault(context);
-	return_probe = gflux_local_return_probe(context);
-	if (bad_return)
-		exception.address = 0;
 	context_to_regs(context, &regs);
 #ifdef CONFIG_GFLUX_MPK
 	/* RSP is application-controlled: stack placement is not domain proof. */
-	from_user = (bad_return || !context_return_instruction(regs.ip, regs.sp)) &&
+	from_user = !context_return_instruction(regs.ip, regs.sp) &&
 		pkru == GFLUX_MPK_APP_PKRU;
 	/* A single-stepped App CALL may land at the first byte of a syscall
 	 * gate. No gate instruction has executed yet: consume its task-owned
@@ -126,7 +122,7 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 		pkru = GFLUX_MPK_APP_PKRU;
 	}
 #else
-	from_user = bad_return || (!on_stack &&
+	from_user = (!on_stack &&
 		!context_return_instruction(regs.ip, regs.sp) &&
 		!(context->software_flags & GFLUX_CONTEXT_IN_KERNEL));
 #endif
@@ -143,10 +139,7 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	irq_state = irqentry_enter(&regs);
 	if (!from_user && irq_enabled)
 		local_irq_enable();
-	if (return_probe)
-		gflux_local_return_probe_notify();
-	else
-		gflux_handle_exception(&regs, &exception);
+	gflux_handle_exception(&regs, &exception);
 	local_irq_disable();
 	irqentry_exit(&regs, irq_state);
 	current->thread.regs = old_regs;

@@ -53,8 +53,8 @@ if ! grep -E '[[:space:]]gflux_handle_exception$' <<<"$gflux_symbols" >/dev/null
     exit 1
 fi
 entry_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/x86/entry.o")
-if grep -E '[[:space:]]uiret([[:space:]]|$)' <<<"$entry_instructions" >/dev/null; then
-    echo "R3 Linux entry regressed to hardware UIRET" >&2
+if grep -E '[[:space:]](uiret|iret|iretq|iretd)([[:space:]]|$)' <<<"$entry_instructions" >/dev/null; then
+    echo "R3 entry must use local JMP or the explicit R0 full-context return, not UIRET/IRET" >&2
     exit 1
 fi
 echo "Built gflux-r3 Linux object: $output_dir/gflux.o"

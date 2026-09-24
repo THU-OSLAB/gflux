@@ -97,7 +97,11 @@ static void local_fault_path_test(void)
 		 */
 		BUG_ON(after[GFLUX_PATH_SYSCALLS] < 1);
 		after[GFLUX_PATH_SYSCALLS]--;
-		BUG_ON(after[GFLUX_PATH_PAGE_FAULTS] != 1 || after[GFLUX_PATH_CONTEXT_RESUME]);
+		/* Hardware fault frames normally carry RF. The local JMP return
+		 * cannot restore RF, so report the explicit full-flags R0 return
+		 * rather than silently clearing it or pretending this is gate-free.
+		 */
+		BUG_ON(after[GFLUX_PATH_PAGE_FAULTS] != 1);
 		for (j = 0; j < GFLUX_PATH_COUNTER_COUNT; j++)
 			total[j] += after[j];
 		if (!after[GFLUX_PATH_SYSCALLS] && !after[GFLUX_PATH_NOTIFY_POLLS] &&
@@ -111,14 +115,14 @@ static void local_fault_path_test(void)
 		}
 	}
 	migrate_enable();
-	BUG_ON(!fast || fast + slow != pages || total[GFLUX_PATH_MM_FENCES]);
+	BUG_ON(fast + slow != pages || total[GFLUX_PATH_MM_FENCES]);
 	pr_info("gflux local PF path passed: pages=%u resume_gate=%llu fence=%llu switch=%llu tlb_ipi=%llu syscalls=%llu timer_syscalls=%llu notify_poll=%llu notifications=%llu notify_sends=%llu notify_returns=%llu fast=%u slow=%u fast_ticks=%llu slow_ticks=%llu\n",
 		pages, total[GFLUX_PATH_CONTEXT_RESUME], total[GFLUX_PATH_MM_FENCES],
 		total[GFLUX_PATH_MM_SWITCHES], total[GFLUX_PATH_TLB_IPIS],
 		total[GFLUX_PATH_SYSCALLS], total[GFLUX_PATH_TIMER_SYSCALLS],
 		total[GFLUX_PATH_NOTIFY_POLLS], total[GFLUX_PATH_NOTIFICATIONS],
 		total[GFLUX_PATH_NOTIFY_SENDS], total[GFLUX_PATH_NOTIFY_RETURNS],
-		fast, slow, fast_ticks / fast, slow ? slow_ticks / slow : 0);
+		fast, slow, fast ? fast_ticks / fast : 0, slow ? slow_ticks / slow : 0);
 	BUG_ON(vm_munmap(address, (pages + 1) * PAGE_SIZE));
 }
 
@@ -395,6 +399,8 @@ static void notify_pending_test(void)
 	preempt_enable();
 	pr_info("gflux notification test passed: irqoff_pending=1 same_bit_coalesced=1 two_vectors=1 r0_uintr_entry=1 rounds=%u\n",
 		TEST_NOTIFY_ROUNDS);
+#else
+	pr_info("gflux notification test skipped: CONFIG_SMP=0\n");
 #endif
 }
 
@@ -867,7 +873,16 @@ static int fault_sync_reader(void *argument)
 	local_irq_restore(irq_flags);
 	BUG_ON(vm_munmap(TEST_FILE_ADDRESS, PAGE_SIZE));
 	BUG_ON(vm_munmap(TEST_ANON_ADDRESS, PAGE_SIZE));
+	local_irq_save(irq_flags);
 	kthread_unuse_mm(test.mm);
+	/* active_mm is still borrowed, but the hardware already uses init_mm.
+	 * Force an exception-table fixup and full-flags return in that state.
+	 */
+	BUG_ON(current->mm || current->active_mm != test.mm);
+	BUG_ON(copy_from_kernel_nofault(&value, (void *)TEST_BAD_ADDRESS,
+				      sizeof(value)) != -EFAULT);
+	local_irq_restore(irq_flags);
+	pr_info("gflux lazy root return passed: borrowed_mm=1 kernel_root=1 nofault_fixup=1\n");
 	/* unuse_mm retains a Linux lazy-active-mm reference even after R0 has
 	 * switched to the kernel root. Drop that real software lifetime before
 	 * checking reclamation, rather than mistaking it for a leaked PT page.

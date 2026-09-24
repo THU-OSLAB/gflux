@@ -96,12 +96,17 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     grep -Fq 'gflux copy fault drain: blocked=1 drained=1 value=1 mmap_released=1' "$log_file"
     grep -Fq 'gflux copy retry test passed: cold_write=1 cross_page=1 cold_clear=1 nofault=1 partial=1 zero_tail=1 stack_growth=1 permissions=1' "$log_file"
     grep -Fq 'gflux GS syscall test passed: restore=1 rejected_base_unchanged=1' "$log_file"
-    grep -Fq 'gflux notification test passed: irqoff_pending=1 same_bit_coalesced=1 two_vectors=1 r0_uintr_entry=1 rounds=64' "$log_file"
-    grep -Fq 'gflux local PF path passed: pages=64 resume_gate=0 fence=0' "$log_file"
+    if [[ ${GFLUX_EXPECT_R3_UP:-0} == 1 ]]; then
+        grep -Fq 'gflux notification test skipped: CONFIG_SMP=0' "$log_file"
+    else
+        grep -Fq 'gflux notification test passed: irqoff_pending=1 same_bit_coalesced=1 two_vectors=1 r0_uintr_entry=1 rounds=64' "$log_file"
+    fi
+    grep -Eq 'gflux local PF path passed: pages=64 resume_gate=[0-9]+ fence=0' "$log_file"
     if grep -Fq '[gflux-r0] mpk enabled' "$log_file"; then
         grep -Fq '[gflux-r0] Linux xstate isolation passed: pkru_disabled=1 xrstor_preserves_pkru=1' "$log_file"
     fi
     grep -Fq 'gflux direct fault test passed: file_wait=1 task_switch=1 regs_fs_simd=1 fence_preserves_pte=1 irqoff_fixup=1' "$log_file"
+    grep -Fq 'gflux lazy root return passed: borrowed_mm=1 kernel_root=1 nofault_fixup=1' "$log_file"
     # This stage still permits the known missing executable-rewriter frontier,
     # but no warning, kernel bug, protected-r0 failure or unrelated panic.
     if grep -E 'WARNING:|BUG:|fatal|panic:|panicked at|Kernel panic|rejected Linux exception context' "$log_file" |
@@ -130,11 +135,13 @@ if [[ ${GFLUX_EXPECT_R3_REGRESSION:-0} == 1 ]]; then
     echo 'Linux application fault/signal/JIT/fork regressions passed'
 fi
 if [[ ${GFLUX_EXPECT_R3_MPK:-0} == 1 ]]; then
-    grep -Fq 'gflux local return window injected: app_pkru_exception=1 nested_notify=1' "$log_file"
+    grep -Fq '[gflux-r0] local return assist: complete_context=1' "$log_file"
     grep -Fq 'gflux MPK image admission passed: gates=' "$log_file"
     if [[ ${GFLUX_EXPECT_R3_LIBC:-0} == 1 ]]; then
         grep -Fq '[gflux-libc] MPK domain passed: startup=1 threads=1 signal=1 fork_exec=1' "$log_file"
     else
+        grep -Fq '[gflux-r0] local return windows passed: phases=5 complete_context=1' "$log_file"
+        grep -Fq 'gflux runtime header isolation passed: fork_private=1 per_cpu_cacheline=1' "$log_file"
         grep -Fq '[gflux-init] MPK regressions passed: app_pkru=1 kernel_key=1 shared_ro=1 wrpkru=1 wrgsbase=1 residual_mov=1 residual_cmp=1 cross_page=1 gs_repair=1 xrstor=1 xol=1 file_refault=1' "$log_file"
     fi
 fi

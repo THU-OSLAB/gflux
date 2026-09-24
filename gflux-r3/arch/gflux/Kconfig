@@ -80,6 +80,15 @@ config GFLUX_SELFTEST
 	  exception contexts. This does not indicate successful application startup.
 
 
+config GFLUX_IPI_BENCH
+	bool "Measure cross-core R3 IPI handler and local return"
+	depends on GFLUX_SELFTEST && SMP
+	default n
+	help
+	  Run a one-outstanding cross-core call-function IPI benchmark at boot.
+	  Timestamp the callback and the interrupted receiver after it resumes.
+	  This does not use pthread_kill, signals or a test-only return gate.
+
 config GFLUX_FAULT_STATS
 	bool "Collect gFlux native fault diagnostics"
 	depends on PROC_FS
@@ -248,13 +257,12 @@ config SMP
 
 config GFLUX_MAX_CPUS
 	int "Maximum number of CPUs supported by gFlux"
-	range 1 64 if SMP
+	range 1 16 if SMP
 	range 1 1 if !SMP
 	default 1
 	help
-	  The shared MPK return area provides 64 independent slots for each
-	  return class. Keep this limit synchronized with
-	  GFLUX_MPK_RETURN_SLOT_CAPACITY.
+	  Match R0's GFLUX_MAX_VCPUS admission limit. The mm-private runtime
+	  header has one cacheline-isolated local-return target per CPU.
 
 if SMP
 config NR_CPUS

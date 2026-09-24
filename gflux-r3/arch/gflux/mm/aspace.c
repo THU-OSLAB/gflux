@@ -15,6 +15,16 @@
 #include <uapi/gflux/boot.h>
 
 static DEFINE_PER_CPU(u64, gflux_active_mm_handle);
+static DEFINE_PER_CPU(unsigned long, gflux_active_root);
+
+/* Linux can retain a borrowed active_mm after enter_lazy_tlb switched R0 to
+ * its kernel template. Return records must describe the actual hardware root,
+ * not that software lifetime reference. Zero is the pre-switch boot state.
+ */
+unsigned long gflux_aspace_root(void)
+{
+	return this_cpu_read(gflux_active_root) ?: __pa(init_mm.pgd);
+}
 
 void gflux_rewrite_unpin(struct gflux_rewrite_pages *hold)
 {
@@ -115,9 +125,12 @@ int gflux_aspace_switch(struct mm_struct *mm)
 	local_irq_save(flags);
 	if (this_cpu_read(gflux_active_mm_handle) == handle)
 		goto out;
+	gflux_return_invalidate();
 	result = gflux_r0_syscall3(GFLUX_R0_SYSCALL_MM_SWITCH, handle, 0, 0);
-	if (!result)
+	if (!result) {
 		this_cpu_write(gflux_active_mm_handle, handle);
+		this_cpu_write(gflux_active_root, __pa(mm ? mm->pgd : init_mm.pgd));
+	}
 out:
 	local_irq_restore(flags);
 	return result;

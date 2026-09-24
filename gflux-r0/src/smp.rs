@@ -210,6 +210,28 @@ pub struct InterruptFrame {
     ss: u64,
 }
 
+impl InterruptFrame {
+    pub(super) fn instruction_pointer(&self) -> u64 {
+        self.rip
+    }
+
+    pub(super) fn restore_context(&mut self, target: &gflux_r0::return_path::ReturnContext) {
+        // Both representations start with the same 15 GPRs.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                target.gprs.as_ptr(),
+                core::ptr::from_mut(self).cast::<u64>(),
+                15,
+            )
+        };
+        self.rip = target.ip;
+        self.rsp = target.sp;
+        self.rflags = target.flags | 0x202;
+        self.cs = crate::gdt::USER_CODE_SELECTOR;
+        self.ss = crate::gdt::USER_DATA_SELECTOR;
+    }
+}
+
 #[repr(C)]
 pub struct PageFaultFrame {
     // #PF inserts its error code between saved GPRs and the hardware frame.
@@ -1687,10 +1709,23 @@ pub fn synchronize_mappings(mask: u64) {
     }
 }
 
+/// Complete an explicit R3 context return while still on the R0 stack.
+pub fn resume_notifications(frame: &mut InterruptFrame, pkru: u32, enabled: bool) {
+    let local = local_state();
+    if enabled {
+        let _ = local.notify().enable();
+    } else {
+        local.notify().disable();
+    }
+    if !dispatch_pending(local, frame, pkru) {
+        assert!(crate::pkru::restore_domain(pkru));
+    }
+}
+
 /// Synchronous check after r3 enables notifications and observes pending work.
 /// It uses the CPU's registered state, never a caller-supplied state pointer,
 /// and does not acknowledge the LAPIC because this is a software interrupt.
-pub fn handle_notify_poll(frame: *mut InterruptFrame) {
+pub fn handle_notify_poll(frame: *mut InterruptFrame, assisted: bool) {
     let local = local_state();
     count_path(gflux_r0::abi::PathCounter::NotifyPolls);
     let frame = unsafe { &mut *frame };
@@ -1699,7 +1734,7 @@ pub fn handle_notify_poll(frame: *mut InterruptFrame) {
         return;
     };
     if frame.cs & 3 != 3
-        || (linux_mpk_filter() && interrupted_pkru != GFLUX_KERNEL_PKRU)
+        || (!assisted && linux_mpk_filter() && interrupted_pkru != GFLUX_KERNEL_PKRU)
         || registered_handlers().is_none()
     {
         frame.rax = GATE_PERMISSION_DENIED as u64;
@@ -1849,8 +1884,8 @@ fn dispatch_pending(
     false
 }
 
-/// Posts a pending bit; true means an IPI was sent. False for a valid target
-/// and vector means delivery was deferred to enable/handler-return processing.
+/// Every valid post sends an IPI. Software masking only defers R3 handling,
+/// never hardware notification; the receiver's local enable drains pending.
 fn send_soft_notification(lapic: &LocalApic, target: u8, vector: u8) -> bool {
     let target_index = usize::from(target);
     if target_index >= MAX_CPUS {
@@ -2086,8 +2121,8 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
 }
 
 /// Deterministically posts work while CPL3 is inside a notification handler.
-/// The three deferred posts generate no IPI, so only return-path delivery can
-/// make progress after the BSP releases the handler.
+/// Hardware IPIs arrive while the handler is held. They must retain pending
+/// without admitting a nested handler until the software return enables it.
 pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
     if online <= 1 {
         return;
@@ -2112,12 +2147,12 @@ pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
 
     // Reposting the active vector must survive; repeated pending posts must
     // coalesce. Also mix a distinct user vector with an r0-only TLB request.
-    assert!(!send_soft_notification(
+    assert!(send_soft_notification(
         &lapic,
         target,
         BENCHMARK_SOFT_VECTOR
     ));
-    assert!(!send_soft_notification(
+    assert!(send_soft_notification(
         &lapic,
         target,
         BENCHMARK_SOFT_VECTOR
@@ -2127,7 +2162,7 @@ pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
     request_tlb_flush(&lapic, target, generation);
     wait_for_atomic(&remote.tlb.ack, generation);
     assert_eq!(control.notify_entered.load(Ordering::Acquire), entered + 1);
-    assert!(!send_soft_notification(
+    assert!(send_soft_notification(
         &lapic,
         target,
         PENDING_TEST_SOFT_VECTOR
@@ -2141,7 +2176,7 @@ pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
     assert_eq!(remote.notify().pending(), 0);
     assert_eq!(remote.notify().state(), gflux_r0::abi::NOTIFY_ENABLED);
     crate::println!(
-        "[gflux-r0] pending notification passed: target={} handlers=3 notify_kicks=1 tlb_generation={}",
+        "[gflux-r0] pending notification passed: target={} handlers=3 reliable_ipi=1 tlb_generation={}",
         target,
         generation
     );
@@ -2166,14 +2201,14 @@ pub fn irq_enable_self_test(online: u8, bsp_id: u8) {
         wait_for_atomic(&remote.tlb.ack, generation);
         assert_eq!(remote.notify().state() & gflux_r0::abi::NOTIFY_ENABLED, 0);
         assert_eq!(remote.boot.ipi_count.load(Ordering::Acquire), completed);
-        assert!(!send_soft_notification(&lapic, id, BENCHMARK_SOFT_VECTOR));
+        assert!(send_soft_notification(&lapic, id, BENCHMARK_SOFT_VECTOR));
         control.irq_release.store(1, Ordering::Release);
         wait_for_atomic(&control.irq_result, 1);
         assert_eq!(control.irq_result.load(Ordering::Acquire), 1);
         assert_eq!(remote.boot.ipi_count.load(Ordering::Acquire), completed + 1);
     }
     crate::println!(
-        "[gflux-r0] software IRQ enable passed: aps={} kicks=0",
+        "[gflux-r0] software IRQ enable passed: aps={} masked_arrivals=1",
         online - 1
     );
 }

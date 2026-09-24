@@ -22,30 +22,22 @@ static inline long gflux_notify_send(unsigned long cpu, unsigned long vector)
 static inline _Bool
 gflux_notify_enable(struct gflux_notify_state *notify)
 {
-	__u64 old;
+	__u64 old = __atomic_load_n(&notify->state, __ATOMIC_RELAXED);
 
-	old = __atomic_fetch_or(&notify->state, GFLUX_NOTIFY_ENABLED,
-				__ATOMIC_SEQ_CST);
-	if (old & GFLUX_NOTIFY_IN_HANDLER)
-		return 0;
-
-	/*
-	 * This SC load is the consumer half of the lost-wakeup rendezvous. If
-	 * it misses a producer, the producer's SC state update observes ENABLED.
+	/* Only this CPU changes state. A producer always sends an ordered IPI:
+	 * an earlier masked arrival leaves pending for this check; a later
+	 * arrival observes enabled locally. No SC store/load rendezvous.
 	 */
-	if (__atomic_load_n(&notify->pending, __ATOMIC_SEQ_CST) != 0) {
-		__atomic_fetch_or(&notify->state, GFLUX_NOTIFY_KICK,
-				  __ATOMIC_SEQ_CST);
-		return 1;
-	}
-	return 0;
+	__atomic_store_n(&notify->state, old | GFLUX_NOTIFY_ENABLED, __ATOMIC_RELEASE);
+	return !(old & GFLUX_NOTIFY_IN_HANDLER) &&
+		__atomic_load_n(&notify->pending, __ATOMIC_ACQUIRE) != 0;
 }
 
 static inline void
 gflux_notify_disable(struct gflux_notify_state *notify)
 {
-	__atomic_fetch_and(&notify->state, ~GFLUX_NOTIFY_ENABLED,
-			   __ATOMIC_RELEASE);
+	__u64 state = __atomic_load_n(&notify->state, __ATOMIC_RELAXED);
+	__atomic_store_n(&notify->state, state & ~GFLUX_NOTIFY_ENABLED, __ATOMIC_RELEASE);
 }
 
 static inline __u64

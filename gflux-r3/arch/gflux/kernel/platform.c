@@ -8,6 +8,7 @@
 #include <asm/ptpool.h>
 #include <asm/aspace.h>
 #include <asm/context.h>
+#include <asm/local_return.h>
 #include <asm/rewrite.h>
 #include <asm/notify.h>
 #include <asm/r0_call.h>
@@ -82,6 +83,7 @@ void gflux_rebind_notify(void)
 		platform_panic();
 	}
 	gflux_register_exceptions();
+	gflux_register_return();
 }
 
 long gflux_timer_set(unsigned long delta)

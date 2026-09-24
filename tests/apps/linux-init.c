@@ -186,12 +186,13 @@ static word bad_signal_return(word unused)
 static word write_return_frame(word unused)
 {
 	(void)unused;
-	/* Each fork has its own slot zero. The last word is the SS in the
-	 * child's live Shared tail, not an absent-page rejection probe.
+	/* Each fork has its own slot zero. Verify the FLAGS word in the live
+	 * POP/JMP operands before testing hardware read-only protection; this
+	 * must not pass merely because the return page is absent.
 	 */
-	if (*(volatile word *)(0x600000000000UL + PAGE_SIZE - sizeof(word)) != 0x1b)
+	if ((*(volatile word *)(0x600000000000UL + 15 * sizeof(word)) & 0x202) != 0x202)
 		fail();
-	*(volatile word *)(0x600000000000UL + PAGE_SIZE - sizeof(word)) = 0;
+	*(volatile word *)(0x600000000000UL + 15 * sizeof(word)) = 0;
 	return 0;
 }
 

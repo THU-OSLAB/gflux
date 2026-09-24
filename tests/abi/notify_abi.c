@@ -26,13 +26,9 @@ struct stress_context {
 static _Bool
 post_notification(struct gflux_notify_state *notify, __u64 mask)
 {
-	__u64 old;
-
 	__atomic_fetch_or(&notify->pending, mask, __ATOMIC_RELEASE);
-	old = __atomic_fetch_or(&notify->state, GFLUX_NOTIFY_KICK,
-				__ATOMIC_SEQ_CST);
-	return (old & GFLUX_NOTIFY_ENABLED) != 0 &&
-	       (old & GFLUX_NOTIFY_IN_HANDLER) == 0;
+	/* The hardware sender always sends, irrespective of software masking. */
+	return 1;
 }
 
 static void *

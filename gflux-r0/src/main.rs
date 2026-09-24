@@ -41,6 +41,7 @@ mod pci;
 mod percpu;
 mod perf;
 mod pkru;
+mod return_path;
 mod sidecar;
 mod smp;
 mod syscall;
@@ -337,6 +338,8 @@ pub fn start_linux(entry: u64, worker_mask: u64) {
 
 #[unsafe(no_mangle)]
 extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
+    let assisted =
+        return_path::assist(unsafe { &mut *_frame.cast::<smp::InterruptFrame>().cast_mut() });
     match vector as u8 {
         sidecar::TIMER_VECTOR => sidecar::handle_timer_interrupt(),
         smp::TLB_SHOOTDOWN_VECTOR => smp::handle_tlb_interrupt(),
@@ -362,7 +365,7 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
             smp::handle_sidecar_request(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         NOTIFY_POLL_VECTOR => {
-            smp::handle_notify_poll(_frame.cast::<smp::InterruptFrame>().cast_mut())
+            smp::handle_notify_poll(_frame.cast::<smp::InterruptFrame>().cast_mut(), assisted)
         }
         SPURIOUS_VECTOR => {}
         vector if device_irq::handles(vector) => device_irq::interrupt(vector),

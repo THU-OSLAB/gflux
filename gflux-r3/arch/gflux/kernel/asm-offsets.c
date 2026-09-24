@@ -4,12 +4,15 @@
 #include <linux/sched.h>
 #include <asm/ptrace.h>
 #include <uapi/gflux/boot.h>
+#include <uapi/gflux/return.h>
 
 void asm_offsets(void);
 
 void asm_offsets(void)
 {
 	OFFSET(BOOT_cpu_id, gflux_boot_info, cpu_id);
+	OFFSET(RETURN_ip, gflux_return_context, ip);
+	DEFINE(RETURN_CPUS, NR_CPUS);
 	OFFSET(TASK_thread_sp, task_struct, thread.sp);
 	OFFSET(TASK_thread_regs, task_struct, thread.regs);
 
