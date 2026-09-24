@@ -28,9 +28,13 @@ global_asm!(
 mod console;
 mod cpu;
 mod device_irq;
+#[cfg(feature = "direct-ipi-bench")]
+mod direct_ipi_bench;
 mod exception;
 mod gdt;
 mod image;
+#[cfg(feature = "ipi-path-probe")]
+mod ipi_probe;
 mod irq;
 mod lapic;
 mod mm;
@@ -378,6 +382,10 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
         _ => halt(),
     }
     smp::validate_interrupt_return(_frame.cast::<smp::InterruptFrame>().cast_mut());
+    #[cfg(feature = "direct-ipi-bench")]
+    if vector as u8 == NOTIFY_VECTOR {
+        smp::mark_direct_ipi_r0_exit();
+    }
 }
 
 #[unsafe(no_mangle)]

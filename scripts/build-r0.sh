@@ -28,7 +28,11 @@ elif [[ "$profile" != debug ]]; then
 fi
 
 cd "$repo_root"
-cargo build -p gflux-r0 --target x86_64-unknown-none "${profile_flag[@]}"
+feature_flag=()
+if [[ -n ${GFLUX_R0_FEATURES:-} ]]; then
+    feature_flag=(--features "$GFLUX_R0_FEATURES")
+fi
+cargo build -p gflux-r0 --target x86_64-unknown-none "${profile_flag[@]}" "${feature_flag[@]}"
 kernel="$repo_root/target/x86_64-unknown-none/$profile/gflux-r0"
 
 if ! grub-file --is-x86-multiboot "$kernel"; then

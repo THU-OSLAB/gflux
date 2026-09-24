@@ -54,6 +54,8 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     crate::page_fault_self_test(online, bsp_id);
     crate::irq_enable_self_test(online, bsp_id);
     crate::notification_send_self_test(worker_mask);
+    #[cfg(feature = "direct-ipi-bench")]
+    crate::smp::direct_ipi_benchmark(worker_mask);
     crate::cooperative_tlb_self_test(online, bsp_id);
     crate::mpk_return_self_test(online, bsp_id);
     crate::ipi_self_test(online, bsp_id);

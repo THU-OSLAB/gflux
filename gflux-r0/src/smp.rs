@@ -235,8 +235,13 @@ impl UserRegistration {
         self.state.store(REGISTRATION_READY, Ordering::Release);
     }
 
+    #[inline(always)]
+    fn is_ready(&self) -> bool {
+        self.state.load(Ordering::Acquire) == REGISTRATION_READY
+    }
+
     fn load(&self) -> Option<(u64, u64, u64)> {
-        if self.state.load(Ordering::Acquire) != REGISTRATION_READY {
+        if !self.is_ready() {
             return None;
         }
         Some((
@@ -389,6 +394,8 @@ struct PerCpuState {
     ipi_probe_armed: AtomicU64,
     #[cfg(feature = "ipi-probe")]
     ipi_entry_tsc: AtomicU64,
+    #[cfg(feature = "ipi-path-probe")]
+    ipi_path_probe: crate::ipi_probe::IpiPathProbe,
     tlb_request_generation: AtomicU64,
     tlb_ack_generation: AtomicU64,
     tlb_probe_entered: AtomicU64,
@@ -429,6 +436,8 @@ impl PerCpuState {
             ipi_probe_armed: AtomicU64::new(0),
             #[cfg(feature = "ipi-probe")]
             ipi_entry_tsc: AtomicU64::new(0),
+            #[cfg(feature = "ipi-path-probe")]
+            ipi_path_probe: crate::ipi_probe::IpiPathProbe::new(),
             tlb_request_generation: AtomicU64::new(0),
             tlb_ack_generation: AtomicU64::new(0),
             tlb_probe_entered: AtomicU64::new(0),
@@ -1261,6 +1270,10 @@ fn user_text_address(address: u64) -> bool {
 }
 
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
+    #[cfg(feature = "direct-ipi-bench")]
+    let direct_entry_tsc = rdtsc_begin();
+    #[cfg(feature = "ipi-path-probe")]
+    let entry_tsc = rdtsc_begin();
     let lapic = LocalApic::current();
     let local = local_state();
     #[cfg(feature = "ipi-probe")]
@@ -1271,6 +1284,8 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     let frame = unsafe { &mut *frame };
     let interrupted_pkru =
         crate::pkru::enter_r0_domain().expect("invalid PKRU at notification entry");
+    #[cfg(feature = "direct-ipi-bench")]
+    crate::direct_ipi_bench::mark_r0_entry(local.id(), direct_entry_tsc);
     let entry = local.linux_entry.swap(0, Ordering::AcqRel);
     if entry != 0 {
         assert_eq!(frame.cs & 3, 3);
@@ -1299,13 +1314,32 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
         lapic.eoi();
         return;
     }
+    #[cfg(feature = "ipi-path-probe")]
+    let before_dispatch = rdtsc_begin();
     let entered_handler = dispatch_pending(local, frame, interrupted_pkru);
+    #[cfg(feature = "ipi-path-probe")]
+    let after_dispatch = rdtsc_begin();
     if !entered_handler {
         assert!(crate::pkru::restore_domain(interrupted_pkru));
     }
     // A return-gate continuation has no hardware interrupt to acknowledge.
     // Only the actual LAPIC entry issues EOI, once, after draining r0 work.
     lapic.eoi();
+    #[cfg(feature = "ipi-path-probe")]
+    local.ipi_path_probe.record(
+        local.id(),
+        entered_handler,
+        entry_tsc,
+        before_dispatch,
+        after_dispatch,
+        rdtsc_end(),
+    );
+}
+
+#[cfg(feature = "direct-ipi-bench")]
+pub fn mark_direct_ipi_r0_exit() {
+    let local = local_state();
+    crate::direct_ipi_bench::mark_r0_exit(local.id(), rdtsc_end());
 }
 
 pub fn start_linux(entry: u64, info: u64, worker_mask: u64) {
@@ -1364,10 +1398,12 @@ fn stop_linux_worker(local: &PerCpuState, code: u64) -> ! {
 }
 
 pub fn poll_linux_timers(now: u64) {
-    for id in 0..MAX_CPUS {
-        if online_mask() & (1_u64 << id) == 0 {
-            continue;
-        }
+    // Snapshot once per scan and visit only live vCPUs. A worker retiring
+    // after this snapshot clears linux_active before leaving the online mask.
+    let mut online = online_mask();
+    while online != 0 {
+        let id = online.trailing_zeros() as usize;
+        online &= online - 1;
         let remote = remote_state(id);
         if remote.linux_active.load(Ordering::Acquire) != 0 && remote.timer.poll(now) {
             let _ = send_soft_notification(
@@ -1556,17 +1592,21 @@ pub fn handle_notify_send(frame: *mut InterruptFrame) {
         GATE_INVALID_ARGUMENT
     } else {
         let target = local.notify_targets[frame.rdi as usize].load(Ordering::Acquire);
-        if target == UNASSIGNED_VCPU
-            || local.user_registration.load().is_none()
-            || remote_state(usize::from(target))
-                .user_registration
-                .load()
-                .is_none()
-        {
+        if usize::from(target) >= MAX_CPUS || !local.user_registration.is_ready() {
             GATE_PERMISSION_DENIED
         } else {
-            let _kicked = send_soft_notification(&LocalApic::current(), target, frame.rsi as u8);
-            GATE_SUCCESS
+            let remote = remote_state(usize::from(target));
+            if !remote.user_registration.is_ready() {
+                GATE_PERMISSION_DENIED
+            } else {
+                let _kicked = send_soft_notification_to(
+                    &LocalApic::current(),
+                    target,
+                    remote,
+                    frame.rsi as u8,
+                );
+                GATE_SUCCESS
+            }
         }
     };
     frame.rax = status as u64;
@@ -1608,6 +1648,8 @@ fn dispatch_pending(
     }
     while let Some(vector) = local.notify().try_claim() {
         if frame.cs & 3 == 3 && (linux || local.user_return.save(frame, interrupted_pkru)) {
+            #[cfg(feature = "ipi-path-probe")]
+            local.ipi_path_probe.mark_vector(vector);
             let Some((notify_handler, _, handler_stack)) = local.user_registration.load() else {
                 crate::println!("[gflux-r0] cpu{} has no notification handler", id);
                 crate::halt();
@@ -1668,10 +1710,23 @@ fn dispatch_pending(
 /// and vector means delivery was deferred to enable/handler-return processing.
 fn send_soft_notification(lapic: &LocalApic, target: u8, vector: u8) -> bool {
     let target_index = usize::from(target);
+    if target_index >= MAX_CPUS {
+        return false;
+    }
+    send_soft_notification_to(lapic, target, remote_state(target_index), vector)
+}
+
+#[inline(always)]
+fn send_soft_notification_to(
+    lapic: &LocalApic,
+    target: u8,
+    remote: &PerCpuState,
+    vector: u8,
+) -> bool {
     let Some(mask) = 1_u64.checked_shl(u32::from(vector)) else {
         return false;
     };
-    if target_index >= MAX_CPUS || !remote_state(target_index).notify().notify(mask) {
+    if !remote.notify().notify(mask) {
         return false;
     }
     lapic.send_ipi(target, NOTIFY_VECTOR);
@@ -2058,6 +2113,28 @@ pub fn notification_send_self_test(worker_mask: u64) {
         "[gflux-r0] notification send gate passed: workers={} timer_vector=1",
         count
     );
+}
+
+#[cfg(feature = "direct-ipi-bench")]
+pub fn direct_ipi_benchmark(worker_mask: u64) {
+    if worker_mask.count_ones() < 2 {
+        crate::direct_ipi_bench::skip();
+        return;
+    }
+    let sender = worker_mask.trailing_zeros() as usize;
+    let receiver = (worker_mask & !(1_u64 << sender)).trailing_zeros() as usize;
+    assert_ne!(sender, receiver, "direct IPI benchmark must cross vCPUs");
+    let sender_logical = USER_CONTROLS[sender].logical_id.load(Ordering::Acquire);
+    let receiver_logical = USER_CONTROLS[receiver].logical_id.load(Ordering::Acquire);
+    assert!(sender_logical < MAX_CPUS as u64 && receiver_logical < MAX_CPUS as u64);
+    assert_eq!(
+        remote_state(sender).notify_targets[receiver_logical as usize].load(Ordering::Acquire),
+        receiver as u8
+    );
+    USER_CONTROLS[sender]
+        .send_target
+        .store(receiver_logical, Ordering::Release);
+    crate::direct_ipi_bench::run(sender_logical, receiver_logical, receiver);
 }
 
 fn wait_for_count(index: usize, expected: u64) {

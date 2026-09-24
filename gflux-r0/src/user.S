@@ -16,6 +16,7 @@
 .set SIDECAR_REQUEST_VECTOR,    0xf7
 .set CONTROL_WORKER_READY,      1
 .set CONTROL_TLB_POLL_TEST,     2
+.set DIRECT_BENCH_VECTOR,       6
 .set BRINGUP_GFLUX_ID,          1
 .set CONTROL_START_OFFSET,      0
 .set CONTROL_CPU_ID_OFFSET,     8
@@ -93,6 +94,8 @@ gflux_user_idle:
     leaq CONTROL_SEND_PROBE_OFFSET(%rbx), %rsi
     leaq CONTROL_NOTIFY_ENTERED_OFFSET(%rbx), %rdx
     call gflux_notification_send_probe
+    leaq CONTROL_SEND_PROBE_OFFSET(%rbx), %rdi
+    call gflux_direct_ipi_probe
     movq $CONTROL_WORKER_READY, %rdi
     movq $BRINGUP_GFLUX_ID, %rsi
     int $SIDECAR_REQUEST_VECTOR
@@ -130,8 +133,10 @@ gflux_probe_notification_dispatch:
      * Count real CPL3 entries and let the BSP hold the first handler while it
      * posts more work. RDI remains the saved frame for the return trampoline.
      */
-    movq GFLUX_REG_RBX_OFFSET(%rdi), %rax
     movq GFLUX_REG_UIRRV_OFFSET(%rdi), %rcx
+    cmpq $DIRECT_BENCH_VECTOR, %rcx
+    je .Ldirect_ipi_entry
+    movq GFLUX_REG_RBX_OFFSET(%rdi), %rax
     movq %rcx, CONTROL_NOTIFY_LAST_VECTOR_OFFSET(%rax)
     lock incq CONTROL_NOTIFY_ENTERED_OFFSET(%rax)
 .Lwait_for_notification_release:
@@ -140,6 +145,12 @@ gflux_probe_notification_dispatch:
     pause
     jmp .Lwait_for_notification_release
 .Lnotification_released:
+    jmp gflux_probe_return_from_notification
+.Ldirect_ipi_entry:
+    /* The benchmark handler does not touch Linux or the regular probe count. */
+    pushq %rdi
+    call gflux_direct_ipi_entry
+    popq %rdi
     jmp gflux_probe_return_from_notification
 .size gflux_probe_notification_dispatch, . - gflux_probe_notification_dispatch
 

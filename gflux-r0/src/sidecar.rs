@@ -135,7 +135,7 @@ pub fn verify_worker_mailbox(worker_mask: u64) -> u64 {
 pub fn run() -> ! {
     let poll_ticks = LINUX_TIMER_POLL_TICKS.load(Ordering::Acquire);
     if poll_ticks != 0 {
-        // A dedicated sidecar polls timer deadlines every 2 us. Console I/O
+        // A dedicated sidecar polls timer deadlines at TIMER_POLL_HZ. Console I/O
         // retains its independent 1 ms cadence, rather than accelerating
         // when timer polling is tuned.
         let console_ticks = LINUX_CONSOLE_POLL_TICKS.load(Ordering::Acquire);
