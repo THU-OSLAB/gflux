@@ -19,52 +19,12 @@ pub const MPK_APP_READY_VECTOR: u8 = 0xf6;
 pub const SIDECAR_REQUEST_VECTOR: u8 = 0xf7;
 pub const NOTIFY_POLL_VECTOR: u8 = 0xf8;
 pub const R0_SYSCALL_TAG: u64 = 1 << 63;
-pub const R0_SYSCALL_NOTIFY_SEND: u64 = 0x100;
-pub const R0_SYSCALL_PRINT: u64 = 1;
-pub const R0_SYSCALL_ABORT: u64 = 2;
-pub const R0_SYSCALL_UNSUPPORTED_HOST: u64 = 3;
-pub const R0_SYSCALL_TIMER: u64 = 4;
-pub const R0_SYSCALL_MM_CREATE: u64 = 7;
-pub const R0_SYSCALL_MM_DESTROY: u64 = 8;
-pub const R0_SYSCALL_MM_SWITCH: u64 = 9;
-pub const R0_SYSCALL_MM_INVALIDATE: u64 = 11;
-pub const R0_SYSCALL_EXCEPTION_REGISTER: u64 = 13;
-pub const R0_SYSCALL_SET_GSBASE: u64 = 15;
-pub const R0_SYSCALL_MM_ROOT: u64 = 18;
-pub const R0_SYSCALL_PATH_COUNTERS: u64 = 19;
-pub const R0_SYSCALL_CONSOLE_READ: u64 = 20;
-pub const R0_SYSCALL_CONSOLE_WRITE: u64 = 21;
-pub const R0_SYSCALL_CONSOLE_NOTIFY: u64 = 22;
-pub const R0_SYSCALL_PCI_READ: u64 = 23;
-pub const R0_SYSCALL_PCI_WRITE: u64 = 24;
-pub const R0_SYSCALL_MMIO_CHECK: u64 = 25;
-pub const R0_SYSCALL_MSIX_CHECK: u64 = 26;
-pub const R0_SYSCALL_MSIX_READ: u64 = 27;
-pub const R0_SYSCALL_MSIX_WRITE: u64 = 28;
-pub const R0_SYSCALL_IRQ_BIND: u64 = 29;
-pub const R0_SYSCALL_IRQ_UNBIND: u64 = 30;
-pub const R0_SYSCALL_IRQ_MESSAGE: u64 = 31;
+include!(concat!(env!("OUT_DIR"), "/syscalls.rs"));
 pub const DEVICE_SOFT_VECTOR: u8 = 8;
 pub const DEVICE_IRQ_COUNT: usize = 32;
 pub const CONSOLE_SOFT_VECTOR: u8 = 7;
-// Per-worker native Linux path counters, sampled only by that worker's Flux.
-pub const PATH_SYSCALLS: usize = 0;
-pub const PATH_CONTEXT_RESUME: usize = 1;
-pub const PATH_EXCEPTIONS: usize = 2;
-pub const PATH_NOTIFICATIONS: usize = 3;
-pub const PATH_MM_FENCES: usize = 4;
-pub const PATH_MM_SWITCHES: usize = 5;
-pub const PATH_TLB_IPIS: usize = 6;
-pub const PATH_NOTIFY_IPIS: usize = 7;
-pub const PATH_NOTIFY_POLLS: usize = 8;
-pub const PATH_PAGE_FAULTS: usize = 9;
-pub const PATH_TIMER_SYSCALLS: usize = 10;
-pub const PATH_PCID_HITS: usize = 11;
-pub const PATH_CR3_FLUSHES: usize = 12;
-pub const PATH_TLB_ALL_FLUSHES: usize = 13;
-pub const PATH_NOTIFY_SENDS: usize = 14;
-pub const PATH_NOTIFY_RETURNS: usize = 15;
-pub const PATH_COUNTER_COUNT: usize = 16;
+// Per-worker counters; the public C enum is the single source of wire indices.
+include!(concat!(env!("OUT_DIR"), "/path_counters.rs"));
 pub const GATE_SUCCESS: i64 = 0;
 pub const GATE_PERMISSION_DENIED: i64 = -1;
 pub const GATE_INVALID_ARGUMENT: i64 = -22;
@@ -168,3 +128,60 @@ const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, uirrv) == UINTR
 const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, rip) == UINTR_RIP_OFFSET);
 const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, rflags) == UINTR_RFLAGS_OFFSET);
 const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, rsp) == UINTR_RSP_OFFSET);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn path_counter_wire_indices_are_stable() {
+        use PathCounter::*;
+        let expected = [
+            Syscalls,
+            ContextResume,
+            Exceptions,
+            Notifications,
+            MmFences,
+            MmSwitches,
+            TlbIpis,
+            NotifyIpis,
+            NotifyPolls,
+            PageFaults,
+            TimerSyscalls,
+            PcidHits,
+            Cr3Flushes,
+            TlbAllFlushes,
+            NotifySends,
+            NotifyReturns,
+        ];
+        assert_eq!(PathCounter::COUNT, 16);
+        assert_eq!(PathCounter::ALL, expected);
+        for (index, counter) in expected.into_iter().enumerate() {
+            assert_eq!(counter as usize, index);
+        }
+    }
+
+    #[test]
+    fn operation_registry_roundtrips_and_rejects_holes() {
+        for &operation in ALL_SYSCALLS {
+            assert_eq!(Syscall::try_from(operation as u64), Ok(operation));
+        }
+        for raw in [
+            0,
+            5,
+            6,
+            10,
+            12,
+            14,
+            16,
+            17,
+            32,
+            255,
+            257,
+            R0_SYSCALL_TAG,
+            u64::MAX,
+        ] {
+            assert_eq!(Syscall::try_from(raw), Err(()));
+        }
+        assert_eq!(SYSCALL_MAX_OPCODE, Syscall::NotifySend as u64);
+    }
+}

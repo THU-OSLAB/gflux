@@ -1,6 +1,7 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 #ifndef _UAPI_GFLUX_ABI_H
 #define _UAPI_GFLUX_ABI_H
+#include "syscall.h"
 
 #ifndef __ASSEMBLY__
 #include <linux/types.h>
@@ -23,7 +24,6 @@
 #define GFLUX_SIDECAR_REQUEST_VECTOR 0xf7U
 #define GFLUX_NOTIFY_POLL_VECTOR 0xf8U
 #define GFLUX_R0_SYSCALL_TAG (1ULL << 63)
-#define GFLUX_R0_SYSCALL_NOTIFY_SEND 0x100UL
 #define GFLUX_GATE_SUCCESS 0L
 #define GFLUX_GATE_PERMISSION_DENIED (-1L)
 #define GFLUX_GATE_INVALID_ARGUMENT (-22L)

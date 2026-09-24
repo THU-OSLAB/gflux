@@ -12,7 +12,7 @@
 #include <asm/notify.h>
 #include <asm/r0_call.h>
 #include <asm/x86/irqflags.h>
-#include <uapi/asm/gflux_ops.h>
+#include <uapi/gflux/ops.h>
 
 #define GFLUX_LANDING_STACK_BYTES (16 * 1024)
 

@@ -27,7 +27,7 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
-#include "../include/uapi/asm/mpk.h"
+#include "../include/uapi/gflux/mpk.h"
 #include "guest_caps.h"
 
 #define CONTROL "/gflux-control"

@@ -58,7 +58,7 @@ extern long gflux_syscall_fast(long nr, long arg1, long arg2, long arg3,
 			      long arg4, long arg5, long arg6);
 
 struct pt_regs;
-#include <asm/gflux_exception.h>
+#include "exception.h"
 extern void gflux_handle_exception(struct pt_regs *regs,
 				    const struct gflux_exception *exception);
 

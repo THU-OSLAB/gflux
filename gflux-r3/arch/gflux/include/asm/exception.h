@@ -2,7 +2,7 @@
 #ifndef _ASM_GFLUX_EXCEPTION_H
 #define _ASM_GFLUX_EXCEPTION_H
 
-#include <uapi/asm/gflux_exception.h>
+#include <uapi/gflux/exception.h>
 
 struct pt_regs;
 

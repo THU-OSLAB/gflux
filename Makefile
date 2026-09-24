@@ -3,6 +3,7 @@
 R3_ABI_TEST := target/gflux-r3-notify-abi-test
 R0_NOTIFY_PROBE_OBJECT := target/gflux-r0-notification-probe.o
 R3_EXCEPTION_TEST := target/gflux-r3-exception-test
+R3_UAPI_TEST := target/gflux-r3-uapi-test
 
 all: build
 
@@ -39,13 +40,18 @@ check:
 	cargo test -p gflux-r0 --lib --target x86_64-unknown-linux-gnu
 	$(MAKE) check-r3-abi
 
-check-r3-abi: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST)
+check-r3-abi: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3_UAPI_TEST)
 	./$(R3_ABI_TEST)
 	./$(R3_EXCEPTION_TEST)
+	./$(R3_UAPI_TEST)
 	test -s $(R0_NOTIFY_PROBE_OBJECT)
 
+$(R3_UAPI_TEST): tests/abi/uapi.c $(wildcard gflux-r3/arch/gflux/include/uapi/gflux/*.h)
+	mkdir -p target
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Igflux-r3/arch/gflux/include $< -o $@
+
 $(R3_EXCEPTION_TEST): tests/abi/exception_policy.c gflux-r3/arch/gflux/include/asm/exception.h \
-		gflux-r3/arch/gflux/include/uapi/asm/gflux_exception.h
+		gflux-r3/arch/gflux/include/uapi/gflux/exception.h
 	mkdir -p target
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Igflux-r3/arch/gflux/include $< -o $@
 
@@ -53,9 +59,11 @@ $(R3_ABI_TEST): tests/abi/notify_abi.c \
 		tests/abi/notify_frame.h \
 		gflux-r3/arch/gflux/include/asm/notify.h \
 		gflux-r3/arch/gflux/include/asm/r0_call.h \
-		gflux-r3/arch/gflux/include/uapi/asm/gflux_boot.h \
-		gflux-r3/arch/gflux/include/uapi/asm/gflux_context.h \
-		gflux-r3/arch/gflux/include/uapi/gflux_abi.h
+		gflux-r3/arch/gflux/include/uapi/gflux/boot.h \
+		gflux-r3/arch/gflux/include/uapi/gflux/context.h \
+		gflux-r3/arch/gflux/include/uapi/gflux/syscall.h \
+		gflux-r3/arch/gflux/include/uapi/gflux/syscall_defs.h \
+		gflux-r3/arch/gflux/include/uapi/gflux/abi.h
 	mkdir -p target
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -pthread \
 		-Igflux-r3/arch/gflux/include $< -o $@

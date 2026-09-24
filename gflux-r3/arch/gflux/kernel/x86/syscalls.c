@@ -31,9 +31,9 @@
 #include <asm/x86/syscall.h>
 #include <asm/x86/processor.h>
 #include <asm/x86/processor-flags.h>
-#include <uapi/asm/gflux_ops.h>
-#include <uapi/asm/mpk.h>
-#include <uapi/asm/rewrite.h>
+#include <uapi/gflux/ops.h>
+#include <uapi/gflux/mpk.h>
+#include <uapi/gflux/rewrite.h>
 
 typedef long (*syscall_ptr_t)(long a1, ...);
 

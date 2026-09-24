@@ -1,6 +1,7 @@
+use crate::irq::IrqSave;
 use core::arch::asm;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, Ordering};
+use gflux_r0::sync::{CacheAligned, SpinLock};
 
 const COM1: u16 = 0x3f8;
 const DATA: u16 = 0;
@@ -16,8 +17,8 @@ const MODEM_DTR_RTS_AUX2: u8 = 0x0b;
 const TRANSMIT_EMPTY: u8 = 1 << 5;
 const DATA_READY: u8 = 1;
 const BAUD_DIVISOR_115200: u8 = 1;
-static LOCKED: AtomicBool = AtomicBool::new(false);
-static RX_LOCKED: AtomicBool = AtomicBool::new(false);
+static TX: CacheAligned<SpinLock<Serial>> = CacheAligned::new(SpinLock::new(Serial));
+static RX: CacheAligned<SpinLock<()>> = CacheAligned::new(SpinLock::new(()));
 
 #[inline]
 unsafe fn outb(port: u16, value: u8) {
@@ -67,14 +68,8 @@ impl Write for Serial {
 }
 
 pub fn write(args: fmt::Arguments<'_>) {
-    while LOCKED
-        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        core::hint::spin_loop();
-    }
-    let _ = Serial.write_fmt(args);
-    LOCKED.store(false, Ordering::Release);
+    let _irq = IrqSave::new();
+    let _ = TX.lock().write_fmt(args);
 }
 
 pub fn write_bytes(bytes: &[u8]) {
@@ -87,19 +82,14 @@ pub fn write_raw(bytes: &[u8]) {
 }
 
 fn transmit(bytes: &[u8], translate_newline: bool) {
-    while LOCKED
-        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        core::hint::spin_loop();
-    }
+    let _irq = IrqSave::new();
+    let mut serial = TX.lock();
     for &byte in bytes {
         if translate_newline && byte == b'\n' {
-            Serial.write_byte(b'\r');
+            serial.write_byte(b'\r');
         }
-        Serial.write_byte(byte);
+        serial.write_byte(byte);
     }
-    LOCKED.store(false, Ordering::Release);
 }
 
 pub fn input_ready() -> bool {
@@ -107,18 +97,15 @@ pub fn input_ready() -> bool {
 }
 
 pub fn read_bytes(output: &mut [u8]) -> usize {
-    if RX_LOCKED
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
+    let _irq = IrqSave::new();
+    let Some(_guard) = RX.try_lock() else {
         return 0;
-    }
+    };
     let mut count = 0;
     while count < output.len() && input_ready() {
         output[count] = unsafe { inb(COM1 + DATA) };
         count += 1;
     }
-    RX_LOCKED.store(false, Ordering::Release);
     count
 }
 

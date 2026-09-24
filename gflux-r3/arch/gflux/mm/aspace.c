@@ -12,7 +12,7 @@
 #include <linux/slab.h>
 #include <linux/swap.h>
 #include <linux/pagewalk.h>
-#include <uapi/asm/gflux_boot.h>
+#include <uapi/gflux/boot.h>
 
 static DEFINE_PER_CPU(u64, gflux_active_mm_handle);
 

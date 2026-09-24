@@ -22,7 +22,7 @@
 #include <asm/syscalls.h>
 #include <asm/smp.h>
 #include <asm/kasan.h>
-#include <asm/gflux_ops.h>
+#include <uapi/gflux/ops.h>
 #include <asm/signal.h>
 #include <asm/vdso.h>
 

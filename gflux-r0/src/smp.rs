@@ -1,8 +1,6 @@
 use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, write_volatile};
-use core::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering, compiler_fence,
-};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, Ordering, compiler_fence};
 
 use gflux_r0::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS};
 use gflux_r0::abi::{NOTIFY_VECTOR, SyntheticUintrFrame};
@@ -13,7 +11,7 @@ use gflux_r0::mailbox::CONTROL_WORKER_READY;
 use gflux_r0::mpk::{GFLUX_APP_PKRU, GFLUX_DATA_PKEY, GFLUX_KERNEL_PKRU, pte_with_key};
 use gflux_r0::notify::SoftUintr;
 use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
-use gflux_r0::sync::{CacheAligned, SpinLock};
+use gflux_r0::sync::{CacheAligned, OnceValue, SpinLock};
 use gflux_r0::timer::DeadlineTimer;
 
 use crate::MAX_CPUS;
@@ -59,11 +57,6 @@ const CPUID_LEVEL_TYPE_MASK: u32 = 0xff;
 const CPUID_CORE_LEVEL_TYPE: u32 = 2;
 const CPUID_MAX_LOGICAL_SHIFT: u32 = 16;
 const CPUID_MAX_LOGICAL_MASK: u32 = 0xff;
-const RETURN_SLOT_FREE: u64 = 0;
-const RETURN_SLOT_WRITING: u64 = 1;
-const RETURN_SLOT_READY: u64 = 2;
-const REGISTRATION_EMPTY: u64 = 0;
-const REGISTRATION_READY: u64 = 1;
 const USER_STACK_ALIGNMENT: u64 = 16;
 
 #[repr(C, align(4096))]
@@ -151,31 +144,35 @@ static USER_NOTIFICATIONS: [SoftUintr; MAX_CPUS] = [const { SoftUintr::new() }; 
 static ONLINE_MASK: AtomicU64 = AtomicU64::new(0);
 // One admitted R3 Linux instance owns the worker lease. Keep its MPK policy
 // in R0, not in writable R3 TLS. The unconfigured state filters by default.
-const LINUX_MPK_UNCONFIGURED: u8 = 0;
-const LINUX_MPK_OFF: u8 = 1;
-const LINUX_MPK_ON: u8 = 2;
-static LINUX_MPK_MODE: AtomicU8 = AtomicU8::new(LINUX_MPK_UNCONFIGURED);
+#[repr(u8)]
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum MpkMode {
+    Unconfigured,
+    Off,
+    On,
+}
+static LINUX_MPK_MODE: AtomicU8 = AtomicU8::new(MpkMode::Unconfigured as u8);
 
 pub(super) fn linux_mpk_filter() -> bool {
-    LINUX_MPK_MODE.load(Ordering::Acquire) != LINUX_MPK_OFF
+    LINUX_MPK_MODE.load(Ordering::Acquire) != MpkMode::Off as u8
 }
 
 pub(super) fn configure_linux_mpk(enabled: u64) -> i64 {
     let requested = match enabled {
-        0 => LINUX_MPK_OFF,
-        1 if crate::pkru::supported() => LINUX_MPK_ON,
+        0 => MpkMode::Off,
+        1 if crate::pkru::supported() => MpkMode::On,
         _ => return GATE_INVALID_ARGUMENT,
     };
     match LINUX_MPK_MODE.compare_exchange(
-        LINUX_MPK_UNCONFIGURED,
-        requested,
+        MpkMode::Unconfigured as u8,
+        requested as u8,
         Ordering::AcqRel,
         Ordering::Acquire,
     ) {
         Ok(_) => {
             crate::println!(
                 "[gflux-r0] Linux instance MPK filter: {}",
-                if requested == LINUX_MPK_ON {
+                if requested == MpkMode::On {
                     "on"
                 } else {
                     "off"
@@ -183,7 +180,7 @@ pub(super) fn configure_linux_mpk(enabled: u64) -> i64 {
             );
             GATE_SUCCESS
         }
-        Err(existing) if existing == requested => GATE_SUCCESS,
+        Err(existing) if existing == requested as u8 => GATE_SUCCESS,
         Err(_) => GATE_PERMISSION_DENIED,
     }
 }
@@ -239,295 +236,305 @@ pub struct PageFaultFrame {
     ss: u64,
 }
 
-struct UserReturn {
-    active: AtomicU64,
-    rip: AtomicU64,
-    cs: AtomicU64,
-    rflags: AtomicU64,
-    rsp: AtomicU64,
-    ss: AtomicU64,
-    pkru: AtomicU32,
+#[derive(Clone, Copy)]
+struct SavedReturn {
+    rip: u64,
+    cs: u64,
+    rflags: u64,
+    rsp: u64,
+    ss: u64,
+    pkru: u32,
 }
 
-struct UserRegistration {
-    state: AtomicU64,
-    notify_handler: AtomicU64,
-    fault_handler: AtomicU64,
-    handler_stack: AtomicU64,
+/// IRQ-scoped owner-only state: publishing a partly written frame is impossible.
+enum UserReturn {
+    Empty,
+    Saved(SavedReturn),
 }
 
-impl UserRegistration {
-    const fn new() -> Self {
-        Self {
-            state: AtomicU64::new(REGISTRATION_EMPTY),
-            notify_handler: AtomicU64::new(0),
-            fault_handler: AtomicU64::new(0),
-            handler_stack: AtomicU64::new(0),
-        }
-    }
-
-    fn publish(&self, notify_handler: u64, fault_handler: u64, handler_stack: u64) {
-        self.notify_handler.store(notify_handler, Ordering::Relaxed);
-        self.fault_handler.store(fault_handler, Ordering::Relaxed);
-        self.handler_stack.store(handler_stack, Ordering::Relaxed);
-        self.state.store(REGISTRATION_READY, Ordering::Release);
-    }
-
-    #[inline(always)]
-    fn is_ready(&self) -> bool {
-        self.state.load(Ordering::Acquire) == REGISTRATION_READY
-    }
-
-    fn load(&self) -> Option<(u64, u64, u64)> {
-        if !self.is_ready() {
-            return None;
-        }
-        Some((
-            self.notify_handler.load(Ordering::Relaxed),
-            self.fault_handler.load(Ordering::Relaxed),
-            self.handler_stack.load(Ordering::Relaxed),
-        ))
-    }
+#[derive(Clone, Copy)]
+struct RegisteredHandlers {
+    notify_handler: u64,
+    fault_handler: u64,
+    handler_stack: u64,
 }
 
 struct FaultReturn {
     frame: UserReturn,
-    address: AtomicU64,
-    error: AtomicU64,
+    address: u64,
+    error: u64,
 }
 
 impl FaultReturn {
     const fn new() -> Self {
         Self {
-            frame: UserReturn::new(),
-            address: AtomicU64::new(0),
-            error: AtomicU64::new(0),
+            frame: UserReturn::Empty,
+            address: 0,
+            error: 0,
         }
     }
-
-    fn save(&self, address: u64, source: &PageFaultFrame, pkru: u32) -> bool {
-        let frame = InterruptFrame {
-            r15: source.r15,
-            r14: source.r14,
-            r13: source.r13,
-            r12: source.r12,
-            r11: source.r11,
-            r10: source.r10,
-            r9: source.r9,
-            r8: source.r8,
-            rdi: source.rdi,
-            rsi: source.rsi,
-            rbp: source.rbp,
-            rbx: source.rbx,
-            rdx: source.rdx,
-            rcx: source.rcx,
-            rax: source.rax,
+    fn save(&mut self, address: u64, source: &PageFaultFrame, pkru: u32) -> bool {
+        if !matches!(self.frame, UserReturn::Empty) {
+            return false;
+        }
+        self.frame = UserReturn::Saved(SavedReturn {
             rip: source.rip,
             cs: source.cs,
             rflags: source.rflags,
             rsp: source.rsp,
             ss: source.ss,
-        };
-        if !self.frame.begin_save(&frame, pkru) {
-            return false;
-        }
-        self.address.store(address, Ordering::Relaxed);
-        self.error.store(source.error, Ordering::Relaxed);
-        self.frame.finish_save();
+            pkru,
+        });
+        self.address = address;
+        self.error = source.error;
         true
     }
-
-    fn restore(&self, target: &mut InterruptFrame) -> Option<(u64, u64, u32)> {
+    fn restore(&mut self, target: &mut InterruptFrame) -> Option<(u64, u64, u32)> {
         let pkru = self.frame.restore(target)?;
-        let address = self.address.load(Ordering::Relaxed);
-        let error = self.error.load(Ordering::Relaxed);
-        Some((address, error, pkru))
+        Some((self.address, self.error, pkru))
     }
 }
 
 impl UserReturn {
-    const fn new() -> Self {
-        Self {
-            active: AtomicU64::new(RETURN_SLOT_FREE),
-            rip: AtomicU64::new(0),
-            cs: AtomicU64::new(0),
-            rflags: AtomicU64::new(0),
-            rsp: AtomicU64::new(0),
-            ss: AtomicU64::new(0),
-            pkru: AtomicU32::new(0),
-        }
-    }
-
-    fn save(&self, frame: &InterruptFrame, pkru: u32) -> bool {
-        if !self.begin_save(frame, pkru) {
+    fn save(&mut self, frame: &InterruptFrame, pkru: u32) -> bool {
+        if !matches!(self, Self::Empty) {
             return false;
         }
-        self.finish_save();
+        *self = Self::Saved(SavedReturn {
+            rip: frame.rip,
+            cs: frame.cs,
+            rflags: frame.rflags,
+            rsp: frame.rsp,
+            ss: frame.ss,
+            pkru,
+        });
         true
     }
-
-    fn begin_save(&self, frame: &InterruptFrame, pkru: u32) -> bool {
-        if self
-            .active
-            .compare_exchange(
-                RETURN_SLOT_FREE,
-                RETURN_SLOT_WRITING,
-                Ordering::Acquire,
-                Ordering::Relaxed,
-            )
-            .is_err()
-        {
-            return false;
-        }
-        self.rip.store(frame.rip, Ordering::Relaxed);
-        self.cs.store(frame.cs, Ordering::Relaxed);
-        self.rflags.store(frame.rflags, Ordering::Relaxed);
-        self.rsp.store(frame.rsp, Ordering::Relaxed);
-        self.ss.store(frame.ss, Ordering::Relaxed);
-        self.pkru.store(pkru, Ordering::Relaxed);
-        true
-    }
-
-    fn finish_save(&self) {
-        // Publish all frame and caller-specific metadata with one Release.
-        self.active.store(RETURN_SLOT_READY, Ordering::Release);
-    }
-
-    fn restore(&self, frame: &mut InterruptFrame) -> Option<u32> {
-        if self.active.load(Ordering::Acquire) != RETURN_SLOT_READY {
+    fn restore(&mut self, frame: &mut InterruptFrame) -> Option<u32> {
+        let Self::Saved(saved) = core::mem::replace(self, Self::Empty) else {
             return None;
-        }
-        frame.rip = self.rip.load(Ordering::Relaxed);
-        frame.cs = self.cs.load(Ordering::Relaxed);
-        frame.rflags = self.rflags.load(Ordering::Relaxed);
-        frame.rsp = self.rsp.load(Ordering::Relaxed);
-        frame.ss = self.ss.load(Ordering::Relaxed);
-        let pkru = self.pkru.load(Ordering::Relaxed);
-        self.active.store(RETURN_SLOT_FREE, Ordering::Release);
-        Some(pkru)
+        };
+        frame.rip = saved.rip;
+        frame.cs = saved.cs;
+        frame.rflags = saved.rflags;
+        frame.rsp = saved.rsp;
+        frame.ss = saved.ss;
+        Some(saved.pkru)
     }
 }
 
 /// State owned by exactly one CPU.  The single object below is only the
 /// initialized linker template; execution uses its GS-selected copies.
-#[repr(C, align(64))]
-struct PerCpuState {
-    cpu_id: AtomicU64,
-    lease_owner: AtomicU64,
-    linux_entry: AtomicU64,
-    linux_info: AtomicU64,
-    linux_active: AtomicU64,
-    // Registered by trusted R3, never inferred from interrupted user GS.
-    linux_gs_base: AtomicU64,
-    timer: DeadlineTimer,
-    linux_timer_logged: AtomicBool,
-    linux_exception_logged: AtomicBool,
-    linux_paths: [AtomicU64; gflux_r0::abi::PATH_COUNTER_COUNT],
-    exceptions: crate::exception::Registration,
-    // Immutable after initial lease binding. Index is the destination's
-    // instance-local logical CPU; entries are r0-owned pinned vCPU identities.
-    notify_targets: [AtomicU8; MAX_CPUS],
-    ipi_count: AtomicU64,
+/// Registration, GS repair and once-only diagnostics have no remote readers.
+struct LocalState {
+    gs_base: u64,
+    timer_logged: bool,
+    exception_logged: bool,
+    exceptions: Option<context::ExceptionRegistration>,
+    handlers: Option<RegisteredHandlers>,
+    paths: [u64; gflux_r0::abi::PathCounter::COUNT],
+    user_return: UserReturn,
+    fault_return: FaultReturn,
+    fault_start: u64,
+    fault_stats: BootFaultStats,
     #[cfg(feature = "ipi-path-probe")]
     ipi_path_probe: crate::perf::ipi_path::IpiPathProbe,
     #[cfg(feature = "exception-probe")]
     exception_probe: crate::perf::exception_probe::ExceptionProbe,
-    tlb_request_generation: AtomicU64,
-    tlb_ack_generation: AtomicU64,
-    tlb_probe_entered: AtomicU64,
-    tlb_probe_release: AtomicU64,
-    mpk_app_ready: AtomicU64,
-    notify: AtomicPtr<SoftUintr>,
-    user_return: UserReturn,
-    user_registration: UserRegistration,
-    fault_return: FaultReturn,
-    fault_count: AtomicU64,
-    fault_successes: AtomicU64,
-    fault_start: AtomicU64,
-    fault_latency_min: AtomicU64,
-    fault_latency_max: AtomicU64,
-    fault_latency_total: AtomicU64,
 }
 
-const _: () = assert!(align_of::<PerCpuState>() == 64);
-const _: () = assert!(size_of::<PerCpuState>().is_multiple_of(64));
+crate::percpu::def_percpu! {
+    static LOCAL_STATE: LocalState = LocalState {
+        gs_base: 0,
+        timer_logged: false,
+        exception_logged: false,
+        exceptions: None,
+        handlers: None,
+        paths: [0; gflux_r0::abi::PathCounter::COUNT],
+        user_return: UserReturn::Empty,
+        fault_return: FaultReturn::new(),
+        fault_start: 0,
+        fault_stats: BootFaultStats::new(),
+        #[cfg(feature = "ipi-path-probe")]
+        ipi_path_probe: crate::perf::ipi_path::IpiPathProbe::new(),
+        #[cfg(feature = "exception-probe")]
+        exception_probe: crate::perf::exception_probe::ExceptionProbe::new(),
+    };
+}
+
+/// BSP publishes binding/startup metadata; workers consume it after the
+/// existing Release/Acquire handoff. No hot-path writer mutates this group.
+struct WorkerBinding {
+    cpu_id: AtomicU64,
+    lease_owner: AtomicU64,
+    linux_entry: AtomicU64,
+    linux_info: AtomicU64,
+    notify_targets: [AtomicU8; MAX_CPUS],
+}
+
+/// Target CPU publishes the notification pointer and readiness; senders read it.
+struct NotificationRoute {
+    notify: AtomicPtr<SoftUintr>,
+    ready: AtomicBool,
+}
+
+/// Sidecar and worker synchronize deadline arm/expire/claim on one cache line.
+struct WorkerTimer {
+    active: AtomicU64,
+    deadline: DeadlineTimer,
+}
+
+/// Coordinator-written request and worker-written acknowledgement are distinct
+/// cache lines. Neither shares a line with notification or timer state.
+struct TlbMailbox {
+    request: CacheAligned<AtomicU64>,
+    ack: CacheAligned<AtomicU64>,
+}
+
+/// Boot-only observations, separate from live Linux state and hot protocols.
+#[derive(Clone, Copy, Debug)]
+struct BootFaultStats {
+    faults: u64,
+    completed: u64,
+    minimum: u64,
+    maximum: u64,
+    total: u64,
+}
+
+impl BootFaultStats {
+    const fn new() -> Self {
+        Self {
+            faults: 0,
+            completed: 0,
+            minimum: u64::MAX,
+            maximum: 0,
+            total: 0,
+        }
+    }
+}
+
+struct BootProbeState {
+    ipi_entries: CacheAligned<AtomicU64>,
+    ipi_count: CacheAligned<AtomicU64>,
+    tlb_probe_entered: AtomicBool,
+    tlb_probe_release: AtomicBool,
+    mpk_app_ready: AtomicBool,
+    // The worker publishes once after the entire fault run is complete.
+    fault_report: CacheAligned<OnceValue<BootFaultStats>>,
+}
+
+#[repr(C, align(64))]
+struct PerCpuState {
+    binding: CacheAligned<WorkerBinding>,
+    notification: CacheAligned<NotificationRoute>,
+    timer: CacheAligned<WorkerTimer>,
+    tlb: TlbMailbox,
+    boot: CacheAligned<BootProbeState>,
+}
+
+const _: () = assert!(size_of::<CacheAligned<WorkerBinding>>() == 64);
+const _: () = assert!(size_of::<CacheAligned<NotificationRoute>>() == 64);
+const _: () = assert!(size_of::<CacheAligned<WorkerTimer>>() == 64);
+const _: () = assert!(size_of::<TlbMailbox>() == 128);
+const _: () = assert!(core::mem::offset_of!(PerCpuState, binding).is_multiple_of(64));
+const _: () = assert!(core::mem::offset_of!(PerCpuState, notification).is_multiple_of(64));
+const _: () = assert!(core::mem::offset_of!(PerCpuState, timer).is_multiple_of(64));
+const _: () = assert!(core::mem::offset_of!(PerCpuState, tlb).is_multiple_of(64));
+const _: () = assert!(core::mem::offset_of!(PerCpuState, boot).is_multiple_of(64));
 
 impl PerCpuState {
     const fn new() -> Self {
         Self {
-            cpu_id: AtomicU64::new(0),
-            lease_owner: AtomicU64::new(0),
-            linux_entry: AtomicU64::new(0),
-            linux_info: AtomicU64::new(0),
-            linux_active: AtomicU64::new(0),
-            linux_gs_base: AtomicU64::new(0),
-            timer: DeadlineTimer::new(),
-            linux_timer_logged: AtomicBool::new(false),
-            linux_exception_logged: AtomicBool::new(false),
-            linux_paths: [const { AtomicU64::new(0) }; gflux_r0::abi::PATH_COUNTER_COUNT],
-            exceptions: crate::exception::Registration::new(),
-            notify_targets: [const { AtomicU8::new(UNASSIGNED_VCPU) }; MAX_CPUS],
-            ipi_count: AtomicU64::new(0),
-            #[cfg(feature = "ipi-path-probe")]
-            ipi_path_probe: crate::perf::ipi_path::IpiPathProbe::new(),
-            #[cfg(feature = "exception-probe")]
-            exception_probe: crate::perf::exception_probe::ExceptionProbe::new(),
-            tlb_request_generation: AtomicU64::new(0),
-            tlb_ack_generation: AtomicU64::new(0),
-            tlb_probe_entered: AtomicU64::new(0),
-            tlb_probe_release: AtomicU64::new(0),
-            mpk_app_ready: AtomicU64::new(0),
-            notify: AtomicPtr::new(core::ptr::null_mut()),
-            user_return: UserReturn::new(),
-            user_registration: UserRegistration::new(),
-            fault_return: FaultReturn::new(),
-            fault_count: AtomicU64::new(0),
-            fault_successes: AtomicU64::new(0),
-            fault_start: AtomicU64::new(0),
-            fault_latency_min: AtomicU64::new(u64::MAX),
-            fault_latency_max: AtomicU64::new(0),
-            fault_latency_total: AtomicU64::new(0),
+            binding: CacheAligned::new(WorkerBinding {
+                cpu_id: AtomicU64::new(0),
+                lease_owner: AtomicU64::new(0),
+                linux_entry: AtomicU64::new(0),
+                linux_info: AtomicU64::new(0),
+                notify_targets: [const { AtomicU8::new(UNASSIGNED_VCPU) }; MAX_CPUS],
+            }),
+            notification: CacheAligned::new(NotificationRoute {
+                notify: AtomicPtr::new(core::ptr::null_mut()),
+                ready: AtomicBool::new(false),
+            }),
+            timer: CacheAligned::new(WorkerTimer {
+                active: AtomicU64::new(0),
+                deadline: DeadlineTimer::new(),
+            }),
+            tlb: TlbMailbox {
+                request: CacheAligned::new(AtomicU64::new(0)),
+                ack: CacheAligned::new(AtomicU64::new(0)),
+            },
+            boot: CacheAligned::new(BootProbeState {
+                ipi_entries: CacheAligned::new(AtomicU64::new(0)),
+                ipi_count: CacheAligned::new(AtomicU64::new(0)),
+                tlb_probe_entered: AtomicBool::new(false),
+                tlb_probe_release: AtomicBool::new(false),
+                mpk_app_ready: AtomicBool::new(false),
+                fault_report: CacheAligned::new(OnceValue::new()),
+            }),
         }
     }
 
     fn id(&self) -> usize {
-        self.cpu_id.load(Ordering::Relaxed) as usize
+        self.binding.cpu_id.load(Ordering::Relaxed) as usize
     }
 
     fn notify(&self) -> &SoftUintr {
-        let pointer = self.notify.load(Ordering::Relaxed);
+        let pointer = self.notification.notify.load(Ordering::Relaxed);
         assert!(!pointer.is_null());
-        // Installed before this CPU is online, never changed during execution.
+        // Published before AP start or by registration's Release store.
         unsafe { &*pointer }
     }
 }
 
-#[used]
-#[unsafe(link_section = ".percpu.10.smp")]
-static PERCPU_STATE: PerCpuState = PerCpuState::new();
+crate::percpu::def_percpu! {
+    shared static PERCPU_STATE: PerCpuState = PerCpuState::new();
+}
 
 #[inline(always)]
 fn local_state() -> &'static PerCpuState {
-    crate::percpu::current(&PERCPU_STATE)
+    PERCPU_STATE.current()
 }
 
-pub fn count_path(index: usize) {
-    count_local_path(&local_state().linux_paths[index]);
+pub fn count_path(counter: gflux_r0::abi::PathCounter) {
+    let index = counter as usize;
+    LOCAL_STATE.access().with_mut(|state| {
+        state.paths[index] = state.paths[index].wrapping_add(1);
+    });
 }
 
-/// Only the owning vCPU writes a path counter. R0 interrupt gates mask local
-/// IRQs, so a plain atomic load/store cannot lose a nested writer; remote
-/// diagnostic readers remain data-race-free without a locked RMW per event.
-#[inline(always)]
-pub(super) fn count_local_path(counter: &AtomicU64) {
-    let value = counter.load(Ordering::Relaxed);
-    counter.store(value.wrapping_add(1), Ordering::Relaxed);
+fn return_slot_active() -> bool {
+    LOCAL_STATE
+        .access()
+        .with(|state| !matches!(state.user_return, UserReturn::Empty))
+}
+
+fn registered_handlers() -> Option<RegisteredHandlers> {
+    LOCAL_STATE.access().with(|state| state.handlers)
+}
+
+fn publish_handlers(notify_handler: u64, fault_handler: u64, handler_stack: u64) {
+    LOCAL_STATE.access().with_mut(|state| {
+        state.handlers = Some(RegisteredHandlers {
+            notify_handler,
+            fault_handler,
+            handler_stack,
+        });
+    });
+    local_state()
+        .notification
+        .ready
+        .store(true, Ordering::Release);
+}
+
+fn path_snapshot() -> [u64; gflux_r0::abi::PathCounter::COUNT] {
+    LOCAL_STATE.access().with(|state| state.paths)
 }
 
 /// Remote per-CPU references are restricted to cross-CPU producer and
 /// observation paths. All fields touched remotely are atomic.
 fn remote_state(cpu: usize) -> &'static PerCpuState {
-    unsafe { crate::percpu::remote(&PERCPU_STATE, cpu) }
+    unsafe { PERCPU_STATE.remote(cpu) }
 }
 
 unsafe extern "C" {
@@ -555,9 +562,15 @@ pub fn bring_up_aps() -> (u8, u8) {
     let area_count = crate::percpu::init_in_place().expect("invalid per-CPU linker layout");
     for id in 0..MAX_CPUS {
         crate::syscall::set_stack_top(id, unsafe { stack_top(id as u8) });
-        remote_state(id).cpu_id.store(id as u64, Ordering::Relaxed);
+        remote_state(id)
+            .binding
+            .cpu_id
+            .store(id as u64, Ordering::Relaxed);
         let notify = core::ptr::from_ref(&USER_NOTIFICATIONS[id]).cast_mut();
-        remote_state(id).notify.store(notify, Ordering::Relaxed);
+        remote_state(id)
+            .notification
+            .notify
+            .store(notify, Ordering::Relaxed);
         USER_CONTROLS[id]
             .notify_state
             .store(notify as u64, Ordering::Relaxed);
@@ -647,9 +660,10 @@ pub fn bind_notification_lease(lease: CoreLease) {
         }
         let local = remote_state(usize::from(vcpu));
         local
+            .binding
             .lease_owner
             .store(u64::from(lease.owner), Ordering::Release);
-        for (slot, &target) in local.notify_targets.iter().zip(&targets) {
+        for (slot, &target) in local.binding.notify_targets.iter().zip(&targets) {
             assert_eq!(slot.load(Ordering::Relaxed), UNASSIGNED_VCPU);
             slot.store(target, Ordering::Release);
         }
@@ -732,7 +746,9 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
         && frame.cs & 3 == 3
         && frame.error & PF_ERROR_CLASS_MASK == PF_USER_READ_NOT_PRESENT
         && fault_index.is_some()
-        && local.fault_return.save(address, frame, interrupted_pkru);
+        && LOCAL_STATE
+            .access()
+            .with_mut(|state| state.fault_return.save(address, frame, interrupted_pkru));
     if !valid {
         crate::println!(
             "[gflux-r0] fatal page fault: cpu={} address={:#x} error={:#x} rip={:#x}",
@@ -744,15 +760,22 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
         crate::halt();
     }
 
-    let Some((_, fault_handler, handler_stack)) = local.user_registration.load() else {
+    let Some(RegisteredHandlers {
+        fault_handler,
+        handler_stack,
+        ..
+    }) = registered_handlers()
+    else {
         crate::println!("[gflux-r0] cpu{} has no fault handler", id);
         crate::halt();
     };
     let fault_index = fault_index.expect("validated fault index missing");
     lend_page_table(id);
 
-    local.fault_count.fetch_add(1, Ordering::Release);
-    local.fault_start.store(entered_at, Ordering::Release);
+    LOCAL_STATE.access().with_mut(|state| {
+        state.fault_stats.faults += 1;
+        state.fault_start = entered_at;
+    });
     frame.rdi = address;
     frame.rsi = frame.error;
     frame.rdx = shared_pt_alias(id) + fault_index * PAGE_TABLE_ENTRY_SIZE;
@@ -766,7 +789,7 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
 pub fn handle_exception(vector: u64, address: u64, frame: *mut PageFaultFrame) {
     let local = local_state();
     let frame = unsafe { &mut *frame };
-    if local.linux_active.load(Ordering::Acquire) != 0 && frame.cs & 3 == 3 {
+    if local.timer.active.load(Ordering::Acquire) != 0 && frame.cs & 3 == 3 {
         if let Ok(pkru) = crate::pkru::enter_r0_domain()
             && deliver_linux_exception(local, vector, address, frame, pkru)
         {
@@ -803,7 +826,7 @@ fn deliver_linux_exception(
 ) -> bool {
     #[cfg(feature = "exception-probe")]
     let probe_start = rdtsc_begin();
-    let Some(config) = local.exceptions.load() else {
+    let Some(config) = LOCAL_STATE.access().with(|state| state.exceptions) else {
         return false;
     };
     let Some((stack_top, in_kernel)) = crate::exception::read_stack_state(&config) else {
@@ -867,30 +890,31 @@ fn deliver_linux_exception(
     frame.cs = crate::gdt::USER_CODE_SELECTOR;
     frame.ss = crate::gdt::USER_DATA_SELECTOR;
     frame.rflags = context::RFLAGS_FIXED | context::RFLAGS_IF;
-    restore_linux_gs(local);
-    count_local_path(&local.linux_paths[gflux_r0::abi::PATH_EXCEPTIONS]);
+    restore_linux_gs();
+    count_path(gflux_r0::abi::PathCounter::Exceptions);
     if vector == 14 {
-        count_local_path(&local.linux_paths[gflux_r0::abi::PATH_PAGE_FAULTS]);
+        count_path(gflux_r0::abi::PathCounter::PageFaults);
     }
     #[cfg(feature = "exception-probe")]
-    local.exception_probe.record(
-        local.id(),
-        vector,
-        [
-            probe_start,
-            probe_read,
-            probe_admit,
-            probe_snapshot,
-            probe_copy,
-            rdtsc_end(),
-        ],
-    );
-    if !local.linux_exception_logged.load(Ordering::Relaxed)
-        && local
-            .linux_exception_logged
-            .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-    {
+    LOCAL_STATE.access().with_mut(|state| {
+        state.exception_probe.record(
+            local.id(),
+            vector,
+            [
+                probe_start,
+                probe_read,
+                probe_admit,
+                probe_snapshot,
+                probe_copy,
+                rdtsc_end(),
+            ],
+        )
+    });
+    if LOCAL_STATE.access().with_mut(|state| {
+        let first = !state.exception_logged;
+        state.exception_logged = true;
+        first
+    }) {
         crate::println!(
             "[gflux-r0] Linux exception delegated: vector={} address={:#x} task_owned=true",
             vector,
@@ -906,7 +930,7 @@ pub fn validate_interrupt_return(frame: *mut InterruptFrame) {
     let frame = unsafe { &mut *frame };
     let local = local_state();
     if frame.cs & 3 != 3
-        || local.linux_active.load(Ordering::Acquire) == 0
+        || local.timer.active.load(Ordering::Acquire) == 0
         || (context::canonical(frame.rip)
             && context::canonical(frame.rsp)
             && frame.rflags & !context::USER_RFLAGS_MASK == 0)
@@ -972,7 +996,7 @@ pub fn handle_handler_registration(frame: *mut InterruptFrame) {
     let fault_handler = frame.rsi;
     let handler_stack = frame.rdx;
 
-    if local.linux_active.load(Ordering::Acquire) != 0 {
+    if local.timer.active.load(Ordering::Acquire) != 0 {
         let Ok(original_pkru) = crate::pkru::enter_r0_domain() else {
             frame.rax = GATE_PERMISSION_DENIED as u64;
             return;
@@ -998,11 +1022,10 @@ pub fn handle_handler_registration(frame: *mut InterruptFrame) {
             return;
         }
         local
+            .notification
             .notify
             .store(frame.rcx as *mut SoftUintr, Ordering::Release);
-        local
-            .user_registration
-            .publish(notify_handler, fault_handler, handler_stack);
+        publish_handlers(notify_handler, fault_handler, handler_stack);
         frame.rax = 0;
         assert!(crate::pkru::restore_domain(original_pkru));
         return;
@@ -1018,16 +1041,14 @@ pub fn handle_handler_registration(frame: *mut InterruptFrame) {
         crate::println!("[gflux-r0] rejected handler registration on cpu{}", id);
         crate::halt();
     }
-    local
-        .user_registration
-        .publish(notify_handler, fault_handler, handler_stack);
+    publish_handlers(notify_handler, fault_handler, handler_stack);
 }
 
 pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
     let frame = unsafe { &mut *frame };
-    if local.linux_active.load(Ordering::Acquire) != 0 {
+    if local.timer.active.load(Ordering::Acquire) != 0 {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
@@ -1050,14 +1071,14 @@ pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
         );
         crate::halt();
     }
-    local.mpk_app_ready.store(1, Ordering::Release);
+    local.boot.mpk_app_ready.store(true, Ordering::Release);
 }
 
 pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
     let frame = unsafe { &mut *frame };
-    if local.linux_active.load(Ordering::Acquire) != 0 {
+    if local.timer.active.load(Ordering::Acquire) != 0 {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
@@ -1072,18 +1093,17 @@ pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
     if frame.rdi == CONTROL_TLB_POLL_TEST
         && frame.cs & 3 == 3
         && user_text_address(frame.rip)
-        && local.linux_active.load(Ordering::Acquire) == 0
+        && local.timer.active.load(Ordering::Acquire) == 0
         && pkru == GFLUX_KERNEL_PKRU
         && USER_CONTROLS[id].tlb_probe_arm.load(Ordering::Acquire) != 0
-        && local
-            .tlb_probe_entered
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        && !local.boot.tlb_probe_entered.load(Ordering::Relaxed)
     {
+        // Single owner, IRQs masked: publish the once-only entry without CAS.
+        local.boot.tlb_probe_entered.store(true, Ordering::Release);
         let flags: u64;
         unsafe { asm!("pushfq; pop {}", out(reg) flags, options(nomem, preserves_flags)) };
         assert_eq!(flags & RFLAGS_INTERRUPT_ENABLE, 0);
-        while local.tlb_probe_release.load(Ordering::Acquire) == 0 {
+        while !local.boot.tlb_probe_release.load(Ordering::Acquire) {
             poll_tlb_request();
             core::hint::spin_loop();
         }
@@ -1105,12 +1125,16 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
     let frame = unsafe { &mut *frame };
-    if local.linux_active.load(Ordering::Acquire) != 0 {
+    if local.timer.active.load(Ordering::Acquire) != 0 {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
     let Some((address, error, interrupted_pkru)) = (id < MAX_CPUS)
-        .then(|| local.fault_return.restore(frame))
+        .then(|| {
+            LOCAL_STATE
+                .access()
+                .with_mut(|state| state.fault_return.restore(frame))
+        })
         .flatten()
     else {
         crate::println!("[gflux-r0] invalid delegated fault return on cpu{}", id);
@@ -1137,7 +1161,7 @@ pub fn handle_fault_success(frame: *mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
     let frame = unsafe { &mut *frame };
-    if local.linux_active.load(Ordering::Acquire) != 0 {
+    if local.timer.active.load(Ordering::Acquire) != 0 {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
@@ -1145,18 +1169,23 @@ pub fn handle_fault_success(frame: *mut InterruptFrame) {
         crate::println!("[gflux-r0] invalid fault-success gate on cpu{}", id);
         crate::halt();
     }
-    let start = local.fault_start.load(Ordering::Acquire);
-    let elapsed = rdtsc_end() - start;
-    local
-        .fault_latency_min
-        .fetch_min(elapsed, Ordering::Relaxed);
-    local
-        .fault_latency_max
-        .fetch_max(elapsed, Ordering::Relaxed);
-    local
-        .fault_latency_total
-        .fetch_add(elapsed, Ordering::Release);
-    local.fault_successes.fetch_add(1, Ordering::Release);
+    let now = rdtsc_end();
+    let report = LOCAL_STATE.access().with_mut(|state| {
+        let elapsed = now - state.fault_start;
+        let stats = &mut state.fault_stats;
+        stats.minimum = stats.minimum.min(elapsed);
+        stats.maximum = stats.maximum.max(elapsed);
+        stats.total += elapsed;
+        stats.completed += 1;
+        (stats.completed == FAULTS_PER_WORKER).then_some(*stats)
+    });
+    if let Some(report) = report {
+        local
+            .boot
+            .fault_report
+            .publish(report)
+            .expect("duplicate boot fault report");
+    }
 }
 
 pub fn page_fault_self_test(online: u8, bsp_id: u8) {
@@ -1179,14 +1208,13 @@ pub fn page_fault_self_test(online: u8, bsp_id: u8) {
             .start
             .store(1, Ordering::Release);
         let remote = remote_state(usize::from(id));
-        wait_for_atomic(&remote.fault_successes, FAULTS_PER_WORKER);
-        assert_eq!(
-            remote.fault_count.load(Ordering::Acquire),
-            FAULTS_PER_WORKER
-        );
-        minimum = minimum.min(remote.fault_latency_min.load(Ordering::Acquire));
-        maximum = maximum.max(remote.fault_latency_max.load(Ordering::Acquire));
-        total += remote.fault_latency_total.load(Ordering::Acquire);
+        wait_until(|| remote.boot.fault_report.get().is_some());
+        let report = remote.boot.fault_report.get().unwrap();
+        assert_eq!(report.faults, FAULTS_PER_WORKER);
+        assert_eq!(report.completed, FAULTS_PER_WORKER);
+        minimum = minimum.min(report.minimum);
+        maximum = maximum.max(report.maximum);
+        total += report.total;
         samples += FAULTS_PER_WORKER;
     }
     crate::println!(
@@ -1210,7 +1238,12 @@ pub fn mpk_return_self_test(online: u8, bsp_id: u8) {
     }
     for id in 0..MAX_CPUS as u8 {
         if id != bsp_id && online_mask() & (1_u64 << id) != 0 {
-            wait_for_atomic(&remote_state(usize::from(id)).mpk_app_ready, 1);
+            wait_until(|| {
+                remote_state(usize::from(id))
+                    .boot
+                    .mpk_app_ready
+                    .load(Ordering::Acquire)
+            });
         }
     }
     crate::println!(
@@ -1336,30 +1369,32 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     let entry_tsc = rdtsc_begin();
     let lapic = LocalApic::current();
     let local = local_state();
-    count_local_path(&local.linux_paths[gflux_r0::abi::PATH_NOTIFY_IPIS]);
+    count_path(gflux_r0::abi::PathCounter::NotifyIpis);
+    let entries = local.boot.ipi_entries.load(Ordering::Relaxed);
+    local
+        .boot
+        .ipi_entries
+        .store(entries.wrapping_add(1), Ordering::Release);
     let frame = unsafe { &mut *frame };
     let interrupted_pkru =
         crate::pkru::enter_r0_domain().expect("invalid PKRU at notification entry");
     #[cfg(feature = "direct-ipi-bench")]
     crate::perf::direct_ipi_bench::mark_r0_entry(local.id(), direct_entry_tsc);
-    let entry = local.linux_entry.swap(0, Ordering::AcqRel);
+    let entry = local.binding.linux_entry.swap(0, Ordering::AcqRel);
     if entry != 0 {
         assert_eq!(frame.cs & 3, 3);
-        assert_eq!(
-            local.user_return.active.load(Ordering::Acquire),
-            RETURN_SLOT_FREE
-        );
+        assert!(!return_slot_active());
         crate::cpu::enable();
         local.notify().disable();
-        local
-            .user_registration
-            .state
-            .store(REGISTRATION_EMPTY, Ordering::Release);
-        local.linux_active.store(1, Ordering::Release);
-        local.exceptions.clear();
+        local.notification.ready.store(false, Ordering::Release);
+        local.timer.active.store(1, Ordering::Release);
+        LOCAL_STATE.access().with_mut(|state| {
+            state.exceptions = None;
+            state.handlers = None;
+        });
         frame.rip = entry;
         frame.rsp = unsafe { user_stack_top(local.id() as u8) };
-        frame.rdi = local.linux_info.load(Ordering::Acquire);
+        frame.rdi = local.binding.linux_info.load(Ordering::Acquire);
         frame.rax = 0;
         frame.rflags = 0x202;
         crate::println!(
@@ -1382,14 +1417,16 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     // Only the actual LAPIC entry issues EOI, once, after draining r0 work.
     lapic.eoi();
     #[cfg(feature = "ipi-path-probe")]
-    local.ipi_path_probe.record(
-        local.id(),
-        entered_handler,
-        entry_tsc,
-        before_dispatch,
-        after_dispatch,
-        rdtsc_end(),
-    );
+    LOCAL_STATE.access().with_mut(|state| {
+        state.ipi_path_probe.record(
+            local.id(),
+            entered_handler,
+            entry_tsc,
+            before_dispatch,
+            after_dispatch,
+            rdtsc_end(),
+        )
+    });
 }
 
 #[cfg(feature = "direct-ipi-bench")]
@@ -1405,39 +1442,77 @@ pub fn start_linux(entry: u64, info: u64, worker_mask: u64) {
         .enumerate()
     {
         let remote = remote_state(worker);
-        remote.linux_info.store(
+        remote.binding.linux_info.store(
             info + (logical * size_of::<gflux_r0::abi::LinuxBootInfo>()) as u64,
             Ordering::Relaxed,
         );
-        remote.linux_entry.store(entry, Ordering::Release);
+        remote.binding.linux_entry.store(entry, Ordering::Release);
         LocalApic::current().send_ipi(worker as u8, NOTIFY_VECTOR);
     }
 }
 
-pub(super) fn syscall_state() -> crate::syscall::LocalState<'static> {
-    let local = local_state();
-    crate::syscall::LocalState {
-        cpu_id: &local.cpu_id,
-        lease_owner: &local.lease_owner,
-        linux_active: &local.linux_active,
-        linux_gs_base: &local.linux_gs_base,
-        timer: &local.timer,
-        linux_timer_logged: &local.linux_timer_logged,
-        linux_paths: &local.linux_paths,
-        exceptions: &local.exceptions,
+/// Borrowed access to published worker metadata, with no duplicate state.
+pub(super) struct SyscallState(&'static PerCpuState);
+
+impl SyscallState {
+    pub(super) fn id(&self) -> usize {
+        self.0.id()
     }
+    pub(super) fn owner(&self) -> u64 {
+        self.0.binding.lease_owner.load(Ordering::Acquire)
+    }
+    pub(super) fn is_linux(&self) -> bool {
+        self.0.timer.active.load(Ordering::Acquire) != 0
+    }
+    pub(super) fn timer(&self) -> &DeadlineTimer {
+        &self.0.timer.deadline
+    }
+    pub(super) fn count(&self, counter: gflux_r0::abi::PathCounter) {
+        count_path(counter);
+    }
+    pub(super) fn path_snapshot(&self) -> [u64; gflux_r0::abi::PathCounter::COUNT] {
+        path_snapshot()
+    }
+}
+
+pub(super) fn syscall_state() -> SyscallState {
+    SyscallState(local_state())
 }
 
 pub(super) fn stop_current_linux_worker(code: u64) -> ! {
     stop_linux_worker(local_state(), code)
 }
 
+pub(super) fn set_linux_gs_base(base: u64) {
+    LOCAL_STATE.access().with_mut(|state| state.gs_base = base);
+}
+
+pub(super) fn take_timer_log() -> bool {
+    LOCAL_STATE.access().with_mut(|state| {
+        let first = !state.timer_logged;
+        state.timer_logged = true;
+        first
+    })
+}
+
+pub(super) fn register_exceptions(address: u64) -> i64 {
+    match crate::exception::validate_registration(address) {
+        Ok(config) => {
+            LOCAL_STATE
+                .access()
+                .with_mut(|state| state.exceptions = Some(config));
+            0
+        }
+        Err(error) => error,
+    }
+}
+
 fn stop_linux_worker(local: &PerCpuState, code: u64) -> ! {
-    local.linux_active.store(0, Ordering::Release);
-    local.timer.arm(crate::cpu::tsc(), 0);
+    local.timer.active.store(0, Ordering::Release);
+    local.timer.deadline.arm(crate::cpu::tsc(), 0);
     assert_eq!(
         crate::mm::switch(
-            local.lease_owner.load(Ordering::Acquire),
+            local.binding.lease_owner.load(Ordering::Acquire),
             local.id() as u8,
             0
         ),
@@ -1461,7 +1536,7 @@ pub fn poll_linux_timers(now: u64) {
         let id = online.trailing_zeros() as usize;
         online &= online - 1;
         let remote = remote_state(id);
-        if remote.linux_active.load(Ordering::Acquire) != 0 && remote.timer.poll(now) {
+        if remote.timer.active.load(Ordering::Acquire) != 0 && remote.timer.deadline.poll(now) {
             let _ = send_soft_notification(
                 &LocalApic::current(),
                 id as u8,
@@ -1474,7 +1549,8 @@ pub fn poll_linux_timers(now: u64) {
 pub fn post_linux_notification(target: u8, vector: u8) -> bool {
     if usize::from(target) < MAX_CPUS
         && remote_state(usize::from(target))
-            .linux_active
+            .timer
+            .active
             .load(Ordering::Acquire)
             != 0
     {
@@ -1488,7 +1564,7 @@ pub fn post_linux_notification(target: u8, vector: u8) -> bool {
 /// Snapshot the request before invalidation; never acknowledge a newer
 /// generation read only after the flush has already completed.
 pub fn handle_tlb_interrupt() {
-    count_path(gflux_r0::abi::PATH_TLB_IPIS);
+    count_path(gflux_r0::abi::PathCounter::TlbIpis);
     poll_tlb_request();
     LocalApic::current().eoi();
 }
@@ -1497,19 +1573,18 @@ pub fn handle_tlb_interrupt() {
 /// No r3 handler or shared state is touched, and the later hardware IPI owns EOI.
 pub fn poll_tlb_request() {
     let local = local_state();
-    let generation = local.tlb_request_generation.load(Ordering::Acquire);
-    if local.tlb_ack_generation.load(Ordering::Acquire) == generation {
+    let generation = local.tlb.request.load(Ordering::Acquire);
+    if local.tlb.ack.load(Ordering::Acquire) == generation {
         return;
     }
     crate::tlb::flush_all();
-    local
-        .tlb_ack_generation
-        .fetch_max(generation, Ordering::Release);
+    local.tlb.ack.fetch_max(generation, Ordering::Release);
 }
 
 fn request_tlb_flush(lapic: &LocalApic, target: u8, generation: u64) {
     remote_state(usize::from(target))
-        .tlb_request_generation
+        .tlb
+        .request
         .store(generation, Ordering::Release);
     lapic.send_ipi(target, TLB_SHOOTDOWN_VECTOR);
 }
@@ -1532,7 +1607,12 @@ pub fn cooperative_tlb_self_test(online_count: u8, bsp_id: u8) {
     }
     for id in 0..MAX_CPUS {
         if targets & (1_u64 << id) != 0 {
-            wait_for_atomic(&remote_state(id).tlb_probe_entered, 1);
+            wait_until(|| {
+                remote_state(id)
+                    .boot
+                    .tlb_probe_entered
+                    .load(Ordering::Acquire)
+            });
         }
     }
     // Every target is now inside a CPL0 interrupt gate with hardware IF=0.
@@ -1541,8 +1621,9 @@ pub fn cooperative_tlb_self_test(online_count: u8, bsp_id: u8) {
     for id in 0..MAX_CPUS {
         if targets & (1_u64 << id) != 0 {
             remote_state(id)
+                .boot
                 .tlb_probe_release
-                .store(1, Ordering::Release);
+                .store(true, Ordering::Release);
         }
     }
     crate::println!(
@@ -1587,7 +1668,8 @@ pub fn synchronize_mappings(mask: u64) {
         }
         let remote = remote_state(id);
         let generation = remote
-            .tlb_request_generation
+            .tlb
+            .request
             .load(Ordering::Acquire)
             .checked_add(1)
             .expect("TLB generation exhausted");
@@ -1598,7 +1680,7 @@ pub fn synchronize_mappings(mask: u64) {
         if generation == 0 {
             continue;
         }
-        while remote_state(id).tlb_ack_generation.load(Ordering::Acquire) != generation {
+        while remote_state(id).tlb.ack.load(Ordering::Acquire) != generation {
             poll_tlb_request();
             core::hint::spin_loop();
         }
@@ -1610,7 +1692,7 @@ pub fn synchronize_mappings(mask: u64) {
 /// and does not acknowledge the LAPIC because this is a software interrupt.
 pub fn handle_notify_poll(frame: *mut InterruptFrame) {
     let local = local_state();
-    count_local_path(&local.linux_paths[gflux_r0::abi::PATH_NOTIFY_POLLS]);
+    count_path(gflux_r0::abi::PathCounter::NotifyPolls);
     let frame = unsafe { &mut *frame };
     let Ok(interrupted_pkru) = crate::pkru::enter_r0_domain() else {
         frame.rax = GATE_PERMISSION_DENIED as u64;
@@ -1618,14 +1700,14 @@ pub fn handle_notify_poll(frame: *mut InterruptFrame) {
     };
     if frame.cs & 3 != 3
         || (linux_mpk_filter() && interrupted_pkru != GFLUX_KERNEL_PKRU)
-        || local.user_registration.load().is_none()
+        || registered_handlers().is_none()
     {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         assert!(crate::pkru::restore_domain(interrupted_pkru));
         return;
     }
     // r0's protected slot is authoritative even if r3 tampers with shared bits.
-    if local.user_return.active.load(Ordering::Acquire) != RETURN_SLOT_FREE {
+    if return_slot_active() {
         assert!(crate::pkru::restore_domain(interrupted_pkru));
         return;
     }
@@ -1641,25 +1723,25 @@ pub(super) fn send_notification(target_logical: u64, vector: u64) -> i64 {
         return GATE_INVALID_ARGUMENT;
     }
     let local = local_state();
-    let target = local.notify_targets[target_logical as usize].load(Ordering::Acquire);
-    if usize::from(target) >= MAX_CPUS || !local.user_registration.is_ready() {
+    let target = local.binding.notify_targets[target_logical as usize].load(Ordering::Acquire);
+    if usize::from(target) >= MAX_CPUS || !local.notification.ready.load(Ordering::Acquire) {
         return GATE_PERMISSION_DENIED;
     }
     let remote = remote_state(usize::from(target));
-    if !remote.user_registration.is_ready() {
+    if !remote.notification.ready.load(Ordering::Acquire) {
         return GATE_PERMISSION_DENIED;
     }
     send_soft_notification_to(&LocalApic::current(), target, remote, vector as u8);
     GATE_SUCCESS
 }
 
-fn restore_linux_gs(local: &PerCpuState) {
+fn restore_linux_gs() {
     // Entry has SWAPGS'd to R0. Repair the inactive CPL3 base before R3
     // uses GS, including after an application's segment-selector write.
     unsafe {
         crate::msr::write(
             crate::msr::IA32_KERNEL_GS_BASE,
-            local.linux_gs_base.load(Ordering::Acquire),
+            LOCAL_STATE.access().with(|state| state.gs_base),
         )
     };
 }
@@ -1677,20 +1759,32 @@ fn dispatch_pending(
 ) -> bool {
     let id = local.id();
     assert!(id < MAX_CPUS);
-    let linux = local.linux_active.load(Ordering::Acquire) != 0;
+    let linux = local.timer.active.load(Ordering::Acquire) != 0;
     // A Linux gate with IF clear must retain pending work for its CPL3 return.
     if linux && frame.cs & 3 != 3 {
         return false;
     }
     // The bootstrap probes retain their protected return-slot protocol.
-    if local.user_return.active.load(Ordering::Acquire) != RETURN_SLOT_FREE {
+    if return_slot_active() {
         return false;
     }
     while let Some(vector) = local.notify().try_claim() {
-        if frame.cs & 3 == 3 && (linux || local.user_return.save(frame, interrupted_pkru)) {
+        if frame.cs & 3 == 3
+            && (linux
+                || LOCAL_STATE
+                    .access()
+                    .with_mut(|state| state.user_return.save(frame, interrupted_pkru)))
+        {
             #[cfg(feature = "ipi-path-probe")]
-            local.ipi_path_probe.mark_vector(vector);
-            let Some((notify_handler, _, handler_stack)) = local.user_registration.load() else {
+            LOCAL_STATE
+                .access()
+                .with_mut(|state| state.ipi_path_probe.mark_vector(vector));
+            let Some(RegisteredHandlers {
+                notify_handler,
+                handler_stack,
+                ..
+            }) = registered_handlers()
+            else {
                 crate::println!("[gflux-r0] cpu{} has no notification handler", id);
                 crate::halt();
             };
@@ -1721,8 +1815,8 @@ fn dispatch_pending(
                 // clear until Linux has copied GPR/FP state to its task stack.
                 // Re-enabling can then admit nesting or schedule another task.
                 local.notify().complete(false);
-                count_local_path(&local.linux_paths[gflux_r0::abi::PATH_NOTIFICATIONS]);
-                restore_linux_gs(local);
+                count_path(gflux_r0::abi::PathCounter::Notifications);
+                restore_linux_gs();
                 address
             } else {
                 // The freestanding probe can be interrupted inside a C helper
@@ -1746,7 +1840,7 @@ fn dispatch_pending(
             frame.rflags = context::RFLAGS_FIXED | context::RFLAGS_IF;
             return true;
         } else {
-            local.ipi_count.fetch_add(1, Ordering::Release);
+            local.boot.ipi_count.fetch_add(1, Ordering::Release);
             if !local.notify().complete(true) {
                 return false;
             }
@@ -1812,10 +1906,7 @@ pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
         if shootdown.targets & (1_u64 << id) == 0 {
             continue;
         }
-        wait_for_atomic(
-            &remote_state(usize::from(id)).tlb_ack_generation,
-            shootdown.generation,
-        );
+        wait_for_atomic(&remote_state(usize::from(id)).tlb.ack, shootdown.generation);
         spaces
             .acknowledge_tlb(handle, id, shootdown.generation)
             .unwrap();
@@ -1836,15 +1927,17 @@ pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
 
 pub fn handle_fast_return(frame: *mut InterruptFrame) {
     let local = local_state();
-    count_local_path(&local.linux_paths[gflux_r0::abi::PATH_NOTIFY_RETURNS]);
+    count_path(gflux_r0::abi::PathCounter::NotifyReturns);
     let id = local.id();
     let frame = unsafe { &mut *frame };
-    if local.linux_active.load(Ordering::Acquire) != 0 {
+    if local.timer.active.load(Ordering::Acquire) != 0 {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
     let interrupted_pkru = if id < MAX_CPUS && frame.cs & 3 == 3 {
-        local.user_return.restore(frame)
+        LOCAL_STATE
+            .access()
+            .with_mut(|state| state.user_return.restore(frame))
     } else {
         None
     };
@@ -1866,7 +1959,7 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
         crate::println!("[gflux-r0] rejected notification return PKRU on cpu{}", id);
         crate::halt();
     }
-    local.ipi_count.fetch_add(1, Ordering::Release);
+    local.boot.ipi_count.fetch_add(1, Ordering::Release);
 }
 
 pub fn ipi_self_test(online: u8, bsp_id: u8) {
@@ -1881,7 +1974,10 @@ pub fn ipi_self_test(online: u8, bsp_id: u8) {
         .expect("online AP missing");
 
     let target_index = usize::from(target);
-    let before = remote_state(target_index).ipi_count.load(Ordering::Acquire);
+    let before = remote_state(target_index)
+        .boot
+        .ipi_count
+        .load(Ordering::Acquire);
     assert!(send_soft_notification(
         &lapic,
         target,
@@ -1919,9 +2015,8 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
 
     for _ in 0..IPI_BENCHMARK_SAMPLES {
         let remote = remote_state(index);
-        let expected_entry =
-            remote.linux_paths[gflux_r0::abi::PATH_NOTIFY_IPIS].load(Ordering::Acquire) + 1;
-        let expected = remote.ipi_count.load(Ordering::Acquire) + 1;
+        let expected_entry = remote.boot.ipi_entries.load(Ordering::Acquire) + 1;
+        let expected = remote.boot.ipi_count.load(Ordering::Acquire) + 1;
         let start = rdtsc_begin();
         // This is the validated target/vector branch of send_soft_notification.
         // The ordinary helper is exercised immediately above by ipi_self_test.
@@ -1929,10 +2024,7 @@ pub fn benchmark_ipi(online: u8, bsp_id: u8) {
         let pending_elapsed = rdtsc_end() - start;
         lapic.send_ipi(target, NOTIFY_VECTOR);
         let send_elapsed = rdtsc_end() - start;
-        wait_for_atomic(
-            &remote.linux_paths[gflux_r0::abi::PATH_NOTIFY_IPIS],
-            expected_entry,
-        );
+        wait_for_atomic(&remote.boot.ipi_entries, expected_entry);
         // Sender-observed entry: includes remote cache-line visibility and
         // polling, not a one-way receiver-local interrupt timestamp.
         let entry_elapsed = rdtsc_end() - start;
@@ -2006,9 +2098,9 @@ pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
     let remote = remote_state(usize::from(target));
     let control = &USER_CONTROLS[usize::from(target)];
     let lapic = LocalApic::current();
-    let completed = remote.ipi_count.load(Ordering::Acquire);
+    let completed = remote.boot.ipi_count.load(Ordering::Acquire);
     let entered = control.notify_entered.load(Ordering::Acquire);
-    let generation = remote.tlb_ack_generation.load(Ordering::Acquire) + 1;
+    let generation = remote.tlb.ack.load(Ordering::Acquire) + 1;
 
     control.notify_hold.store(1, Ordering::Release);
     assert!(send_soft_notification(
@@ -2033,18 +2125,18 @@ pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
     // A privileged TLB kick must complete even while the user handler is
     // held. It must not consume or re-enable the software notification bits.
     request_tlb_flush(&lapic, target, generation);
-    wait_for_atomic(&remote.tlb_ack_generation, generation);
+    wait_for_atomic(&remote.tlb.ack, generation);
     assert_eq!(control.notify_entered.load(Ordering::Acquire), entered + 1);
     assert!(!send_soft_notification(
         &lapic,
         target,
         PENDING_TEST_SOFT_VECTOR
     ));
-    assert_eq!(remote.ipi_count.load(Ordering::Acquire), completed);
+    assert_eq!(remote.boot.ipi_count.load(Ordering::Acquire), completed);
     control.notify_hold.store(0, Ordering::Release);
 
-    wait_for_atomic(&remote.ipi_count, completed + 3);
-    wait_for_atomic(&remote.tlb_ack_generation, generation);
+    wait_for_atomic(&remote.boot.ipi_count, completed + 3);
+    wait_for_atomic(&remote.tlb.ack, generation);
     assert_eq!(control.notify_entered.load(Ordering::Acquire), entered + 3);
     assert_eq!(remote.notify().pending(), 0);
     assert_eq!(remote.notify().state(), gflux_r0::abi::NOTIFY_ENABLED);
@@ -2068,17 +2160,17 @@ pub fn irq_enable_self_test(online: u8, bsp_id: u8) {
         let remote = remote_state(usize::from(id));
         wait_for_atomic(&control.irq_ready, 1);
         assert_eq!(remote.notify().state() & gflux_r0::abi::NOTIFY_ENABLED, 0);
-        let completed = remote.ipi_count.load(Ordering::Acquire);
-        let generation = remote.tlb_ack_generation.load(Ordering::Acquire) + 1;
+        let completed = remote.boot.ipi_count.load(Ordering::Acquire);
+        let generation = remote.tlb.ack.load(Ordering::Acquire) + 1;
         request_tlb_flush(&lapic, id, generation);
-        wait_for_atomic(&remote.tlb_ack_generation, generation);
+        wait_for_atomic(&remote.tlb.ack, generation);
         assert_eq!(remote.notify().state() & gflux_r0::abi::NOTIFY_ENABLED, 0);
-        assert_eq!(remote.ipi_count.load(Ordering::Acquire), completed);
+        assert_eq!(remote.boot.ipi_count.load(Ordering::Acquire), completed);
         assert!(!send_soft_notification(&lapic, id, BENCHMARK_SOFT_VECTOR));
         control.irq_release.store(1, Ordering::Release);
         wait_for_atomic(&control.irq_result, 1);
         assert_eq!(control.irq_result.load(Ordering::Acquire), 1);
-        assert_eq!(remote.ipi_count.load(Ordering::Acquire), completed + 1);
+        assert_eq!(remote.boot.ipi_count.load(Ordering::Acquire), completed + 1);
     }
     crate::println!(
         "[gflux-r0] software IRQ enable passed: aps={} kicks=0",
@@ -2098,9 +2190,13 @@ pub fn notification_send_self_test(worker_mask: u64) {
         let logical = control.logical_id.load(Ordering::Acquire) as usize;
         let destination_logical = (logical + 1) % count;
         let destination = usize::from(
-            remote_state(source).notify_targets[destination_logical].load(Ordering::Acquire),
+            remote_state(source).binding.notify_targets[destination_logical]
+                .load(Ordering::Acquire),
         );
-        let before = remote_state(destination).ipi_count.load(Ordering::Acquire);
+        let before = remote_state(destination)
+            .boot
+            .ipi_count
+            .load(Ordering::Acquire);
         let expected = before + if destination == source { 2 } else { 1 };
         control
             .send_target
@@ -2135,7 +2231,8 @@ pub fn direct_ipi_benchmark(worker_mask: u64) {
     let receiver_logical = USER_CONTROLS[receiver].logical_id.load(Ordering::Acquire);
     assert!(sender_logical < MAX_CPUS as u64 && receiver_logical < MAX_CPUS as u64);
     assert_eq!(
-        remote_state(sender).notify_targets[receiver_logical as usize].load(Ordering::Acquire),
+        remote_state(sender).binding.notify_targets[receiver_logical as usize]
+            .load(Ordering::Acquire),
         receiver as u8
     );
     USER_CONTROLS[sender]
@@ -2145,21 +2242,20 @@ pub fn direct_ipi_benchmark(worker_mask: u64) {
 }
 
 fn wait_for_count(index: usize, expected: u64) {
-    let mut remaining = AP_START_TIMEOUT;
-    while remote_state(index).ipi_count.load(Ordering::Acquire) < expected && remaining != 0 {
-        core::hint::spin_loop();
-        remaining -= 1;
-    }
-    assert!(remote_state(index).ipi_count.load(Ordering::Acquire) >= expected);
+    wait_for_atomic(&remote_state(index).boot.ipi_count, expected);
 }
 
 fn wait_for_atomic(counter: &AtomicU64, expected: u64) {
+    wait_until(|| counter.load(Ordering::Acquire) >= expected);
+}
+
+fn wait_until(mut ready: impl FnMut() -> bool) {
     let mut remaining = AP_START_TIMEOUT;
-    while counter.load(Ordering::Acquire) < expected && remaining != 0 {
+    while !ready() && remaining != 0 {
         core::hint::spin_loop();
         remaining -= 1;
     }
-    assert!(counter.load(Ordering::Acquire) >= expected);
+    assert!(ready(), "boot handshake timed out");
 }
 
 fn rdtsc_begin() -> u64 {

@@ -7,7 +7,7 @@
 #include <linux/preempt.h>
 #include <linux/sort.h>
 #include <asm/r0_call.h>
-#include <uapi/gflux_abi.h>
+#include <uapi/gflux/abi.h>
 
 #define R0_SYSCALL_SAMPLES 512
 #define R0_SYSCALL_WARMUP 32

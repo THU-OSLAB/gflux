@@ -9,11 +9,11 @@
 #include <asm/x86/processor-flags.h>
 #include <asm/x86/ptrace.h>
 #include <asm/r0_call.h>
-#include <uapi/asm/mpk.h>
+#include <uapi/gflux/mpk.h>
 #include <uapi/asm/unistd_64.h>
-#include <uapi/asm/gflux_boot.h>
-#include <uapi/asm/gflux_context.h>
-#include <uapi/gflux_abi.h>
+#include <uapi/gflux/boot.h>
+#include <uapi/gflux/context.h>
+#include <uapi/gflux/abi.h>
 
 #ifdef CONFIG_GFLUX_MPK
 

@@ -10,7 +10,7 @@
 #include <linux/rcupdate.h>
 #include <linux/slab.h>
 #include <asm/r0_call.h>
-#include <uapi/asm/gflux_boot.h>
+#include <uapi/gflux/boot.h>
 
 struct gflux_device_irq {
 	unsigned int irq, slot, cpu;

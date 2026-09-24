@@ -8,8 +8,8 @@
 #include <linux/random.h>
 #include <linux/security.h>
 #include <linux/sizes.h>
-#include <uapi/asm/gflux_boot.h>
-#include <uapi/asm/mpk.h>
+#include <uapi/gflux/boot.h>
+#include <uapi/gflux/mpk.h>
 
 static struct gflux_reserved_range layout_reserved[GFLUX_BOOT_RESERVED_MAX + 2]
 	__ro_after_init;

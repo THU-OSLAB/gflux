@@ -13,8 +13,11 @@ files, is copied here. The source `arch/flux` is retained only as `arch/gflux`,
 which began as a direct copy plus the previously implemented gFlux ABI/entry
 overlay. The duplicate `arch/flux` directory was removed after import; the
 original is recoverable from the import commit or the source repository.
-The outer public ABI headers are retained in `host-abi/include` so the port
-can compile without depending on the original Flux checkout.
+The outer public ABI headers were initially copied into `host-abi/include`
+for the host-backend transition. That unused runtime/kmod header copy and its
+global include path have since been removed: the native port uses only
+`arch/gflux/include/uapi/gflux/`. The original headers remain recoverable from
+the import commit or the source repository; future imports do not copy them.
 
 This is an import baseline, not itself evidence that Linux boots under gflux-r0.
 At import, the inherited host runtime calls, UINTR instructions, and signal

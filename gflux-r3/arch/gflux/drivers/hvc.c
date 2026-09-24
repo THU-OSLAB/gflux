@@ -6,7 +6,7 @@
 #include <linux/irq.h>
 #include <asm/platform.h>
 #include <asm/r0_call.h>
-#include <uapi/asm/gflux_boot.h>
+#include <uapi/gflux/boot.h>
 #include "hvc_console.h"
 
 static int gflux_hvc_get(u32 term, char *buffer, int count)

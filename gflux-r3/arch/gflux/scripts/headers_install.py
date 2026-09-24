@@ -147,11 +147,12 @@ class Installer:
 
     def install_headers(self):
         self.find_headers("arch/gflux/include/uapi/asm/syscalls.h")
-        self.headers.add("arch/gflux/include/uapi/asm/mpk.h")
-        self.headers.add("arch/gflux/include/uapi/asm/rewrite.h")
-        self.headers.add("arch/gflux/include/uapi/asm/host_ops.h")
-        self.find_headers("arch/gflux/include/uapi/asm/gflux_ops.h")
-        self.headers.add("arch/gflux/include/uapi/asm/gflux_oci.h")
+        # Export the complete private ABI namespace, including sibling
+        # includes and the C/assembly syscall registry.
+        private_uapi = "arch/gflux/include/uapi/gflux"
+        for name in sorted(os.listdir(self.relpath2abspath(private_uapi))):
+            if name.endswith(".h"):
+                self.find_headers(private_uapi + "/" + name)
         self.headers.add("arch/gflux/include/uapi/asm/spdk.h")
         self.headers.add("arch/gflux/include/uapi/asm/fnet.h")
         self.find_headers("include/uapi/linux/android/binder.h")

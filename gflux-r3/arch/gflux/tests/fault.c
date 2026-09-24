@@ -27,8 +27,9 @@
 #include <asm/r0_call.h>
 #include <asm/syscalls.h>
 #include <asm/x86/fpu.h>
-#include <uapi/asm/gflux_ops.h>
-#include <uapi/asm/gflux_boot.h>
+#include <uapi/gflux/ops.h>
+#include <uapi/gflux/boot.h>
+#include <uapi/gflux/path_stats.h>
 
 #define TEST_FILE_ADDRESS ((1UL << 30) + (8UL << 20))
 #define TEST_ANON_ADDRESS (TEST_FILE_ADDRESS + PMD_SIZE)

@@ -32,13 +32,8 @@ rsync -a --exclude=.git --exclude=/arch/flux/ --exclude='*.o' --exclude='*.cmd' 
 mkdir -p "$destination/arch/gflux"
 rsync -a "$source_tree/arch/flux/" "$destination/arch/gflux/"
 
-# Flux's kernel includes its public kmod/runtime ABI from outside the Linux
-# tree. Keep a provenance-preserving copy inside r3 for the transition; the
-# arch/gflux build must not depend on an adjacent original Flux checkout.
-if [[ -d "$source_repo/include/flux" ]]; then
-    mkdir -p "$destination/host-abi/include"
-    rsync -a "$source_repo/include/" "$destination/host-abi/include/"
-fi
+# The native arch/gflux overlay supplies its own ABI. Do not import the old
+# Flux userspace runtime/kmod headers from the outer include/ directory.
 
 "$repo_root/scripts/normalize-r3-namespace.sh" "$destination"
 rsync -a "$overlay/" "$destination/arch/gflux/"

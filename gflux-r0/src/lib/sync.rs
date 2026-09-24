@@ -1,7 +1,76 @@
 //! Small x86 R0 synchronization building blocks, without a scheduler layer.
 use core::cell::UnsafeCell;
+use core::marker::PhantomData;
+use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+#[repr(u8)]
+enum Publication {
+    Empty,
+    Writing,
+    Ready,
+}
+
+/// Publish an immutable result once. Only the publication word is atomic;
+/// readers never observe a partial payload or race with a later rewrite.
+pub struct OnceValue<T> {
+    state: AtomicU8,
+    value: UnsafeCell<MaybeUninit<T>>,
+}
+
+// SAFETY: one successful publisher owns initialization; Release/Acquire
+// publishes the completed value, which is never mutated after Ready.
+unsafe impl<T: Send + Sync> Sync for OnceValue<T> {}
+
+impl<T> OnceValue<T> {
+    pub const fn new() -> Self {
+        Self {
+            state: AtomicU8::new(Publication::Empty as u8),
+            value: UnsafeCell::new(MaybeUninit::uninit()),
+        }
+    }
+
+    pub fn publish(&self, value: T) -> Result<(), T> {
+        if self
+            .state
+            .compare_exchange(
+                Publication::Empty as u8,
+                Publication::Writing as u8,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return Err(value);
+        }
+        unsafe { (*self.value.get()).write(value) };
+        self.state
+            .store(Publication::Ready as u8, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn get(&self) -> Option<&T> {
+        if self.state.load(Ordering::Acquire) != Publication::Ready as u8 {
+            return None;
+        }
+        Some(unsafe { (*self.value.get()).assume_init_ref() })
+    }
+}
+
+impl<T> Default for OnceValue<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Drop for OnceValue<T> {
+    fn drop(&mut self) {
+        if *self.state.get_mut() == Publication::Ready as u8 {
+            unsafe { self.value.get_mut().assume_init_drop() };
+        }
+    }
+}
 
 /// One cache-line stride for independently written cross-CPU objects.
 #[repr(C, align(64))]
@@ -65,7 +134,10 @@ impl<T> SpinLock<T> {
                 wait();
             }
         }
-        SpinLockGuard { lock: self }
+        SpinLockGuard {
+            lock: self,
+            _data: PhantomData,
+        }
     }
 
     #[inline]
@@ -73,13 +145,26 @@ impl<T> SpinLock<T> {
         self.locked
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .ok()
-            .map(|_| SpinLockGuard { lock: self })
+            .map(|_| SpinLockGuard {
+                lock: self,
+                _data: PhantomData,
+            })
     }
 }
 
 #[must_use = "dropping the guard releases the lock"]
+/// Sharing a guard also shares its `&T`, so it requires `T: Sync`.
+///
+/// ```compile_fail
+/// use core::cell::Cell;
+/// use gflux_r0::sync::SpinLock;
+/// let lock = SpinLock::new(Cell::new(0));
+/// let guard = lock.lock();
+/// std::thread::scope(|scope| { scope.spawn(|| guard.set(1)); });
+/// ```
 pub struct SpinLockGuard<'a, T> {
     lock: &'a SpinLock<T>,
+    _data: PhantomData<&'a mut T>,
 }
 
 impl<T> Deref for SpinLockGuard<'_, T> {
@@ -164,5 +249,31 @@ mod tests {
         }
         drop(held);
         waiter.join().unwrap();
+    }
+
+    #[test]
+    fn published_payload_is_complete_and_never_replaced() {
+        let value = Arc::new(OnceValue::new());
+        assert!(value.get().is_none());
+        let writers: std::vec::Vec<_> = (0_u64..8)
+            .map(|index| {
+                let value = value.clone();
+                thread::spawn(move || value.publish((index, !index)).is_ok())
+            })
+            .collect();
+        // Reading before all publishers finish is also safe: it is either None
+        // or the entire immutable pair. Wait separately using the ready word.
+        while value.get().is_none() {
+            thread::yield_now();
+        }
+        let first = *value.get().unwrap();
+        assert_eq!(first.1, !first.0);
+        let winners = writers
+            .into_iter()
+            .map(|writer| usize::from(writer.join().unwrap()))
+            .sum::<usize>();
+        assert_eq!(winners, 1);
+        assert_eq!(value.publish((99, 0)), Err((99, 0)));
+        assert_eq!(value.get(), Some(&first));
     }
 }

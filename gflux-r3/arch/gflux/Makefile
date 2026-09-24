@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0
 
-# Public gFlux ABI headers are shared with the runtime and host module.
-KBUILD_CPPFLAGS += -I$(srctree)/host-abi/include
 KBUILD_CFLAGS += -fno-builtin
 # The image is outside the signed-32-bit range; do not relax GOT loads into
 # absolute 32-bit immediates. Per-CPU symbols remain zero-based offsets.

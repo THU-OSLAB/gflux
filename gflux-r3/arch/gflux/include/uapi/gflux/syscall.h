@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+#ifndef _UAPI_ASM_GFLUX_SYSCALL_H
+#define _UAPI_ASM_GFLUX_SYSCALL_H
+
+#ifdef __ASSEMBLY__
+#define GFLUX_R0_OP(rust, name, number) .set GFLUX_R0_SYSCALL_##name, number;
+#else
+enum gflux_r0_syscall_op {
+#define GFLUX_R0_OP(rust, name, number) GFLUX_R0_SYSCALL_##name = number,
+#endif
+#include "syscall_defs.h"
+#undef GFLUX_R0_OP
+#ifndef __ASSEMBLY__
+};
+#endif
+
+#endif

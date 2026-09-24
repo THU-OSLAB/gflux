@@ -2,8 +2,8 @@
 #ifndef _ASM_GFLUX_R0_CALL_H
 #define _ASM_GFLUX_R0_CALL_H
 
-#include <uapi/asm/gflux_boot.h>
-#include <uapi/gflux_abi.h>
+#include <uapi/gflux/boot.h>
+#include <uapi/gflux/abi.h>
 
 #ifdef __ASSEMBLY__
 /* Early boot and special return tails cannot use the C inline wrappers. */
@@ -14,7 +14,7 @@
  * Keep the three arities separate so a hot syscall does not materialize unused
  * argument registers. RAX carries the result; SYSCALL clobbers RCX/R11.
  */
-static __always_inline long gflux_r0_syscall1(unsigned long operation,
+static __always_inline long gflux_r0_syscall1(enum gflux_r0_syscall_op operation,
 					       unsigned long first)
 {
 	long result = operation | GFLUX_R0_SYSCALL_TAG;
@@ -25,7 +25,7 @@ static __always_inline long gflux_r0_syscall1(unsigned long operation,
 	return result;
 }
 
-static __always_inline long gflux_r0_syscall2(unsigned long operation,
+static __always_inline long gflux_r0_syscall2(enum gflux_r0_syscall_op operation,
 					       unsigned long first,
 					       unsigned long second)
 {
@@ -37,7 +37,7 @@ static __always_inline long gflux_r0_syscall2(unsigned long operation,
 	return result;
 }
 
-static __always_inline long gflux_r0_syscall3(unsigned long operation,
+static __always_inline long gflux_r0_syscall3(enum gflux_r0_syscall_op operation,
 					       unsigned long first,
 					       unsigned long second,
 					       unsigned long third)

@@ -3,7 +3,7 @@
 #include <linux/init.h>
 #include <linux/pci.h>
 #include <asm/r0_call.h>
-#include <uapi/asm/gflux_boot.h>
+#include <uapi/gflux/boot.h>
 
 static long config_syscall(bool write, unsigned int bdf, int where, int size, u32 value)
 {

@@ -3,7 +3,7 @@
 #include <linux/kbuild.h>
 #include <linux/sched.h>
 #include <asm/ptrace.h>
-#include <uapi/asm/gflux_boot.h>
+#include <uapi/gflux/boot.h>
 
 void asm_offsets(void);
 

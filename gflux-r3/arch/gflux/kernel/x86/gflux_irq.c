@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/percpu.h>
 #include <linux/export.h>
-#include <uapi/gflux_abi.h>
+#include <uapi/gflux/abi.h>
 
 /* The loader registers the current CPU's instance with r0 before enabling
  * notifications. Its initial zero value keeps early Linux IRQs disabled.

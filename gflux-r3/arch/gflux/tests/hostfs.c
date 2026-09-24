@@ -7,7 +7,7 @@
 #include <linux/virtio_pci.h>
 #include <linux/uaccess.h>
 #include <asm/r0_call.h>
-#include <uapi/asm/gflux_boot.h>
+#include <uapi/gflux/boot.h>
 
 static long msix_write_test(unsigned long address, u32 value)
 {

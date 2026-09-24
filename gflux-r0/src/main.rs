@@ -19,7 +19,9 @@ global_asm!(include_str!("trap.S"),
     options(att_syntax));
 global_asm!(include_str!("tlb.S"), options(att_syntax));
 global_asm!(include_str!("user.S"), options(att_syntax));
-global_asm!(include_str!("syscall.S"), options(att_syntax));
+global_asm!(include_str!("syscall.S"),
+    syscall_max = const gflux_r0::abi::SYSCALL_MAX_OPCODE,
+    options(att_syntax));
 global_asm!(
     include_str!("../../tests/r0/notification_entry.S"),
     options(att_syntax)

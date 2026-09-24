@@ -1,15 +1,11 @@
 //! Native CPL3 SYSCALL entry. R0-owned per-CPU stack and saved PKRU determine
 //! authority; R3's writable task flags do not authorize an R0 operation.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 
-use gflux_r0::abi::{
-    GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, PATH_COUNTER_COUNT, R0_SYSCALL_NOTIFY_SEND,
-    R0_SYSCALL_TAG,
-};
+use gflux_r0::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, R0_SYSCALL_TAG, Syscall};
 use gflux_r0::context;
 use gflux_r0::mpk::GFLUX_KERNEL_PKRU;
-use gflux_r0::timer::DeadlineTimer;
 
 use crate::smp::InterruptFrame;
 
@@ -22,14 +18,14 @@ const RFLAGS_AC: u64 = 1 << 18;
 
 // The GS base is a bias from the high-half per-CPU template. Entry assembly
 // uses these slots immediately after SWAPGS, before touching an R3 stack.
-#[used]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".percpu.20.syscall")]
-static GFLUX_SYSCALL_STACK_TOP: AtomicU64 = AtomicU64::new(0);
-#[used]
-#[unsafe(no_mangle)]
-#[unsafe(link_section = ".percpu.20.syscall")]
-static GFLUX_SYSCALL_USER_RSP: AtomicU64 = AtomicU64::new(0);
+crate::percpu::def_percpu! {
+    #[unsafe(no_mangle)]
+    shared static GFLUX_SYSCALL_STACK_TOP: AtomicU64 = AtomicU64::new(0);
+}
+crate::percpu::def_percpu! {
+    #[unsafe(no_mangle)]
+    asm static GFLUX_SYSCALL_USER_RSP: u64 = 0;
+}
 
 unsafe extern "C" {
     fn gflux_syscall_entry();
@@ -37,11 +33,11 @@ unsafe extern "C" {
 
 pub fn set_stack_top(cpu: usize, top: u64) {
     assert!(top != 0 && top.is_multiple_of(16));
-    unsafe { crate::percpu::remote(&GFLUX_SYSCALL_STACK_TOP, cpu) }.store(top, Ordering::Release);
+    unsafe { GFLUX_SYSCALL_STACK_TOP.remote(cpu) }.store(top, Ordering::Release);
 }
 
 pub fn install() {
-    assert!(crate::percpu::current(&GFLUX_SYSCALL_STACK_TOP).load(Ordering::Acquire) != 0);
+    assert!(GFLUX_SYSCALL_STACK_TOP.current().load(Ordering::Acquire) != 0);
     let efer = unsafe { crate::msr::read(crate::msr::IA32_EFER) };
     unsafe {
         crate::msr::write(crate::msr::IA32_EFER, efer | EFER_SCE);
@@ -69,44 +65,8 @@ extern "C" fn gflux_syscall_bad_return() -> ! {
     crate::halt()
 }
 
-/// A borrowed view of this worker's authoritative state, never a second copy.
-/// Keep the physical per-CPU layout and all publication orderings in SMP.
-pub(super) struct LocalState<'a> {
-    pub(super) cpu_id: &'a AtomicU64,
-    pub(super) lease_owner: &'a AtomicU64,
-    pub(super) linux_active: &'a AtomicU64,
-    pub(super) linux_gs_base: &'a AtomicU64,
-    pub(super) timer: &'a DeadlineTimer,
-    pub(super) linux_timer_logged: &'a AtomicBool,
-    pub(super) linux_paths: &'a [AtomicU64; PATH_COUNTER_COUNT],
-    pub(super) exceptions: &'a crate::exception::Registration,
-}
-
-impl LocalState<'_> {
-    fn owner(&self) -> u64 {
-        self.lease_owner.load(Ordering::Acquire)
-    }
-
-    fn count(&self, counter: usize) {
-        crate::smp::count_local_path(&self.linux_paths[counter]);
-    }
-
-    fn id(&self) -> usize {
-        self.cpu_id.load(Ordering::Relaxed) as usize
-    }
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
-    use gflux_r0::abi::{
-        R0_SYSCALL_ABORT, R0_SYSCALL_EXCEPTION_REGISTER, R0_SYSCALL_MM_CREATE,
-        R0_SYSCALL_MM_DESTROY, R0_SYSCALL_MM_INVALIDATE, R0_SYSCALL_MM_SWITCH, R0_SYSCALL_PRINT,
-        R0_SYSCALL_SET_GSBASE, R0_SYSCALL_TIMER, R0_SYSCALL_UNSUPPORTED_HOST,
-    };
-    use gflux_r0::abi::{
-        R0_SYSCALL_CONSOLE_NOTIFY, R0_SYSCALL_CONSOLE_READ, R0_SYSCALL_CONSOLE_WRITE,
-        R0_SYSCALL_MM_ROOT, R0_SYSCALL_PATH_COUNTERS,
-    };
     let local = crate::smp::syscall_state();
     let frame = unsafe { &mut *frame };
     if frame.cs & 3 != 3 || frame.rax & R0_SYSCALL_TAG == 0 {
@@ -116,7 +76,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
     frame.rax &= !R0_SYSCALL_TAG;
     // Bootstrap CPL3 probes own notification leases before a Linux image is
     // admitted. All calls still share this entry, PKRU check and return path.
-    if local.linux_active.load(Ordering::Acquire) == 0 && frame.rax != R0_SYSCALL_NOTIFY_SEND {
+    if !local.is_linux() && frame.rax != Syscall::NotifySend as u64 {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
@@ -129,41 +89,51 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
         assert!(crate::pkru::restore_domain(original_pkru));
         return;
     }
-    local.count(gflux_r0::abi::PATH_SYSCALLS);
-    match frame.rax {
-        R0_SYSCALL_NOTIFY_SEND => {
-            local.count(gflux_r0::abi::PATH_NOTIFY_SENDS);
+    local.count(gflux_r0::abi::PathCounter::Syscalls);
+    let operation = match Syscall::try_from(frame.rax) {
+        Ok(operation) => operation,
+        Err(()) => {
+            frame.rax = GATE_INVALID_ARGUMENT as u64;
+            assert!(crate::pkru::restore_domain(original_pkru));
+            return;
+        }
+    };
+    match operation {
+        Syscall::NotifySend => {
+            local.count(gflux_r0::abi::PathCounter::NotifySends);
             frame.rax = crate::smp::send_notification(frame.rdi, frame.rsi) as u64;
         }
-        gflux_r0::abi::R0_SYSCALL_MSIX_CHECK..=gflux_r0::abi::R0_SYSCALL_IRQ_MESSAGE => {
+        Syscall::MsixCheck
+        | Syscall::MsixRead
+        | Syscall::MsixWrite
+        | Syscall::IrqBind
+        | Syscall::IrqUnbind
+        | Syscall::IrqMessage => {
             frame.rax = crate::device_irq::syscall(
-                frame.rax,
+                operation,
                 frame.rdi,
                 frame.rsi,
                 frame.rdx,
                 local.id() as u8,
             ) as u64;
         }
-        gflux_r0::abi::R0_SYSCALL_MMIO_CHECK => {
+        Syscall::MmioCheck => {
             frame.rax = crate::pci::check_mmio(frame.rdi, frame.rsi) as u64;
         }
-        gflux_r0::abi::R0_SYSCALL_PCI_READ | gflux_r0::abi::R0_SYSCALL_PCI_WRITE => {
+        Syscall::PciRead | Syscall::PciWrite => {
             frame.rax = crate::pci::syscall(
-                frame.rax == gflux_r0::abi::R0_SYSCALL_PCI_WRITE,
+                operation == Syscall::PciWrite,
                 frame.rdi,
                 frame.rsi,
                 frame.rdx,
             ) as u64;
         }
-        R0_SYSCALL_CONSOLE_NOTIFY | R0_SYSCALL_CONSOLE_READ | R0_SYSCALL_CONSOLE_WRITE => {
+        Syscall::ConsoleNotify | Syscall::ConsoleRead | Syscall::ConsoleWrite => {
             frame.rax =
-                crate::console::syscall(frame.rax, frame.rdi, frame.rsi, local.id() as u8) as u64;
+                crate::console::syscall(operation, frame.rdi, frame.rsi, local.id() as u8) as u64;
         }
-        R0_SYSCALL_PATH_COUNTERS => {
-            let counters = local
-                .linux_paths
-                .each_ref()
-                .map(|c| c.load(Ordering::Relaxed));
+        Syscall::PathCounters => {
+            let counters = local.path_snapshot();
             let bytes = unsafe {
                 core::slice::from_raw_parts(counters.as_ptr().cast(), size_of_val(&counters))
             };
@@ -176,11 +146,11 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
                 GATE_INVALID_ARGUMENT as u64
             };
         }
-        R0_SYSCALL_PRINT => frame.rax = print(frame.rdi, frame.rsi) as u64,
-        R0_SYSCALL_ABORT => {
+        Syscall::Print => frame.rax = print(frame.rdi, frame.rsi) as u64,
+        Syscall::Abort => {
             crate::smp::stop_current_linux_worker(frame.rdi);
         }
-        R0_SYSCALL_UNSUPPORTED_HOST => {
+        Syscall::UnsupportedHost => {
             crate::println!(
                 "[gflux-r0] unsupported Linux host operation: nr={} arg1={:#x} arg2={:#x}",
                 frame.rdi,
@@ -189,18 +159,12 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
             );
             frame.rax = (-38_i64) as u64;
         }
-        R0_SYSCALL_TIMER => {
-            local.count(gflux_r0::abi::PATH_TIMER_SYSCALLS);
+        Syscall::Timer => {
+            local.count(gflux_r0::abi::PathCounter::TimerSyscalls);
             if frame.rdi == u64::MAX {
-                let claimed = local.timer.claim();
+                let claimed = local.timer().claim();
                 frame.rax = u64::from(claimed);
-                if claimed
-                    && !local.linux_timer_logged.load(Ordering::Relaxed)
-                    && local
-                        .linux_timer_logged
-                        .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-                        .is_ok()
-                {
+                if claimed && crate::smp::take_timer_log() {
                     crate::println!(
                         "[gflux-r0] Linux timer delivery acknowledged: vcpu={}",
                         local.id()
@@ -210,7 +174,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
                 let ticks = (u128::from(frame.rdi) * u128::from(crate::image::runtime_tsc_hz()))
                     .div_ceil(1_000_000_000);
                 let armed = u64::try_from(ticks)
-                    .is_ok_and(|delta| local.timer.arm(crate::cpu::tsc(), delta));
+                    .is_ok_and(|delta| local.timer().arm(crate::cpu::tsc(), delta));
                 frame.rax = if armed {
                     0
                 } else {
@@ -218,19 +182,19 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
                 };
             }
         }
-        R0_SYSCALL_MM_CREATE => {
+        Syscall::MmCreate => {
             frame.rax = crate::mm::create(local.owner(), frame.rdi, frame.rsi) as u64
         }
-        R0_SYSCALL_MM_DESTROY => frame.rax = crate::mm::destroy(local.owner(), frame.rdi) as u64,
-        R0_SYSCALL_MM_SWITCH => {
-            local.count(gflux_r0::abi::PATH_MM_SWITCHES);
+        Syscall::MmDestroy => frame.rax = crate::mm::destroy(local.owner(), frame.rdi) as u64,
+        Syscall::MmSwitch => {
+            local.count(gflux_r0::abi::PathCounter::MmSwitches);
             frame.rax = crate::mm::switch(local.owner(), local.id() as u8, frame.rdi) as u64;
         }
-        R0_SYSCALL_MM_ROOT => {
+        Syscall::MmRoot => {
             frame.rax = crate::mm::current_root(local.owner(), local.id() as u8, frame.rdi) as u64
         }
-        R0_SYSCALL_MM_INVALIDATE => {
-            local.count(gflux_r0::abi::PATH_MM_FENCES);
+        Syscall::MmInvalidate => {
+            local.count(gflux_r0::abi::PathCounter::MmFences);
             frame.rax = crate::mm::invalidate(
                 local.owner(),
                 local.id() as u8,
@@ -239,7 +203,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
                 frame.rdx,
             ) as u64
         }
-        R0_SYSCALL_SET_GSBASE => {
+        Syscall::SetGsBase => {
             // The R0 entry has swapped GS: update the inactive CPL3 base, never
             // this monitor's active per-CPU base. Authorization above must
             // precede the MSR write, including for canonical but hostile input.
@@ -247,19 +211,18 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) {
                 frame.rax = GATE_INVALID_ARGUMENT as u64;
             } else {
                 unsafe { crate::msr::write(crate::msr::IA32_KERNEL_GS_BASE, frame.rdi) };
-                local.linux_gs_base.store(frame.rdi, Ordering::Release);
+                crate::smp::set_linux_gs_base(frame.rdi);
                 frame.rax = 0;
             }
         }
-        R0_SYSCALL_EXCEPTION_REGISTER => {
-            let result = local.exceptions.register(frame.rdi);
+        Syscall::ExceptionRegister => {
+            let result = crate::smp::register_exceptions(frame.rdi);
             frame.rax = if result == 0 {
                 crate::smp::configure_linux_mpk(frame.rsi) as u64
             } else {
                 result as u64
             };
         }
-        _ => frame.rax = GATE_INVALID_ARGUMENT as u64,
     }
     assert!(crate::pkru::restore_domain(original_pkru));
 }

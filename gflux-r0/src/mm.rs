@@ -3,7 +3,6 @@
 //! Root registration is serialized separately from per-address-space PTE work.
 
 use core::ptr::read_volatile;
-use core::sync::atomic::{AtomicU64, Ordering};
 use gflux_r0::address_space::{AddressSpaceHandle, AddressSpaceTable};
 use gflux_r0::layout::physical_pointer;
 use gflux_r0::mm::{PAGE_SIZE, PGD_SHIFT, USER_END};
@@ -21,7 +20,6 @@ const EBUSY: i64 = -16;
 type SlotLock = CacheAligned<SpinLock<()>>;
 const _: () = assert!(size_of::<SlotLock>() == 64);
 const _: () = assert!(align_of::<SlotLock>() == 64);
-const _: () = assert!(size_of::<CacheAligned<AtomicU64>>() == 64);
 
 static SPACES: AddressSpaceTable<MAX_SPACES> = AddressSpaceTable::new();
 static LOCKS: [SlotLock; MAX_SPACES] = [const { CacheAligned::new(SpinLock::new(())) }; MAX_SPACES];
@@ -29,8 +27,9 @@ static LOCKS: [SlotLock; MAX_SPACES] = [const { CacheAligned::new(SpinLock::new(
 // both hold it until the slot's lifetime transition is complete, so no
 // atomic access to individual roots is needed.
 static ROOTS: SpinLock<[u64; MAX_SPACES]> = SpinLock::new([0; MAX_SPACES]);
-static ACTIVE: [CacheAligned<AtomicU64>; crate::MAX_CPUS] =
-    [const { CacheAligned::new(AtomicU64::new(0)) }; crate::MAX_CPUS];
+// CR3's software shadow belongs only to this CPU. Cross-CPU residency is
+// already maintained by SPACES under its slot locks.
+crate::percpu::def_percpu! { static ACTIVE: u64 = 0; }
 
 fn decode(raw: u64) -> Result<AddressSpaceHandle, i64> {
     let handle = AddressSpaceHandle::from_raw(raw).ok_or(ESTALE)?;
@@ -90,8 +89,11 @@ pub fn create(owner: u64, root: u64, kernel: u64) -> i64 {
 
 pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
     result((|| {
-        let active = ACTIVE.get(usize::from(vcpu)).ok_or(EINVAL)?;
-        let previous = active.load(Ordering::Acquire);
+        if usize::from(vcpu) >= crate::MAX_CPUS {
+            return Err(EINVAL);
+        }
+        debug_assert_eq!(usize::from(vcpu), crate::smp::syscall_state().id());
+        let previous = ACTIVE.access().with(|active| *active);
         if raw != 0 {
             let handle = decode(raw)?;
             let _guard = LOCKS[usize::from(handle.slot)].lock_with(crate::smp::poll_tlb_request);
@@ -103,10 +105,10 @@ pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
             let generation = SPACES.tlb_generation(handle).map_err(|_| ESTALE)?;
             unsafe { crate::tlb::activate_root(owner, raw, root, generation) };
             assert_eq!(crate::tlb::current_root(), root);
-            active.store(raw, Ordering::Release);
+            ACTIVE.access().with_mut(|active| *active = raw);
         } else {
             unsafe { crate::tlb::activate_root(owner, 0, crate::image::kernel_root(), 0) };
-            active.store(0, Ordering::Release);
+            ACTIVE.access().with_mut(|active| *active = 0);
         }
         // Retain the old active reference until CR3 has actually changed.
         // A concurrent fence may over-flush, but cannot miss an old user.
@@ -140,6 +142,10 @@ pub fn destroy(owner: u64, raw: u64) -> i64 {
 
 /// Diagnostic: compare the actual CR3 with the registered native PGD.
 pub fn current_root(owner: u64, vcpu: u8, raw: u64) -> i64 {
+    if usize::from(vcpu) >= crate::MAX_CPUS {
+        return EINVAL;
+    }
+    debug_assert_eq!(usize::from(vcpu), crate::smp::syscall_state().id());
     let Ok(handle) = decode(raw) else {
         return ESTALE;
     };
@@ -147,7 +153,7 @@ pub fn current_root(owner: u64, vcpu: u8, raw: u64) -> i64 {
     if let Err(error) = authorize(owner, handle) {
         return error;
     }
-    if ACTIVE[usize::from(vcpu)].load(Ordering::Acquire) != raw {
+    if ACTIVE.access().with(|active| *active) != raw {
         return EBUSY;
     }
     let root = SPACES.root(handle).expect("authorized root");

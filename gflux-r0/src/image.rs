@@ -565,9 +565,16 @@ pub fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
         {
             return false;
         }
-        for index in 0..count {
-            output[done + index] =
-                unsafe { read_volatile(physical_pointer::<u8>(physical + index as u64)) };
+        if physical.is_multiple_of(8) && count.is_multiple_of(8) {
+            for index in 0..count / 8 {
+                let word = unsafe { read_volatile(physical_pointer::<u64>(physical).add(index)) };
+                output[done + index * 8..done + index * 8 + 8].copy_from_slice(&word.to_ne_bytes());
+            }
+        } else {
+            for index in 0..count {
+                output[done + index] =
+                    unsafe { read_volatile(physical_pointer::<u8>(physical + index as u64)) };
+            }
         }
         done += count;
     }

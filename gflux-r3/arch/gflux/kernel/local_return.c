@@ -16,10 +16,10 @@
 #include <asm/ptrace.h>
 #include <asm/notify.h>
 #include <asm/irq.h>
-#include <uapi/asm/gflux_ops.h>
-#include <uapi/asm/gflux_context.h>
-#include <uapi/asm/gflux_exception.h>
-#include <uapi/asm/mpk.h>
+#include <uapi/gflux/ops.h>
+#include <uapi/gflux/context.h>
+#include <uapi/gflux/exception.h>
+#include <uapi/gflux/mpk.h>
 
 struct gflux_return_state {
 	struct mm_struct *mm;

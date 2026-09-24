@@ -12,7 +12,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "../../gflux-r3/arch/gflux/include/uapi/asm/mpk.h"
+#include "../../gflux-r3/arch/gflux/include/uapi/gflux/mpk.h"
 
 static void failure(const char *what)
 {

@@ -20,15 +20,15 @@
 #include <asm/x86/syscall.h>
 #include <asm/xol.h>
 #include <asm/signal.h>
-#include <uapi/asm/gflux_ops.h>
-#include <uapi/asm/gflux_oci.h>
-#include <uapi/asm/mpk.h>
+#include <uapi/gflux/ops.h>
+#include <uapi/gflux/oci.h>
+#include <uapi/gflux/mpk.h>
 #include <asm/x86/uintr.h>
 #include <asm/notify.h>
 #include <asm/context.h>
 #include <asm/local_return.h>
 #include <asm/platform.h>
-#include <uapi/asm/gflux_boot.h>
+#include <uapi/gflux/boot.h>
 
 extern int uintr_timer_irq;
 

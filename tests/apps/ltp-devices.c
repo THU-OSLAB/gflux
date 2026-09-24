@@ -13,7 +13,7 @@
 #include <sys/statfs.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
-#include "../../gflux-r3/arch/gflux/include/uapi/asm/gflux_path_stats.h"
+#include "../../gflux-r3/arch/gflux/include/uapi/gflux/path_stats.h"
 
 /* Linux's registered misc-device ABI; not a host pathname or host FD. */
 #define LOOP_CONTROL_MINOR 237

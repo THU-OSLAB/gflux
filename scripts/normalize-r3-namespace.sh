@@ -8,9 +8,6 @@ test -f "$destination/arch/gflux/Kconfig"
 
 substitutions='s/(?<![A-Za-z0-9])flux/gflux/g; s/(?<![A-Za-z0-9])FLUX/GFLUX/g; s/(?<![A-Za-z0-9])Flux/gFlux/g; s/\.Lflux/.Lgflux/g'
 roots=("$destination/arch/gflux")
-if [[ -d "$destination/host-abi" ]]; then
-    roots+=("$destination/host-abi")
-fi
 rg --files -0 "${roots[@]}" -g '!*.md' |
     xargs -0 -r perl -0pi -e "$substitutions" --
 
@@ -26,7 +23,7 @@ for relative in init/main.c mm/page_alloc.c mm/mm_init.c fs/proc/base.c \
 done
 
 for relative in arch/gflux/include/uapi/asm/flux_ops.h \
-    arch/gflux/include/uapi/asm/flux_oci.h host-abi/include/flux.h \
+    arch/gflux/include/uapi/asm/flux_oci.h \
     include/linux/flux_elastic.h; do
     if [[ -f "$destination/$relative" ]]; then
         parent=${relative%/*}
@@ -38,10 +35,3 @@ for relative in arch/gflux/include/uapi/asm/flux_ops.h \
         mv "$destination/$relative" "$destination/$parent/g$name"
     fi
 done
-if [[ -d "$destination/host-abi/include/flux" ]]; then
-    if [[ -e "$destination/host-abi/include/gflux" ]]; then
-        echo "both old and new public-header directories exist in $destination" >&2
-        exit 1
-    fi
-    mv "$destination/host-abi/include/flux" "$destination/host-abi/include/gflux"
-fi

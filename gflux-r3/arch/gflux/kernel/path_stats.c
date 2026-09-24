@@ -7,7 +7,7 @@
 #include <linux/uaccess.h>
 #include <asm/platform.h>
 #include <asm/r0_call.h>
-#include <uapi/asm/gflux_path_stats.h>
+#include <uapi/gflux/path_stats.h>
 
 static int snapshot(struct gflux_path_snapshot *data)
 {

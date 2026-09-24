@@ -8,7 +8,7 @@
 #include <linux/spinlock.h>
 #include <linux/vmalloc.h>
 #include <asm/r0_call.h>
-#include <uapi/asm/gflux_boot.h>
+#include <uapi/gflux/boot.h>
 
 /* Fixed boot inventory: grants outlive aliases, until whole VM teardown.
  * Device detach/reassignment is not exposed by this transport.

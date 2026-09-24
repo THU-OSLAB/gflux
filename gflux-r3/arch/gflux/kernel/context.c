@@ -13,9 +13,9 @@
 #include <asm/xol.h>
 #include <asm/x86/fpu.h>
 #include <asm/x86/syscall.h>
-#include <uapi/asm/gflux_boot.h>
-#include <uapi/asm/mpk.h>
-#include <uapi/asm/gflux_ops.h>
+#include <uapi/gflux/boot.h>
+#include <uapi/gflux/mpk.h>
+#include <uapi/gflux/ops.h>
 
 static atomic64_t fault_sync_count = ATOMIC64_INIT(0);
 

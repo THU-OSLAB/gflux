@@ -1,7 +1,7 @@
 #ifndef _ASM_X86_UINTR_H
 #define _ASM_X86_UINTR_H
 
-/* R0 builds the UINTR tail defined in uapi/gflux_abi.h; entry.S converts
+/* R0 builds the UINTR tail defined in uapi/gflux/abi.h; entry.S converts
  * it to Linux pt_regs. There is no hardware UINTR or host-signal backend.
  */
 #ifndef __ASSEMBLY__

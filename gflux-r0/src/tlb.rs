@@ -1,5 +1,4 @@
 use core::arch::asm;
-use core::cell::UnsafeCell;
 use core::ptr::copy_nonoverlapping;
 
 use gflux_r0::address_space::AddressSpaceTable;
@@ -38,25 +37,16 @@ struct WorkerTlb {
     invpcid: bool,
 }
 
-struct LocalTlb(UnsafeCell<WorkerTlb>);
-// Access only the current worker's copy, with hardware interrupts masked.
-// No NMI path or remote CPU accesses this object.
-unsafe impl Sync for LocalTlb {}
-
-#[used]
-#[unsafe(link_section = ".percpu.20.tlb")]
-static LOCAL_TLB: LocalTlb = LocalTlb(UnsafeCell::new(WorkerTlb {
+crate::percpu::def_percpu! {
+static LOCAL_TLB: WorkerTlb = WorkerTlb {
     cache: gflux_r0::pcid::PcidCache::new(),
     pcid: false,
     invpcid: false,
-}));
+};
+}
 
 fn with_local<T>(operation: impl FnOnce(&mut WorkerTlb) -> T) -> T {
-    let flags: u64;
-    unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(preserves_flags)) };
-    assert_eq!(flags & (1 << 9), 0, "PCID state requires IRQ exclusion");
-    // No callbacks, lock waits or interrupt enabling while this borrow lives.
-    operation(unsafe { &mut *crate::percpu::current(&LOCAL_TLB).0.get() })
+    LOCAL_TLB.access().with_mut(operation)
 }
 
 pub fn init_cpu() {
@@ -160,7 +150,7 @@ pub unsafe fn activate_root(owner: u64, handle: u64, root: u64, generation: u64)
     with_local(|local| {
         if !local.pcid || handle == 0 {
             unsafe { load_cr3(root, ORIGINAL_PCID) };
-            crate::smp::count_path(gflux_r0::abi::PATH_CR3_FLUSHES);
+            crate::smp::count_path(gflux_r0::abi::PathCounter::Cr3Flushes);
             return;
         }
         let activation = local.cache.activate(owner, handle, root, generation);
@@ -168,9 +158,9 @@ pub unsafe fn activate_root(owner: u64, handle: u64, root: u64, generation: u64)
             root | u64::from(activation.pcid) | if activation.retain { CR3_NO_FLUSH } else { 0 };
         unsafe { asm!("mov cr3, {}", in(reg) value, options(nostack, preserves_flags)) };
         crate::smp::count_path(if activation.retain {
-            gflux_r0::abi::PATH_PCID_HITS
+            gflux_r0::abi::PathCounter::PcidHits
         } else {
-            gflux_r0::abi::PATH_CR3_FLUSHES
+            gflux_r0::abi::PathCounter::Cr3Flushes
         });
     });
 }
@@ -179,26 +169,25 @@ pub unsafe fn activate_root(owner: u64, handle: u64, root: u64, generation: u64)
 /// reloading current CR3 would leave cached roots with stale shared mappings.
 /// Inactive private roots need no IPI: their generation forces a flush on bind.
 pub fn flush_all() {
-    with_local(|local| {
-        if local.invpcid {
-            let descriptor = InvpcidDescriptor {
-                pcid: 0,
-                address: 0,
-            };
-            unsafe { gflux_invpcid_all_contexts(&descriptor) };
-        } else {
-            // SDM 5.10.4.1: changing PGE invalidates all PCIDs, even if PGE was
-            // initially zero. Keep PCIDE and the current CR3/PCID unchanged.
-            let cr4: u64;
-            unsafe {
-                asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
-                asm!("mov cr4, {}", in(reg) cr4 ^ CR4_PGE, options(nostack, preserves_flags));
-                asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags));
-            }
+    let local = LOCAL_TLB.access();
+    if local.with(|state| state.invpcid) {
+        let descriptor = InvpcidDescriptor {
+            pcid: 0,
+            address: 0,
+        };
+        unsafe { gflux_invpcid_all_contexts(&descriptor) };
+    } else {
+        // SDM 5.10.4.1: changing PGE invalidates all PCIDs, even if PGE was
+        // initially zero. Keep PCIDE and the current CR3/PCID unchanged.
+        let cr4: u64;
+        unsafe {
+            asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+            asm!("mov cr4, {}", in(reg) cr4 ^ CR4_PGE, options(nostack, preserves_flags));
+            asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags));
         }
-        local.cache.clear();
-        crate::smp::count_path(gflux_r0::abi::PATH_TLB_ALL_FLUSHES);
-    });
+    }
+    local.with_mut(|state| state.cache.clear());
+    crate::smp::count_path(gflux_r0::abi::PathCounter::TlbAllFlushes);
 }
 
 unsafe fn load_cr3(root: u64, pcid: u16) {

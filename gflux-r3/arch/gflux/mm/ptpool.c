@@ -8,7 +8,7 @@
 #include <asm/aspace.h>
 #include <asm/ptpool.h>
 #include <asm/local_return.h>
-#include <uapi/asm/gflux_boot.h>
+#include <uapi/gflux/boot.h>
 
 struct pt_slot {
 	struct mm_struct *owner;

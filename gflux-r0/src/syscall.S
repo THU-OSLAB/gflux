@@ -23,7 +23,7 @@ gflux_syscall_entry:
      */
     pushq %rax
     btrq $63, %rax
-    cmpq $0x100, %rax
+    cmpq ${syscall_max}, %rax
     popq %rax
     jbe .Ltagged
 .Lraw:

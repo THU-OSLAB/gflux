@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #ifndef _ASM_GFLUX_CONTEXT_H
 #define _ASM_GFLUX_CONTEXT_H
-#include <uapi/asm/gflux_context.h>
+#include <uapi/gflux/context.h>
 struct pt_regs;
 struct xregs_state;
 

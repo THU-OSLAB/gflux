@@ -14,7 +14,7 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "../../gflux-r3/arch/gflux/include/uapi/asm/gflux_path_stats.h"
+#include "../../gflux-r3/arch/gflux/include/uapi/gflux/path_stats.h"
 
 #define ROUNDS 128
 static int stats_fd = -1;

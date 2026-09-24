@@ -2,7 +2,7 @@
 #ifndef _ASM_GFLUX_NOTIFY_H
 #define _ASM_GFLUX_NOTIFY_H
 
-#include <uapi/gflux_abi.h>
+#include <uapi/gflux/abi.h>
 #include <asm/r0_call.h>
 
 /* Destination is a Linux-instance-local CPU number, not an APIC ID or UITT

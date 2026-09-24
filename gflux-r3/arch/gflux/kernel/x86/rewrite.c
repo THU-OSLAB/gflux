@@ -19,7 +19,7 @@
 #include <asm/xol.h>
 #include <asm/x86/cpuid.h>
 #include <asm/x86/processor-flags.h>
-#include <uapi/asm/mpk.h>
+#include <uapi/gflux/mpk.h>
 
 enum patch_kind {
 	PATCH_SYSCALL, PATCH_REDZONE, PATCH_FORBIDDEN,

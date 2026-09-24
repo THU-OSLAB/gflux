@@ -1,21 +1,30 @@
 //! Local interrupt-state primitives for the x86 R0 kernel.
 
 use core::arch::asm;
+use core::marker::PhantomData;
 
 const RFLAGS_IF: u64 = 1 << 9;
 
 #[must_use = "dropping the guard restores the previous local IRQ state"]
+/// An IRQ-disabled scope. Code inside must not explicitly reenable interrupts.
 pub struct IrqSave {
     was_enabled: bool,
+    // Restoring another CPU's IF state is never valid.
+    _local: PhantomData<*mut ()>,
 }
 
 impl IrqSave {
     #[inline]
     pub fn new() -> Self {
         let flags: u64;
-        unsafe { asm!("pushfq; pop {}; cli", out(reg) flags) };
+        unsafe { asm!("pushfq; pop {}", out(reg) flags, options(preserves_flags)) };
+        let was_enabled = flags & RFLAGS_IF != 0;
+        if was_enabled {
+            unsafe { asm!("cli") };
+        }
         Self {
-            was_enabled: flags & RFLAGS_IF != 0,
+            was_enabled,
+            _local: PhantomData,
         }
     }
 }
@@ -25,8 +34,6 @@ impl Drop for IrqSave {
     fn drop(&mut self) {
         if self.was_enabled {
             unsafe { asm!("sti") };
-        } else {
-            unsafe { asm!("cli") };
         }
     }
 }

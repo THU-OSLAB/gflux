@@ -4,7 +4,7 @@
 #include <linux/mm.h>
 #include <asm/rewrite.h>
 #include <asm/runtime.h>
-#include <uapi/asm/gflux_ops.h>
+#include <uapi/gflux/ops.h>
 
 static struct page *zero_pages[2], *header_pages[2];
 
