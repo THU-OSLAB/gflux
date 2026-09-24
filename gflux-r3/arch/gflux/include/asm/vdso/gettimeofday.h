@@ -3,9 +3,10 @@
 #define __ASM_GFLUX_VDSO_GETTIMEOFDAY_H
 
 #ifndef __ASSEMBLY__
+#include <vdso/datapage.h>
+
 #include <asm/barrier.h>
 #include <asm/unistd.h>
-#include <vdso/datapage.h>
 
 #define VDSO_HAS_TIME 1
 #define VDSO_HAS_CLOCK_GETRES 1

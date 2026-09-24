@@ -2,7 +2,7 @@
 #ifndef _X86_IRQFLAGS_H_
 #define _X86_IRQFLAGS_H_
 
-#include <asm/x86/processor-flags.h>
+#include <asm/processor-flags.h>
 
 #ifndef __ASSEMBLY__
 

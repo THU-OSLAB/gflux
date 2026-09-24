@@ -3,6 +3,7 @@
 #define _ASM_GFLUX_ELF_H
 
 #include <linux/types.h>
+
 #include <asm/ptrace.h>
 
 /* The ELF loader checks ET_EXEC/ET_DYN; the module loader checks ET_REL. */

@@ -13,23 +13,22 @@
 #include <linux/signal.h>
 #include <linux/syscalls.h>
 #include <linux/device.h>
-#include <uapi/linux/sched/types.h>
 #include <linux/tick.h>
 #include <linux/memblock.h>
+
 #include <asm/platform.h>
 #include <asm/unistd.h>
 #include <asm/setup.h>
 #include <asm/syscalls.h>
 #include <asm/smp.h>
 #include <asm/kasan.h>
-#include <uapi/gflux/ops.h>
 #include <asm/signal.h>
 #include <asm/vdso.h>
-
-#include <asm/x86/tsc.h>
-
+#include <asm/tsc.h>
 #include <asm/irq.h>
 
+#include <uapi/linux/sched/types.h>
+#include <uapi/gflux/ops.h>
 
 int is_running;
 

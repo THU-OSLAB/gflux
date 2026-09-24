@@ -14,7 +14,8 @@
  */
 
 #include <linux/compiler.h>
-#include <asm/x86/alternative.h>
+
+#include <asm/alternative.h>
 #include <asm/rmwcc.h>
 #include <asm/barrier.h>
 
@@ -413,20 +414,16 @@ static __always_inline int fls64(__u64 x)
 }
 #else
 #include <asm-generic/bitops/fls64.h>
+
 #endif
 
 #include <asm-generic/bitops/sched.h>
-
-#include <asm/x86/arch_hweight.h>
-
+#include <asm/arch_hweight.h>
 #include <asm-generic/bitops/const_hweight.h>
-
 #include <asm-generic/bitops/instrumented-atomic.h>
 #include <asm-generic/bitops/instrumented-non-atomic.h>
 #include <asm-generic/bitops/instrumented-lock.h>
-
 #include <asm-generic/bitops/le.h>
-
 #include <asm-generic/bitops/ext2-atomic-setbit.h>
 
 #endif /* __KERNEL__ */

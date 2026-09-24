@@ -2,8 +2,8 @@
 #ifndef _ASM_X86_ENTRY_COMMON_H
 #define _ASM_X86_ENTRY_COMMON_H
 
-#include <asm/x86/fpu.h>
-#include <asm/x86/processor.h>
+#include <asm/fpu.h>
+#include <asm/processor.h>
 #include <asm/ptrace.h>
 
 /*

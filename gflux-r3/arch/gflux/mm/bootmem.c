@@ -5,6 +5,7 @@
 #include <linux/printk.h>
 #include <linux/sizes.h>
 #include <linux/swap.h>
+
 #include <asm/numa.h>
 #include <asm/platform.h>
 #include <asm/ptpool.h>

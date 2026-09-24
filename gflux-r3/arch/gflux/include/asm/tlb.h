@@ -3,8 +3,10 @@
 #define _ASM_GFLUX_TLB_H
 
 #include <linux/mm.h>
+
 #include <asm/tlbflush.h>
 #include <asm/ptpool.h>
+
 static inline void __tlb_remove_table(void *table)
 {
 	gflux_pt_free(table);

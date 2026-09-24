@@ -10,6 +10,7 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/tick.h>
+
 #include <asm/platform.h>
 #include <asm/ptrace.h>
 #include <asm/syscalls.h>

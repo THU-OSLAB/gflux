@@ -11,4 +11,3 @@
 	(__builtin_constant_p(nbits) && (nbits) <= BITS_PER_LONG && (nbits) > 0)
 
 #endif
-

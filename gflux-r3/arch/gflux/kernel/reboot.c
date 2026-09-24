@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/reboot.h>
 #include <linux/cpumask.h>
+
 #include <asm/current.h>
 #include <asm/smp.h>
 #include <asm/platform.h>

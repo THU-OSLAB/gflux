@@ -3,8 +3,9 @@
 #define ASM_X86_CMPXCHG_H
 
 #include <linux/compiler.h>
-#include <asm/x86/cpufeatures.h>
-#include <asm/x86/alternative.h> /* Provides LOCK_PREFIX */
+
+#include <asm/cpufeatures.h>
+#include <asm/alternative.h> /* Provides LOCK_PREFIX */
 
 /*
  * Non-existent functions to indicate usage errors at link time
@@ -142,7 +143,8 @@ extern void __add_wrong_size(void)
 #ifdef CONFIG_X86_32
 #error "Unsupported architecture for cmpxchg implemtations"
 #else
-# include <asm/x86/cmpxchg_64.h>
+# include <asm/cmpxchg_64.h>
+
 #endif
 
 #define arch_cmpxchg(ptr, old, new)					\

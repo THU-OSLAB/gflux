@@ -3,8 +3,8 @@
 #ifndef _ASM_GFLUX_FPU_API_H
 #define _ASM_GFLUX_FPU_API_H
 
-#include <asm/x86/fpu.h>
-#include <asm/x86/cpufeature.h>
+#include <asm/fpu.h>
+#include <asm/cpufeature.h>
 
 #define KFPU_387 _BITUL(0)
 #define KFPU_MXCSR _BITUL(1)

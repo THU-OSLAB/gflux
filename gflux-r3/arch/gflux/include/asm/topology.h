@@ -3,8 +3,8 @@
 #define __ASM_GFLUX_TOPOLOGY_H
 
 #include <linux/nodemask.h>
-#include <asm-generic/numa.h>
 
+#include <asm-generic/numa.h>
 #include <asm-generic/topology.h>
 
 #endif

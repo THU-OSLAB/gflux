@@ -3,6 +3,7 @@
 #define _ASM_GFLUX_SECCOMP_H
 
 #include <asm/unistd.h>
+
 #include <uapi/linux/audit.h>
 
 #define SECCOMP_ARCH_NATIVE		AUDIT_ARCH_X86_64

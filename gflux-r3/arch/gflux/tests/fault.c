@@ -26,7 +26,7 @@
 #include <asm/notify.h>
 #include <asm/r0_call.h>
 #include <asm/syscalls.h>
-#include <asm/x86/fpu.h>
+#include <asm/fpu.h>
 #include <uapi/gflux/ops.h>
 #include <uapi/gflux/boot.h>
 #include <uapi/gflux/path_stats.h>

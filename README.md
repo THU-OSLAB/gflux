@@ -36,6 +36,8 @@ lifecycle, and `kernel/return.c` implements the committed return protocol.
 `mm/return.c` owns task/mm restore mappings and deferred reclamation.
 IRQ and exception source classification is shared in `include/asm/entry.h`.
 See [R3 entry and timer protocol](tests/r0/native-entry.md).
+The [R3 source-layout guide](gflux-r3/arch/gflux/README.md) documents file
+ownership, include groups and remote-generated local `compile_commands.json`.
 
 The default build is the native x86-64 `gflux.elf`, not a host-linkable
 `gflux.o`. There is one native `defconfig`, no PE output or Env syscall ABI.

@@ -32,6 +32,8 @@ build-env:
 	cargo build --release -p gflux-env
 
 check:
+	python3 tests/check-r3-layout.py
+	python3 tests/test-r3-compdb.py
 	git apply --reverse --check --directory=gflux-r3 patches/linux/0001-virtio-platform-dma-api.patch
 	sha256sum --check patches/linux/restored.sha256
 	cargo fmt --all -- --check

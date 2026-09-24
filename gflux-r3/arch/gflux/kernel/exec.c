@@ -9,13 +9,14 @@
 #include <linux/mman.h>
 #include <linux/sched/task_stack.h>
 #include <linux/syscalls.h>
+
 #include <asm/aspace.h>
 #include <asm/return.h>
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
 #include <asm/vdso.h>
-#include <asm/x86/syscall.h>
-#include <asm/x86/fpu.h>
+#include <asm/syscall.h>
+#include <asm/fpu.h>
 
 int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 {

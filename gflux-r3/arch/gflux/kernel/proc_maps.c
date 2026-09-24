@@ -8,13 +8,14 @@
 #include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/seq_file.h>
-#include <uapi/gflux/mpk.h>
-#include <uapi/gflux/rewrite.h>
 #include <linux/uaccess.h>
 
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
 #include <asm/rewrite.h>
+
+#include <uapi/gflux/mpk.h>
+#include <uapi/gflux/rewrite.h>
 
 #define GFLUX_PROCFS_IOCTL_MAGIC 'f'
 

@@ -6,7 +6,7 @@
 #include <linux/time.h>
 #include <uapi/linux/ip.h>
 #include <uapi/linux/if_ether.h>
-#include <asm/x86/tsc.h>
+#include <asm/tsc.h>
 
 #include "mbuf.h"
 

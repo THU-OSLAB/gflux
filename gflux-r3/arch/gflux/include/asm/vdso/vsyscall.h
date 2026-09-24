@@ -11,4 +11,5 @@ static __always_inline struct vdso_data *__arch_get_k_vdso_data(void)
 #define __arch_get_k_vdso_data __arch_get_k_vdso_data
 
 #include <asm-generic/vdso/vsyscall.h>
+
 #endif

@@ -3,11 +3,13 @@
 #include <linux/sched/mm.h>
 #include <linux/mman.h>
 #include <linux/rmap.h>
-#include <asm/aspace.h>
-#include <asm/runtime.h>
 #include <linux/random.h>
 #include <linux/security.h>
 #include <linux/sizes.h>
+
+#include <asm/aspace.h>
+#include <asm/runtime.h>
+
 #include <uapi/gflux/boot.h>
 #include <uapi/gflux/mpk.h>
 
@@ -167,6 +169,7 @@ unsigned long arch_randomize_brk(struct mm_struct *mm)
 
 #ifdef CONFIG_GFLUX_SELFTEST
 #include "../tests/mmap.c"
+
 #endif
 
 /* Raw physical access must never expose PAGE_TABLE reserve pages. */

@@ -4,7 +4,8 @@
 
 #include <linux/compiler.h>
 #include <linux/types.h>
-#include <asm/x86/alternative.h>
+
+#include <asm/alternative.h>
 #include <asm/cmpxchg.h>
 #include <asm/rmwcc.h>
 #include <asm/barrier.h>
@@ -180,7 +181,8 @@ static __always_inline int arch_atomic_fetch_xor(int i, atomic_t *v)
 // # include <asm/atomic64_32.h>
 #error "Unsupported architecture for atomic64 implemtations"
 #else
-# include <asm/x86/atomic64_64.h>
+# include <asm/atomic64_64.h>
+
 #endif
 
 #endif /* _ASM_X86_ATOMIC_H */

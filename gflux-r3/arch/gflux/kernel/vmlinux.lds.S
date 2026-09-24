@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+#include <linux/export.h>
+
 #include <asm/vmlinux.lds.h>
 #include <asm/thread_info.h>
 #include <asm/page.h>
 #include <asm/cache.h>
-#include <linux/export.h>
 
 #define LOAD_OFFSET 0x700000000000
 

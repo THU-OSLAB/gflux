@@ -3,7 +3,9 @@
 #define _ASM_GFLUX_RUNTIME_H
 
 #include <linux/types.h>
+
 #include <uapi/gflux/abi.h>
+
 struct page;
 struct mm_struct;
 bool gflux_runtime_exec_page(const struct page *page);

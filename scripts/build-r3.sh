@@ -52,7 +52,7 @@ if ! grep -E '[[:space:]]gflux_handle_exception$' <<<"$gflux_symbols" >/dev/null
     echo "gflux-r3 is missing its direct exception entry" >&2
     exit 1
 fi
-entry_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/x86/entry.o")
+entry_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/entry.o")
 if grep -E '[[:space:]]lock[[:space:]]+(bts|btr)' <<<"$entry_instructions" >/dev/null; then
     echo "CPU-owned entry scratch must not use locked inter-CPU bit operations" >&2
     exit 1

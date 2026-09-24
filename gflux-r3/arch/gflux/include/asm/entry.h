@@ -2,7 +2,9 @@
 #ifndef _ASM_GFLUX_ENTRY_H
 #define _ASM_GFLUX_ENTRY_H
 #include <linux/sched/task_stack.h>
-#include <asm/x86/syscall.h>
+
+#include <asm/syscall.h>
+
 #include <uapi/gflux/ops.h>
 #include <uapi/gflux/mpk.h>
 

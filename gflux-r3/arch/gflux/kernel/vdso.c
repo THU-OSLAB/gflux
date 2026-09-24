@@ -4,10 +4,12 @@
 #include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/time_namespace.h>
+
+#include <vdso/datapage.h>
+
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
 #include <asm/vdso.h>
-#include <vdso/datapage.h>
 
 extern const char gflux_vdso_start[], gflux_vdso_end[];
 struct vdso_data *gflux_vdso_data __read_mostly;

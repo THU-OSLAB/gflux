@@ -8,6 +8,7 @@
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
+
 #include <asm/fault_stats.h>
 
 bool gflux_fault_stats_enabled __read_mostly;

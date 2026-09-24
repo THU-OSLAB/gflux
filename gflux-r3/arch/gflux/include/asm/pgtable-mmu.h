@@ -5,9 +5,10 @@
 #ifndef _ASM_GFLUX_PGTABLE_MMU_H
 #define _ASM_GFLUX_PGTABLE_MMU_H
 
+#include <linux/mm_types.h>
+
 #include <asm/page.h>
 #include <asm-generic/pgtable-nop4d.h>
-#include <linux/mm_types.h>
 #include <asm/ptpool.h>
 
 #ifndef CONFIG_64BIT

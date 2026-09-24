@@ -45,6 +45,8 @@ KBUILD_CFLAGS += -mno-sse -mno-mmx -mno-sse2 -mno-3dnow -mno-avx
 core-y += arch/gflux/kernel/
 core-y += arch/gflux/mm/
 core-y += arch/gflux/drivers/
+core-y += arch/gflux/lib/
+core-y += arch/gflux/crypto/
 core-$(CONFIG_GFLUX_SELFTEST) += arch/gflux/tests/
 
 all: gflux.elf
@@ -59,7 +61,7 @@ targets += gflux.elf
 
 # Syscall table generation
 archheaders:
-	$(Q)$(MAKE) $(build)=arch/gflux/kernel/x86/syscalls all
+	$(Q)$(MAKE) $(build)=arch/gflux/kernel/syscalls all
 
 install: gflux.elf scripts_unifdef
 	@mkdir -p $(INSTALL_PATH)/boot/

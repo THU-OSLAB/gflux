@@ -2,6 +2,7 @@
 /* CPU-owned committed return protocol; storage ownership lives in mm/return.c. */
 #include <linux/percpu.h>
 #include <linux/sched.h>
+
 #include <asm/aspace.h>
 #include <asm/ptrace.h>
 #include <asm/return.h>
@@ -9,6 +10,7 @@
 #include <asm/notify.h>
 #include <asm/irq.h>
 #include <asm/current.h>
+
 #include <uapi/gflux/mpk.h>
 #include <uapi/gflux/context.h>
 
@@ -79,4 +81,11 @@ void __noreturn gflux_return_regs(const struct pt_regs *regs,
 #endif
 	gflux_return_local(alias, pkru, fsbase,
 		enable_irqs ? gflux_current_notify() : NULL, variant);
+}
+
+void __noreturn gflux_syscall_return(struct pt_regs *regs)
+{
+	gflux_return_regs(regs, current->thread.fsbase,
+		IS_ENABLED(CONFIG_GFLUX_MPK) ? GFLUX_MPK_APP_PKRU : GFLUX_MPK_KERNEL_PKRU,
+		true);
 }

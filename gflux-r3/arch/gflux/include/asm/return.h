@@ -9,7 +9,9 @@
 
 #ifndef __ASSEMBLY__
 #include <linux/types.h>
+
 #include <uapi/gflux/return.h>
+
 struct mm_struct;
 struct task_struct;
 struct gflux_context;

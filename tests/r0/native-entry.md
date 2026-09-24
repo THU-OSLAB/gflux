@@ -79,9 +79,11 @@ port instructions remain denied. No shared CPL3 IOPL escalation is performed.
 `PR_SET_TSC(PR_TSC_SIGSEGV)` returns EOPNOTSUPP rather than reporting a
 restriction that R0 does not enforce; TSC-enable and mode query remain valid.
 
-FNET and SPDK are retained, not silently migrated or enabled. ISA-specific
-implementations may remain under `asm/x86/`; pure forwarding headers were
-collapsed into `asm/`, preserving gFlux IRQ/per-CPU implementations.
+FNET and SPDK are retained, not silently migrated or enabled. Architecture
+headers now live directly under `asm/`, preserving gFlux IRQ/per-CPU
+implementations; core implementations live directly under `kernel/`.
+MM syscall transactions, basic assembly routines and accelerated algorithms
+live under `mm/`, `lib/` and `crypto/`, respectively.
 
 IRQ entry scratch has no cross-CPU writer and is released before scheduling
 or enabling nested notification delivery. Its BTS/BTR reentrancy guard uses

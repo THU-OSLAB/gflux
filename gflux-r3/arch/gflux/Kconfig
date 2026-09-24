@@ -329,7 +329,7 @@ config AS_AVX512
 	help
 	  Supported by binutils >= 2.25 and LLVM integrated assembler
 
-source "arch/gflux/kernel/x86/crypto/Kconfig"
+source "arch/gflux/crypto/Kconfig"
 
 endif
 

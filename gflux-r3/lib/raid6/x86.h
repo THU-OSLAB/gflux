@@ -18,9 +18,8 @@
 
 #ifdef __KERNEL__ /* Real code */
 
-// #include <asm/fpu/api.h>
-#include <asm/x86/fpu.h>
-#include <asm/x86/cpufeature.h>
+#include <asm/fpu/api.h>
+#include <asm/cpufeature.h>
 
 #else /* Dummy code for user space testing */
 

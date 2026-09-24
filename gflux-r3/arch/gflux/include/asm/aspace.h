@@ -3,6 +3,7 @@
 #define _ASM_GFLUX_ASPACE_H
 
 #include <linux/types.h>
+
 struct mm_struct;
 struct gflux_boot_info;
 struct page;

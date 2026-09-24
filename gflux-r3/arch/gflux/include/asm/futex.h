@@ -8,9 +8,9 @@
 #include <linux/uaccess.h>
 
 #include <asm/errno.h>
-#include <asm/x86/asm.h>
-#include <asm/x86/processor.h>
-#include <asm/x86/alternative.h>
+#include <asm/asm.h>
+#include <asm/processor.h>
+#include <asm/alternative.h>
 
 #define unsafe_atomic_op1(insn, oval, uaddr, oparg, label)	\
 do {								\

@@ -12,21 +12,23 @@
 #include <linux/sched/signal.h>
 #include <linux/signal.h>
 #include <linux/pid.h>
+
 #include <asm/irq.h>
 #include <asm/irq_regs.h>
 #include <asm/irqflags.h>
 #include <asm/processor.h>
-#include <asm/x86/fpu.h>
-#include <asm/x86/syscall.h>
+#include <asm/fpu.h>
+#include <asm/syscall.h>
 #include <asm/xol.h>
 #include <asm/signal.h>
-#include <uapi/gflux/ops.h>
-#include <uapi/gflux/mpk.h>
 #include <asm/notify.h>
 #include <asm/exception.h>
 #include <asm/return.h>
 #include <asm/entry.h>
 #include <asm/platform.h>
+
+#include <uapi/gflux/ops.h>
+#include <uapi/gflux/mpk.h>
 #include <uapi/gflux/boot.h>
 
 extern int gflux_timer_irq;

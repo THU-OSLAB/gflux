@@ -5,9 +5,11 @@
 #include <linux/mm.h>
 #include <linux/rcupdate.h>
 #include <linux/spinlock.h>
+
 #include <asm/aspace.h>
 #include <asm/ptpool.h>
 #include <asm/return.h>
+
 #include <uapi/gflux/boot.h>
 
 struct pt_slot {
@@ -283,4 +285,5 @@ void gflux_pt_assert_reclaimed(struct mm_struct *mm)
 
 #ifdef CONFIG_GFLUX_SELFTEST
 #include "../tests/ptpool.c"
+
 #endif

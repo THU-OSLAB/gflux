@@ -5,8 +5,10 @@
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
+
 #include <asm/platform.h>
 #include <asm/r0_call.h>
+
 #include <uapi/gflux/path_stats.h>
 
 static int snapshot(struct gflux_path_snapshot *data)

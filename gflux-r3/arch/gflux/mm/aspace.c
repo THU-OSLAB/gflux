@@ -5,13 +5,15 @@
 #include <linux/overflow.h>
 #include <linux/percpu.h>
 #include <linux/sched.h>
+#include <linux/slab.h>
+#include <linux/swap.h>
+#include <linux/pagewalk.h>
+
 #include <asm/aspace.h>
 #include <asm/return.h>
 #include <asm/rewrite.h>
 #include <asm/r0_call.h>
-#include <linux/slab.h>
-#include <linux/swap.h>
-#include <linux/pagewalk.h>
+
 #include <uapi/gflux/boot.h>
 
 static DEFINE_PER_CPU(u64, gflux_active_mm_handle);

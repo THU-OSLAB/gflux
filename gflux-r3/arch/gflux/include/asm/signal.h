@@ -24,11 +24,13 @@ typedef struct {
 
 #endif /* __ASSEMBLY__ */
 #include <uapi/asm/signal.h>
+
 #ifndef __ASSEMBLY__
 
 #define __ARCH_HAS_SA_RESTORER
 
-#include <asm/x86/asm.h>
+#include <asm/asm.h>
+
 #include <uapi/asm/sigcontext.h>
 
 #undef __HAVE_ARCH_SIG_BITOPS

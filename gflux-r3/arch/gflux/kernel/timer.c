@@ -13,11 +13,13 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/tick.h>
+
 #include <asm/platform.h>
 #include <asm/ptrace.h>
 #include <asm/irq.h>
 #include <asm/irqflags.h>
 #include <asm/r0_call.h>
+
 #include <uapi/gflux/timer.h>
 
 int gflux_timer_irq;

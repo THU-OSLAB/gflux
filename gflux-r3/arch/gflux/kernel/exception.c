@@ -6,13 +6,15 @@
 #include <linux/kernel.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
+
 #include <asm/exception.h>
 #include <asm/r0_call.h>
 #include <asm/return.h>
 #include <asm/entry.h>
 #include <asm/xol.h>
-#include <asm/x86/fpu.h>
-#include <asm/x86/syscall.h>
+#include <asm/fpu.h>
+#include <asm/syscall.h>
+
 #include <uapi/gflux/boot.h>
 #include <uapi/gflux/context.h>
 #include <uapi/gflux/mpk.h>
@@ -27,6 +29,7 @@
 #include <linux/pkeys.h>
 #include <linux/sched/signal.h>
 #include <linux/uaccess.h>
+
 #include <asm/extable.h>
 #include <asm/fault_stats.h>
 #include <asm/ioport.h>

@@ -7,6 +7,7 @@
 #ifndef __ASSEMBLY__
 
 #include <linux/cache.h>
+
 #include <asm/percpu.h>
 
 struct task_struct;

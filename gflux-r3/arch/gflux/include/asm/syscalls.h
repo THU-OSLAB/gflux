@@ -1,12 +1,19 @@
 #ifndef _ASM_GFLUX_SYSCALLS_H
 #define _ASM_GFLUX_SYSCALLS_H
 
-#include <asm-generic/syscalls.h>
 #include <linux/types.h>
 #include <linux/sched.h>
 
+#include <asm-generic/syscalls.h>
+
 struct pt_regs;
 struct perf_event_attr;
+
+asmlinkage long sys_gflux_mmap(unsigned long addr, unsigned long len,
+		unsigned long prot, unsigned long flags, unsigned long fd, unsigned long off);
+asmlinkage long sys_gflux_mremap(unsigned long addr, unsigned long old_len,
+		unsigned long new_len, unsigned long flags, unsigned long new_addr);
+asmlinkage long sys_gflux_process_mrelease(int pidfd, unsigned int flags);
 
 asmlinkage long sys_arch_prctl(int option, unsigned long arg2);
 asmlinkage long sys_gflux_perf_event_open(

@@ -1,4 +1,6 @@
 /target/
+/compile_commands.json
+/compile_commands.json.tmp
 **/target/
 build/
 *.log
@@ -6,6 +8,7 @@ build/
 .idea/
 .vscode/
 __pycache__/
+.cache/
 
 # Project designs and experiment notes are maintained outside this repository.
 /docs/

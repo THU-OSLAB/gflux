@@ -1,0 +1,5 @@
+If:
+  PathMatch: gflux-r3/.*
+CompileFlags:
+  # Keep real GCC commands in the database; omit GCC-only flags only for clangd.
+  Remove: [-fconserve-stack, -fno-allow-store-data-races]

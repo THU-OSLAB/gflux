@@ -3,7 +3,7 @@
 #ifndef _ASM_GFLUX_FPU_XSTATE_H
 #define _ASM_GFLUX_FPU_XSTATE_H
 
-#include <asm/x86/fpu.h>
+#include <asm/fpu.h>
 
 #ifndef XSAVE_YMM_SIZE
 #define XSAVE_YMM_SIZE 256

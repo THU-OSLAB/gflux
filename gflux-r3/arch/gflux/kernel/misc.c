@@ -1,6 +1,7 @@
 #include <linux/seq_file.h>
 #include <linux/cpu.h>
-#include <asm/x86/cpufeature.h>
+
+#include <asm/cpufeature.h>
 
 // TODO: Functions __generic_xchg_called_with_bad_pointer and wrong_size_cmpxchg
 // are called in __generic_xchg and __generic_cmpxchg_local respectively.

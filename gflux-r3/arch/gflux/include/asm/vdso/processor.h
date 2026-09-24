@@ -4,6 +4,7 @@
 
 #ifndef __ASSEMBLY__
 #include <asm/processor.h>
+
 #endif
 
 #endif /* __ASM_GFLUX_VDSO_PROCESSOR_H */

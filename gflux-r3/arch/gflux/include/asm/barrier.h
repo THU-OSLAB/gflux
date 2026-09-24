@@ -2,7 +2,7 @@
 #ifndef _ASM_X86_BARRIER_H
 #define _ASM_X86_BARRIER_H
 
-#include <asm/x86/nops.h>
+#include <asm/nops.h>
 
 /*
  * Force strict CPU ordering.
