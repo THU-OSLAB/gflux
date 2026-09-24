@@ -97,7 +97,7 @@ pub fn initialize() {
 }
 
 /// BDF is bus<<8|devfn, access is offset<<8|width. Arguments are scalar only.
-pub fn service(write: bool, bdf: u64, access: u64, value: u64) -> i64 {
+pub fn syscall(write: bool, bdf: u64, access: u64, value: u64) -> i64 {
     let offset = (access >> 8) as usize;
     let width = (access & 255) as usize;
     if bdf > 255

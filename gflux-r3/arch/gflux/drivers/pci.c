@@ -5,18 +5,18 @@
 #include <asm/r0_call.h>
 #include <uapi/asm/gflux_boot.h>
 
-static long config_service(bool write, unsigned int bdf, int where, int size, u32 value)
+static long config_syscall(bool write, unsigned int bdf, int where, int size, u32 value)
 {
 	unsigned long access = ((unsigned long)where << 8) | size;
 
-	return gflux_r0_service3(write ? GFLUX_SERVICE_PCI_WRITE : GFLUX_SERVICE_PCI_READ,
+	return gflux_r0_syscall3(write ? GFLUX_R0_SYSCALL_PCI_WRITE : GFLUX_R0_SYSCALL_PCI_READ,
 				 (unsigned long)bdf, access, value);
 }
 
 static int gflux_pci_read(struct pci_bus *bus, unsigned int devfn, int where,
 			  int size, u32 *value)
 {
-	long result = config_service(false, bus->number << 8 | devfn, where, size, 0);
+	long result = config_syscall(false, bus->number << 8 | devfn, where, size, 0);
 
 	*value = result < 0 ? ~0U : result;
 	return result < 0 ? PCIBIOS_DEVICE_NOT_FOUND : PCIBIOS_SUCCESSFUL;
@@ -25,7 +25,7 @@ static int gflux_pci_read(struct pci_bus *bus, unsigned int devfn, int where,
 static int gflux_pci_write(struct pci_bus *bus, unsigned int devfn, int where,
 			   int size, u32 value)
 {
-	long result = config_service(true, bus->number << 8 | devfn, where, size, value);
+	long result = config_syscall(true, bus->number << 8 | devfn, where, size, value);
 
 	return result < 0 ? PCIBIOS_SET_FAILED : PCIBIOS_SUCCESSFUL;
 }

@@ -17,6 +17,8 @@
 #define GFLUX_TRAP_MF 16U
 #define GFLUX_TRAP_AC 17U
 #define GFLUX_TRAP_XM 19U
+/* R0 software dispatch of an unrewritten native application SYSCALL. */
+#define GFLUX_TRAP_SYSCALL 0x100U
 
 #define GFLUX_PF_PRESENT (1UL << 0)
 #define GFLUX_PF_WRITE (1UL << 1)

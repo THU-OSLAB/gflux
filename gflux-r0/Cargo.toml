@@ -8,8 +8,8 @@ publish = false
 path = "src/lib/mod.rs"
 
 [features]
-ipi-probe = []
 ipi-path-probe = []
+exception-probe = []
 direct-ipi-bench = []
 
 [dependencies]

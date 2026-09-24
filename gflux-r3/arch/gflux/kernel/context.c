@@ -35,8 +35,9 @@ void gflux_register_exceptions(void)
 		.stack_bytes = THREAD_SIZE, .top_gap = PAGE_SIZE,
 		.user_regs_bytes = sizeof(struct pt_regs),
 	};
-	long result = gflux_r0_service2(GFLUX_SERVICE_EXCEPTION_REGISTER,
-				      (unsigned long)&config, 0);
+	long result = gflux_r0_syscall2(GFLUX_R0_SYSCALL_EXCEPTION_REGISTER,
+				      (unsigned long)&config,
+				      IS_ENABLED(CONFIG_GFLUX_MPK));
 	if (result)
 		panic("guest exception registration failed: %ld", result);
 }
@@ -125,8 +126,9 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 		pkru = GFLUX_MPK_APP_PKRU;
 	}
 #else
-	from_user = !on_stack && !context_return_instruction(regs.ip, regs.sp) &&
-		!(context->software_flags & GFLUX_CONTEXT_IN_KERNEL);
+	from_user = bad_return || (!on_stack &&
+		!context_return_instruction(regs.ip, regs.sp) &&
+		!(context->software_flags & GFLUX_CONTEXT_IN_KERNEL));
 #endif
 	regs.umode = from_user;
 	restore_in_kernel = !from_user && !(context->software_flags & GFLUX_CONTEXT_IN_KERNEL);

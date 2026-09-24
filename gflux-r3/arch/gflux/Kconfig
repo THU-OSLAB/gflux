@@ -97,7 +97,7 @@ config GFLUX_PATH_STATS
 	help
 	  Provide a read-only /proc/gflux_path_stats ioctl for the current
 	  Linux CPU's existing R0 counters. A snapshot adds one counted R0
-	  service; applications must account for it outside measured intervals.
+	  syscall; applications must account for it outside measured intervals.
 
 config GFLUX_LINUX66_COMPAT
 	bool "Enable the Linux 6.6 compatibility profile"
@@ -130,14 +130,15 @@ config GFLUX_UINTR
 
 config GFLUX_MPK
 	bool "Isolate the gFlux kernel from applications with MPK"
-	default n
+	default y
 	depends on X86_64
 	help
-	  Put the gFlux kernel and host runtime in a protection-key domain and
-	  switch PKRU at the gFlux syscall gates. The loader rejects application
-	  code containing WRPKRU or XRSTOR and the host module enforces W^X. This
-	  option is independent of the Linux 6.6 compatibility profile. Enable it
-	  only with a host module and runtime built for MPK isolation.
+	  Put the gFlux R3 kernel in a protection-key domain and switch PKRU at
+	  its application entry gates. The loader rejects unsafe key-changing
+	  instructions, while R0 checks the captured PKRU before privileged R0
+	  calls. This option requires CPU PKU support and is independent of the
+	  Linux 6.6 compatibility profile. Disable it only for measurements that
+	  intentionally omit MPK isolation.
 
 config OUTPUT_FORMAT
        string "Output format"

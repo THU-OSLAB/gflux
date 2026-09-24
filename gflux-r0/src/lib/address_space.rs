@@ -15,7 +15,7 @@ pub struct AddressSpaceHandle {
 
 impl AddressSpaceHandle {
     /// Zero names the kernel-only template; real handles occupy 48 bits and
-    /// therefore cannot be mistaken for a negative errno at the service gate.
+    /// therefore cannot be mistaken for a negative errno at the R0 syscall gate.
     pub fn to_raw(self) -> u64 {
         (u64::from(self.generation) << 16) | (u64::from(self.slot) + 1)
     }

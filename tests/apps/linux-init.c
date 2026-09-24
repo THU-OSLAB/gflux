@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Freestanding Linux-ABI application regression. No guest service gates or
+/* Freestanding Linux-ABI application regression. No guest R0 syscall gates or
  * pre-rewritten calls: executable bytes pass through the real guest loader.
  */
 typedef unsigned long word;
@@ -203,10 +203,17 @@ static void local_return_tests(void)
 		void (*restorer)(void);
 		word mask;
 	} action = { step_handler, SA_RESTORER | SA_SIGINFO, gflux_init_sigreturn, 0 };
-	static const char message[] = "[gflux-init] local return passed: bad_iret_signal=1 tf_after_pf=1 df_cf=1 shared_tail_ro=1\n";
+	static const char mpk_message[] = "[gflux-init] local return passed: bad_iret_signal=1 tf_after_pf=1 df_cf=1 shared_tail_ro=1\n";
+	static const char nompk_message[] = "[gflux-init] local return passed: bad_iret_signal=1 tf_after_pf=1 df_cf=1 shared_tail_ro=skipped_mpk_off\n";
+	const char *message = gflux_init_entry_pkru == TEST_APP_PKRU ?
+		mpk_message : nompk_message;
+	long message_length = gflux_init_entry_pkru == TEST_APP_PKRU ?
+		sizeof(mpk_message) - 1 : sizeof(nompk_message) - 1;
 
 	expect_fault(bad_signal_return, SIGSEGV);
-	expect_fault(write_return_frame, SIGSEGV);
+	/* Only the MPK build returns through an app-read-only Shared tail. */
+	if (gflux_init_entry_pkru == TEST_APP_PKRU)
+		expect_fault(write_return_frame, SIGSEGV);
 	step_address = syscall6(SYS_MMAP, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANONYMOUS, -1UL, 0);
 	if (step_address >= -4095UL ||
@@ -220,7 +227,7 @@ static void local_return_tests(void)
 	if (gflux_init_step_probe(sc0(SYS_GETPID)) || step_seen != 1 || step_bad ||
 	    sc2(SYS_MUNMAP, step_address, PAGE_SIZE))
 		fail();
-	if (sc3(SYS_WRITE, 1, message, sizeof(message) - 1) != sizeof(message) - 1)
+	if (sc3(SYS_WRITE, 1, message, message_length) != message_length)
 		fail();
 }
 

@@ -429,7 +429,7 @@ void gflux_xol_finish_fault(struct pt_regs *regs,
 	}
 	if (state->syscall && state->vaddr == regs->ip) {
 		state->syscall = false;
-		gflux_xol_syscall(regs);
+		gflux_direct_syscall(regs);
 	}
 	/* TF is committed only by the direct exception decoder and r0 return. */
 	return;

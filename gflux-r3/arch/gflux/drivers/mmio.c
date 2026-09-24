@@ -22,7 +22,7 @@ static DEFINE_SPINLOCK(grant_lock);
 
 u32 gflux_msix_read(const volatile void __iomem *address)
 {
-	long result = gflux_r0_service3(GFLUX_SERVICE_MSIX_READ,
+	long result = gflux_r0_syscall3(GFLUX_R0_SYSCALL_MSIX_READ,
 					(unsigned long)address, 0, 0);
 
 	WARN_ON_ONCE(result < 0);
@@ -32,7 +32,7 @@ EXPORT_SYMBOL(gflux_msix_read);
 
 void gflux_msix_write(u32 value, volatile void __iomem *address)
 {
-	WARN_ON_ONCE(gflux_r0_service3(GFLUX_SERVICE_MSIX_WRITE,
+	WARN_ON_ONCE(gflux_r0_syscall3(GFLUX_R0_SYSCALL_MSIX_WRITE,
 				       (unsigned long)address, 0, value));
 }
 EXPORT_SYMBOL(gflux_msix_write);
@@ -43,7 +43,7 @@ static int grant_mmio(phys_addr_t start, size_t size)
 	unsigned long flags;
 	unsigned int i;
 
-	result = gflux_r0_service2(GFLUX_SERVICE_MMIO_CHECK, start, size);
+	result = gflux_r0_syscall2(GFLUX_R0_SYSCALL_MMIO_CHECK, start, size);
 	if (result)
 		return result;
 	spin_lock_irqsave(&grant_lock, flags);
@@ -92,7 +92,7 @@ void __iomem *ioremap(phys_addr_t physical, size_t size)
 	/* Authorize the original byte range, not its page-rounded neighbours.
 	 * No PTE and no DMA grant is created for this cookie.
 	 */
-	if (!gflux_r0_service3(GFLUX_SERVICE_MSIX_CHECK, physical, end - physical, 0))
+	if (!gflux_r0_syscall3(GFLUX_R0_SYSCALL_MSIX_CHECK, physical, end - physical, 0))
 		return (void __iomem *)(unsigned long)physical;
 	physical &= PAGE_MASK;
 	size &= PAGE_MASK;

@@ -227,6 +227,12 @@ void gflux_handle_exception(struct pt_regs *regs,
 	siginfo_t info = { };
 	int signal, code;
 
+	if (exception.vector == GFLUX_TRAP_SYSCALL) {
+		if (!user_mode(regs))
+			panic("R0 forwarded a kernel syscall as an application syscall");
+		gflux_direct_syscall(regs);
+	}
+
 	switch (exception.vector) {
 	case GFLUX_TRAP_DE: signal = SIGFPE; code = FPE_INTDIV; break;
 	case GFLUX_TRAP_DB: signal = SIGTRAP; code = TRAP_TRACE; break;

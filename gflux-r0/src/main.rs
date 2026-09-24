@@ -4,8 +4,7 @@
 use core::arch::{asm, global_asm};
 use gflux_r0::abi::{
     FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, MPK_APP_READY_VECTOR, NOTIFY_POLL_VECTOR,
-    NOTIFY_RETURN_VECTOR, NOTIFY_SEND_VECTOR, NOTIFY_VECTOR, REGISTER_HANDLERS_VECTOR,
-    SIDECAR_REQUEST_VECTOR,
+    NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR, REGISTER_HANDLERS_VECTOR, SIDECAR_REQUEST_VECTOR,
 };
 
 mod serial;
@@ -20,6 +19,7 @@ global_asm!(include_str!("trap.S"),
     options(att_syntax));
 global_asm!(include_str!("tlb.S"), options(att_syntax));
 global_asm!(include_str!("user.S"), options(att_syntax));
+global_asm!(include_str!("syscall.S"), options(att_syntax));
 global_asm!(
     include_str!("../../tests/r0/notification_entry.S"),
     options(att_syntax)
@@ -28,23 +28,20 @@ global_asm!(
 mod console;
 mod cpu;
 mod device_irq;
-#[cfg(feature = "direct-ipi-bench")]
-mod direct_ipi_bench;
 mod exception;
 mod gdt;
 mod image;
-#[cfg(feature = "ipi-path-probe")]
-mod ipi_probe;
 mod irq;
 mod lapic;
 mod mm;
 mod msr;
 mod pci;
 mod percpu;
+mod perf;
 mod pkru;
-mod service;
 mod sidecar;
 mod smp;
+mod syscall;
 mod tlb;
 mod user_gs;
 
@@ -158,8 +155,6 @@ unsafe extern "C" {
     fn gflux_mpk_app_ready_entry();
     fn gflux_sidecar_request_entry();
     fn gflux_notify_poll_entry();
-    fn gflux_notify_send_entry();
-    fn gflux_service_entry();
     fn gflux_spurious_vector_entry();
 }
 
@@ -224,10 +219,6 @@ pub fn init_idt() {
             IdtEntry::user_interrupt(gflux_sidecar_request_entry as *const () as usize);
         IDT[usize::from(NOTIFY_POLL_VECTOR)] =
             IdtEntry::user_interrupt(gflux_notify_poll_entry as *const () as usize);
-        IDT[usize::from(NOTIFY_SEND_VECTOR)] =
-            IdtEntry::user_interrupt(gflux_notify_send_entry as *const () as usize);
-        IDT[usize::from(gflux_r0::abi::SERVICE_VECTOR)] =
-            IdtEntry::user_interrupt(gflux_service_entry as *const () as usize);
         IDT[usize::from(SPURIOUS_VECTOR)] =
             IdtEntry::interrupt(gflux_spurious_vector_entry as *const () as usize);
         for (slot, entry) in gflux_device_irq_entries.iter().enumerate() {
@@ -370,12 +361,6 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
         }
         NOTIFY_POLL_VECTOR => {
             smp::handle_notify_poll(_frame.cast::<smp::InterruptFrame>().cast_mut())
-        }
-        NOTIFY_SEND_VECTOR => {
-            smp::handle_notify_send(_frame.cast::<smp::InterruptFrame>().cast_mut())
-        }
-        gflux_r0::abi::SERVICE_VECTOR => {
-            service::handle(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         SPURIOUS_VECTOR => {}
         vector if device_irq::handles(vector) => device_irq::interrupt(vector),

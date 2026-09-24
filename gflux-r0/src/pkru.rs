@@ -6,7 +6,7 @@ use gflux_r0::mpk::{GFLUX_KERNEL_PKRU, valid_gflux_pkru};
 const CPUID_EXTENDED_FEATURES: u32 = 7;
 const CPUID_PKU: u32 = 1 << 3;
 const CR4_PKE: u64 = 1 << 22;
-/* CPUID traps under KVM. Discover once, not on every R3/R0 service,
+/* CPUID traps under KVM. Discover once, not on every R3/R0 syscall,
  * notification, or exception transition. 0 = unknown, 1 = no, 2 = yes.
  */
 static PKU_SUPPORT: AtomicU8 = AtomicU8::new(0);
@@ -71,7 +71,9 @@ pub fn enter_r0_domain() -> Result<u32, ()> {
         return Ok(GFLUX_KERNEL_PKRU);
     }
     let interrupted = read();
-    if !valid_gflux_pkru(interrupted) {
+    // An MPK-off Linux instance does not assign kernel/app authority to PKRU.
+    // Keep the domain validity check for bootstrap and MPK-on instances.
+    if crate::smp::linux_mpk_filter() && !valid_gflux_pkru(interrupted) {
         return Err(());
     }
     unsafe { write(GFLUX_KERNEL_PKRU) };
@@ -79,7 +81,7 @@ pub fn enter_r0_domain() -> Result<u32, ()> {
 }
 
 pub fn restore_domain(pkru: u32) -> bool {
-    if !valid_gflux_pkru(pkru) {
+    if crate::smp::linux_mpk_filter() && !valid_gflux_pkru(pkru) {
         return false;
     }
     if supported() {

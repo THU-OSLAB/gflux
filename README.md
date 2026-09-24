@@ -12,11 +12,14 @@ Source repository for the gFlux native guest-kernel and Linux-runtime work.
 - `third-party/glibc/`: the original Flux-modified glibc (Git submodule).
 
 R0's privileged x86 sources are flat under `gflux-r0/src/`, with reusable
-policy in `gflux-r0/src/lib/`. Modules use direct responsibility names
-(`cpu.rs`, `exception.rs`, `mm.rs`, `service.rs`). The coupled AP/notification state machines remain in
+policy in `gflux-r0/src/lib/` and feature-gated timing probes in `src/perf/`.
+Modules use direct responsibility names
+(`cpu.rs`, `exception.rs`, `mm.rs`, `syscall.rs`). The coupled AP/notification state machines remain in
 `smp.rs`; they are not split into a nested `smp/` hierarchy. R3 C callers use
-`arch/gflux/include/asm/r0_call.h` as the single R0 gate transport; early
-assembly tails retain their explicit gate macro and the existing R0 ABI.
+`arch/gflux/include/asm/r0_call.h` for tagged native SYSCALL operations, including
+notification sends. `syscall.rs` owns MSR setup, shared authorization and operation
+dispatch. Handler registration and notification polling retain their frame-oriented
+interrupt gates; there is no INT compatibility transport for R0 syscalls.
 
 Kernel-linked R3 tests live in `gflux-r3/arch/gflux/tests/`; Kbuild selects them
 with `CONFIG_GFLUX_SELFTEST` and writes objects to the selected `O=` directory.
@@ -96,7 +99,7 @@ use `GFLUX_ACCEL=tcg` and omit `GFLUX_HOST_CPUS`.
 `gflux local PF path passed` reports 64 cold anonymous page faults originating
 in Flux context in real R3 Linux. Each fault is sampled separately; counter
 snapshot gates are outside the timed interval. Fast samples have no additional
-R0 service, notification poll/delivery, or TLB IPI. Samples with scheduling or
+R0 syscall, notification poll/delivery, or TLB IPI. Samples with scheduling or
 notification work retain their counters and are reported separately as slow.
 Times are raw TSC ticks, including fault entry, Linux MM allocation, state
 save/restore and local return—not isolated IRET cost or an App-fault benchmark.
@@ -111,12 +114,12 @@ accepted only together with successful application regressions.
 
 Enable `CONFIG_GFLUX_PATH_STATS=y` in the OCI image's R3 configuration before
 `make build-oci-image`. This adds a read-only `/proc/gflux_path_stats` snapshot
-ioctl for the calling Linux CPU, using the existing R0 observation service.
-The v2 ioctl returns 16 counters, including independent notification-send and
-legacy notification-return gates; the original 14-counter v1 ioctl remains
-supported. `services` counts only the multiplexed service vector, not every
-R0 entry. The application pins itself before sampling. Each snapshot adds one counted
-service; the fixture subtracts the after-snapshot service from each delta and
+ioctl for the calling Linux CPU, using the existing R0 observation syscall.
+The ioctl returns 16 counters, including notification-send and notification-return
+counts. `syscalls` counts the common R0 SYSCALL dispatcher, including notification
+sends; asynchronous interrupts and notification polls are separate. The application
+pins itself before sampling. Each snapshot adds one counted
+syscall; the fixture subtracts the after-snapshot syscall from each delta and
 keeps both snapshot ioctls outside the TSC interval. This is a diagnostic image,
 not an instrumentation-free measurement.
 
@@ -153,7 +156,7 @@ leaf table, 4,096 warm writes, and 16 `mprotect`/unmap lifecycles. Native sample
 require exactly one page fault and no context-resume gate for each first write.
 Results are raw TSC ticks (fenced RDTSC overhead included), not core cycles or
 isolated IRET latency. They include Linux allocation and native exception handling.
-`quiet-window` has no additional service, notification-send/return gate,
+`quiet-window` has no additional syscall, notification-send/return gate,
 notification, poll, TLB IPI or non-PF exception. All samples, including eventful windows and maxima, are retained in
 the summaries. Counter windows include syscall tails outside the TSC interval;
 an eventful window does **not** measure isolated notification latency. The
@@ -172,7 +175,7 @@ The signal timing includes the send gate, target notification/handler/return
 and shared-memory acknowledgement, not a pure hardware IPI measurement.
 Both workers snapshot their own counters outside the sender's TSC interval;
 the two windows differ and can also include timer/scheduler work. Send gates,
-receiver TLB/notification IPIs, services, polls and flushes are reported
+receiver TLB/notification IPIs, syscalls, polls and flushes are reported
 separately. No subtraction of unrelated single-thread medians is used to
 claim an isolated shootdown cost. The fixture also checks v1 ioctl compatibility
 and rejects unknown commands/invalid pointers before measured samples.
@@ -408,7 +411,7 @@ the cache capacity to exercise tag reuse. With PCID support, the warmed loop
 requires 64 hits and no flushing CR3 loads; without it, the fallback requires
 64 flushing loads. `roundtrip_ticks` includes both gates and an application
 mapping read/check, not just the MOV CR3 instruction. Counter snapshots are
-outside the timing interval; service and TLB IPI counts are reported explicitly.
+outside the timing interval; syscall and TLB IPI counts are reported explicitly.
 Compare results only on the same accelerator, host CPUs and feature settings.
 
 ## Native Linux SMP regression
@@ -439,7 +442,7 @@ The Linux tests check synchronous call-function delivery and task-stack/CPU
 identity, plus real remote TLB invalidation while Linux notifications are
 disabled. The remote CPU warms an application translation, holds that mm
 active, and must read the replacement PFN after the fence. The output records
-remote TLB IPI/flush counts and the full service-plus-shootdown `fence_ticks`.
+remote TLB IPI/flush counts and the full syscall-plus-shootdown `fence_ticks`.
 `callback_ticks` averages complete synchronous callbacks (including local
 callbacks), not bare hardware IPI latency; these are smoke samples, not a
 statistical benchmark. MM reclamation explicitly drains Linux's lazy-mm
@@ -454,7 +457,7 @@ transfer between independent Linux instances is a separate, unfinished step.
 ## Native TTY regression
 
 The console backend lives in `arch/gflux/drivers/hvc.c`, using unmodified Linux
-hvc/N_TTY. R0 console transport/services are separate from SMP startup. UART
+hvc/N_TTY. R0 console transport/syscalls are separate from SMP startup. UART
 receive readiness is sampled by the sidecar at roughly 1 ms intervals and
 delivered through the existing software notification path. The raw TTY output
 gate does not repeat Linux's CR/LF processing. Non-terminal OCI bundles use
@@ -474,7 +477,7 @@ Linux. Early printk hands off from the R0 boot console to HVC, without forcing
 `keep_bootcon` or installing application FDs from generic kernel startup code.
 
 The transport follows the VIRTIO 1.2 multiport control protocol (`DEVICE_READY`,
-`PORT_READY`, `PORT_OPEN` and port names), and adds no R0 file-service gate.
+`PORT_READY`, `PORT_OPEN` and port names), and adds no R0 file-syscall gate.
 For non-terminal runs QEMU's debug UART is written to a private log; stdout
 and stderr remain independent. `--console-log PATH` is available for that log
 and is rejected for terminal bundles.

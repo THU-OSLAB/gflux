@@ -11,7 +11,7 @@
 
 static long msix_write_test(unsigned long address, u32 value)
 {
-	return gflux_r0_service3(GFLUX_SERVICE_MSIX_WRITE, address, 0, value);
+	return gflux_r0_syscall3(GFLUX_R0_SYSCALL_MSIX_WRITE, address, 0, value);
 }
 
 static void check_msix(struct pci_dev *dev, phys_addr_t table)

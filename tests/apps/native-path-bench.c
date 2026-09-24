@@ -67,11 +67,11 @@ static void record(struct sample *sample, uint64_t elapsed,
 		sample->counters[i] = after->counters[i] - before->counters[i];
 	}
 	/* before includes its own observation; the delta includes exactly the
-	 * after observation's service gate. Neither ioctl is inside TSC timing.
+	 * after observation's syscall gate. Neither ioctl is inside TSC timing.
 	 */
-	CHECK(sample->counters[GFLUX_PATH_SERVICES] >= 1, "observer service accounting");
-	sample->counters[GFLUX_PATH_SERVICES]--;
-	sample->fast = !sample->counters[GFLUX_PATH_SERVICES] &&
+	CHECK(sample->counters[GFLUX_PATH_SYSCALLS] >= 1, "observer syscall accounting");
+	sample->counters[GFLUX_PATH_SYSCALLS]--;
+	sample->fast = !sample->counters[GFLUX_PATH_SYSCALLS] &&
 		!sample->counters[GFLUX_PATH_NOTIFICATIONS] &&
 		!sample->counters[GFLUX_PATH_NOTIFY_IPIS] &&
 		!sample->counters[GFLUX_PATH_NOTIFY_POLLS] &&
@@ -109,8 +109,8 @@ static void report(const char *label, const char *operation, const struct sample
 	       times[(used - 1) * 95 / 100], times[used - 1], sum / used);
 	if (stats_fd >= 0) {
 		static const char *const names[GFLUX_PATH_COUNTER_COUNT] = {
-			"services", "resume", "exceptions", "notifications", "fences", "switches",
-			"tlb_ipis", "notify_ipis", "polls", "faults", "timer_services", "pcid_hits",
+			"syscalls", "resume", "exceptions", "notifications", "fences", "switches",
+			"tlb_ipis", "notify_ipis", "polls", "faults", "timer_syscalls", "pcid_hits",
 			"cr3_flushes", "all_flushes", "notify_sends", "notify_returns"
 		};
 		for (c = 0; c < GFLUX_PATH_COUNTER_COUNT; c++) printf(" %s=%" PRIu64, names[c], total[c]);

@@ -12,8 +12,6 @@
 .set MPK_APP_READY_VECTOR,     0xf6
 .set SIDECAR_REQUEST_VECTOR,   0xf7
 .set NOTIFY_POLL_VECTOR,       0xf8
-.set NOTIFY_SEND_VECTOR,       0xf9
-.set SERVICE_VECTOR,           0xfa
 .set SPURIOUS_VECTOR,        0xff
 /* The device range and its generated entry table share Rust's allocation. */
 .set DEVICE_VECTOR_FIRST,    {device_vector}
@@ -174,8 +172,6 @@ GFLUX_INTERRUPT_ENTRY gflux_register_handlers_entry, REGISTER_HANDLERS_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_mpk_app_ready_entry, MPK_APP_READY_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_sidecar_request_entry, SIDECAR_REQUEST_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_notify_poll_entry, NOTIFY_POLL_VECTOR
-GFLUX_INTERRUPT_ENTRY gflux_notify_send_entry, NOTIFY_SEND_VECTOR
-GFLUX_INTERRUPT_ENTRY gflux_service_entry, SERVICE_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_spurious_vector_entry, SPURIOUS_VECTOR
 
 .altmacro

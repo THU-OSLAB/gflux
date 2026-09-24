@@ -42,7 +42,7 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 	}
 	/* Binding captures the physical worker behind this logical Linux CPU. */
 	cpu = get_cpu();
-	slot = gflux_r0_service2(GFLUX_SERVICE_IRQ_BIND, dev->bus->number << 8 | dev->devfn,
+	slot = gflux_r0_syscall2(GFLUX_R0_SYSCALL_IRQ_BIND, dev->bus->number << 8 | dev->devfn,
 			   desc->msi_index);
 	if (slot < 0) {
 		put_cpu();
@@ -53,8 +53,8 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 	irq_data_update_affinity(irq_get_irq_data(irq), cpumask_of(cpu));
 	irq_data_update_effective_affinity(irq_get_irq_data(irq), cpumask_of(cpu));
 	put_cpu();
-	address = gflux_r0_service2(GFLUX_SERVICE_IRQ_MESSAGE, slot, 0);
-	data = gflux_r0_service2(GFLUX_SERVICE_IRQ_MESSAGE, slot, 2);
+	address = gflux_r0_syscall2(GFLUX_R0_SYSCALL_IRQ_MESSAGE, slot, 0);
+	data = gflux_r0_syscall2(GFLUX_R0_SYSCALL_IRQ_MESSAGE, slot, 2);
 	if (slot >= GFLUX_DEVICE_IRQ_COUNT || address < 0 || data < 0) {
 		ret = -EINVAL;
 		goto unbind;
@@ -74,7 +74,7 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 	pci_write_msi_msg(irq, &msg);
 	return 0;
 unbind:
-	gflux_r0_service2(GFLUX_SERVICE_IRQ_UNBIND, slot, 0);
+	gflux_r0_syscall2(GFLUX_R0_SYSCALL_IRQ_UNBIND, slot, 0);
 free_desc:
 	irq_free_desc(irq);
 	kfree(route);
@@ -91,7 +91,7 @@ void arch_teardown_msi_irq(unsigned int irq)
 	/* The device driver must already have stopped/reset DMA and free_irq'd
 	 * its handler. Unbinding itself masks/flushes the physical table entry.
 	 */
-	WARN_ON_ONCE(gflux_r0_service2(GFLUX_SERVICE_IRQ_UNBIND, route->slot, 0));
+	WARN_ON_ONCE(gflux_r0_syscall2(GFLUX_R0_SYSCALL_IRQ_UNBIND, route->slot, 0));
 	rcu_assign_pointer(routes[route->slot], NULL);
 	synchronize_rcu();
 	irq_set_msi_desc(irq, NULL);

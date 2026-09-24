@@ -7,6 +7,7 @@
 #include <linux/kernel_stat.h>
 #include <linux/rcupdate.h>
 #include <linux/sched/mm.h>
+#include <linux/sched/task_stack.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
 #include <asm/aspace.h>
@@ -72,12 +73,23 @@ void gflux_local_return_probe_notify(void) { }
 static bool local_return_frame_base(unsigned long ip, unsigned long sp,
 				    unsigned long *base)
 {
+	/* MPK-off has no protected shared return page. The exact local IRET PC
+	 * and the current task stack bound still identify a failed return tail;
+	 * this is classification for signal delivery, not an isolation check.
+	 */
+#ifndef CONFIG_GFLUX_MPK
+	unsigned long bottom = (unsigned long)task_stack_page(current);
+	unsigned long top = task_stack_top(current);
+
+	if (ip != (unsigned long)__gflux_iret_instruction || (sp & 7) ||
+	    sp < bottom + 15 * sizeof(u64) || sp > top - 5 * sizeof(u64))
+		return false;
+	*base = sp - 15 * sizeof(u64);
+	return true;
+#else
 	struct gflux_return_state *state = current->thread.return_state;
 	unsigned long consumed = 0, offset;
 
-#ifndef CONFIG_GFLUX_MPK
-	return false;
-#else
 	if (!state || state->mm != current->mm ||
 	    ip < (unsigned long)__gflux_iret_app_gate + 3 ||
 	    ip > (unsigned long)__gflux_iret_instruction ||
@@ -105,29 +117,41 @@ bool gflux_local_return_source(unsigned long ip, unsigned long sp)
 {
 	unsigned long base;
 
+#ifndef CONFIG_GFLUX_MPK
+	return local_return_frame_base(ip, sp, &base);
+#else
 	/* A forged near-bottom RSP is not a nested kernel continuation. Natural
 	 * nesting hits the protected task-stack bound well before this tail bound.
 	 */
 	return local_return_frame_base(ip, sp, &base) &&
 		sp - current->thread.return_state->address >= sizeof(struct gflux_return_frame);
+#endif
 }
 
 bool gflux_local_return_fault(struct gflux_context *context)
 {
+#ifdef CONFIG_GFLUX_MPK
 	struct gflux_return_state *state = current->thread.return_state;
+#endif
 	const u64 *iret;
 
 	if (context->ip != (unsigned long)__gflux_iret_instruction ||
-	    context->pkru != GFLUX_MPK_APP_PKRU ||
+	    context->pkru != (IS_ENABLED(CONFIG_GFLUX_MPK) ?
+			      GFLUX_MPK_APP_PKRU : GFLUX_MPK_KERNEL_PKRU) ||
 	    (context->vector != GFLUX_TRAP_GP && context->vector != GFLUX_TRAP_SS) ||
-	    !gflux_local_return_source(context->ip, context->sp) ||
-	    context->sp - state->address > PAGE_SIZE - 5 * sizeof(u64))
+	    !gflux_local_return_source(context->ip, context->sp))
+		return false;
+#ifdef CONFIG_GFLUX_MPK
+	if (context->sp - state->address > PAGE_SIZE - 5 * sizeof(u64))
 		return false;
 	/* IRET has already restored all GPRs, but not the five architectural
 	 * return words. Attribute rejection to the attempted App continuation,
 	 * as Linux does for a bad user IRET, not to this trusted instruction.
 	 */
 	iret = page_address(state->page) + context->sp - state->address;
+#else
+	iret = (const u64 *)context->sp;
+#endif
 	context->ip = iret[0];
 	context->flags = iret[2];
 	context->sp = iret[3];

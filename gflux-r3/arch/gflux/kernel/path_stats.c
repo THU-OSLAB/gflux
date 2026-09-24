@@ -17,7 +17,7 @@ static int snapshot(struct gflux_path_snapshot *data)
 	data->tsc_hz = gflux_tsc_hz;
 	preempt_disable();
 	data->cpu = raw_smp_processor_id();
-	result = gflux_r0_service2(GFLUX_SERVICE_PATH_COUNTERS,
+	result = gflux_r0_syscall2(GFLUX_R0_SYSCALL_PATH_COUNTERS,
 				   (unsigned long)data->counters, sizeof(data->counters));
 	preempt_enable();
 	return result;
@@ -29,14 +29,10 @@ static long path_stats_ioctl(struct file *file, unsigned int command, unsigned l
 	size_t size = sizeof(data);
 	int error;
 
-	if (command == GFLUX_PATH_STATS_SNAPSHOT_V1)
-		size = sizeof(struct gflux_path_snapshot_v1);
-	else if (command != GFLUX_PATH_STATS_SNAPSHOT)
+	if (command != GFLUX_PATH_STATS_SNAPSHOT)
 		return -ENOTTY;
 	error = snapshot(&data);
 	if (error) return error;
-	if (command == GFLUX_PATH_STATS_SNAPSHOT_V1)
-		data.version = 1;
 	return copy_to_user((void __user *)argument, &data, size) ? -EFAULT : 0;
 }
 
@@ -47,7 +43,7 @@ static int path_stats_show(struct seq_file *seq, void *unused)
 	int error = snapshot(&data);
 
 	if (error) return error;
-	seq_printf(seq, "version %u\ncpu %u\ntsc_hz %llu\nobserver_services 1\n",
+	seq_printf(seq, "version %u\ncpu %u\ntsc_hz %llu\nobserver_syscalls 1\n",
 		data.version, data.cpu, data.tsc_hz);
 	for (i = 0; i < GFLUX_PATH_COUNTER_COUNT; i++)
 		seq_printf(seq, "counter_%u %llu\n", i, data.counters[i]);

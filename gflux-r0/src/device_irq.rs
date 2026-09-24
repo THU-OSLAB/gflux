@@ -41,8 +41,8 @@ fn write(address: u64, value: u32) {
     let _ = read(address); // Complete posted writes before changing route state.
 }
 
-pub fn service(operation: u64, first: u64, second: u64, value: u64, cpu: u8) -> i64 {
-    if operation == SERVICE_MSIX_CHECK {
+pub fn syscall(operation: u64, first: u64, second: u64, value: u64, cpu: u8) -> i64 {
+    if operation == R0_SYSCALL_MSIX_CHECK {
         return if crate::pci::msix_address(first, second).is_some() {
             0
         } else {
@@ -51,7 +51,7 @@ pub fn service(operation: u64, first: u64, second: u64, value: u64, cpu: u8) -> 
     }
     let mut routes = ROUTES.lock_with(crate::smp::poll_tlb_request);
     match operation {
-        SERVICE_IRQ_BIND => {
+        R0_SYSCALL_IRQ_BIND => {
             let Some(layout) = crate::pci::msix_layout(first) else {
                 return EPERM;
             };
@@ -78,12 +78,12 @@ pub fn service(operation: u64, first: u64, second: u64, value: u64, cpu: u8) -> 
             TARGETS[slot].store(cpu, Ordering::Release);
             slot as i64
         }
-        SERVICE_IRQ_UNBIND | SERVICE_IRQ_MESSAGE => {
+        R0_SYSCALL_IRQ_UNBIND | R0_SYSCALL_IRQ_MESSAGE => {
             let slot = first as usize;
             if first >= SLOTS as u64 || TARGETS[slot].load(Ordering::Acquire) == NONE {
                 return EINVAL;
             }
-            if operation == SERVICE_IRQ_UNBIND {
+            if operation == R0_SYSCALL_IRQ_UNBIND {
                 write(routes[slot].table + CONTROL_OFFSET, MASKED);
                 TARGETS[slot].store(NONE, Ordering::Release);
                 0
@@ -93,14 +93,14 @@ pub fn service(operation: u64, first: u64, second: u64, value: u64, cpu: u8) -> 
                 EINVAL
             }
         }
-        SERVICE_MSIX_READ | SERVICE_MSIX_WRITE => {
+        R0_SYSCALL_MSIX_READ | R0_SYSCALL_MSIX_WRITE => {
             if !first.is_multiple_of(REGISTER_BYTES) || value > u32::MAX as u64 {
                 return EINVAL;
             }
             let Some((bdf, layout)) = crate::pci::msix_address(first, REGISTER_BYTES) else {
                 return EPERM;
             };
-            if operation == SERVICE_MSIX_READ {
+            if operation == R0_SYSCALL_MSIX_READ {
                 return i64::from(read(first));
             }
             let entry = ((first - layout.table) / ENTRY_BYTES) as u16;

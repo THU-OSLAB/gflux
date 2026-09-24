@@ -583,8 +583,8 @@ SYM_FUNC_START(host_syscall)
 	/* R0 reports unmigrated host operations explicitly; never execute the
 	 * host ABI's SYSCALL instruction inside the R3 kernel.
 	 */
-	movq $GFLUX_SERVICE_UNSUPPORTED_HOST, %rax
-	GFLUX_R0_SERVICE_GATE
+	movq $GFLUX_R0_SYSCALL_UNSUPPORTED_HOST, %rax
+	GFLUX_R0_SYSCALL_GATE
 	ret
 SYM_FUNC_END(host_syscall)
 .popsection
@@ -788,7 +788,7 @@ SYM_CODE_START(gflux_entry)
 	testl %ebx, %ebx
 	jnz .Lgflux_secondary
 #endif
-	movq %rdi, %rbx /* Boot-info pointer survives the GS service arguments. */
+	movq %rdi, %rbx /* Boot-info pointer survives the GS syscall arguments. */
 #ifdef CONFIG_SMP
 	movabsq $__per_cpu_load, %rax
 	movq %rax, __per_cpu_offset(%rip)
@@ -796,8 +796,8 @@ SYM_CODE_START(gflux_entry)
 	xorl %eax, %eax
 #endif
 	movq %rax, %rdi
-	movl $GFLUX_SERVICE_SET_GSBASE, %eax
-	GFLUX_R0_SERVICE_GATE
+	movl $GFLUX_R0_SYSCALL_SET_GSBASE, %eax
+	GFLUX_R0_SYSCALL_GATE
 	testq %rax, %rax
 	jne .Lgflux_boot_gs_rejected
 	movq %rbx, %rdi
@@ -821,15 +821,15 @@ SYM_CODE_START(gflux_entry)
 	/* The boot CPU has adopted Linux's common kernel page-table root.
 	 * Leave the bootstrap root before accessing newly allocated mappings. */
 	xorl %edi, %edi
-	movl $GFLUX_SERVICE_MM_SWITCH, %eax
-	GFLUX_R0_SERVICE_GATE
+	movl $GFLUX_R0_SYSCALL_MM_SWITCH, %eax
+	GFLUX_R0_SYSCALL_GATE
 	testq %rax, %rax
 	jne .Lgflux_boot_gs_rejected
 	movq %r12, %rsp
 	leaq __per_cpu_offset(%rip), %rax
 	movq (%rax,%rbx,8), %rdi
-	movl $GFLUX_SERVICE_SET_GSBASE, %eax
-	GFLUX_R0_SERVICE_GATE
+	movl $GFLUX_R0_SYSCALL_SET_GSBASE, %eax
+	GFLUX_R0_SYSCALL_GATE
 	testq %rax, %rax
 	jne .Lgflux_boot_gs_rejected
 	movl %ebx, %edi

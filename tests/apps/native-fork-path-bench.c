@@ -100,9 +100,9 @@ int main(int argc, char **argv)
 				CHECK(after.counters[index] >= before.counters[index], "monotonic counters");
 				total[index] += after.counters[index] - before.counters[index];
 			}
-			CHECK(after.counters[GFLUX_PATH_SERVICES] > before.counters[GFLUX_PATH_SERVICES],
-			      "observer service");
-			total[GFLUX_PATH_SERVICES]--; /* after-snapshot observation, outside timing */
+			CHECK(after.counters[GFLUX_PATH_SYSCALLS] > before.counters[GFLUX_PATH_SYSCALLS],
+			      "observer syscall");
+			total[GFLUX_PATH_SYSCALLS]--; /* after-snapshot observation, outside timing */
 		}
 		if (child_block) {
 			close(ready[0]);
@@ -120,11 +120,11 @@ int main(int argc, char **argv)
 	       durations[0], durations[ROUNDS / 2],
 	       durations[(ROUNDS - 1) * 95 / 100], durations[ROUNDS - 1]);
 	if (stats_fd >= 0)
-		printf(" services=%" PRIu64 " resume=%" PRIu64 " exceptions=%" PRIu64
+		printf(" syscalls=%" PRIu64 " resume=%" PRIu64 " exceptions=%" PRIu64
 		       " notifications=%" PRIu64 " fences=%" PRIu64 " switches=%" PRIu64
 		       " tlb_ipis=%" PRIu64 " notify_ipis=%" PRIu64 " polls=%" PRIu64
 		       " faults=%" PRIu64 " all_flushes=%" PRIu64,
-		       total[GFLUX_PATH_SERVICES], total[GFLUX_PATH_CONTEXT_RESUME],
+		       total[GFLUX_PATH_SYSCALLS], total[GFLUX_PATH_CONTEXT_RESUME],
 		       total[GFLUX_PATH_EXCEPTIONS], total[GFLUX_PATH_NOTIFICATIONS],
 		       total[GFLUX_PATH_MM_FENCES], total[GFLUX_PATH_MM_SWITCHES],
 		       total[GFLUX_PATH_TLB_IPIS], total[GFLUX_PATH_NOTIFY_IPIS],

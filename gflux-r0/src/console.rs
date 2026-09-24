@@ -1,18 +1,18 @@
-//! VM console service and input wakeup policy. The caller checks the Flux
+//! VM console syscall and input wakeup policy. The caller checks the Flux
 //! execution domain before dispatching here; hardware UART I/O is in serial.
 use core::sync::atomic::{AtomicU8, Ordering};
 use gflux_r0::abi::{
-    CONSOLE_SOFT_VECTOR, GATE_INVALID_ARGUMENT, SERVICE_CONSOLE_NOTIFY, SERVICE_CONSOLE_READ,
-    SERVICE_CONSOLE_WRITE,
+    CONSOLE_SOFT_VECTOR, GATE_INVALID_ARGUMENT, R0_SYSCALL_CONSOLE_NOTIFY, R0_SYSCALL_CONSOLE_READ,
+    R0_SYSCALL_CONSOLE_WRITE,
 };
 use gflux_r0::core_alloc::UNASSIGNED_VCPU;
 
 // One console for the single Linux instance. Enable only while a TTY is open.
 static TARGET: AtomicU8 = AtomicU8::new(UNASSIGNED_VCPU);
 
-pub fn service(operation: u64, address: u64, length: u64, cpu: u8) -> i64 {
+pub fn syscall(operation: u64, address: u64, length: u64, cpu: u8) -> i64 {
     match operation {
-        SERVICE_CONSOLE_NOTIFY => match address {
+        R0_SYSCALL_CONSOLE_NOTIFY => match address {
             0 => {
                 TARGET.store(UNASSIGNED_VCPU, Ordering::Release);
                 0
@@ -23,8 +23,8 @@ pub fn service(operation: u64, address: u64, length: u64, cpu: u8) -> i64 {
             }
             _ => GATE_INVALID_ARGUMENT,
         },
-        SERVICE_CONSOLE_READ => read(address, length),
-        SERVICE_CONSOLE_WRITE => write(address, length),
+        R0_SYSCALL_CONSOLE_READ => read(address, length),
+        R0_SYSCALL_CONSOLE_WRITE => write(address, length),
         _ => GATE_INVALID_ARGUMENT,
     }
 }

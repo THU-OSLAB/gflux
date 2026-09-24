@@ -57,7 +57,7 @@ static pte_t *test_pte(struct mm_struct *mm, unsigned long address)
 
 static void path_counters(u64 *counters)
 {
-	BUG_ON(gflux_r0_service2(GFLUX_SERVICE_PATH_COUNTERS,
+	BUG_ON(gflux_r0_syscall2(GFLUX_R0_SYSCALL_PATH_COUNTERS,
 				 (unsigned long)counters,
 				 GFLUX_PATH_COUNTER_COUNT * sizeof(*counters)));
 }
@@ -76,14 +76,8 @@ static void local_fault_path_test(void)
 	unsigned long address = TEST_ANON_ADDRESS + 16 * PMD_SIZE;
 	u64 before[GFLUX_PATH_COUNTER_COUNT], after[GFLUX_PATH_COUNTER_COUNT];
 	u64 total[GFLUX_PATH_COUNTER_COUNT] = { }, ticks, fast_ticks = 0, slow_ticks = 0;
-	u64 legacy[GFLUX_PATH_COUNTER_COUNT_V1];
-	long result;
 	unsigned int i, j, fast = 0, slow = 0;
 
-	/* The old observation ABI must remain usable by an older R3 image. */
-	result = gflux_r0_service2(GFLUX_SERVICE_PATH_COUNTERS,
-				   (unsigned long)legacy, sizeof(legacy));
-	BUG_ON(result);
 	BUG_ON(vm_mmap(NULL, address, (pages + 1) * PAGE_SIZE, PROT_READ | PROT_WRITE,
 		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0) != address);
 	/* Prepare the leaf table; the measured pages themselves stay absent. */
@@ -100,12 +94,12 @@ static void local_fault_path_test(void)
 		/* Counter gates are outside the timed interval. Scheduling remains
 		 * legal: report such samples separately, never hide their gates.
 		 */
-		BUG_ON(after[GFLUX_PATH_SERVICES] < 1);
-		after[GFLUX_PATH_SERVICES]--;
+		BUG_ON(after[GFLUX_PATH_SYSCALLS] < 1);
+		after[GFLUX_PATH_SYSCALLS]--;
 		BUG_ON(after[GFLUX_PATH_PAGE_FAULTS] != 1 || after[GFLUX_PATH_CONTEXT_RESUME]);
 		for (j = 0; j < GFLUX_PATH_COUNTER_COUNT; j++)
 			total[j] += after[j];
-		if (!after[GFLUX_PATH_SERVICES] && !after[GFLUX_PATH_NOTIFY_POLLS] &&
+		if (!after[GFLUX_PATH_SYSCALLS] && !after[GFLUX_PATH_NOTIFY_POLLS] &&
 		    !after[GFLUX_PATH_NOTIFICATIONS] && !after[GFLUX_PATH_TLB_IPIS] &&
 		    !after[GFLUX_PATH_NOTIFY_SENDS] && !after[GFLUX_PATH_NOTIFY_RETURNS]) {
 			fast++;
@@ -117,10 +111,10 @@ static void local_fault_path_test(void)
 	}
 	migrate_enable();
 	BUG_ON(!fast || fast + slow != pages || total[GFLUX_PATH_MM_FENCES]);
-	pr_info("gflux local PF path passed: pages=%u resume_gate=%llu fence=%llu switch=%llu tlb_ipi=%llu services=%llu timer_services=%llu notify_poll=%llu notifications=%llu notify_sends=%llu notify_returns=%llu legacy_snapshot=1 fast=%u slow=%u fast_ticks=%llu slow_ticks=%llu\n",
+	pr_info("gflux local PF path passed: pages=%u resume_gate=%llu fence=%llu switch=%llu tlb_ipi=%llu syscalls=%llu timer_syscalls=%llu notify_poll=%llu notifications=%llu notify_sends=%llu notify_returns=%llu fast=%u slow=%u fast_ticks=%llu slow_ticks=%llu\n",
 		pages, total[GFLUX_PATH_CONTEXT_RESUME], total[GFLUX_PATH_MM_FENCES],
 		total[GFLUX_PATH_MM_SWITCHES], total[GFLUX_PATH_TLB_IPIS],
-		total[GFLUX_PATH_SERVICES], total[GFLUX_PATH_TIMER_SERVICES],
+		total[GFLUX_PATH_SYSCALLS], total[GFLUX_PATH_TIMER_SYSCALLS],
 		total[GFLUX_PATH_NOTIFY_POLLS], total[GFLUX_PATH_NOTIFICATIONS],
 		total[GFLUX_PATH_NOTIFY_SENDS], total[GFLUX_PATH_NOTIFY_RETURNS],
 		fast, slow, fast_ticks / fast, slow ? slow_ticks / slow : 0);
@@ -134,7 +128,7 @@ static void native_pte_test(struct mm_struct *mm)
 	spinlock_t *ptl = pte_lockptr(mm, pmd_off(mm, TEST_ANON_ADDRESS));
 	u64 value, faults;
 
-	root = gflux_r0_service1(GFLUX_SERVICE_MM_ROOT, mm->context.aspace_handle);
+	root = gflux_r0_syscall1(GFLUX_R0_SYSCALL_MM_ROOT, mm->context.aspace_handle);
 	BUG_ON(root != __pa(mm->pgd));
 	BUG_ON(gflux_user_pte_present(mm, 0x0c400000UL));
 	old = pte_val(READ_ONCE(*test_pte(&init_mm, (unsigned long)mm->pgd)));
@@ -240,10 +234,10 @@ static void native_pcid_test(struct mm_struct *mm)
 	local_irq_restore(flags);
 	for (i = 0; i < ARRAY_SIZE(other); i++)
 		mmput(other[i]);
-	pr_info("gflux native PCID test passed: enabled=%u switches=64 hits=%llu cr3_flush=%llu all_flush=0 inactive_remap=1 tag_reuse=1 services=%llu tlb_ipi=%llu roundtrip_ticks=%llu\n",
+	pr_info("gflux native PCID test passed: enabled=%u switches=64 hits=%llu cr3_flush=%llu all_flush=0 inactive_remap=1 tag_reuse=1 syscalls=%llu tlb_ipi=%llu roundtrip_ticks=%llu\n",
 		!!(ecx & BIT(17)), after[GFLUX_PATH_PCID_HITS] - before[GFLUX_PATH_PCID_HITS],
 		after[GFLUX_PATH_CR3_FLUSHES] - before[GFLUX_PATH_CR3_FLUSHES],
-		after[GFLUX_PATH_SERVICES] - before[GFLUX_PATH_SERVICES] - 1,
+		after[GFLUX_PATH_SYSCALLS] - before[GFLUX_PATH_SYSCALLS] - 1,
 		after[GFLUX_PATH_TLB_IPIS] - before[GFLUX_PATH_TLB_IPIS], ticks / 32);
 }
 
@@ -737,21 +731,21 @@ static void rewrite_state_transaction_test(struct mm_struct *mm)
 #endif
 }
 
-static void gs_service_test(void)
+static void gs_syscall_test(void)
 {
 	unsigned long original, after, flags;
 	long result;
 
 	local_irq_save(flags);
 	asm volatile("rdgsbase %0" : "=r"(original));
-	result = gflux_r0_service1(GFLUX_SERVICE_SET_GSBASE, ~0UL);
+	result = gflux_r0_syscall1(GFLUX_R0_SYSCALL_SET_GSBASE, ~0UL);
 	asm volatile("rdgsbase %0" : "=r"(after));
 	BUG_ON(result != -EINVAL || original != after);
 	wrgsbase(original);
 	asm volatile("rdgsbase %0" : "=r"(after));
 	BUG_ON(original != after);
 	local_irq_restore(flags);
-	pr_info("gflux GS service test passed: restore=1 rejected_base_unchanged=1\n");
+	pr_info("gflux GS syscall test passed: restore=1 rejected_base_unchanged=1\n");
 }
 
 static bool probe_valid(const struct probe_result *result, u64 value, u64 tag,
@@ -810,7 +804,7 @@ static int fault_sync_reader(void *argument)
 	unsigned int cpu;
 
 	wait_for_completion(&control->start);
-	gs_service_test();
+	gs_syscall_test();
 	notify_pending_test();
 	file = shmem_file_setup("gflux-fault-test", PAGE_SIZE, VM_NORESERVE);
 	BUG_ON(IS_ERR(file));

@@ -5,6 +5,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../tests/abi/irq_enable_guest.c");
     println!("cargo:rerun-if-changed=../tests/r0/direct_ipi_guest.c");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/asm/notify.h");
+    println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/asm/r0_call.h");
+    println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/uapi/asm/gflux_boot.h");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/uapi/gflux_abi.h");
     println!("cargo:rerun-if-env-changed=CC");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_DIRECT_IPI_BENCH");
@@ -28,8 +30,9 @@ fn main() {
         "-Werror",
         "-I../gflux-r3/arch/gflux/include",
     ];
-    let status = Command::new(&compiler)
-        .args(common_args)
+    let mut irq = Command::new(&compiler);
+    irq.args(common_args);
+    let status = irq
         .args(["-c", "../tests/abi/irq_enable_guest.c", "-o"])
         .arg(&output)
         .status()

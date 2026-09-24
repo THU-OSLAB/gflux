@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* R0 platform services for the user-space Linux runtime. */
+/* R0 platform syscalls for the user-space Linux runtime. */
 #include <linux/console.h>
 #include <linux/kernel.h>
 #include <linux/math64.h>
@@ -27,7 +27,7 @@ void gflux_console_write(const char *text, unsigned int len)
 {
 	while (len > 0) {
 		unsigned int bytes = min(len, 4096U);
-		if (gflux_r0_service2(GFLUX_SERVICE_PRINT, (unsigned long)text, bytes) < 0)
+		if (gflux_r0_syscall2(GFLUX_R0_SYSCALL_PRINT, (unsigned long)text, bytes) < 0)
 			break;
 		text += bytes;
 		len -= bytes;
@@ -36,7 +36,7 @@ void gflux_console_write(const char *text, unsigned int len)
 
 void __noreturn gflux_stop(unsigned long code)
 {
-	gflux_r0_service2(GFLUX_SERVICE_ABORT, code, 0);
+	gflux_r0_syscall2(GFLUX_R0_SYSCALL_ABORT, code, 0);
 	for (;;) cpu_relax();
 }
 
@@ -86,7 +86,7 @@ void gflux_rebind_notify(void)
 
 long gflux_timer_set(unsigned long delta)
 {
-	return gflux_r0_service2(GFLUX_SERVICE_TIMER, delta, 0);
+	return gflux_r0_syscall2(GFLUX_R0_SYSCALL_TIMER, delta, 0);
 }
 
 static void platform_console_write(struct console *console, const char *text, unsigned int length)

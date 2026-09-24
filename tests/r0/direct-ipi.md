@@ -3,19 +3,24 @@
 This benchmark measures a minimal gFlux CPL3 sender notifying a different
 CPL3 worker. It does not call `pthread_kill`, deliver a Linux signal, run an
 R3 Linux IRQ handler, or load the old Flux module. The sender enters R0 through
-the existing `int $0xf9` notification gate; the receiver runs the freestanding
+the same tagged `SYSCALL` dispatcher used by R3; the receiver runs the freestanding
 probe in `direct_ipi_guest.c`. Use an **R0-only** image so the test does not
 depend on an embedded Linux image.
 
 Build on a host with the R0 build dependencies, then run on the test machine:
 
 ```sh
-GFLUX_R0_FEATURES=direct-ipi-bench,ipi-probe ./scripts/build-r0.sh
+GFLUX_R0_FEATURES=direct-ipi-bench ./scripts/build-r0.sh
 GFLUX_ENV=target/release/gflux-env \
 GFLUX_IMAGE=build/gflux-r0.iso \
 GFLUX_HOST_CPUS=2,3,4,5 \
 ./tests/bench-direct-ipi.sh
 ```
+
+The benchmark uses the production notification opcode, common authorization,
+dispatch and SYSRET path. There is no alternate INT transport or benchmark-only
+syscall number. `ipi-path-probe` separately samples the real Linux receiver's
+handler phases; it is not needed for this freestanding cross-core benchmark.
 
 The runner requires noninteractive `sudo` for KVM, refuses another active
 QEMU, checks that host CPU 3 and 4 belong to different physical cores, and
@@ -30,7 +35,7 @@ and ready, so each sample has exactly one outstanding vector-6 notification.
 
 | Stamp | Location |
 |---|---|
-| `t0` | sender CPL3, before `int $0xf9` |
+| `t0` | sender CPL3, before the notification `syscall` |
 | `t1` | sender CPL3, after that gate returns |
 | `r0` | receiver R0, timestamp taken at notification C-handler entry |
 | `c_end` | receiver R0, after return-frame validation but before assembly epilogue |
@@ -43,8 +48,8 @@ the CPL3 prologue. It is an **upper bound**, not the latency of `IRETQ` alone.
 `t3 → t4` includes cross-core completion-flag visibility. The separately
 reported `t1 → r0` is signed because the receiver can enter R0 before the
 sender's gate returns. It is calculated per sample, not by subtracting two
-independently computed quantiles. The empty send gate calls `int $0xf9`
-with an invalid destination and posts no IPI. Do not subtract independently
+independently computed quantiles. The empty send gate calls the selected
+transport with an invalid destination and posts no IPI. Do not subtract independently
 computed medians to claim a pure
 hardware propagation latency.
 

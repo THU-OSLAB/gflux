@@ -546,7 +546,7 @@ fn linux_shared_end() -> u64 {
 /// vmalloc VA which another guest CPU could unmap while this gate has IF=0.
 /// Kernel page-table frames are retained, and this instance's image/RAM cannot
 /// be reassigned while its workers are live. Mixed concurrent input is still
-/// untrusted and must be validated by the consuming service.
+/// untrusted and must be validated by the consuming syscall.
 pub fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
     if !kernel_buffer_range(address, output.len()) {
         return false;
@@ -593,13 +593,25 @@ pub fn copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
         {
             return false;
         }
-        for index in 0..count {
-            unsafe {
-                write_volatile(
-                    physical_pointer::<u8>(physical + index as u64),
-                    input[done + index],
-                )
-            };
+        // R0's task-owned exception context is a long aligned snapshot.
+        // Keep volatile stores to the checked physical backing, but publish
+        // aligned runs a word at a time instead of one byte at a time.
+        if physical.is_multiple_of(8) && count.is_multiple_of(8) {
+            let source = unsafe { input.as_ptr().add(done) };
+            let destination = physical_pointer::<u64>(physical);
+            for index in 0..count / 8 {
+                let word = unsafe { read_unaligned(source.add(index * 8).cast::<u64>()) };
+                unsafe { write_volatile(destination.add(index), word) };
+            }
+        } else {
+            for index in 0..count {
+                unsafe {
+                    write_volatile(
+                        physical_pointer::<u8>(physical + index as u64),
+                        input[done + index],
+                    )
+                };
+            }
         }
         done += count;
     }

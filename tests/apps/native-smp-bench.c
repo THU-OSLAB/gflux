@@ -78,8 +78,8 @@ static void record(struct sample *sample, const struct gflux_path_snapshot *befo
 		CHECK(after->counters[c] >= before->counters[c], "monotonic counters");
 		sample->counters[c] = after->counters[c] - before->counters[c];
 	}
-	CHECK(sample->counters[GFLUX_PATH_SERVICES], "observer gate accounting");
-	sample->counters[GFLUX_PATH_SERVICES]--;
+	CHECK(sample->counters[GFLUX_PATH_SYSCALLS], "observer gate accounting");
+	sample->counters[GFLUX_PATH_SYSCALLS]--;
 	CHECK(!sample->counters[GFLUX_PATH_CONTEXT_RESUME], "no retired resume gate");
 	CHECK(!sample->counters[GFLUX_PATH_NOTIFY_RETURNS], "no legacy notification return gate");
 }
@@ -129,8 +129,8 @@ static void report(const char *label, const char *operation, unsigned int start,
 		   unsigned int end, unsigned int step)
 {
 	static const char *const names[GFLUX_PATH_COUNTER_COUNT] = {
-		"services", "resume", "exceptions", "notifications", "fences", "switches",
-		"tlb_ipis", "notify_ipis", "polls", "faults", "timer_services", "pcid_hits",
+		"syscalls", "resume", "exceptions", "notifications", "fences", "switches",
+		"tlb_ipis", "notify_ipis", "polls", "faults", "timer_syscalls", "pcid_hits",
 		"cr3_flushes", "all_flushes", "notify_sends", "notify_returns"
 	};
 	uint64_t times[TOTAL], sum = 0, counts[2][GFLUX_PATH_COUNTER_COUNT] = {};

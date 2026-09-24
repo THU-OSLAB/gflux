@@ -155,7 +155,7 @@ extern void fill_cpuinfo(struct cpuinfo_x86 *c);
 static __always_inline void wrgsbase(u64 val)
 {
 	/* Route this GS update through R0 instead of a CPL3 WRGSBASE. */
-	if (gflux_r0_service1(GFLUX_SERVICE_SET_GSBASE, val))
+	if (gflux_r0_syscall1(GFLUX_R0_SYSCALL_SET_GSBASE, val))
 		__builtin_trap();
 }
 

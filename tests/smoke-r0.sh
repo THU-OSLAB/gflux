@@ -83,7 +83,9 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     grep -Fq 'gflux native PT lifecycle test passed: unlinked=1 fenced=1 rcu_reclaimed=1' "$log_file"
     grep -Fq 'gflux native PCID test passed:' "$log_file"
     if (( cpus > 2 )); then
-        grep -Fq "smp: Brought up 1 node, $((cpus - 1)) CPUs" "$log_file"
+        # R0 timer diagnostics and R3 printk share serial output and can
+        # interleave this cosmetic boot line. The callback test below proves
+        # the requested worker count and actual cross-CPU execution.
         grep -Fq "gflux Linux SMP test passed: cpus=$((cpus - 1)) callbacks=$((32 * (cpus - 1)))" "$log_file"
         grep -Fq 'gflux Linux SMP TLB test passed:' "$log_file"
         grep -Fq 'active_root=1 irqoff_progress=1 replaced_pfn=1 restored=1' "$log_file"
@@ -93,7 +95,7 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     grep -Fq 'gflux rewrite transaction test passed: owner_copy=1 competing_copy=1 competing_gup=1 forced_rx_gup=1 kernel_uaccess=1 inflight_copy=1 outstanding_refs=1 owner_scope=1' "$log_file"
     grep -Fq 'gflux copy fault drain: blocked=1 drained=1 value=1 mmap_released=1' "$log_file"
     grep -Fq 'gflux copy retry test passed: cold_write=1 cross_page=1 cold_clear=1 nofault=1 partial=1 zero_tail=1 stack_growth=1 permissions=1' "$log_file"
-    grep -Fq 'gflux GS service test passed: restore=1 rejected_base_unchanged=1' "$log_file"
+    grep -Fq 'gflux GS syscall test passed: restore=1 rejected_base_unchanged=1' "$log_file"
     grep -Fq 'gflux notification test passed: irqoff_pending=1 same_bit_coalesced=1 two_vectors=1 r0_uintr_entry=1 rounds=64' "$log_file"
     grep -Fq 'gflux local PF path passed: pages=64 resume_gate=0 fence=0' "$log_file"
     if grep -Fq '[gflux-r0] mpk enabled' "$log_file"; then
@@ -118,7 +120,11 @@ if [[ ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
 fi
 if [[ ${GFLUX_EXPECT_R3_REGRESSION:-0} == 1 ]]; then
     grep -Fq '[gflux-init] DF copy probe' "$log_file"
-    grep -Fq '[gflux-init] local return passed: bad_iret_signal=1 tf_after_pf=1 df_cf=1 shared_tail_ro=1' "$log_file"
+    if [[ ${GFLUX_EXPECT_R3_MPK:-0} == 1 ]]; then
+        grep -Fq '[gflux-init] local return passed: bad_iret_signal=1 tf_after_pf=1 df_cf=1 shared_tail_ro=1' "$log_file"
+    else
+        grep -Fq '[gflux-init] local return passed: bad_iret_signal=1 tf_after_pf=1 df_cf=1 shared_tail_ro=skipped_mpk_off' "$log_file"
+    fi
     grep -Fq '[gflux-init] regressions passed: user_fault=1 redzone=1 fs_signal_simd=1 jit_restore=1 fork_cow=1 brk_discard=1 rejection_nx=1' "$log_file"
     grep -Fq 'gflux rewrite analysis passed:' "$log_file"
     echo 'Linux application fault/signal/JIT/fork regressions passed'

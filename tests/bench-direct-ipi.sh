@@ -3,7 +3,7 @@
 set -euo pipefail
 
 : "${GFLUX_ENV:?path to gflux-env}"
-: "${GFLUX_IMAGE:?R0-only ISO built with direct-ipi-bench,ipi-probe}"
+: "${GFLUX_IMAGE:?R0-only ISO built with direct-ipi-bench}"
 
 iterations=${GFLUX_BENCH_ITERATIONS:-3}
 timeout_seconds=${GFLUX_BENCH_TIMEOUT_SECONDS:-5}

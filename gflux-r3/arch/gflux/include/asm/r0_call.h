@@ -7,59 +7,57 @@
 
 #ifdef __ASSEMBLY__
 /* Early boot and special return tails cannot use the C inline wrappers. */
-#define GFLUX_R0_SERVICE_GATE int $GFLUX_SERVICE_VECTOR
+#define GFLUX_R0_SYSCALL_GATE btsq $63, %rax; syscall
 #else
 
 /* R3/R0 transport only. Typed callers still own operation-specific validation.
- * Keep the three arities separate so a hot service does not materialize unused
- * argument registers. The gate's output is RAX; it preserves other GPRs.
+ * Keep the three arities separate so a hot syscall does not materialize unused
+ * argument registers. RAX carries the result; SYSCALL clobbers RCX/R11.
  */
-static __always_inline long gflux_r0_service1(unsigned long operation,
+static __always_inline long gflux_r0_syscall1(unsigned long operation,
 					       unsigned long first)
 {
-	long result = operation;
+	long result = operation | GFLUX_R0_SYSCALL_TAG;
 
-	asm volatile("int %2" : "+a"(result) : "D"(first),
-		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	asm volatile("syscall" : "+a"(result) : "D"(first) :
+		     "rcx", "r11", "memory", "cc");
+
 	return result;
 }
 
-static __always_inline long gflux_r0_service2(unsigned long operation,
+static __always_inline long gflux_r0_syscall2(unsigned long operation,
 					       unsigned long first,
 					       unsigned long second)
 {
-	long result = operation;
+	long result = operation | GFLUX_R0_SYSCALL_TAG;
 
-	asm volatile("int %3" : "+a"(result) : "D"(first), "S"(second),
-		     "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	asm volatile("syscall" : "+a"(result) : "D"(first), "S"(second) :
+		     "rcx", "r11", "memory", "cc");
+
 	return result;
 }
 
-static __always_inline long gflux_r0_service3(unsigned long operation,
+static __always_inline long gflux_r0_syscall3(unsigned long operation,
 					       unsigned long first,
 					       unsigned long second,
 					       unsigned long third)
 {
-	long result = operation;
+	long result = operation | GFLUX_R0_SYSCALL_TAG;
 
-	asm volatile("int %4" : "+a"(result) : "D"(first), "S"(second),
-		     "d"(third), "i"(GFLUX_SERVICE_VECTOR) : "memory", "cc");
+	asm volatile("syscall" : "+a"(result) : "D"(first), "S"(second),
+		     "d"(third) : "rcx", "r11", "memory", "cc");
+
 	return result;
 }
 
-/* Notification and registration use dedicated vectors, but share this one
- * audited R3/R0 transport boundary rather than open-coded gates at callers.
- */
+/* Typed notification operation on the same syscall transport and dispatcher. */
 static __always_inline long gflux_r0_notify_send(unsigned long cpu,
-						  unsigned long vector)
+                                               unsigned long vector)
 {
-	long result;
-
-	asm volatile("int %3" : "=a"(result) : "D"(cpu), "S"(vector),
-		     "i"(GFLUX_NOTIFY_SEND_VECTOR) : "memory", "cc");
-	return result;
+	return gflux_r0_syscall2(GFLUX_R0_SYSCALL_NOTIFY_SEND, cpu, vector);
 }
 
+/* Poll and handler registration retain their frame-changing interrupt ABI. */
 static __always_inline void gflux_r0_notify_poll(void)
 {
 	asm volatile("int %0" : : "i"(GFLUX_NOTIFY_POLL_VECTOR) :

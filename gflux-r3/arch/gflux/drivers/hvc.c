@@ -11,13 +11,13 @@
 
 static int gflux_hvc_get(u32 term, char *buffer, int count)
 {
-	return gflux_r0_service2(GFLUX_SERVICE_CONSOLE_READ, (unsigned long)buffer,
+	return gflux_r0_syscall2(GFLUX_R0_SYSCALL_CONSOLE_READ, (unsigned long)buffer,
 		min(count, 256));
 }
 
 static int gflux_hvc_put(u32 term, const char *buffer, int count)
 {
-	return gflux_r0_service2(GFLUX_SERVICE_CONSOLE_WRITE, (unsigned long)buffer,
+	return gflux_r0_syscall2(GFLUX_R0_SYSCALL_CONSOLE_WRITE, (unsigned long)buffer,
 		min(count, 256));
 }
 
@@ -27,7 +27,7 @@ static int gflux_hvc_open(struct hvc_struct *hp, int irq)
 
 	if (ret)
 		return ret;
-	ret = gflux_r0_service2(GFLUX_SERVICE_CONSOLE_NOTIFY, 1, 0);
+	ret = gflux_r0_syscall2(GFLUX_R0_SYSCALL_CONSOLE_NOTIFY, 1, 0);
 	if (ret)
 		notifier_del_irq(hp, irq);
 	return ret;
@@ -35,7 +35,7 @@ static int gflux_hvc_open(struct hvc_struct *hp, int irq)
 
 static void gflux_hvc_close(struct hvc_struct *hp, int irq)
 {
-	gflux_r0_service2(GFLUX_SERVICE_CONSOLE_NOTIFY, 0, 0);
+	gflux_r0_syscall2(GFLUX_R0_SYSCALL_CONSOLE_NOTIFY, 0, 0);
 	notifier_del_irq(hp, irq);
 }
 

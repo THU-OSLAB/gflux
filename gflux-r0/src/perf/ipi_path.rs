@@ -1,4 +1,4 @@
-//! Feature-gated receiver-local timing for real Linux reschedule IPIs.
+//! Receiver-local phase timing for real Linux reschedule IPIs.
 //! This is diagnostic code; production builds have no stamps or samples.
 
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
@@ -12,7 +12,6 @@ pub struct IpiPathProbe {
     entry_to_dispatch: [AtomicU32; SAMPLES],
     dispatch: [AtomicU32; SAMPLES],
     dispatch_to_eoi: [AtomicU32; SAMPLES],
-    total: [AtomicU32; SAMPLES],
 }
 
 impl IpiPathProbe {
@@ -23,7 +22,6 @@ impl IpiPathProbe {
             entry_to_dispatch: [const { AtomicU32::new(0) }; SAMPLES],
             dispatch: [const { AtomicU32::new(0) }; SAMPLES],
             dispatch_to_eoi: [const { AtomicU32::new(0) }; SAMPLES],
-            total: [const { AtomicU32::new(0) }; SAMPLES],
         }
     }
 
@@ -53,13 +51,22 @@ impl IpiPathProbe {
         self.entry_to_dispatch[index].store(elapsed(entry, before_dispatch), Ordering::Relaxed);
         self.dispatch[index].store(elapsed(before_dispatch, after_dispatch), Ordering::Relaxed);
         self.dispatch_to_eoi[index].store(elapsed(after_dispatch, after_eoi), Ordering::Relaxed);
-        self.total[index].store(elapsed(entry, after_eoi), Ordering::Relaxed);
         self.count.store((index + 1) as u32, Ordering::Relaxed);
         if index + 1 == SAMPLES {
             let (pre_med, pre_p95) = summarize(&self.entry_to_dispatch);
             let (dispatch_med, dispatch_p95) = summarize(&self.dispatch);
             let (eoi_med, eoi_p95) = summarize(&self.dispatch_to_eoi);
-            let (total_med, total_p95) = summarize(&self.total);
+            // Sum phases of the SAME sample before computing quantiles. Do not
+            // add phase medians, or replicate a redundant total per CPU.
+            let mut totals = [0_u32; SAMPLES];
+            for (index, total) in totals.iter_mut().enumerate() {
+                *total = self.entry_to_dispatch[index]
+                    .load(Ordering::Relaxed)
+                    .saturating_add(self.dispatch[index].load(Ordering::Relaxed))
+                    .saturating_add(self.dispatch_to_eoi[index].load(Ordering::Relaxed));
+            }
+            totals.sort_unstable();
+            let (total_med, total_p95) = (totals[SAMPLES / 2], totals[(SAMPLES - 1) * 95 / 100]);
             crate::println!(
                 "[gflux-r0] ipi path probe: cpu={} vector={} samples={} pre_median={} pre_p95={} dispatch_median={} dispatch_p95={} eoi_median={} eoi_p95={} total_median={} total_p95={} cycles",
                 cpu,

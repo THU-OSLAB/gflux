@@ -9,6 +9,7 @@ struct pt_regs;
 struct task_struct;
 struct gflux_exception;
 struct gflux_xol_state;
+void __noreturn gflux_direct_syscall(struct pt_regs *regs);
 
 static inline bool gflux_xol_required(unsigned long flags)
 {
@@ -24,7 +25,6 @@ void gflux_xol_finish_fault(struct pt_regs *regs,
 			   unsigned long error, unsigned long fault_address);
 void gflux_xol_interrupt(struct pt_regs *regs);
 void gflux_xol_release(struct task_struct *task);
-void __noreturn gflux_xol_syscall(struct pt_regs *regs);
 #else
 static inline void gflux_xol_release(struct task_struct *task) { }
 #endif

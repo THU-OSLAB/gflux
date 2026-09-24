@@ -564,9 +564,8 @@ asmlinkage void syscall_entry_slow(struct pt_regs *regs, int nr)
 	syscall_dispatch_work(regs, nr);
 }
 
-#ifdef CONFIG_GFLUX_MPK
-/* The deferred XOL entry already completed irqentry_enter() and saved SIMD. */
-void __noreturn gflux_xol_syscall(struct pt_regs *interrupted)
+/* Direct R0 and deferred XOL entries completed irqentry_enter() and saved SIMD. */
+void __noreturn gflux_direct_syscall(struct pt_regs *interrupted)
 {
 	struct pt_regs *regs = task_sys_regs(current);
 	int nr = interrupted->ax;
@@ -584,7 +583,6 @@ void __noreturn gflux_xol_syscall(struct pt_regs *interrupted)
 #endif
 	syscall_dispatch_work(regs, nr);
 }
-#endif
 
 /**
  * syscall_entry_env - slow path for syscalls called from gFlux

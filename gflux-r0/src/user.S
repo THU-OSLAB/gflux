@@ -29,8 +29,8 @@
 .set CONTROL_SEND_PROBE_OFFSET,    80
 .set CONTROL_NOTIFY_LAST_VECTOR_OFFSET, 112
 .set CONTROL_TLB_PROBE_ARM_OFFSET, 120
-.set GFLUX_REG_RBX_OFFSET,       40
 .set GFLUX_REG_UIRRV_OFFSET,     128
+.set GFLUX_PROBE_CONTROL_OFFSET, (GFLUX_REG_UIRRV_OFFSET + 32)
 .set GFLUX_APP_PKRU,         0xffffffe3
 
 /* Only this privilege-changing stub executes at CPL0. Keep it in the r0
@@ -129,14 +129,14 @@ gflux_user_idle:
 .global gflux_probe_notification_dispatch
 .type gflux_probe_notification_dispatch, @function
 gflux_probe_notification_dispatch:
-    /* The bring-up idle context keeps its control-page pointer in RBX.
+    /* R0 appends the control-page pointer after the four-word return frame.
      * Count real CPL3 entries and let the BSP hold the first handler while it
      * posts more work. RDI remains the saved frame for the return trampoline.
      */
     movq GFLUX_REG_UIRRV_OFFSET(%rdi), %rcx
     cmpq $DIRECT_BENCH_VECTOR, %rcx
     je .Ldirect_ipi_entry
-    movq GFLUX_REG_RBX_OFFSET(%rdi), %rax
+    movq GFLUX_PROBE_CONTROL_OFFSET(%rdi), %rax
     movq %rcx, CONTROL_NOTIFY_LAST_VECTOR_OFFSET(%rax)
     lock incq CONTROL_NOTIFY_ENTERED_OFFSET(%rax)
 .Lwait_for_notification_release:
