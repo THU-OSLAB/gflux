@@ -1,9 +1,12 @@
-//! R0 sidecar one-shot deadlines and pending-claim state.
+//! Shared R3-worker / R0-sidecar one-shot deadline ABI.
 use core::sync::atomic::{AtomicU64, Ordering};
 
 const DELIVERY_PENDING: u64 = 1 << 63;
 
+#[repr(C, align(64))]
 pub struct DeadlineTimer(AtomicU64);
+
+const _: () = assert!(core::mem::size_of::<DeadlineTimer>() == 64);
 
 impl DeadlineTimer {
     pub const fn new() -> Self {

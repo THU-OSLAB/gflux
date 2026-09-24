@@ -24,10 +24,10 @@
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
 #include <asm/runtime.h>
-#include <asm/local_return.h>
+#include <asm/return.h>
 #include <asm/mpk_uaccess.h>
 #include <asm/smp.h>
-#include <asm/x86/current.h>
+#include <asm/current.h>
 #include <asm/x86/syscall.h>
 #include <asm/x86/processor.h>
 #include <asm/x86/processor-flags.h>
@@ -584,51 +584,6 @@ void __noreturn gflux_direct_syscall(struct pt_regs *interrupted)
 	syscall_dispatch_work(regs, nr);
 }
 
-/**
- * syscall_entry_env - slow path for syscalls called from gFlux
- * Env.
- */
-asmlinkage void syscall_entry_env(struct pt_regs *regs, int nr)
-{
-	struct pt_regs *old_regs = current->thread.regs;
-#ifdef CONFIG_GFLUX_MPK
-	unsigned int uaccess_depth = gflux_mpk_uaccess_suspend();
-#endif
-
-	syscall_prepare_regs(regs, nr, false);
-	enter_from_user_mode(regs);
-	nr = syscall_enter_from_user_mode_work(regs, nr);
-	instrumentation_begin();
-
-	this_cpu_inc(tls_pcpu.env_syscall_depth);
-	if (!do_syscall_func(regs, nr) && nr != -1)
-		regs->ax = sys_ni_syscall();
-	this_cpu_dec(tls_pcpu.env_syscall_depth);
-
-	dbg_sys(nr, regs->si, regs->dx, regs->cx, regs->r8, regs->r9,
-		*(u64 *)regs->sp, regs->ax);
-
-	instrumentation_end();
-
-	current->thread.regs = old_regs;
-
-#ifdef CONFIG_GFLUX_MPK
-	gflux_mpk_uaccess_resume(uaccess_depth);
-#endif
-
-	/*
-	 * Env syscalls return to gFlux runtime C code, not directly to gFlux
-	 * userspace.  Running the full syscall_exit_to_user_mode() path here can
-	 * deliver gFlux signals on the runtime C stack saved in regs->sp, corrupting
-	 * the host-side loader frame before we jump into the gFlux program.  Bounce
-	 * context tracking without processing pending user work; real signal
-	 * delivery is deferred until an actual gFlux-user return path.
-	 */
-	exit_to_user_mode();
-	enter_from_user_mode(regs);
-	syscall_ret_to_env(regs);
-}
-
 SYSCALL_DEFINE4(gflux_pkey_mprotect, unsigned long, start, size_t, len,
 		unsigned long, prot, int, pkey)
 {
@@ -649,29 +604,21 @@ SYSCALL_DEFINE1(gflux_pkey_free, int, pkey)
 	return -ENOSYS;
 }
 
-#ifndef CONFIG_GFLUX_MPK
-SYSCALL_DEFINE1(host_iopl, unsigned int, level)
+SYSCALL_DEFINE1(gflux_iopl, unsigned int, level)
 {
-	unsigned long old;
-	long ret;
-
 	if (level > 3)
 		return -EINVAL;
 
-	old = current->thread.iopl_emul;
-	if (level > old) {
+	if (level > 0) {
 		if (!capable(CAP_SYS_RAWIO) ||
 		    security_locked_down(LOCKDOWN_IOPORT))
 			return -EPERM;
 	}
 
-	ret = host_syscall(__NR_iopl, level);
-	if (!ret)
-		current->thread.iopl_emul = level;
-	return ret;
+	return -EOPNOTSUPP;
 }
 
-SYSCALL_DEFINE3(host_ioperm, unsigned long, from, unsigned long, num, int,
+SYSCALL_DEFINE3(gflux_ioperm, unsigned long, from, unsigned long, num, int,
 		turn_on)
 {
 	if ((from + num <= from) || (from + num > GFLUX_IOPORT_COUNT))
@@ -682,9 +629,8 @@ SYSCALL_DEFINE3(host_ioperm, unsigned long, from, unsigned long, num, int,
 	     security_locked_down(LOCKDOWN_IOPORT)))
 		return -EPERM;
 
-	return host_syscall(__NR_ioperm, from, num, turn_on);
+	return -EOPNOTSUPP;
 }
-#endif
 
 /*
  * Rewriting is the architecture operation. VMA permissions, splitting, file

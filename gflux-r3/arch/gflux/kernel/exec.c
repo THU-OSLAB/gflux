@@ -10,7 +10,7 @@
 #include <linux/sched/task_stack.h>
 #include <linux/syscalls.h>
 #include <asm/aspace.h>
-#include <asm/local_return.h>
+#include <asm/return.h>
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
 #include <asm/vdso.h>
@@ -60,22 +60,6 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		}
 		cursor = end;
 	}
-}
-
-/* Bootstrap enters once from runtime setup, with the initial UIF still clear. */
-long gflux_kernel_exec(const char *path, char **argv, char **envp)
-{
-	long ret;
-
-	arch_enter_from_user_mode(NULL);
-	local_irq_enable();
-	ret = kernel_execve(path, (const char *const *)argv,
-			   (const char *const *)envp);
-	if (ret)
-		return ret;
-	syscall_exit_to_user_mode(current_pt_regs());
-	syscall_ret_to_user(current_pt_regs());
-	__builtin_unreachable();
 }
 
 #ifdef CONFIG_COREDUMP

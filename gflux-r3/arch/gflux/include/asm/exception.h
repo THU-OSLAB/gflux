@@ -5,6 +5,15 @@
 #include <uapi/gflux/exception.h>
 
 struct pt_regs;
+struct gflux_context;
+struct xregs_state;
+
+#ifdef __KERNEL__
+void gflux_register_exceptions(void);
+u64 gflux_fault_count(void);
+void __noreturn gflux_exception_entry(struct gflux_context *context,
+				    struct xregs_state *xstate);
+#endif
 
 
 /* Hardware PF privilege bit 2 cannot classify a gFlux application: the

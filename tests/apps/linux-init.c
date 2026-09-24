@@ -18,6 +18,9 @@ typedef unsigned long word;
 #define SYS_KILL 62
 #define SYS_FTRUNCATE 77
 #define SYS_ARCH_PRCTL 158
+#define SYS_PRCTL 157
+#define SYS_IOPL 172
+#define SYS_IOPERM 173
 #define SYS_EXIT_GROUP 231
 #define SYS_MEMFD_CREATE 319
 #define PROT_READ 1
@@ -511,6 +514,20 @@ void gflux_init_tests(void)
 	if (sc3(SYS_MPROTECT, code, PAGE_SIZE, PROT_READ | PROT_EXEC) || jit() != 42 ||
 	    (word)sc2(SYS_BRK, old_brk, 0) != old_brk)
 		fail();
+	/* Unsupported host facilities must fail explicitly, not silently claim
+	 * per-task TSC isolation or attempt to raise shared CPL3 I/O privilege.
+	 */
+	{
+		unsigned int mode = 0;
+
+		if (sc2(SYS_PRCTL, 26, 1) || /* PR_SET_TSC(PR_TSC_ENABLE) */
+		    sc2(SYS_PRCTL, 26, 2) != -95 ||
+		    sc2(SYS_PRCTL, 25, &mode) || mode != 1 ||
+		    sc2(SYS_IOPL, 0, 0) != -95 ||
+		    sc2(SYS_IOPL, 4, 0) != -22 ||
+		    sc3(SYS_IOPERM, 0x80, 1, 0) != -95)
+			fail();
+	}
 	mpk_tests();
 	local_return_tests();
 	if (sc3(SYS_WRITE, 1, message, sizeof(message) - 1) != sizeof(message) - 1)

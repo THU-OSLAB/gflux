@@ -18,20 +18,20 @@ void asm_offsets(void)
 
 	OFFSET(PCPU_current_task, tls_pcpu, current_task);
 	OFFSET(PCPU_stack_top, tls_pcpu, stack_top);
-	OFFSET(PCPU_uintr_stack_top, tls_pcpu, uintr_stack_top);
+	OFFSET(PCPU_irq_stack_top, tls_pcpu, irq_stack_top);
 	OFFSET(PCPU_preempt_count, tls_pcpu, preempt_count);
 	OFFSET(PCPU_cpu_number, tls_pcpu, cpu_number);
 	OFFSET(PCPU_in_kernel, tls_pcpu, in_kernel);
 
-	OFFSET(PCPU_uintr_entry_busy, tls_pcpu, uintr_entry_busy);
-	OFFSET(PCPU_uintr_entry, tls_pcpu, uintr_entry);
-	OFFSET(UENTRY_rax, gflux_uintr_entry_scratch, rax);
-	OFFSET(UENTRY_r10, gflux_uintr_entry_scratch, r10);
-	OFFSET(UENTRY_r11, gflux_uintr_entry_scratch, r11);
-	OFFSET(UENTRY_hw_rsp, gflux_uintr_entry_scratch, hw_rsp);
-	OFFSET(UENTRY_fsbase, gflux_uintr_entry_scratch, fsbase);
-	OFFSET(UENTRY_rsi, gflux_uintr_entry_scratch, rsi);
-	OFFSET(UENTRY_pkru, gflux_uintr_entry_scratch, pkru);
+	OFFSET(PCPU_irq_entry_busy, tls_pcpu, irq_entry_busy);
+	OFFSET(PCPU_irq_entry, tls_pcpu, irq_entry);
+	OFFSET(UENTRY_rax, gflux_irq_entry_scratch, rax);
+	OFFSET(UENTRY_r10, gflux_irq_entry_scratch, r10);
+	OFFSET(UENTRY_r11, gflux_irq_entry_scratch, r11);
+	OFFSET(UENTRY_hw_rsp, gflux_irq_entry_scratch, hw_rsp);
+	OFFSET(UENTRY_fsbase, gflux_irq_entry_scratch, fsbase);
+	OFFSET(UENTRY_rsi, gflux_irq_entry_scratch, rsi);
+	OFFSET(UENTRY_pkru, gflux_irq_entry_scratch, pkru);
 
 	OFFSET(REG_r11, pt_regs, r11);
 	OFFSET(REG_r10, pt_regs, r10);

@@ -146,7 +146,6 @@ class Installer:
         return r
 
     def install_headers(self):
-        self.find_headers("arch/gflux/include/uapi/asm/syscalls.h")
         # Export the complete private ABI namespace, including sibling
         # includes and the C/assembly syscall registry.
         private_uapi = "arch/gflux/include/uapi/gflux"

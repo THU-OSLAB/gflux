@@ -98,11 +98,9 @@ struct thread_struct {
 	unsigned long trap_nr;
 	unsigned long error_code;
 	unsigned long cr2;
-	unsigned int iopl_emul;
 #ifdef CONFIG_GFLUX_MPK
 	unsigned int mpk_uaccess_depth;
 	struct gflux_xol_state *xol;
-	struct io_bitmap *io_bitmap;
 #endif
 };
 
@@ -111,8 +109,6 @@ struct thread_struct {
 
 int get_tsc_mode(unsigned long adr);
 int set_tsc_mode(unsigned int val);
-bool gflux_tsc_enter_kernel_mode(void);
-void gflux_tsc_restore_user_mode(bool restore);
 
 extern unsigned long __end_init_task[];
 
@@ -122,7 +118,6 @@ extern unsigned long __end_init_task[];
 		      sizeof(struct pt_regs),                              \
 		.fsbase = 0,                                               \
 		.regs = (void *)&__end_init_task - sizeof(struct pt_regs), \
-		.iopl_emul = 0,                                            \
 	}
 
 extern void fill_cpuinfo(struct cpuinfo_x86 *c);
@@ -146,7 +141,7 @@ extern void fill_cpuinfo(struct cpuinfo_x86 *c);
  */
 #define task_xstate(p) (task_stack_page(p) + THREAD_SIZE - PAGE_SIZE)
 #define task_stack_top(p) ((unsigned long)(task_xstate(p)))
-#define uintr_stack_top(p) \
+#define irq_stack_top(p) \
 	((unsigned long)(task_stack_page(p) + (THREAD_SIZE / 2)))
 #define task_sys_regs(p) ((void *)task_stack_top(p) - sizeof(struct pt_regs))
 #define task_pt_regs(p) (p->thread.regs)

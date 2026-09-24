@@ -4,6 +4,7 @@ R3_ABI_TEST := target/gflux-r3-notify-abi-test
 R0_NOTIFY_PROBE_OBJECT := target/gflux-r0-notification-probe.o
 R3_EXCEPTION_TEST := target/gflux-r3-exception-test
 R3_UAPI_TEST := target/gflux-r3-uapi-test
+R3_TIMER_TEST := target/gflux-r3-timer-test
 
 all: build
 
@@ -40,11 +41,16 @@ check:
 	cargo test -p gflux-r0 --lib --target x86_64-unknown-linux-gnu
 	$(MAKE) check-r3-abi
 
-check-r3-abi: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3_UAPI_TEST)
+check-r3-abi: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3_UAPI_TEST) $(R3_TIMER_TEST)
 	./$(R3_ABI_TEST)
 	./$(R3_EXCEPTION_TEST)
 	./$(R3_UAPI_TEST)
+	./$(R3_TIMER_TEST)
 	test -s $(R0_NOTIFY_PROBE_OBJECT)
+
+$(R3_TIMER_TEST): tests/abi/timer.c gflux-r3/arch/gflux/include/uapi/gflux/timer.h
+	mkdir -p target
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Igflux-r3/arch/gflux/include $< -o $@
 
 $(R3_UAPI_TEST): tests/abi/uapi.c $(wildcard gflux-r3/arch/gflux/include/uapi/gflux/*.h)
 	mkdir -p target

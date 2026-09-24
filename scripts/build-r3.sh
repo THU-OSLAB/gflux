@@ -3,8 +3,8 @@ set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 output_dir=${GFLUX_R3_OUTPUT:-"$repo_root/build/r3"}
-config=${GFLUX_R3_CONFIG:-linux66_compat_defconfig}
-jobs=${GFLUX_BUILD_JOBS:-8}
+config=${GFLUX_R3_CONFIG:-defconfig}
+jobs=${GFLUX_BUILD_JOBS:-16}
 
 if [[ ! -f "$repo_root/gflux-r3/init/main.c" ]]; then
     echo "gflux-r3 is missing its Flux Linux baseline; run scripts/import-r3.sh" >&2
@@ -26,8 +26,8 @@ fi
 "${kernel_make[@]}" -j"$jobs"
 
 # Validate the R0-loaded Linux image and its notification instructions.
-test -s "$output_dir/gflux.o"
-send_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/x86/uintr.o")
+test -s "$output_dir/gflux.elf"
+send_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/irq.o")
 if grep -E '[[:space:]]senduipi([[:space:]]|$)' <<<"$send_instructions" >/dev/null; then
     echo "arch/gflux notification send regressed to hardware SENDUIPI" >&2
     exit 1
@@ -37,7 +37,7 @@ if grep -E '[[:space:]](testui|stui|clui)([[:space:]]|$)' <<<"$irq_instructions"
     echo "Linux IRQ flags regressed to hardware UINTR controls" >&2
     exit 1
 fi
-gflux_symbols=$(nm --defined-only "$output_dir/gflux.o")
+gflux_symbols=$(nm --defined-only "$output_dir/gflux.elf")
 if grep -E '[[:space:]](gflux_ops|platform_ops|gflux_host_fsbases|gflux_host_dev_fd|gflux_hostfs_type|cpu_yield_to_irqs)$' \
     <<<"$gflux_symbols" >/dev/null; then
     echo "gflux-r3 still links a removed host backend or IRQ-yield hook" >&2
@@ -53,8 +53,21 @@ if ! grep -E '[[:space:]]gflux_handle_exception$' <<<"$gflux_symbols" >/dev/null
     exit 1
 fi
 entry_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/x86/entry.o")
+if grep -E '[[:space:]]lock[[:space:]]+(bts|btr)' <<<"$entry_instructions" >/dev/null; then
+    echo "CPU-owned entry scratch must not use locked inter-CPU bit operations" >&2
+    exit 1
+fi
 if grep -E '[[:space:]](uiret|iret|iretq|iretd)([[:space:]]|$)' <<<"$entry_instructions" >/dev/null; then
     echo "R3 entry must use local JMP or the explicit R0 full-context return, not UIRET/IRET" >&2
     exit 1
 fi
-echo "Built gflux-r3 Linux object: $output_dir/gflux.o"
+for function in gflux_clock_next_event gflux_clock_shutdown gflux_timer_interrupt; do
+    timer_instructions=$(objdump -d --disassemble="$function" \
+        "$output_dir/arch/gflux/kernel/timer.o")
+    grep -Fq "<$function>:" <<<"$timer_instructions"
+    if grep -E '[[:space:]](syscall|int)([[:space:]]|$)' <<<"$timer_instructions" >/dev/null; then
+        echo "R3 clockevent arm/cancel/claim must not enter R0" >&2
+        exit 1
+    fi
+done
+echo "Built gflux-r3 native ELF: $output_dir/gflux.elf"

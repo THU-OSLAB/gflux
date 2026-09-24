@@ -31,7 +31,6 @@ const MULTIBOOT_MEMORY: u32 = 1 << 0;
 const MULTIBOOT_MODULES: u32 = 1 << 3;
 static NEXT_TABLE: AtomicU64 = AtomicU64::new(0);
 static POOL_END: AtomicU64 = AtomicU64::new(0);
-static TSC_HZ: AtomicU64 = AtomicU64::new(0);
 static NATIVE_ROOT: AtomicU64 = AtomicU64::new(0);
 static PT_START: AtomicU64 = AtomicU64::new(0);
 static PT_SIZE: AtomicU64 = AtomicU64::new(0);
@@ -423,7 +422,6 @@ pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
     PT_SIZE.store(info.pt_size, Ordering::Relaxed);
     PT_START.store(info.pt_start, Ordering::Release);
     assert!(info.tsc_hz != 0, "TSC calibration failed");
-    TSC_HZ.store(info.tsc_hz, Ordering::Release);
     crate::sidecar::enable_linux_timers(info.tsc_hz);
     let pointer = unsafe { core::ptr::addr_of_mut!(BOOT_PAGE.0).cast::<LinuxBootInfo>() };
     unsafe {
@@ -441,10 +439,6 @@ pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
     NEXT_TABLE.store(mapper.next_table, Ordering::Release);
     crate::smp::synchronize_loader_mappings();
     pointer as u64
-}
-
-pub fn runtime_tsc_hz() -> u64 {
-    TSC_HZ.load(Ordering::Acquire)
 }
 
 pub fn kernel_root() -> u64 {

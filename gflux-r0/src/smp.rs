@@ -350,7 +350,6 @@ impl UserReturn {
 /// Registration, GS repair and once-only diagnostics have no remote readers.
 struct LocalState {
     gs_base: u64,
-    timer_logged: bool,
     exception_logged: bool,
     exceptions: Option<context::ExceptionRegistration>,
     handlers: Option<RegisteredHandlers>,
@@ -368,7 +367,6 @@ struct LocalState {
 crate::percpu::def_percpu! {
     static LOCAL_STATE: LocalState = LocalState {
         gs_base: 0,
-        timer_logged: false,
         exception_logged: false,
         exceptions: None,
         handlers: None,
@@ -400,10 +398,11 @@ struct NotificationRoute {
     ready: AtomicBool,
 }
 
-/// Sidecar and worker synchronize deadline arm/expire/claim on one cache line.
+/// Cold liveness/registration metadata. The hot deadline resides on its own
+/// cache line in permanent R3 kernel storage, shared with the sidecar.
 struct WorkerTimer {
     active: AtomicU64,
-    deadline: DeadlineTimer,
+    deadline: AtomicPtr<DeadlineTimer>,
 }
 
 /// Coordinator-written request and worker-written acknowledgement are distinct
@@ -480,7 +479,7 @@ impl PerCpuState {
             }),
             timer: CacheAligned::new(WorkerTimer {
                 active: AtomicU64::new(0),
-                deadline: DeadlineTimer::new(),
+                deadline: AtomicPtr::new(core::ptr::null_mut()),
             }),
             tlb: TlbMailbox {
                 request: CacheAligned::new(AtomicU64::new(0)),
@@ -1486,8 +1485,25 @@ impl SyscallState {
     pub(super) fn is_linux(&self) -> bool {
         self.0.timer.active.load(Ordering::Acquire) != 0
     }
-    pub(super) fn timer(&self) -> &DeadlineTimer {
-        &self.0.timer.deadline
+    pub(super) fn register_timer(&self, address: u64) -> i64 {
+        if !address.is_multiple_of(align_of::<DeadlineTimer>() as u64)
+            || !crate::image::user_range(address, size_of::<DeadlineTimer>() as u64, true, false)
+        {
+            return GATE_INVALID_ARGUMENT;
+        }
+        // R3 registers permanent per-CPU kernel storage. Rebinding may repeat
+        // the same address, but must never retire storage under the sidecar.
+        let pointer = address as *mut DeadlineTimer;
+        match self.0.timer.deadline.compare_exchange(
+            core::ptr::null_mut(),
+            pointer,
+            Ordering::Release,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => 0,
+            Err(old) if old == pointer => 0,
+            Err(_) => GATE_INVALID_ARGUMENT,
+        }
     }
     pub(super) fn count(&self, counter: gflux_r0::abi::PathCounter) {
         count_path(counter);
@@ -1509,14 +1525,6 @@ pub(super) fn set_linux_gs_base(base: u64) {
     LOCAL_STATE.access().with_mut(|state| state.gs_base = base);
 }
 
-pub(super) fn take_timer_log() -> bool {
-    LOCAL_STATE.access().with_mut(|state| {
-        let first = !state.timer_logged;
-        state.timer_logged = true;
-        first
-    })
-}
-
 pub(super) fn register_exceptions(address: u64) -> i64 {
     match crate::exception::validate_registration(address) {
         Ok(config) => {
@@ -1531,7 +1539,10 @@ pub(super) fn register_exceptions(address: u64) -> i64 {
 
 fn stop_linux_worker(local: &PerCpuState, code: u64) -> ! {
     local.timer.active.store(0, Ordering::Release);
-    local.timer.deadline.arm(crate::cpu::tsc(), 0);
+    let timer = local.timer.deadline.load(Ordering::Acquire);
+    if let Some(timer) = unsafe { timer.as_ref() } {
+        timer.arm(crate::cpu::tsc(), 0);
+    }
     assert_eq!(
         crate::mm::switch(
             local.binding.lease_owner.load(Ordering::Acquire),
@@ -1558,7 +1569,12 @@ pub fn poll_linux_timers(now: u64) {
         let id = online.trailing_zeros() as usize;
         online &= online - 1;
         let remote = remote_state(id);
-        if remote.timer.active.load(Ordering::Acquire) != 0 && remote.timer.deadline.poll(now) {
+        if remote.timer.active.load(Ordering::Acquire) == 0 {
+            continue;
+        }
+        let pointer = remote.timer.deadline.load(Ordering::Acquire);
+        // Registration publishes permanent, mapped R3 kernel-key storage.
+        if unsafe { pointer.as_ref() }.is_some_and(|timer| timer.poll(now)) {
             let _ = send_soft_notification(
                 &LocalApic::current(),
                 id as u8,

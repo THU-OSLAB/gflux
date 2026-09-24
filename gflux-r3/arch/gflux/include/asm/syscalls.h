@@ -14,10 +14,8 @@ asmlinkage long sys_gflux_perf_event_open(
 		int group_fd, unsigned long flags);
 
 
-asmlinkage long host_syscall(long nr, ...);
-
-asmlinkage long sys_host_iopl(unsigned int level);
-asmlinkage long sys_host_ioperm(unsigned long from, unsigned long num,
+asmlinkage long sys_gflux_iopl(unsigned int level);
+asmlinkage long sys_gflux_ioperm(unsigned long from, unsigned long num,
 				int turn_on);
 asmlinkage long sys_gflux_madvise(unsigned long start, size_t len_in, int behavior);
 asmlinkage long sys_gflux_brk(unsigned long brk);

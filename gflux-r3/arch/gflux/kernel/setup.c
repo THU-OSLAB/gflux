@@ -28,9 +28,8 @@
 
 #include <asm/x86/tsc.h>
 
-#include <asm/x86/uintr.h>
+#include <asm/irq.h>
 
-extern struct gflux_uipi_pcpu gflux_uipi[NR_CPUS];
 
 int is_running;
 
@@ -145,19 +144,4 @@ void gflux_may_change_sched_class(struct task_struct *p)
 	/* no-op */
 	pr_info("setup: normal scheduler\n");
 #endif
-}
-
-void *gflux_kmalloc(unsigned long size)
-{
-	return kmalloc(size, irqs_disabled() ? GFP_ATOMIC : GFP_KERNEL);
-}
-
-void gflux_kfree(const void *addr)
-{
-	kfree(addr);
-}
-
-int gflux_is_kernel_memory(const void *ptr)
-{
-	return virt_addr_valid(ptr);
 }

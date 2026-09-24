@@ -71,7 +71,7 @@ if [[ ${GFLUX_EXPECT_R3_BOOTSTRAP:-0} == 1 || ${GFLUX_EXPECT_R3_FAULT:-0} == 1 |
     grep -Fq '[gflux-r3] entry:' "$log_file"
     grep -Fq 'gflux native PT pool:' "$log_file"
     grep -Fq 'Linux version 6.6' "$log_file"
-    grep -Fq '[gflux-r0] Linux timer delivery acknowledged:' "$log_file"
+    grep -Fq 'gflux shared timer delivery:' "$log_file"
     grep -Fq 'Run /init as init process' "$log_file"
     # This gate deliberately proves kernel initialization only, not exec or
     # boot completion. The application gate must also observe userspace output.
@@ -99,7 +99,7 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     if [[ ${GFLUX_EXPECT_R3_UP:-0} == 1 ]]; then
         grep -Fq 'gflux notification test skipped: CONFIG_SMP=0' "$log_file"
     else
-        grep -Fq 'gflux notification test passed: irqoff_pending=1 same_bit_coalesced=1 two_vectors=1 r0_uintr_entry=1 rounds=64' "$log_file"
+        grep -Fq 'gflux notification test passed: irqoff_pending=1 same_bit_coalesced=1 two_vectors=1 r0_irq_entry=1 rounds=64' "$log_file"
     fi
     grep -Eq 'gflux local PF path passed: pages=64 resume_gate=[0-9]+ fence=0' "$log_file"
     if grep -Fq '[gflux-r0] mpk enabled' "$log_file"; then

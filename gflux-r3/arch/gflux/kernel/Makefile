@@ -10,11 +10,11 @@ obj-y = setup.o \
 	time.o \
 	reboot.o \
 	proc_maps.o \
-	fault.o \
+	exception.o \
 	vdso.o \
 	vdso/
 
-obj-y += platform.o context.o runtime.o local_return.o
+obj-y += platform.o runtime.o return.o irq.o fpu.o timer.o
 obj-$(CONFIG_GFLUX_PATH_STATS) += path_stats.o
 
 obj-$(CONFIG_MODULES) += module.o

@@ -7,12 +7,12 @@
 #include <asm/platform.h>
 #include <asm/ptpool.h>
 #include <asm/aspace.h>
-#include <asm/context.h>
-#include <asm/local_return.h>
+#include <asm/exception.h>
+#include <asm/return.h>
 #include <asm/rewrite.h>
 #include <asm/notify.h>
 #include <asm/r0_call.h>
-#include <asm/x86/irqflags.h>
+#include <asm/irqflags.h>
 #include <uapi/gflux/ops.h>
 
 #define GFLUX_LANDING_STACK_BYTES (16 * 1024)
@@ -76,7 +76,7 @@ void gflux_rebind_notify(void)
 	unsigned long cpu = raw_smp_processor_id();
 	unsigned long stack = (unsigned long)&landing_stack[cpu][GFLUX_LANDING_STACK_BYTES];
 	long status;
-	status = gflux_r0_register_handlers((unsigned long)gflux_uintr_handler, 0,
+	status = gflux_r0_register_handlers((unsigned long)gflux_irq_entry, 0,
 					    stack, (unsigned long)gflux_current_notify());
 	if (status) {
 		platform_debug("[gflux-r3] notify registration failed: %ld\n", status);
@@ -84,11 +84,6 @@ void gflux_rebind_notify(void)
 	}
 	gflux_register_exceptions();
 	gflux_register_return();
-}
-
-long gflux_timer_set(unsigned long delta)
-{
-	return gflux_r0_syscall2(GFLUX_R0_SYSCALL_TIMER, delta, 0);
 }
 
 static void platform_console_write(struct console *console, const char *text, unsigned int length)

@@ -5,7 +5,7 @@
 #include <asm/percpu.h>
 #include <asm/page.h>
 #include <asm/thread_info.h>
-#include <asm/x86/uintr.h>
+#include <asm/irq.h>
 #include <asm/x86/processor-flags.h>
 #include <asm/x86/ptrace.h>
 #include <asm/r0_call.h>
@@ -258,21 +258,6 @@ __gflux_syscall_ret_to_user_end:
 SYM_CODE_END(syscall_ret_to_user)
 
 
-/*
- * gFlux Env enters through a regular function call on the kernel stack.
- * regs->uirrv carries the host FS base captured at gflux_syscall_env entry.
- */
-SYM_CODE_START(syscall_ret_to_env)
-	movq %rdi, %rsp
-	POP_ALL
-	movq 0x8(%rsp), %r11 /* saved host fsbase in regs->uirrv */
-	wrfsbase %r11
-	movq 0x10(%rsp), %r11 /* saved user ip */
-	movq 0x20(%rsp), %rsp /* saved user sp, already past call return addr */
-	subq $0x8, %rsp
-	movq %r11, (%rsp)
-	ret
-SYM_CODE_END(syscall_ret_to_env)
 .popsection
 
 .macro SYSCALL_PUSH_REGS
@@ -305,32 +290,36 @@ SYM_CODE_END(syscall_ret_to_env)
 	movq PCPU_MEM(\base+\offset), \dst
 .endm
 
-.macro UINTR_SAVE_ENTRY
-	lock btsq $0, PCPU_MEM(tls_pcpu+PCPU_uintr_entry_busy)
-	jnc .Luintr_entry_reserved
+.macro IRQ_SAVE_ENTRY
+	/* CPU-local scratch: no remote writer, no scheduling, and R0 masked
+	 * notification delivery before entry. One instruction is atomic against
+	 * interruptions on this CPU; a locked inter-CPU RMW is unnecessary.
+	 */
+	btsq $0, PCPU_MEM(tls_pcpu+PCPU_irq_entry_busy)
+	jnc .Lirq_entry_reserved
 	ud2 /* Entry overlap with live UIF clear violates the entry invariant. */
-.Luintr_entry_reserved:
-	movq %rax, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_rax)
-	movq %r10, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_r10)
-	movq %r11, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_r11)
+.Lirq_entry_reserved:
+	movq %rax, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_rax)
+	movq %r10, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_r10)
+	movq %r11, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_r11)
 #ifdef CONFIG_GFLUX_MPK
 	/* r0 has opened kernel PKRU; retain the original domain from its tail. */
-	movq %rsi, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_rsi)
+	movq %rsi, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_rsi)
 	movq GFLUX_NOTIFY_PKRU_OFFSET(%rsp), %r11
-	movq %r11, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_pkru)
+	movq %r11, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_pkru)
 	movq %rsp, %r11
-	movq %r11, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_hw_rsp)
+	movq %r11, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_hw_rsp)
 #else
-	movq %rsp, PCPU_MEM(tls_pcpu+PCPU_uintr_entry+UENTRY_hw_rsp)
+	movq %rsp, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_hw_rsp)
 #endif
-	PER_CPU_ADDR tls_pcpu+PCPU_uintr_entry, %r10
+	PER_CPU_ADDR tls_pcpu+PCPU_irq_entry, %r10
 #ifdef CONFIG_GFLUX_MPK
 	movq %gs:UENTRY_rsi(%r10), %rsi
 #endif
 .endm
 
-.macro UINTR_RELEASE_ENTRY
-	lock btrq $0, PCPU_MEM(tls_pcpu+PCPU_uintr_entry_busy)
+.macro IRQ_RELEASE_ENTRY
+	btrq $0, PCPU_MEM(tls_pcpu+PCPU_irq_entry_busy)
 .endm
 
 /*
@@ -419,26 +408,6 @@ SYM_FUNC_START(gflux_syscall_sigreturn_nostack)
 SYM_FUNC_END(gflux_syscall_sigreturn_nostack)
 .popsection
 
-/*
- * Entry point for gFlux Env syscalls, already
- * running on a kernel stack.
- *
- * rdi: syscall number
- * rsi, rdx, rcx, r8, r9, 0x8(rsp): args 1~6
- */
-.pushsection .text, "ax"
-SYM_FUNC_START(gflux_syscall_env)
-	movq %rdi, %rax /* save again for syscall_get_nr */
-	SYSCALL_PUSH_REGS
-	rdfsbase %r10
-	movq %r10, 0x80(%rsp) /* stash host fsbase in regs->uirrv */
-	movq %rdi, %rsi
-	movq %rsp, %rdi
-	andq $-16, %rsp
-	call syscall_entry_env
-	NORET
-SYM_FUNC_END(gflux_syscall_env)
-.popsection
 
 /*
  * Fast path for syscall from user. We don't build pt_regs on
@@ -573,36 +542,20 @@ __gflux_syscall_rewrite_fast_end:
 SYM_FUNC_END(gflux_syscall_rewrite_fast)
 .popsection
 
-/*
- * Perform syscall on host.
- *
- * rdi: syscall number
- * rsi, rdx, rcx, r8, r9, 0x8(rsp): args 1~6
- */
-.pushsection .text, "ax"
-SYM_FUNC_START(host_syscall)
-	/* R0 reports unmigrated host operations explicitly; never execute the
-	 * host ABI's SYSCALL instruction inside the R3 kernel.
-	 */
-	movq $GFLUX_R0_SYSCALL_UNSUPPORTED_HOST, %rax
-	GFLUX_R0_SYSCALL_GATE
-	ret
-SYM_FUNC_END(host_syscall)
-.popsection
 
 .pushsection .text, "ax"
-SYM_CODE_START(gflux_uintr_handler)
+SYM_CODE_START(gflux_irq_entry)
 
 	/*
 	 * The hardware return frame can end exactly at the bottom of a mapped
 	 * gFlux stack page.  Do not push even one word there.  Atomically reserve
 	 * the per-CPU scratch without clobbering any interrupted register,
 	 * then save the three scratch GPRs and the hardware-frame pointer there.
-	 * Real and synthetic UINTR entry both start with live UIF clear, so the
+	 * R0 delegation enters with software IRQ delivery masked, so the
 	 * scratch is released before any later handler work can admit nesting.
 	 */
 .Luintr_save_entry:
-	UINTR_SAVE_ENTRY
+	IRQ_SAVE_ENTRY
 
 	/*
 	 * Save the interrupted runtime FSBASE before the C handler can schedule
@@ -612,7 +565,7 @@ SYM_CODE_START(gflux_uintr_handler)
 	rdfsbase %rax
 	movq %rax, %gs:UENTRY_fsbase(%r10)
 
-	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_uintr_stack_top %r11
+	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_irq_stack_top %r11
 
 .Luintr_select_stack:
 	movq %gs:UENTRY_hw_rsp(%r10), %rax
@@ -628,7 +581,7 @@ SYM_CODE_START(gflux_uintr_handler)
 	jb .Luintr_build_regs
 
 .Luintr_use_stack_top:
-	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_uintr_stack_top %r11
+	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_irq_stack_top %r11
 	movq %r11, %rsp
 	jmp .Luintr_have_stack
 
@@ -653,7 +606,7 @@ SYM_CODE_START(gflux_uintr_handler)
 	movq %gs:UENTRY_fsbase(%r10), %r11
 	movq %r11, REG_orig_ax(%rsp)
 
-	/* Copy the hardware UINTR return frame into the synthetic pt_regs. */
+	/* Copy R0's notification frame into task-owned pt_regs. */
 	movq %gs:UENTRY_hw_rsp(%r10), %r11
 	movq 0x00(%r11), %r11
 	movq %r11, REG_uirrv(%rsp)
@@ -669,7 +622,7 @@ SYM_CODE_START(gflux_uintr_handler)
 #ifdef CONFIG_GFLUX_MPK
 	movl %gs:UENTRY_pkru(%r10), %esi
 #endif
-	UINTR_RELEASE_ENTRY
+	IRQ_RELEASE_ENTRY
 
 	/*
 	 * Each asynchronous entry owns an aligned, full-size xstate image below
@@ -684,12 +637,12 @@ SYM_CODE_START(gflux_uintr_handler)
 #else
 	movq %rsp, %rsi
 #endif
-	/* UINTR clears TF/RF, but C string operations also require DF clear. */
+	/* R0 cleared TF/RF on delegation; C string operations also require DF clear. */
 	cld
-	call uintr_handler
+	call gflux_irq_handler
 	NORET
 
-SYM_CODE_END(gflux_uintr_handler)
+SYM_CODE_END(gflux_irq_entry)
 .popsection
 
 /*
@@ -698,9 +651,9 @@ SYM_CODE_END(gflux_uintr_handler)
  * rdi: UINTR context
  */
 .pushsection .text, "ax"
-SYM_CODE_START(__ret_from_uintr)
+SYM_CODE_START(gflux_irq_return)
 	jmp gflux_notify_return
-SYM_CODE_END(__ret_from_uintr)
+SYM_CODE_END(gflux_irq_return)
 .popsection
 
 /*
@@ -711,9 +664,9 @@ SYM_CODE_END(__ret_from_uintr)
  * rdi: protected user-exit context with the register and fault snapshots
  */
 .pushsection .text, "ax"
-SYM_CODE_START(__ret_from_uintr_user_exit)
-	jmp gflux_uintr_user_exit
-SYM_CODE_END(__ret_from_uintr_user_exit)
+SYM_CODE_START(gflux_irq_exit_work)
+	jmp gflux_irq_user_exit
+SYM_CODE_END(gflux_irq_exit_work)
 .popsection
 
 /*

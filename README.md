@@ -7,6 +7,7 @@ Source repository for the gFlux native guest-kernel and Linux-runtime work.
 - `gflux-r0/`: Rust guest kernel.
 - `gflux-r3/`: Linux tree with the `arch/gflux` backend.
 - `gflux-env/`: Rust host-side CLI.
+- `userspace/oci-init/`: guest userspace OCI init and its virtio transports.
 - `scripts/`: production build and launch entry points.
 - `tests/`: application tests, standalone ABI checks, and test drivers.
 - `third-party/glibc/`: the original Flux-modified glibc (Git submodule).
@@ -26,8 +27,20 @@ with `CONFIG_GFLUX_SELFTEST` and writes objects to the selected `O=` directory.
 Project-level `tests/abi/` contains standalone ABI checks, while `tests/apps/`
 contains guest programs, init fixtures and launch data. Test and benchmark
 drivers live directly under `tests/`; production build and
-launch scripts remain in `scripts/`. Production hostfs code stays in
-`arch/gflux/hostfs/`.
+launch scripts remain in `scripts/`. OCI init is a guest application, not an
+architecture host-filesystem backend.
+
+R3 entry ownership is explicit: `kernel/irq.c` handles notifications,
+`kernel/exception.c` handles synchronous faults, `kernel/fpu.c` owns FPU
+lifecycle, and `kernel/return.c` implements the committed return protocol.
+`mm/return.c` owns task/mm restore mappings and deferred reclamation.
+IRQ and exception source classification is shared in `include/asm/entry.h`.
+See [R3 entry and timer protocol](tests/r0/native-entry.md).
+
+The default build is the native x86-64 `gflux.elf`, not a host-linkable
+`gflux.o`. There is one native `defconfig`, no PE output or Env syscall ABI.
+FNET and SPDK sources and headers remain in place; this cleanup does not
+enable or validate those legacy backends.
 
 ## Build and checks
 
@@ -576,7 +589,7 @@ repository. The approved design files on i9-9900 are:
 
 Core leasing is currently paused; the active scope is one VM, one R3 Linux
 and application/OCI compatibility. The explicitly requested formal hostfs
-design and implementation belong to `gflux-r3/arch/gflux/hostfs/`. Intermediate
+design and implementation belong to `userspace/oci-init/`. Intermediate
 analysis and experiment documents stay outside this repository.
 
 Do not recreate an in-repository design archive or treat old bring-up notes

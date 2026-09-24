@@ -5,6 +5,9 @@
 #ifndef _ASM_X86_FPU_H
 #define _ASM_X86_FPU_H
 
+struct task_struct;
+int copy_fpstate(struct task_struct *task);
+
 /*
  * The legacy x87 FPU state format, as saved by FSAVE and
  * restored by the FRSTOR instructions:

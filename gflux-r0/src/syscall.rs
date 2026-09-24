@@ -172,37 +172,9 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> bool {
         Syscall::Abort => {
             crate::smp::stop_current_linux_worker(frame.rdi);
         }
-        Syscall::UnsupportedHost => {
-            crate::println!(
-                "[gflux-r0] unsupported Linux host operation: nr={} arg1={:#x} arg2={:#x}",
-                frame.rdi,
-                frame.rsi,
-                frame.rdx
-            );
-            frame.rax = (-38_i64) as u64;
-        }
-        Syscall::Timer => {
+        Syscall::TimerRegister => {
             local.count(gflux_r0::abi::PathCounter::TimerSyscalls);
-            if frame.rdi == u64::MAX {
-                let claimed = local.timer().claim();
-                frame.rax = u64::from(claimed);
-                if claimed && crate::smp::take_timer_log() {
-                    crate::println!(
-                        "[gflux-r0] Linux timer delivery acknowledged: vcpu={}",
-                        local.id()
-                    );
-                }
-            } else {
-                let ticks = (u128::from(frame.rdi) * u128::from(crate::image::runtime_tsc_hz()))
-                    .div_ceil(1_000_000_000);
-                let armed = u64::try_from(ticks)
-                    .is_ok_and(|delta| local.timer().arm(crate::cpu::tsc(), delta));
-                frame.rax = if armed {
-                    0
-                } else {
-                    GATE_INVALID_ARGUMENT as u64
-                };
-            }
+            frame.rax = local.register_timer(frame.rdi) as u64;
         }
         Syscall::MmCreate => {
             frame.rax = crate::mm::create(local.owner(), frame.rdi, frame.rsi) as u64

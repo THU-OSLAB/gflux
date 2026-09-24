@@ -19,7 +19,7 @@ if [[ -z ${GFLUX_INITRAMFS_SOURCE:-} ]]; then
 fi
 
 if [[ ! -f "$output/.config" ]]; then
-    make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux linux66_compat_defconfig
+    make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux defconfig
 fi
 # Linux's standard /dev/console bootstrap needs its device node in the cpio.
 # Reuse the upstream file list; never create host device nodes or alter the
@@ -32,6 +32,5 @@ fi
     -e BLK_DEV_INITRD --set-str INITRAMFS_SOURCE "$initramfs_source"
 make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux olddefconfig
 GFLUX_R3_OUTPUT="$output" "$repo_root/scripts/build-r3.sh"
-objcopy --strip-debug "$output/vmlinux" "$output/gflux.elf"
 cargo run --quiet --manifest-path "$repo_root/Cargo.toml" -p gflux-env -- inspect-r3 "$output/gflux.elf"
 echo "Guest ELF: $output/gflux.elf (run the application regression smoke to verify execution)"

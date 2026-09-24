@@ -115,7 +115,7 @@ void __init time_init(void)
 		return;
 	}
 
-	uintr_timer_init();
+	gflux_timer_init();
 
 	return;
 }

@@ -4,8 +4,8 @@
 
 #include <linux/types.h>
 #include <asm/x86/alternative.h>
-#include <asm/x86/cmpxchg.h>
-#include <asm/x86/rmwcc.h>
+#include <asm/cmpxchg.h>
+#include <asm/rmwcc.h>
 
 /* The 64-bit atomic type */
 

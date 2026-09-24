@@ -17,7 +17,7 @@
 #include <linux/uaccess.h>
 #include <linux/syscalls.h>
 #include <linux/workqueue.h>
-#include <asm/context.h>
+#include <asm/exception.h>
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
 #include <asm/runtime.h>
@@ -397,7 +397,7 @@ static void notify_pending_test(void)
 		BUG_ON(kstat_irqs_cpu(GFLUX_IRQ_IPI, cpu) != before + 2);
 	}
 	preempt_enable();
-	pr_info("gflux notification test passed: irqoff_pending=1 same_bit_coalesced=1 two_vectors=1 r0_uintr_entry=1 rounds=%u\n",
+	pr_info("gflux notification test passed: irqoff_pending=1 same_bit_coalesced=1 two_vectors=1 r0_irq_entry=1 rounds=%u\n",
 		TEST_NOTIFY_ROUNDS);
 #else
 	pr_info("gflux notification test skipped: CONFIG_SMP=0\n");

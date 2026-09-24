@@ -18,16 +18,16 @@
 #include <linux/slab.h>
 #include <asm/syscalls.h>
 #include <asm/aspace.h>
-#include <asm/local_return.h>
+#include <asm/return.h>
 #include <asm/rewrite.h>
 #include <asm/mpk_uaccess.h>
 #include <asm/current.h>
 #include <asm/mmu.h>
 #include <asm/smp.h>
 #include <asm/x86/ptrace.h>
-#include <asm/x86/switch_to.h>
+#include <asm/switch_to.h>
 #include <asm/x86/fpu.h>
-#include <asm/x86/uintr.h>
+#include <asm/irq.h>
 #include <asm/x86/cpuid.h>
 #include <asm/x86/processor.h>
 #include <asm/x86/syscall.h>
@@ -51,89 +51,25 @@ DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 	.stack_top = (unsigned long)init_stack + THREAD_SIZE
 		- PAGE_SIZE
 		,
-	.uintr_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
+	.irq_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
 	.preempt_count = INIT_PREEMPT_COUNT,
 	.in_kernel = true,
 };
 EXPORT_PER_CPU_SYMBOL(tls_pcpu);
 
-/* PR_SET_TSC applies to the Linux thread; gFlux task state is tracked separately. */
-DEFINE_PER_CPU(bool, gflux_host_tsc_disabled);
-
-static long gflux_host_set_tsc_mode(unsigned int val)
-{
-	long ret = host_syscall(__NR_prctl, PR_SET_TSC, val, 0, 0, 0, 0);
-
-	if (!ret)
-		this_cpu_write(gflux_host_tsc_disabled,
-			       val == PR_TSC_SIGSEGV);
-	return ret;
-}
-
-bool gflux_tsc_enter_kernel_mode(void)
-{
-	bool restore = this_cpu_read(gflux_host_tsc_disabled);
-
-	if (restore)
-		gflux_host_set_tsc_mode(PR_TSC_ENABLE);
-	return restore;
-}
-
-void gflux_tsc_restore_user_mode(bool restore)
-{
-	if (restore)
-		gflux_host_set_tsc_mode(PR_TSC_SIGSEGV);
-}
-
-void disable_TSC(void)
-{
-	set_thread_flag(TIF_NOTSC);
-}
-
-void enable_TSC(void)
-{
-	clear_thread_flag(TIF_NOTSC);
-	gflux_host_set_tsc_mode(PR_TSC_ENABLE);
-}
-
+/* R3 and App share CPL3; CR4.TSD cannot isolate only the App domain.
+ * Until R0 has an explicit task-domain implementation, do not claim success.
+ */
 int get_tsc_mode(unsigned long adr)
 {
-	unsigned int val;
-
-	if (test_thread_flag(TIF_NOTSC))
-		val = PR_TSC_SIGSEGV;
-	else
-		val = PR_TSC_ENABLE;
-
-	return put_user(val, (unsigned int __user *)adr);
+	return put_user(PR_TSC_ENABLE, (unsigned int __user *)adr);
 }
 
 int set_tsc_mode(unsigned int val)
 {
-	if (val == PR_TSC_SIGSEGV) {
-		disable_TSC();
-	} else if (val == PR_TSC_ENABLE) {
-		enable_TSC();
-	} else {
-		return -EINVAL;
-	}
-
-	return 0;
-}
-
-int copy_fpstate(struct task_struct *p)
-{
-	struct xregs_state *child_xstate = task_xstate(p);
-	struct xregs_state *current_xstate = task_xstate(current);
-
-	/* Eager entry saves must survive fork's kernel work and scheduling. */
-	if (!test_thread_flag(TIF_NEED_FPU_LOAD)) {
-		save_xstate_full(current_xstate);
-		set_thread_flag(TIF_NEED_FPU_LOAD);
-	}
-	memcpy(child_xstate, current_xstate, gflux_xstate_copy_size);
-	set_tsk_thread_flag(p, TIF_NEED_FPU_LOAD);
-	return 0;
+	if (val == PR_TSC_ENABLE)
+		return 0;
+	return val == PR_TSC_SIGSEGV ? -EOPNOTSUPP : -EINVAL;
 }
 
 int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
@@ -142,8 +78,6 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	dst->thread.return_state = NULL;
 #ifdef CONFIG_GFLUX_MPK
 	dst->thread.xol = NULL;
-	if (unlikely(src->thread.io_bitmap))
-		gflux_io_bitmap_share(dst);
 #endif
 	return 0;
 }
@@ -153,8 +87,6 @@ void arch_release_task_struct(struct task_struct *tsk)
 	gflux_return_release(tsk);
 	gflux_xol_release(tsk);
 #ifdef CONFIG_GFLUX_MPK
-	if (unlikely(tsk->thread.io_bitmap))
-		gflux_io_bitmap_exit(tsk);
 #endif
 }
 
@@ -339,14 +271,11 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 
 	raw_cpu_write(tls_pcpu.current_task, next_p);
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));
-	raw_cpu_write(tls_pcpu.uintr_stack_top, uintr_stack_top(next_p));
+	raw_cpu_write(tls_pcpu.irq_stack_top, irq_stack_top(next_p));
 
 	__switch_mm(prev_p, next_p);
 
-	/*
-	 * Resume kernel/Env C code with usable TLS. TIF_USER also marks the Env
-	 * bootstrap; only the application exit hook installs a zero user FSBASE.
-	 */
+	/* Restore task-owned TLS; application exit reasserts it after entry work. */
 	if (next_p->thread.fsbase)
 		wrfsbase(next_p->thread.fsbase);
 	else

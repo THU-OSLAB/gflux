@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_GFLUX_LOCAL_RETURN_H
-#define _ASM_GFLUX_LOCAL_RETURN_H
+#ifndef _ASM_GFLUX_RETURN_H
+#define _ASM_GFLUX_RETURN_H
 
 /* Private per-mm mappings in the existing non-application address hole. */
 #define GFLUX_RETURN_BASE 0x600000000000UL
@@ -22,6 +22,9 @@ void gflux_return_release(struct task_struct *task);
 /* Sleepable new-mm admission only; never while holding a return_mutex. */
 void gflux_return_reclaim(void);
 void gflux_return_free_tables(struct mm_struct *mm);
+unsigned long gflux_return_operands(const struct gflux_return_context *record,
+				   unsigned long *variant);
+
 void __noreturn gflux_return_regs(const struct pt_regs *regs,
 		unsigned long fsbase, unsigned int pkru, bool enable_irqs);
 void __noreturn gflux_syscall_return(struct pt_regs *regs);

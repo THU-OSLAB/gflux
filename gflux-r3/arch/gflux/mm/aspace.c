@@ -6,7 +6,7 @@
 #include <linux/percpu.h>
 #include <linux/sched.h>
 #include <asm/aspace.h>
-#include <asm/local_return.h>
+#include <asm/return.h>
 #include <asm/rewrite.h>
 #include <asm/r0_call.h>
 #include <linux/slab.h>

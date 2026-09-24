@@ -7,7 +7,7 @@
 #include <linux/spinlock.h>
 #include <asm/aspace.h>
 #include <asm/ptpool.h>
-#include <asm/local_return.h>
+#include <asm/return.h>
 #include <uapi/gflux/boot.h>
 
 struct pt_slot {

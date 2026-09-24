@@ -1,5 +1,4 @@
 obj-y += entry.o process.o match.o setup.o syscalls.o signal.o extable.o
-obj-y += gflux_irq.o
 
 obj-y += crypto/
 
@@ -7,7 +6,6 @@ obj-y += lib/
 
 obj-$(CONFIG_SMP) += percpu.o
 
-obj-y += uintr.o timer-uintr.o
 obj-y += uaccess.o
 
 obj-$(CONFIG_X86_TSC) += tsc.o
@@ -57,11 +55,5 @@ $(obj)/xol-inat.o: $(srctree)/arch/x86/lib/inat.c $(obj)/inat-tables.c FORCE
 	$(call if_changed_rule,cc_o_c)
 CFLAGS_xol-inat.o += -I$(obj)
 
-# Existing Linux 6.6 I/O permission state, with gFlux fault-based execution.
+# Decode denied application I/O instructions in the MPK fault adapter.
 obj-$(CONFIG_GFLUX_MPK) += ioport.o
-quiet_cmd_gflux_ioport_core = GEN     $@
-      cmd_gflux_ioport_core = $(PYTHON3) $(srctree)/arch/gflux/kernel/x86/gen-ioport-core.py $(srctree)/arch/x86/kernel/ioport.c $@
-$(obj)/ioport-core.inc: $(srctree)/arch/x86/kernel/ioport.c $(srctree)/arch/gflux/kernel/x86/gen-ioport-core.py FORCE
-	$(call if_changed,gflux_ioport_core)
-$(obj)/ioport.o: $(obj)/ioport-core.inc
-targets += ioport-core.inc

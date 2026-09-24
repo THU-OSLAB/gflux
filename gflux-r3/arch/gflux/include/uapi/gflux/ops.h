@@ -5,8 +5,7 @@ extern int gflux_mpk_uaccess_init(void);
 
 /**
  * gflux_syscall - entry point for syscalls from user space. This function
- * includes the shim layer that distinguishes between gFlux-handled and
- * host-handled syscalls. Argument is passed in the standard Linux x86_64
+ * enters the native R3 Linux syscall dispatcher. Arguments use Linux x86_64
  * syscall calling convention:
  *
  * rax: syscall number;
@@ -30,19 +29,6 @@ extern long gflux_syscall_dispatch(void);
  * Arguments use the standard Linux x86-64 syscall calling convention.
  */
 extern long gflux_syscall_sigreturn_nostack(void);
-
-/**
- * gflux_syscall_env - entry point for syscalls from user space already on kernel
- * stack without stack switch. This function is mainly intended for gFlux initialization.
- * Argument is passed in the standard Linux x86_64 function calling convention:
- *
- * rdi: syscall number;
- * rsi, rdx, rcx, r8, r9, 0x8(rsp): args 1~6.
- *
- * Return: syscall return value.
- */
-extern long gflux_syscall_env(int nr, long arg1, long arg2, long arg3, long arg4,
-			     long arg5, long arg6);
 
 /**
  * gflux_syscall_fast - entry point for syscalls from user space without restoring
@@ -78,31 +64,6 @@ extern long gflux_sys_mmap(unsigned long addr, unsigned long len,
 			  unsigned long prot, unsigned long flags,
 			  unsigned long fd, unsigned long off);
 
-/**
- * gflux_kmalloc - allocate kernel memory
- *
- * @size: allocation size in bytes
- *
- * Return: pointer to allocated memory, or NULL on failure.
- */
-extern void *gflux_kmalloc(unsigned long size);
-
-/**
- * gflux_kfree - free kernel memory allocated by gflux_kmalloc
- *
- * @addr: pointer to memory to free
- */
-extern void gflux_kfree(const void *addr);
-
-/**
- * gflux_is_kernel_memory - check if a pointer is in kernel memory
- *
- * @ptr: pointer to check
- *
- * Return: 1 if pointer is in kernel memory, 0 otherwise.
- */
-extern int gflux_is_kernel_memory(const void *ptr);
-
 typedef enum {
 	GFLUX_IPI_RESCHED = 0,
 	GFLUX_IPI_CALLFUNC,
@@ -113,9 +74,9 @@ typedef enum {
 } gflux_ipi_type;
 
 /**
- * gflux_uintr_handler - user interrupt handler.
+ * gflux_irq_entry - user interrupt handler.
  */
-extern void gflux_uintr_handler(void);
+extern void gflux_irq_entry(void);
 
 enum {
 	GFLUX_UINTR_VECTOR_TIMER = 1,
@@ -125,21 +86,7 @@ enum {
 	/* more IPI vectors... */
 };
 
-struct gflux_uipi_vec_info {
-	int *uitt;
-};
-
-/*
- * Unified UITT tables indexed by the hardware UINTR vector number:
- *   0..GFLUX_UINTR_VECTOR_IPI-1: non-IPI vectors (timer/signal/...)
- *   GFLUX_UINTR_VECTOR_IPI..   : GFLUX_IPI_* vectors
- */
 #define GFLUX_UINTR_VEC_IPI_BASE GFLUX_UINTR_VECTOR_IPI
-#define GFLUX_UINTR_VEC_NR (GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_NR)
-
-struct gflux_uipi_pcpu {
-	struct gflux_uipi_vec_info vecs[GFLUX_UINTR_VEC_NR];
-};
 
 #define GFLUX_FD_OFFSET (512)
 

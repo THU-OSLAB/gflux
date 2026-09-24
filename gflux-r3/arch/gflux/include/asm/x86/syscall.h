@@ -89,8 +89,6 @@ gflux_syscall_on_user_return_path(unsigned long ip)
 	       ip < (unsigned long)__gflux_syscall_ret_to_user_end;
 }
 
-void syscall_ret_to_env(struct pt_regs *regs);
-
 long gflux_fork(unsigned long clone_flags, unsigned long newsp,
 	       void __user *parent_tidptr, void __user *child_tidptr,
 	       unsigned long tls);
