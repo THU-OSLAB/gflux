@@ -173,23 +173,51 @@ GFLUX_HOST_CPUS=2,3,4,5 GFLUX_BENCH_HOST_CPU=3 GFLUX_BACKEND_CPU=0 \
 ```
 
 The host binary must use the host toolchain/runtime, never Flux libc on the
-host. Native OCI exec uses the embedded Flux runtime. The harness runs five
+host. Native OCI exec normally uses the embedded Flux runtime. For a matched
+runtime control, copy the original host loader/libc into a separate guest
+directory and invoke that loader explicitly in the bundle; set
+`GFLUX_HOST_RUNTIME` to the same host-side directory. This avoids OCI's Flux
+runtime bind mounts without relinking the benchmark. The harness runs five
 serial pairs by default, alternating order, with a fresh VM for each native
 run. It saves full per-run logs, summary lines, CPU/host metadata and artifact
 hashes in a new directory. It requires noninteractive sudo for native launch.
 Host Linux is a reference floor, **not the original Flux differential baseline**.
-No kernel modules are built or loaded by this harness.
+No kernel modules are built or loaded by this harness. Set
+`GFLUX_BENCH_FREQ_KHZ=2000000` to require min=max=2 GHz on the experiment CPUs
+before every run; the harness records but never changes host frequency policy.
+`GFLUX_BENCH_REQUIRE_STATS=0` allows a PATH_STATS-disabled image and a bundle
+without `require-stats`. This removes observer ioctls, not R0's permanent
+per-CPU counters. Preserve `TMPDIR` under the chosen home-based run directory.
 
 Each run measures 4,096 first writes to cold anonymous 4 KiB pages with a warmed
 leaf table, 4,096 warm writes, and 16 `mprotect`/unmap lifecycles. Native samples
-require exactly one page fault and no context-resume gate for each first write.
+require exactly one page fault for each first write. Hardware fault frames
+normally carry RF; its exact restoration may use an R0 context-resume gate,
+which is recorded rather than rejected or silently removed.
 Results are raw TSC ticks (fenced RDTSC overhead included), not core cycles or
 isolated IRET latency. They include Linux allocation and native exception handling.
-`quiet-window` has no additional syscall, notification-send/return gate,
-notification, poll, TLB IPI or non-PF exception. All samples, including eventful windows and maxima, are retained in
+`quiet-window` allows these context-resume syscalls but no unrelated syscall,
+MM fence/switch, notification-send/return gate, notification, poll, TLB IPI or
+non-PF exception. All samples, including eventful windows and maxima, are retained in
 the summaries. Counter windows include syscall tails outside the TSC interval;
 an eventful window does **not** measure isolated notification latency. The
 single-thread MM operations do not establish remote-shootdown performance.
+
+For MM lock scaling use `tests/bench-mm-locks.py` with `--env`, `--image`,
+`--rootfs`, and `--virtiofsd`, on the experiment host as root. Compile
+`tests/apps/native-mm-lock-bench.c` with `cc -O2 -Wall -Wextra -Werror -pthread`
+into that rootfs. It compares 1/2/3 pinned shared-mm threads and independent-mm
+processes using the original loader/libc in `/native-runtime`. `--fillers`
+occupies unused worker CPUs with independent-mm helpers, preventing idle-mm
+borrowing from changing the shootdown target set; these extra cores are reported.
+
+Use a separate `CONFIG_GFLUX_MM_PROBE=y` image and `--probe --fillers` for phase
+attribution. The benchmark enables `/proc/gflux_mm_probe` only after setup,
+then disables it after all workers complete, before teardown/reporting.
+Counters are cumulative, with no live reset. R3 body, lock-wait/held and R0
+fence-roundtrip spans overlap and include probe overhead: they are not additive
+exclusive CPU profiles. Normal timing images must leave this option off.
+See [MM results and attribution](tests/r0/mm-compat-results.md).
 
 For the two-worker measurement, compile `tests/apps/native-smp-bench.c`
 with the same flags plus `-pthread` to `rootfs/bin/native-smp-bench`, and copy
@@ -271,10 +299,17 @@ sudo -n python3 tests/test-oci-syscall-work.py --env /path/to/gflux-env \
 ```
 
 Without `--case`, the tool additionally probes register-oriented tracing and
-SYSEMU. These four capability probes currently fail: the existing architecture
-does not expose `PTRACE_GET_SYSCALL_INFO`/regsets or SYSEMU. They are retained as
-failing probes, not converted to PASS or SKIP. This does not advertise complete
-x86 ptrace support or OCI seccomp configuration parsing. Generic seccomp
+SYSEMU, including six 64-bit arguments, GETREGS/NT_PRSTATUS equivalence,
+partial SETREGSET, and write/readback equivalence. The architecture now supplies
+the general-register view and the previously commented generic SYSEMU work
+logic is restored directly (not maintained as a new Linux patch). The corrected
+implementation passes all 17 guest cases on ne5260m7-5418y, including the four
+previously failing register/SYSEMU probes; see
+[current validation status](tests/r0/mm-compat-results.md).
+This does not advertise complete x86 ptrace support: debug registers,
+single-step, FP/XSTATE regsets and application GS ownership are not implemented.
+CALL-gate registers retain their C ABI; GET_SYSCALL_INFO separately decodes the
+six Linux arguments. It also does not add OCI seccomp configuration parsing. Generic seccomp
 dispatch is restored directly to the upstream Linux logic; arch owns the
 saved register metadata and the return-work decision.
 
@@ -306,6 +341,27 @@ sudo -n python3 tests/test-oci-fork-rewrite.py --env /path/to/gflux-env \
   --image /path/to/fault-injection-test.iso --rootfs /path/to/dedicated-rootfs \
   --virtiofsd /path/to/virtiofsd
 ```
+
+`uffd` and `uffd-fail-nth` require USERFAULTFD (included in the fragment).
+Their event reader republishes executable memory **before** reading the fork
+event, exercising the transaction-lock/event-wait boundary. The injected case
+requires failed forks that actually queued and completed events, not just
+early allocation failures. The generic begin/end hooks are maintained in
+`patches/linux/0003-mm-fork-snapshot-hooks.patch`; their R3 implementation does
+not change the R0 ABI.
+
+For real-library rewrite admission, compile `tests/apps/rewrite-libraries.c`
+with `cc -O2 -Wall -Wextra -Werror`. Place the ELF libraries listed in
+`tests/apps/rewrite-libraries-config.json` in a dedicated rootfs's `/corpus`,
+record their SHA256s, and run that OCI bundle with MPK on. This fixture maps,
+withdraws and republishes each executable PT_LOAD segment; it does not execute
+optional ISA or claim library API compatibility. Kernel decoder tests also
+cover nine CET/SIMD/crypto/BMI/addressing forms plus the 64 FMA4 combinations.
+Run `tests/test-oci-rewrite-libraries.py` with the same four path arguments as
+the fork harness to report every corpus member independently. Six libraries
+pass; libcrypto.so.3 currently fails because its executable segment contains
+an inline AES data table. The runner preserves this as FAIL and returns a
+nonzero status, not SKIP. See the validation report for byte offsets and hashes.
 
 `fail-nth` arms only the guest fixture's `/proc/self/fail-nth`, with global
 failslab probability zero. It verifies recovery after 192 successive allocation
@@ -597,16 +653,14 @@ the job-control test. Use the same driver with `gflux-env run-r0 --accel kvm
 
 ## External design documents
 
-Project designs and experiment notes are intentionally kept outside this Git
-repository. The approved design files on i9-9900 are:
+The current design boundary and remaining-work list live outside this Git
+repository: [current design and roadmap](/home/oslab/flux-gr3/design.md).
+The older external goal/proposal/progress files have been consolidated and
+retired; they are not additional implementation instructions.
 
-- [Native R0/R3 interfaces](/home/oslab/flux-gr3/native-r0-interface-proposal.md)
-- [Cooperative core leasing](/home/oslab/flux-gr3/core-leasing-design.md)
-
-Core leasing is currently paused; the active scope is one VM, one R3 Linux
-and application/OCI compatibility. The explicitly requested formal hostfs
-design and implementation belong to `userspace/oci-init/`. Intermediate
-analysis and experiment documents stay outside this repository.
-
-Do not recreate an in-repository design archive or treat old bring-up notes
-from Git history as the current implementation specification.
+Core leasing remains paused. The active scope is one VM, one R3 Linux and
+application/OCI compatibility. Implementation/usage notes and versioned test
+reports stay beside the code and tests; raw experiment evidence and recovery
+copies stay in the outer workspace. Guest OCI init lives in `userspace/oci-init/`.
+Do not recreate an in-repository design archive or mistake historical results
+for a current full-system validation.
