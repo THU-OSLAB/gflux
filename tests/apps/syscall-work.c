@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <elf.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -18,6 +19,7 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/user.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <ucontext.h>
@@ -288,17 +290,22 @@ static void ptrace_case(int emulate, int raw)
 	int status, pipefd[2], target = emulate ? SYS_write : SYS_getpid;
 	struct user_regs_struct regs;
 	struct ptrace_syscall_info info;
+	char byte = 'X';
+	unsigned long args[6] = { 0x1234567812345678UL, 0xabcdef0187654321UL,
+		0x3456789034567890UL, 0x4567890145678901UL,
+		0x5678901256789012UL, 0x6789012367890123UL };
 	CHECK(!pipe(pipefd));
+	if (emulate) {
+		args[0] = pipefd[1]; args[1] = (unsigned long)&byte; args[2] = 1;
+	}
 	pid_t child = fork();
 	CHECK(child >= 0);
 	if (!child) {
 		close(pipefd[0]);
 		CHECK(!ptrace(PTRACE_TRACEME, 0, 0, 0));
 		CHECK(!raise(SIGSTOP));
-		char byte = 'X';
-		long result;
-		if (emulate) result = raw ? raw_call(SYS_write, pipefd[1], (long)&byte, 1) : syscall(SYS_write, pipefd[1], &byte, 1);
-		else result = raw ? raw_call(SYS_getpid, 0, 0, 0) : syscall(SYS_getpid);
+		long result = raw ? raw_call6(target, args) : syscall(target,
+			args[0], args[1], args[2], args[3], args[4], args[5]);
 		CHECK(result == EMULATED_RESULT);
 		_exit(0);
 	}
@@ -313,6 +320,8 @@ static void ptrace_case(int emulate, int raw)
 		CHECK(ptrace(PTRACE_GET_SYSCALL_INFO, child, sizeof(info), &info) > 0);
 		if (info.op == PTRACE_SYSCALL_INFO_ENTRY && info.entry.nr == (unsigned int)target) break;
 	}
+	CHECK(info.arch == AUDIT_ARCH_X86_64 && info.instruction_pointer && info.stack_pointer);
+	for (int i = 0; i < 6; i++) CHECK(info.entry.args[i] == args[i]);
 	if (!emulate) {
 		CHECK(!ptrace(PTRACE_SYSCALL, child, 0, 0));
 		CHECK(waitpid(child, &status, 0) == child && WIFSTOPPED(status) && WSTOPSIG(status) == (SIGTRAP | 0x80));
@@ -321,11 +330,24 @@ static void ptrace_case(int emulate, int raw)
 		CHECK(info.op == PTRACE_SYSCALL_INFO_EXIT && info.exit.rval == child && !info.exit.is_error);
 	}
 	CHECK(!ptrace(PTRACE_GETREGS, child, 0, &regs));
+	struct user_regs_struct regset;
+	struct iovec vector = { .iov_base = &regset, .iov_len = sizeof(regset) };
+	CHECK(!ptrace(PTRACE_GETREGSET, child, NT_PRSTATUS, &vector));
+	CHECK(vector.iov_len == sizeof(regset) && !memcmp(&regs, &regset, sizeof(regs)));
+	errno = 0;
+	CHECK(ptrace(PTRACE_GETREGS, child, 0, (void *)-1UL) == -1 && errno == EFAULT);
 	regs.rax = EMULATED_RESULT;
-	CHECK(!ptrace(PTRACE_SETREGS, child, 0, &regs));
+	if (raw) CHECK(!ptrace(PTRACE_SETREGS, child, 0, &regs));
+	else {
+		vector.iov_base = &regs;
+		/* A prefix write must preserve all registers past rax. */
+		vector.iov_len = offsetof(struct user_regs_struct, rax) + sizeof(regs.rax);
+		CHECK(!ptrace(PTRACE_SETREGSET, child, NT_PRSTATUS, &vector));
+	}
+	CHECK(!ptrace(PTRACE_GETREGS, child, 0, &regset));
+	CHECK(!memcmp(&regs, &regset, sizeof(regs)));
 	CHECK(!ptrace(PTRACE_CONT, child, 0, 0));
 	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
-	char byte;
 	CHECK(read(pipefd[0], &byte, 1) == 0); /* SYSEMU must not execute the write. */
 	close(pipefd[0]);
 }

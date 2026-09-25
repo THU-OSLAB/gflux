@@ -851,11 +851,11 @@ static int ptrace_resume(struct task_struct *child, long request,
 	else
 		clear_task_syscall_work(child, SYSCALL_TRACE);
 
-#if defined(CONFIG_GENERIC_ENTRY) || defined(TIF_SYSCALL_EMU)
-	// if (request == PTRACE_SYSEMU || request == PTRACE_SYSEMU_SINGLESTEP)
-	// 	set_task_syscall_work(child, SYSCALL_EMU);
-	// else
-	// 	clear_task_syscall_work(child, SYSCALL_EMU);
+#if defined(PTRACE_SYSEMU) && (defined(CONFIG_GENERIC_ENTRY) || defined(TIF_SYSCALL_EMU))
+	if (request == PTRACE_SYSEMU || request == PTRACE_SYSEMU_SINGLESTEP)
+		set_task_syscall_work(child, SYSCALL_EMU);
+	else
+		clear_task_syscall_work(child, SYSCALL_EMU);
 #endif
 
 	if (is_singleblock(request)) {

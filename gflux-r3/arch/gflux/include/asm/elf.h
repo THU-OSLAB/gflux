@@ -24,7 +24,8 @@ struct linux_binprm;
 extern unsigned long gflux_elf_hwcap, gflux_elf_hwcap2;
 int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp);
 
-typedef unsigned long elf_gregset_t[27];
+typedef unsigned long elf_greg_t;
+typedef elf_greg_t elf_gregset_t[27];
 typedef struct { unsigned char fxsave[512]; } elf_fpregset_t;
 
 static inline void gflux_elf_core_copy_regs(elf_gregset_t dst,

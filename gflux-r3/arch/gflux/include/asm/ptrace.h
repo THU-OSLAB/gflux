@@ -5,6 +5,8 @@
 
 #include <asm/thread_info.h>
 
+#include <uapi/asm/ptrace.h>
+
 /* Software-only state: hardware RFLAGS and signal frames use the low word. */
 #define GFLUX_REGS_IRQ_DISABLED (1ULL << 34)
 #define GFLUX_REGS_R0_ENTRY (1ULL << 35)
@@ -225,11 +227,8 @@ struct task_struct;
 int ptrace_request(struct task_struct *child, long request,
 		   unsigned long addr, unsigned long data);
 
-static inline long arch_ptrace(struct task_struct *child, long request,
-			       unsigned long addr, unsigned long data)
-{
-	return ptrace_request(child, request, addr, data);
-}
+long arch_ptrace(struct task_struct *child, long request,
+		 unsigned long addr, unsigned long data);
 
 static inline void ptrace_disable(struct task_struct *child)
 {

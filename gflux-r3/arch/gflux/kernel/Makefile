@@ -21,7 +21,7 @@ obj-$(CONFIG_MODULES) += module.o
 
 obj-$(CONFIG_SMP) += smpboot.o topology.o
 
-obj-y += entry.o process.o cpu.o syscall.o signal.o extable.o uaccess.o
+obj-y += entry.o process.o cpu.o syscall.o ptrace.o signal.o extable.o uaccess.o
 obj-$(CONFIG_SMP) += percpu.o
 obj-$(CONFIG_X86_TSC) += tsc.o
 
