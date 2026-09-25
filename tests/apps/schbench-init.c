@@ -7,6 +7,10 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#ifdef SCHBENCH_EXEC_PATH
+#include <sys/wait.h>
+#endif
+
 #ifdef SCHBENCH_WAKE_QUEUE_AB
 #ifndef SCHBENCH_DIAGNOSTICS
 #error "wake-queue experiment requires SCHBENCH_DIAGNOSTICS"
@@ -60,7 +64,9 @@ static int snapshot(unsigned long long *total)
 #endif
 
 unsigned int gflux_libc_entry_pkru;
+#ifndef SCHBENCH_EXEC_PATH
 int schbench_main(int argc, char **argv);
+#endif
 
 static int run_once(void)
 {
@@ -82,7 +88,26 @@ static int run_once(void)
 	printf("[gflux-schbench] start: linux_cpus=16 message=0 workers=1-15 "
 	       "seconds=%s entry_pkru=%x\n", SCHBENCH_SECONDS, gflux_libc_entry_pkru);
 	fflush(NULL);
+#ifdef SCHBENCH_EXEC_PATH
+	/* Keep the benchmark's original ELF/link layout; the PID1 driver must
+	 * not be linked into its .text merely to run it under gFlux.
+	 */
+	pid_t child = fork();
+	if (!child) {
+		execv(SCHBENCH_EXEC_PATH, args);
+		perror("exec schbench");
+		_exit(127);
+	}
+	if (child < 0 || waitpid(child, &status, 0) != child)
+		return 1;
+	if (!WIFEXITED(status)) {
+		fprintf(stderr, "schbench terminated: wait_status=%x\n", status);
+		return 1;
+	}
+	status = WEXITSTATUS(status);
+#else
 	status = schbench_main(12, args);
+#endif
 #ifdef SCHBENCH_DIAGNOSTICS
 	if (snapshot(after))
 		return 1;

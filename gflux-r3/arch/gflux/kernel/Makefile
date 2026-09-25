@@ -66,8 +66,7 @@ $(obj)/inat-tables.c: $(srctree)/arch/x86/lib/x86-opcode-map.txt $(srctree)/arch
 	$(call if_changed,gflux_inat)
 $(obj)/xol-insn.o: $(srctree)/arch/x86/lib/insn.c FORCE
 	$(call if_changed_rule,cc_o_c)
-$(obj)/xol-inat.o: $(srctree)/arch/x86/lib/inat.c $(obj)/inat-tables.c FORCE
-	$(call if_changed_rule,cc_o_c)
+$(obj)/xol-inat.o: $(srctree)/arch/x86/lib/inat.c $(obj)/inat-tables.c
 CFLAGS_xol-inat.o += -I$(obj)
 
 # Decode denied application I/O instructions in the MPK fault adapter.

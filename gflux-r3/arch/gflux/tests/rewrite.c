@@ -58,6 +58,79 @@ static void __init check_plan(const u8 *input, size_t length, unsigned long addr
 	kvfree(plan.patches);
 }
 
+static void __init check_fma4_decode(void)
+{
+	static const u8 groups[] = { 0x5c, 0x68, 0x6c, 0x78, 0x7c };
+	static const u8 memory[] = { 0xc4, 0xe3, 0x79, 0x6b, 0x44, 0x24, 0xf8, 0x10 };
+	static const u8 redzone[] = { 0xc4, 0xe3, 0x79, 0x6b, 0x44, 0x24, 0xf8, 0x10,
+				    0x0f, 0x05, 0xc3 };
+	static const u8 rewritten[] = { 0xc4, 0xe3, 0x79, 0x6b, 0x44, 0x24, 0xf0, 0x10,
+				      0xff, 0xd0, 0xc3 };
+	static const u8 riprel[] = { 0xc4, 0xe3, 0xf9, 0x6b, 0x05, 1, 2, 3, 4, 0x20 };
+	static const u8 addr32[] = { 0x67, 0xc4, 0xe3, 0x79, 0x6b, 0x44, 0x24, 0xf8, 0x10 };
+	static const u8 hidden_wrpkru[] = { 0xc4, 0xe3, 0x79, 0x6b, 0x84, 0x24,
+					  0x0f, 0x01, 0xef, 0, 0x10, 0xc3 };
+	static const u8 evex[] = { 0x62, 0xf3, 0x7d, 0x08, 0x6b, 0xc2, 0x10 };
+	u8 code[] = { 0xc4, 0xe3, 0xf9, 0x6b, 0xc2, 0x10 };
+	u8 prefixed[sizeof(code) + 1];
+	struct rewrite_plan plan = { };
+	struct insn insn;
+	unsigned int group, member, w, l, size, valid = 0;
+
+	/* Decode bytes only: Intel need not advertise or execute FMA4. */
+	for (group = 0; group < ARRAY_SIZE(groups); group++)
+		for (member = 0; member < 4; member++)
+			for (w = 0; w < 2; w++)
+				for (l = 0; l < 2; l++) {
+					bool scalar = groups[group] >= 0x68 && (member & 2);
+
+					code[2] = 0x79 | (w << 7) | (l << 2);
+					code[3] = groups[group] + member;
+					if (scalar && l) {
+						BUG_ON(!decode_user_insn(&insn, code, sizeof(code)));
+						continue;
+					}
+					BUG_ON(decode_user_insn(&insn, code, sizeof(code)));
+					BUG_ON(insn.length != sizeof(code) || insn.modrm.nbytes != 1 ||
+					       insn.immediate.nbytes != 1 || insn.immediate.value != 0x10);
+					for (size = 0; size < sizeof(code); size++)
+						BUG_ON(!decode_user_insn(&insn, code, size));
+					BUG_ON(analyze_mpk(code, PAGE_SIZE, sizeof(code), &plan));
+					BUG_ON(plan.count);
+					valid++;
+				}
+	BUG_ON(valid != 64);
+	for (size = 0; size < sizeof(memory); size++)
+		BUG_ON(!decode_user_insn(&insn, memory, size));
+	BUG_ON(decode_user_insn(&insn, memory, sizeof(memory)));
+	BUG_ON(insn.length != sizeof(memory) || insn.sib.value != 0x24 ||
+	       insn.displacement.value != -8 || insn_offset_displacement(&insn) != 6);
+	BUG_ON(decode_user_insn(&insn, riprel, sizeof(riprel)));
+	BUG_ON(insn.length != sizeof(riprel) || insn.displacement.nbytes != 4);
+	BUG_ON(decode_user_insn(&insn, addr32, sizeof(addr32)));
+	BUG_ON(insn.length != sizeof(addr32) || insn.addr_bytes != 4);
+	code[2] = 0x79;
+	code[3] = 0x6b;
+	for (member = 0; member < 4; member++) {
+		if (member == INAT_PFX_OPNDSZ)
+			continue;
+		code[2] = 0x78 | member;
+		BUG_ON(!decode_user_insn(&insn, code, sizeof(code)));
+	}
+	code[2] = 0x79;
+	memcpy(prefixed + 1, code, sizeof(code));
+	prefixed[0] = 0xf0;
+	BUG_ON(!decode_user_insn(&insn, prefixed, sizeof(prefixed)));
+	prefixed[0] = 0x48;
+	BUG_ON(!decode_user_insn(&insn, prefixed, sizeof(prefixed)));
+	BUG_ON(!decode_user_insn(&insn, evex, sizeof(evex)));
+	check_plan(redzone, sizeof(redzone), PAGE_SIZE, rewritten, 0);
+	check_plan(memory, sizeof(memory), PAGE_SIZE, memory, 0);
+	BUG_ON(analyze_mpk(hidden_wrpkru, PAGE_SIZE, sizeof(hidden_wrpkru), &plan) != -ENOEXEC);
+	kvfree(plan.patches);
+	pr_info("gflux FMA4 decode passed: forms=64 truncation=1 addressing=1 redzone=1 mpk_scan=1\n");
+}
+
 static int __init rewrite_state_selftest(void)
 {
 	static const u8 simple[] = { 0xb8, 1, 0, 0, 0, 0x0f, 0x05, 0xc3 };
@@ -75,6 +148,7 @@ static int __init rewrite_state_selftest(void)
 	static const u8 truncated[] = { 0x0f };
 
 	check_mpk_plan();
+	check_fma4_decode();
 	check_plan(simple, sizeof(simple), PAGE_SIZE, simple_result, 0);
 	check_plan(embedded, sizeof(embedded), PAGE_SIZE, embedded, 0);
 	check_plan(redzone, sizeof(redzone), PAGE_SIZE, redzone_result, 0);

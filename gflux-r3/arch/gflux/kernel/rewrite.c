@@ -15,6 +15,7 @@
 #include <asm/exception.h>
 #include <asm/rewrite.h>
 #include <asm/insn.h>
+#include <asm/insn_compat.h>
 #include <asm/ptrace.h>
 #include <asm/sections.h>
 #include <asm/xol.h>
@@ -143,6 +144,34 @@ static int plan_redzone(const struct insn *insn, unsigned long address,
 			  &adjusted, insn->displacement.nbytes, PATCH_REDZONE);
 }
 
+static int decode_user_insn(struct insn *insn, const u8 *code, size_t length)
+{
+	int error = insn_decode(insn, code, min_t(size_t, MAX_INSN_SIZE, length), INSN_MODE_64);
+	unsigned int i;
+
+	if (error || !insn->vex_prefix.nbytes || insn_vex_m_bits(insn) != 3 ||
+	    !gflux_fma4_opcode(insn->opcode.bytes[0]))
+		return error;
+	/* FMA4 uses VEX3, never EVEX. Scalar forms require L=0; /is4 occupies
+	 * a full byte, with the register selector in its high nibble.
+	 * W selects which source is memory, not instruction length.
+	 * Segment/address-size prefixes are permitted, but legacy mandatory
+	 * prefixes, LOCK and a separate REX before VEX are not.
+	 */
+	if (insn->vex_prefix.nbytes != 3 || insn_vex_p_bits(insn) != INAT_PFX_OPNDSZ ||
+	    insn->rex_prefix.nbytes ||
+	    (insn->opcode.bytes[0] >= 0x68 && (insn->opcode.bytes[0] & 2) &&
+	     X86_VEX_L(insn->vex_prefix.bytes[2])))
+		return -EINVAL;
+	for (i = 0; i < ARRAY_SIZE(insn->prefixes.bytes); i++) {
+		u8 prefix = insn->prefixes.bytes[i];
+
+		if (prefix == 0x66 || prefix == 0xf2 || prefix == 0xf3 || prefix == 0xf0)
+			return -EINVAL;
+	}
+	return 0;
+}
+
 static int analyze(const u8 *code, unsigned long address, size_t length,
 		   struct rewrite_plan *plan)
 {
@@ -159,8 +188,7 @@ static int analyze(const u8 *code, unsigned long address, size_t length,
 			!memcmp(code + offset - sizeof(sigreturn_prefix), sigreturn_prefix,
 				sizeof(sigreturn_prefix));
 
-		error = insn_decode(&insn, code + offset, min_t(size_t, MAX_INSN_SIZE, length - offset),
-				    INSN_MODE_64);
+		error = decode_user_insn(&insn, code + offset, length - offset);
 		/* ELF executable segments are page-rounded. An odd zero-filled
 		 * tail ends in an incomplete ADD encoding; libopcodes prints .byte
 		 * there. Accept only all-zero padding, not arbitrary decode failures.
@@ -276,8 +304,7 @@ static int analyze_mpk(const u8 *code, unsigned long address, size_t length,
 		enum patch_kind kind;
 		size_t i;
 		bool found = false;
-		int error = insn_decode(&insn, code + offset,
-			min_t(size_t, MAX_INSN_SIZE, length - offset), INSN_MODE_64);
+		int error = decode_user_insn(&insn, code + offset, length - offset);
 
 		if (error == -ENODATA && !memchr_inv(code + offset, 0, length - offset))
 			break;
