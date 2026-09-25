@@ -552,24 +552,76 @@ static inline void __set_ptes(struct mm_struct *mm, unsigned long addr,
 		pte_t *ptep, pte_t pte, unsigned int nr)
 {
 	unsigned int i;
+	pte_t installed;
 
 	/* Validate the whole batch before publishing any entry. */
 	gflux_pt_check_mapping(mm, addr, ptep, nr);
-	for (i = 0; i < nr; i++)
+	installed = gflux_prepare_pte(mm, addr, READ_ONCE(*ptep), pte);
+	for (i = 1; i < nr; i++)
 		gflux_prepare_pte(mm, addr + i * PAGE_SIZE, READ_ONCE(ptep[i]),
 			__pte(pte_val(pte) + (unsigned long)i * PAGE_SIZE));
 
+	/* Keep the first prepared PTE. In particular, the ordinary one-entry
+	 * fault/mprotect/fork path must not repeat its admission work. The
+	 * caller's page-table lock still protects publication; __set_pte keeps
+	 * hardware A/D updates. Larger batches retain all-or-nothing preflight.
+	 */
 	for (;;) {
-		pte_t installed = gflux_prepare_pte(mm, addr, READ_ONCE(*ptep), pte);
 		__set_pte(ptep, installed);
 		if (--nr == 0)
 			break;
 		addr += PAGE_SIZE;
 		ptep++;
 		pte = __pte_next_pfn(pte);
+		installed = gflux_prepare_pte(mm, addr, READ_ONCE(*ptep), pte);
 	}
 }
 #define set_ptes(mm, addr, ptep, pte, nr) __set_ptes(mm, addr, ptep, pte, nr)
+
+static inline bool gflux_pte_prot_reuses_admission(struct vm_area_struct *vma,
+		unsigned long addr, pte_t old, pte_t pte)
+{
+	const unsigned long data = _PAGE_PRESENT | _PAGE_USER | _PAGE_NX | _PAGE_APP_KEY;
+	const unsigned long kind = _PAGE_PRESENT | _PAGE_USER | _PAGE_NX | _PAGE_PKEY_MASK |
+		_PAGE_EXEC | _PAGE_XOL | _PAGE_PROTNONE | _PAGE_PSE | _PAGE_UFFD_WP |
+		_PAGE_PCD | _PAGE_PWT;
+
+	/* The PTL protects the existing admission, not just its PFN. Reuse only
+	 * an ordinary App-key, non-executable RAM mapping, with unchanged PFN
+	 * and attributes except Linux-owned RW/A/D bits. In particular, do not
+	 * grant W to a shared runtime page or bypass a rewrite quarantine.
+	 */
+	return vma->vm_mm != &init_mm && addr < TASK_SIZE &&
+		(pte_val(old) & kind) == data &&
+		!((pte_val(old) ^ pte_val(pte)) & ~(_PAGE_RW | _PAGE_ACCESSED | _PAGE_DIRTY)) &&
+		!READ_ONCE(vma->vm_mm->context.rewrite_quarantined);
+}
+
+#define __HAVE_ARCH_PTEP_MODIFY_PROT_TRANSACTION
+static inline pte_t ptep_modify_prot_start(struct vm_area_struct *vma,
+		unsigned long addr, pte_t *ptep)
+{
+	/* Retain Linux's get-and-clear transaction and its hardware A/D rules. */
+	return ptep_get_and_clear(vma->vm_mm, addr, ptep);
+}
+
+static inline void ptep_modify_prot_commit(struct vm_area_struct *vma,
+		unsigned long addr, pte_t *ptep, pte_t old, pte_t pte)
+{
+	if (gflux_pte_prot_reuses_admission(vma, addr, old, pte)) {
+		gflux_pt_check_mapping(vma->vm_mm, addr, ptep, 1);
+		/* start() made this PTE non-present under PTL, exactly as in
+		 * Linux's __ptep_modify_prot_commit: there are no new hardware
+		 * A/D updates to merge. Publish the prepared snapshot once.
+		 */
+		WRITE_ONCE(*ptep, pte);
+	} else {
+		/* Keep full admission for new PFNs, execution/key changes, special
+		 * mappings, UFFD and quarantine. Do not treat old as a fresh grant.
+		 */
+		set_ptes(vma->vm_mm, addr, ptep, pte, 1);
+	}
+}
 
 #define __HAVE_ARCH_PTE_SAME
 static inline int pte_same(pte_t pte_a, pte_t pte_b)

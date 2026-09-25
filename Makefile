@@ -55,6 +55,8 @@ check-r3-abi: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3
 	./$(R3_TOPOLOGY_TEST)
 	python3 tests/test-r3-elf.py $(R3_UAPI_TEST) $(R3_EXCEPTION_TEST)
 	python3 tests/test-wake-hook.py --cc $(CC)
+	python3 tests/test-pte-publication.py --cc $(CC)
+	python3 tests/test-pte-protection.py --cc $(CC)
 	test -s $(R0_NOTIFY_PROBE_OBJECT)
 
 $(R3_TOPOLOGY_TEST): tests/abi/cache-topology.c gflux-r3/arch/gflux/include/asm/cache_topology.h
