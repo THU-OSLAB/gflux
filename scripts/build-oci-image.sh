@@ -15,7 +15,12 @@ output=$(cd "$output" && pwd)
 if [[ ! -f "$output/.config" ]]; then
     make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux defconfig
 fi
-"$repo_root/gflux-r3/scripts/config" --file "$output/.config" -e GFLUX_MPK -e SMP -e VIRTIO_CONSOLE
+# OCI uses modern PCI virtqueues and MSI-X. A plain architecture defconfig
+# must work too, not only a previously hand-configured regression output.
+"$repo_root/gflux-r3/scripts/config" --file "$output/.config" \
+    -e GFLUX_MPK -e SMP -e PCI -e PCI_MSI -e VIRTIO_MENU -e VIRTIO_PCI \
+    -d VIRTIO_PCI_LEGACY -e FUSE_FS -e VIRTIO_FS -e VIRTIO_CONSOLE \
+    -e TTY -e GFLUX_CONSOLE_TTY -d VGA_CONSOLE
 GFLUX_LIBC_ROOTFS="$rootfs" \
     GFLUX_LIBC_INIT_SOURCE="$repo_root/userspace/oci-init/main.c" \
     "$repo_root/scripts/build-libc-init.sh"

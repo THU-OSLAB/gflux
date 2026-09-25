@@ -46,6 +46,10 @@ enable or validate those legacy backends.
 
 ## Build and checks
 
+To try interactive OCI bash on 5418, run `./scripts/playground.sh` from a
+local terminal. It deploys, builds remotely and starts an independent home-based
+playground; see [playground instructions](playground/README.md).
+
 R0's compiled bootstrap checks live in `gflux-r0/src/selftest/`; optional
 instrumentation lives in `gflux-r0/src/perf/`. Its sole IPI microbenchmark is
 `ipi-bench`, driven by `tests/bench-ipi.sh`; see [measurement boundaries](tests/r0/ipi.md).

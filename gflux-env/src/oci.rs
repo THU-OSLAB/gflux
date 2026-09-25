@@ -654,7 +654,8 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let directory = PathBuf::from(format!("/tmp/gflux-oci-{}-{nonce:x}", std::process::id()));
+    let directory =
+        std::env::temp_dir().join(format!("gflux-oci-{}-{nonce:x}", std::process::id()));
     // This private control export is writable only for PID-1's atomic result
     // publication. It never grants access to a caller's parent directory.
     exports.push(Export {

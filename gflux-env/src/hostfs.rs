@@ -427,10 +427,7 @@ fn private_runtime() -> io::Result<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let path = PathBuf::from(format!(
-        "/tmp/gflux-hostfs-{}-{nonce:x}",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("gflux-hostfs-{}-{nonce:x}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&path)?;
     Ok(path)
 }

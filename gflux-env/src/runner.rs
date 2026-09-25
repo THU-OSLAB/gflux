@@ -744,10 +744,7 @@ fn monitor_path() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    PathBuf::from(format!(
-        "/tmp/gflux-qemu-{}-{nonce}.monitor",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("gflux-qemu-{}-{nonce}.monitor", std::process::id()))
 }
 
 fn shell_join(args: &[String]) -> String {
@@ -769,6 +766,14 @@ fn shell_join(args: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_respects_runtime_parent() {
+        assert_eq!(
+            monitor_path().parent(),
+            Some(std::env::temp_dir().as_path())
+        );
+    }
 
     #[test]
     fn parses_ranges_in_declared_order() {
