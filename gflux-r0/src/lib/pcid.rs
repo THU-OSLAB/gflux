@@ -1,6 +1,24 @@
 //! Worker-local PCID replacement policy; hardware invalidation is the caller's
 //! responsibility. A handle includes its allocation generation, not just a PFN.
 
+/// Conservative initial ceiling, not an assumed universal hardware optimum.
+pub const ADDRESS_FLUSH_LIMIT: u64 = 16;
+
+/// A range fence is sufficient only with complete preceding mutation history.
+/// Generation zero denotes tags invalidated by a shared/full fence.
+pub fn invalidation_pages(previous: u64, generation: u64, start: u64, end: u64) -> Option<u64> {
+    const PAGE_SIZE: u64 = 4096;
+    if previous == 0
+        || previous.checked_add(1) != Some(generation)
+        || !start.is_multiple_of(PAGE_SIZE)
+        || !end.is_multiple_of(PAGE_SIZE)
+    {
+        return None;
+    }
+    let pages = end.checked_sub(start)? / PAGE_SIZE;
+    (pages != 0 && pages <= ADDRESS_FLUSH_LIMIT).then_some(pages)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Entry {
     owner: u64,
@@ -65,7 +83,7 @@ impl<const N: usize> PcidCache<N> {
     /// PCID zero belongs to the permanent kernel root, never a recyclable
     /// user capability. Adoption/owner changes require a flushing first bind.
     /// Every shared kernel mapping fence must invalidate hardware contexts
-    /// and call clear(), including on CPUs currently running private roots.
+    /// and call invalidate_all(), including on CPUs running private roots.
     pub fn activate_kernel(&mut self, owner: u64, root: u64) -> Activation {
         assert!(owner != 0 && root != 0);
         let next = (owner, root);
@@ -74,7 +92,44 @@ impl<const N: usize> PcidCache<N> {
         Activation { pcid: 0, retain }
     }
 
-    /// Hardware must invalidate all contexts before this is published.
+    /// Hardware has invalidated every tag. Retain tag identities: the current
+    /// CR3 can refill translations without a new activation. Generation zero
+    /// forbids a no-flush bind until that tag is fenced or activated again.
+    pub fn invalidate_all(&mut self) {
+        for entry in self.entries.iter_mut().flatten() {
+            entry.generation = 0;
+        }
+        self.kernel = None;
+    }
+
+    /// Locate this CPU's tag, invalidate it, then publish the observed epoch.
+    /// `flush` must invalidate the required hardware translations before it
+    /// returns. The address-space lifetime lock and local IRQ exclusion span
+    /// this operation; another CPU's numeric PCID is never used here.
+    pub fn fence(
+        &mut self,
+        owner: u64,
+        handle: u64,
+        root: u64,
+        generation: u64,
+        flush: impl FnOnce(u16, u64),
+    ) -> bool {
+        assert!(owner != 0 && handle != 0 && root != 0 && generation != 0);
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            if let Some(entry) = entry
+                && entry.owner == owner
+                && entry.handle == handle
+                && entry.root == root
+            {
+                flush((index + 1) as u16, entry.generation);
+                entry.generation = generation;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Discard identities when initializing/resetting this CPU's cache.
     pub fn clear(&mut self) {
         self.entries.fill(None);
         self.victim = 0;
@@ -91,6 +146,55 @@ impl<const N: usize> Default for PcidCache<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_fences_require_complete_history_and_bounded_aligned_pages() {
+        assert_eq!(invalidation_pages(1, 2, 0x1000, 0x2000), Some(1));
+        assert_eq!(invalidation_pages(1, 2, 0, 16 * 4096), Some(16));
+        for (old, new, start, end) in [
+            (0, 1, 0, 4096),
+            (1, 3, 0, 4096),
+            (2, 2, 0, 4096),
+            (u64::MAX, 0, 0, 4096),
+            (1, 2, 0, 17 * 4096),
+            (1, 2, 0, 0),
+            (1, 2, 4096, 0),
+            (1, 2, 1, 4096),
+            (1, 2, 0, 4097),
+        ] {
+            assert_eq!(invalidation_pages(old, new, start, end), None);
+        }
+    }
+
+    #[test]
+    fn fence_uses_local_identity_and_preserves_unrelated_tags() {
+        let mut first = PcidCache::<2>::new();
+        let mut second = PcidCache::<2>::new();
+        first.activate(1, 10, 0x1000, 1);
+        first.activate(1, 20, 0x2000, 1);
+        second.activate(1, 20, 0x2000, 1);
+        second.activate(1, 10, 0x1000, 1);
+        assert!(first.fence(1, 10, 0x1000, 2, |tag, old| assert_eq!((tag, old), (1, 1))));
+        assert!(second.fence(1, 10, 0x1000, 2, |tag, old| assert_eq!((tag, old), (2, 1))));
+        assert!(first.activate(1, 20, 0x2000, 1).retain);
+        assert!(first.activate(1, 10, 0x1000, 2).retain);
+        assert!(!first.fence(2, 10, 0x1000, 3, |_, _| panic!("wrong owner")));
+        assert!(!first.fence(1, 10, 0x3000, 3, |_, _| panic!("wrong root")));
+        assert!(!first.fence(1, 30, 0x1000, 3, |_, _| panic!("reused handle")));
+    }
+
+    #[test]
+    fn global_flush_retains_current_tag_identity_but_not_validity() {
+        let mut cache = PcidCache::<2>::new();
+        cache.activate_kernel(1, 0x3000);
+        cache.activate(1, 10, 0x1000, 1);
+        cache.activate(1, 20, 0x2000, 1);
+        cache.invalidate_all();
+        assert!(cache.fence(1, 10, 0x1000, 2, |tag, old| assert_eq!((tag, old), (1, 0))));
+        assert!(cache.activate(1, 10, 0x1000, 2).retain);
+        assert!(!cache.activate(1, 20, 0x2000, 1).retain);
+        assert!(!cache.activate_kernel(1, 0x3000).retain);
+    }
 
     #[test]
     fn kernel_tag_survives_user_switches_but_not_adoption_or_fences() {

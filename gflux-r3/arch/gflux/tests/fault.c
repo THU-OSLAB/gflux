@@ -212,6 +212,52 @@ static void native_pcid_test(struct mm_struct *mm)
 	       ((ecx & BIT(17)) ? 0 : 64));
 	BUG_ON(after[GFLUX_PATH_TLB_ALL_FLUSHES] != before[GFLUX_PATH_TLB_ALL_FLUSHES]);
 
+	/* The receiving CPU owns its PCID assignment. A private fence must
+	 * refresh the changed leaf without discarding an unrelated cached mm.
+	 */
+	{
+		u32 leaf = 0, b, c = 0, d;
+		bool targeted = false;
+
+		asm volatile("cpuid" : "+a"(leaf), "=b"(b), "+c"(c), "=d"(d));
+		if (leaf >= 7 && (ecx & BIT(17))) {
+			leaf = 7; c = 0;
+			asm volatile("cpuid" : "+a"(leaf), "=b"(b), "+c"(c), "=d"(d));
+			targeted = b & BIT(10);
+		}
+		if (targeted) {
+			replacement = (pte_val(saved) & ~GFLUX_PFN_MASK) |
+				(pte_val(READ_ONCE(*test_pte(mm, TEST_FILE_ADDRESS))) & GFLUX_PFN_MASK);
+			set_pte_at(mm, TEST_ANON_ADDRESS, ptep, __pte(replacement));
+			path_counters(stale_before);
+			BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
+			BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != TEST_FILE_VALUE);
+			BUG_ON(gflux_aspace_switch(other[0]) || gflux_aspace_switch(mm));
+			path_counters(stale_after);
+			BUG_ON(stale_after[GFLUX_PATH_PCID_HITS] - stale_before[GFLUX_PATH_PCID_HITS] != 2);
+			BUG_ON(stale_after[GFLUX_PATH_CR3_FLUSHES] != stale_before[GFLUX_PATH_CR3_FLUSHES]);
+			BUG_ON(stale_after[GFLUX_PATH_TLB_ALL_FLUSHES] != stale_before[GFLUX_PATH_TLB_ALL_FLUSHES]);
+			set_pte_at(mm, TEST_ANON_ADDRESS, ptep, saved);
+			BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
+			BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != original);
+			/* Global flush does not reload the currently active CR3. Its
+			 * tag can refill immediately, even while cache validity is
+			 * reset; a later private fence must still find/invalidate it.
+			 */
+			BUG_ON(gflux_aspace_invalidate(&init_mm, 0, PAGE_SIZE));
+			BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != original);
+			set_pte_at(mm, TEST_ANON_ADDRESS, ptep, __pte(replacement));
+			BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
+			BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != TEST_FILE_VALUE);
+			set_pte_at(mm, TEST_ANON_ADDRESS, ptep, saved);
+			BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
+			BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != original);
+			BUG_ON(gflux_aspace_switch(other[0]) || gflux_aspace_switch(mm));
+		}
+		pr_info("gflux private PCID fence passed: targeted=%u active_remap=%u unrelated_tag_retained=%u post_global_refill=%u\n",
+			targeted, targeted, targeted, targeted);
+	}
+
 	/* Populate A's translation, leave A inactive, then replace its leaf.
 	 * No active CPU needs an IPI; a tagged reactivation MUST flush stale A.
 	 * Both folios remain pinned by their original VMAs throughout the probe.
@@ -354,7 +400,11 @@ static int smp_tlb_reader(void *argument)
 	path_counters(after);
 	probe->ipis = after[GFLUX_PATH_TLB_IPIS] - before[GFLUX_PATH_TLB_IPIS];
 	probe->flushes = after[GFLUX_PATH_TLB_ALL_FLUSHES] - before[GFLUX_PATH_TLB_ALL_FLUSHES];
-	BUG_ON(!probe->ipis || !probe->flushes);
+	/* A private-context invalidation is not an all-context flush. The
+	 * replaced-value check above proves revocation; shared kernel mappings
+	 * must still flush every cached context.
+	 */
+	BUG_ON(!probe->ipis || (probe->root == TLB_PROBE_KERNEL && !probe->flushes));
 	if (probe->root == TLB_PROBE_KERNEL)
 		BUG_ON(gflux_aspace_switch(probe->mm));
 	local_irq_restore(flags);
@@ -430,7 +480,7 @@ static void native_smp_tlb_case(struct mm_struct *mm, enum tlb_probe_root root)
 	migrate_enable();
 	if (alias)
 		vunmap(alias);
-	pr_info("gflux %s SMP TLB test passed: remote_cpu=%u active_root=1 irqoff_progress=1 replaced_pfn=1 restored=1 remote_ipis=%llu remote_flushes=%llu fence_ticks=%llu\n",
+	pr_info("gflux %s SMP TLB test passed: remote_cpu=%u active_root=1 irqoff_progress=1 replaced_pfn=1 restored=1 remote_ipis=%llu remote_all_flushes=%llu fence_ticks=%llu\n",
 		kernel_root ? "kernel" : root == TLB_PROBE_LAZY ? "lazy" : "Linux",
 		target, probe.ipis, probe.flushes, ticks);
 }

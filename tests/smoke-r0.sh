@@ -81,6 +81,7 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     grep -Fq 'gflux native PTE test passed: cr3_is_linux_pgd=1 hardware_ad=1 pfn_mask=1 swap=1 no_ad_fault=1 boot_probe_absent=1 shared_key2=1' "$log_file"
     grep -Fq 'gflux native PT lifecycle test passed: unlinked=1 fenced=1 rcu_reclaimed=1' "$log_file"
     grep -Fq 'gflux native PCID test passed:' "$log_file"
+    grep -Fq 'gflux private PCID fence passed:' "$log_file"
     grep -Fq 'gflux kernel PCID test passed:' "$log_file"
     if (( cpus > 2 )); then
         # R0 timer diagnostics and R3 printk share serial output and can

@@ -14,6 +14,69 @@ const CPUID_STRUCTURED_FEATURES: u32 = 7;
 const CPUID_INVPCID: u32 = 1 << 10;
 const ORIGINAL_PCID: u16 = 0;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Invalidation {
+    All,
+    Private {
+        owner: u64,
+        handle: u64,
+        root: u64,
+        generation: u64,
+        start: u64,
+        end: u64,
+    },
+}
+
+impl Invalidation {
+    pub(crate) fn apply(self) {
+        if let Self::Private {
+            owner,
+            handle,
+            root,
+            generation,
+            start,
+            end,
+        } = self
+        {
+            let done = with_local(|local| {
+                local.pcid
+                    && local.invpcid
+                    && local
+                        .cache
+                        .fence(owner, handle, root, generation, |tag, previous| {
+                            if let Some(pages) =
+                                gflux_r0::pcid::invalidation_pages(previous, generation, start, end)
+                            {
+                                let cr3 = read_cr3();
+                                let current = cr3 & CR3_ROOT_MASK == root
+                                    && cr3 & CR3_PCID_MASK == u64::from(tag);
+                                for page in 0..pages {
+                                    let address = start + page * PAGE_SIZE;
+                                    if current {
+                                        // INVLPG targets the loaded PCID. An
+                                        // in-flight switch may leave the old
+                                        // root active in the residency mask;
+                                        // never use INVLPG for that old tag.
+                                        unsafe { asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags)) };
+                                    } else {
+                                        invalidate_address(tag, address);
+                                    }
+                                }
+                            } else {
+                                invalidate_pcid(tag);
+                            }
+                        })
+            });
+            if done {
+                return;
+            }
+        }
+        // Shared mappings, unavailable instructions or an untracked tag must
+        // invalidate conservatively, never acknowledge on a guessed PCID.
+        flush_all();
+    }
+}
+
 #[repr(C, align(16))]
 struct InvpcidDescriptor {
     pcid: u64,
@@ -21,6 +84,7 @@ struct InvpcidDescriptor {
 }
 
 unsafe extern "C" {
+    fn gflux_invpcid_address(descriptor: *const InvpcidDescriptor);
     fn gflux_invpcid_single_context(descriptor: *const InvpcidDescriptor);
     fn gflux_invpcid_all_contexts(descriptor: *const InvpcidDescriptor);
 }
@@ -119,7 +183,7 @@ pub unsafe fn activate_root(owner: u64, handle: u64, root: u64, generation: u64)
     });
 }
 
-/// Shootdowns currently invalidate all local tags (including globals). Merely
+/// Shared mapping fences invalidate all local tags (including globals). Merely
 /// reloading current CR3 would leave cached roots with stale shared mappings.
 /// Inactive private roots need no IPI: their generation forces a flush on bind.
 pub fn flush_all() {
@@ -140,7 +204,7 @@ pub fn flush_all() {
             asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags));
         }
     }
-    local.with_mut(|state| state.cache.clear());
+    local.with_mut(|state| state.cache.invalidate_all());
     crate::smp::count_path(gflux_r0::abi::PathCounter::TlbAllFlushes);
 }
 
@@ -157,4 +221,12 @@ fn invalidate_pcid(pcid: u16) {
         address: 0,
     };
     unsafe { gflux_invpcid_single_context(&descriptor) };
+}
+
+fn invalidate_address(pcid: u16, address: u64) {
+    let descriptor = InvpcidDescriptor {
+        pcid: u64::from(pcid),
+        address,
+    };
+    unsafe { gflux_invpcid_address(&descriptor) };
 }

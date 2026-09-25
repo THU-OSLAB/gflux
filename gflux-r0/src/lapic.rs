@@ -111,6 +111,30 @@ impl LocalApic {
         self.write_raw(REG_ICR_LOW, u32::from(vector));
     }
 
+    /// Requests for every destination must already be published. This is a
+    /// batch of physical fixed/edge unicasts, never APIC broadcast shorthand.
+    pub fn send_ipi_mask(&self, mut destinations: u64, vector: u8) {
+        if destinations == 0 {
+            return;
+        }
+        if self.x2apic {
+            // One publication barrier covers every request in the batch.
+            // Keep each ICR write in the hardware IPI-virtualization form.
+            Self::publish_x2apic_requests();
+            while destinations != 0 {
+                let destination = destinations.trailing_zeros() as u8;
+                destinations &= destinations - 1;
+                Self::write_x2apic_icr_raw(destination, u32::from(vector));
+            }
+        } else {
+            while destinations != 0 {
+                let destination = destinations.trailing_zeros() as u8;
+                destinations &= destinations - 1;
+                self.send_ipi(destination, vector);
+            }
+        }
+    }
+
     pub fn configure_periodic_timer(&self, vector: u8, initial_count: u32) {
         self.configure_timer(vector, initial_count, LVT_TIMER_PERIODIC);
     }
@@ -149,10 +173,18 @@ impl LocalApic {
     }
 
     fn write_x2apic_icr(destination: u8, command: u32) {
+        Self::publish_x2apic_requests();
+        Self::write_x2apic_icr_raw(destination, command);
+    }
+
+    fn publish_x2apic_requests() {
         // Intel permits x2APIC WRMSR to overtake earlier stores. Publish
         // pending bits, TLB generations, and AP trampoline state first.
+        unsafe { asm!("mfence", "lfence", options(nostack, preserves_flags)) };
+    }
+
+    fn write_x2apic_icr_raw(destination: u8, command: u32) {
         unsafe {
-            asm!("mfence", "lfence", options(nostack, preserves_flags));
             msr::write(
                 X2APIC_ICR_MSR,
                 (u64::from(destination) << 32) | u64::from(command),

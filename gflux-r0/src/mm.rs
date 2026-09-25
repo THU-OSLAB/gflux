@@ -181,7 +181,17 @@ pub fn invalidate(owner: u64, vcpu: u8, raw: u64, start: u64, end: u64) -> i64 {
             }
             let transaction = SPACES.page_table_changed(handle, vcpu).map_err(|_| EBUSY)?;
             let active = SPACES.active_vcpus(handle).map_err(|_| ESTALE)?;
-            crate::smp::synchronize_mappings(active);
+            crate::smp::synchronize_tlb(
+                active,
+                crate::tlb::Invalidation::Private {
+                    owner,
+                    handle: raw,
+                    root: SPACES.root(handle).map_err(|_| ESTALE)?,
+                    generation: transaction.generation,
+                    start,
+                    end,
+                },
+            );
             for cpu in 0..crate::MAX_CPUS {
                 if transaction.targets & (1_u64 << cpu) != 0 {
                     SPACES

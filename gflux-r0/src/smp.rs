@@ -324,8 +324,13 @@ struct WorkerTimer {
 
 /// Coordinator-written request and worker-written acknowledgement are distinct
 /// cache lines. Neither shares a line with notification or timer state.
+struct TlbRequest {
+    generation: AtomicU64,
+    scope: AtomicPtr<crate::tlb::Invalidation>,
+}
+
 struct TlbMailbox {
-    request: CacheAligned<AtomicU64>,
+    request: CacheAligned<TlbRequest>,
     ack: CacheAligned<AtomicU64>,
 }
 
@@ -365,7 +370,10 @@ impl PerCpuState {
                 deadline: AtomicPtr::new(core::ptr::null_mut()),
             }),
             tlb: TlbMailbox {
-                request: CacheAligned::new(AtomicU64::new(0)),
+                request: CacheAligned::new(TlbRequest {
+                    generation: AtomicU64::new(0),
+                    scope: AtomicPtr::new(core::ptr::null_mut()),
+                }),
                 ack: CacheAligned::new(AtomicU64::new(0)),
             },
         }
@@ -1389,19 +1397,37 @@ pub fn handle_tlb_interrupt() {
 /// No r3 handler or shared state is touched, and the later hardware IPI owns EOI.
 pub fn poll_tlb_request() {
     let local = local_state();
-    let generation = local.tlb.request.load(Ordering::Acquire);
+    let generation = local.tlb.request.generation.load(Ordering::Acquire);
     if local.tlb.ack.load(Ordering::Acquire) == generation {
         return;
     }
-    crate::tlb::flush_all();
+    // No nested consumer may ACK while this CPU is copying the descriptor.
+    // Recheck after disabling IRQs, since an intervening IPI may finish it.
+    let _irq = crate::irq::IrqSave::new();
+    let generation = local.tlb.request.generation.load(Ordering::Acquire);
+    if local.tlb.ack.load(Ordering::Acquire) == generation {
+        return;
+    }
+    let pointer = local.tlb.request.scope.load(Ordering::Relaxed);
+    // SAFETY: the coordinator publishes an immutable Copy descriptor before
+    // the generation's Release store and retains it until every ACK Acquire.
+    // Copy it before ACK; completed/late IPIs never dereference stale pointers.
+    // Null is the boot-only full-flush request, with no borrowed descriptor.
+    let scope = if pointer.is_null() {
+        crate::tlb::Invalidation::All
+    } else {
+        unsafe { pointer.read() }
+    };
+    scope.apply();
     local.tlb.ack.fetch_max(generation, Ordering::Release);
 }
 
 fn request_tlb_flush(lapic: &LocalApic, target: u8, generation: u64) {
-    remote_state(usize::from(target))
-        .tlb
-        .request
-        .store(generation, Ordering::Release);
+    let request = &remote_state(usize::from(target)).tlb.request;
+    request
+        .scope
+        .store(core::ptr::null_mut(), Ordering::Relaxed);
+    request.generation.store(generation, Ordering::Release);
     lapic.send_ipi(target, TLB_SHOOTDOWN_VECTOR);
 }
 
@@ -1426,6 +1452,10 @@ fn retire_stopped_worker() {
 /// kernel template. Contending mutators assist incoming shootdowns instead of
 /// waiting with hardware interrupts masked and deadlocking one another.
 pub fn synchronize_mappings(mask: u64) {
+    synchronize_tlb(mask, crate::tlb::Invalidation::All);
+}
+
+pub fn synchronize_tlb(mask: u64, scope: crate::tlb::Invalidation) {
     if mask == 0 {
         return;
     }
@@ -1433,13 +1463,13 @@ pub fn synchronize_mappings(mask: u64) {
     // A worker may have retired while this sender waited for the coordinator.
     let online = online_mask() & mask;
     let current = local_state().id();
-    let mut requested = [0_u64; MAX_CPUS];
-    if online & (1_u64 << current) != 0 {
-        crate::tlb::flush_all();
-    }
     if online & !(1_u64 << current) == 0 {
+        if online & (1_u64 << current) != 0 {
+            scope.apply();
+        }
         return;
     }
+    let mut requested = [0_u64; MAX_CPUS];
     let lapic = LocalApic::current();
     for (id, requested_generation) in requested.iter_mut().enumerate() {
         if id == current || online & (1_u64 << id) == 0 {
@@ -1449,11 +1479,30 @@ pub fn synchronize_mappings(mask: u64) {
         let generation = remote
             .tlb
             .request
+            .generation
             .load(Ordering::Acquire)
             .checked_add(1)
             .expect("TLB generation exhausted");
-        request_tlb_flush(&lapic, id as u8, generation);
+        remote
+            .tlb
+            .request
+            .scope
+            .store(core::ptr::from_ref(&scope).cast_mut(), Ordering::Relaxed);
+        remote
+            .tlb
+            .request
+            .generation
+            .store(generation, Ordering::Release);
         *requested_generation = generation;
+    }
+    // Publish every generation before sending any IPI. A receiver may also
+    // assist by polling; acknowledgements still follow actual invalidation.
+    lapic.send_ipi_mask(online & !(1_u64 << current), TLB_SHOOTDOWN_VECTOR);
+    // Overlap the sender's invalidation with remote delivery. Only R0-owned
+    // storage is touched before this point; no affected R3 mapping is used.
+    // Local completion still precedes the return and every reclaim decision.
+    if online & (1_u64 << current) != 0 {
+        scope.apply();
     }
     for (id, generation) in requested.into_iter().enumerate() {
         if generation == 0 {
