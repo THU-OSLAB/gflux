@@ -28,7 +28,12 @@ void activate_mm(struct mm_struct *prev, struct mm_struct *next);
 
 static inline void enter_lazy_tlb(struct mm_struct *mm, struct task_struct *tsk)
 {
-	BUG_ON(gflux_aspace_switch(NULL));
+	/* context_switch()/kthread_unuse_mm() retain active_mm with mm_count.
+	 * Keep its hardware root and R0 active reference until switch_mm()
+	 * replaces them, before finish_task_switch() drops the borrowed mm.
+	 * R0 still targets this CPU for all invalidations of the borrowed root.
+	 */
+	BUILD_BUG_ON(!IS_ENABLED(CONFIG_MMU_LAZY_TLB_REFCOUNT));
 }
 #define enter_lazy_tlb enter_lazy_tlb
 

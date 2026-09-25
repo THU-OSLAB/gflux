@@ -129,6 +129,7 @@ fn generate_path_counters() {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=linker.ld");
     generate_syscalls();
     generate_path_counters();
     println!("cargo:rerun-if-changed=../tests/abi/irq_enable_guest.c");

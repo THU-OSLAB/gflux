@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/init.h>
+#include <linux/irq.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 #include <linux/smp.h>
 #include <asm/platform.h>
+#include <asm/irq.h>
 struct gflux_smp_probe {
 	unsigned int expected;
 	unsigned int completed;
@@ -27,6 +29,7 @@ static int __init gflux_smp_selftest(void)
 	unsigned int cpu, round;
 	u64 ticks;
 
+	BUG_ON(!irqd_is_per_cpu(irq_get_irq_data(GFLUX_IRQ_IPI)));
 	migrate_disable();
 	ticks = now_tsc();
 	for (round = 0; round < 32; round++) {
@@ -38,7 +41,7 @@ static int __init gflux_smp_selftest(void)
 	ticks = now_tsc() - ticks;
 	migrate_enable();
 	BUG_ON(probe.completed != 32 * num_online_cpus());
-	pr_info("gflux Linux SMP test passed: cpus=%u callbacks=%u percpu=1 task_stack=1 irqoff=1 callback_ticks=%llu\n",
+	pr_info("gflux Linux SMP test passed: cpus=%u callbacks=%u percpu=1 task_stack=1 irqoff=1 irq_percpu=1 callback_ticks=%llu\n",
 		num_online_cpus(), probe.completed, ticks / probe.completed);
 	return 0;
 }

@@ -5,7 +5,6 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use gflux_r0::return_path::{Registration, ReturnContext};
 
 crate::percpu::def_percpu! { static REGISTRATION: Option<Registration> = None; }
-crate::percpu::def_percpu! { static ASSISTS: u64 = 0; }
 
 // Cross-CPU boot-test evidence only; this never authorizes a return or changes
 // the recovery path. The assembly injects each phase through the ordinary gate.
@@ -94,17 +93,9 @@ fn assist_committed(frame: &mut InterruptFrame, config: Registration) -> bool {
     });
     if let Some(target) = target {
         restore(frame, &target);
-        let first = ASSISTS.access().with_mut(|count| {
-            *count += 1;
-            *count == 1
-        });
-        if first {
-            crate::println!(
-                "[gflux-r0] local return assist: complete_context=1 cpu={} target_pkru={:#x}",
-                crate::smp::syscall_state().id(),
-                target.pkru
-            );
-        }
+        // This is an interrupt-return path, not a logging context. Even a
+        // once-per-CPU serial message adds port-I/O exits and holds IF clear.
+        // Deterministic window probes report separately after their checks.
         assert!(crate::pkru::restore_domain(target.pkru as u32));
         true
     } else {

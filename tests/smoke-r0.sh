@@ -82,12 +82,18 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     grep -Fq 'gflux native PTE test passed: cr3_is_linux_pgd=1 hardware_ad=1 pfn_mask=1 swap=1 no_ad_fault=1 boot_probe_absent=1 shared_key2=1' "$log_file"
     grep -Fq 'gflux native PT lifecycle test passed: unlinked=1 fenced=1 rcu_reclaimed=1' "$log_file"
     grep -Fq 'gflux native PCID test passed:' "$log_file"
+    grep -Fq 'gflux kernel PCID test passed:' "$log_file"
     if (( cpus > 2 )); then
         # R0 timer diagnostics and R3 printk share serial output and can
         # interleave this cosmetic boot line. The callback test below proves
         # the requested worker count and actual cross-CPU execution.
         grep -Fq "gflux Linux SMP test passed: cpus=$((cpus - 1)) callbacks=$((32 * (cpus - 1)))" "$log_file"
+        grep -Fq 'irqoff=1 irq_percpu=1' "$log_file"
+        grep -Fq 'gflux cache topology test passed:' "$log_file"
+        grep -Fq 'symmetric=1 node_scoped=1' "$log_file"
         grep -Fq 'gflux Linux SMP TLB test passed:' "$log_file"
+        grep -Fq 'gflux kernel SMP TLB test passed:' "$log_file"
+        grep -Fq 'gflux lazy SMP TLB test passed:' "$log_file"
         grep -Fq 'active_root=1 irqoff_progress=1 replaced_pfn=1 restored=1' "$log_file"
     fi
     grep -Fq 'gflux native PT reserve test passed:' "$log_file"
@@ -107,6 +113,7 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     fi
     grep -Fq 'gflux direct fault test passed: file_wait=1 task_switch=1 regs_fs_simd=1 fence_preserves_pte=1 irqoff_fixup=1' "$log_file"
     grep -Fq 'gflux lazy root return passed: borrowed_mm=1 kernel_root=1 nofault_fixup=1' "$log_file"
+    grep -Fq 'borrowed_root=1 lazy_pairs=32 mm_switches=0' "$log_file"
     # This stage still permits the known missing executable-rewriter frontier,
     # but no warning, kernel bug, protected-r0 failure or unrelated panic.
     if grep -E 'WARNING:|BUG:|fatal|panic:|panicked at|Kernel panic|rejected Linux exception context' "$log_file" |
@@ -135,7 +142,8 @@ if [[ ${GFLUX_EXPECT_R3_REGRESSION:-0} == 1 ]]; then
     echo 'Linux application fault/signal/JIT/fork regressions passed'
 fi
 if [[ ${GFLUX_EXPECT_R3_MPK:-0} == 1 ]]; then
-    grep -Fq '[gflux-r0] local return assist: complete_context=1' "$log_file"
+    # Do not require a chance interrupt to print from the return fast path.
+    # The explicit five-phase test below verifies committed-return recovery.
     grep -Fq 'gflux MPK image admission passed: gates=' "$log_file"
     if [[ ${GFLUX_EXPECT_R3_LIBC:-0} == 1 ]]; then
         grep -Fq '[gflux-libc] MPK domain passed: startup=1 threads=1 signal=1 fork_exec=1' "$log_file"

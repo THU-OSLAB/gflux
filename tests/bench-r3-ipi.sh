@@ -41,9 +41,9 @@ for ((run=1; run<=iterations; run++)); do
     [[ -z $(active_qemu) ]] || exit 1
     log="$output/run-$run.log"
     set +e
-    sudo -n timeout --foreground "${timeout_seconds}s" "$GFLUX_ENV" run-r0 \
+    sudo -n taskset -c "${GFLUX_BACKEND_CPUS:-0-3}" timeout --foreground "${timeout_seconds}s" "$GFLUX_ENV" run-r0 \
         --name "gflux-r3-ipi-$$-$run" --image "$GFLUX_IMAGE" \
-        --cpus "${#cpus[@]}" --memory 2G --accel kvm --host-cpus "$host_cpus" >"$log" 2>&1
+        --cpus "${#cpus[@]}" --memory 2G --accel kvm --host-cpus "$host_cpus" >"$log" 2>&1 </dev/null
     result=$?
     set -e
     if [[ $result != 124 ]] ||

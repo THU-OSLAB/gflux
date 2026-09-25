@@ -10,12 +10,14 @@ if [[ ! -f "$repo_root/gflux-r3/init/main.c" ]]; then
     echo "gflux-r3 is missing its Flux Linux baseline; run scripts/import-r3.sh" >&2
     exit 1
 fi
-# Check maintained upstream restorations and the required DMA patch before
+# Check maintained upstream restorations and the required Linux patches before
 # compiling, even when the caller did not run the separate test target.
 (
     cd "$repo_root"
     sha256sum --check patches/linux/restored.sha256
-    git apply --reverse --check --directory=gflux-r3 patches/linux/0001-virtio-platform-dma-api.patch
+    while read -r patch; do
+        git apply --reverse --check --directory=gflux-r3 "patches/linux/$patch"
+    done < patches/linux/series
 )
 mkdir -p "$output_dir"
 output_dir=$(cd "$output_dir" && pwd)

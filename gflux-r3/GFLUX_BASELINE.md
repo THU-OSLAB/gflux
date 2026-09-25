@@ -52,6 +52,9 @@ Twenty-three files now exactly match the upstream Linux `v6.6` tag:
 
 The repository-level `patches/linux/restored.sha256` is checked by both
 `make check` and the R3 build script. The latter also checks that the required
-virtio DMA patch is applied. This is a named-file audit, not a claim that all
+patches in `patches/linux/series` are applied: virtio DMA and the opt-in
+cache-local scheduler wake policy. The scheduler default is unchanged for
+other architectures; gFlux opts out of same-LLC wake-list offload only.
+This is a named-file audit, not a claim that all
 inherited generic-source differences have been eliminated. In particular,
 native fork/rewrite and VMA lifecycle integration still require further review.

@@ -1,0 +1,143 @@
+--- a/schbench.c
++++ b/schbench.c
+@@ -814,6 +814,24 @@
+  * every thread has one of these, it comes out to about 19K thanks to the
+  * giant stats struct
+  */
++/* Diagnostic-only copy: never print from a measured wakeup. */
++#define TRACE_WAKE_SLOTS 64
++struct wake_trace {
++	unsigned long long latency_ns, batch, post, resumed;
++	unsigned long long iteration;
++	int stopping;
++	int sleep_cpu, resume_cpu;
++};
++static struct { unsigned long long begin, end; } trace_reports[8];
++static unsigned int trace_report_count;
++
++static inline unsigned long long trace_tsc(void)
++{
++	unsigned int lo, hi;
++	asm volatile("lfence; rdtsc; lfence" : "=a"(lo), "=d"(hi) : : "memory");
++	return ((unsigned long long)hi << 32) | lo;
++}
++
+ struct thread_data {
+ 	/* opaque pthread tid */
+ 	pthread_t tid;
+@@ -853,6 +871,10 @@
+ 
+ 	/* matrices to multiply */
+ 	unsigned long *data;
++	unsigned long long trace_batch, trace_post;
++	unsigned int trace_count, trace_dropped;
++	int trace_sleep_cpu;
++	struct wake_trace trace[TRACE_WAKE_SLOTS];
+ };
+ 
+ /* we're so fancy we make our own futex wrappers */
+@@ -1021,9 +1043,11 @@
+ 	struct thread_data *list;
+ 	struct thread_data *next;
+ 	struct timespec now;
++	unsigned long long batch;
+ 
+ 	list = xlist_splice(td);
+ 	get_monotonic_time(&now);
++	batch = trace_tsc();
+ 	while (list) {
+ 		next = list->next;
+ 		list->next = NULL;
+@@ -1033,6 +1057,8 @@
+ 		} else {
+ 			memcpy(&list->wake_time, &now, sizeof(now));
+ 		}
++		list->trace_batch = batch;
++		list->trace_post = trace_tsc();
+ 		fpost(&list->futex);
+ 		list = next;
+ 	}
+@@ -1049,6 +1075,7 @@
+ 	struct request *req;
+ 	struct timespec now;
+ 	unsigned long long delta_ns;
++	td->trace_sleep_cpu = sched_getcpu();
+ 
+ 	if (pipe_test)
+ 		memset(td->pipe_page, 2, pipe_test);
+@@ -1083,6 +1110,22 @@
+ 	}
+ 	get_monotonic_time(&now);
+ 	delta_ns = tsdelta_ns(&td->wake_time, &now);
++	if (delta_ns > 100000) {
++		struct wake_trace event = {
++			.latency_ns = delta_ns,
++			.batch = td->trace_batch,
++			.post = td->trace_post,
++			.resumed = trace_tsc(),
++			.iteration = td->loop_count,
++			.stopping = stopping,
++			.sleep_cpu = td->trace_sleep_cpu,
++			.resume_cpu = sched_getcpu(),
++		};
++		if (td->trace_count < TRACE_WAKE_SLOTS)
++			td->trace[td->trace_count++] = event;
++		else
++			td->trace_dropped++;
++	}
+ 	if (delta_ns > 0)
+ 		add_lat(&td->wakeup_stats, delta_ns);
+ 
+@@ -1631,6 +1674,8 @@
+ 		}
+ 
+ 		worker_threads_mem[i].msg_thread = td;
++		/* Touch diagnostic storage before publishing the worker. */
++		memset(worker_threads_mem[i].trace, 0, sizeof(worker_threads_mem[i].trace));
+ 		ret = pthread_create(&tid, NULL, worker_thread,
+ 				     worker_threads_mem + i);
+ 		if (ret) {
+@@ -1844,6 +1889,8 @@
+ 
+ 			delta = tvdelta(&last_calc, &now);
+ 			if (delta >= interval_usec) {
++				if (trace_report_count < 8)
++					trace_reports[trace_report_count].begin = trace_tsc();
+ 				memset(&wakeup_stats, 0, sizeof(wakeup_stats));
+ 				memset(&request_stats, 0,
+ 				       sizeof(request_stats));
+@@ -1875,6 +1922,8 @@
+ 					message_thread_delay / 1000.0,
+ 					worker_thread_delay / 1000.0);
+ 				fprintf(stderr, "current rps: %.2f\n", rps);
++				if (trace_report_count < 8)
++					trace_reports[trace_report_count++].end = trace_tsc();
+ 			}
+ 		}
+ 		if (zero_usec) {
+@@ -2080,6 +2129,25 @@
+ 			message_thread_delay / 1000.0,
+ 			worker_thread_delay / 1000.0);
+ 	}
++	for (i = 0; i < (int)trace_report_count; i++)
++		printf("[wake-trace] report=%d begin=%llu end=%llu\n", i,
++		       trace_reports[i].begin, trace_reports[i].end);
++	for (i = 0; i < message_threads; i++) {
++		int w;
++		struct thread_data *base = message_threads_mem + i * (worker_threads + 1);
++		for (w = 0; w < worker_threads; w++) {
++			struct thread_data *td = base + w + 1;
++			unsigned int e;
++			printf("[wake-trace] message=%d worker=%d events=%u dropped=%u\n",
++			       i, w, td->trace_count, td->trace_dropped);
++			for (e = 0; e < td->trace_count; e++) {
++				struct wake_trace *v = &td->trace[e];
++				printf("[wake-trace] message=%d worker=%d ns=%llu batch=%llu post=%llu resumed=%llu iteration=%llu stopping=%d sleep_cpu=%d resume_cpu=%d\n",
++				       i, w, v->latency_ns, v->batch, v->post, v->resumed,
++				       v->iteration, v->stopping, v->sleep_cpu, v->resume_cpu);
++			}
++		}
++	}
+ 	free(message_threads_mem);
+ 	if (shared_data)
+ 		free(shared_data);

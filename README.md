@@ -66,6 +66,11 @@ uncalled projection hooks are removed. `GFLUX_FORK_STATS`, whose old projection
 phases no longer had callers, is retired; native path measurements continue
 to use `GFLUX_PATH_STATS` below.
 
+Both checks also validate all maintained patches in `patches/linux/series`.
+The scheduler hook defaults to upstream cache-local wake-list behavior;
+gFlux selects direct activation within one LLC while retaining cross-cache
+offload and all existing scheduler synchronization. It does not change R0 ABI.
+
 ## Flux glibc
 
 The runtime libc is [FastLKL/glibc](https://github.com/FastLKL/glibc), pinned

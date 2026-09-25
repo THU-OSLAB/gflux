@@ -228,6 +228,11 @@ pub fn init_idt() {
             IDT[usize::from(gflux_r0::device_irq::HARD_VECTOR) + slot] =
                 IdtEntry::interrupt(*entry);
         }
+        #[cfg(feature = "raw-ipi-bench")]
+        {
+            IDT[perf::raw_ipi::VECTOR as usize] =
+                IdtEntry::interrupt(perf::raw_ipi::entry_address());
+        }
     }
     load_idt();
 }

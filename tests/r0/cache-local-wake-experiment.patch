@@ -1,0 +1,34 @@
+Subject: EXPERIMENT ONLY: direct activation for shared-cache wakeups
+
+Apply only to a disposable gFlux experiment tree. This is not the proposed
+architecture hook and must not be added to the production Linux patch series.
+CPU-active and affinity checks and cross-cache async activation are retained.
+The existing direct path owns on_cpu waiting, ordering and runqueue locking.
+
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -3976,23 +3976,9 @@
+ 	if (!cpus_share_cache(smp_processor_id(), cpu))
+ 		return true;
+ 
+-	if (cpu == smp_processor_id())
+-		return false;
+-
+-	/*
+-	 * If the wakee cpu is idle, or the task is descheduling and the
+-	 * only running task on the CPU, then use the wakelist to offload
+-	 * the task activation to the idle (or soon-to-be-idle) CPU as
+-	 * the current CPU is likely busy. nr_running is checked to
+-	 * avoid unnecessary task stacking.
+-	 *
+-	 * Note that we can only get here with (wakee) p->on_rq=0,
+-	 * p->on_cpu can be whatever, we've done the dequeue, so
+-	 * the wakee has been accounted out of ->nr_running.
++	/* Experiment only: retain the cross-cache async path above, but use
++	 * the existing synchronous activation path for shared-cache targets.
+ 	 */
+-	if (!cpu_rq(cpu)->nr_running)
+-		return true;
+-
+ 	return false;
+ }

@@ -384,15 +384,15 @@ extern unsigned int gflux_xstate_copy_size;
 #define XRSTOR ".byte " REX_PREFIX "0x0f,0xae,0x2f"
 
 /*
- * After this @err contains 0 on success or the trap number when the
- * operation raises an exception.
+ * @result contains 0 on success or the trap number on an exception. The asm
+ * operand label must not be substituted with the caller's variable name.
  */
-#define XSTATE_OP(op, st, lmask, hmask, err)                            \
+#define XSTATE_OP(op, st, lmask, hmask, result)                         \
 	asm volatile("1:" op "\n\t"                                     \
 		     "xor %[err], %[err]\n"                             \
 		     "2:\n\t" _ASM_EXTABLE_TYPE(1b, 2b,                 \
 						EX_TYPE_FAULT_MCE_SAFE) \
-		     : [err] "=a"(err)                                  \
+		     : [err] "=a"(result)                               \
 		     : "D"(st), "m"(*st), "a"(lmask), "d"(hmask)        \
 		     : "memory")
 
@@ -402,11 +402,11 @@ extern unsigned int gflux_xstate_copy_size;
  */
 static __always_inline void save_xstate_full(struct xregs_state *xstate)
 {
-	int err;
+	int error;
 	u64 mask = GFLUX_XSAVE_MASK;
 
-	XSTATE_OP(XSAVE, xstate, (u32)mask, (u32)(mask >> 32), err);
-	WARN_ON_ONCE(err);
+	XSTATE_OP(XSAVE, xstate, (u32)mask, (u32)(mask >> 32), error);
+	WARN_ON_ONCE(error);
 }
 
 static __always_inline bool xstate_header_valid(const struct xregs_state *xstate)
@@ -435,11 +435,9 @@ static __always_inline int restore_xstate(struct xregs_state *xstate)
 		return -1;
 
 	/*
-	 * XRSTOR raises #GP for malformed MXCSR or component data.  In gFlux that
-	 * arrives as a host SIGSEGV with SI_KERNEL, so the raw instruction would
-	 * be mistaken for a gFlux page fault and retried forever.  Keep the
-	 * instruction in the exception table just like XSAVE and let the caller
-	 * fall back to the clean initial state.
+	 * XRSTOR raises #GP for malformed MXCSR or component data. R0 delegates
+	 * that fault to the native exception path. Keep the instruction in the
+	 * exception table so callers receive an error instead of retrying it.
 	 */
 	XSTATE_OP(XRSTOR, xstate, (u32)mask, (u32)(mask >> 32), err);
 	return err ? -1 : 0;

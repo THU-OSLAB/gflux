@@ -259,12 +259,6 @@ void activate_mm(struct mm_struct *prev, struct mm_struct *next)
 	BUG_ON(gflux_aspace_switch(next));
 }
 
-void __switch_mm(struct task_struct *prev, struct task_struct *next)
-{
-	/* No hidden lazy-root lifetime beyond Linux's mm_count. */
-	BUG_ON(gflux_aspace_switch(next->mm));
-}
-
 __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 						  struct task_struct *next_p)
 {
@@ -275,7 +269,9 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));
 	raw_cpu_write(tls_pcpu.irq_stack_top, irq_stack_top(next_p));
 
-	__switch_mm(prev_p, next_p);
+	/* The scheduler has already switched or transferred active_mm.
+	 * Kernel threads keep that borrowed root; do not replace it here.
+	 */
 
 	/* Restore task-owned TLS; application exit reasserts it after entry work. */
 	if (next_p->thread.fsbase)

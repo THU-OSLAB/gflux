@@ -350,7 +350,6 @@ impl UserReturn {
 /// Registration, GS repair and once-only diagnostics have no remote readers.
 struct LocalState {
     gs_base: u64,
-    exception_logged: bool,
     exceptions: Option<context::ExceptionRegistration>,
     handlers: Option<RegisteredHandlers>,
     paths: [u64; gflux_r0::abi::PathCounter::COUNT],
@@ -367,7 +366,6 @@ struct LocalState {
 crate::percpu::def_percpu! {
     static LOCAL_STATE: LocalState = LocalState {
         gs_base: 0,
-        exception_logged: false,
         exceptions: None,
         handlers: None,
         paths: [0; gflux_r0::abi::PathCounter::COUNT],
@@ -736,6 +734,8 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
         "[gflux-r0] cpu{} online (GS per-CPU, pinned ring3 idle)",
         actual_id
     );
+    #[cfg(feature = "raw-ipi-bench")]
+    crate::perf::raw_ipi::park(usize::from(actual_id));
     unsafe {
         gflux_enter_user(
             gflux_user_idle as *const () as u64,
@@ -931,17 +931,8 @@ fn deliver_linux_exception(
             ],
         )
     });
-    if LOCAL_STATE.access().with_mut(|state| {
-        let first = !state.exception_logged;
-        state.exception_logged = true;
-        first
-    }) {
-        crate::println!(
-            "[gflux-r0] Linux exception delegated: vector={} address={:#x} task_owned=true",
-            vector,
-            address
-        );
-    }
+    // Successful delegation is a normal runtime event. Path counters and
+    // optional probes observe it without serial I/O in the fault-return path.
     true
 }
 
@@ -1789,11 +1780,11 @@ pub(super) fn send_notification(target_logical: u64, vector: u64) -> i64 {
 fn restore_linux_gs() {
     // Entry has SWAPGS'd to R0. Repair the inactive CPL3 base before R3
     // uses GS, including after an application's segment-selector write.
+    let registered = LOCAL_STATE.access().with(|state| state.gs_base);
     unsafe {
-        crate::msr::write(
-            crate::msr::IA32_KERNEL_GS_BASE,
-            LOCAL_STATE.access().with(|state| state.gs_base),
-        )
+        if crate::msr::read(crate::msr::IA32_KERNEL_GS_BASE) != registered {
+            crate::msr::write(crate::msr::IA32_KERNEL_GS_BASE, registered);
+        }
     };
 }
 

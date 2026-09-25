@@ -1,7 +1,8 @@
+#include <linux/cpu.h>
+#include <linux/init.h>
+#include <linux/mm.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
-#include <linux/mm.h>
-#include <linux/cpu.h>
 
 #include <asm/numa.h>
 #include <asm/platform.h>
@@ -12,7 +13,7 @@ DEFINE_PER_CPU_SHARED_ALIGNED(struct completion, cpu_running);
 /* Keep the wait words resident even if maxcpus leaves an AP unstarted. */
 unsigned long gflux_secondary_stack[NR_CPUS] __read_mostly;
 
-void smp_prepare_cpus(unsigned int max_cpus)
+void __init smp_prepare_cpus(unsigned int max_cpus)
 {
 	int cpu;
 
@@ -22,6 +23,7 @@ void smp_prepare_cpus(unsigned int max_cpus)
 	cpu = smp_processor_id();
 	numa_store_cpu_info(cpu);
 	numa_add_cpu(cpu);
+	gflux_topology_init();
 
 	if (!max_cpus)
 		return;
@@ -75,6 +77,7 @@ void start_secondary(int cpu)
 	current->active_mm = mm;
 
 	rcu_cpu_starting(cpu);
+	gflux_topology_cpu_init(cpu);
 	notify_cpu_starting(cpu);
 
 	numa_add_cpu(cpu);

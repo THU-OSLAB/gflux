@@ -18,6 +18,7 @@ pub struct Activation {
 pub struct PcidCache<const N: usize> {
     entries: [Option<Entry>; N],
     victim: usize,
+    kernel: Option<(u64, u64)>,
 }
 
 impl<const N: usize> PcidCache<N> {
@@ -26,11 +27,12 @@ impl<const N: usize> PcidCache<N> {
         Self {
             entries: [None; N],
             victim: 0,
+            kernel: None,
         }
     }
 
     /// Call with the address-space lifetime/generation lock held, then load
-    /// CR3 before releasing that lock. PCID zero remains the uncached boot root.
+    /// CR3 before releasing that lock. User roots never consume PCID zero.
     pub fn activate(&mut self, owner: u64, handle: u64, root: u64, generation: u64) -> Activation {
         assert!(owner != 0 && handle != 0 && root != 0 && generation != 0);
         let next = Entry {
@@ -60,10 +62,23 @@ impl<const N: usize> PcidCache<N> {
         }
     }
 
+    /// PCID zero belongs to the permanent kernel root, never a recyclable
+    /// user capability. Adoption/owner changes require a flushing first bind.
+    /// Every shared kernel mapping fence must invalidate hardware contexts
+    /// and call clear(), including on CPUs currently running private roots.
+    pub fn activate_kernel(&mut self, owner: u64, root: u64) -> Activation {
+        assert!(owner != 0 && root != 0);
+        let next = (owner, root);
+        let retain = self.kernel == Some(next);
+        self.kernel = Some(next);
+        Activation { pcid: 0, retain }
+    }
+
     /// Hardware must invalidate all contexts before this is published.
     pub fn clear(&mut self) {
         self.entries.fill(None);
         self.victim = 0;
+        self.kernel = None;
     }
 }
 
@@ -76,6 +91,36 @@ impl<const N: usize> Default for PcidCache<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kernel_tag_survives_user_switches_but_not_adoption_or_fences() {
+        let mut cache = PcidCache::<1>::new();
+        assert_eq!(
+            cache.activate_kernel(1, 0x1000),
+            Activation {
+                pcid: 0,
+                retain: false
+            }
+        );
+        assert!(!cache.activate(1, 1, 0x2000, 1).retain);
+        assert_eq!(
+            cache.activate_kernel(1, 0x1000),
+            Activation {
+                pcid: 0,
+                retain: true
+            }
+        );
+        assert!(cache.activate(1, 1, 0x2000, 1).retain);
+        // Neither user-tag eviction nor user-generation changes reuse tag 0.
+        assert!(!cache.activate(1, 2, 0x3000, 2).retain);
+        assert!(cache.activate_kernel(1, 0x1000).retain);
+        assert!(!cache.activate_kernel(1, 0x4000).retain);
+        assert!(!cache.activate_kernel(2, 0x4000).retain);
+        assert!(cache.activate_kernel(2, 0x4000).retain);
+        cache.clear();
+        assert!(!cache.activate_kernel(2, 0x4000).retain);
+        assert!(!cache.activate(1, 2, 0x3000, 2).retain);
+    }
 
     #[test]
     fn inactive_generation_and_handle_reuse_require_flush() {

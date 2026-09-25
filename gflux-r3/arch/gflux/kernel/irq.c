@@ -49,20 +49,16 @@ void __noreturn gflux_notify_return(struct pt_regs *regs
 DEFINE_PER_CPU_SHARED_ALIGNED(struct gflux_notify_state, gflux_irq_state);
 EXPORT_PER_CPU_SYMBOL(gflux_irq_state);
 
+#ifdef CONFIG_SMP
+static void handle_ipi(struct pt_regs *regs);
+#endif
+
 static irqreturn_t ipi_handler(int irq, void *dev_id)
 {
+#ifdef CONFIG_SMP
+	handle_ipi(get_irq_regs());
+#endif
 	return IRQ_HANDLED;
-}
-
-static int gflux_ipi_set_affinity(struct irq_data *data,
-				 const struct cpumask *dest, bool force)
-{
-	/*
-	 * gFlux IPIs are delivered to their explicit target CPU independently of
-	 * the generic IRQ affinity mask.  Accept userspace policy updates so the
-	 * generic IRQ core can publish the requested mask through procfs.
-	 */
-	return IRQ_SET_MASK_OK;
 }
 
 static struct irq_chip gflux_ipi_irq_chip;
@@ -71,7 +67,9 @@ int gflux_ipi_init(void)
 {
 	int ret;
 
-	ret = request_irq(GFLUX_IRQ_IPI, ipi_handler, IRQF_NO_THREAD, "gflux_ipi",
+	ret = request_irq(GFLUX_IRQ_IPI, ipi_handler,
+			  IRQF_PERCPU | IRQF_NO_THREAD | IRQF_NO_SUSPEND | IRQF_NO_DEBUG,
+			  "gflux_ipi",
 			  NULL);
 	if (ret < 0) {
 		pr_err("failed to register IPI irq %d\n", ret);
@@ -85,9 +83,14 @@ void init_IRQ(void)
 {
 	gflux_ipi_irq_chip = dummy_irq_chip;
 	gflux_ipi_irq_chip.name = "gflux-ipi";
-	gflux_ipi_irq_chip.irq_set_affinity = gflux_ipi_set_affinity;
+	/* IPIs target explicit CPUs. A shared simple-IRQ descriptor needlessly
+	 * serializes receivers and bounces its lock/status cacheline. Keep the
+	 * generic per-CPU accounting/action/trace path without that shared lock.
+	 * IRQF_NO_DEBUG excludes the shared-line spurious IRQ detector, whose
+	 * global counters are also inappropriate for concurrent per-CPU IPIs.
+	 */
 	irq_set_chip_and_handler(GFLUX_IRQ_IPI, &gflux_ipi_irq_chip,
-				 handle_simple_irq);
+				 handle_percpu_irq);
 
 	pr_info("irqs initialized\n");
 }
@@ -170,10 +173,6 @@ static void do_irq(struct pt_regs *regs, int irq)
 	irq_enter_rcu();
 	old_regs = set_irq_regs(regs);
 	generic_handle_irq(irq);
-#ifdef CONFIG_SMP
-	if (irq == GFLUX_IRQ_IPI)
-		handle_ipi(regs);
-#endif
 	set_irq_regs(old_regs);
 	irq_exit_rcu();
 }

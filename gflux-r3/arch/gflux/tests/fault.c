@@ -10,6 +10,7 @@
 #include <linux/kernel_stat.h>
 #include <linux/mman.h>
 #include <linux/mm.h>
+#include <linux/vmalloc.h>
 #include <linux/pagemap.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
@@ -27,6 +28,7 @@
 #include <asm/r0_call.h>
 #include <asm/syscalls.h>
 #include <asm/fpu.h>
+#include <asm/mmu_context.h>
 #include <uapi/gflux/ops.h>
 #include <uapi/gflux/boot.h>
 #include <uapi/gflux/path_stats.h>
@@ -246,10 +248,78 @@ static void native_pcid_test(struct mm_struct *mm)
 		after[GFLUX_PATH_TLB_IPIS] - before[GFLUX_PATH_TLB_IPIS], ticks / 32);
 }
 
+static void native_kernel_pcid_test(struct mm_struct *mm)
+{
+	struct page *pages[2];
+	void *alias;
+	pte_t *ptep;
+	u64 before[GFLUX_PATH_COUNTER_COUNT], after[GFLUX_PATH_COUNTER_COUNT];
+	unsigned long flags, entry;
+	u32 eax = 1, ebx, ecx, edx;
+	unsigned int i;
+
+	asm volatile("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+	pages[0] = alloc_page(GFP_KERNEL);
+	pages[1] = alloc_page(GFP_KERNEL);
+	BUG_ON(!pages[0] || !pages[1]);
+	*(u64 *)page_address(pages[0]) = 0x12345678;
+	*(u64 *)page_address(pages[1]) = 0xabcdef01;
+	/* A private test VA in the shared kernel template. Make its translation
+	 * non-global so this exercises tag 0, not merely a global TLB entry.
+	 */
+	alias = vmap(pages, 1, VM_MAP,
+		     __pgprot(pgprot_val(PAGE_KERNEL) & ~_PAGE_GLOBAL));
+	BUG_ON(!alias);
+	ptep = test_pte(&init_mm, (unsigned long)alias);
+	local_irq_save(flags);
+	BUG_ON(gflux_aspace_switch(NULL));
+	BUG_ON(READ_ONCE(*(u64 *)alias) != 0x12345678);
+	BUG_ON(gflux_aspace_switch(mm));
+	path_counters(before);
+	for (i = 0; i < 32; i++) {
+		BUG_ON(gflux_aspace_switch(NULL));
+		BUG_ON(READ_ONCE(*(u64 *)alias) != 0x12345678);
+		BUG_ON(gflux_aspace_switch(mm));
+	}
+	path_counters(after);
+	BUG_ON(after[GFLUX_PATH_PCID_HITS] - before[GFLUX_PATH_PCID_HITS] !=
+	       ((ecx & BIT(17)) ? 64 : 0));
+	BUG_ON(after[GFLUX_PATH_CR3_FLUSHES] - before[GFLUX_PATH_CR3_FLUSHES] !=
+	       ((ecx & BIT(17)) ? 0 : 64));
+	/* Tag 0 is inactive here. A shared-map fence must clear its cached
+	 * eligibility and invalidate the actual A translation before B is used.
+	 */
+	entry = (pte_val(READ_ONCE(*ptep)) & ~GFLUX_PFN_MASK) |
+		page_to_phys(pages[1]);
+	set_pte_at(&init_mm, (unsigned long)alias, ptep, __pte(entry));
+	BUG_ON(gflux_aspace_invalidate(&init_mm, (unsigned long)alias,
+				      (unsigned long)alias + PAGE_SIZE));
+	path_counters(before);
+	BUG_ON(gflux_aspace_switch(NULL));
+	BUG_ON(READ_ONCE(*(u64 *)alias) != 0xabcdef01);
+	path_counters(after);
+	BUG_ON(after[GFLUX_PATH_CR3_FLUSHES] - before[GFLUX_PATH_CR3_FLUSHES] != 1);
+	BUG_ON(gflux_aspace_switch(mm));
+	local_irq_restore(flags);
+	vunmap(alias);
+	__free_page(pages[0]);
+	__free_page(pages[1]);
+	pr_info("gflux kernel PCID test passed: enabled=%u switches=64 shared_remap=1 fence_rebind_flush=1\n",
+		!!(ecx & BIT(17)));
+}
+
+enum tlb_probe_root {
+	TLB_PROBE_USER,
+	TLB_PROBE_KERNEL,
+	TLB_PROBE_LAZY,
+};
+
 struct smp_tlb_probe {
 	struct mm_struct *mm;
 	struct completion ready, done;
 	unsigned int release;
+	unsigned long address;
+	enum tlb_probe_root root;
 	u64 original, ipis, flushes;
 };
 
@@ -261,10 +331,17 @@ static int smp_tlb_reader(void *argument)
 	unsigned long flags;
 
 	kthread_use_mm(probe->mm);
+	if (probe->root == TLB_PROBE_LAZY) {
+		preempt_disable();
+		kthread_unuse_mm(probe->mm);
+		BUG_ON(current->mm || current->active_mm != probe->mm);
+	}
 	local_irq_save(flags);
+	if (probe->root == TLB_PROBE_KERNEL)
+		BUG_ON(gflux_aspace_switch(NULL));
 	/* Populate a real remote translation and keep this root active even
 	 * though Linux notifications are masked. R0 TLB control must progress. */
-	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != probe->original);
+	BUG_ON(READ_ONCE(*(u64 *)probe->address) != probe->original);
 	path_counters(before);
 	deadline = path_ticks() + 5 * gflux_tsc_hz;
 	complete(&probe->ready);
@@ -273,34 +350,56 @@ static int smp_tlb_reader(void *argument)
 		cpu_relax();
 	}
 	BUG_ON(!irqs_disabled());
-	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != TEST_FILE_VALUE);
+	BUG_ON(READ_ONCE(*(u64 *)probe->address) != TEST_FILE_VALUE);
 	path_counters(after);
 	probe->ipis = after[GFLUX_PATH_TLB_IPIS] - before[GFLUX_PATH_TLB_IPIS];
 	probe->flushes = after[GFLUX_PATH_TLB_ALL_FLUSHES] - before[GFLUX_PATH_TLB_ALL_FLUSHES];
 	BUG_ON(!probe->ipis || !probe->flushes);
+	if (probe->root == TLB_PROBE_KERNEL)
+		BUG_ON(gflux_aspace_switch(probe->mm));
 	local_irq_restore(flags);
-	kthread_unuse_mm(probe->mm);
+	if (probe->root != TLB_PROBE_LAZY)
+		kthread_unuse_mm(probe->mm);
 	/* Do not leave a Linux lazy-mm reference on this CPU after the test. */
 	kthread_use_mm(&init_mm);
 	kthread_unuse_mm(&init_mm);
+	if (probe->root == TLB_PROBE_LAZY)
+		preempt_enable();
 	complete(&probe->done);
 	return 0;
 }
 
-static void native_smp_tlb_test(struct mm_struct *mm)
+static void native_smp_tlb_case(struct mm_struct *mm, enum tlb_probe_root root)
 {
-	struct smp_tlb_probe probe = { .mm = mm };
+	struct smp_tlb_probe probe = { .mm = mm, .root = root,
+		.address = TEST_ANON_ADDRESS };
+	bool kernel_root = root == TLB_PROBE_KERNEL;
+	struct mm_struct *mapping_mm = kernel_root ? &init_mm : mm;
 	struct task_struct *reader;
-	pte_t *ptep = test_pte(mm, TEST_ANON_ADDRESS), saved = READ_ONCE(*ptep);
+	struct page *page;
+	void *alias = NULL;
+	pte_t *ptep, saved;
 	unsigned long replacement, flags;
 	unsigned int target;
 	u64 ticks;
 
 	if (num_online_cpus() < 2)
 		return;
+	if (kernel_root) {
+		/* Keep the original VMA's page pinned; only this private alias is
+		 * modified. Non-global ensures the remote read populates PCID 0.
+		 */
+		page = pte_page(READ_ONCE(*test_pte(mm, TEST_ANON_ADDRESS)));
+		alias = vmap(&page, 1, VM_MAP,
+			     __pgprot(pgprot_val(PAGE_KERNEL) & ~_PAGE_GLOBAL));
+		BUG_ON(!alias);
+		probe.address = (unsigned long)alias;
+	}
+	ptep = test_pte(mapping_mm, probe.address);
+	saved = READ_ONCE(*ptep);
 	migrate_disable();
 	target = cpumask_any_but(cpu_online_mask, smp_processor_id());
-	probe.original = READ_ONCE(*(u64 *)TEST_ANON_ADDRESS);
+	probe.original = READ_ONCE(*(u64 *)probe.address);
 	BUG_ON(probe.original == TEST_FILE_VALUE);
 	init_completion(&probe.ready);
 	init_completion(&probe.done);
@@ -315,22 +414,32 @@ static void native_smp_tlb_test(struct mm_struct *mm)
 	local_irq_save(flags);
 	replacement = (pte_val(saved) & ~GFLUX_PFN_MASK) |
 		(pte_val(READ_ONCE(*test_pte(mm, TEST_FILE_ADDRESS))) & GFLUX_PFN_MASK);
-	set_pte_at(mm, TEST_ANON_ADDRESS, ptep, __pte(replacement));
+	set_pte_at(mapping_mm, probe.address, ptep, __pte(replacement));
 	ticks = path_ticks();
-	BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
+	BUG_ON(gflux_aspace_invalidate(mapping_mm, probe.address, probe.address + PAGE_SIZE));
 	ticks = path_ticks() - ticks;
-	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != TEST_FILE_VALUE);
+	BUG_ON(READ_ONCE(*(u64 *)probe.address) != TEST_FILE_VALUE);
 	smp_store_release(&probe.release, 1);
 	local_irq_restore(flags);
 	wait_for_completion(&probe.done);
 	kthread_stop(reader);
 	put_task_struct(reader);
-	set_pte_at(mm, TEST_ANON_ADDRESS, ptep, saved);
-	BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
-	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != probe.original);
+	set_pte_at(mapping_mm, probe.address, ptep, saved);
+	BUG_ON(gflux_aspace_invalidate(mapping_mm, probe.address, probe.address + PAGE_SIZE));
+	BUG_ON(READ_ONCE(*(u64 *)probe.address) != probe.original);
 	migrate_enable();
-	pr_info("gflux Linux SMP TLB test passed: remote_cpu=%u active_root=1 irqoff_progress=1 replaced_pfn=1 restored=1 remote_ipis=%llu remote_flushes=%llu fence_ticks=%llu\n",
+	if (alias)
+		vunmap(alias);
+	pr_info("gflux %s SMP TLB test passed: remote_cpu=%u active_root=1 irqoff_progress=1 replaced_pfn=1 restored=1 remote_ipis=%llu remote_flushes=%llu fence_ticks=%llu\n",
+		kernel_root ? "kernel" : root == TLB_PROBE_LAZY ? "lazy" : "Linux",
 		target, probe.ipis, probe.flushes, ticks);
+}
+
+static void native_smp_tlb_test(struct mm_struct *mm)
+{
+	native_smp_tlb_case(mm, TLB_PROBE_USER);
+	native_smp_tlb_case(mm, TLB_PROBE_KERNEL);
+	native_smp_tlb_case(mm, TLB_PROBE_LAZY);
 }
 
 static void native_huge_test(struct mm_struct *mm)
@@ -795,6 +904,40 @@ static long test_drop_lazy_mm(void *unused)
 	return 0;
 }
 
+static void native_lazy_mm_test(struct mm_struct *mm)
+{
+	u64 before[GFLUX_PATH_COUNTER_COUNT], after[GFLUX_PATH_COUNTER_COUNT];
+	unsigned long flags;
+	u64 value;
+	unsigned int i;
+
+	local_irq_save(flags);
+	BUG_ON(current->mm || current->active_mm != mm);
+	BUG_ON(gflux_aspace_root() != __pa(mm->pgd));
+	BUG_ON(gflux_r0_syscall1(GFLUX_R0_SYSCALL_MM_ROOT,
+				mm->context.aspace_handle) != __pa(mm->pgd));
+	path_counters(before);
+	for (i = 0; i < 32; i++) {
+		enter_lazy_tlb(mm, current);
+		switch_mm(mm, mm, current);
+	}
+	path_counters(after);
+	BUG_ON(after[GFLUX_PATH_MM_SWITCHES] != before[GFLUX_PATH_MM_SWITCHES]);
+	BUG_ON(after[GFLUX_PATH_CR3_FLUSHES] != before[GFLUX_PATH_CR3_FLUSHES]);
+	/* Fault return must describe the actual borrowed root. Also retain the
+	 * explicit kernel-template diagnostic case, where active_mm differs.
+	 */
+	BUG_ON(copy_from_kernel_nofault(&value, (void *)TEST_BAD_ADDRESS,
+				      sizeof(value)) != -EFAULT);
+	BUG_ON(gflux_aspace_switch(NULL));
+	BUG_ON(gflux_aspace_root() != __pa(init_mm.pgd));
+	BUG_ON(copy_from_kernel_nofault(&value, (void *)TEST_BAD_ADDRESS,
+				      sizeof(value)) != -EFAULT);
+	BUG_ON(gflux_aspace_switch(mm));
+	local_irq_restore(flags);
+	pr_info("gflux lazy root return passed: borrowed_mm=1 kernel_root=1 nofault_fixup=1 borrowed_root=1 lazy_pairs=32 mm_switches=0\n");
+}
+
 static int fault_sync_reader(void *argument)
 {
 	struct reader_control *control = argument;
@@ -852,6 +995,7 @@ static int fault_sync_reader(void *argument)
 	copy_retry_test(test.mm);
 	native_pte_test(test.mm);
 	native_pcid_test(test.mm);
+	native_kernel_pcid_test(test.mm);
 	native_smp_tlb_test(test.mm);
 	native_huge_test(test.mm);
 	local_fault_path_test();
@@ -873,25 +1017,17 @@ static int fault_sync_reader(void *argument)
 	local_irq_restore(irq_flags);
 	BUG_ON(vm_munmap(TEST_FILE_ADDRESS, PAGE_SIZE));
 	BUG_ON(vm_munmap(TEST_ANON_ADDRESS, PAGE_SIZE));
-	local_irq_save(irq_flags);
+	preempt_disable();
 	kthread_unuse_mm(test.mm);
-	/* active_mm is still borrowed, but the hardware already uses init_mm.
-	 * Force an exception-table fixup and full-flags return in that state.
-	 */
-	BUG_ON(current->mm || current->active_mm != test.mm);
-	BUG_ON(copy_from_kernel_nofault(&value, (void *)TEST_BAD_ADDRESS,
-				      sizeof(value)) != -EFAULT);
-	local_irq_restore(irq_flags);
-	pr_info("gflux lazy root return passed: borrowed_mm=1 kernel_root=1 nofault_fixup=1\n");
-	/* unuse_mm retains a Linux lazy-active-mm reference even after R0 has
-	 * switched to the kernel root. Drop that real software lifetime before
-	 * checking reclamation, rather than mistaking it for a leaked PT page.
+	native_lazy_mm_test(test.mm);
+	preempt_enable();
+	/* unuse_mm retains the borrowed root and its Linux mm_count reference.
+	 * Switch before dropping that lifetime, then verify actual reclamation.
 	 */
 	kthread_use_mm(&init_mm);
 	kthread_unuse_mm(&init_mm);
-	/* Other CPUs may also have borrowed this mm while running the test's
-	 * helpers. R0 has no lazy root, but Linux mm_count still owns those
-	 * software lifetimes. Drain each via ordinary scheduled kernel work. */
+	/* Other CPUs may still borrow this root. Drain their hardware and
+	 * software lifetimes via ordinary scheduled kernel work. */
 	for_each_online_cpu(cpu)
 		BUG_ON(work_on_cpu(cpu, test_drop_lazy_mm, NULL));
 	/* With >=512 MiB usable RAM, generic Linux enables THP and khugepaged

@@ -1,0 +1,405 @@
+Subject: EXPERIMENT ONLY: compact private IRQ xstate snapshots
+
+Not enabled in production: the measured whole-IPI gain was only about 0.5%.
+Requires the retained XSTATE_OP operand-label fix. Task/signal state stays
+standard format; only private IRQ scratch uses CPUID-gated XSAVEC/XRSTOR.
+Includes poisoned reuse, nested, initial state and cross-core clobber tests.
+
+--- /dev/null
++++ b/arch/gflux/include/asm/irq_fpu.h
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _ASM_GFLUX_IRQ_FPU_H
++#define _ASM_GFLUX_IRQ_FPU_H
++
++struct xregs_state;
++
++/* Private, page-sized, 64-byte-aligned kernel IRQ scratch only. Never use
++ * these helpers for task/signal state, which retains the standard layout.
++ */
++void gflux_irq_save_xstate(struct xregs_state *state);
++int gflux_irq_restore_xstate(struct xregs_state *state);
++
++#endif
+
+--- a/arch/gflux/kernel/fpu.c
++++ b/arch/gflux/kernel/fpu.c
+@@ -10,8 +10,71 @@
+ #include <asm/cpufeature.h>
+ #include <asm/cpuid.h>
+ #include <asm/fpu.h>
++#include <asm/irq_fpu.h>
+ #include <asm/processor.h>
+ 
++static bool irq_xsavec __ro_after_init;
++static u64 irq_xstate_mask __ro_after_init = GFLUX_XSAVE_MASK;
++
++void gflux_irq_save_xstate(struct xregs_state *state)
++{
++	int error;
++	u64 mask = irq_xstate_mask;
++
++	memset(&state->header, 0, sizeof(state->header));
++	/* Unlike XSAVEOPT, XSAVEC never relies on the old contents of this
++	 * stack slot. It only omits architecturally initial components.
++	 */
++	if (irq_xsavec)
++		XSTATE_OP("xsavec64 (%%rdi)", state, (u32)mask, (u32)(mask >> 32), error);
++	else
++		XSTATE_OP(XSAVE, state, (u32)mask, (u32)(mask >> 32), error);
++	BUG_ON(error);
++}
++
++int gflux_irq_restore_xstate(struct xregs_state *state)
++{
++	u64 mask = irq_xstate_mask;
++	u64 format = irq_xsavec ? XCOMP_BV_COMPACTED_FORMAT | mask : 0;
++	int i, error;
++
++	if (state->header.xcomp_bv != format || state->header.xfeatures & ~mask)
++		return -EINVAL;
++	for (i = 0; i < ARRAY_SIZE(state->header.reserved); i++)
++		if (state->header.reserved[i])
++			return -EINVAL;
++	/* XRSTOR accepts both formats when XSAVEC is enumerated. PKRU is never
++	 * requested, and task/signal restore_xstate() remains standard-only.
++	 */
++	XSTATE_OP(XRSTOR, state, (u32)mask, (u32)(mask >> 32), error);
++	return error ? -EINVAL : 0;
++}
++
++static void __init irq_xstate_init(void)
++{
++	u32 low, high;
++	unsigned int size = sizeof(struct xregs_state);
++	int feature;
++
++	asm volatile("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
++	irq_xstate_mask = (((u64)high << 32) | low) & GFLUX_XSAVE_MASK;
++	if (!boot_cpu_has(X86_FEATURE_XSAVEC))
++		return;
++	for (feature = FIRST_EXTENDED_XFEATURE; feature < XFEATURE_MAX; feature++) {
++		u32 eax, ebx, ecx, edx;
++
++		if (!(irq_xstate_mask & BIT_ULL(feature)))
++			continue;
++		cpuid_count(XSTATE_CPUID, feature, &eax, &ebx, &ecx, &edx);
++		if (ecx & BIT(1))
++			size = ALIGN(size, 64);
++		if (!eax || ecx & BIT(0) || eax > PAGE_SIZE || size > PAGE_SIZE - eax)
++			return;
++		size += eax;
++	}
++	irq_xsavec = true;
++}
++
+ void kernel_fpu_begin(void)
+ {
+ 	preempt_disable();
+@@ -157,4 +220,9 @@
+ {
+ 	get_cpu_fpu_features(cpu);
+ 	get_gflux_xstate_copy_size();
++	irq_xstate_init();
+ }
++
++#ifdef CONFIG_GFLUX_SELFTEST
++#include "../tests/irq_xstate.c"
++#endif
+
+--- a/arch/gflux/kernel/irq.c
++++ b/arch/gflux/kernel/irq.c
+@@ -18,6 +18,7 @@
+ #include <asm/irqflags.h>
+ #include <asm/processor.h>
+ #include <asm/fpu.h>
++#include <asm/irq_fpu.h>
+ #include <asm/syscall.h>
+ #include <asm/xol.h>
+ #include <asm/signal.h>
+@@ -289,9 +290,7 @@
+ 	struct pt_regs *old_regs = current->thread.regs;
+ 	irqentry_state_t irq_state;
+ 
+-	memset(&interrupted_xstate->header, 0,
+-	       sizeof(interrupted_xstate->header));
+-	save_xstate_full(interrupted_xstate);
++	gflux_irq_save_xstate(interrupted_xstate);
+ 
+ 	current->thread.regs = regs;
+ 	preempt_disable();
+@@ -304,7 +303,7 @@
+ 	if (restore_in_kernel)
+ 		this_cpu_write(tls_pcpu.in_kernel, false);
+ 	wrfsbase(interrupted_fsbase);
+-	BUG_ON(restore_xstate(interrupted_xstate));
++	BUG_ON(gflux_irq_restore_xstate(interrupted_xstate));
+ 	gflux_irq_return(regs
+ #ifdef CONFIG_GFLUX_MPK
+ 			 , interrupted_pkru
+
+--- a/arch/gflux/tests/Makefile
++++ b/arch/gflux/tests/Makefile
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0
+ # Kernel selftests only; application and host ABI probes stay in project tests/.
+ obj-y += fault.o fault_probe.o syscall.o
++obj-y += irq_xstate_probe.o
+ obj-$(CONFIG_PCI) += hostfs.o
+ obj-$(CONFIG_SMP) += smp.o
+ obj-$(CONFIG_GFLUX_IPI_BENCH) += perf/ipi.o
+
+--- /dev/null
++++ b/arch/gflux/tests/irq_xstate.c
+@@ -0,0 +1,199 @@
++// SPDX-License-Identifier: GPL-2.0
++/* Included by fpu.c to test private snapshot policy without exporting it. */
++#include <linux/gfp.h>
++#include <linux/irqflags.h>
++#include <linux/kernel_stat.h>
++#include <linux/kthread.h>
++#include <linux/sched/task.h>
++#include <linux/smp.h>
++#include <asm/irq.h>
++#include <asm/platform.h>
++
++struct irq_xstate_pattern {
++	u64 vector[8], high_vector[8], opmask;
++	u32 mxcsr;
++	u16 cwd, padding;
++	u64 st0;
++};
++static_assert(offsetof(struct irq_xstate_pattern, mxcsr) == 136);
++static_assert(offsetof(struct irq_xstate_pattern, cwd) == 140);
++static_assert(offsetof(struct irq_xstate_pattern, st0) == 144);
++extern void gflux_irq_xstate_load_pattern(const struct irq_xstate_pattern *, unsigned int);
++extern void gflux_irq_xstate_store_pattern(struct irq_xstate_pattern *, unsigned int);
++
++static void check_irq_pattern(const struct irq_xstate_pattern *wanted, unsigned int width)
++{
++	struct irq_xstate_pattern observed = { };
++
++	gflux_irq_xstate_store_pattern(&observed, width);
++	BUG_ON(memcmp(observed.vector, wanted->vector, width));
++	if (width == 64) {
++		BUG_ON(memcmp(observed.high_vector, wanted->high_vector, 64));
++		BUG_ON(observed.opmask != wanted->opmask);
++	}
++	BUG_ON(observed.mxcsr != wanted->mxcsr || observed.cwd != wanted->cwd);
++	BUG_ON(observed.st0 != wanted->st0);
++}
++
++#ifdef CONFIG_SMP
++struct irq_xstate_control {
++	const struct irq_xstate_pattern *pattern;
++	struct task_struct *owner;
++	unsigned int cpu, width, request, done;
++};
++
++static void irq_xstate_clobber(void *argument)
++{
++	struct irq_xstate_control *control = argument;
++
++	BUG_ON(current != control->owner || smp_processor_id() != control->cpu);
++	BUG_ON(!irqs_disabled());
++	gflux_irq_xstate_load_pattern(control->pattern, control->width);
++	smp_store_release(&control->done, READ_ONCE(control->request));
++}
++
++static void irq_xstate_wait(unsigned int *value, unsigned int expected)
++{
++	u64 deadline = now_tsc() + 5 * gflux_tsc_hz;
++
++	while (smp_load_acquire(value) != expected) {
++		BUG_ON(now_tsc() > deadline);
++		cpu_relax();
++	}
++}
++
++static int irq_xstate_sender(void *argument)
++{
++	struct irq_xstate_control *control = argument;
++	unsigned int round;
++
++	for (round = 1; round <= 32; round++) {
++		irq_xstate_wait(&control->request, round);
++		BUG_ON(smp_call_function_single(control->cpu, irq_xstate_clobber,
++					       control, 1));
++	}
++	return 0;
++}
++#endif
++
++static int __init irq_xstate_selftest(void)
++{
++	struct xregs_state *original, *outer, *inner;
++	struct irq_xstate_pattern a = { .mxcsr = 0x5f80, .cwd = 0x77f,
++		.st0 = 0x3ff4000000000000ULL, .opmask = 0x1234 };
++	struct irq_xstate_pattern b = { .mxcsr = 0x3f80, .cwd = 0xb7f,
++		.st0 = 0x4004000000000000ULL, .opmask = 0xfedc };
++	struct irq_xstate_pattern initial = { };
++	unsigned int width = 16, i, round;
++	unsigned long flags;
++	u64 format;
++#ifdef CONFIG_SMP
++	struct irq_xstate_control control = { .pattern = &b, .owner = current };
++	struct task_struct *sender = NULL;
++	unsigned int ipis_before = 0;
++#endif
++
++	original = (void *)get_zeroed_page(GFP_KERNEL);
++	outer = (void *)get_zeroed_page(GFP_KERNEL);
++	inner = (void *)get_zeroed_page(GFP_KERNEL);
++	BUG_ON(!original || !outer || !inner);
++	if (boot_cpu_has(X86_FEATURE_AVX) && irq_xstate_mask & XFEATURE_MASK_YMM)
++		width = 32;
++	if (boot_cpu_has(X86_FEATURE_AVX512F) &&
++	    (irq_xstate_mask & XFEATURE_MASK_AVX512) == XFEATURE_MASK_AVX512)
++		width = 64;
++	for (i = 0; i < ARRAY_SIZE(a.vector); i++) {
++		a.vector[i] = 0x1122334455667700ULL + i;
++		a.high_vector[i] = 0x2233445566778800ULL + i;
++		b.vector[i] = ~a.vector[i];
++		b.high_vector[i] = ~a.high_vector[i];
++	}
++	migrate_disable();
++#ifdef CONFIG_SMP
++	control.cpu = smp_processor_id();
++	control.width = width;
++	if (num_online_cpus() > 1) {
++		sender = kthread_create(irq_xstate_sender, &control, "gflux-fp-ipi");
++		BUG_ON(IS_ERR(sender));
++		kthread_bind(sender, cpumask_any_but(cpu_online_mask, control.cpu));
++		get_task_struct(sender);
++		wake_up_process(sender);
++	}
++#endif
++	kernel_fpu_begin();
++	local_irq_save(flags);
++	save_xstate_full(original);
++	format = irq_xsavec ? XCOMP_BV_COMPACTED_FORMAT | irq_xstate_mask : 0;
++	for (round = 0; round < 32; round++) {
++		/* A previously used stack address may contain arbitrary new data. */
++		memset(outer, 0xa5, PAGE_SIZE);
++		memset(inner, 0x5a, PAGE_SIZE);
++		gflux_irq_xstate_load_pattern(&a, width);
++		gflux_irq_save_xstate(outer);
++		BUG_ON(outer->header.xcomp_bv != format);
++		gflux_irq_xstate_load_pattern(&b, width);
++		gflux_irq_save_xstate(inner);
++		gflux_irq_xstate_load_pattern(&a, width);
++		BUG_ON(gflux_irq_restore_xstate(inner));
++		check_irq_pattern(&b, width);
++		BUG_ON(gflux_irq_restore_xstate(outer));
++		check_irq_pattern(&a, width);
++	}
++	/* Compact private state is never admitted by the signal/task validator. */
++	if (irq_xsavec)
++		BUG_ON(xstate_header_valid(outer));
++	outer->header.xfeatures |= XFEATURE_MASK_PKRU;
++	BUG_ON(!gflux_irq_restore_xstate(outer));
++	outer->header.xfeatures &= ~XFEATURE_MASK_PKRU;
++	outer->header.reserved[0] = 1;
++	BUG_ON(!gflux_irq_restore_xstate(outer));
++	outer->header.reserved[0] = 0;
++	/* Init optimization must restore zeros/defaults, not poisoned bytes. */
++	BUG_ON(restore_xstate(&init_task_xstate.xsave));
++	memset(outer, 0xa5, PAGE_SIZE);
++	gflux_irq_save_xstate(outer);
++	gflux_irq_xstate_load_pattern(&b, width);
++	BUG_ON(gflux_irq_restore_xstate(outer));
++	gflux_irq_xstate_store_pattern(&initial, width);
++	for (i = 0; i < width / sizeof(u64); i++)
++		BUG_ON(initial.vector[i] || (width == 64 && initial.high_vector[i]));
++	BUG_ON(initial.mxcsr != MXCSR_DEFAULT || initial.cwd != 0x37f);
++	BUG_ON(width == 64 && initial.opmask);
++#ifdef CONFIG_SMP
++	if (sender) {
++		/* Enable real IRQs while preserving the current task/CPU. Each
++		 * cross-core callback overwrites SIMD/x87, so skipping or restoring
++		 * the wrong IRQ snapshot cannot accidentally pass this test.
++		 */
++		ipis_before = kstat_irqs_cpu(GFLUX_IRQ_IPI, control.cpu);
++		local_irq_restore(flags);
++		BUG_ON(irqs_disabled());
++		for (round = 1; round <= 32; round++) {
++			gflux_irq_xstate_load_pattern(&a, width);
++			smp_store_release(&control.request, round);
++			irq_xstate_wait(&control.done, round);
++			check_irq_pattern(&a, width);
++		}
++		local_irq_save(flags);
++		BUG_ON(kstat_irqs_cpu(GFLUX_IRQ_IPI, control.cpu) - ipis_before < 32);
++	}
++#endif
++	BUG_ON(restore_xstate(original));
++	local_irq_restore(flags);
++	kernel_fpu_end();
++#ifdef CONFIG_SMP
++	if (sender) {
++		kthread_stop(sender);
++		put_task_struct(sender);
++		pr_info("gflux IRQ xstate delivery passed: cross_cpu=1 clobber_callback=1 rounds=32\n");
++	}
++#endif
++	migrate_enable();
++	free_page((unsigned long)original);
++	free_page((unsigned long)outer);
++	free_page((unsigned long)inner);
++	pr_info("gflux IRQ xstate test passed: compact=%u width=%u poisoned_reuse=1 nested=1 mxcsr_x87=1 init=1 signal_format_unchanged=1\n",
++		irq_xsavec, width);
++	return 0;
++}
++late_initcall(irq_xstate_selftest);
+
+--- /dev/null
++++ b/arch/gflux/tests/irq_xstate_probe.S
+@@ -0,0 +1,48 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#include <linux/linkage.h>
++
++/* Kernel C emits no SIMD. Caller snapshots/restores its complete original FP
++ * state and checks CPUID/XCR0 before choosing width 16, 32 or 64.
++ */
++SYM_FUNC_START(gflux_irq_xstate_load_pattern)
++	fninit
++	fldcw 140(%rdi)
++	fldl 144(%rdi)
++	ldmxcsr 136(%rdi)
++	cmpl $64, %esi
++	je .Lload_zmm
++	cmpl $32, %esi
++	je .Lload_ymm
++	movdqu (%rdi), %xmm0
++	ret
++.Lload_ymm:
++	vmovdqu (%rdi), %ymm0
++	ret
++.Lload_zmm:
++	vmovdqu64 (%rdi), %zmm0
++	vmovdqu64 64(%rdi), %zmm16
++	kmovw 128(%rdi), %k1
++	ret
++SYM_FUNC_END(gflux_irq_xstate_load_pattern)
++
++SYM_FUNC_START(gflux_irq_xstate_store_pattern)
++	fnstcw 140(%rdi)
++	fstl 144(%rdi)
++	stmxcsr 136(%rdi)
++	cmpl $64, %esi
++	je .Lstore_zmm
++	cmpl $32, %esi
++	je .Lstore_ymm
++	movdqu %xmm0, (%rdi)
++	ret
++.Lstore_ymm:
++	vmovdqu %ymm0, (%rdi)
++	ret
++.Lstore_zmm:
++	vmovdqu64 %zmm0, (%rdi)
++	vmovdqu64 %zmm16, 64(%rdi)
++	kmovw %k1, 128(%rdi)
++	ret
++SYM_FUNC_END(gflux_irq_xstate_store_pattern)
++
++.section .note.GNU-stack,"",@progbits

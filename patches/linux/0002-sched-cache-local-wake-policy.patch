@@ -1,0 +1,32 @@
+Subject: sched: allow architectures to select cache-local wake activation
+
+Default to the existing same-cache wake-list policy. Architectures may opt
+out of cache-local offload without changing active-CPU/affinity checks,
+cross-cache offload, on_cpu acquire waiting or runqueue locking.
+The gFlux override is maintained separately in arch/gflux/include/asm/smp.h.
+
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -3956,6 +3956,13 @@
+ 	return per_cpu(sd_llc_id, this_cpu) == per_cpu(sd_llc_id, that_cpu);
+ }
+ 
++#ifndef arch_ttwu_queue_same_cache
++static __always_inline bool arch_ttwu_queue_same_cache(void)
++{
++	return true;
++}
++#endif
++
+ static inline bool ttwu_queue_cond(struct task_struct *p, int cpu)
+ {
+ 	/*
+@@ -3976,7 +3983,7 @@
+ 	if (!cpus_share_cache(smp_processor_id(), cpu))
+ 		return true;
+ 
+-	if (cpu == smp_processor_id())
++	if (!arch_ttwu_queue_same_cache() || cpu == smp_processor_id())
+ 		return false;
+ 
+ 	/*

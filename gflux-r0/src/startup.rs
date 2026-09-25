@@ -50,6 +50,8 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     );
     let (online, bsp_id) = crate::bring_up_aps();
     println!("[gflux-r0] smp ready: bsp={} online={}", bsp_id, online);
+    #[cfg(feature = "raw-ipi-bench")]
+    crate::perf::raw_ipi::run(crate::smp::online_mask(), bsp_id);
     let worker_mask = crate::initialize_core_pool(bsp_id);
     crate::tlb_shootdown_self_test(online, bsp_id);
     crate::page_fault_self_test(online, bsp_id);

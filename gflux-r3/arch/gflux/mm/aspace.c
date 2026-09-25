@@ -19,9 +19,10 @@
 static DEFINE_PER_CPU(u64, gflux_active_mm_handle);
 static DEFINE_PER_CPU(unsigned long, gflux_active_root);
 
-/* Linux can retain a borrowed active_mm after enter_lazy_tlb switched R0 to
- * its kernel template. Return records must describe the actual hardware root,
- * not that software lifetime reference. Zero is the pre-switch boot state.
+/* Usually this is current->active_mm, including a kernel thread's borrowed
+ * root. Explicit template switches (e.g. MM diagnostics) may differ: return
+ * records must describe hardware, not infer it from the software reference.
+ * Zero is the pre-switch boot state.
  */
 unsigned long gflux_aspace_root(void)
 {
@@ -145,9 +146,9 @@ void gflux_aspace_release(struct mm_struct *mm)
 
 	if (!handle)
 		return;
-	/* pgd_free unregisters before Linux can recycle the shared software PGD.
-	 * Kernel tasks use the template, so no lazy execution reference may keep
-	 * a released mm alive behind Linux's reference count.
+	/* pgd_free unregisters before Linux can recycle the native PGD. Borrowed
+	 * roots hold Linux mm_count and are switched out before their last drop;
+	 * R0 must not retain an active reference beyond that Linux lifetime.
 	 */
 	local_irq_save(flags);
 	if (this_cpu_read(gflux_active_mm_handle) == handle)

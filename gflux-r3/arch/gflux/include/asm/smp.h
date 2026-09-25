@@ -11,6 +11,17 @@
 struct task_struct;
 struct cpumask;
 
+/*
+ * Cache-local activation can avoid an early wake-list IPI while the wakee
+ * is retiring from its old CPU. Keep the scheduler's on_cpu acquire wait,
+ * runqueue locking, affinity checks and cross-cache wake-list policy.
+ */
+#define arch_ttwu_queue_same_cache arch_ttwu_queue_same_cache
+static __always_inline bool arch_ttwu_queue_same_cache(void)
+{
+	return false;
+}
+
 static inline void smp_prepare_boot_cpu(void)
 {
 }

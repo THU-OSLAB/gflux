@@ -55,6 +55,7 @@ pub fn init_cpu() {
         enable_pcid();
     }
     with_local(|local| {
+        local.cache.clear();
         local.pcid = caps.pcid;
         local.invpcid = caps.invpcid;
     });
@@ -148,12 +149,18 @@ pub fn current_root() -> u64 {
 /// The caller holds the mm lock through hardware activation and publication.
 pub unsafe fn activate_root(owner: u64, handle: u64, root: u64, generation: u64) {
     with_local(|local| {
-        if !local.pcid || handle == 0 {
+        if !local.pcid {
             unsafe { load_cr3(root, ORIGINAL_PCID) };
             crate::smp::count_path(gflux_r0::abi::PathCounter::Cr3Flushes);
             return;
         }
-        let activation = local.cache.activate(owner, handle, root, generation);
+        let activation = if handle == 0 {
+            // The adopted kernel root is permanent. Shared-map shootdowns
+            // reach every online CPU and flush_all clears this tag as well.
+            local.cache.activate_kernel(owner, root)
+        } else {
+            local.cache.activate(owner, handle, root, generation)
+        };
         let value =
             root | u64::from(activation.pcid) | if activation.retain { CR3_NO_FLUSH } else { 0 };
         unsafe { asm!("mov cr3, {}", in(reg) value, options(nostack, preserves_flags)) };

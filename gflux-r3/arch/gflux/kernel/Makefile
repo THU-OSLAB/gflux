@@ -19,7 +19,7 @@ obj-$(CONFIG_GFLUX_PATH_STATS) += path_stats.o
 
 obj-$(CONFIG_MODULES) += module.o
 
-obj-$(CONFIG_SMP) += smpboot.o
+obj-$(CONFIG_SMP) += smpboot.o topology.o
 
 obj-y += entry.o process.o cpu.o syscall.o signal.o extable.o uaccess.o
 obj-$(CONFIG_SMP) += percpu.o

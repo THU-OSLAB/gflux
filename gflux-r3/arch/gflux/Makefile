@@ -55,7 +55,9 @@ quiet_cmd_gflux_elf = OBJCOPY $@
       cmd_gflux_elf = $(OBJCOPY) --strip-debug $< $@
 
 gflux.elf: vmlinux FORCE
-	$(call if_changed,gflux_elf)
+	# vmlinux is PHONY: if_changed filters it out of newer-prereqs.
+	# Always refresh from the image that just finished linking.
+	$(call cmd,gflux_elf)
 
 targets += gflux.elf
 
