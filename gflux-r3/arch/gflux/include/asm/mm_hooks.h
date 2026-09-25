@@ -8,6 +8,23 @@
 #include <asm/mpk_uaccess.h>
 #include <asm/xol.h>
 
+#define arch_dup_mmap_begin arch_dup_mmap_begin
+static inline void arch_dup_mmap_begin(struct mm_struct *oldmm,
+				       struct mm_struct *mm)
+{
+	/* Rewrite publication can fault: transaction lock precedes mmap_lock. */
+	mutex_lock(&oldmm->context.host_rewrite_mutex);
+	WRITE_ONCE(mm->context.exec_fork_source, oldmm);
+}
+
+#define arch_dup_mmap_end arch_dup_mmap_end
+static inline void arch_dup_mmap_end(struct mm_struct *oldmm,
+				     struct mm_struct *mm)
+{
+	WRITE_ONCE(mm->context.exec_fork_source, NULL);
+	mutex_unlock(&oldmm->context.host_rewrite_mutex);
+}
+
 static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {
 	/* Child set_ptes commits into its already-created r0 root. Generic

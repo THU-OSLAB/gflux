@@ -1,6 +1,7 @@
 # Guest-only fault injection for tests/apps/fork-rewrite.c fail-nth.
 # Probability remains zero; the fixture arms only its own /proc/self/fail-nth.
 CONFIG_DEBUG_KERNEL=y
+CONFIG_USERFAULTFD=y
 CONFIG_GFLUX_PATH_STATS=y
 CONFIG_GFLUX_SELFTEST=y
 CONFIG_DEBUG_FS=y

@@ -4,6 +4,8 @@
 #include <fcntl.h>
 #include <linux/sched.h>
 #include <linux/magic.h>
+#include <linux/userfaultfd.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -12,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -194,9 +197,152 @@ static void write_setting(const char *path, const char *value)
 	CHECK(!close(fd));
 }
 
-static void fail_nth_case(void)
+static int uffd;
+static atomic_uint uffd_events;
+static atomic_int uffd_stop;
+static pthread_t uffd_thread;
+static void *uffd_page;
+
+static void *uffd_reader(void *unused)
+{
+	struct pollfd fd = { .fd = uffd, .events = POLLIN };
+	(void)unused;
+	while (!atomic_load(&uffd_stop)) {
+		int ret = poll(&fd, 1, 10);
+		CHECK(ret >= 0);
+		if (!ret) continue;
+		CHECK(fd.revents == POLLIN);
+		/* The fork event is queued, but read() has not acknowledged it.
+		 * Republishing needs the parent's rewrite lock. Holding that lock
+		 * across event completion deadlocks here, on success AND failure.
+		 */
+		CHECK(!mprotect(code, 4096, PROT_READ | PROT_EXEC));
+		atomic_fetch_add(&uffd_events, 1);
+		struct uffd_msg message;
+		CHECK(read(uffd, &message, sizeof(message)) == sizeof(message));
+		CHECK(message.event == UFFD_EVENT_FORK);
+		CHECK(!close(message.arg.fork.ufd));
+	}
+	return NULL;
+}
+
+static void uffd_start(void)
+{
+	struct uffdio_api api = { .api = UFFD_API, .features = UFFD_FEATURE_EVENT_FORK };
+	uffd = syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
+	CHECK(uffd >= 0 && !ioctl(uffd, UFFDIO_API, &api));
+	CHECK(api.features & UFFD_FEATURE_EVENT_FORK);
+	/* Low address: enqueue the fork event before copying most other VMAs. */
+	uffd_page = mmap((void *)0x10000000, 4096, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+	CHECK(uffd_page == (void *)0x10000000);
+	*(volatile char *)uffd_page = 1;
+	struct uffdio_register reg = { .range = { .start = (unsigned long)uffd_page,
+		.len = 4096 }, .mode = UFFDIO_REGISTER_MODE_MISSING };
+	CHECK(!ioctl(uffd, UFFDIO_REGISTER, &reg));
+	CHECK(!pthread_create(&uffd_thread, NULL, uffd_reader, NULL));
+}
+
+static void uffd_finish(void)
+{
+	atomic_store(&uffd_stop, 1);
+	CHECK(!pthread_join(uffd_thread, NULL));
+	CHECK(atomic_load(&uffd_events) > 0);
+	CHECK(!close(uffd) && !munmap(uffd_page, 4096));
+	printf("userfaultfd fork events=%u\n", atomic_load(&uffd_events));
+}
+
+static void expect_access_fault(volatile unsigned char *page, int write_access)
+{
+	int status;
+	pid_t child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		/* Expected faults must not launch host core-reporting services. */
+		CHECK(!prctl(PR_SET_DUMPABLE, 0));
+		if (write_access) *page = 0x77;
+		else { unsigned char value = *page; (void)value; }
+		_exit(3);
+	}
+	CHECK(waitpid(child, &status, 0) == child && WIFSIGNALED(status) &&
+	      WTERMSIG(status) == SIGSEGV);
+}
+
+static void protection_case(void)
+{
+	unsigned char *pages = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(pages != MAP_FAILED);
+	memset(pages, 0x11, 3 * 4096);
+	for (int round = 0; round < 16; round++) {
+		CHECK(!mprotect(pages, 3 * 4096, PROT_READ));
+		expect_access_fault(pages, 1);
+		CHECK(!mprotect(pages, 3 * 4096, PROT_READ | PROT_WRITE));
+		CHECK(pages[4096] == 0x11);
+		CHECK(!mprotect(pages + 4096, 4096, PROT_NONE));
+		expect_access_fault(pages + 4096, 0);
+		CHECK(!mprotect(pages + 4096, 4096, PROT_READ | PROT_WRITE));
+		pid_t child = fork();
+		CHECK(child >= 0);
+		if (!child) {
+			CHECK(!mprotect(pages, 3 * 4096, PROT_READ));
+			CHECK(!mprotect(pages, 3 * 4096, PROT_READ | PROT_WRITE));
+			pages[4096] = 0x33;
+			CHECK(pages[4096] == 0x33);
+			_exit(0);
+		}
+		wait_child(child);
+		CHECK(pages[4096] == 0x11); /* mprotect must not bypass private COW. */
+		pages[0] = (unsigned char)round;
+	}
+	CHECK(!munmap(pages, 3 * 4096));
+}
+
+static atomic_int wp_done;
+
+static void *wp_writer(void *page)
+{
+	*(volatile unsigned char *)page = 0x77;
+	atomic_store(&wp_done, 1);
+	return NULL;
+}
+
+static void protection_uffd_case(void)
+{
+	struct uffdio_api api = { .api = UFFD_API, .features = UFFD_FEATURE_PAGEFAULT_FLAG_WP };
+	int fd = syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
+	CHECK(fd >= 0 && !ioctl(fd, UFFDIO_API, &api));
+	unsigned char *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(page != MAP_FAILED);
+	*page = 0x42;
+	struct uffdio_register reg = { .range = { .start = (unsigned long)page,
+		.len = 4096 }, .mode = UFFDIO_REGISTER_MODE_WP };
+	CHECK(!ioctl(fd, UFFDIO_REGISTER, &reg));
+	struct uffdio_writeprotect wp = { .range = reg.range, .mode = UFFDIO_WRITEPROTECT_MODE_WP };
+	CHECK(!ioctl(fd, UFFDIO_WRITEPROTECT, &wp));
+	CHECK(!mprotect(page, 4096, PROT_READ));
+	CHECK(!mprotect(page, 4096, PROT_READ | PROT_WRITE));
+	pthread_t writer;
+	CHECK(!pthread_create(&writer, NULL, wp_writer, page));
+	struct pollfd pollfd = { .fd = fd, .events = POLLIN };
+	CHECK(poll(&pollfd, 1, 5000) == 1 && pollfd.revents == POLLIN);
+	struct uffd_msg message;
+	CHECK(read(fd, &message, sizeof(message)) == sizeof(message));
+	CHECK(message.event == UFFD_EVENT_PAGEFAULT &&
+	      (message.arg.pagefault.flags & (UFFD_PAGEFAULT_FLAG_WP | UFFD_PAGEFAULT_FLAG_WRITE)) ==
+	      (UFFD_PAGEFAULT_FLAG_WP | UFFD_PAGEFAULT_FLAG_WRITE));
+	CHECK(!atomic_load(&wp_done) && *page == 0x42);
+	wp.mode = 0;
+	CHECK(!ioctl(fd, UFFDIO_WRITEPROTECT, &wp));
+	CHECK(!pthread_join(writer, NULL) && atomic_load(&wp_done) && *page == 0x77);
+	CHECK(!close(fd) && !munmap(page, 4096));
+}
+
+static void fail_nth_case(int with_uffd)
 {
 	unsigned int failures = 0, successes = 0;
+	unsigned int failed_events = 0;
 	struct gflux_path_snapshot snapshot = { };
 	struct statfs filesystem;
 	/* Prove this is the native test VM before configuring fault injection.
@@ -220,10 +366,12 @@ static void fail_nth_case(void)
 		CHECK(!mprotect(pages + i * 4096, 4096, PROT_READ));
 	int fd = open("/proc/self/fail-nth", O_WRONLY);
 	CHECK(fd >= 0);
+	if (with_uffd) uffd_start();
 	for (unsigned int nth = 1; nth <= 192; nth++) {
 		char number[16];
 		int length = snprintf(number, sizeof(number), "%u", nth);
 		printf("fail-nth attempt=%u\n", nth);
+		unsigned int before = atomic_load(&uffd_events);
 		CHECK(write(fd, number, length) == length);
 		pid_t child = syscall(SYS_fork);
 		int error = errno;
@@ -231,12 +379,18 @@ static void fail_nth_case(void)
 		CHECK(write(fd, "0", 1) == 1);
 		if (child < 0) { CHECK(error == ENOMEM); failures++; }
 		else { wait_child(child); successes++; }
+		if (child < 0 && atomic_load(&uffd_events) != before) failed_events++;
 		/* A leaked parent transaction lock hangs here, even after an
 		 * allocation failure before the final arch_dup_mmap hook.
 		 */
 		check_child_code();
 	}
 	CHECK(failures >= 8 && successes > 0);
+	if (with_uffd) {
+		uffd_finish();
+		CHECK(failed_events > 0);
+		printf("userfaultfd failed forks with completed events=%u\n", failed_events);
+	}
 	printf("fail-nth failures=%u successes=%u recovery=192\n", failures, successes);
 	CHECK(!close(fd) && !munmap(pages, 32 * 4096));
 	CHECK(!umount("/dev/fault"));
@@ -254,7 +408,15 @@ int main(int argc, char **argv)
 	else if (!strcmp(argv[1], "rwx-demand")) rwx_demand_case();
 	else if (!strcmp(argv[1], "rwx-cow")) rwx_cow_case();
 	else if (!strcmp(argv[1], "rwx-gup")) rwx_gup_case();
-	else if (!strcmp(argv[1], "fail-nth")) fail_nth_case();
+	else if (!strcmp(argv[1], "fail-nth")) fail_nth_case(0);
+	else if (!strcmp(argv[1], "uffd-fail-nth")) fail_nth_case(1);
+	else if (!strcmp(argv[1], "protect-data")) protection_case();
+	else if (!strcmp(argv[1], "protect-uffd")) protection_uffd_case();
+	else if (!strcmp(argv[1], "uffd")) {
+		uffd_start();
+		fork_case("fork");
+		uffd_finish();
+	}
 	else if (!strcmp(argv[1], "fork") || !strcmp(argv[1], "clone") ||
 		 !strcmp(argv[1], "clone3") || !strcmp(argv[1], "vfork") ||
 		 !strcmp(argv[1], "clone-vfork") || !strcmp(argv[1], "clone3-vfork"))
