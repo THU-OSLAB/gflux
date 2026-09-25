@@ -2,6 +2,7 @@
 """Transactions are tested only in disposable source trees, never gflux-r3."""
 import difflib
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,24 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(self.file.read_text(), BASE)
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o640)
         self.assertEqual(note.read_text(), "keep me\n")
+
+    def test_plain_unified_diff_roundtrip(self):
+        for name in ("z-first.patch", "a-second.patch"):
+            patch = self.patches / name
+            patch.write_text("Subject: ordinary unified diff\n\n" + patch.read_text().split("\n", 1)[1])
+        self.call("apply")
+        self.assertEqual(self.file.read_text(), APPLIED)
+        self.call("reverse")
+        self.assertEqual(self.file.read_text(), BASE)
+
+    def test_inconsistent_file_headers_are_rejected(self):
+        patch = self.patches / "z-first.patch"
+        original = patch.read_text()
+        for replacement in ("+++ b/other.c", "+++ b/../outside", "+++ /dev/null"):
+            with self.subTest(header=replacement):
+                patch.write_text(original.replace("+++ b/file.c", replacement))
+                self.call("apply", expected=1)
+                self.assertEqual(self.file.read_text(), BASE)
 
     def test_already_applied_run_stays_applied(self):
         self.call("apply")
@@ -188,9 +207,12 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(json.loads(stamp.read_text())["status"], "failed")
         build(True)
 
-    def test_real_dma_patch_roundtrip_in_disposable_tree(self):
+    def test_real_series_roundtrip_in_disposable_tree(self):
         self.patches = ROOT / "patches/linux"
-        names = ("drivers/virtio/virtio_anchor.c", "drivers/virtio/virtio_ring.c", "include/linux/virtio_anchor.h")
+        spec = importlib.util.spec_from_file_location("linux_patches", TOOL)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        names = module.Series(self.patches).paths
         original = {}
         for name in names:
             file = self.source / name

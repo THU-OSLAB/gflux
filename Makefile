@@ -35,6 +35,8 @@ build-env:
 check:
 	python3 tests/check-r3-layout.py
 	python3 tests/test-r3-compdb.py
+	python3 tests/test-linux-patches.py
+	python3 scripts/linux-patches.py check
 	while read -r patch; do git apply --reverse --check --directory=gflux-r3 "patches/linux/$$patch" || exit; done < patches/linux/series
 	sha256sum --check patches/linux/restored.sha256
 	cargo fmt --all -- --check

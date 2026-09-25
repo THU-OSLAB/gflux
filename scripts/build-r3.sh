@@ -15,9 +15,7 @@ fi
 (
     cd "$repo_root"
     sha256sum --check patches/linux/restored.sha256
-    while read -r patch; do
-        git apply --reverse --check --directory=gflux-r3 "patches/linux/$patch"
-    done < patches/linux/series
+    python3 scripts/linux-patches.py check
 )
 mkdir -p "$output_dir"
 output_dir=$(cd "$output_dir" && pwd)

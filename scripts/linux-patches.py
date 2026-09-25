@@ -113,13 +113,32 @@ class Series:
             text = blob.decode()
             if re.search(r"^(new file mode|deleted file mode|old mode|new mode|rename |copy |GIT binary patch)", text, re.M):
                 raise PatchError("only modifications to existing regular text files are supported")
-            headers = re.findall(r"^diff --git a/(\S+) b/(\S+)$", text, re.M)
+            # Both git-format and ordinary unified diffs are valid series
+            # entries. Parse the file headers, then cross-check with the same
+            # git parser used by transform; neither step modifies the source.
+            headers = re.findall(r"^--- a/([^\t\n]+)(?:\t[^\n]*)?\n\+\+\+ b/([^\t\n]+)(?:\t[^\n]*)?$", text, re.M)
             if not headers:
                 raise PatchError(f"no unified file patches in {name}")
+            patch_paths = set()
             for old, new in headers:
                 if relative(old) != relative(new):
                     raise PatchError("renames are not supported")
-                paths.add(old)
+                patch_paths.add(old)
+            for old, new in re.findall(r"^diff --git a/(\S+) b/(\S+)$", text, re.M):
+                if relative(old) != relative(new) or old not in patch_paths:
+                    raise PatchError("inconsistent git and unified file headers")
+            # Inside a repository subdirectory git silently filters paths
+            # outside that prefix, even for --numstat.
+            with tempfile.TemporaryDirectory(prefix="gflux-patch-headers.") as scratch:
+                parsed = git(["apply", "--numstat", "-z", "-"], scratch, blob)
+            if parsed.returncode:
+                raise PatchError(f"{name}: {parsed.stderr.decode().strip()}")
+            entries = [entry.split(b"\t", 2) for entry in parsed.stdout.split(b"\0") if entry]
+            if (any(len(entry) != 3 or not entry[0].isdigit() or not entry[1].isdigit()
+                    for entry in entries) or
+                    {relative(entry[2].decode()) for entry in entries} != patch_paths):
+                raise PatchError("unsupported or inconsistent patch targets")
+            paths.update(patch_paths)
             self.patches.append((name, blob))
         self.paths = sorted(paths)
 
