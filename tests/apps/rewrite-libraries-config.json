@@ -1,0 +1,17 @@
+{
+  "ociVersion": "1.2.0",
+  "root": { "path": "../rootfs", "readonly": true },
+  "process": {
+    "terminal": false,
+    "user": { "uid": 0, "gid": 0 },
+    "args": ["/bin/rewrite-libraries", "/corpus/libc.so.6", "/corpus/libm.so.6", "/corpus/ld-linux-x86-64.so.2", "/corpus/libz.so.1", "/corpus/libcrypto.so.3", "/corpus/libstdc++.so.6", "/corpus/libgcc_s.so.1"],
+    "env": ["PATH=/bin:/usr/bin"],
+    "cwd": "/",
+    "noNewPrivileges": true
+  },
+  "mounts": [
+    { "destination": "/proc", "type": "proc", "source": "proc", "options": ["nosuid", "nodev", "noexec"] },
+    { "destination": "/dev", "type": "tmpfs", "source": "tmpfs", "options": ["nosuid", "mode=755", "size=1m"] }
+  ],
+  "linux": { "namespaces": [{ "type": "mount" }, { "type": "pid" }] }
+}

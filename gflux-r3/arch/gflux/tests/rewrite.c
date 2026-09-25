@@ -131,6 +131,48 @@ static void __init check_fma4_decode(void)
 	pr_info("gflux FMA4 decode passed: forms=64 truncation=1 addressing=1 redzone=1 mpk_scan=1\n");
 }
 
+static void __init check_library_decode(void)
+{
+	/* Representative IFUNC/library encodings, decoded but never executed:
+	 * CET, AVX/AVX2/AVX-512, AES, SHA, BMI and ordinary address overrides.
+	 * A trailing syscall detects an incorrect instruction boundary too.
+	 */
+	static const struct {
+		u8 length;
+		u8 bytes[15];
+	} cases[] = {
+		{ 4, { 0xf3, 0x0f, 0x1e, 0xfa } }, /* endbr64 */
+		{ 3, { 0xc5, 0xf8, 0x77 } }, /* vzeroupper */
+		{ 4, { 0xc5, 0xf9, 0xef, 0xc0 } }, /* vpxor */
+		{ 5, { 0xc4, 0xe2, 0x7d, 0x58, 0xc0 } }, /* vpbroadcastd */
+		{ 6, { 0x62, 0xf1, 0x7d, 0x48, 0xef, 0xc0 } }, /* vpxord */
+		{ 5, { 0x66, 0x0f, 0x38, 0xdc, 0xc1 } }, /* aesenc */
+		{ 4, { 0x0f, 0x38, 0xcb, 0xc1 } }, /* sha256rnds2 */
+		{ 5, { 0xc4, 0xe2, 0xfb, 0xf5, 0xc1 } }, /* pdep */
+		{ 5, { 0x67, 0x48, 0x8b, 0x04, 0x24 } }, /* address-size override */
+	};
+	unsigned int i, size;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		const unsigned int length = cases[i].length;
+		u8 input[18], expected[18];
+		struct insn insn;
+
+		BUG_ON(decode_user_insn(&insn, cases[i].bytes, length));
+		BUG_ON(insn.length != length);
+		for (size = 0; size < length; size++)
+			BUG_ON(!decode_user_insn(&insn, cases[i].bytes, size));
+		memcpy(input, cases[i].bytes, length);
+		input[length] = 0x0f; input[length + 1] = 0x05;
+		input[length + 2] = 0xc3;
+		memcpy(expected, input, length + 3);
+		expected[length] = 0xff; expected[length + 1] = 0xd0;
+		check_plan(input, length + 3, PAGE_SIZE, expected, 0);
+	}
+	pr_info("gflux library decode passed: forms=%zu truncation=1 syscall_boundary=1\n",
+		ARRAY_SIZE(cases));
+}
+
 static int __init rewrite_state_selftest(void)
 {
 	static const u8 simple[] = { 0xb8, 1, 0, 0, 0, 0x0f, 0x05, 0xc3 };
@@ -149,6 +191,7 @@ static int __init rewrite_state_selftest(void)
 
 	check_mpk_plan();
 	check_fma4_decode();
+	check_library_decode();
 	check_plan(simple, sizeof(simple), PAGE_SIZE, simple_result, 0);
 	check_plan(embedded, sizeof(embedded), PAGE_SIZE, embedded, 0);
 	check_plan(redzone, sizeof(redzone), PAGE_SIZE, redzone_result, 0);
