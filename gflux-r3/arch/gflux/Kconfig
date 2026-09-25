@@ -109,6 +109,15 @@ config GFLUX_PATH_STATS
 	  Linux CPU's existing R0 counters. A snapshot adds one counted R0
 	  syscall; applications must account for it outside measured intervals.
 
+config GFLUX_MM_PROBE
+	bool "Measure R3 mprotect, rewrite-lock wait and R0 fence round trips"
+	depends on PROC_FS
+	default n
+	help
+	  Expose opt-in cumulative per-CPU phase timings through /proc/gflux_mm_probe.
+	  Disabled at boot. Adds instrumentation overhead when enabled; leave this
+	  option off in performance comparison images. Does not change the R0 ABI.
+
 config 64BIT
 	def_bool y
 

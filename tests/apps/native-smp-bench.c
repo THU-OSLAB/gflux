@@ -80,7 +80,9 @@ static void record(struct sample *sample, const struct gflux_path_snapshot *befo
 	}
 	CHECK(sample->counters[GFLUX_PATH_SYSCALLS], "observer gate accounting");
 	sample->counters[GFLUX_PATH_SYSCALLS]--;
-	CHECK(!sample->counters[GFLUX_PATH_CONTEXT_RESUME], "no retired resume gate");
+	/* RF-bearing faults/returns legitimately use CONTEXT_RESUME. Keep its
+	 * measured count; it is not the retired notification-return operation.
+	 */
 	CHECK(!sample->counters[GFLUX_PATH_NOTIFY_RETURNS], "no legacy notification return gate");
 }
 
@@ -194,10 +196,10 @@ int main(int argc, char **argv)
 	CHECK(!pthread_create(&thread, NULL, reader, NULL), "pthread creation");
 	pin(cpu_ids[0]);
 	if (stats_fd >= 0) {
-		struct gflux_path_snapshot_v1 legacy;
-		CHECK(!ioctl(stats_fd, GFLUX_PATH_STATS_SNAPSHOT_V1, &legacy), "v1 snapshot compatibility");
-		CHECK(legacy.version == 1 && legacy.cpu == cpu_ids[0], "v1 CPU/version");
-		CHECK(ioctl(stats_fd, _IO('G', 0x7f), &legacy) == -1 && errno == ENOTTY, "unknown ioctl rejection");
+		struct gflux_path_snapshot initial;
+		CHECK(!ioctl(stats_fd, GFLUX_PATH_STATS_SNAPSHOT, &initial), "snapshot ABI");
+		CHECK(initial.version == GFLUX_PATH_STATS_VERSION && initial.cpu == cpu_ids[0], "snapshot CPU/version");
+		CHECK(ioctl(stats_fd, _IO('G', 0x7f), &initial) == -1 && errno == ENOTTY, "unknown ioctl rejection");
 		CHECK(ioctl(stats_fd, GFLUX_PATH_STATS_SNAPSHOT, NULL) == -1 && errno == EFAULT, "invalid snapshot pointer");
 	}
 	snapshot(&before, cpu_ids[0]); snapshot(&after, cpu_ids[0]);

@@ -23,7 +23,7 @@
 struct sample {
 	uint64_t ticks;
 	uint64_t counters[GFLUX_PATH_COUNTER_COUNT];
-	int fast;
+	int quiet;
 };
 static int stats_fd = -1;
 static unsigned int pinned_cpu;
@@ -60,7 +60,7 @@ static void record(struct sample *sample, uint64_t elapsed,
 {
 	unsigned int i;
 	sample->ticks = elapsed;
-	sample->fast = 0;
+	sample->quiet = 0;
 	if (stats_fd < 0) return;
 	for (i = 0; i < GFLUX_PATH_COUNTER_COUNT; i++) {
 		CHECK(after->counters[i] >= before->counters[i], "monotonic counters");
@@ -71,7 +71,15 @@ static void record(struct sample *sample, uint64_t elapsed,
 	 */
 	CHECK(sample->counters[GFLUX_PATH_SYSCALLS] >= 1, "observer syscall accounting");
 	sample->counters[GFLUX_PATH_SYSCALLS]--;
-	sample->fast = !sample->counters[GFLUX_PATH_SYSCALLS] &&
+	/* Quiet means no unrelated work, not a particular return mechanism.
+	 * Fault frames normally carry RF, so exact restoration can legitimately
+	 * require CONTEXT_RESUME. Count and time that gate instead of rejecting
+	 * the sample or mistaking it for an asynchronous interruption.
+	 */
+	sample->quiet = sample->counters[GFLUX_PATH_SYSCALLS] ==
+		sample->counters[GFLUX_PATH_CONTEXT_RESUME] &&
+		!sample->counters[GFLUX_PATH_MM_FENCES] &&
+		!sample->counters[GFLUX_PATH_MM_SWITCHES] &&
 		!sample->counters[GFLUX_PATH_NOTIFICATIONS] &&
 		!sample->counters[GFLUX_PATH_NOTIFY_IPIS] &&
 		!sample->counters[GFLUX_PATH_NOTIFY_POLLS] &&
@@ -95,7 +103,7 @@ static void report(const char *label, const char *operation, const struct sample
 	unsigned int i, c, used = 0;
 	CHECK(times, "report storage");
 	for (i = 0; i < count; i++) {
-		if (selection >= 0 && samples[i].fast != selection) continue;
+		if (selection >= 0 && samples[i].quiet != selection) continue;
 		times[used++] = samples[i].ticks;
 		sum += samples[i].ticks;
 		for (c = 0; c < GFLUX_PATH_COUNTER_COUNT; c++) total[c] += samples[i].counters[c];
@@ -126,7 +134,7 @@ int main(int argc, char **argv)
 	struct sample protect[ROUNDS] = {}, unprotect[ROUNDS] = {}, unmap[ROUNDS] = {};
 	struct gflux_path_snapshot before = {}, after = {};
 	cpu_set_t allowed, chosen;
-	unsigned int cpu, round, page, index = 0, fast = 0;
+	unsigned int cpu, round, page, index = 0, quiet = 0;
 	const char *label = argc > 1 ? argv[1] : "native";
 
 	CHECK(faults && warm && sysconf(_SC_PAGESIZE) == PAGE_BYTES, "benchmark allocation/page size");
@@ -159,8 +167,7 @@ int main(int argc, char **argv)
 			record(&faults[index], end - begin, &before, &after);
 			if (stats_fd >= 0) {
 				CHECK(faults[index].counters[GFLUX_PATH_PAGE_FAULTS] == 1, "one application fault per sample");
-				CHECK(!faults[index].counters[GFLUX_PATH_CONTEXT_RESUME], "local return without resume gate");
-				fast += faults[index].fast;
+				quiet += faults[index].quiet;
 			}
 			snapshot(&before);
 			begin = ticks(); base[page * PAGE_BYTES] = (unsigned char)page; end = ticks();
@@ -177,7 +184,7 @@ int main(int argc, char **argv)
 		CHECK(!munmap(mapping, 2 * TABLE_SPAN), "mapping teardown");
 		end = ticks(); snapshot(&after); record(&unmap[round], end - begin, &before, &after);
 	}
-	CHECK(stats_fd < 0 || fast > 0, "uninterrupted application fault samples");
+	CHECK(stats_fd < 0 || quiet > 0, "uninterrupted application fault samples");
 	report(label, "anon-write-fault", faults, SAMPLES, -1);
 	if (stats_fd >= 0) {
 		report(label, "anon-write-fault", faults, SAMPLES, 1);

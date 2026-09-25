@@ -11,6 +11,7 @@
 
 #include <asm/aspace.h>
 #include <asm/mmu.h>
+#include <asm/mm_probe.h>
 #include <asm/mpk_uaccess.h>
 #include <asm/processor.h>
 #include <asm/return.h>
@@ -404,13 +405,20 @@ SYSCALL_DEFINE3(gflux_mprotect, unsigned long, start, size_t, len,
 		unsigned long, prot)
 {
 	long ret;
+	u64 total, waiting, held;
 
 	if (gflux_rewrite_reserved_range(start, len))
 		return start < PAGE_SIZE ?
 			(offset_in_page(start) ? -EINVAL : -ENOMEM) : -EPERM;
+	total = gflux_mm_probe_begin();
+	waiting = gflux_mm_probe_begin();
 	mutex_lock(&current->mm->context.host_rewrite_mutex);
+	held = gflux_mm_probe_begin();
+	gflux_mm_probe_end(GFLUX_MM_REWRITE_WAIT, waiting);
 	ret = gflux_protect_mapping(start, len, prot);
+	gflux_mm_probe_end(GFLUX_MM_REWRITE_HELD, held);
 	mutex_unlock(&current->mm->context.host_rewrite_mutex);
+	gflux_mm_probe_end(GFLUX_MM_PROTECT, total);
 	return ret;
 }
 

@@ -29,7 +29,7 @@ if [[ -n "$host_cpus" ]]; then
         --host-cpus "$host_cpus"
     )
     if [[ ${GFLUX_QEMU_SUDO:-0} == 1 ]]; then
-        exec sudo --preserve-env=PATH "${runner[@]}"
+        exec sudo --preserve-env=PATH,TMPDIR "${runner[@]}"
     else
         exec "${runner[@]}"
     fi
@@ -57,7 +57,7 @@ qemu=(
 )
 
 if [[ ${GFLUX_QEMU_SUDO:-0} == 1 ]]; then
-    exec sudo --preserve-env=PATH "${qemu[@]}"
+    exec sudo --preserve-env=PATH,TMPDIR "${qemu[@]}"
 else
     exec "${qemu[@]}"
 fi

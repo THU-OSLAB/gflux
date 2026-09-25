@@ -10,6 +10,7 @@
 #include <linux/pagewalk.h>
 
 #include <asm/aspace.h>
+#include <asm/mm_probe.h>
 #include <asm/return.h>
 #include <asm/rewrite.h>
 #include <asm/r0_call.h>
@@ -160,10 +161,16 @@ void gflux_aspace_release(struct mm_struct *mm)
 
 int gflux_aspace_invalidate(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
+	u64 stamp;
+	int result;
+
 	if (!mm || !mm->context.aspace_handle || start >= end)
 		return 0;
-	return gflux_r0_syscall3(GFLUX_R0_SYSCALL_MM_INVALIDATE,
+	stamp = gflux_mm_probe_begin();
+	result = gflux_r0_syscall3(GFLUX_R0_SYSCALL_MM_INVALIDATE,
 				 mm->context.aspace_handle, start, end);
+	gflux_mm_probe_fence_end(stamp, start, end);
+	return result;
 }
 
 struct rekey_walk {
