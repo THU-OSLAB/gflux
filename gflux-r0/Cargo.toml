@@ -10,7 +10,6 @@ path = "src/lib/mod.rs"
 [features]
 ipi-path-probe = []
 exception-probe = []
-direct-ipi-bench = []
-raw-ipi-bench = []
+ipi-bench = []
 
 [dependencies]

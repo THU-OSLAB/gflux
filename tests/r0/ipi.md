@@ -1,20 +1,24 @@
 # Direct cross-core IPI benchmark
 
+This is the single supported R0 IPI benchmark (`ipi-bench`). The former
+`direct-ipi-bench` name, raw mode and always-on boot timing loop are retired;
+there is no compatibility alias. Results are invariant TSC ticks.
+
 This benchmark measures a minimal gFlux CPL3 sender notifying a different
 CPL3 worker. It does not call `pthread_kill`, deliver a Linux signal, run an
 R3 Linux IRQ handler, or load the old Flux module. The sender enters R0 through
 the same tagged `SYSCALL` dispatcher used by R3; the receiver runs the freestanding
-probe in `direct_ipi_guest.c`. Use an **R0-only** image so the test does not
+probe in `gflux-r0/src/perf/ipi.c`. Use an **R0-only** image so the test does not
 depend on an embedded Linux image.
 
-Build on a host with the R0 build dependencies, then run on the test machine:
+Build and run on 5418, never compile on the local editing machine:
 
 ```sh
-GFLUX_R0_FEATURES=direct-ipi-bench ./scripts/build-r0.sh
+GFLUX_R0_FEATURES=ipi-bench ./scripts/build-r0.sh
 GFLUX_ENV=target/release/gflux-env \
 GFLUX_IMAGE=build/gflux-r0.iso \
 GFLUX_HOST_CPUS=2,3,4,5 \
-./tests/bench-direct-ipi.sh
+./tests/bench-ipi.sh
 ```
 
 The benchmark uses the production notification opcode, common authorization,
@@ -52,6 +56,12 @@ independently computed quantiles. The empty send gate calls the selected
 transport with an invalid destination and posts no IPI. Do not subtract independently
 computed medians to claim a pure
 hardware propagation latency.
+
+`send-to-resume` is computed directly from each sample's `t0 → t3`; the
+sender-observed `t0 → t4` remains a separate metric. The completion line also
+records TSC frequency. This fixture still uses its protected bootstrap return
+gate, not Linux's production local-return protocol: use the R3 end-to-end
+test when measuring the real Linux handler/return path.
 
 For comparison to bare-metal UINTR, use the same two physical cores, warmup,
 sample count, serialized TSC stamps, one-outstanding protocol, and a receiver

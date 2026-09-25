@@ -1,13 +1,17 @@
-//! Feature-gated performance instrumentation and microbenchmarks.
-//! Production builds carry no probe state or timing stamps.
+//! Optional performance diagnostics. Ordinary builds contain no benchmark
+//! payload, sampling state, dedicated vectors or timestamps in runtime paths.
 
-#[cfg(feature = "raw-ipi-bench")]
-#[path = "../../../tests/r0/raw_ipi.rs"]
-pub(crate) mod raw_ipi;
+pub(crate) mod clock;
+#[cfg(any(
+    feature = "ipi-bench",
+    feature = "ipi-path-probe",
+    feature = "exception-probe"
+))]
+mod stats;
 
-#[cfg(feature = "direct-ipi-bench")]
-pub(crate) mod direct_ipi_bench;
 #[cfg(feature = "exception-probe")]
-pub(crate) mod exception_probe;
+pub(crate) mod exception;
+#[cfg(feature = "ipi-bench")]
+pub(crate) mod ipi;
 #[cfg(feature = "ipi-path-probe")]
 pub(crate) mod ipi_path;

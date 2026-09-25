@@ -94,8 +94,10 @@ gflux_user_idle:
     leaq CONTROL_SEND_PROBE_OFFSET(%rbx), %rsi
     leaq CONTROL_NOTIFY_ENTERED_OFFSET(%rbx), %rdx
     call gflux_notification_send_probe
+    .if {ipi_bench}
     leaq CONTROL_SEND_PROBE_OFFSET(%rbx), %rdi
-    call gflux_direct_ipi_probe
+    call gflux_ipi_bench_probe
+    .endif
     movq $CONTROL_WORKER_READY, %rdi
     movq $BRINGUP_GFLUX_ID, %rsi
     int $SIDECAR_REQUEST_VECTOR
@@ -134,8 +136,10 @@ gflux_probe_notification_dispatch:
      * posts more work. RDI remains the saved frame for the return trampoline.
      */
     movq GFLUX_REG_UIRRV_OFFSET(%rdi), %rcx
+    .if {ipi_bench}
     cmpq $DIRECT_BENCH_VECTOR, %rcx
     je .Ldirect_ipi_entry
+    .endif
     movq GFLUX_PROBE_CONTROL_OFFSET(%rdi), %rax
     movq %rcx, CONTROL_NOTIFY_LAST_VECTOR_OFFSET(%rax)
     lock incq CONTROL_NOTIFY_ENTERED_OFFSET(%rax)
@@ -146,12 +150,14 @@ gflux_probe_notification_dispatch:
     jmp .Lwait_for_notification_release
 .Lnotification_released:
     jmp gflux_probe_return_from_notification
+    .if {ipi_bench}
 .Ldirect_ipi_entry:
     /* The benchmark handler does not touch Linux or the regular probe count. */
     pushq %rdi
-    call gflux_direct_ipi_entry
+    call gflux_ipi_bench_entry
     popq %rdi
     jmp gflux_probe_return_from_notification
+    .endif
 .size gflux_probe_notification_dispatch, . - gflux_probe_notification_dispatch
 
 .global gflux_user_fault_handler

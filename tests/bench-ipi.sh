@@ -1,15 +1,9 @@
 #!/usr/bin/env bash
-# Cross-physical-core notification or raw R0 IPI. No Linux/Flux module.
+# Cross-physical-core CPL3 notification IPI. No Linux/Flux module.
 set -euo pipefail
 
 : "${GFLUX_ENV:?path to gflux-env}"
-: "${GFLUX_IMAGE:?R0-only ISO built with the selected benchmark feature}"
-
-kind=${GFLUX_BENCH_KIND:-direct}
-case "$kind" in
-    direct|raw) ;;
-    *) echo 'GFLUX_BENCH_KIND must be direct or raw' >&2; exit 2 ;;
-esac
+: "${GFLUX_IMAGE:?R0-only ISO built with the ipi-bench feature}"
 
 iterations=${GFLUX_BENCH_ITERATIONS:-3}
 timeout_seconds=${GFLUX_BENCH_TIMEOUT_SECONDS:-5}
@@ -42,7 +36,7 @@ if [[ -n $(active_kvm_users) ]]; then
     exit 1
 fi
 
-output=$(mktemp -d "${GFLUX_BENCH_OUTPUT_PARENT:-/tmp}/gflux-$kind-ipi.XXXXXXXX")
+output=$(mktemp -d "${GFLUX_BENCH_OUTPUT_PARENT:-/tmp}/gflux-ipi.XXXXXXXX")
 {
     date -u +%FT%TZ
     uname -a
@@ -63,16 +57,16 @@ for ((run = 1; run <= iterations; run++)); do
     log="$output/run-$run.log"
     set +e
     sudo -n taskset -c "$backend_cpu" timeout --foreground "${timeout_seconds}s" "$GFLUX_ENV" run-r0 \
-        --name "gflux-$kind-$$-$run" --image "$GFLUX_IMAGE" \
+        --name "gflux-ipi-$$-$run" --image "$GFLUX_IMAGE" \
         --cpus "${#cpus[@]}" --memory "$memory" --accel kvm \
         --host-cpus "$host_cpus" >"$log" 2>&1 </dev/null
     status=$?
     set -e
     if [[ $status -ne 124 ]] ||
-       ! rg -Fq "[gflux-r0] $kind IPI benchmark passed:" "$log" ||
+       ! rg -Fq "[gflux-r0] IPI benchmark passed:" "$log" ||
        ! rg -Fq '[gflux-r0] boot complete' "$log" ||
        rg -q 'panic:|fatal page fault' "$log"; then
-        echo "$kind IPI run $run failed (exit=$status): $log" >&2
+        echo "IPI run $run failed (exit=$status): $log" >&2
         exit 1
     fi
     printf 'Completed cross-core run %u/%u\n' "$run" "$iterations"
@@ -83,5 +77,5 @@ if [[ -n $(active_kvm_users) ]]; then
     active_kvm_users >&2
     exit 1
 fi
-rg "^\[gflux-r0\] $kind IPI:" "$output"/run-*.log >"$output/summary.txt"
+rg "^\[gflux-r0\] IPI:" "$output"/run-*.log >"$output/summary.txt"
 printf 'Passed %u runs. Summary: %s/summary.txt\n' "$iterations" "$output"

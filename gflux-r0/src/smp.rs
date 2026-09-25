@@ -4,18 +4,24 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, Ordering, c
 
 use gflux_r0::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS};
 use gflux_r0::abi::{NOTIFY_VECTOR, SyntheticUintrFrame};
-use gflux_r0::address_space::AddressSpaceTable;
 use gflux_r0::context::{self, GuestContext};
 use gflux_r0::core_alloc::{CoreLease, UNASSIGNED_VCPU};
 use gflux_r0::mailbox::CONTROL_WORKER_READY;
 use gflux_r0::mpk::{GFLUX_APP_PKRU, GFLUX_DATA_PKEY, GFLUX_KERNEL_PKRU, pte_with_key};
 use gflux_r0::notify::SoftUintr;
 use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
-use gflux_r0::sync::{CacheAligned, OnceValue, SpinLock};
+use gflux_r0::sync::{CacheAligned, SpinLock};
 use gflux_r0::timer::DeadlineTimer;
+
+// White-box bootstrap tests remain children of their state owner: no runtime
+// internals need to become public merely to support a test harness.
+#[path = "selftest/smp.rs"]
+pub(crate) mod selftest;
+use selftest::{USER_CONTROLS, USER_NOTIFICATIONS};
 
 use crate::MAX_CPUS;
 use crate::lapic::LocalApic;
+use crate::perf::clock::{rdtsc_begin, rdtsc_end};
 
 const AP_TRAMPOLINE_PA: usize = 0x8000;
 const AP_STARTUP_VECTOR: u8 = (AP_TRAMPOLINE_PA >> 12) as u8;
@@ -43,12 +49,8 @@ const PF_ERROR_WRITE: u64 = 1 << 1;
 const PF_ERROR_USER: u64 = 1 << 2;
 const PF_ERROR_CLASS_MASK: u64 = PF_ERROR_PRESENT | PF_ERROR_WRITE | PF_ERROR_USER;
 const PF_USER_READ_NOT_PRESENT: u64 = PF_ERROR_USER;
-const IPI_BENCHMARK_SAMPLES: u64 = 64;
-const BENCHMARK_SOFT_VECTOR: u8 = 0;
 pub const TLB_SHOOTDOWN_VECTOR: u8 = 0xef;
-const PENDING_TEST_SOFT_VECTOR: u8 = 2;
 const GFLUX_TIMER_SOFT_VECTOR: u64 = 1;
-const TLB_SELF_TEST_OWNER: u64 = 1;
 const CONTROL_TLB_POLL_TEST: u64 = 2;
 const RFLAGS_INTERRUPT_ENABLE: u64 = 1 << 9;
 const CPUID_TOPOLOGY_LEAF: u32 = 0x0b;
@@ -65,82 +67,11 @@ struct ApStacks([u8; MAX_CPUS * AP_STACK_SIZE]);
 #[repr(C, align(4096))]
 struct UserStacks([u8; MAX_CPUS * USER_STACK_SIZE]);
 
-/* Boot probe controls are indexed by CPU and remotely polled. Do not place
- * two CPUs' controls on one physical cache line. Assembly field offsets stay
- * unchanged; alignment only pads the element boundary.
- */
-#[repr(C, align(64))]
-struct UserControl {
-    // Offsets are part of the temporary ring-3 assembly ABI in user.S.
-    start: AtomicU64,
-    cpu_id: AtomicU64,
-    mpk_enabled: AtomicU64,
-    notify_hold: AtomicU64,
-    notify_entered: AtomicU64,
-    notify_state: AtomicU64,
-    irq_ready: AtomicU64,
-    irq_release: AtomicU64,
-    irq_result: AtomicU64,
-    handler_stack: AtomicU64,
-    logical_id: AtomicU64,
-    send_target: AtomicU64,
-    send_arm: AtomicU64,
-    send_result: AtomicU64,
-    notify_last_vector: AtomicU64,
-    tlb_probe_arm: AtomicU64,
-}
-
-impl UserControl {
-    const fn new() -> Self {
-        Self {
-            start: AtomicU64::new(0),
-            cpu_id: AtomicU64::new(0),
-            mpk_enabled: AtomicU64::new(0),
-            notify_hold: AtomicU64::new(0),
-            notify_entered: AtomicU64::new(0),
-            notify_state: AtomicU64::new(0),
-            irq_ready: AtomicU64::new(0),
-            irq_release: AtomicU64::new(0),
-            irq_result: AtomicU64::new(0),
-            handler_stack: AtomicU64::new(0),
-            logical_id: AtomicU64::new(0),
-            send_target: AtomicU64::new(0),
-            send_arm: AtomicU64::new(0),
-            send_result: AtomicU64::new(0),
-            notify_last_vector: AtomicU64::new(0),
-            tlb_probe_arm: AtomicU64::new(0),
-        }
-    }
-}
-
-const _: () = assert!(core::mem::offset_of!(UserControl, notify_hold) == 24);
-const _: () = assert!(core::mem::offset_of!(UserControl, notify_entered) == 32);
-const _: () = assert!(core::mem::offset_of!(UserControl, notify_state) == 40);
-const _: () = assert!(core::mem::offset_of!(UserControl, irq_ready) == 48);
-const _: () = assert!(core::mem::offset_of!(UserControl, irq_release) == 56);
-const _: () = assert!(core::mem::offset_of!(UserControl, irq_result) == 64);
-const _: () = assert!(core::mem::offset_of!(UserControl, handler_stack) == 72);
-const _: () = assert!(core::mem::offset_of!(UserControl, logical_id) == 80);
-const _: () = assert!(core::mem::offset_of!(UserControl, send_target) == 88);
-const _: () = assert!(core::mem::offset_of!(UserControl, send_arm) == 96);
-const _: () = assert!(core::mem::offset_of!(UserControl, send_result) == 104);
-const _: () = assert!(core::mem::offset_of!(UserControl, notify_last_vector) == 112);
-const _: () = assert!(core::mem::offset_of!(UserControl, tlb_probe_arm) == 120);
-const _: () = assert!(size_of::<UserControl>() == 128);
-const _: () = assert!(align_of::<UserControl>() == 64);
-
 static mut AP_STACKS: ApStacks = ApStacks([0; MAX_CPUS * AP_STACK_SIZE]);
 #[unsafe(link_section = ".user_bss")]
 static mut USER_STACKS: UserStacks = UserStacks([0; MAX_CPUS * USER_STACK_SIZE]);
 #[unsafe(link_section = ".user_bss")]
 static mut HANDLER_STACKS: UserStacks = UserStacks([0; MAX_CPUS * USER_STACK_SIZE]);
-#[unsafe(link_section = ".user_bss")]
-static USER_CONTROLS: [UserControl; MAX_CPUS] = [const { UserControl::new() }; MAX_CPUS];
-// Shared backing for the pinned test payload; current-CPU lookup is through
-// the pointer in GS-selected PerCpuState, not an ID-indexed hot path. A Linux
-// loader will bind the corresponding r3 per-CPU gflux_irq_state instead.
-#[unsafe(link_section = ".user_bss")]
-static USER_NOTIFICATIONS: [SoftUintr; MAX_CPUS] = [const { SoftUintr::new() }; MAX_CPUS];
 static ONLINE_MASK: AtomicU64 = AtomicU64::new(0);
 // One admitted R3 Linux instance owns the worker lease. Keep its MPK policy
 // in R0, not in writable R3 TLS. The unconfigured state filters by default.
@@ -355,12 +286,6 @@ struct LocalState {
     paths: [u64; gflux_r0::abi::PathCounter::COUNT],
     user_return: UserReturn,
     fault_return: FaultReturn,
-    fault_start: u64,
-    fault_stats: BootFaultStats,
-    #[cfg(feature = "ipi-path-probe")]
-    ipi_path_probe: crate::perf::ipi_path::IpiPathProbe,
-    #[cfg(feature = "exception-probe")]
-    exception_probe: crate::perf::exception_probe::ExceptionProbe,
 }
 
 crate::percpu::def_percpu! {
@@ -371,12 +296,6 @@ crate::percpu::def_percpu! {
         paths: [0; gflux_r0::abi::PathCounter::COUNT],
         user_return: UserReturn::Empty,
         fault_return: FaultReturn::new(),
-        fault_start: 0,
-        fault_stats: BootFaultStats::new(),
-        #[cfg(feature = "ipi-path-probe")]
-        ipi_path_probe: crate::perf::ipi_path::IpiPathProbe::new(),
-        #[cfg(feature = "exception-probe")]
-        exception_probe: crate::perf::exception_probe::ExceptionProbe::new(),
     };
 }
 
@@ -410,45 +329,12 @@ struct TlbMailbox {
     ack: CacheAligned<AtomicU64>,
 }
 
-/// Boot-only observations, separate from live Linux state and hot protocols.
-#[derive(Clone, Copy, Debug)]
-struct BootFaultStats {
-    faults: u64,
-    completed: u64,
-    minimum: u64,
-    maximum: u64,
-    total: u64,
-}
-
-impl BootFaultStats {
-    const fn new() -> Self {
-        Self {
-            faults: 0,
-            completed: 0,
-            minimum: u64::MAX,
-            maximum: 0,
-            total: 0,
-        }
-    }
-}
-
-struct BootProbeState {
-    ipi_entries: CacheAligned<AtomicU64>,
-    ipi_count: CacheAligned<AtomicU64>,
-    tlb_probe_entered: AtomicBool,
-    tlb_probe_release: AtomicBool,
-    mpk_app_ready: AtomicBool,
-    // The worker publishes once after the entire fault run is complete.
-    fault_report: CacheAligned<OnceValue<BootFaultStats>>,
-}
-
 #[repr(C, align(64))]
 struct PerCpuState {
     binding: CacheAligned<WorkerBinding>,
     notification: CacheAligned<NotificationRoute>,
     timer: CacheAligned<WorkerTimer>,
     tlb: TlbMailbox,
-    boot: CacheAligned<BootProbeState>,
 }
 
 const _: () = assert!(size_of::<CacheAligned<WorkerBinding>>() == 64);
@@ -459,7 +345,6 @@ const _: () = assert!(core::mem::offset_of!(PerCpuState, binding).is_multiple_of
 const _: () = assert!(core::mem::offset_of!(PerCpuState, notification).is_multiple_of(64));
 const _: () = assert!(core::mem::offset_of!(PerCpuState, timer).is_multiple_of(64));
 const _: () = assert!(core::mem::offset_of!(PerCpuState, tlb).is_multiple_of(64));
-const _: () = assert!(core::mem::offset_of!(PerCpuState, boot).is_multiple_of(64));
 
 impl PerCpuState {
     const fn new() -> Self {
@@ -483,14 +368,6 @@ impl PerCpuState {
                 request: CacheAligned::new(AtomicU64::new(0)),
                 ack: CacheAligned::new(AtomicU64::new(0)),
             },
-            boot: CacheAligned::new(BootProbeState {
-                ipi_entries: CacheAligned::new(AtomicU64::new(0)),
-                ipi_count: CacheAligned::new(AtomicU64::new(0)),
-                tlb_probe_entered: AtomicBool::new(false),
-                tlb_probe_release: AtomicBool::new(false),
-                mpk_app_ready: AtomicBool::new(false),
-                fault_report: CacheAligned::new(OnceValue::new()),
-            }),
         }
     }
 
@@ -734,8 +611,6 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
         "[gflux-r0] cpu{} online (GS per-CPU, pinned ring3 idle)",
         actual_id
     );
-    #[cfg(feature = "raw-ipi-bench")]
-    crate::perf::raw_ipi::park(usize::from(actual_id));
     unsafe {
         gflux_enter_user(
             gflux_user_idle as *const () as u64,
@@ -793,10 +668,7 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
     let fault_index = fault_index.expect("validated fault index missing");
     lend_page_table(id);
 
-    LOCAL_STATE.access().with_mut(|state| {
-        state.fault_stats.faults += 1;
-        state.fault_start = entered_at;
-    });
+    selftest::fault_started(entered_at);
     frame.rdi = address;
     frame.rsi = frame.error;
     frame.rdx = shared_pt_alias(id) + fault_index * PAGE_TABLE_ENTRY_SIZE;
@@ -917,20 +789,18 @@ fn deliver_linux_exception(
         count_path(gflux_r0::abi::PathCounter::PageFaults);
     }
     #[cfg(feature = "exception-probe")]
-    LOCAL_STATE.access().with_mut(|state| {
-        state.exception_probe.record(
-            local.id(),
-            vector,
-            [
-                probe_start,
-                probe_read,
-                probe_admit,
-                probe_snapshot,
-                probe_copy,
-                rdtsc_end(),
-            ],
-        )
-    });
+    crate::perf::exception::record(
+        local.id(),
+        vector,
+        [
+            probe_start,
+            probe_read,
+            probe_admit,
+            probe_snapshot,
+            probe_copy,
+            rdtsc_end(),
+        ],
+    );
     // Successful delegation is a normal runtime event. Path counters and
     // optional probes observe it without serial I/O in the fault-return path.
     true
@@ -1083,7 +953,9 @@ pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
         );
         crate::halt();
     }
-    local.boot.mpk_app_ready.store(true, Ordering::Release);
+    selftest::local()
+        .mpk_app_ready
+        .store(true, Ordering::Release);
 }
 
 pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
@@ -1108,14 +980,16 @@ pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
         && local.timer.active.load(Ordering::Acquire) == 0
         && pkru == GFLUX_KERNEL_PKRU
         && USER_CONTROLS[id].tlb_probe_arm.load(Ordering::Acquire) != 0
-        && !local.boot.tlb_probe_entered.load(Ordering::Relaxed)
+        && !selftest::local().tlb_probe_entered.load(Ordering::Relaxed)
     {
         // Single owner, IRQs masked: publish the once-only entry without CAS.
-        local.boot.tlb_probe_entered.store(true, Ordering::Release);
+        selftest::local()
+            .tlb_probe_entered
+            .store(true, Ordering::Release);
         let flags: u64;
         unsafe { asm!("pushfq; pop {}", out(reg) flags, options(nomem, preserves_flags)) };
         assert_eq!(flags & RFLAGS_INTERRUPT_ENABLE, 0);
-        while !local.boot.tlb_probe_release.load(Ordering::Acquire) {
+        while !selftest::local().tlb_probe_release.load(Ordering::Acquire) {
             poll_tlb_request();
             core::hint::spin_loop();
         }
@@ -1181,87 +1055,7 @@ pub fn handle_fault_success(frame: *mut InterruptFrame) {
         crate::println!("[gflux-r0] invalid fault-success gate on cpu{}", id);
         crate::halt();
     }
-    let now = rdtsc_end();
-    let report = LOCAL_STATE.access().with_mut(|state| {
-        let elapsed = now - state.fault_start;
-        let stats = &mut state.fault_stats;
-        stats.minimum = stats.minimum.min(elapsed);
-        stats.maximum = stats.maximum.max(elapsed);
-        stats.total += elapsed;
-        stats.completed += 1;
-        (stats.completed == FAULTS_PER_WORKER).then_some(*stats)
-    });
-    if let Some(report) = report {
-        local
-            .boot
-            .fault_report
-            .publish(report)
-            .expect("duplicate boot fault report");
-    }
-}
-
-pub fn page_fault_self_test(online: u8, bsp_id: u8) {
-    if online <= 1 {
-        crate::println!("[gflux-r0] page-fault delegation skipped (single vCPU)");
-        return;
-    }
-
-    let mut minimum = u64::MAX;
-    let mut maximum = 0_u64;
-    let mut total = 0_u64;
-    let mut samples = 0_u64;
-    for id in 0..logical_cpu_count().min(MAX_CPUS as u8) {
-        if id == bsp_id || ONLINE_MASK.load(Ordering::Acquire) & (1_u64 << id) == 0 {
-            continue;
-        }
-        // Arm one AP at a time so the measurement does not include startup and
-        // serial-console contention from every vCPU faulting concurrently.
-        USER_CONTROLS[usize::from(id)]
-            .start
-            .store(1, Ordering::Release);
-        let remote = remote_state(usize::from(id));
-        wait_until(|| remote.boot.fault_report.get().is_some());
-        let report = remote.boot.fault_report.get().unwrap();
-        assert_eq!(report.faults, FAULTS_PER_WORKER);
-        assert_eq!(report.completed, FAULTS_PER_WORKER);
-        minimum = minimum.min(report.minimum);
-        maximum = maximum.max(report.maximum);
-        total += report.total;
-        samples += FAULTS_PER_WORKER;
-    }
-    crate::println!(
-        "[gflux-r0] page-fault delegation passed: aps={} faults_per_ap={}",
-        online - 1,
-        FAULTS_PER_WORKER
-    );
-    crate::println!(
-        "[gflux-r0] page-fault latency: samples={} min={} mean={} max={} cycles",
-        samples,
-        minimum,
-        total / samples,
-        maximum
-    );
-}
-
-pub fn mpk_return_self_test(online: u8, bsp_id: u8) {
-    if online <= 1 {
-        crate::println!("[gflux-r0] MPK return skipped (single vCPU)");
-        return;
-    }
-    for id in 0..MAX_CPUS as u8 {
-        if id != bsp_id && online_mask() & (1_u64 << id) != 0 {
-            wait_until(|| {
-                remote_state(usize::from(id))
-                    .boot
-                    .mpk_app_ready
-                    .load(Ordering::Acquire)
-            });
-        }
-    }
-    crate::println!(
-        "[gflux-r0] MPK return policy passed: app_domain={}",
-        crate::pkru::supported()
-    );
+    selftest::fault_completed();
 }
 
 fn validate_and_revoke_lent_pt(id: usize, fault_address: u64) -> bool {
@@ -1375,23 +1169,18 @@ fn user_text_address(address: u64) -> bool {
 }
 
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
-    #[cfg(feature = "direct-ipi-bench")]
+    #[cfg(feature = "ipi-bench")]
     let direct_entry_tsc = rdtsc_begin();
     #[cfg(feature = "ipi-path-probe")]
     let entry_tsc = rdtsc_begin();
     let lapic = LocalApic::current();
     let local = local_state();
     count_path(gflux_r0::abi::PathCounter::NotifyIpis);
-    let entries = local.boot.ipi_entries.load(Ordering::Relaxed);
-    local
-        .boot
-        .ipi_entries
-        .store(entries.wrapping_add(1), Ordering::Release);
     let frame = unsafe { &mut *frame };
     let interrupted_pkru =
         crate::pkru::enter_r0_domain().expect("invalid PKRU at notification entry");
-    #[cfg(feature = "direct-ipi-bench")]
-    crate::perf::direct_ipi_bench::mark_r0_entry(local.id(), direct_entry_tsc);
+    #[cfg(feature = "ipi-bench")]
+    crate::perf::ipi::mark_r0_entry(local.id(), direct_entry_tsc);
     let entry = local.binding.linux_entry.swap(0, Ordering::AcqRel);
     if entry != 0 {
         assert_eq!(frame.cs & 3, 3);
@@ -1429,22 +1218,20 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     // Only the actual LAPIC entry issues EOI, once, after draining r0 work.
     lapic.eoi();
     #[cfg(feature = "ipi-path-probe")]
-    LOCAL_STATE.access().with_mut(|state| {
-        state.ipi_path_probe.record(
-            local.id(),
-            entered_handler,
-            entry_tsc,
-            before_dispatch,
-            after_dispatch,
-            rdtsc_end(),
-        )
-    });
+    crate::perf::ipi_path::record(
+        local.id(),
+        entered_handler,
+        entry_tsc,
+        before_dispatch,
+        after_dispatch,
+        rdtsc_end(),
+    );
 }
 
-#[cfg(feature = "direct-ipi-bench")]
-pub fn mark_direct_ipi_r0_exit() {
+#[cfg(feature = "ipi-bench")]
+pub fn mark_ipi_bench_r0_exit() {
     let local = local_state();
-    crate::perf::direct_ipi_bench::mark_r0_exit(local.id(), rdtsc_end());
+    crate::perf::ipi::mark_r0_exit(local.id(), rdtsc_end());
 }
 
 pub fn start_linux(entry: u64, info: u64, worker_mask: u64) {
@@ -1624,43 +1411,6 @@ pub fn synchronize_loader_mappings() {
     synchronize_mappings(online_mask());
 }
 
-pub fn cooperative_tlb_self_test(online_count: u8, bsp_id: u8) {
-    if online_count <= 1 {
-        return;
-    }
-    let targets = online_mask() & !(1_u64 << bsp_id);
-    for (id, control) in USER_CONTROLS.iter().enumerate() {
-        if targets & (1_u64 << id) != 0 {
-            control.tlb_probe_arm.store(1, Ordering::Release);
-        }
-    }
-    for id in 0..MAX_CPUS {
-        if targets & (1_u64 << id) != 0 {
-            wait_until(|| {
-                remote_state(id)
-                    .boot
-                    .tlb_probe_entered
-                    .load(Ordering::Acquire)
-            });
-        }
-    }
-    // Every target is now inside a CPL0 interrupt gate with hardware IF=0.
-    // This can finish only via polling, not by servicing the pending IPI.
-    synchronize_mappings(targets);
-    for id in 0..MAX_CPUS {
-        if targets & (1_u64 << id) != 0 {
-            remote_state(id)
-                .boot
-                .tlb_probe_release
-                .store(true, Ordering::Release);
-        }
-    }
-    crate::println!(
-        "[gflux-r0] cooperative TLB shootdown passed: cli_waiters={}",
-        targets.count_ones()
-    );
-}
-
 static TLB_COORDINATOR: CacheAligned<SpinLock<()>> = CacheAligned::new(SpinLock::new(()));
 
 /// A permanently halted worker cannot acknowledge future IPIs. Finish any
@@ -1818,9 +1568,7 @@ fn dispatch_pending(
                     .with_mut(|state| state.user_return.save(frame, interrupted_pkru)))
         {
             #[cfg(feature = "ipi-path-probe")]
-            LOCAL_STATE
-                .access()
-                .with_mut(|state| state.ipi_path_probe.mark_vector(vector));
+            crate::perf::ipi_path::mark_vector(vector);
             let Some(RegisteredHandlers {
                 notify_handler,
                 handler_stack,
@@ -1882,7 +1630,7 @@ fn dispatch_pending(
             frame.rflags = context::RFLAGS_FIXED | context::RFLAGS_IF;
             return true;
         } else {
-            local.boot.ipi_count.fetch_add(1, Ordering::Release);
+            selftest::local().ipi_count.fetch_add(1, Ordering::Release);
             if !local.notify().complete(true) {
                 return false;
             }
@@ -1916,55 +1664,6 @@ fn send_soft_notification_to(
     }
     lapic.send_ipi(target, NOTIFY_VECTOR);
     true
-}
-
-pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
-    if online_count <= 1 {
-        crate::println!("[gflux-r0] TLB shootdown skipped (single vCPU)");
-        return;
-    }
-
-    let spaces = AddressSpaceTable::<1>::new();
-    let handle = spaces
-        .create(TLB_SELF_TEST_OWNER, crate::tlb::current_root())
-        .expect("failed to create TLB test address space");
-    let online = online_mask();
-    for id in 0..MAX_CPUS as u8 {
-        if online & (1_u64 << id) != 0 {
-            spaces.activate(handle, id).unwrap();
-        }
-    }
-    let shootdown = spaces.page_table_changed(handle, bsp_id).unwrap();
-    assert_eq!(shootdown.targets, online & !(1_u64 << bsp_id));
-
-    let lapic = LocalApic::current();
-    for id in 0..MAX_CPUS as u8 {
-        if shootdown.targets & (1_u64 << id) == 0 {
-            continue;
-        }
-        request_tlb_flush(&lapic, id, shootdown.generation);
-    }
-    for id in 0..MAX_CPUS as u8 {
-        if shootdown.targets & (1_u64 << id) == 0 {
-            continue;
-        }
-        wait_for_atomic(&remote_state(usize::from(id)).tlb.ack, shootdown.generation);
-        spaces
-            .acknowledge_tlb(handle, id, shootdown.generation)
-            .unwrap();
-    }
-    assert_eq!(spaces.shootdown_pending(handle), Ok(0));
-    for id in 0..MAX_CPUS as u8 {
-        if online & (1_u64 << id) != 0 {
-            spaces.deactivate(handle, id).unwrap();
-        }
-    }
-    spaces.destroy(handle).unwrap();
-    crate::println!(
-        "[gflux-r0] TLB shootdown passed: generation={} targets={:#x}",
-        shootdown.generation,
-        shootdown.targets
-    );
 }
 
 pub fn handle_fast_return(frame: *mut InterruptFrame) {
@@ -2001,334 +1700,7 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
         crate::println!("[gflux-r0] rejected notification return PKRU on cpu{}", id);
         crate::halt();
     }
-    local.boot.ipi_count.fetch_add(1, Ordering::Release);
-}
-
-pub fn ipi_self_test(online: u8, bsp_id: u8) {
-    if online <= 1 {
-        crate::println!("[gflux-r0] ipi self-test skipped (single vCPU)");
-        return;
-    }
-
-    let lapic = LocalApic::current();
-    let target = (0..logical_cpu_count().min(MAX_CPUS as u8))
-        .find(|id| *id != bsp_id && ONLINE_MASK.load(Ordering::Acquire) & (1_u64 << id) != 0)
-        .expect("online AP missing");
-
-    let target_index = usize::from(target);
-    let before = remote_state(target_index)
-        .boot
-        .ipi_count
-        .load(Ordering::Acquire);
-    assert!(send_soft_notification(
-        &lapic,
-        target,
-        BENCHMARK_SOFT_VECTOR
-    ));
-    wait_for_count(target_index, before + 1);
-    crate::println!("[gflux-r0] ipi self-test passed: target={}", target);
-}
-
-pub fn benchmark_ipi(online: u8, bsp_id: u8) {
-    if online <= 1 {
-        return;
-    }
-
-    let lapic = LocalApic::current();
-    let target = (0..logical_cpu_count().min(MAX_CPUS as u8))
-        .find(|id| *id != bsp_id && ONLINE_MASK.load(Ordering::Acquire) & (1_u64 << id) != 0)
-        .expect("online AP missing");
-    let index = usize::from(target);
-    let mut pending_minimum = u64::MAX;
-    let mut pending_maximum = 0;
-    let mut pending_total = 0_u64;
-    let mut apic_minimum = u64::MAX;
-    let mut apic_maximum = 0;
-    let mut apic_total = 0_u64;
-    let mut send_minimum = u64::MAX;
-    let mut send_maximum = 0;
-    let mut send_total = 0_u64;
-    let mut entry_minimum = u64::MAX;
-    let mut entry_maximum = 0;
-    let mut entry_total = 0_u64;
-    let mut minimum = u64::MAX;
-    let mut maximum = 0;
-    let mut total = 0_u64;
-
-    for _ in 0..IPI_BENCHMARK_SAMPLES {
-        let remote = remote_state(index);
-        let expected_entry = remote.boot.ipi_entries.load(Ordering::Acquire) + 1;
-        let expected = remote.boot.ipi_count.load(Ordering::Acquire) + 1;
-        let start = rdtsc_begin();
-        // This is the validated target/vector branch of send_soft_notification.
-        // The ordinary helper is exercised immediately above by ipi_self_test.
-        assert!(remote.notify().notify(1_u64 << BENCHMARK_SOFT_VECTOR));
-        let pending_elapsed = rdtsc_end() - start;
-        lapic.send_ipi(target, NOTIFY_VECTOR);
-        let send_elapsed = rdtsc_end() - start;
-        wait_for_atomic(&remote.boot.ipi_entries, expected_entry);
-        // Sender-observed entry: includes remote cache-line visibility and
-        // polling, not a one-way receiver-local interrupt timestamp.
-        let entry_elapsed = rdtsc_end() - start;
-        wait_for_count(index, expected);
-        let elapsed = rdtsc_end() - start;
-        let apic_elapsed = send_elapsed - pending_elapsed;
-        pending_minimum = pending_minimum.min(pending_elapsed);
-        pending_maximum = pending_maximum.max(pending_elapsed);
-        pending_total += pending_elapsed;
-        apic_minimum = apic_minimum.min(apic_elapsed);
-        apic_maximum = apic_maximum.max(apic_elapsed);
-        apic_total += apic_elapsed;
-        send_minimum = send_minimum.min(send_elapsed);
-        send_maximum = send_maximum.max(send_elapsed);
-        send_total += send_elapsed;
-        entry_minimum = entry_minimum.min(entry_elapsed);
-        entry_maximum = entry_maximum.max(entry_elapsed);
-        entry_total += entry_elapsed;
-        minimum = minimum.min(elapsed);
-        maximum = maximum.max(elapsed);
-        total += elapsed;
-    }
-
-    crate::println!(
-        "[gflux-r0] ipi pending-post: samples={} min={} mean={} max={} cycles",
-        IPI_BENCHMARK_SAMPLES,
-        pending_minimum,
-        pending_total / IPI_BENCHMARK_SAMPLES,
-        pending_maximum
-    );
-    crate::println!(
-        "[gflux-r0] ipi apic-send: samples={} min={} mean={} max={} cycles",
-        IPI_BENCHMARK_SAMPLES,
-        apic_minimum,
-        apic_total / IPI_BENCHMARK_SAMPLES,
-        apic_maximum
-    );
-    crate::println!(
-        "[gflux-r0] ipi send-return: samples={} min={} mean={} max={} cycles",
-        IPI_BENCHMARK_SAMPLES,
-        send_minimum,
-        send_total / IPI_BENCHMARK_SAMPLES,
-        send_maximum
-    );
-    crate::println!(
-        "[gflux-r0] ipi r0-entry-observed: samples={} min={} mean={} max={} cycles",
-        IPI_BENCHMARK_SAMPLES,
-        entry_minimum,
-        entry_total / IPI_BENCHMARK_SAMPLES,
-        entry_maximum
-    );
-    crate::println!(
-        "[gflux-r0] ipi latency: samples={} min={} mean={} max={} cycles",
-        IPI_BENCHMARK_SAMPLES,
-        minimum,
-        total / IPI_BENCHMARK_SAMPLES,
-        maximum
-    );
-}
-
-/// Deterministically posts work while CPL3 is inside a notification handler.
-/// Hardware IPIs arrive while the handler is held. They must retain pending
-/// without admitting a nested handler until the software return enables it.
-pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
-    if online <= 1 {
-        return;
-    }
-    let target = (0..MAX_CPUS as u8)
-        .find(|id| *id != bsp_id && online_mask() & (1_u64 << id) != 0)
-        .expect("online AP missing");
-    let remote = remote_state(usize::from(target));
-    let control = &USER_CONTROLS[usize::from(target)];
-    let lapic = LocalApic::current();
-    let completed = remote.boot.ipi_count.load(Ordering::Acquire);
-    let entered = control.notify_entered.load(Ordering::Acquire);
-    let generation = remote.tlb.ack.load(Ordering::Acquire) + 1;
-
-    control.notify_hold.store(1, Ordering::Release);
-    assert!(send_soft_notification(
-        &lapic,
-        target,
-        BENCHMARK_SOFT_VECTOR
-    ));
-    wait_for_atomic(&control.notify_entered, entered + 1);
-
-    // Reposting the active vector must survive; repeated pending posts must
-    // coalesce. Also mix a distinct user vector with an r0-only TLB request.
-    assert!(send_soft_notification(
-        &lapic,
-        target,
-        BENCHMARK_SOFT_VECTOR
-    ));
-    assert!(send_soft_notification(
-        &lapic,
-        target,
-        BENCHMARK_SOFT_VECTOR
-    ));
-    // A privileged TLB kick must complete even while the user handler is
-    // held. It must not consume or re-enable the software notification bits.
-    request_tlb_flush(&lapic, target, generation);
-    wait_for_atomic(&remote.tlb.ack, generation);
-    assert_eq!(control.notify_entered.load(Ordering::Acquire), entered + 1);
-    assert!(send_soft_notification(
-        &lapic,
-        target,
-        PENDING_TEST_SOFT_VECTOR
-    ));
-    assert_eq!(remote.boot.ipi_count.load(Ordering::Acquire), completed);
-    control.notify_hold.store(0, Ordering::Release);
-
-    wait_for_atomic(&remote.boot.ipi_count, completed + 3);
-    wait_for_atomic(&remote.tlb.ack, generation);
-    assert_eq!(control.notify_entered.load(Ordering::Acquire), entered + 3);
-    assert_eq!(remote.notify().pending(), 0);
-    assert_eq!(remote.notify().state(), gflux_r0::abi::NOTIFY_ENABLED);
-    crate::println!(
-        "[gflux-r0] pending notification passed: target={} handlers=3 reliable_ipi=1 tlb_generation={}",
-        target,
-        generation
-    );
-}
-
-pub fn irq_enable_self_test(online: u8, bsp_id: u8) {
-    if online <= 1 {
-        return;
-    }
-    let lapic = LocalApic::current();
-    for id in 0..MAX_CPUS as u8 {
-        if id == bsp_id || online_mask() & (1_u64 << id) == 0 {
-            continue;
-        }
-        let control = &USER_CONTROLS[usize::from(id)];
-        let remote = remote_state(usize::from(id));
-        wait_for_atomic(&control.irq_ready, 1);
-        assert_eq!(remote.notify().state() & gflux_r0::abi::NOTIFY_ENABLED, 0);
-        let completed = remote.boot.ipi_count.load(Ordering::Acquire);
-        let generation = remote.tlb.ack.load(Ordering::Acquire) + 1;
-        request_tlb_flush(&lapic, id, generation);
-        wait_for_atomic(&remote.tlb.ack, generation);
-        assert_eq!(remote.notify().state() & gflux_r0::abi::NOTIFY_ENABLED, 0);
-        assert_eq!(remote.boot.ipi_count.load(Ordering::Acquire), completed);
-        assert!(send_soft_notification(&lapic, id, BENCHMARK_SOFT_VECTOR));
-        control.irq_release.store(1, Ordering::Release);
-        wait_for_atomic(&control.irq_result, 1);
-        assert_eq!(control.irq_result.load(Ordering::Acquire), 1);
-        assert_eq!(remote.boot.ipi_count.load(Ordering::Acquire), completed + 1);
-    }
-    crate::println!(
-        "[gflux-r0] software IRQ enable passed: aps={} masked_arrivals=1",
-        online - 1
-    );
-}
-
-pub fn notification_send_self_test(worker_mask: u64) {
-    let count = worker_mask.count_ones() as usize;
-    if count == 0 {
-        return;
-    }
-    for (source, control) in USER_CONTROLS.iter().enumerate() {
-        if worker_mask & (1_u64 << source) == 0 {
-            continue;
-        }
-        let logical = control.logical_id.load(Ordering::Acquire) as usize;
-        let destination_logical = (logical + 1) % count;
-        let destination = usize::from(
-            remote_state(source).binding.notify_targets[destination_logical]
-                .load(Ordering::Acquire),
-        );
-        let before = remote_state(destination)
-            .boot
-            .ipi_count
-            .load(Ordering::Acquire);
-        let expected = before + if destination == source { 2 } else { 1 };
-        control
-            .send_target
-            .store(destination_logical as u64, Ordering::Relaxed);
-        control.send_arm.store(1, Ordering::Release);
-        wait_for_atomic(&control.send_result, 1);
-        assert_eq!(control.send_result.load(Ordering::Acquire), 1);
-        wait_for_count(destination, expected);
-        assert_eq!(
-            USER_CONTROLS[destination]
-                .notify_last_vector
-                .load(Ordering::Acquire),
-            GFLUX_TIMER_SOFT_VECTOR
-        );
-    }
-    crate::println!(
-        "[gflux-r0] notification send gate passed: workers={} timer_vector=1",
-        count
-    );
-}
-
-#[cfg(feature = "direct-ipi-bench")]
-pub fn direct_ipi_benchmark(worker_mask: u64) {
-    if worker_mask.count_ones() < 2 {
-        crate::perf::direct_ipi_bench::skip();
-        return;
-    }
-    let sender = worker_mask.trailing_zeros() as usize;
-    let receiver = (worker_mask & !(1_u64 << sender)).trailing_zeros() as usize;
-    assert_ne!(sender, receiver, "direct IPI benchmark must cross vCPUs");
-    let sender_logical = USER_CONTROLS[sender].logical_id.load(Ordering::Acquire);
-    let receiver_logical = USER_CONTROLS[receiver].logical_id.load(Ordering::Acquire);
-    assert!(sender_logical < MAX_CPUS as u64 && receiver_logical < MAX_CPUS as u64);
-    assert_eq!(
-        remote_state(sender).binding.notify_targets[receiver_logical as usize]
-            .load(Ordering::Acquire),
-        receiver as u8
-    );
-    USER_CONTROLS[sender]
-        .send_target
-        .store(receiver_logical, Ordering::Release);
-    crate::perf::direct_ipi_bench::run(sender_logical, receiver_logical, receiver);
-}
-
-fn wait_for_count(index: usize, expected: u64) {
-    wait_for_atomic(&remote_state(index).boot.ipi_count, expected);
-}
-
-fn wait_for_atomic(counter: &AtomicU64, expected: u64) {
-    wait_until(|| counter.load(Ordering::Acquire) >= expected);
-}
-
-fn wait_until(mut ready: impl FnMut() -> bool) {
-    let mut remaining = AP_START_TIMEOUT;
-    while !ready() && remaining != 0 {
-        core::hint::spin_loop();
-        remaining -= 1;
-    }
-    assert!(ready(), "boot handshake timed out");
-}
-
-fn rdtsc_begin() -> u64 {
-    let low: u32;
-    let high: u32;
-    unsafe {
-        asm!(
-            "lfence",
-            "rdtsc",
-            out("eax") low,
-            out("edx") high,
-            options(nomem, nostack)
-        )
-    };
-    (u64::from(high) << 32) | u64::from(low)
-}
-
-fn rdtsc_end() -> u64 {
-    let low: u32;
-    let high: u32;
-    unsafe {
-        asm!(
-            "rdtscp",
-            "lfence",
-            out("eax") low,
-            out("edx") high,
-            out("ecx") _,
-            options(nomem, nostack)
-        )
-    };
-    (u64::from(high) << 32) | u64::from(low)
+    selftest::local().ipi_count.fetch_add(1, Ordering::Release);
 }
 
 fn logical_cpu_count() -> u8 {

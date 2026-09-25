@@ -1,10 +1,9 @@
-use core::arch::asm;
-use core::ptr::copy_nonoverlapping;
+#[path = "selftest/tlb.rs"]
+pub(crate) mod selftest;
 
-use gflux_r0::address_space::AddressSpaceTable;
+use core::arch::asm;
 
 const PAGE_SIZE: u64 = 4096;
-const PAGE_TABLE_ENTRIES: usize = 512;
 const CR3_PCID_MASK: u64 = PAGE_SIZE - 1;
 const CR3_ROOT_MASK: u64 = !CR3_PCID_MASK;
 const CR4_PCIDE: u64 = 1 << 17;
@@ -14,9 +13,6 @@ const CPUID_PCID: u32 = 1 << 17;
 const CPUID_STRUCTURED_FEATURES: u32 = 7;
 const CPUID_INVPCID: u32 = 1 << 10;
 const ORIGINAL_PCID: u16 = 0;
-const ALTERNATE_PCID: u16 = 1;
-const SELF_TEST_OWNER: u64 = 1;
-const SELF_TEST_VCPU: u8 = 0;
 
 #[repr(C, align(16))]
 struct InvpcidDescriptor {
@@ -25,8 +21,6 @@ struct InvpcidDescriptor {
 }
 
 unsafe extern "C" {
-    static pml4_table: u64;
-    static mut alternate_pml4_table: u64;
     fn gflux_invpcid_single_context(descriptor: *const InvpcidDescriptor);
     fn gflux_invpcid_all_contexts(descriptor: *const InvpcidDescriptor);
 }
@@ -76,53 +70,6 @@ pub fn capabilities() -> TlbCapabilities {
         pcid: basic.ecx & CPUID_PCID != 0,
         invpcid,
     }
-}
-
-pub fn self_test() -> TlbCapabilities {
-    let caps = capabilities();
-    let original_root = read_cr3() & CR3_ROOT_MASK;
-    let alternate_root =
-        gflux_r0::layout::kernel_physical(core::ptr::addr_of_mut!(alternate_pml4_table) as u64);
-
-    unsafe {
-        copy_nonoverlapping(
-            core::ptr::addr_of!(pml4_table),
-            core::ptr::addr_of_mut!(alternate_pml4_table),
-            PAGE_TABLE_ENTRIES,
-        );
-    }
-
-    let spaces = AddressSpaceTable::<2>::new();
-    let original = spaces
-        .create(SELF_TEST_OWNER, original_root)
-        .expect("failed to create original address space");
-    let alternate = spaces
-        .create(SELF_TEST_OWNER, alternate_root)
-        .expect("failed to create alternate address space");
-
-    if caps.pcid {
-        enable_pcid();
-    }
-    let alternate_frame = spaces
-        .activate(alternate, SELF_TEST_VCPU)
-        .expect("failed to activate alternate address space");
-    unsafe { load_cr3(alternate_frame, if caps.pcid { ALTERNATE_PCID } else { 0 }) };
-    assert_eq!(read_cr3() & CR3_ROOT_MASK, alternate_root);
-    spaces.deactivate(alternate, SELF_TEST_VCPU).unwrap();
-
-    let original_frame = spaces
-        .activate(original, SELF_TEST_VCPU)
-        .expect("failed to reactivate original address space");
-    unsafe { load_cr3(original_frame, ORIGINAL_PCID) };
-    assert_eq!(read_cr3() & CR3_ROOT_MASK, original_root);
-    spaces.deactivate(original, SELF_TEST_VCPU).unwrap();
-
-    if caps.pcid && caps.invpcid {
-        invalidate_pcid(ALTERNATE_PCID);
-    }
-    spaces.destroy(alternate).unwrap();
-    spaces.destroy(original).unwrap();
-    caps
 }
 
 fn enable_pcid() {

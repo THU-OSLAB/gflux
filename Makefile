@@ -42,6 +42,7 @@ check:
 	cargo test -p gflux-env
 	cargo clippy -p gflux-r0 --target x86_64-unknown-none -- -D warnings
 	cargo test -p gflux-r0 --lib --target x86_64-unknown-linux-gnu
+	./tests/check-r0-perf.sh
 	$(MAKE) check-r3-abi
 
 check-r3-abi: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3_UAPI_TEST) $(R3_TIMER_TEST) $(R3_TOPOLOGY_TEST)
@@ -84,7 +85,7 @@ $(R3_ABI_TEST): tests/abi/notify_abi.c \
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -pthread \
 		-Igflux-r3/arch/gflux/include $< -o $@
 
-$(R0_NOTIFY_PROBE_OBJECT): tests/r0/notification_entry.S
+$(R0_NOTIFY_PROBE_OBJECT): gflux-r0/src/selftest/notification.S
 	mkdir -p target
 	$(CC) -c $< -o $@
 

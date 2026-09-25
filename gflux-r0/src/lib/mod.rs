@@ -17,3 +17,8 @@ pub mod pcid;
 pub mod return_path;
 pub mod sync;
 pub mod timer;
+
+// Pure diagnostic math is tested on the host without linking the R0 binary.
+#[cfg(test)]
+#[path = "../perf/stats.rs"]
+mod perf_stats;

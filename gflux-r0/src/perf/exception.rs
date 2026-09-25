@@ -1,9 +1,19 @@
 //! Feature-gated R0 exception-delegation timing. No production hot-path cost.
 
+use super::stats::{elapsed, summarize};
+
 const SAMPLES: usize = 64;
 const PHASES: usize = 6;
 
-pub struct ExceptionProbe {
+crate::percpu::def_percpu! { static PROBE: ExceptionProbe = ExceptionProbe::new(); }
+
+pub(crate) fn record(cpu: usize, vector: u64, stamps: [u64; PHASES]) {
+    PROBE
+        .access()
+        .with_mut(|probe| probe.record(cpu, vector, stamps));
+}
+
+struct ExceptionProbe {
     count: usize,
     durations: [[u32; SAMPLES]; PHASES],
 }
@@ -38,27 +48,17 @@ impl ExceptionProbe {
             let finish = summarize(&self.durations[4]);
             let total = summarize(&self.durations[5]);
             crate::println!(
-                "[gflux-r0] exception path probe: cpu={} vector=14 samples={} read_median={} admit_median={} snapshot_median={} copy_median={} finish_median={} total_median={} total_p95={} cycles",
+                "[gflux-r0] exception path probe: cpu={} vector=14 samples={} read_median={} admit_median={} snapshot_median={} copy_median={} finish_median={} total_median={} total_p95={} tsc_ticks",
                 cpu,
                 SAMPLES,
-                read.0,
-                admit.0,
-                snapshot.0,
-                copy.0,
-                finish.0,
-                total.0,
-                total.1
+                read.1,
+                admit.1,
+                snapshot.1,
+                copy.1,
+                finish.1,
+                total.1,
+                total.2
             );
         }
     }
-}
-
-fn elapsed(start: u64, end: u64) -> u32 {
-    end.saturating_sub(start).min(u64::from(u32::MAX)) as u32
-}
-
-fn summarize(values: &[u32; SAMPLES]) -> (u32, u32) {
-    let mut samples = *values;
-    samples.sort_unstable();
-    (samples[SAMPLES / 2], samples[(SAMPLES - 1) * 95 / 100])
 }

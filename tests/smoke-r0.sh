@@ -53,7 +53,6 @@ if (( cpus > 1 )); then
     grep -Fq '[gflux-r0] page-fault latency:' "$log_file"
     grep -Fq '[gflux-r0] MPK return policy passed:' "$log_file"
     grep -Fq '[gflux-r0] ipi self-test passed:' "$log_file"
-    grep -Fq '[gflux-r0] ipi latency:' "$log_file"
     grep -Fq '[gflux-r0] pending notification passed:' "$log_file"
     grep -Fq '[gflux-r0] software IRQ enable passed:' "$log_file"
     grep -Fq '[gflux-r0] notification send gate passed:' "$log_file"

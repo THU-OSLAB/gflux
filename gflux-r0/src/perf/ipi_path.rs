@@ -1,10 +1,24 @@
 //! Receiver-local phase timing for real Linux reschedule IPIs.
 //! This is diagnostic code; production builds have no stamps or samples.
 
+use super::stats::{elapsed, summarize};
+
 const SAMPLES: usize = 512;
 const RESCHEDULE_VECTOR: u8 = 3;
 
-pub struct IpiPathProbe {
+crate::percpu::def_percpu! { static PROBE: IpiPathProbe = IpiPathProbe::new(); }
+
+pub(crate) fn mark_vector(vector: u8) {
+    PROBE.access().with_mut(|probe| probe.mark_vector(vector));
+}
+
+pub(crate) fn record(cpu: usize, entered: bool, entry: u64, dispatch: u64, end: u64, eoi: u64) {
+    PROBE
+        .access()
+        .with_mut(|probe| probe.record(cpu, entered, entry, dispatch, end, eoi));
+}
+
+struct IpiPathProbe {
     count: usize,
     last_vector: Option<u8>,
     entry_to_dispatch: [u32; SAMPLES],
@@ -51,9 +65,9 @@ impl IpiPathProbe {
         self.dispatch_to_eoi[index] = elapsed(after_dispatch, after_eoi);
         self.count = index + 1;
         if index + 1 == SAMPLES {
-            let (pre_med, pre_p95) = summarize(&self.entry_to_dispatch);
-            let (dispatch_med, dispatch_p95) = summarize(&self.dispatch);
-            let (eoi_med, eoi_p95) = summarize(&self.dispatch_to_eoi);
+            let (_, pre_med, pre_p95, _) = summarize(&self.entry_to_dispatch);
+            let (_, dispatch_med, dispatch_p95, _) = summarize(&self.dispatch);
+            let (_, eoi_med, eoi_p95, _) = summarize(&self.dispatch_to_eoi);
             // Sum phases of the SAME sample before computing quantiles. Do not
             // add phase medians, or replicate a redundant total per CPU.
             let mut totals = [0_u32; SAMPLES];
@@ -62,10 +76,9 @@ impl IpiPathProbe {
                     .saturating_add(self.dispatch[index])
                     .saturating_add(self.dispatch_to_eoi[index]);
             }
-            totals.sort_unstable();
-            let (total_med, total_p95) = (totals[SAMPLES / 2], totals[(SAMPLES - 1) * 95 / 100]);
+            let (_, total_med, total_p95, _) = summarize(&totals);
             crate::println!(
-                "[gflux-r0] ipi path probe: cpu={} vector={} samples={} pre_median={} pre_p95={} dispatch_median={} dispatch_p95={} eoi_median={} eoi_p95={} total_median={} total_p95={} cycles",
+                "[gflux-r0] ipi path probe: cpu={} vector={} samples={} pre_median={} pre_p95={} dispatch_median={} dispatch_p95={} eoi_median={} eoi_p95={} total_median={} total_p95={} tsc_ticks",
                 cpu,
                 RESCHEDULE_VECTOR,
                 SAMPLES,
@@ -80,14 +93,4 @@ impl IpiPathProbe {
             );
         }
     }
-}
-
-fn elapsed(start: u64, end: u64) -> u32 {
-    end.saturating_sub(start).min(u64::from(u32::MAX)) as u32
-}
-
-fn summarize(values: &[u32; SAMPLES]) -> (u32, u32) {
-    let mut samples = *values;
-    samples.sort_unstable();
-    (samples[SAMPLES / 2], samples[(SAMPLES - 1) * 95 / 100])
 }

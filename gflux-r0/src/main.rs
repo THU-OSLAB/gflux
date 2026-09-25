@@ -7,6 +7,7 @@ use gflux_r0::abi::{
     NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR, REGISTER_HANDLERS_VECTOR, SIDECAR_REQUEST_VECTOR,
 };
 
+mod selftest;
 mod serial;
 mod startup;
 
@@ -18,14 +19,9 @@ global_asm!(include_str!("trap.S"),
     device_slots = const gflux_r0::device_irq::SLOTS,
     options(att_syntax));
 global_asm!(include_str!("tlb.S"), options(att_syntax));
-global_asm!(include_str!("user.S"), options(att_syntax));
 global_asm!(include_str!("syscall.S"),
     syscall_max = const gflux_r0::abi::SYSCALL_MAX_OPCODE,
     options(att_syntax));
-global_asm!(
-    include_str!("../../tests/r0/notification_entry.S"),
-    options(att_syntax)
-);
 
 mod console;
 mod cpu;
@@ -228,11 +224,6 @@ pub fn init_idt() {
             IDT[usize::from(gflux_r0::device_irq::HARD_VECTOR) + slot] =
                 IdtEntry::interrupt(*entry);
         }
-        #[cfg(feature = "raw-ipi-bench")]
-        {
-            IDT[perf::raw_ipi::VECTOR as usize] =
-                IdtEntry::interrupt(perf::raw_ipi::entry_address());
-        }
     }
     load_idt();
 }
@@ -272,46 +263,6 @@ pub fn bring_up_aps() -> (u8, u8) {
 
 pub fn enable_mpk() -> bool {
     pkru::enable()
-}
-
-pub fn address_space_self_test() -> tlb::TlbCapabilities {
-    tlb::self_test()
-}
-
-pub fn ipi_self_test(online: u8, bsp_id: u8) {
-    smp::ipi_self_test(online, bsp_id);
-}
-
-pub fn benchmark_ipi(online: u8, bsp_id: u8) {
-    smp::benchmark_ipi(online, bsp_id);
-}
-
-pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
-    smp::pending_notification_self_test(online, bsp_id);
-}
-
-pub fn irq_enable_self_test(online: u8, bsp_id: u8) {
-    smp::irq_enable_self_test(online, bsp_id);
-}
-
-pub fn notification_send_self_test(worker_mask: u64) {
-    smp::notification_send_self_test(worker_mask);
-}
-
-pub fn page_fault_self_test(online: u8, bsp_id: u8) {
-    smp::page_fault_self_test(online, bsp_id);
-}
-
-pub fn tlb_shootdown_self_test(online: u8, bsp_id: u8) {
-    smp::tlb_shootdown_self_test(online, bsp_id);
-}
-
-pub fn cooperative_tlb_self_test(online: u8, bsp_id: u8) {
-    smp::cooperative_tlb_self_test(online, bsp_id);
-}
-
-pub fn mpk_return_self_test(online: u8, bsp_id: u8) {
-    smp::mpk_return_self_test(online, bsp_id);
 }
 
 pub fn initialize_sidecar() -> u64 {
@@ -377,9 +328,9 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
         _ => halt(),
     }
     smp::validate_interrupt_return(_frame.cast::<smp::InterruptFrame>().cast_mut());
-    #[cfg(feature = "direct-ipi-bench")]
+    #[cfg(feature = "ipi-bench")]
     if vector as u8 == NOTIFY_VECTOR {
-        smp::mark_direct_ipi_r0_exit();
+        smp::mark_ipi_bench_r0_exit();
     }
 }
 

@@ -130,17 +130,18 @@ fn generate_path_counters() {
 
 fn main() {
     println!("cargo:rerun-if-changed=linker.ld");
+    println!("cargo:rerun-if-changed=src");
     generate_syscalls();
     generate_path_counters();
-    println!("cargo:rerun-if-changed=../tests/abi/irq_enable_guest.c");
-    println!("cargo:rerun-if-changed=../tests/r0/direct_ipi_guest.c");
+    println!("cargo:rerun-if-changed=src/selftest/irq_enable.c");
+    println!("cargo:rerun-if-changed=src/perf/ipi.c");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/asm/notify.h");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/asm/r0_call.h");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/uapi/gflux/boot.h");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/uapi/gflux/syscall.h");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/uapi/gflux/abi.h");
     println!("cargo:rerun-if-env-changed=CC");
-    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_DIRECT_IPI_BENCH");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_IPI_BENCH");
     if std::env::var("TARGET").unwrap() != "x86_64-unknown-none" {
         return;
     }
@@ -164,22 +165,21 @@ fn main() {
     let mut irq = Command::new(&compiler);
     irq.args(common_args);
     let status = irq
-        .args(["-c", "../tests/abi/irq_enable_guest.c", "-o"])
+        .args(["-c", "src/selftest/irq_enable.c", "-o"])
         .arg(&output)
         .status()
         .expect("failed to launch the x86-64 C compiler for the CPL3 IRQ probe");
     assert!(status.success(), "failed to compile the CPL3 IRQ probe");
     println!("cargo:rustc-link-arg-bin=gflux-r0={}", output.display());
 
-    let direct_output =
-        PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("direct_ipi_guest.o");
+    if std::env::var_os("CARGO_FEATURE_IPI_BENCH").is_none() {
+        return;
+    }
+    let direct_output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("ipi_bench.o");
     let mut direct = Command::new(&compiler);
     direct.args(common_args);
-    if std::env::var_os("CARGO_FEATURE_DIRECT_IPI_BENCH").is_some() {
-        direct.arg("-DGFLUX_DIRECT_IPI_BENCH");
-    }
     let status = direct
-        .args(["-c", "../tests/r0/direct_ipi_guest.c", "-o"])
+        .args(["-c", "src/perf/ipi.c", "-o"])
         .arg(&direct_output)
         .status()
         .expect("failed to launch the x86-64 C compiler for the direct IPI benchmark");

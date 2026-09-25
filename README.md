@@ -46,6 +46,11 @@ enable or validate those legacy backends.
 
 ## Build and checks
 
+R0's compiled bootstrap checks live in `gflux-r0/src/selftest/`; optional
+instrumentation lives in `gflux-r0/src/perf/`. Its sole IPI microbenchmark is
+`ipi-bench`, driven by `tests/bench-ipi.sh`; see [measurement boundaries](tests/r0/ipi.md).
+The raw and old bootstrap IPI timing loops are retired, not compatibility modes.
+
 ```sh
 make doctor
 make check
