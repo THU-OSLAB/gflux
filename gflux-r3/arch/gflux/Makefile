@@ -17,7 +17,11 @@ KBUILD_CFLAGS_MODULE += -fno-pic -fno-PIE -mcmodel=large
 # Image addresses and zero-based per-CPU offsets are more than 2 GiB apart.
 # Large PIC keeps even file-local per-CPU address materialization correct;
 # hand-written hot entry accesses use direct GS offsets below 2 GiB.
+ifeq ($(CONFIG_GFLUX_COMPACT_CODE),y)
+KBUILD_CFLAGS += -fPIC -mcmodel=small
+else
 KBUILD_CFLAGS += -fPIC -mcmodel=large
+endif
 ifeq ($(shell uname -s), Linux)
 NPROC=$(shell nproc)
 else ifneq ($(shell uname -s | grep MSYS),)

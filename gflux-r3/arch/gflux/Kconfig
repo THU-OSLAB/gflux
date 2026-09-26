@@ -110,6 +110,15 @@ config GFLUX_PATH_STATS
 	  Linux CPU's existing R0 counters. A snapshot adds one counted R0
 	  syscall; applications must account for it outside measured intervals.
 
+config GFLUX_COMPACT_CODE
+	bool "Experimental compact position-independent kernel code"
+	default n
+	help
+	  Use small PIC for the bounded native ELF image, retaining GOT accesses
+	  to zero-based per-CPU symbols through Linux's weak-percpu definitions.
+	  Does not move the image or change MPK domains. Modules retain large
+	  non-PIC code. Intended for controlled code-generation comparisons.
+
 config GFLUX_MM_PROBE
 	bool "Measure R3 mprotect, rewrite-lock wait and R0 fence round trips"
 	depends on PROC_FS

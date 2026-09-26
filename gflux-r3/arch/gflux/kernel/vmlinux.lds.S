@@ -120,6 +120,11 @@ SECTIONS
 	. = ALIGN(PAGE_SIZE);
 	_end = .;
 
+#ifdef CONFIG_GFLUX_COMPACT_CODE
+	/* The zero-VMA per-CPU segment is reached via GOT entries, not PC32. */
+	ASSERT(_end - _text < 0x80000000, "gFlux compact image exceeds PC-relative reach")
+#endif
+
 	STABS_DEBUG
 	DWARF_DEBUG
 

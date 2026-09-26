@@ -6,6 +6,14 @@
 
 #ifndef __ASSEMBLY__
 
+/* Small PIC may address ordinary image-local symbols relative to RIP, but
+ * the SMP per-CPU template has VMA zero. Force even static per-CPU symbols
+ * through the GOT using the generic kernel's scope/uniqueness-checked form.
+ */
+#if defined(CONFIG_GFLUX_COMPACT_CODE) && defined(CONFIG_SMP) && !defined(MODULE)
+#define ARCH_NEEDS_WEAK_PER_CPU
+#endif
+
 #include <linux/kernel.h>
 #include <linux/stringify.h>
 
