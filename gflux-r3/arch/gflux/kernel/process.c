@@ -24,6 +24,7 @@
 #include <asm/mpk_uaccess.h>
 #include <asm/current.h>
 #include <asm/mmu.h>
+#include <asm/mm_probe.h>
 #include <asm/smp.h>
 #include <asm/ptrace.h>
 #include <asm/switch_to.h>
@@ -92,10 +93,34 @@ void arch_release_task_struct(struct task_struct *tsk)
 #endif
 }
 
+void exit_thread(struct task_struct *task)
+{
+	/* do_exit has dropped mm_users and cannot return to App. Retire only
+	 * this task's App return operands now, rather than pinning the R0 root
+	 * until task_struct's RCU callback. Kernel IRQ/fault returns use the
+	 * permanent per-CPU record, not this alias. Failed-fork children also
+	 * reach this hook before ever becoming runnable.
+	 */
+	if (task == current) {
+		unsigned long flags;
+
+		local_irq_save(flags);
+		gflux_return_invalidate();
+		local_irq_restore(flags);
+	}
+	/* Existing work still fences the alias before freeing it, and keeps
+	 * mm_count until completion. The exiting CPU's borrowed active_mm has
+	 * its own reference until the scheduler switches away. Final task
+	 * release remains an idempotent fallback for other cleanup paths.
+	 */
+	gflux_return_release(task);
+}
+
 int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 {
 	mm_context_t *ctx = &mm->context;
 	int ret;
+	u64 stamp;
 
 	mm->task_size = TASK_SIZE;
 	WARN_ON(mm == &init_mm);
@@ -119,7 +144,9 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	 */
 	ctx->rewrite_quarantined = false;
 	ctx->uaccess_srcu = NULL;
+	stamp = gflux_mm_probe_begin();
 	ret = gflux_uaccess_init(mm);
+	gflux_mm_probe_end(GFLUX_MM_FORK_UACCESS, stamp);
 	if (ret)
 		return ret;
 	ctx->return_slots = kmalloc(sizeof(*ctx->return_slots), GFP_KERNEL);
@@ -128,7 +155,9 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 		return -ENOMEM;
 	}
 	ida_init(ctx->return_slots);
+	stamp = gflux_mm_probe_begin();
 	ret = gflux_aspace_init(mm);
+	gflux_mm_probe_end(GFLUX_MM_FORK_REGISTER, stamp);
 	if (ret) {
 		kfree(ctx->return_slots);
 		ctx->return_slots = NULL;

@@ -48,6 +48,32 @@ static int compare(const void *left, const void *right)
 	return (a > b) - (a < b);
 }
 
+static void report_layout(void)
+{
+	FILE *file = fopen("/proc/self/smaps", "r");
+	char line[512], permissions[5];
+	unsigned long first, last, value, rss = 0, anon = 0, exec_rss = 0, exec_anon = 0;
+	unsigned int vmas = 0;
+	int executable = 0;
+
+	CHECK(file, "open smaps");
+	while (fgets(line, sizeof(line), file)) {
+		if (sscanf(line, "%lx-%lx %4s", &first, &last, permissions) == 3) {
+			vmas++;
+			executable = permissions[2] == 'x';
+		} else if (sscanf(line, "Rss: %lu kB", &value) == 1) {
+			rss += value;
+			if (executable) exec_rss += value;
+		} else if (sscanf(line, "Anonymous: %lu kB", &value) == 1) {
+			anon += value;
+			if (executable) exec_anon += value;
+		}
+	}
+	CHECK(!ferror(file) && !fclose(file), "read smaps");
+	printf("FORK_LAYOUT vmas=%u rss_kb=%lu anonymous_kb=%lu exec_rss_kb=%lu exec_anonymous_kb=%lu\n",
+		vmas, rss, anon, exec_rss, exec_anon);
+}
+
 int main(int argc, char **argv)
 {
 	struct gflux_path_snapshot before, after;
@@ -58,6 +84,9 @@ int main(int argc, char **argv)
 	const char *label = argc > 1 ? argv[1] : "native";
 	const char *mode = getenv("GFLUX_FORK_CHILD_BLOCK");
 	int child_block = mode && !strcmp(mode, "1");
+	const char *probe_mode = getenv("GFLUX_FORK_MM_PROBE");
+	const char *pages_mode = getenv("GFLUX_FORK_ANON_PAGES");
+	int probe_fd = -1;
 
 	CHECK(!sched_getaffinity(0, sizeof(allowed), &allowed), "affinity query");
 	for (cpu_id = 0; cpu_id < CPU_SETSIZE && !CPU_ISSET(cpu_id, &allowed); cpu_id++);
@@ -70,6 +99,30 @@ int main(int argc, char **argv)
 	                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	CHECK(child_started != MAP_FAILED, "shared child-start flag");
 	atomic_store(child_started, 0);
+	if (pages_mode) {
+		char *end;
+		unsigned long pages = strtoul(pages_mode, &end, 10);
+
+		CHECK(*pages_mode && !*end && pages <= 4096, "anonymous-page control");
+		if (pages) {
+			volatile unsigned char *extra = mmap(NULL, pages * 4096, PROT_READ | PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+			CHECK(extra != MAP_FAILED, "allocate anonymous-page control");
+			CHECK(!madvise((void *)extra, pages * 4096, MADV_NOHUGEPAGE), "base-page control");
+			for (unsigned long page = 0; page < pages; page++) extra[page * 4096] = 0x42;
+			CHECK(!mprotect((void *)extra, pages * 4096, PROT_READ), "read-only page control");
+			/* Keep populated read-only anonymous backing alive across all forks.
+			 * This models PTE-copy work, not executable/rewrite semantics.
+			 */
+		}
+		printf("FORK_WORKLOAD extra_anon_pages=%lu\n", pages);
+	}
+	if (getenv("GFLUX_FORK_LAYOUT")) report_layout();
+	if (probe_mode && !strcmp(probe_mode, "1")) {
+		probe_fd = open("/proc/gflux_mm_probe", O_RDWR | O_CLOEXEC);
+		CHECK(probe_fd >= 0, "open MM phase probe");
+		CHECK(write(probe_fd, "enable 1\n", 9) == 9, "enable MM phase probe");
+	}
 	for (i = 0; i < ROUNDS; i++) {
 		pid_t child;
 		int status;
@@ -112,6 +165,8 @@ int main(int argc, char **argv)
 		CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
 		      "child exit");
 	}
+	if (probe_fd >= 0)
+		CHECK(write(probe_fd, "enable 0\n", 9) == 9, "disable MM phase probe");
 	qsort(durations, ROUNDS, sizeof(durations[0]), compare);
 	printf("FORKBENCH label=%s samples=%u cpu=%u counted=%u child_block=%d"
 	       " child_before_snapshot=%u min=%" PRIu64
@@ -132,5 +187,13 @@ int main(int argc, char **argv)
 		       total[GFLUX_PATH_TLB_ALL_FLUSHES]);
 	putchar('\n');
 	puts("[native-fork-bench] passed: parent_return_samples=128");
+	if (probe_fd >= 0) {
+		char buffer[4096];
+		ssize_t bytes;
+		CHECK(lseek(probe_fd, 0, SEEK_SET) == 0, "rewind MM phase probe");
+		while ((bytes = read(probe_fd, buffer, sizeof(buffer))) > 0)
+			CHECK(fwrite(buffer, 1, bytes, stdout) == (size_t)bytes, "report MM phases");
+		CHECK(bytes == 0 && !close(probe_fd), "read/close MM phase probe");
+	}
 	return 0;
 }

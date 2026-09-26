@@ -14,6 +14,7 @@
 #include <asm/aspace.h>
 #include <asm/return.h>
 #include <asm/ptpool.h>
+#include <asm/mm_probe.h>
 
 struct gflux_return_state {
 	struct mm_struct *mm;
@@ -40,9 +41,10 @@ core_initcall(return_work_init);
 
 void gflux_return_reclaim(void)
 {
-	/* Called only from new-mm admission, with no return_mutex held. Task
-	 * destruction first runs from call_rcu, then enqueues return_free_work.
-	 * A grace period alone does not finish either stage. Work queued after
+	/* Called only from new-mm admission, with no return_mutex held. Normal
+	 * exit queues return_free_work before task_struct's RCU destruction;
+	 * final task release is still a fallback for partial construction.
+	 * A grace period alone does not finish the work. Work queued after
 	 * this barrier/flush snapshot may remain; admission retries only once.
 	 */
 	might_sleep();
@@ -82,16 +84,19 @@ static unsigned long *return_pte(struct mm_struct *mm, unsigned long address,
 	return table + ((address >> PAGE_SHIFT) & 511);
 }
 
-int gflux_return_alloc(struct task_struct *task)
+static int alloc_return(struct task_struct *task)
 {
 	struct mm_struct *mm = task->mm;
 	struct gflux_return_state *state;
 	unsigned long *pte;
 	int slot, error = -ENOMEM;
+	u64 stamp;
 
 	if (!mm)
 		return 0;
+	stamp = gflux_mm_probe_begin();
 	error = gflux_runtime_prepare(mm);
+	gflux_mm_probe_end(GFLUX_MM_FORK_RUNTIME, stamp);
 	if (error)
 		return error;
 	error = -ENOMEM;
@@ -137,6 +142,15 @@ unlock:
 	__free_page(state->page);
 free_state:
 	kfree(state);
+	return error;
+}
+
+int gflux_return_alloc(struct task_struct *task)
+{
+	u64 stamp = gflux_mm_probe_begin();
+	int error = alloc_return(task);
+
+	gflux_mm_probe_end(GFLUX_MM_FORK_RETURN, stamp);
 	return error;
 }
 

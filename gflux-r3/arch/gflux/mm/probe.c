@@ -6,16 +6,20 @@
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/spinlock.h>
+#include <linux/sort.h>
 #include <linux/uaccess.h>
 
 #include <asm/mm_probe.h>
 
 bool gflux_mm_probe_enabled __read_mostly;
+#define FORK_SAMPLES 128
+#define FORK_PHASES (GFLUX_MM_PHASE_COUNT - GFLUX_MM_FORK_WAIT)
 struct mm_phase_count { u64 calls, ticks, maximum; };
 struct mm_probe_cpu {
 	raw_spinlock_t lock;
 	struct mm_phase_count phase[GFLUX_MM_PHASE_COUNT];
 	u64 small_fences, large_fences, max_pages;
+	u64 fork_samples[FORK_PHASES][FORK_SAMPLES];
 };
 static DEFINE_PER_CPU_SHARED_ALIGNED(struct mm_probe_cpu, mm_probe) = {
 	.lock = __RAW_SPIN_LOCK_UNLOCKED(mm_probe.lock),
@@ -25,6 +29,14 @@ static const char *const phase_names[GFLUX_MM_PHASE_COUNT] = {
 	[GFLUX_MM_REWRITE_WAIT] = "rewrite_wait",
 	[GFLUX_MM_REWRITE_HELD] = "rewrite_held",
 	[GFLUX_MM_R0_FENCE] = "r0_fence_roundtrip",
+	[GFLUX_MM_FORK_WAIT] = "fork_rewrite_wait",
+	[GFLUX_MM_FORK_MMAP] = "fork_mmap",
+	[GFLUX_MM_FORK_UACCESS] = "fork_uaccess_init",
+	[GFLUX_MM_FORK_REGISTER] = "fork_root_register",
+	[GFLUX_MM_FORK_REWRITE] = "fork_rewrite_copy",
+	[GFLUX_MM_FORK_RETURN] = "fork_return_alloc",
+	[GFLUX_MM_FORK_RUNTIME] = "fork_runtime_prepare",
+	[GFLUX_MM_FORK_PTE] = "fork_pte_admit",
 };
 
 static void mm_probe_record(enum gflux_mm_phase phase, u64 start, u64 pages)
@@ -41,6 +53,8 @@ static void mm_probe_record(enum gflux_mm_phase phase, u64 start, u64 pages)
 	cpu = raw_cpu_ptr(&mm_probe);
 	raw_spin_lock_irqsave(&cpu->lock, flags);
 	count = &cpu->phase[phase];
+	if (phase >= GFLUX_MM_FORK_WAIT && count->calls < FORK_SAMPLES)
+		cpu->fork_samples[phase - GFLUX_MM_FORK_WAIT][count->calls] = elapsed;
 	count->calls++;
 	count->ticks += elapsed;
 	count->maximum = max(count->maximum, elapsed);
@@ -61,6 +75,13 @@ void gflux_mm_probe_end(enum gflux_mm_phase phase, u64 start)
 void gflux_mm_probe_fence_end(u64 stamp, unsigned long start, unsigned long end)
 {
 	mm_probe_record(GFLUX_MM_R0_FENCE, stamp, (end - start) >> PAGE_SHIFT);
+}
+
+static int compare_ticks(const void *left, const void *right)
+{
+	u64 a = *(const u64 *)left, b = *(const u64 *)right;
+
+	return (a > b) - (a < b);
 }
 
 static int mm_probe_show(struct seq_file *seq, void *unused)
@@ -87,6 +108,21 @@ static int mm_probe_show(struct seq_file *seq, void *unused)
 			seq_printf(seq, "MM_PHASE cpu=%u phase=%s calls=%llu ticks=%llu max=%llu\n",
 				cpu, phase_names[phase], snapshot[phase].calls,
 				snapshot[phase].ticks, snapshot[phase].maximum);
+		for (phase = GFLUX_MM_FORK_WAIT; phase < GFLUX_MM_PHASE_COUNT; phase++) {
+			u64 samples[FORK_SAMPLES];
+			unsigned int count = min_t(u64, snapshot[phase].calls, FORK_SAMPLES);
+
+			if (!count)
+				continue;
+			raw_spin_lock_irqsave(&state->lock, flags);
+			memcpy(samples, state->fork_samples[phase - GFLUX_MM_FORK_WAIT],
+			       count * sizeof(*samples));
+			raw_spin_unlock_irqrestore(&state->lock, flags);
+			sort(samples, count, sizeof(*samples), compare_ticks, NULL);
+			seq_printf(seq, "MM_FORK cpu=%u phase=%s first_samples=%u median=%llu p95=%llu max=%llu\n",
+				cpu, phase_names[phase], count, samples[count / 2],
+				samples[(count - 1) * 95 / 100], samples[count - 1]);
+		}
 	}
 	return 0;
 }

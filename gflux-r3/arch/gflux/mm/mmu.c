@@ -6,6 +6,8 @@
 
 #include <asm/fault_stats.h>
 #include <asm/mmu.h>
+#include <asm/mm_probe.h>
+#include <asm/exec_image.h>
 #include <asm/page.h>
 #include <asm/processor.h>
 #include <asm/smp.h>
@@ -60,6 +62,44 @@ pgd_t *pgd_alloc(struct mm_struct *mm)
 
 static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr);
 
+/* A fork may reuse an already admitted ordinary read-only App mapping.
+ * Only hardware A/D bookkeeping may differ; new PFNs, permissions, keys,
+ * UFFD, XOL, cache attributes and huge entries require full admission.
+ */
+static bool fork_pte_matches(pte_t parent, pte_t child)
+{
+	const unsigned long required = _PAGE_PRESENT | _PAGE_USER | _PAGE_APP_KEY;
+	const unsigned long allowed = required | GFLUX_PFN_MASK | _PAGE_EXEC |
+		_PAGE_NX | _PAGE_ACCESSED | _PAGE_DIRTY;
+	unsigned long value = pte_val(parent);
+
+	return (value & required) == required && !(value & ~allowed) &&
+		!!(value & _PAGE_EXEC) != !!(value & _PAGE_NX) &&
+		!((value ^ pte_val(child)) & ~(_PAGE_ACCESSED | _PAGE_DIRTY));
+}
+
+static bool fork_pte_admitted(struct mm_struct *mm, unsigned long addr,
+			      pte_t old, pte_t pte)
+{
+	struct mm_struct *source;
+	pte_t *parent;
+
+	if (!mm || pte_present(old) || addr >= TASK_SIZE)
+		return false;
+	source = READ_ONCE(mm->context.exec_fork_source);
+	if (!source || READ_ONCE(source->context.rewrite_quarantined) ||
+	    READ_ONCE(mm->context.rewrite_quarantined))
+		return false;
+	/* The generic copier holds the source PTL; the begin/end transaction
+	 * keeps its byte admission stable across the complete fork snapshot.
+	 * Never cache this leaf pointer beyond this individual publication.
+	 */
+	lockdep_assert_held(&source->context.host_rewrite_mutex);
+	mmap_assert_write_locked(source);
+	parent = gflux_walk_user_pte(source, addr);
+	return parent && fork_pte_matches(READ_ONCE(*parent), pte);
+}
+
 static bool admitted_exec_copy(pte_t old, pte_t next)
 {
 	return pte_present(old) && pte_exec(old) &&
@@ -81,6 +121,7 @@ pte_t gflux_filter_exec_pte(struct mm_struct *mm, unsigned long addr,
 	    gflux_rewrite_owned_range(addr, addr + PAGE_SIZE))
 		return pte;
 	if (gflux_runtime_exec_page(pte_page(pte)) || gflux_vdso_exec_page(pte_page(pte)) ||
+	    gflux_exec_image_admitted(pte_page(pte), addr) ||
 	    admitted_exec_copy(old, pte))
 		return pte;
 	/* fork may copy admission only for the same VA/PFN while its source
@@ -105,7 +146,7 @@ bool gflux_user_alias_addr_valid(unsigned long addr)
 	return addr < TASK_SIZE;
 }
 
-pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr,
+static pte_t prepare_pte(struct mm_struct *mm, unsigned long addr,
 			pte_t old, pte_t pte)
 {
 	unsigned long value = pte_val(pte), physical = value & GFLUX_PFN_MASK;
@@ -163,6 +204,21 @@ pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr,
 	if (value & _PAGE_PRESENT)
 		value |= _PAGE_USER;
 	return __pte(value);
+}
+
+pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr,
+			pte_t old, pte_t pte)
+{
+	u64 stamp = 0;
+
+#ifdef CONFIG_GFLUX_MM_PROBE_PTE
+	if (mm && READ_ONCE(mm->context.exec_fork_source))
+		stamp = gflux_mm_probe_begin();
+#endif
+	if (!fork_pte_admitted(mm, addr, old, pte))
+		pte = prepare_pte(mm, addr, old, pte);
+	gflux_mm_probe_end(GFLUX_MM_FORK_PTE, stamp);
+	return pte;
 }
 
 static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr)

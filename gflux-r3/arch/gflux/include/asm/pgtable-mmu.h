@@ -502,6 +502,15 @@ static inline void __set_pte(pte_t *pteptr, pte_t pteval)
 {
 	unsigned long old = READ_ONCE(pteptr->pte), next;
 
+	/* Under the caller's PTL, a non-present entry has no hardware A/D
+	 * updates to merge. Initial fault/fork publication needs one store,
+	 * not a locked RMW. Present replacements retain the existing CAS rule.
+	 */
+	if (!(old & _PAGE_PRESENT)) {
+		WRITE_ONCE(*pteptr, pteval);
+		return;
+	}
+
 	do {
 		next = pte_val(pteval);
 		if ((old & _PAGE_PRESENT) && (next & _PAGE_PRESENT) &&

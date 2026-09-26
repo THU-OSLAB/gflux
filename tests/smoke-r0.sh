@@ -99,6 +99,7 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     grep -Fq 'gflux native PT reserve test passed:' "$log_file"
     grep -Fq 'gflux FMA4 decode passed: forms=64 truncation=1 addressing=1 redzone=1 mpk_scan=1' "$log_file"
     grep -Fq 'gflux library decode passed: forms=9 truncation=1 syscall_boundary=1' "$log_file"
+    grep -Fq 'gflux rewrite sharing passed: immutable_clone=1 private_discard=1 detach=1 compact=1' "$log_file"
     grep -Fq 'gflux native huge PTE test passed: hardware_pmd=1 protection=1 teardown=1' "$log_file"
     grep -Fq 'gflux rewrite transaction test passed: owner_copy=1 competing_copy=1 competing_gup=1 forced_rx_gup=1 kernel_uaccess=1 inflight_copy=1 outstanding_refs=1 owner_scope=1' "$log_file"
     grep -Fq 'gflux copy fault drain: blocked=1 drained=1 value=1 mmap_released=1' "$log_file"

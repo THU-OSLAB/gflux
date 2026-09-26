@@ -5,6 +5,7 @@
 
 struct mm_struct;
 struct pt_regs;
+struct gflux_rewrite_state;
 int gflux_rewrite_init(void);
 bool gflux_rewrite_exception(struct pt_regs *regs);
 bool gflux_exec_bytes_safe(const u8 *code, size_t length);
@@ -13,6 +14,9 @@ int gflux_invalidate_exec(void *address, unsigned long length, bool restore);
 int gflux_rewrite_clone(struct mm_struct *oldmm, struct mm_struct *mm);
 void gflux_rewrite_destroy(struct mm_struct *mm);
 void gflux_discard_exec(struct mm_struct *mm, unsigned long start, unsigned long end);
+int gflux_rewrite_checkpoint(struct mm_struct *mm, struct gflux_rewrite_state **saved);
+void gflux_rewrite_checkpoint_finish(struct mm_struct *mm,
+		struct gflux_rewrite_state *saved, bool restore);
 int gflux_map_runtime(struct mm_struct *mm);
 bool gflux_rewrite_owned_range(unsigned long start, unsigned long end);
 unsigned long gflux_rewrite_copy_from_user(void *to, const void __user *from,

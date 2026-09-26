@@ -34,6 +34,7 @@ config GFLUX
 	select HAVE_ARCH_MMAP_RND_BITS	if MMU
 	select HAVE_ARCH_SECCOMP_FILTER
 	select HAVE_ARCH_TRACEHOOK
+	select HAVE_EXIT_THREAD
 	select HAVE_MEMBLOCK
 	select HAVE_REGS_AND_STACK_ACCESS_API
 	select HAVE_PERF_EVENTS
@@ -117,6 +118,26 @@ config GFLUX_MM_PROBE
 	  Expose opt-in cumulative per-CPU phase timings through /proc/gflux_mm_probe.
 	  Disabled at boot. Adds instrumentation overhead when enabled; leave this
 	  option off in performance comparison images. Does not change the R0 ABI.
+
+config GFLUX_MM_PROBE_PTE
+	bool "Measure individual fork PTE admissions"
+	depends on GFLUX_MM_PROBE
+	default n
+	help
+	  Time each inherited PTE separately. These nested samples substantially
+	  perturb the enclosing fork-mmap span; leave this off for coarse phase
+	  attribution and disable both probe options for final performance runs.
+
+config GFLUX_EXEC_IMAGE
+	bool "Experimental immutable execution images for sealed private mappings"
+	depends on GFLUX_MPK && MEMFD_CREATE && SHMEM
+	default n
+	help
+	  Replace newly mapped, whole-VMA sealed-file RX ranges with a private
+	  mapping of an immutable internal shmem image. Fork shares its pages and
+	  may lazily rebuild PTEs. The image is visible in /proc/maps; mutable files,
+	  fixed mappings, existing UFFD registrations and special VMAs fall back.
+	  This is an opt-in prototype, not a transparent general ELF replacement.
 
 config 64BIT
 	def_bool y

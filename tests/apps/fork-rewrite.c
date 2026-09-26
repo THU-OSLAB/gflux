@@ -62,6 +62,34 @@ static void wait_child(pid_t child)
 	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
 }
 
+static void zombie_case(void)
+{
+	/* Exceed the 64 R0 root slots while retaining every task_struct. Exited
+	 * children no longer need App return operands or an address-space lease.
+	 * Waiting without reaping makes an RCU-delayed task destructor insufficient.
+	 */
+	pid_t children[96];
+
+	for (unsigned int i = 0; i < 96; i++) {
+		siginfo_t info = { };
+		pid_t child = fork();
+
+		if (child < 0)
+			fprintf(stderr, "fork failed with %u unreaped children\n", i);
+		CHECK(child >= 0);
+		if (!child) {
+			CHECK(((long (*)(void))code)() == getpid());
+			_exit(0);
+		}
+		children[i] = child;
+		CHECK(!waitid(P_PID, child, &info, WEXITED | WNOWAIT));
+		CHECK(info.si_pid == child && info.si_code == CLD_EXITED && !info.si_status);
+	}
+	for (unsigned int i = 0; i < 96; i++) wait_child(children[i]);
+	check_child_code();
+	puts("unreaped child lifetime passed: zombies=96 parent_rewrite=1");
+}
+
 static const unsigned char answer7[] = { 0xb8, 7, 0, 0, 0, 0xc3 };
 static const unsigned char answer42[] = { 0xb8, 42, 0, 0, 0, 0xc3 };
 
@@ -405,6 +433,7 @@ int main(int argc, char **argv)
 	setup_code();
 	if (!strcmp(argv[1], "exec")) _exit(0);
 	if (!strcmp(argv[1], "race")) race_case();
+	else if (!strcmp(argv[1], "zombies")) zombie_case();
 	else if (!strcmp(argv[1], "rwx-demand")) rwx_demand_case();
 	else if (!strcmp(argv[1], "rwx-cow")) rwx_cow_case();
 	else if (!strcmp(argv[1], "rwx-gup")) rwx_gup_case();

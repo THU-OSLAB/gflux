@@ -4,6 +4,8 @@
  * Records are owned by Linux mm_context, never an implicit host address space.
  */
 #include <linux/init.h>
+#include <linux/bitmap.h>
+#include <linux/refcount.h>
 #include <linux/mm.h>
 #include <linux/overflow.h>
 #include <linux/sched.h>
@@ -13,6 +15,8 @@
 #include <linux/uaccess.h>
 
 #include <asm/exception.h>
+#include <asm/exec_image.h>
+#include <asm/mm_probe.h>
 #include <asm/rewrite.h>
 #include <asm/insn.h>
 #include <asm/insn_compat.h>
@@ -40,11 +44,73 @@ struct rewrite_site {
 	unsigned long address;
 	u8 length, kind, original[MAX_INSN_SIZE];
 };
+struct rewrite_records {
+	refcount_t refs;
+	size_t capacity;
+	struct rewrite_site sites[];
+};
 struct gflux_rewrite_state {
-	struct rewrite_site *sites;
-	size_t count, capacity;
+	struct rewrite_records *records;
+	/* Per-mm tombstones let committed unmaps discard without allocation or
+	 * modifying another mm's immutable records. Append compacts/detaches.
+	 */
+	unsigned long *live;
+	size_t count;
 	u64 epoch;
 };
+
+static void put_records(struct rewrite_records *records)
+{
+	if (records && refcount_dec_and_test(&records->refs))
+		kvfree(records);
+}
+
+/* Caller holds this mm's record mutex. Only successful publication needs
+ * writable storage; fork shares the immutable block and copies a bitmap.
+ */
+static int reserve_records(struct gflux_rewrite_state *state, size_t additional)
+{
+	struct rewrite_records *records = state->records, *next;
+	unsigned long *live;
+	size_t count = state->count ? bitmap_weight(state->live, state->count) : 0;
+	size_t required, capacity, read, write = 0;
+
+	if (check_add_overflow(count, additional, &required))
+		return -ENOMEM;
+	if (records && refcount_read(&records->refs) == 1 && required <= records->capacity) {
+		if (count == state->count)
+			return 0;
+		for (read = 0; read < state->count; read++)
+			if (test_bit(read, state->live))
+				records->sites[write++] = records->sites[read];
+		bitmap_zero(state->live, records->capacity);
+		bitmap_set(state->live, 0, count);
+		state->count = count;
+		return 0;
+	}
+	if (check_mul_overflow(max(required, (size_t)16), (size_t)2, &capacity) ||
+	    capacity > UINT_MAX)
+		return -ENOMEM;
+	next = kvmalloc(struct_size(next, sites, capacity), GFP_KERNEL);
+	live = bitmap_zalloc(capacity, GFP_KERNEL);
+	if (!next || !live) {
+		kvfree(next);
+		bitmap_free(live);
+		return -ENOMEM;
+	}
+	refcount_set(&next->refs, 1);
+	next->capacity = capacity;
+	for (read = 0; read < state->count; read++)
+		if (test_bit(read, state->live))
+			next->sites[write++] = records->sites[read];
+	bitmap_set(live, 0, count);
+	put_records(records);
+	bitmap_free(state->live);
+	state->records = next;
+	state->live = live;
+	state->count = count;
+	return 0;
+}
 
 static int reserve_array(void **array, size_t *capacity, size_t count, size_t size)
 {
@@ -416,7 +482,7 @@ static bool read_code_page(struct vm_area_struct *vma, unsigned long address,
 		return false;
 	page = follow_page(vma, address, FOLL_GET);
 	if (IS_ERR_OR_NULL(page))
-		return false;
+		return gflux_exec_image_read(vma, address, bytes, length);
 	memcpy(bytes, page_address(page) + offset_in_page(address), length);
 	put_page(page);
 	return true;
@@ -594,8 +660,8 @@ bool gflux_rewrite_exception(struct pt_regs *regs)
 	if (state) {
 		epoch = state->epoch;
 		for (i = 0; i < state->count; i++)
-			if (state->sites[i].address == regs->ip) {
-				site = state->sites[i];
+			if (test_bit(i, state->live) && state->records->sites[i].address == regs->ip) {
+				site = state->records->sites[i];
 				break;
 			}
 	}
@@ -652,19 +718,18 @@ static bool contains(unsigned long start, unsigned long end, const struct rewrit
 void gflux_discard_exec(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
 	struct gflux_rewrite_state *state;
-	size_t read, write;
+	size_t read;
 
 	mutex_lock(&mm->context.host_rewrite_state_mutex);
 	state = mm->context.rewrite_state;
 	if (state) {
 		state->epoch++;
-		for (read = 0, write = 0; read < state->count; read++) {
-			struct rewrite_site *site = &state->sites[read];
+		for (read = 0; read < state->count; read++) {
+			struct rewrite_site *site = &state->records->sites[read];
 
-			if (site->address >= end || site->address + site->length <= start)
-				state->sites[write++] = *site;
+			if (site->address < end && site->address + site->length > start)
+				__clear_bit(read, state->live);
 		}
-		state->count = write;
 	}
 	mutex_unlock(&mm->context.host_rewrite_state_mutex);
 }
@@ -694,8 +759,9 @@ int gflux_invalidate_exec(void *address, unsigned long length, bool restore)
 			error = -ENOMEM;
 		else
 			for (read = 0; read < state->count; read++)
-				if (contains(start, end, &state->sites[read]))
-					snapshot[count++] = state->sites[read];
+				if (test_bit(read, state->live) &&
+				    contains(start, end, &state->records->sites[read]))
+					snapshot[count++] = state->records->sites[read];
 	}
 	mutex_unlock(&current->mm->context.host_rewrite_state_mutex);
 	if (error)
@@ -785,13 +851,14 @@ int gflux_rewrite_exec(void *address, unsigned long length)
 		error = -ENOMEM;
 		goto unlock;
 	}
-	error = reserve_array((void **)&state->sites, &state->capacity,
-			      state->count + plan.count, sizeof(*state->sites));
+	error = reserve_records(state, plan.count);
 	if (error)
 		goto unlock;
 	for (i = 0; i < plan.count; i++) {
 		const struct rewrite_patch *patch = &plan.patches[i];
-		struct rewrite_site *site = &state->sites[state->count++];
+		struct rewrite_site *site = &state->records->sites[state->count];
+
+		__set_bit(state->count++, state->live);
 
 		site->address = (unsigned long)address + patch->offset;
 		site->length = patch->length;
@@ -823,39 +890,98 @@ out:
 	return error;
 }
 
-int gflux_rewrite_clone(struct mm_struct *oldmm, struct mm_struct *mm)
+static void free_rewrite_state(struct gflux_rewrite_state *state)
 {
-	struct gflux_rewrite_state *old = oldmm->context.rewrite_state, *state;
-	size_t bytes;
+	if (state) {
+		put_records(state->records);
+		bitmap_free(state->live);
+		kfree(state);
+	}
+}
 
-	lockdep_assert_held(&oldmm->context.host_rewrite_mutex);
-	mmap_assert_write_locked(oldmm);
-	if (!old || !old->count)
+static int copy_rewrite_state(struct gflux_rewrite_state *old,
+			      struct gflux_rewrite_state **result, bool keep_empty)
+{
+	struct gflux_rewrite_state *state;
+
+	*result = NULL;
+	if (!old || (!keep_empty && (!old->count || bitmap_empty(old->live, old->count))))
 		return 0;
 	state = kzalloc(sizeof(*state), GFP_KERNEL);
 	if (!state)
 		return -ENOMEM;
-	bytes = array_size(old->count, sizeof(*old->sites));
-	state->sites = kvmalloc(bytes, GFP_KERNEL);
-	if (!state->sites) {
+	state->epoch = old->epoch;
+	if (!old->records) {
+		*result = state;
+		return 0;
+	}
+	state->live = bitmap_zalloc(old->records->capacity, GFP_KERNEL);
+	if (!state->live) {
 		kfree(state);
 		return -ENOMEM;
 	}
-	memcpy(state->sites, old->sites, bytes);
-	state->count = state->capacity = old->count;
-	mm->context.rewrite_state = state;
+	bitmap_copy(state->live, old->live, old->count);
+	refcount_inc(&old->records->refs);
+	state->records = old->records;
+	state->count = old->count;
+	*result = state;
 	return 0;
+}
+
+int gflux_rewrite_clone(struct mm_struct *oldmm, struct mm_struct *mm)
+{
+	u64 stamp = gflux_mm_probe_begin();
+	int error;
+
+	lockdep_assert_held(&oldmm->context.host_rewrite_mutex);
+	mmap_assert_write_locked(oldmm);
+	error = copy_rewrite_state(oldmm->context.rewrite_state, &mm->context.rewrite_state, false);
+	gflux_mm_probe_end(GFLUX_MM_FORK_REWRITE, stamp);
+	return error;
+}
+
+int gflux_rewrite_checkpoint(struct mm_struct *mm, struct gflux_rewrite_state **saved)
+{
+	int error;
+
+	lockdep_assert_held(&mm->context.host_rewrite_mutex);
+	mutex_lock(&mm->context.host_rewrite_state_mutex);
+	/* Even an empty checkpoint retains the mm's epoch: replacing it with
+	 * NULL could resurrect an old residual reader after a later publication.
+	 */
+	error = copy_rewrite_state(mm->context.rewrite_state, saved, true);
+	mutex_unlock(&mm->context.host_rewrite_state_mutex);
+	return error;
+}
+
+/* Replacing an unpublished mmap discards its records through ordinary unmap
+ * hooks. The transaction mutex excludes competing MM publishers throughout.
+ */
+void gflux_rewrite_checkpoint_finish(struct mm_struct *mm,
+		struct gflux_rewrite_state *saved, bool restore)
+{
+	lockdep_assert_held(&mm->context.host_rewrite_mutex);
+	if (restore) {
+		struct gflux_rewrite_state *old;
+
+		mutex_lock(&mm->context.host_rewrite_state_mutex);
+		old = mm->context.rewrite_state;
+		if (saved)
+			saved->epoch = old ? old->epoch + 1 : 0;
+		mm->context.rewrite_state = saved;
+		mutex_unlock(&mm->context.host_rewrite_state_mutex);
+		free_rewrite_state(old);
+	} else {
+		free_rewrite_state(saved);
+	}
 }
 
 void gflux_rewrite_destroy(struct mm_struct *mm)
 {
 	struct gflux_rewrite_state *state = mm->context.rewrite_state;
 
-	if (state) {
-		kvfree(state->sites);
-		kfree(state);
-		mm->context.rewrite_state = NULL;
-	}
+	mm->context.rewrite_state = NULL;
+	free_rewrite_state(state);
 }
 
 #ifdef CONFIG_GFLUX_SELFTEST

@@ -26,6 +26,9 @@ typedef struct {
 	struct gflux_rewrite_state *rewrite_state;
 	struct task_struct *rewrite_owner;
 	struct mm_struct *exec_fork_source;
+#ifdef CONFIG_GFLUX_MM_PROBE
+	u64 fork_probe_start;
+#endif
 	bool exec_publish;
 	bool rewrite_quarantined;
 	struct srcu_struct *uaccess_srcu;

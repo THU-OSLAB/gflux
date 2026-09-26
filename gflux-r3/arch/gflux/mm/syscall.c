@@ -10,6 +10,7 @@
 #include <linux/syscalls.h>
 
 #include <asm/aspace.h>
+#include <asm/exec_image.h>
 #include <asm/mmu.h>
 #include <asm/mm_probe.h>
 #include <asm/mpk_uaccess.h>
@@ -247,6 +248,9 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 		goto out_failure_prot;
 #ifdef CONFIG_GFLUX_MPK
 	ret = gflux_rewrite_protect_begin(start, rewrite_len);
+	/* FOLL_WRITE has made affected image pages private anonymous copies. */
+	if (!ret)
+		gflux_exec_image_restore_file(start, rewrite_len);
 	kernel_pkey = !ret;
 	if (ret)
 		goto out_failure_prot;
@@ -523,6 +527,9 @@ long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
 		if (!err && ((prot & PROT_EXEC) ||
 		    (read_implies_exec && (prot & PROT_READ))))
 			err = gflux_protect_mapping(ret, len, prot);
+		if (!err && prot == (PROT_READ | PROT_EXEC) &&
+		    !(flags & (GFLUX_MAP_FIXED_FLAGS | MAP_POPULATE | MAP_LOCKED)))
+			err = gflux_exec_image_publish(ret, PAGE_ALIGN(len));
 		if (err) {
 			vm_munmap(ret, len);
 			ret = err;

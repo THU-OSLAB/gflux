@@ -173,6 +173,42 @@ static void __init check_library_decode(void)
 		ARRAY_SIZE(cases));
 }
 
+static void check_record_sharing(void)
+{
+	struct gflux_rewrite_state *parent = kzalloc(sizeof(*parent), GFP_KERNEL);
+	struct gflux_rewrite_state *child;
+	unsigned int i;
+
+	BUG_ON(!parent || reserve_records(parent, 3));
+	for (i = 0; i < 3; i++) {
+		parent->records->sites[i].address = (i + 1) * PAGE_SIZE;
+		parent->records->sites[i].length = 2;
+		__set_bit(i, parent->live);
+	}
+	parent->count = 3;
+	BUG_ON(copy_rewrite_state(parent, &child, false));
+	BUG_ON(!child || child->records != parent->records ||
+	       refcount_read(&parent->records->refs) != 2);
+	__clear_bit(1, child->live); /* A committed child unmap cannot allocate. */
+	BUG_ON(!test_bit(1, parent->live));
+	BUG_ON(reserve_records(child, 1));
+	BUG_ON(child->records == parent->records || child->count != 2 ||
+	       child->records->sites[1].address != 3 * PAGE_SIZE);
+	child->records->sites[0].address = 9 * PAGE_SIZE;
+	BUG_ON(parent->records->sites[0].address != PAGE_SIZE);
+	free_rewrite_state(child);
+	__clear_bit(0, parent->live);
+	BUG_ON(reserve_records(parent, 1));
+	BUG_ON(parent->count != 2 || parent->records->sites[0].address != 2 * PAGE_SIZE);
+	bitmap_zero(parent->live, parent->records->capacity);
+	parent->epoch = 17;
+	BUG_ON(copy_rewrite_state(parent, &child, true));
+	BUG_ON(!child || child->epoch != 17);
+	free_rewrite_state(child);
+	free_rewrite_state(parent);
+	pr_info("gflux rewrite sharing passed: immutable_clone=1 private_discard=1 detach=1 compact=1\n");
+}
+
 static int __init rewrite_state_selftest(void)
 {
 	static const u8 simple[] = { 0xb8, 1, 0, 0, 0, 0x0f, 0x05, 0xc3 };
@@ -192,6 +228,7 @@ static int __init rewrite_state_selftest(void)
 	check_mpk_plan();
 	check_fma4_decode();
 	check_library_decode();
+	check_record_sharing();
 	check_plan(simple, sizeof(simple), PAGE_SIZE, simple_result, 0);
 	check_plan(embedded, sizeof(embedded), PAGE_SIZE, embedded, 0);
 	check_plan(redzone, sizeof(redzone), PAGE_SIZE, redzone_result, 0);
