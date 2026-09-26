@@ -110,6 +110,32 @@ config GFLUX_PATH_STATS
 	  Linux CPU's existing R0 counters. A snapshot adds one counted R0
 	  syscall; applications must account for it outside measured intervals.
 
+choice
+	prompt "Application SYSCALL dispatch"
+	default GFLUX_ZPOLINE_SYSCALLS
+	help
+	  Select how native application SYSCALL instructions reach R3 Linux.
+	  MPK execution admission is independent of this dispatch choice.
+
+config GFLUX_NATIVE_SYSCALLS
+	bool "A: R0 delegates native application SYSCALL to R3"
+	help
+	  Keep application syscall and red-zone bytes unchanged, including JIT.
+	  R0 delegates native App syscalls to R3's Linux dispatcher. MPK scans
+	  still cover every newly admitted executable snapshot; decode/patch
+	  only snapshots containing sensitive bytes. Private snapshots and
+	  permission publication remain: this alone does not remove anonymous
+	  fork PTE copying. Re-admit new code after writes or backing changes.
+
+config GFLUX_ZPOLINE_SYSCALLS
+	bool "B: zpoline rewrites application SYSCALL into R3 calls"
+	help
+	  Rewrite SYSCALL and affected red-zone references to use the existing
+	  R3 call gates. R0 native-syscall delegation remains as the fallback
+	  for instructions not reached through admitted rewritten mappings.
+
+endchoice
+
 config GFLUX_COMPACT_CODE
 	bool "Experimental compact position-independent kernel code"
 	default n

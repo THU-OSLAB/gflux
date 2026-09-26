@@ -875,10 +875,11 @@ static void rewrite_state_transaction_test(struct mm_struct *mm)
 	BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_WRITE));
 	pr_info("gflux XOL write admission passed: writable_gup=1 hardware_nx=1 retained_writer_blocks_rx=1\n");
 	{
-		/* Overlong nonzero instruction: rejected by the current stub or by
-		 * a future real decoder, never certified as executable application code.
+		/* A malformed stream containing WRPKRU must fail MPK admission in
+		 * both syscall modes. Native mode need not decode harmless embedded
+		 * data: an overlong NOP alone is no longer an admission failure.
 		 */
-		u8 bad[16] = { [0 ... 14] = 0x66, [15] = 0x90 };
+		u8 bad[18] = { [0 ... 14] = 0x66, [15] = 0x0f, [16] = 0x01, [17] = 0xef };
 		long error;
 
 		BUG_ON(copy_to_user((void __user *)TEST_ANON_ADDRESS, bad, sizeof(bad)));

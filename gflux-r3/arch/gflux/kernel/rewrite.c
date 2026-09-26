@@ -413,7 +413,12 @@ static int patch_order(const void *first, const void *second)
 
 static bool scan_byte(u8 window[SENSITIVE_BYTES], u8 byte)
 {
-	memmove(window, window + 1, EXEC_EDGE_BYTES);
+	/* Fixed three-byte window. With -fno-builtin, a two-byte memmove is
+	 * otherwise a real out-of-line call for every input byte.
+	 */
+	BUILD_BUG_ON(SENSITIVE_BYTES != 3 || EXEC_EDGE_BYTES != 2);
+	window[0] = window[1];
+	window[1] = window[2];
 	window[EXEC_EDGE_BYTES] = byte;
 	return sensitive_bytes(window);
 }
@@ -427,6 +432,12 @@ bool gflux_exec_bytes_safe(const u8 *code, size_t length)
 		if (scan_byte(window, code[i]))
 			return false;
 	return true;
+}
+
+static int analyze_mpk_if_needed(const u8 *code, unsigned long address, size_t length,
+				 struct rewrite_plan *plan)
+{
+	return gflux_exec_bytes_safe(code, length) ? 0 : analyze_mpk(code, address, length, plan);
 }
 
 /* Validate the final patched stream, including both executable neighbors.
@@ -829,9 +840,19 @@ int gflux_rewrite_exec(void *address, unsigned long length)
 		error = -EFAULT;
 		goto out;
 	}
-	error = analyze(code, (unsigned long)address, length, &plan);
+	/* Native SYSCALL does not push a return address into the red zone.
+	 * Skipping that compatibility transform must never skip MPK admission.
+	 */
+	error = IS_ENABLED(CONFIG_GFLUX_NATIVE_SYSCALLS) ? 0 :
+		analyze(code, (unsigned long)address, length, &plan);
 	if (!error && IS_ENABLED(CONFIG_GFLUX_MPK)) {
-		error = analyze_mpk(code, (unsigned long)address, length, &plan);
+		/* MPK decoding only has work when the original bytes contain a
+		 * sensitive pattern. Zpoline already decoded instruction boundaries
+		 * above; do not decode the same safe stream a second time. Native
+		 * syscalls need no instruction-boundary transform at all. Both modes
+		 * still validate the final patched bytes and executable neighbors.
+		 */
+		error = analyze_mpk_if_needed(code, (unsigned long)address, length, &plan);
 		if (!error && (unsigned long)address >= EXEC_EDGE_BYTES)
 			error = executable_edge((unsigned long)address - EXEC_EDGE_BYTES,
 					before, &before_length);

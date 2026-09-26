@@ -58,9 +58,11 @@ check-r3-abi: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3
 	python3 tests/test-pte-publication.py --cc $(CC)
 	python3 tests/test-pte-protection.py --cc $(CC)
 	python3 tests/test-fork-pte.py --cc $(CC)
+	python3 tests/test-exec-scan.py --cc $(CC)
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -fsyntax-only \
 		tests/apps/native-path-bench.c tests/apps/native-fork-path-bench.c \
-		tests/apps/native-smp-bench.c tests/apps/native-mm-lock-bench.c tests/apps/exec-image.c
+		tests/apps/native-smp-bench.c tests/apps/native-mm-lock-bench.c tests/apps/exec-image.c \
+		tests/apps/syscall-dispatch.c
 	test -s $(R0_NOTIFY_PROBE_OBJECT)
 
 $(R3_TOPOLOGY_TEST): tests/abi/cache-topology.c gflux-r3/arch/gflux/include/asm/cache_topology.h

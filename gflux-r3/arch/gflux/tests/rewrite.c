@@ -9,6 +9,7 @@ static void __init check_mpk_plan(void)
 	static const u8 cmp[] = { 0x48, 0x3b, 0x3d, 0x0f, 0x01, 0xef, 0, 0xc3 };
 	static const u8 head[] = { 0xef, 0xc3 }, tail[] = { 0x0f, 0x01 };
 	static const u8 gs_head[] = { 0xd8, 0xc3 }, gs_tail[] = { 0x0f, 0xae };
+	static const u8 clean[] = { 0x90, 0x90, 0x90, 0xc3 };
 	static const struct {
 		const u8 *bytes;
 		size_t length;
@@ -24,15 +25,22 @@ static void __init check_mpk_plan(void)
 	size_t i;
 
 	for (i = 0; i < ARRAY_SIZE(cases); i++) {
-		BUG_ON(analyze_mpk(cases[i].bytes, PAGE_SIZE, cases[i].length, &plan));
+		BUG_ON(analyze_mpk_if_needed(cases[i].bytes, PAGE_SIZE, cases[i].length, &plan));
 		BUG_ON(plan.count != 1 || plan.patches[0].kind != cases[i].kind);
 		BUG_ON(scan_plan(cases[i].bytes, cases[i].length, &plan, NULL, 0, NULL, 0));
 		plan.count = 0;
 	}
+	/* Skipping MPK decoding of safe original bytes never certifies bytes
+	 * introduced by another transform: the final overlay scan must reject.
+	 */
+	BUG_ON(analyze_mpk_if_needed(clean, PAGE_SIZE, sizeof(clean), &plan) || plan.count);
+	BUG_ON(push_patch(&plan, 0, wrpkru, 3, PATCH_REDZONE));
+	BUG_ON(scan_plan(clean, sizeof(clean), &plan, NULL, 0, NULL, 0) != -ENOEXEC);
+	plan.count = 0;
 	BUG_ON(scan_plan(head, sizeof(head), &plan, tail, sizeof(tail), NULL, 0) != -ENOEXEC);
 	BUG_ON(scan_plan(tail, sizeof(tail), &plan, NULL, 0, head, 1) != -ENOEXEC);
 	BUG_ON(scan_plan(gs_head, sizeof(gs_head), &plan, gs_tail, sizeof(gs_tail), NULL, 0) != -ENOEXEC);
-	BUG_ON(analyze_mpk(wrpkru, PAGE_SIZE - 1, sizeof(wrpkru), &plan) != -ENOEXEC);
+	BUG_ON(analyze_mpk_if_needed(wrpkru, PAGE_SIZE - 1, sizeof(wrpkru), &plan) != -ENOEXEC);
 	kvfree(plan.patches);
 }
 
