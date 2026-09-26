@@ -219,6 +219,54 @@ fence-roundtrip spans overlap and include probe overhead: they are not additive
 exclusive CPU profiles. Normal timing images must leave this option off.
 See [MM results and attribution](tests/r0/mm-compat-results.md).
 
+The fork fixture additionally accepts `GFLUX_FORK_MM_PROBE=1` in a separate
+`CONFIG_GFLUX_MM_PROBE=y` image. It reports mm-copy, admission, registration,
+rewrite-copy and return-storage phases; `MM_FORK` distributions contain only
+the first 128 samples per phase/CPU. Individual admission timings require the
+additional `CONFIG_GFLUX_MM_PROBE_PTE=y`; leave it off for coarse fork phase
+attribution. Per-PTE probes are intrusive and must not be used for clean
+latency comparisons. `GFLUX_FORK_LAYOUT=1` reports smaps
+before timing. `GFLUX_FORK_ANON_PAGES=N` optionally adds up to 4096 populated,
+read-only anonymous base pages before timing to diagnose the page-copy slope;
+it changes the workload and must be reported, not silently added to a baseline.
+See [fork performance and lifetime results](tests/r0/fork-performance-results.md).
+
+Application syscall dispatch is a Kconfig choice (default **B**, unchanged):
+
+- **A — `CONFIG_GFLUX_NATIVE_SYSCALLS=y`:** preserve native application
+  `syscall` instructions, including JIT code, and delegate through R0 to R3's
+  Linux dispatcher. No syscall/red-zone rewrite. With MPK, scan every newly
+  admitted execution snapshot; decode/patch only when sensitive bytes occur.
+- **B — `CONFIG_GFLUX_ZPOLINE_SYSCALLS=y`:** rewrite syscall/red-zone sites
+  into the existing R3 call gates. Native R0 delegation remains available as
+  a fallback. MPK admission still applies independently.
+
+This affects executable mappings, including the ELF interpreter and shared
+libraries, not all process memory. Scanning a range does not imply patching
+every instruction. Both modes currently retain private snapshot preparation;
+A alone does **not** make ordinary executable mappings refaultable shared
+backing or eliminate fork PTE copying. Newly generated/modified executable
+code must be admitted again. Use `tests/test-oci-syscall-dispatch.py --mode a`
+or `--mode b` with `--env`, `--image`, `--rootfs`, and `--virtiofsd` to verify
+actual file/JIT instruction bytes, getpid results and MPK write revalidation.
+Build its `tests/apps/syscall-dispatch.c` fixture on the experiment host only.
+See [A/B results and limitations](tests/r0/syscall-dispatch-results.md).
+The B path also skips its separate MPK decoder pass when the original bytes
+contain no sensitive pattern; final patched-byte and executable-edge checks
+remain mandatory. [B rewrite analysis](tests/r0/rewrite-b-results.md) records
+real-library patch density, anonymous-page amplification and measured limits.
+
+`CONFIG_GFLUX_EXEC_IMAGE` is an **off-by-default experimental** path for fresh,
+non-fixed private RX mmaps of fully sealed memfds. It uses an internal shmem
+image (visible as a different file in `/proc/maps`), leaving mutable files and
+ordinary ELF mappings on their existing backing path. Rewrite records now use
+shared immutable storage with private discard bitmaps. Build
+`tests/apps/exec-image.c` on the test host and use `tests/test-oci-exec-image.py`
+with the usual env/image/rootfs/virtiofsd arguments; `--expected-image 0` checks
+fallback, and `--case bench --pages 512 --child-pages 1 --cpus 2` reports both
+parent return and child execution/exit/wait costs. `--case fail-nth` requires
+the explicit guest fault-injection profile. See [prototype results and limits](tests/r0/exec-image-results.md).
+
 For the two-worker measurement, compile `tests/apps/native-smp-bench.c`
 with the same flags plus `-pthread` to `rootfs/bin/native-smp-bench`, and copy
 `tests/apps/native-smp-config.json` to `build/oci-native-smp-bench/config.json`.
@@ -349,6 +397,10 @@ requires failed forks that actually queued and completed events, not just
 early allocation failures. The generic begin/end hooks are maintained in
 `patches/linux/0003-mm-fork-snapshot-hooks.patch`; their R3 implementation does
 not change the R0 ABI.
+
+The `zombies` case retains 96 exited children with waitid(WNOWAIT) before
+reaping, checking that dead tasks no longer pin R0 root slots until task RCU
+destruction. It exceeds the root-table capacity without increasing that capacity.
 
 For real-library rewrite admission, compile `tests/apps/rewrite-libraries.c`
 with `cc -O2 -Wall -Wextra -Werror`. Place the ELF libraries listed in

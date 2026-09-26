@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import subprocess
 import tempfile
 
@@ -23,6 +24,8 @@ def main():
     for name in ("env", "image", "rootfs", "virtiofsd"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--library", choices=LIBRARIES, action="append")
+    parser.add_argument("--cpus", type=int, choices=(2, 4), default=4)
+    parser.add_argument("--measure", action="store_true", help="warm/read original bytes and report patch density; original host runtime, fixed 2 GHz")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("run the complete VM harness as root")
@@ -34,11 +37,17 @@ def main():
                 for name in ("env", "image", "virtiofsd")}
     metadata.update(fixture_sha256=digest(args.rootfs / "bin/rewrite-libraries"),
                     libraries={name: digest(args.rootfs / "corpus" / name) for name in selected},
-                    host_cpus=[2, 3, 4, 5], backend_cpu=0, memory="1G")
+                    host_cpus=list(range(2, 2 + args.cpus)), backend_cpu=0, memory="1G", measure=args.measure)
     (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    shutil.copy2(args.rootfs / "bin/rewrite-libraries", output / "rewrite-libraries")
+    shutil.copy2(Path(__file__).parent / "apps/rewrite-libraries.c", output / "rewrite-libraries.c")
     print(f"Evidence directory: {output}", flush=True)
     failures = []
     for name in selected:
+        if args.measure:
+            for cpu in (0, *range(2, 2 + args.cpus)):
+                for bound in ("scaling_min_freq", "scaling_max_freq"):
+                    assert Path(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/{bound}").read_text().strip() == "2000000"
         directory = output / name
         directory.mkdir()
         config = {
@@ -50,11 +59,15 @@ def main():
                        {"destination": "/dev", "type": "tmpfs", "source": "tmpfs", "options": ["nosuid", "mode=755", "size=1m"]}],
             "linux": {"namespaces": [{"type": "mount"}, {"type": "pid"}]},
         }
+        if args.measure:
+            config["process"]["args"] = ["/native-runtime/ld-linux-x86-64.so.2", "--library-path",
+                                         "/native-runtime", *config["process"]["args"]]
+            config["process"]["env"] += ["LD_BIND_NOW=1", "GFLUX_REWRITE_MEASURE=1"]
         (directory / "config.json").write_text(json.dumps(config, indent=2) + "\n")
         command = [str(args.env), "run-bundle", "--name", f"gflux-corpus-{os.getpid()}",
                    "--image", str(args.image), "--bundle", str(directory),
                    "--console-log", str(directory / "boot.log"), "--backend-cpu", "0",
-                   "--cpus", "4", "--memory", "1G", "--accel", "kvm", "--host-cpus", "2,3,4,5",
+                   "--cpus", str(args.cpus), "--memory", "1G", "--accel", "kvm", "--host-cpus", ",".join(str(cpu) for cpu in range(2, 2 + args.cpus)),
                    "--virtiofsd", str(args.virtiofsd)]
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, start_new_session=True)
