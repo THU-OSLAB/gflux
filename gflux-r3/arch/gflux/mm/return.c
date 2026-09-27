@@ -3,7 +3,9 @@
 #include <linux/mm.h>
 #include <linux/init.h>
 #include <linux/idr.h>
+#include <linux/irqflags.h>
 #include <linux/percpu.h>
+#include <linux/preempt.h>
 #include <linux/rcupdate.h>
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
@@ -20,6 +22,7 @@ struct gflux_return_state {
 	struct mm_struct *mm;
 	struct page *page;
 	unsigned long address;
+	unsigned int slot, offset;
 #ifdef CONFIG_GFLUX_SELFTEST
 	bool probe_pending;
 #endif
@@ -42,8 +45,8 @@ core_initcall(return_work_init);
 void gflux_return_reclaim(void)
 {
 	/* Called only from new-mm admission, with no return_mutex held. Normal
-	 * exit queues return_free_work before task_struct's RCU destruction;
-	 * final task release is still a fallback for partial construction.
+	 * exit can retire inline storage synchronously; overflow and atomic
+	 * cleanup still queue work before task_struct's RCU destruction.
 	 * A grace period alone does not finish the work. Work queued after
 	 * this barrier/flush snapshot may remain; admission retries only once.
 	 */
@@ -106,9 +109,6 @@ static int alloc_return(struct task_struct *task)
 	state = kzalloc(sizeof(*state), GFP_KERNEL);
 	if (!state)
 		return -ENOMEM;
-	state->page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-	if (!state->page)
-		goto free_state;
 	mutex_lock(&mm->context.return_mutex);
 	slot = ida_alloc_range(mm->context.return_slots, 0,
 		(GFLUX_RETURN_END - GFLUX_RETURN_BASE) / PAGE_SIZE - 1, GFP_KERNEL);
@@ -116,19 +116,34 @@ static int alloc_return(struct task_struct *task)
 		error = slot;
 		goto unlock;
 	}
-	state->address = GFLUX_RETURN_BASE + (unsigned long)slot * PAGE_SIZE;
-	pte = return_pte(mm, state->address, true);
-	if (!pte) {
-		ida_free(mm->context.return_slots, slot);
-		goto unlock;
+	state->slot = slot;
+	if (slot < GFLUX_RUNTIME_RETURN_SLOTS) {
+		/* mm_count below pins the context's header-page reference even
+		 * after exit_mmap removes its VMA. Never share across different mms.
+		 */
+		state->page = mm->context.runtime_header;
+		state->offset = offsetof(struct gflux_rodata, return_operands) +
+			slot * sizeof(struct gflux_runtime_operands);
+		state->address = GFLUX_RODATA_ADDR + state->offset;
+		memset(page_address(state->page) + state->offset, 0,
+		       sizeof(struct gflux_runtime_operands));
+	} else {
+		state->page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+		if (!state->page)
+			goto free_slot;
+		state->address = GFLUX_RETURN_BASE +
+			(unsigned long)(slot - GFLUX_RUNTIME_RETURN_SLOTS) * PAGE_SIZE;
+		pte = return_pte(mm, state->address, true);
+		if (!pte) {
+			__free_page(state->page);
+			goto free_slot;
+		}
+		BUG_ON(*pte || gflux_pt_frame(page_to_phys(state->page)));
+		/* Overflow aliases retain the same private read-only mapping. */
+		gflux_pt_check_mapping(mm, state->address, pte, 1);
+		WRITE_ONCE(*pte, page_to_phys(state->page) | _PAGE_PRESENT | _PAGE_USER |
+			   _PAGE_NX | _PAGE_SHARED_KEY);
 	}
-	BUG_ON(*pte || gflux_pt_frame(page_to_phys(state->page)));
-	/* Hardware read-only even for Flux through this alias. Flux writes only
-	 * via its protected direct map; App never supplies a PFN or PTE here.
-	 */
-	gflux_pt_check_mapping(mm, state->address, pte, 1);
-	WRITE_ONCE(*pte, page_to_phys(state->page) | _PAGE_PRESENT | _PAGE_USER |
-		   _PAGE_NX | _PAGE_SHARED_KEY);
 	state->mm = mm;
 #ifdef CONFIG_GFLUX_SELFTEST
 	state->probe_pending = true;
@@ -137,10 +152,10 @@ static int alloc_return(struct task_struct *task)
 	task->thread.return_state = state;
 	mutex_unlock(&mm->context.return_mutex);
 	return 0;
+free_slot:
+	ida_free(mm->context.return_slots, slot);
 unlock:
 	mutex_unlock(&mm->context.return_mutex);
-	__free_page(state->page);
-free_state:
 	kfree(state);
 	return error;
 }
@@ -154,22 +169,37 @@ int gflux_return_alloc(struct task_struct *task)
 	return error;
 }
 
-static void return_free_work(struct work_struct *work)
+static void free_return_state(struct gflux_return_state *state)
 {
-	struct gflux_return_state *state = container_of(work, struct gflux_return_state, free_work);
 	struct mm_struct *mm = state->mm;
 	unsigned long *pte;
 
 	mutex_lock(&mm->context.return_mutex);
-	pte = return_pte(mm, state->address, false);
-	BUG_ON(!pte || (*pte & GFLUX_PFN_MASK) != page_to_phys(state->page));
-	gflux_pt_exchange(pte, 0);
-	BUG_ON(gflux_aspace_invalidate(mm, state->address, state->address + PAGE_SIZE));
-	ida_free(mm->context.return_slots, (state->address - GFLUX_RETURN_BASE) / PAGE_SIZE);
+	if (state->slot < GFLUX_RUNTIME_RETURN_SLOTS) {
+		/* The task cannot return here again: exit invalidates its CPU
+		 * record, exec switches roots, failed children were never runnable.
+		 * No PTE changes or page reuse occur, so there is no TLB revocation.
+		 */
+		BUG_ON(state->page != mm->context.runtime_header);
+		memset(page_address(state->page) + state->offset, 0,
+		       sizeof(struct gflux_runtime_operands));
+	} else {
+		pte = return_pte(mm, state->address, false);
+		BUG_ON(!pte || (*pte & GFLUX_PFN_MASK) != page_to_phys(state->page));
+		gflux_pt_exchange(pte, 0);
+		BUG_ON(gflux_aspace_invalidate(mm, state->address, state->address + PAGE_SIZE));
+	}
+	ida_free(mm->context.return_slots, state->slot);
 	mutex_unlock(&mm->context.return_mutex);
-	__free_page(state->page);
+	if (state->slot >= GFLUX_RUNTIME_RETURN_SLOTS)
+		__free_page(state->page);
 	kfree(state);
 	mmdrop(mm);
+}
+
+static void return_free_work(struct work_struct *work)
+{
+	free_return_state(container_of(work, struct gflux_return_state, free_work));
 }
 
 void gflux_return_release(struct task_struct *task)
@@ -178,6 +208,17 @@ void gflux_return_release(struct task_struct *task)
 
 	task->thread.return_state = NULL;
 	if (state) {
+		/* Normal exit has dropped mm_users and revoked its return record;
+		 * exec has switched to another root. Inline slots need no unmap or
+		 * hardware fence, so do not wake a workqueue just to free one slot.
+		 * Keep all non-current/atomic/IRQ-off and overflow cleanup deferred.
+		 */
+		if (task == current && current->mm != state->mm &&
+		    state->slot < GFLUX_RUNTIME_RETURN_SLOTS &&
+		    !in_atomic() && !irqs_disabled()) {
+			free_return_state(state);
+			return;
+		}
 		/* arch_release_task_struct may run from an RCU softirq. */
 		INIT_WORK(&state->free_work, return_free_work);
 		queue_work(return_free_wq, &state->free_work);
@@ -226,7 +267,8 @@ unsigned long gflux_return_operands(const struct gflux_return_context *record,
 	unsigned int cpu = raw_smp_processor_id();
 
 	BUG_ON(!state || state->mm != current->mm);
-	memcpy(page_address(state->page), record, 17 * sizeof(u64));
+	memcpy(page_address(state->page) + state->offset, record,
+	       offsetof(struct gflux_return_context, ip));
 	gflux_runtime_return_target(cpu, record->ip);
 	*variant = cpu * GFLUX_RETURN_VARIANTS;
 #ifdef CONFIG_GFLUX_SELFTEST

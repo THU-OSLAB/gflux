@@ -230,6 +230,10 @@ before timing. `GFLUX_FORK_ANON_PAGES=N` optionally adds up to 4096 populated,
 read-only anonymous base pages before timing to diagnose the page-copy slope;
 it changes the workload and must be reported, not silently added to a baseline.
 See [fork performance and lifetime results](tests/r0/fork-performance-results.md).
+The primary fork result now uses the unmodified Flux AE `fork 1 2000` benchmark
+and reports means; see [AE timing contract](tests/r0/flux-ae-fork-results.md).
+[Return-storage results](tests/r0/return-storage-results.md) cover direct header
+page insertion, eight private inline operand slots, overflow and safe retirement.
 
 Application syscall dispatch is a Kconfig choice (default **B**, unchanged):
 

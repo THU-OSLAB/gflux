@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -23,6 +24,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../../gflux-r3/arch/gflux/include/uapi/gflux/path_stats.h"
+#include "../../gflux-r3/arch/gflux/include/uapi/gflux/mpk.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s errno=%d\n", __func__, __LINE__, #c, errno); _exit(2); } } while (0)
 static unsigned char *code;
@@ -88,6 +90,89 @@ static void zombie_case(void)
 	for (unsigned int i = 0; i < 96; i++) wait_child(children[i]);
 	check_child_code();
 	puts("unreaped child lifetime passed: zombies=96 parent_rewrite=1");
+}
+
+enum { RETURN_THREADS = 16 };
+static atomic_int return_ready, return_release, return_seen[RETURN_THREADS];
+static _Thread_local volatile sig_atomic_t return_signals;
+struct return_worker_arg { int id, cpu; pid_t pid; };
+
+static void return_signal(int signal)
+{
+	(void)signal;
+	return_signals++;
+}
+
+static void *return_worker(void *argument)
+{
+	struct return_worker_arg *arg = argument;
+	cpu_set_t set;
+
+	CPU_ZERO(&set); CPU_SET(arg->cpu, &set);
+	CHECK(!sched_setaffinity(0, sizeof(set), &set));
+	return_signals = 0;
+	atomic_fetch_add(&return_ready, 1);
+	while (!atomic_load(&return_release)) {
+		CHECK(getpid() == arg->pid);
+		atomic_store(&return_seen[arg->id], return_signals);
+		sched_yield();
+	}
+	CHECK(return_signals == 1);
+	return NULL;
+}
+
+static void return_storage_case(void)
+{
+	pthread_t threads[RETURN_THREADS];
+	struct return_worker_arg args[RETURN_THREADS];
+	struct sigaction action = { .sa_handler = return_signal };
+	struct rlimit no_core = {0, 0};
+	cpu_set_t allowed;
+	int cpus[CPU_SETSIZE], count = 0, status;
+	pid_t parent = getpid(), child;
+
+	CHECK(!setrlimit(RLIMIT_CORE, &no_core));
+	CHECK(!sigemptyset(&action.sa_mask) && !sigaction(SIGUSR1, &action, NULL));
+	CHECK(!sched_getaffinity(0, sizeof(allowed), &allowed));
+	for (int cpu = 0; cpu < CPU_SETSIZE; cpu++)
+		if (CPU_ISSET(cpu, &allowed)) cpus[count++] = cpu;
+	CHECK(count > 0);
+	for (unsigned int round = 0; round < 3; round++) {
+		atomic_store(&return_ready, 0);
+		atomic_store(&return_release, 0);
+		for (unsigned int i = 0; i < RETURN_THREADS; i++) {
+			atomic_store(&return_seen[i], 0);
+			args[i] = (struct return_worker_arg){i, cpus[i % count], parent};
+			CHECK(!pthread_create(&threads[i], NULL, return_worker, &args[i]));
+		}
+		while (atomic_load(&return_ready) != RETURN_THREADS) sched_yield();
+		for (unsigned int i = 0; i < RETURN_THREADS; i++)
+			CHECK(!pthread_kill(threads[i], SIGUSR1));
+		for (unsigned int i = 0; i < RETURN_THREADS; i++)
+			while (!atomic_load(&return_seen[i])) sched_yield();
+		child = fork();
+		CHECK(child >= 0);
+		if (!child) {
+			for (unsigned int i = 0; i < 128; i++) CHECK(getpid() != parent);
+			CHECK(!raise(SIGUSR1) && return_signals == 1);
+			_exit(0);
+		}
+		wait_child(child);
+		atomic_store(&return_release, 1);
+		for (unsigned int i = 0; i < RETURN_THREADS; i++) CHECK(!pthread_join(threads[i], NULL));
+		/* Allow deferred destruction before recreating a full set of tasks. */
+		usleep(20000);
+	}
+	child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		/* The last word of the runtime-header page must be App read-only. */
+		*(volatile unsigned long *)(GFLUX_MPK_RETURN_ADDR - sizeof(unsigned long)) = 1;
+		_exit(3);
+	}
+	CHECK(waitpid(child, &status, 0) == child);
+	CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
+	puts("return storage passed: threads=16 rounds=3 signal_return=1 fork_private=1 readonly=1");
 }
 
 static const unsigned char answer7[] = { 0xb8, 7, 0, 0, 0, 0xc3 };
@@ -433,6 +518,7 @@ int main(int argc, char **argv)
 	setup_code();
 	if (!strcmp(argv[1], "exec")) _exit(0);
 	if (!strcmp(argv[1], "race")) race_case();
+	else if (!strcmp(argv[1], "return-storage")) return_storage_case();
 	else if (!strcmp(argv[1], "zombies")) zombie_case();
 	else if (!strcmp(argv[1], "rwx-demand")) rwx_demand_case();
 	else if (!strcmp(argv[1], "rwx-cow")) rwx_cow_case();

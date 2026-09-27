@@ -108,8 +108,9 @@ void exit_thread(struct task_struct *task)
 		gflux_return_invalidate();
 		local_irq_restore(flags);
 	}
-	/* Existing work still fences the alias before freeing it, and keeps
-	 * mm_count until completion. The exiting CPU's borrowed active_mm has
+	/* Overflow storage still fences its alias before freeing it. Inline
+	 * storage does not change the header PTE; both keep mm_count through
+	 * retirement. The exiting CPU's borrowed active_mm has
 	 * its own reference until the scheduler switches away. Final task
 	 * release remains an idempotent fallback for other cleanup paths.
 	 */
@@ -199,7 +200,6 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 #ifdef CONFIG_GFLUX_MPK
 	p->thread.mpk_uaccess_depth = 0;
 #endif
-
 
 	regs = p->thread.regs = task_sys_regs(p);
 	fork_frame = container_of(regs, struct fork_frame, regs);

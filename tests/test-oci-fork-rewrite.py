@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 CASES = ("fork", "clone", "clone3", "vfork", "clone-vfork", "clone3-vfork", "race", "fail-nth",
-         "rwx-demand", "rwx-cow", "rwx-gup", "uffd", "uffd-fail-nth", "protect-data", "protect-uffd", "zombies")
+         "rwx-demand", "rwx-cow", "rwx-gup", "uffd", "uffd-fail-nth", "protect-data", "protect-uffd", "zombies", "return-storage")
 
 
 def digest(path):

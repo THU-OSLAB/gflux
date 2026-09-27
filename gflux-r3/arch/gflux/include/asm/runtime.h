@@ -3,8 +3,10 @@
 #define _ASM_GFLUX_RUNTIME_H
 
 #include <linux/types.h>
+#include <linux/stddef.h>
 
 #include <uapi/gflux/abi.h>
+#include <uapi/gflux/return.h>
 
 struct page;
 struct mm_struct;
@@ -21,6 +23,15 @@ struct gflux_return_target {
 	u8 reserved[56];
 } __attribute__((__aligned__(64)));
 
+enum { GFLUX_RUNTIME_RETURN_SLOTS = 8 };
+
+/* The POP prefix excludes RIP and the privileged return-record metadata.
+ * Separate cachelines keep threads in the same mm from sharing write lines.
+ */
+struct gflux_runtime_operands {
+	u8 bytes[offsetof(struct gflux_return_context, ip)];
+} __attribute__((__aligned__(64)));
+
 /* Application-readable call gates, populated by R3 in the Shared domain. */
 struct gflux_rodata {
 	void *syscall_fast;
@@ -28,6 +39,7 @@ struct gflux_rodata {
 	void *syscall_rewrite;
 	void *syscall_sigreturn_nostack;
 	struct gflux_return_target return_ip[GFLUX_MAX_VCPUS];
+	struct gflux_runtime_operands return_operands[GFLUX_RUNTIME_RETURN_SLOTS];
 } __attribute__((__aligned__(4096)));
 
 void gflux_runtime_return_target(unsigned int cpu, unsigned long ip);

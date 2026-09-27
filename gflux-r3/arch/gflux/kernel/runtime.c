@@ -87,13 +87,14 @@ int gflux_runtime_prepare(struct mm_struct *mm)
 		mmap_write_unlock(mm);
 		return result;
 	}
-	/* Fault using the explicit mm, including a not-yet-running fork child.
-	 * Keep the write lock until it is resident: another thread must not see
-	 * an initialized pointer with a still-absent final JMP operand mapping.
+	/* The backing page is already allocated and owned by this mm. Insert it
+	 * through Linux's normal refcount/rmap/PTE API instead of making remote
+	 * GUP fault the same page in and then dropping its transient GUP ref.
+	 * Keep mmap write lock until resident, including for an unborn child.
+	 * VM_DONTCOPY still forces a fresh private header on every fork.
 	 */
-	result = get_user_pages_remote(mm, GFLUX_RODATA_ADDR, 1, FOLL_FORCE, &page, NULL);
-	if (result == 1) {
-		put_page(page);
+	result = vm_insert_page(vma, GFLUX_RODATA_ADDR, page);
+	if (!result) {
 		if (IS_ENABLED(CONFIG_GFLUX_SELFTEST) && current->mm && mm != current->mm &&
 		    current->mm->context.runtime_header) {
 			BUG_ON(mm->context.runtime_header == current->mm->context.runtime_header);
@@ -106,7 +107,7 @@ int gflux_runtime_prepare(struct mm_struct *mm)
 		mm->context.runtime_header = NULL;
 	}
 	mmap_write_unlock(mm);
-	return result == 1 ? 0 : result < 0 ? result : -EFAULT;
+	return result;
 }
 
 static int __init runtime_init(void)
@@ -132,6 +133,8 @@ static int __init runtime_init(void)
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, syscall_rewrite) != 0x10);
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, syscall_sigreturn_nostack) != 0x18);
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, return_ip) != 64);
+	BUILD_BUG_ON(offsetof(struct gflux_rodata, return_operands) +
+		     sizeof(header->return_operands) > PAGE_SIZE);
 	BUILD_BUG_ON(NR_CPUS > ARRAY_SIZE(header->return_ip));
 	BUILD_BUG_ON(GFLUX_REWRITE_SYSCALL_SLOTS + sizeof(syscall_entry) >
 		     GFLUX_REWRITE_SIGRETURN_NOSTACK);
