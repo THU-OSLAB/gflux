@@ -259,6 +259,9 @@ The B path also skips its separate MPK decoder pass when the original bytes
 contain no sensitive pattern; final patched-byte and executable-edge checks
 remain mandatory. [B rewrite analysis](tests/r0/rewrite-b-results.md) records
 real-library patch density, anonymous-page amplification and measured limits.
+The [execution-image design](tests/r0/execution-image-design.md) moves immutable backing
+construction before rewrite publication; it is a proposal, not expanded
+ordinary-ELF support in the current sealed-only prototype.
 
 `CONFIG_GFLUX_EXEC_IMAGE` is an **off-by-default experimental** path for fresh,
 non-fixed private RX mmaps of fully sealed memfds. It uses an internal shmem

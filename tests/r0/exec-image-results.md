@@ -1,7 +1,7 @@
 # Immutable execution-image prototype — 2026-09-25
 
-Experimental, uncommitted work on top of the fork changes following
-`249d80e24`. The user approved a sealed-file-only prototype with visible
+Experimental prototype introduced in `3c0842e06`, following the fork changes
+after `249d80e24`. The user approved a sealed-file-only prototype with visible
 backing-file identity changes. **This is not a transparent general ELF/DSO
 replacement.** `CONFIG_GFLUX_EXEC_IMAGE` defaults off and requires MPK,
 MEMFD_CREATE and SHMEM. No R0 ABI or hardware mechanism changed.
