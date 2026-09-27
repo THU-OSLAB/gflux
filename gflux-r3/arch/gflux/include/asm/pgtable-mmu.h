@@ -587,6 +587,10 @@ static inline void __set_ptes(struct mm_struct *mm, unsigned long addr,
 }
 #define set_ptes(mm, addr, ptep, pte, nr) __set_ptes(mm, addr, ptep, pte, nr)
 
+void gflux_copy_pte(struct mm_struct *mm, struct mm_struct *source,
+		    unsigned long addr, pte_t *destination, pte_t *parent, pte_t pte);
+#define arch_copy_pte gflux_copy_pte
+
 static inline bool gflux_pte_prot_reuses_admission(struct vm_area_struct *vma,
 		unsigned long addr, pte_t old, pte_t pte)
 {

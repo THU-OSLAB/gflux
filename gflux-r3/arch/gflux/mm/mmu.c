@@ -78,26 +78,61 @@ static bool fork_pte_matches(pte_t parent, pte_t child)
 		!((value ^ pte_val(child)) & ~(_PAGE_ACCESSED | _PAGE_DIRTY));
 }
 
-static bool fork_pte_admitted(struct mm_struct *mm, unsigned long addr,
-			      pte_t old, pte_t pte)
+static struct mm_struct *fork_source(struct mm_struct *mm, unsigned long addr, pte_t old)
 {
 	struct mm_struct *source;
-	pte_t *parent;
 
 	if (!mm || pte_present(old) || addr >= TASK_SIZE)
-		return false;
+		return NULL;
 	source = READ_ONCE(mm->context.exec_fork_source);
 	if (!source || READ_ONCE(source->context.rewrite_quarantined) ||
 	    READ_ONCE(mm->context.rewrite_quarantined))
-		return false;
+		return NULL;
 	/* The generic copier holds the source PTL; the begin/end transaction
 	 * keeps its byte admission stable across the complete fork snapshot.
 	 * Never cache this leaf pointer beyond this individual publication.
 	 */
 	lockdep_assert_held(&source->context.host_rewrite_mutex);
 	mmap_assert_write_locked(source);
+	return source;
+}
+
+static bool fork_pte_admitted(struct mm_struct *mm, unsigned long addr,
+			      pte_t old, pte_t pte)
+{
+	struct mm_struct *source = fork_source(mm, addr, old);
+	pte_t *parent;
+
+	if (!source)
+		return false;
 	parent = gflux_walk_user_pte(source, addr);
 	return parent && fork_pte_matches(READ_ONCE(*parent), pte);
+}
+
+/* The generic fork copier already has the source leaf under its PTL. Reuse
+ * that explicit provenance for one publication, never cache a leaf pointer.
+ * Source ownership/VA follow from copy_pte_range's locked walk, just as its
+ * COW/rmap operations do. Validate the destination slot and the same exact
+ * source/child admission bits; do not repeat a source ownership lookup.
+ */
+void gflux_copy_pte(struct mm_struct *mm, struct mm_struct *source,
+		    unsigned long addr, pte_t *destination, pte_t *parent, pte_t pte)
+{
+	u64 stamp = 0;
+
+#ifdef CONFIG_GFLUX_MM_PROBE_PTE
+	stamp = gflux_mm_probe_begin();
+#endif
+	if (source && source == fork_source(mm, addr, READ_ONCE(*destination))) {
+		if (fork_pte_matches(READ_ONCE(*parent), pte)) {
+			gflux_pt_check_mapping(mm, addr, destination, 1);
+			__set_pte(destination, pte);
+			gflux_mm_probe_end(GFLUX_MM_FORK_PTE, stamp);
+			return;
+		}
+	}
+	/* New PFNs, writable/shared/special entries retain full admission. */
+	set_pte_at(mm, addr, destination, pte);
 }
 
 static bool admitted_exec_copy(pte_t old, pte_t next)
