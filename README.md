@@ -622,6 +622,41 @@ Review classification for future changes:
 | R3 TLS input | Validate at clone/arch_prctl/ptrace entry, not at each R0 restore | App TLS range before publishing it to the scheduler |
 | Boot, CPU, timer and device registration | Cold setup is not the fork hot path | ABI shape/alignment, hardware capabilities, resource bounds and permanent-registration lifetime |
 
+## Local App page-fault return
+
+Local return is the default ordinary App data-PF path, with no separate
+Kconfig or Cargo feature. R0 samples DR7 during CPU initialization and grants
+a context flag only with all breakpoint enable bits clear. The current kernel
+has no runtime DR writer/hardware-breakpoint API; adding one requires revoking
+this permission first. External changes to guest debug registers after
+initialization are not supported by this policy. There is no per-PF MOV DR
+or additional resume syscall.
+
+R3 accepts only ordinary App data faults, excluding TF, ptrace, XOL, PKRU and
+reserved-bit faults. A CPU-local nesting sequence, context-switch counts and a
+sticky user-exit-work flag reject scheduling, nested handlers and signal/work
+processing. The original snapshot remains intact. Only in this eligible case
+does R3 normalize the scratch return RF bit and use the existing committed
+local-return protocol, including pending notifications and recovery windows.
+Other cases keep the full return path because their architectural or lifetime
+requirements differ, not as an alternative compatibility implementation.
+
+Base-page permission upgrades now follow native x86 `ptep_set_access_flags`
+and its no-op `flush_tlb_fix_spurious_fault`. This removes an unnecessary R0
+invalidation for same-PFN reuse. It does not remove `ptep_clear_flush` when COW
+changes the PFN, downgrade invalidations, remote shootdowns or table retirement.
+Consequently ordinary base-page reuse can have just one R0 PF entry; a real
+PFN-copy COW still has its separate R0 invalidation gate.
+
+The dedicated PT reserve also remembers pages returned empty after TLB/RCU
+retirement. Fresh pages are cleared; known-empty recycled pages need no second
+whole-page clear. Roots scrub borrowed template slots before entering this
+pool. Allocation/free content assertions, including leaves, remain enabled in
+SELFTEST/DEBUG_VM. The clean bit uses padding in the existing 32-byte slot.
+
+See [return-storage-results.md](tests/r0/return-storage-results.md) for the
+direct COW benchmark, counter proof, fork comparisons and validation limits.
+
 ## Native PCID regression
 
 The same MPK-enabled images exercise an eight-slot, worker-local PCID cache.

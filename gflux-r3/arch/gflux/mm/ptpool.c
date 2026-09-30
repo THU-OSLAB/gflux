@@ -25,6 +25,10 @@ struct pt_slot {
 	 */
 	u16 children;
 	u8 level;
+	/* Free pool pages contain no live entries; roots scrub borrowed slots
+	 * before becoming clean. Fresh reserve pages still require zeroing.
+	 */
+	bool clean;
 };
 static_assert(sizeof(struct pt_slot) == 32); /* Use existing metadata padding. */
 
@@ -118,6 +122,7 @@ void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 	u64 stamp = gflux_mm_probe_parent_begin();
 	unsigned long flags, index;
 	void *table;
+	bool clean;
 
 	GFLUX_BUG_ON(level < 1 || level > 4 || !mm);
 	raw_spin_lock_irqsave(&pool_lock, flags);
@@ -128,6 +133,8 @@ void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 		return NULL;
 	}
 	__set_bit(index, allocated);
+	clean = slots[index].clean;
+	slots[index].clean = false;
 	slots[index].owner = mm;
 	slots[index].generation++;
 	slots[index].level = level;
@@ -136,7 +143,14 @@ void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 	slots[index].address = 0;
 	raw_spin_unlock_irqrestore(&pool_lock, flags);
 	table = __va(pool_start + index * PAGE_SIZE);
-	clear_page(table);
+	if (!clean)
+		clear_page(table);
+	if (IS_ENABLED(CONFIG_GFLUX_SELFTEST) || IS_ENABLED(CONFIG_DEBUG_VM)) {
+		unsigned long i;
+
+		for (i = 0; i < PTRS_PER_PTE; i++)
+			BUG_ON(READ_ONCE(((unsigned long *)table)[i]));
+	}
 	gflux_mm_probe_table_alloc(level);
 	gflux_mm_probe_end(GFLUX_MM_PARENT_PT_ALLOC, stamp);
 	return table;
@@ -176,9 +190,18 @@ void gflux_pt_free(void *table)
 	/* A root may retain immutable borrowed kernel slots, never private
 	 * child-table links. Lower directories must have been unlinked first.
 	 */
-	if ((IS_ENABLED(CONFIG_GFLUX_SELFTEST) || IS_ENABLED(CONFIG_DEBUG_VM)) && slot->level > 1)
+	if (IS_ENABLED(CONFIG_GFLUX_SELFTEST) || IS_ENABLED(CONFIG_DEBUG_VM))
 		for (i = 0; i < (slot->level == 4 ? USER_PTRS_PER_PGD : PTRS_PER_PTE); i++)
 			BUG_ON(READ_ONCE(((unsigned long *)table)[i]));
+	/* Generic unmap and private-return retirement clear every owned leaf
+	 * before table retirement. RCU/TLB completion excludes later writers.
+	 * Only roots retain borrowed template entries; remove those before a
+	 * page can be recycled at a different table level.
+	 */
+	if (slot->level == 4)
+		memset((unsigned long *)table + USER_PTRS_PER_PGD, 0,
+		       (PTRS_PER_PTE - USER_PTRS_PER_PGD) * sizeof(unsigned long));
+	slot->clean = true;
 	slot->owner = NULL;
 	slot->level = 0;
 	__clear_bit(index, allocated);

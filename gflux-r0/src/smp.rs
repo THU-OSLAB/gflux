@@ -774,6 +774,11 @@ fn deliver_linux_exception(
                 context::SOFT_IRQ_ENABLED
             } else {
                 0
+            }
+            | if vector == 14 && crate::cpu::local_pf_rf_safe() {
+                context::LOCAL_PF_RF_SAFE
+            } else {
+                0
             },
         ..GuestContext::empty()
     };

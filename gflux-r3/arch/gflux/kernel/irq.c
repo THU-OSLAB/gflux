@@ -331,6 +331,7 @@ asmlinkage __noreturn void gflux_irq_handler(
 	/* Only the captured domain and audited transition PC identify source
 	 * privilege. An App-selected RSP inside a kernel stack is not authority.
 	 */
+	this_cpu_inc(gflux_async_sequence);
 #ifndef CONFIG_GFLUX_MPK
 	unsigned int interrupted_pkru = GFLUX_MPK_KERNEL_PKRU;
 #endif

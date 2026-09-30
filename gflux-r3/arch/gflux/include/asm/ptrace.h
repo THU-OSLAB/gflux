@@ -10,6 +10,7 @@
 /* Software-only state: hardware RFLAGS and signal frames use the low word. */
 #define GFLUX_REGS_IRQ_DISABLED (1ULL << 34)
 #define GFLUX_REGS_R0_ENTRY (1ULL << 35)
+#define GFLUX_REGS_EXIT_WORK (1ULL << 37)
 #define GFLUX_REGS_SYSCALL_C_ABI_BIT 36
 #define GFLUX_REGS_SYSCALL_C_ABI (1ULL << GFLUX_REGS_SYSCALL_C_ABI_BIT)
 

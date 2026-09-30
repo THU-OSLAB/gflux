@@ -5,6 +5,8 @@
 #define GFLUX_CONTEXT_VERSION 1
 #define GFLUX_CONTEXT_IRQ_ENABLED (1ULL << 0)
 #define GFLUX_CONTEXT_IN_KERNEL (1ULL << 1)
+/* R0-owned CPU debug policy: RF has no instruction-breakpoint work here. */
+#define GFLUX_CONTEXT_LOCAL_PF_RF_SAFE (1ULL << 2)
 #define GFLUX_CONTEXT_RED_ZONE 128
 #define GFLUX_NOTIFY_PKRU_OFFSET 32
 

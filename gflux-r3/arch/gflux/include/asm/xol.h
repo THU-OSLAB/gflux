@@ -26,6 +26,7 @@ void gflux_xol_finish_fault(struct pt_regs *regs,
 void gflux_xol_interrupt(struct pt_regs *regs);
 void gflux_xol_release(struct task_struct *task);
 #else
+static inline bool gflux_xol_pending(void) { return false; }
 static inline void gflux_xol_release(struct task_struct *task) { }
 #endif
 

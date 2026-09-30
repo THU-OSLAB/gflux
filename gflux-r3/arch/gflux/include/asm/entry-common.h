@@ -57,6 +57,13 @@ static inline void arch_exit_to_user_mode(void)
 }
 #define arch_exit_to_user_mode arch_exit_to_user_mode
 
+static inline void arch_exit_to_user_mode_work(struct pt_regs *regs, unsigned long ti_work)
+{
+	/* Work can consume its TIF bit and modify regs before the final check. */
+	regs->flags |= GFLUX_REGS_EXIT_WORK;
+}
+#define arch_exit_to_user_mode_work arch_exit_to_user_mode_work
+
 static inline void arch_enter_from_user_mode(struct pt_regs *regs)
 {
 	this_cpu_write(tls_pcpu.in_kernel, true);

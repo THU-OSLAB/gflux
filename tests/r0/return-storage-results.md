@@ -337,3 +337,176 @@ Evidence suffixes (prefix `gflux-exec-image.`): baseline `a7ciw0go`, `c3fmkau9`,
 `gflux-syscall-work.6a0pzidc`, `gflux-exec-image.x6_0oqrs`,
 `gflux-syscall-dispatch.9smmr5oy`, `gflux-syscall-dispatch.7371bub3`.
 Console logs/config live in outer `evidence/mm-20260930/trusted-console/`.
+
+## Local PF return and clean PT recycling
+
+The optional switches described in the experiment below have since been
+removed. Local App data-PF return is now the default implementation; see the
+default-build validation at the end of this section. Historical feature names
+are retained here only to identify the measured frozen images.
+
+Starting point: `b343da238`. The attempted extra R0 exception-resume opcode
+was withdrawn before building; no such interface remains. The retained
+candidate uses the existing committed R3 local return, not a bare JMP.
+
+### RF and return eligibility
+
+RF suppresses instruction breakpoints; ordinary fault entry can save RF=1
+without a debugger. POPF cannot restore RF. See the [Intel system manual](https://cdrdv2-public.intel.com/835755/253669-sdm-vol-3b.pdf).
+The implementation does **not** drop RF unconditionally. With the opt-in
+`local-pf-return` R0 feature, CPU initialization samples DR7 once and grants
+`LOCAL_PF_RF_SAFE` only if all breakpoint enable bits are clear. Current R0/R3
+has no runtime debug-register writer. External guest-debug-register manipulation
+is excluded from this experiment and requires disabling the fast-return option.
+
+`CONFIG_GFLUX_PF_FAST_RETURN` additionally requires App data PF, no TF/ptrace/
+pending XOL, no context switch, no nested R3 IRQ/exception and no user-exit
+work. User-exit work leaves a sticky flag even after its original TIF bits have
+been consumed. Nesting evidence is CPU-local, not a larger task_struct.
+The selftest build compares every accepted pt_regs with the original snapshot.
+Only the scratch RF bit is normalized; the original context is unchanged.
+Signals, scheduling and debugging retain the existing complete path. An R0
+without permission support leaves the bit clear, which also forces fallback.
+
+### Direct COW benchmark and gate counts
+
+`tests/apps/cow-path.c` serializes timestamps around one faulting store. Fork,
+pipe synchronization, pagemap reads and waitpid are outside that interval.
+The child retains its mapping for `copy`, or unmaps it before acknowledging
+readiness for `reuse`. Every sample checks actual PFNs: different for copy,
+identical for reuse. Child content isolation is checked as well. Warm stores
+are recorded separately. This is not a pthread/signal timing surrogate.
+
+The first local-return-only prototype showed no useful direct-COW speedup.
+Inspection then found gFlux was using generic `ptep_set_access_flags` and its
+TLB flush, while native x86 does not flush this same-PFN permission upgrade.
+The candidate follows `arch/x86/mm/pgtable.c` and the x86 spurious-fault helper;
+PFN replacement and permission downgrades keep their existing flush protocol.
+
+Counter-only runs of 128 stores show 129 PFs (one extra first touch of observer
+storage). After subtracting the snapshot observer gate:
+
+| Candidate case | Context resume | MM invalidation | Other counted syscalls |
+| --- | ---: | ---: | ---: |
+| Same-PFN reuse | 0 | 0 | 0 |
+| New-PFN copy | 0 | 128 | 0 |
+
+The sampled candidate windows had no notifications or return polls. Thus reuse
+really has only the PF entry; **new-PFN copy still enters R0 for invalidation**.
+With the R0 permission feature disabled, the same R3 returns through R0 again
+(129 resumes); reuse still needs no MM invalidation. This tests the fallback,
+not just the fast branch. TF tests perform 8 copy and 8 reuse faults with TF
+armed on the store; all 16 produce exactly one post-store SIGTRAP and resume.
+
+Final clean, uninstrumented 6-run COW A/B; 256 samples per case/run. Medians
+of per-run medians, 2 GHz, worker CPU3, sidecar CPU2, backend CPU0:
+
+| Direct store interval | b343da238 | Final candidate |
+| --- | ---: | ---: |
+| New-PFN copy | 3.779 us | 3.639 us |
+| Same-PFN reuse | 2.929 us | 1.442 us |
+
+### Short-fixture regression investigation
+
+Six-run four-way controls repeated the previous parent-return regression.
+Normal-layout parent medians were 35.581 us (pre-trust checkpoint), 34.902 us
+(R0-only), 38.074 us (full trust checkpoint), and 37.884 us (local PF candidate).
+A guest-only ADDR_NO_RANDOMIZE exec wrapper reduced variation but did not
+eliminate the R3-side difference: 35.530, 33.268, 35.856 and 35.766 us respectively.
+The original benchmark ELF was unchanged; no host ASLR setting was modified.
+
+Two fixed-layout ablations retained the exact b343 R0 binary and restored the
+remote source after building (with SHA verification):
+
+- Restoring runtime's `handle_mm_fault` population had essentially no effect:
+  parent 35.482 -> 35.464 us.
+- Restoring old PT-pool checks improved parent 35.849 -> 33.854 us, but worsened
+  complete lifetime 110.368 -> 112.996 us. This localizes the tradeoff to PT
+  construction/retirement changes, not runtime population. Cache warming and
+  code layout remain possible mechanisms, not a proven instruction-level cause.
+
+The solution does not reintroduce checks: the dedicated reserve tracks clean
+free pages. Generic unmap/private-return teardown clears owned entries before
+TLB/RCU retirement; roots additionally scrub their borrowed kernel slots.
+Fresh reserve pages still clear on allocation. Recycled clean pages do not.
+Debug builds verify every allocated and freed leaf/directory page; live-link,
+allocation, reference and retirement constraints remain. Slot size stays 32 bytes.
+
+Incremental clean-pool AE A/B: 32.814 -> 30.307 us (7.6%). In its fixed-layout
+short-fixture A/B, parent improves 35.496 -> 32.654 us and complete lifetime
+107.474 -> 106.459 us. This removes the earlier regression direction without
+restoring diagnostic checks or deliberately deferring child setup.
+
+### Final fork and validation
+
+Fresh six-run alternating original Flux AE `fork 1 2000` comparison:
+
+| Platform | Mean parent return |
+| --- | ---: |
+| Native Linux | 30.493 us |
+| gFlux final candidate | 30.179 us |
+
+Treat this as approximate parity for this workload, not proof of zero
+virtualization cost: native uses host Linux/libc; gFlux uses its Linux 6.6
+architecture and patched Flux glibc, and the configurations/backing differ.
+All timing is fixed 2 GHz/Turbo-off on 5418Y, with builds finished first.
+
+Final normal-layout short-fixture comparison against b343, 6 alternating runs
+of 64 forks: parent 36.781 -> 33.874 us, child first return 78.777 -> 74.072 us,
+and fork/exit/wait 114.531 -> 109.652 us. These are overlapping medians from a
+different fixture, not components of the AE mean.
+
+Validation passes 17 fork and 17 syscall-work cases; crypto, crypto-soft,
+mixed, boundaries, libc-page, bash, fail-nth and UFFD-minor; clean-pool content
+and root-to-leaf recycling assertions; and the TF faulting-store test. Remote
+make check links local-pf-return with/without trusted-checks. The local-return
+candidate also passed checked-R0 fork/UFFD/return-storage tests and the explicit
+no-permission fallback. Both fast-return options were opt-in at this measurement
+stage; the default implementation below removes those switches.
+
+**Known pre-existing failure:** the additional `pt-recycle.c` MADV_COLLAPSE /
+fork / split stress panics in `table_slot()` on both the old b343 correctness
+image and the final candidate. The old image does not contain clean recycling.
+Do not report THP collapse as validated or this failure as fixed.
+The reproducer and both logs are retained for a separate compatibility fix.
+
+Evidence under outer `evidence/mm-20260930/fork-platforms/`:
+`gflux-cow-path.wlvu6b82` (final COW), `gflux-cow-path.zwsyhkrb` (gate counts),
+`gflux-cow-path.be4b414q` (permission fallback),
+`gflux-immutable-fork.dwup8o83` (local PF AE),
+`gflux-immutable-fork.lvzo3iha` (clean-pool AE),
+`fork-platforms.8bgtfl4g` (fresh native comparison),
+`gflux-fork-rewrite.pa_f11yn`, `gflux-syscall-work.9ehaxh19`,
+`gflux-exec-image.dzp4_vys`, and `make-check-clean-pt-final.log`.
+Additional outer folders `cow-debug/`, `pt-recycle/` and `pf-ablation/` retain
+the debug test, known THP failure and ablation source inputs. Per-run metadata
+records exact images, runtimes, fixtures and the layout-control option.
+
+### Default implementation, without build switches
+
+Removed the R3 PF-fast-return Kconfig entry, the R0 local-pf-return Cargo
+feature, and their conditional compilation. CPU debug policy and all R3
+eligibility checks are ordinary runtime correctness conditions, not alternate
+compatibility implementations. The sticky exit-work marker and CPU-local
+nesting sequence now exist in every build. MPK-off has a false XOL-pending
+query instead of depending on the old feature guard for compilation.
+
+Both validation and timing images build without extra R0 feature arguments;
+olddefconfig removes the retired R3 option. Default-build verification passes
+all 17 fork and 17 syscall-work cases, the TF faulting-store test and remote
+make check. In the counted default reuse run, 128 target stores plus one
+observer first-touch PF have zero context resumes, zero MM fences and zero
+non-observer syscall gates. The copy run retains 128 MM fences and one legal
+slow resume coinciding with a notification; it is not claimed to be gate-free.
+
+Evidence: `gflux-fork-rewrite.xlv1ii11`, `gflux-syscall-work.6724ke37`,
+`gflux-cow-path.5vlywqwz`, `make-check-default-pf.log`, and
+`cow-debug/default.*.log`. These are functional/counter checks; earlier
+uninstrumented performance numbers are not replaced by diagnostic timings.
+
+MPK-off SMP also builds and passes the raw-init fault/signal/JIT/fork smoke
+suite, including TF-after-PF, DF/CF, TLS/SIMD and local-return checks. The first
+smoke invocation requested static-libc markers for that raw-init image, so its
+wrapper reported failure despite successful guest tests; the correctly selected
+raw regression suite passes in `smoke-default-pf-off-raw.log`. The earlier
+invocation remains in `smoke-default-pf-off.log` for transparency.

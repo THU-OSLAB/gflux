@@ -23,7 +23,21 @@ static int __init ptpool_exhaustion_test(void)
 		gflux_pt_free(table);
 	}
 	BUG_ON(bitmap_weight(allocated, pool_pages) != baseline);
+	/* Every free reserve page has now been allocated and returned empty.
+	 * Exercise clean reuse, including a root returned as a leaf page.
+	 */
+	table = gflux_pt_alloc(&init_mm, 4);
+	BUG_ON(!table);
+	((unsigned long *)table)[USER_PTRS_PER_PGD] = __pa(init_mm.pgd) | _PAGE_TABLE;
+	gflux_pt_free(table);
+	table = gflux_pt_alloc(&init_mm, 1);
+	BUG_ON(!table);
+	for (unsigned long i = 0; i < PTRS_PER_PTE; i++)
+		BUG_ON(((unsigned long *)table)[i]);
+	gflux_pt_free(table);
+	BUG_ON(bitmap_weight(allocated, pool_pages) != baseline);
 	local_irq_restore(flags);
+	pr_info("gflux clean PT recycle passed: zero_leaf=1 root_template_scrub=1\n");
 	pr_info("gflux native PT reserve test passed: exhausted=%lu fallible_alloc=1 unlinked_reclaimed=1\n", count);
 	return 0;
 }

@@ -369,6 +369,8 @@ static void context_to_regs(const struct gflux_context *context,
 extern const char __gflux_mpk_bad_pkru[];
 #endif
 
+DEFINE_PER_CPU(unsigned long, gflux_async_sequence);
+
 asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 						    struct xregs_state *xstate)
 {
@@ -383,6 +385,12 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	unsigned long fsbase = context->fsbase;
 	unsigned int pkru = context->pkru;
 	irqentry_state_t irq_state;
+	unsigned long sequence;
+	unsigned long voluntary = current->nvcsw, involuntary = current->nivcsw;
+	bool fast_candidate;
+
+	this_cpu_inc(gflux_async_sequence);
+	sequence = this_cpu_read(gflux_async_sequence);
 
 	/* No SIMD instructions are emitted by this architecture's C compiler. */
 	if (exception.vector == GFLUX_TRAP_PF)
@@ -416,6 +424,10 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	}
 #endif
 	regs.umode = from_user;
+	fast_candidate = from_user && exception.vector == GFLUX_TRAP_PF &&
+		(context->software_flags & GFLUX_CONTEXT_LOCAL_PF_RF_SAFE) &&
+		!(exception.error & (GFLUX_PF_INSTRUCTION | GFLUX_PF_PKEY | GFLUX_PF_RESERVED)) &&
+		!(regs.flags & X86_EFLAGS_TF) && !current->ptrace && !gflux_xol_pending();
 	restore_in_kernel = !from_user && !(context->software_flags & GFLUX_CONTEXT_IN_KERNEL);
 	if (restore_in_kernel)
 		this_cpu_write(tls_pcpu.in_kernel, true);
@@ -444,6 +456,24 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 		BUG_ON(restore_xstate(xstate));
 	}
 	gflux_mm_probe_end(GFLUX_MM_PARENT_WP_EXIT, stamp);
+	if (fast_candidate && !(regs.flags & GFLUX_REGS_EXIT_WORK) &&
+	    sequence == this_cpu_read(gflux_async_sequence) && voluntary == current->nvcsw &&
+	    involuntary == current->nivcsw) {
+#ifdef CONFIG_GFLUX_SELFTEST
+		struct pt_regs original;
+
+		context_to_regs(context, &original);
+		original.umode = true;
+		BUG_ON(memcmp(&original, &regs, sizeof(regs)) || fsbase != context->fsbase);
+		pr_info_once("gflux PF local return passed: unchanged_regs=1 rf_policy=1 task_owned=1\n");
+#endif
+		/* RF only suppresses instruction breakpoints. R0 certified none can
+		 * become active under this CPU policy; TF/XOL/ptrace and changed
+		 * contexts were excluded. Do not alter the original entry snapshot.
+		 * The existing committed local return still owns notification races.
+		 */
+		regs.flags &= ~X86_EFLAGS_RF;
+	}
 	if (trace_cow)
 		gflux_mm_probe_return_arm(&regs);
 	gflux_return_regs(&regs, fsbase, pkru, from_user || irq_enabled);

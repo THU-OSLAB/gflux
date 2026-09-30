@@ -642,6 +642,24 @@ static inline int pte_same(pte_t pte_a, pte_t pte_b)
 	return pte_val(pte_a) == pte_val(pte_b);
 }
 
+/* Match native x86 ptep_set_access_flags: hardware owns A/D, and a write
+ * fault may upgrade the same PFN to writable. x86 #PF invalidates the
+ * faulting translation; other CPUs may take a harmless spurious #PF.
+ * This does NOT replace ptep_clear_flush for a different PFN, or the
+ * invalidation protocol for permission downgrades / page reclamation.
+ */
+#define __HAVE_ARCH_PTEP_SET_ACCESS_FLAGS
+static inline int ptep_set_access_flags(struct vm_area_struct *vma,
+		unsigned long address, pte_t *ptep, pte_t entry, int dirty)
+{
+	int changed = !pte_same(READ_ONCE(*ptep), entry);
+
+	if (changed && dirty)
+		set_ptes(vma->vm_mm, address, ptep, entry, 1);
+	return changed;
+}
+#define flush_tlb_fix_spurious_fault(vma, address, ptep) do { } while (0)
+
 /*
  * hugetlb: a huge page is a PMD-level (2MB) leaf marked _PAGE_PSE. gflux is a
  * 4-level table (PGD->PUD->PMD->PTE) with P4D folded; only PMD huge pages are

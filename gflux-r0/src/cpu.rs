@@ -23,12 +23,27 @@ const XSTATE_PKRU: u32 = 1 << 9;
 const XSAVE_LEGACY_BYTES: usize = 512;
 const XSAVE_HEADER_BYTES: usize = 64;
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
+crate::percpu::def_percpu! { static LOCAL_PF_RF_SAFE: bool = false; }
+
+/// Current R0 has no runtime DR-register writer or hardware-breakpoint API.
+/// Capture that invariant once, not with a potentially intercepted MOV DR
+/// on every PF. A future debug-register owner must revoke this permission
+/// before enabling a breakpoint. External changes to guest debug registers
+/// after initialization are not supported. TF/XOL/ptrace remain slow cases.
+pub fn local_pf_rf_safe() -> bool {
+    LOCAL_PF_RF_SAFE.access().with(|safe| *safe)
+}
 
 #[repr(C, align(64))]
 struct EmptyXstate([u8; XSAVE_LEGACY_BYTES + XSAVE_HEADER_BYTES]);
 static EMPTY_XSTATE: EmptyXstate = EmptyXstate([0; XSAVE_LEGACY_BYTES + XSAVE_HEADER_BYTES]);
 
 pub fn enable() {
+    let dr7: u64;
+    unsafe { asm!("mov {}, dr7", out(reg) dr7, options(nomem, nostack, preserves_flags)) };
+    LOCAL_PF_RF_SAFE
+        .access()
+        .with_mut(|safe| *safe = dr7 & 0xff == 0);
     let basic = core::arch::x86_64::__cpuid(CPUID_FEATURES);
     let extended = core::arch::x86_64::__cpuid_count(CPUID_EXTENDED_FEATURES, 0);
     assert!(

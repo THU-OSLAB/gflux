@@ -21,6 +21,7 @@ parser.add_argument("--pages", type=int, default=512)
 parser.add_argument("--child-pages", type=int, default=1)
 parser.add_argument("--repetitions", type=int, default=1)
 parser.add_argument("--cpus", type=int, choices=(2, 4), default=4)
+parser.add_argument("--benchmark-no-aslr", action="store_true", help="Diagnostic-only fixed guest layout for the bench case")
 args = parser.parse_args()
 assert os.geteuid() == 0 and 1 <= args.repetitions <= 10
 assert 1 <= args.pages <= 1024 and 0 <= args.child_pages <= args.pages
@@ -33,9 +34,11 @@ def digest(path):
 output = Path(tempfile.mkdtemp(prefix="gflux-exec-image."))
 cases = args.case or (["basic", "fixed", "mutable", "closed-source", "unsafe", "uffd-minor", "noexec-source"] if args.expected_image
                       else ["basic", "fixed", "mutable", "closed-source", "unsafe", "noexec-source"])
+assert not args.benchmark_no_aslr or cases == ["bench"]
 metadata = {name: {"path": str(getattr(args, name)), "sha256": digest(getattr(args, name))}
             for name in ("env", "image", "virtiofsd")}
 metadata.update(fixture_sha256=digest(args.rootfs / "bin/exec-image"),
+                benchmark_no_aslr=args.benchmark_no_aslr,
                 immutable_root=args.immutable_root,
                 immutable_cache=args.immutable_cache or args.immutable_root,
                 runtime=args.runtime,
@@ -43,6 +46,8 @@ metadata.update(fixture_sha256=digest(args.rootfs / "bin/exec-image"),
                 libc_sha256=digest(args.rootfs / args.runtime.lstrip("/") / "libc.so.6"),
                 expected_image=args.expected_image, cases=cases, repetitions=args.repetitions,
                 pages=args.pages, child_pages=args.child_pages, cpus=args.cpus)
+if args.benchmark_no_aslr:
+    metadata["layout_launcher_sha256"] = digest(args.rootfs / "bin/exec-no-aslr")
 if any(case in ("crypto", "crypto-soft") for case in cases):
     metadata.update(crypto_fixture_sha256=digest(args.rootfs / "bin/crypto-compat"),
                     libcrypto_sha256=digest(args.rootfs / "corpus/libcrypto.so.3"))
@@ -77,6 +82,8 @@ for repetition in range(args.repetitions):
         }
         if args.immutable_root:
             config["annotations"] = {"org.gflux.exec-image": "immutable-root"}
+        if args.benchmark_no_aslr:
+            config["process"]["args"].insert(0, "/bin/exec-no-aslr")
         if args.immutable_cache:
             config.setdefault("annotations", {})["org.gflux.hostfs.root-cache"] = "immutable"
         if case == "bash":

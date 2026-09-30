@@ -7,7 +7,8 @@ pub const CONTEXT_VERSION: u64 = 1;
 pub const GENERAL_REGISTERS: usize = 15;
 pub const SOFT_IRQ_ENABLED: u64 = 1;
 pub const IN_KERNEL: u64 = 1 << 1;
-pub const SOFT_FLAGS_MASK: u64 = SOFT_IRQ_ENABLED | IN_KERNEL;
+pub const LOCAL_PF_RF_SAFE: u64 = 1 << 2;
+pub const SOFT_FLAGS_MASK: u64 = SOFT_IRQ_ENABLED | IN_KERNEL | LOCAL_PF_RF_SAFE;
 pub const USER_LIMIT: u64 = 1 << 47;
 pub const fn canonical(address: u64) -> bool {
     address < USER_LIMIT || address >= !(USER_LIMIT - 1)
@@ -184,6 +185,19 @@ mod tests {
     use crate::mpk::GFLUX_APP_PKRU;
 
     #[test]
+    fn local_pf_permission_does_not_change_saved_hardware_flags() {
+        let context = GuestContext {
+            rflags: RFLAGS_FIXED | (1 << 16),
+            software_flags: LOCAL_PF_RF_SAFE,
+            pkru: u64::from(GFLUX_APP_PKRU),
+            ..GuestContext::empty()
+        };
+        assert!(context.valid_resume(true));
+        assert_ne!(context.hardware_flags() & (1 << 16), 0);
+        assert_eq!(context.hardware_flags(), context.rflags | RFLAGS_IF);
+    }
+
+    #[test]
     fn resume_cannot_request_privileged_flags_or_addresses() {
         let good = GuestContext {
             rip: 0x4000_1000,
@@ -247,7 +261,7 @@ mod tests {
         assert!(!GuestContext { size: 0, ..good }.valid_resume(true));
         assert!(
             !GuestContext {
-                software_flags: 4,
+                software_flags: 8,
                 ..good
             }
             .valid_resume(true)
