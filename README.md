@@ -580,6 +580,48 @@ RX pages while later bytes require XOL, including a second file page refaulted
 after truncation. It verifies completion without loosening NX, rejection of a
 non-executable continuation, and rejection of WRPKRU assembled across pages.
 
+## Flux Domain trust contract
+
+R0 and the MPK-protected R3 Flux Linux kernel are one trusted computing base;
+App is untrusted. CPL3 alone does not identify App authority. R0 authenticates
+the saved execution domain before dispatching privileged syscalls. R3 must use
+uaccess for App pointers and pass only live, kernel-owned buffers to R0.
+
+Trusted R3 constructs native page tables and keeps kernel mappings present in
+all roots. Production R0 does not rescan a new PGD template or software-walk
+every kernel-buffer copy. These construction checks remain available with
+`GFLUX_R0_FEATURES=trusted-checks` (also in Rust debug builds). R3's internal
+PT ownership/address assertions and empty-directory scans run with
+`CONFIG_GFLUX_SELFTEST` or `CONFIG_DEBUG_VM`; App mapping policy is not gated.
+
+Kernel-buffer APIs carry an explicit unsafe lifetime contract: the caller or
+registration owner must keep the complete buffer mapped and appropriately
+readable/writable through the synchronous operation. Registered exception,
+notification and return records use permanent per-CPU storage or the stopped
+task's pinned stack. A diagnostic page-table walk is not a lifetime pin.
+
+The following are **not** redundant trusted-construction checks: App PKRU and
+gate authentication; user-pointer and executable-byte admission; async return
+task/root matching and prevention of privilege upgrades; hardware-valid return
+addresses/flags; allocation errors; capability generation and live references;
+TLB acknowledgements and RCU retirement; bounds on device and CPU resources.
+They remain enforced. MPK-off retains its existing explicit lack of domain
+filtering; this trust contract does not turn that mode into App isolation.
+
+Review classification for future changes:
+
+| Path | Trusted internal work | Production checks retained |
+| --- | --- | --- |
+| R0 MM root creation | PGD content/template scan is diagnostic-only | Root arena/alignment, duplicate roots, capability ownership/generation and active references |
+| R0 exception delivery | Registered-layout reuse, direct kernel copies; repeated handler/stack mapping walks are diagnostic-only | Dynamic stack bounds, including App RSP and nested-stack exhaustion |
+| R0 explicit context resume | R3 record consistency is diagnostic-only | Hardware-valid return handling and PKRU restoration policy |
+| R0 asynchronous return assist | One record snapshot, no duplicate validity pass | Current task/root and entered-domain matching; no App privilege upgrade |
+| R0 console/counter buffers | Direct access after Flux-domain authentication | Fixed transfer-size limits and synchronous buffer ownership |
+| R3 PT pool | Slot identity assertions and empty-directory content scan are diagnostic-only | Allocation failure, live-link/free constraints and TLB/RCU ordering |
+| R3 mapping/rewrite/uaccess | No change to App admission | Protected-range/PFN policy, executable-byte safety, private-write/COW and reader lifetime |
+| R3 TLS input | Validate at clone/arch_prctl/ptrace entry, not at each R0 restore | App TLS range before publishing it to the scheduler |
+| Boot, CPU, timer and device registration | Cold setup is not the fork hot path | ABI shape/alignment, hardware capabilities, resource bounds and permanent-registration lifetime |
+
 ## Native PCID regression
 
 The same MPK-enabled images exercise an eight-slot, worker-local PCID cache.

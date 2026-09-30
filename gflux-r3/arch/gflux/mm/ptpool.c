@@ -7,6 +7,7 @@
 #include <linux/spinlock.h>
 
 #include <asm/aspace.h>
+#include <asm/check.h>
 #include <asm/ptpool.h>
 #include <asm/return.h>
 #include <asm/mm_probe.h>
@@ -70,7 +71,7 @@ static struct pt_slot *table_slot(void *table)
 {
 	unsigned long physical = __pa(table);
 
-	BUG_ON(!gflux_pt_frame(physical));
+	GFLUX_BUG_ON(!gflux_pt_frame(physical));
 	return &slots[(physical - pool_start) >> PAGE_SHIFT];
 }
 
@@ -118,7 +119,7 @@ void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 	unsigned long flags, index;
 	void *table;
 
-	BUG_ON(level < 1 || level > 4 || !mm);
+	GFLUX_BUG_ON(level < 1 || level > 4 || !mm);
 	raw_spin_lock_irqsave(&pool_lock, flags);
 	index = find_first_zero_bit(allocated, pool_pages);
 	if (index == pool_pages) {
@@ -136,6 +137,7 @@ void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 	raw_spin_unlock_irqrestore(&pool_lock, flags);
 	table = __va(pool_start + index * PAGE_SIZE);
 	clear_page(table);
+	gflux_mm_probe_table_alloc(level);
 	gflux_mm_probe_end(GFLUX_MM_PARENT_PT_ALLOC, stamp);
 	return table;
 }
@@ -168,13 +170,13 @@ void gflux_pt_free(void *table)
 	unsigned long flags, i, index = (__pa(table) - pool_start) >> PAGE_SHIFT;
 	struct pt_slot *slot = table_slot(table);
 
-	BUG_ON(!PAGE_ALIGNED(table));
+	GFLUX_BUG_ON(!PAGE_ALIGNED(table));
 	raw_spin_lock_irqsave(&pool_lock, flags);
 	BUG_ON(index < bootstrap_pages || !test_bit(index, allocated) || slot->links || slot->children);
 	/* A root may retain immutable borrowed kernel slots, never private
 	 * child-table links. Lower directories must have been unlinked first.
 	 */
-	if (slot->level > 1)
+	if ((IS_ENABLED(CONFIG_GFLUX_SELFTEST) || IS_ENABLED(CONFIG_DEBUG_VM)) && slot->level > 1)
 		for (i = 0; i < (slot->level == 4 ? USER_PTRS_PER_PGD : PTRS_PER_PTE); i++)
 			BUG_ON(READ_ONCE(((unsigned long *)table)[i]));
 	slot->owner = NULL;
@@ -190,7 +192,7 @@ static void relocate_table(unsigned long physical, unsigned int level,
 	unsigned long i, *table = __va(physical);
 	u64 stamp;
 
-	BUG_ON(slot->owner != owner || slot->level != level);
+	GFLUX_BUG_ON(slot->owner != owner || slot->level != level);
 	slot->address = address;
 	if (level == 1 || !slot->children)
 		return;
@@ -235,17 +237,18 @@ unsigned long gflux_pt_link(void *pointer, unsigned long entry, unsigned int lev
 	}
 
 	raw_spin_lock_irqsave(&pool_lock, flags);
-	BUG_ON(parent->level != level || !parent->owner);
+	GFLUX_BUG_ON(parent->level != level || !parent->owner);
 	old = READ_ONCE(*slot);
 	if (old == entry)
 		goto out;
 	if ((entry & _PAGE_PRESENT) && !leaf) {
-		BUG_ON((entry & ~GFLUX_PFN_MASK) != _PAGE_TABLE);
+		GFLUX_BUG_ON((entry & ~GFLUX_PFN_MASK) != _PAGE_TABLE);
 		child = table_slot(__va(entry & GFLUX_PFN_MASK));
-		BUG_ON(child->level + 1 != level || child->owner != parent->owner ||
-		       child->links);
+		GFLUX_BUG_ON(child->level + 1 != level || child->owner != parent->owner);
+		BUG_ON(child->links);
 		child->links++;
 		parent->children++;
+		gflux_mm_probe_table_link(level - 1, address);
 		relocate_table(entry & GFLUX_PFN_MASK, level - 1, address, parent->owner);
 	}
 	/* x86 aligned stores publish an initialized child after earlier writes. */
@@ -268,7 +271,7 @@ unsigned long gflux_pt_link(void *pointer, unsigned long entry, unsigned int lev
 	/* A table-to-table replacement may transiently add one before removing
 	 * its old link, all under pool_lock. Check the settled count.
 	 */
-	BUG_ON(parent->children > PTRS_PER_PTE);
+	GFLUX_BUG_ON(parent->children > PTRS_PER_PTE);
 out:
 	raw_spin_unlock_irqrestore(&pool_lock, flags);
 	gflux_mm_probe_end(GFLUX_MM_PARENT_PT_LINK, stamp);
@@ -279,10 +282,11 @@ unsigned long gflux_pt_exchange(void *slot, unsigned long entry)
 {
 	if (table_slot(slot)->level == 2)
 		return gflux_pt_link(slot, entry, 2);
-	BUG_ON(table_slot(slot)->level != 1);
+	GFLUX_BUG_ON(table_slot(slot)->level != 1);
 	return xchg((unsigned long *)slot, entry);
 }
 
+#if defined(CONFIG_GFLUX_SELFTEST) || defined(CONFIG_DEBUG_VM)
 void gflux_pt_check_mapping(struct mm_struct *mm, unsigned long addr,
 			    void *ptep, unsigned int nr)
 {
@@ -295,6 +299,7 @@ void gflux_pt_check_mapping(struct mm_struct *mm, unsigned long addr,
 	if (slot->links)
 		BUG_ON(addr != slot->address + (index << shift));
 }
+#endif
 
 /* Called after the final mmdrop and an RCU barrier by the lifecycle test. */
 void gflux_pt_assert_reclaimed(struct mm_struct *mm)

@@ -2,10 +2,14 @@
 //! Per-address-space locks serialize activation, fencing and destruction.
 //! Root registration is serialized separately from per-address-space PTE work.
 
+#[cfg(any(debug_assertions, feature = "trusted-checks"))]
 use core::ptr::read_volatile;
 use gflux_r0::address_space::{AddressSpaceHandle, AddressSpaceTable};
+#[cfg(any(debug_assertions, feature = "trusted-checks"))]
 use gflux_r0::layout::physical_pointer;
-use gflux_r0::mm::{PAGE_SIZE, PGD_SHIFT, USER_END};
+#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+use gflux_r0::mm::PGD_SHIFT;
+use gflux_r0::mm::{PAGE_SIZE, USER_END};
 use gflux_r0::sync::{CacheAligned, SpinLock};
 
 const MAX_SPACES: usize = 64;
@@ -56,8 +60,10 @@ pub fn create(owner: u64, root: u64, kernel: u64) -> i64 {
     if roots.contains(&root) {
         return EBUSY;
     }
-    // R3 roots start with an empty application half and the approved template.
-    // The trusted R3 publication helpers retain this invariant after adoption.
+    // R3 is part of the TCB and owns page-table construction/publication.
+    // Rescanning its freshly initialized PGD is a diagnostic, not protection
+    // against App (which cannot enter this gate or write the PT reserve).
+    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
     for index in 0..512 {
         let entry = unsafe { read_volatile(physical_pointer::<u64>(root).add(index)) };
         if index < (USER_END >> PGD_SHIFT) as usize {

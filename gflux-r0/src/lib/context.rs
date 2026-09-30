@@ -124,7 +124,22 @@ impl ExceptionRegistration {
     /// below the reserved syscall-register slot when arriving from user RSP.
     /// The caller additionally checks actual destination mappings and rights.
     pub fn stack_placement(&self, top: u64, interrupted_rsp: u64) -> Option<StackPlacement> {
-        if !self.valid_layout() || top >= USER_LIMIT {
+        if !self.valid_layout() {
+            return None;
+        }
+        self.stack_placement_registered(top, interrupted_rsp)
+    }
+
+    /// Layout was validated when R0 stored the registration. Dynamic stack
+    /// bounds remain checked: interrupted_rsp can originate in untrusted App,
+    /// and a trusted kernel can exhaust its stack through nested exceptions.
+    pub fn stack_placement_registered(
+        &self,
+        top: u64,
+        interrupted_rsp: u64,
+    ) -> Option<StackPlacement> {
+        debug_assert!(self.valid_layout());
+        if top >= USER_LIMIT {
             return None;
         }
         let base = top
@@ -263,6 +278,12 @@ mod tests {
         };
         let base = 0x800_0000;
         let top = base + config.stack_bytes - config.top_gap;
+        for rsp in [0, base + 128, top - 4096, top, 0x4000_0000, u64::MAX] {
+            assert_eq!(
+                config.stack_placement(top, rsp),
+                config.stack_placement_registered(top, rsp)
+            );
+        }
         let user = config.stack_placement(top, 0x4000_0000).unwrap();
         assert!(
             user.context + size_of::<GuestContext>() as u64 + RED_ZONE <= top - LINUX_REGS_BYTES

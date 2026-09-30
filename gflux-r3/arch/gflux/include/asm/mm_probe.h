@@ -41,6 +41,11 @@ enum gflux_mm_phase {
 	GFLUX_MM_DUP_FILE,
 	GFLUX_MM_DUP_TREE,
 	GFLUX_MM_DUP_PAGES,
+	GFLUX_MM_PARENT_WP_ENTRY,
+	GFLUX_MM_PARENT_WP_RESOLVE,
+	GFLUX_MM_PARENT_WP_EXIT,
+	GFLUX_MM_PARENT_WP_RETURN_R0,
+	GFLUX_MM_PARENT_WP_RETURN_LOCAL,
 	GFLUX_MM_PHASE_COUNT,
 };
 
@@ -66,6 +71,11 @@ u64 gflux_mm_probe_parent_begin(void);
 void gflux_mm_probe_mmap_enter(void);
 void gflux_mm_probe_mmap_leave(void);
 void gflux_mm_probe_copy_pte(void);
+void gflux_mm_probe_table_alloc(unsigned int level);
+void gflux_mm_probe_table_link(unsigned int level, unsigned long address);
+bool gflux_mm_probe_cow_selected(bool user, unsigned long error);
+void gflux_mm_probe_return_arm(const void *regs);
+void gflux_mm_probe_return_end(const void *regs, bool r0);
 #else
 static inline u64 gflux_mm_probe_begin(void) { return 0; }
 static inline void gflux_mm_probe_end(enum gflux_mm_phase phase, u64 start) { }
@@ -75,6 +85,11 @@ static inline u64 gflux_mm_probe_parent_begin(void) { return 0; }
 static inline void gflux_mm_probe_mmap_enter(void) { }
 static inline void gflux_mm_probe_mmap_leave(void) { }
 static inline void gflux_mm_probe_copy_pte(void) { }
+static inline void gflux_mm_probe_table_alloc(unsigned int level) { }
+static inline void gflux_mm_probe_table_link(unsigned int level, unsigned long address) { }
+static inline bool gflux_mm_probe_cow_selected(bool user, unsigned long error) { return false; }
+static inline void gflux_mm_probe_return_arm(const void *regs) { }
+static inline void gflux_mm_probe_return_end(const void *regs, bool r0) { }
 #endif
 
 #endif

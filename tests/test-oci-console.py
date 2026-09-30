@@ -10,6 +10,9 @@ import time
 
 def main():
     command = sys.argv[1:]
+    io_only = command[:1] == ["--io-only"]
+    if io_only:
+        command = command[1:]
     if command[:1] == ["--"]:
         command = command[1:]
     if not command:
@@ -41,8 +44,12 @@ def main():
                 send(b"test -t 0 && test -t 1 && printf 'OCI_TTY_READY\\n'\n")
                 stage, output = 1, b""
             elif stage == 1 and b"\nOCI_TTY_READY" in output:
-                send(b"/bin/runtime-check\n")
-                stage, output = 2, b""
+                if io_only:
+                    send(b"IFS= read -r value; test \"$value\" = GFLUX_INPUT && printf 'OCI_JOB_OK\\n'; exit 9\nGFLUX_INPUT\n")
+                    stage, output = 9, b""
+                else:
+                    send(b"/bin/runtime-check\n")
+                    stage, output = 2, b""
             elif stage == 2 and b"[gflux-oci-runtime] passed:" in output:
                 send(b"printf 'OCI_SLEEP_READY\\n'; /bin/sleep 30\n")
                 stage, output = 3, b""
@@ -67,7 +74,10 @@ def main():
         code = process.wait(timeout=2)
         if stage != 9 or b"\nOCI_JOB_OK" not in output or code != 9:
             raise RuntimeError(f"OCI terminal test incomplete: stage={stage} status={code}")
-        print("OCI bash terminal passed: dynamic_runtime=1 sigint=1 stop_job=1 exit_status=9")
+        if io_only:
+            print("OCI bash console I/O passed: tty=1 read=1 write=1 exit_status=9")
+        else:
+            print("OCI bash terminal passed: dynamic_runtime=1 sigint=1 stop_job=1 exit_status=9")
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGTERM)

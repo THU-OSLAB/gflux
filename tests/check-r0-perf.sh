@@ -7,7 +7,7 @@ cd "$repo_root"
 target_dir=${CARGO_TARGET_DIR:-"$repo_root/target"}
 binary="$target_dir/x86_64-unknown-none/release/gflux-r0"
 build=(cargo build -p gflux-r0 --release --target x86_64-unknown-none --no-default-features)
-for features in '' ipi-bench ipi-path-probe exception-probe ipi-bench,ipi-path-probe,exception-probe; do
+for features in '' trusted-checks ipi-bench ipi-path-probe exception-probe trusted-checks,exception-probe ipi-bench,ipi-path-probe,exception-probe; do
     extra=()
     [[ -z $features ]] || extra=(--features "$features")
     "${build[@]}" "${extra[@]}"

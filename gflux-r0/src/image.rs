@@ -525,6 +525,7 @@ fn user_translation(address: u64) -> Option<(u64, u64)> {
     None
 }
 
+#[cfg(any(debug_assertions, feature = "trusted-checks"))]
 fn kernel_buffer_range(address: u64, length: usize) -> bool {
     address.checked_add(length as u64).is_some_and(|end| {
         (address >= LINUX_SHARED_START && end <= linux_shared_end())
@@ -536,12 +537,65 @@ fn linux_shared_end() -> u64 {
     R3_DIRECT_BASE + POOL_END.load(Ordering::Acquire)
 }
 
-/// Snapshot through owned physical backing, not a checked-then-dereferenced
-/// vmalloc VA which another guest CPU could unmap while this gate has IF=0.
-/// Kernel page-table frames are retained, and this instance's image/RAM cannot
-/// be reassigned while its workers are live. Mixed concurrent input is still
-/// untrusted and must be validated by the consuming syscall.
-pub fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
+/// Copy an authenticated Flux-domain buffer. R3 and R0 are the same TCB.
+///
+/// # Safety
+/// The caller must authenticate the Flux domain (or use a previously registered
+/// kernel-owned object). R3 must keep the whole buffer mapped, readable and
+/// stable until the operation finishes; App pointers require R3 uaccess first.
+/// The destination must not overlap the source. Diagnostic builds retain the
+/// software walk; it is not a substitute for this lifetime contract.
+pub unsafe fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
+    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
+    {
+        checked_copy_from_kernel_buffer(address, output)
+    }
+    #[cfg(not(any(debug_assertions, feature = "trusted-checks")))]
+    {
+        unsafe { copy_kernel_bytes(address as *const u8, output.as_mut_ptr(), output.len()) };
+        true
+    }
+}
+
+/// Publish to a Flux-domain buffer under the same ownership contract as read.
+///
+/// # Safety
+/// The authenticated/registered destination must be writable, nonoverlapping
+/// with input and kept mapped/exclusively owned through this operation.
+pub unsafe fn copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
+    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
+    {
+        checked_copy_to_kernel_buffer(address, input)
+    }
+    #[cfg(not(any(debug_assertions, feature = "trusted-checks")))]
+    {
+        unsafe { copy_kernel_bytes(input.as_ptr(), address as *mut u8, input.len()) };
+        true
+    }
+}
+
+#[cfg(not(any(debug_assertions, feature = "trusted-checks")))]
+unsafe fn copy_kernel_bytes(source: *const u8, destination: *mut u8, length: usize) {
+    // Preserve explicit loads/stores of cross-domain memory. No software
+    // translation is needed: kernel mappings are shared by all native roots.
+    if (source as usize | destination as usize | length).is_multiple_of(8) {
+        for index in 0..length / 8 {
+            unsafe {
+                write_volatile(
+                    destination.cast::<u64>().add(index),
+                    read_volatile(source.cast::<u64>().add(index)),
+                )
+            };
+        }
+    } else {
+        for index in 0..length {
+            unsafe { write_volatile(destination.add(index), read_volatile(source.add(index))) };
+        }
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+fn checked_copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
     if !kernel_buffer_range(address, output.len()) {
         return false;
     }
@@ -575,7 +629,8 @@ pub fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
     true
 }
 
-pub fn copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
+#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+fn checked_copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
     if !kernel_buffer_range(address, input.len()) {
         return false;
     }

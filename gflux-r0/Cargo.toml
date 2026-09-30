@@ -8,6 +8,7 @@ publish = false
 path = "src/lib/mod.rs"
 
 [features]
+trusted-checks = []
 ipi-path-probe = []
 exception-probe = []
 ipi-bench = []

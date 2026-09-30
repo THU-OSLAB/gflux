@@ -26,16 +26,20 @@ fn read<T: Default>(address: u64) -> Option<T> {
     let bytes = unsafe {
         core::slice::from_raw_parts_mut(core::ptr::from_mut(&mut value).cast(), size_of::<T>())
     };
-    crate::image::copy_from_kernel_buffer(address, bytes).then_some(value)
+    // Registration comes from the authenticated syscall; subsequent reads
+    // use its permanent per-CPU record/current-task fields, with R3 stopped.
+    unsafe { crate::image::copy_from_kernel_buffer(address, bytes) }.then_some(value)
 }
 
 pub fn register(address: u64) -> i64 {
     let Some(config) = read::<Registration>(address) else {
         return -22;
     };
-    if config.start >= config.end
-        || config.end - config.start > 128 * 1024
-        || !crate::image::user_range(config.start, config.end - config.start, false, true)
+    if config.start >= config.end || config.end - config.start > 128 * 1024 {
+        return -22;
+    }
+    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
+    if !crate::image::user_range(config.start, config.end - config.start, false, true)
         || !crate::image::user_range(
             config.record,
             size_of::<ReturnContext>() as u64,
@@ -48,14 +52,6 @@ pub fn register(address: u64) -> i64 {
     }
     REGISTRATION.access().with_mut(|slot| *slot = Some(config));
     0
-}
-
-fn snapshot(config: Registration) -> Option<ReturnContext> {
-    let target = read::<ReturnContext>(config.record)?;
-    let task = read::<u64>(config.current_task)?;
-    target
-        .valid(crate::tlb::current_root(), task)
-        .then_some(target)
 }
 
 fn restore(frame: &mut InterruptFrame, target: &ReturnContext) {
@@ -83,10 +79,11 @@ fn assist_committed(frame: &mut InterruptFrame, config: Registration) -> bool {
     let Ok(pkru) = crate::pkru::enter_r0_domain() else {
         return false;
     };
-    let target = snapshot(config).filter(|target| {
+    let task = read::<u64>(config.current_task);
+    let target = read::<ReturnContext>(config.record).filter(|target| {
         target.can_assist(
             crate::tlb::current_root(),
-            target.task,
+            task.unwrap_or(0),
             pkru,
             crate::smp::linux_mpk_filter(),
         )
@@ -107,19 +104,16 @@ fn assist_committed(frame: &mut InterruptFrame, config: Registration) -> bool {
 /// Explicit slow return for TF/RF and invalid-target fault attribution.
 pub fn resume(frame: &mut InterruptFrame) -> Result<(), i64> {
     let config = REGISTRATION.access().with(|slot| *slot).ok_or(-22_i64)?;
-    let Some(target) = snapshot(config) else {
-        if let Some(target) = read::<ReturnContext>(config.record) {
-            crate::println!(
-                "[gflux-r0] rejected context resume: saved_root={:#x} actual_root={:#x} saved_task={:#x} actual_task={:#x} flags={:#x}",
-                target.root,
-                crate::tlb::current_root(),
-                target.task,
-                read::<u64>(config.current_task).unwrap_or(0),
-                target.flags
-            );
-        }
+    let target = read::<ReturnContext>(config.record).ok_or(-22_i64)?;
+    // This entry is an authenticated R3 syscall, not an App jump into a
+    // committed-return window. The trusted caller owns this ready record.
+    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
+    if !target.valid(
+        crate::tlb::current_root(),
+        read::<u64>(config.current_task).unwrap_or(0),
+    ) {
         return Err(-22);
-    };
+    }
     restore(frame, &target);
     crate::smp::resume_notifications(frame, target.pkru as u32, target.enabled != 0);
     crate::smp::validate_interrupt_return(frame);

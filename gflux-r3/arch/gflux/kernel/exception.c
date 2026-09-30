@@ -103,6 +103,17 @@ static bool gflux_vma_access_error(unsigned long error,
 					vma->vm_flags & VM_WRITE, vma->vm_flags & VM_EXEC);
 }
 
+static __always_inline vm_fault_t resolve_fault(struct vm_area_struct *vma, unsigned long address,
+		unsigned int flags, struct pt_regs *regs, unsigned long error)
+{
+	u64 stamp = gflux_mm_probe_cow_selected(user_mode(regs), error) ?
+		gflux_mm_probe_parent_begin() : 0;
+	vm_fault_t fault = handle_mm_fault(vma, address, flags, regs);
+
+	gflux_mm_probe_end(GFLUX_MM_PARENT_WP_RESOLVE, stamp);
+	return fault;
+}
+
 static void gflux_page_fault(struct pt_regs *regs,
 			     const struct gflux_exception *exception)
 {
@@ -138,7 +149,7 @@ static void gflux_page_fault(struct pt_regs *regs,
 			if (gflux_vma_access_error(error, vma)) {
 				vma_end_read(vma);
 			} else {
-				fault = handle_mm_fault(vma, address, flags | FAULT_FLAG_VMA_LOCK, regs);
+				fault = resolve_fault(vma, address, flags | FAULT_FLAG_VMA_LOCK, regs, error);
 				if (!(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED)))
 					vma_end_read(vma);
 				/* The VMA-only access hook can reject a transient rewrite
@@ -193,7 +204,7 @@ retry:
 		return;
 	}
 
-	fault = handle_mm_fault(vma, address, flags, regs);
+	fault = resolve_fault(vma, address, flags, regs, error);
 	/* RETRY and COMPLETED release mmap_lock inside the MM core. */
 	if (fault_signal_pending(fault, regs)) {
 		if (!user_mode(regs))
@@ -361,6 +372,8 @@ extern const char __gflux_mpk_bad_pkru[];
 asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 						    struct xregs_state *xstate)
 {
+	u64 stamp = gflux_mm_probe_parent_begin();
+	bool trace_cow;
 	struct pt_regs regs, *old_regs = current->thread.regs;
 	struct gflux_exception exception = {
 		.vector = context->vector, .address = context->address, .error = context->error,
@@ -415,7 +428,11 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	irq_state = irqentry_enter(&regs);
 	if (!from_user && irq_enabled)
 		local_irq_enable();
+	trace_cow = exception.vector == GFLUX_TRAP_PF &&
+		gflux_mm_probe_cow_selected(from_user, exception.error);
+	gflux_mm_probe_end(GFLUX_MM_PARENT_WP_ENTRY, trace_cow ? stamp : 0);
 	gflux_handle_exception(&regs, &exception);
+	stamp = trace_cow ? gflux_mm_probe_parent_begin() : 0;
 	local_irq_disable();
 	irqentry_exit(&regs, irq_state);
 	current->thread.regs = old_regs;
@@ -426,5 +443,8 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 			this_cpu_write(tls_pcpu.in_kernel, false);
 		BUG_ON(restore_xstate(xstate));
 	}
+	gflux_mm_probe_end(GFLUX_MM_PARENT_WP_EXIT, stamp);
+	if (trace_cow)
+		gflux_mm_probe_return_arm(&regs);
 	gflux_return_regs(&regs, fsbase, pkru, from_user || irq_enabled);
 }

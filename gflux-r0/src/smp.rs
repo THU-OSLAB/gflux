@@ -733,12 +733,14 @@ fn deliver_linux_exception(
     let Some((stack_top, in_kernel)) = crate::exception::read_stack_state(&config) else {
         return false;
     };
-    let Some(placement) = config.stack_placement(stack_top, frame.rsp) else {
+    let Some(placement) = config.stack_placement_registered(stack_top, frame.rsp) else {
         return false;
     };
     #[cfg(feature = "exception-probe")]
     let probe_read = rdtsc_begin();
+    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
     let stack_bottom = placement.call_stack - context::ENTRY_HEADROOM;
+    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
     if !crate::image::user_range(config.handler, 1, false, true)
         || !crate::image::user_range(
             stack_bottom,
@@ -778,7 +780,9 @@ fn deliver_linux_exception(
     #[cfg(feature = "exception-probe")]
     let probe_snapshot = rdtsc_begin();
     if !crate::exception::write_context(placement.context, &context)
-        || !crate::image::copy_to_kernel_buffer(placement.call_stack, &0_u64.to_le_bytes())
+        || !unsafe {
+            crate::image::copy_to_kernel_buffer(placement.call_stack, &0_u64.to_le_bytes())
+        }
     {
         return false;
     }
@@ -1647,7 +1651,8 @@ fn dispatch_pending(
                         size_of_val(&extended),
                     )
                 };
-                if !crate::image::copy_to_kernel_buffer(address, bytes) {
+                // Permanent registered IRQ stack, owned by this stopped CPU.
+                if !unsafe { crate::image::copy_to_kernel_buffer(address, bytes) } {
                     stop_linux_worker(local, 1);
                 }
                 // No saved r0 frame survives the transfer. ENABLED stays

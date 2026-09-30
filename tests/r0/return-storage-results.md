@@ -232,3 +232,108 @@ Final regression evidence: `gflux-fork-rewrite.vutqrf6c`,
 `gflux-syscall-work.4ncn3mdq`, `gflux-exec-image.7ihfo18x`, and
 `make-check-runtime-transaction.log`. Exact image/runtime/fixture hashes remain
 in each harness's metadata. All builds and executions were on 5418Y.
+
+## 2026-09-30 follow-up: trust the protected Flux Domain
+
+The trust model is explicit: R3 Flux Linux and R0 are one TCB; App is untrusted.
+This follow-up removes repeated admission of trusted kernel objects rather
+than removing App checks or synchronization. See README's trust-contract
+inventory for retained versus diagnostic-only checks.
+
+R0 release builds omit the 512-entry PGD template scan, repeated software
+page-table walks for kernel-buffer copies and per-exception handler/stack
+mapping checks. Exception layout is validated at registration. Explicit R3
+context resume trusts its prepared record; asynchronous return assist retains
+task/root/domain validation, performed once rather than twice. The checked
+paths remain under `trusted-checks` or Rust debug assertions. Direct copies
+carry an explicit unsafe mapping/ownership/lifetime contract; checked copying
+is not a substitute for a pin.
+
+R3 retains live-link/free guards but moves table construction assertions and
+the empty-directory content scan under SELFTEST/DEBUG_VM. Runtime installs its
+fresh, known backing with the same PTE lock, page reference, RSS, file-rmap and
+`set_pte_at` admission sequence as Linux's insert_page helper. It no longer
+dispatches a synthetic `handle_mm_fault`, and does not set VM_MIXEDMAP or copy
+the parent's runtime PTE. The fault callback remains for normal reconstruction.
+
+Auditing prepared contexts also found unchecked App `CLONE_SETTLS` input.
+Copy-thread now rejects TLS outside TASK_SIZE before publishing it, matching
+ARCH_SET_FS. This is an App boundary check, not a reason to revalidate every
+trusted context at R0 resume. The syscall-dispatch fixture verifies invalid TLS
+and eight private R0 operations with invalid App pointers.
+
+### Two separate clean A/B measurements
+
+Both use the original unchanged Flux AE `bench_multiproc.c`, `fork 1 2000`,
+six alternating runs, patched Flux glibc, immutable images, one Linux worker
+and fixed 2 GHz/Turbo-off on 5418Y. No builds overlap timing.
+
+| Pair | Control | Candidate | Improvement |
+| --- | ---: | ---: | ---: |
+| Identical R3, R0 trust-contract changes only | 35.635 us | 34.287 us | 3.8% |
+| New R0 in both, add R3 construction/runtime changes | 34.160 us | 33.598 us | 1.6% |
+
+Do not add these paired deltas or describe them as one directly paired total.
+The identical-R3 claim was checked by extracting both ISO payloads: each ELF
+has SHA256 `a053e166bcc752ea4360f6c19bcf6aacaf423452cdfa9b04b0ed8bfff0c0f683`.
+Primary evidence: `gflux-immutable-fork.ihjo_vs7` and
+`gflux-immutable-fork.vfv4_s2a` under the outer evidence directory used above.
+
+### Geometry and PF diagnostics (before trust-contract changes)
+
+`fork-platforms.ju6kyzmm` records first-fork links and the application's maps.
+One sample needs 1 PGD + 3 PUD + 4 PMD + 5 PTE pages, not 13 copies of each
+leaf. Heap, high stack/library mappings and low runtime occupy distinct paths;
+runtime alone creates the low three-level directory chain. Only 24 leaf PTEs
+are copied. Moving runtime alone would not prove a saving: the zero-address
+zpoline trampoline may recreate the low path on the child's first syscall.
+
+That instrumented sample observes all 256 parent user write-protection faults
+using the R0 return branch (RF preservation), zero using the local branch.
+R3 entry averages 0.295 us, MM resolution 2.546 us, R3 exit 0.192 us, and return
+record preparation 0.081 us. These do not include the final R0 restore/gate
+cost. R0's existing exception probe samples the first 64 boot/workload faults,
+not a fork-owner-filtered window; its 1016-tick median delegation body must
+not be added to these means as an exact end-to-end decomposition.
+
+### Complete lifetime, validation and limits
+
+Six alternating 64-fork runs per image with the separate one-page/zero-child-
+work fixture compare the previous transaction checkpoint to the complete new
+candidate. Medians of per-run medians:
+
+| Interval | Previous checkpoint | New candidate |
+| --- | ---: | ---: |
+| Parent return | 35.760 us | 37.610 us |
+| Child first return | 82.796 us | 76.944 us |
+| Fork/exit/wait | 121.760 us | 113.727 us |
+
+Full lifetime improves 6.6%, but this short fixture's parent-return median
+**regresses 5.2%**, unlike the original AE mean. Do not hide that result or
+claim a universal parent-return speedup. This difference has not been causally
+attributed; the code does not defer initialization from parent to child.
+The AE and this fixture differ in workload/footprint, sample count and statistic.
+
+All 17 fork cases and 17 syscall-work cases pass with the production R0 path
+and R3 correctness checks. The explicit `trusted-checks` R0 image separately
+passes fork, race, fail-nth, UFFD, UFFD fail-nth and return-storage. Native-A and
+zpoline-B syscall-dispatch tests pass; A denies all eight private gates before
+touching invalid App pointers. Both reject invalid CLONE_SETTLS. Crypto,
+crypto-soft, mixed, boundaries, libc-page, bash and execution-image fail-nth
+pass. Interactive bash console read/write and exit status pass. An initial
+console invocation used incompatible --console-log/terminal options, and a
+second used an explicit loader search path that missed libtinfo; both launch
+errors are retained alongside the successful direct-exec test.
+
+Remote release clippy passes with and without trusted-checks; make check also
+links the diagnostic feature combinations and runs the unit/ABI tests. No
+local builds, new R0 wire ABI, Flux kmod, or changes to reference Flux sources.
+This validation is Intel MPK-on; physical AMD and MPK-off are not newly claimed.
+
+Evidence suffixes (prefix `gflux-exec-image.`): baseline `a7ciw0go`, `c3fmkau9`,
+`5oykrnlu`, `y0l2tgdi`, `jorjt36t`, `e3sibygn`; candidate `ynn25cwn`, `oo3en2aw`,
+`iy19rxq1`, `z31asr5o`, `4ciui46x`, `bpgmkomh`. Regression directories:
+`gflux-fork-rewrite.weoz0_ih`, `gflux-fork-rewrite.3hmuumyo`,
+`gflux-syscall-work.6a0pzidc`, `gflux-exec-image.x6_0oqrs`,
+`gflux-syscall-dispatch.9smmr5oy`, `gflux-syscall-dispatch.7371bub3`.
+Console logs/config live in outer `evidence/mm-20260930/trusted-console/`.

@@ -31,6 +31,7 @@ static void layout(void)
 	CHECK(file);
 	while (fgets(line, sizeof(line), file)) {
 		if (sscanf(line, "%lx-%lx %4s", &first, &last, permissions) == 3) {
+			printf("FORK_MAP %s", line);
 			count++; executable = permissions[2] == 'x';
 		} else if (sscanf(line, "Anonymous: %lu kB", &value) == 1) {
 			anon += value;

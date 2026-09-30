@@ -10,6 +10,7 @@
 #include <asm/notify.h>
 #include <asm/irq.h>
 #include <asm/current.h>
+#include <asm/mm_probe.h>
 
 #include <uapi/gflux/mpk.h>
 #include <uapi/gflux/context.h>
@@ -69,7 +70,10 @@ void __noreturn gflux_return_regs(const struct pt_regs *regs,
 	if ((record->flags & (X86_EFLAGS_TF | X86_EFLAGS_RF)) ||
 		((long)(record->ip << 16) >> 16) != (long)record->ip ||
 		((long)(record->sp << 16) >> 16) != (long)record->sp) {
-		long error = gflux_r0_syscall1(GFLUX_R0_SYSCALL_CONTEXT_RESUME, 0);
+		long error;
+
+		gflux_mm_probe_return_end(regs, true);
+		error = gflux_r0_syscall1(GFLUX_R0_SYSCALL_CONTEXT_RESUME, 0);
 		panic("gflux context resume returned: %ld", error);
 	}
 
@@ -79,6 +83,7 @@ void __noreturn gflux_return_regs(const struct pt_regs *regs,
 	if (pkru == GFLUX_MPK_APP_PKRU)
 		alias = gflux_return_operands(record, &variant);
 #endif
+	gflux_mm_probe_return_end(regs, false);
 	gflux_return_local(alias, pkru, fsbase,
 		enable_irqs ? gflux_current_notify() : NULL, variant);
 }

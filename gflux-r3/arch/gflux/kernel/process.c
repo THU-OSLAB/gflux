@@ -221,6 +221,11 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	}
 
 	frame->bx = 0;
+	/* TLS is App input, unlike the prepared return record consumed by R0.
+	 * Match ARCH_SET_FS before publishing it to the scheduler/WRFSBASE.
+	 */
+	if ((clone_flags & CLONE_SETTLS) && tls >= TASK_SIZE)
+		return -EPERM;
 	/*
 	 * Fork-family syscalls always build their complete user frame in the fixed
 	 * task-top slot. current->thread.regs may transiently name a lower-half

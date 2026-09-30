@@ -10,13 +10,17 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include "../../gflux-r3/arch/gflux/include/uapi/gflux/syscall.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line=%d errno=%d: %s\n", __LINE__, errno, #c); exit(2); } } while (0)
 #define SAMPLES 1024
 extern long file_getpid(void);
 extern long file_private_op(void);
+extern long file_private_buffer(unsigned long op, unsigned long address, unsigned long length);
 extern const unsigned char file_syscall[];
 /* Keep the forbidden bytes in data, not in a compiler-generated immediate
  * inside this fixture's own executable text. Construct the test at runtime.
@@ -31,6 +35,12 @@ asm(".pushsection .text\n"
     "ret\n"
     ".global file_private_op\n"
     "file_private_op: movabs $0x8000000000000007, %rax\n"
+    "syscall\n"
+    "ret\n"
+    ".global file_private_buffer\n"
+    "file_private_buffer: mov %rdi, %rax\n"
+    "mov %rsi, %rdi\n"
+    "mov %rdx, %rsi\n"
     "syscall\n"
     "ret\n"
     ".popsection\n");
@@ -69,8 +79,24 @@ int main(int argc, char **argv)
     CHECK(file_syscall[0] == (native ? 0x0f : 0xff));
     CHECK(file_syscall[1] == (native ? 0x05 : 0xd0));
     CHECK(file_getpid() == pid);
+    errno = 0;
+    CHECK(syscall(SYS_clone, CLONE_SETTLS | SIGCHLD, 0, NULL, NULL, ~0UL) == -1 && errno == EPERM);
     /* MM_CREATE is R0's tagged private namespace, not an App capability. */
-    if (native) CHECK(file_private_op() == -EPERM);
+    if (native) {
+        const unsigned int operations[] = {
+            GFLUX_R0_SYSCALL_PRINT, GFLUX_R0_SYSCALL_MM_CREATE,
+            GFLUX_R0_SYSCALL_EXCEPTION_REGISTER, GFLUX_R0_SYSCALL_PATH_COUNTERS,
+            GFLUX_R0_SYSCALL_CONSOLE_READ, GFLUX_R0_SYSCALL_CONSOLE_WRITE,
+            GFLUX_R0_SYSCALL_RETURN_REGISTER, GFLUX_R0_SYSCALL_CONTEXT_RESUME,
+        };
+        CHECK(file_private_op() == -EPERM);
+        for (unsigned int i = 0; i < sizeof(operations) / sizeof(*operations); i++)
+            /* Reject App before dereferencing a deliberately invalid pointer,
+             * even when trusted-domain buffer walks are compiled out.
+             */
+            CHECK(file_private_buffer((1UL << 63) | operations[i], 1, 64) == -EPERM);
+        puts("app private gates denied: operations=8 invalid_pointer=1");
+    }
     code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(code != MAP_FAILED);
     memcpy(code, original, sizeof(original));

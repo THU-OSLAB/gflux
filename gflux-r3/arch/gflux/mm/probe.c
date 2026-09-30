@@ -21,6 +21,17 @@ bool gflux_mm_probe_enabled __read_mostly;
 static pid_t probe_owner;
 static pid_t mmap_owner;
 static DEFINE_PER_CPU(u64, copied_ptes);
+/* Bounded first-fork geometry, counted only (no per-link timestamps).
+ * Read after the measured worker has quiesced, like copied_ptes.
+ */
+struct mm_geometry {
+	u64 allocations[5], links[5], forks;
+	unsigned int count;
+	struct { unsigned long address; unsigned int level; } first[32];
+};
+static DEFINE_PER_CPU(struct mm_geometry, geometry);
+static DEFINE_PER_CPU(const void *, return_regs);
+static DEFINE_PER_CPU(u64, return_stamp);
 #define FORK_SAMPLES 128
 #define FORK_PHASES (GFLUX_MM_PHASE_COUNT - GFLUX_MM_FORK_WAIT)
 struct mm_phase_count { u64 calls, ticks, maximum; };
@@ -70,6 +81,11 @@ static const char *const phase_names[GFLUX_MM_PHASE_COUNT] = {
 	[GFLUX_MM_DUP_FILE] = "dup_file_interval",
 	[GFLUX_MM_DUP_TREE] = "dup_maple_insert",
 	[GFLUX_MM_DUP_PAGES] = "dup_copy_page_range",
+	[GFLUX_MM_PARENT_WP_ENTRY] = "parent_wp_r3_entry",
+	[GFLUX_MM_PARENT_WP_RESOLVE] = "parent_wp_mm_resolve",
+	[GFLUX_MM_PARENT_WP_EXIT] = "parent_wp_r3_exit",
+	[GFLUX_MM_PARENT_WP_RETURN_R0] = "parent_wp_prepare_r0_return",
+	[GFLUX_MM_PARENT_WP_RETURN_LOCAL] = "parent_wp_prepare_local_return",
 };
 
 static void mm_probe_add(struct mm_probe_cpu *cpu, enum gflux_mm_phase phase, u64 elapsed)
@@ -126,6 +142,34 @@ u64 gflux_mm_probe_parent_begin(void)
 		gflux_mm_probe_clock() : 0;
 }
 
+bool gflux_mm_probe_cow_selected(bool user, unsigned long error)
+{
+	return user && READ_ONCE(gflux_mm_probe_enabled) &&
+		task_pid_nr(current) == READ_ONCE(probe_owner) &&
+		(error & (GFLUX_PF_PRESENT | GFLUX_PF_WRITE | GFLUX_PF_PKEY | GFLUX_PF_INSTRUCTION)) ==
+		(GFLUX_PF_PRESENT | GFLUX_PF_WRITE);
+}
+
+/* Arm only in the IRQ-off final return interval. The exact frame identity
+ * prevents a nested exception/return from consuming the outer sample.
+ */
+void gflux_mm_probe_return_arm(const void *regs)
+{
+	this_cpu_write(return_regs, regs);
+	this_cpu_write(return_stamp, gflux_mm_probe_clock());
+}
+
+void gflux_mm_probe_return_end(const void *regs, bool r0)
+{
+	u64 stamp;
+
+	if (this_cpu_read(return_regs) != regs)
+		return;
+	stamp = this_cpu_read(return_stamp);
+	this_cpu_write(return_regs, NULL);
+	gflux_mm_probe_end(r0 ? GFLUX_MM_PARENT_WP_RETURN_R0 : GFLUX_MM_PARENT_WP_RETURN_LOCAL, stamp);
+}
+
 void gflux_mm_probe_mmap_enter(void)
 {
 	if (READ_ONCE(gflux_mm_probe_enabled) && task_pid_nr(current) == READ_ONCE(probe_owner))
@@ -134,8 +178,36 @@ void gflux_mm_probe_mmap_enter(void)
 
 void gflux_mm_probe_mmap_leave(void)
 {
-	if (task_pid_nr(current) == READ_ONCE(mmap_owner))
+	if (task_pid_nr(current) == READ_ONCE(mmap_owner)) {
+		preempt_disable();
+		this_cpu_inc(geometry.forks);
+		preempt_enable();
 		WRITE_ONCE(mmap_owner, 0);
+	}
+}
+
+void gflux_mm_probe_table_alloc(unsigned int level)
+{
+	if (READ_ONCE(gflux_mm_probe_enabled) && task_pid_nr(current) == READ_ONCE(probe_owner)) {
+		preempt_disable();
+		raw_cpu_ptr(&geometry)->allocations[level]++;
+		preempt_enable();
+	}
+}
+
+void gflux_mm_probe_table_link(unsigned int level, unsigned long address)
+{
+	struct mm_geometry *state;
+
+	/* Caller holds the PT pool lock and has disabled preemption. */
+	if (!READ_ONCE(gflux_mm_probe_enabled) || task_pid_nr(current) != READ_ONCE(mmap_owner))
+		return;
+	state = raw_cpu_ptr(&geometry);
+	state->links[level]++;
+	if (!state->forks && state->count < ARRAY_SIZE(state->first)) {
+		state->first[state->count].address = address;
+		state->first[state->count++].level = level;
+	}
 }
 
 void gflux_mm_probe_copy_pte(void)
@@ -189,11 +261,18 @@ static int mm_probe_show(struct seq_file *seq, void *unused)
 		READ_ONCE(gflux_mm_probe_enabled));
 	for_each_possible_cpu(cpu) {
 		struct mm_probe_cpu *state = &per_cpu(mm_probe, cpu);
+		struct mm_geometry *geo = &per_cpu(geometry, cpu);
 		struct mm_phase_count snapshot[GFLUX_MM_PHASE_COUNT];
 		unsigned long flags;
 		u64 small, large, pages;
 
 		seq_printf(seq, "MM_COPY cpu=%u ptes=%llu\n", cpu, READ_ONCE(per_cpu(copied_ptes, cpu)));
+		for (phase = 1; phase <= 4; phase++)
+			seq_printf(seq, "MM_TABLE cpu=%u level=%u allocations=%llu links=%llu\n",
+				cpu, phase, READ_ONCE(geo->allocations[phase]), READ_ONCE(geo->links[phase]));
+		for (phase = 0; phase < min_t(unsigned int, READ_ONCE(geo->count), ARRAY_SIZE(geo->first)); phase++)
+			seq_printf(seq, "MM_FIRST_LINK cpu=%u child_level=%u address=%lx\n",
+				cpu, geo->first[phase].level, geo->first[phase].address);
 		raw_spin_lock_irqsave(&state->lock, flags);
 		memcpy(snapshot, state->phase, sizeof(snapshot));
 		small = state->small_fences;

@@ -2,6 +2,7 @@
 /* Linux-owned runtime mappings, prepared once before mm publication. */
 #include <linux/init.h>
 #include <linux/mm.h>
+#include <linux/rmap.h>
 #include <linux/sched/mm.h>
 
 #include <asm/rewrite.h>
@@ -56,16 +57,43 @@ static const struct vm_special_mapping header_mapping = {
 #include "../tests/runtime.c"
 #endif
 
+/* Only the freshly allocated, mm-owned header reaches this helper. Keep the
+ * same PTE-lock/refcount/RSS/file-rmap publication as Linux insert_page(),
+ * without its generic mapping classification: this read-only special VMA
+ * has an mm-specific fault callback and must remain reconstructible on fork.
+ */
+static int runtime_install_page(struct vm_area_struct *vma, struct page *page)
+{
+	struct mm_struct *mm = vma->vm_mm;
+	spinlock_t *ptl;
+	pte_t *pte;
+	int error = 0;
+
+	flush_dcache_page(page);
+	pte = get_locked_pte(mm, GFLUX_RODATA_ADDR, &ptl);
+	if (!pte)
+		return -ENOMEM;
+	if (!pte_none(ptep_get(pte))) {
+		error = -EBUSY;
+	} else {
+		get_page(page);
+		inc_mm_counter(mm, mm_counter_file(page));
+		page_add_file_rmap(page, vma, false);
+		set_pte_at(mm, GFLUX_RODATA_ADDR, pte, mk_pte(page, vma->vm_page_prot));
+	}
+	pte_unmap_unlock(pte, ptl);
+	return error;
+}
+
 /* Exec and dup_mmap own the unpublished mm and its mmap write lock. The
  * descriptor is inheritable, but has neither anon_vma nor VM_MIXEDMAP:
  * copy_page_range therefore never copies the parent's live return page.
- * Populate through its fault callback before publishing any runnable task.
+ * Install the owned page before publishing any runnable task.
  */
 static int runtime_populate(struct mm_struct *mm, struct vm_area_struct *vma)
 {
 	struct gflux_rodata *header;
 	struct page *page;
-	vm_fault_t fault;
 	int result;
 	u64 stamp;
 
@@ -86,15 +114,11 @@ static int runtime_populate(struct mm_struct *mm, struct vm_area_struct *vma)
 	header->syscall_rewrite = gflux_syscall_dispatch;
 	header->syscall_sigreturn_nostack = gflux_syscall_sigreturn_nostack;
 	mm->context.runtime_header = page;
-	/* A direct, non-retrying read fault installs the mm-owned page using
-	 * normal refcount/rmap accounting. No GUP pin/walk/unpin and, unlike
-	 * vm_insert_page, no VM_MIXEDMAP that would force PTE inheritance.
-	 * No FAULT_FLAG_ALLOW_RETRY: the caller retains its write lock.
+	/* Backing and VMA are already known; do not redispatch a generic fault
+	 * or account this internal construction as a parent minor fault.
 	 */
 	stamp = gflux_mm_probe_parent_begin();
-	fault = handle_mm_fault(vma, GFLUX_RODATA_ADDR, FAULT_FLAG_REMOTE, NULL);
-	result = vm_fault_to_errno(fault, 0);
-	BUG_ON(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED));
+	result = runtime_install_page(vma, page);
 	gflux_mm_probe_end(GFLUX_MM_RUNTIME_PTE, stamp);
 	if (!result) {
 #ifdef CONFIG_GFLUX_SELFTEST

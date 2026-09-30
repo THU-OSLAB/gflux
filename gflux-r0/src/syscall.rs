@@ -161,7 +161,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> bool {
             };
             let length = frame.rsi as usize;
             frame.rax = if length == bytes.len()
-                && crate::image::copy_to_kernel_buffer(frame.rdi, &bytes[..length])
+                && unsafe { crate::image::copy_to_kernel_buffer(frame.rdi, &bytes[..length]) }
             {
                 0
             } else {
@@ -230,7 +230,9 @@ fn print(address: u64, length: u64) -> i64 {
         return 0;
     }
     if length > buffer.len() as u64
-        || !crate::image::copy_from_kernel_buffer(address, &mut buffer[..length as usize])
+        || !unsafe {
+            crate::image::copy_from_kernel_buffer(address, &mut buffer[..length as usize])
+        }
     {
         return -14;
     }
