@@ -1,11 +1,11 @@
 # B 路径：把验证后的执行映像从匿名页中分离
 
-2026-09-27。这是下一步设计，不是已经完成的普通 ELF 支持。本轮收尾提交保留
-B/zpoline、MPK 安全检查及 sealed-only 原型的现有准入范围，没有扩大普通文件支持。
+2026-09-29。sealed 前置构造及显式 immutable 只读导出的 ELF/DSO 支持已完成受控回归。
+B/zpoline、MPK 安全检查保留；普通可变文件不纳入共享执行快照。
 
 ## 目标与根因
 
-当前顺序是：建立应用映射 → 整段 FOLL_WRITE/COW → 检查/改写 → RX。
+未登记的 ELF/可变文件仍走：建立应用映射 → 整段 FOLL_WRITE/COW → 检查/改写 → RX。
 即使补丁只有几个字节甚至没有补丁，执行段也已经成为匿名页。普通 Linux 对可从
 文件恢复、没有 anon_vma 等特殊状态的 VMA 可以省略 fork PTE 复制；gFlux 因此多做
 大量 PTE、页引用和反向映射工作。不是 fork 又重新解码或复制了整份代码内容。
@@ -50,19 +50,32 @@ B/zpoline、MPK 安全检查及 sealed-only 原型的现有准入范围，没有
 因此不是“永远不要 COW”，而是**只读执行和 fork 不做无谓的匿名化；真正修改内容时
 才承担私有分离成本**。
 
-## 与现有原型的区别
+## 与初版原型的区别
 
-现有 sealed-only 原型在旧 rewrite 全部完成后，才把已匿名化的页面复制到内部 shmem。
+初版 sealed-only 原型在旧 rewrite 全部完成后，才把已匿名化的页面复制到内部 shmem。
 它已经验证了共享执行页的 fork 收益，但保留首次 COW 和后续转换的复制；也不覆盖
-普通 libc/加载器。下一版应把 backing 构造前移，而不是只放宽 eligible()。
+普通 libc/加载器。前置构造阶段保持 sealed-only；后续在用户确认库文件只读后，
+增加了显式登记的 immutable 导出，见[修改版 glibc 报告](immutable-glibc-results.md)。
+
+新路径先创建只读、不可执行的源 VMA，在私有内核缓冲区分析和改写，再生成并封印
+shmem。冻结页与最终验证字节流一致后发布 PFN/VA 准入和 RX 映射；新记录先暂存并
+预留容量，替换 VMA 成功后无分配地发布。删除了旧的全 mm checkpoint/恢复接口。
+验证失败不发布，构造阶段的可恢复资源失败仍可走原匿名页路径。
+测试直接检查图像 VMA 的 Anonymous=0，并在子进程首次访问之前确认执行 PTE 均不存在。
+结果与限制见[前置构造报告](prepared-image-results.md)。
 
 真正覆盖常规 ELF/DSO 还需要处理以下边界，不能仅加 seals 或改 /proc/maps 的文字：
 
 - 主 ELF/解释器在 arch_setup_additional_pages 中经 mprotect 准入；动态库还会使用
-  固定地址段映射/重定位。只支持新建非固定 mmap 不能覆盖实际加载器路径。
+  固定地址段映射/重定位。已补充新 mmap 的固定替换和合并 VMA 子区间支持；
+  binfmt 新 mm 的首次准入也已接入；公共 mprotect 不调用可破坏性替换的 exec 专用入口。
 - 源文件 truncate、修改与丢弃后重新缺页：替换 vm_file 会失去原 inode 的映射失效
   通知关系。要有真正的源文件/VMA 回调集成，或者明确受限的不可变源策略；不能把
   sealed 条件直接删除后声称语义不变。
+- 受控的普通库支持依赖显式 immutable 只读导出约定，不能把 OCI root 默认的
+  exclusive 缓存约定或只读挂载推断成 immutable。用户已同意相关链接库只读，且
+  明确要求测试项目修改过的 glibc。`org.gflux.exec-image=immutable-root` 将导出设为
+  immutable/只读，并登记具体挂载；该模式预置修改版 glibc，不覆盖成其他运行库。
 - /proc/maps、map_files、文件偏移、权限与 LSM、NUMA/memcg、EOF/SIGBUS 行为。
 - 共享可写别名、GUP/DMA pin、UFFD 事件与失败回滚。等待用户态事件不能发生在
   其处理者所需的 rewrite/mmap 锁内。

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <dlfcn.h>
+#include <elf.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <linux/memfd.h>
@@ -16,13 +18,14 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <sys/prctl.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../../gflux-r3/arch/gflux/include/uapi/gflux/path_stats.h"
+#include "../../gflux-r3/arch/gflux/include/uapi/gflux/exec_image.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s errno=%d\n", __func__, __LINE__, #c, errno); _exit(2); } } while (0)
 #define PAGE 4096UL
@@ -88,6 +91,62 @@ static void reap(pid_t child)
 	CHECK(waitpid(child, &result, 0) == child && WIFEXITED(result) && !WEXITSTATUS(result));
 }
 
+static void check_file_backing(unsigned char *code)
+{
+	FILE *file = fopen("/proc/self/smaps", "r");
+	char line[512];
+	unsigned long first, last, amount;
+	int matching = 0, checked = 0;
+
+	CHECK(file);
+	while (fgets(line, sizeof(line), file)) {
+		if (sscanf(line, "%lx-%lx", &first, &last) == 2)
+			matching = (uintptr_t)code >= first && (uintptr_t)code < last;
+		else if (matching && sscanf(line, "Anonymous: %lu kB", &amount) == 1) {
+			CHECK(!amount);
+			checked = 1;
+		}
+	}
+	CHECK(checked && !ferror(file) && !fclose(file));
+}
+
+static void check_absent_ptes(unsigned char *code, unsigned int pages)
+{
+	int fd = open("/proc/self/pagemap", O_RDONLY);
+	uint64_t entry;
+
+	CHECK(fd >= 0);
+	for (unsigned int i = 0; i < pages; i++) {
+		CHECK(pread(fd, &entry, sizeof(entry), ((uintptr_t)code / PAGE + i) * 8) == sizeof(entry));
+		CHECK(!(entry & (1ULL << 63)));
+	}
+	CHECK(!close(fd));
+}
+
+static void noexec_source(void)
+{
+	const char *directory = "/dev/gflux-image-noexec";
+	const char *path = "/dev/gflux-image-noexec/code";
+	int target;
+
+	/* Internal memfds cannot be bind-mounted. Exercise the ordinary-file
+	 * fallback on a real noexec mount instead; it must retain that policy.
+	 */
+	CHECK(!mkdir(directory, 0700));
+	CHECK(!mount("tmpfs", directory, "tmpfs", MS_NOEXEC, "size=64k"));
+	target = open(path, O_CREAT | O_RDWR, 0600);
+	CHECK(target >= 0 && !ftruncate(target, PAGE));
+	CHECK(write(target, original, sizeof(original)) == sizeof(original));
+	CHECK(!close(target));
+	target = open(path, O_RDONLY);
+	CHECK(target >= 0);
+	errno = 0;
+	CHECK(mmap(NULL, PAGE, PROT_READ | PROT_EXEC, MAP_PRIVATE, target, 0) == MAP_FAILED);
+	CHECK(errno == EACCES);
+	CHECK(!close(target) && !unlink(path) && !umount(directory) && !rmdir(directory));
+	puts("IMAGE_TEST noexec-source passed: fallback_mount_policy=1");
+}
+
 static void basic(void)
 {
 	int fd = source_file(3, 1), ready[2], proceed[2];
@@ -96,11 +155,14 @@ static void basic(void)
 
 	CHECK(image_mapping(code) == expected_image);
 	for (unsigned int i = 0; i < 3; i++) CHECK(invoke(code + i * PAGE) == getpid());
+	if (expected_image) check_file_backing(code);
 	CHECK(!pipe(ready) && !pipe(proceed));
 	pid_t child = fork();
 	CHECK(child >= 0);
 	if (!child) {
 		close(ready[0]); close(proceed[1]);
+		/* Parent touched every page; a refaultable child copies none of them. */
+		if (expected_image) check_absent_ptes(code, 3);
 		CHECK(invoke(code + PAGE) == getpid());
 		CHECK(!mprotect(code + PAGE, PAGE, PROT_READ | PROT_WRITE));
 		CHECK(!image_mapping(code + PAGE));
@@ -145,6 +207,133 @@ static void mutable_file(void)
 	CHECK(invoke(code) == 42);
 	CHECK(!munmap(code, PAGE) && !close(fd));
 	puts("IMAGE_TEST mutable passed: fallback=1 truncate_refault=1");
+}
+
+static void fixed_mapping(void)
+{
+	int fd = source_file(3, 1);
+	unsigned char *region = mmap(NULL, 3 * PAGE, PROT_READ, MAP_PRIVATE, fd, PAGE);
+	unsigned char *code;
+
+	CHECK(region != MAP_FAILED);
+	/* A loader reserves a larger file range, then overlays its RX segment.
+	 * The temporary R mapping can merge with both adjacent source VMAs.
+	 */
+	code = mmap(region + PAGE, PAGE, PROT_READ | PROT_EXEC,
+		    MAP_PRIVATE | MAP_FIXED, fd, 2 * PAGE);
+	CHECK(code == region + PAGE && image_mapping(code) == expected_image);
+	CHECK(!memcmp(region, original, sizeof(original)));
+	CHECK(!memcmp(region + 2 * PAGE, original, sizeof(original)));
+	CHECK(invoke(code) == getpid());
+	if (expected_image) check_file_backing(code);
+	errno = 0;
+	CHECK(mmap(code, PAGE, PROT_READ | PROT_EXEC,
+		   MAP_PRIVATE | MAP_FIXED_NOREPLACE, fd, 2 * PAGE) == MAP_FAILED);
+	CHECK(errno == EEXIST && invoke(code) == getpid());
+	pid_t child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		if (expected_image) check_absent_ptes(code, 1);
+		CHECK(invoke(code) == getpid());
+		CHECK(!mprotect(code, PAGE, PROT_READ | PROT_WRITE));
+		CHECK(!memcmp(code, original, sizeof(original)));
+		memcpy(code, answer42, sizeof(answer42));
+		CHECK(!mprotect(code, PAGE, PROT_READ | PROT_EXEC));
+		CHECK(invoke(code) == 42);
+		_exit(0);
+	}
+	reap(child);
+	CHECK(invoke(code) == getpid());
+	CHECK(!munmap(region, 3 * PAGE) && !close(fd));
+	puts("IMAGE_TEST fixed passed: subrange=1 offsets=1 noreplace=1 fork_cow=1");
+}
+
+static void libc_image(int single_page)
+{
+	Dl_info info;
+	Elf64_Ehdr header;
+	Elf64_Phdr segment;
+	unsigned long page_offset = 0, map_size = 0, image_base = 0;
+	unsigned long symbol;
+	unsigned char bytes[sizeof(answer42)], *code, *function, *page;
+	unsigned char *change;
+	unsigned long change_size;
+	int fd;
+
+	CHECK(dladdr((void *)getpid, &info) && info.dli_fname && info.dli_fbase);
+	CHECK(image_mapping((void *)getpid) == expected_image);
+	if (expected_image) check_file_backing((void *)getpid);
+	errno = 0;
+	CHECK(open(info.dli_fname, O_WRONLY) == -1 && errno == EROFS);
+	fd = open(info.dli_fname, O_RDONLY);
+	CHECK(fd >= 0 && pread(fd, &header, sizeof(header), 0) == sizeof(header));
+	CHECK(!memcmp(header.e_ident, ELFMAG, SELFMAG) && header.e_phentsize == sizeof(segment));
+	symbol = (uintptr_t)getpid - (uintptr_t)info.dli_fbase;
+	for (unsigned int i = 0; i < header.e_phnum; i++) {
+		CHECK(pread(fd, &segment, sizeof(segment), header.e_phoff + i * sizeof(segment)) == sizeof(segment));
+		if (segment.p_type != PT_LOAD || !(segment.p_flags & PF_X) ||
+		    symbol < segment.p_vaddr || symbol >= segment.p_vaddr + segment.p_filesz)
+			continue;
+		page_offset = segment.p_offset & ~(PAGE - 1);
+		image_base = segment.p_vaddr & ~(PAGE - 1);
+		map_size = (segment.p_vaddr + segment.p_filesz + PAGE - 1) / PAGE * PAGE - image_base;
+		break;
+	}
+	CHECK(map_size);
+	code = mmap(NULL, map_size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, page_offset);
+	CHECK(code != MAP_FAILED && image_mapping(code) == expected_image);
+	function = code + symbol - image_base;
+	page = (void *)((uintptr_t)function & ~(PAGE - 1));
+	change = single_page ? page : code;
+	change_size = single_page ? PAGE : map_size;
+	CHECK(pread(fd, bytes, sizeof(bytes), page_offset + symbol - image_base) == sizeof(bytes));
+	CHECK(invoke(function) == getpid());
+	pid_t child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		if (expected_image) check_absent_ptes(page, 1);
+		CHECK(invoke(function) == getpid());
+		CHECK(!mprotect(change, change_size, PROT_READ | PROT_WRITE));
+		CHECK(!memcmp(function, bytes, sizeof(bytes)));
+		memcpy(function, answer42, sizeof(answer42));
+		CHECK(!mprotect(change, change_size, PROT_READ | PROT_EXEC));
+		CHECK(invoke(function) == 42);
+		CHECK(!mprotect(change, change_size, PROT_READ | PROT_WRITE));
+		CHECK(!madvise(change, change_size, MADV_DONTNEED));
+		CHECK(!memcmp(function, bytes, sizeof(bytes)));
+		CHECK(!mprotect(change, change_size, PROT_READ | PROT_EXEC));
+		CHECK(invoke(function) == getpid());
+		_exit(0);
+	}
+	reap(child);
+	CHECK(invoke(function) == getpid());
+	CHECK(!munmap(code, map_size) && !close(fd));
+	printf("IMAGE_TEST %s passed: actual_libc=1 readonly=1 fork_cow=1 original_file_refault=1\n",
+		single_page ? "libc-page" : "libc");
+}
+
+static void export_policy(void)
+{
+	int root = open("/", O_PATH | O_DIRECTORY), writable = open("/dev", O_PATH | O_DIRECTORY);
+
+	CHECK(root >= 0 && writable >= 0);
+	CHECK(!syscall(SYS_arch_prctl, ARCH_GFLUX_IMMUTABLE_EXEC, root));
+	CHECK(!syscall(SYS_arch_prctl, ARCH_GFLUX_IMMUTABLE_EXEC, root));
+	errno = 0;
+	CHECK(syscall(SYS_arch_prctl, ARCH_GFLUX_IMMUTABLE_EXEC, writable) == -1 && errno == EINVAL);
+	errno = 0;
+	CHECK(syscall(SYS_arch_prctl, ARCH_GFLUX_IMMUTABLE_EXEC, ~0UL) == -1 && errno == EBADF);
+	pid_t child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		CHECK(!setuid(65534));
+		errno = 0;
+		CHECK(syscall(SYS_arch_prctl, ARCH_GFLUX_IMMUTABLE_EXEC, root) == -1 && errno == EPERM);
+		_exit(0);
+	}
+	reap(child);
+	CHECK(!close(root) && !close(writable));
+	puts("IMAGE_TEST export-policy passed: idempotent=1 writable_rejected=1 fd_bounds=1 privilege=1");
 }
 
 static void closed_source(void)
@@ -196,6 +385,102 @@ static void unsafe_code(void)
 	}
 	CHECK(!close(fd));
 	puts("IMAGE_TEST unsafe passed: sealed_source_not_trusted_without_validation=1");
+}
+
+static void boundaries(void)
+{
+	static volatile const unsigned char sensitive[2][3] = {
+		{ 0x0f, 0x01, 0xef }, { 0x0f, 0xae, 0xd8 },
+	};
+	static const unsigned char ordinary[] = { 0xb8, 1, 0, 0, 0, 0x48, 0x8d, 0x40, 0x29, 0xc3 };
+	unsigned int rejected = 0;
+
+	for (unsigned int order = 0; order < 2; order++) {
+		unsigned char *code = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		CHECK(code != MAP_FAILED);
+		memset(code, 0x90, 2 * PAGE);
+		/* mov $1,%eax; lea 41(%rax),%rax; ret, with LEA split at the page. */
+		memcpy(code + PAGE - 8, ordinary, sizeof(ordinary));
+		CHECK(!mprotect(code + order * PAGE, PAGE, PROT_READ | PROT_EXEC));
+		CHECK(!mprotect(code + (1 - order) * PAGE, PAGE, PROT_READ | PROT_EXEC));
+		CHECK(invoke(code + PAGE - 8) == 42);
+		CHECK(!munmap(code, 2 * PAGE));
+		for (unsigned int kind = 0; kind < 2; kind++)
+			for (unsigned int split = 1; split <= 2; split++) {
+				code = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE,
+					MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+				CHECK(code != MAP_FAILED);
+				memset(code, 0x90, 2 * PAGE);
+				for (unsigned int i = 0; i < 3; i++)
+					code[PAGE - split + i] = sensitive[kind][i];
+				unsigned long entry = PAGE - split - (kind ? 1 : 0) - 6;
+				memcpy(code + entry, (unsigned char[]){0x31,0xc0,0x31,0xc9,0x31,0xd2}, 6);
+				if (kind) code[PAGE - split - 1] = 0xf3;
+				code[PAGE - split + 3] = 0xc3;
+				errno = 0;
+				if (mprotect(code + order * PAGE, PAGE, PROT_READ | PROT_EXEC)) {
+					CHECK(errno == ENOEXEC);
+				} else {
+					errno = 0;
+					if (mprotect(code + (1 - order) * PAGE, PAGE, PROT_READ | PROT_EXEC)) {
+						CHECK(errno == ENOEXEC);
+					} else {
+						/* RX may now retain NX/XOL for a mixed-data page.
+						 * Admission success must not expose the sensitive op.
+						 */
+						pid_t child = fork();
+						int result;
+						CHECK(child >= 0);
+						if (!child) { CHECK(!prctl(PR_SET_DUMPABLE, 0)); invoke(code + entry); _exit(3); }
+						CHECK(waitpid(child, &result, 0) == child && WIFSIGNALED(result) && WTERMSIG(result) == SIGILL);
+					}
+				}
+				rejected++;
+				CHECK(!munmap(code, 2 * PAGE));
+			}
+	}
+	CHECK(rejected == 8);
+	puts("IMAGE_TEST boundaries passed: ordinary_split_exec=2 sensitive_split_blocked=8");
+}
+
+static void mixed_code(void)
+{
+	static volatile const unsigned char invalid[] = { 0x62,0x4d,0xab,0xab,0xe6 };
+	static volatile const unsigned char forbidden[] = { 0x31,0xc0,0x31,0xc9,0x31,0xd2,0x0f,0x01,0xef,0xc3 };
+	unsigned char *bytes = malloc(3 * PAGE), *code;
+	int fd = syscall(SYS_memfd_create, "mixed-image", MFD_ALLOW_SEALING | MFD_CLOEXEC);
+	CHECK(bytes && fd >= 0);
+	memset(bytes, 0x90, 3 * PAGE);
+	for (unsigned int i = 0; i < 3; i++) memcpy(bytes + i * PAGE, original, sizeof(original));
+	for (unsigned int i = 0; i < sizeof(invalid); i++) bytes[PAGE + 64 + i] = invalid[i];
+	for (unsigned int i = 0; i < sizeof(forbidden); i++) bytes[PAGE + 128 + i] = forbidden[i];
+	CHECK(write(fd, bytes, 3 * PAGE) == 3 * PAGE);
+	CHECK(!fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL));
+	code = mmap(NULL, 3 * PAGE, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+	CHECK(code != MAP_FAILED && image_mapping(code) == expected_image);
+	CHECK(!memcmp(code, bytes, 3 * PAGE)); /* No partial B patches or corrupted constants. */
+	for (unsigned int i = 0; i < 3; i++) CHECK(invoke(code + i * PAGE) == getpid());
+	pid_t child = fork();
+	int result;
+	CHECK(child >= 0);
+	if (!child) {
+		CHECK(invoke(code + PAGE) == getpid());
+		CHECK(!mprotect(code + PAGE, PAGE, PROT_READ | PROT_WRITE));
+		memcpy(code + PAGE, answer42, sizeof(answer42));
+		CHECK(!mprotect(code + PAGE, PAGE, PROT_READ | PROT_EXEC));
+		CHECK(invoke(code + PAGE) == 42);
+		_exit(0);
+	}
+	reap(child);
+	CHECK(invoke(code + PAGE) == getpid() && !memcmp(code, bytes, 3 * PAGE));
+	child = fork();
+	CHECK(child >= 0);
+	if (!child) { CHECK(!prctl(PR_SET_DUMPABLE, 0)); invoke(code + PAGE + 128); _exit(3); }
+	CHECK(waitpid(child, &result, 0) == child && WIFSIGNALED(result) && WTERMSIG(result) == SIGILL);
+	CHECK(!munmap(code, 3 * PAGE) && !close(fd));
+	free(bytes);
+	puts("IMAGE_TEST mixed passed: original_bytes=1 native_syscall=1 xol_code=1 fork_cow=1 sensitive_sigill=1");
 }
 
 struct uffd_case { int fd; unsigned char *code; atomic_int done; };
@@ -358,9 +643,16 @@ int main(int argc, char **argv)
 	CPU_ZERO(&pinned); CPU_SET(cpu, &pinned);
 	CHECK(!sched_setaffinity(0, sizeof(pinned), &pinned));
 	if (!strcmp(argv[1], "basic")) basic();
+	else if (!strcmp(argv[1], "noexec-source")) noexec_source();
 	else if (!strcmp(argv[1], "mutable")) mutable_file();
+	else if (!strcmp(argv[1], "fixed")) fixed_mapping();
+	else if (!strcmp(argv[1], "libc")) libc_image(0);
+	else if (!strcmp(argv[1], "libc-page")) libc_image(1);
+	else if (!strcmp(argv[1], "export-policy")) export_policy();
 	else if (!strcmp(argv[1], "closed-source")) closed_source();
 	else if (!strcmp(argv[1], "unsafe")) unsafe_code();
+	else if (!strcmp(argv[1], "boundaries")) boundaries();
+	else if (!strcmp(argv[1], "mixed")) mixed_code();
 	else if (!strcmp(argv[1], "uffd-minor")) uffd_minor();
 	else if (!strcmp(argv[1], "fail-nth")) fail_nth();
 	else if (!strcmp(argv[1], "bench")) {

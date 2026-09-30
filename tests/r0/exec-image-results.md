@@ -1,5 +1,9 @@
 # Immutable execution-image prototype — 2026-09-25
 
+Historical report for the initial post-rewrite conversion. The current
+implementation prepares backing before publication and removes the checkpoint
+API described below. See [the 2026-09-28 report](prepared-image-results.md).
+
 Experimental prototype introduced in `3c0842e06`, following the fork changes
 after `249d80e24`. The user approved a sealed-file-only prototype with visible
 backing-file identity changes. **This is not a transparent general ELF/DSO

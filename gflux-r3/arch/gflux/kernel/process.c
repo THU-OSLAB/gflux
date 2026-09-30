@@ -18,6 +18,7 @@
 #include <linux/slab.h>
 
 #include <asm/syscalls.h>
+#include <asm/exec_image.h>
 #include <asm/aspace.h>
 #include <asm/return.h>
 #include <asm/rewrite.h>
@@ -37,6 +38,7 @@
 #include <asm/ioport.h>
 
 #include <uapi/asm/prctl.h>
+#include <uapi/gflux/exec_image.h>
 #include <uapi/asm/unistd_64.h>
 
 #ifdef CONFIG_DEBUG_PROC_SWITCH
@@ -139,7 +141,7 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	ctx->rewrite_state = NULL;
 	ctx->rewrite_owner = NULL;
 	ctx->exec_fork_source = NULL;
-	ctx->exec_publish = false;
+	ctx->exec_publish = NULL;
 	/* dup_mm copies this context before acquiring the rewrite transaction
 	 * lock. A concurrent publisher's temporary quarantine is not inherited.
 	 */
@@ -346,6 +348,8 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 	int ret = 0;
 
 	switch (option) {
+	case ARCH_GFLUX_IMMUTABLE_EXEC:
+		return gflux_exec_image_register(arg2);
 	case ARCH_SET_FS:
 		if (arg2 >= TASK_SIZE)
 			return -EPERM;

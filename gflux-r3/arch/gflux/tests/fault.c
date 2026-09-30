@@ -875,14 +875,22 @@ static void rewrite_state_transaction_test(struct mm_struct *mm)
 	BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_WRITE));
 	pr_info("gflux XOL write admission passed: writable_gup=1 hardware_nx=1 retained_writer_blocks_rx=1\n");
 	{
-		/* A malformed stream containing WRPKRU must fail MPK admission in
-		 * both syscall modes. Native mode need not decode harmless embedded
-		 * data: an overlong NOP alone is no longer an admission failure.
+		/* Undecodable data containing WRPKRU may be readable, but never
+		 * directly executable. The per-page fallback must retain hardware NX.
 		 */
 		u8 bad[18] = { [0 ... 14] = 0x66, [15] = 0x0f, [16] = 0x01, [17] = 0xef };
+		const u8 flux_gate[] = { 0xff, 0x14, 0x25, 0x08, 0, 0x10, 0 };
 		long error;
 
 		BUG_ON(copy_to_user((void __user *)TEST_ANON_ADDRESS, bad, sizeof(bad)));
+		BUG_ON(sys_gflux_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_EXEC));
+		BUG_ON((pte_val(READ_ONCE(*test_pte(mm, TEST_ANON_ADDRESS))) &
+			(_PAGE_XOL | _PAGE_NX)) != (_PAGE_XOL | _PAGE_NX));
+		BUG_ON(sys_gflux_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_WRITE));
+		/* A Flux gate requiring instruction-aware adaptation must not be
+		 * silently left as a CALL. Keep a real failed-transaction test too.
+		 */
+		BUG_ON(copy_to_user((void __user *)(TEST_ANON_ADDRESS + 32), flux_gate, sizeof(flux_gate)));
 		error = sys_gflux_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_EXEC);
 		BUG_ON(error != -EOPNOTSUPP && error != -ENOEXEC);
 		mutex_lock(&mm->context.host_rewrite_mutex);

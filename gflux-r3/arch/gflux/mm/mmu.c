@@ -145,6 +145,7 @@ pte_t gflux_filter_exec_pte(struct mm_struct *mm, unsigned long addr,
 			   pte_t old, pte_t pte)
 {
 	struct mm_struct *source;
+	const struct gflux_exec_policy *policy;
 	pte_t *parent;
 
 	if (!mm || mm == &init_mm || !gflux_user_alias_addr_valid(addr) ||
@@ -152,9 +153,21 @@ pte_t gflux_filter_exec_pte(struct mm_struct *mm, unsigned long addr,
 		return pte;
 	if (pte_write(pte))
 		goto xol;
+	/* Check task ownership before even loading the stack-owned policy: a
+	 * different task in this mm must not race its withdrawal/freeing.
+	 */
 	if (mm == current->mm && READ_ONCE(mm->context.exec_publish) &&
-	    gflux_rewrite_owned_range(addr, addr + PAGE_SIZE))
+	    gflux_rewrite_owned_range(addr, addr + PAGE_SIZE) &&
+	    (policy = smp_load_acquire(&mm->context.exec_publish)) &&
+	    addr >= policy->start && addr < policy->end) {
+		/* Mixed admission is base-page granular. Never certify a huge
+		 * leaf using only its first base page's decision.
+		 */
+		if (policy->xol && (pte_huge(pte) ||
+		    test_bit((addr - policy->start) >> PAGE_SHIFT, policy->xol)))
+			goto xol;
 		return pte;
+	}
 	if (gflux_runtime_exec_page(pte_page(pte)) || gflux_vdso_exec_page(pte_page(pte)) ||
 	    gflux_exec_image_admitted(pte_page(pte), addr) ||
 	    admitted_exec_copy(old, pte))

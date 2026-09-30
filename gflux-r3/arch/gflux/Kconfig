@@ -164,14 +164,19 @@ config GFLUX_MM_PROBE_PTE
 	  attribution and disable both probe options for final performance runs.
 
 config GFLUX_EXEC_IMAGE
-	bool "Experimental immutable execution images for sealed private mappings"
+	bool "Experimental immutable execution images"
 	depends on GFLUX_MPK && MEMFD_CREATE && SHMEM
 	default n
 	help
-	  Replace newly mapped, whole-VMA sealed-file RX ranges with a private
-	  mapping of an immutable internal shmem image. Fork shares its pages and
-	  may lazily rebuild PTEs. The image is visible in /proc/maps; mutable files,
-	  fixed mappings, existing UFFD registrations and special VMAs fall back.
+	  Build and rewrite sealed-file or explicitly registered immutable-export
+	  RX requests in private
+	  kernel storage before publishing immutable shmem pages. Do not create
+	  anonymous executable source pages first. Fork shares the backing and
+	  may lazily rebuild PTEs. Fixed replacements and VMA subranges are supported.
+	  The image is visible in /proc/maps; mutable files, populated mappings,
+	  existing UFFD registrations and special VMAs fall back. OCI may register
+	  a read-only virtiofs root under an explicit immutable host publication
+	  contract; its ELF, loader and libraries can then share execution backing.
 	  This is an opt-in prototype, not a transparent general ELF replacement.
 
 config 64BIT

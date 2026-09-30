@@ -16,6 +16,7 @@ int gflux_arch_mmap_check(unsigned long address, unsigned long length,
 			  unsigned long flags);
 #define arch_mmap_check gflux_arch_mmap_check
 struct gflux_rewrite_state;
+struct gflux_exec_policy;
 
 typedef struct {
 	u64 aspace_handle;
@@ -29,7 +30,7 @@ typedef struct {
 #ifdef CONFIG_GFLUX_MM_PROBE
 	u64 fork_probe_start;
 #endif
-	bool exec_publish;
+	const struct gflux_exec_policy *exec_publish;
 	bool rewrite_quarantined;
 	struct srcu_struct *uaccess_srcu;
 	unsigned long vdso;

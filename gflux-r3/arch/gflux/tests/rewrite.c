@@ -52,7 +52,7 @@ static void __init check_plan(const u8 *input, size_t length, unsigned long addr
 	size_t i;
 
 	BUG_ON(length > sizeof(output));
-	BUG_ON(analyze(input, address, length, &plan) != error);
+	BUG_ON(analyze_syscalls(input, address, length, &plan) != error);
 	if (!error) {
 		memcpy(output, input, length);
 		for (i = 0; i < plan.count; i++) {
@@ -181,6 +181,83 @@ static void __init check_library_decode(void)
 		ARRAY_SIZE(cases));
 }
 
+static void __init check_syscall_prefilter(void)
+{
+	static const u8 gate[] = { 0xff, 0x14, 0x25, 0x08, 0, 0x10, 0 };
+	/* The actual patched libc page ends with this incomplete LEA. */
+	static const u8 fragment[] = { 0x48, 0x8d, 0x58 };
+	u8 input[32], pair[2];
+	struct rewrite_plan plan = { };
+	unsigned int i, n, value;
+
+	BUG_ON(analyze_syscalls(fragment, PAGE_SIZE, sizeof(fragment), &plan) || plan.count);
+	for (i = 0; i + sizeof(gate) < sizeof(input); i++) {
+		memset(input, 0x90, sizeof(input));
+		memcpy(input + i, gate, sizeof(gate));
+		for (n = 1; n <= sizeof(gate); n++)
+			BUG_ON(!syscall_rewrite_candidate(input, i + n));
+		BUG_ON(!syscall_rewrite_candidate(input, sizeof(input)));
+		input[i] = 0x0f; input[i + 1] = 0x05;
+		BUG_ON(!syscall_rewrite_candidate(input, i + 1));
+		BUG_ON(!syscall_rewrite_candidate(input, i + 2));
+	}
+	/* An exhaustive short-stream guard: filtering may admit ordinary
+	 * instruction fragments, but must never skip a decoder-produced patch.
+	 */
+	for (value = 0; value < 65536; value++) {
+		struct insn insn;
+		unsigned int offset = 0;
+
+		pair[0] = value; pair[1] = value >> 8;
+		if (syscall_rewrite_candidate(pair, sizeof(pair)))
+			continue;
+		BUG_ON((pair[0] == 0x0f && pair[1] == 0x05) ||
+		       pair[1] == 0x0f || pair[1] == 0xff);
+		BUG_ON(analyze_syscalls(pair, PAGE_SIZE, sizeof(pair), &plan) || plan.count);
+		/* Compare to the strict planner for complete ordinary instructions;
+		 * do not flood boot logs with expected invalid-fragment diagnostics.
+		 */
+		while (offset < sizeof(pair) &&
+		       !decode_user_insn(&insn, pair + offset, sizeof(pair) - offset) &&
+		       insn.length && !insn.emulate_prefix_size)
+			offset += insn.length;
+		if (offset == sizeof(pair))
+			BUG_ON(analyze(pair, PAGE_SIZE, sizeof(pair), &plan) || plan.count);
+	}
+	kvfree(plan.patches);
+	pr_info("gflux syscall prefilter passed: pairs=65536 gate_fragments=1 ordinary_tail=1\n");
+}
+
+static void __init check_native_exec_policy(void)
+{
+	u8 *code = kzalloc(3 * PAGE_SIZE, GFP_KERNEL);
+	struct gflux_exec_policy policy = { .start = PAGE_SIZE, .end = 4 * PAGE_SIZE };
+	const u8 prefix[] = { 0x0f, 0x01 }, suffix[] = { 0xef, 0x90 };
+	static const u8 gs[] = { 0x0f, 0xae, 0xdc }, pkru[] = { 0x0f, 0x01, 0xef };
+
+	BUG_ON(!code);
+	memset(code, 0x90, 3 * PAGE_SIZE);
+	/* One interior core, one cross-page core and two external edges. */
+	memcpy(code + PAGE_SIZE + 64, gs, sizeof(gs));
+	BUG_ON(native_exec_policy(code, 3 * PAGE_SIZE, NULL, 0, NULL, 0, &policy));
+	BUG_ON(!policy.xol || bitmap_weight(policy.xol, 3) != 1 || !test_bit(1, policy.xol));
+	BUG_ON(memcmp(code + PAGE_SIZE + 64, gs, sizeof(gs)));
+	bitmap_free(policy.xol); policy.xol = NULL;
+	memcpy(code + PAGE_SIZE - 1, pkru, sizeof(pkru));
+	BUG_ON(native_exec_policy(code, 3 * PAGE_SIZE, NULL, 0, NULL, 0, &policy));
+	BUG_ON(!policy.xol || bitmap_weight(policy.xol, 3) != 2 || !test_bit(0, policy.xol));
+	bitmap_free(policy.xol); policy.xol = NULL;
+	memset(code, 0x90, 3 * PAGE_SIZE);
+	code[0] = 0xef;
+	code[3 * PAGE_SIZE - 2] = 0x0f; code[3 * PAGE_SIZE - 1] = 0x01;
+	BUG_ON(native_exec_policy(code, 3 * PAGE_SIZE, prefix, 2, suffix, 2, &policy));
+	BUG_ON(!policy.xol || bitmap_weight(policy.xol, 3) != 2 ||
+	       !test_bit(0, policy.xol) || !test_bit(2, policy.xol));
+	bitmap_free(policy.xol);
+	kfree(code);
+	pr_info("gflux mixed execution policy passed: data_unchanged=1 page_local=1 cross_page=1 external_edges=1\n");
+}
+
 static void check_record_sharing(void)
 {
 	struct gflux_rewrite_state *parent = kzalloc(sizeof(*parent), GFP_KERNEL);
@@ -194,7 +271,7 @@ static void check_record_sharing(void)
 		__set_bit(i, parent->live);
 	}
 	parent->count = 3;
-	BUG_ON(copy_rewrite_state(parent, &child, false));
+	BUG_ON(copy_rewrite_state(parent, &child));
 	BUG_ON(!child || child->records != parent->records ||
 	       refcount_read(&parent->records->refs) != 2);
 	__clear_bit(1, child->live); /* A committed child unmap cannot allocate. */
@@ -210,8 +287,9 @@ static void check_record_sharing(void)
 	BUG_ON(parent->count != 2 || parent->records->sites[0].address != 2 * PAGE_SIZE);
 	bitmap_zero(parent->live, parent->records->capacity);
 	parent->epoch = 17;
-	BUG_ON(copy_rewrite_state(parent, &child, true));
-	BUG_ON(!child || child->epoch != 17);
+	/* A fresh child has no stale readers; empty state needs no allocation. */
+	BUG_ON(copy_rewrite_state(parent, &child));
+	BUG_ON(child);
 	free_rewrite_state(child);
 	free_rewrite_state(parent);
 	pr_info("gflux rewrite sharing passed: immutable_clone=1 private_discard=1 detach=1 compact=1\n");
@@ -228,6 +306,10 @@ static int __init rewrite_state_selftest(void)
 	static const u8 bad_redzone[] = { 0x48, 0x8b, 0x44, 0x24, 0x80, 0x0f, 0x05, 0xc3 };
 	static const u8 sigreturn[] = { 0x48, 0xc7, 0xc0, 15, 0, 0, 0, 0x0f, 0x05 };
 	static const u8 sigreturn_result[] = { 0x48, 0xc7, 0xc0, 0x20, 2, 0, 0, 0xff, 0xe0 };
+	static const u8 flux_sigreturn[] = { 0x48, 0xc7, 0xc0, 15, 0, 0, 0,
+		0xff, 0x14, 0x25, 0x08, 0, 0x10, 0 };
+	static const u8 flux_sigreturn_result[] = { 0x48, 0xc7, 0xc0, 15, 0, 0, 0,
+		0xff, 0x24, 0x25, 0x18, 0, 0x10, 0 };
 	static const u8 prefixed[] = { 0xf3, 0x0f, 0x05 };
 	static const u8 syscall[] = { 0x0f, 0x05 };
 	static const u8 padding[] = { 0x90, 0, 0, 0 };
@@ -236,6 +318,8 @@ static int __init rewrite_state_selftest(void)
 	check_mpk_plan();
 	check_fma4_decode();
 	check_library_decode();
+	check_syscall_prefilter();
+	check_native_exec_policy();
 	check_record_sharing();
 	check_plan(simple, sizeof(simple), PAGE_SIZE, simple_result, 0);
 	check_plan(embedded, sizeof(embedded), PAGE_SIZE, embedded, 0);
@@ -243,6 +327,7 @@ static int __init rewrite_state_selftest(void)
 	check_plan(redzone_only, sizeof(redzone_only), PAGE_SIZE, redzone_only, 0);
 	check_plan(bad_redzone, sizeof(bad_redzone), PAGE_SIZE, NULL, -ENOEXEC);
 	check_plan(sigreturn, sizeof(sigreturn), PAGE_SIZE, sigreturn_result, 0);
+	check_plan(flux_sigreturn, sizeof(flux_sigreturn), PAGE_SIZE, flux_sigreturn_result, 0);
 	check_plan(prefixed, sizeof(prefixed), PAGE_SIZE, NULL, -ENOEXEC);
 	check_plan(syscall, sizeof(syscall), PAGE_SIZE - 1, NULL, -ENOEXEC);
 	check_plan(padding, sizeof(padding), PAGE_SIZE, padding, 0);

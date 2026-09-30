@@ -11,6 +11,7 @@
 #include <linux/syscalls.h>
 
 #include <asm/aspace.h>
+#include <asm/exec_image.h>
 #include <asm/return.h>
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
@@ -55,8 +56,12 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		prot = vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC);
 		mmap_read_unlock(mm);
 		if (prot & PROT_EXEC) {
-			ret = sys_gflux_mprotect(start, end - start, prot);
-			if (ret)
+			mutex_lock(&mm->context.host_rewrite_mutex);
+			ret = gflux_exec_image_prepare_exec(start, end - start);
+			mutex_unlock(&mm->context.host_rewrite_mutex);
+			if (!ret)
+				ret = sys_gflux_mprotect(start, end - start, prot);
+			if (ret < 0)
 				return ret;
 		}
 		cursor = end;

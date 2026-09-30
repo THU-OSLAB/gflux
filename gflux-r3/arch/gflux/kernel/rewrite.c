@@ -309,6 +309,36 @@ static int analyze(const u8 *code, unsigned long address, size_t length,
 	return finish_region(plan, first, syscall, bad_redzone);
 }
 
+/* B only retains red-zone patches in regions containing a syscall/gate
+ * transform. With neither candidate, instruction decoding cannot contribute
+ * any patch. This also permits ordinary instruction fragments at an mprotect
+ * boundary in already-patched Flux libraries. This is NOT MPK admission.
+ *
+ * Search every byte, including immediates (false positives use the decoder).
+ * Keep partial candidates at the end on the strict path: do not accidentally
+ * accept a split syscall/sigreturn gate by looking only for complete matches.
+ */
+static bool syscall_rewrite_candidate(const u8 *code, size_t length)
+{
+	static const u8 call_gate[] = { 0xff, 0x14, 0x25, 0x08, 0, 0x10, 0 };
+	size_t i;
+
+	for (i = 0; i < length; i++) {
+		if (code[i] == 0x0f && (i + 1 == length || code[i + 1] == 0x05))
+			return true;
+		if (code[i] == call_gate[0] &&
+		    !memcmp(code + i, call_gate, min(sizeof(call_gate), length - i)))
+			return true;
+	}
+	return false;
+}
+
+static int analyze_syscalls(const u8 *code, unsigned long address, size_t length,
+			    struct rewrite_plan *plan)
+{
+	return syscall_rewrite_candidate(code, length) ? analyze(code, address, length, plan) : 0;
+}
+
 /* Inspect every byte offset, not only decoder boundaries. Ban the WRGSBASE
  * opcode core even without its mandatory F3 prefix: this also covers any
  * ordering of legacy/REX prefixes and gadgets crossing an instruction/page.
@@ -795,14 +825,200 @@ int gflux_invalidate_exec(void *address, unsigned long length, bool restore)
 	return error;
 }
 
-int gflux_rewrite_exec(void *address, unsigned long length)
+static void free_rewrite_state(struct gflux_rewrite_state *state);
+
+/* A failed linear disassembly is not a proof that an ELF text segment is
+ * invalid: assembly libraries embed lookup tables among instructions. Keep
+ * that range's original bytes and native syscall ABI, with no partial B
+ * patches. Flux's CALL-based sigreturn gate cannot use this fallback.
+ */
+static bool has_flux_sigreturn_gate(const u8 *code, size_t length)
+{
+	static const u8 gate[] = { 0xff, 0x14, 0x25, 0x08, 0, 0x10, 0 };
+	size_t i;
+
+	for (i = 0; i < length; i++)
+		if (code[i] == gate[0] &&
+		    !memcmp(code + i, gate, min(sizeof(gate), length - i)))
+			return true;
+	return false;
+}
+
+static int native_exec_policy(const u8 *code, size_t length,
+		const u8 *before, size_t before_length, const u8 *after, size_t after_length,
+		struct gflux_exec_policy *policy)
+{
+	u8 window[SENSITIVE_BYTES] = { };
+	unsigned long *xol;
+	size_t i, page, first, last, pages = length >> PAGE_SHIFT;
+
+	if (!policy || !length || !PAGE_ALIGNED(policy->start) || !PAGE_ALIGNED(length) ||
+	    pages > UINT_MAX || before_length > EXEC_EDGE_BYTES || after_length > EXEC_EDGE_BYTES)
+		return -ENOEXEC;
+	xol = bitmap_zalloc(pages, GFP_KERNEL);
+	if (!xol)
+		return -ENOMEM;
+	for (i = 0; i < before_length; i++)
+		scan_byte(window, before[i]);
+	for (i = 0; i < length + after_length; i++) {
+		if (!scan_byte(window, i < length ? code[i] : after[i - length]))
+			continue;
+		/* Every page overlapping the sensitive core stays NX. For an edge
+		 * crossing, the owned edge page suffices; never change a neighbor's
+		 * permissions or data. Instruction fetch then enters checked XOL.
+		 */
+		first = i > EXEC_EDGE_BYTES ? i - EXEC_EDGE_BYTES : 0;
+		last = min(i, length - 1);
+		for (page = first >> PAGE_SHIFT; page <= last >> PAGE_SHIFT; page++)
+			__set_bit(page, xol);
+	}
+	if (bitmap_empty(xol, pages)) {
+		bitmap_free(xol);
+		xol = NULL;
+	}
+	policy->xol = xol;
+	if (IS_ENABLED(CONFIG_GFLUX_SELFTEST))
+		pr_info_ratelimited("gflux native execution fallback: pages=%zu xol_pages=%u\n",
+			pages, xol ? bitmap_weight(xol, pages) : 0);
+	return 0;
+}
+
+static int analyze_execution(const u8 *code, unsigned long address,
+			    unsigned long length, struct rewrite_plan *plan,
+			    struct gflux_exec_policy *policy)
+{
+	u8 before[EXEC_EDGE_BYTES], after[EXEC_EDGE_BYTES];
+	size_t before_length = 0, after_length = 0;
+	int error = IS_ENABLED(CONFIG_GFLUX_NATIVE_SYSCALLS) ? 0 :
+		analyze_syscalls(code, address, length, plan);
+
+	if (IS_ENABLED(CONFIG_GFLUX_MPK)) {
+		int edge_error;
+
+		if (!error)
+			error = analyze_mpk_if_needed(code, address, length, plan);
+		if (error && error != -ENOEXEC)
+			return error;
+		edge_error = address >= EXEC_EDGE_BYTES ?
+			executable_edge(address - EXEC_EDGE_BYTES, before, &before_length) : 0;
+		if (!edge_error)
+			edge_error = executable_edge(address + length, after, &after_length);
+		if (edge_error)
+			return edge_error;
+		if (error == -ENOEXEC && policy && !has_flux_sigreturn_gate(code, length)) {
+			error = native_exec_policy(code, length, before, before_length, after, after_length, policy);
+			if (!error)
+				plan->count = 0; /* Discard ALL uncommitted B/MPK transformations. */
+			return error;
+		}
+		if (!error)
+			error = scan_plan(code, length, plan, before, before_length, after, after_length);
+	}
+	return error;
+}
+
+/* Caller owns state exclusively or holds its mm's record mutex. */
+static int record_plan(struct gflux_rewrite_state *state, const u8 *code,
+		       unsigned long address, const struct rewrite_plan *plan)
+{
+	size_t i;
+	int error = reserve_records(state, plan->count);
+
+	if (error)
+		return error;
+	for (i = 0; i < plan->count; i++) {
+		const struct rewrite_patch *patch = &plan->patches[i];
+		struct rewrite_site *site = &state->records->sites[state->count];
+
+		__set_bit(state->count++, state->live);
+		site->address = address + patch->offset;
+		site->length = patch->length;
+		site->kind = patch->kind;
+		memcpy(site->original, code + patch->offset, patch->length);
+	}
+	return 0;
+}
+
+/* No application alias points at this buffer. Record capacity is reserved
+ * before the caller's fallible VMA replacement; finish publishes without
+ * allocating, under the same rewrite transaction and mmap write lock.
+ */
+int gflux_rewrite_image_prepare(u8 *code, unsigned long address, unsigned long length,
+				struct gflux_rewrite_state **prepared, struct gflux_exec_policy *policy)
+{
+	struct mm_struct *mm = current->mm;
+	struct gflux_rewrite_state *state = NULL, *target;
+	struct rewrite_plan plan = { };
+	unsigned long end;
+	size_t i;
+	int error;
+
+	*prepared = NULL;
+	if (!code || !mm || !policy || !length || check_add_overflow(address, length, &end))
+		return -EINVAL;
+	lockdep_assert_held(&mm->context.host_rewrite_mutex);
+	policy->start = address;
+	policy->end = end;
+	error = analyze_execution(code, address, length, &plan, policy);
+	if (error || !plan.count)
+		goto out;
+	state = kzalloc(sizeof(*state), GFP_KERNEL);
+	if (!state) {
+		error = -ENOMEM;
+		goto out;
+	}
+	error = record_plan(state, code, address, &plan);
+	if (error)
+		goto out;
+	for (i = 0; i < plan.count; i++)
+		memcpy(code + plan.patches[i].offset, plan.patches[i].bytes, plan.patches[i].length);
+	mutex_lock(&mm->context.host_rewrite_state_mutex);
+	target = mm->context.rewrite_state;
+	if (!target) {
+		target = kzalloc(sizeof(*target), GFP_KERNEL);
+		mm->context.rewrite_state = target;
+	}
+	error = target ? reserve_records(target, state->count) : -ENOMEM;
+	mutex_unlock(&mm->context.host_rewrite_state_mutex);
+out:
+	kvfree(plan.patches);
+	if (error)
+		free_rewrite_state(state);
+	else
+		*prepared = state;
+	return error;
+}
+
+void gflux_rewrite_image_finish(struct mm_struct *mm,
+			       struct gflux_rewrite_state *prepared, bool publish)
+{
+	struct gflux_rewrite_state *target;
+
+	if (!prepared)
+		return;
+	lockdep_assert_held(&mm->context.host_rewrite_mutex);
+	if (publish) {
+		mmap_assert_write_locked(mm);
+		mutex_lock(&mm->context.host_rewrite_state_mutex);
+		target = mm->context.rewrite_state;
+		BUG_ON(!target || !target->records ||
+		       refcount_read(&target->records->refs) != 1 ||
+		       prepared->count > target->records->capacity - target->count);
+		memcpy(target->records->sites + target->count, prepared->records->sites,
+		       prepared->count * sizeof(struct rewrite_site));
+		bitmap_set(target->live, target->count, prepared->count);
+		target->count += prepared->count;
+		mutex_unlock(&mm->context.host_rewrite_state_mutex);
+	}
+	free_rewrite_state(prepared);
+}
+
+int gflux_rewrite_exec(void *address, unsigned long length, struct gflux_exec_policy *policy)
 {
 	extern const char gflux_vdso_start[], gflux_vdso_end[];
 	struct gflux_rewrite_state *state;
 	struct rewrite_plan plan = { };
 	unsigned long end;
-	u8 before[EXEC_EDGE_BYTES], after[EXEC_EDGE_BYTES];
-	size_t before_length = 0, after_length = 0;
 	u8 *code;
 	size_t i;
 	u64 epoch;
@@ -820,6 +1036,10 @@ int gflux_rewrite_exec(void *address, unsigned long length)
 	if (!current->mm || !address || check_add_overflow((unsigned long)address, length, &end))
 		return -EINVAL;
 	lockdep_assert_held(&current->mm->context.host_rewrite_mutex);
+	if (policy) {
+		policy->start = (unsigned long)address;
+		policy->end = end;
+	}
 	error = gflux_invalidate_exec(address, length, true);
 	if (error)
 		return error;
@@ -840,27 +1060,7 @@ int gflux_rewrite_exec(void *address, unsigned long length)
 		error = -EFAULT;
 		goto out;
 	}
-	/* Native SYSCALL does not push a return address into the red zone.
-	 * Skipping that compatibility transform must never skip MPK admission.
-	 */
-	error = IS_ENABLED(CONFIG_GFLUX_NATIVE_SYSCALLS) ? 0 :
-		analyze(code, (unsigned long)address, length, &plan);
-	if (!error && IS_ENABLED(CONFIG_GFLUX_MPK)) {
-		/* MPK decoding only has work when the original bytes contain a
-		 * sensitive pattern. Zpoline already decoded instruction boundaries
-		 * above; do not decode the same safe stream a second time. Native
-		 * syscalls need no instruction-boundary transform at all. Both modes
-		 * still validate the final patched bytes and executable neighbors.
-		 */
-		error = analyze_mpk_if_needed(code, (unsigned long)address, length, &plan);
-		if (!error && (unsigned long)address >= EXEC_EDGE_BYTES)
-			error = executable_edge((unsigned long)address - EXEC_EDGE_BYTES,
-					before, &before_length);
-		if (!error)
-			error = executable_edge(end, after, &after_length);
-		if (!error)
-			error = scan_plan(code, length, &plan, before, before_length, after, after_length);
-	}
+	error = analyze_execution(code, (unsigned long)address, length, &plan, policy);
 	if (error || !plan.count)
 		goto out;
 	mutex_lock(&current->mm->context.host_rewrite_state_mutex);
@@ -868,24 +1068,7 @@ int gflux_rewrite_exec(void *address, unsigned long length)
 		error = -EAGAIN;
 		goto unlock;
 	}
-	if (plan.count > SIZE_MAX - state->count) {
-		error = -ENOMEM;
-		goto unlock;
-	}
-	error = reserve_records(state, plan.count);
-	if (error)
-		goto unlock;
-	for (i = 0; i < plan.count; i++) {
-		const struct rewrite_patch *patch = &plan.patches[i];
-		struct rewrite_site *site = &state->records->sites[state->count];
-
-		__set_bit(state->count++, state->live);
-
-		site->address = (unsigned long)address + patch->offset;
-		site->length = patch->length;
-		site->kind = patch->kind;
-		memcpy(site->original, code + patch->offset, patch->length);
-	}
+	error = record_plan(state, code, (unsigned long)address, &plan);
 unlock:
 	mutex_unlock(&current->mm->context.host_rewrite_state_mutex);
 	if (error)
@@ -921,21 +1104,17 @@ static void free_rewrite_state(struct gflux_rewrite_state *state)
 }
 
 static int copy_rewrite_state(struct gflux_rewrite_state *old,
-			      struct gflux_rewrite_state **result, bool keep_empty)
+			      struct gflux_rewrite_state **result)
 {
 	struct gflux_rewrite_state *state;
 
 	*result = NULL;
-	if (!old || (!keep_empty && (!old->count || bitmap_empty(old->live, old->count))))
+	if (!old || !old->count || bitmap_empty(old->live, old->count))
 		return 0;
 	state = kzalloc(sizeof(*state), GFP_KERNEL);
 	if (!state)
 		return -ENOMEM;
 	state->epoch = old->epoch;
-	if (!old->records) {
-		*result = state;
-		return 0;
-	}
 	state->live = bitmap_zalloc(old->records->capacity, GFP_KERNEL);
 	if (!state->live) {
 		kfree(state);
@@ -956,45 +1135,9 @@ int gflux_rewrite_clone(struct mm_struct *oldmm, struct mm_struct *mm)
 
 	lockdep_assert_held(&oldmm->context.host_rewrite_mutex);
 	mmap_assert_write_locked(oldmm);
-	error = copy_rewrite_state(oldmm->context.rewrite_state, &mm->context.rewrite_state, false);
+	error = copy_rewrite_state(oldmm->context.rewrite_state, &mm->context.rewrite_state);
 	gflux_mm_probe_end(GFLUX_MM_FORK_REWRITE, stamp);
 	return error;
-}
-
-int gflux_rewrite_checkpoint(struct mm_struct *mm, struct gflux_rewrite_state **saved)
-{
-	int error;
-
-	lockdep_assert_held(&mm->context.host_rewrite_mutex);
-	mutex_lock(&mm->context.host_rewrite_state_mutex);
-	/* Even an empty checkpoint retains the mm's epoch: replacing it with
-	 * NULL could resurrect an old residual reader after a later publication.
-	 */
-	error = copy_rewrite_state(mm->context.rewrite_state, saved, true);
-	mutex_unlock(&mm->context.host_rewrite_state_mutex);
-	return error;
-}
-
-/* Replacing an unpublished mmap discards its records through ordinary unmap
- * hooks. The transaction mutex excludes competing MM publishers throughout.
- */
-void gflux_rewrite_checkpoint_finish(struct mm_struct *mm,
-		struct gflux_rewrite_state *saved, bool restore)
-{
-	lockdep_assert_held(&mm->context.host_rewrite_mutex);
-	if (restore) {
-		struct gflux_rewrite_state *old;
-
-		mutex_lock(&mm->context.host_rewrite_state_mutex);
-		old = mm->context.rewrite_state;
-		if (saved)
-			saved->epoch = old ? old->epoch + 1 : 0;
-		mm->context.rewrite_state = saved;
-		mutex_unlock(&mm->context.host_rewrite_state_mutex);
-		free_rewrite_state(old);
-	} else {
-		free_rewrite_state(saved);
-	}
 }
 
 void gflux_rewrite_destroy(struct mm_struct *mm)
@@ -1006,6 +1149,6 @@ void gflux_rewrite_destroy(struct mm_struct *mm)
 }
 
 #ifdef CONFIG_GFLUX_SELFTEST
-#include "../../tests/rewrite.c"
+#include "../tests/rewrite.c"
 
 #endif

@@ -260,19 +260,59 @@ contain no sensitive pattern; final patched-byte and executable-edge checks
 remain mandatory. [B rewrite analysis](tests/r0/rewrite-b-results.md) records
 real-library patch density, anonymous-page amplification and measured limits.
 The [execution-image design](tests/r0/execution-image-design.md) moves immutable backing
-construction before rewrite publication; it is a proposal, not expanded
-ordinary-ELF support in the current sealed-only prototype.
+construction before rewrite publication. The sealed-only stage is implemented;
+registered immutable-root ELF/DSO loading is also supported experimentally.
 
 `CONFIG_GFLUX_EXEC_IMAGE` is an **off-by-default experimental** path for fresh,
-non-fixed private RX mmaps of fully sealed memfds. It uses an internal shmem
-image (visible as a different file in `/proc/maps`), leaving mutable files and
-ordinary ELF mappings on their existing backing path. Rewrite records now use
-shared immutable storage with private discard bitmaps. Build
+private RX mmaps of fully sealed memfds or explicitly registered immutable
+virtiofs roots, including fixed replacements and
+subranges of merged VMAs. It uses an internal shmem
+image (visible as a different file in `/proc/maps`). Analysis and patching use
+private kernel storage, then publish frozen file-backed RX pages without first
+creating application anonymous execution pages. Fork inherits the image and
+shared records; it does not repeat byte validation or force PTE copying.
+Mutable files and unregistered ELF mappings retain their existing backing path.
+Rewrite records use shared immutable storage with private discard bitmaps. Build
 `tests/apps/exec-image.c` on the test host and use `tests/test-oci-exec-image.py`
 with the usual env/image/rootfs/virtiofsd arguments; `--expected-image 0` checks
 fallback, and `--case bench --pages 512 --child-pages 1 --cpus 2` reports both
 parent return and child execution/exit/wait costs. `--case fail-nth` requires
-the explicit guest fault-injection profile. See [prototype results and limits](tests/r0/exec-image-results.md).
+the explicit guest fault-injection profile. The basic case checks zero anonymous
+image pages and absent child execution PTEs before the first access. See
+[patched glibc results](tests/r0/immutable-glibc-results.md),
+[prepared-image results](tests/r0/prepared-image-results.md) and
+[initial prototype history](tests/r0/exec-image-results.md).
+
+To opt an OCI bundle into the file-backed path, use `root.readonly: true` and
+`"annotations": {"org.gflux.exec-image": "immutable-root"}`. This is an explicit
+promise that the host tree will not be modified in place during the VM's
+lifetime, not just a guest permission setting. Env exports it read-only with
+immutable caching; OCI init registers that exact mount with R3. An ordinary
+read-only mount is not enough. Mutable/nested exports are not implicitly
+registered, and writable application directories should be separate mounts.
+
+This mode preserves the root's **preinstalled runtime**, instead of overlaying
+the bootstrap runtime. Install the project's patched Flux glibc/loader into
+the experimental root before publication; do not silently substitute host
+glibc. Existing unannotated OCI bundles keep the Flux runtime overlay behavior.
+Use `tests/test-oci-exec-image.py --immutable-root --runtime /gflux-runtime
+--case libc --case export-policy` with a root containing those exact artifacts.
+`tests/test-oci-immutable-fork.py` compares the original Flux AE fork executable
+under the same patched runtime with registration off/on. Both sides select
+`"org.gflux.hostfs.root-cache": "immutable"` to match host caching; that cache
+annotation alone does not register execution images. Build all artifacts
+on the experiment host before timing; never execute Flux glibc on the host.
+
+Source-file identity still changes in `/proc/maps`. Private writes remain COW;
+returning to the source restores its filesystem fault operations as well as
+the file reference. B skips its decoder when no syscall/gate transform is
+possible, while retaining MPK and executable-neighbor checks. The patched
+libc's single-page write/refault case now passes (`--case libc-page`); ordinary
+split instructions and forbidden split bytes are covered by `--case boundaries`.
+Ranges containing candidates first use strict decoding. Undecodable mixed
+code/data may fall back to original bytes/native syscalls, with sensitive pages
+kept NX and checked through XOL; Flux sigreturn-gate candidates are excluded
+from that fallback. This does not promise support for every XOL instruction.
 
 For the two-worker measurement, compile `tests/apps/native-smp-bench.c`
 with the same flags plus `-pthread` to `rootfs/bin/native-smp-bench`, and copy
@@ -417,10 +457,12 @@ withdraws and republishes each executable PT_LOAD segment; it does not execute
 optional ISA or claim library API compatibility. Kernel decoder tests also
 cover nine CET/SIMD/crypto/BMI/addressing forms plus the 64 FMA4 combinations.
 Run `tests/test-oci-rewrite-libraries.py` with the same four path arguments as
-the fork harness to report every corpus member independently. Six libraries
-pass; libcrypto.so.3 currently fails because its executable segment contains
-an inline AES data table. The runner preserves this as FAIL and returns a
-nonzero status, not SKIP. See the validation report for byte offsets and hashes.
+the fork harness to report every corpus member independently. All seven corpus
+members pass with the mixed-code/data fallback, including libcrypto's inline
+AES tables. `tests/apps/crypto-compat.c` additionally tests real SHA/AES/EC APIs
+under the patched Flux libc (`--case crypto` / `--case crypto-soft` in the image
+harness). See [validation and pending final rechecks](tests/r0/immutable-glibc-results.md)
+for the selective-NX policy, byte offsets, hashes and the current SSH blocker.
 
 `fail-nth` arms only the guest fixture's `/proc/self/fail-nth`, with global
 failslab probability zero. It verifies recovery after 192 successive allocation

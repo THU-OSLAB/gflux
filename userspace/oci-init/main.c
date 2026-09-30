@@ -28,6 +28,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include "gflux/mpk.h"
+#include "gflux/exec_image.h"
 #include "guest_caps.h"
 
 #define CONTROL "/gflux-control"
@@ -42,6 +43,7 @@
 #define FLAG_ROOT_RO 1U
 #define FLAG_TERMINAL 2U
 #define FLAG_NO_NEW_PRIVS 4U
+#define FLAG_IMMUTABLE_EXEC 8U
 
 /* The benchmark-only MPK-off image expects key 0; production images keep
  * the restricted application domain check at the earliest libc entry.
@@ -181,7 +183,9 @@ static struct launch load_config(void)
 	cfg.nlimits = word();
 	REQUIRE(cfg.argc && cfg.argc <= VECTOR_LIMIT && cfg.envc <= VECTOR_LIMIT &&
 		cfg.ngids <= VECTOR_LIMIT && cfg.nmounts <= MOUNT_LIMIT && cfg.nlimits <= RLIM_NLIMITS && cfg.mask <= 0777 &&
-		!(cfg.flags & ~(FLAG_ROOT_RO | FLAG_TERMINAL | FLAG_NO_NEW_PRIVS)), "launch bounds");
+		!(cfg.flags & ~(FLAG_ROOT_RO | FLAG_TERMINAL | FLAG_NO_NEW_PRIVS | FLAG_IMMUTABLE_EXEC)), "launch bounds");
+	REQUIRE(!(cfg.flags & FLAG_IMMUTABLE_EXEC) || (cfg.flags & FLAG_ROOT_RO),
+		"immutable execution requires read-only root");
 	cfg.cwd = string(); cfg.hostname = string();
 	cfg.argv = calloc(cfg.argc + 1, sizeof(char *));
 	cfg.env = calloc(cfg.envc + 1, sizeof(char *));
@@ -435,7 +439,16 @@ static void setup_filesystem(struct launch *cfg)
 		if (!strcmp(cfg->mounts[i].target, "/dev") && !strcmp(cfg->mounts[i].type, "tmpfs"))
 			setup_dev(root);
 	}
-	install_runtime(root);
+	if (cfg->flags & FLAG_IMMUTABLE_EXEC) {
+		/* Env asserts an immutable host export and enforces read-only access.
+		 * This root already contains the selected loader/libc (the experiment
+		 * installs the matching patched Flux runtime before publication).
+		 */
+		REQUIRE(!syscall(SYS_arch_prctl, ARCH_GFLUX_IMMUTABLE_EXEC, root),
+			"register immutable executable root");
+	} else {
+		install_runtime(root);
+	}
 	apply_path_policies(cfg);
 	close(root);
 }

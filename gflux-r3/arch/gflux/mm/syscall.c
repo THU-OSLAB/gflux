@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Linux VMA syscalls and executable-mapping admission transactions. */
 #include <linux/err.h>
+#include <linux/bitmap.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
 #include <linux/mutex.h>
@@ -202,6 +203,7 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 	unsigned long failure_prot = final_prot & ~(PROT_WRITE | PROT_EXEC);
 	long ret;
 	bool range_published = false;
+	struct gflux_exec_policy policy = { };
 #ifdef CONFIG_GFLUX_MPK
 	bool kernel_pkey = false;
 	struct gflux_rewrite_pages rewrite_pages = { };
@@ -256,7 +258,7 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 		goto out_failure_prot;
 #endif
 	if (final_prot & PROT_EXEC)
-		ret = gflux_rewrite_exec((void *)start, rewrite_len);
+		ret = gflux_rewrite_exec((void *)start, rewrite_len, &policy);
 	else
 		ret = gflux_invalidate_exec_range(start, rewrite_len, true);
 	if (ret)
@@ -264,9 +266,9 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 	/* Only this checked publication may install fresh directly executable
 	 * PTEs. Later file refaults/userfaultfd fills must not inherit admission.
 	 */
-	WRITE_ONCE(current->mm->context.exec_publish, true);
+	smp_store_release(&current->mm->context.exec_publish, &policy);
 	ret = sys_mprotect(start, rewrite_len, final_prot);
-	WRITE_ONCE(current->mm->context.exec_publish, false);
+	smp_store_release(&current->mm->context.exec_publish, NULL);
 	if (!ret)
 		goto out_release_protection;
 
@@ -283,6 +285,7 @@ out_release_protection:
 	}
 #endif
 out_restore_personality:
+	bitmap_free(policy.xol);
 #ifdef CONFIG_GFLUX_MPK
 	gflux_rewrite_unpin(&rewrite_pages);
 #endif
@@ -502,6 +505,9 @@ long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
 {
 	unsigned long map_prot = prot;
 	unsigned int read_implies_exec = current->personality & READ_IMPLIES_EXEC;
+	bool image_candidate = IS_ENABLED(CONFIG_GFLUX_EXEC_IMAGE) &&
+		prot == (PROT_READ | PROT_EXEC) &&
+		!(flags & (MAP_SHARED | MAP_POPULATE | MAP_LOCKED));
 	long ret;
 
 	if (offset_in_page(off))
@@ -516,6 +522,8 @@ long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
 	    !(IS_ENABLED(CONFIG_GFLUX_MPK) &&
 	      ((flags & MAP_SHARED) || gflux_wx_prot(prot))))
 		map_prot = (prot | PROT_READ | PROT_WRITE) & ~PROT_EXEC;
+	if (image_candidate)
+		map_prot = PROT_READ; /* Never give the unpublished source a writable alias. */
 	mutex_lock(&current->mm->context.host_rewrite_mutex);
 	/* Resolve effective executable permissions against the resulting Linux VMA. */
 	current->personality &= ~READ_IMPLIES_EXEC;
@@ -523,13 +531,15 @@ long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
 	current->personality |= read_implies_exec;
 	if (!IS_ERR_VALUE(ret)) {
 		long err = gflux_invalidate_exec_range(ret, len, false);
+		int image_ready = 0;
 
-		if (!err && ((prot & PROT_EXEC) ||
+		if (!err && image_candidate) {
+			image_ready = gflux_exec_image_prepare(ret, PAGE_ALIGN(len));
+			if (image_ready < 0) err = image_ready;
+		}
+		if (!err && !image_ready && ((prot & PROT_EXEC) ||
 		    (read_implies_exec && (prot & PROT_READ))))
 			err = gflux_protect_mapping(ret, len, prot);
-		if (!err && prot == (PROT_READ | PROT_EXEC) &&
-		    !(flags & (GFLUX_MAP_FIXED_FLAGS | MAP_POPULATE | MAP_LOCKED)))
-			err = gflux_exec_image_publish(ret, PAGE_ALIGN(len));
 		if (err) {
 			vm_munmap(ret, len);
 			ret = err;

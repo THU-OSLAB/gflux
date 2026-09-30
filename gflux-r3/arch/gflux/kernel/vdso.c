@@ -87,7 +87,7 @@ void __init gflux_vdso_init(void)
 	/* Before application tasks exist, validate the immutable shared image
 	 * through the same instruction backend used by executable mappings.
 	 */
-	if (gflux_rewrite_exec(vdso_code, vdso_size))
+	if (gflux_rewrite_exec(vdso_code, vdso_size, NULL))
 		panic("invalid executable bytes in gFlux vDSO");
 }
 

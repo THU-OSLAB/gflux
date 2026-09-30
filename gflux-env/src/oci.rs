@@ -16,6 +16,9 @@ const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI6";
 const FLAG_ROOT_RO: u32 = 1;
 const FLAG_TERMINAL: u32 = 2;
 const FLAG_NO_NEW_PRIVS: u32 = 4;
+const FLAG_IMMUTABLE_EXEC: u32 = 8;
+const EXEC_IMAGE_ANNOTATION: &str = "org.gflux.exec-image";
+const ROOT_CACHE_ANNOTATION: &str = "org.gflux.hostfs.root-cache";
 const BIND_CACHE_ANNOTATION: &str = "org.gflux.hostfs.bind-cache";
 
 #[derive(Deserialize)]
@@ -40,6 +43,35 @@ struct Root {
     path: PathBuf,
     #[serde(default)]
     readonly: bool,
+}
+
+fn immutable_exec(annotations: &BTreeMap<String, String>, readonly: bool) -> io::Result<bool> {
+    match annotations.get(EXEC_IMAGE_ANNOTATION).map(String::as_str) {
+        None => Ok(false),
+        Some("immutable-root") if readonly => Ok(true),
+        Some("immutable-root") => Err(invalid("immutable execution images require root.readonly")),
+        Some(_) => Err(invalid("unsupported org.gflux.exec-image policy")),
+    }
+}
+
+fn root_cache(
+    annotations: &BTreeMap<String, String>,
+    readonly: bool,
+    image: bool,
+) -> io::Result<Cache> {
+    let policy = match annotations.get(ROOT_CACHE_ANNOTATION) {
+        Some(value) => serde_json::from_value(serde_json::Value::String(value.clone()))
+            .map_err(|error| invalid(format!("invalid root cache policy: {error}")))?,
+        None if image => Cache::Immutable,
+        None => Cache::Exclusive,
+    };
+    if policy == Cache::Immutable && !readonly {
+        return Err(invalid("immutable root caching requires root.readonly"));
+    }
+    if image && policy != Cache::Immutable {
+        return Err(invalid("execution images require immutable root caching"));
+    }
+    Ok(policy)
 }
 
 #[derive(Deserialize)]
@@ -561,12 +593,14 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
     if umask > 0o777 {
         return Err(invalid("invalid process user umask"));
     }
+    let image_root = immutable_exec(&config.annotations, config.root.readonly)?;
+    let cache = root_cache(&config.annotations, config.root.readonly, image_root)?;
     let root = authorized_source(&base.join(config.root.path))?;
     let mut exports = vec![Export {
         tag: "gflux-root".into(),
         source: root,
         read_only: config.root.readonly,
-        cache: Cache::Exclusive,
+        cache,
         epoch: 1,
     }];
     let mut caches = bind_cache_policies(&config.annotations, &config.mounts)?;
@@ -584,7 +618,8 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
         FLAG_ROOT_RO
     } else {
         0
-    } | if process.terminal { FLAG_TERMINAL } else { 0 }
+    } | if image_root { FLAG_IMMUTABLE_EXEC } else { 0 }
+        | if process.terminal { FLAG_TERMINAL } else { 0 }
         | if process.no_new_privileges {
             FLAG_NO_NEW_PRIVS
         } else {
@@ -717,6 +752,32 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn execution_images_require_explicit_immutable_readonly_root() {
+        assert!(!immutable_exec(&BTreeMap::new(), true).unwrap());
+        let mut annotations =
+            BTreeMap::from([(EXEC_IMAGE_ANNOTATION.into(), "immutable-root".into())]);
+        assert!(immutable_exec(&annotations, true).unwrap());
+        assert!(immutable_exec(&annotations, false).is_err());
+        annotations.insert(EXEC_IMAGE_ANNOTATION.into(), "readonly".into());
+        assert!(immutable_exec(&annotations, true).is_err());
+        annotations.clear();
+        assert_eq!(
+            root_cache(&annotations, false, false).unwrap(),
+            Cache::Exclusive
+        );
+        annotations.insert(ROOT_CACHE_ANNOTATION.into(), "immutable".into());
+        assert_eq!(
+            root_cache(&annotations, true, false).unwrap(),
+            Cache::Immutable
+        );
+        assert!(root_cache(&annotations, false, false).is_err());
+        annotations.insert(ROOT_CACHE_ANNOTATION.into(), "exclusive".into());
+        assert!(root_cache(&annotations, true, true).is_err());
+        annotations.insert(ROOT_CACHE_ANNOTATION.into(), "unknown".into());
+        assert!(root_cache(&annotations, true, false).is_err());
+    }
 
     fn cache_mounts() -> Vec<Mount> {
         serde_json::from_str(
