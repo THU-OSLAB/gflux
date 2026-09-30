@@ -120,3 +120,115 @@ Final frozen timing ISO SHA256:
 `22229c7198d2cdcf09323714bab2ccee07293fec6fbdccb869b4cf0a46a4d64a`.
 Final validation ISO SHA256:
 `276d706c7853b004edff16b6957e96495ec9eb1aad87221618f4d1691d620cee`.
+
+## 2026-09-30: prepare runtime once in the fork transaction
+
+This follow-up is based on `4400b1acf` with immutable execution images and the
+patched Flux glibc. The September 27 configurations and measurements above
+remain historical; they must not be mixed with this experiment.
+Implementation checkpoint: `7ca4ad0ee`.
+
+The preceding PT-pool change counts child-table links under the existing pool
+lock, using padding in the 32-byte slot. Linking an empty directory no longer
+scans all 512 entries to relocate nonexistent descendants. Populated subtree
+relocation, table ownership, TLB/RCU retirement and free-time checks remain.
+Its alternating six-run AE comparison measured 39.775 -> 37.554 us (5.6%).
+
+The runtime change removes a second preparation transaction from `copy_thread`:
+
+- Exec installs both runtime descriptors under one mmap write lock.
+- The header descriptor is inherited by generic `dup_mmap`, but it has neither
+  `anon_vma`, `VM_MIXEDMAP` nor writable permissions. Generic `vma_needs_copy`
+  therefore skips its PTEs. The protected special mapping cannot register UFFD
+  without `VM_MAYWRITE`; no userfaultfd/COW state is discarded.
+- `arch_dup_mmap`, still holding the child mmap write lock, allocates a fresh
+  zeroed child header and prefaults it through its mm-specific fault callback.
+  This uses one direct `handle_mm_fault`, not GUP/pin/unpin, and does not enable
+  retry or release the caller's lock. Normal Linux page refs/rmap remain.
+- Return-state allocation now consumes the prepared header. CLONE_VM uses its
+  already prepared mm without taking the mmap lock. No new readiness atomic,
+  lock, R0 operation, or deferred first-child setup is introduced.
+- A failed preparation cannot publish the new task. Context teardown still
+  owns the header reference, and live return states still hold `mm_count`.
+
+This differs from the earlier rejected descriptor-only/GUP experiment: the
+whole prepare call and its lock acquisition are removed from task preparation,
+and exec/fork own the initialization explicitly. The child never shares mutable
+return targets or operands with its parent. A correctness-only check inspects
+the actual native PTE/PFN and its read-only Shared-key/NX bits, in addition to
+checking that the inherited PTE is absent before population.
+
+### Clean parent-return measurement
+
+Fixed 2 GHz, Turbo off, ne5260m7-5418y. One Linux worker on CPU3, sidecar CPU2,
+backend CPU0; no simultaneous builds. Same unchanged AE ELF and patched Flux
+glibc, immutable root caching and execution-image registration in both cases.
+Six alternating runs, 2000 forks/run; mean of the AE reported means:
+
+| Variant | Parent return |
+| --- | ---: |
+| Empty-directory optimization, old runtime preparation | 37.478 us |
+| Plus transaction-owned runtime preparation | **35.842 us** |
+
+Incremental improvement: **1.636 us / 4.4%**. The six candidate means range
+35.718–35.990 us; controls range 37.134–38.266 us. The anonymous-image-policy
+control in the same harness is 50.474 us and is not the optimization baseline.
+This comparison does not newly measure native Linux or isolate total R0 cost.
+
+### Diagnostic attribution caveats
+
+Three instrumented 256-fork runs still copy exactly **24 PTEs per fork**.
+Runtime preparation is about 2.53 us, and subsequent return allocation about
+0.41 us. Runtime is now **inside fork_mmap**, not inside return allocation:
+the new roughly 20.99-us mmap interval cannot be compared directly with the
+old 18.10-us interval as if its work were unchanged. These nested, instrumented
+times are attribution only; the clean AE result above determines benefit.
+
+The direct prefault increments Linux's software minor-fault accounting in the
+calling parent. The diagnostic parent `getrusage` count rises by one per fork;
+that is not an additional hardware COW fault. User exception counters and the
+child's first return/full-lifetime timings must be inspected separately.
+
+The earlier per-VMA diagnostic patch greatly perturbs outer fork time. Its
+intervals are not an exclusive breakdown and are not used as production costs.
+It remains a diagnostic-only patch, outside the maintained Linux patch series;
+the remote generic fork source was restored after its diagnostic image build.
+
+Evidence (outer `evidence/mm-20260930/fork-platforms/`):
+`gflux-immutable-fork.cqgoaj48` (PT-pool A/B),
+`gflux-immutable-fork.xnlsyk45` (runtime A/B),
+`fork-platforms.9jc4604z` (old runtime diagnostics),
+`fork-platforms._yclxeuv` (transaction diagnostics).
+
+### Complete lifetime and closeout
+
+A separate unchanged `exec-image bench` fixture adds one sealed code page,
+touches it before measurement and performs no extra code-page calls in the
+child. Six alternating runs of 64 forks per variant, one Linux worker, same
+patched glibc and image policy. Medians of per-run medians (overlapping times):
+
+| Interval | Old runtime | Transaction-owned runtime |
+| --- | ---: | ---: |
+| Parent return | 37.300 us | 36.283 us |
+| Child first return | 82.183 us | 81.612 us |
+| Fork/exit/wait | 123.041 us | 120.920 us |
+
+The full lifetime improves about 1.7% in this fixture, not just parent return.
+It is not the AE program, not fork+exec, and not a promise of identical gains
+for other footprints. Baseline evidence suffixes: `sahq5bin`, `hfhw4t6u`,
+`hkytextp`, `8kmqdll5`, `w2fqnxwu`, `al6q5dkb`; candidate: `3nb_8tkf`,
+`gdu5e5jj`, `bxy9kmge`, `wg4jdpmp`, `0j96ko9l`, `6pvbeheu` (all prefixed
+`gflux-exec-image.` in the evidence directory above).
+
+Final correctness image passes all 17 fork and 17 syscall-work cases, plus
+crypto, crypto-soft, mixed code/data, instruction boundaries, libc-page, bash
+and execution-image allocation failure injection. Actual child PTE isolation,
+resident/read-only runtime mapping and populated PT-subtree relocation checks
+run in the correctness image, never the performance image. Remote `make check`
+passes. No Flux module or reference-repository changes, and no R0 ABI change.
+This round validates MPK-on Intel SMP; it does not add an AMD or MPK-off claim.
+
+Final regression evidence: `gflux-fork-rewrite.vutqrf6c`,
+`gflux-syscall-work.4ncn3mdq`, `gflux-exec-image.7ihfo18x`, and
+`make-check-runtime-transaction.log`. Exact image/runtime/fixture hashes remain
+in each harness's metadata. All builds and executions were on 5418Y.
