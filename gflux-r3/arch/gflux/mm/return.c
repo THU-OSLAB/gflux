@@ -93,16 +93,14 @@ static int alloc_return(struct task_struct *task)
 	struct gflux_return_state *state;
 	unsigned long *pte;
 	int slot, error = -ENOMEM;
-	u64 stamp;
 
 	if (!mm)
 		return 0;
-	stamp = gflux_mm_probe_begin();
-	error = gflux_runtime_prepare(mm);
-	gflux_mm_probe_end(GFLUX_MM_FORK_RUNTIME, stamp);
-	if (error)
-		return error;
-	error = -ENOMEM;
+	/* Exec/dup_mmap completed the private, resident header before task
+	 * publication. CLONE_VM reuses that ready mm; no second mmap transaction.
+	 */
+	if (WARN_ON_ONCE(!mm->context.runtime_header))
+		return -EINVAL;
 	if (!return_free_wq)
 		return -ENOMEM;
 	BUG_ON(task->thread.return_state);

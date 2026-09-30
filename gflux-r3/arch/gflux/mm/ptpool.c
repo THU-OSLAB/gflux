@@ -9,6 +9,7 @@
 #include <asm/aspace.h>
 #include <asm/ptpool.h>
 #include <asm/return.h>
+#include <asm/mm_probe.h>
 
 #include <uapi/gflux/boot.h>
 
@@ -17,8 +18,14 @@ struct pt_slot {
 	unsigned long address;
 	u64 generation;
 	u32 links;
+	/* Present child-table links, not huge leaves. Protected by pool_lock;
+	 * a zero count proves relocation has no descendant metadata to update.
+	 * Borrowed root template entries are not private links and are not counted.
+	 */
+	u16 children;
 	u8 level;
 };
+static_assert(sizeof(struct pt_slot) == 32); /* Use existing metadata padding. */
 
 static unsigned long pool_start, pool_size, pool_pages, bootstrap_pages;
 static unsigned long *allocated;
@@ -86,9 +93,11 @@ static void __init register_boot_table(unsigned long physical, unsigned int leve
 	     i < (level == 4 ? 256 : PTRS_PER_PTE); i++) {
 		unsigned long entry = READ_ONCE(table[i]);
 
-		if ((entry & _PAGE_PRESENT) && !(entry & _PAGE_PSE))
+		if ((entry & _PAGE_PRESENT) && !(entry & _PAGE_PSE)) {
+			slots[index].children++;
 			register_boot_table(entry & GFLUX_PFN_MASK, level - 1,
 				address + (i << (PAGE_SHIFT + 9 * (level - 1))));
+		}
 	}
 }
 
@@ -105,6 +114,7 @@ void __init gflux_pt_init(void)
 
 void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 {
+	u64 stamp = gflux_mm_probe_parent_begin();
 	unsigned long flags, index;
 	void *table;
 
@@ -113,6 +123,7 @@ void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 	index = find_first_zero_bit(allocated, pool_pages);
 	if (index == pool_pages) {
 		raw_spin_unlock_irqrestore(&pool_lock, flags);
+		gflux_mm_probe_end(GFLUX_MM_PARENT_PT_ALLOC, stamp);
 		return NULL;
 	}
 	__set_bit(index, allocated);
@@ -120,10 +131,12 @@ void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 	slots[index].generation++;
 	slots[index].level = level;
 	slots[index].links = 0;
+	slots[index].children = 0;
 	slots[index].address = 0;
 	raw_spin_unlock_irqrestore(&pool_lock, flags);
 	table = __va(pool_start + index * PAGE_SIZE);
 	clear_page(table);
+	gflux_mm_probe_end(GFLUX_MM_PARENT_PT_ALLOC, stamp);
 	return table;
 }
 
@@ -157,7 +170,7 @@ void gflux_pt_free(void *table)
 
 	BUG_ON(!PAGE_ALIGNED(table));
 	raw_spin_lock_irqsave(&pool_lock, flags);
-	BUG_ON(index < bootstrap_pages || !test_bit(index, allocated) || slot->links);
+	BUG_ON(index < bootstrap_pages || !test_bit(index, allocated) || slot->links || slot->children);
 	/* A root may retain immutable borrowed kernel slots, never private
 	 * child-table links. Lower directories must have been unlinked first.
 	 */
@@ -175,11 +188,13 @@ static void relocate_table(unsigned long physical, unsigned int level,
 {
 	struct pt_slot *slot = table_slot(__va(physical));
 	unsigned long i, *table = __va(physical);
+	u64 stamp;
 
 	BUG_ON(slot->owner != owner || slot->level != level);
 	slot->address = address;
-	if (level == 1)
+	if (level == 1 || !slot->children)
 		return;
+	stamp = gflux_mm_probe_parent_begin();
 	for (i = 0; i < PTRS_PER_PTE; i++) {
 		unsigned long entry = READ_ONCE(table[i]);
 
@@ -187,6 +202,7 @@ static void relocate_table(unsigned long physical, unsigned int level,
 			relocate_table(entry & GFLUX_PFN_MASK, level - 1,
 				address + (i << (PAGE_SHIFT + 9 * (level - 1))), owner);
 	}
+	gflux_mm_probe_end(GFLUX_MM_PARENT_PT_RELOCATE, stamp);
 }
 
 /* Directory publication owns the only links to private tables. Kernel
@@ -195,6 +211,7 @@ static void relocate_table(unsigned long physical, unsigned int level,
  */
 unsigned long gflux_pt_link(void *pointer, unsigned long entry, unsigned int level)
 {
+	u64 stamp = gflux_mm_probe_parent_begin();
 	struct pt_slot *parent = table_slot(pointer), *child;
 	unsigned long flags, old, address;
 	unsigned long *slot = pointer;
@@ -228,6 +245,7 @@ unsigned long gflux_pt_link(void *pointer, unsigned long entry, unsigned int lev
 		BUG_ON(child->level + 1 != level || child->owner != parent->owner ||
 		       child->links);
 		child->links++;
+		parent->children++;
 		relocate_table(entry & GFLUX_PFN_MASK, level - 1, address, parent->owner);
 	}
 	/* x86 aligned stores publish an initialized child after earlier writes. */
@@ -243,11 +261,17 @@ unsigned long gflux_pt_link(void *pointer, unsigned long entry, unsigned int lev
 	}
 	if ((old & _PAGE_PRESENT) && !(level == 2 && (old & _PAGE_PSE))) {
 		child = table_slot(__va(old & GFLUX_PFN_MASK));
-		BUG_ON(!child->links);
+		BUG_ON(!child->links || !parent->children);
 		child->links--;
+		parent->children--;
 	}
+	/* A table-to-table replacement may transiently add one before removing
+	 * its old link, all under pool_lock. Check the settled count.
+	 */
+	BUG_ON(parent->children > PTRS_PER_PTE);
 out:
 	raw_spin_unlock_irqrestore(&pool_lock, flags);
+	gflux_mm_probe_end(GFLUX_MM_PARENT_PT_LINK, stamp);
 	return old;
 }
 

@@ -8,6 +8,7 @@
 #include <asm/mpk_uaccess.h>
 #include <asm/xol.h>
 #include <asm/mm_probe.h>
+#include <asm/runtime.h>
 
 #define arch_dup_mmap_begin arch_dup_mmap_begin
 static inline void arch_dup_mmap_begin(struct mm_struct *oldmm,
@@ -20,6 +21,7 @@ static inline void arch_dup_mmap_begin(struct mm_struct *oldmm,
 	gflux_mm_probe_end(GFLUX_MM_FORK_WAIT, stamp);
 #ifdef CONFIG_GFLUX_MM_PROBE
 	mm->context.fork_probe_start = gflux_mm_probe_begin();
+	gflux_mm_probe_mmap_enter();
 #endif
 	WRITE_ONCE(mm->context.exec_fork_source, oldmm);
 }
@@ -30,6 +32,7 @@ static inline void arch_dup_mmap_end(struct mm_struct *oldmm,
 {
 #ifdef CONFIG_GFLUX_MM_PROBE
 	gflux_mm_probe_end(GFLUX_MM_FORK_MMAP, mm->context.fork_probe_start);
+	gflux_mm_probe_mmap_leave();
 	mm->context.fork_probe_start = 0;
 #endif
 	WRITE_ONCE(mm->context.exec_fork_source, NULL);
@@ -38,11 +41,16 @@ static inline void arch_dup_mmap_end(struct mm_struct *oldmm,
 
 static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {
+	int error;
+
 	/* Child set_ptes commits into its already-created r0 root. Generic
 	 * dup_mmap() calls flush_tlb_mm(oldmm) before unlocking the parent, on
 	 * both success and failure; no second host fork transaction is needed.
 	 */
-	return mm->context.aspace_handle ? gflux_rewrite_clone(oldmm, mm) : -EINVAL;
+	if (!mm->context.aspace_handle)
+		return -EINVAL;
+	error = gflux_rewrite_clone(oldmm, mm);
+	return error ?: gflux_runtime_fork(oldmm, mm);
 }
 
 static inline void arch_exit_mmap(struct mm_struct *mm)

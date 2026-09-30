@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Immutable runtime backing belongs to Linux, not an inherited host VMA. */
+/* Linux-owned runtime mappings, prepared once before mm publication. */
 #include <linux/init.h>
 #include <linux/mm.h>
 #include <linux/sched/mm.h>
 
 #include <asm/rewrite.h>
 #include <asm/runtime.h>
+#include <asm/mm_probe.h>
 
 #include <uapi/gflux/ops.h>
 
@@ -51,62 +52,85 @@ static const struct vm_special_mapping header_mapping = {
 	.name = "[gflux-runtime]", .fault = header_fault,
 };
 
-int gflux_runtime_prepare(struct mm_struct *mm)
+#ifdef CONFIG_GFLUX_SELFTEST
+#include "../tests/runtime.c"
+#endif
+
+/* Exec and dup_mmap own the unpublished mm and its mmap write lock. The
+ * descriptor is inheritable, but has neither anon_vma nor VM_MIXEDMAP:
+ * copy_page_range therefore never copies the parent's live return page.
+ * Populate through its fault callback before publishing any runnable task.
+ */
+static int runtime_populate(struct mm_struct *mm, struct vm_area_struct *vma)
 {
 	struct gflux_rodata *header;
-	struct vm_area_struct *vma;
 	struct page *page;
-	long result;
+	vm_fault_t fault;
+	int result;
+	u64 stamp;
 
-	if (mmap_write_lock_killable(mm))
-		return -EINTR;
-	if (mm->context.runtime_header) {
-		mmap_write_unlock(mm);
-		return 0;
-	}
+	mmap_assert_write_locked(mm);
+	BUG_ON(mm->context.runtime_header || vma->anon_vma ||
+	       (vma->vm_flags & (VM_MIXEDMAP | VM_PFNMAP | VM_WRITE | VM_MAYWRITE)));
+#ifdef CONFIG_GFLUX_SELFTEST
+	BUG_ON(gflux_user_pte_present(mm, GFLUX_RODATA_ADDR));
+#endif
+	stamp = gflux_mm_probe_parent_begin();
 	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-	if (!page) {
-		mmap_write_unlock(mm);
+	gflux_mm_probe_end(GFLUX_MM_RUNTIME_PAGE, stamp);
+	if (!page)
 		return -ENOMEM;
-	}
 	header = page_address(page);
 	header->syscall_fast = gflux_syscall_fast;
 	header->syscall = gflux_syscall;
 	header->syscall_rewrite = gflux_syscall_dispatch;
 	header->syscall_sigreturn_nostack = gflux_syscall_sigreturn_nostack;
 	mm->context.runtime_header = page;
-	/* A fork must install a fresh page, not inherit its parent's live IPs.
-	 * Threads sharing an mm intentionally share its per-CPU cacheline slots.
+	/* A direct, non-retrying read fault installs the mm-owned page using
+	 * normal refcount/rmap accounting. No GUP pin/walk/unpin and, unlike
+	 * vm_insert_page, no VM_MIXEDMAP that would force PTE inheritance.
+	 * No FAULT_FLAG_ALLOW_RETRY: the caller retains its write lock.
 	 */
-	vma = _install_special_mapping(mm, GFLUX_RODATA_ADDR, PAGE_SIZE,
-		VM_READ | VM_MAYREAD | VM_DONTDUMP | VM_DONTCOPY, &header_mapping);
-	result = PTR_ERR_OR_ZERO(vma);
-	if (result) {
-		mm->context.runtime_header = NULL;
-		put_page(page);
-		mmap_write_unlock(mm);
-		return result;
-	}
-	/* The backing page is already allocated and owned by this mm. Insert it
-	 * through Linux's normal refcount/rmap/PTE API instead of making remote
-	 * GUP fault the same page in and then dropping its transient GUP ref.
-	 * Keep mmap write lock until resident, including for an unborn child.
-	 * VM_DONTCOPY still forces a fresh private header on every fork.
-	 */
-	result = vm_insert_page(vma, GFLUX_RODATA_ADDR, page);
+	stamp = gflux_mm_probe_parent_begin();
+	fault = handle_mm_fault(vma, GFLUX_RODATA_ADDR, FAULT_FLAG_REMOTE, NULL);
+	result = vm_fault_to_errno(fault, 0);
+	BUG_ON(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED));
+	gflux_mm_probe_end(GFLUX_MM_RUNTIME_PTE, stamp);
 	if (!result) {
+#ifdef CONFIG_GFLUX_SELFTEST
+		runtime_assert_resident(mm, page);
+#endif
 		if (IS_ENABLED(CONFIG_GFLUX_SELFTEST) && current->mm && mm != current->mm &&
 		    current->mm->context.runtime_header) {
 			BUG_ON(mm->context.runtime_header == current->mm->context.runtime_header);
 			pr_info_once("gflux runtime header isolation passed: fork_private=1 per_cpu_cacheline=1\n");
 		}
 	} else {
-		/* Do not publish a half-prepared header to another CLONE_VM task. */
+		/* The new mm cannot be published on this failure path. */
 		BUG_ON(do_munmap(mm, GFLUX_RODATA_ADDR, PAGE_SIZE, NULL));
 		put_page(mm->context.runtime_header);
 		mm->context.runtime_header = NULL;
 	}
-	mmap_write_unlock(mm);
+	return result;
+}
+
+int gflux_runtime_fork(struct mm_struct *oldmm, struct mm_struct *mm)
+{
+	struct vm_area_struct *vma;
+	u64 stamp;
+	int result;
+
+	mmap_assert_write_locked(mm);
+	if (!oldmm->context.runtime_header)
+		return 0;
+	vma = vma_lookup(mm, GFLUX_RODATA_ADDR);
+	if (!vma || vma->vm_start != GFLUX_RODATA_ADDR ||
+	    vma->vm_end != GFLUX_RODATA_ADDR + PAGE_SIZE ||
+	    !vma_is_special_mapping(vma, &header_mapping))
+		return -EINVAL;
+	stamp = gflux_mm_probe_parent_begin();
+	result = runtime_populate(mm, vma);
+	gflux_mm_probe_end(GFLUX_MM_FORK_RUNTIME, stamp);
 	return result;
 }
 
@@ -163,10 +187,17 @@ int gflux_map_runtime(struct mm_struct *mm)
 	vma = _install_special_mapping(mm, 0, PAGE_SIZE,
 		flags | VM_EXEC | VM_MAYEXEC, &zero_mapping);
 	error = PTR_ERR_OR_ZERO(vma);
+	if (!error) {
+		vma = _install_special_mapping(mm, GFLUX_RODATA_ADDR, PAGE_SIZE,
+			flags, &header_mapping);
+		error = PTR_ERR_OR_ZERO(vma);
+		if (!error)
+			error = runtime_populate(mm, vma);
+	}
 	mmap_write_unlock(mm);
 	/* The final register-free JMP reads this pinned read-only page. Populate
 	 * it during exec, never take a demand fault in the committed return tail.
 	 * Fork gets its own header page before its first return to App.
 	 */
-	return error ?: gflux_runtime_prepare(mm);
+	return error;
 }

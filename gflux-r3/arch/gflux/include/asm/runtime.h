@@ -13,7 +13,7 @@ struct mm_struct;
 bool gflux_runtime_exec_page(const struct page *page);
 bool gflux_runtime_shared_page(struct mm_struct *mm, const struct page *page);
 bool gflux_runtime_mapping_allowed(struct mm_struct *mm, const struct page *page, unsigned long addr);
-int gflux_runtime_prepare(struct mm_struct *mm);
+int gflux_runtime_fork(struct mm_struct *oldmm, struct mm_struct *mm);
 
 #define GFLUX_RODATA_ADDR 0x100000
 #define GFLUX_RODATA_HEADER_SIZE 4096

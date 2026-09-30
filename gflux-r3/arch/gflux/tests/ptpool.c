@@ -28,3 +28,39 @@ static int __init ptpool_exhaustion_test(void)
 	return 0;
 }
 late_initcall(ptpool_exhaustion_test);
+
+static int __init ptpool_relocation_test(void)
+{
+	unsigned long *root = gflux_pt_alloc(&init_mm, 4);
+	unsigned long *pud = gflux_pt_alloc(&init_mm, 3);
+	unsigned long *pmd = gflux_pt_alloc(&init_mm, 2);
+	unsigned long *pte = gflux_pt_alloc(&init_mm, 1);
+	unsigned long *replacement = gflux_pt_alloc(&init_mm, 3);
+	unsigned long expected = PGDIR_SIZE + 2 * PUD_SIZE + 3 * PMD_SIZE;
+
+	BUG_ON(!root || !pud || !pmd || !pte || !replacement);
+	/* This scratch root is never registered/loaded by hardware. Exercise
+	 * empty linking, populated-subtree movement and replacement without
+	 * inventing any relaxation of live-table TLB/RCU retirement.
+	 */
+	gflux_pt_link(pmd + 3, __pa(pte) | _PAGE_TABLE, 2);
+	gflux_pt_link(pud + 2, __pa(pmd) | _PAGE_TABLE, 3);
+	gflux_pt_link(root, __pa(pud) | _PAGE_TABLE, 4);
+	BUG_ON(table_slot(root)->children != 1 || table_slot(pud)->children != 1 ||
+	       table_slot(pmd)->children != 1 || table_slot(pte)->children);
+	gflux_pt_link(root, 0, 4);
+	gflux_pt_link(root + 1, __pa(pud) | _PAGE_TABLE, 4);
+	BUG_ON(table_slot(pte)->address != expected);
+	gflux_pt_check_mapping(&init_mm, expected + 4 * PAGE_SIZE, pte + 4, 1);
+	gflux_pt_link(root + 1, __pa(replacement) | _PAGE_TABLE, 4);
+	BUG_ON(table_slot(root)->children != 1 || table_slot(pud)->links ||
+	       table_slot(replacement)->links != 1);
+	gflux_pt_link(root + 1, 0, 4);
+	gflux_pt_link(pud + 2, 0, 3);
+	gflux_pt_link(pmd + 3, 0, 2);
+	gflux_pt_free(replacement); gflux_pt_free(pte); gflux_pt_free(pmd);
+	gflux_pt_free(pud); gflux_pt_free(root);
+	pr_info("gflux PT relocation passed: empty=1 populated_move=1 replace=1 child_counts=1\n");
+	return 0;
+}
+late_initcall(ptpool_relocation_test);

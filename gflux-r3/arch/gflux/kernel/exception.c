@@ -8,6 +8,7 @@
 #include <linux/sched/task_stack.h>
 
 #include <asm/exception.h>
+#include <asm/mm_probe.h>
 #include <asm/r0_call.h>
 #include <asm/return.h>
 #include <asm/entry.h>
@@ -300,7 +301,10 @@ void gflux_handle_exception(struct pt_regs *regs,
 	}
 #endif
 	if (exception.vector == GFLUX_TRAP_PF) {
+		u64 stamp = gflux_mm_probe_begin();
+
 		gflux_page_fault(regs, &exception);
+		gflux_mm_probe_fault_end(stamp, user_mode(regs), exception.error);
 		return;
 	}
 	exception.address = (unsigned long)info.si_addr;

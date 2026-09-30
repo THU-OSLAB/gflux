@@ -7,11 +7,20 @@
 #include <linux/seq_file.h>
 #include <linux/spinlock.h>
 #include <linux/sort.h>
+#include <linux/sched/signal.h>
 #include <linux/uaccess.h>
 
 #include <asm/mm_probe.h>
 
+#include <uapi/gflux/exception.h>
+
 bool gflux_mm_probe_enabled __read_mostly;
+/* Diagnostic window owner. Enable only after the previous window quiesces;
+ * keep the numeric ID on disable so already-started spans can finish.
+ */
+static pid_t probe_owner;
+static pid_t mmap_owner;
+static DEFINE_PER_CPU(u64, copied_ptes);
 #define FORK_SAMPLES 128
 #define FORK_PHASES (GFLUX_MM_PHASE_COUNT - GFLUX_MM_FORK_WAIT)
 struct mm_phase_count { u64 calls, ticks, maximum; };
@@ -37,32 +46,71 @@ static const char *const phase_names[GFLUX_MM_PHASE_COUNT] = {
 	[GFLUX_MM_FORK_RETURN] = "fork_return_alloc",
 	[GFLUX_MM_FORK_RUNTIME] = "fork_runtime_prepare",
 	[GFLUX_MM_FORK_PTE] = "fork_pte_admit",
+	[GFLUX_MM_PARENT_EXEC_FAULT] = "parent_exec_fault_body",
+	[GFLUX_MM_PARENT_WP_FAULT] = "parent_write_protect_fault_body",
+	[GFLUX_MM_PARENT_OTHER_FAULT] = "parent_other_fault_body",
+	[GFLUX_MM_CHILD_EXEC_FAULT] = "child_exec_fault_body",
+	[GFLUX_MM_CHILD_WP_FAULT] = "child_write_protect_fault_body",
+	[GFLUX_MM_CHILD_OTHER_FAULT] = "child_other_fault_body",
+	[GFLUX_MM_PARENT_PT_ALLOC] = "parent_pt_allocate",
+	[GFLUX_MM_PARENT_PT_LINK] = "parent_pt_link",
+	[GFLUX_MM_PARENT_PT_RELOCATE] = "parent_pt_relocate_scan",
+	[GFLUX_MM_RUNTIME_LOCK] = "runtime_mmap_lock",
+	[GFLUX_MM_RUNTIME_PAGE] = "runtime_page_allocate",
+	[GFLUX_MM_RUNTIME_VMA] = "runtime_vma_install",
+	[GFLUX_MM_RUNTIME_PTE] = "runtime_pte_insert",
+	[GFLUX_MM_PARENT_FENCE] = "parent_fence_roundtrip",
+	[GFLUX_MM_DUP_FENCE] = "dup_mmap_fence_roundtrip",
+	[GFLUX_MM_DUP_PT_ALLOC] = "dup_mmap_pt_allocate",
+	[GFLUX_MM_DUP_PT_LINK] = "dup_mmap_pt_link",
+	[GFLUX_MM_DUP_VMA] = "dup_vma_descriptor",
+	[GFLUX_MM_DUP_POLICY] = "dup_vma_policy",
+	[GFLUX_MM_DUP_UFFD] = "dup_vma_uffd",
+	[GFLUX_MM_DUP_ANON] = "dup_anon_vma",
+	[GFLUX_MM_DUP_FILE] = "dup_file_interval",
+	[GFLUX_MM_DUP_TREE] = "dup_maple_insert",
+	[GFLUX_MM_DUP_PAGES] = "dup_copy_page_range",
 };
 
-static void mm_probe_record(enum gflux_mm_phase phase, u64 start, u64 pages)
+static void mm_probe_add(struct mm_probe_cpu *cpu, enum gflux_mm_phase phase, u64 elapsed)
 {
-	struct mm_probe_cpu *cpu;
 	struct mm_phase_count *count;
-	unsigned long flags;
-	u64 elapsed;
 
-	if (!start)
-		return;
-	elapsed = gflux_mm_probe_clock() - start;
-	preempt_disable_notrace();
-	cpu = raw_cpu_ptr(&mm_probe);
-	raw_spin_lock_irqsave(&cpu->lock, flags);
 	count = &cpu->phase[phase];
 	if (phase >= GFLUX_MM_FORK_WAIT && count->calls < FORK_SAMPLES)
 		cpu->fork_samples[phase - GFLUX_MM_FORK_WAIT][count->calls] = elapsed;
 	count->calls++;
 	count->ticks += elapsed;
 	count->maximum = max(count->maximum, elapsed);
+}
+
+static void mm_probe_record(enum gflux_mm_phase phase, u64 start, u64 pages)
+{
+	struct mm_probe_cpu *cpu;
+	unsigned long flags;
+	u64 elapsed;
+	bool parent, in_mmap;
+
+	if (!start)
+		return;
+	elapsed = gflux_mm_probe_clock() - start;
+	parent = task_pid_nr(current) == READ_ONCE(probe_owner);
+	in_mmap = parent && task_pid_nr(current) == READ_ONCE(mmap_owner);
+	preempt_disable_notrace();
+	cpu = raw_cpu_ptr(&mm_probe);
+	raw_spin_lock_irqsave(&cpu->lock, flags);
+	mm_probe_add(cpu, phase, elapsed);
 	if (phase == GFLUX_MM_R0_FENCE) {
 		if (pages <= 16) cpu->small_fences++;
 		else cpu->large_fences++;
 		cpu->max_pages = max(cpu->max_pages, pages);
+		if (parent) mm_probe_add(cpu, GFLUX_MM_PARENT_FENCE, elapsed);
+		if (in_mmap) mm_probe_add(cpu, GFLUX_MM_DUP_FENCE, elapsed);
 	}
+	if (in_mmap && phase == GFLUX_MM_PARENT_PT_ALLOC)
+		mm_probe_add(cpu, GFLUX_MM_DUP_PT_ALLOC, elapsed);
+	if (in_mmap && phase == GFLUX_MM_PARENT_PT_LINK)
+		mm_probe_add(cpu, GFLUX_MM_DUP_PT_LINK, elapsed);
 	raw_spin_unlock_irqrestore(&cpu->lock, flags);
 	preempt_enable_no_resched_notrace();
 }
@@ -70,6 +118,55 @@ static void mm_probe_record(enum gflux_mm_phase phase, u64 start, u64 pages)
 void gflux_mm_probe_end(enum gflux_mm_phase phase, u64 start)
 {
 	mm_probe_record(phase, start, 0);
+}
+
+u64 gflux_mm_probe_parent_begin(void)
+{
+	return READ_ONCE(gflux_mm_probe_enabled) && task_pid_nr(current) == READ_ONCE(probe_owner) ?
+		gflux_mm_probe_clock() : 0;
+}
+
+void gflux_mm_probe_mmap_enter(void)
+{
+	if (READ_ONCE(gflux_mm_probe_enabled) && task_pid_nr(current) == READ_ONCE(probe_owner))
+		WRITE_ONCE(mmap_owner, task_pid_nr(current));
+}
+
+void gflux_mm_probe_mmap_leave(void)
+{
+	if (task_pid_nr(current) == READ_ONCE(mmap_owner))
+		WRITE_ONCE(mmap_owner, 0);
+}
+
+void gflux_mm_probe_copy_pte(void)
+{
+	/* Count only; no per-PTE clock/lock. The source PTL pins this task to its
+	 * CPU; use the single-instruction local increment. Readers use READ_ONCE
+	 * and obtain exact totals after the measured window is quiescent.
+	 */
+	if (READ_ONCE(gflux_mm_probe_enabled) && task_pid_nr(current) == READ_ONCE(mmap_owner))
+		this_cpu_inc(copied_ptes);
+}
+
+void gflux_mm_probe_fault_end(u64 stamp, bool user, unsigned long error)
+{
+	enum gflux_mm_phase phase;
+	pid_t owner = READ_ONCE(probe_owner);
+	bool parent;
+
+	if (!stamp || !user)
+		return;
+	parent = task_pid_nr(current) == owner;
+	if (!parent && task_ppid_nr(current) != owner)
+		return;
+	if (error & GFLUX_PF_INSTRUCTION)
+		phase = parent ? GFLUX_MM_PARENT_EXEC_FAULT : GFLUX_MM_CHILD_EXEC_FAULT;
+	else if ((error & (GFLUX_PF_PRESENT | GFLUX_PF_WRITE | GFLUX_PF_PKEY)) ==
+		 (GFLUX_PF_PRESENT | GFLUX_PF_WRITE))
+		phase = parent ? GFLUX_MM_PARENT_WP_FAULT : GFLUX_MM_CHILD_WP_FAULT;
+	else
+		phase = parent ? GFLUX_MM_PARENT_OTHER_FAULT : GFLUX_MM_CHILD_OTHER_FAULT;
+	mm_probe_record(phase, stamp, 0);
 }
 
 void gflux_mm_probe_fence_end(u64 stamp, unsigned long start, unsigned long end)
@@ -96,6 +193,7 @@ static int mm_probe_show(struct seq_file *seq, void *unused)
 		unsigned long flags;
 		u64 small, large, pages;
 
+		seq_printf(seq, "MM_COPY cpu=%u ptes=%llu\n", cpu, READ_ONCE(per_cpu(copied_ptes, cpu)));
 		raw_spin_lock_irqsave(&state->lock, flags);
 		memcpy(snapshot, state->phase, sizeof(snapshot));
 		small = state->small_fences;
@@ -139,9 +237,10 @@ static ssize_t mm_probe_write(struct file *file, const char __user *buffer,
 	if (copy_from_user(command, buffer, size))
 		return -EFAULT;
 	command[size] = 0;
-	if (sysfs_streq(command, "enable 1"))
+	if (sysfs_streq(command, "enable 1")) {
+		WRITE_ONCE(probe_owner, task_pid_nr(current));
 		WRITE_ONCE(gflux_mm_probe_enabled, true);
-	else if (sysfs_streq(command, "enable 0"))
+	} else if (sysfs_streq(command, "enable 0"))
 		WRITE_ONCE(gflux_mm_probe_enabled, false);
 	else
 		return -EINVAL;

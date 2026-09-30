@@ -120,6 +120,7 @@ void gflux_copy_pte(struct mm_struct *mm, struct mm_struct *source,
 {
 	u64 stamp = 0;
 
+	gflux_mm_probe_copy_pte();
 #ifdef CONFIG_GFLUX_MM_PROBE_PTE
 	stamp = gflux_mm_probe_begin();
 #endif
