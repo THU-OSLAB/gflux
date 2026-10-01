@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a minimal stock-Linux fork control on 5418Y (no host kernel changes)."""
+"""Build a stock-Linux fork/COW control on 5418Y (no host kernel changes)."""
 import argparse
 import gzip
 import hashlib
@@ -14,6 +14,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 for name in ("output", "kernel", "native-runtime", "benchmark"):
     parser.add_argument("--" + name, type=Path, required=True)
 parser.add_argument("--diagnostic", type=Path)
+parser.add_argument("--cow-benchmark", type=Path)
 args = parser.parse_args()
 assert socket.gethostname().split(".")[0] == "ne5260m7-5418y", "compile only on 5418Y"
 args.output.mkdir(parents=True, exist_ok=True)
@@ -33,6 +34,8 @@ with tempfile.TemporaryDirectory(prefix="root.", dir=output) as temporary:
     shutil.copy2(args.benchmark, root / "bin/flux-ae-bench-multiproc")
     if args.diagnostic:
         shutil.copy2(args.diagnostic, root / "bin/fork-diagnostic")
+    if args.cow_benchmark:
+        shutil.copy2(args.cow_benchmark, root / "bin/cow-path")
     for name in ("ld-linux-x86-64.so.2", "libc.so.6"):
         shutil.copy2(args.native_runtime / name, root / "runtime" / name)
     members = [".", *sorted(str(path.relative_to(root)) for path in root.rglob("*"))]
@@ -50,5 +53,7 @@ metadata = {"kernel_source": str(args.kernel), "kernel_sha256": digest(output / 
             "loader_sha256": digest(args.native_runtime / "ld-linux-x86-64.so.2")}
 if args.diagnostic:
     metadata["diagnostic_sha256"] = digest(args.diagnostic)
+if args.cow_benchmark:
+    metadata["cow_sha256"] = digest(args.cow_benchmark)
 (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
 print(output)

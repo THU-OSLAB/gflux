@@ -4,7 +4,7 @@
 
 #[cfg(any(debug_assertions, feature = "trusted-checks"))]
 use core::ptr::read_volatile;
-use gflux_r0::address_space::{AddressSpaceHandle, AddressSpaceTable};
+use gflux_r0::address_space::{AddressSpaceError, AddressSpaceHandle, AddressSpaceTable};
 #[cfg(any(debug_assertions, feature = "trusted-checks"))]
 use gflux_r0::layout::physical_pointer;
 #[cfg(any(debug_assertions, feature = "trusted-checks"))]
@@ -174,25 +174,33 @@ pub fn invalidate(owner: u64, vcpu: u8, raw: u64, start: u64, end: u64) -> i64 {
         }
         let handle = decode(raw)?;
         let _guard = LOCKS[usize::from(handle.slot)].lock_with(crate::smp::poll_tlb_request);
-        authorize(owner, handle)?;
-        if SPACES.root(handle).map_err(|_| ESTALE)? == crate::image::kernel_root() {
-            // Kernel PDPTs are shared by every application root and raw-0
-            // worker. All execution CPUs must invalidate before reuse.
-            crate::smp::synchronize_loader_mappings();
-        } else {
-            // The existing gap below vmalloc holds per-mm Shared return tails.
-            // It is not an application mmap range or a shared kernel mapping.
-            if end > USER_END && !(start >= USER_END && end <= 0x6800_0000_0000) {
-                return Err(EINVAL);
-            }
-            let transaction = SPACES.page_table_changed(handle, vcpu).map_err(|_| EBUSY)?;
-            let active = SPACES.active_vcpus(handle).map_err(|_| ESTALE)?;
+        let (root, transaction) = {
+            let mut space = SPACES
+                .authorize(handle, owner)
+                .map_err(|error| match error {
+                    AddressSpaceError::PermissionDenied => EPERM,
+                    _ => ESTALE,
+                })?;
+            let root = space.root();
+            let transaction = if root == crate::image::kernel_root() {
+                None
+            } else {
+                // The gap below vmalloc holds per-mm Shared return tails,
+                // not an application mmap range or shared kernel mapping.
+                if end > USER_END && !(start >= USER_END && end <= 0x6800_0000_0000) {
+                    return Err(EINVAL);
+                }
+                Some(space.page_table_changed(vcpu).map_err(|_| EBUSY)?)
+            };
+            (root, transaction)
+        }; // Drop metadata guard before remote ACK waits; lifetime lock stays held.
+        if let Some(transaction) = transaction {
             crate::smp::synchronize_tlb(
-                active,
+                transaction.active,
                 crate::tlb::Invalidation::Private {
                     owner,
                     handle: raw,
-                    root: SPACES.root(handle).map_err(|_| ESTALE)?,
+                    root,
                     generation: transaction.generation,
                     start,
                     end,
@@ -205,6 +213,10 @@ pub fn invalidate(owner: u64, vcpu: u8, raw: u64, start: u64, end: u64) -> i64 {
                         .expect("completed native table fence");
                 }
             }
+        } else {
+            // Kernel PDPTs are shared by every application root and raw-0
+            // worker. All execution CPUs must invalidate before reuse.
+            crate::smp::synchronize_loader_mappings();
         }
         Ok(())
     })())

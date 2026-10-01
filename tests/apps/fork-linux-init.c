@@ -52,6 +52,12 @@ int main(void)
 		char *args[] = { "/runtime/ld-linux-x86-64.so.2", "--library-path", "/runtime",
 			strstr(command, "fork.diagnostic=1") ? "/bin/fork-diagnostic" :
 			"/bin/flux-ae-bench-multiproc", "fork", "1", "2000", NULL };
+		if (strstr(command, "cow.mode=copy") || strstr(command, "cow.mode=reuse")) {
+			args[3] = "/bin/cow-path";
+			args[4] = strstr(command, "cow.mode=copy") ? "copy" : "reuse";
+			args[5] = "256";
+			args[6] = NULL;
+		}
 		execve(args[0], args, env);
 		perror("exec benchmark");
 		_exit(127);

@@ -70,13 +70,25 @@ static inline void pud_free(struct mm_struct *mm, pud_t *pud)
 #define p4d_populate(mm, p4d, pud) \
 	set_p4d(p4d, __p4d(_PAGE_TABLE + (unsigned long)__pa(pud)))
 
-#define pmd_populate_kernel(mm, pmd, pte) \
-	set_pmd(pmd, __pmd(_PAGE_TABLE + (unsigned long) __pa(pte)))
+static inline void gflux_pmd_populate(pmd_t *pmd, unsigned long physical)
+{
+	unsigned long entry = physical | _PAGE_TABLE;
 
-#define pmd_populate(mm, pmd, pte)				\
-	set_pmd(pmd, __pmd(_PAGE_TABLE +			\
-		((unsigned long long)page_to_pfn(pte) <<	\
-			(unsigned long long) PAGE_SHIFT)))
+	/* THP splitting constructs a stack PMD before publishing the PTE page.
+	 * That temporary value owns no hardware link; do not read its potentially
+	 * uninitialized contents or register it in the instance's table metadata.
+	 */
+	if (gflux_pt_frame(__pa(pmd)))
+		set_pmd(pmd, __pmd(entry));
+	else
+		WRITE_ONCE(*pmd, __pmd(entry));
+}
+
+#define pmd_populate_kernel(mm, pmd, pte) \
+	gflux_pmd_populate(pmd, __pa(pte))
+
+#define pmd_populate(mm, pmd, pte) \
+	gflux_pmd_populate(pmd, page_to_pfn(pte) << PAGE_SHIFT)
 
 /* Provided by arch/gflux/mm/mmu.c. */
 extern pgd_t *pgd_alloc(struct mm_struct *);

@@ -34,6 +34,7 @@ impl AddressSpaceHandle {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TlbShootdown {
     pub generation: u64,
+    pub active: u64,
     pub targets: u64,
 }
 
@@ -43,6 +44,7 @@ pub enum AddressSpaceError {
     InvalidRootFrame,
     InvalidVcpu,
     StaleHandle,
+    PermissionDenied,
     NotActive,
     Busy,
     ShootdownInProgress,
@@ -51,6 +53,26 @@ pub enum AddressSpaceError {
 
 pub struct AddressSpaceTable<const SLOTS: usize> {
     slots: [AddressSpaceSlot; SLOTS],
+}
+
+/// A short metadata transaction, never held while waiting for hardware ACKs.
+/// Raw slot fields do not escape. The caller still owns the outer lifetime
+/// lock spanning root use and the completed hardware invalidation.
+pub struct AuthorizedAddressSpace<'a> {
+    data: SpinLockGuard<'a, SlotData>,
+}
+
+impl AuthorizedAddressSpace<'_> {
+    pub fn root(&self) -> u64 {
+        self.data.root_frame
+    }
+
+    pub fn page_table_changed(
+        &mut self,
+        origin_vcpu: u8,
+    ) -> Result<TlbShootdown, AddressSpaceError> {
+        self.data.page_table_changed(origin_vcpu)
+    }
 }
 
 impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
@@ -168,6 +190,19 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         Ok(data.owner)
     }
 
+    pub fn authorize(
+        &self,
+        handle: AddressSpaceHandle,
+        owner: u64,
+    ) -> Result<AuthorizedAddressSpace<'_>, AddressSpaceError> {
+        let data = self.slot(handle)?.lock();
+        validate_locked(&data, handle)?;
+        if owner == 0 || data.owner != owner {
+            return Err(AddressSpaceError::PermissionDenied);
+        }
+        Ok(AuthorizedAddressSpace { data })
+    }
+
     pub fn root(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
         let slot = self.slot(handle)?;
         let data = slot.lock();
@@ -182,20 +217,10 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         handle: AddressSpaceHandle,
         origin_vcpu: u8,
     ) -> Result<TlbShootdown, AddressSpaceError> {
-        let origin = vcpu_bit(origin_vcpu)?;
         let slot = self.slot(handle)?;
         let mut data = slot.lock();
         validate_locked(&data, handle)?;
-        if data.shootdown_pending != 0 {
-            return Err(AddressSpaceError::ShootdownInProgress);
-        }
-        let generation = next_tlb_generation(&mut data.tlb_generation);
-        let targets = data.active_vcpus & !origin;
-        data.shootdown_pending = targets;
-        Ok(TlbShootdown {
-            generation,
-            targets,
-        })
+        data.page_table_changed(origin_vcpu)
     }
 
     pub fn tlb_generation(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
@@ -267,6 +292,24 @@ struct SlotData {
     active_vcpus: u64,
     tlb_generation: u64,
     shootdown_pending: u64,
+}
+
+impl SlotData {
+    fn page_table_changed(&mut self, origin_vcpu: u8) -> Result<TlbShootdown, AddressSpaceError> {
+        let origin = vcpu_bit(origin_vcpu)?;
+        if self.shootdown_pending != 0 {
+            return Err(AddressSpaceError::ShootdownInProgress);
+        }
+        let generation = next_tlb_generation(&mut self.tlb_generation);
+        let active = self.active_vcpus;
+        let targets = active & !origin;
+        self.shootdown_pending = targets;
+        Ok(TlbShootdown {
+            generation,
+            active,
+            targets,
+        })
+    }
 }
 
 const _: () = assert!(size_of::<AddressSpaceSlot>() == 64);
@@ -452,6 +495,7 @@ mod tests {
 
         let first = table.page_table_changed(handle, 3).unwrap();
         assert_eq!(first.generation, 2);
+        assert_eq!(first.active, (1 << 1) | (1 << 3) | (1 << 5));
         assert_eq!(first.targets, (1 << 1) | (1 << 5));
         assert_eq!(
             table.page_table_changed(handle, 1),
@@ -477,5 +521,95 @@ mod tests {
         assert_eq!(second.generation, 3);
         assert_eq!(second.targets, (1 << 3) | (1 << 5));
         assert_eq!(table.tlb_generation(handle), Ok(3));
+    }
+
+    #[test]
+    fn authorized_snapshot_preserves_identity_and_ack_protocol() {
+        let table = AddressSpaceTable::<1>::new();
+        let handle = table.create(OWNER, ROOT).unwrap();
+        table.activate(handle, 1).unwrap();
+        table.activate(handle, 3).unwrap();
+        let transaction = {
+            let mut space = table.authorize(handle, OWNER).unwrap();
+            assert_eq!(space.root(), ROOT);
+            space.page_table_changed(1).unwrap()
+        };
+        assert_eq!(transaction.active, (1 << 1) | (1 << 3));
+        assert_eq!(transaction.targets, 1 << 3);
+        assert_eq!(transaction.generation, 2);
+        assert_eq!(
+            table.deactivate(handle, 3),
+            Err(AddressSpaceError::ShootdownInProgress)
+        );
+        assert_eq!(
+            table
+                .authorize(handle, OWNER)
+                .unwrap()
+                .page_table_changed(1),
+            Err(AddressSpaceError::ShootdownInProgress)
+        );
+        assert_eq!(
+            table.acknowledge_tlb(handle, 3, transaction.generation),
+            Ok(true)
+        );
+        table.deactivate(handle, 3).unwrap();
+        let local = table
+            .authorize(handle, OWNER)
+            .unwrap()
+            .page_table_changed(1)
+            .unwrap();
+        assert_eq!(local.active, 1 << 1);
+        assert_eq!(local.targets, 0);
+        assert_eq!(local.generation, 3);
+    }
+
+    #[test]
+    fn unauthorized_or_stale_snapshot_cannot_mutate_slot() {
+        let table = AddressSpaceTable::<1>::new();
+        let handle = table.create(OWNER, ROOT).unwrap();
+        for owner in [0, OWNER + 1] {
+            assert!(matches!(
+                table.authorize(handle, owner),
+                Err(AddressSpaceError::PermissionDenied)
+            ));
+        }
+        assert_eq!(table.tlb_generation(handle), Ok(1));
+        assert_eq!(table.shootdown_pending(handle), Ok(0));
+        {
+            let mut space = table.authorize(handle, OWNER).unwrap();
+            assert_eq!(
+                space.page_table_changed(MAX_VCPUS),
+                Err(AddressSpaceError::InvalidVcpu)
+            );
+        }
+        assert_eq!(table.tlb_generation(handle), Ok(1));
+        table.destroy(handle).unwrap();
+        let replacement = table.create(OWNER, ROOT + PAGE_SIZE).unwrap();
+        assert!(matches!(
+            table.authorize(handle, OWNER),
+            Err(AddressSpaceError::StaleHandle)
+        ));
+        assert_eq!(
+            table.authorize(replacement, OWNER).unwrap().root(),
+            ROOT + PAGE_SIZE
+        );
+    }
+
+    #[test]
+    fn inactive_origin_snapshot_does_not_invent_a_local_target() {
+        let table = AddressSpaceTable::<1>::new();
+        let handle = table.create(OWNER, ROOT).unwrap();
+        table.activate(handle, 3).unwrap();
+        let transaction = table
+            .authorize(handle, OWNER)
+            .unwrap()
+            .page_table_changed(1)
+            .unwrap();
+        assert_eq!(transaction.active, 1 << 3);
+        assert_eq!(transaction.targets, 1 << 3);
+        assert_eq!(
+            table.acknowledge_tlb(handle, 3, transaction.generation),
+            Ok(true)
+        );
     }
 }

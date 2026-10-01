@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unchanged AE fork: native Linux, stock Linux/KVM and gFlux. Run on 5418Y only.
+"""AE fork or direct COW: native Linux, stock Linux/KVM and gFlux on 5418Y.
 
 Use a stock kernel matching the host and a prepared native initramfs. Pin
 QEMU's vCPU before its first instruction, as the gFlux launcher does. Guest
@@ -23,18 +23,22 @@ for name in ("env", "image", "rootfs", "virtiofsd", "kernel", "initrd", "native-
     parser.add_argument("--" + name, type=Path, required=True)
 parser.add_argument("--repetitions", type=int, default=6)
 parser.add_argument("--diagnostic", action="store_true")
+parser.add_argument("--workload", choices=("fork", "cow-copy", "cow-reuse"), default="fork")
 parser.add_argument("--linux-possible-cpus", type=int, default=1)
 parser.add_argument("--linux-smp-locks", action="store_true", help="Keep stock x86 SMP LOCK prefixes with noreplace-smp")
 parser.add_argument("--gflux-runtime", default="/gflux-runtime", help="Primary: patched runtime; a native runtime is diagnostic-only")
 parser.add_argument("--platform", choices=("native", "kvm", "gflux"), action="append")
 args = parser.parse_args()
 assert os.geteuid() == 0 and 1 <= args.repetitions <= 12
+assert not args.diagnostic or args.workload == "fork"
 assert 1 <= args.linux_possible_cpus <= 24
 assert args.gflux_runtime.startswith("/") and ".." not in Path(args.gflux_runtime).parts
 assert socket.gethostname().split(".")[0] == "ne5260m7-5418y"
 for field in ("env", "image", "rootfs", "virtiofsd", "kernel", "initrd", "native_runtime", "source"):
     setattr(args, field, getattr(args, field).resolve(strict=True))
-binary_name = "fork-diagnostic" if args.diagnostic else "flux-ae-bench-multiproc"
+cow_mode = args.workload.removeprefix("cow-") if args.workload.startswith("cow-") else None
+binary_name = "cow-path" if cow_mode else "fork-diagnostic" if args.diagnostic else "flux-ae-bench-multiproc"
+benchmark_args = [cow_mode, "256"] if cow_mode else ["fork", "1", "2000"]
 output = Path(tempfile.mkdtemp(prefix="fork-platforms."))
 
 def digest(path):
@@ -48,6 +52,7 @@ metadata.update(binary_sha256=digest(args.rootfs / "bin" / binary_name),
                 gflux_libc=digest(args.rootfs / args.gflux_runtime.lstrip("/") / "libc.so.6"),
                 gflux_runtime=args.gflux_runtime,
                 host_kernel=os.uname().release, repetitions=args.repetitions,
+                workload=args.workload, statistic="median store ticks" if cow_mode else "mean fork ticks",
                 diagnostic=args.diagnostic, host_worker_cpu=3, backend_cpu=0,
                 gflux_sidecar_cpu=2, frequency_khz=2000000,
                 linux_backing="native: host filesystem; KVM: initramfs", rootfs=str(args.rootfs))
@@ -56,7 +61,7 @@ metadata["linux_smp_locks"] = args.linux_smp_locks
 control_metadata = json.loads((args.initrd.parent / "metadata.json").read_text())
 assert control_metadata["initrd_sha256"] == metadata["initrd"]["sha256"]
 assert control_metadata["kernel_sha256"] == metadata["kernel"]["sha256"]
-assert control_metadata["diagnostic_sha256" if args.diagnostic else "benchmark_sha256"] == metadata["binary_sha256"]
+assert control_metadata["cow_sha256" if cow_mode else "diagnostic_sha256" if args.diagnostic else "benchmark_sha256"] == metadata["binary_sha256"]
 assert control_metadata["libc_sha256"] == metadata["native_libc"]
 metadata["harness_sha256"] = digest(Path(__file__))
 (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
@@ -72,7 +77,8 @@ def stock_linux(directory):
                "-serial", f"file:{log}", "-no-reboot", "-nic", "none", "-kernel", str(args.kernel),
                "-initrd", str(args.initrd), "-append", "console=ttyS0 quiet rdinit=/init panic=-1" +
                (" noreplace-smp" if args.linux_smp_locks else "") +
-               (" fork.diagnostic=1" if args.diagnostic else ""),
+               (" fork.diagnostic=1" if args.diagnostic else "") +
+               (f" cow.mode={cow_mode}" if cow_mode else ""),
                "-S", "-qmp", f"unix:{qmp},server=on,wait=off"]
     (directory / "command.json").write_text(json.dumps(command) + "\n")
     with (directory / "qemu.stderr").open("wb") as errors:
@@ -130,13 +136,13 @@ for repetition in range(args.repetitions):
             if platform == "native":
                 command = ["taskset", "-c", "3", str(args.native_runtime / "ld-linux-x86-64.so.2"),
                            "--library-path", str(args.native_runtime),
-                           str(args.rootfs / "bin" / binary_name), "fork", "1", "2000"]
+                           str(args.rootfs / "bin" / binary_name), *benchmark_args]
             else:
                 config = {"ociVersion": "1.2.0", "root": {"path": str(args.rootfs), "readonly": True},
                     "annotations": {"org.gflux.exec-image": "immutable-root"},
                     "process": {"terminal": False, "user": {"uid": 0, "gid": 0},
                         "args": [args.gflux_runtime + "/ld-linux-x86-64.so.2", "--library-path", args.gflux_runtime,
-                                 "/bin/" + binary_name, "fork", "1", "2000"],
+                                 "/bin/" + binary_name, *benchmark_args],
                         "env": ["PATH=/bin:/usr/bin", "LD_BIND_NOW=1"], "cwd": "/", "noNewPrivileges": True},
                     "mounts": [{"destination": "/proc", "type": "proc", "source": "proc", "options": ["nosuid", "nodev", "noexec"]},
                                {"destination": "/dev", "type": "tmpfs", "source": "tmpfs", "options": ["nosuid", "mode=755", "size=1m"]}],
@@ -158,12 +164,18 @@ for repetition in range(args.repetitions):
             assert b"FORK_DIAGNOSTIC " in data
             print(f"{platform} repetition={repetition}: diagnostic PASS", flush=True)
         else:
-            match = re.search(rb"RESULT\tfork\t([0-9.]+)\tcycles/op", data)
+            if cow_mode:
+                match = re.search(rb"COW_PATH mode=" + cow_mode.encode() +
+                                  rb" samples=256 pfn_verified=256 median=(\d+)", data)
+            else:
+                match = re.search(rb"RESULT\tfork\t([0-9.]+)\tcycles/op", data)
             assert match, data[-2000:]
             ticks = float(match[1])
             samples.setdefault(platform, []).append(ticks)
             print(f"{platform} repetition={repetition} ticks={ticks} us={ticks / 2000:.3f}", flush=True)
-summary = {name: {"runs_ticks": values, "mean_us": statistics.mean(values) / 2000,
-                  "median_run_mean_us": statistics.median(values) / 2000} for name, values in samples.items()}
+summary = {name: {"runs_ticks": values,
+                  "mean_run_median_us" if cow_mode else "mean_us": statistics.mean(values) / 2000,
+                  "median_run_median_us" if cow_mode else "median_run_mean_us": statistics.median(values) / 2000}
+           for name, values in samples.items()}
 (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 print(json.dumps(summary), flush=True)

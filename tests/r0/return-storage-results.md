@@ -468,7 +468,8 @@ stage; the default implementation below removes those switches.
 fork / split stress panics in `table_slot()` on both the old b343 correctness
 image and the final candidate. The old image does not contain clean recycling.
 Do not report THP collapse as validated or this failure as fixed.
-The reproducer and both logs are retained for a separate compatibility fix.
+The reproducer and both logs are retained. The follow-up below fixes this
+failure without relaxing the table-pool assertion.
 
 Evidence under outer `evidence/mm-20260930/fork-platforms/`:
 `gflux-cow-path.wlvu6b82` (final COW), `gflux-cow-path.zwsyhkrb` (gate counts),
@@ -510,3 +511,183 @@ smoke invocation requested static-libc markers for that raw-init image, so its
 wrapper reported failure despite successful guest tests; the correctly selected
 raw regression suite passes in `smoke-default-pf-off-raw.log`. The earlier
 invocation remains in `smoke-default-pf-off.log` for transparency.
+
+### Follow-up: temporary PMDs during THP splitting
+
+Based on `ec157c296`. A diagnostic-only failing build identifies the caller of
+`table_slot()` as `__split_huge_pmd()`, reached through `do_huge_pmd_wp_page()`.
+The supplied pointer is the stack-local `_pmd` in Linux's split path, not a
+reclaimed hardware table. Linux intentionally calls `pmd_populate(mm, &_pmd,
+pgtable)` before filling the withdrawn PTE page, then publishes it through
+the real PMD. gFlux incorrectly treated both calls as live-link publication.
+
+The architecture's populate helper now stores a value for destinations outside
+the instance table reserve; real pool destinations still use `gflux_pt_link()`.
+Only trusted R3 calls this helper. No pool assertion, owner/link accounting,
+TLB synchronization or clean-page recycling rule is removed. The temporary's
+previous (possibly uninitialized) contents are never read. The Linux generic
+split implementation is unchanged. A selftest verifies temporary construction
+before and after publication does not change link counts, and real publication
+adds exactly one link.
+
+Both 2-vCPU (one Linux CPU) and 4-vCPU (three Linux CPUs) MPK-on correctness
+images now pass the unchanged 16-round `pt-recycle.c` reproducer. The new
+`tests/test-oci-pt-recycle.py` records image/runtime/fixture hashes and checks
+both configurations. Full fork/rewrite regression also passes all 17 cases.
+These runs test correctness, not parallel THP throughput.
+
+The first two candidate layouts independently hit a separate boot admission
+false positive: `0f ae d8` / `0f ae da` inside a CALL rel32 displacement.
+The byte immediately preceding each core was E8, which cannot be a prefix.
+According to the [Intel instruction-set manual](https://cdrdv2-public.intel.com/671110/325383-sdm-vol-2abcd.pdf),
+WRGSBASE requires F3. Immutable kernel-image admission now ignores that core
+only when a known preceding byte is neither a legacy nor REX prefix, using
+Linux's instruction attribute table. Such a byte breaks every prefix chain.
+Unknown section edges and possible prefix chains remain conservative; WRPKRU
+gate validation, APX rejection and App/JIT/page-edge scanning are unchanged.
+Tests cover call displacements, 32/64-bit and reordered/segment-prefixed GS
+instructions, unknown edges, WRPKRU and unchanged untrusted-code rejection.
+This is not a claim that all layout-sensitive admission failures are solved.
+
+Remote evidence under `/home/tiankaifu/gflux-validation-20260925/run/`:
+`thp-diagnostic.GiN8ObS1` (original call trace),
+`gflux-pt-recycle.hs9u_2x9` and `gflux-pt-recycle.ftf3c1i5` (rejected layouts),
+`gflux-pt-recycle.fye7cd3v` (both configurations pass),
+and `gflux-fork-rewrite.lfd3p06o` (17 cases pass).
+
+`gflux-exec-image.iziystdd` passes crypto, crypto-soft, mixed, boundaries,
+libc-page, bash, fail-nth and UFFD-minor; remote `make-check-thp.log` passes.
+Local copies are under outer `evidence/thp-followup/`, including failed builds'
+boot logs. No local compilation or Flux module was used.
+
+After builds completed, six alternating uninstrumented COW runs with 256
+PFN-verified stores per mode on fixed-2-GHz 5418Y give these medians of run
+medians (`gflux-cow-path.mf_hufp7`):
+
+| Direct faulting store | ec157 default | THP/prefix fix | Native Linux |
+| --- | ---: | ---: | ---: |
+| Actual PFN copy | 3.6485 us | 3.6335 us | 1.6740 us |
+| Same-PFN write reuse | 1.4460 us | 1.4520 us | 1.0035 us |
+
+The native column is six subsequent runs of the same executable pinned to host
+CPU 3, with Linux 6.8.0-142-generic/system libc; gFlux uses Linux 6.6/patched
+Flux glibc. It is a same-host reference, not a controlled virtualization-only
+comparison or an interleaved native/guest experiment. Raw native output and
+binary/libc hashes are in `evidence/thp-followup/native-cow.txt`.
+This fix shows no material COW speedup; both guest modes remain within 0.5% of
+their paired control medians. The copy case still needs further investigation.
+
+The separate diagnostic `gflux-cow-path.2rvhgov6` records 128 copy fences and
+128 syscall gates, zero context resumes, mm switches, TLB IPIs, CR3 flushes or
+all-context flushes. Reuse has zero fences/syscall gates/resumes and likewise
+zero TLB IPIs/CR3/all-context flushes. Both include 129 PFs (128 target stores
+plus the observer storage's first touch); copy also sees one notification.
+These counters rule out cross-core shootdown and all-context flushing in this
+single-core window, but do not distinguish INVLPG from single-PCID INVPCID.
+Do not attribute the remaining guest/native gap entirely to R0 or hardware.
+Source inspection finds repeated separately locked owner/root/active-set queries
+within R0's already serialized invalidate transaction; their cost is not yet
+isolated from page allocation/copy, rmap and the syscall round trip.
+
+### COW follow-up: one metadata snapshot and direct FPU ownership
+
+Two changes are tested separately, on top of the THP/prefix fix:
+
+- R0 invalidate obtains owner authorization, root, active mask and the next
+  shootdown generation in one short slot-guard transaction, instead of five
+  separate metadata acquisitions. The outer address-space lifetime lock still
+  spans hardware completion. The inner guard is dropped before any remote wait;
+  exact-generation ACKs and permission/range checks remain. Tests cover denied
+  owners, stale handles, invalid origin CPUs, inactive origins and pending ACKs.
+- R3 exception entry classifies the source using integer-only state with software
+  IRQs disabled, as IRQ entry already does. It saves App XSAVE state directly
+  into task-owned storage and nested kernel state into the exception frame.
+  The former stack-XSAVE -> full task memcpy is removed. This is not lazy FPU
+  switching: the eager save, header clearing and required restore remain.
+
+All performance images use MPK-on, patched Flux glibc, the existing default B
+path and immutable image backing. Six alternating runs, 256 PFN-verified stores
+per mode, median of per-run medians, fixed 2 GHz/Turbo-off on 5418Y:
+
+| Isolated comparison | Copy before -> after | Reuse before -> after |
+| --- | ---: | ---: |
+| R0 snapshot, identical R3 ELF | 3.6485 -> 3.5700 us | 1.4675 -> 1.4340 us |
+| Direct XSAVE ownership, identical R0 | 3.5720 -> 3.4895 us | 1.4305 -> 1.3635 us |
+
+Evidence: `gflux-cow-path.o0ws55vl` and `gflux-cow-path.fnqzt9z4`.
+These are modest improvements, not the missing ~2 us. The snapshot pair also
+has variation in reuse, which makes no invalidate call; do not attribute every
+observed difference uniquely to metadata lock cost.
+
+The `--mm-probe` observer variant enables existing phase counters only around
+the target store, outside fork/pipe/waitpid. Its sample storage is prefaulted.
+It is mutually exclusive with `--diagnostic` path counters and is never used
+as the uninstrumented timing fixture. Three 64-store runs per image, before
+direct XSAVE ownership, give these medians of run medians:
+
+| Probe interval | Before snapshot | After snapshot |
+| --- | ---: | ---: |
+| `handle_mm_fault` copy resolution | 2.228 us | 2.186 us |
+| Nested R0 fence round trip | 0.743 us | 0.697 us |
+| R3 exception entry | 0.290 us | 0.290 us |
+
+The fence is **inside** MM resolution, not an additional disjoint interval.
+Subtracting the interval medians only suggests the scale (~1.5 us) of remaining
+R3 MM work; it is not a per-sample decomposition of allocator/copy/rmap costs.
+The copy window has exactly 64 one-page fences and no large-range fences.
+Evidence: `gflux-cow-path.g_m9cewy`. Repacking the baseline ISO in-place initially
+failed with overlapping GPT entries; the runnable baseline probe ISO was instead
+rebuilt with the extracted frozen R0, the same probe R3 and the normal GRUB config.
+The failed packaging log is retained; it was not a benchmark result.
+
+#### Native Linux and stock Linux/KVM controls
+
+The existing stock-Linux initramfs builder and platform harness now accept
+`--cow-benchmark` and `--workload cow-copy|cow-reuse`, respectively. The AE fork
+default remains unchanged. The same COW executable is used by all three
+platforms; the native and stock-KVM libc/kernel hashes match. QMP pins the stock
+Linux vCPU to host CPU 3 **before** execution, with QEMU backend on CPU 0.
+gFlux additionally uses its required sidecar on CPU 2. Six alternating runs:
+
+| Faulting store | Native Linux | Stock Linux/KVM | gFlux final |
+| --- | ---: | ---: | ---: |
+| Actual PFN copy | 1.6585 us | 1.6800 us | 3.4915 us |
+| Same-PFN reuse | 0.9815 us | 1.1115 us | 1.3530 us |
+
+Evidence: `fork-platforms.8q4a__mb` and `fork-platforms.i49opmfu`.
+Stock Linux defaults to one possible CPU and may remove x86 SMP LOCK prefixes.
+A separate three-run KVM control with 24 possible CPUs, one online CPU and
+`noreplace-smp` gives copy median **1.828 us** (`fork-platforms.qrhckbu2`). This
+does not close the gFlux gap. Host KVM EPT and VPID parameters are both enabled;
+this is not a measurement proving zero VM exits. Linux/KVM uses the host's
+6.8 kernel and native libc; gFlux uses its 6.6 architecture/patched glibc, so the
+remaining difference is not a pure measured R0 tax. This workload does establish
+that running in an ordinary guest does not inherently make COW this slow.
+
+Original AE `fork 1 2000`, six alternating runs against the THP/prefix baseline:
+mean parent-return latency **30.4609 -> 30.3140 us**; anonymous-code control on
+the final image is **42.0959 us** (`gflux-immutable-fork.mkn7c0x_`). The ~0.5%
+change is not a convincing end-to-end fork gain. No reference AE source was edited.
+
+The remaining priority is the real-copy MM path: allocation/copy, PTE publication,
+rmap/accounting and the R0 fence boundary. The fixture faults an anonymous NX
+data page, not an executable rewrite mapping; its single-core counter window has
+no remote TLB IPI. Do not label all of the gap as lock contention, rewrite,
+hardware delivery, or page memcpy without isolating those costs.
+
+The extended `cow-debug` fixture checks both plain and TF faulting stores with
+XMM15 sentinels: 16 copy + 16 reuse operations preserve SIMD and generate exactly
+16 post-store traps. Evidence: `cow-owner-debug.qZXAoVqr`. R0 unit tests pass 86
+cases, including the three new authorized-snapshot tests (`cow-snapshot-unit.log`).
+Local copies of this round's evidence are under outer `evidence/cow-followup/`.
+
+Final-image regression: 17 fork cases (`gflux-fork-rewrite.0xbsvqff`), 17
+syscall-work cases (`gflux-syscall-work.tntg8myz`), both THP CPU configurations
+(`gflux-pt-recycle._kfyw9hf`), remote `make-check-cow-owner.log`, and MPK-off SMP
+raw-init fault/signal/JIT/fork/FS/SIMD smoke (`smoke-cow-owner-off.log`) all pass.
+The smoke harness intentionally terminates QEMU after its pass markers; the
+SIGTERM in that log is its normal bounded completion, not a guest failure.
+Final path counters (`gflux-cow-path.96lyag9f`) confirm copy=128 fences/128
+syscall gates and reuse=0 fences/0 gates, with no context resumes, mm switches,
+TLB IPIs, CR3/all-context flushes, notifications or polls in either window.
+Each window contains 129 PFs including the observer's one storage first touch.

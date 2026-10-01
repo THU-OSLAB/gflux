@@ -388,15 +388,16 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	unsigned long sequence;
 	unsigned long voluntary = current->nvcsw, involuntary = current->nivcsw;
 	bool fast_candidate;
+	struct xregs_state *saved_xstate;
 
 	this_cpu_inc(gflux_async_sequence);
 	sequence = this_cpu_read(gflux_async_sequence);
 
-	/* No SIMD instructions are emitted by this architecture's C compiler. */
+	/* Classify with integer state while software IRQs remain disabled, just
+	 * like IRQ entry. No SIMD instructions are emitted by the C compiler.
+	 */
 	if (exception.vector == GFLUX_TRAP_PF)
 		atomic64_inc(&fault_sync_count);
-	memset(&xstate->header, 0, sizeof(xstate->header));
-	save_xstate_full(xstate);
 	wrfsbase(0);
 	context_to_regs(context, &regs);
 	from_user = gflux_entry_from_user(&regs, pkru,
@@ -423,6 +424,13 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 		pkru = GFLUX_MPK_APP_PKRU;
 	}
 #endif
+	/* Save directly to the state owner. App state must survive scheduling;
+	 * nested kernel state belongs to this entry frame, not task_xstate().
+	 * Do not first XSAVE to the frame and copy the entire image to the task.
+	 */
+	saved_xstate = from_user ? task_xstate(current) : xstate;
+	memset(&saved_xstate->header, 0, sizeof(saved_xstate->header));
+	save_xstate_full(saved_xstate);
 	regs.umode = from_user;
 	fast_candidate = from_user && exception.vector == GFLUX_TRAP_PF &&
 		(context->software_flags & GFLUX_CONTEXT_LOCAL_PF_RF_SAFE) &&
@@ -432,7 +440,6 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	if (restore_in_kernel)
 		this_cpu_write(tls_pcpu.in_kernel, true);
 	if (from_user) {
-		memcpy(task_xstate(current), xstate, gflux_xstate_copy_size);
 		set_thread_flag(TIF_NEED_FPU_LOAD);
 		current->thread.fsbase = fsbase;
 	}

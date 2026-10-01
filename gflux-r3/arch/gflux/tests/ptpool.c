@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Included only in the tested translation unit: no production test exports. */
+#include <asm/pgalloc.h>
+
 static int __init ptpool_exhaustion_test(void)
 {
 	void *head = NULL, *table;
@@ -51,13 +53,21 @@ static int __init ptpool_relocation_test(void)
 	unsigned long *pte = gflux_pt_alloc(&init_mm, 1);
 	unsigned long *replacement = gflux_pt_alloc(&init_mm, 3);
 	unsigned long expected = PGDIR_SIZE + 2 * PUD_SIZE + 3 * PMD_SIZE;
+	pmd_t temporary;
 
 	BUG_ON(!root || !pud || !pmd || !pte || !replacement);
+	gflux_pmd_populate(&temporary, __pa(pte));
+	BUG_ON(pmd_val(temporary) != (__pa(pte) | _PAGE_TABLE) ||
+	       table_slot(pte)->links || table_slot(pmd)->children);
+	BUG_ON(pte_offset_kernel(&temporary, 4 * PAGE_SIZE) != (pte_t *)pte + 4);
 	/* This scratch root is never registered/loaded by hardware. Exercise
 	 * empty linking, populated-subtree movement and replacement without
 	 * inventing any relaxation of live-table TLB/RCU retirement.
 	 */
-	gflux_pt_link(pmd + 3, __pa(pte) | _PAGE_TABLE, 2);
+	gflux_pmd_populate((pmd_t *)pmd + 3, __pa(pte));
+	BUG_ON(table_slot(pte)->links != 1 || table_slot(pmd)->children != 1);
+	gflux_pmd_populate(&temporary, __pa(pte));
+	BUG_ON(table_slot(pte)->links != 1 || table_slot(pmd)->children != 1);
 	gflux_pt_link(pud + 2, __pa(pmd) | _PAGE_TABLE, 3);
 	gflux_pt_link(root, __pa(pud) | _PAGE_TABLE, 4);
 	BUG_ON(table_slot(root)->children != 1 || table_slot(pud)->children != 1 ||
@@ -75,6 +85,7 @@ static int __init ptpool_relocation_test(void)
 	gflux_pt_free(replacement); gflux_pt_free(pte); gflux_pt_free(pmd);
 	gflux_pt_free(pud); gflux_pt_free(root);
 	pr_info("gflux PT relocation passed: empty=1 populated_move=1 replace=1 child_counts=1\n");
+	pr_info("gflux temporary PMD passed: value_only=1 publish_once=1\n");
 	return 0;
 }
 late_initcall(ptpool_relocation_test);

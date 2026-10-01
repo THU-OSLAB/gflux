@@ -654,8 +654,22 @@ whole-page clear. Roots scrub borrowed template slots before entering this
 pool. Allocation/free content assertions, including leaves, remain enabled in
 SELFTEST/DEBUG_VM. The clean bit uses padding in the existing 32-byte slot.
 
+THP splitting uses temporary stack PMDs as well as real table entries. The
+populate helper constructs temporary values without registering hardware links;
+publication into the PT reserve retains normal link accounting. Run
+`python3 tests/test-oci-pt-recycle.py --env PATH --image PATH --rootfs PATH
+--virtiofsd PATH` as root on the VM test host (rootfs must contain
+`/bin/pt-recycle` and the patched runtime at `/gflux-runtime`, or use `--runtime`).
+It exercises collapse, fork/COW, split and unmap with one and three Linux CPUs.
+
 See [return-storage-results.md](tests/r0/return-storage-results.md) for the
 direct COW benchmark, counter proof, fork comparisons and validation limits.
+
+For COW attribution, `tests/test-oci-cow.py --mm-probe` uses the diagnostic
+`cow-path-mm-probe` fixture and an MM-probe image; `--diagnostic` instead uses
+path counters. Neither is a timing result. Stock Linux/KVM comparisons reuse
+`tests/build-linux-fork-control.py --cow-benchmark PATH` and
+`tests/test-fork-platforms.py --workload cow-copy` (or `cow-reuse`).
 
 ## Native PCID regression
 

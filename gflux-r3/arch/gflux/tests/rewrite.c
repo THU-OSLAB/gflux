@@ -295,6 +295,28 @@ static void check_record_sharing(void)
 	pr_info("gflux rewrite sharing passed: immutable_clone=1 private_discard=1 detach=1 compact=1\n");
 }
 
+static void check_image_prefix(void)
+{
+#ifdef CONFIG_GFLUX_MPK
+	static const u8 call[] = { 0xe8, 0x0f, 0xae, 0xd8, 0xff };
+	static const u8 gs32[] = { 0xf3, 0x0f, 0xae, 0xd8 };
+	static const u8 gs64[] = { 0xf3, 0x48, 0x0f, 0xae, 0xdf };
+	static const u8 reordered[] = { 0x48, 0xf3, 0x0f, 0xae, 0xd8 };
+	static const u8 segment[] = { 0xf3, 0x64, 0x0f, 0xae, 0xd8 };
+	static const u8 rex_edge[] = { 0x48, 0x0f, 0xae, 0xd8 };
+	static const u8 wrpkru[] = { 0xe8, 0x0f, 0x01, 0xef, 0xff };
+
+	BUG_ON(image_sensitive_bytes(call, 1));
+	BUG_ON(!image_sensitive_bytes(gs32, 1) || !image_sensitive_bytes(gs64, 2) ||
+	       !image_sensitive_bytes(reordered, 2) || !image_sensitive_bytes(segment, 2) ||
+	       !image_sensitive_bytes(rex_edge, 1) || !image_sensitive_bytes(call + 1, 0) ||
+	       !image_sensitive_bytes(wrpkru, 1));
+	/* Untrusted code still uses the stricter core-byte policy. */
+	BUG_ON(!sensitive_bytes(call + 1));
+	pr_info("gflux image prefix policy passed: displacement=1 prefixed_gs=1 edge=1 wrpkru=1 app_unchanged=1\n");
+#endif
+}
+
 static int __init rewrite_state_selftest(void)
 {
 	static const u8 simple[] = { 0xb8, 1, 0, 0, 0, 0x0f, 0x05, 0xc3 };
@@ -316,6 +338,7 @@ static int __init rewrite_state_selftest(void)
 	static const u8 truncated[] = { 0x0f };
 
 	check_mpk_plan();
+	check_image_prefix();
 	check_fma4_decode();
 	check_library_decode();
 	check_syscall_prefilter();

@@ -580,6 +580,24 @@ static bool checked_gate(const u8 *code, size_t remaining)
 	return false;
 }
 
+static bool image_sensitive_bytes(const u8 *code, size_t offset)
+{
+	insn_attr_t previous;
+
+	if (!sensitive_bytes(code + offset))
+		return false;
+	if (code[offset + 1] != 0xae || !offset)
+		return true;
+	/* WRGSBASE needs F3, optionally followed by other legacy/REX prefixes.
+	 * A preceding non-prefix terminates every possible prefix chain. This
+	 * matters for 0f ae d8..df inside call displacements in immutable text.
+	 * Keep unknown section edges and all possible prefix chains conservative;
+	 * WRPKRU and the mutable App/JIT/page-edge policy remain unchanged.
+	 */
+	previous = inat_get_opcode_attribute(code[offset - 1]);
+	return inat_is_legacy_prefix(previous) || inat_is_rex_prefix(previous);
+}
+
 static int __init scan_image_text(const char *begin, const char *end)
 {
 	const u8 *code = (const u8 *)begin;
@@ -587,7 +605,7 @@ static int __init scan_image_text(const char *begin, const char *end)
 	int gates = 0;
 
 	for (offset = 0; offset + SENSITIVE_BYTES <= length; offset++) {
-		if (!sensitive_bytes(code + offset))
+		if (!image_sensitive_bytes(code, offset))
 			continue;
 		if (code[offset + 1] != 0x01 || !checked_gate(code + offset, length - offset)) {
 			pr_err("gflux rejects unsafe image instruction at %px\n", code + offset);

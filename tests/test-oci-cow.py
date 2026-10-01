@@ -17,7 +17,9 @@ for name in ("env", "image", "control-image", "rootfs", "virtiofsd"):
     parser.add_argument("--" + name, required=True, type=Path)
 parser.add_argument("--repetitions", type=int, default=6)
 parser.add_argument("--samples", type=int, default=256)
-parser.add_argument("--diagnostic", action="store_true")
+observer = parser.add_mutually_exclusive_group()
+observer.add_argument("--diagnostic", action="store_true", help="Count R0 path events; not performance timing")
+observer.add_argument("--mm-probe", action="store_true", help="Observe only the faulting-store MM window; not performance timing")
 args = parser.parse_args()
 assert os.geteuid() == 0 and socket.gethostname().split(".")[0] == "ne5260m7-5418y"
 assert 1 <= args.repetitions <= 20 and 32 <= args.samples <= 8192
@@ -27,10 +29,11 @@ def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 output = Path(tempfile.mkdtemp(prefix="gflux-cow-path."))
-fixture = "cow-path-counted" if args.diagnostic else "cow-path"
+fixture = "cow-path-mm-probe" if args.mm_probe else "cow-path-counted" if args.diagnostic else "cow-path"
 metadata = {field: {"path": str(getattr(args, field)), "sha256": digest(getattr(args, field))}
             for field in ("env", "image", "control_image", "virtiofsd")}
 metadata.update(fixture=digest(args.rootfs / "bin" / fixture), diagnostic=args.diagnostic,
+                mm_probe=args.mm_probe,
                 source=digest(Path(__file__).parent / "apps/cow-path.c"),
                 libc=digest(args.rootfs / "gflux-runtime/libc.so.6"),
                 loader=digest(args.rootfs / "gflux-runtime/ld-linux-x86-64.so.2"),
