@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0
 
 KBUILD_CFLAGS += -fno-builtin
+# This is a statically linked kernel, not an interposable shared library.
+# Keep PIC for the image/per-CPU layout, but allow same-unit function folding
+# and inlining. Explicit weak definitions (including per-CPU symbols) retain
+# their normal link-time semantics. Modules keep their existing flags.
+KBUILD_CFLAGS_KERNEL += $(call cc-option,-fno-semantic-interposition)
 # The image is outside the signed-32-bit range; do not relax GOT loads into
 # absolute 32-bit immediates. Per-CPU symbols remain zero-based offsets.
 KBUILD_LDFLAGS += --no-relax

@@ -1,0 +1,124 @@
+Subject: diagnostic-only COW allocation/copy and publication phases
+
+Apply to an isolated gFlux source mirror with CONFIG_GFLUX_MM_PROBE=y.
+Only successful, PFN-verified test windows are used for attribution. Copy is
+nested within allocation/copy; R0 fencing is nested within publication.
+Do not use these timestamps as uninstrumented latency. Remove this patch
+before performance builds; it is not part of the maintained Linux series.
+
+diff --git a/gflux-r3/arch/gflux/include/asm/mm_probe.h b/gflux-r3/arch/gflux/include/asm/mm_probe.h
+index ddddbadc2..9c2372147 100644
+--- a/gflux-r3/arch/gflux/include/asm/mm_probe.h
++++ b/gflux-r3/arch/gflux/include/asm/mm_probe.h
+@@ -46,6 +46,11 @@ enum gflux_mm_phase {
+ 	GFLUX_MM_PARENT_WP_EXIT,
+ 	GFLUX_MM_PARENT_WP_RETURN_R0,
+ 	GFLUX_MM_PARENT_WP_RETURN_LOCAL,
++	GFLUX_MM_COW_ALLOC_COPY,
++	GFLUX_MM_COW_PAGE_COPY,
++	GFLUX_MM_COW_INSTALL,
++	GFLUX_MM_COW_CLEAR,
++	GFLUX_MM_COW_PUBLISH,
+ 	GFLUX_MM_PHASE_COUNT,
+ };
+ 
+diff --git a/gflux-r3/arch/gflux/mm/probe.c b/gflux-r3/arch/gflux/mm/probe.c
+index 00a1f2c02..8af6a978b 100644
+--- a/gflux-r3/arch/gflux/mm/probe.c
++++ b/gflux-r3/arch/gflux/mm/probe.c
+@@ -86,6 +86,11 @@ static const char *const phase_names[GFLUX_MM_PHASE_COUNT] = {
+ 	[GFLUX_MM_PARENT_WP_EXIT] = "parent_wp_r3_exit",
+ 	[GFLUX_MM_PARENT_WP_RETURN_R0] = "parent_wp_prepare_r0_return",
+ 	[GFLUX_MM_PARENT_WP_RETURN_LOCAL] = "parent_wp_prepare_local_return",
++	[GFLUX_MM_COW_ALLOC_COPY] = "cow_allocate_copy",
++	[GFLUX_MM_COW_PAGE_COPY] = "cow_page_copy",
++	[GFLUX_MM_COW_INSTALL] = "cow_install_account",
++	[GFLUX_MM_COW_CLEAR] = "cow_clear_flush",
++	[GFLUX_MM_COW_PUBLISH] = "cow_publish_new",
+ };
+ 
+ static void mm_probe_add(struct mm_probe_cpu *cpu, enum gflux_mm_phase phase, u64 elapsed)
+diff --git a/gflux-r3/mm/memory.c b/gflux-r3/mm/memory.c
+index 97a463ac8..a9d10da4a 100644
+--- a/gflux-r3/mm/memory.c
++++ b/gflux-r3/mm/memory.c
+@@ -40,6 +40,9 @@
+  */
+ 
+ #include <linux/kernel_stat.h>
++#ifdef CONFIG_GFLUX_MM_PROBE
++#include <asm/mm_probe.h>
++#endif
+ #include <linux/mm.h>
+ #include <linux/mm_inline.h>
+ #include <linux/sched/mm.h>
+@@ -3067,6 +3070,9 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 	int page_copied = 0;
+ 	struct mmu_notifier_range range;
+ 	int ret;
++#ifdef CONFIG_GFLUX_MM_PROBE
++	u64 cow_stamp = gflux_mm_probe_parent_begin(), copy_stamp;
++#endif
+ 
+ 	delayacct_wpcopy_start();
+ 
+@@ -3085,7 +3091,13 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 		if (!new_folio)
+ 			goto oom;
+ 
++#ifdef CONFIG_GFLUX_MM_PROBE
++		copy_stamp = gflux_mm_probe_parent_begin();
++#endif
+ 		ret = __wp_page_copy_user(&new_folio->page, vmf->page, vmf);
++#ifdef CONFIG_GFLUX_MM_PROBE
++		gflux_mm_probe_end(GFLUX_MM_COW_PAGE_COPY, copy_stamp);
++#endif
+ 		if (ret) {
+ 			/*
+ 			 * COW failed, if the fault was solved by other,
+@@ -3104,6 +3116,10 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 		kmsan_copy_page_meta(&new_folio->page, vmf->page);
+ 	}
+ 
++#ifdef CONFIG_GFLUX_MM_PROBE
++	gflux_mm_probe_end(GFLUX_MM_COW_ALLOC_COPY, cow_stamp);
++	cow_stamp = gflux_mm_probe_parent_begin();
++#endif
+ 	if (mem_cgroup_charge(new_folio, mm, GFP_KERNEL))
+ 		goto oom_free_new;
+ 	folio_throttle_swaprate(new_folio, GFP_KERNEL);
+@@ -3148,7 +3164,14 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 		 * that left a window where the new PTE could be loaded into
+ 		 * some TLBs while the old PTE remains in others.
+ 		 */
++#ifdef CONFIG_GFLUX_MM_PROBE
++		copy_stamp = gflux_mm_probe_parent_begin();
++#endif
+ 		ptep_clear_flush(vma, vmf->address, vmf->pte);
++#ifdef CONFIG_GFLUX_MM_PROBE
++		gflux_mm_probe_end(GFLUX_MM_COW_CLEAR, copy_stamp);
++		copy_stamp = gflux_mm_probe_parent_begin();
++#endif
+ 		folio_add_new_anon_rmap(new_folio, vma, vmf->address);
+ 		folio_add_lru_vma(new_folio, vma);
+ 		/*
+@@ -3159,6 +3182,9 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 		BUG_ON(unshare && pte_write(entry));
+ 		set_pte_at_notify(mm, vmf->address, vmf->pte, entry);
+ 		update_mmu_cache_range(vmf, vma, vmf->address, vmf->pte, 1);
++#ifdef CONFIG_GFLUX_MM_PROBE
++		gflux_mm_probe_end(GFLUX_MM_COW_PUBLISH, copy_stamp);
++#endif
+ 		if (old_folio) {
+ 			/*
+ 			 * Only after switching the pte to the new page may
+@@ -3204,6 +3230,9 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 		folio_put(old_folio);
+ 	}
+ 
++#ifdef CONFIG_GFLUX_MM_PROBE
++	gflux_mm_probe_end(GFLUX_MM_COW_INSTALL, cow_stamp);
++#endif
+ 	delayacct_wpcopy_end();
+ 	return 0;
+ oom_free_new:

@@ -691,3 +691,105 @@ Final path counters (`gflux-cow-path.96lyag9f`) confirm copy=128 fences/128
 syscall gates and reuse=0 fences/0 gates, with no context resumes, mm switches,
 TLB IPIs, CR3/all-context flushes, notifications or polls in either window.
 Each window contains 129 PFs including the observer's one storage first touch.
+
+### COW phase attribution and static-kernel code generation
+
+Starting from `74bc14126`, the test host remained `ne5260m7-5418y`. Its CPU 3
+minimum frequency had externally returned to 800 MHz (maximum 2 GHz); before
+measuring, CPUs 0/2/3/4/5 were restored to min=max=2 GHz, with Turbo still off.
+No builds overlap performance timing.
+
+`tests/r0/cow-phases-experiment.patch` is diagnostic-only and is **not** in the
+maintained Linux patch series. Apply it to an isolated source mirror with
+`CONFIG_GFLUX_MM_PROBE=y`, build/freeze the diagnostic ISO, then reverse it
+before production builds. `tests/test-oci-cow.py --mm-probe` observes only the
+faulting store; all reported intervals below have 64 successful PFN-verified
+copy faults per run. Both harness image arguments pointed at the same image:
+the six runs are repetitions, not an A/B comparison.
+
+The initial three-phase diagnostic (`gflux-cow-path.bobpi1rf`) gives medians
+of six run medians:
+
+| Interval | Time | Nesting |
+| --- | ---: | --- |
+| Allocate and copy | 0.5200 us | Includes the page-copy probe |
+| Page copy itself | 0.1780 us | Inside allocate/copy |
+| Install and account | 1.6105 us | Includes the R0 fence probe |
+| R0 fence round trip | 0.7070 us | Inside install/account |
+
+An expanded diagnostic (`gflux-cow-path.5_ipv4xf`) measures old-PTE clear/flush
+at 1.0000 us and new-page publication (rmap + LRU + PTE install) at 0.3765 us.
+Its nested R0 fence is 0.7190 us. Adding those probes increases the measured
+install/account interval to 1.8120 us: approximately 0.2 us of observer effect
+is visible. Do not add nested intervals, subtract independent medians as an
+exact decomposition, or call all of the former ~1.5 us remainder "memcpy".
+Page copying is not the dominant interval in this fixture.
+
+#### Retained change and rejected experiment
+
+The native ELF is statically linked, but its PIC compilation retained ELF
+semantic interposition assumptions. Kernel-only `-fno-semantic-interposition`
+allows same-translation-unit optimization without changing PIC addressing,
+the weak-per-CPU scheme, R0 or module flags. The [GCC option documentation](https://gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html)
+explicitly excludes weak symbols from the option's effect. No Kconfig toggle
+or R0 interface is added; the compiler flag uses the normal `cc-option` guard.
+
+Six alternating uninstrumented runs, 256 verified stores per mode:
+
+| Comparison | Copy before -> after | Reuse before -> after |
+| --- | ---: | ---: |
+| Disable semantic interposition (retained) | 3.4915 -> 3.3965 us | 1.3595 -> 1.3525 us |
+| Additionally allow string builtins (rejected) | 3.3870 -> 3.3855 us | 1.3915 -> 1.4375 us |
+
+Evidence: `gflux-cow-path.jneitl6c` and `gflux-cow-path.ppfbqk56`. Every copy
+run with the retained flag is below every paired control run. This establishes
+a modest code-generation benefit, not that one particular inline caused the
+entire gain. The second experiment removes two out-of-line memset calls from
+exception entry but does not improve copy COW and regresses reuse about 3.3%;
+it was withdrawn. The existing global `-fno-builtin` remains unchanged.
+No SIMD register instructions were found in the second candidate's memory,
+rmap or exception object disassembly; it was rejected for results, not retained
+on the assumption that fewer calls must be faster.
+
+Original AE `fork 1 2000`, six alternating runs with patched glibc and the same
+immutable backing: **30.1127 -> 29.8294 us**, about 0.94%; run distributions
+overlap. The candidate's anonymous-code control is 41.7327 us. This is a small
+fork improvement, not a resolution of the remaining COW gap. Evidence:
+`gflux-immutable-fork.t0_dim_1`.
+
+#### VM-exit check, not a timing experiment
+
+`cow-exits.ndRVYfim` records `kvm:kvm_exit` only for the launched supervisor and
+its descendants, through `perf record -- gflux-env run-bundle`. The run verifies
+256 copied PFNs. It includes firmware/boot, device setup and teardown; aggregate
+counts must not be called COW counts. Most EPT violations occur at R0 `memset`
+during boot RAM initialization. After the first R3 instruction address appears,
+the trace contains no CR_ACCESS, INVLPG or INVPCID exits. Of 12 EPT violations
+in that later portion, nine resolve to virtio PCI status/read/notify functions;
+the remaining three are the R0 MSI-X read path in `gflux_syscall_dispatch`,
+confirmed against the exact ISO-extracted executable and its disassembly.
+This run does not support a hidden per-COW TLB-instruction VM exit explanation.
+External-interrupt, device and other exits remain; do not claim the VM has none.
+No lost-event marker was observed, and tracing latency is excluded from all
+performance tables.
+
+The temporary MM instrumentation was removed locally and remotely before the
+production builds; hashes of all three restored source files match. Local
+evidence is under outer `evidence/cow-phases/`. No host kernel/module switch,
+Flux kmod, reference-AE edit or local compilation was performed.
+
+Final validation passes: 17 fork cases (`gflux-fork-rewrite.u8shnynv`), 17
+syscall-work cases (`gflux-syscall-work.dcl144d7`), THP on one/three Linux CPUs
+(`gflux-pt-recycle.mnmaht4l`), eight immutable-image/libc/crypto/UFFD cases
+(`gflux-exec-image.v3b4lgfa`), and plain/TF COW SIMD preservation
+(`cow-nointerpose-final.xUNkfyaY`). Remote `make-check-cow-nointerpose.log`
+passes. MPK-off/large-PIC SMP also builds and passes the bounded raw-init
+fault/signal/JIT/fork smoke (`smoke-cow-nointerpose-off.log`). These are Intel
+5418Y results, not physical AMD validation or a Flux-kmod test.
+
+The control and retained performance ISOs contain identical R0 executables,
+verified by extraction and byte comparison: SHA256
+`9c6c8e680e214cfe15a498eacdbc77da9d950182e33845e05415ae107127a520`.
+The retained timing artifact is `cow-nointerpose-perf.iso`; the separate
+`cow-native-codegen-perf.iso` is the rejected builtins experiment, not the
+final implementation. All source-side MM diagnostic hooks are absent.
