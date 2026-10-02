@@ -29,6 +29,17 @@ kernel_make=(make -C "$repo_root/gflux-r3" O="$output_dir" ARCH=gflux)
 if [[ ! -f "$output_dir/.config" ]]; then
     "${kernel_make[@]}" "$config"
 fi
+"${kernel_make[@]}" olddefconfig
+config_hash=$(sha256sum "$output_dir/.config" | cut -d' ' -f1)
+stamp="$output_dir/.gflux-built-config.sha256"
+# Out-of-tree Kbuild has retained stale objects after an incremental Kconfig
+# expansion: the saved config said 1 GiB RAM disks while brd.o still encoded
+# the old 4 MiB default. Rebuild all objects when the effective config changes,
+# including the first use of this stamp with an existing output directory.
+if [[ ! -f $stamp || $(cat "$stamp") != "$config_hash" ]]; then
+    "${kernel_make[@]}" clean
+    "${kernel_make[@]}" olddefconfig
+fi
 "${kernel_make[@]}" -j"$jobs"
 
 # Validate the R0-loaded Linux image and its notification instructions.
@@ -76,4 +87,6 @@ for function in gflux_clock_next_event gflux_clock_shutdown gflux_timer_interrup
         exit 1
     fi
 done
+printf '%s\n' "$config_hash" > "$stamp.tmp"
+mv "$stamp.tmp" "$stamp"
 echo "Built gflux-r3 native ELF: $output_dir/gflux.elf"
