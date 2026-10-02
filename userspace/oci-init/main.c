@@ -468,13 +468,24 @@ static void child_exec(struct launch *cfg, int pipes[3][2], int handshake)
 		REQUIRE(dup2(pipes[0][0], 0) == 0 && dup2(pipes[1][1], 1) == 1 && dup2(pipes[2][1], 2) == 2,
 			"application pipe stdio");
 	}
+	/* The supervisor must retain its bootstrap/control mounts. Give the
+	 * payload its own mount namespace before installing and moving its root.
+	 */
+	REQUIRE(!unshare(CLONE_NEWNS), "application mount namespace");
 	setup_filesystem(cfg);
 	REQUIRE(setsid() >= 0, "application session");
 	if (cfg->flags & FLAG_TERMINAL) {
 		REQUIRE(!ioctl(0, TIOCSCTTY, 1), "application controlling terminal");
 		REQUIRE(!ioctl(0, TIOCSWINSZ, &size), "application console size");
 	}
-	REQUIRE(!chdir(ROOT) && !chroot(".") && !chdir(cfg->cwd), "application root/cwd");
+	/* The bootstrap root is initramfs, which cannot be pivot_root()'d.
+	 * Move the prepared root onto the namespace root before chroot, as in
+	 * switch_root. A plain chroot leaves current_chrooted() true and Linux
+	 * correctly rejects later CLONE_NEWUSER. Do not weaken that kernel check.
+	 */
+	REQUIRE(!chdir(ROOT), "application root cwd");
+	REQUIRE(!mount(".", "/", NULL, MS_MOVE, NULL), "application namespace root");
+	REQUIRE(!chroot(".") && !chdir(cfg->cwd), "application root/cwd");
 	REQUIRE(!caps_prepare(&cfg->caps, cfg->uid), "prepare application capabilities");
 	REQUIRE(!setgroups(cfg->ngids, cfg->gids), "application supplementary groups");
 	REQUIRE(!setgid(cfg->gid), "application group");

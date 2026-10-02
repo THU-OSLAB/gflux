@@ -24,6 +24,8 @@ unsigned long gflux_memory_size;
 u64 gflux_tsc_hz;
 int gflux_console_irq = -1;
 static u64 platform_tsc_origin;
+static u64 platform_rtc_seconds = U64_MAX;
+static u64 platform_rtc_tsc;
 static unsigned char landing_stack[NR_CPUS][GFLUX_LANDING_STACK_BYTES] __aligned(PAGE_SIZE);
 
 void gflux_console_write(const char *text, unsigned int len)
@@ -73,6 +75,27 @@ u64 gflux_clock_read(void)
 	return mul_u64_u64_div_u64(cycles, NSEC_PER_SEC, gflux_tsc_hz);
 }
 
+void gflux_wall_clock_read(struct timespec64 *ts)
+{
+	u32 low, high;
+	u64 elapsed, remainder;
+
+	if (platform_rtc_seconds == U64_MAX) {
+		ts->tv_sec = 0;
+		ts->tv_nsec = 0;
+		return;
+	}
+	/* Boot RTC resolution is one second. Subsequent reads use the same
+	 * invariant guest TSC as the monotonic clock, never CMOS I/O or R0 calls.
+	 * The native platform has no suspend/resume implementation; adding one
+	 * must rebase this sample if its TSC stops across suspend.
+	 */
+	asm volatile("lfence; rdtsc" : "=a"(low), "=d"(high) : : "memory");
+	elapsed = (((u64)high << 32) | low) - platform_rtc_tsc;
+	ts->tv_sec = platform_rtc_seconds + div64_u64_rem(elapsed, gflux_tsc_hz, &remainder);
+	ts->tv_nsec = mul_u64_u64_div_u64(remainder, NSEC_PER_SEC, gflux_tsc_hz);
+}
+
 void gflux_rebind_notify(void)
 {
 	unsigned long cpu = raw_smp_processor_id();
@@ -111,6 +134,8 @@ void __noreturn gflux_start(const struct gflux_boot_info *boot)
 	gflux_memory_size = boot->memory_size;
 	gflux_pt_boot_info(boot);
 	gflux_tsc_hz = boot->tsc_hz;
+	platform_rtc_seconds = boot->rtc_seconds;
+	platform_rtc_tsc = boot->rtc_tsc;
 	asm volatile("rdtsc" : "=a"(low), "=d"(high));
 	platform_tsc_origin = ((u64)high << 32) | low;
 	register_console(&platform_console);

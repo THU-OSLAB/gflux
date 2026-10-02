@@ -2,7 +2,7 @@
 
 pub const GFLUX_ABI_MAGIC: u32 = 0x584c_4647; // "GFLX" in little endian.
 pub const GFLUX_ABI_VERSION: u16 = 1;
-pub const GFLUX_BOOT_VERSION: u16 = 4;
+pub const GFLUX_BOOT_VERSION: u16 = 5;
 pub const GFLUX_MAX_VCPUS: usize = 16;
 
 pub const NOTIFY_ENABLED: u64 = 1 << 0;
@@ -44,9 +44,13 @@ pub struct LinuxBootInfo {
     pub pt_start: u64,
     pub pt_size: u64,
     pub pt_bootstrap_pages: u64,
+    /// Unix seconds (UTC) sampled from the guest RTC; MAX means unavailable.
+    pub rtc_seconds: u64,
+    pub rtc_tsc: u64,
 }
 
-const _: () = assert!(size_of::<LinuxBootInfo>() == 104);
+const _: () = assert!(size_of::<LinuxBootInfo>() == 120);
+const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, rtc_seconds) == 104);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, reserved) == 48);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, memory_start) == 16);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, tsc_hz) == 32);
@@ -68,6 +72,8 @@ impl LinuxBootInfo {
             pt_start: 0,
             pt_size: 0,
             pt_bootstrap_pages: 0,
+            rtc_seconds: u64::MAX,
+            rtc_tsc: 0,
         }
     }
 }

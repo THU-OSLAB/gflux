@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """AE fork or direct COW: native Linux, stock Linux/KVM and gFlux on 5418Y.
 
-Use a stock kernel matching the host and a prepared native initramfs. Pin
+Use a stock kernel matching the host, or explicitly name a separately built
+guest release, with a prepared native initramfs. Pin
 QEMU's vCPU before its first instruction, as the gFlux launcher does. Guest
 Linux uses one vCPU; gFlux uses one Linux worker plus its required sidecar.
 """
@@ -26,6 +27,8 @@ parser.add_argument("--diagnostic", action="store_true")
 parser.add_argument("--workload", choices=("fork", "cow-copy", "cow-reuse"), default="fork")
 parser.add_argument("--linux-possible-cpus", type=int, default=1)
 parser.add_argument("--linux-smp-locks", action="store_true", help="Keep stock x86 SMP LOCK prefixes with noreplace-smp")
+parser.add_argument("--guest-kernel-release", default=os.uname().release,
+                    help="Expected stock guest release; defaults to the host release")
 parser.add_argument("--gflux-runtime", default="/gflux-runtime", help="Primary: patched runtime; a native runtime is diagnostic-only")
 parser.add_argument("--platform", choices=("native", "kvm", "gflux"), action="append")
 args = parser.parse_args()
@@ -52,6 +55,7 @@ metadata.update(binary_sha256=digest(args.rootfs / "bin" / binary_name),
                 gflux_libc=digest(args.rootfs / args.gflux_runtime.lstrip("/") / "libc.so.6"),
                 gflux_runtime=args.gflux_runtime,
                 host_kernel=os.uname().release, repetitions=args.repetitions,
+                guest_kernel_release=args.guest_kernel_release,
                 workload=args.workload, statistic="median store ticks" if cow_mode else "mean fork ticks",
                 diagnostic=args.diagnostic, host_worker_cpu=3, backend_cpu=0,
                 gflux_sidecar_cpu=2, frequency_khz=2000000,
@@ -63,6 +67,8 @@ assert control_metadata["initrd_sha256"] == metadata["initrd"]["sha256"]
 assert control_metadata["kernel_sha256"] == metadata["kernel"]["sha256"]
 assert control_metadata["cow_sha256" if cow_mode else "diagnostic_sha256" if args.diagnostic else "benchmark_sha256"] == metadata["binary_sha256"]
 assert control_metadata["libc_sha256"] == metadata["native_libc"]
+if "kernel_release" in control_metadata:
+    assert control_metadata["kernel_release"] == args.guest_kernel_release
 metadata["harness_sha256"] = digest(Path(__file__))
 (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
 shutil.copy2(args.source, output / "benchmark-source.c")
@@ -109,7 +115,7 @@ def stock_linux(directory):
             result = process.wait(timeout=120)
             data = log.read_bytes()
             assert result == 0 and b"LINUX_CONTROL exit=0" in data
-            assert f"LINUX_CONTROL release={os.uname().release} online=1".encode() in data
+            assert f"LINUX_CONTROL release={args.guest_kernel_release} online=1".encode() in data
             possible = "0" if args.linux_possible_cpus == 1 else f"0-{args.linux_possible_cpus - 1}"
             assert f"LINUX_POSSIBLE {possible}\r\n".encode() in data or f"LINUX_POSSIBLE {possible}\n".encode() in data
             return data

@@ -219,10 +219,20 @@ class PatchTests(unittest.TestCase):
             file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / "gflux-r3" / name, file)
             original[name] = file.read_bytes()
-        self.call("check")
-        self.call("reverse")
-        self.call("check", options=("--expect", "base"))
-        self.call("apply")
+        state = subprocess.run(
+            [sys.executable, str(TOOL), "--source", str(self.source),
+             "--patch-dir", str(self.patches), "--expect", "any", "check"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        if "Linux patches: base;" in state:
+            self.call("apply")
+            self.call("check")
+            self.call("reverse")
+        else:
+            self.assertIn("Linux patches: applied;", state)
+            self.call("reverse")
+            self.call("check", options=("--expect", "base"))
+            self.call("apply")
         self.assertEqual({name: (self.source / name).read_bytes() for name in names}, original)
 
 

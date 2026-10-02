@@ -422,6 +422,16 @@ pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
     PT_SIZE.store(info.pt_size, Ordering::Relaxed);
     PT_START.store(info.pt_start, Ordering::Release);
     assert!(info.tsc_hz != 0, "TSC calibration failed");
+    if let Some((seconds, tsc)) = crate::rtc::boot_sample(info.tsc_hz) {
+        info.rtc_seconds = seconds;
+        info.rtc_tsc = tsc;
+        crate::println!(
+            "[gflux-r0] boot RTC: unix_seconds={} resolution=1s",
+            seconds
+        );
+    } else {
+        crate::println!("[gflux-r0] boot RTC unavailable; realtime starts at epoch");
+    }
     crate::sidecar::enable_linux_timers(info.tsc_hz);
     let pointer = unsafe { core::ptr::addr_of_mut!(BOOT_PAGE.0).cast::<LinuxBootInfo>() };
     unsafe {

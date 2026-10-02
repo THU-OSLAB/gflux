@@ -5,6 +5,7 @@
 #include <linux/entry-common.h>
 #include <linux/kernel.h>
 #include <linux/sched.h>
+#include <linux/sched/debug.h>
 #include <linux/sched/task_stack.h>
 
 #include <asm/exception.h>
@@ -78,7 +79,7 @@ static void gflux_fault_signal(struct pt_regs *regs,
 {
 	if (user_mode(regs)) {
 		if (show_unhandled_signals && unhandled_signal(current, signal) && printk_ratelimit()) {
-			pr_warn("gflux unhandled user signal: comm=%s pid=%d signal=%d vector=%llu ip=%lx address=%llx error=%llx",
+			pr_warn("gflux unhandled user signal: comm=%s pid=%d signal=%d vector=%llu ip=%llx address=%llx error=%llx",
 				current->comm, task_pid_nr(current), signal, exception->vector,
 				regs->ip, exception->address, exception->error);
 			print_vma_addr(KERN_CONT " in ", regs->ip);
@@ -91,6 +92,7 @@ static void gflux_fault_signal(struct pt_regs *regs,
 	if (fixup_exception(regs, exception->vector, exception->error,
 			    exception->address))
 		return;
+	show_regs(regs);
 	panic("unhandled gFlux kernel exception %llu: ip=%lx address=%llx error=%llx",
 	      exception->vector, (unsigned long)regs->ip, exception->address,
 	      exception->error);
@@ -432,6 +434,15 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	memset(&saved_xstate->header, 0, sizeof(saved_xstate->header));
 	save_xstate_full(saved_xstate);
 	regs.umode = from_user;
+	if (unlikely(!from_user && exception.vector == GFLUX_TRAP_PF &&
+		     (exception.error & GFLUX_PF_PKEY))) {
+		unsigned long delivery_gs;
+
+		asm volatile("rdgsbase %0" : "=r"(delivery_gs));
+		pr_emerg("gflux kernel PKU fault: cpu=%u comm=%s pid=%d saved_pkru=%x saved_fs=%lx software_flags=%llx delivery_gs=%lx\n",
+			 raw_smp_processor_id(), current->comm, task_pid_nr(current),
+			 pkru, fsbase, context->software_flags, delivery_gs);
+	}
 	fast_candidate = from_user && exception.vector == GFLUX_TRAP_PF &&
 		(context->software_flags & GFLUX_CONTEXT_LOCAL_PF_RF_SAFE) &&
 		!(exception.error & (GFLUX_PF_INSTRUCTION | GFLUX_PF_PKEY | GFLUX_PF_RESERVED)) &&

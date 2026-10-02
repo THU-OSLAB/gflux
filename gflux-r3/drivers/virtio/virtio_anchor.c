@@ -16,6 +16,3 @@ static bool virtio_no_restricted_mem_acc(struct virtio_device *dev)
 bool (*virtio_check_mem_acc_cb)(struct virtio_device *dev) =
 	virtio_no_restricted_mem_acc;
 EXPORT_SYMBOL_GPL(virtio_check_mem_acc_cb);
-
-bool (*virtio_force_dma_api_cb)(const struct virtio_device *dev) __ro_after_init;
-EXPORT_SYMBOL_GPL(virtio_force_dma_api_cb);

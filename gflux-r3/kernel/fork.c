@@ -102,7 +102,7 @@
 
 #include <asm/pgalloc.h>
 #include <linux/uaccess.h>
-#include <linux/mmu_context.h>
+#include <asm/mmu_context.h>
 #include <asm/cacheflush.h>
 #include <asm/tlbflush.h>
 
@@ -653,7 +653,6 @@ static __latent_entropy int dup_mmap(struct mm_struct *mm,
 	VMA_ITERATOR(old_vmi, oldmm, 0);
 	VMA_ITERATOR(vmi, mm, 0);
 
-	arch_dup_mmap_begin(oldmm, mm);
 	uprobe_start_dup_mmap();
 	if (mmap_write_lock_killable(oldmm)) {
 		retval = -EINTR;
@@ -774,10 +773,8 @@ out:
 	mmap_write_unlock(mm);
 	flush_tlb_mm(oldmm);
 	mmap_write_unlock(oldmm);
-fail_uprobe_end:
-	/* Even a failed copy may have queued events whose readers need mm locks. */
-	arch_dup_mmap_end(oldmm, mm);
 	dup_userfaultfd_complete(&uf);
+fail_uprobe_end:
 	uprobe_end_dup_mmap();
 	return retval;
 

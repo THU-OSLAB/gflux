@@ -56,12 +56,6 @@ struct gflux_procmap_query {
 	 GFLUX_PROCMAP_QUERY_COVERING_OR_NEXT_VMA | \
 	 GFLUX_PROCMAP_QUERY_FILE_BACKED_VMA)
 
-/*
- * These regions are allocated by the host runtime before Linux exec. They
- * have no pages in gFlux's managed RAM: host execution inherits their backing
- * directly, and Linux must not populate a replacement page on a fault.
- */
-
 long arch_proc_maps_ioctl(struct mm_struct *mm, unsigned int cmd,
 			  unsigned long arg)
 {
@@ -74,6 +68,8 @@ long arch_proc_maps_ioctl(struct mm_struct *mm, unsigned int cmd,
 	size_t copy_size;
 	dev_t dev;
 	int ret;
+	char *name_buffer = NULL;
+	u32 name_length = 0;
 
 	if (cmd != GFLUX_PROCMAP_QUERY)
 		return -ENOTTY;
@@ -90,6 +86,11 @@ long arch_proc_maps_ioctl(struct mm_struct *mm, unsigned int cmd,
 		return -EINVAL;
 	if (!mm)
 		return -ESRCH;
+	if (q.vma_name_size) {
+		name_buffer = kmalloc(PATH_MAX, GFP_KERNEL);
+		if (!name_buffer)
+			return -ENOMEM;
+	}
 
 	mmap_read_lock(mm);
 	vma_iter_init(&vmi, mm, (unsigned long)q.query_addr);
@@ -154,15 +155,10 @@ next_vma:
 	}
 
 	if (q.vma_name_size) {
-		char *buf = kmalloc(PATH_MAX, GFP_KERNEL);
+		char *buf = name_buffer;
 		const char *name = vma->vm_ops && vma->vm_ops->name ?
 			vma->vm_ops->name(vma) : NULL;
 		u32 len = 0;
-
-		if (!buf) {
-			ret = -ENOMEM;
-			goto out_unlock;
-		}
 
 		if (name) {
 			strscpy(buf, name, PATH_MAX);
@@ -172,7 +168,6 @@ next_vma:
 
 			if (IS_ERR(pathname)) {
 				ret = PTR_ERR(pathname);
-				kfree(buf);
 				goto out_unlock;
 			}
 			len = strlen(pathname) + 1;
@@ -187,28 +182,26 @@ next_vma:
 
 		if (len > q.vma_name_size) {
 			ret = -E2BIG;
-			kfree(buf);
 			goto out_unlock;
 		}
-		if (len && copy_to_user((void __user *)(unsigned long)
-					q.vma_name_addr, buf, len)) {
-			ret = -EFAULT;
-			kfree(buf);
-			goto out_unlock;
-		}
-		kfree(buf);
+		name_length = len;
 		q.vma_name_size = len;
 	} else {
 		q.vma_name_size = 0;
 	}
 
-	copy_size = min_t(size_t, q.size, sizeof(q));
-	if (copy_to_user((void __user *)arg, &q, copy_size))
-		ret = -EFAULT;
-	else
-		ret = 0;
-
+	ret = 0;
 out_unlock:
 	mmap_read_unlock(mm);
+	/* User buffers can fault or wait for UFFD. Snapshot under mmap_lock,
+	 * but never hold it across a copy that needs to acquire that same lock.
+	 */
+	if (!ret && name_length && copy_to_user((void __user *)(unsigned long)
+			q.vma_name_addr, name_buffer, name_length))
+		ret = -EFAULT;
+	copy_size = min_t(size_t, q.size, sizeof(q));
+	if (!ret && copy_to_user((void __user *)arg, &q, copy_size))
+		ret = -EFAULT;
+	kfree(name_buffer);
 	return ret;
 }

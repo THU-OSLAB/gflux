@@ -1468,10 +1468,19 @@ pub fn synchronize_tlb(mask: u64, scope: crate::tlb::Invalidation) {
     if mask == 0 {
         return;
     }
+    let current = local_state().id();
+    // The caller holds the address-space lifetime lock and excludes local
+    // IRQs. An exact self-only private snapshot publishes no remote request;
+    // the executing CPU cannot retire underneath it. It therefore needs no
+    // global publisher lock. Never prune remote bits before this decision:
+    // retirement and shared-kernel fences retain the coordinated path below.
+    if mask == 1_u64 << current && matches!(scope, crate::tlb::Invalidation::Private { .. }) {
+        scope.apply();
+        return;
+    }
     let _coordinator = TLB_COORDINATOR.lock_with(poll_tlb_request);
     // A worker may have retired while this sender waited for the coordinator.
     let online = online_mask() & mask;
-    let current = local_state().id();
     if online & !(1_u64 << current) == 0 {
         if online & (1_u64 << current) != 0 {
             scope.apply();

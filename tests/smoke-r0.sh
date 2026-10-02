@@ -43,6 +43,7 @@ grep -Fq "[gflux-r0] smp ready: bsp=0 online=$cpus" "$log_file"
 grep -Fq '[gflux-r0] mpk ' "$log_file"
 grep -Fq '[gflux-r0] address-space switch passed:' "$log_file"
 grep -Fq '[gflux-r0] percpu ready: register=gsbase' "$log_file"
+grep -Fq '[gflux-r0] local TLB fence passed: coordinator_held=1 no_publication=1' "$log_file"
 grep -Fq '[gflux-r0] sidecar mailbox ready: workers=' "$log_file"
 grep -Fq '[gflux-r0] sidecar ready: cpu=0 workers=' "$log_file"
 if (( cpus > 1 )); then

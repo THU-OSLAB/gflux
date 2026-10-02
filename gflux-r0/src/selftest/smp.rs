@@ -257,6 +257,57 @@ pub fn cooperative_tlb_self_test(online_count: u8, bsp_id: u8) {
     );
 }
 
+pub fn local_tlb_fence_self_test() {
+    let _irq = crate::irq::IrqSave::new();
+    let current = local_state().id();
+    let spaces = AddressSpaceTable::<1>::new();
+    let root = crate::tlb::current_root();
+    let handle = spaces.create(TLB_SELF_TEST_OWNER, root).unwrap();
+    let online = online_mask();
+    {
+        let _coordinator = TLB_COORDINATOR.lock_with(poll_tlb_request);
+        let requests: [u64; MAX_CPUS] = core::array::from_fn(|id| {
+            if online & (1_u64 << id) != 0 {
+                remote_state(id)
+                    .tlb
+                    .request
+                    .generation
+                    .load(Ordering::Acquire)
+            } else {
+                0
+            }
+        });
+        // No registered PCID is required: the conservative local fallback
+        // is valid too. Holding the coordinator makes accidental reacquisition
+        // fail the boot timeout instead of silently passing an uncontended test.
+        synchronize_tlb(
+            1_u64 << current,
+            crate::tlb::Invalidation::Private {
+                owner: TLB_SELF_TEST_OWNER,
+                handle: handle.to_raw(),
+                root,
+                generation: 1,
+                start: 0,
+                end: PAGE_SIZE as u64,
+            },
+        );
+        for (id, generation) in requests.into_iter().enumerate() {
+            if online & (1_u64 << id) != 0 {
+                assert_eq!(
+                    remote_state(id)
+                        .tlb
+                        .request
+                        .generation
+                        .load(Ordering::Acquire),
+                    generation
+                );
+            }
+        }
+    }
+    spaces.destroy(handle).unwrap();
+    crate::println!("[gflux-r0] local TLB fence passed: coordinator_held=1 no_publication=1");
+}
+
 pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
     if online_count <= 1 {
         crate::println!("[gflux-r0] TLB shootdown skipped (single vCPU)");

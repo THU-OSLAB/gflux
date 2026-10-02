@@ -2,6 +2,13 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+if [[ ${GFLUX_PATCH_TRANSACTION:-} != 1 ]]; then
+    if python3 "$repo_root/scripts/linux-patches.py" --expect base check >/dev/null 2>&1; then
+        exec python3 "$repo_root/scripts/linux-patches.py" --cwd "$repo_root" run -- \
+            env GFLUX_PATCH_TRANSACTION=1 "$repo_root/scripts/build-r3.sh" "$@"
+    fi
+    python3 "$repo_root/scripts/linux-patches.py" --expect applied check
+fi
 output_dir=${GFLUX_R3_OUTPUT:-"$repo_root/build/r3"}
 config=${GFLUX_R3_CONFIG:-defconfig}
 jobs=${GFLUX_BUILD_JOBS:-16}
@@ -15,7 +22,6 @@ fi
 (
     cd "$repo_root"
     sha256sum --check patches/linux/restored.sha256
-    python3 scripts/linux-patches.py check
 )
 mkdir -p "$output_dir"
 output_dir=$(cd "$output_dir" && pwd)

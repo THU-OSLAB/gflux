@@ -18,11 +18,7 @@
 
 void read_persistent_clock64(struct timespec64 *ts)
 {
-	/* R0 currently supplies monotonic time, not a persistent wall clock.
-	 * Let Linux initialize at the epoch until an RTC source is registered.
-	 */
-	ts->tv_sec = 0;
-	ts->tv_nsec = 0;
+	gflux_wall_clock_read(ts);
 }
 
 #ifdef CONFIG_X86_64

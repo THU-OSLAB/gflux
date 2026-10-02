@@ -36,6 +36,7 @@ pub(crate) fn early() {
 /// Preserve the bootstrap handshake order: workers must finish IRQ masking
 /// checks before the direct benchmark, and cannot enter Linux during tests.
 pub(crate) fn workers(online: u8, bsp: u8, worker_mask: u64) {
+    smp::local_tlb_fence_self_test();
     smp::tlb_shootdown_self_test(online, bsp);
     smp::page_fault_self_test(online, bsp);
     smp::irq_enable_self_test(online, bsp);

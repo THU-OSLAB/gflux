@@ -1,4 +1,4 @@
-.PHONY: all build build-r0 build-r3 build-r3-image build-oci-image build-glibc build-libc-init build-env check check-r3-abi test run clean doctor
+.PHONY: all build build-r0 build-r3 build-r3-image build-oci-image build-glibc build-libc-init build-env check check-patched check-r3-abi check-r3-abi-patched test run clean doctor
 
 R3_ABI_TEST := target/gflux-r3-notify-abi-test
 R0_NOTIFY_PROBE_OBJECT := target/gflux-r0-notification-probe.o
@@ -33,10 +33,13 @@ build-env:
 	cargo build --release -p gflux-env
 
 check:
+	python3 scripts/linux-patches.py --expect base check
+	python3 scripts/linux-patches.py run -- $(MAKE) check-patched
+
+check-patched:
 	python3 tests/check-r3-layout.py
 	python3 tests/test-r3-compdb.py
 	python3 tests/test-linux-patches.py
-	python3 scripts/linux-patches.py check
 	while read -r patch; do git apply --reverse --check --directory=gflux-r3 "patches/linux/$$patch" || exit; done < patches/linux/series
 	sha256sum --check patches/linux/restored.sha256
 	cargo fmt --all -- --check
@@ -45,9 +48,12 @@ check:
 	cargo clippy -p gflux-r0 --target x86_64-unknown-none -- -D warnings
 	cargo test -p gflux-r0 --lib --target x86_64-unknown-linux-gnu
 	./tests/check-r0-perf.sh
-	$(MAKE) check-r3-abi
+	$(MAKE) check-r3-abi-patched
 
-check-r3-abi: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3_UAPI_TEST) $(R3_TIMER_TEST) $(R3_TOPOLOGY_TEST)
+check-r3-abi:
+	python3 scripts/linux-patches.py run -- $(MAKE) check-r3-abi-patched
+
+check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3_UAPI_TEST) $(R3_TIMER_TEST) $(R3_TOPOLOGY_TEST)
 	./$(R3_ABI_TEST)
 	./$(R3_EXCEPTION_TEST)
 	./$(R3_UAPI_TEST)

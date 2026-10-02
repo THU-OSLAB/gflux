@@ -5,20 +5,6 @@
 #include <asm/mmu_context.h>
 #include <asm/mmu.h>
 
-/*
- * Bracket the entire MMU fork snapshot, including failure paths. Begin runs
- * before either mmap_lock; end runs after both are released and before any
- * userfaultfd event wait. Architectures may sleep, but must not fail begin.
- */
-#ifndef arch_dup_mmap_begin
-static inline void arch_dup_mmap_begin(struct mm_struct *oldmm,
-				       struct mm_struct *mm) { }
-#endif
-#ifndef arch_dup_mmap_end
-static inline void arch_dup_mmap_end(struct mm_struct *oldmm,
-				     struct mm_struct *mm) { }
-#endif
-
 /* Architectures that care about IRQ state in switch_mm can override this. */
 #ifndef switch_mm_irqs_off
 # define switch_mm_irqs_off switch_mm

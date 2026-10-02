@@ -67,6 +67,19 @@ void show_stack(struct task_struct *task, unsigned long *sp, const char *loglvl)
 
 void show_regs(struct pt_regs *regs)
 {
+	/* Only inspect the saved frame; an exception can itself be caused by a
+	 * corrupt stack or application-selected pointer. Do not dereference it.
+	 */
+	pr_emerg("RIP: %016llx %pS RSP: %016llx FLAGS: %016llx user=%u\n",
+		 regs->ip, (void *)regs->ip, regs->sp, regs->flags, user_mode(regs));
+	pr_emerg("RAX: %016llx RBX: %016llx RCX: %016llx RDX: %016llx\n",
+		 regs->ax, regs->bx, regs->cx, regs->dx);
+	pr_emerg("RSI: %016llx RDI: %016llx RBP: %016llx ORIG_AX: %016llx\n",
+		 regs->si, regs->di, regs->bp, regs->orig_ax);
+	pr_emerg("R8:  %016llx R9:  %016llx R10: %016llx R11: %016llx\n",
+		 regs->r8, regs->r9, regs->r10, regs->r11);
+	pr_emerg("R12: %016llx R13: %016llx R14: %016llx R15: %016llx\n",
+		 regs->r12, regs->r13, regs->r14, regs->r15);
 }
 
 #ifdef CONFIG_STACKTRACE

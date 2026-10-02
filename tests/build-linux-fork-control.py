@@ -15,6 +15,8 @@ for name in ("output", "kernel", "native-runtime", "benchmark"):
     parser.add_argument("--" + name, type=Path, required=True)
 parser.add_argument("--diagnostic", type=Path)
 parser.add_argument("--cow-benchmark", type=Path)
+parser.add_argument("--kernel-release", help="Record the expected release of a separately built guest")
+parser.add_argument("--kernel-config", type=Path, help="Archive the guest build configuration")
 args = parser.parse_args()
 assert socket.gethostname().split(".")[0] == "ne5260m7-5418y", "compile only on 5418Y"
 args.output.mkdir(parents=True, exist_ok=True)
@@ -55,5 +57,10 @@ if args.diagnostic:
     metadata["diagnostic_sha256"] = digest(args.diagnostic)
 if args.cow_benchmark:
     metadata["cow_sha256"] = digest(args.cow_benchmark)
+if args.kernel_release:
+    metadata["kernel_release"] = args.kernel_release
+if args.kernel_config:
+    shutil.copy2(args.kernel_config, output / "kernel.config")
+    metadata["kernel_config_sha256"] = digest(output / "kernel.config")
 (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
 print(output)

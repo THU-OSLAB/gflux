@@ -793,3 +793,42 @@ verified by extraction and byte comparison: SHA256
 The retained timing artifact is `cow-nointerpose-perf.iso`; the separate
 `cow-native-codegen-perf.iso` is the rejected builtins experiment, not the
 final implementation. All source-side MM diagnostic hooks are absent.
+
+### Exact self-only private fences bypass the publisher coordinator
+
+After `74fbace7f`, R0 treats an exact current-CPU-only private residency snapshot
+as a local operation before acquiring `TLB_COORDINATOR`. It still executes the
+normal PCID/generation-aware invalidation; the address-space lifetime lock and
+hardware-IRQ exclusion remain in force. No remote descriptor is published and
+the executing CPU cannot concurrently retire itself. Masks containing any remote
+bit are not pruned to qualify for this shortcut. Shared/kernel scopes, stopped
+worker filtering and all remote ACK handling keep the coordinated path.
+Borrowed active_mm users remain represented in the original target snapshot.
+
+A boot selftest deliberately holds the coordinator while performing a private
+local fence, and verifies that online CPUs' request generations do not change.
+It exercises the conservative cache-miss fallback; the existing R3 private-PCID,
+cross-core, shared-kernel and borrowed-root tests validate the other paths.
+`tests/smoke-r0.sh` requires the new pass marker.
+
+Six alternating 256-store runs on fixed-2-GHz 5418Y, with the same frozen R3 ELF:
+
+| COW mode | Control | Local fence shortcut |
+| --- | ---: | ---: |
+| Actual copy | 3.4175 us | 3.4005 us |
+| Same-PFN reuse | 1.3495 us | 1.3485 us |
+
+These are medians of run medians. The copy difference is about 0.5%, with
+overlapping run distributions, **not a convincing single-core speedup**.
+Removing the global serialization dependency is proven by the held-lock test;
+multi-mm throughput gains have not been measured. This experiment does not
+identify the uncontended coordinator as the main COW bottleneck and does not
+remove the R0 invalidation syscall or weaken page-reuse ordering.
+
+Evidence: `gflux-cow-path.77gcedoj`, `local-fence-unit.log` (86 unit tests),
+`make-check-local-fence.log`, `gflux-fork-rewrite.cuxosdn1` (17 cases),
+`gflux-syscall-work.bsrqxa74` (17 cases), `gflux-pt-recycle.8g4sbh2h`
+(one/three Linux CPUs), and `smoke-local-fence-off.log` (MPK-off SMP).
+All regressions pass. Frozen payloads extracted from the prior accepted ISOs
+were used, not the rejected builtins experiment's build-directory artifact.
+Local evidence is under outer `evidence/local-fence/`.

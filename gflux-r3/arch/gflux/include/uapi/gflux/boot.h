@@ -3,7 +3,7 @@
 #define _UAPI_ASM_GFLUX_BOOT_H
 #include "syscall.h"
 #define GFLUX_BOOT_MAGIC 0x584c4647U
-#define GFLUX_BOOT_VERSION 4U
+#define GFLUX_BOOT_VERSION 5U
 #define GFLUX_BOOT_RESERVED_MAX 2
 #define GFLUX_DEVICE_SOFT_VECTOR 8
 #define GFLUX_DEVICE_IRQ_COUNT 32
@@ -29,8 +29,13 @@ struct gflux_boot_info {
 	__u64 pt_start;
 	__u64 pt_size;
 	__u64 pt_bootstrap_pages;
+	/* UTC seconds at rtc_tsc; ~0ULL means the guest RTC was unavailable. */
+	__u64 rtc_seconds;
+	__u64 rtc_tsc;
 };
-_Static_assert(sizeof(struct gflux_boot_info) == 104, "gFlux boot ABI size changed");
+_Static_assert(sizeof(struct gflux_boot_info) == 120, "gFlux boot ABI size changed");
+_Static_assert(__builtin_offsetof(struct gflux_boot_info, rtc_seconds) == 104,
+	       "gFlux boot RTC offset changed");
 _Static_assert(__builtin_offsetof(struct gflux_boot_info, reserved) == 48,
 	       "gFlux boot reserved-range offset changed");
 _Static_assert(__builtin_offsetof(struct gflux_boot_info, memory_start) == 16,

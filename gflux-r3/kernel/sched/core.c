@@ -3956,13 +3956,6 @@ bool cpus_share_cache(int this_cpu, int that_cpu)
 	return per_cpu(sd_llc_id, this_cpu) == per_cpu(sd_llc_id, that_cpu);
 }
 
-#ifndef arch_ttwu_queue_same_cache
-static __always_inline bool arch_ttwu_queue_same_cache(void)
-{
-	return true;
-}
-#endif
-
 static inline bool ttwu_queue_cond(struct task_struct *p, int cpu)
 {
 	/*
@@ -3983,7 +3976,7 @@ static inline bool ttwu_queue_cond(struct task_struct *p, int cpu)
 	if (!cpus_share_cache(smp_processor_id(), cpu))
 		return true;
 
-	if (!arch_ttwu_queue_same_cache() || cpu == smp_processor_id())
+	if (cpu == smp_processor_id())
 		return false;
 
 	/*

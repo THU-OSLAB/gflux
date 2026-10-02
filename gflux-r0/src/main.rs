@@ -38,6 +38,7 @@ mod percpu;
 mod perf;
 mod pkru;
 mod return_path;
+mod rtc;
 mod sidecar;
 mod smp;
 mod syscall;
