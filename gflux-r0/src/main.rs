@@ -285,7 +285,11 @@ pub fn run_sidecar() -> ! {
 }
 
 pub fn load_linux_image(multiboot_info: u32) -> Option<u64> {
-    unsafe { image::load_multiboot_module(multiboot_info) }
+    let entry = unsafe { image::load_multiboot_module(multiboot_info) };
+    if entry.is_some() {
+        mm::initialize();
+    }
+    entry
 }
 
 pub fn start_linux(entry: u64, worker_mask: u64) {

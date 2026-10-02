@@ -83,6 +83,20 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         }
     }
 
+    /// Initialize a table in an aligned, supervisor-only physical reserve
+    /// without constructing the whole table on a small boot stack.
+    ///
+    /// # Safety
+    /// `pointer` must be aligned, writable, valid for `size_of::<Self>()`
+    /// bytes, and inaccessible to all other CPUs until this call completes.
+    pub unsafe fn initialize_at(pointer: *mut Self) {
+        assert!(SLOTS <= u16::MAX as usize);
+        let slots = unsafe { core::ptr::addr_of_mut!((*pointer).slots) }.cast::<AddressSpaceSlot>();
+        for index in 0..SLOTS {
+            unsafe { slots.add(index).write(AddressSpaceSlot::new()) };
+        }
+    }
+
     pub fn create(
         &self,
         owner: u64,
