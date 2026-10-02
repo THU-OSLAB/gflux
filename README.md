@@ -80,6 +80,11 @@ The committed Linux tree contains the unpatched source for these files. `make
 check`, `make check-r3-abi`, and the R3 build script apply the ordered series
 for their work and restore the source afterward. Keep generic Linux changes in
 the patch files so a clean checkout starts from one consistent base state.
+The native `arch/gflux/configs/defconfig` expands to the supported features
+enabled by the Flux AE LTP config at commit `4d7a5a7e`, plus gFlux-specific
+options. It keeps `CONFIG_GFLUX_MPK=y` and Flux's four 1 GiB RAM disks.
+The R3 image build still selects the required OCI device and console options;
+LTP fixtures supply guest device nodes and module indexes separately.
 The scheduler hook defaults to upstream cache-local wake-list behavior;
 gFlux selects direct activation within one LLC while retaining cross-cache
 offload and all existing scheduler synchronization. It does not change R0 ABI.

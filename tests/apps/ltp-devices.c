@@ -38,7 +38,7 @@ int main(int argc, char **argv)
 	struct loop_info64 info;
 	struct statfs filesystem;
 	char name[32];
-	int stats, directory, control, number, loop;
+    int stats, directory, control, number, loop, ramdisk = 0;
 
 	CHECK(argc >= 2 && argv[1][0] == '/');
 	/* Fail before mknod if accidentally invoked outside our native test VM.
@@ -57,6 +57,10 @@ int main(int argc, char **argv)
 	node(directory, "fuse", S_IFCHR, makedev(MISC_MAJOR, FUSE_DEVICE_MINOR));
 	node(directory, "btrfs-control", S_IFCHR, makedev(MISC_MAJOR, BTRFS_CONTROL_MINOR));
 	node(directory, "loop-control", S_IFCHR, makedev(MISC_MAJOR, LOOP_CONTROL_MINOR));
+	if (!access("/sys/block/ram0", F_OK)) {
+		node(directory, "ram0", S_IFBLK, makedev(RAMDISK_MAJOR, 0));
+		ramdisk = 1;
+	}
 	control = openat(directory, "loop-control", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
 	CHECK(control >= 0);
 	number = ioctl(control, LOOP_CTL_GET_FREE);
@@ -72,7 +76,8 @@ int main(int argc, char **argv)
 	CHECK(loop >= 0);
 	CHECK(ioctl(loop, LOOP_GET_STATUS64, &info) == -1 && errno == ENXIO);
 	CHECK(!close(loop) && !close(directory));
-	printf("[ltp-devices] guest_loop=%d unused=1 guest_fuse=1 btrfs_control=1 original_argv_preserved=1\n", number);
+	printf("[ltp-devices] guest_loop=%d unused=1 guest_fuse=1 btrfs_control=1 guest_ram0=%d original_argv_preserved=1\n",
+	       number, ramdisk);
 	fflush(stdout);
 	execv(argv[1], argv + 1);
 	CHECK(0);
