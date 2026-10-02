@@ -484,7 +484,7 @@ fn normalize_mount(
         (tag, "virtiofs".into())
     } else {
         match mount.kind.as_str() {
-            "proc" | "sysfs" | "tmpfs" | "devpts" | "mqueue" => (),
+            "proc" | "sysfs" | "tmpfs" | "devpts" | "mqueue" | "cgroup2" => (),
             _ => {
                 return Err(invalid(format!(
                     "unsupported guest filesystem {:?}",
