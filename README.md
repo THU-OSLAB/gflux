@@ -64,6 +64,18 @@ make build-r3-image
 Run scripts describe their required environment variables. Linux import
 provenance remains in `gflux-r3/GFLUX_BASELINE.md`.
 
+For an OCI image with a high-RAM R3 lease, set `GFLUX_R3_MEMORY=16G` when
+running `scripts/build-oci-image.sh` and give QEMU enough RAM above its PCI
+aperture (for example, `--memory 32G`). The build writes
+`gflux.r3_mem=16G` into the ISO's Multiboot command line; change the value
+without changing the R0/R3 memory layout. R0 selects a backed, contiguous
+2-MiB-aligned region from the Multiboot E820 map and fails at boot if the
+request cannot fit. Without this parameter, the legacy low-RAM lease is
+retained. The R0 supervisor alias covers addresses through 64 GiB, using
+1-GiB leaves above the 4-GiB PCI aperture; hosts must expose `pdpe1gb`.
+The address range is a mapping ceiling, not an automatic 64-GiB allocation.
+Record the actual `Linux RAM lease` line and R3 `MemTotal` for every run.
+
 `make check` and the R3 build script verify `patches/linux/restored.sha256`:
 23 named generic files have been restored byte-for-byte to Linux v6.6,
 including upstream whitespace. They cover procfs, standard init console setup,
