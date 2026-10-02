@@ -42,6 +42,17 @@ static struct resource gflux_pci_mem = {
 	.flags = IORESOURCE_MEM,
 };
 
+/* R0 admits only fixed, firmware-assigned 64-bit BARs above its 64-GiB
+ * direct-map ceiling. These resources never alias leased Linux RAM; ioremap
+ * still requires an exact R0 grant for each device register page.
+ */
+static struct resource gflux_pci_high_mem = {
+	.name = "gflux PCI high MMIO",
+	.start = 64ULL << 30,
+	.end = (1ULL << 46) - 1,
+	.flags = IORESOURCE_MEM | IORESOURCE_MEM_64,
+};
+
 static struct resource gflux_pci_busn = {
 	.name = "gflux PCI root bus",
 	.start = 0,
@@ -60,6 +71,7 @@ static int __init gflux_pci_init(void)
 	bridge->ops = &gflux_pci_ops;
 	bridge->busnr = 0;
 	pci_add_resource(&bridge->windows, &gflux_pci_mem);
+	pci_add_resource(&bridge->windows, &gflux_pci_high_mem);
 	pci_add_resource(&bridge->windows, &gflux_pci_busn);
 	/* R0 already froze the firmware allocation: no reassignment/hotplug. */
 	ret = pci_scan_root_bus_bridge(bridge);

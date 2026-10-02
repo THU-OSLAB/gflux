@@ -11,6 +11,12 @@ pub const MAX_DEVICES: usize = 8;
 pub const CONFIG_BYTES: usize = 256;
 pub const EINVAL: i64 = -22;
 pub const EPERM: i64 = -1;
+// The R0 direct map ends here. BARs above it have no cached R0 alias; R3 may
+// map admitted register pages UC through its vmalloc-only ioremap path.
+pub const HIGH_MMIO_START: u64 = crate::layout::DIRECT_SIZE;
+pub const HIGH_MMIO_END: u64 = 1 << 46;
+const LOW_MMIO_START: u64 = 0xc000_0000;
+const LOW_MMIO_END: u64 = 0xfec0_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MsixLayout {
@@ -46,8 +52,8 @@ impl Device {
     };
 
     pub fn new(devfn: u8, config: [u32; CONFIG_BYTES / 4], masks: [u32; 6]) -> Result<Self, i64> {
-        // Only modern file/console endpoints on the root bus. Bridges, legacy I/O,
-        // DAX BARs above the R0 direct window and unassigned BARs are not admitted.
+        // Only modern file/console endpoints on the root bus. Bridges, legacy
+        // I/O, direct-map aliases of high BARs and unassigned BARs are denied.
         if !transport_id(config[0]) || (config[3] >> 16) & 0x7f != 0 {
             return Err(EPERM);
         }
@@ -66,27 +72,40 @@ impl Device {
                 return Err(EPERM);
             }
             let wide = value & 6 == 4;
-            if wide && (bar == 5 || config[5 + bar] != 0 || masks[bar + 1] != u32::MAX) {
+            if wide && (bar == 5 || masks[bar + 1] != u32::MAX) {
                 return Err(EPERM);
             }
-            let start = u64::from(value & !15);
+            let start = u64::from(value & !15)
+                | if wide {
+                    u64::from(config[5 + bar]) << 32
+                } else {
+                    0
+                };
             let size = u64::from((!(mask & !15)).wrapping_add(1));
-            if size == 0
-                || !size.is_power_of_two()
-                || start % size != 0
-                || start < 0xc000_0000
-                || start + size > 0xfec0_0000
-            {
+            let low = start >= LOW_MMIO_START
+                && start
+                    .checked_add(size)
+                    .is_some_and(|end| end <= LOW_MMIO_END);
+            let high = wide
+                && start >= HIGH_MMIO_START
+                && start
+                    .checked_add(size)
+                    .is_some_and(|end| end <= HIGH_MMIO_END);
+            if size == 0 || !size.is_power_of_two() || start % size != 0 || !(low || high) {
                 return Err(EPERM);
             }
             bar += if wide { 2 } else { 1 };
         }
-        Ok(Self {
+        let device = Self {
             devfn,
             config,
             masks,
             probing: 0,
-        })
+        };
+        // MSI-X table accesses use R0's UC low direct map. They must never
+        // resolve to a high BAR, even if R3 can safely map that BAR UC.
+        device.msix_layout()?;
+        Ok(device)
     }
 
     pub fn read(&self, offset: usize, width: usize) -> Result<u32, i64> {
@@ -106,7 +125,12 @@ impl Device {
         while index < 6 {
             let value = self.config[4 + index];
             if index == bar && self.masks[index] != 0 {
-                let start = u64::from(value & !15);
+                let start = u64::from(value & !15)
+                    | if value & 6 == 4 {
+                        u64::from(self.config[5 + index]) << 32
+                    } else {
+                        0
+                    };
                 let size = u64::from((!(self.masks[index] & !15)).wrapping_add(1));
                 return Some((start, size));
             }
@@ -157,9 +181,15 @@ impl Device {
                 {
                     return Err(EINVAL);
                 }
+                let table_start = base + offset;
+                if table_start < LOW_MMIO_START
+                    || table_start + u64::from(entries) * 16 > LOW_MMIO_END
+                {
+                    return Err(EPERM);
+                }
                 layout = Some(MsixLayout {
                     capability: next,
-                    table: base + offset,
+                    table: table_start,
                     entries,
                 });
             }
@@ -391,6 +421,36 @@ mod tests {
         ] {
             assert!(!device.direct_mmio_allowed(address, size));
         }
+    }
+
+    #[test]
+    fn high_bar_has_no_cached_alias_and_msix_stays_low() {
+        let mut config = [0; 64];
+        config[0] = HOSTFS_ID;
+        config[4] = 0xfebd_0000; // BAR0: low MSI-X table
+        config[8] = 0x0000_000c; // BAR4: 64-bit prefetchable registers
+        config[9] = 0x380;
+        config[0x34 / 4] = 0x40;
+        config[0x40 / 4] = 0x0110_6009; // vendor common config, next=0x60
+        config[0x44 / 4] = 4;
+        config[0x48 / 4] = 0;
+        config[0x4c / 4] = 4096;
+        config[0x60 / 4] = 0x0000_0011; // MSI-X, one entry
+        config[0x64 / 4] = 0; // table BAR0 offset 0
+        config[0x68 / 4] = 0x800; // PBA BAR0 offset 0x800
+        let masks = [0xffff_f000, 0, 0, 0, 0xffff_c00c, u32::MAX];
+        let device = Device::new(0x18, config, masks).unwrap();
+        assert!(device.direct_mmio_allowed(0x380_0000_0000, 4096));
+        assert!(!device.direct_mmio_allowed(0x380_0000_4000, 4096));
+        assert_eq!(device.msix_layout().unwrap().unwrap().table, 0xfebd_0000);
+
+        for high in [0x0e, 0x0f, 0x4000] {
+            config[9] = high;
+            assert!(Device::new(0x18, config, masks).is_err());
+        }
+        config[9] = 0x380;
+        config[0x64 / 4] = 4; // an R0 MSI-X table on high BAR4 is forbidden
+        assert_eq!(Device::new(0x18, config, masks).err(), Some(EPERM));
     }
 
     #[test]
