@@ -33,6 +33,25 @@ static void node(int directory, const char *name, mode_t type, dev_t device)
 	CHECK((st.st_mode & S_IFMT) == type && st.st_rdev == device);
 }
 
+static int optional_sysfs_node(int directory, const char *path, const char *name)
+{
+	char value[32];
+	unsigned int major, minor;
+	ssize_t length;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0) {
+		CHECK(errno == ENOENT);
+		return 0;
+	}
+	length = read(fd, value, sizeof(value) - 1);
+	CHECK(!close(fd) && length > 0);
+	value[length] = '\0';
+	CHECK(sscanf(value, "%u:%u", &major, &minor) == 2);
+	node(directory, name, S_IFCHR, makedev(major, minor));
+	return 1;
+}
+
 static void watch_loop_partitions(int number, int last_partition)
 {
 	char sysfs[80], name[32], value[32];
@@ -74,7 +93,7 @@ int main(int argc, char **argv)
 	struct loop_info64 info;
 	struct statfs filesystem;
 	char name[32];
-    int stats, directory, control, number, loop, ramdisk = 0;
+    int stats, directory, control, number, loop, ramdisk = 0, userfaultfd;
 
 	CHECK(argc >= 2 && argv[1][0] == '/');
 	/* Fail before mknod if accidentally invoked outside our native test VM.
@@ -101,6 +120,8 @@ int main(int argc, char **argv)
 	 * reads the guest kernel log through the standard char-device ABI.
 	 */
 	node(directory, "kmsg", S_IFCHR, makedev(MEM_MAJOR, 11));
+	userfaultfd = optional_sysfs_node(directory,
+					 "/sys/class/misc/userfaultfd/dev", "userfaultfd");
 	if (!access("/sys/block/ram0", F_OK)) {
 		node(directory, "ram0", S_IFBLK, makedev(RAMDISK_MAJOR, 0));
 		ramdisk = 1;
@@ -132,8 +153,8 @@ int main(int argc, char **argv)
 			watch_loop_partitions(number, !strcmp(argv[3], "ioctl09") ? 2 : 1);
 		}
 	}
-	printf("[ltp-devices] guest_loop=%d unused=1 guest_fuse=1 btrfs_control=1 guest_ram0=%d original_argv_preserved=1\n",
-	       number, ramdisk);
+	printf("[ltp-devices] guest_loop=%d unused=1 guest_fuse=1 btrfs_control=1 guest_ram0=%d guest_userfaultfd=%d original_argv_preserved=1\n",
+	       number, ramdisk, userfaultfd);
 	fflush(stdout);
 	execv(argv[1], argv + 1);
 	CHECK(0);
