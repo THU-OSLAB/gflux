@@ -143,10 +143,10 @@ fn select_high_ram(info_address: u32, flags: u32, requested: u64) -> Option<(u64
         let base = unsafe { read_unaligned(physical_pointer::<u64>(cursor + 4)) };
         let bytes = unsafe { read_unaligned(physical_pointer::<u64>(cursor + 12)) };
         let kind = unsafe { read_unaligned(physical_pointer::<u32>(cursor + 20)) };
-        if kind == 1 {
-            if let Some(range) = gflux_r0::layout::high_ram_range(base, bytes, requested) {
-                return Some(range);
-            }
+        if kind == 1
+            && let Some(range) = gflux_r0::layout::high_ram_range(base, bytes, requested)
+        {
+            return Some(range);
         }
         cursor = next;
     }

@@ -14,7 +14,13 @@ for features in '' trusted-checks ipi-bench ipi-path-probe exception-probe \
     ipi-bench,exception-probe ipi-path-probe,exception-probe; do
     extra=()
     [[ -z $features ]] || extra=(--features "$features")
-    "${build[@]}" "${extra[@]}"
+    if [[ $features == ipi-path-probe,exception-probe ]]; then
+        # This combined diagnostic is not a timing image. Size optimization
+        # keeps both probes linked within R0's fixed 2 MiB physical window.
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=z "${build[@]}" "${extra[@]}"
+    else
+        "${build[@]}" "${extra[@]}"
+    fi
     symbols=$(nm -C "$binary")
     if [[ $features == *ipi-bench* ]]; then
         rg -q 'gflux_ipi_bench_probe$' <<<"$symbols"
