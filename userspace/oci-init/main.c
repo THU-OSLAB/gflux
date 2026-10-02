@@ -540,7 +540,11 @@ int main(void)
 	REQUIRE(!mount("gflux-control", CONTROL, "virtiofs", MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL), "control mount");
 	control_ready = 1;
 	cfg = load_config();
-	REQUIRE(!unshare(cfg.namespaces | CLONE_NEWPID), "guest namespaces");
+	/* The launch description already names every requested namespace. A
+	 * container without a PID namespace must retain the guest's initial PID
+	 * namespace (for example, reboot CAD_ON/CAD_OFF is defined only there).
+	 */
+	REQUIRE(!unshare(cfg.namespaces), "guest namespaces");
 	REQUIRE(!mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL), "private mount propagation");
 	if (cfg.hostname[0]) REQUIRE(!sethostname(cfg.hostname, strlen(cfg.hostname)), "guest hostname");
 	REQUIRE(!pipe2(handshake, O_CLOEXEC), "exec handshake");
