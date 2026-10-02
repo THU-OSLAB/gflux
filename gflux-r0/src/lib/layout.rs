@@ -4,7 +4,9 @@
 pub const KERNEL_BASE: u64 = 0xffff_ffff_c000_0000;
 pub const KERNEL_WINDOW: u64 = 2 * 1024 * 1024;
 pub const DIRECT_BASE: u64 = 0xffff_8000_0000_0000;
-pub const DIRECT_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+// Mapping ceiling, not a fixed lease. E820 selects a backed high-RAM extent
+// and the Multiboot command line supplies its requested size at boot.
+pub const DIRECT_SIZE: u64 = 64 * 1024 * 1024 * 1024;
 pub const KERNEL_PML4_SLOT: usize = (KERNEL_BASE >> 39) as usize & 511;
 pub const DIRECT_PML4_SLOT: usize = (DIRECT_BASE >> 39) as usize & 511;
 // Keep the boot payload's physical backing below the GRUB module, but move
@@ -17,11 +19,11 @@ pub const PROBE_END: u64 = PROBE_START + 4 * 1024 * 1024;
 pub const R3_DIRECT_BASE: u64 = 0x7000_0000_0000;
 pub const LINUX_SHARED_START: u64 = R3_DIRECT_BASE + crate::elf::LINUX_IMAGE_START;
 pub const LINUX_RAM_START: u64 = crate::elf::LINUX_IMAGE_END;
-// This bootstrap only leases contiguous low RAM. The PCI/MMIO aperture and
-// RAM above it are not part of the R3 direct map, even on a larger machine.
+// The legacy profile leases contiguous low RAM. A separately requested
+// high-memory profile selects a contiguous E820 range beyond the PCI hole.
 pub const LINUX_PHYSICAL_LIMIT: u64 = crate::mm::MMIO_START;
 // Layout ceiling only: runtime buffer admission uses the actual lease end.
-pub const LINUX_SHARED_END: u64 = R3_DIRECT_BASE + LINUX_PHYSICAL_LIMIT;
+pub const LINUX_SHARED_END: u64 = R3_DIRECT_BASE + DIRECT_SIZE;
 
 /// Multiboot v1 mem_upper is KiB above 1 MiB, bounded by the first RAM hole.
 /// Round down, never up into firmware memory. This is a capacity, not a claim
@@ -30,6 +32,16 @@ pub fn linux_ram_end(mem_upper_kib: u32) -> Option<u64> {
     let end =
         ((u64::from(mem_upper_kib) + 1024) * 1024).min(LINUX_PHYSICAL_LIMIT) & crate::mm::PAGE_MASK;
     (end > LINUX_RAM_START).then_some(end)
+}
+
+/// Choose a backed 2-MiB-aligned high-RAM lease from one E820 entry. The
+/// direct map is a ceiling; its unbacked portion is never touched.
+pub fn high_ram_range(base: u64, length: u64, requested: u64) -> Option<(u64, u64)> {
+    let huge = crate::mm::PMD_SIZE;
+    let start = base.max(crate::mm::MMIO_END).checked_add(huge - 1)? & !(huge - 1);
+    let end = base.checked_add(length)?.min(DIRECT_SIZE) & !(huge - 1);
+    let selected_end = start.checked_add(requested)?;
+    (selected_end <= end).then_some((start, selected_end))
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -60,7 +72,8 @@ pub const fn probe_physical(address: u64) -> u64 {
 }
 
 pub const fn linux_shared_address(address: u64) -> bool {
-    address >= LINUX_SHARED_START && address < LINUX_SHARED_END
+    (address >= LINUX_SHARED_START && address < R3_DIRECT_BASE + LINUX_PHYSICAL_LIMIT)
+        || (address >= R3_DIRECT_BASE + crate::mm::MMIO_END && address < LINUX_SHARED_END)
 }
 
 pub const fn kernel_physical(address: u64) -> u64 {
@@ -143,6 +156,29 @@ mod tests {
         assert!(linux_shared_address(LINUX_SHARED_END - 1));
         assert!(!linux_shared_address(PROBE_START));
         assert!(!linux_shared_address(PROBE_END - 1));
+        assert!(!linux_shared_address(
+            R3_DIRECT_BASE + crate::mm::MMIO_START
+        ));
+        assert!(linux_shared_address(R3_DIRECT_BASE + crate::mm::MMIO_END));
+    }
+
+    #[test]
+    fn selects_only_backed_high_ram_with_variable_lease_size() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(
+            high_ram_range(4 * GIB, 30 * GIB, 16 * GIB),
+            Some((4 * GIB, 20 * GIB))
+        );
+        assert_eq!(
+            high_ram_range(4 * GIB, 30 * GIB, 8 * GIB),
+            Some((4 * GIB, 12 * GIB))
+        );
+        assert_eq!(
+            high_ram_range(5 * GIB, 30 * GIB, 8 * GIB),
+            Some((5 * GIB, 13 * GIB))
+        );
+        assert_eq!(high_ram_range(4 * GIB, 7 * GIB, 8 * GIB), None);
+        assert_eq!(high_ram_range(64 * GIB, GIB, GIB), None);
     }
 
     #[test]

@@ -126,12 +126,21 @@ void __noreturn gflux_start(const struct gflux_boot_info *boot)
 	u32 low, high;
 	if (boot->magic != GFLUX_BOOT_MAGIC || boot->version != GFLUX_BOOT_VERSION ||
 	    boot->size != sizeof(*boot) || boot->cpu_id != 0 ||
-	    !boot->cpu_count || boot->cpu_count > NR_CPUS)
+	    !boot->cpu_count || boot->cpu_count > NR_CPUS) {
+		platform_debug("[gflux-r3] invalid boot header: magic=%x version=%u size=%u cpu=%u/%u expected=%zu/%u\n",
+			       boot->magic, boot->version, boot->size, boot->cpu_id,
+			       boot->cpu_count, sizeof(*boot), NR_CPUS);
 		platform_panic();
+	}
 	gflux_memory_start = boot->memory_start;
-	if (gflux_layout_init(boot))
+	if (gflux_layout_init(boot)) {
+		platform_debug("[gflux-r3] invalid layout: start=%lx size=%lx\n",
+			       boot->memory_start, boot->memory_size);
 		platform_panic();
+	}
 	gflux_memory_size = boot->memory_size;
+	platform_debug("[gflux-r3] boot header accepted: memory=%lx+%lx pt=%llx+%llx\n",
+		       boot->memory_start, boot->memory_size, boot->pt_start, boot->pt_size);
 	gflux_pt_boot_info(boot);
 	gflux_tsc_hz = boot->tsc_hz;
 	platform_rtc_seconds = boot->rtc_seconds;

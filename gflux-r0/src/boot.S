@@ -44,6 +44,7 @@
 .set KERNEL_PML4_SLOT,          511
 .set KERNEL_PDPT_SLOT,          511
 .set DIRECT_PD_COUNT,          4
+.set DIRECT_PUD_COUNT,         64
 .set SUPERVISOR_TABLE_FLAGS,   (PTE_PRESENT | PTE_WRITABLE)
 .long MULTIBOOT_MAGIC
 .long MULTIBOOT_FLAGS
@@ -172,10 +173,15 @@ _start:
     orl $HUGE_KERNEL_FLAGS, %eax
     cmpl $(MMIO_GIB_BASE >> HUGE_PAGE_SHIFT), %ecx
     jb .Lstore_direct_ram
+    cmpl $((MMIO_GIB_BASE >> HUGE_PAGE_SHIFT) + PAGE_TABLE_ENTRIES), %ecx
+    jae .Lstore_direct_ram
     orl $PTE_CACHE_DISABLE, %eax
 .Lstore_direct_ram:
     movl %eax, (%edi, %ecx, PAGE_TABLE_ENTRY_SIZE)
-    movl $PTE_NO_EXECUTE_HIGH, ENTRY_HIGH_DWORD_OFFSET(%edi, %ecx, PAGE_TABLE_ENTRY_SIZE)
+    movl %ecx, %edx
+    shrl $11, %edx
+    orl $PTE_NO_EXECUTE_HIGH, %edx
+    movl %edx, ENTRY_HIGH_DWORD_OFFSET(%edi, %ecx, PAGE_TABLE_ENTRY_SIZE)
     incl %ecx
     cmpl $(DIRECT_PD_COUNT * PAGE_TABLE_ENTRIES), %ecx
     jne .Lfill_supervisor_direct_map
@@ -189,6 +195,23 @@ _start:
     incl %ecx
     cmpl $DIRECT_PD_COUNT, %ecx
     jne .Linstall_direct_directories
+
+    /* Above the 4-GiB PCI aperture, one-GiB supervisor-only leaves avoid
+     * embedding dozens of 4-KiB directory pages in the 2-MiB R0 image.
+     */
+    movl $DIRECT_PD_COUNT, %ecx
+.Linstall_high_direct:
+    movl %ecx, %eax
+    shll $30, %eax
+    orl $HUGE_KERNEL_FLAGS, %eax
+    movl %eax, (%edi, %ecx, PAGE_TABLE_ENTRY_SIZE)
+    movl %ecx, %edx
+    shrl $2, %edx
+    orl $PTE_NO_EXECUTE_HIGH, %edx
+    movl %edx, ENTRY_HIGH_DWORD_OFFSET(%edi, %ecx, PAGE_TABLE_ENTRY_SIZE)
+    incl %ecx
+    cmpl $DIRECT_PUD_COUNT, %ecx
+    jne .Linstall_high_direct
     movl $(direct_pdpt - KERNEL_BASE + SUPERVISOR_TABLE_FLAGS), %eax
     movl %eax, pml4_table - KERNEL_BASE + DIRECT_PML4_SLOT * PAGE_TABLE_ENTRY_SIZE
 

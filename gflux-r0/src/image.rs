@@ -7,7 +7,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use gflux_r0::abi::LinuxBootInfo;
 use gflux_r0::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START, PF_EXECUTE, PF_WRITE};
 use gflux_r0::layout::{
-    LINUX_RAM_START, LINUX_SHARED_START, R3_DIRECT_BASE, kernel_physical, physical_pointer,
+    DIRECT_SIZE, LINUX_RAM_START, LINUX_SHARED_START, R3_DIRECT_BASE, kernel_physical,
+    physical_pointer,
 };
 use gflux_r0::mm::{PGD_SHIFT, VMALLOC_END, VMALLOC_START};
 
@@ -29,7 +30,10 @@ const NX: u64 = 1 << 63;
 const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 const MULTIBOOT_MEMORY: u32 = 1 << 0;
 const MULTIBOOT_MODULES: u32 = 1 << 3;
+const MULTIBOOT_COMMAND_LINE: u32 = 1 << 2;
+const MULTIBOOT_MEMORY_MAP: u32 = 1 << 6;
 static NEXT_TABLE: AtomicU64 = AtomicU64::new(0);
+static POOL_START: AtomicU64 = AtomicU64::new(0);
 static POOL_END: AtomicU64 = AtomicU64::new(0);
 static NATIVE_ROOT: AtomicU64 = AtomicU64::new(0);
 static PT_START: AtomicU64 = AtomicU64::new(0);
@@ -62,6 +66,93 @@ struct Module {
     reserved: u32,
 }
 
+fn requested_r3_memory(info: &MultibootPrefix) -> Result<Option<u64>, &'static str> {
+    if info.flags & MULTIBOOT_COMMAND_LINE == 0 {
+        return Ok(None);
+    }
+    let start = u64::from(info.command_line);
+    if start >= 0x100000 {
+        return Err("Multiboot command line outside low RAM");
+    }
+    let mut bytes = [0_u8; 256];
+    let mut length = 0;
+    while length < bytes.len() && start + (length as u64) < 0x100000 {
+        let byte = unsafe { read_volatile(physical_pointer::<u8>(start + length as u64)) };
+        if byte == 0 {
+            break;
+        }
+        bytes[length] = byte;
+        length += 1;
+    }
+    if length == bytes.len() || start + length as u64 == 0x100000 {
+        return Err("Multiboot command line is not terminated");
+    }
+    let command = core::str::from_utf8(&bytes[..length]).map_err(|_| "non-UTF-8 command line")?;
+    let Some(value) = command
+        .split_ascii_whitespace()
+        .find_map(|part| part.strip_prefix("gflux.r3_mem="))
+    else {
+        return Ok(None);
+    };
+    let (digits, multiplier) = if let Some(value) = value.strip_suffix('G') {
+        (value, 1024_u64.pow(3))
+    } else if let Some(value) = value.strip_suffix('M') {
+        (value, 1024_u64.pow(2))
+    } else {
+        (value, 1)
+    };
+    let value = digits
+        .parse::<u64>()
+        .map_err(|_| "invalid gflux.r3_mem value")?
+        .checked_mul(multiplier)
+        .ok_or("gflux.r3_mem overflow")?;
+    if value < 128 * 1024 * 1024
+        || !value.is_multiple_of(HUGE_SIZE)
+        || value > DIRECT_SIZE - gflux_r0::mm::MMIO_END
+    {
+        return Err("gflux.r3_mem must be a 2-MiB-aligned size within the high direct-map window");
+    }
+    Ok(Some(value))
+}
+
+/// The legacy mem_upper field stops at the first PCI hole; only E820 can
+/// prove that a requested high-memory extent is backed by QEMU RAM.
+fn select_high_ram(info_address: u32, flags: u32, requested: u64) -> Option<(u64, u64)> {
+    if flags & MULTIBOOT_MEMORY_MAP == 0 {
+        return None;
+    }
+    let header = u64::from(info_address);
+    if header + 52 > 0x100000 {
+        return None;
+    }
+    let length = unsafe { read_unaligned(physical_pointer::<u32>(header + 44)) } as u64;
+    let start = unsafe { read_unaligned(physical_pointer::<u32>(header + 48)) } as u64;
+    if length == 0 || length > 65536 || start >= 0x100000 || start + length > 0x100000 {
+        return None;
+    }
+    let mut cursor = start;
+    while cursor < start + length {
+        if start + length - cursor < 24 {
+            return None;
+        }
+        let size = unsafe { read_unaligned(physical_pointer::<u32>(cursor)) } as u64;
+        let next = cursor + size + 4;
+        if size < 20 || next > start + length {
+            return None;
+        }
+        let base = unsafe { read_unaligned(physical_pointer::<u64>(cursor + 4)) };
+        let bytes = unsafe { read_unaligned(physical_pointer::<u64>(cursor + 12)) };
+        let kind = unsafe { read_unaligned(physical_pointer::<u32>(cursor + 20)) };
+        if kind == 1 {
+            if let Some(range) = gflux_r0::layout::high_ram_range(base, bytes, requested) {
+                return Some(range);
+            }
+        }
+        cursor = next;
+    }
+    None
+}
+
 unsafe extern "C" {
     static mut pd_table: u64;
     static mut pml4_table: u64;
@@ -91,6 +182,11 @@ pub fn retire_boot_identity() {
     assert!(gdt.base >= gflux_r0::layout::KERNEL_BASE && idt.base >= gflux_r0::layout::KERNEL_BASE);
     verify_supervisor_mapping(gflux_r0::layout::KERNEL_BASE, false, false);
     verify_supervisor_mapping(gflux_r0::layout::DIRECT_BASE, true, false);
+    verify_supervisor_mapping(
+        gflux_r0::layout::DIRECT_BASE + gflux_r0::mm::MMIO_END,
+        true,
+        false,
+    );
     verify_supervisor_mapping(
         gflux_r0::layout::DIRECT_BASE + gflux_r0::mm::MMIO_START,
         true,
@@ -124,10 +220,11 @@ fn verify_supervisor_mapping(address: u64, nx: bool, uncached: bool) {
             read_volatile(physical_pointer::<u64>(table).add(((address >> shift) & 511) as usize))
         };
         assert!(entry & PRESENT != 0 && entry & USER == 0);
-        if shift == 21 {
+        if (shift == 30 && entry & HUGE != 0) || shift == 21 {
             assert!(entry & HUGE != 0);
             assert_eq!(entry & NX != 0, nx);
             assert_eq!(entry & CACHE_DISABLE != 0, uncached);
+            return;
         }
         table = entry & ADDRESS_MASK;
     }
@@ -168,6 +265,36 @@ impl IdentityMapper {
                 )
             };
             physical += PAGE_SIZE;
+        }
+    }
+
+    unsafe fn map_r3_huge_range(&mut self, start: u64, end: u64, flags: u64) {
+        assert!(start.is_multiple_of(HUGE_SIZE) && end.is_multiple_of(HUGE_SIZE));
+        let mut physical = start;
+        while physical < end {
+            let address = R3_DIRECT_BASE + physical;
+            let mut table = kernel_root();
+            for shift in [39, 30] {
+                let slot = unsafe {
+                    physical_pointer::<u64>(table).add(((address >> shift) & 511) as usize)
+                };
+                let mut entry = unsafe { read_volatile(slot) };
+                if entry & PRESENT == 0 {
+                    assert!(self.next_table + PAGE_SIZE <= TABLE_END);
+                    let next = self.next_table;
+                    self.next_table += PAGE_SIZE;
+                    unsafe { write_bytes(physical_pointer::<u8>(next), 0, PAGE_SIZE as usize) };
+                    entry = next | PRESENT | WRITABLE | USER;
+                    unsafe { write_volatile(slot, entry) };
+                }
+                assert_eq!(entry & (PRESENT | USER | HUGE), PRESENT | USER);
+                table = entry & ADDRESS_MASK;
+            }
+            let slot =
+                unsafe { physical_pointer::<u64>(table).add(((address >> 21) & 511) as usize) };
+            assert_eq!(unsafe { read_volatile(slot) }, 0);
+            unsafe { write_volatile(slot, physical | flags | HUGE) };
+            physical += HUGE_SIZE;
         }
     }
 
@@ -237,14 +364,25 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
         memory_end >= LINUX_IMAGE_END,
         "insufficient low RAM for Linux image arena"
     );
-    let pool_end = gflux_r0::layout::linux_ram_end(info.mem_upper)
-        .expect("no low RAM remains after the Linux image arena");
+    let (pool_start, pool_end) = if let Some(requested) =
+        requested_r3_memory(&info).expect("invalid gFlux R3 memory request")
+    {
+        select_high_ram(info_address, info.flags, requested)
+            .expect("requested gFlux R3 memory is not backed by contiguous high RAM")
+    } else {
+        (
+            LINUX_RAM_START,
+            gflux_r0::layout::linux_ram_end(info.mem_upper)
+                .expect("no low RAM remains after the Linux image arena"),
+        )
+    };
+    POOL_START.store(pool_start, Ordering::Release);
     POOL_END.store(pool_end, Ordering::Release);
     crate::println!(
         "[gflux-r0] Linux RAM lease: start={:#x} end={:#x} bytes={} boot_low_end={:#x}",
-        LINUX_RAM_START,
+        pool_start,
         pool_end,
-        pool_end - LINUX_RAM_START,
+        pool_end - pool_start,
         memory_end,
     );
     assert!((info.modules as usize) < 0x100000 - size_of::<Module>());
@@ -354,23 +492,29 @@ unsafe fn clone_r3_table(source: u64, level: u32, next: &mut u64, end: u64) -> u
 pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
     assert!(cpu_count > 0 && cpu_count as usize <= crate::MAX_CPUS);
     let pool_end = POOL_END.load(Ordering::Acquire);
-    assert!(pool_end > LINUX_RAM_START);
+    let pool_start = POOL_START.load(Ordering::Acquire);
+    assert!(pool_end > pool_start);
     let mut mapper = IdentityMapper {
         next_table: NEXT_TABLE.load(Ordering::Acquire),
     };
     assert!(mapper.next_table >= TABLE_START);
     unsafe {
         write_bytes(
-            physical_pointer::<u8>(LINUX_RAM_START),
+            physical_pointer::<u8>(pool_start),
             0,
-            (pool_end - LINUX_RAM_START) as usize,
+            (pool_end - pool_start) as usize,
         );
-        mapper.map_r3_range(LINUX_RAM_START, pool_end, PRESENT | WRITABLE | USER | NX);
+        if pool_start >= gflux_r0::mm::MMIO_END {
+            mapper.map_r3_huge_range(pool_start, pool_end, PRESENT | WRITABLE | USER | NX);
+        } else {
+            mapper.map_r3_range(pool_start, pool_end, PRESENT | WRITABLE | USER | NX);
+        }
     }
     let mut info = LinuxBootInfo {
         tsc_hz: crate::cpu::tsc_hz(),
         cpu_count,
-        memory_size: pool_end - LINUX_RAM_START,
+        memory_start: pool_start,
+        memory_size: pool_end - pool_start,
         ..LinuxBootInfo::new()
     };
     // Bootstrap reserve is a resource-policy fraction of the instance lease,
@@ -483,8 +627,7 @@ pub fn user_range(address: u64, length: u64, writable: bool, executable: bool) -
         return false;
     };
     if length == 0
-        || !((address >= LINUX_SHARED_START && end <= linux_shared_end())
-            || (address >= VMALLOC_START && end <= VMALLOC_END))
+        || !(shared_span(address, end) || (address >= VMALLOC_START && end <= VMALLOC_END))
     {
         return false;
     }
@@ -538,13 +681,23 @@ fn user_translation(address: u64) -> Option<(u64, u64)> {
 #[cfg(any(debug_assertions, feature = "trusted-checks"))]
 fn kernel_buffer_range(address: u64, length: usize) -> bool {
     address.checked_add(length as u64).is_some_and(|end| {
-        (address >= LINUX_SHARED_START && end <= linux_shared_end())
-            || (address >= VMALLOC_START && end <= VMALLOC_END)
+        shared_span(address, end) || (address >= VMALLOC_START && end <= VMALLOC_END)
     })
 }
 
-fn linux_shared_end() -> u64 {
-    R3_DIRECT_BASE + POOL_END.load(Ordering::Acquire)
+fn shared_span(address: u64, end: u64) -> bool {
+    let start = POOL_START.load(Ordering::Acquire);
+    let pool_end = POOL_END.load(Ordering::Acquire);
+    (start == LINUX_RAM_START && address >= LINUX_SHARED_START && end <= R3_DIRECT_BASE + pool_end)
+        || (address >= LINUX_SHARED_START && end <= R3_DIRECT_BASE + LINUX_IMAGE_END)
+        || (address >= R3_DIRECT_BASE + start && end <= R3_DIRECT_BASE + pool_end)
+}
+
+#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+fn physical_shared_range(address: u64, end: u64) -> bool {
+    (address >= LINUX_IMAGE_START && end <= LINUX_IMAGE_END)
+        || (address >= POOL_START.load(Ordering::Acquire)
+            && end <= POOL_END.load(Ordering::Acquire))
 }
 
 /// Copy an authenticated Flux-domain buffer. R3 and R0 are the same TCB.
@@ -616,10 +769,9 @@ fn checked_copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
             return false;
         };
         let count = (output.len() - done).min((PAGE_SIZE - (current & (PAGE_SIZE - 1))) as usize);
-        if physical < LINUX_IMAGE_START
-            || physical
-                .checked_add(count as u64)
-                .is_none_or(|end| end > POOL_END.load(Ordering::Acquire))
+        if !physical
+            .checked_add(count as u64)
+            .is_some_and(|end| physical_shared_range(physical, end))
         {
             return false;
         }
@@ -652,10 +804,9 @@ fn checked_copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
         };
         let count = (input.len() - done).min((PAGE_SIZE - (current & (PAGE_SIZE - 1))) as usize);
         if flags & WRITABLE == 0
-            || physical < LINUX_IMAGE_START
-            || physical
+            || !physical
                 .checked_add(count as u64)
-                .is_none_or(|end| end > POOL_END.load(Ordering::Acquire))
+                .is_some_and(|end| physical_shared_range(physical, end))
         {
             return false;
         }

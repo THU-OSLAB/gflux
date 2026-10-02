@@ -51,7 +51,17 @@ if [[ -n ${GFLUX_R3_ELF:-} ]]; then
 fi
 mkdir -p "$iso_root/boot/grub"
 install -m 0644 "$kernel" "$iso_root/boot/gflux-r0"
-install -m 0644 "$grub_config" "$iso_root/boot/grub/grub.cfg"
+if [[ -n ${GFLUX_R3_MEMORY:-} ]]; then
+    if [[ ! "$GFLUX_R3_MEMORY" =~ ^[1-9][0-9]*[GM]$ ]]; then
+        echo 'GFLUX_R3_MEMORY must be a positive integer with G or M suffix' >&2
+        exit 2
+    fi
+    [[ -n ${GFLUX_R3_ELF:-} ]] || { echo 'GFLUX_R3_MEMORY requires a Linux image' >&2; exit 2; }
+    sed "s|multiboot /boot/gflux-r0|multiboot /boot/gflux-r0 gflux.r3_mem=$GFLUX_R3_MEMORY|" \
+        "$grub_config" > "$iso_root/boot/grub/grub.cfg"
+else
+    install -m 0644 "$grub_config" "$iso_root/boot/grub/grub.cfg"
+fi
 if [[ -n ${GFLUX_R3_ELF:-} ]]; then
     install -m 0644 "$GFLUX_R3_ELF" "$iso_root/boot/gflux.elf"
 fi
