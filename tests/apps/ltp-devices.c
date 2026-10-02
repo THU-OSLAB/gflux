@@ -93,6 +93,10 @@ int main(int argc, char **argv)
 	node(directory, "fuse", S_IFCHR, makedev(MISC_MAJOR, FUSE_DEVICE_MINOR));
 	node(directory, "btrfs-control", S_IFCHR, makedev(MISC_MAJOR, BTRFS_CONTROL_MINOR));
 	node(directory, "loop-control", S_IFCHR, makedev(MISC_MAJOR, LOOP_CONTROL_MINOR));
+	/* The OCI /dev tmpfs hides initramfs nodes. LTP's soft-offline cleanup
+	 * reads the guest kernel log through the standard char-device ABI.
+	 */
+	node(directory, "kmsg", S_IFCHR, makedev(MEM_MAJOR, 11));
 	if (!access("/sys/block/ram0", F_OK)) {
 		node(directory, "ram0", S_IFBLK, makedev(RAMDISK_MAJOR, 0));
 		ramdisk = 1;
