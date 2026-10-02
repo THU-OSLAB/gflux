@@ -103,10 +103,6 @@ int main(int argc, char **argv)
 	CHECK(stats >= 0 && !ioctl(stats, GFLUX_PATH_STATS_SNAPSHOT, &snapshot));
 	CHECK(snapshot.version == GFLUX_PATH_STATS_VERSION && snapshot.tsc_hz);
 	CHECK(!close(stats));
-	/* The guest /run is a fresh tmpfs. util-linux uses /run/mount/utab.lock
-	 * for move-mount bookkeeping and expects its parent to exist.
-	 */
-	CHECK(!mkdir("/run/mount", 0755) || errno == EEXIST);
 	directory = open("/dev", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	CHECK(directory >= 0 && !fstatfs(directory, &filesystem));
 	CHECK(filesystem.f_type == TMPFS_MAGIC && geteuid() == 0);
