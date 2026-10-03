@@ -526,6 +526,12 @@ pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
     unsafe {
         let root = physical_pointer::<u64>(info.pt_start);
         let first = (gflux_r0::mm::USER_END >> PGD_SHIFT) as usize;
+        /* The kernel root keeps a supervisor-only low MMIO alias for boot
+         * and devices. Linux's private root must not inherit any low slot.
+         */
+        for index in 0..first {
+            assert_eq!(read_volatile(root.add(index)), 0);
+        }
         copy_nonoverlapping(
             physical_pointer::<u64>(kernel_root()).add(first),
             root.add(first),

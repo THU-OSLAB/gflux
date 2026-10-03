@@ -47,6 +47,9 @@ mod tests {
         assert!(user_range_valid(4 * 1024 * 1024, PAGE_SIZE));
         assert!(user_range_valid(PROBE_END, PAGE_SIZE));
         assert!(user_range_valid(IDENTITY_END, PAGE_SIZE));
+        assert!(user_range_valid(MMIO_START - PAGE_SIZE, 2 * PAGE_SIZE));
+        assert!(user_range_valid(MMIO_END - PMD_SIZE, PMD_SIZE));
+        assert!(user_range_valid(MMIO_END, PAGE_SIZE));
         assert!(user_range_valid(USER_END - PAGE_SIZE, PAGE_SIZE));
         for (address, length) in [
             (LINUX_SHARED_START, PAGE_SIZE),
@@ -55,7 +58,6 @@ mod tests {
             (PROBE_START, PAGE_SIZE),
             (PROBE_START - PAGE_SIZE, 2 * PAGE_SIZE),
             (PROBE_END - PAGE_SIZE, 2 * PAGE_SIZE),
-            (MMIO_START - PAGE_SIZE, 2 * PAGE_SIZE),
             (VMALLOC_START - PAGE_SIZE, 2 * PAGE_SIZE),
             (USER_END, PAGE_SIZE),
             (u64::MAX - PAGE_SIZE + 1, PAGE_SIZE),

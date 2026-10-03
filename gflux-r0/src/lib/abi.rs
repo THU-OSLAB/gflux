@@ -3,6 +3,7 @@
 pub const GFLUX_ABI_MAGIC: u32 = 0x584c_4647; // "GFLX" in little endian.
 pub const GFLUX_ABI_VERSION: u16 = 1;
 pub const GFLUX_BOOT_VERSION: u16 = 5;
+pub const GFLUX_BOOT_RESERVED_CAPACITY: usize = 2;
 pub const GFLUX_MAX_VCPUS: usize = 16;
 
 pub const NOTIFY_ENABLED: u64 = 1 << 0;
@@ -40,7 +41,7 @@ pub struct LinuxBootInfo {
     pub memory_size: u64,
     pub tsc_hz: u64,
     pub reserved_count: u64,
-    pub reserved: [crate::layout::ReservedRange; crate::layout::USER_RESERVED.len()],
+    pub reserved: [crate::layout::ReservedRange; GFLUX_BOOT_RESERVED_CAPACITY],
     pub pt_start: u64,
     pub pt_size: u64,
     pub pt_bootstrap_pages: u64,
@@ -50,10 +51,22 @@ pub struct LinuxBootInfo {
 }
 
 const _: () = assert!(size_of::<LinuxBootInfo>() == 120);
+const _: () = assert!(crate::layout::USER_RESERVED.len() <= GFLUX_BOOT_RESERVED_CAPACITY);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, rtc_seconds) == 104);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, reserved) == 48);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, memory_start) == 16);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, tsc_hz) == 32);
+
+const fn boot_reserved_ranges() -> [crate::layout::ReservedRange; GFLUX_BOOT_RESERVED_CAPACITY] {
+    let mut ranges =
+        [crate::layout::ReservedRange { start: 0, end: 0 }; GFLUX_BOOT_RESERVED_CAPACITY];
+    let mut index = 0;
+    while index < crate::layout::USER_RESERVED.len() {
+        ranges[index] = crate::layout::USER_RESERVED[index];
+        index += 1;
+    }
+    ranges
+}
 
 impl LinuxBootInfo {
     pub const fn new() -> Self {
@@ -68,7 +81,7 @@ impl LinuxBootInfo {
             memory_size: 0,
             tsc_hz: 0,
             reserved_count: crate::layout::USER_RESERVED.len() as u64,
-            reserved: crate::layout::USER_RESERVED,
+            reserved: boot_reserved_ranges(),
             pt_start: 0,
             pt_size: 0,
             pt_bootstrap_pages: 0,

@@ -50,17 +50,12 @@ pub struct ReservedRange {
     pub end: u64,
 }
 
-// Export exactly the hardware-root exclusions to Linux's VMA allocator.
-pub const USER_RESERVED: [ReservedRange; 2] = [
-    ReservedRange {
-        start: PROBE_START,
-        end: PROBE_END,
-    },
-    ReservedRange {
-        start: crate::mm::MMIO_START,
-        end: crate::mm::MMIO_END,
-    },
-];
+// The application roots do not inherit the kernel-only low MMIO alias.
+// Only the actual shared probe mapping excludes application VMAs.
+pub const USER_RESERVED: [ReservedRange; 1] = [ReservedRange {
+    start: PROBE_START,
+    end: PROBE_END,
+}];
 const _: () = assert!(crate::mm::USER_END <= crate::mm::VMALLOC_START);
 const _: () = assert!(crate::mm::VMALLOC_END <= R3_DIRECT_BASE);
 const _: () = assert!(LINUX_SHARED_END < 1 << 47);
@@ -123,7 +118,10 @@ mod tests {
         assert_eq!(boot.rtc_seconds, u64::MAX);
         assert_eq!(boot.reserved_count as usize, USER_RESERVED.len());
         let mut previous = 0;
-        for range in boot.reserved {
+        for range in boot.reserved[..boot.reserved_count as usize]
+            .iter()
+            .copied()
+        {
             assert!(range.start >= previous && range.end > range.start);
             assert!(range.end <= crate::mm::USER_END);
             assert!(range.start.is_multiple_of(crate::mm::PAGE_SIZE));
@@ -137,6 +135,9 @@ mod tests {
                 crate::mm::PAGE_SIZE
             ));
             previous = range.end;
+        }
+        for range in &boot.reserved[boot.reserved_count as usize..] {
+            assert_eq!((range.start, range.end), (0, 0));
         }
     }
 

@@ -32,6 +32,11 @@ void gflux_layout_selftest(struct mm_struct *mm)
 		info.high_limit = range->end;
 		BUG_ON(layout_unmapped_area(&info) != range->start - PAGE_SIZE);
 	}
+	/* The kernel-only low MMIO alias is absent from application roots. */
+	addr = (1UL << 32) - PMD_SIZE;
+	BUG_ON(get_unmapped_area(NULL, addr, PMD_SIZE, 0, MAP_FIXED) != addr);
+	addr = 1UL << 32;
+	BUG_ON(get_unmapped_area(NULL, addr, PAGE_SIZE, 0, MAP_FIXED) != addr);
 	mm->brk = SZ_4M;
 	for (i = 0; i < 256; i++) {
 		addr = arch_randomize_brk(mm);
