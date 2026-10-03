@@ -93,7 +93,8 @@ int main(int argc, char **argv)
 	struct loop_info64 info;
 	struct statfs filesystem;
 	char name[32];
-    int stats, directory, control, number, loop, ramdisk = 0, userfaultfd;
+	int stats, directory, net_directory, control, number, loop;
+	int ramdisk = 0, userfaultfd, tun;
 
 	CHECK(argc >= 2 && argv[1][0] == '/');
 	/* Fail before mknod if accidentally invoked outside our native test VM.
@@ -118,6 +119,14 @@ int main(int argc, char **argv)
 	node(directory, "kmsg", S_IFCHR, makedev(MEM_MAJOR, 11));
 	userfaultfd = optional_sysfs_node(directory,
 					 "/sys/class/misc/userfaultfd/dev", "userfaultfd");
+	/* OCI's /dev tmpfs also masks the TUN device. Read the guest kernel's
+	 * registered misc-device number before creating the netns test node.
+	 */
+	CHECK(!mkdirat(directory, "net", 0755) || errno == EEXIST);
+	net_directory = openat(directory, "net", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	CHECK(net_directory >= 0);
+	tun = optional_sysfs_node(net_directory, "/sys/class/misc/tun/dev", "tun");
+	CHECK(!close(net_directory));
 	if (!access("/sys/block/ram0", F_OK)) {
 		node(directory, "ram0", S_IFBLK, makedev(RAMDISK_MAJOR, 0));
 		ramdisk = 1;
@@ -149,8 +158,8 @@ int main(int argc, char **argv)
 			watch_loop_partitions(number, !strcmp(argv[3], "ioctl09") ? 2 : 1);
 		}
 	}
-	printf("[ltp-devices] guest_loop=%d unused=1 guest_fuse=1 btrfs_control=1 guest_ram0=%d guest_userfaultfd=%d original_argv_preserved=1\n",
-	       number, ramdisk, userfaultfd);
+	printf("[ltp-devices] guest_loop=%d unused=1 guest_fuse=1 btrfs_control=1 guest_ram0=%d guest_userfaultfd=%d guest_tun=%d original_argv_preserved=1\n",
+	       number, ramdisk, userfaultfd, tun);
 	fflush(stdout);
 	execv(argv[1], argv + 1);
 	CHECK(0);
