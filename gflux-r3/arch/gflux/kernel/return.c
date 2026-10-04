@@ -11,6 +11,7 @@
 #include <asm/irq.h>
 #include <asm/current.h>
 #include <asm/mm_probe.h>
+#include <asm/xol.h>
 
 #include <uapi/gflux/mpk.h>
 #include <uapi/gflux/context.h>
@@ -21,9 +22,11 @@
  * never upgrades an App-domain interruption to a kernel-domain continuation.
  */
 DEFINE_PER_CPU_ALIGNED(struct gflux_return_context, gflux_return_record);
+static DEFINE_PER_CPU(bool, gflux_return_rf_safe);
 
 void gflux_register_return(void)
 {
+	long policy;
 	struct gflux_return_registration config = {
 		.record = (unsigned long)this_cpu_ptr(&gflux_return_record),
 		.current_task = (unsigned long)&this_cpu_ptr(&tls_pcpu)->current_task,
@@ -32,6 +35,12 @@ void gflux_register_return(void)
 	};
 
 	BUG_ON(gflux_r0_syscall1(GFLUX_R0_SYSCALL_RETURN_REGISTER, (unsigned long)&config));
+	/* R0 owns DR7 and has no runtime hardware-breakpoint writer. Query its
+	 * per-CPU boot policy once; an older R0's unknown operation remains slow.
+	 */
+	policy = gflux_r0_syscall1(GFLUX_R0_SYSCALL_RETURN_POLICY, 0);
+	this_cpu_write(gflux_return_rf_safe,
+		       policy >= 0 && (policy & GFLUX_RETURN_POLICY_RF_SAFE));
 }
 
 void gflux_return_invalidate(void)
@@ -56,6 +65,10 @@ void __noreturn gflux_return_regs(const struct pt_regs *regs,
 #undef COPY_GPR
 	record->ip = regs->ip;
 	record->flags = (regs->flags & GFLUX_RETURN_RFLAGS_MASK) | 0x202;
+	if (unlikely(record->flags & X86_EFLAGS_RF))
+		record->flags = gflux_return_rf_flags(record->flags, user_mode(regs),
+			this_cpu_read(gflux_return_rf_safe), current->ptrace,
+			current->thread.xol && gflux_xol_pending());
 	record->sp = regs->sp;
 	record->fsbase = fsbase;
 	record->pkru = pkru;

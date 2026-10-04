@@ -76,9 +76,17 @@ retained. The R0 supervisor alias covers addresses through 64 GiB, using
 The address range is a mapping ceiling, not an automatic 64-GiB allocation.
 Record the actual `Linux RAM lease` line and R3 `MemTotal` for every run.
 
+SMP kernels default to `CONFIG_GFLUX_COMPACT_CODE=y`: small PIC uses GOT
+references for zero-based per-CPU symbols, with a linker-enforced image size
+below 2 GiB. Modules retain their large non-PIC model. Disable this option for
+comparisons against the previous large PIC kernel. Performance images should
+disable `CONFIG_GFLUX_SELFTEST` and the MM probe options.
+
 `make check` and the R3 build script verify `patches/linux/restored.sha256`:
-23 named generic files have been restored byte-for-byte to Linux v6.6,
-including upstream whitespace. They cover procfs, standard init console setup,
+23 named generic bases have been restored byte-for-byte to Linux v6.6,
+including upstream whitespace. The checksum checker verifies the virtual base
+for a file covered by a maintained patch, preserving its pin while the build
+transaction is applied. They cover procfs, standard init console setup,
 the page allocator/GFP flags, task stacks, per-CPU setup, filesystem I/O,
 retired runtime fields and IRQ-yield hooks, and eventpoll; provenance
 and limits are listed in `gflux-r3/GFLUX_BASELINE.md`. These checks do not cover

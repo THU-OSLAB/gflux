@@ -10,6 +10,8 @@
 #ifndef __ASSEMBLY__
 #include <linux/types.h>
 
+#include <asm/return_flags.h>
+
 #include <uapi/gflux/return.h>
 
 struct mm_struct;

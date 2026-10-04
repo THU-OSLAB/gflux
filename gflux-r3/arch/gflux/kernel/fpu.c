@@ -33,7 +33,7 @@ int copy_fpstate(struct task_struct *p)
 	struct xregs_state *child_xstate = task_xstate(p);
 	struct xregs_state *current_xstate = task_xstate(current);
 
-	/* Eager entry saves must survive fork's kernel work and scheduling. */
+	/* Materialize live user state before copying it into the child. */
 	if (!test_thread_flag(TIF_NEED_FPU_LOAD)) {
 		save_xstate_full(current_xstate);
 		set_thread_flag(TIF_NEED_FPU_LOAD);

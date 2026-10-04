@@ -299,6 +299,15 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 						  struct task_struct *next_p)
 {
 	WARN_ON(current != prev_p);
+	/* A synchronous user data fault can retain live SIMD through integer-only
+	 * MM work. Materialize that task's state before another task resumes. A
+	 * signal, fork or kernel FPU user may already have saved it on demand.
+	 */
+	if (test_tsk_thread_flag(prev_p, TIF_USER) &&
+	    !test_tsk_thread_flag(prev_p, TIF_NEED_FPU_LOAD)) {
+		save_xstate_full(task_xstate(prev_p));
+		set_tsk_thread_flag(prev_p, TIF_NEED_FPU_LOAD);
+	}
 	gflux_return_invalidate();
 
 	raw_cpu_write(tls_pcpu.current_task, next_p);

@@ -21,7 +21,7 @@ fi
 # compiling, even when the caller did not run the separate test target.
 (
     cd "$repo_root"
-    sha256sum --check patches/linux/restored.sha256
+    python3 scripts/check-linux-restorations.py
 )
 mkdir -p "$output_dir"
 output_dir=$(cd "$output_dir" && pwd)
@@ -72,6 +72,11 @@ if grep -E '[[:space:]](testui|stui|clui)([[:space:]]|$)' <<<"$irq_instructions"
     exit 1
 fi
 gflux_symbols=$(nm --defined-only "$output_dir/gflux.elf")
+if ! grep -q '^CONFIG_GFLUX_SELFTEST=y$' "$output_dir/.config" &&
+    grep -E '[[:space:]](fault_sync_count|gflux_fault_count)$' <<<"$gflux_symbols" >/dev/null; then
+    echo "selftest fault accounting must not be linked into a timing image" >&2
+    exit 1
+fi
 if grep -E '[[:space:]](gflux_ops|platform_ops|gflux_host_fsbases|gflux_host_dev_fd|gflux_hostfs_type|cpu_yield_to_irqs)$' \
     <<<"$gflux_symbols" >/dev/null; then
     echo "gflux-r3 still links a removed host backend or IRQ-yield hook" >&2

@@ -27,9 +27,11 @@ crate::percpu::def_percpu! { static LOCAL_PF_RF_SAFE: bool = false; }
 
 /// Current R0 has no runtime DR-register writer or hardware-breakpoint API.
 /// Capture that invariant once, not with a potentially intercepted MOV DR
-/// on every PF. A future debug-register owner must revoke this permission
-/// before enabling a breakpoint. External changes to guest debug registers
-/// after initialization are not supported. TF/XOL/ptrace remain slow cases.
+/// on every PF. R3 can also query it once for subsequent signal returns.
+/// A future debug-register owner must revoke both this permission and R3's
+/// cached return permission before enabling a breakpoint. External changes to
+/// guest debug registers after initialization are not supported. TF/XOL/ptrace
+/// remain slow cases.
 pub fn local_pf_rf_safe() -> bool {
     LOCAL_PF_RF_SAFE.access().with(|safe| *safe)
 }

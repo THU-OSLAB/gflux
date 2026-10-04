@@ -114,6 +114,13 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> bool {
     match operation {
         Syscall::ReturnPoll => frame.rax = GATE_PERMISSION_DENIED as u64,
         Syscall::ReturnRegister => frame.rax = crate::return_path::register(frame.rdi) as u64,
+        Syscall::ReturnPolicy => {
+            frame.rax = if frame.rdi == 0 {
+                u64::from(crate::cpu::local_pf_rf_safe()) * gflux_r0::return_path::POLICY_RF_SAFE
+            } else {
+                GATE_INVALID_ARGUMENT as u64
+            };
+        }
         Syscall::ContextResume => match crate::return_path::resume(frame) {
             Ok(()) => {
                 local.count(gflux_r0::abi::PathCounter::ContextResume);

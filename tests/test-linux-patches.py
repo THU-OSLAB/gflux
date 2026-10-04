@@ -89,6 +89,25 @@ class PatchTests(unittest.TestCase):
         self.call("reverse")
         self.assertEqual(self.file.read_text(), BASE)
 
+    def test_pinned_restoration_checks_virtual_base_without_reversing_source(self):
+        pin = self.root / 'restored.sha256'
+        pin.write_text(hashlib.sha256(BASE.encode()).hexdigest() + '  source/file.c\n')
+        check = [sys.executable, str(ROOT / 'scripts/check-linux-restorations.py'),
+                 '--source', str(self.source), '--patch-dir', str(self.patches),
+                 '--hashes', str(pin)]
+        for applied in (False, True):
+            if applied:
+                self.call('apply')
+            before = self.file.read_bytes()
+            result = subprocess.run(check, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.file.read_bytes(), before)
+        self.file.write_text(APPLIED + 'unrelated drift\n')
+        before = self.file.read_bytes()
+        result = subprocess.run(check, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.file.read_bytes(), before)
+
     def test_inconsistent_file_headers_are_rejected(self):
         patch = self.patches / "z-first.patch"
         original = patch.read_text()

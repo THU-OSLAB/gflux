@@ -142,14 +142,26 @@ static void gflux_page_fault(struct pt_regs *regs,
 	if (error & GFLUX_PF_INSTRUCTION)
 		flags |= FAULT_FLAG_INSTRUCTION;
 
-	/* Same per-VMA fast path as Linux x86: only RETRY falls back to mmap_lock.
-	 * Error decisions are rechecked under mmap_lock before signaling.
+	/* Follow x86's per-VMA fast path. Resolver retries and gFlux admission
+	 * decisions still fall back to mmap_lock before retrying or signaling.
 	 */
 	if (flags & FAULT_FLAG_USER) {
 		vma = lock_vma_under_rcu(mm, address);
 		if (vma) {
 			if (gflux_vma_access_error(error, vma)) {
+				/* Linux 6.12 can finish a stable permission rejection
+				 * under the VMA read lock. Keep gFlux quarantine, PKU
+				 * and executable-admission cases on the mmap-lock path.
+				 */
+				bool direct = !(error & (GFLUX_PF_PKEY | GFLUX_PF_INSTRUCTION)) &&
+					!gflux_rewrite_conflicts(mm, vma->vm_start, vma->vm_end);
+
 				vma_end_read(vma);
+				if (direct) {
+					gflux_fault_note(GFLUX_FAULT_VMA_DENIED);
+					gflux_fault_signal(regs, exception, SIGSEGV, SEGV_ACCERR);
+					return;
+				}
 			} else {
 				fault = resolve_fault(vma, address, flags | FAULT_FLAG_VMA_LOCK, regs, error);
 				if (!(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED)))
@@ -252,7 +264,16 @@ done:
 	}
 }
 
-void gflux_handle_exception(struct pt_regs *regs,
+static __always_inline void gflux_dispatch_page_fault(struct pt_regs *regs,
+					const struct gflux_exception *exception)
+{
+	u64 stamp = gflux_mm_probe_begin();
+
+	gflux_page_fault(regs, exception);
+	gflux_mm_probe_fault_end(stamp, user_mode(regs), exception->error);
+}
+
+static void gflux_handle_exception_slow(struct pt_regs *regs,
 			    const struct gflux_exception *input)
 {
 	struct gflux_exception exception = *input;
@@ -309,27 +330,45 @@ void gflux_handle_exception(struct pt_regs *regs,
 		if (exception.vector == GFLUX_TRAP_PF &&
 		    (exception.error & GFLUX_PF_INSTRUCTION))
 			gflux_xol_finish_fault(regs, exception.error, exception.address);
-		if (gflux_xol_exception(&signal, &info, regs, &exception))
+		if (current->thread.xol && gflux_xol_exception(&signal, &info, regs, &exception))
 			return;
 	}
 #endif
 	if (exception.vector == GFLUX_TRAP_PF) {
-		u64 stamp = gflux_mm_probe_begin();
-
-		gflux_page_fault(regs, &exception);
-		gflux_mm_probe_fault_end(stamp, user_mode(regs), exception.error);
+		gflux_dispatch_page_fault(regs, &exception);
 		return;
 	}
 	exception.address = (unsigned long)info.si_addr;
 	gflux_fault_signal(regs, &exception, signal, info.si_code);
 }
 
+void gflux_handle_exception(struct pt_regs *regs,
+			    const struct gflux_exception *input)
+{
+	/* A data fault cannot start XOL. Pending slot execution still needs the
+	 * full decoder to translate the interrupted context back to App state.
+	 * Ordinary user faults need neither siginfo storage nor the vector switch.
+	 */
+	if (likely(input->vector == GFLUX_TRAP_PF) && user_mode(regs) &&
+	    !(input->error & (GFLUX_PF_INSTRUCTION | GFLUX_PF_RESERVED)) &&
+	    (!current->thread.xol || !gflux_xol_pending())) {
+		if (!faulthandler_disabled())
+			local_irq_enable();
+		gflux_dispatch_page_fault(regs, input);
+		return;
+	}
+	gflux_handle_exception_slow(regs, input);
+}
+
+#ifdef CONFIG_GFLUX_SELFTEST
+/* Production path observations already live in R0's per-CPU counters. */
 static atomic64_t fault_sync_count = ATOMIC64_INIT(0);
 
 u64 gflux_fault_count(void)
 {
 	return atomic64_read(&fault_sync_count);
 }
+#endif
 
 void gflux_register_exceptions(void)
 {
@@ -352,7 +391,11 @@ void gflux_register_exceptions(void)
 static void context_to_regs(const struct gflux_context *context,
 			    struct pt_regs *regs)
 {
-	memset(regs, 0, sizeof(*regs));
+	/* Every word is assigned below; only UINTR metadata has no input word.
+	 * Keep this assertion so adding a register cannot expose stale stack data.
+	 */
+	BUILD_BUG_ON(sizeof(*regs) != 20 * sizeof(u64));
+	regs->uirrv = 0;
 #define COPY_GPR(name, field) regs->field = context->gprs[GFLUX_GPR_##name]
 	COPY_GPR(R15, r15); COPY_GPR(R14, r14); COPY_GPR(R13, r13); COPY_GPR(R12, r12);
 	COPY_GPR(R11, r11); COPY_GPR(R10, r10); COPY_GPR(R9, r9); COPY_GPR(R8, r8);
@@ -389,7 +432,7 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	irqentry_state_t irq_state;
 	unsigned long sequence;
 	unsigned long voluntary = current->nvcsw, involuntary = current->nivcsw;
-	bool fast_candidate;
+	bool fast_candidate, lazy_user_xstate;
 	struct xregs_state *saved_xstate;
 
 	this_cpu_inc(gflux_async_sequence);
@@ -398,8 +441,10 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	/* Classify with integer state while software IRQs remain disabled, just
 	 * like IRQ entry. No SIMD instructions are emitted by the C compiler.
 	 */
+#ifdef CONFIG_GFLUX_SELFTEST
 	if (exception.vector == GFLUX_TRAP_PF)
 		atomic64_inc(&fault_sync_count);
+#endif
 	wrfsbase(0);
 	context_to_regs(context, &regs);
 	from_user = gflux_entry_from_user(&regs, pkru,
@@ -426,13 +471,6 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 		pkru = GFLUX_MPK_APP_PKRU;
 	}
 #endif
-	/* Save directly to the state owner. App state must survive scheduling;
-	 * nested kernel state belongs to this entry frame, not task_xstate().
-	 * Do not first XSAVE to the frame and copy the entire image to the task.
-	 */
-	saved_xstate = from_user ? task_xstate(current) : xstate;
-	memset(&saved_xstate->header, 0, sizeof(saved_xstate->header));
-	save_xstate_full(saved_xstate);
 	regs.umode = from_user;
 	if (unlikely(!from_user && exception.vector == GFLUX_TRAP_PF &&
 		     (exception.error & GFLUX_PF_PKEY))) {
@@ -446,12 +484,26 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	fast_candidate = from_user && exception.vector == GFLUX_TRAP_PF &&
 		(context->software_flags & GFLUX_CONTEXT_LOCAL_PF_RF_SAFE) &&
 		!(exception.error & (GFLUX_PF_INSTRUCTION | GFLUX_PF_PKEY | GFLUX_PF_RESERVED)) &&
-		!(regs.flags & X86_EFLAGS_TF) && !current->ptrace && !gflux_xol_pending();
+		!(regs.flags & X86_EFLAGS_TF) && !current->ptrace &&
+		(!current->thread.xol || !gflux_xol_pending()) &&
+		!test_thread_flag(TIF_NEED_FPU_LOAD);
+	lazy_user_xstate = fast_candidate && !(exception.error & GFLUX_PF_PRESENT);
+	/* Ordinary MM work is compiled without FP instructions. Keep the live
+	 * user registers for a non-present data fault; switch_to, kernel_fpu_begin,
+	 * signal delivery and fork materialize them before another owner can use
+	 * the hardware. Other entries retain the eager task/frame snapshot.
+	 */
+	if (!lazy_user_xstate) {
+		saved_xstate = from_user ? task_xstate(current) : xstate;
+		memset(&saved_xstate->header, 0, sizeof(saved_xstate->header));
+		save_xstate_full(saved_xstate);
+	}
 	restore_in_kernel = !from_user && !(context->software_flags & GFLUX_CONTEXT_IN_KERNEL);
 	if (restore_in_kernel)
 		this_cpu_write(tls_pcpu.in_kernel, true);
 	if (from_user) {
-		set_thread_flag(TIF_NEED_FPU_LOAD);
+		if (!lazy_user_xstate)
+			set_thread_flag(TIF_NEED_FPU_LOAD);
 		current->thread.fsbase = fsbase;
 	}
 	current->thread.regs = &regs;

@@ -6,6 +6,7 @@ R3_EXCEPTION_TEST := target/gflux-r3-exception-test
 R3_UAPI_TEST := target/gflux-r3-uapi-test
 R3_TIMER_TEST := target/gflux-r3-timer-test
 R3_TOPOLOGY_TEST := target/gflux-r3-topology-test
+R3_RETURN_FLAGS_TEST := target/gflux-r3-return-flags-test
 
 all: build
 
@@ -41,7 +42,7 @@ check-patched:
 	python3 tests/test-r3-compdb.py
 	python3 tests/test-linux-patches.py
 	while read -r patch; do git apply --reverse --check --directory=gflux-r3 "patches/linux/$$patch" || exit; done < patches/linux/series
-	sha256sum --check patches/linux/restored.sha256
+	python3 scripts/check-linux-restorations.py
 	cargo fmt --all -- --check
 	cargo clippy -p gflux-env --all-targets -- -D warnings
 	cargo test -p gflux-env
@@ -53,12 +54,13 @@ check-patched:
 check-r3-abi:
 	python3 scripts/linux-patches.py run -- $(MAKE) check-r3-abi-patched
 
-check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3_UAPI_TEST) $(R3_TIMER_TEST) $(R3_TOPOLOGY_TEST)
+check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3_UAPI_TEST) $(R3_TIMER_TEST) $(R3_TOPOLOGY_TEST) $(R3_RETURN_FLAGS_TEST)
 	./$(R3_ABI_TEST)
 	./$(R3_EXCEPTION_TEST)
 	./$(R3_UAPI_TEST)
 	./$(R3_TIMER_TEST)
 	./$(R3_TOPOLOGY_TEST)
+	./$(R3_RETURN_FLAGS_TEST)
 	python3 tests/test-r3-elf.py $(R3_UAPI_TEST) $(R3_EXCEPTION_TEST)
 	python3 tests/test-wake-hook.py --cc $(CC)
 	python3 tests/test-pte-publication.py --cc $(CC)
@@ -70,10 +72,14 @@ check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TE
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -fsyntax-only \
 		tests/apps/native-path-bench.c tests/apps/native-fork-path-bench.c \
 		tests/apps/native-smp-bench.c tests/apps/native-mm-lock-bench.c tests/apps/exec-image.c \
-		tests/apps/syscall-dispatch.c
+		tests/apps/syscall-dispatch.c tests/apps/native-fault-state.c
 	test -s $(R0_NOTIFY_PROBE_OBJECT)
 
 $(R3_TOPOLOGY_TEST): tests/abi/cache-topology.c gflux-r3/arch/gflux/include/asm/cache_topology.h
+	mkdir -p target
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Igflux-r3/arch/gflux/include $< -o $@
+
+$(R3_RETURN_FLAGS_TEST): tests/abi/return_flags.c gflux-r3/arch/gflux/include/asm/return_flags.h
 	mkdir -p target
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Igflux-r3/arch/gflux/include $< -o $@
 

@@ -2,6 +2,8 @@
 use crate::context::{GENERAL_REGISTERS, USER_RFLAGS_MASK, canonical};
 use crate::mpk::{GFLUX_KERNEL_PKRU, valid_gflux_pkru};
 
+pub const POLICY_RF_SAFE: u64 = 1 << 0;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Registration {
