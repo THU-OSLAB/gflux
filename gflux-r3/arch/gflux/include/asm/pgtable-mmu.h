@@ -34,6 +34,7 @@
 #define _PAGE_PROTNONE	0x100
 #define _PAGE_SWP_UFFD_WP 0x040
 #define _PAGE_SWP_EXCLUSIVE	0x080
+#define _PAGE_SWP_EXEC_ADMITTED 0x200 /* only a nonpresent migration entry */
 #define _PAGE_PSE	0x080
 
 /* PFN shift within a pte value (gflux stores phys addr in the high bits). */
@@ -556,6 +557,10 @@ pte_t gflux_filter_exec_pte(struct mm_struct *mm, unsigned long addr,
 			   pte_t old, pte_t pte);
 pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr,
 			pte_t old, pte_t pte);
+pte_t gflux_migration_entry(struct vm_area_struct *vma, struct folio *folio,
+			    pte_t old, pte_t entry);
+void gflux_restore_migration_pte(struct vm_area_struct *vma, unsigned long addr,
+		pte_t *ptep, pte_t old, pte_t pte, struct folio *src, struct folio *dst);
 
 static inline void __set_ptes(struct mm_struct *mm, unsigned long addr,
 		pte_t *ptep, pte_t pte, unsigned int nr)

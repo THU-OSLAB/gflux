@@ -3,6 +3,8 @@
 #include <linux/mm.h>
 #include <linux/mman.h>
 #include <linux/pgtable.h>
+#include <linux/swap.h>
+#include <linux/swapops.h>
 
 #include <asm/fault_stats.h>
 #include <asm/mmu.h>
@@ -196,14 +198,16 @@ bool gflux_user_alias_addr_valid(unsigned long addr)
 }
 
 static pte_t prepare_pte(struct mm_struct *mm, unsigned long addr,
-			pte_t old, pte_t pte)
+			pte_t old, pte_t pte, bool migration_admitted)
 {
 	unsigned long value = pte_val(pte), physical = value & GFLUX_PFN_MASK;
 	bool app = mm != &init_mm && addr < TASK_SIZE;
 	bool shared;
 
 	if (!pte_present(pte)) {
-		BUG_ON(value & (_PAGE_XOL | _PAGE_UFFD_WP | _PAGE_EXEC));
+		BUG_ON(value & (_PAGE_UFFD_WP | _PAGE_EXEC));
+		BUG_ON((value & _PAGE_SWP_EXEC_ADMITTED) &&
+		       !is_migration_entry(pte_to_swp_entry(pte)));
 		return pte;
 	}
 	if (physical < memory_start || physical >= memory_end) {
@@ -232,7 +236,8 @@ static pte_t prepare_pte(struct mm_struct *mm, unsigned long addr,
 	BUG_ON(app && (gflux_pt_frame(physical) ||
 		       (!gflux_range_valid(addr, PAGE_SIZE) &&
 			!gflux_runtime_mapping_allowed(mm, pte_page(pte), addr))));
-	if (IS_ENABLED(CONFIG_GFLUX_MPK) && app && pte_exec(pte))
+	if (IS_ENABLED(CONFIG_GFLUX_MPK) && app && pte_exec(pte) &&
+	    !migration_admitted)
 		pte = gflux_filter_exec_pte(mm, addr, old, pte);
 	value = pte_val(pte);
 	shared = app && (gflux_runtime_shared_page(mm, pte_page(pte)) ||
@@ -265,9 +270,87 @@ pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr,
 		stamp = gflux_mm_probe_begin();
 #endif
 	if (!fork_pte_admitted(mm, addr, old, pte))
-		pte = prepare_pte(mm, addr, old, pte);
+		pte = prepare_pte(mm, addr, old, pte, false);
 	gflux_mm_probe_end(GFLUX_MM_FORK_PTE, stamp);
 	return pte;
+}
+
+/* A migration token belongs to this individual PTE, not the VMA or PFN.
+ * Bit 9 is outside both swap type and offset; it must never certify swap-in,
+ * a writable mapping, a huge page, or a later replacement at the same VA.
+ */
+static bool migration_exec_pte(pte_t pte)
+{
+	const unsigned long required = _PAGE_PRESENT | _PAGE_USER | _PAGE_APP_KEY |
+		_PAGE_EXEC;
+	const unsigned long allowed = required | GFLUX_PFN_MASK |
+		_PAGE_ACCESSED | _PAGE_DIRTY;
+
+	return (pte_val(pte) & required) == required &&
+		!(pte_val(pte) & ~allowed);
+}
+
+static bool migration_exec_vma(struct vm_area_struct *vma)
+{
+	return vma->vm_mm != &init_mm &&
+		(vma->vm_flags & (VM_EXEC | VM_WRITE | VM_SHARED)) == VM_EXEC &&
+		!READ_ONCE(vma->vm_mm->context.rewrite_quarantined);
+}
+
+pte_t gflux_migration_entry(struct vm_area_struct *vma, struct folio *folio,
+			    pte_t old, pte_t entry)
+{
+	swp_entry_t swp;
+
+	if (!IS_ENABLED(CONFIG_GFLUX_MPK) || !migration_exec_vma(vma) ||
+	    !migration_exec_pte(old) || !folio_test_locked(folio) ||
+	    !folio_test_anon(folio) || folio_test_large(folio) ||
+	    folio_is_zone_device(folio) || pte_pfn(old) != folio_pfn(folio) ||
+	    pte_present(entry) || pte_swp_uffd_wp(entry))
+		return entry;
+	swp = pte_to_swp_entry(entry);
+	if (!is_migration_entry(swp) || is_writable_migration_entry(swp) ||
+	    swp_offset_pfn(swp) != folio_pfn(folio))
+		return entry;
+	return __pte(pte_val(entry) | _PAGE_SWP_EXEC_ADMITTED);
+}
+
+static bool migration_exec_admitted(struct vm_area_struct *vma, pte_t old,
+				   pte_t pte, struct folio *src, struct folio *dst)
+{
+	swp_entry_t swp;
+
+	if (!IS_ENABLED(CONFIG_GFLUX_MPK) || !migration_exec_vma(vma) ||
+	    pte_present(old) || !(pte_val(old) & _PAGE_SWP_EXEC_ADMITTED) ||
+	    pte_swp_uffd_wp(old) || !migration_exec_pte(pte) ||
+	    !folio_test_locked(src) || !folio_test_locked(dst) ||
+	    !folio_test_anon(src) || !folio_test_anon(dst) ||
+	    folio_test_large(src) || folio_test_large(dst) ||
+	    folio_is_zone_device(src) || folio_is_zone_device(dst) ||
+	    pte_pfn(pte) != folio_pfn(dst))
+		return false;
+	swp = pte_to_swp_entry(old);
+	if (!is_migration_entry(swp) || is_writable_migration_entry(swp) ||
+	    swp_offset_pfn(swp) != folio_pfn(src))
+		return false;
+	/* Linux holds both folios and the leaf PTL until publication. The
+	 * source is still alive, all its mappings have migration entries, and
+	 * migration's pin/refcount checks exclude outstanding writable pins.
+	 * Failed migration may restore src itself. Never trust VMA_EXEC alone.
+	 */
+	return !memcmp(folio_address(src), folio_address(dst), PAGE_SIZE);
+}
+
+void gflux_restore_migration_pte(struct vm_area_struct *vma, unsigned long addr,
+		pte_t *ptep, pte_t old, pte_t pte, struct folio *src, struct folio *dst)
+{
+	struct mm_struct *mm = vma->vm_mm;
+
+	gflux_pt_check_mapping(mm, addr, ptep, 1);
+	BUG_ON(!pte_same(READ_ONCE(*ptep), old));
+	pte = prepare_pte(mm, addr, old, pte,
+			  migration_exec_admitted(vma, old, pte, src, dst));
+	__set_pte(ptep, pte);
 }
 
 static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr)

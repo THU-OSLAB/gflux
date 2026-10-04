@@ -98,6 +98,22 @@ as provenance files but are excluded from the default series; they must not be
 applied solely to turn those LTP results green. Patch `0011` stays in the
 series for the configuration with transparent huge pages disabled and does not
 change the default THP-enabled runtime path.
+Patch `0014` connects ordinary Linux page migration to gFlux's execution-page
+admission. Compaction otherwise turns a previously admitted anonymous code
+page into XOL execution after its PFN changes, causing severe overhead in
+`hugefork02`. The architecture preserves a per-PTE token only for ordinary
+private read-only executable anonymous pages. Restoration requires the original
+migration PFN, both locked base folios, matching destination PFN and identical
+page bytes; every mapping still passes the normal page-table and physical-range
+checks. Failed migration can restore the original folio. Unsupported mappings
+retain normal admission. This hook preserves Linux compaction rather than
+disabling it or changing LTP's timeout.
+On ar200ca, the MPK-enabled repair passed all 10 smoke commands, eight original
+`hugefork02` repeats (3.797–5.356 seconds including VM startup), and five related
+memory regressions. An isolated logging image confirmed an actual code-page
+migration retaining direct execution. `make check` and MPK-off/on R3 builds
+passed. These targeted checks do not replace the prior full-run results or
+constitute an independent stock Linux 6.6 performance measurement.
 The native `arch/gflux/configs/defconfig` expands to the supported features
 enabled by the Flux AE LTP config at commit `4d7a5a7e`, plus gFlux-specific
 options. It keeps `CONFIG_GFLUX_MPK=y` and Flux's four 1 GiB RAM disks.
