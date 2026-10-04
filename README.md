@@ -92,6 +92,12 @@ The committed Linux tree contains the unpatched source for these files. `make
 check`, `make check-r3-abi`, and the R3 build script apply the ordered series
 for their work and restore the source afterward. Keep generic Linux changes in
 the patch files so a clean checkout starts from one consistent base state.
+The Linux 6.6 compatibility target accepts failures that the unmodified 6.6
+kernel also has. The later generic backports `0005`–`0010` and `0012` remain
+as provenance files but are excluded from the default series; they must not be
+applied solely to turn those LTP results green. Patch `0011` stays in the
+series for the configuration with transparent huge pages disabled and does not
+change the default THP-enabled runtime path.
 The native `arch/gflux/configs/defconfig` expands to the supported features
 enabled by the Flux AE LTP config at commit `4d7a5a7e`, plus gFlux-specific
 options. It keeps `CONFIG_GFLUX_MPK=y` and Flux's four 1 GiB RAM disks.

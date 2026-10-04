@@ -2,12 +2,5 @@
 0002-sched-cache-local-wake-policy.patch
 0003-mm-fork-snapshot-hooks.patch
 0004-mm-copy-pte-source-hook.patch
-0005-overlayfs-real-inode-handle.patch
-0006-overlayfs-aliasless-fid.patch
-0007-landlock-cred-transfer.patch
-0008-proc-ephemeral-fd-mounts.patch
-0009-mm-vma-merge-close.patch
-0010-sched-rt-sysctl-bounds.patch
 0011-shmem-thp-disabled-stub.patch
-0012-vsock-binding-lifetime.patch
 0013-proc-maps-query-hook.patch
