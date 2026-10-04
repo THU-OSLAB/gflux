@@ -30,13 +30,30 @@ if [[ ! -f "$output_dir/.config" ]]; then
     "${kernel_make[@]}" "$config"
 fi
 "${kernel_make[@]}" olddefconfig
-config_hash=$(sha256sum "$output_dir/.config" | cut -d' ' -f1)
-stamp="$output_dir/.gflux-built-config.sha256"
-# Out-of-tree Kbuild has retained stale objects after an incremental Kconfig
-# expansion: the saved config said 1 GiB RAM disks while brd.o still encoded
-# the old 4 MiB default. Rebuild all objects when the effective config changes,
-# including the first use of this stamp with an existing output directory.
-if [[ ! -f $stamp || $(cat "$stamp") != "$config_hash" ]]; then
+build_inputs_hash=$(python3 - "$output_dir/.config" "$repo_root/patches/linux" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+
+config, directory = Path(sys.argv[1]), Path(sys.argv[2])
+series = (directory / "series").read_bytes()
+digest = hashlib.sha256()
+digest.update(config.read_bytes())
+digest.update(b"\0series\0" + series)
+for line in series.decode().splitlines():
+    name = line.strip()
+    if name and not name.startswith("#"):
+        digest.update(b"\0patch\0" + name.encode() + b"\0")
+        digest.update((directory / name).read_bytes())
+print(digest.hexdigest())
+PY
+)
+stamp="$output_dir/.gflux-built-inputs.sha256"
+# Kbuild has retained stale objects after Kconfig expansion. Removing a patch
+# from the series also leaves its formerly patched source older than the old
+# object. Rebuild every object when either the effective config or patch series
+# changes, including the first use of this stamp in an existing output tree.
+if [[ ! -f $stamp || $(cat "$stamp") != "$build_inputs_hash" ]]; then
     "${kernel_make[@]}" clean
     "${kernel_make[@]}" olddefconfig
 fi
@@ -87,6 +104,6 @@ for function in gflux_clock_next_event gflux_clock_shutdown gflux_timer_interrup
         exit 1
     fi
 done
-printf '%s\n' "$config_hash" > "$stamp.tmp"
+printf '%s\n' "$build_inputs_hash" > "$stamp.tmp"
 mv "$stamp.tmp" "$stamp"
 echo "Built gflux-r3 native ELF: $output_dir/gflux.elf"
