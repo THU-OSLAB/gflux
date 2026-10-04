@@ -4,6 +4,7 @@
  * Records are owned by Linux mm_context, never an implicit host address space.
  */
 #include <linux/init.h>
+#include <linux/list.h>
 #include <linux/bitmap.h>
 #include <linux/refcount.h>
 #include <linux/mm.h>
@@ -40,6 +41,121 @@ struct rewrite_plan {
 	struct rewrite_patch *patches;
 	size_t count, capacity;
 };
+
+/* Cache only local instruction decoding, never a mapping admission or its
+ * neighbor decisions. Image builders have private, page-aligned byte copies.
+ * The exact original bytes are compared on every hit; no inode, path, hash,
+ * or caller immutability promise substitutes for that comparison. Patches
+ * contain offsets and fixed gate bytes, so page-aligned ASLR does not change
+ * this local result. Each caller receives its own mutable plan.
+ */
+#define ANALYSIS_CACHE_BYTES (32UL * 1024 * 1024)
+#define ANALYSIS_CACHE_ENTRIES 64
+struct analysis_cache_entry {
+	struct list_head link;
+	u8 *code;
+	struct rewrite_patch *patches;
+	size_t length, count, bytes;
+	int error;
+};
+static LIST_HEAD(analysis_cache);
+static DEFINE_MUTEX(analysis_cache_lock);
+static size_t analysis_cache_bytes, analysis_cache_entries;
+
+static void free_analysis_entry(struct analysis_cache_entry *entry)
+{
+	kvfree(entry->patches);
+	kvfree(entry->code);
+	kfree(entry);
+}
+
+static bool copy_cached_analysis(const u8 *code, size_t length,
+				 struct rewrite_plan *plan, int *error)
+{
+	struct analysis_cache_entry *entry;
+	bool found = false;
+
+	mutex_lock(&analysis_cache_lock);
+	list_for_each_entry(entry, &analysis_cache, link) {
+		if (entry->length != length || memcmp(entry->code, code, length))
+			continue;
+		if (entry->count) {
+			struct rewrite_patch *patches = kvmalloc_array(entry->count,
+						       sizeof(*patches), GFP_KERNEL);
+
+			/* Cache allocation failure retains the normal decoder path. */
+			if (!patches)
+				break;
+			memcpy(patches, entry->patches, entry->count * sizeof(*patches));
+			plan->patches = patches;
+			plan->count = plan->capacity = entry->count;
+		}
+		*error = entry->error;
+		list_move(&entry->link, &analysis_cache);
+		found = true;
+		break;
+	}
+	mutex_unlock(&analysis_cache_lock);
+	return found;
+}
+
+static void cache_analysis(const u8 *code, size_t length,
+			   const struct rewrite_plan *plan, int error)
+{
+	struct analysis_cache_entry *entry, *other;
+	size_t count = error ? 0 : plan->count, patch_bytes, bytes;
+
+	/* Only a decoded plan or the deterministic native-fallback decision is
+	 * reusable. Transient allocation errors must not become persistent.
+	 */
+	if ((error && error != -ENOEXEC) ||
+	    check_mul_overflow(count, sizeof(*plan->patches), &patch_bytes) ||
+	    check_add_overflow(length, patch_bytes, &bytes) ||
+	    check_add_overflow(bytes, sizeof(*entry), &bytes) ||
+	    bytes > ANALYSIS_CACHE_BYTES)
+		return;
+	entry = kzalloc(sizeof(*entry), GFP_KERNEL);
+	if (!entry)
+		return;
+	entry->code = kvmalloc(length, GFP_KERNEL);
+	if (!entry->code)
+		goto fail;
+	memcpy(entry->code, code, length);
+	if (count) {
+		entry->patches = kvmalloc(patch_bytes, GFP_KERNEL);
+		if (!entry->patches)
+			goto fail;
+		memcpy(entry->patches, plan->patches, patch_bytes);
+	}
+	entry->length = length;
+	entry->count = count;
+	entry->bytes = bytes;
+	entry->error = error;
+	mutex_lock(&analysis_cache_lock);
+	/* Another builder may have decoded the same bytes while we ran. */
+	list_for_each_entry(other, &analysis_cache, link) {
+		if (other->length == length && !memcmp(other->code, code, length)) {
+			list_move(&other->link, &analysis_cache);
+			mutex_unlock(&analysis_cache_lock);
+			goto fail;
+		}
+	}
+	while (analysis_cache_bytes > ANALYSIS_CACHE_BYTES - bytes ||
+	       analysis_cache_entries >= ANALYSIS_CACHE_ENTRIES) {
+		other = list_last_entry(&analysis_cache, struct analysis_cache_entry, link);
+		list_del(&other->link);
+		analysis_cache_bytes -= other->bytes;
+		analysis_cache_entries--;
+		free_analysis_entry(other);
+	}
+	list_add(&entry->link, &analysis_cache);
+	analysis_cache_bytes += bytes;
+	analysis_cache_entries++;
+	mutex_unlock(&analysis_cache_lock);
+	return;
+fail:
+	free_analysis_entry(entry);
+}
 struct rewrite_site {
 	unsigned long address;
 	u8 length, kind, original[MAX_INSN_SIZE];
@@ -901,20 +1017,36 @@ static int native_exec_policy(const u8 *code, size_t length,
 	return 0;
 }
 
+static int analyze_local_execution(const u8 *code, unsigned long address,
+				   unsigned long length, struct rewrite_plan *plan)
+{
+	int error = IS_ENABLED(CONFIG_GFLUX_NATIVE_SYSCALLS) ? 0 :
+		analyze_syscalls(code, address, length, plan);
+
+	if (!error && IS_ENABLED(CONFIG_GFLUX_MPK))
+		error = analyze_mpk_if_needed(code, address, length, plan);
+	return error;
+}
+
 static int analyze_execution(const u8 *code, unsigned long address,
 			    unsigned long length, struct rewrite_plan *plan,
-			    struct gflux_exec_policy *policy)
+			    struct gflux_exec_policy *policy, bool image_builder)
 {
 	u8 before[EXEC_EDGE_BYTES], after[EXEC_EDGE_BYTES];
 	size_t before_length = 0, after_length = 0;
-	int error = IS_ENABLED(CONFIG_GFLUX_NATIVE_SYSCALLS) ? 0 :
-		analyze_syscalls(code, address, length, plan);
+	bool cacheable = image_builder && PAGE_ALIGNED(address) &&
+		PAGE_ALIGNED(length) && length && length <= ANALYSIS_CACHE_BYTES;
+	int error;
+
+	if (!cacheable || !copy_cached_analysis(code, length, plan, &error)) {
+		error = analyze_local_execution(code, address, length, plan);
+		if (cacheable)
+			cache_analysis(code, length, plan, error);
+	}
 
 	if (IS_ENABLED(CONFIG_GFLUX_MPK)) {
 		int edge_error;
 
-		if (!error)
-			error = analyze_mpk_if_needed(code, address, length, plan);
 		if (error && error != -ENOEXEC)
 			return error;
 		edge_error = address >= EXEC_EDGE_BYTES ?
@@ -977,7 +1109,7 @@ int gflux_rewrite_image_prepare(u8 *code, unsigned long address, unsigned long l
 	lockdep_assert_held(&mm->context.host_rewrite_mutex);
 	policy->start = address;
 	policy->end = end;
-	error = analyze_execution(code, address, length, &plan, policy);
+	error = analyze_execution(code, address, length, &plan, policy, true);
 	if (error || !plan.count)
 		goto out;
 	state = kzalloc(sizeof(*state), GFP_KERNEL);
@@ -1078,7 +1210,7 @@ int gflux_rewrite_exec(void *address, unsigned long length, struct gflux_exec_po
 		error = -EFAULT;
 		goto out;
 	}
-	error = analyze_execution(code, (unsigned long)address, length, &plan, policy);
+	error = analyze_execution(code, (unsigned long)address, length, &plan, policy, false);
 	if (error || !plan.count)
 		goto out;
 	mutex_lock(&current->mm->context.host_rewrite_state_mutex);

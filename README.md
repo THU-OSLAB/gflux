@@ -315,8 +315,26 @@ private kernel storage, then publish frozen file-backed RX pages without first
 creating application anonymous execution pages. Fork inherits the image and
 shared records; it does not repeat byte validation or force PTE copying.
 Mutable files and unregistered ELF mappings retain their existing backing path.
-Rewrite records use shared immutable storage with private discard bitmaps. Build
-`tests/apps/exec-image.c` on the test host and use `tests/test-oci-exec-image.py`
+Rewrite records use shared immutable storage with private discard bitmaps.
+Image builders also reuse local instruction-decoding plans from a bounded
+cache. Each hit compares all original input bytes and copies relative patches
+into private storage. Mapping records, final-byte scans and executable-neighbor
+decisions are generated for each publication. Anonymous rewrite transactions
+use their existing analysis path. The cache holds at most 64 entries with a
+32 MiB content/plan budget; allocation failure uses the normal decoder.
+
+On ar200ca, eight paired `hugefork02` runs with the same ELF, four Linux
+workers, 3 GiB guest RAM and the same QEMU memfd backend measured median guest
+command times of 51.029 ms for gFlux and 44.543 ms for unmodified Linux 6.6
+(14.6% overhead). Before this cache, gFlux measured 134.804 ms against
+43.099 ms in a separate eight-pair cohort. Both measurements include command
+launch and LTP setup and exclude VM startup. The stock guest uses standard
+glibc and an initramfs; gFlux uses its Flux runtime and virtiofs root. This
+single workload does not establish overall benchmark parity. Cache helper
+tests, `make check`, MPK-off/on builds, ten smoke commands, five memory
+regressions and seven execution-image cases passed.
+
+Build `tests/apps/exec-image.c` on the test host and use `tests/test-oci-exec-image.py`
 with the usual env/image/rootfs/virtiofsd arguments; `--expected-image 0` checks
 fallback, and `--case bench --pages 512 --child-pages 1 --cpus 2` reports both
 parent return and child execution/exit/wait costs. `--case fail-nth` requires

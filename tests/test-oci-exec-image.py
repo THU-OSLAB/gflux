@@ -21,6 +21,7 @@ parser.add_argument("--pages", type=int, default=512)
 parser.add_argument("--child-pages", type=int, default=1)
 parser.add_argument("--repetitions", type=int, default=1)
 parser.add_argument("--cpus", type=int, choices=(2, 4), default=4)
+parser.add_argument("--memory", choices=("1G", "6G"), default="1G")
 parser.add_argument("--benchmark-no-aslr", action="store_true", help="Diagnostic-only fixed guest layout for the bench case")
 args = parser.parse_args()
 assert os.geteuid() == 0 and 1 <= args.repetitions <= 10
@@ -45,7 +46,7 @@ metadata.update(fixture_sha256=digest(args.rootfs / "bin/exec-image"),
                 loader_sha256=digest(args.rootfs / args.runtime.lstrip("/") / "ld-linux-x86-64.so.2"),
                 libc_sha256=digest(args.rootfs / args.runtime.lstrip("/") / "libc.so.6"),
                 expected_image=args.expected_image, cases=cases, repetitions=args.repetitions,
-                pages=args.pages, child_pages=args.child_pages, cpus=args.cpus)
+                pages=args.pages, child_pages=args.child_pages, cpus=args.cpus, memory=args.memory)
 if args.benchmark_no_aslr:
     metadata["layout_launcher_sha256"] = digest(args.rootfs / "bin/exec-no-aslr")
 if any(case in ("crypto", "crypto-soft") for case in cases):
@@ -102,7 +103,7 @@ for repetition in range(args.repetitions):
         (directory / "config.json").write_text(json.dumps(config, indent=2) + "\n")
         command = ["timeout", "--foreground", "90s", str(args.env), "run-bundle", "--name", f"exec-image-{os.getpid()}-{case}",
                    "--image", str(args.image), "--bundle", str(directory), "--console-log", str(directory / "boot.log"),
-                   "--backend-cpu", "0", "--cpus", str(args.cpus), "--memory", "1G", "--accel", "kvm",
+                   "--backend-cpu", "0", "--cpus", str(args.cpus), "--memory", args.memory, "--accel", "kvm",
                    "--host-cpus", ",".join(str(cpu) for cpu in range(2, 2 + args.cpus)), "--virtiofsd", str(args.virtiofsd)]
         result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         (directory / "stdout.log").write_bytes(result.stdout)

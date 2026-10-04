@@ -66,6 +66,7 @@ check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TE
 	python3 tests/test-fork-pte.py --cc $(CC)
 	python3 tests/test-migration-pte.py --cc $(CC)
 	python3 tests/test-exec-scan.py --cc $(CC)
+	python3 tests/test-exec-analysis-cache.py --cc $(CC)
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -fsyntax-only \
 		tests/apps/native-path-bench.c tests/apps/native-fork-path-bench.c \
 		tests/apps/native-smp-bench.c tests/apps/native-mm-lock-bench.c tests/apps/exec-image.c \
