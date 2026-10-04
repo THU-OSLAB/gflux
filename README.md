@@ -81,6 +81,8 @@ references for zero-based per-CPU symbols, with a linker-enforced image size
 below 2 GiB. Modules retain their large non-PIC model. Disable this option for
 comparisons against the previous large PIC kernel. Performance images should
 disable `CONFIG_GFLUX_SELFTEST` and the MM probe options.
+See [fault-path performance validation](tests/fault-performance.md) for the
+controlled LMbench comparison, remaining gaps and correctness evidence.
 
 `make check` and the R3 build script verify `patches/linux/restored.sha256`:
 23 named generic bases have been restored byte-for-byte to Linux v6.6,
