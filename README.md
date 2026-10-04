@@ -334,9 +334,12 @@ use their existing analysis path. The cache holds at most 64 entries with a
 32 MiB content/plan budget; allocation failure uses the normal decoder.
 
 On ar200ca, eight paired `hugefork02` runs with the same ELF, four Linux
-workers, 3 GiB guest RAM and the same QEMU memfd backend measured median guest
-command times of 51.029 ms for gFlux and 44.543 ms for unmodified Linux 6.6
-(14.6% overhead). Before this cache, gFlux measured 134.804 ms against
+workers and the same QEMU memfd backend measured median guest command times
+of 51.029 ms for gFlux and 44.543 ms for unmodified Linux 6.6 (ratio 1.146).
+The stock `mem=3G` argument capped physical addresses and produced about
+1.87 GiB MemTotal on Q35; gFlux has a 3 GiB R3 lease. These measurements need
+a corrected usable-RAM control before they establish equal-RAM overhead.
+Before this cache, gFlux measured 134.804 ms against
 43.099 ms in a separate eight-pair cohort. Both measurements include command
 launch and LTP setup and exclude VM startup. The stock guest uses standard
 glibc and an initramfs; gFlux uses its Flux runtime and virtiofs root. This
