@@ -1,7 +1,10 @@
 # Why an SMP kernel slows a single-CPU yield benchmark
 
-2026-10-05. The main difference is present with only one Linux R3 worker
-online. Additional workers have a much smaller effect in this workload.
+2026-10-05. The main difference follows the compiled UP/SMP configuration
+of Linux R3. It is present with only one R3 worker online. A subsequent
+factorial comparison keeps that worker and the R3 ELF fixed while starting
+two or four R0 CPUs; extra R0 CPUs do not reproduce the large thread gap.
+Additional R3 workers have a much smaller effect in this workload.
 The evidence does not support LLC capacity or DRAM competition from extra
 workers as the dominant explanation.
 
@@ -57,6 +60,64 @@ benchmark hashes; `metadata/topology.json` records host topology. The runner,
 Boot logs confirm two/four outer CPUs, one/three Linux workers, the common
 RAM lease, one guest NUMA node, and the requested command line.
 
+## Separating R0 startup from the R3 configuration
+
+Running the same benchmark under the earlier UP/SMP profiles changes both
+the R3 kernel configuration and the number of outer CPUs. The default R0
+startup brings up all APs, leases non-BSP cores, and passes the complete
+worker mask to Linux. `start_linux()` supplies its population count to
+`image::prepare_runtime()`. Thus the outer CPU count normally also changes
+the number of Linux workers; those profiles alone cannot attribute the
+gap specifically to R0 startup.
+
+A temporary R0 diagnostic limits **only the Linux handoff** to the first
+leased worker. AP startup, online masks, core leases, mailbox checks and
+sidecar initialization are retained. Extra APs remain in R0's existing
+wait path rather than becoming Linux workers. The diagnostic does not
+remove runtime authorization, FPU, rseq or TLB synchronization. It was
+built on the target and its source was restored after freezing the images.
+
+Both diagnostic ISOs contain the same R0 ELF, SHA-256
+`3da1975d9d0c7cea21188152a7e4f4b9fdac614b0efee7611c064f6d292cbbed`.
+Their R3 ELFs are extracted unchanged from the production `up-fpu-helpers`
+and `smp-analysis` images. Within each UP or SMP pair, the entire ISO is
+identical; only the requested outer CPU count and host CPU list differ.
+Every benchmark runs on the same physical CPU3, with exactly one Linux
+worker. Other settings and the original AE binaries match the comparison
+above. No perf instrumentation, concurrent build or VM is used.
+
+Five repetitions per cell and case, rotating order and alternating cases,
+give 40 fresh VM runs. All passed; no samples were discarded.
+
+| R3 kernel | R0 CPUs online | R3 workers | Thread median cycles/op | Process median cycles/op |
+| --- | ---: | ---: | ---: | ---: |
+| UP | 2 | 1 | 866.84 | 3833.25 |
+| Same UP image | 4 | 1 | 858.63 | 3821.93 |
+| SMP | 2 | 1 | 1233.31 | 4418.22 |
+| Same SMP image | 4 | 1 | 1229.82 | 4471.45 |
+
+At fixed R0 CPU count, changing the R3 kernel configuration adds 366.47
+or 371.19 thread cycles/op. At fixed R3 ELF, starting two more R0 CPUs
+changes the thread median by -8.21 or -3.49 cycles/op, below 1%, with
+overlapping sample ranges. This reproduces the roughly 800-to-1200
+observation as a R3 configuration effect, without attributing it to the
+mere presence of additional R0 CPUs.
+
+Process medians change by -11.32 or +53.23 cycles/op when adding R0 CPUs;
+the ranges overlap here too. This experiment does not establish that
+extra R0 CPUs have zero cost for every workload, or allocate the compiled
+SMP overhead among individual paths.
+
+Target NFS evidence is under
+`/mnt/u/tiankaifu/flux-gr3-yield-fault-20261005/`:
+`measurements/r0-r3-factorial/` retains the runner, image/config/benchmark
+hashes, commands, all 40 outputs, samples and summaries;
+`diagnostics/r0-r3-factorial/` retains diagnostic source snapshots and
+`audit.json`. The audit checks every boot's R0 online count, single-worker
+handoff, RAM lease, command line and benchmark affinity; it rechecks all
+artifact hashes, identical R0 ELFs, production-identical R3 ELFs and source
+restoration. These are diagnostic images, not replacement production images.
+
 ## What affinity does not remove
 
 Binding a workload to CPU0 prevents its migration. It does not rebuild an
@@ -94,8 +155,8 @@ cache state and package resources.
 However, the large gap remains when those two additional workers do not
 exist. This rules out competition from them as the main cause in this
 experiment. It does not rule out cache or code-layout effects intrinsic to
-the larger SMP kernel, nor does it establish a DRAM-bandwidth or LLC-miss
-breakdown: those counters have not been measured for this comparison.
+the larger SMP kernel. The subsequent hardware-counter experiment below
+measures cache events; it does not establish a DRAM-bandwidth breakdown.
 
 The actionable priority is to profile the SMP synchronization, SRCU and
 MM-cid paths under controlled sampling before pursuing LLC/DRAM contention

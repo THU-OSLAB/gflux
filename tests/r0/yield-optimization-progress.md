@@ -6,6 +6,10 @@ now focuses on explaining the UP/SMP difference. Original SMP measurements remai
 [flux-ae-yield-results.md](flux-ae-yield-results.md).
 The matched current-source worker-count analysis is in
 [up-smp-yield-analysis.md](up-smp-yield-analysis.md).
+Its subsequent 40-run factorial comparison holds the production R3 ELF
+and one Linux worker fixed while starting two or four R0 CPUs. The thread
+gap follows R3's compiled UP/SMP configuration, not extra R0 startup alone:
+UP remains about 859–867 cycles/op and SMP about 1230–1233 cycles/op.
 
 ## Acceptance and measurement
 
