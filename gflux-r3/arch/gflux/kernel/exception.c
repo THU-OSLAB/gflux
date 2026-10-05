@@ -342,6 +342,15 @@ static void gflux_handle_exception_slow(struct pt_regs *regs,
 	gflux_fault_signal(regs, &exception, signal, info.si_code);
 }
 
+static __always_inline bool gflux_xol_idle(void)
+{
+#ifdef CONFIG_GFLUX_MPK
+	return !current->thread.xol || !gflux_xol_pending();
+#else
+	return true;
+#endif
+}
+
 void gflux_handle_exception(struct pt_regs *regs,
 			    const struct gflux_exception *input)
 {
@@ -351,7 +360,7 @@ void gflux_handle_exception(struct pt_regs *regs,
 	 */
 	if (likely(input->vector == GFLUX_TRAP_PF) && user_mode(regs) &&
 	    !(input->error & (GFLUX_PF_INSTRUCTION | GFLUX_PF_RESERVED)) &&
-	    (!current->thread.xol || !gflux_xol_pending())) {
+	    gflux_xol_idle()) {
 		if (!faulthandler_disabled())
 			local_irq_enable();
 		gflux_dispatch_page_fault(regs, input);
@@ -485,7 +494,7 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 		(context->software_flags & GFLUX_CONTEXT_LOCAL_PF_RF_SAFE) &&
 		!(exception.error & (GFLUX_PF_INSTRUCTION | GFLUX_PF_PKEY | GFLUX_PF_RESERVED)) &&
 		!(regs.flags & X86_EFLAGS_TF) && !current->ptrace &&
-		(!current->thread.xol || !gflux_xol_pending()) &&
+		gflux_xol_idle() &&
 		!test_thread_flag(TIF_NEED_FPU_LOAD);
 	lazy_user_xstate = fast_candidate && !(exception.error & GFLUX_PF_PRESENT);
 	/* Ordinary MM work is compiled without FP instructions. Keep the live

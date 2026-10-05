@@ -65,10 +65,16 @@ void __noreturn gflux_return_regs(const struct pt_regs *regs,
 #undef COPY_GPR
 	record->ip = regs->ip;
 	record->flags = (regs->flags & GFLUX_RETURN_RFLAGS_MASK) | 0x202;
-	if (unlikely(record->flags & X86_EFLAGS_RF))
+	if (unlikely(record->flags & X86_EFLAGS_RF)) {
+		bool pending_xol = false;
+
+#ifdef CONFIG_GFLUX_MPK
+		pending_xol = current->thread.xol && gflux_xol_pending();
+#endif
 		record->flags = gflux_return_rf_flags(record->flags, user_mode(regs),
 			this_cpu_read(gflux_return_rf_safe), current->ptrace,
-			current->thread.xol && gflux_xol_pending());
+			pending_xol);
+	}
 	record->sp = regs->sp;
 	record->fsbase = fsbase;
 	record->pkru = pkru;
