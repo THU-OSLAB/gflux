@@ -107,3 +107,8 @@ The general UP/SMP locking distinction is described in the
 [Linux locking guide](https://www.kernel.org/pub/linux/kernel/people/rusty/kernel-locking/x109.html).
 The exact behavior above is established from this repository's Linux v6.6
 sources and measured images, rather than inferred solely from that guide.
+
+The subsequent [FPU/cache measurements](yield-fpu-cache-analysis.md) count
+actual save/restore paths and hardware cache events with controlled,
+non-sampling windows. They do not support frequent full AVX-512 saves or
+a large data-cache eviction cliff as the main explanation for this workload.
