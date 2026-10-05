@@ -4,6 +4,8 @@
 The original Flux performance target is **not yet achieved**. Further work
 now focuses on explaining the UP/SMP difference. Original SMP measurements remain in
 [flux-ae-yield-results.md](flux-ae-yield-results.md).
+The matched current-source worker-count analysis is in
+[up-smp-yield-analysis.md](up-smp-yield-analysis.md).
 
 ## Acceptance and measurement
 

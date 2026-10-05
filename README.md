@@ -88,6 +88,8 @@ See [yield optimization and validation](tests/r0/yield-optimization-progress.md)
 for the integrated FPU/rseq changes, full-feature UP measurements, and the
 separate SMP comparison. MPK and automatic glibc rseq registration remain
 enabled in these measurements.
+The [matched UP/SMP analysis](tests/r0/up-smp-yield-analysis.md) separates
+SMP configuration overhead from the effect of additional idle workers.
 
 `make check` and the R3 build script verify `patches/linux/restored.sha256`:
 23 named generic bases have been restored byte-for-byte to Linux v6.6,
