@@ -39,6 +39,82 @@
 #include <asm/ptrace.h>
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
+#include <asm/ptpool.h>
+#include <asm/sections.h>
+
+#ifdef CONFIG_GFLUX_MPK
+/* Only the permanent, writable, key-zero direct map is eligible. Its shared
+ * tables are immutable while a registered root is live; user leaves and
+ * temporary aliases never qualify. Validate every table before reading it.
+ */
+static bool gflux_kernel_data_accessible(unsigned long root, unsigned long address)
+{
+	unsigned long table = root, physical = __pa(address);
+	unsigned int shift;
+
+	if (address < (unsigned long)__va(memory_start) ||
+	    address >= (unsigned long)__va(memory_end))
+		return false;
+	for (shift = PGDIR_SHIFT; ; shift -= 9) {
+		unsigned long entry, required = _PAGE_PRESENT | _PAGE_RW | _PAGE_USER;
+		unsigned long mask = (1UL << shift) - 1;
+
+		if (!PAGE_ALIGNED(table) || !gflux_pt_frame(table))
+			return false;
+		entry = READ_ONCE(((unsigned long *)__va(table))[(address >> shift) & 511]);
+		if ((entry & required) != required)
+			return false;
+		if (shift == PAGE_SHIFT ||
+		    ((shift == PUD_SHIFT || shift == PMD_SHIFT) && (entry & _PAGE_PSE)))
+			return !(entry & _PAGE_PKEY_MASK) && (entry & _PAGE_NX) &&
+			       ((entry & GFLUX_PFN_MASK & ~mask) | (address & mask)) == physical;
+		table = entry & GFLUX_PFN_MASK;
+	}
+}
+
+static bool gflux_retry_kernel_pkey_fault(const struct pt_regs *regs,
+					 const struct gflux_exception *exception,
+					 unsigned int pkru)
+{
+	unsigned long root, stack = (unsigned long)task_stack_page(current);
+	unsigned long expected = GFLUX_PF_PRESENT | GFLUX_PF_USER | GFLUX_PF_PKEY;
+	long registered;
+
+	if (user_mode(regs) || pkru != GFLUX_MPK_KERNEL_PKRU ||
+	    exception->vector != GFLUX_TRAP_PF ||
+	    (exception->error & ~GFLUX_PF_WRITE) != expected ||
+	    regs->ip < (unsigned long)_stext || regs->ip >= (unsigned long)_etext ||
+	    regs->sp < stack || regs->sp >= task_stack_top(current) ||
+	    current->thread.kernel_pkey_retry || !current->active_mm)
+		return false;
+
+	root = gflux_aspace_root();
+	registered = gflux_r0_syscall1(GFLUX_R0_SYSCALL_MM_ROOT,
+				     current->active_mm->context.aspace_handle);
+	if (registered <= 0 || root != (unsigned long)registered ||
+	    !gflux_kernel_data_accessible(root, exception->address))
+		return false;
+
+	/* R0 captured kernel PKRU zero and reasserted that same value on entry.
+	 * Real hardware faults have been observed despite fully allowed memory;
+	 * reasserting zero alone restored execution in an isolated control. The
+	 * platform cause is unresolved. Preserve the instruction and permissions,
+	 * and bound recovery to one fault in this task's kernel continuation.
+	 * A second fault follows the ordinary fatal path, even after migration.
+	 */
+	current->thread.kernel_pkey_retry = true;
+	pr_warn_ratelimited("gflux recovered inconsistent kernel PKU fault: comm=%s pid=%d\n",
+			    current->comm, task_pid_nr(current));
+	return true;
+}
+#else
+static bool gflux_retry_kernel_pkey_fault(const struct pt_regs *regs,
+					 const struct gflux_exception *exception,
+					 unsigned int pkru)
+{
+	return false;
+}
+#endif
 
 static void gflux_record_exception(const struct gflux_exception *exception)
 {
@@ -434,7 +510,7 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	struct gflux_exception exception = {
 		.vector = context->vector, .address = context->address, .error = context->error,
 	};
-	bool from_user, restore_in_kernel;
+	bool from_user, restore_in_kernel, retry_pkey;
 	bool irq_enabled = context->software_flags & GFLUX_CONTEXT_IRQ_ENABLED;
 	unsigned long fsbase = context->fsbase;
 	unsigned int pkru = context->pkru;
@@ -481,8 +557,9 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	}
 #endif
 	regs.umode = from_user;
+	retry_pkey = gflux_retry_kernel_pkey_fault(&regs, &exception, pkru);
 	if (unlikely(!from_user && exception.vector == GFLUX_TRAP_PF &&
-		     (exception.error & GFLUX_PF_PKEY))) {
+		     (exception.error & GFLUX_PF_PKEY) && !retry_pkey)) {
 		unsigned long delivery_gs;
 
 		asm volatile("rdgsbase %0" : "=r"(delivery_gs));
@@ -522,7 +599,8 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	trace_cow = exception.vector == GFLUX_TRAP_PF &&
 		gflux_mm_probe_cow_selected(from_user, exception.error);
 	gflux_mm_probe_end(GFLUX_MM_PARENT_WP_ENTRY, trace_cow ? stamp : 0);
-	gflux_handle_exception(&regs, &exception);
+	if (!retry_pkey)
+		gflux_handle_exception(&regs, &exception);
 	stamp = trace_cow ? gflux_mm_probe_parent_begin() : 0;
 	local_irq_disable();
 	irqentry_exit(&regs, irq_state);

@@ -76,6 +76,9 @@ static inline void arch_exit_to_user_mode_prepare(struct pt_regs *regs,
 
 static inline void arch_exit_to_user_mode(void)
 {
+#ifdef CONFIG_GFLUX_MPK
+	current->thread.kernel_pkey_retry = false;
+#endif
 	current->thread.call_fpu_discardable = false;
 	this_cpu_write(tls_pcpu.in_kernel, false);
 }

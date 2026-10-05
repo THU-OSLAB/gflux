@@ -84,6 +84,7 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	dst->thread.return_state = NULL;
 #ifdef CONFIG_GFLUX_MPK
 	dst->thread.xol = NULL;
+	dst->thread.kernel_pkey_retry = false;
 #endif
 	return 0;
 }
