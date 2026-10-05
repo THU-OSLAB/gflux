@@ -347,7 +347,10 @@ static int prepare_image(unsigned long start, unsigned long length, bool initial
 	mmap_write_unlock(mm);
 	if (!original)
 		goto fallback;
-	gflux_rewrite_range_publish(start, start + length);
+	if (initial_exec)
+		gflux_exec_rewrite_range_publish(start, start + length);
+	else
+		gflux_rewrite_range_publish(start, start + length);
 	published_range = true;
 	code = kvmalloc(length, GFP_KERNEL);
 	if (!code)

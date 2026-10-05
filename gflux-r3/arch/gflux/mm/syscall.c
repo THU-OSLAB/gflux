@@ -112,7 +112,7 @@ static bool gflux_user_range_has_direct_exec(unsigned long start, unsigned long 
  * are temporarily writable. The owner can still populate, inspect and patch
  * its own interval. Neither this seqlock nor mmap_lock spans faultable copies.
  */
-void gflux_rewrite_range_publish(unsigned long start, unsigned long end)
+static void rewrite_range_publish(unsigned long start, unsigned long end, bool drain)
 {
 	mm_context_t *ctx = &current->mm->context;
 	unsigned long flags;
@@ -129,8 +129,26 @@ void gflux_rewrite_range_publish(unsigned long start, unsigned long end)
 	if (start < end) {
 		mmap_write_unlock(current->mm);
 		/* Existing user copies may fault or sleep; never wait under mmap_lock. */
-		gflux_uaccess_drain(current->mm);
+		if (drain)
+			gflux_uaccess_drain(current->mm);
 	}
+}
+
+void gflux_rewrite_range_publish(unsigned long start, unsigned long end)
+{
+	rewrite_range_publish(start, end, true);
+}
+
+/* Only binfmt's new mm before application execution. Its uaccess SRCU domain
+ * was allocated with this mm, and no other application task can use it yet.
+ * Earlier argv/string copies have finished in this task. Remote GUP walks
+ * still synchronize with mmap_lock above, and the image publisher rechecks
+ * its read-only source VMA before replacement. No user alias is made writable.
+ */
+void gflux_exec_rewrite_range_publish(unsigned long start, unsigned long end)
+{
+	BUG_ON(!current->in_execve || start >= end);
+	rewrite_range_publish(start, end, false);
 }
 
 bool gflux_rewrite_range_busy(struct mm_struct *mm, unsigned long start,

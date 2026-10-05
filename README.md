@@ -950,3 +950,24 @@ successfully resumed child. Both fixtures PASS in fresh ar200ca VMs.
 `make check` and full MPK-off/on R3 builds passed. The fault/return fast paths
 also compile without MPK after guarding their MPK-only XOL state accesses.
 These focused results do not replace the previous full LTP count.
+
+### Initial exec image publication
+
+Binfmt prepares immutable execution images in its newly installed mm before
+application execution. That mm has its own uaccess SRCU domain, and current-task
+argument copies have finished before image construction. Initial image
+publication therefore uses an explicit exec-only entry that omits the empty
+SRCU reader wait. It retains the mmap write-lock barrier for remote GUP,
+transaction exclusion, source-VMA revalidation and sealed RX backing. Runtime
+mmap and in-place rewriting use the ordinary publication entry with its full
+reader wait. The exec-only entry requires `current->in_execve`.
+
+The isolated MPK build and eight existing execution-image regressions PASS
+(basic, fixed, mutable, closed-source, unsafe, UFFD minor, noexec source and
+boundaries), as do the original ptrace01/02/06 commands. A traced CPUhog startup
+control records execve durations of 1.160, 0.858 and 0.782 ms; these are
+instrumented observations, not a general overhead estimate. The unchanged
+controller FJ component completes with 16 TPASS and six TFAIL: five failures
+also occur on stock 6.6, and case11 still terminates on SIGUSR1. Thus the
+controller startup difference remains unresolved. This
+change does not establish a new full LTP result or repair the inotify fault.

@@ -18,6 +18,7 @@ struct mm_struct;
 bool gflux_rewrite_range_busy(struct mm_struct *mm, unsigned long start,
                              unsigned long end);
 void gflux_rewrite_range_publish(unsigned long start, unsigned long end);
+void gflux_exec_rewrite_range_publish(unsigned long start, unsigned long end);
 
 #define _PAGE_GLOBAL 0x100
 
