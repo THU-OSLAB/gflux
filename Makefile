@@ -72,7 +72,8 @@ check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TE
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -fsyntax-only \
 		tests/apps/native-path-bench.c tests/apps/native-fork-path-bench.c \
 		tests/apps/native-smp-bench.c tests/apps/native-mm-lock-bench.c tests/apps/exec-image.c \
-		tests/apps/syscall-dispatch.c tests/apps/native-fault-state.c
+		tests/apps/syscall-dispatch.c tests/apps/native-fault-state.c \
+		tests/apps/mempolicy-query.c tests/apps/ptrace-runtime.c
 	test -s $(R0_NOTIFY_PROBE_OBJECT)
 
 $(R3_TOPOLOGY_TEST): tests/abi/cache-topology.c gflux-r3/arch/gflux/include/asm/cache_topology.h

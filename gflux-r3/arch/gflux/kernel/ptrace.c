@@ -91,6 +91,17 @@ long arch_ptrace(struct task_struct *child, long request,
 		 unsigned long addr, unsigned long data)
 {
 	switch (request) {
+	case PTRACE_PEEKTEXT:
+	case PTRACE_PEEKDATA:
+	case PTRACE_POKETEXT:
+	case PTRACE_POKEDATA:
+		/* Runtime reservations are outside the tracee's application data
+		 * domain, even when Linux carries a special VMA for the CALL ABI.
+		 * Check the entire word, including unaligned cross-boundary reads.
+		 */
+		if (!gflux_data_range_valid(addr, sizeof(unsigned long)))
+			return -EIO;
+		return ptrace_request(child, request, addr, data);
 	case PTRACE_GETREGS:
 		return copy_regset_to_user(child, &native_view, 0, 0,
 					   sizeof(elf_gregset_t), (void __user *)data);

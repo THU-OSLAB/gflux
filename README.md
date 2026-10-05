@@ -930,3 +930,23 @@ reports stay beside the code and tests; raw experiment evidence and recovery
 copies stay in the outer workspace. Guest OCI init lives in `userspace/oci-init/`.
 Do not recreate an in-repository design archive or mistake historical results
 for a current full-system validation.
+
+### Runtime reservations and application queries
+
+`get_mempolicy(MPOL_F_ADDR)` and ptrace word accesses reject runtime-reserved
+addresses, including the syscall trampoline at zero. The policy wrapper keeps
+Linux's earlier nodemask-size and invalid-flag errors, then delegates valid
+application queries to the unchanged generic policy implementation. Ordinary
+application VMAs remain queryable even with PROT_NONE and without populated
+pages. Ptrace GETREGS/SETREGS and ordinary application data access retain their
+existing paths; PEEK/POKE check the complete word against the application range.
+
+The original LTP `get_mempolicy02` and `ptrace06` PASS on the MPK-enabled
+candidate, as do `get_mempolicy01` and `ptrace01/02`. The standalone
+`tests/apps/mempolicy-query.c` fixture verifies error precedence, unchanged
+outputs on rejection and PROT_NONE queries. `tests/apps/ptrace-runtime.c`
+verifies application reads/writes, rejection of runtime reads/writes and a
+successfully resumed child. Both fixtures PASS in fresh ar200ca VMs.
+`make check` and full MPK-off/on R3 builds passed. The fault/return fast paths
+also compile without MPK after guarding their MPK-only XOL state accesses.
+These focused results do not replace the previous full LTP count.

@@ -11,6 +11,9 @@ struct perf_event_attr;
 
 asmlinkage long sys_gflux_mmap(unsigned long addr, unsigned long len,
 		unsigned long prot, unsigned long flags, unsigned long fd, unsigned long off);
+asmlinkage long sys_gflux_get_mempolicy(int __user *policy,
+		unsigned long __user *nmask, unsigned long maxnode,
+		unsigned long addr, unsigned long flags);
 asmlinkage long sys_gflux_mremap(unsigned long addr, unsigned long old_len,
 		unsigned long new_len, unsigned long flags, unsigned long new_addr);
 asmlinkage long sys_gflux_process_mrelease(int pidfd, unsigned int flags);

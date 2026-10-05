@@ -4,6 +4,7 @@
 #include <linux/bitmap.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
+#include <linux/mempolicy.h>
 #include <linux/mutex.h>
 #include <linux/overflow.h>
 #include <linux/personality.h>
@@ -27,6 +28,24 @@
 #include <uapi/gflux/rewrite.h>
 
 #define GFLUX_MAP_FIXED_FLAGS (MAP_FIXED | MAP_FIXED_NOREPLACE)
+
+SYSCALL_DEFINE5(gflux_get_mempolicy, int __user *, policy,
+		unsigned long __user *, nmask, unsigned long, maxnode,
+		unsigned long, addr, unsigned long, flags)
+{
+#ifdef CONFIG_NUMA
+	/* Runtime-owned VMAs, including the syscall trampoline at zero, are
+	 * not application memory-policy targets. Keep Linux's earlier nodemask
+	 * and flag errors authoritative; valid application queries use Linux's
+	 * normal policy lookup and copyout, including for PROT_NONE mappings.
+	 */
+	if ((!nmask || maxnode >= nr_node_ids) && (flags & MPOL_F_ADDR) &&
+	    !(flags & ~(unsigned long)(MPOL_F_NODE | MPOL_F_ADDR)) &&
+	    !gflux_data_range_valid(untagged_addr(addr), 1))
+		return -EFAULT;
+#endif
+	return sys_get_mempolicy(policy, nmask, maxnode, addr, flags);
+}
 
 static __always_inline bool gflux_rewrite_reserved_range(unsigned long start,
 						 unsigned long len)
