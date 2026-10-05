@@ -1,0 +1,85 @@
+Subject: rseq: separate gFlux current-task events from remote resume work
+
+A current-task rseq event uses an architecture-owned byte flag. Remote
+fork/migration events and task-work retain the existing atomic notification.
+The return loop clears the private event before running the complete resume
+body. If a generic flag was observed, its atomic clear and publication
+barrier still run; otherwise it is left set for the next work-loop iteration.
+
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -2338,10 +2338,19 @@
+ 	RSEQ_EVENT_MIGRATE	= (1U << RSEQ_EVENT_MIGRATE_BIT),
+ };
+ 
++#ifdef CONFIG_GFLUX
++#include <asm/rseq.h>
++#endif
++
+ static inline void rseq_set_notify_resume(struct task_struct *t)
+ {
+-	if (t->rseq)
++	if (t->rseq) {
++#ifdef CONFIG_GFLUX
++		gflux_rseq_set_notify(t);
++#else
+ 		set_tsk_thread_flag(t, TIF_NOTIFY_RESUME);
++#endif
++	}
+ }
+ 
+ void __rseq_handle_notify_resume(struct ksignal *sig, struct pt_regs *regs);
+--- a/include/linux/resume_user_mode.h
++++ b/include/linux/resume_user_mode.h
+@@ -37,14 +37,12 @@
+  *
+  * Called without locks.
+  */
+-static inline void resume_user_mode_work(struct pt_regs *regs)
++/* Process all resume callbacks without consuming a generic notification.
++ * Architectures with private work flags may use this only when they leave
++ * TIF_NOTIFY_RESUME set for any concurrent task_work_add() publication.
++ */
++static inline void resume_user_mode_work_body(struct pt_regs *regs)
+ {
+-	clear_thread_flag(TIF_NOTIFY_RESUME);
+-	/*
+-	 * This barrier pairs with task_work_add()->set_notify_resume() after
+-	 * hlist_add_head(task->task_works);
+-	 */
+-	smp_mb__after_atomic();
+ 	if (unlikely(task_work_pending(current)))
+ 		task_work_run();
+ 
+@@ -61,4 +59,15 @@
+ 	rseq_handle_notify_resume(NULL, regs);
+ }
+ 
++static inline void resume_user_mode_work(struct pt_regs *regs)
++{
++	clear_thread_flag(TIF_NOTIFY_RESUME);
++	/*
++	 * This barrier pairs with task_work_add()->set_notify_resume() after
++	 * hlist_add_head(task->task_works);
++	 */
++	smp_mb__after_atomic();
++	resume_user_mode_work_body(regs);
++}
++
+ #endif /* LINUX_RESUME_USER_MODE_H */
+--- a/kernel/entry/common.c
++++ b/kernel/entry/common.c
+@@ -167,8 +167,13 @@
+ 		if (ti_work & (_TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL))
+ 			arch_do_signal_or_restart(regs);
+ 
++#ifdef CONFIG_GFLUX
++		if (ti_work & (_TIF_NOTIFY_RESUME | _TIF_GFLUX_RSEQ))
++			gflux_resume_user_mode_work(regs, ti_work);
++#else
+ 		if (ti_work & _TIF_NOTIFY_RESUME)
+ 			resume_user_mode_work(regs);
++#endif
+ 
+ 		/* Architecture specific TIF work */
+ 		arch_exit_to_user_mode_work(regs, ti_work);

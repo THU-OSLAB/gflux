@@ -9,7 +9,8 @@
 
 static_assert(TIF_USER == 10 && TIF_NEED_FPU_LOAD == 11);
 
-/* Byte 1 is owned by the scheduled task; ptrace FP writers require it stopped.
+/* Byte 1 contains task-owned USER/FPU/rseq bits; ptrace FP writers require
+ * the task stopped. Remote rseq notifications use TIF_NOTIFY_RESUME instead.
  * set_ti_thread_flag() uses a locked operation on SMP. __set_bit() instead
  * performs an unlocked word RMW, which can lose remote updates in other bytes.
  * These byte operations preserve those flags. Keep remote-written TIF bits

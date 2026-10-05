@@ -47,6 +47,7 @@ struct thread_info {
 #define TIF_NEED_RESCHED	3	/* rescheduling necessary */
 #define TIF_USER 			10  /* kthread created by user */
 #define TIF_NEED_FPU_LOAD	11	/* load FPU */
+#define TIF_GFLUX_RSEQ		14	/* task-owned rseq return work */
 #define TIF_POLLING_NRFLAG	16	/* idle polls TIF_NEED_RESCHED */
 #define TIF_NOTIFY_SIGNAL	17	/* signal notifications exist */
 #define TIF_MEMDIE			20	/* is terminating due to OOM killer */
@@ -56,6 +57,7 @@ struct thread_info {
 #define _TIF_NEED_RESCHED	(1 << TIF_NEED_RESCHED)
 #define _TIF_POLLING_NRFLAG	(1 << TIF_POLLING_NRFLAG)
 #define _TIF_NOTIFY_SIGNAL	(1 << TIF_NOTIFY_SIGNAL)
+#define _TIF_GFLUX_RSEQ		(1 << TIF_GFLUX_RSEQ)
 
 #ifndef __ASSEMBLY__
 #endif

@@ -21,3 +21,6 @@ c620e5f79fbc610e2aa38c9db3d28ccff0dd852dbb06f8b1babf33aec563b5cc  gflux-r3/inclu
 f19b0387fd5f3850a593b26446208f39188bfd2aff039a8d02df59ce888d6079  gflux-r3/crypto/xor.c
 9312129972908ce233cf3893fa1132950ea8aa1728483d5f22a4e94a4a7731aa  gflux-r3/kernel/cpu.c
 66eecf117d6b1397bf63e033df21a8d02132e1100fe412510cc13a41ea660052  gflux-r3/include/linux/cpu.h
+7c81ae15e5bbc06ee075fb7502ae237a739bbdfb7c9769455466760cf072d2fd  gflux-r3/include/linux/sched.h
+f28a6634917afaafaf524f3c81828dea1d5da616c08f4557e6e739fa62e47251  gflux-r3/include/linux/resume_user_mode.h
+a7498677f33cd2674e40356891f2d4e094d069cf09e30cdd9a87a31616aa967e  gflux-r3/kernel/entry/common.c

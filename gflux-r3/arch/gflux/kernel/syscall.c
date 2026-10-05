@@ -241,7 +241,7 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 		     (unsigned long)ret + ERESTART_RESTARTBLOCK <=
 		     ERESTART_RESTARTBLOCK - ERESTARTSYS ||
 		     current->self_exec_id != exec_id ||
-		     (ti_work & (_TIF_SIGPENDING | _TIF_NOTIFY_RESUME))))
+		     (ti_work & EXIT_TO_USER_MODE_WORK)))
 		goto slow_exit;
 
 #ifdef CONFIG_GFLUX_MPK

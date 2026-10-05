@@ -7,3 +7,4 @@
 0014-mm-exec-migration-hooks.patch
 0015-mm-filemap-rss-batching.patch
 0017-rseq-inactive-notify-hook.patch
+0018-rseq-task-owned-notify.patch

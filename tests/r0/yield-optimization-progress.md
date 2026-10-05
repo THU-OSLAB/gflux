@@ -16,6 +16,11 @@ ablations explain about 84% of the matched thread gap, with automatic rseq
 enabled. Hardware counters distinguish the PELT instruction work from
 roughly ten retired locked loads per benchmark op. These are diagnostic
 contrasts; production functionality and runtime source are unchanged.
+The subsequent [SMP optimization](smp-yield-optimization.md) separates
+current-task rseq notifications from atomic remote resume work. Full SMP
+three-worker medians improve from 1249.96 to 1191.80 thread cycles/op and
+4511.32 to 4412.81 process cycles/op, with complete work retained. PELT/SRCU
+substitution and an incomplete-notification prototype were withdrawn.
 
 ## Acceptance and measurement
 

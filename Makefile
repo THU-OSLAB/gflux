@@ -72,7 +72,7 @@ check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TE
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -fsyntax-only \
 		tests/apps/native-path-bench.c tests/apps/native-fork-path-bench.c \
 		tests/apps/native-smp-bench.c tests/apps/native-mm-lock-bench.c tests/apps/exec-image.c \
-		tests/apps/syscall-dispatch.c tests/apps/native-fault-state.c \
+		tests/apps/syscall-dispatch.c tests/apps/native-fault-state.c tests/apps/native-rseq-return.c \
 		tests/apps/mempolicy-query.c tests/apps/ptrace-runtime.c
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -mavx512f -mavx512bw -fsyntax-only \
 		tests/apps/native-call-fenv.c tests/apps/native-call-process.c tests/apps/native-avx-switch.c

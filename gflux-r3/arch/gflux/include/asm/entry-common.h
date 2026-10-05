@@ -2,10 +2,31 @@
 #ifndef _ASM_X86_ENTRY_COMMON_H
 #define _ASM_X86_ENTRY_COMMON_H
 
+#include <linux/resume_user_mode.h>
+
 #include <asm/fpu.h>
 #include <asm/fpu/sched.h>
 #include <asm/processor.h>
 #include <asm/ptrace.h>
+#include <asm/rseq.h>
+
+#define ARCH_EXIT_TO_USER_MODE_WORK _TIF_GFLUX_RSEQ
+
+static __always_inline void gflux_resume_user_mode_work(struct pt_regs *regs,
+						      unsigned long ti_work)
+{
+	/* Clear only our task-owned event before processing it. A preemption
+	 * during any callback can then requeue rseq work for the next loop.
+	 * Generic notifications retain their atomic clear and publication
+	 * barrier. With only rseq pending, leave any arriving generic flag set.
+	 * Both routes execute the same complete resume-work body.
+	 */
+	gflux_rseq_clear_notify(current_thread_info());
+	if (ti_work & _TIF_NOTIFY_RESUME)
+		resume_user_mode_work(regs);
+	else
+		resume_user_mode_work_body(regs);
+}
 
 /*
  * The inherited CALL-based syscall fast path preserves IRQ-enable state.
