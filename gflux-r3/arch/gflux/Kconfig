@@ -138,11 +138,11 @@ endchoice
 
 config GFLUX_COMPACT_CODE
 	bool "Compact position-independent kernel code"
-	depends on SMP
 	default y
 	help
-	  Use small PIC for the bounded native ELF image, retaining GOT accesses
-	  to zero-based per-CPU symbols through Linux's weak-percpu definitions.
+	  Use small PIC for the bounded native ELF image. SMP retains GOT accesses
+	  to zero-based per-CPU symbols through Linux's weak-percpu definitions;
+	  UP uses ordinary image-relative data symbols.
 	  Does not move the image or change MPK domains. Modules retain large
 	  non-PIC code. The linker rejects images exceeding 2 GiB of relative
 	  reach. Disable this option to compare the previous large PIC model.

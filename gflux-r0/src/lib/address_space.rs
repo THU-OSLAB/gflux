@@ -67,6 +67,13 @@ impl AuthorizedAddressSpace<'_> {
         self.data.root_frame
     }
 
+    /// Publish residency and snapshot the root/generation under the same
+    /// authorization transaction. The outer lifetime lock spans CR3 use.
+    pub fn activate(&mut self, vcpu: u8) -> Result<(u64, u64), AddressSpaceError> {
+        self.data.active_vcpus |= vcpu_bit(vcpu)?;
+        Ok((self.data.root_frame, self.data.tlb_generation))
+    }
+
     pub fn page_table_changed(
         &mut self,
         origin_vcpu: u8,
@@ -417,6 +424,35 @@ mod tests {
         assert_eq!(table.active_vcpus(handle).unwrap(), (1 << 2) | (1 << 5));
         table.deactivate(handle, 2).unwrap();
         assert_eq!(table.active_vcpus(handle).unwrap(), 1 << 5);
+    }
+
+    #[test]
+    fn authorized_activation_rejects_wrong_owner_and_stale_lifetime() {
+        let table = AddressSpaceTable::<1>::new();
+        let handle = table.create(OWNER, ROOT).unwrap();
+        assert!(matches!(
+            table.authorize(handle, OWNER + 1),
+            Err(AddressSpaceError::PermissionDenied)
+        ));
+        {
+            let mut authority = table.authorize(handle, OWNER).unwrap();
+            assert_eq!(authority.activate(64), Err(AddressSpaceError::InvalidVcpu));
+        }
+        assert_eq!(table.active_vcpus(handle).unwrap(), 0);
+        let generation = table.page_table_changed(handle, 0).unwrap().generation;
+        {
+            let mut authority = table.authorize(handle, OWNER).unwrap();
+            assert_eq!(authority.activate(2), Ok((ROOT, generation)));
+        }
+        assert_eq!(table.active_vcpus(handle).unwrap(), 1 << 2);
+        table.deactivate(handle, 2).unwrap();
+        table.destroy(handle).unwrap();
+        let replacement = table.create(OWNER, ROOT + PAGE_SIZE).unwrap();
+        assert!(matches!(
+            table.authorize(handle, OWNER),
+            Err(AddressSpaceError::StaleHandle)
+        ));
+        assert_eq!(table.active_vcpus(replacement).unwrap(), 0);
     }
 
     #[test]

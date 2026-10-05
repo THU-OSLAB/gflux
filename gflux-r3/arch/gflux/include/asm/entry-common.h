@@ -3,6 +3,7 @@
 #define _ASM_X86_ENTRY_COMMON_H
 
 #include <asm/fpu.h>
+#include <asm/fpu/sched.h>
 #include <asm/processor.h>
 #include <asm/ptrace.h>
 
@@ -34,11 +35,12 @@ static inline void local_irq_disable_exit_to_user(void)
 static __always_inline void gflux_restore_user_fpstate(unsigned long ti_work)
 {
 	if (unlikely(ti_work & (1 << TIF_NEED_FPU_LOAD))) {
+		current->thread.call_fp_control_saved = false;
 		if (unlikely(restore_xstate(task_xstate(current)))) {
 			memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
 			WARN_ON_ONCE(restore_xstate(task_xstate(current)));
 		}
-		clear_thread_flag(TIF_NEED_FPU_LOAD);
+		gflux_clear_need_fpu_load(current_thread_info());
 	}
 }
 
@@ -53,6 +55,7 @@ static inline void arch_exit_to_user_mode_prepare(struct pt_regs *regs,
 
 static inline void arch_exit_to_user_mode(void)
 {
+	current->thread.call_fpu_discardable = false;
 	this_cpu_write(tls_pcpu.in_kernel, false);
 }
 #define arch_exit_to_user_mode arch_exit_to_user_mode

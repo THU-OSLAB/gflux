@@ -177,12 +177,20 @@ pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
         if raw != 0 {
             let handle = decode(raw)?;
             let _guard = locks()[usize::from(handle.slot)].lock_with(crate::smp::poll_tlb_request);
-            authorize(owner, handle)?;
+            if owner == 0 {
+                return Err(EPERM);
+            }
+            let mut authority = spaces()
+                .authorize(handle, owner)
+                .map_err(|error| match error {
+                    AddressSpaceError::PermissionDenied => EPERM,
+                    _ => ESTALE,
+                })?;
             if previous == raw {
                 return Ok(());
             }
-            let root = spaces().activate(handle, vcpu).map_err(|_| ESTALE)?;
-            let generation = spaces().tlb_generation(handle).map_err(|_| ESTALE)?;
+            let (root, generation) = authority.activate(vcpu).map_err(|_| ESTALE)?;
+            drop(authority);
             unsafe { crate::tlb::activate_root(owner, raw, root, generation) };
             assert_eq!(crate::tlb::current_root(), root);
             ACTIVE.access().with_mut(|active| *active = raw);

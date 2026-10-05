@@ -86,8 +86,10 @@ void start_secondary(int cpu)
 
 	complete(per_cpu_ptr(&cpu_running, cpu));
 
-	/* init_idle() installed PREEMPT_DISABLED before publishing the stack. */
-	BUG_ON(!preempt_count());
+	/* init_idle() installs PREEMPT_DISABLED before publishing the stack.
+	 * With PREEMPT_COUNT=n that value and preempt_count() are both zero.
+	 */
+	BUG_ON(IS_ENABLED(CONFIG_PREEMPT_COUNT) && !preempt_count());
 	local_irq_enable();
 
 	cpu_startup_entry(CPUHP_AP_ONLINE_IDLE);

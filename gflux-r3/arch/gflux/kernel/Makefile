@@ -71,3 +71,5 @@ CFLAGS_xol-inat.o += -I$(obj)
 
 # Decode denied application I/O instructions in the MPK fault adapter.
 obj-y += ioport.o
+
+obj-$(CONFIG_RSEQ) += rseq.o

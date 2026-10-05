@@ -76,13 +76,18 @@ retained. The R0 supervisor alias covers addresses through 64 GiB, using
 The address range is a mapping ceiling, not an automatic 64-GiB allocation.
 Record the actual `Linux RAM lease` line and R3 `MemTotal` for every run.
 
-SMP kernels default to `CONFIG_GFLUX_COMPACT_CODE=y`: small PIC uses GOT
-references for zero-based per-CPU symbols, with a linker-enforced image size
-below 2 GiB. Modules retain their large non-PIC model. Disable this option for
+gFlux kernels default to `CONFIG_GFLUX_COMPACT_CODE=y`: SMP small PIC uses GOT
+references for zero-based per-CPU symbols; UP uses image-relative symbols.
+The linker enforces an image size below 2 GiB. Modules retain their large
+non-PIC model. Disable this option for
 comparisons against the previous large PIC kernel. Performance images should
 disable `CONFIG_GFLUX_SELFTEST` and the MM probe options.
 See [fault-path performance validation](tests/fault-performance.md) for the
 controlled LMbench comparison, remaining gaps and correctness evidence.
+See [yield optimization and validation](tests/r0/yield-optimization-progress.md)
+for the integrated FPU/rseq changes, full-feature UP measurements, and the
+separate SMP comparison. MPK and automatic glibc rseq registration remain
+enabled in these measurements.
 
 `make check` and the R3 build script verify `patches/linux/restored.sha256`:
 23 named generic bases have been restored byte-for-byte to Linux v6.6,

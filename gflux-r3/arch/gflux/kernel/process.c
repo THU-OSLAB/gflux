@@ -30,6 +30,7 @@
 #include <asm/ptrace.h>
 #include <asm/switch_to.h>
 #include <asm/fpu.h>
+#include <asm/fpu/sched.h>
 #include <asm/irq.h>
 #include <asm/cpuid.h>
 #include <asm/processor.h>
@@ -270,6 +271,8 @@ void flush_thread(void)
 {
 	gflux_return_release(current);
 	gflux_xol_release(current);
+	current->thread.call_fpu_discardable = false;
+	current->thread.call_fp_control_saved = false;
 	current->thread.fsbase = 0;
 	wrfsbase(0);
 	memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
@@ -298,16 +301,11 @@ void activate_mm(struct mm_struct *prev, struct mm_struct *next)
 __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 						  struct task_struct *next_p)
 {
+	bool shared_call_fp;
+
 	WARN_ON(current != prev_p);
-	/* A synchronous user data fault can retain live SIMD through integer-only
-	 * MM work. Materialize that task's state before another task resumes. A
-	 * signal, fork or kernel FPU user may already have saved it on demand.
-	 */
-	if (test_tsk_thread_flag(prev_p, TIF_USER) &&
-	    !test_tsk_thread_flag(prev_p, TIF_NEED_FPU_LOAD)) {
-		save_xstate_full(task_xstate(prev_p));
-		set_tsk_thread_flag(prev_p, TIF_NEED_FPU_LOAD);
-	}
+	shared_call_fp = switch_fpu_prepare(prev_p, next_p);
+	switch_fpu_finish(prev_p, next_p, shared_call_fp);
 	gflux_return_invalidate();
 
 	raw_cpu_write(tls_pcpu.current_task, next_p);

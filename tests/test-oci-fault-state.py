@@ -12,7 +12,8 @@ for name in ('env', 'image', 'rootfs', 'payload', 'virtiofsd', 'output'):
     parser.add_argument('--' + name, type=Path, required=True)
 parser.add_argument('--rf-compare', action='store_true', help='Also report a custom RF-return diagnostic; not LMbench timing')
 parser.add_argument('--program', default='native-fault-state',
-                    choices=('native-fault-state', 'native-xol-xstate'))
+                    choices=('native-fault-state', 'native-xol-xstate',
+                             'native-call-fenv', 'native-call-process', 'native-avx-switch'))
 args = parser.parse_args()
 if args.rf_compare and args.program != 'native-fault-state':
     parser.error('--rf-compare requires native-fault-state')
@@ -57,6 +58,9 @@ result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, 
 markers = {
     'native-fault-state': (b'[native-fault-state] passed:',),
     'native-xol-xstate': (b'[native-xol-xstate] passed:',),
+    'native-call-fenv': (b'[native-call-fenv] passed:',),
+    'native-call-process': (b'[native-call-process] passed:',),
+    'native-avx-switch': (b'[native-avx-switch] passed:',),
 }[args.program]
 if result.returncode or any(marker not in result.stdout for marker in markers):
     raise SystemExit(f'Guest regression failed: exit={result.returncode}; evidence={args.output}')

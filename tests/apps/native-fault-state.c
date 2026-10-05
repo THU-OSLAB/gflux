@@ -359,8 +359,10 @@ int main(int argc, char **argv)
     int status, iteration, invalid_case;
     long sleeping_switches;
     uint32_t initial_mxcsr;
+    int single_cpu = argc == 2 && !strcmp(argv[1], "single-cpu");
 
-    CHECK(page == 4096 && (argc == 1 || (argc == 2 && !strcmp(argv[1], "rf-compare"))));
+    CHECK(page == 4096 && (argc == 1 || single_cpu ||
+          (argc == 2 && !strcmp(argv[1], "rf-compare"))));
     process_id = getpid(); thread_id = (pid_t)syscall(SYS_gettid); user_id = getuid();
     mapping = mmap(NULL, alternate_bytes + 2*page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(mapping != MAP_FAILED);
@@ -415,12 +417,15 @@ int main(int argc, char **argv)
     }
     cow_state_test(page);
     file_rss_test(page);
-    sleeping_switches = sleeping_fault_state_test(page);
-    if (argc == 2) rf_return_compare();
+    /* The contention proof pins its MM writer to CPU1. Keep the full test
+     * mandatory by default; a declared UP run exercises the other cases.
+     */
+    sleeping_switches = single_cpu ? 0 : sleeping_fault_state_test(page);
+    if (argc == 2 && !single_cpu) rf_return_compare();
     __asm__ volatile("ldmxcsr %0" : : "m"(initial_mxcsr));
     CHECK(!munmap(cold, page));
     stack = (stack_t){ .ss_flags = SS_DISABLE }; CHECK(!sigaltstack(&stack, NULL));
     CHECK(!munmap(mapping, alternate_bytes + 2*page));
-    printf("[native-fault-state] passed: demand_fault=32 protection=1 cow_copy=1 cow_reuse=1 file_rss=1 siginfo=1 altstack=1 nested=1 xstate=1 tf_after_fault=1 rejected_frame=1 rejected_target=1 sleeping_switches=%ld\n", sleeping_switches);
+    printf("[native-fault-state] passed: demand_fault=32 protection=1 cow_copy=1 cow_reuse=1 file_rss=1 siginfo=1 altstack=1 nested=1 xstate=1 tf_after_fault=1 rejected_frame=1 rejected_target=1 sleeping_switches=%ld single_cpu=%d\n", sleeping_switches, single_cpu);
     return 0;
 }

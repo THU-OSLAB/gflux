@@ -20,6 +20,9 @@ static inline void switch_mm(struct mm_struct *prev,
 			     struct mm_struct *next,
 			     struct task_struct *tsk)
 {
+	/* context_switch already owns the active root with IRQs disabled. */
+	if (prev == next)
+		return;
 	BUG_ON(gflux_aspace_switch(next));
 }
 

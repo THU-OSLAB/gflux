@@ -2,6 +2,8 @@
 
 2026-10-05. All ten fresh-VM samples passed on target `100.100.0.47`.
 The original benchmark ELFs were reused without source changes or rebuilding.
+Subsequent optimization work and the user-selected UP acceptance profile are
+tracked in [yield-optimization-progress.md](yield-optimization-progress.md).
 
 ## Results
 

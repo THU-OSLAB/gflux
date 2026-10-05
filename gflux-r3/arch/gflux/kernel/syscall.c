@@ -19,6 +19,7 @@
 #include <asm/return.h>
 #include <asm/syscall.h>
 #include <asm/syscalls.h>
+#include <asm/xol.h>
 
 #include <uapi/gflux/rewrite.h>
 
@@ -73,6 +74,33 @@ static __always_inline bool do_syscall_inst(struct pt_regs *regs, int nr)
 	return false;
 }
 
+static __always_inline bool gflux_call_regs_equal(const struct pt_regs *a,
+						 const struct pt_regs *b)
+{
+	static_assert(offsetof(struct pt_regs, flags) == 18 * sizeof(u64));
+	/* All 18 register words, as in the byte comparison, without the
+	 * generic memcmp byte loop. Flags and SP are checked separately.
+	 */
+	return !((a->r15 ^ b->r15) |
+		 (a->r14 ^ b->r14) |
+		 (a->r13 ^ b->r13) |
+		 (a->r12 ^ b->r12) |
+		 (a->bp ^ b->bp) |
+		 (a->bx ^ b->bx) |
+		 (a->r11 ^ b->r11) |
+		 (a->r10 ^ b->r10) |
+		 (a->r9 ^ b->r9) |
+		 (a->r8 ^ b->r8) |
+		 (a->cx ^ b->cx) |
+		 (a->dx ^ b->dx) |
+		 (a->si ^ b->si) |
+		 (a->di ^ b->di) |
+		 (a->ax ^ b->ax) |
+		 (a->orig_ax ^ b->orig_ax) |
+		 (a->uirrv ^ b->uirrv) |
+		 (a->ip ^ b->ip));
+}
+
 static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
 					bool rewritten)
 {
@@ -92,6 +120,14 @@ static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
 		regs->uirrv = !!(return_ip & GFLUX_REWRITTEN_SYSCALL_TAG);
 	regs->ip = rewritten ? return_ip & ~GFLUX_REWRITTEN_SYSCALL_TAG : return_ip;
 	regs->sp += sizeof(u64);
+
+	current->thread.call_fpu_discardable =
+		(regs->flags & GFLUX_REGS_SYSCALL_C_ABI) && !regs->uirrv &&
+		!current->ptrace && !(regs->flags & X86_EFLAGS_TF);
+#ifdef CONFIG_GFLUX_MPK
+	if (current->thread.xol && gflux_xol_pending())
+		current->thread.call_fpu_discardable = false;
+#endif
 
 	/* Raw Linux syscalls preserve SIMD on both fast and slow entry. */
 	if (rewritten && regs->uirrv) {
@@ -221,9 +257,35 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 	arch_exit_to_user_mode();
 	return ret;
 
-slow_exit:
+slow_exit: {
+	struct pt_regs original;
+	unsigned long fsbase = current->thread.fsbase;
+	bool call_return = (regs->flags & GFLUX_REGS_SYSCALL_C_ABI) &&
+		!regs->uirrv && !(regs->flags & X86_EFLAGS_TF) && !current->ptrace;
+
+#ifdef CONFIG_GFLUX_MPK
+	call_return = call_return && (!current->thread.xol || !gflux_xol_pending());
+#endif
 	regs->ax = ret;
-	syscall_return_work(regs);
+	if (call_return)
+		original = *regs;
+	/* Keep all Linux exit work. rseq and task work often leave the CALL
+	 * continuation unchanged; such calls can use the existing ABI return.
+	 * Signals, restarts and changed register/TLS state retain full restore.
+	 */
+	syscall_exit_to_user_mode(regs);
+#ifdef CONFIG_GFLUX_MPK
+	gflux_mpk_uaccess_exit();
+#endif
+	if (call_return && !current->ptrace && current->self_exec_id == exec_id &&
+	    current->thread.fsbase == fsbase &&
+	    gflux_call_regs_equal(&original, regs) &&
+	    !((original.flags ^ regs->flags) & ~GFLUX_REGS_EXIT_WORK) &&
+	    original.sp == regs->sp)
+		return ret;
+	syscall_ret_to_user(regs);
+	unreachable();
+}
 }
 
 /**

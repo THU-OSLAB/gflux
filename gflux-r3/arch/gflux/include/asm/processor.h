@@ -98,6 +98,9 @@ struct thread_struct {
 	unsigned long trap_nr;
 	unsigned long error_code;
 	unsigned long cr2;
+	/* C ABI SIMD values are caller-clobbered; FP controls stay task-owned. */
+	bool call_fpu_discardable;
+	bool call_fp_control_saved;
 #ifdef CONFIG_GFLUX_MPK
 	unsigned int mpk_uaccess_depth;
 	struct gflux_xol_state *xol;
