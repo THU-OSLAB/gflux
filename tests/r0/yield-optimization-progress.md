@@ -10,6 +10,12 @@ Its subsequent 40-run factorial comparison holds the production R3 ELF
 and one Linux worker fixed while starting two or four R0 CPUs. The thread
 gap follows R3's compiled UP/SMP configuration, not extra R0 startup alone:
 UP remains about 859–867 cycles/op and SMP about 1230–1233 cycles/op.
+The subsequent component study identifies PELT load statistics and
+uncontended SMP synchronization as the dominant root cause. Fixed-image
+ablations explain about 84% of the matched thread gap, with automatic rseq
+enabled. Hardware counters distinguish the PELT instruction work from
+roughly ten retired locked loads per benchmark op. These are diagnostic
+contrasts; production functionality and runtime source are unchanged.
 
 ## Acceptance and measurement
 
