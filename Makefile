@@ -38,9 +38,9 @@ check:
 	python3 scripts/linux-patches.py run -- $(MAKE) check-patched
 
 check-patched:
-	python3 tests/check-r3-layout.py
-	python3 tests/test-r3-compdb.py
-	python3 tests/test-linux-patches.py
+	python3 tests/unit/check-r3-layout.py
+	python3 tests/unit/test-r3-compdb.py
+	python3 tests/unit/test-linux-patches.py
 	while read -r patch; do git apply --reverse --check --directory=gflux-r3 "patches/linux/$$patch" || exit; done < patches/linux/series
 	python3 scripts/check-linux-restorations.py
 	cargo fmt --all -- --check
@@ -48,7 +48,7 @@ check-patched:
 	cargo test -p gflux-env
 	cargo clippy -p gflux-r0 --target x86_64-unknown-none -- -D warnings
 	cargo test -p gflux-r0 --lib --target x86_64-unknown-linux-gnu
-	./tests/check-r0-perf.sh
+	./tests/unit/check-r0-perf.sh
 	$(MAKE) check-r3-abi-patched
 
 check-r3-abi:
@@ -61,14 +61,15 @@ check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TE
 	./$(R3_TIMER_TEST)
 	./$(R3_TOPOLOGY_TEST)
 	./$(R3_RETURN_FLAGS_TEST)
-	python3 tests/test-r3-elf.py $(R3_UAPI_TEST) $(R3_EXCEPTION_TEST)
-	python3 tests/test-wake-hook.py --cc $(CC)
-	python3 tests/test-pte-publication.py --cc $(CC)
-	python3 tests/test-pte-protection.py --cc $(CC)
-	python3 tests/test-fork-pte.py --cc $(CC)
-	python3 tests/test-migration-pte.py --cc $(CC)
-	python3 tests/test-exec-scan.py --cc $(CC)
-	python3 tests/test-exec-analysis-cache.py --cc $(CC)
+	python3 tests/unit/test-r3-elf.py $(R3_UAPI_TEST) $(R3_EXCEPTION_TEST)
+	python3 tests/unit/test-wake-hook.py --cc $(CC)
+	python3 tests/unit/test-pte-publication.py --cc $(CC)
+	python3 tests/unit/test-pte-protection.py --cc $(CC)
+	python3 tests/unit/test-fork-pte.py --cc $(CC)
+	python3 tests/unit/test-migration-pte.py --cc $(CC)
+	python3 tests/unit/test-exec-scan.py --cc $(CC)
+	python3 tests/unit/test-exec-analysis-cache.py --cc $(CC)
+	python3 tests/unit/test-guest-fault-driver.py
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -fsyntax-only \
 		tests/apps/native-path-bench.c tests/apps/native-fork-path-bench.c \
 		tests/apps/native-smp-bench.c tests/apps/native-mm-lock-bench.c tests/apps/exec-image.c \
@@ -118,7 +119,7 @@ $(R0_NOTIFY_PROBE_OBJECT): gflux-r0/src/selftest/notification.S
 	$(CC) -c $< -o $@
 
 test: build-r0
-	./tests/smoke-r0.sh
+	./tests/integration/smoke-r0.sh
 
 run: build-r0
 	./scripts/run-r0.sh

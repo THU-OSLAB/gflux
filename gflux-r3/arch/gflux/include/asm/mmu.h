@@ -55,7 +55,6 @@ typedef struct {
 bool gflux_user_alias_addr_valid(unsigned long addr);
 bool gflux_user_pte_present(struct mm_struct *mm, unsigned long addr);
 bool gflux_user_pte_xol(struct mm_struct *mm, unsigned long addr);
-bool gflux_user_pte_uffd_wp(struct mm_struct *mm, unsigned long addr);
 
 #endif
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /* Guest-only regression: kernel fault recovery must preserve App denials. */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -48,17 +49,29 @@ static void denied(void *address, int code, int pkey_fault, int write_access)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     struct sigaction action = { .sa_sigaction = fault, .sa_flags = SA_SIGINFO };
     unsigned char *page;
+    char *end;
+    unsigned long long kernel_address;
+
+    if (argc != 2) {
+        fprintf(stderr, "usage: %s writable-kernel-address (from matching ELF, e.g. _sdata)\n", argv[0]);
+        return 2;
+    }
+    errno = 0;
+    kernel_address = strtoull(argv[1], &end, 0);
+    CHECK(!errno && end != argv[1] && !*end &&
+          kernel_address >= 0x700000000000ULL && kernel_address < 0x800000000000ULL);
     CHECK(!sigemptyset(&action.sa_mask) && !sigaction(SIGSEGV, &action, NULL));
-    /* Public gFlux layout: high RAM's permanent key-zero direct mapping.
+    /* Use a writable key-zero mapping present in the actual guest image.
+     * A fixed 4-GiB physical address is absent in the default low-RAM lease.
      * The existing signal ABI reports MAPERR outside the App arena, while
      * retaining the hardware PKU bit in the saved error. Run only in a VM.
      */
-    denied((void *)(uintptr_t)0x700100000000ULL, SEGV_MAPERR, 1, 0);
-    denied((void *)(uintptr_t)0x700100000000ULL, SEGV_MAPERR, 1, 1);
+    denied((void *)(uintptr_t)kernel_address, SEGV_MAPERR, 1, 0);
+    denied((void *)(uintptr_t)kernel_address, SEGV_MAPERR, 1, 1);
     page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(page != MAP_FAILED);
     *page = 0xa5;

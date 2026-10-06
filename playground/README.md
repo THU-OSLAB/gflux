@@ -67,4 +67,4 @@ over the original host files or reference repository.
 
 Verified on 5418: real PTY bash, external tools and a pipeline, exit/reentry
 with `/work` persistence, terminal restoration, and runtime paths under this
-home directory. `tests/test-playground.py` repeats these checks after preparation.
+home directory. `tests/integration/test-playground.py` repeats these checks after preparation.

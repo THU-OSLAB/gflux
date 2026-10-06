@@ -401,25 +401,6 @@ bool gflux_user_pte_xol(struct mm_struct *mm, unsigned long addr)
 	return pte_present(pte) && (pte_val(pte) & _PAGE_XOL);
 }
 
-bool gflux_user_pte_uffd_wp(struct mm_struct *mm, unsigned long addr)
-{
-#ifdef CONFIG_HAVE_ARCH_USERFAULTFD_WP
-	pte_t *ptep;
-	pte_t pte;
-
-	if (!(mm &&
-	      gflux_user_alias_addr_valid(addr)))
-		return false;
-	ptep = gflux_walk_user_pte(mm, addr & PAGE_MASK);
-	if (!ptep)
-		return false;
-	pte = READ_ONCE(*ptep);
-	return pte_present(pte) && pte_uffd_wp(pte);
-#else
-	return false;
-#endif
-}
-
 void flush_tlb_all(void)
 {
 	BUG_ON(gflux_aspace_invalidate(&init_mm, 0, ULONG_MAX & PAGE_MASK));

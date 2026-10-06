@@ -1,2 +1,0 @@
-# Unified patch context prefixes tabs and empty lines with a literal space.
-*.patch -whitespace

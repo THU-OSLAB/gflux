@@ -35,7 +35,7 @@ R3 entry ownership is explicit: `kernel/irq.c` handles notifications,
 lifecycle, and `kernel/return.c` implements the committed return protocol.
 `mm/return.c` owns task/mm restore mappings and deferred reclamation.
 IRQ and exception source classification is shared in `include/asm/entry.h`.
-See [R3 entry and timer protocol](tests/r0/native-entry.md).
+See [R3 entry and timer protocol](../docs/architecture/native-entry.md).
 The [R3 source-layout guide](gflux-r3/arch/gflux/README.md) documents file
 ownership, include groups and remote-generated local `compile_commands.json`.
 
@@ -52,7 +52,7 @@ playground; see [playground instructions](playground/README.md).
 
 R0's compiled bootstrap checks live in `gflux-r0/src/selftest/`; optional
 instrumentation lives in `gflux-r0/src/perf/`. Its sole IPI microbenchmark is
-`ipi-bench`, driven by `tests/bench-ipi.sh`; see [measurement boundaries](tests/r0/ipi.md).
+`ipi-bench`, driven by `tests/bench/bench-ipi.sh`; see [measurement boundaries](../docs/benchmarks/ipi.md).
 The raw and old bootstrap IPI timing loops are retired, not compatibility modes.
 
 ```sh
@@ -82,14 +82,13 @@ The linker enforces an image size below 2 GiB. Modules retain their large
 non-PIC model. Disable this option for
 comparisons against the previous large PIC kernel. Performance images should
 disable `CONFIG_GFLUX_SELFTEST` and the MM probe options.
-See [fault-path performance validation](tests/fault-performance.md) for the
+See [fault-path performance validation](../docs/performance/faults.md) for the
 controlled LMbench comparison, remaining gaps and correctness evidence.
-See [yield optimization and validation](tests/r0/yield-optimization-progress.md)
-for the integrated FPU/rseq changes, full-feature UP measurements, and the
-separate SMP comparison. MPK and automatic glibc rseq registration remain
-enabled in these measurements.
-The [matched UP/SMP analysis](tests/r0/up-smp-yield-analysis.md) separates
-SMP configuration overhead from the effect of additional idle workers.
+See [yield optimization and validation](../docs/performance/yield.md) for FPU/rseq
+changes, UP/SMP attribution and the distinct measurement profiles. MPK and
+automatic glibc rseq registration remain enabled. Test entry points are grouped
+under [tests](tests/README.md); [maintained documentation](../docs/README.md)
+replaces the old experiment journals in the test tree.
 
 `make check` and the R3 build script verify `patches/linux/restored.sha256`:
 23 named generic bases have been restored byte-for-byte to Linux v6.6,
@@ -178,7 +177,7 @@ GFLUX_R3_IMAGE_OUTPUT="$PWD/build/r3-mpk-image" make build-r3-image
 GFLUX_R3_ELF="$PWD/build/r3-mpk-image/gflux.elf" make build-r0
 GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_CPUS=2 \
   GFLUX_ACCEL=kvm GFLUX_HOST_CPUS=2,3 GFLUX_RUN_TIMEOUT=30s \
-  GFLUX_EXPECT_R3_MPK=1 tests/smoke-r0.sh
+  GFLUX_EXPECT_R3_MPK=1 tests/integration/smoke-r0.sh
 ```
 
 For the formal libc run, build with `GFLUX_INITRAMFS_SOURCE="$PWD/build/libc-rootfs"`
@@ -229,7 +228,7 @@ GFLUX_BUNDLE=/path/to/oci-native-bench \
 GFLUX_HOST_BENCH=/path/to/oci-bash-bundle/rootfs/bin/native-path-bench \
 GFLUX_VIRTIOFSD=/path/to/virtiofsd \
 GFLUX_HOST_CPUS=2,3,4,5 GFLUX_BENCH_HOST_CPU=3 GFLUX_BACKEND_CPU=0 \
-  bash tests/bench-native-path.sh
+  bash tests/bench/bench-native-path.sh
 ```
 
 The host binary must use the host toolchain/runtime, never Flux libc on the
@@ -263,7 +262,7 @@ the summaries. Counter windows include syscall tails outside the TSC interval;
 an eventful window does **not** measure isolated notification latency. The
 single-thread MM operations do not establish remote-shootdown performance.
 
-For MM lock scaling use `tests/bench-mm-locks.py` with `--env`, `--image`,
+For MM lock scaling use `tests/bench/bench-mm-locks.py` with `--env`, `--image`,
 `--rootfs`, and `--virtiofsd`, on the experiment host as root. Compile
 `tests/apps/native-mm-lock-bench.c` with `cc -O2 -Wall -Wextra -Werror -pthread`
 into that rootfs. It compares 1/2/3 pinned shared-mm threads and independent-mm
@@ -277,7 +276,7 @@ then disables it after all workers complete, before teardown/reporting.
 Counters are cumulative, with no live reset. R3 body, lock-wait/held and R0
 fence-roundtrip spans overlap and include probe overhead: they are not additive
 exclusive CPU profiles. Normal timing images must leave this option off.
-See [MM results and attribution](tests/r0/mm-compat-results.md).
+See [MM results and attribution](../docs/validation-history.md).
 
 The fork fixture additionally accepts `GFLUX_FORK_MM_PROBE=1` in a separate
 `CONFIG_GFLUX_MM_PROBE=y` image. It reports mm-copy, admission, registration,
@@ -289,10 +288,10 @@ latency comparisons. `GFLUX_FORK_LAYOUT=1` reports smaps
 before timing. `GFLUX_FORK_ANON_PAGES=N` optionally adds up to 4096 populated,
 read-only anonymous base pages before timing to diagnose the page-copy slope;
 it changes the workload and must be reported, not silently added to a baseline.
-See [fork performance and lifetime results](tests/r0/fork-performance-results.md).
+See [fork performance and lifetime results](../docs/validation-history.md).
 The primary fork result now uses the unmodified Flux AE `fork 1 2000` benchmark
-and reports means; see [AE timing contract](tests/r0/flux-ae-fork-results.md).
-[Return-storage results](tests/r0/return-storage-results.md) cover direct header
+and reports means; see [AE timing contract](../docs/validation-history.md).
+[Return-storage results](../docs/validation-history.md) cover direct header
 page insertion, eight private inline operand slots, overflow and safe retirement.
 
 Application syscall dispatch is a Kconfig choice (default **B**, unchanged):
@@ -310,16 +309,16 @@ libraries, not all process memory. Scanning a range does not imply patching
 every instruction. Both modes currently retain private snapshot preparation;
 A alone does **not** make ordinary executable mappings refaultable shared
 backing or eliminate fork PTE copying. Newly generated/modified executable
-code must be admitted again. Use `tests/test-oci-syscall-dispatch.py --mode a`
+code must be admitted again. Use `tests/integration/test-oci-syscall-dispatch.py --mode a`
 or `--mode b` with `--env`, `--image`, `--rootfs`, and `--virtiofsd` to verify
 actual file/JIT instruction bytes, getpid results and MPK write revalidation.
 Build its `tests/apps/syscall-dispatch.c` fixture on the experiment host only.
-See [A/B results and limitations](tests/r0/syscall-dispatch-results.md).
+See [A/B results and limitations](../docs/validation-history.md).
 The B path also skips its separate MPK decoder pass when the original bytes
 contain no sensitive pattern; final patched-byte and executable-edge checks
-remain mandatory. [B rewrite analysis](tests/r0/rewrite-b-results.md) records
+remain mandatory. [B rewrite analysis](../docs/validation-history.md) records
 real-library patch density, anonymous-page amplification and measured limits.
-The [execution-image design](tests/r0/execution-image-design.md) moves immutable backing
+The [execution-image design](../docs/architecture/execution-images.md) moves immutable backing
 construction before rewrite publication. The sealed-only stage is implemented;
 registered immutable-root ELF/DSO loading is also supported experimentally.
 
@@ -354,15 +353,14 @@ single workload does not establish overall benchmark parity. Cache helper
 tests, `make check`, MPK-off/on builds, ten smoke commands, five memory
 regressions and seven execution-image cases passed.
 
-Build `tests/apps/exec-image.c` on the test host and use `tests/test-oci-exec-image.py`
+Build `tests/apps/exec-image.c` on the test host and use `tests/integration/test-oci-exec-image.py`
 with the usual env/image/rootfs/virtiofsd arguments; `--expected-image 0` checks
 fallback, and `--case bench --pages 512 --child-pages 1 --cpus 2` reports both
 parent return and child execution/exit/wait costs. `--case fail-nth` requires
 the explicit guest fault-injection profile. The basic case checks zero anonymous
 image pages and absent child execution PTEs before the first access. See
-[patched glibc results](tests/r0/immutable-glibc-results.md),
-[prepared-image results](tests/r0/prepared-image-results.md) and
-[initial prototype history](tests/r0/exec-image-results.md).
+[execution-image behavior](../docs/architecture/execution-images.md) and
+[historical validation](../docs/validation-history.md).
 
 To opt an OCI bundle into the file-backed path, use `root.readonly: true` and
 `"annotations": {"org.gflux.exec-image": "immutable-root"}`. This is an explicit
@@ -376,9 +374,9 @@ This mode preserves the root's **preinstalled runtime**, instead of overlaying
 the bootstrap runtime. Install the project's patched Flux glibc/loader into
 the experimental root before publication; do not silently substitute host
 glibc. Existing unannotated OCI bundles keep the Flux runtime overlay behavior.
-Use `tests/test-oci-exec-image.py --immutable-root --runtime /gflux-runtime
+Use `tests/integration/test-oci-exec-image.py --immutable-root --runtime /gflux-runtime
 --case libc --case export-policy` with a root containing those exact artifacts.
-`tests/test-oci-immutable-fork.py` compares the original Flux AE fork executable
+`tests/integration/test-oci-immutable-fork.py` compares the original Flux AE fork executable
 under the same patched runtime with registration off/on. Both sides select
 `"org.gflux.hostfs.root-cache": "immutable"` to match host caching; that cache
 annotation alone does not register execution images. Build all artifacts
@@ -463,7 +461,7 @@ call gate and rewritten raw syscall instructions. Compile with
 dedicated rootfs as `/bin/syscall-work`, then run on the test host:
 
 ```sh
-sudo -n python3 tests/test-oci-syscall-work.py --env /path/to/gflux-env \
+sudo -n python3 tests/integration/test-oci-syscall-work.py --env /path/to/gflux-env \
   --image /path/to/gflux-oci.iso --rootfs /path/to/dedicated-rootfs \
   --virtiofsd /path/to/virtiofsd \
   --case seccomp-errno --case seccomp-trap --case seccomp-kill --case seccomp-tsync \
@@ -481,7 +479,7 @@ the general-register view and the previously commented generic SYSEMU work
 logic is restored directly (not maintained as a new Linux patch). The corrected
 implementation passes all 17 guest cases on ne5260m7-5418y, including the four
 previously failing register/SYSEMU probes; see
-[current validation status](tests/r0/mm-compat-results.md).
+[current validation status](../docs/validation-history.md).
 This does not advertise complete x86 ptrace support: debug registers,
 single-step, FP/XSTATE regsets and application GS ownership are not implemented.
 CALL-gate registers retain their C ABI; GET_SYSCALL_INFO separately decodes the
@@ -513,7 +511,7 @@ as `/bin/fork-rewrite` only in the dedicated guest rootfs. For the full suite,
 merge `tests/configs/fork-fail.fragment` into a dedicated native test image:
 
 ```sh
-sudo -n python3 tests/test-oci-fork-rewrite.py --env /path/to/gflux-env \
+sudo -n python3 tests/integration/test-oci-fork-rewrite.py --env /path/to/gflux-env \
   --image /path/to/fault-injection-test.iso --rootfs /path/to/dedicated-rootfs \
   --virtiofsd /path/to/virtiofsd
 ```
@@ -537,12 +535,12 @@ record their SHA256s, and run that OCI bundle with MPK on. This fixture maps,
 withdraws and republishes each executable PT_LOAD segment; it does not execute
 optional ISA or claim library API compatibility. Kernel decoder tests also
 cover nine CET/SIMD/crypto/BMI/addressing forms plus the 64 FMA4 combinations.
-Run `tests/test-oci-rewrite-libraries.py` with the same four path arguments as
+Run `tests/integration/test-oci-rewrite-libraries.py` with the same four path arguments as
 the fork harness to report every corpus member independently. All seven corpus
 members pass with the mixed-code/data fallback, including libcrypto's inline
 AES tables. `tests/apps/crypto-compat.c` additionally tests real SHA/AES/EC APIs
 under the patched Flux libc (`--case crypto` / `--case crypto-soft` in the image
-harness). See [validation and pending final rechecks](tests/r0/immutable-glibc-results.md)
+harness). See [validation and pending final rechecks](../docs/validation-history.md)
 for the selective-NX policy, byte offsets, hashes and the current SSH blocker.
 
 `fail-nth` arms only the guest fixture's `/proc/self/fail-nth`, with global
@@ -556,7 +554,7 @@ the generic fork/rewrite synchronization can be removed.
 
 ### LTP manifest
 
-`tests/run-ltp-native.py` runs each manifest row in a fresh OCI VM, never on
+`tests/integration/run-ltp-native.py` runs each manifest row in a fresh OCI VM, never on
 the host. Use the original Flux LTP 20260130 installation read-only. The initial
 25-case manifest covers process/MM, signal/futex and filesystem calls; it is
 not the complete LTP suite. The separate stress manifest runs the unchanged
@@ -569,7 +567,7 @@ copy them to that test rootfs's `/etc`, not over a user's existing account files
 The guest still uses the embedded Flux libc, not the host libc. On the test host:
 
 ```sh
-python3 tests/run-ltp-native.py \
+python3 tests/integration/run-ltp-native.py \
   --env /path/to/gflux-env --image /path/to/gflux-oci.iso \
   --rootfs /path/to/dedicated-rootfs --ltp /path/to/install-20260130 \
   --virtiofsd /path/to/virtiofsd --tests tests/apps/ltp-native-smoke.tsv
@@ -738,19 +736,19 @@ SELFTEST/DEBUG_VM. The clean bit uses padding in the existing 32-byte slot.
 THP splitting uses temporary stack PMDs as well as real table entries. The
 populate helper constructs temporary values without registering hardware links;
 publication into the PT reserve retains normal link accounting. Run
-`python3 tests/test-oci-pt-recycle.py --env PATH --image PATH --rootfs PATH
+`python3 tests/integration/test-oci-pt-recycle.py --env PATH --image PATH --rootfs PATH
 --virtiofsd PATH` as root on the VM test host (rootfs must contain
 `/bin/pt-recycle` and the patched runtime at `/gflux-runtime`, or use `--runtime`).
 It exercises collapse, fork/COW, split and unmap with one and three Linux CPUs.
 
-See [return-storage-results.md](tests/r0/return-storage-results.md) for the
+See [return-storage-results.md](../docs/validation-history.md) for the
 direct COW benchmark, counter proof, fork comparisons and validation limits.
 
-For COW attribution, `tests/test-oci-cow.py --mm-probe` uses the diagnostic
+For COW attribution, `tests/integration/test-oci-cow.py --mm-probe` uses the diagnostic
 `cow-path-mm-probe` fixture and an MM-probe image; `--diagnostic` instead uses
 path counters. Neither is a timing result. Stock Linux/KVM comparisons reuse
-`tests/build-linux-fork-control.py --cow-benchmark PATH` and
-`tests/test-fork-platforms.py --workload cow-copy` (or `cow-reuse`).
+`tests/bench/build-linux-fork-control.py --cow-benchmark PATH` and
+`tests/bench/test-fork-platforms.py --workload cow-copy` (or `cow-reuse`).
 
 ## Native PCID regression
 
@@ -789,7 +787,7 @@ GFLUX_INITRAMFS_SOURCE="$PWD/build/libc-rootfs" \
 GFLUX_R3_ELF="$PWD/build/r3-mpk-image/gflux.elf" make build-r0
 GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_CPUS=4 \
   GFLUX_ACCEL=kvm GFLUX_HOST_CPUS=2,3,4,5 GFLUX_RUN_TIMEOUT=40s \
-  GFLUX_EXPECT_R3_MPK=1 GFLUX_EXPECT_R3_LIBC=1 tests/smoke-r0.sh
+  GFLUX_EXPECT_R3_MPK=1 GFLUX_EXPECT_R3_LIBC=1 tests/integration/smoke-r0.sh
 ```
 
 Four vCPUs mean one sidecar and three Linux CPUs. This fixed pinning is used
@@ -855,7 +853,7 @@ Compile `tests/apps/terminal.c` with `cc -O2 -Wall -Wextra -Werror` as
 `/bin/terminal-check` in the dedicated rootfs (with `/work` present), then run:
 
 ```sh
-sudo -n python3 tests/test-oci-terminal.py --env /path/to/gflux-env \
+sudo -n python3 tests/integration/test-oci-terminal.py --env /path/to/gflux-env \
   --image /path/to/gflux-oci.iso --rootfs /path/to/dedicated-rootfs \
   --virtiofsd /path/to/virtiofsd
 ```
@@ -871,7 +869,7 @@ Reproduce the independent-stream check with the tracked fixture:
 ```sh
 mkdir -p build/oci-stdio
 cp tests/apps/oci-stdio-config.json build/oci-stdio/config.json
-python3 tests/test-oci-stdio.py -- sudo -n env PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+python3 tests/integration/test-oci-stdio.py -- sudo -n env PATH=/usr/sbin:/usr/bin:/sbin:/bin \
   target/release/gflux-env run-bundle --name gflux-stdio --image build/gflux-oci.iso \
   --bundle build/oci-stdio --backend-cpu 0 --cpus 4 --memory 256M \
   --accel kvm --host-cpus 2,3,4,5 --virtiofsd /path/to/virtiofsd
@@ -892,7 +890,7 @@ whole harness as root so an intermediate sudo process cannot keep child
 stdio pipes open:
 
 ```sh
-sudo -n python3 tests/test-oci-streams.py --env /path/to/gflux-env \
+sudo -n python3 tests/integration/test-oci-streams.py --env /path/to/gflux-env \
   --image /path/to/gflux-oci.iso --rootfs /path/to/dedicated-rootfs \
   --virtiofsd /path/to/virtiofsd
 ```
@@ -914,7 +912,7 @@ GFLUX_INITRAMFS_SOURCE="$PWD/build/tty-rootfs" \
   GFLUX_R3_IMAGE_OUTPUT="$PWD/build/r3-mpk-image" make build-r3-image
 GFLUX_R3_ELF="$PWD/build/r3-mpk-image/gflux.elf" make build-r0
 GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_CPUS=4 GFLUX_ACCEL=tcg \
-  python3 tests/test-console.py -- scripts/run-r0.sh
+  python3 tests/integration/test-console.py -- scripts/run-r0.sh
 ```
 
 The host driver waits for guest prompts before sending canonical input,

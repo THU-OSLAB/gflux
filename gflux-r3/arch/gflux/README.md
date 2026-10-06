@@ -49,7 +49,7 @@ Preserve relative order inside each group. Do not move includes across a macro,
 conditional or dependency comment: some Linux headers instantiate definitions
 from preceding context. Generated implementation fragments such as
 `xol-core.inc` and the syscall table remain at their expansion sites.
-`tests/check-r3-layout.py`, run by `make check`, checks the owned kernel/MM/
+`tests/unit/check-r3-layout.py`, run by `make check`, checks the owned kernel/MM/
 library/crypto/asm trees. Unrelated retained drivers and upstream Linux trees
 are not reformatted.
 
