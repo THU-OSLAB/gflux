@@ -136,6 +136,8 @@ if [[ ${GFLUX_EXPECT_R3_APP:-0} == 1 ]]; then
 fi
 if [[ ${GFLUX_EXPECT_R3_REGRESSION:-0} == 1 ]]; then
     grep -Fq '[gflux-init] DF copy probe' "$log_file"
+    grep -Fq '[gflux-init] invalid syscall numbers passed' "$log_file"
+    grep -Fq '[gflux-init] syscall number width passed: fast=1 ptrace=1 seccomp=1 orig_ax=1' "$log_file"
     if [[ ${GFLUX_EXPECT_R3_MPK:-0} == 1 ]]; then
         grep -Fq '[gflux-init] local return passed: bad_iret_signal=1 tf_after_pf=1 df_cf=1 shared_tail_ro=1' "$log_file"
     else
@@ -149,6 +151,7 @@ if [[ ${GFLUX_EXPECT_R3_MPK:-0} == 1 ]]; then
     # Do not require a chance interrupt to print from the return fast path.
     # The explicit five-phase test below verifies committed-return recovery.
     grep -Fq 'gflux MPK image admission passed: gates=' "$log_file"
+    grep -Fq 'gflux PKU retry guard passed: first=1 repeated_denied=1 return_tail_denied=1 next_entry=1 invalid_context=1' "$log_file"
     if [[ ${GFLUX_EXPECT_R3_LIBC:-0} == 1 ]]; then
         grep -Fq '[gflux-libc] MPK domain passed: startup=1 threads=1 signal=1 fork_exec=1' "$log_file"
     else

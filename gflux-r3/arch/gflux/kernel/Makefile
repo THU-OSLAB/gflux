@@ -5,7 +5,6 @@ KASAN_SANITIZE_stacktrace.o := n
 # Keep the existing link/initcall order while exposing all core objects here.
 obj-y = setup.o \
 	exec.o \
-	misc.o \
 	stacktrace.o \
 	time.o \
 	reboot.o \
@@ -26,7 +25,7 @@ obj-$(CONFIG_SMP) += percpu.o
 obj-$(CONFIG_X86_TSC) += tsc.o
 
 # Reuse Linux 6.6's names, using the gFlux copy of the feature definitions.
-obj-$(CONFIG_PROC_FS) += capflags.o
+obj-$(CONFIG_PROC_FS) += capflags.o proc_cpuinfo.o
 CFLAGS_capflags.o += -include $(srctree)/arch/gflux/include/asm/cpufeatures.h
 
 quiet_cmd_gflux_mkcapflags = MKCAP   $@
@@ -73,3 +72,7 @@ CFLAGS_xol-inat.o += -I$(obj)
 obj-y += ioport.o
 
 obj-$(CONFIG_RSEQ) += rseq.o
+
+ifeq ($(CONFIG_GFLUX_SELFTEST),y)
+include $(srctree)/../tests/r3/Makefile
+endif

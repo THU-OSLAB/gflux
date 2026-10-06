@@ -35,22 +35,22 @@ typedef struct {
 	struct srcu_struct *uaccess_srcu;
 	unsigned long vdso;
 	/* Serializes executable-byte transactions across Linux MM calls. */
-	struct mutex host_rewrite_mutex;
+	struct mutex rewrite_mutex;
 	/* Guards record storage, never application memory accesses. */
-	struct mutex host_rewrite_state_mutex;
+	struct mutex rewrite_state_mutex;
 	/* Published only while an executable-byte transaction needs its PTEs. */
-	seqlock_t host_rewrite_range_lock;
-	unsigned long host_rewrite_start;
-	unsigned long host_rewrite_end;
+	seqlock_t rewrite_range_lock;
+	unsigned long rewrite_start;
+	unsigned long rewrite_end;
 } mm_context_t;
 
 #define INIT_MM_CONTEXT(name) \
-	.context.host_rewrite_mutex = \
-		__MUTEX_INITIALIZER(name.context.host_rewrite_mutex), \
-	.context.host_rewrite_state_mutex = \
-		__MUTEX_INITIALIZER(name.context.host_rewrite_state_mutex), \
-	.context.host_rewrite_range_lock = \
-		__SEQLOCK_UNLOCKED(name.context.host_rewrite_range_lock),
+	.context.rewrite_mutex = \
+		__MUTEX_INITIALIZER(name.context.rewrite_mutex), \
+	.context.rewrite_state_mutex = \
+		__MUTEX_INITIALIZER(name.context.rewrite_state_mutex), \
+	.context.rewrite_range_lock = \
+		__SEQLOCK_UNLOCKED(name.context.rewrite_range_lock),
 
 bool gflux_user_alias_addr_valid(unsigned long addr);
 bool gflux_user_pte_present(struct mm_struct *mm, unsigned long addr);

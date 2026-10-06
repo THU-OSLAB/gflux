@@ -249,6 +249,9 @@ SYM_CODE_END(ret_from_fork_asm)
 
 /*
  * Switch from gFlux kernel to user after a syscall.
+ * Keep this bounded assembly range: source-domain classification uses its
+ * start/end symbols for interruptions during the user-return transition.
+ * Unlike the retired IRQ forwarding stubs, it has a PC-range contract.
  *
  * rdi: pt_regs
  */
@@ -412,9 +415,10 @@ SYM_FUNC_END(gflux_syscall_sigreturn_nostack)
 
 
 /*
- * Fast path for syscall from user. We don't build pt_regs on
- * the top of the kernel stack. Syscalls building signal context
- * or cloning task context are not supported in this path.
+ * SysV CALL entry. Build pt_regs on the protected task stack, including
+ * the CALL argument view needed by signal/restart/fork handling. The C
+ * dispatcher can finish through full-context restoration; only an unchanged
+ * CALL continuation returns through the small RET tail below.
  *
  * rdi: syscall number
  * rsi, rdx, rcx, r8, r9, 0x8(rsp): args 1~6
@@ -437,9 +441,8 @@ SYM_FUNC_START(gflux_syscall_fast)
 	/* switch to the kernel stack */
 	movq %r11, %rsp
 
-	/*
-	 * uintr at this point will not be handled until in_kernel
-	 * flag is already set.
+	/* Entry classification recognizes this audited transition-PC range
+	 * before syscall_entry_fast publishes in_kernel.
 	 */
 
 	/* user rsp already saved */
@@ -467,9 +470,9 @@ SYM_FUNC_START(gflux_syscall_fast)
 	movq REG_rsp(%rsp), %rsp
 
 	/*
-	 * We shift the stack pointer in syscall_prepare_regs. REDZONE
-	 * will be reserved before entering uintr handler here, so a
-	 * uintr at this point is ok.
+	 * syscall_prepare_regs advanced the saved SP past the CALL return
+	 * address. Restore it for RET. R0's notification entry preserves the
+	 * interrupted App red zone while this transition completes.
 	 */
 	subq $0x8, %rsp
 
@@ -645,30 +648,6 @@ SYM_CODE_START(gflux_irq_entry)
 	NORET
 
 SYM_CODE_END(gflux_irq_entry)
-.popsection
-
-/*
- * UINTR handler switches into this address.
- *
- * rdi: UINTR context
- */
-.pushsection .text, "ax"
-SYM_CODE_START(gflux_irq_return)
-	jmp gflux_notify_return
-SYM_CODE_END(gflux_irq_return)
-.popsection
-
-/*
- * R0 has released the receiver claim and R3 has captured the interrupted
- * state. Generic user-exit work can schedule with task-owned registers;
- * the software IRQ protocol governs nested delivery.
- *
- * rdi: protected user-exit context with the register and fault snapshots
- */
-.pushsection .text, "ax"
-SYM_CODE_START(gflux_irq_exit_work)
-	jmp gflux_irq_user_exit
-SYM_CODE_END(gflux_irq_exit_work)
 .popsection
 
 /*

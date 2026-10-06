@@ -33,7 +33,7 @@
 
 extern int gflux_timer_irq;
 
-void __noreturn gflux_notify_return(struct pt_regs *regs
+static __noreturn void irq_return(struct pt_regs *regs
 #ifdef CONFIG_GFLUX_MPK
 				 , unsigned int pkru
 #endif
@@ -107,7 +107,7 @@ int arch_show_interrupts(struct seq_file *p, int prec)
 static void send_ipi(int to, int vector)
 {
 	BUG_ON(vector < 0 || vector >= GFLUX_IPI_NR);
-	BUG_ON(gflux_notify_send(to, GFLUX_UINTR_VEC_IPI_BASE + vector));
+	BUG_ON(gflux_notify_send(to, GFLUX_NOTIFY_IPI_BASE + vector));
 }
 
 void arch_smp_send_reschedule(int cpu)
@@ -133,7 +133,7 @@ void gflux_shutdown(int cpu)
 static void handle_ipi(struct pt_regs *regs)
 {
 	unsigned long uirrv = regs->uirrv;
-	unsigned long vec = uirrv - GFLUX_UINTR_VECTOR_IPI;
+	unsigned long vec = uirrv - GFLUX_NOTIFY_IPI_BASE;
 
 	switch (vec) {
 	case GFLUX_IPI_RESCHED:
@@ -182,21 +182,21 @@ static void gflux_irq_dispatch_vector(struct pt_regs *regs, u64 vector)
 
 	regs->uirrv = vector;
 
-	if (vector == GFLUX_UINTR_VECTOR_TIMER) {
+	if (vector == GFLUX_NOTIFY_TIMER) {
 		do_irq(regs, gflux_timer_irq);
-	} else if (vector == GFLUX_CONSOLE_SOFT_VECTOR && gflux_console_irq >= 0) {
+	} else if (vector == GFLUX_NOTIFY_CONSOLE && gflux_console_irq >= 0) {
 		do_irq(regs, gflux_console_irq);
-	} else if (vector >= GFLUX_DEVICE_SOFT_VECTOR &&
-		   vector < GFLUX_DEVICE_SOFT_VECTOR + GFLUX_DEVICE_IRQ_COUNT) {
+	} else if (vector >= GFLUX_NOTIFY_DEVICE_BASE &&
+		   vector < GFLUX_NOTIFY_DEVICE_BASE + GFLUX_NOTIFY_DEVICE_COUNT) {
 		struct pt_regs *old_regs;
 
 		irq_enter_rcu();
 		old_regs = set_irq_regs(regs);
-		gflux_handle_device_irq(vector - GFLUX_DEVICE_SOFT_VECTOR);
+		gflux_handle_device_irq(vector - GFLUX_NOTIFY_DEVICE_BASE);
 		set_irq_regs(old_regs);
 		irq_exit_rcu();
-	} else if (vector >= GFLUX_UINTR_VECTOR_IPI &&
-		   vector < GFLUX_UINTR_VECTOR_IPI + GFLUX_IPI_NR) {
+	} else if (vector >= GFLUX_NOTIFY_IPI_BASE &&
+		   vector < GFLUX_NOTIFY_IPI_BASE + GFLUX_IPI_NR) {
 		do_irq(regs, GFLUX_IRQ_IPI);
 	} else {
 		pr_err("unknown notification vector: %llu\n",
@@ -210,28 +210,21 @@ static void gflux_irq_dispatch_vector(struct pt_regs *regs, u64 vector)
  * software-IRQ exit work. The final architecture tail restores this task's
  * context locally; it does not acknowledge or consume an R0 return token.
  */
-struct gflux_irq_user_exit {
-	struct pt_regs *regs;
-	struct pt_regs *old_regs;
-};
-
-asmlinkage __noreturn void gflux_irq_user_exit(struct gflux_irq_user_exit *context)
+static __noreturn void irq_exit_to_user(struct pt_regs *regs,
+				       struct pt_regs *old_regs)
 {
-	struct gflux_irq_user_exit saved = *context;
-	struct pt_regs *regs = saved.regs;
-
 	/* The task owns its registers before generic exit work can schedule. */
 	regs->flags |= GFLUX_REGS_R0_ENTRY;
 	regs->uirrv = 0;
 	irqentry_exit_to_user_mode(regs);
-	current->thread.regs = saved.old_regs;
+	current->thread.regs = old_regs;
 	syscall_ret_to_user(regs);
 	unreachable();
 }
 
 /*
  * User FPU and FSBASE state belongs to the task. Any sleepable signal or
- * reschedule work runs through gflux_irq_user_exit after releasing the receiver.
+ * reschedule work runs through irq_exit_to_user after releasing the receiver.
  */
 static __noreturn void irq_handle_user(struct pt_regs *regs,
 				       unsigned long interrupted_fsbase)
@@ -252,19 +245,13 @@ static __noreturn void irq_handle_user(struct pt_regs *regs,
 	irqentry_enter(regs);
 	gflux_irq_dispatch_vector(regs, regs->uirrv);
 
-	if (read_thread_flags() & EXIT_TO_USER_MODE_WORK) {
-		struct gflux_irq_user_exit context = {
-			.regs = regs,
-			.old_regs = old_regs,
-		};
-
-		gflux_irq_exit_work(&context);
-	}
+	if (read_thread_flags() & EXIT_TO_USER_MODE_WORK)
+		irq_exit_to_user(regs, old_regs);
 
 	arch_exit_to_user_mode_prepare(regs, read_thread_flags());
 	current->thread.regs = old_regs;
 	exit_to_user_mode();
-	gflux_irq_return(regs
+	irq_return(regs
 #ifdef CONFIG_GFLUX_MPK
 			 , GFLUX_MPK_APP_PKRU
 #endif
@@ -305,7 +292,7 @@ static __noreturn void irq_handle_kernel(struct pt_regs *regs,
 		this_cpu_write(tls_pcpu.in_kernel, false);
 	wrfsbase(interrupted_fsbase);
 	BUG_ON(restore_xstate(interrupted_xstate));
-	gflux_irq_return(regs
+	irq_return(regs
 #ifdef CONFIG_GFLUX_MPK
 			 , interrupted_pkru
 #endif

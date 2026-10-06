@@ -802,11 +802,11 @@ static bool lock_residual(const struct rewrite_site *site, u64 epoch)
 	for (i = 2; i < site->length; i++)
 		if (bytes[i] != 0x90)
 			goto out;
-	mutex_lock(&mm->context.host_rewrite_state_mutex);
+	mutex_lock(&mm->context.rewrite_state_mutex);
 	match = mm->context.rewrite_state && mm->context.rewrite_state->epoch == epoch;
 	if (match)
 		return true;
-	mutex_unlock(&mm->context.host_rewrite_state_mutex);
+	mutex_unlock(&mm->context.rewrite_state_mutex);
 out:
 	mmap_read_unlock(mm);
 	return match;
@@ -814,7 +814,7 @@ out:
 
 static void unlock_residual(void)
 {
-	mutex_unlock(&current->mm->context.host_rewrite_state_mutex);
+	mutex_unlock(&current->mm->context.rewrite_state_mutex);
 	mmap_read_unlock(current->mm);
 }
 
@@ -830,7 +830,7 @@ bool gflux_rewrite_exception(struct pt_regs *regs)
 	s32 displacement;
 	unsigned int reg, opcode;
 
-	mutex_lock(&mm->context.host_rewrite_state_mutex);
+	mutex_lock(&mm->context.rewrite_state_mutex);
 	state = mm->context.rewrite_state;
 	if (state) {
 		epoch = state->epoch;
@@ -840,7 +840,7 @@ bool gflux_rewrite_exception(struct pt_regs *regs)
 				break;
 			}
 	}
-	mutex_unlock(&mm->context.host_rewrite_state_mutex);
+	mutex_unlock(&mm->context.rewrite_state_mutex);
 	if ((site.kind != PATCH_MOV_IMM32 && site.kind != PATCH_CMP64_RIP) ||
 	    !lock_residual(&site, epoch))
 		return false;
@@ -895,7 +895,7 @@ void gflux_discard_exec(struct mm_struct *mm, unsigned long start, unsigned long
 	struct gflux_rewrite_state *state;
 	size_t read;
 
-	mutex_lock(&mm->context.host_rewrite_state_mutex);
+	mutex_lock(&mm->context.rewrite_state_mutex);
 	state = mm->context.rewrite_state;
 	if (state) {
 		state->epoch++;
@@ -906,7 +906,7 @@ void gflux_discard_exec(struct mm_struct *mm, unsigned long start, unsigned long
 				__clear_bit(read, state->live);
 		}
 	}
-	mutex_unlock(&mm->context.host_rewrite_state_mutex);
+	mutex_unlock(&mm->context.rewrite_state_mutex);
 }
 
 int gflux_invalidate_exec(void *address, unsigned long length, bool restore)
@@ -921,12 +921,12 @@ int gflux_invalidate_exec(void *address, unsigned long length, bool restore)
 		return 0;
 	if (!current->mm || check_add_overflow(start, length, &end))
 		return -EINVAL;
-	lockdep_assert_held(&current->mm->context.host_rewrite_mutex);
+	lockdep_assert_held(&current->mm->context.rewrite_mutex);
 	if (!restore) {
 		gflux_discard_exec(current->mm, start, end);
 		return 0;
 	}
-	mutex_lock(&current->mm->context.host_rewrite_state_mutex);
+	mutex_lock(&current->mm->context.rewrite_state_mutex);
 	state = current->mm->context.rewrite_state;
 	if (state && state->count) {
 		snapshot = kvmalloc_array(state->count, sizeof(*snapshot), GFP_KERNEL);
@@ -938,7 +938,7 @@ int gflux_invalidate_exec(void *address, unsigned long length, bool restore)
 				    contains(start, end, &state->records->sites[read]))
 					snapshot[count++] = state->records->sites[read];
 	}
-	mutex_unlock(&current->mm->context.host_rewrite_state_mutex);
+	mutex_unlock(&current->mm->context.rewrite_state_mutex);
 	if (error)
 		return error;
 	/* No record lock spans a user access: copy_to_user can fault and sleep.
@@ -1106,7 +1106,7 @@ int gflux_rewrite_image_prepare(u8 *code, unsigned long address, unsigned long l
 	*prepared = NULL;
 	if (!code || !mm || !policy || !length || check_add_overflow(address, length, &end))
 		return -EINVAL;
-	lockdep_assert_held(&mm->context.host_rewrite_mutex);
+	lockdep_assert_held(&mm->context.rewrite_mutex);
 	policy->start = address;
 	policy->end = end;
 	error = analyze_execution(code, address, length, &plan, policy, true);
@@ -1122,14 +1122,14 @@ int gflux_rewrite_image_prepare(u8 *code, unsigned long address, unsigned long l
 		goto out;
 	for (i = 0; i < plan.count; i++)
 		memcpy(code + plan.patches[i].offset, plan.patches[i].bytes, plan.patches[i].length);
-	mutex_lock(&mm->context.host_rewrite_state_mutex);
+	mutex_lock(&mm->context.rewrite_state_mutex);
 	target = mm->context.rewrite_state;
 	if (!target) {
 		target = kzalloc(sizeof(*target), GFP_KERNEL);
 		mm->context.rewrite_state = target;
 	}
 	error = target ? reserve_records(target, state->count) : -ENOMEM;
-	mutex_unlock(&mm->context.host_rewrite_state_mutex);
+	mutex_unlock(&mm->context.rewrite_state_mutex);
 out:
 	kvfree(plan.patches);
 	if (error)
@@ -1146,10 +1146,10 @@ void gflux_rewrite_image_finish(struct mm_struct *mm,
 
 	if (!prepared)
 		return;
-	lockdep_assert_held(&mm->context.host_rewrite_mutex);
+	lockdep_assert_held(&mm->context.rewrite_mutex);
 	if (publish) {
 		mmap_assert_write_locked(mm);
-		mutex_lock(&mm->context.host_rewrite_state_mutex);
+		mutex_lock(&mm->context.rewrite_state_mutex);
 		target = mm->context.rewrite_state;
 		BUG_ON(!target || !target->records ||
 		       refcount_read(&target->records->refs) != 1 ||
@@ -1158,7 +1158,7 @@ void gflux_rewrite_image_finish(struct mm_struct *mm,
 		       prepared->count * sizeof(struct rewrite_site));
 		bitmap_set(target->live, target->count, prepared->count);
 		target->count += prepared->count;
-		mutex_unlock(&mm->context.host_rewrite_state_mutex);
+		mutex_unlock(&mm->context.rewrite_state_mutex);
 	}
 	free_rewrite_state(prepared);
 }
@@ -1185,7 +1185,7 @@ int gflux_rewrite_exec(void *address, unsigned long length, struct gflux_exec_po
 		return 0;
 	if (!current->mm || !address || check_add_overflow((unsigned long)address, length, &end))
 		return -EINVAL;
-	lockdep_assert_held(&current->mm->context.host_rewrite_mutex);
+	lockdep_assert_held(&current->mm->context.rewrite_mutex);
 	if (policy) {
 		policy->start = (unsigned long)address;
 		policy->end = end;
@@ -1193,14 +1193,14 @@ int gflux_rewrite_exec(void *address, unsigned long length, struct gflux_exec_po
 	error = gflux_invalidate_exec(address, length, true);
 	if (error)
 		return error;
-	mutex_lock(&current->mm->context.host_rewrite_state_mutex);
+	mutex_lock(&current->mm->context.rewrite_state_mutex);
 	state = current->mm->context.rewrite_state;
 	if (!state) {
 		state = kzalloc(sizeof(*state), GFP_KERNEL);
 		current->mm->context.rewrite_state = state;
 	}
 	epoch = state ? state->epoch : 0;
-	mutex_unlock(&current->mm->context.host_rewrite_state_mutex);
+	mutex_unlock(&current->mm->context.rewrite_state_mutex);
 	if (!state)
 		return -ENOMEM;
 	code = kvmalloc(length, GFP_KERNEL);
@@ -1213,14 +1213,14 @@ int gflux_rewrite_exec(void *address, unsigned long length, struct gflux_exec_po
 	error = analyze_execution(code, (unsigned long)address, length, &plan, policy, false);
 	if (error || !plan.count)
 		goto out;
-	mutex_lock(&current->mm->context.host_rewrite_state_mutex);
+	mutex_lock(&current->mm->context.rewrite_state_mutex);
 	if (epoch != state->epoch) {
 		error = -EAGAIN;
 		goto unlock;
 	}
 	error = record_plan(state, code, (unsigned long)address, &plan);
 unlock:
-	mutex_unlock(&current->mm->context.host_rewrite_state_mutex);
+	mutex_unlock(&current->mm->context.rewrite_state_mutex);
 	if (error)
 		goto out;
 	for (i = 0; i < plan.count; i++) {
@@ -1234,10 +1234,10 @@ unlock:
 			break;
 		}
 	}
-	mutex_lock(&current->mm->context.host_rewrite_state_mutex);
+	mutex_lock(&current->mm->context.rewrite_state_mutex);
 	if (epoch != state->epoch && !error)
 		error = -EAGAIN;
-	mutex_unlock(&current->mm->context.host_rewrite_state_mutex);
+	mutex_unlock(&current->mm->context.rewrite_state_mutex);
 out:
 	kvfree(plan.patches);
 	kvfree(code);
@@ -1283,7 +1283,7 @@ int gflux_rewrite_clone(struct mm_struct *oldmm, struct mm_struct *mm)
 	u64 stamp = gflux_mm_probe_begin();
 	int error;
 
-	lockdep_assert_held(&oldmm->context.host_rewrite_mutex);
+	lockdep_assert_held(&oldmm->context.rewrite_mutex);
 	mmap_assert_write_locked(oldmm);
 	error = copy_rewrite_state(oldmm->context.rewrite_state, &mm->context.rewrite_state);
 	gflux_mm_probe_end(GFLUX_MM_FORK_REWRITE, stamp);
@@ -1299,6 +1299,6 @@ void gflux_rewrite_destroy(struct mm_struct *mm)
 }
 
 #ifdef CONFIG_GFLUX_SELFTEST
-#include "../tests/rewrite.c"
+#include "../../../../tests/r3/rewrite.c"
 
 #endif

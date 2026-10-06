@@ -1,26 +1,10 @@
+// SPDX-License-Identifier: GPL-2.0
+/* Native /proc/cpuinfo records; capabilities come from boot CPU discovery. */
 #include <linux/seq_file.h>
 #include <linux/cpu.h>
 
 #include <asm/cpufeature.h>
 
-// TODO: Functions __generic_xchg_called_with_bad_pointer and wrong_size_cmpxchg
-// are called in __generic_xchg and __generic_cmpxchg_local respectively.
-// They should be optimized out by the compiler due to the function
-// inlining. However, when building with clang there are some instances
-// where the functions aren't inlined and, thus, the compile-time optimization
-// doesn't eliminate them entirely. As a result, the linker throws
-// unresololved symbols error. As a workaround, the fix below define these
-// functions to bypass the link-time error.
-void __generic_xchg_called_with_bad_pointer(void)
-{
-	panic("%s shouldn't be executed\n", __func__);
-}
-unsigned long wrong_size_cmpxchg(volatile void *ptr)
-{
-	panic("%s shouldn't be executed\n", __func__);
-}
-
-#ifdef CONFIG_PROC_FS
 static void *cpuinfo_start(struct seq_file *m, loff_t *pos)
 {
 	if (*pos >= nr_cpu_ids)
@@ -57,7 +41,7 @@ static int show_cpuinfo(struct seq_file *m, void *v)
 	seq_printf(m, "core id\t\t: %u\n", cpu);
 	seq_printf(m, "cpu cores\t: %u\n", nr_cpu_ids);
 
-	/* All gFlux CPUs use the capabilities collected at process startup. */
+	/* All gFlux CPUs use the capabilities collected during native boot. */
 	seq_puts(m, "flags\t\t:");
 	for (i = 0; i < NCAPINTS * 32; i++)
 		if (boot_cpu_has(i) && x86_cap_flags[i])
@@ -73,4 +57,3 @@ const struct seq_operations cpuinfo_op = {
 	.stop	= cpuinfo_stop,
 	.show	= show_cpuinfo,
 };
-#endif

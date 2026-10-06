@@ -28,7 +28,7 @@ bool gflux_runtime_shared_page(struct mm_struct *mm, const struct page *page)
 bool gflux_runtime_mapping_allowed(struct mm_struct *mm, const struct page *page, unsigned long addr)
 {
 	return (addr == 0 && page == zero_pages[0]) ||
-		(addr == GFLUX_RODATA_ADDR && page == mm->context.runtime_header);
+		(addr == GFLUX_RUNTIME_HEADER_ADDR && page == mm->context.runtime_header);
 }
 
 bool gflux_runtime_exec_page(const struct page *page)
@@ -54,7 +54,7 @@ static const struct vm_special_mapping header_mapping = {
 };
 
 #ifdef CONFIG_GFLUX_SELFTEST
-#include "../tests/runtime.c"
+#include "../../../../tests/r3/runtime.c"
 #endif
 
 /* Only the freshly allocated, mm-owned header reaches this helper. Keep the
@@ -70,7 +70,7 @@ static int runtime_install_page(struct vm_area_struct *vma, struct page *page)
 	int error = 0;
 
 	flush_dcache_page(page);
-	pte = get_locked_pte(mm, GFLUX_RODATA_ADDR, &ptl);
+	pte = get_locked_pte(mm, GFLUX_RUNTIME_HEADER_ADDR, &ptl);
 	if (!pte)
 		return -ENOMEM;
 	if (!pte_none(ptep_get(pte))) {
@@ -79,7 +79,7 @@ static int runtime_install_page(struct vm_area_struct *vma, struct page *page)
 		get_page(page);
 		inc_mm_counter(mm, mm_counter_file(page));
 		page_add_file_rmap(page, vma, false);
-		set_pte_at(mm, GFLUX_RODATA_ADDR, pte, mk_pte(page, vma->vm_page_prot));
+		set_pte_at(mm, GFLUX_RUNTIME_HEADER_ADDR, pte, mk_pte(page, vma->vm_page_prot));
 	}
 	pte_unmap_unlock(pte, ptl);
 	return error;
@@ -101,7 +101,7 @@ static int runtime_populate(struct mm_struct *mm, struct vm_area_struct *vma)
 	BUG_ON(mm->context.runtime_header || vma->anon_vma ||
 	       (vma->vm_flags & (VM_MIXEDMAP | VM_PFNMAP | VM_WRITE | VM_MAYWRITE)));
 #ifdef CONFIG_GFLUX_SELFTEST
-	BUG_ON(gflux_user_pte_present(mm, GFLUX_RODATA_ADDR));
+	BUG_ON(gflux_user_pte_present(mm, GFLUX_RUNTIME_HEADER_ADDR));
 #endif
 	stamp = gflux_mm_probe_parent_begin();
 	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
@@ -131,7 +131,7 @@ static int runtime_populate(struct mm_struct *mm, struct vm_area_struct *vma)
 		}
 	} else {
 		/* The new mm cannot be published on this failure path. */
-		BUG_ON(do_munmap(mm, GFLUX_RODATA_ADDR, PAGE_SIZE, NULL));
+		BUG_ON(do_munmap(mm, GFLUX_RUNTIME_HEADER_ADDR, PAGE_SIZE, NULL));
 		put_page(mm->context.runtime_header);
 		mm->context.runtime_header = NULL;
 	}
@@ -147,9 +147,9 @@ int gflux_runtime_fork(struct mm_struct *oldmm, struct mm_struct *mm)
 	mmap_assert_write_locked(mm);
 	if (!oldmm->context.runtime_header)
 		return 0;
-	vma = vma_lookup(mm, GFLUX_RODATA_ADDR);
-	if (!vma || vma->vm_start != GFLUX_RODATA_ADDR ||
-	    vma->vm_end != GFLUX_RODATA_ADDR + PAGE_SIZE ||
+	vma = vma_lookup(mm, GFLUX_RUNTIME_HEADER_ADDR);
+	if (!vma || vma->vm_start != GFLUX_RUNTIME_HEADER_ADDR ||
+	    vma->vm_end != GFLUX_RUNTIME_HEADER_ADDR + PAGE_SIZE ||
 	    !vma_is_special_mapping(vma, &header_mapping))
 		return -EINVAL;
 	stamp = gflux_mm_probe_parent_begin();
@@ -176,8 +176,10 @@ static int __init runtime_init(void)
 
 	if (gflux_rewrite_init())
 		panic("gflux MPK image admission failed");
-	BUILD_BUG_ON(sizeof(*header) != PAGE_SIZE);
-	BUILD_BUG_ON(GFLUX_RODATA_ADDR != 0x100000);
+	BUILD_BUG_ON(sizeof(*header) != GFLUX_RUNTIME_HEADER_BYTES);
+	BUILD_BUG_ON(GFLUX_RUNTIME_HEADER_BYTES != PAGE_SIZE);
+	BUILD_BUG_ON(GFLUX_RUNTIME_RESERVED_END < GFLUX_RUNTIME_HEADER_ADDR + GFLUX_RUNTIME_HEADER_BYTES);
+	BUILD_BUG_ON(GFLUX_RUNTIME_HEADER_ADDR != 0x100000);
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, syscall_rewrite) != 0x10);
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, syscall_sigreturn_nostack) != 0x18);
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, return_ip) != 64);
@@ -212,7 +214,7 @@ int gflux_map_runtime(struct mm_struct *mm)
 		flags | VM_EXEC | VM_MAYEXEC, &zero_mapping);
 	error = PTR_ERR_OR_ZERO(vma);
 	if (!error) {
-		vma = _install_special_mapping(mm, GFLUX_RODATA_ADDR, PAGE_SIZE,
+		vma = _install_special_mapping(mm, GFLUX_RUNTIME_HEADER_ADDR, PAGE_SIZE,
 			flags, &header_mapping);
 		error = PTR_ERR_OR_ZERO(vma);
 		if (!error)

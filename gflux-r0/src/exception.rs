@@ -1,16 +1,8 @@
 //! Validate R3 exception registration and place task-owned exception snapshots.
 use gflux_r0::context::{ExceptionRegistration, GuestContext};
 
-pub fn validate_registration(address: u64) -> Result<ExceptionRegistration, i64> {
-    let mut config = ExceptionRegistration::empty();
-    let bytes = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(config).cast(),
-            size_of::<ExceptionRegistration>(),
-        )
-    };
-    // Authenticated R3 owns this configuration for the synchronous call.
-    if !unsafe { crate::image::copy_from_kernel_buffer(address, bytes) } || !config.valid_layout() {
+pub fn validate_registration(config: &ExceptionRegistration) -> Result<(), i64> {
+    if !config.valid_layout() {
         return Err(-22);
     }
     #[cfg(any(debug_assertions, feature = "trusted-checks"))]
@@ -25,7 +17,7 @@ pub fn validate_registration(address: u64) -> Result<ExceptionRegistration, i64>
     {
         return Err(-22);
     }
-    Ok(config)
+    Ok(())
 }
 
 pub fn read_stack_state(config: &ExceptionRegistration) -> Option<(u64, bool)> {

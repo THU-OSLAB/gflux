@@ -152,14 +152,10 @@ pub fn msix_address(address: u64, size: u64) -> Option<(u8, gflux_r0::pci::MsixL
         })
 }
 
-pub fn check_mmio(address: u64, size: u64) -> i64 {
+pub fn classify_mmio(address: u64, size: u64) -> i64 {
     let inventory = INVENTORY.lock_with(crate::smp::poll_tlb_request);
-    if inventory.devices[..inventory.count]
+    inventory.devices[..inventory.count]
         .iter()
-        .any(|device| device.direct_mmio_allowed(address, size))
-    {
-        0
-    } else {
-        gflux_r0::pci::EPERM
-    }
+        .find_map(|device| device.classify_mmio(address, size))
+        .unwrap_or(gflux_r0::pci::EPERM)
 }

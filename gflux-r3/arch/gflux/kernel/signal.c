@@ -19,7 +19,6 @@
 #include <linux/syscalls.h>
 
 #include <asm/processor.h>
-#include <asm/mpk_uaccess.h>
 #include <asm/ucontext.h>
 #include <asm/signal.h>
 #include <asm/syscall.h>

@@ -15,8 +15,6 @@ pub const VMALLOC_START: u64 = 0x6800_0000_0000;
 pub const VMALLOC_END: u64 = 0x7000_0000_0000;
 // Only the actual shared low ranges remain reserved, not the entire first GiB.
 // Linux image/RAM and the relocated boot payload still need separate VMAs.
-#[cfg(test)]
-use crate::layout::{LINUX_SHARED_END, LINUX_SHARED_START, PROBE_END, PROBE_START};
 pub const IDENTITY_END: u64 = 1 << PUD_SHIFT;
 pub const MMIO_START: u64 = 3 * IDENTITY_END;
 pub const MMIO_END: u64 = 4 * IDENTITY_END;
@@ -39,6 +37,7 @@ pub fn user_range_valid(address: u64, length: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::{LINUX_SHARED_END, LINUX_SHARED_START, PROBE_END, PROBE_START};
     #[test]
     fn accepts_only_nonoverlapping_application_intervals() {
         assert!(user_range_valid(0, PAGE_SIZE));

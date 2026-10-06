@@ -10,12 +10,13 @@
 #include <linux/rcupdate.h>
 #include <linux/slab.h>
 #include <asm/r0_call.h>
+#include <uapi/gflux/syscall.h>
 #include <uapi/gflux/boot.h>
 
 struct gflux_device_irq {
 	unsigned int irq, slot, cpu;
 };
-static struct gflux_device_irq __rcu *routes[GFLUX_DEVICE_IRQ_COUNT];
+static struct gflux_device_irq __rcu *routes[GFLUX_NOTIFY_DEVICE_COUNT];
 
 static struct irq_chip gflux_msix_chip = {
 	.name = "gflux-msix",
@@ -27,7 +28,8 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 {
 	struct gflux_device_irq *route;
 	struct msi_msg msg = {};
-	long slot, address, data;
+	struct gflux_irq_message message;
+	long slot;
 	int irq, cpu, ret;
 
 	if (!desc->pci.msi_attrib.is_msix)
@@ -42,8 +44,8 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 	}
 	/* Binding captures the physical worker behind this logical Linux CPU. */
 	cpu = get_cpu();
-	slot = gflux_r0_syscall2(GFLUX_R0_SYSCALL_IRQ_BIND, dev->bus->number << 8 | dev->devfn,
-			   desc->msi_index);
+	slot = gflux_r0_syscall3(GFLUX_R0_SYSCALL_IRQ_BIND, dev->bus->number << 8 | dev->devfn,
+			   desc->msi_index, (unsigned long)&message);
 	if (slot < 0) {
 		put_cpu();
 		ret = slot;
@@ -53,9 +55,7 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 	irq_data_update_affinity(irq_get_irq_data(irq), cpumask_of(cpu));
 	irq_data_update_effective_affinity(irq_get_irq_data(irq), cpumask_of(cpu));
 	put_cpu();
-	address = gflux_r0_syscall2(GFLUX_R0_SYSCALL_IRQ_MESSAGE, slot, 0);
-	data = gflux_r0_syscall2(GFLUX_R0_SYSCALL_IRQ_MESSAGE, slot, 2);
-	if (slot >= GFLUX_DEVICE_IRQ_COUNT || address < 0 || data < 0) {
+	if (slot >= GFLUX_NOTIFY_DEVICE_COUNT) {
 		ret = -EINVAL;
 		goto unbind;
 	}
@@ -69,8 +69,9 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 	if (ret)
 		goto unbind;
 	rcu_assign_pointer(routes[slot], route);
-	msg.address_lo = address;
-	msg.data = data;
+	msg.address_lo = message.address_lo;
+	msg.address_hi = message.address_hi;
+	msg.data = message.data;
 	pci_write_msi_msg(irq, &msg);
 	return 0;
 unbind:

@@ -65,8 +65,16 @@ extern "C" fn gflux_syscall_bad_return() -> ! {
     crate::halt()
 }
 
+// Matches syscall.S: unchanged call continuations use SYSRET; frame transfers
+// use IRET so handler/context RIP, RSP and RFLAGS come from the checked frame.
+#[repr(u8)]
+enum GateReturn {
+    Sysret = 0,
+    Iret = 1,
+}
+
 #[unsafe(no_mangle)]
-extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> bool {
+extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
     let local = crate::smp::syscall_state();
     let frame = unsafe { &mut *frame };
     // The return window may already have lowered PKRU. Authorization is the
@@ -76,31 +84,36 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> bool {
         let phase = frame.rdi;
         if crate::return_path::assist(frame) {
             crate::return_path::record_probe(phase);
-            crate::smp::handle_notify_poll(frame, true);
-            return true;
+            crate::smp::poll_return_notifications(frame);
+            crate::smp::validate_interrupt_return(frame);
+            return GateReturn::Iret;
         }
         frame.rax = GATE_PERMISSION_DENIED as u64;
-        return false;
+        return GateReturn::Sysret;
     }
     if frame.cs & 3 != 3 || frame.rax & R0_SYSCALL_TAG == 0 {
         frame.rax = GATE_PERMISSION_DENIED as u64;
-        return false;
+        return GateReturn::Sysret;
     }
     frame.rax &= !R0_SYSCALL_TAG;
     // Bootstrap CPL3 probes own notification leases before a Linux image is
     // admitted. All calls still share this entry, PKRU check and return path.
-    if !local.is_linux() && frame.rax != Syscall::NotifySend as u64 {
+    if !local.is_linux()
+        && frame.rax != Syscall::NotifySend as u64
+        && frame.rax != Syscall::NotifyPoll as u64
+        && frame.rax != Syscall::CpuRegister as u64
+    {
         frame.rax = GATE_PERMISSION_DENIED as u64;
-        return false;
+        return GateReturn::Sysret;
     }
     let Ok(original_pkru) = crate::pkru::enter_r0_domain() else {
         frame.rax = GATE_PERMISSION_DENIED as u64;
-        return false;
+        return GateReturn::Sysret;
     };
     if crate::smp::linux_mpk_filter() && original_pkru != GFLUX_KERNEL_PKRU {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         assert!(crate::pkru::restore_domain(original_pkru));
-        return false;
+        return GateReturn::Sysret;
     }
     local.count(gflux_r0::abi::PathCounter::Syscalls);
     let operation = match Syscall::try_from(frame.rax) {
@@ -108,36 +121,44 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> bool {
         Err(()) => {
             frame.rax = GATE_INVALID_ARGUMENT as u64;
             assert!(crate::pkru::restore_domain(original_pkru));
-            return false;
+            return GateReturn::Sysret;
         }
     };
     match operation {
         Syscall::ReturnPoll => frame.rax = GATE_PERMISSION_DENIED as u64,
-        Syscall::ReturnRegister => frame.rax = crate::return_path::register(frame.rdi) as u64,
-        Syscall::ReturnPolicy => {
-            frame.rax = if frame.rdi == 0 {
-                u64::from(crate::cpu::local_pf_rf_safe()) * gflux_r0::return_path::POLICY_RF_SAFE
-            } else {
-                GATE_INVALID_ARGUMENT as u64
-            };
-        }
         Syscall::ContextResume => match crate::return_path::resume(frame) {
             Ok(()) => {
                 local.count(gflux_r0::abi::PathCounter::ContextResume);
-                return true;
+                return GateReturn::Iret;
             }
             Err(error) => frame.rax = error as u64,
         },
+        Syscall::CpuRegister => {
+            frame.rax = if local.is_linux() {
+                crate::cpu_registration::register(frame.rdi)
+            } else {
+                crate::smp::register_bootstrap_handlers(frame.rdi, frame.rsi, frame.rdx, frame.r10)
+            } as u64;
+        }
+        Syscall::NotifyPoll => {
+            if frame.rdi != 0 {
+                frame.rax = GATE_INVALID_ARGUMENT as u64;
+            } else {
+                // Initialize the result before saving a notification frame.
+                // No pending work retains the common SYSRET path; delivery
+                // changes RIP/RSP/RFLAGS and requires the checked IRET path.
+                frame.rax = 0;
+                if crate::smp::poll_notifications(frame, original_pkru) {
+                    crate::smp::validate_interrupt_return(frame);
+                    return GateReturn::Iret;
+                }
+            }
+        }
         Syscall::NotifySend => {
             local.count(gflux_r0::abi::PathCounter::NotifySends);
             frame.rax = crate::smp::send_notification(frame.rdi, frame.rsi) as u64;
         }
-        Syscall::MsixCheck
-        | Syscall::MsixRead
-        | Syscall::MsixWrite
-        | Syscall::IrqBind
-        | Syscall::IrqUnbind
-        | Syscall::IrqMessage => {
+        Syscall::MsixRead | Syscall::MsixWrite | Syscall::IrqBind | Syscall::IrqUnbind => {
             frame.rax = crate::device_irq::syscall(
                 operation,
                 frame.rdi,
@@ -146,8 +167,8 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> bool {
                 local.id() as u8,
             ) as u64;
         }
-        Syscall::MmioCheck => {
-            frame.rax = crate::pci::check_mmio(frame.rdi, frame.rsi) as u64;
+        Syscall::MmioClassify => {
+            frame.rax = crate::pci::classify_mmio(frame.rdi, frame.rsi) as u64;
         }
         Syscall::PciRead | Syscall::PciWrite => {
             frame.rax = crate::pci::syscall(
@@ -157,7 +178,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> bool {
                 frame.rdx,
             ) as u64;
         }
-        Syscall::ConsoleNotify | Syscall::ConsoleRead | Syscall::ConsoleWrite => {
+        Syscall::ConsoleSubscribe | Syscall::ConsoleRead => {
             frame.rax =
                 crate::console::syscall(operation, frame.rdi, frame.rsi, local.id() as u8) as u64;
         }
@@ -175,8 +196,10 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> bool {
                 GATE_INVALID_ARGUMENT as u64
             };
         }
-        Syscall::Print => frame.rax = print(frame.rdi, frame.rsi) as u64,
-        Syscall::Abort => {
+        Syscall::ConsoleWrite => {
+            frame.rax = crate::console::write(frame.rdi, frame.rsi, frame.rdx) as u64
+        }
+        Syscall::StopWorker => {
             crate::smp::stop_current_linux_worker(frame.rdi);
         }
         Syscall::TimerRegister => {
@@ -216,33 +239,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> bool {
                 frame.rax = 0;
             }
         }
-        Syscall::ExceptionRegister => {
-            let result = crate::smp::register_exceptions(frame.rdi);
-            frame.rax = if result == 0 {
-                crate::smp::configure_linux_mpk(frame.rsi) as u64
-            } else {
-                result as u64
-            };
-        }
     }
     assert!(crate::pkru::restore_domain(original_pkru));
-    false
-}
-
-// Keep the large console-copy buffer off the common syscall/IPI stack path.
-#[inline(never)]
-fn print(address: u64, length: u64) -> i64 {
-    let mut buffer = [0_u8; 4096];
-    if length == 0 {
-        return 0;
-    }
-    if length > buffer.len() as u64
-        || !unsafe {
-            crate::image::copy_from_kernel_buffer(address, &mut buffer[..length as usize])
-        }
-    {
-        return -14;
-    }
-    crate::serial::write_bytes(&buffer[..length as usize]);
-    length as i64
+    GateReturn::Sysret
 }

@@ -42,16 +42,14 @@ fn write(address: u64, value: u32) {
 }
 
 pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, cpu: u8) -> i64 {
-    if operation == Syscall::MsixCheck {
-        return if crate::pci::msix_address(first, second).is_some() {
-            0
-        } else {
-            EPERM
-        };
-    }
     let mut routes = ROUTES.lock_with(crate::smp::poll_tlb_request);
     match operation {
         Syscall::IrqBind => {
+            // Validate before hardware or route state changes, even in a
+            // trusted build. A failed copy must never consume a route slot.
+            if !crate::image::user_range(value, 12, true, false) {
+                return EINVAL;
+            }
             let Some(layout) = crate::pci::msix_layout(first) else {
                 return EPERM;
             };
@@ -69,6 +67,12 @@ pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, cpu: u8)
             if TARGETS[slot].load(Ordering::Acquire) != NONE {
                 return -16;
             }
+            let msg = message(DESTINATION.load(Ordering::Acquire), slot);
+            let bytes =
+                unsafe { core::slice::from_raw_parts(msg.as_ptr().cast(), size_of_val(&msg)) };
+            if !unsafe { crate::image::copy_to_kernel_buffer(value, bytes) } {
+                return EINVAL;
+            }
             let table = layout.table + second * ENTRY_BYTES;
             write(table + CONTROL_OFFSET, MASKED);
             routes[slot] = Route {
@@ -78,20 +82,14 @@ pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, cpu: u8)
             TARGETS[slot].store(cpu, Ordering::Release);
             slot as i64
         }
-        Syscall::IrqUnbind | Syscall::IrqMessage => {
+        Syscall::IrqUnbind => {
             let slot = first as usize;
             if first >= SLOTS as u64 || TARGETS[slot].load(Ordering::Acquire) == NONE {
                 return EINVAL;
             }
-            if operation == Syscall::IrqUnbind {
-                write(routes[slot].table + CONTROL_OFFSET, MASKED);
-                TARGETS[slot].store(NONE, Ordering::Release);
-                0
-            } else if second < 3 {
-                i64::from(message(DESTINATION.load(Ordering::Acquire), slot)[second as usize])
-            } else {
-                EINVAL
-            }
+            write(routes[slot].table + CONTROL_OFFSET, MASKED);
+            TARGETS[slot].store(NONE, Ordering::Release);
+            0
         }
         Syscall::MsixRead | Syscall::MsixWrite => {
             if !first.is_multiple_of(REGISTER_BYTES) || value > u32::MAX as u64 {
@@ -130,6 +128,6 @@ pub fn interrupt(vector: u8) {
     let target = TARGETS[slot].load(Ordering::Acquire);
     crate::lapic::LocalApic::current().eoi();
     if target != NONE {
-        let _ = crate::smp::post_linux_notification(target, DEVICE_SOFT_VECTOR + slot as u8);
+        let _ = crate::smp::post_linux_notification(target, NOTIFY_DEVICE_BASE + slot as u8);
     }
 }

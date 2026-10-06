@@ -12,6 +12,7 @@ typedef unsigned long word;
 #define SYS_RT_SIGACTION 13
 #define SYS_PWRITE64 18
 #define SYS_GETPID 39
+#define SYS_PTRACE 101
 #define SYS_FORK 57
 #define SYS_EXIT 60
 #define SYS_WAIT4 61
@@ -37,6 +38,7 @@ typedef unsigned long word;
 #define SIGILL 4
 #define SIGSEGV 11
 #define ENOEXEC 8
+#define ENOSYS 38
 #define WAIT_SIGNAL_MASK 0x7f
 #define SA_RESTORER 0x04000000
 #define SA_SIGINFO 4
@@ -49,7 +51,10 @@ static inline long syscall6(long nr, word a, word b, word c, word d, word e, wor
 	register word r10 __asm__("r10") = d;
 	register word r8 __asm__("r8") = e;
 	register word r9 __asm__("r9") = f;
-	__asm__ volatile("syscall" : "+a"(nr) : "D"(a), "S"(b), "d"(c),
+	/* Keep this base fixture usable with MPK-off zpoline: its two-byte
+	 * rewrite cannot straddle a page. Dedicated boundary tests remain separate.
+	 */
+	__asm__ volatile(".balign 2\n\tsyscall" : "+a"(nr) : "D"(a), "S"(b), "d"(c),
 			 "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory", "cc");
 	return nr;
 }
@@ -401,6 +406,83 @@ static void mpk_tests(void)
 	mpk_stage = 0;
 }
 
+/* Linux numbers use signed low 32 bits, while ptrace sees the full orig_rax. */
+static const word number_aliases[] = {
+	0x100000027UL, 0xffffffff00000027UL, 0x1ffffffffUL, 0x140000027UL,
+};
+
+static void check_number_aliases(long pid)
+{
+	typedef long (*call_t)(long, word, word, word, word, word, word);
+	call_t call = *(call_t *)TEST_SHARED_HEADER;
+	unsigned int i;
+
+	for (i = 0; i < sizeof(number_aliases) / sizeof(number_aliases[0]); i++)
+		if (call(number_aliases[i], 0, 0, 0, 0, 0, 0) != (i < 2 ? pid : -ENOSYS))
+			fail();
+}
+
+static void syscall_number_tests(long pid)
+{
+	static const char message[] = "[gflux-init] syscall number width passed: fast=1 ptrace=1 seccomp=1 orig_ax=1\n";
+	long child;
+	unsigned int status, seen = 0, stops = 0, i;
+	word registers[27]; /* Linux x86-64 user_regs_struct, orig_rax is word 15. */
+
+	check_number_aliases(pid);
+	child = sc0(SYS_FORK);
+	if (child < 0)
+		fail();
+	if (!child) {
+		long self = sc0(SYS_GETPID);
+
+		if (syscall6(SYS_PTRACE, 0, 0, 0, 0, 0, 0) || sc2(SYS_KILL, self, 19))
+			fail(); /* PTRACE_TRACEME, SIGSTOP */
+		check_number_aliases(self);
+		sc2(SYS_EXIT, 0, 0);
+		fail();
+	}
+	if (syscall6(SYS_WAIT4, child, (word)&status, 0, 0, 0, 0) != child ||
+	    status != (19U << 8 | 0x7f) ||
+	    syscall6(SYS_PTRACE, 0x4200, child, 0, 1, 0, 0))
+		fail(); /* PTRACE_SETOPTIONS: TRACESYSGOOD */
+	for (;;) {
+		if (++stops > 32 || syscall6(SYS_PTRACE, 24, child, 0, 0, 0, 0) ||
+		    syscall6(SYS_WAIT4, child, (word)&status, 0, 0, 0, 0) != child)
+			fail(); /* PTRACE_SYSCALL */
+		if (!(status & WAIT_SIGNAL_MASK)) {
+			if (status || seen != 15)
+				fail();
+			break;
+		}
+		if (status != ((SIGTRAP | 0x80U) << 8 | 0x7f) ||
+		    syscall6(SYS_PTRACE, 12, child, 0, (word)registers, 0, 0))
+			fail(); /* PTRACE_GETREGS */
+		for (i = 0; i < 4; i++)
+			if (registers[15] == number_aliases[i])
+				seen |= 1U << i;
+	}
+	child = sc0(SYS_FORK);
+	if (child < 0)
+		fail();
+	if (!child) {
+		struct filter { unsigned short code; unsigned char jt, jf; unsigned int k; };
+		struct filter allow = { 6, 0, 0, 0x7fff0000U }; /* BPF_RET ALLOW */
+		struct { unsigned short len; struct filter *filter; } program = { 1, &allow };
+		long self = sc0(SYS_GETPID);
+
+		if (sc2(SYS_PRCTL, 38, 1) || sc3(SYS_PRCTL, 22, 2, &program))
+			fail(); /* NO_NEW_PRIVS; SECCOMP_MODE_FILTER */
+		check_number_aliases(self);
+		sc2(SYS_EXIT, 0, 0);
+		fail();
+	}
+	if (syscall6(SYS_WAIT4, child, (word)&status, 0, 0, 0, 0) != child || status)
+		fail();
+	if (sc3(SYS_WRITE, 1, message, sizeof(message) - 1) != sizeof(message) - 1)
+		fail();
+}
+
 void gflux_init_tests(void)
 {
 	struct sigaction {
@@ -411,6 +493,7 @@ void gflux_init_tests(void)
 	} action = { signal_handler, SA_RESTORER, gflux_init_sigreturn, 0 };
 	static const unsigned char jit_code[] = { 0xb8, SYS_GETPID, 0, 0, 0, 0x0f, 0x05, 0xc3 };
 	static const unsigned char return_code[] = { 0xb8, 42, 0, 0, 0, 0xc3 };
+	static const unsigned char call_sigreturn_gate[] = { 0xff, 0x14, 0x25, 0x08, 0, 0x10, 0 };
 	static const char message[] = "[gflux-init] regressions passed: user_fault=1 redzone=1 fs_signal_simd=1 jit_restore=1 fork_cow=1 brk_discard=1 rejection_nx=1\n";
 	volatile word *data;
 	volatile unsigned char *code;
@@ -421,6 +504,22 @@ void gflux_init_tests(void)
 
 	if (pid != 1 || gflux_init_redzone_probe() != pid || gflux_init_df_probe())
 		fail();
+	{
+		/* Use the public CALL gate: zpoline's CALL *%rax encoding assumes
+		 * a small raw syscall number before the dispatcher is reached.
+		 */
+		typedef long (*call_syscall_t)(long, word, word, word, word, word, word);
+		call_syscall_t call = *(call_syscall_t *)TEST_SHARED_HEADER;
+		static const long invalid[] = { -1, -2, 9999, 0x7fffffffffffffffL };
+		static const char checked[] = "[gflux-init] invalid syscall numbers passed\n";
+
+		for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+			if (call(invalid[i], 0, 0, 0, 0, 0, 0) != -ENOSYS)
+				fail();
+		if (sc3(SYS_WRITE, 1, checked, sizeof(checked) - 1) != sizeof(checked) - 1)
+			fail();
+	}
+	syscall_number_tests(pid);
 	data = (void *)syscall6(SYS_MMAP, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANONYMOUS, -1UL, 0);
 	code = (void *)syscall6(SYS_MMAP, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
@@ -470,8 +569,10 @@ void gflux_init_tests(void)
 	if (syscall6(SYS_WAIT4, child, (word)&status, 0, 0, 0, 0) != child ||
 	    status || *data != 0x12345678 || jit() != pid)
 		fail();
-	/* A rejected prefixed syscall must never gain execute permission. A
-	 * child probes that NX boundary; the parent requires a real SIGSEGV.
+	/* A prefixed syscall alone can now use native fallback. Including the
+	 * Flux CALL sigreturn gate requires successful rewriting: that gate
+	 * cannot use native fallback. Reject the combined unsupported range,
+	 * then require a real SIGSEGV when a child probes its NX boundary.
 	 */
 	if (sc3(SYS_MPROTECT, code, PAGE_SIZE, PROT_READ | PROT_WRITE))
 		fail();
@@ -479,6 +580,8 @@ void gflux_init_tests(void)
 	code[1] = 0x0f;
 	code[2] = 0x05;
 	code[3] = 0xc3;
+	for (i = 0; i < sizeof(call_sigreturn_gate); i++)
+		code[16 + i] = call_sigreturn_gate[i];
 	if (sc3(SYS_MPROTECT, code, PAGE_SIZE, PROT_READ | PROT_EXEC) != -ENOEXEC)
 		fail();
 	child = sc0(SYS_FORK);

@@ -6,6 +6,7 @@
 #include <linux/time64.h>
 
 #include <asm/platform.h>
+#include <asm/irq.h>
 #include <asm/ptpool.h>
 #include <asm/aspace.h>
 #include <asm/exception.h>
@@ -15,7 +16,7 @@
 #include <asm/r0_call.h>
 #include <asm/irqflags.h>
 
-#include <uapi/gflux/ops.h>
+#include <uapi/gflux/context.h>
 
 #define GFLUX_LANDING_STACK_BYTES (16 * 1024)
 
@@ -32,7 +33,8 @@ void gflux_console_write(const char *text, unsigned int len)
 {
 	while (len > 0) {
 		unsigned int bytes = min(len, 4096U);
-		if (gflux_r0_syscall2(GFLUX_R0_SYSCALL_PRINT, (unsigned long)text, bytes) < 0)
+		if (gflux_r0_syscall3(GFLUX_R0_SYSCALL_CONSOLE_WRITE,
+				      (unsigned long)text, bytes, GFLUX_CONSOLE_WRITE_TEXT) < 0)
 			break;
 		text += bytes;
 		len -= bytes;
@@ -41,7 +43,7 @@ void gflux_console_write(const char *text, unsigned int len)
 
 void __noreturn gflux_stop(unsigned long code)
 {
-	gflux_r0_syscall2(GFLUX_R0_SYSCALL_ABORT, code, 0);
+	gflux_r0_syscall2(GFLUX_R0_SYSCALL_STOP_WORKER, code, 0);
 	for (;;) cpu_relax();
 }
 
@@ -96,19 +98,34 @@ void gflux_wall_clock_read(struct timespec64 *ts)
 	ts->tv_nsec = mul_u64_u64_div_u64(remainder, NSEC_PER_SEC, gflux_tsc_hz);
 }
 
+#ifdef CONFIG_GFLUX_SELFTEST
+#include "../../../../tests/r3/registration.c"
+#endif
+
 void gflux_rebind_notify(void)
 {
 	unsigned long cpu = raw_smp_processor_id();
 	unsigned long stack = (unsigned long)&landing_stack[cpu][GFLUX_LANDING_STACK_BYTES];
-	long status;
-	status = gflux_r0_register_handlers((unsigned long)gflux_irq_entry, 0,
-					    stack, (unsigned long)gflux_current_notify());
-	if (status) {
-		platform_debug("[gflux-r3] notify registration failed: %ld\n", status);
+	struct gflux_cpu_registration config = {
+		.version = GFLUX_CPU_REGISTRATION_VERSION, .size = sizeof(config),
+		.notify_handler = (unsigned long)gflux_irq_entry,
+		.notify_stack = stack,
+		.notify_state = (unsigned long)gflux_current_notify(),
+		.mpk = IS_ENABLED(CONFIG_GFLUX_MPK),
+	};
+	long policy;
+
+	gflux_prepare_exceptions(&config.exception);
+	gflux_prepare_return(&config.return_path);
+#ifdef CONFIG_GFLUX_SELFTEST
+	gflux_test_cpu_registration(&config);
+#endif
+	policy = gflux_r0_register_cpu((unsigned long)&config);
+	if (policy < 0) {
+		platform_debug("[gflux-r3] CPU registration failed: %ld\n", policy);
 		platform_panic();
 	}
-	gflux_register_exceptions();
-	gflux_register_return();
+	gflux_accept_return_policy(policy);
 }
 
 static void platform_console_write(struct console *console, const char *text, unsigned int length)

@@ -94,7 +94,7 @@ static struct mm_struct *fork_source(struct mm_struct *mm, unsigned long addr, p
 	 * keeps its byte admission stable across the complete fork snapshot.
 	 * Never cache this leaf pointer beyond this individual publication.
 	 */
-	lockdep_assert_held(&source->context.host_rewrite_mutex);
+	lockdep_assert_held(&source->context.rewrite_mutex);
 	mmap_assert_write_locked(source);
 	return source;
 }

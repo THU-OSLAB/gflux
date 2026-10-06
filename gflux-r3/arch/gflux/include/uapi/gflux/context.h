@@ -3,6 +3,7 @@
 #define _UAPI_ASM_GFLUX_CONTEXT_H
 
 #define GFLUX_CONTEXT_VERSION 1
+#define GFLUX_CPU_REGISTRATION_VERSION 1
 #define GFLUX_CONTEXT_IRQ_ENABLED (1ULL << 0)
 #define GFLUX_CONTEXT_IN_KERNEL (1ULL << 1)
 /* R0-owned CPU debug policy: RF has no instruction-breakpoint work here. */
@@ -30,6 +31,7 @@
 
 #ifndef __ASSEMBLY__
 #include <linux/types.h>
+#include "return.h"
 
 /* The first four words retain the synthetic UINTR entry layout. */
 struct gflux_notification_frame {
@@ -49,6 +51,17 @@ struct gflux_exception_registration {
 	__u64 stack_top_pointer, in_kernel_pointer;
 	__u64 stack_bytes, top_gap, user_regs_bytes;
 };
+
+/* All per-CPU entry/return state is validated before any of it is installed. */
+struct gflux_cpu_registration {
+	__u64 version, size;
+	__u64 notify_handler, notify_stack, notify_state, mpk;
+	struct gflux_exception_registration exception;
+	struct gflux_return_registration return_path;
+};
+_Static_assert(sizeof(struct gflux_cpu_registration) == 144, "CPU registration ABI");
+_Static_assert(__builtin_offsetof(struct gflux_cpu_registration, exception) == 48, "exception offset");
+_Static_assert(__builtin_offsetof(struct gflux_cpu_registration, return_path) == 112, "return offset");
 
 _Static_assert(sizeof(struct gflux_context) == 208, "guest context size");
 _Static_assert(__builtin_offsetof(struct gflux_context, gprs) == 16, "guest GPR offset");

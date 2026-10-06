@@ -15,7 +15,7 @@
 #include <asm/exec_image.h>
 #include <asm/mmu.h>
 #include <asm/mm_probe.h>
-#include <asm/mpk_uaccess.h>
+#include <asm/uaccess_guard.h>
 #include <asm/processor.h>
 #include <asm/return.h>
 #include <asm/rewrite.h>
@@ -23,8 +23,6 @@
 #include <asm/syscalls.h>
 #include <asm/xol.h>
 
-#include <uapi/gflux/mpk.h>
-#include <uapi/gflux/ops.h>
 #include <uapi/gflux/rewrite.h>
 
 #define GFLUX_MAP_FIXED_FLAGS (MAP_FIXED | MAP_FIXED_NOREPLACE)
@@ -54,10 +52,10 @@ static __always_inline bool gflux_rewrite_reserved_range(unsigned long start,
 		return false;
 	if (start < PAGE_SIZE)
 		return true;
-	if (start >= GFLUX_MPK_RETURN_ADDR + GFLUX_MPK_RETURN_AREA_SIZE)
+	if (start >= GFLUX_RUNTIME_RESERVED_END)
 		return false;
 
-	return start >= GFLUX_RODATA_ADDR || len > GFLUX_RODATA_ADDR - start;
+	return start >= GFLUX_RUNTIME_HEADER_ADDR || len > GFLUX_RUNTIME_HEADER_ADDR - start;
 }
 
 static __always_inline bool gflux_wx_prot(unsigned long prot)
@@ -117,15 +115,15 @@ static void rewrite_range_publish(unsigned long start, unsigned long end, bool d
 	mm_context_t *ctx = &current->mm->context;
 	unsigned long flags;
 
-	lockdep_assert_held(&ctx->host_rewrite_mutex);
+	lockdep_assert_held(&ctx->rewrite_mutex);
 	/* Finish GUP walks admitted before publication before inspecting pages. */
 	if (start < end)
 		mmap_write_lock(current->mm);
-	write_seqlock_irqsave(&ctx->host_rewrite_range_lock, flags);
-	ctx->host_rewrite_start = start;
-	ctx->host_rewrite_end = end;
+	write_seqlock_irqsave(&ctx->rewrite_range_lock, flags);
+	ctx->rewrite_start = start;
+	ctx->rewrite_end = end;
 	ctx->rewrite_owner = start < end ? current : NULL;
-	write_sequnlock_irqrestore(&ctx->host_rewrite_range_lock, flags);
+	write_sequnlock_irqrestore(&ctx->rewrite_range_lock, flags);
 	if (start < end) {
 		mmap_write_unlock(current->mm);
 		/* Existing user copies may fault or sleep; never wait under mmap_lock. */
@@ -159,10 +157,10 @@ bool gflux_rewrite_range_busy(struct mm_struct *mm, unsigned long start,
 	unsigned int seq;
 
 	do {
-		seq = read_seqbegin(&ctx->host_rewrite_range_lock);
-		first = ctx->host_rewrite_start;
-		last = ctx->host_rewrite_end;
-	} while (read_seqretry(&ctx->host_rewrite_range_lock, seq));
+		seq = read_seqbegin(&ctx->rewrite_range_lock);
+		first = ctx->rewrite_start;
+		last = ctx->rewrite_end;
+	} while (read_seqretry(&ctx->rewrite_range_lock, seq));
 
 	return start < last && end > first;
 }
@@ -177,11 +175,11 @@ bool gflux_rewrite_conflicts(struct mm_struct *mm, unsigned long start,
 	if (!mm)
 		return false;
 	do {
-		seq = read_seqbegin(&mm->context.host_rewrite_range_lock);
-		first = mm->context.host_rewrite_start;
-		last = mm->context.host_rewrite_end;
+		seq = read_seqbegin(&mm->context.rewrite_range_lock);
+		first = mm->context.rewrite_start;
+		last = mm->context.rewrite_end;
 		owner = mm->context.rewrite_owner;
-	} while (read_seqretry(&mm->context.host_rewrite_range_lock, seq));
+	} while (read_seqretry(&mm->context.rewrite_range_lock, seq));
 	return start < last && end > first && (current != owner || in_interrupt());
 }
 
@@ -195,8 +193,8 @@ bool gflux_rewrite_owned_range(unsigned long start, unsigned long end)
 	ctx = &mm->context;
 	if (READ_ONCE(ctx->rewrite_owner) != current)
 		return false;
-	lockdep_assert_held(&ctx->host_rewrite_mutex);
-	return start < end && start >= ctx->host_rewrite_start && end <= ctx->host_rewrite_end;
+	lockdep_assert_held(&ctx->rewrite_mutex);
+	return start < end && start >= ctx->rewrite_start && end <= ctx->rewrite_end;
 }
 
 #ifdef CONFIG_GFLUX_MPK
@@ -456,12 +454,12 @@ SYSCALL_DEFINE3(gflux_mprotect, unsigned long, start, size_t, len,
 			(offset_in_page(start) ? -EINVAL : -ENOMEM) : -EPERM;
 	total = gflux_mm_probe_begin();
 	waiting = gflux_mm_probe_begin();
-	mutex_lock(&current->mm->context.host_rewrite_mutex);
+	mutex_lock(&current->mm->context.rewrite_mutex);
 	held = gflux_mm_probe_begin();
 	gflux_mm_probe_end(GFLUX_MM_REWRITE_WAIT, waiting);
 	ret = gflux_protect_mapping(start, len, prot);
 	gflux_mm_probe_end(GFLUX_MM_REWRITE_HELD, held);
-	mutex_unlock(&current->mm->context.host_rewrite_mutex);
+	mutex_unlock(&current->mm->context.rewrite_mutex);
 	gflux_mm_probe_end(GFLUX_MM_PROTECT, total);
 	return ret;
 }
@@ -472,11 +470,11 @@ SYSCALL_DEFINE2(gflux_munmap, unsigned long, addr, size_t, len)
 
 	if (gflux_rewrite_reserved_range(addr, len))
 		return -EPERM;
-	mutex_lock(&current->mm->context.host_rewrite_mutex);
+	mutex_lock(&current->mm->context.rewrite_mutex);
 	ret = vm_munmap(addr, len);
 	if (!ret)
 		ret = gflux_invalidate_exec_range(addr, len, false);
-	mutex_unlock(&current->mm->context.host_rewrite_mutex);
+	mutex_unlock(&current->mm->context.rewrite_mutex);
 	return ret;
 }
 
@@ -498,13 +496,13 @@ SYSCALL_DEFINE5(gflux_mremap, unsigned long, addr, unsigned long, old_len,
 	 * that neighbor must not turn EFAULT into an architecture policy error.
 	 * Moving the executable source itself still needs rewrite relocation.
 	 */
-	mutex_lock(&current->mm->context.host_rewrite_mutex);
+	mutex_lock(&current->mm->context.rewrite_mutex);
 	if ((flags || new_len > old_len) &&
 	    gflux_user_range_has_direct_exec(addr, 1))
 		ret = -EPERM;
 	else
 		ret = sys_mremap(addr, old_len, new_len, flags, new_addr);
-	mutex_unlock(&current->mm->context.host_rewrite_mutex);
+	mutex_unlock(&current->mm->context.rewrite_mutex);
 	return ret;
 }
 
@@ -516,14 +514,14 @@ SYSCALL_DEFINE3(gflux_madvise, unsigned long, start, size_t, len, int, behavior)
 		return -EINVAL;
 	if (gflux_rewrite_reserved_range(start, len))
 		return -EPERM;
-	mutex_lock(&current->mm->context.host_rewrite_mutex);
+	mutex_lock(&current->mm->context.rewrite_mutex);
 	if ((behavior == MADV_DONTNEED || behavior == MADV_DONTNEED_LOCKED ||
 	     behavior == MADV_FREE) &&
 	    gflux_user_range_has_direct_exec(start, len))
 		ret = -EPERM;
 	else
 		ret = sys_madvise(start, len, behavior);
-	mutex_unlock(&current->mm->context.host_rewrite_mutex);
+	mutex_unlock(&current->mm->context.rewrite_mutex);
 	return ret;
 }
 
@@ -531,14 +529,14 @@ SYSCALL_DEFINE1(gflux_brk, unsigned long, brk)
 {
 	long ret;
 
-	mutex_lock(&current->mm->context.host_rewrite_mutex);
+	mutex_lock(&current->mm->context.rewrite_mutex);
 	ret = sys_brk(brk);
-	mutex_unlock(&current->mm->context.host_rewrite_mutex);
+	mutex_unlock(&current->mm->context.rewrite_mutex);
 	return ret;
 }
 
-long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
-		   unsigned long flags, unsigned long fd, unsigned long off)
+static long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
+			   unsigned long flags, unsigned long fd, unsigned long off)
 {
 	unsigned long map_prot = prot;
 	unsigned int read_implies_exec = current->personality & READ_IMPLIES_EXEC;
@@ -561,7 +559,7 @@ long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
 		map_prot = (prot | PROT_READ | PROT_WRITE) & ~PROT_EXEC;
 	if (image_candidate)
 		map_prot = PROT_READ; /* Never give the unpublished source a writable alias. */
-	mutex_lock(&current->mm->context.host_rewrite_mutex);
+	mutex_lock(&current->mm->context.rewrite_mutex);
 	/* Resolve effective executable permissions against the resulting Linux VMA. */
 	current->personality &= ~READ_IMPLIES_EXEC;
 	ret = ksys_mmap_pgoff(addr, len, map_prot, flags, fd, off >> PAGE_SHIFT);
@@ -582,7 +580,7 @@ long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
 			ret = err;
 		}
 	}
-	mutex_unlock(&current->mm->context.host_rewrite_mutex);
+	mutex_unlock(&current->mm->context.rewrite_mutex);
 	return ret;
 }
 

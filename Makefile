@@ -38,7 +38,6 @@ check:
 	python3 scripts/linux-patches.py run -- $(MAKE) check-patched
 
 check-patched:
-	python3 tests/unit/check-r3-layout.py
 	python3 tests/unit/test-r3-compdb.py
 	python3 tests/unit/test-linux-patches.py
 	while read -r patch; do git apply --reverse --check --directory=gflux-r3 "patches/linux/$$patch" || exit; done < patches/linux/series
@@ -70,6 +69,7 @@ check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TE
 	python3 tests/unit/test-exec-scan.py --cc $(CC)
 	python3 tests/unit/test-exec-analysis-cache.py --cc $(CC)
 	python3 tests/unit/test-guest-fault-driver.py
+	python3 tests/unit/test-syscall-entry.py --cc $(CC)
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -fsyntax-only \
 		tests/apps/native-path-bench.c tests/apps/native-fork-path-bench.c \
 		tests/apps/native-smp-bench.c tests/apps/native-mm-lock-bench.c tests/apps/exec-image.c \
@@ -114,7 +114,7 @@ $(R3_ABI_TEST): tests/abi/notify_abi.c \
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -pthread \
 		-Igflux-r3/arch/gflux/include $< -o $@
 
-$(R0_NOTIFY_PROBE_OBJECT): gflux-r0/src/selftest/notification.S
+$(R0_NOTIFY_PROBE_OBJECT): tests/r0/bootstrap/notification.S
 	mkdir -p target
 	$(CC) -c $< -o $@
 

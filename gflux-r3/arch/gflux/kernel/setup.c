@@ -28,7 +28,6 @@
 #include <asm/irq.h>
 
 #include <uapi/linux/sched/types.h>
-#include <uapi/gflux/ops.h>
 
 int is_running;
 

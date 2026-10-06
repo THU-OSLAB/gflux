@@ -179,6 +179,43 @@ const _: () = assert!(core::mem::offset_of!(GuestContext, rip) == 136);
 const _: () = assert!(core::mem::offset_of!(GuestContext, software_flags) == 200);
 const _: () = assert!(size_of::<ExceptionRegistration>() == 64);
 
+pub const CPU_REGISTRATION_VERSION: u64 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CpuRegistration {
+    pub version: u64,
+    pub size: u64,
+    pub notify_handler: u64,
+    pub notify_stack: u64,
+    pub notify_state: u64,
+    pub mpk: u64,
+    pub exception: ExceptionRegistration,
+    pub return_path: crate::return_path::Registration,
+}
+impl CpuRegistration {
+    pub const fn empty() -> Self {
+        Self {
+            version: 0,
+            size: 0,
+            notify_handler: 0,
+            notify_stack: 0,
+            notify_state: 0,
+            mpk: 0,
+            exception: ExceptionRegistration::empty(),
+            return_path: crate::return_path::Registration {
+                record: 0,
+                current_task: 0,
+                start: 0,
+                end: 0,
+            },
+        }
+    }
+}
+const _: () = assert!(size_of::<CpuRegistration>() == 144);
+const _: () = assert!(core::mem::offset_of!(CpuRegistration, exception) == 48);
+const _: () = assert!(core::mem::offset_of!(CpuRegistration, return_path) == 112);
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7,6 +7,7 @@
 
 #include <uapi/gflux/abi.h>
 #include <uapi/gflux/return.h>
+#include <uapi/gflux/runtime.h>
 
 struct page;
 struct mm_struct;
@@ -15,8 +16,11 @@ bool gflux_runtime_shared_page(struct mm_struct *mm, const struct page *page);
 bool gflux_runtime_mapping_allowed(struct mm_struct *mm, const struct page *page, unsigned long addr);
 int gflux_runtime_fork(struct mm_struct *oldmm, struct mm_struct *mm);
 
-#define GFLUX_RODATA_ADDR 0x100000
-#define GFLUX_RODATA_HEADER_SIZE 4096
+/* Native returns use per-mm mappings elsewhere. Keep this historical VMA
+ * exclusion boundary explicit until its separate mapping policy is revised;
+ * the interval after the one-page header is NOT a live return-stack layout.
+ */
+#define GFLUX_RUNTIME_RESERVED_END 0x183000UL
 
 struct gflux_return_target {
 	unsigned long ip;

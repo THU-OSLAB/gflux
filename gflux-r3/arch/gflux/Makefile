@@ -56,7 +56,6 @@ core-y += arch/gflux/mm/
 core-y += arch/gflux/drivers/
 core-y += arch/gflux/lib/
 core-y += arch/gflux/crypto/
-core-$(CONFIG_GFLUX_SELFTEST) += arch/gflux/tests/
 
 all: gflux.elf
 

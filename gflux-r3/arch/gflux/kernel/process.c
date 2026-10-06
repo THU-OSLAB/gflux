@@ -22,7 +22,7 @@
 #include <asm/aspace.h>
 #include <asm/return.h>
 #include <asm/rewrite.h>
-#include <asm/mpk_uaccess.h>
+#include <asm/uaccess_guard.h>
 #include <asm/current.h>
 #include <asm/mmu.h>
 #include <asm/mm_probe.h>
@@ -132,11 +132,11 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	mutex_init(&ctx->return_mutex);
 	ctx->return_slots = NULL;
 	ctx->runtime_header = NULL;
-	mutex_init(&ctx->host_rewrite_mutex);
-	mutex_init(&ctx->host_rewrite_state_mutex);
-	seqlock_init(&ctx->host_rewrite_range_lock);
-	ctx->host_rewrite_start = 0;
-	ctx->host_rewrite_end = 0;
+	mutex_init(&ctx->rewrite_mutex);
+	mutex_init(&ctx->rewrite_state_mutex);
+	seqlock_init(&ctx->rewrite_range_lock);
+	ctx->rewrite_start = 0;
+	ctx->rewrite_end = 0;
 	/* PID 1's first ELF exec starts from a kernel task, not TIF_USER. */
 	/* A failed allocation below must never release a handle copied by fork. */
 	ctx->aspace_handle = 0;
@@ -184,8 +184,8 @@ void destroy_context(struct mm_struct *mm)
 	ida_destroy(ctx->return_slots);
 	kfree(ctx->return_slots);
 	mutex_destroy(&ctx->return_mutex);
-	mutex_destroy(&ctx->host_rewrite_state_mutex);
-	mutex_destroy(&ctx->host_rewrite_mutex);
+	mutex_destroy(&ctx->rewrite_state_mutex);
+	mutex_destroy(&ctx->rewrite_mutex);
 }
 
 #define GFLUX_UINTR_RETURN_PREFAULT_SIZE \
@@ -200,10 +200,6 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	struct pt_regs *regs;
 	struct fork_frame *fork_frame;
 	struct inactive_task_frame *frame;
-
-#ifdef CONFIG_GFLUX_MPK
-	p->thread.mpk_uaccess_depth = 0;
-#endif
 
 	regs = p->thread.regs = task_sys_regs(p);
 	fork_frame = container_of(regs, struct fork_frame, regs);

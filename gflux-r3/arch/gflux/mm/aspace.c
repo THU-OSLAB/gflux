@@ -220,7 +220,7 @@ static int rewrite_change(struct mm_struct *mm, unsigned long address,
 	if (!mm || !gflux_range_valid(address, length) ||
 	    !gflux_rewrite_owned_range(address, address + length))
 		return -EINVAL;
-	lockdep_assert_held(&mm->context.host_rewrite_mutex);
+	lockdep_assert_held(&mm->context.rewrite_mutex);
 	if (READ_ONCE(mm->context.rewrite_quarantined) == begin)
 		return -EINVAL;
 	mmap_read_lock(mm);

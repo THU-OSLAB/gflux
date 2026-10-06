@@ -1,6 +1,3 @@
-#[path = "selftest/tlb.rs"]
-pub(crate) mod selftest;
-
 use core::arch::asm;
 
 const PAGE_SIZE: u64 = 4096;
@@ -136,7 +133,7 @@ pub fn capabilities() -> TlbCapabilities {
     }
 }
 
-fn enable_pcid() {
+pub(crate) fn enable_pcid() {
     let mut cr4: u64;
     unsafe {
         asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
@@ -208,14 +205,14 @@ pub fn flush_all() {
     crate::smp::count_path(gflux_r0::abi::PathCounter::TlbAllFlushes);
 }
 
-unsafe fn load_cr3(root: u64, pcid: u16) {
+pub(crate) unsafe fn load_cr3(root: u64, pcid: u16) {
     assert!(root != 0 && root.is_multiple_of(PAGE_SIZE));
     assert!(u64::from(pcid) <= CR3_PCID_MASK);
     let value = root | u64::from(pcid);
     unsafe { asm!("mov cr3, {}", in(reg) value, options(nostack, preserves_flags)) };
 }
 
-fn invalidate_pcid(pcid: u16) {
+pub(crate) fn invalidate_pcid(pcid: u16) {
     let descriptor = InvpcidDescriptor {
         pcid: u64::from(pcid),
         address: 0,

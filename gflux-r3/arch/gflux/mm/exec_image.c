@@ -334,7 +334,7 @@ static int prepare_image(unsigned long start, unsigned long length, bool initial
 	LIST_HEAD(uf);
 	int error = 0;
 
-	lockdep_assert_held(&mm->context.host_rewrite_mutex);
+	lockdep_assert_held(&mm->context.rewrite_mutex);
 	if (!length || !PAGE_ALIGNED(length) || length / PAGE_SIZE > IMAGE_MAX_PAGES)
 		return 0;
 	mmap_write_lock(mm);
@@ -437,7 +437,7 @@ void gflux_exec_image_restore_file(unsigned long start, unsigned long length)
 	struct vm_area_struct *vma;
 	unsigned long cursor = start, end = start + length;
 
-	lockdep_assert_held(&mm->context.host_rewrite_mutex);
+	lockdep_assert_held(&mm->context.rewrite_mutex);
 	mmap_write_lock(mm);
 	while ((vma = find_vma(mm, cursor)) && vma->vm_start < end) {
 		struct file *old = vma->vm_file;

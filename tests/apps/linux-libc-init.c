@@ -72,9 +72,10 @@ static void handler(int signal)
 static void test_reserved_mappings(void)
 {
 	static const uintptr_t reserved[] = {
-		196 * MIB, 200 * MIB - PAGE_BYTES, 3 * GIB, 4 * GIB - PAGE_BYTES,
+		196 * MIB, 200 * MIB - PAGE_BYTES,
 		96 * TIB, 104 * TIB, 112 * TIB + 64 * MIB };
-	static const uintptr_t reclaimed[] = { 64 * MIB, 128 * MIB, 16 * TIB };
+	static const uintptr_t reclaimed[] = {
+		64 * MIB, 128 * MIB, 3 * GIB, 4 * GIB - PAGE_BYTES, 16 * TIB };
 	size_t i;
 	void *mapping;
 
@@ -95,7 +96,7 @@ static void test_reserved_mappings(void)
 	CHECK(mremap(mapping, PAGE_BYTES, 2 * PAGE_BYTES, 0) == MAP_FAILED,
 	      "mremap growth into reserved range");
 	CHECK(!munmap(mapping, PAGE_BYTES), "boundary mapping unmap");
-	/* These VAs used to be kernel identity/vmalloc mappings. Application
+	/* These VAs used to be kernel identity/vmalloc/MMIO mappings. Application
 	 * writes here must now use private frames, never the kernel's backing.
 	 */
 	for (i = 0; i < sizeof(reclaimed) / sizeof(reclaimed[0]); i++) {

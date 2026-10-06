@@ -9,7 +9,8 @@ struct gflux_context;
 struct xregs_state;
 
 #ifdef __KERNEL__
-void gflux_register_exceptions(void);
+struct gflux_exception_registration;
+void gflux_prepare_exceptions(struct gflux_exception_registration *config);
 #ifdef CONFIG_GFLUX_SELFTEST
 u64 gflux_fault_count(void);
 #endif

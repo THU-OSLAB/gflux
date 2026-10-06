@@ -122,7 +122,7 @@ static int alloc_return(struct task_struct *task)
 		state->page = mm->context.runtime_header;
 		state->offset = offsetof(struct gflux_rodata, return_operands) +
 			slot * sizeof(struct gflux_runtime_operands);
-		state->address = GFLUX_RODATA_ADDR + state->offset;
+		state->address = GFLUX_RUNTIME_HEADER_ADDR + state->offset;
 		memset(page_address(state->page) + state->offset, 0,
 		       sizeof(struct gflux_runtime_operands));
 	} else {

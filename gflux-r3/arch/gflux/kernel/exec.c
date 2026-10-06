@@ -56,9 +56,9 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		prot = vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC);
 		mmap_read_unlock(mm);
 		if (prot & PROT_EXEC) {
-			mutex_lock(&mm->context.host_rewrite_mutex);
+			mutex_lock(&mm->context.rewrite_mutex);
 			ret = gflux_exec_image_prepare_exec(start, end - start);
-			mutex_unlock(&mm->context.host_rewrite_mutex);
+			mutex_unlock(&mm->context.rewrite_mutex);
 			if (!ret)
 				ret = sys_gflux_mprotect(start, end - start, prot);
 			if (ret < 0)

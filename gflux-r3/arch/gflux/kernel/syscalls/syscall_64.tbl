@@ -4,7 +4,7 @@
 # The format is:
 # <number> <abi> <name> <entry point>
 #
-# The abi is "common,fastnet" for this file.
+# Native Linux x86-64 rows use common/64; fastnet optionally overrides a row.
 #
 0	common	read			sys_read
 1	common	write			sys_write
@@ -154,6 +154,7 @@
 131	common	sigaltstack		sys_sigaltstack
 132	common	utime			sys_utime
 133	common	mknod			sys_mknod
+134	64	uselib		sys_ni_syscall
 135	common	personality     sys_personality
 136	common	ustat           sys_ustat
 137	common	statfs			sys_statfs
@@ -224,6 +225,7 @@
 202	common	futex			sys_futex
 203	common	sched_setaffinity	sys_sched_setaffinity
 204	common	sched_getaffinity	sys_sched_getaffinity
+205	64	set_thread_area		sys_ni_syscall
 206	common	io_setup		    sys_io_setup
 207	common	io_destroy		    sys_io_destroy
 208	common	io_getevents	    sys_io_getevents
@@ -254,6 +256,7 @@
 233	common	epoll_ctl		sys_epoll_ctl
 234	common	tgkill			    sys_tgkill
 235	common	utimes			sys_utimes
+236	64	vserver		sys_ni_syscall
 237	common	mbind			    sys_mbind
 238	common	set_mempolicy		sys_set_mempolicy
 239	common	get_mempolicy		sys_gflux_get_mempolicy
@@ -353,8 +356,8 @@
 332	common	statx			sys_statx
 333	common	io_pgetevents		sys_io_pgetevents
 334	common	rseq			sys_rseq
-# don't use numbers 387 through 423, add new calls after the last
-# 'common' entry
+# Linux 6.6 leaves 335..423 unassigned in its native x86-64 table.
+# Preserve the upstream ABI numbering; do not compact these gaps.
 424	common	pidfd_send_signal	sys_pidfd_send_signal
 425	common	io_uring_setup		sys_io_uring_setup
 426	common	io_uring_enter		sys_io_uring_enter

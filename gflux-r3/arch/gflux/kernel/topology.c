@@ -84,5 +84,5 @@ void __init gflux_topology_init(void)
 }
 
 #ifdef CONFIG_GFLUX_SELFTEST
-#include "../tests/topology.c"
+#include "../../../../tests/r3/topology.c"
 #endif

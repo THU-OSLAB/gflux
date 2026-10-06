@@ -16,6 +16,12 @@
 
 #include "../../gflux-r3/arch/gflux/include/uapi/gflux/syscall.h"
 
+/* Assembly fixtures consume the same registry as C and R0. */
+#define GFLUX_R0_OP(rust_name, c_name, number) \
+    asm(".set GFLUX_TEST_OP_" #c_name ", " #number);
+#include "../../gflux-r3/arch/gflux/include/uapi/gflux/syscall_defs.h"
+#undef GFLUX_R0_OP
+
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line=%d errno=%d: %s\n", __LINE__, errno, #c); exit(2); } } while (0)
 #define SAMPLES 1024
 extern long file_getpid(void);
@@ -34,7 +40,8 @@ asm(".pushsection .text\n"
     "file_syscall: syscall\n"
     "ret\n"
     ".global file_private_op\n"
-    "file_private_op: movabs $0x8000000000000007, %rax\n"
+    "file_private_op: mov $GFLUX_TEST_OP_MM_CREATE, %eax\n"
+    "bts $63, %rax\n"
     "syscall\n"
     "ret\n"
     ".global file_private_buffer\n"
@@ -84,10 +91,10 @@ int main(int argc, char **argv)
     /* MM_CREATE is R0's tagged private namespace, not an App capability. */
     if (native) {
         const unsigned int operations[] = {
-            GFLUX_R0_SYSCALL_PRINT, GFLUX_R0_SYSCALL_MM_CREATE,
-            GFLUX_R0_SYSCALL_EXCEPTION_REGISTER, GFLUX_R0_SYSCALL_PATH_COUNTERS,
-            GFLUX_R0_SYSCALL_CONSOLE_READ, GFLUX_R0_SYSCALL_CONSOLE_WRITE,
-            GFLUX_R0_SYSCALL_RETURN_REGISTER, GFLUX_R0_SYSCALL_CONTEXT_RESUME,
+            GFLUX_R0_SYSCALL_CONSOLE_WRITE, GFLUX_R0_SYSCALL_MM_CREATE,
+            GFLUX_R0_SYSCALL_CPU_REGISTER, GFLUX_R0_SYSCALL_PATH_COUNTERS,
+            GFLUX_R0_SYSCALL_CONSOLE_READ, GFLUX_R0_SYSCALL_IRQ_BIND,
+            GFLUX_R0_SYSCALL_MMIO_CLASSIFY, GFLUX_R0_SYSCALL_CONTEXT_RESUME,
         };
         CHECK(file_private_op() == -EPERM);
         for (unsigned int i = 0; i < sizeof(operations) / sizeof(*operations); i++)

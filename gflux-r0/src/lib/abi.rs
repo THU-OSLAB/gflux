@@ -1,30 +1,29 @@
 //! Versioned constants shared by gflux-r0 and the `arch/gflux` ring-3 port.
 
-pub const GFLUX_ABI_MAGIC: u32 = 0x584c_4647; // "GFLX" in little endian.
-pub const GFLUX_ABI_VERSION: u16 = 1;
-pub const GFLUX_BOOT_VERSION: u16 = 5;
+pub const GFLUX_BOOT_MAGIC: u32 = 0x584c_4647; // "GFLX" in little endian.
+pub const GFLUX_BOOT_VERSION: u16 = 7;
 pub const GFLUX_BOOT_RESERVED_CAPACITY: usize = 2;
 pub const GFLUX_MAX_VCPUS: usize = 16;
 
 pub const NOTIFY_ENABLED: u64 = 1 << 0;
 pub const NOTIFY_IN_HANDLER: u64 = 1 << 1;
 
-/// Guest vectors that form the r0/r3 notification and fault fast gates.
+/// Hardware notification plus R0 bootstrap diagnostic vectors. Native R3 calls use SYSCALL.
 pub const NOTIFY_VECTOR: u8 = 0xf1;
 pub const NOTIFY_RETURN_VECTOR: u8 = 0xf2;
 pub const FAULT_RETURN_VECTOR: u8 = 0xf3;
 pub const FAULT_SUCCESS_VECTOR: u8 = 0xf4;
-pub const REGISTER_HANDLERS_VECTOR: u8 = 0xf5;
 pub const MPK_APP_READY_VECTOR: u8 = 0xf6;
 pub const SIDECAR_REQUEST_VECTOR: u8 = 0xf7;
-pub const NOTIFY_POLL_VECTOR: u8 = 0xf8;
 pub const R0_SYSCALL_TAG: u64 = 1 << 63;
 include!(concat!(env!("OUT_DIR"), "/syscalls.rs"));
-pub const DEVICE_SOFT_VECTOR: u8 = 8;
-pub const DEVICE_IRQ_COUNT: usize = 32;
-pub const CONSOLE_SOFT_VECTOR: u8 = 7;
+include!(concat!(env!("OUT_DIR"), "/notify_constants.rs"));
+const _: () = assert!(NOTIFY_DEVICE_BASE as usize + NOTIFY_DEVICE_COUNT <= NOTIFY_BITS);
+const _: () = assert!(NOTIFY_BITS == u64::BITS as usize);
 // Per-worker counters; the public C enum is the single source of wire indices.
 include!(concat!(env!("OUT_DIR"), "/path_counters.rs"));
+pub const CONSOLE_WRITE_RAW: u64 = 0;
+pub const CONSOLE_WRITE_TEXT: u64 = 1;
 pub const GATE_SUCCESS: i64 = 0;
 pub const GATE_PERMISSION_DENIED: i64 = -1;
 pub const GATE_INVALID_ARGUMENT: i64 = -22;
@@ -71,7 +70,7 @@ const fn boot_reserved_ranges() -> [crate::layout::ReservedRange; GFLUX_BOOT_RES
 impl LinuxBootInfo {
     pub const fn new() -> Self {
         Self {
-            magic: GFLUX_ABI_MAGIC,
+            magic: GFLUX_BOOT_MAGIC,
             version: GFLUX_BOOT_VERSION,
             size: size_of::<Self>() as u16,
             cpu_id: 0,
@@ -97,26 +96,8 @@ impl Default for LinuxBootInfo {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AbiHeader {
-    pub magic: u32,
-    pub version: u16,
-    pub size: u16,
-}
-
-impl AbiHeader {
-    pub const fn new<T>() -> Self {
-        Self {
-            magic: GFLUX_ABI_MAGIC,
-            version: GFLUX_ABI_VERSION,
-            size: size_of::<T>() as u16,
-        }
-    }
-}
-
 /// Software image of the four words created by x86 UINTR hardware. The layout
-/// matches Flux's `gflux_uintr_handler`: UIRRV precedes the UIRET frame.
+/// retains the UINTR field order; native R3 restores it through its software return.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SyntheticUintrFrame {
@@ -183,21 +164,11 @@ mod tests {
         for &operation in ALL_SYSCALLS {
             assert_eq!(Syscall::try_from(operation as u64), Ok(operation));
         }
-        for raw in [
-            0,
-            5,
-            6,
-            10,
-            12,
-            14,
-            16,
-            17,
-            36,
-            255,
-            257,
-            R0_SYSCALL_TAG,
-            u64::MAX,
-        ] {
+        assert_eq!(ALL_SYSCALLS.len(), 24);
+        for raw in 1..=23 {
+            assert!(Syscall::try_from(raw).is_ok());
+        }
+        for raw in (24..=255).chain([0, 257, R0_SYSCALL_TAG, u64::MAX]) {
             assert_eq!(Syscall::try_from(raw), Err(()));
         }
         assert_eq!(SYSCALL_MAX_OPCODE, Syscall::NotifySend as u64);

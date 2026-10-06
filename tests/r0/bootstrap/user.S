@@ -11,7 +11,6 @@
 .set NOTIFY_RETURN_VECTOR,      0xf2
 .set FAULT_RETURN_VECTOR,       0xf3
 .set FAULT_SUCCESS_VECTOR,      0xf4
-.set REGISTER_HANDLERS_VECTOR,  0xf5
 .set MPK_APP_READY_VECTOR,      0xf6
 .set SIDECAR_REQUEST_VECTOR,    0xf7
 .set CONTROL_WORKER_READY,      1
@@ -63,7 +62,14 @@ gflux_user_idle:
     leaq gflux_probe_notification_entry(%rip), %rdi
     leaq gflux_user_fault_handler(%rip), %rsi
     movq CONTROL_HANDLER_STACK_OFFSET(%rbx), %rdx
-    int $REGISTER_HANDLERS_VECTOR
+    xorq %r10, %r10 /* Bootstrap notification storage is R0-owned. */
+    movq ${cpu_register}, %rax
+    btsq $63, %rax
+    syscall
+    testq %rax, %rax
+    jz .Lhandlers_registered
+    ud2
+.Lhandlers_registered:
     movq %rbx, %rdi
 .Lwait_for_fault_arm:
     cmpq $0, CONTROL_START_OFFSET(%rdi)

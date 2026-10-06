@@ -4,12 +4,12 @@
  */
 static void runtime_assert_resident(struct mm_struct *mm, struct page *page)
 {
-	pgd_t *pgd = pgd_offset(mm, GFLUX_RODATA_ADDR);
-	p4d_t *p4d = p4d_offset(pgd, GFLUX_RODATA_ADDR);
-	pud_t *pud = pud_offset(p4d, GFLUX_RODATA_ADDR);
-	pmd_t *pmd = pmd_offset(pud, GFLUX_RODATA_ADDR);
-	pte_t pte = READ_ONCE(*pte_offset_kernel(pmd, GFLUX_RODATA_ADDR));
-	struct vm_area_struct *vma = vma_lookup(mm, GFLUX_RODATA_ADDR);
+	pgd_t *pgd = pgd_offset(mm, GFLUX_RUNTIME_HEADER_ADDR);
+	p4d_t *p4d = p4d_offset(pgd, GFLUX_RUNTIME_HEADER_ADDR);
+	pud_t *pud = pud_offset(p4d, GFLUX_RUNTIME_HEADER_ADDR);
+	pmd_t *pmd = pmd_offset(pud, GFLUX_RUNTIME_HEADER_ADDR);
+	pte_t pte = READ_ONCE(*pte_offset_kernel(pmd, GFLUX_RUNTIME_HEADER_ADDR));
+	struct vm_area_struct *vma = vma_lookup(mm, GFLUX_RUNTIME_HEADER_ADDR);
 
 	BUG_ON(!pte_present(pte) || pte_page(pte) != page || pte_write(pte));
 	BUG_ON((pte_val(pte) & (_PAGE_PKEY_MASK | _PAGE_NX)) !=

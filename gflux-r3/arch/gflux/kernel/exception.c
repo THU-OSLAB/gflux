@@ -103,8 +103,6 @@ static bool gflux_retry_kernel_pkey_fault(const struct pt_regs *regs,
 	 * A second fault follows the ordinary fatal path, even after migration.
 	 */
 	current->thread.kernel_pkey_retry = true;
-	pr_warn_ratelimited("gflux recovered inconsistent kernel PKU fault: comm=%s pid=%d\n",
-			    current->comm, task_pid_nr(current));
 	return true;
 }
 #else
@@ -268,12 +266,12 @@ retry:
 		 * holding mmap_lock: the publisher needs it to finish.
 		 */
 		mmap_read_unlock(mm);
-		if (mutex_lock_killable(&mm->context.host_rewrite_mutex)) {
+		if (mutex_lock_killable(&mm->context.rewrite_mutex)) {
 			if (!user_mode(regs))
 				gflux_fault_signal(regs, exception, SIGBUS, BUS_ADRERR);
 			return;
 		}
-		mutex_unlock(&mm->context.host_rewrite_mutex);
+		mutex_unlock(&mm->context.rewrite_mutex);
 		/* Retry the instruction, not its stale hardware error bits (the
 		 * publisher may have restored NX/PKRU permissions in the meantime).
 		 */
@@ -455,22 +453,18 @@ u64 gflux_fault_count(void)
 }
 #endif
 
-void gflux_register_exceptions(void)
+void gflux_prepare_exceptions(struct gflux_exception_registration *config)
 {
 	struct tls_pcpu *cpu = this_cpu_ptr(&tls_pcpu);
-	struct gflux_exception_registration config = {
-		.version = GFLUX_CONTEXT_VERSION, .size = sizeof(config),
+	*config = (struct gflux_exception_registration) {
+		.version = GFLUX_CONTEXT_VERSION, .size = sizeof(*config),
 		.handler = (unsigned long)gflux_exception_entry,
 		.stack_top_pointer = (unsigned long)&cpu->stack_top,
 		.in_kernel_pointer = (unsigned long)&cpu->in_kernel,
 		.stack_bytes = THREAD_SIZE, .top_gap = PAGE_SIZE,
 		.user_regs_bytes = sizeof(struct pt_regs),
 	};
-	long result = gflux_r0_syscall2(GFLUX_R0_SYSCALL_EXCEPTION_REGISTER,
-				      (unsigned long)&config,
-				      IS_ENABLED(CONFIG_GFLUX_MPK));
-	if (result)
-		panic("guest exception registration failed: %ld", result);
+
 }
 
 static void context_to_regs(const struct gflux_context *context,
@@ -558,6 +552,9 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 #endif
 	regs.umode = from_user;
 	retry_pkey = gflux_retry_kernel_pkey_fault(&regs, &exception, pkru);
+	if (retry_pkey)
+		pr_warn_ratelimited("gflux recovered inconsistent kernel PKU fault: comm=%s pid=%d\n",
+				    current->comm, task_pid_nr(current));
 	if (unlikely(!from_user && exception.vector == GFLUX_TRAP_PF &&
 		     (exception.error & GFLUX_PF_PKEY) && !retry_pkey)) {
 		unsigned long delivery_gs;
@@ -635,3 +632,7 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 		gflux_mm_probe_return_arm(&regs);
 	gflux_return_regs(&regs, fsbase, pkru, from_user || irq_enabled);
 }
+
+#if defined(CONFIG_GFLUX_SELFTEST) && defined(CONFIG_GFLUX_MPK)
+#include "../../../../tests/r3/pkey.c"
+#endif

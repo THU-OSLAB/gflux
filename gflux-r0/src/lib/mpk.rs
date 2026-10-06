@@ -4,8 +4,6 @@ pub const MAX_PKEYS: u8 = 16;
 pub const GFLUX_KERNEL_PKEY: ProtectionKey = ProtectionKey(0);
 pub const GFLUX_APP_PKEY: ProtectionKey = ProtectionKey(1);
 pub const GFLUX_SHARED_PKEY: ProtectionKey = ProtectionKey(2);
-pub const DEFAULT_PKEY: ProtectionKey = GFLUX_KERNEL_PKEY;
-pub const GFLUX_DATA_PKEY: ProtectionKey = GFLUX_APP_PKEY;
 pub const GFLUX_KERNEL_PKRU: u32 = 0;
 pub const GFLUX_APP_PKRU: u32 = 0xffff_ffe3;
 
@@ -81,25 +79,28 @@ mod tests {
     #[test]
     fn pte_key_replacement_preserves_other_bits() {
         const ENTRY: u64 = 0x8000_0000_1234_5007;
-        let with_key = pte_with_key(ENTRY, GFLUX_DATA_PKEY);
-        assert_eq!(pte_key(with_key), GFLUX_DATA_PKEY);
+        let with_key = pte_with_key(ENTRY, GFLUX_APP_PKEY);
+        assert_eq!(pte_key(with_key), GFLUX_APP_PKEY);
         assert_eq!(with_key & !PTE_PKEY_MASK, ENTRY & !PTE_PKEY_MASK);
-        assert_eq!(pte_key(pte_with_key(with_key, DEFAULT_PKEY)), DEFAULT_PKEY);
+        assert_eq!(
+            pte_key(pte_with_key(with_key, GFLUX_KERNEL_PKEY)),
+            GFLUX_KERNEL_PKEY
+        );
     }
 
     #[test]
     fn pkru_access_disable_blocks_reads_and_writes() {
-        let pkru = pkru_disable_access(0, GFLUX_DATA_PKEY);
-        assert!(!pkru_allows_read(pkru, GFLUX_DATA_PKEY));
-        assert!(!pkru_allows_write(pkru, GFLUX_DATA_PKEY));
-        assert!(pkru_allows_read(pkru, DEFAULT_PKEY));
+        let pkru = pkru_disable_access(0, GFLUX_APP_PKEY);
+        assert!(!pkru_allows_read(pkru, GFLUX_APP_PKEY));
+        assert!(!pkru_allows_write(pkru, GFLUX_APP_PKEY));
+        assert!(pkru_allows_read(pkru, GFLUX_KERNEL_PKEY));
     }
 
     #[test]
     fn pkru_write_disable_keeps_reads_enabled() {
-        let pkru = pkru_disable_write(0, GFLUX_DATA_PKEY);
-        assert!(pkru_allows_read(pkru, GFLUX_DATA_PKEY));
-        assert!(!pkru_allows_write(pkru, GFLUX_DATA_PKEY));
+        let pkru = pkru_disable_write(0, GFLUX_APP_PKEY);
+        assert!(pkru_allows_read(pkru, GFLUX_APP_PKEY));
+        assert!(!pkru_allows_write(pkru, GFLUX_APP_PKEY));
     }
 
     #[test]

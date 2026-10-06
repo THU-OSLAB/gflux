@@ -7,12 +7,15 @@
 
 #include <uapi/asm/ptrace.h>
 
-/* Software-only state: hardware RFLAGS and signal frames use the low word. */
+/* Software-only state: hardware RFLAGS and signal frames use bits 0..31.
+ * Bit 32 is reserved (retired UIF); bit 33 is the umode field below.
+ * Bits 34..37 are internal flags, not sequential operation numbers.
+ */
 #define GFLUX_REGS_IRQ_DISABLED (1ULL << 34)
 #define GFLUX_REGS_R0_ENTRY (1ULL << 35)
-#define GFLUX_REGS_EXIT_WORK (1ULL << 37)
 #define GFLUX_REGS_SYSCALL_C_ABI_BIT 36
 #define GFLUX_REGS_SYSCALL_C_ABI (1ULL << GFLUX_REGS_SYSCALL_C_ABI_BIT)
+#define GFLUX_REGS_EXIT_WORK (1ULL << 37)
 
 #ifndef __ASSEMBLY__
 
@@ -38,8 +41,8 @@ struct pt_regs {
 	u64 di;
 	u64 ax;
 	u64 orig_ax; /* syscall */
-	u64 uirrv; /* saved on a User-Interrupt Delivery */
-	/* Return frame for uiret */
+	u64 uirrv; /* software notification vector */
+	/* UINTR-shaped frame; native R3 returns in software. */
 	u64 ip;
 	union {
 		u64 flags;

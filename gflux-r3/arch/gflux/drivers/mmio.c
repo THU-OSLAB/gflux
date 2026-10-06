@@ -8,6 +8,7 @@
 #include <linux/spinlock.h>
 #include <linux/vmalloc.h>
 #include <asm/r0_call.h>
+#include <uapi/gflux/syscall.h>
 #include <uapi/gflux/boot.h>
 
 /* Fixed boot inventory: grants outlive aliases, until whole VM teardown.
@@ -37,15 +38,12 @@ void gflux_msix_write(u32 value, volatile void __iomem *address)
 }
 EXPORT_SYMBOL(gflux_msix_write);
 
-static int grant_mmio(phys_addr_t start, size_t size)
+static int cache_mmio_grant(phys_addr_t start, size_t size)
 {
-	long result;
+	long result = 0;
 	unsigned long flags;
 	unsigned int i;
 
-	result = gflux_r0_syscall2(GFLUX_R0_SYSCALL_MMIO_CHECK, start, size);
-	if (result)
-		return result;
 	spin_lock_irqsave(&grant_lock, flags);
 	for (i = 0; i < grant_count; i++)
 		if (start >= grants[i].start && start + size <= grants[i].end)
@@ -85,18 +83,22 @@ void __iomem *ioremap(phys_addr_t physical, size_t size)
 	unsigned long address;
 	pgprot_t prot = __pgprot(pgprot_val(PAGE_KERNEL) | _PAGE_PCD | _PAGE_PWT);
 	phys_addr_t end;
+	long kind;
 
 	if (!size || check_add_overflow(physical, size, &end) ||
 	    check_add_overflow(size, offset + PAGE_SIZE - 1, &size))
 		return NULL;
-	/* Authorize the original byte range, not its page-rounded neighbours.
-	 * No PTE and no DMA grant is created for this cookie.
+	/* R0 classifies exact MSI-X bytes or authorizes every rounded MMIO
+	 * page. A cookie creates neither a PTE nor a DMA grant.
 	 */
-	if (!gflux_r0_syscall3(GFLUX_R0_SYSCALL_MSIX_CHECK, physical, end - physical, 0))
+	kind = gflux_r0_syscall2(GFLUX_R0_SYSCALL_MMIO_CLASSIFY, physical, end - physical);
+	if (kind == GFLUX_MMIO_MSIX)
 		return (void __iomem *)(unsigned long)physical;
+	if (kind != GFLUX_MMIO_DIRECT)
+		return NULL;
 	physical &= PAGE_MASK;
 	size &= PAGE_MASK;
-	if (grant_mmio(physical, size))
+	if (cache_mmio_grant(physical, size))
 		return NULL;
 	area = get_vm_area(size, VM_IOREMAP);
 	if (!area)

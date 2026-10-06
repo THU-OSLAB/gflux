@@ -11,7 +11,6 @@
 #include <asm/runtime.h>
 
 #include <uapi/gflux/boot.h>
-#include <uapi/gflux/mpk.h>
 
 static struct gflux_reserved_range layout_reserved[GFLUX_BOOT_RESERVED_MAX + 2]
 	__ro_after_init;
@@ -20,7 +19,7 @@ static unsigned long layout_heap_headroom __ro_after_init;
 
 int __init gflux_layout_init(const struct gflux_boot_info *boot)
 {
-	unsigned long previous = GFLUX_MPK_RETURN_ADDR + GFLUX_MPK_RETURN_AREA_SIZE;
+	unsigned long previous = GFLUX_RUNTIME_RESERVED_END;
 	unsigned int i;
 
 	if (!boot->reserved_count || boot->reserved_count > GFLUX_BOOT_RESERVED_MAX ||
@@ -28,7 +27,7 @@ int __init gflux_layout_init(const struct gflux_boot_info *boot)
 	    boot->memory_size > TASK_SIZE)
 		return -EINVAL;
 	layout_reserved[0] = (struct gflux_reserved_range) { 0, PAGE_SIZE };
-	layout_reserved[1] = (struct gflux_reserved_range) { GFLUX_RODATA_ADDR, previous };
+	layout_reserved[1] = (struct gflux_reserved_range) { GFLUX_RUNTIME_HEADER_ADDR, previous };
 	for (i = 0; i < boot->reserved_count; i++) {
 		const struct gflux_reserved_range *range = &boot->reserved[i];
 
@@ -168,7 +167,7 @@ unsigned long arch_randomize_brk(struct mm_struct *mm)
 }
 
 #ifdef CONFIG_GFLUX_SELFTEST
-#include "../tests/mmap.c"
+#include "../../../../tests/r3/mmap.c"
 
 #endif
 

@@ -2,7 +2,7 @@
 
 There is one R0 IPI benchmark. All three features below are opt-in:
 
-- `ipi-bench` (`ipi.rs` + `ipi.c`): pinned CPL3 sender to a different CPL3 worker, with paired
+- `ipi-bench` (`ipi.rs` + `tests/r0/perf/ipi.c`): pinned CPL3 sender to a different CPL3 worker, with paired
   send/receive timestamps and an empty notification syscall measurement. It uses
   the same syscall number, dispatcher and permission checks as production R3.
 - `ipi-path-probe` (`ipi_path.rs`): receiver-local phase samples for real Linux
@@ -15,10 +15,8 @@ cycles. Quantiles preserve original sample pairing; do not add phase medians.
 Each optional receiver probe owns its CPU-local storage. No probe fields live
 in the SMP runtime's `LocalState` or `PerCpuState`.
 
-The raw ring0 IPI benchmark and the old always-on bootstrap IPI timing loop
-have been retired. Their evidence remains in the outer test documentation;
-commit `017178fdd` retains the old implementations. Correctness checks for IPI
-delivery, masking and pending notifications remain in `src/selftest/`.
+Rust correctness checks for IPI delivery, masking and pending notifications
+live in `boot_tests.rs`. Their C/assembly fixtures are in `tests/r0/bootstrap/`.
 
 Ordinary builds omit the IPI C payload, assembly benchmark calls, sample
 arrays and entry/exit timing hooks entirely. Bootstrap correctness fixtures
@@ -30,7 +28,7 @@ diagnostic handler. Do not enable them for clean end-to-end latency runs:
 their sampling and summary output perturb that run. Use `ipi-bench` alone.
 
 Build and measure on the 5418 host. Keep timing runs separate from builds. The
-cross-core harness remains at `tests/bench/bench-ipi.sh`; compiled payloads live here.
+cross-core harness remains at `tests/bench/bench-ipi.sh`; the compiled C payload lives in `tests/r0/perf/`.
 See the workspace-level `../docs/benchmarks/ipi.md` for pinning and timestamp definitions. The separate
 `tests/bench/bench-r3-ipi.sh` exercises the full Linux IRQ path, while schbench covers
 scheduler wakeup; neither is another R0-only IPI benchmark.

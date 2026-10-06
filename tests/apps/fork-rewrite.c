@@ -24,7 +24,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../../gflux-r3/arch/gflux/include/uapi/gflux/path_stats.h"
-#include "../../gflux-r3/arch/gflux/include/uapi/gflux/mpk.h"
+#include "../../gflux-r3/arch/gflux/include/uapi/gflux/runtime.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s errno=%d\n", __func__, __LINE__, #c, errno); _exit(2); } } while (0)
 static unsigned char *code;
@@ -167,7 +167,7 @@ static void return_storage_case(void)
 	CHECK(child >= 0);
 	if (!child) {
 		/* The last word of the runtime-header page must be App read-only. */
-		*(volatile unsigned long *)(GFLUX_MPK_RETURN_ADDR - sizeof(unsigned long)) = 1;
+		*(volatile unsigned long *)(GFLUX_RUNTIME_HEADER_ADDR + GFLUX_RUNTIME_HEADER_BYTES - sizeof(unsigned long)) = 1;
 		_exit(3);
 	}
 	CHECK(waitpid(child, &status, 0) == child);

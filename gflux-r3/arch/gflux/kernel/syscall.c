@@ -14,7 +14,6 @@
 
 #include <asm/current.h>
 #include <asm/fpu.h>
-#include <asm/mpk_uaccess.h>
 #include <asm/processor.h>
 #include <asm/return.h>
 #include <asm/syscall.h>
@@ -37,16 +36,24 @@ asmlinkage const void *syscall_table[] __read_mostly = {
 static_assert(ARRAY_SIZE(syscall_table) == NR_syscalls);
 #undef __SYSCALL
 
+#ifdef CONFIG_X86_DEBUG_SYSCALL
 #define __SYSCALL(nr, sym) [nr] = #sym,
-asmlinkage const char *syscall_names[] __read_mostly = {
+static const char *const syscall_names[] = {
 #include <asm/syscalls_64.h>
 };
 #undef __SYSCALL
 
-#ifdef CONFIG_X86_DEBUG_SYSCALL
+static const char *syscall_name(long nr)
+{
+	/* Invalid numbers and unassigned table slots are valid ENOSYS paths. */
+	if ((unsigned long)nr >= ARRAY_SIZE(syscall_names) || !syscall_names[nr])
+		return "unknown";
+	return syscall_names[nr] + 4; /* Strip the sys_ prefix. */
+}
+
 #define dbg_sys(nr, a1, a2, a3, a4, a5, a6, ret)                               \
 	pr_info("[%3ld][%14s](%llx,%llx,%llx,%llx,%llx,%llx)=%ld\n", (long)nr, \
-		syscall_names[nr] + 4, (u64)(a1), (u64)(a2), (u64)(a3),        \
+		syscall_name(nr), (u64)(a1), (u64)(a2), (u64)(a3),        \
 		(u64)(a4), (u64)(a5), (u64)(a6), (long)(ret));
 #else
 #define dbg_sys(nr, a1, a2, a3, a4, a5, a6, ret) \
@@ -113,8 +120,11 @@ static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
 	current->thread.regs = regs;
 	/* syscall must come from user mode; UIF remains live across the CALL. */
 	regs->umode = 1;
-	/* save original rax */
-	regs->orig_ax = regs->ax = nr;
+	/* Keep the number separate from the default result. Entry work may
+	 * skip dispatch with nr == -1 and optionally supply a traced result.
+	 */
+	regs->orig_ax = nr;
+	regs->ax = -ENOSYS;
 	/* return address has been pushed on the stack */
 	if (rewritten)
 		regs->uirrv = !!(return_ip & GFLUX_REWRITTEN_SYSCALL_TAG);
@@ -139,9 +149,6 @@ static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
 static void __noreturn syscall_return_work(struct pt_regs *regs)
 {
 	syscall_exit_to_user_mode(regs);
-#ifdef CONFIG_GFLUX_MPK
-	gflux_mpk_uaccess_exit();
-#endif
 	syscall_ret_to_user(regs);
 	unreachable();
 }
@@ -153,9 +160,6 @@ static void __noreturn syscall_dispatch_work(struct pt_regs *regs, int nr)
 {
 	nr = syscall_enter_from_user_mode_work(regs, nr);
 	instrumentation_begin();
-#ifdef CONFIG_GFLUX_MPK
-	gflux_mpk_uaccess_enter();
-#endif
 	if (!do_syscall_inst(regs, nr) && nr != -1)
 		regs->ax = sys_ni_syscall();
 	dbg_sys(nr, regs->di, regs->si, regs->dx, regs->r10, regs->r8, regs->r9,
@@ -170,15 +174,22 @@ static void __noreturn syscall_dispatch_work(struct pt_regs *regs, int nr)
 asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 				   long a5, long a6)
 {
-	unsigned long unr = nr;
+	unsigned int unr;
 	syscall_ptr_t sys_fn;
 	long ret;
 	unsigned long ti_work;
-	struct pt_regs *regs = task_sys_regs(current);
-	u64 exec_id = current->self_exec_id;
+	struct pt_regs *regs;
+	u64 exec_id;
 
-	syscall_prepare_regs(regs, nr, true);
+	/* Establish entry ownership before faultable task/frame preparation. */
 	arch_enter_from_user_mode(NULL);
+	regs = task_sys_regs(current);
+	exec_id = current->self_exec_id;
+	syscall_prepare_regs(regs, nr, true);
+	/* Linux dispatch uses signed low 32 bits; orig_ax retains the complete
+	 * input for ptrace, irrespective of whether entry work is pending.
+	 */
+	nr = syscall_get_nr(current, regs);
 	instrumentation_begin();
 
 #ifdef CONFIG_SECCOMP
@@ -196,9 +207,6 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 	}
 
 	unr = nr;
-#ifdef CONFIG_GFLUX_MPK
-	gflux_mpk_uaccess_enter();
-#endif
 	if (likely(unr < NR_syscalls)) {
 		unr = array_index_nospec(unr, NR_syscalls);
 		sys_fn = (syscall_ptr_t)syscall_table[unr];
@@ -209,7 +217,7 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 		ret = sys_ni_syscall();
 	}
 
-	dbg_sys(unr, a1, a2, a3, a4, a5, a6, ret);
+	dbg_sys(nr, a1, a2, a3, a4, a5, a6, ret);
 
 	instrumentation_end();
 	/*
@@ -244,9 +252,6 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 		     (ti_work & EXIT_TO_USER_MODE_WORK)))
 		goto slow_exit;
 
-#ifdef CONFIG_GFLUX_MPK
-	gflux_mpk_uaccess_exit();
-#endif
 	gflux_restore_user_fpstate(ti_work);
 	/*
 	 * Task switches restore saved TLS before resuming this C call.
@@ -274,9 +279,6 @@ slow_exit: {
 	 * Signals, restarts and changed register/TLS state retain full restore.
 	 */
 	syscall_exit_to_user_mode(regs);
-#ifdef CONFIG_GFLUX_MPK
-	gflux_mpk_uaccess_exit();
-#endif
 	if (call_return && !current->ptrace && current->self_exec_id == exec_id &&
 	    current->thread.fsbase == fsbase &&
 	    gflux_call_regs_equal(&original, regs) &&
@@ -292,22 +294,23 @@ slow_exit: {
  * syscall_entry_slow - slow path for syscalls with arguments
  * in the same registers as the `syscall` instruction.
  */
-asmlinkage void syscall_entry_slow(struct pt_regs *regs, int nr)
+asmlinkage void syscall_entry_slow(struct pt_regs *regs, long nr)
 {
-	syscall_prepare_regs(regs, nr, true);
 	enter_from_user_mode(regs);
-	syscall_dispatch_work(regs, nr);
+	syscall_prepare_regs(regs, nr, true);
+	syscall_dispatch_work(regs, syscall_get_nr(current, regs));
 }
 
 /* Direct R0 and deferred XOL entries completed irqentry_enter() and saved SIMD. */
 void __noreturn gflux_direct_syscall(struct pt_regs *interrupted)
 {
 	struct pt_regs *regs = task_sys_regs(current);
-	int nr = interrupted->ax;
+	long nr = interrupted->ax;
 
 	memcpy(regs, interrupted, sizeof(*regs));
 	current->thread.regs = regs;
 	regs->orig_ax = nr;
+	regs->ax = -ENOSYS;
 	regs->uirrv = 1; /* Native two-byte syscall restart semantics. */
 	regs->ip += 2;
 	regs->cx = regs->ip;
@@ -316,5 +319,5 @@ void __noreturn gflux_direct_syscall(struct pt_regs *interrupted)
 	if (current->seccomp.mode != SECCOMP_MODE_DISABLED)
 		set_syscall_work(SECCOMP);
 #endif
-	syscall_dispatch_work(regs, nr);
+	syscall_dispatch_work(regs, syscall_get_nr(current, regs));
 }

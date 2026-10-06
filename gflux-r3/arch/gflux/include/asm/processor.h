@@ -102,9 +102,8 @@ struct thread_struct {
 	bool call_fpu_discardable;
 	bool call_fp_control_saved;
 #ifdef CONFIG_GFLUX_MPK
-	/* One inconsistent kernel permission fault until the next App return. */
+	/* One inconsistent kernel permission fault per verified App entry. */
 	bool kernel_pkey_retry;
-	unsigned int mpk_uaccess_depth;
 	struct gflux_xol_state *xol;
 #endif
 };

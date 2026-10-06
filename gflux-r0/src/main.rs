@@ -3,11 +3,11 @@
 
 use core::arch::{asm, global_asm};
 use gflux_r0::abi::{
-    FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, MPK_APP_READY_VECTOR, NOTIFY_POLL_VECTOR,
-    NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR, REGISTER_HANDLERS_VECTOR, SIDECAR_REQUEST_VECTOR,
+    FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, MPK_APP_READY_VECTOR, NOTIFY_RETURN_VECTOR,
+    NOTIFY_VECTOR, SIDECAR_REQUEST_VECTOR,
 };
 
-mod selftest;
+mod boot_tests;
 mod serial;
 mod startup;
 
@@ -15,6 +15,14 @@ global_asm!(include_str!("boot.S"), options(att_syntax));
 global_asm!(include_str!("ap_trampoline.S"), options(att_syntax));
 global_asm!(include_str!("gdt.S"), options(att_syntax));
 global_asm!(include_str!("trap.S"),
+    tlb_vector = const smp::TLB_SHOOTDOWN_VECTOR,
+    sidecar_vector = const sidecar::TIMER_VECTOR,
+    notify_vector = const NOTIFY_VECTOR,
+    notify_return_vector = const NOTIFY_RETURN_VECTOR,
+    fault_return_vector = const FAULT_RETURN_VECTOR,
+    fault_success_vector = const FAULT_SUCCESS_VECTOR,
+    mpk_ready_vector = const MPK_APP_READY_VECTOR,
+    sidecar_request_vector = const SIDECAR_REQUEST_VECTOR,
     device_vector = const gflux_r0::device_irq::HARD_VECTOR,
     device_slots = const gflux_r0::device_irq::SLOTS,
     options(att_syntax));
@@ -25,6 +33,7 @@ global_asm!(include_str!("syscall.S"),
 
 mod console;
 mod cpu;
+mod cpu_registration;
 mod device_irq;
 mod exception;
 mod gdt;
@@ -151,10 +160,8 @@ unsafe extern "C" {
     fn gflux_fast_return_entry();
     fn gflux_fault_return_entry();
     fn gflux_fault_success_entry();
-    fn gflux_register_handlers_entry();
     fn gflux_mpk_app_ready_entry();
     fn gflux_sidecar_request_entry();
-    fn gflux_notify_poll_entry();
     fn gflux_spurious_vector_entry();
 }
 
@@ -211,14 +218,10 @@ pub fn init_idt() {
             IdtEntry::user_interrupt(gflux_fault_return_entry as *const () as usize);
         IDT[usize::from(FAULT_SUCCESS_VECTOR)] =
             IdtEntry::user_interrupt(gflux_fault_success_entry as *const () as usize);
-        IDT[usize::from(REGISTER_HANDLERS_VECTOR)] =
-            IdtEntry::user_interrupt(gflux_register_handlers_entry as *const () as usize);
         IDT[usize::from(MPK_APP_READY_VECTOR)] =
             IdtEntry::user_interrupt(gflux_mpk_app_ready_entry as *const () as usize);
         IDT[usize::from(SIDECAR_REQUEST_VECTOR)] =
             IdtEntry::user_interrupt(gflux_sidecar_request_entry as *const () as usize);
-        IDT[usize::from(NOTIFY_POLL_VECTOR)] =
-            IdtEntry::user_interrupt(gflux_notify_poll_entry as *const () as usize);
         IDT[usize::from(SPURIOUS_VECTOR)] =
             IdtEntry::interrupt(gflux_spurious_vector_entry as *const () as usize);
         for (slot, entry) in gflux_device_irq_entries.iter().enumerate() {
@@ -299,8 +302,7 @@ pub fn start_linux(entry: u64, worker_mask: u64) {
 
 #[unsafe(no_mangle)]
 extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
-    let assisted =
-        return_path::assist(unsafe { &mut *_frame.cast::<smp::InterruptFrame>().cast_mut() });
+    return_path::assist(unsafe { &mut *_frame.cast::<smp::InterruptFrame>().cast_mut() });
     match vector as u8 {
         sidecar::TIMER_VECTOR => sidecar::handle_timer_interrupt(),
         smp::TLB_SHOOTDOWN_VECTOR => smp::handle_tlb_interrupt(),
@@ -316,17 +318,11 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
         FAULT_SUCCESS_VECTOR => {
             smp::handle_fault_success(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
-        REGISTER_HANDLERS_VECTOR => {
-            smp::handle_handler_registration(_frame.cast::<smp::InterruptFrame>().cast_mut())
-        }
         MPK_APP_READY_VECTOR => {
             smp::handle_mpk_app_ready(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         SIDECAR_REQUEST_VECTOR => {
             smp::handle_sidecar_request(_frame.cast::<smp::InterruptFrame>().cast_mut())
-        }
-        NOTIFY_POLL_VECTOR => {
-            smp::handle_notify_poll(_frame.cast::<smp::InterruptFrame>().cast_mut(), assisted)
         }
         SPURIOUS_VECTOR => {}
         vector if device_irq::handles(vector) => device_irq::interrupt(vector),

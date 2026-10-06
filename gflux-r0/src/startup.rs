@@ -31,11 +31,11 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
             "unavailable"
         }
     );
-    crate::selftest::early();
+    crate::boot_tests::run_early();
     let (online, bsp_id) = crate::bring_up_aps();
     println!("[gflux-r0] smp ready: bsp={} online={}", bsp_id, online);
     let worker_mask = crate::initialize_core_pool(bsp_id);
-    crate::selftest::workers(online, bsp_id, worker_mask);
+    crate::boot_tests::run_workers(online, bsp_id, worker_mask);
     let ready_mask = crate::verify_worker_mailbox(worker_mask);
     println!(
         "[gflux-r0] sidecar mailbox ready: workers={:#x}",

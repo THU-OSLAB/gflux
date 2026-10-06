@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-#define pr_fmt(fmt) "mpk_uaccess: " fmt
 
 #include <linux/errno.h>
 #include <linux/export.h>
@@ -13,7 +12,7 @@
 
 #include <asm/barrier.h>
 #include <asm/unistd.h>
-#include <asm/mpk_uaccess.h>
+#include <asm/uaccess_guard.h>
 #include <asm/processor.h>
 #include <asm/aspace.h>
 #include <asm/rewrite.h>
@@ -53,7 +52,7 @@ void gflux_uaccess_destroy(struct mm_struct *mm)
 
 void gflux_uaccess_drain(struct mm_struct *mm)
 {
-	lockdep_assert_held(&mm->context.host_rewrite_mutex);
+	lockdep_assert_held(&mm->context.rewrite_mutex);
 	BUG_ON(!mm->context.uaccess_srcu);
 	synchronize_srcu(mm->context.uaccess_srcu);
 }
@@ -63,7 +62,7 @@ bool gflux_uaccess_begin(const void __user *addr, unsigned long len,
 {
 	struct mm_struct *mm = current->mm;
 
-	/* A publisher holds host_rewrite_mutex while draining old readers.
+	/* A publisher holds rewrite_mutex while draining old readers.
 	 * A sleeping fault may need a userspace resolver which takes that mutex:
 	 * fix up the copy first, then resolve outside the reader lifetime.
 	 */
@@ -74,7 +73,7 @@ bool gflux_uaccess_begin(const void __user *addr, unsigned long len,
 	/* Register before checking admission: publication then a grace period
 	 * must cover a reader preempted between this check and its memory access.
 	 */
-	if (gflux_mpk_uaccess_range_ok(addr, len))
+	if (gflux_uaccess_range_allowed(addr, len))
 		return true;
 	gflux_uaccess_end(guard);
 	return false;
@@ -110,7 +109,7 @@ static bool uaccess_srcu_resolve(void __user *user, bool write)
 		vma = lock_mm_and_find_vma(mm, address, NULL);
 		if (!vma)
 			break;
-		if (!gflux_mpk_uaccess_range_ok(user, 1)) {
+		if (!gflux_uaccess_range_allowed(user, 1)) {
 			mmap_read_unlock(mm);
 			break;
 		}
@@ -121,9 +120,9 @@ static bool uaccess_srcu_resolve(void __user *user, bool write)
 			 * Actual overlap remains denied by range_ok above.
 			 */
 			mmap_read_unlock(mm);
-			if (mutex_lock_killable(&mm->context.host_rewrite_mutex))
+			if (mutex_lock_killable(&mm->context.rewrite_mutex))
 				break;
-			mutex_unlock(&mm->context.host_rewrite_mutex);
+			mutex_unlock(&mm->context.rewrite_mutex);
 			continue;
 		}
 		if (gflux_fault_access_error(write ? GFLUX_PF_WRITE : 0,
@@ -221,52 +220,10 @@ unsigned long gflux_rewrite_copy_to_user(void __user *to, const void *from,
 }
 
 
-#ifdef CONFIG_GFLUX_MPK
-int gflux_mpk_uaccess_init(void)
-{
-	/* Boot admission already validated R0's immutable reserved-range table. */
-	return 0;
-}
-
-void gflux_mpk_uaccess_enter(void)
-{
-	current->thread.mpk_uaccess_depth++;
-}
-
-void gflux_mpk_uaccess_exit(void)
-{
-	current->thread.mpk_uaccess_depth--;
-}
-
-unsigned int gflux_mpk_uaccess_suspend(void)
-{
-	unsigned int depth = current->thread.mpk_uaccess_depth;
-
-	current->thread.mpk_uaccess_depth = 0;
-	return depth;
-}
-
-void gflux_mpk_uaccess_resume(unsigned int depth)
-{
-	current->thread.mpk_uaccess_depth = depth;
-}
-
-void gflux_mpk_uaccess_reset(void)
-{
-	current->thread.mpk_uaccess_depth = 0;
-}
-#endif
-
-bool gflux_mpk_uaccess_range_ok(const void __user *addr, unsigned long len)
+bool gflux_uaccess_range_allowed(const void __user *addr, unsigned long len)
 {
 	unsigned long start = (unsigned long)addr;
 
 	return gflux_data_range_valid(start, len) &&
 		(!len || !current->mm || !gflux_rewrite_range_busy(current->mm, start, start + len));
 }
-
-bool gflux_mpk_uaccess_ok(const void __user *addr, unsigned long len)
-{
-	return gflux_mpk_uaccess_range_ok(addr, len);
-}
-EXPORT_SYMBOL(gflux_mpk_uaccess_ok);

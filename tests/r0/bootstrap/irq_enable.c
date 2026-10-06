@@ -34,6 +34,10 @@ void gflux_irq_enable_probe(struct gflux_notify_state *notify,
 	 * real DPL3 gate before returning to the following instruction.
 	 */
 	gflux_irq_restore(notify, outer);
+	/* The common SYSCALL gate must also return normally with no pending bit. */
+	if (gflux_r0_notify_poll() != GFLUX_GATE_SUCCESS ||
+	    gflux_r0_syscall1(GFLUX_R0_SYSCALL_NOTIFY_POLL, 1) != GFLUX_GATE_INVALID_ARGUMENT)
+		goto out;
 	if (gflux_irq_flags(notify) == GFLUX_NOTIFY_ENABLED &&
 	    gflux_notify_pending(notify) == 0 &&
 	    __atomic_load_n(entered, __ATOMIC_ACQUIRE) == before + 1)
@@ -50,7 +54,6 @@ struct send_probe {
 };
 
 /* Vector 1 is gFlux's timer vector. It must reach CPL3, never r0 TLB work. */
-#define TEST_TIMER_VECTOR 1U
 
 __attribute__((section(".user_text")))
 void gflux_notification_send_probe(struct gflux_notify_state *notify,
@@ -63,21 +66,21 @@ void gflux_notification_send_probe(struct gflux_notify_state *notify,
 		asm volatile("pause");
 	before = __atomic_load_n(entered, __ATOMIC_ACQUIRE);
 	flags = gflux_irq_save(notify);
-	if (gflux_notify_send(~0UL, TEST_TIMER_VECTOR) != GFLUX_GATE_INVALID_ARGUMENT ||
-	    gflux_notify_send(probe->logical_id, GFLUX_NOTIFICATION_BITS) != GFLUX_GATE_INVALID_ARGUMENT ||
-	    gflux_notify_send(GFLUX_MAX_VCPUS - 1, TEST_TIMER_VECTOR) != GFLUX_GATE_PERMISSION_DENIED)
+	if (gflux_notify_send(~0UL, GFLUX_NOTIFY_TIMER) != GFLUX_GATE_INVALID_ARGUMENT ||
+	    gflux_notify_send(probe->logical_id, GFLUX_NOTIFY_BITS) != GFLUX_GATE_INVALID_ARGUMENT ||
+	    gflux_notify_send(GFLUX_MAX_VCPUS - 1, GFLUX_NOTIFY_TIMER) != GFLUX_GATE_PERMISSION_DENIED)
 		goto out;
 	if (gflux_notify_pending(notify) != 0)
 		goto out;
-	if (gflux_notify_send(probe->logical_id, TEST_TIMER_VECTOR) != GFLUX_GATE_SUCCESS)
+	if (gflux_notify_send(probe->logical_id, GFLUX_NOTIFY_TIMER) != GFLUX_GATE_SUCCESS)
 		goto out;
-	if (gflux_notify_pending(notify) != (1ULL << TEST_TIMER_VECTOR))
+	if (gflux_notify_pending(notify) != (1ULL << GFLUX_NOTIFY_TIMER))
 		goto out;
 	gflux_irq_restore(notify, flags);
 	if (__atomic_load_n(entered, __ATOMIC_ACQUIRE) != before + 1 ||
 	    gflux_notify_pending(notify) != 0)
 		goto out;
-	if (gflux_notify_send(probe->target, TEST_TIMER_VECTOR) != GFLUX_GATE_SUCCESS)
+	if (gflux_notify_send(probe->target, GFLUX_NOTIFY_TIMER) != GFLUX_GATE_SUCCESS)
 		goto out;
 	result = 1;
 out:

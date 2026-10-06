@@ -40,7 +40,16 @@ fn generate_syscalls() {
         );
         entries.push((parts[0].to_string(), number));
     }
-    assert!(!entries.is_empty());
+    assert!(entries.len() > 1);
+    assert_eq!(entries.last().unwrap(), &("NotifySend".to_string(), 0x100));
+    assert!(entries.len() <= 0x100);
+    for (index, (_, number)) in entries[..entries.len() - 1].iter().enumerate() {
+        assert_eq!(
+            *number,
+            index as u64 + 1,
+            "ordinary syscall numbers must be dense and ordered"
+        );
+    }
     let mut generated = String::from(
         "#[repr(u64)]\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub enum Syscall {\n",
     );
@@ -68,6 +77,42 @@ fn generate_syscalls() {
         generated,
     )
     .expect("write syscall enum");
+}
+
+// Shared software-notification allocation, distinct from R0 hardware vectors.
+fn generate_notify_constants() {
+    use std::fmt::Write;
+    let path = "../gflux-r3/arch/gflux/include/uapi/gflux/notify.h";
+    println!("cargo:rerun-if-changed={path}");
+    let source = std::fs::read_to_string(path).expect("read notification constants");
+    let mut generated = String::new();
+    let mut count = 0;
+    for line in source.lines() {
+        let Some(definition) = line.strip_prefix("#define GFLUX_NOTIFY_") else {
+            continue;
+        };
+        let fields: Vec<_> = definition.split_whitespace().collect();
+        assert_eq!(fields.len(), 2, "notification constants must be literal");
+        let value: u8 = fields[1].parse().expect("notification constant");
+        let kind = if matches!(fields[0], "BITS" | "DEVICE_COUNT") {
+            "usize"
+        } else {
+            "u8"
+        };
+        writeln!(
+            generated,
+            "pub const NOTIFY_{}: {kind} = {value};",
+            fields[0]
+        )
+        .unwrap();
+        count += 1;
+    }
+    assert_eq!(count, 6, "notification constant set changed");
+    std::fs::write(
+        PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("notify_constants.rs"),
+        generated,
+    )
+    .expect("write notification constants");
 }
 
 // Path counters are not used by assembly: the public C enum is the registry.
@@ -131,10 +176,12 @@ fn generate_path_counters() {
 fn main() {
     println!("cargo:rerun-if-changed=linker.ld");
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=../tests/r0");
     generate_syscalls();
+    generate_notify_constants();
     generate_path_counters();
-    println!("cargo:rerun-if-changed=src/selftest/irq_enable.c");
-    println!("cargo:rerun-if-changed=src/perf/ipi.c");
+    println!("cargo:rerun-if-changed=../tests/r0/bootstrap/irq_enable.c");
+    println!("cargo:rerun-if-changed=../tests/r0/perf/ipi.c");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/asm/notify.h");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/asm/r0_call.h");
     println!("cargo:rerun-if-changed=../gflux-r3/arch/gflux/include/uapi/gflux/boot.h");
@@ -165,7 +212,7 @@ fn main() {
     let mut irq = Command::new(&compiler);
     irq.args(common_args);
     let status = irq
-        .args(["-c", "src/selftest/irq_enable.c", "-o"])
+        .args(["-c", "../tests/r0/bootstrap/irq_enable.c", "-o"])
         .arg(&output)
         .status()
         .expect("failed to launch the x86-64 C compiler for the CPL3 IRQ probe");
@@ -179,7 +226,7 @@ fn main() {
     let mut direct = Command::new(&compiler);
     direct.args(common_args);
     let status = direct
-        .args(["-c", "src/perf/ipi.c", "-o"])
+        .args(["-c", "../tests/r0/perf/ipi.c", "-o"])
         .arg(&direct_output)
         .status()
         .expect("failed to launch the x86-64 C compiler for the direct IPI benchmark");

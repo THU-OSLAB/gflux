@@ -76,9 +76,6 @@ static inline void arch_exit_to_user_mode_prepare(struct pt_regs *regs,
 
 static inline void arch_exit_to_user_mode(void)
 {
-#ifdef CONFIG_GFLUX_MPK
-	current->thread.kernel_pkey_retry = false;
-#endif
 	current->thread.call_fpu_discardable = false;
 	this_cpu_write(tls_pcpu.in_kernel, false);
 }
@@ -93,6 +90,12 @@ static inline void arch_exit_to_user_mode_work(struct pt_regs *regs, unsigned lo
 
 static inline void arch_enter_from_user_mode(struct pt_regs *regs)
 {
+#ifdef CONFIG_GFLUX_MPK
+	/* A verified new user entry starts the next recovery budget. Return
+	 * preparation still executes in the kernel and must never rearm it.
+	 */
+	current->thread.kernel_pkey_retry = false;
+#endif
 	this_cpu_write(tls_pcpu.in_kernel, true);
 }
 #define arch_enter_from_user_mode arch_enter_from_user_mode

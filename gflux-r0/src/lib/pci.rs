@@ -1,6 +1,9 @@
 //! Admission for fixed, firmware-assigned virtio file and stdio transports.
 //! This is not a PCI bus emulator: ungranted functions and writes fail closed.
 
+pub const MMIO_DIRECT: i64 = 1;
+pub const MMIO_MSIX: i64 = 2;
+
 pub const HOSTFS_ID: u32 = 0x105a_1af4;
 pub const CONSOLE_ID: u32 = 0x1043_1af4;
 
@@ -196,6 +199,27 @@ impl Device {
             next = ((header >> 8) & 255) as usize;
         }
         Ok(layout)
+    }
+
+    /// Classify the original byte range once; direct mappings authorize every
+    /// rounded page, while MSI-X cookies never create a direct mapping.
+    pub fn classify_mmio(&self, address: u64, size: u64) -> Option<i64> {
+        if size == 0 {
+            return None;
+        }
+        let end = address.checked_add(size)?;
+        if self
+            .msix_layout()
+            .ok()
+            .flatten()
+            .is_some_and(|layout| layout.contains(address, size))
+        {
+            return Some(MMIO_MSIX);
+        }
+        let start = address & !4095;
+        let end = end.checked_add(4095)? & !4095;
+        self.direct_mmio_allowed(start, end - start)
+            .then_some(MMIO_DIRECT)
     }
 
     /// Authorize whole pages, never a byte range that aliases a protected
@@ -420,6 +444,31 @@ mod tests {
             (0xfd00_0000, 0),
         ] {
             assert!(!device.direct_mmio_allowed(address, size));
+        }
+    }
+
+    #[test]
+    fn classify_exact_cookies_and_rounded_direct_pages() {
+        let device = with_caps();
+        assert_eq!(device.classify_mmio(0xfd00_0001, 55), Some(MMIO_DIRECT));
+        assert_eq!(device.classify_mmio(0xfe00_0000, 48), Some(MMIO_MSIX));
+        assert_eq!(device.classify_mmio(0xfe00_0004, 4), Some(MMIO_MSIX));
+        for (address, size) in [
+            (0xfe00_0000, 49), // extends beyond the exact table
+            (0xfe00_0800, 8),  // PBA is never exposed
+            (0xfe00_0100, 4),  // table's page is protected too
+            (0xfd00_0fff, 2),  // rounding would expose an ungranted page
+            (0xfd00_0000, 0),
+            (0xfee0_0000, 4096),
+            (0x800_0000, 8),
+            (u64::MAX - 7, 16),
+            (u64::MAX - 7, 4),
+        ] {
+            assert_eq!(
+                device.classify_mmio(address, size),
+                None,
+                "{address:x}+{size}"
+            );
         }
     }
 

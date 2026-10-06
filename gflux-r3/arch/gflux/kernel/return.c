@@ -24,23 +24,20 @@
 DEFINE_PER_CPU_ALIGNED(struct gflux_return_context, gflux_return_record);
 static DEFINE_PER_CPU(bool, gflux_return_rf_safe);
 
-void gflux_register_return(void)
+void gflux_prepare_return(struct gflux_return_registration *config)
 {
-	long policy;
-	struct gflux_return_registration config = {
+	*config = (struct gflux_return_registration) {
 		.record = (unsigned long)this_cpu_ptr(&gflux_return_record),
 		.current_task = (unsigned long)&this_cpu_ptr(&tls_pcpu)->current_task,
 		.start = (unsigned long)__gflux_return_committed,
 		.end = (unsigned long)__gflux_return_end,
 	};
 
-	BUG_ON(gflux_r0_syscall1(GFLUX_R0_SYSCALL_RETURN_REGISTER, (unsigned long)&config));
-	/* R0 owns DR7 and has no runtime hardware-breakpoint writer. Query its
-	 * per-CPU boot policy once; an older R0's unknown operation remains slow.
-	 */
-	policy = gflux_r0_syscall1(GFLUX_R0_SYSCALL_RETURN_POLICY, 0);
-	this_cpu_write(gflux_return_rf_safe,
-		       policy >= 0 && (policy & GFLUX_RETURN_POLICY_RF_SAFE));
+}
+
+void gflux_accept_return_policy(unsigned long policy)
+{
+	this_cpu_write(gflux_return_rf_safe, !!(policy & GFLUX_RETURN_POLICY_RF_SAFE));
 }
 
 void gflux_return_invalidate(void)

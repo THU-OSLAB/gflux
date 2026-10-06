@@ -2,9 +2,15 @@
 
 Run commands from the repository root. Tests are grouped by execution environment;
 application fixtures and build fragments are shared rather than copied per driver.
+R3 selftests and R0 C/assembly fixtures live here. R0 Rust tests stay inside R0:
+`src/boot_tests.rs` holds the live boot checks, `#[cfg(test)] mod tests` holds host
+unit tests beside their implementation, and `perf` holds optional measurement code.
 
 | Directory | Purpose | Entry point |
 | --- | --- | --- |
+| `r0/bootstrap/` | R0 C/assembly CPL3 fixtures | R0 build + VM smoke |
+| `r0/perf/` | Optional R0 C benchmark payload | R0 feature builds |
+| `r3/` | Linked Linux selftests, included private-state checks and Kbuild rules | `CONFIG_GFLUX_SELFTEST` guest |
 | `unit/` | Host-side source, patch transaction, ABI helper and tool checks | `make check` / `make check-r3-abi` |
 | `abi/` | Small C probes compiled by the local gate | `make check-r3-abi` |
 | `integration/` | Real R0/OCI guest regressions and playground checks | Explicit VM-host arguments; see each driver's `--help` |
@@ -46,11 +52,8 @@ the VM host. `--timeout` defaults to 90 seconds.
 - `apps/cow-debug.c` remains a separate TF+COW regression: the general fault
   fixture covers TF demand faults and COW independently, not their combination.
 
-## Documentation and history
+## Documentation
 
-Current protocols live in [docs/architecture](../../docs/README.md), measurement
-contracts/results in [docs/performance](../../docs/README.md), and IPI instructions
-in [docs/benchmarks/ipi.md](../../docs/benchmarks/ipi.md).
-[Validation history](../../docs/validation-history.md) records the retained
-conclusions and the exact revision for recovering retired experiment files.
-Old result journals and withdrawn patches are not supported test entry points.
+Current protocols and pinned performance reports are indexed in
+[docs/README.md](../../docs/README.md). Results describe their recorded source
+and configuration; they do not certify later checkouts.

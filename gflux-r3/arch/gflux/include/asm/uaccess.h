@@ -2,7 +2,7 @@
 #ifndef _ASM_GFLUX_UACCESS_H
 #define _ASM_GFLUX_UACCESS_H
 
-#include <asm/mpk_uaccess.h>
+#include <asm/uaccess_guard.h>
 #include <asm/processor.h>
 
 /*
@@ -14,7 +14,9 @@
  *
  * Keep the coarse begin check to address validity. Every unsafe operation
  * below still reaches __get_user(), __put_user(), or raw_copy_*_user(), which
- * applies gflux_mpk_uaccess_ok() to the exact bytes actually accessed.
+ * holds a gflux_uaccess_guard for the exact bytes actually accessed. Scalar
+ * helpers use that same guarded copy; no earlier unguarded policy check is
+ * needed, and it could not protect a later access against publication.
  */
 #define user_access_begin(ptr, len) __access_ok((ptr), (len))
 #define user_access_end() do { } while (0)
@@ -49,7 +51,6 @@ static inline void user_access_restore(unsigned long flags)
 
 #include <asm/cpufeatures.h>
 #include <asm/asm.h>
-#include <asm/mpk_uaccess.h>
 
 /*
  * Copy To/From Userspace
@@ -194,10 +195,6 @@ static __always_inline int __get_user_fn(size_t size, const void __user *from,
 {
 	BUILD_BUG_ON(!__builtin_constant_p(size));
 
-#ifdef CONFIG_GFLUX_MPK
-	if (unlikely(!gflux_mpk_uaccess_ok(from, size)))
-		return -EFAULT;
-#endif
 	return raw_copy_from_user(to, from, size) ? -EFAULT : 0;
 }
 #define __get_user_fn(sz, u, k) __get_user_fn(sz, u, k)
@@ -207,10 +204,6 @@ static __always_inline int __put_user_fn(size_t size, void __user *to,
 {
 	BUILD_BUG_ON(!__builtin_constant_p(size));
 
-#ifdef CONFIG_GFLUX_MPK
-	if (unlikely(!gflux_mpk_uaccess_ok(to, size)))
-		return -EFAULT;
-#endif
 	return raw_copy_to_user(to, from, size) ? -EFAULT : 0;
 }
 #define __put_user_fn(sz, u, k) __put_user_fn(sz, u, k)

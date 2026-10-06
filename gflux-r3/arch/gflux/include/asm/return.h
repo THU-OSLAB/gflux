@@ -19,7 +19,8 @@ struct task_struct;
 struct gflux_context;
 struct pt_regs;
 
-void gflux_register_return(void);
+void gflux_prepare_return(struct gflux_return_registration *config);
+void gflux_accept_return_policy(unsigned long policy);
 void gflux_return_invalidate(void);
 int gflux_return_alloc(struct task_struct *task);
 void gflux_return_release(struct task_struct *task);
@@ -32,11 +33,6 @@ unsigned long gflux_return_operands(const struct gflux_return_context *record,
 void __noreturn gflux_return_regs(const struct pt_regs *regs,
 		unsigned long fsbase, unsigned int pkru, bool enable_irqs);
 void __noreturn gflux_syscall_return(struct pt_regs *regs);
-void __noreturn gflux_notify_return(struct pt_regs *regs
-#ifdef CONFIG_GFLUX_MPK
-				 , unsigned int pkru
-#endif
-);
 void __noreturn gflux_return_local(unsigned long frame, unsigned int pkru,
 	unsigned long fsbase, void *notify, unsigned long variant);
 extern const char __gflux_return_committed[], __gflux_return_end[];

@@ -3,11 +3,8 @@
 #define _UAPI_ASM_GFLUX_BOOT_H
 #include "syscall.h"
 #define GFLUX_BOOT_MAGIC 0x584c4647U
-#define GFLUX_BOOT_VERSION 5U
+#define GFLUX_BOOT_VERSION 7U
 #define GFLUX_BOOT_RESERVED_MAX 2
-#define GFLUX_DEVICE_SOFT_VECTOR 8
-#define GFLUX_DEVICE_IRQ_COUNT 32
-#define GFLUX_CONSOLE_SOFT_VECTOR 7
 
 #ifndef __ASSEMBLY__
 #include <linux/types.h>

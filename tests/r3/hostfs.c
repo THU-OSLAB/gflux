@@ -38,13 +38,18 @@ static void check_msix(struct pci_dev *dev, phys_addr_t table)
 	/* Exercise real generic MSI-X setup/teardown, not a private table writer.
 	 * No DMA queue yet: this checks programming/lifetime, not hardware IRQs.
 	 */
+	/* Invalid copyout must not consume a slot or bind this identity. The
+	 * generic allocation immediately below must still succeed and rebind.
+	 */
+	BUG_ON(gflux_r0_syscall3(GFLUX_R0_SYSCALL_IRQ_BIND,
+		dev->bus->number << 8 | dev->devfn, 0, 1) != -EINVAL);
 	resources = devres_open_group(&dev->dev, NULL, GFP_KERNEL);
 	BUG_ON(!resources);
 	BUG_ON(pci_alloc_irq_vectors(dev, 1, 1, PCI_IRQ_MSIX) != 1);
 	pci_free_irq_vectors(dev);
 	BUG_ON(pci_alloc_irq_vectors(dev, 1, 1, PCI_IRQ_MSIX) != 1);
 	pci_free_irq_vectors(dev);
-	pr_info("gflux MSI-X lifecycle passed: generic_alloc=1 free=1 rebind=1\n");
+	pr_info("gflux MSI-X lifecycle passed: generic_alloc=1 free=1 rebind=1 invalid_copyout=1\n");
 	/* MSI core allocates persistent device data even for unmanaged vectors.
 	 * Drop only this test's resources before the real driver's probe.
 	 */

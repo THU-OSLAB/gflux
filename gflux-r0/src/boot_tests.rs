@@ -1,32 +1,95 @@
-//! Bootstrap protocol tests and their CPU-local / cross-CPU evidence.
-//! Included as smp::selftest to keep white-box access private to the SMP owner.
-use super::*;
+//! Bootstrap correctness checks and freestanding CPL3 fixtures.
+//!
+//! The worker payload is also the initial parked context before Linux handoff;
+//! it cannot simply be compiled out independently of that boot protocol.
+
+use core::arch::global_asm;
+use gflux_r0::notify::SoftUintr;
+
+use crate::MAX_CPUS;
+use crate::lapic::LocalApic;
+use crate::perf::clock::rdtsc_end;
+use crate::smp::{
+    TLB_COORDINATOR, local_state, logical_cpu_count, online_mask, poll_tlb_request, remote_state,
+    request_tlb_flush, send_soft_notification, synchronize_mappings, synchronize_tlb,
+};
+use crate::tlb::{
+    TlbCapabilities, capabilities, current_root, enable_pcid, invalidate_pcid, load_cr3,
+};
+use core::ptr::copy_nonoverlapping;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use gflux_r0::abi::NOTIFY_TIMER;
 use gflux_r0::address_space::AddressSpaceTable;
-use gflux_r0::sync::OnceValue;
+use gflux_r0::sync::{CacheAligned, OnceValue};
+
+const AP_START_TIMEOUT: usize = 100_000_000;
+const PAGE_SIZE: usize = 4096;
+pub(crate) const FAULTS_PER_WORKER: u64 = 32;
+
+global_asm!(include_str!("../../tests/r0/bootstrap/user.S"),
+    cpu_register = const gflux_r0::abi::Syscall::CpuRegister as u64,
+    ipi_bench = const cfg!(feature = "ipi-bench") as u8,
+    options(att_syntax));
+global_asm!(
+    include_str!("../../tests/r0/bootstrap/notification.S"),
+    options(att_syntax)
+);
+
+pub(crate) fn run_early() {
+    let notify = SoftUintr::new();
+    let posted = notify.notify(1 << 5);
+    let requested = notify.enable();
+    let claimed = notify.try_claim();
+    let pending = notify.complete(false);
+    assert!(posted && requested && claimed == Some(5) && !pending);
+    crate::println!("[gflux-r0] software-UINTR state machine ready");
+    let caps = check_address_spaces();
+    crate::println!(
+        "[gflux-r0] address-space switch passed: pcid={} invpcid={}",
+        caps.pcid,
+        caps.invpcid
+    );
+}
+
+/// Preserve the bootstrap handshake order: workers must finish IRQ masking
+/// checks before the direct benchmark, and cannot enter Linux during tests.
+pub(crate) fn run_workers(online: u8, bsp: u8, worker_mask: u64) {
+    check_local_tlb_fence();
+    check_tlb_shootdown(online, bsp);
+    check_page_faults(online, bsp);
+    check_irq_enable(online, bsp);
+    check_notification_send(worker_mask);
+    #[cfg(feature = "ipi-bench")]
+    crate::perf::ipi::run(worker_mask);
+    check_cooperative_tlb(online, bsp);
+    check_mpk_return(online, bsp);
+    check_ipi(online, bsp);
+    check_pending_notifications(online, bsp);
+}
 
 /* Boot probe controls are indexed by CPU and remotely polled. Do not place
  * two CPUs' controls on one physical cache line. Assembly field offsets stay
  * unchanged; alignment only pads the element boundary.
  */
 #[repr(C, align(64))]
-pub(super) struct UserControl {
+pub(crate) struct UserControl {
     // Offsets are part of the temporary ring-3 assembly ABI in user.S.
-    pub(super) start: AtomicU64,
-    pub(super) cpu_id: AtomicU64,
-    pub(super) mpk_enabled: AtomicU64,
-    pub(super) notify_hold: AtomicU64,
-    pub(super) notify_entered: AtomicU64,
-    pub(super) notify_state: AtomicU64,
-    pub(super) irq_ready: AtomicU64,
-    pub(super) irq_release: AtomicU64,
-    pub(super) irq_result: AtomicU64,
-    pub(super) handler_stack: AtomicU64,
-    pub(super) logical_id: AtomicU64,
-    pub(super) send_target: AtomicU64,
-    pub(super) send_arm: AtomicU64,
-    pub(super) send_result: AtomicU64,
-    pub(super) notify_last_vector: AtomicU64,
-    pub(super) tlb_probe_arm: AtomicU64,
+    pub(crate) start: AtomicU64,
+    pub(crate) cpu_id: AtomicU64,
+    pub(crate) mpk_enabled: AtomicU64,
+    pub(crate) notify_hold: AtomicU64,
+    pub(crate) notify_entered: AtomicU64,
+    pub(crate) notify_state: AtomicU64,
+    pub(crate) irq_ready: AtomicU64,
+    pub(crate) irq_release: AtomicU64,
+    pub(crate) irq_result: AtomicU64,
+    pub(crate) handler_stack: AtomicU64,
+    pub(crate) logical_id: AtomicU64,
+    pub(crate) send_target: AtomicU64,
+    pub(crate) send_arm: AtomicU64,
+    pub(crate) send_result: AtomicU64,
+    pub(crate) notify_last_vector: AtomicU64,
+    pub(crate) tlb_probe_arm: AtomicU64,
 }
 
 impl UserControl {
@@ -69,17 +132,17 @@ const _: () = assert!(size_of::<UserControl>() == 128);
 const _: () = assert!(align_of::<UserControl>() == 64);
 
 #[unsafe(link_section = ".user_bss")]
-pub(super) static USER_CONTROLS: [UserControl; MAX_CPUS] = [const { UserControl::new() }; MAX_CPUS];
+pub(crate) static USER_CONTROLS: [UserControl; MAX_CPUS] = [const { UserControl::new() }; MAX_CPUS];
 // Shared backing for the pinned test payload; current-CPU lookup is through
 // the pointer in GS-selected PerCpuState, not an ID-indexed hot path. A Linux
 // loader will bind the corresponding r3 per-CPU gflux_irq_state instead.
 #[unsafe(link_section = ".user_bss")]
-pub(super) static USER_NOTIFICATIONS: [SoftUintr; MAX_CPUS] =
+pub(crate) static USER_NOTIFICATIONS: [SoftUintr; MAX_CPUS] =
     [const { SoftUintr::new() }; MAX_CPUS];
 
 const BENCHMARK_SOFT_VECTOR: u8 = 0;
 const PENDING_TEST_SOFT_VECTOR: u8 = 2;
-const TLB_SELF_TEST_OWNER: u64 = 1;
+const TLB_TEST_OWNER: u64 = 1;
 
 /// Boot-only observations, separate from live Linux state and hot protocols.
 #[derive(Clone, Copy, Debug)]
@@ -103,11 +166,11 @@ impl BootFaultStats {
     }
 }
 
-pub(super) struct BootProbeState {
-    pub(super) ipi_count: CacheAligned<AtomicU64>,
-    pub(super) tlb_probe_entered: AtomicBool,
-    pub(super) tlb_probe_release: AtomicBool,
-    pub(super) mpk_app_ready: AtomicBool,
+pub(crate) struct BootProbeState {
+    pub(crate) ipi_count: CacheAligned<AtomicU64>,
+    pub(crate) tlb_probe_entered: AtomicBool,
+    pub(crate) tlb_probe_release: AtomicBool,
+    pub(crate) mpk_app_ready: AtomicBool,
     // The worker publishes once after the entire fault run is complete.
     fault_report: CacheAligned<OnceValue<BootFaultStats>>,
 }
@@ -131,21 +194,21 @@ crate::percpu::def_percpu! {
 }
 
 #[inline(always)]
-pub(super) fn local() -> &'static BootProbeState {
+pub(crate) fn local() -> &'static BootProbeState {
     BOOT.current()
 }
 #[inline(always)]
-pub(super) fn boot_remote(cpu: usize) -> &'static BootProbeState {
+fn boot_remote(cpu: usize) -> &'static BootProbeState {
     unsafe { BOOT.remote(cpu) }
 }
 
-pub(super) fn fault_started(timestamp: u64) {
+pub(crate) fn fault_started(timestamp: u64) {
     FAULTS.access().with_mut(|(start, stats)| {
         *start = timestamp;
         stats.faults += 1;
     });
 }
-pub(super) fn fault_completed() {
+pub(crate) fn fault_completed() {
     let now = rdtsc_end();
     let report = FAULTS.access().with_mut(|(start, stats)| {
         let elapsed = now - *start;
@@ -163,7 +226,7 @@ pub(super) fn fault_completed() {
     }
 }
 
-pub fn page_fault_self_test(online: u8, bsp_id: u8) {
+fn check_page_faults(online: u8, bsp_id: u8) {
     if online <= 1 {
         crate::println!("[gflux-r0] page-fault delegation skipped (single vCPU)");
         return;
@@ -174,7 +237,7 @@ pub fn page_fault_self_test(online: u8, bsp_id: u8) {
     let mut total = 0_u64;
     let mut samples = 0_u64;
     for id in 0..logical_cpu_count().min(MAX_CPUS as u8) {
-        if id == bsp_id || ONLINE_MASK.load(Ordering::Acquire) & (1_u64 << id) == 0 {
+        if id == bsp_id || online_mask() & (1_u64 << id) == 0 {
             continue;
         }
         // Arm one AP at a time so the measurement does not include startup and
@@ -206,7 +269,7 @@ pub fn page_fault_self_test(online: u8, bsp_id: u8) {
     );
 }
 
-pub fn mpk_return_self_test(online: u8, bsp_id: u8) {
+fn check_mpk_return(online: u8, bsp_id: u8) {
     if online <= 1 {
         crate::println!("[gflux-r0] MPK return skipped (single vCPU)");
         return;
@@ -226,7 +289,7 @@ pub fn mpk_return_self_test(online: u8, bsp_id: u8) {
     );
 }
 
-pub fn cooperative_tlb_self_test(online_count: u8, bsp_id: u8) {
+fn check_cooperative_tlb(online_count: u8, bsp_id: u8) {
     if online_count <= 1 {
         return;
     }
@@ -257,12 +320,12 @@ pub fn cooperative_tlb_self_test(online_count: u8, bsp_id: u8) {
     );
 }
 
-pub fn local_tlb_fence_self_test() {
+fn check_local_tlb_fence() {
     let _irq = crate::irq::IrqSave::new();
     let current = local_state().id();
     let spaces = AddressSpaceTable::<1>::new();
     let root = crate::tlb::current_root();
-    let handle = spaces.create(TLB_SELF_TEST_OWNER, root).unwrap();
+    let handle = spaces.create(TLB_TEST_OWNER, root).unwrap();
     let online = online_mask();
     {
         let _coordinator = TLB_COORDINATOR.lock_with(poll_tlb_request);
@@ -283,7 +346,7 @@ pub fn local_tlb_fence_self_test() {
         synchronize_tlb(
             1_u64 << current,
             crate::tlb::Invalidation::Private {
-                owner: TLB_SELF_TEST_OWNER,
+                owner: TLB_TEST_OWNER,
                 handle: handle.to_raw(),
                 root,
                 generation: 1,
@@ -308,7 +371,7 @@ pub fn local_tlb_fence_self_test() {
     crate::println!("[gflux-r0] local TLB fence passed: coordinator_held=1 no_publication=1");
 }
 
-pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
+fn check_tlb_shootdown(online_count: u8, bsp_id: u8) {
     if online_count <= 1 {
         crate::println!("[gflux-r0] TLB shootdown skipped (single vCPU)");
         return;
@@ -316,7 +379,7 @@ pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
 
     let spaces = AddressSpaceTable::<1>::new();
     let handle = spaces
-        .create(TLB_SELF_TEST_OWNER, crate::tlb::current_root())
+        .create(TLB_TEST_OWNER, crate::tlb::current_root())
         .expect("failed to create TLB test address space");
     let online = online_mask();
     for id in 0..MAX_CPUS as u8 {
@@ -357,7 +420,7 @@ pub fn tlb_shootdown_self_test(online_count: u8, bsp_id: u8) {
     );
 }
 
-pub fn ipi_self_test(online: u8, bsp_id: u8) {
+fn check_ipi(online: u8, bsp_id: u8) {
     if online <= 1 {
         crate::println!("[gflux-r0] ipi self-test skipped (single vCPU)");
         return;
@@ -365,7 +428,7 @@ pub fn ipi_self_test(online: u8, bsp_id: u8) {
 
     let lapic = LocalApic::current();
     let target = (0..logical_cpu_count().min(MAX_CPUS as u8))
-        .find(|id| *id != bsp_id && ONLINE_MASK.load(Ordering::Acquire) & (1_u64 << id) != 0)
+        .find(|id| *id != bsp_id && online_mask() & (1_u64 << id) != 0)
         .expect("online AP missing");
 
     let target_index = usize::from(target);
@@ -382,7 +445,7 @@ pub fn ipi_self_test(online: u8, bsp_id: u8) {
 /// Deterministically posts work while CPL3 is inside a notification handler.
 /// Hardware IPIs arrive while the handler is held. They must retain pending
 /// without admitting a nested handler until the software return enables it.
-pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
+fn check_pending_notifications(online: u8, bsp_id: u8) {
     if online <= 1 {
         return;
     }
@@ -444,7 +507,7 @@ pub fn pending_notification_self_test(online: u8, bsp_id: u8) {
     );
 }
 
-pub fn irq_enable_self_test(online: u8, bsp_id: u8) {
+fn check_irq_enable(online: u8, bsp_id: u8) {
     if online <= 1 {
         return;
     }
@@ -481,7 +544,7 @@ pub fn irq_enable_self_test(online: u8, bsp_id: u8) {
     );
 }
 
-pub fn notification_send_self_test(worker_mask: u64) {
+fn check_notification_send(worker_mask: u64) {
     let count = worker_mask.count_ones() as usize;
     if count == 0 {
         return;
@@ -509,7 +572,7 @@ pub fn notification_send_self_test(worker_mask: u64) {
             USER_CONTROLS[destination]
                 .notify_last_vector
                 .load(Ordering::Acquire),
-            GFLUX_TIMER_SOFT_VECTOR
+            u64::from(NOTIFY_TIMER)
         );
     }
     crate::println!(
@@ -555,4 +618,60 @@ pub(crate) fn direct_ipi_peers(worker_mask: u64) -> Option<(u64, u64, usize)> {
         .send_target
         .store(receiver_logical, Ordering::Release);
     Some((sender_logical, receiver_logical, receiver))
+}
+
+const PAGE_TABLE_ENTRIES: usize = 512;
+const ALTERNATE_PCID: u16 = 1;
+const TEST_OWNER: u64 = 1;
+const TEST_VCPU: u8 = 0;
+unsafe extern "C" {
+    static pml4_table: u64;
+    static mut alternate_pml4_table: u64;
+}
+
+fn check_address_spaces() -> TlbCapabilities {
+    let caps = capabilities();
+    let original_root = current_root();
+    let alternate_root =
+        gflux_r0::layout::kernel_physical(core::ptr::addr_of_mut!(alternate_pml4_table) as u64);
+
+    unsafe {
+        copy_nonoverlapping(
+            core::ptr::addr_of!(pml4_table),
+            core::ptr::addr_of_mut!(alternate_pml4_table),
+            PAGE_TABLE_ENTRIES,
+        );
+    }
+
+    let spaces = AddressSpaceTable::<2>::new();
+    let original = spaces
+        .create(TEST_OWNER, original_root)
+        .expect("failed to create original address space");
+    let alternate = spaces
+        .create(TEST_OWNER, alternate_root)
+        .expect("failed to create alternate address space");
+
+    if caps.pcid {
+        enable_pcid();
+    }
+    let alternate_frame = spaces
+        .activate(alternate, TEST_VCPU)
+        .expect("failed to activate alternate address space");
+    unsafe { load_cr3(alternate_frame, if caps.pcid { ALTERNATE_PCID } else { 0 }) };
+    assert_eq!(current_root(), alternate_root);
+    spaces.deactivate(alternate, TEST_VCPU).unwrap();
+
+    let original_frame = spaces
+        .activate(original, TEST_VCPU)
+        .expect("failed to reactivate original address space");
+    unsafe { load_cr3(original_frame, 0) };
+    assert_eq!(current_root(), original_root);
+    spaces.deactivate(original, TEST_VCPU).unwrap();
+
+    if caps.pcid && caps.invpcid {
+        invalidate_pcid(ALTERNATE_PCID);
+    }
+    spaces.destroy(alternate).unwrap();
+    spaces.destroy(original).unwrap();
+    caps
 }

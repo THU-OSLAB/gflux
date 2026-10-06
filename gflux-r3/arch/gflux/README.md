@@ -13,6 +13,8 @@ not a compatibility backend.
 | `include/asm/fpu/` | Standard Linux FPU consumer interfaces |
 | `kernel/setup.c`, `platform.c` | Linux boot integration and R0 platform binding |
 | `kernel/cpu.c` | CPUID capabilities, CPU identity and driver feature matching |
+| `kernel/proc_cpuinfo.c` | `/proc/cpuinfo` formatting, only with `CONFIG_PROC_FS` |
+| `kernel/uaccess.c`, `include/asm/uaccess_guard.h` | Exact-range admission, SRCU copy lifetime and fault retry in MPK-on/off builds |
 | `kernel/fpu.c` | Initial xstate, feature sizing and task/kernel FPU lifecycle |
 | `kernel/entry.S`, `syscall.c` | Register entry/return assembly and syscall dispatch |
 | `kernel/irq.c`, `exception.c`, `return.c` | Delegation, fault handling and committed returns |
@@ -24,6 +26,10 @@ not a compatibility backend.
 | `mm/return.c` | Restore-operand mapping allocation and reclamation |
 | `lib/` | memcpy/memmove/memset assembly implementations |
 | `crypto/` | Optional SIMD/CPU-accelerated algorithms |
+
+IRQ return helpers are private C functions; `entry.S` owns hardware-frame capture
+and committed restore assembly, without forwarding-only return trampolines.
+Uaccess permission checks do not depend on a syscall nesting counter.
 
 The syscall dispatcher does not own VMA locking or executable mapping lifetime.
 It invokes the MM wrappers through the normal syscall table. Likewise, CPU
@@ -49,9 +55,6 @@ Preserve relative order inside each group. Do not move includes across a macro,
 conditional or dependency comment: some Linux headers instantiate definitions
 from preceding context. Generated implementation fragments such as
 `xol-core.inc` and the syscall table remain at their expansion sites.
-`tests/unit/check-r3-layout.py`, run by `make check`, checks the owned kernel/MM/
-library/crypto/asm trees. Unrelated retained drivers and upstream Linux trees
-are not reformatted.
 
 ## Local code browsing from a remote build
 

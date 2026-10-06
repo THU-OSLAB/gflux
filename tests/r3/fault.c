@@ -166,9 +166,9 @@ static void native_pte_test(struct mm_struct *mm)
 	/* The ABI header is readable but cannot be overwritten by App. Inspect
 	 * its actual native entry, not just the expected application fault.
 	 */
-	value = READ_ONCE(*(u64 *)GFLUX_RODATA_ADDR);
+	value = READ_ONCE(*(u64 *)GFLUX_RUNTIME_HEADER_ADDR);
 	BUG_ON(!value);
-	old = pte_val(READ_ONCE(*test_pte(mm, GFLUX_RODATA_ADDR)));
+	old = pte_val(READ_ONCE(*test_pte(mm, GFLUX_RUNTIME_HEADER_ADDR)));
 	BUG_ON((old & (_PAGE_PKEY_MASK | _PAGE_RW)) != _PAGE_SHARED_KEY);
 	pr_info("gflux native PTE test passed: cr3_is_linux_pgd=1 hardware_ad=1 pfn_mask=1 swap=1 no_ad_fault=1 boot_probe_absent=1 shared_key2=1\n");
 }
@@ -529,8 +529,8 @@ static void notify_pending_test(void)
 #ifdef CONFIG_SMP
 	struct gflux_notify_state *notify;
 	unsigned long flags;
-	u64 pending_mask = BIT_ULL(GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_RESCHED) |
-			   BIT_ULL(GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_CALLFUNC);
+	u64 pending_mask = BIT_ULL(GFLUX_NOTIFY_IPI_BASE + GFLUX_IPI_RESCHED) |
+			   BIT_ULL(GFLUX_NOTIFY_IPI_BASE + GFLUX_IPI_CALLFUNC);
 	unsigned int cpu, before, round;
 
 	/* Stay on this logical CPU while enabling IRQs exercises the real R0
@@ -544,9 +544,9 @@ static void notify_pending_test(void)
 	for (round = 0; round < TEST_NOTIFY_ROUNDS; round++) {
 		local_irq_save(flags);
 		before = kstat_irqs_cpu(GFLUX_IRQ_IPI, cpu);
-		BUG_ON(gflux_notify_send(cpu, GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_RESCHED));
-		BUG_ON(gflux_notify_send(cpu, GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_RESCHED));
-		BUG_ON(gflux_notify_send(cpu, GFLUX_UINTR_VEC_IPI_BASE + GFLUX_IPI_CALLFUNC));
+		BUG_ON(gflux_notify_send(cpu, GFLUX_NOTIFY_IPI_BASE + GFLUX_IPI_RESCHED));
+		BUG_ON(gflux_notify_send(cpu, GFLUX_NOTIFY_IPI_BASE + GFLUX_IPI_RESCHED));
+		BUG_ON(gflux_notify_send(cpu, GFLUX_NOTIFY_IPI_BASE + GFLUX_IPI_CALLFUNC));
 		BUG_ON(!irqs_disabled());
 		BUG_ON(kstat_irqs_cpu(GFLUX_IRQ_IPI, cpu) != before);
 		BUG_ON((gflux_notify_pending(notify) & pending_mask) != pending_mask);
@@ -605,11 +605,11 @@ static int copy_fault_writer(void *argument)
 	test->mmap_released = down_write_trylock(&test->mm->mmap_lock);
 	if (test->mmap_released)
 		up_write(&test->mm->mmap_lock);
-	mutex_lock(&test->mm->context.host_rewrite_mutex);
+	mutex_lock(&test->mm->context.rewrite_mutex);
 	/* Even an unrelated range drains this mm's old copies. */
 	gflux_rewrite_range_publish(TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE);
 	gflux_rewrite_range_publish(0, 0);
-	mutex_unlock(&test->mm->context.host_rewrite_mutex);
+	mutex_unlock(&test->mm->context.rewrite_mutex);
 	kthread_unuse_mm(test->mm);
 	complete(&test->published);
 	return 0;
@@ -806,9 +806,9 @@ static void rewrite_state_transaction_test(struct mm_struct *mm)
 	/* Kernel stack and static-image bytes are not application uaccess. */
 	BUG_ON(put_user(0, (u64 __user *)&value) != -EFAULT);
 	BUG_ON(value != TEST_MAIN_TAG);
-	BUG_ON(gflux_mpk_uaccess_range_ok((void __user *)(TASK_SIZE - 1), 2));
-	BUG_ON(gflux_mpk_uaccess_range_ok((void __user *)rewrite_state_transaction_test, 2));
-	mutex_lock(&mm->context.host_rewrite_mutex);
+	BUG_ON(gflux_uaccess_range_allowed((void __user *)(TASK_SIZE - 1), 2));
+	BUG_ON(gflux_uaccess_range_allowed((void __user *)rewrite_state_transaction_test, 2));
+	mutex_lock(&mm->context.rewrite_mutex);
 	init_completion(&test.armed);
 	init_completion(&test.done);
 	mmget(mm);
@@ -852,7 +852,7 @@ static void rewrite_state_transaction_test(struct mm_struct *mm)
 	pr_info("gflux native rewrite test passed: key0_during_publish=1 key1_after_fence=1\n");
 	gflux_rewrite_unpin(&hold);
 	gflux_rewrite_range_publish(0, 0);
-	mutex_unlock(&mm->context.host_rewrite_mutex);
+	mutex_unlock(&mm->context.rewrite_mutex);
 	BUG_ON(get_user_pages_unlocked(TEST_ANON_ADDRESS, 1, NULL,
 				      FOLL_WRITE | FOLL_FORCE) != -EFAULT);
 	BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_WRITE));
@@ -893,13 +893,13 @@ static void rewrite_state_transaction_test(struct mm_struct *mm)
 		BUG_ON(copy_to_user((void __user *)(TEST_ANON_ADDRESS + 32), flux_gate, sizeof(flux_gate)));
 		error = sys_gflux_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_EXEC);
 		BUG_ON(error != -EOPNOTSUPP && error != -ENOEXEC);
-		mutex_lock(&mm->context.host_rewrite_mutex);
+		mutex_lock(&mm->context.rewrite_mutex);
 		gflux_rewrite_range_publish(TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE);
 		/* A leaked prior transaction would make BEGIN return EBUSY. */
 		BUG_ON(gflux_aspace_rewrite_begin(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
 		BUG_ON(gflux_aspace_rewrite_end(mm, TEST_ANON_ADDRESS, PAGE_SIZE));
 		gflux_rewrite_range_publish(0, 0);
-		mutex_unlock(&mm->context.host_rewrite_mutex);
+		mutex_unlock(&mm->context.rewrite_mutex);
 		BUG_ON(sys_mprotect(TEST_ANON_ADDRESS, PAGE_SIZE, PROT_READ | PROT_WRITE));
 		pr_info("gflux MPK failed-rewrite cleanup passed: transaction_reusable=1\n");
 	}

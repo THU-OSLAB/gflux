@@ -12,6 +12,19 @@ enum gflux_r0_syscall_op {
 #undef GFLUX_R0_OP
 #ifndef __ASSEMBLY__
 };
+
+#include <linux/types.h>
+
+#define GFLUX_CONSOLE_WRITE_RAW 0
+#define GFLUX_CONSOLE_WRITE_TEXT 1
+#define GFLUX_MMIO_DIRECT 1
+#define GFLUX_MMIO_MSIX 2
+
+/* IRQ_BIND returns the slot and writes the complete hardware message here. */
+struct gflux_irq_message {
+	__u32 address_lo, address_hi, data;
+};
+_Static_assert(sizeof(struct gflux_irq_message) == 12, "IRQ message ABI");
 #endif
 
 #endif

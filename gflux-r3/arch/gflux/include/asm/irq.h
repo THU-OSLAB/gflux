@@ -4,29 +4,26 @@
 #define IRQ_STATUS_BITS (sizeof(long) * 8)
 #define NR_IRQS ((int)(IRQ_STATUS_BITS * IRQ_STATUS_BITS))
 
-#define GFLUX_IRQ_BASE (NR_IRQS - 128)
-#define GFLUX_IRQ_IPI GFLUX_IRQ_BASE
+/* Fixed Linux IRQ descriptor among otherwise dynamically allocated IRQs.
+ * This is neither a software notification bit nor an x86 IDT vector.
+ */
+#define GFLUX_IRQ_IPI (NR_IRQS - 128)
 
 #ifndef __ASSEMBLY__
 struct pt_regs;
 struct xregs_state;
 
-struct gflux_irq_user_exit;
-__noreturn void gflux_irq_exit_work(struct gflux_irq_user_exit *context);
+/* R0 notification entry, implemented by the architecture assembly. */
+void gflux_irq_entry(void);
+
 #ifdef CONFIG_GFLUX_MPK
-__noreturn void gflux_irq_return(struct pt_regs *regs,
-				 unsigned int interrupted_pkru);
 asmlinkage __noreturn void gflux_irq_handler(struct pt_regs *regs,
 					 unsigned int interrupted_pkru,
 					 struct xregs_state *interrupted_xstate);
 #else
-__noreturn void gflux_irq_return(struct pt_regs *regs);
 asmlinkage __noreturn void gflux_irq_handler(struct pt_regs *regs,
 					 struct xregs_state *interrupted_xstate);
 #endif
-
-
-
 #ifdef CONFIG_PCI_MSI
 void gflux_handle_device_irq(unsigned int slot);
 #else

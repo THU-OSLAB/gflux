@@ -31,10 +31,7 @@ fn read<T: Default>(address: u64) -> Option<T> {
     unsafe { crate::image::copy_from_kernel_buffer(address, bytes) }.then_some(value)
 }
 
-pub fn register(address: u64) -> i64 {
-    let Some(config) = read::<Registration>(address) else {
-        return -22;
-    };
+pub fn validate_registration(config: &Registration) -> i64 {
     if config.start >= config.end || config.end - config.start > 128 * 1024 {
         return -22;
     }
@@ -50,8 +47,10 @@ pub fn register(address: u64) -> i64 {
     {
         return -22;
     }
-    REGISTRATION.access().with_mut(|slot| *slot = Some(config));
     0
+}
+pub fn install_registration(config: Registration) {
+    REGISTRATION.access().with_mut(|slot| *slot = Some(config));
 }
 
 fn restore(frame: &mut InterruptFrame, target: &ReturnContext) {
