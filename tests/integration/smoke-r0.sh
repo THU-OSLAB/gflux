@@ -95,7 +95,9 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
         grep -Fq 'gflux Linux SMP TLB test passed:' "$log_file"
         grep -Fq 'gflux kernel SMP TLB test passed:' "$log_file"
         grep -Fq 'gflux lazy SMP TLB test passed:' "$log_file"
-        grep -Fq 'active_root=1 irqoff_progress=1 replaced_pfn=1 restored=1' "$log_file"
+        grep -Eq 'gflux Linux SMP TLB test passed:.*active_during_fence=1 irqoff_progress=1 replaced_pfn=1 restored=1' "$log_file"
+        grep -Eq 'gflux kernel SMP TLB test passed:.*active_during_fence=1 irqoff_progress=1 replaced_pfn=1 restored=1' "$log_file"
+        grep -Eq 'gflux lazy SMP TLB test passed:.*active_during_fence=0 irqoff_progress=1 replaced_pfn=1 restored=1 remote_ipis=0' "$log_file"
     fi
     grep -Fq 'gflux native PT reserve test passed:' "$log_file"
     grep -Fq 'gflux FMA4 decode passed: forms=64 truncation=1 addressing=1 redzone=1 mpk_scan=1' "$log_file"
@@ -117,7 +119,7 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     fi
     grep -Fq 'gflux direct fault test passed: file_wait=1 task_switch=1 regs_fs_simd=1 fence_preserves_pte=1 irqoff_fixup=1' "$log_file"
     grep -Fq 'gflux lazy root return passed: borrowed_mm=1 kernel_root=1 nofault_fixup=1' "$log_file"
-    grep -Fq 'borrowed_root=1 lazy_pairs=32 mm_switches=0' "$log_file"
+    grep -Fq 'borrowed_root=1 lazy_pairs=32 mm_switches=64' "$log_file"
     # This stage still permits the known missing executable-rewriter frontier,
     # but no warning, kernel bug, protected-r0 failure or unrelated panic.
     if grep -E 'WARNING:|BUG:|fatal|panic:|panicked at|Kernel panic|rejected Linux exception context' "$log_file" |

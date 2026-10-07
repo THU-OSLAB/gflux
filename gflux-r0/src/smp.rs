@@ -10,7 +10,7 @@ use gflux_r0::mailbox::CONTROL_WORKER_READY;
 use gflux_r0::mpk::{GFLUX_APP_PKEY, GFLUX_APP_PKRU, GFLUX_KERNEL_PKRU, pte_with_key};
 use gflux_r0::notify::SoftUintr;
 use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
-use gflux_r0::sync::{CacheAligned, SpinLock};
+use gflux_r0::sync::CacheAligned;
 use gflux_r0::timer::DeadlineTimer;
 
 use crate::boot_tests::{self, FAULTS_PER_WORKER, USER_CONTROLS, USER_NOTIFICATIONS};
@@ -1419,8 +1419,8 @@ pub fn synchronize_loader_mappings() {
     synchronize_mappings(online_mask());
 }
 
-pub(crate) static TLB_COORDINATOR: CacheAligned<SpinLock<()>> =
-    CacheAligned::new(SpinLock::new(()));
+pub(crate) static TLB_COORDINATOR: CacheAligned<gflux_r0::sync::TargetLock> =
+    CacheAligned::new(gflux_r0::sync::TargetLock::new());
 
 /// A permanently halted worker cannot acknowledge future IPIs. Finish any
 /// earlier request and remove it from target snapshots under the same lock
@@ -1431,9 +1431,8 @@ fn retire_stopped_worker() {
     ONLINE_MASK.fetch_and(!(1_u64 << local_state().id()), Ordering::Release);
 }
 
-/// Serialize generation publication across all roots, including the shared
-/// kernel template. Contending mutators assist incoming shootdowns instead of
-/// waiting with hardware interrupts masked and deadlocking one another.
+/// Shared kernel fences retain a whole-machine rendezvous. Private-root
+/// fences reserve only their target mailboxes in synchronize_tlb().
 pub fn synchronize_mappings(mask: u64) {
     synchronize_tlb(mask, crate::tlb::Invalidation::All);
 }
@@ -1452,8 +1451,18 @@ pub fn synchronize_tlb(mask: u64, scope: crate::tlb::Invalidation) {
         scope.apply();
         return;
     }
-    let _coordinator = TLB_COORDINATOR.lock_with(poll_tlb_request);
-    // A worker may have retired while this sender waited for the coordinator.
+    // Reserve the complete caller snapshot, before pruning offline bits.
+    // CPU retirement reserves all bits and can only shrink this snapshot.
+    // Reserving through ACK keeps each per-CPU mailbox single-publisher and
+    // each stack-owned descriptor live. Disjoint private mms can overlap;
+    // shared mappings still exclude every publisher, including inactive tags.
+    let reservation = if matches!(scope, crate::tlb::Invalidation::All) {
+        u64::MAX
+    } else {
+        mask
+    };
+    let _coordinator = TLB_COORDINATOR.lock_mask_with(reservation, poll_tlb_request);
+    // A worker may have retired while this sender waited for its mailboxes.
     let online = online_mask() & mask;
     if online & !(1_u64 << current) == 0 {
         if online & (1_u64 << current) != 0 {

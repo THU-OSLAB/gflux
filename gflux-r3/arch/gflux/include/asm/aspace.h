@@ -26,6 +26,7 @@ int gflux_arch_mmap_check(unsigned long address, unsigned long length,
 int gflux_aspace_init(struct mm_struct *mm);
 void gflux_aspace_release(struct mm_struct *mm);
 int gflux_aspace_switch(struct mm_struct *mm);
+bool gflux_aspace_is_active(struct mm_struct *mm);
 unsigned long gflux_aspace_root(void);
 int gflux_aspace_rewrite_begin(struct mm_struct *mm, unsigned long address, unsigned long length);
 int gflux_aspace_rewrite_end(struct mm_struct *mm, unsigned long address, unsigned long length);

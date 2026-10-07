@@ -132,14 +132,22 @@ static void native_pte_test(struct mm_struct *mm)
 {
 	unsigned long old, next, root;
 	pte_t *ptep = test_pte(mm, TEST_ANON_ADDRESS);
+	pmd_t *kernel_pmd = pmd_off(&init_mm, (unsigned long)mm->pgd);
 	spinlock_t *ptl = pte_lockptr(mm, pmd_off(mm, TEST_ANON_ADDRESS));
 	u64 value, faults;
 
 	root = gflux_r0_syscall1(GFLUX_R0_SYSCALL_MM_ROOT, mm->context.aspace_handle);
 	BUG_ON(root != __pa(mm->pgd));
 	BUG_ON(gflux_user_pte_present(mm, 0x0c400000UL));
-	old = pte_val(READ_ONCE(*test_pte(&init_mm, (unsigned long)mm->pgd)));
-	BUG_ON((old & GFLUX_PFN_MASK) != root || (old & _PAGE_PKEY_MASK) ||
+	/* High-memory leases use huge direct-map leaves. Check the resolved
+	 * page and protection bits without assuming the PGD alias is a PTE.
+	 */
+	old = pmd_leaf(*kernel_pmd) ? pmd_val(READ_ONCE(*kernel_pmd)) :
+		pte_val(READ_ONCE(*test_pte(&init_mm, (unsigned long)mm->pgd)));
+	next = old & GFLUX_PFN_MASK;
+	if (pmd_leaf(*kernel_pmd))
+		next = (next & PMD_MASK) | ((unsigned long)mm->pgd & ~PMD_MASK);
+	BUG_ON(next != root || (old & _PAGE_PKEY_MASK) ||
 	       !(old & _PAGE_NX));
 	spin_lock(ptl);
 	old = READ_ONCE(ptep->pte);
@@ -378,16 +386,22 @@ static int smp_tlb_reader(void *argument)
 
 	kthread_use_mm(probe->mm);
 	if (probe->root == TLB_PROBE_LAZY) {
+		/* Cache the old PFN before becoming dormant. No private user
+		 * access is legal until the equal-active_mm rebind below.
+		 */
+		BUG_ON(READ_ONCE(*(u64 *)probe->address) != probe->original);
 		preempt_disable();
 		kthread_unuse_mm(probe->mm);
 		BUG_ON(current->mm || current->active_mm != probe->mm);
+		BUG_ON(gflux_aspace_root() != __pa(init_mm.pgd));
 	}
 	local_irq_save(flags);
 	if (probe->root == TLB_PROBE_KERNEL)
 		BUG_ON(gflux_aspace_switch(NULL));
 	/* Populate a real remote translation and keep this root active even
 	 * though Linux notifications are masked. R0 TLB control must progress. */
-	BUG_ON(READ_ONCE(*(u64 *)probe->address) != probe->original);
+	if (probe->root != TLB_PROBE_LAZY)
+		BUG_ON(READ_ONCE(*(u64 *)probe->address) != probe->original);
 	path_counters(before);
 	deadline = path_ticks() + 5 * gflux_tsc_hz;
 	complete(&probe->ready);
@@ -396,6 +410,8 @@ static int smp_tlb_reader(void *argument)
 		cpu_relax();
 	}
 	BUG_ON(!irqs_disabled());
+	if (probe->root == TLB_PROBE_LAZY)
+		switch_mm(probe->mm, probe->mm, current);
 	BUG_ON(READ_ONCE(*(u64 *)probe->address) != TEST_FILE_VALUE);
 	path_counters(after);
 	probe->ipis = after[GFLUX_PATH_TLB_IPIS] - before[GFLUX_PATH_TLB_IPIS];
@@ -404,7 +420,10 @@ static int smp_tlb_reader(void *argument)
 	 * replaced-value check above proves revocation; shared kernel mappings
 	 * must still flush every cached context.
 	 */
-	BUG_ON(!probe->ipis || (probe->root == TLB_PROBE_KERNEL && !probe->flushes));
+	if (probe->root == TLB_PROBE_LAZY)
+		BUG_ON(probe->ipis);
+	else
+		BUG_ON(!probe->ipis || (probe->root == TLB_PROBE_KERNEL && !probe->flushes));
 	if (probe->root == TLB_PROBE_KERNEL)
 		BUG_ON(gflux_aspace_switch(probe->mm));
 	local_irq_restore(flags);
@@ -480,9 +499,9 @@ static void native_smp_tlb_case(struct mm_struct *mm, enum tlb_probe_root root)
 	migrate_enable();
 	if (alias)
 		vunmap(alias);
-	pr_info("gflux %s SMP TLB test passed: remote_cpu=%u active_root=1 irqoff_progress=1 replaced_pfn=1 restored=1 remote_ipis=%llu remote_all_flushes=%llu fence_ticks=%llu\n",
+	pr_info("gflux %s SMP TLB test passed: remote_cpu=%u active_during_fence=%u irqoff_progress=1 replaced_pfn=1 restored=1 remote_ipis=%llu remote_all_flushes=%llu fence_ticks=%llu\n",
 		kernel_root ? "kernel" : root == TLB_PROBE_LAZY ? "lazy" : "Linux",
-		target, probe.ipis, probe.flushes, ticks);
+		target, root != TLB_PROBE_LAZY, probe.ipis, probe.flushes, ticks);
 }
 
 static void native_smp_tlb_test(struct mm_struct *mm)
@@ -972,16 +991,19 @@ static void native_lazy_mm_test(struct mm_struct *mm)
 
 	local_irq_save(flags);
 	BUG_ON(current->mm || current->active_mm != mm);
-	BUG_ON(gflux_aspace_root() != __pa(mm->pgd));
+	BUG_ON(gflux_aspace_root() != __pa(init_mm.pgd));
+	switch_mm(mm, mm, current);
 	BUG_ON(gflux_r0_syscall1(GFLUX_R0_SYSCALL_MM_ROOT,
 				mm->context.aspace_handle) != __pa(mm->pgd));
 	path_counters(before);
 	for (i = 0; i < 32; i++) {
 		enter_lazy_tlb(mm, current);
+		BUG_ON(gflux_aspace_root() != __pa(init_mm.pgd));
 		switch_mm(mm, mm, current);
+		BUG_ON(gflux_aspace_root() != __pa(mm->pgd));
 	}
 	path_counters(after);
-	BUG_ON(after[GFLUX_PATH_MM_SWITCHES] != before[GFLUX_PATH_MM_SWITCHES]);
+	BUG_ON(after[GFLUX_PATH_MM_SWITCHES] - before[GFLUX_PATH_MM_SWITCHES] != 64);
 	BUG_ON(after[GFLUX_PATH_CR3_FLUSHES] != before[GFLUX_PATH_CR3_FLUSHES]);
 	/* Fault return must describe the actual borrowed root. Also retain the
 	 * explicit kernel-template diagnostic case, where active_mm differs.
@@ -994,7 +1016,7 @@ static void native_lazy_mm_test(struct mm_struct *mm)
 				      sizeof(value)) != -EFAULT);
 	BUG_ON(gflux_aspace_switch(mm));
 	local_irq_restore(flags);
-	pr_info("gflux lazy root return passed: borrowed_mm=1 kernel_root=1 nofault_fixup=1 borrowed_root=1 lazy_pairs=32 mm_switches=0\n");
+	pr_info("gflux lazy root return passed: borrowed_mm=1 kernel_root=1 nofault_fixup=1 borrowed_root=1 lazy_pairs=32 mm_switches=64\n");
 }
 
 static int fault_sync_reader(void *argument)
@@ -1080,8 +1102,8 @@ static int fault_sync_reader(void *argument)
 	kthread_unuse_mm(test.mm);
 	native_lazy_mm_test(test.mm);
 	preempt_enable();
-	/* unuse_mm retains the borrowed root and its Linux mm_count reference.
-	 * Switch before dropping that lifetime, then verify actual reclamation.
+	/* unuse_mm retains the software mm_count reference. The test rebinds
+	 * its hardware root; switch away before dropping that lifetime.
 	 */
 	kthread_use_mm(&init_mm);
 	kthread_unuse_mm(&init_mm);

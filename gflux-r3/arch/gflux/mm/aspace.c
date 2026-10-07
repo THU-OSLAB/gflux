@@ -117,6 +117,15 @@ int gflux_aspace_init(struct mm_struct *mm)
 	return 0;
 }
 
+/* Linux's borrowed active_mm may remain while hardware uses the kernel root.
+ * Call only in the scheduler's IRQ-off interval, as for switch_mm().
+ */
+bool gflux_aspace_is_active(struct mm_struct *mm)
+{
+	return this_cpu_read(gflux_active_mm_handle) ==
+		(mm ? mm->context.aspace_handle : 0);
+}
+
 int gflux_aspace_switch(struct mm_struct *mm)
 {
 	u64 handle = mm ? mm->context.aspace_handle : 0;

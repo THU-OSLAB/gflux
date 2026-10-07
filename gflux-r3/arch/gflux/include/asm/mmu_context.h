@@ -21,7 +21,7 @@ static inline void switch_mm(struct mm_struct *prev,
 			     struct task_struct *tsk)
 {
 	/* context_switch already owns the active root with IRQs disabled. */
-	if (prev == next)
+	if (prev == next && gflux_aspace_is_active(next))
 		return;
 	BUG_ON(gflux_aspace_switch(next));
 }
@@ -31,12 +31,16 @@ void activate_mm(struct mm_struct *prev, struct mm_struct *next);
 
 static inline void enter_lazy_tlb(struct mm_struct *mm, struct task_struct *tsk)
 {
-	/* context_switch()/kthread_unuse_mm() retain active_mm with mm_count.
-	 * Keep its hardware root and R0 active reference until switch_mm()
-	 * replaces them, before finish_task_switch() drops the borrowed mm.
-	 * R0 still targets this CPU for all invalidations of the borrowed root.
+	/* Linux retains the borrowed software reference with mm_count. R0
+	 * switches CR3 to the permanent kernel root before dropping residency:
+	 * this CPU can no longer use any cached App translation of that mm.
+	 * Private invalidations therefore accumulate in the mm generation while
+	 * we are quiescent. A later bind validates it before selecting the tag,
+	 * even if Linux's prev/next active_mm pointers happen to be equal.
+	 * Shared kernel mappings still synchronously invalidate every CPU.
 	 */
 	BUILD_BUG_ON(!IS_ENABLED(CONFIG_MMU_LAZY_TLB_REFCOUNT));
+	BUG_ON(gflux_aspace_switch(NULL));
 }
 #define enter_lazy_tlb enter_lazy_tlb
 
