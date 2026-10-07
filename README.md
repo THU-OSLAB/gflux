@@ -14,18 +14,12 @@ memory domains. R0 owns privileged hardware, page-table authority and interrupt
 delivery. `gflux-env` manages the VM and OCI lifecycle from the physical host.
 
 <p align="center">
-  <a href="../artifact/videos/gflux-docker-playground-20261007/gflux-docker-playground-demo.mp4">
-    <img src="../artifact/videos/gflux-docker-playground-20261007/demo-preview.png" alt="gFlux running Ubuntu bash from a Docker image" width="820">
+  <a href="../artifact/playground/results/20261007-docker-demo/gflux-docker-playground-demo.mp4">
+    <img src="../artifact/playground/results/20261007-docker-demo/demo-preview.png" alt="gFlux running Ubuntu bash from a Docker image" width="820">
   </a>
 </p>
 
-<p align="center"><sub>44-second real terminal recording · 1.5× playback · click to play</sub></p>
-
-The demo covers Docker export, OCI configuration, the complete launch command,
-Ubuntu bash, pipelines, file writes, child processes and clean exit. Input is
-automated in a real PTY.
-[Full video](../artifact/videos/gflux-docker-playground-20261007/gflux-docker-playground-full.mp4)
-· [Raw terminal replay](../artifact/videos/gflux-docker-playground-20261007/session.cast)
+<p align="center"><sub>Run Ubuntu bash on gFlux from a Docker image · click to play</sub></p>
 
 ## Quick start
 

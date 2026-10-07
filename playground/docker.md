@@ -50,5 +50,5 @@ runtime. Compilation and VM execution use the selected test host.
 
 The recorded demo uses a real PTY with automated input. It shows command/config
 details, startup, Ubuntu bash, a pipeline, persistent files, child bash, `ps`,
-and clean exit. The MP4 and raw asciicast are stored outside this repository
-under the workspace's `artifact/videos/gflux-docker-playground-20261007/`.
+and clean exit. The demo MP4 and preview image are stored outside this repository
+under the workspace's `artifact/playground/results/20261007-docker-demo/`.
