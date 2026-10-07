@@ -2,7 +2,7 @@
 
 There is one R0 IPI benchmark. All three features below are opt-in:
 
-- `ipi-bench` (`ipi.rs` + `tests/r0/perf/ipi.c`): pinned CPL3 sender to a different CPL3 worker, with paired
+- `ipi-bench` (`ipi.rs` + `tests/r0/perf/ipi.c`): pinned CPL3 sender to a different CPL3 CPU, with paired
   send/receive timestamps and an empty notification syscall measurement. It uses
   the same syscall number, dispatcher and permission checks as production R3.
 - `ipi-path-probe` (`ipi_path.rs`): receiver-local phase samples for real Linux
@@ -21,7 +21,7 @@ live in `boot_tests.rs`. Their C/assembly fixtures are in `tests/r0/bootstrap/`.
 Ordinary builds omit the IPI C payload, assembly benchmark calls, sample
 arrays and entry/exit timing hooks entirely. Bootstrap correctness fixtures
 remain, including their fault-latency summary. They are not an optional perf
-feature: the parked CPL3 context also participates in Linux worker handoff.
+feature: the parked CPL3 context also participates in Linux CPU handoff.
 
 The path probes print one summary per CPU when their buffers fill, inside the
 diagnostic handler. Do not enable them for clean end-to-end latency runs:

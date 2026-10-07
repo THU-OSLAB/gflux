@@ -25,8 +25,8 @@ fi
 [[ $iterations =~ ^[1-9][0-9]*$ ]] || exit 2
 IFS=, read -r -a cpu_list <<<"$host_cpus"
 (( ${#cpu_list[@]} >= 2 )) || exit 2
-# Guest Linux CPU0 is worker vCPU1, after the sidecar on vCPU0.
-[[ ${cpu_list[1]} == "$host_cpu" ]] || { echo 'host baseline must use worker0 physical CPU' >&2; exit 2; }
+# Guest Linux CPU0 is vCPU1, after the sidecar on vCPU0.
+[[ ${cpu_list[1]} == "$host_cpu" ]] || { echo 'host baseline must use R3 CPU0 physical CPU' >&2; exit 2; }
 check_frequency() {
     [[ -n $expected_khz ]] || return 0
     for cpu in "${cpu_list[@]}" "$backend_cpu"; do

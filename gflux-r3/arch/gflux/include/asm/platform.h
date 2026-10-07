@@ -13,6 +13,6 @@ struct timespec64;
 void gflux_wall_clock_read(struct timespec64 *ts);
 int gflux_timer_init(void);
 void gflux_rebind_notify(void);
-void __noreturn gflux_stop(unsigned long code);
+void __noreturn gflux_cpu_stop(unsigned long code);
 extern int gflux_console_irq;
 #endif

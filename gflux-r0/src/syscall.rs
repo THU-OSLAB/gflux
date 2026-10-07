@@ -199,8 +199,8 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         Syscall::ConsoleWrite => {
             frame.rax = crate::console::write(frame.rdi, frame.rsi, frame.rdx) as u64
         }
-        Syscall::StopWorker => {
-            crate::smp::stop_current_linux_worker(frame.rdi);
+        Syscall::CpuStop => {
+            crate::smp::stop_current_cpu(frame.rdi);
         }
         Syscall::TimerRegister => {
             local.count(gflux_r0::abi::PathCounter::TimerSyscalls);

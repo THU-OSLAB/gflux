@@ -14,7 +14,7 @@ for cpu in "${cpus[@]:1}"; do
     [[ $cpu =~ ^[0-9]+$ ]] || exit 2
     core=$(lscpu -p=CPU,CORE,SOCKET | awk -F, -v cpu="$cpu" '$1 == cpu {print $2 ":" $3; exit}')
     [[ -n $core && ! ${physical_cores[$core]+present} ]] || {
-        echo 'R3 workers must use distinct physical cores' >&2; exit 2;
+        echo 'R3 CPUs must use distinct physical cores' >&2; exit 2;
     }
     physical_cores[$core]=1
 done

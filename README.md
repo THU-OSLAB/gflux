@@ -64,7 +64,7 @@ prepared artifacts, persistent files and VM options.
 
 | Resource | Allocation |
 | --- | --- |
-| R3 Linux workers | 3 |
+| R3 Linux CPUs | 3 |
 | R0 sidecar | 1 |
 | VM backend | 1 additional physical core |
 | Physical CPUs | vCPUs on `2,4,6,8`; backend on `0` |

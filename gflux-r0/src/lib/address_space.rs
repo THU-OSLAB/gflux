@@ -507,18 +507,18 @@ mod tests {
 
     #[test]
     fn concurrent_activations_block_destroy_until_all_vcpus_leave() {
-        const WORKERS: usize = 8;
+        const CPU_COUNT: usize = 8;
         let table = Arc::new(AddressSpaceTable::<1>::new());
         let handle = table.create(OWNER, ROOT).unwrap();
-        let all_active = Arc::new(Barrier::new(WORKERS + 1));
-        let may_leave = Arc::new(Barrier::new(WORKERS + 1));
+        let all_active = Arc::new(Barrier::new(CPU_COUNT + 1));
+        let may_leave = Arc::new(Barrier::new(CPU_COUNT + 1));
 
-        let mut workers = std::vec::Vec::new();
-        for vcpu in 0..WORKERS {
+        let mut threads = std::vec::Vec::new();
+        for vcpu in 0..CPU_COUNT {
             let table = Arc::clone(&table);
             let all_active = Arc::clone(&all_active);
             let may_leave = Arc::clone(&may_leave);
-            workers.push(thread::spawn(move || {
+            threads.push(thread::spawn(move || {
                 table.activate(handle, vcpu as u8).unwrap();
                 all_active.wait();
                 may_leave.wait();
@@ -529,8 +529,8 @@ mod tests {
         all_active.wait();
         assert_eq!(table.destroy(handle), Err(AddressSpaceError::Busy));
         may_leave.wait();
-        for worker in workers {
-            worker.join().unwrap();
+        for thread in threads {
+            thread.join().unwrap();
         }
         assert_eq!(table.destroy(handle), Ok(()));
     }

@@ -45,7 +45,7 @@ for name, size in sizes.items():
         host_cpus = command[command.index("--host-cpus") + 1].split(",")
         assert len(host_cpus) == len(set(host_cpus)) == n + 1 and "0" not in host_cpus
         boot = (directory / "boot.log").read_text(errors="replace")
-        assert sorted(map(int, re.findall(r"Linux worker handoff: vcpu=(\d+)", boot))) == list(range(1, n + 1))
+        assert sorted(map(int, re.findall(r"Linux (?:CPU|worker) handoff: vcpu=(\d+)", boot))) == list(range(1, n + 1))
         assert "bytes=17179869184 " in boot
         assert (directory / "stdout.log").exists()
         assert (directory / "config.json").exists()

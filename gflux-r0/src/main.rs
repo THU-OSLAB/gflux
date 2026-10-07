@@ -279,8 +279,8 @@ pub fn initialize_core_pool(bsp_id: u8) -> u64 {
     lease.cores
 }
 
-pub fn verify_worker_mailbox(worker_mask: u64) -> u64 {
-    sidecar::verify_worker_mailbox(worker_mask)
+pub fn verify_cpu_mailbox(cpu_mask: u64) -> u64 {
+    sidecar::verify_cpu_mailbox(cpu_mask)
 }
 
 pub fn run_sidecar() -> ! {
@@ -295,9 +295,9 @@ pub fn load_linux_image(multiboot_info: u32) -> Option<u64> {
     entry
 }
 
-pub fn start_linux(entry: u64, worker_mask: u64) {
-    let info = unsafe { image::prepare_runtime(worker_mask.count_ones()) };
-    smp::start_linux(entry, info, worker_mask);
+pub fn start_linux(entry: u64, cpu_mask: u64) {
+    let info = unsafe { image::prepare_runtime(cpu_mask.count_ones()) };
+    smp::start_linux(entry, info, cpu_mask);
 }
 
 #[unsafe(no_mangle)]

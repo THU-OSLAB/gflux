@@ -4,7 +4,7 @@
 Use a stock kernel matching the host, or explicitly name a separately built
 guest release, with a prepared native initramfs. Pin
 QEMU's vCPU before its first instruction, as the gFlux launcher does. Guest
-Linux uses one vCPU; gFlux uses one Linux worker plus its required sidecar.
+Linux uses one vCPU; gFlux uses one Linux CPU plus its required sidecar.
 """
 import argparse
 import hashlib

@@ -32,12 +32,12 @@ unsafe extern "C" {
 
 fn skip() {
     unsafe { gflux_ipi_bench_arm.store(2, Ordering::Release) };
-    crate::println!("[gflux-r0] IPI benchmark skipped: needs two workers");
+    crate::println!("[gflux-r0] IPI benchmark skipped: needs two CPUs");
 }
 
-pub(crate) fn run(worker_mask: u64) {
+pub(crate) fn run(cpu_mask: u64) {
     let Some((sender_logical, receiver_logical, receiver_cpu)) =
-        crate::boot_tests::direct_ipi_peers(worker_mask)
+        crate::boot_tests::direct_ipi_peers(cpu_mask)
     else {
         skip();
         return;

@@ -1,4 +1,4 @@
-//! CPU features, XSTATE, and TSC facilities for each worker.
+//! CPU features, XSTATE, and TSC facilities for each CPU.
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 

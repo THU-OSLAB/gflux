@@ -6,14 +6,14 @@ use gflux_r0::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS}
 use gflux_r0::abi::{NOTIFY_TIMER, NOTIFY_VECTOR, SyntheticUintrFrame};
 use gflux_r0::context::{self, GuestContext};
 use gflux_r0::core_alloc::{CoreLease, UNASSIGNED_VCPU};
-use gflux_r0::mailbox::CONTROL_WORKER_READY;
+use gflux_r0::mailbox::CONTROL_CPU_READY;
 use gflux_r0::mpk::{GFLUX_APP_PKEY, GFLUX_APP_PKRU, GFLUX_KERNEL_PKRU, pte_with_key};
 use gflux_r0::notify::SoftUintr;
 use gflux_r0::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
 use gflux_r0::sync::CacheAligned;
 use gflux_r0::timer::DeadlineTimer;
 
-use crate::boot_tests::{self, FAULTS_PER_WORKER, USER_CONTROLS, USER_NOTIFICATIONS};
+use crate::boot_tests::{self, FAULTS_PER_CPU, USER_CONTROLS, USER_NOTIFICATIONS};
 
 use crate::MAX_CPUS;
 use crate::lapic::LocalApic;
@@ -66,7 +66,7 @@ static mut USER_STACKS: UserStacks = UserStacks([0; MAX_CPUS * USER_STACK_SIZE])
 #[unsafe(link_section = ".user_bss")]
 static mut HANDLER_STACKS: UserStacks = UserStacks([0; MAX_CPUS * USER_STACK_SIZE]);
 static ONLINE_MASK: AtomicU64 = AtomicU64::new(0);
-// One admitted R3 Linux instance owns the worker lease. Keep its MPK policy
+// One admitted R3 Linux instance owns the vCPU lease. Keep its MPK policy
 // in R0, not in writable R3 TLS. The unconfigured state filters by default.
 #[repr(u8)]
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -292,9 +292,9 @@ crate::percpu::def_percpu! {
     };
 }
 
-/// BSP publishes binding/startup metadata; workers consume it after the
+/// BSP publishes binding/startup metadata; CPUs consume it after the
 /// existing Release/Acquire handoff. No hot-path writer mutates this group.
-pub(crate) struct WorkerBinding {
+pub(crate) struct CpuBinding {
     cpu_id: AtomicU64,
     lease_owner: AtomicU64,
     linux_entry: AtomicU64,
@@ -310,12 +310,12 @@ struct NotificationRoute {
 
 /// Cold liveness/registration metadata. The hot deadline resides on its own
 /// cache line in permanent R3 kernel storage, shared with the sidecar.
-struct WorkerTimer {
+struct CpuTimer {
     active: AtomicU64,
     deadline: AtomicPtr<DeadlineTimer>,
 }
 
-/// Coordinator-written request and worker-written acknowledgement are distinct
+/// Coordinator-written request and CPU-written acknowledgement are distinct
 /// cache lines. Neither shares a line with notification or timer state.
 pub(crate) struct TlbRequest {
     pub(crate) generation: AtomicU64,
@@ -329,15 +329,15 @@ pub(crate) struct TlbMailbox {
 
 #[repr(C, align(64))]
 pub(crate) struct PerCpuState {
-    pub(crate) binding: CacheAligned<WorkerBinding>,
+    pub(crate) binding: CacheAligned<CpuBinding>,
     notification: CacheAligned<NotificationRoute>,
-    timer: CacheAligned<WorkerTimer>,
+    timer: CacheAligned<CpuTimer>,
     pub(crate) tlb: TlbMailbox,
 }
 
-const _: () = assert!(size_of::<CacheAligned<WorkerBinding>>() == 64);
+const _: () = assert!(size_of::<CacheAligned<CpuBinding>>() == 64);
 const _: () = assert!(size_of::<CacheAligned<NotificationRoute>>() == 64);
-const _: () = assert!(size_of::<CacheAligned<WorkerTimer>>() == 64);
+const _: () = assert!(size_of::<CacheAligned<CpuTimer>>() == 64);
 const _: () = assert!(size_of::<TlbMailbox>() == 128);
 const _: () = assert!(core::mem::offset_of!(PerCpuState, binding).is_multiple_of(64));
 const _: () = assert!(core::mem::offset_of!(PerCpuState, notification).is_multiple_of(64));
@@ -347,7 +347,7 @@ const _: () = assert!(core::mem::offset_of!(PerCpuState, tlb).is_multiple_of(64)
 impl PerCpuState {
     const fn new() -> Self {
         Self {
-            binding: CacheAligned::new(WorkerBinding {
+            binding: CacheAligned::new(CpuBinding {
                 cpu_id: AtomicU64::new(0),
                 lease_owner: AtomicU64::new(0),
                 linux_entry: AtomicU64::new(0),
@@ -358,7 +358,7 @@ impl PerCpuState {
                 notify: AtomicPtr::new(core::ptr::null_mut()),
                 ready: AtomicBool::new(false),
             }),
-            timer: CacheAligned::new(WorkerTimer {
+            timer: CacheAligned::new(CpuTimer {
                 active: AtomicU64::new(0),
                 deadline: AtomicPtr::new(core::ptr::null_mut()),
             }),
@@ -695,7 +695,7 @@ pub fn handle_exception(vector: u64, address: u64, frame: *mut PageFaultFrame) {
             frame.rip,
             frame.rsp
         );
-        stop_linux_worker(local, 1);
+        stop_cpu(local, 1);
     }
     if vector == crate::PAGE_FAULT_VECTOR as u64 {
         handle_page_fault(address, frame);
@@ -870,7 +870,7 @@ pub fn validate_interrupt_return(frame: *mut InterruptFrame) {
         frame.ss = fault.ss;
         return;
     }
-    stop_linux_worker(local, 1);
+    stop_cpu(local, 1);
 }
 
 const _: () = assert!(
@@ -997,10 +997,10 @@ pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
     }
     let valid = id < MAX_CPUS
         && frame.cs & 3 == 3
-        && frame.rdi == u64::from(CONTROL_WORKER_READY)
+        && frame.rdi == u64::from(CONTROL_CPU_READY)
         && frame.rsi <= u64::from(u32::MAX)
         && pkru == GFLUX_KERNEL_PKRU
-        && crate::sidecar::submit_worker_ready(id as u8, frame.rsi as u32);
+        && crate::sidecar::submit_cpu_ready(id as u8, frame.rsi as u32);
     if !valid {
         crate::println!("[gflux-r0] rejected sidecar request on cpu{}", id);
         crate::halt();
@@ -1139,7 +1139,7 @@ fn fault_index(id: usize, address: u64) -> Option<u64> {
         return None;
     }
     let index = offset >> PAGE_SHIFT;
-    (index < FAULTS_PER_WORKER).then_some(index)
+    (index < FAULTS_PER_CPU).then_some(index)
 }
 
 fn shared_pt_alias(id: usize) -> u64 {
@@ -1199,7 +1199,7 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
         frame.rax = 0;
         frame.rflags = 0x202;
         crate::println!(
-            "[gflux-r0] Linux worker handoff: vcpu={} entry={:#x}",
+            "[gflux-r0] Linux CPU handoff: vcpu={} entry={:#x}",
             local.id(),
             entry
         );
@@ -1234,23 +1234,23 @@ pub fn mark_ipi_bench_r0_exit() {
     crate::perf::ipi::mark_r0_exit(local.id(), crate::perf::clock::rdtsc_end());
 }
 
-pub fn start_linux(entry: u64, info: u64, worker_mask: u64) {
-    assert!(worker_mask != 0 && crate::image::user_range(entry, 1, false, true));
-    for (logical, worker) in (0..MAX_CPUS)
-        .filter(|worker| worker_mask & (1 << worker) != 0)
+pub fn start_linux(entry: u64, info: u64, cpu_mask: u64) {
+    assert!(cpu_mask != 0 && crate::image::user_range(entry, 1, false, true));
+    for (logical, vcpu) in (0..MAX_CPUS)
+        .filter(|vcpu| cpu_mask & (1 << vcpu) != 0)
         .enumerate()
     {
-        let remote = remote_state(worker);
+        let remote = remote_state(vcpu);
         remote.binding.linux_info.store(
             info + (logical * size_of::<gflux_r0::abi::LinuxBootInfo>()) as u64,
             Ordering::Relaxed,
         );
         remote.binding.linux_entry.store(entry, Ordering::Release);
-        LocalApic::current().send_ipi(worker as u8, NOTIFY_VECTOR);
+        LocalApic::current().send_ipi(vcpu as u8, NOTIFY_VECTOR);
     }
 }
 
-/// Borrowed access to published worker metadata, with no duplicate state.
+/// Borrowed access to published vCPU metadata, with no duplicate state.
 pub(super) struct SyscallState(&'static PerCpuState);
 
 impl SyscallState {
@@ -1295,8 +1295,9 @@ pub(super) fn syscall_state() -> SyscallState {
     SyscallState(local_state())
 }
 
-pub(super) fn stop_current_linux_worker(code: u64) -> ! {
-    stop_linux_worker(local_state(), code)
+/// Permanently halt the calling R3 CPU; the instance lease and memory stay reserved.
+pub(super) fn stop_current_cpu(code: u64) -> ! {
+    stop_cpu(local_state(), code)
 }
 
 pub(super) fn set_linux_gs_base(base: u64) {
@@ -1309,7 +1310,7 @@ pub(super) fn install_exceptions(config: context::ExceptionRegistration) {
         .with_mut(|state| state.exceptions = Some(config));
 }
 
-fn stop_linux_worker(local: &PerCpuState, code: u64) -> ! {
+fn stop_cpu(local: &PerCpuState, code: u64) -> ! {
     local.timer.active.store(0, Ordering::Release);
     let timer = local.timer.deadline.load(Ordering::Acquire);
     if let Some(timer) = unsafe { timer.as_ref() } {
@@ -1323,9 +1324,9 @@ fn stop_linux_worker(local: &PerCpuState, code: u64) -> ! {
         ),
         0
     );
-    retire_stopped_worker();
+    retire_stopped_cpu();
     crate::println!(
-        "[gflux-r0] Linux worker stopped: vcpu={} code={} online={:#x}",
+        "[gflux-r0] Linux CPU stopped: vcpu={} code={} online={:#x}",
         local.id(),
         code,
         online_mask()
@@ -1334,7 +1335,7 @@ fn stop_linux_worker(local: &PerCpuState, code: u64) -> ! {
 }
 
 pub fn poll_linux_timers(now: u64) {
-    // Snapshot once per scan and visit only live vCPUs. A worker retiring
+    // Snapshot once per scan and visit only live vCPUs. A vCPU retiring
     // after this snapshot clears linux_active before leaving the online mask.
     let mut online = online_mask();
     while online != 0 {
@@ -1422,10 +1423,10 @@ pub fn synchronize_loader_mappings() {
 pub(crate) static TLB_COORDINATOR: CacheAligned<gflux_r0::sync::TargetLock> =
     CacheAligned::new(gflux_r0::sync::TargetLock::new());
 
-/// A permanently halted worker cannot acknowledge future IPIs. Finish any
+/// A permanently halted vCPU cannot acknowledge future IPIs. Finish any
 /// earlier request and remove it from target snapshots under the same lock
 /// used by publishers. Its core lease and Linux memory remain reserved.
-fn retire_stopped_worker() {
+fn retire_stopped_cpu() {
     let _coordinator = TLB_COORDINATOR.lock_with(poll_tlb_request);
     poll_tlb_request();
     ONLINE_MASK.fetch_and(!(1_u64 << local_state().id()), Ordering::Release);
@@ -1462,7 +1463,7 @@ pub fn synchronize_tlb(mask: u64, scope: crate::tlb::Invalidation) {
         mask
     };
     let _coordinator = TLB_COORDINATOR.lock_mask_with(reservation, poll_tlb_request);
-    // A worker may have retired while this sender waited for its mailboxes.
+    // A vCPU may have retired while this sender waited for its mailboxes.
     let online = online_mask() & mask;
     if online & !(1_u64 << current) == 0 {
         if online & (1_u64 << current) != 0 {
@@ -1557,7 +1558,7 @@ pub(super) fn poll_return_notifications(frame: &mut InterruptFrame) {
 }
 
 /// Called after the common syscall entry has authorized the caller.
-/// The worker lease, registration and pending state own notification delivery.
+/// The vCPU lease, registration and pending state own notification delivery.
 pub(super) fn send_notification(target_logical: u64, vector: u64) -> i64 {
     if target_logical >= MAX_CPUS as u64 || vector >= u64::BITS as u64 {
         return GATE_INVALID_ARGUMENT;
@@ -1648,7 +1649,7 @@ fn dispatch_pending(
                 };
                 // Permanent registered IRQ stack, owned by this stopped CPU.
                 if !unsafe { crate::image::copy_to_kernel_buffer(address, bytes) } {
-                    stop_linux_worker(local, 1);
+                    stop_cpu(local, 1);
                 }
                 // No saved r0 frame survives the transfer. ENABLED stays
                 // clear until Linux has copied GPR/FP state to its task stack.

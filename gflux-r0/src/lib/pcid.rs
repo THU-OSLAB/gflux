@@ -1,4 +1,4 @@
-//! Worker-local PCID replacement policy; hardware invalidation is the caller's
+//! CPU-local PCID replacement policy; hardware invalidation is the caller's
 //! responsibility. A handle includes its allocation generation, not just a PFN.
 
 /// Conservative initial ceiling, not an assumed universal hardware optimum.

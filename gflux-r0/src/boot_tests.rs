@@ -1,6 +1,6 @@
 //! Bootstrap correctness checks and freestanding CPL3 fixtures.
 //!
-//! The worker payload is also the initial parked context before Linux handoff;
+//! The bootstrap payload is also the initial parked context before Linux handoff;
 //! it cannot simply be compiled out independently of that boot protocol.
 
 use core::arch::global_asm;
@@ -24,7 +24,7 @@ use gflux_r0::sync::{CacheAligned, OnceValue};
 
 const AP_START_TIMEOUT: usize = 100_000_000;
 const PAGE_SIZE: usize = 4096;
-pub(crate) const FAULTS_PER_WORKER: u64 = 32;
+pub(crate) const FAULTS_PER_CPU: u64 = 32;
 
 global_asm!(include_str!("../../tests/r0/bootstrap/user.S"),
     cpu_register = const gflux_r0::abi::Syscall::CpuRegister as u64,
@@ -51,16 +51,16 @@ pub(crate) fn run_early() {
     );
 }
 
-/// Preserve the bootstrap handshake order: workers must finish IRQ masking
+/// Preserve the bootstrap handshake order: CPUs must finish IRQ masking
 /// checks before the direct benchmark, and cannot enter Linux during tests.
-pub(crate) fn run_workers(online: u8, bsp: u8, worker_mask: u64) {
+pub(crate) fn run_cpus(online: u8, bsp: u8, cpu_mask: u64) {
     check_local_tlb_fence();
     check_tlb_shootdown(online, bsp);
     check_page_faults(online, bsp);
     check_irq_enable(online, bsp);
-    check_notification_send(worker_mask);
+    check_notification_send(cpu_mask);
     #[cfg(feature = "ipi-bench")]
-    crate::perf::ipi::run(worker_mask);
+    crate::perf::ipi::run(cpu_mask);
     check_cooperative_tlb(online, bsp);
     check_mpk_return(online, bsp);
     check_ipi(online, bsp);
@@ -171,7 +171,7 @@ pub(crate) struct BootProbeState {
     pub(crate) tlb_probe_entered: AtomicBool,
     pub(crate) tlb_probe_release: AtomicBool,
     pub(crate) mpk_app_ready: AtomicBool,
-    // The worker publishes once after the entire fault run is complete.
+    // The CPU publishes once after the entire fault run is complete.
     fault_report: CacheAligned<OnceValue<BootFaultStats>>,
 }
 
@@ -216,7 +216,7 @@ pub(crate) fn fault_completed() {
         stats.maximum = stats.maximum.max(elapsed);
         stats.total += elapsed;
         stats.completed += 1;
-        (stats.completed == FAULTS_PER_WORKER).then_some(*stats)
+        (stats.completed == FAULTS_PER_CPU).then_some(*stats)
     });
     if let Some(report) = report {
         local()
@@ -248,17 +248,17 @@ fn check_page_faults(online: u8, bsp_id: u8) {
         let remote = remote_state(usize::from(id));
         wait_until(|| boot_remote(remote.id()).fault_report.get().is_some());
         let report = boot_remote(remote.id()).fault_report.get().unwrap();
-        assert_eq!(report.faults, FAULTS_PER_WORKER);
-        assert_eq!(report.completed, FAULTS_PER_WORKER);
+        assert_eq!(report.faults, FAULTS_PER_CPU);
+        assert_eq!(report.completed, FAULTS_PER_CPU);
         minimum = minimum.min(report.minimum);
         maximum = maximum.max(report.maximum);
         total += report.total;
-        samples += FAULTS_PER_WORKER;
+        samples += FAULTS_PER_CPU;
     }
     crate::println!(
         "[gflux-r0] page-fault delegation passed: aps={} faults_per_ap={}",
         online - 1,
-        FAULTS_PER_WORKER
+        FAULTS_PER_CPU
     );
     crate::println!(
         "[gflux-r0] page-fault latency: samples={} min={} mean={} max={} cycles",
@@ -544,13 +544,13 @@ fn check_irq_enable(online: u8, bsp_id: u8) {
     );
 }
 
-fn check_notification_send(worker_mask: u64) {
-    let count = worker_mask.count_ones() as usize;
+fn check_notification_send(cpu_mask: u64) {
+    let count = cpu_mask.count_ones() as usize;
     if count == 0 {
         return;
     }
     for (source, control) in USER_CONTROLS.iter().enumerate() {
-        if worker_mask & (1_u64 << source) == 0 {
+        if cpu_mask & (1_u64 << source) == 0 {
             continue;
         }
         let logical = control.logical_id.load(Ordering::Acquire) as usize;
@@ -576,7 +576,7 @@ fn check_notification_send(worker_mask: u64) {
         );
     }
     crate::println!(
-        "[gflux-r0] notification send gate passed: workers={} timer_vector=1",
+        "[gflux-r0] notification send gate passed: cpus={} timer_vector=1",
         count
     );
 }
@@ -599,12 +599,12 @@ fn wait_until(mut ready: impl FnMut() -> bool) {
 }
 
 #[cfg(feature = "ipi-bench")]
-pub(crate) fn direct_ipi_peers(worker_mask: u64) -> Option<(u64, u64, usize)> {
-    if worker_mask.count_ones() < 2 {
+pub(crate) fn direct_ipi_peers(cpu_mask: u64) -> Option<(u64, u64, usize)> {
+    if cpu_mask.count_ones() < 2 {
         return None;
     }
-    let sender = worker_mask.trailing_zeros() as usize;
-    let receiver = (worker_mask & !(1_u64 << sender)).trailing_zeros() as usize;
+    let sender = cpu_mask.trailing_zeros() as usize;
+    let receiver = (cpu_mask & !(1_u64 << sender)).trailing_zeros() as usize;
     assert_ne!(sender, receiver, "direct IPI benchmark must cross vCPUs");
     let sender_logical = USER_CONTROLS[sender].logical_id.load(Ordering::Acquire);
     let receiver_logical = USER_CONTROLS[receiver].logical_id.load(Ordering::Acquire);

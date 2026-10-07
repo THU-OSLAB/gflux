@@ -339,11 +339,11 @@ mod tests {
     fn overlapping_target_publishers_never_enter_together() {
         let lock = Arc::new(TargetLock::new());
         let active = Arc::new(AtomicU64::new(0));
-        let mut workers = std::vec::Vec::new();
+        let mut threads = std::vec::Vec::new();
         for mask in [0b0011, 0b0110, 0b1100, 0b1001] {
             let lock = Arc::clone(&lock);
             let active = Arc::clone(&active);
-            workers.push(thread::spawn(move || {
+            threads.push(thread::spawn(move || {
                 for _ in 0..2000 {
                     let _guard = lock.lock_mask_with(mask, core::hint::spin_loop);
                     assert_eq!(active.fetch_or(mask, Ordering::SeqCst) & mask, 0);
@@ -352,8 +352,8 @@ mod tests {
                 }
             }));
         }
-        for worker in workers {
-            worker.join().unwrap();
+        for thread in threads {
+            thread.join().unwrap();
         }
         assert_eq!(active.load(Ordering::SeqCst), 0);
     }
@@ -364,7 +364,7 @@ mod tests {
         let held = lock.try_lock_mask(0b0011).unwrap();
         let other = Arc::clone(&lock);
         let (send, receive) = std::sync::mpsc::channel();
-        let worker = thread::spawn(move || {
+        let thread = thread::spawn(move || {
             let _guard = other.lock_mask_with(0b1100, core::hint::spin_loop);
             send.send(()).unwrap();
         });
@@ -372,7 +372,7 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(2))
             .unwrap();
         drop(held);
-        worker.join().unwrap();
+        thread.join().unwrap();
     }
 
     #[test]
@@ -382,7 +382,7 @@ mod tests {
         let other = Arc::clone(&lock);
         let (entered, receive) = std::sync::mpsc::channel();
         let (release, done) = std::sync::mpsc::channel();
-        let worker = thread::spawn(move || {
+        let thread = thread::spawn(move || {
             let _guard = other.lock_with(core::hint::spin_loop);
             entered.send(()).unwrap();
             done.recv().unwrap();
@@ -397,24 +397,24 @@ mod tests {
             .unwrap();
         assert!(lock.try_lock_mask(2).is_none());
         release.send(()).unwrap();
-        worker.join().unwrap();
+        thread.join().unwrap();
         assert!(lock.try_lock_mask(2).is_some());
     }
 
     #[test]
     fn guard_serializes_plain_data_and_releases_on_drop() {
         let value = Arc::new(SpinLock::new(0_u64));
-        let mut workers = std::vec::Vec::new();
+        let mut threads = std::vec::Vec::new();
         for _ in 0..4 {
             let value = Arc::clone(&value);
-            workers.push(thread::spawn(move || {
+            threads.push(thread::spawn(move || {
                 for _ in 0..1000 {
                     *value.lock() += 1;
                 }
             }));
         }
-        for worker in workers {
-            worker.join().unwrap();
+        for thread in threads {
+            thread.join().unwrap();
         }
         assert_eq!(*value.lock(), 4000);
         let guard = value.try_lock().unwrap();

@@ -42,7 +42,7 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 		kfree(route);
 		return irq;
 	}
-	/* Binding captures the physical worker behind this logical Linux CPU. */
+	/* Binding captures the physical vCPU behind this logical Linux CPU. */
 	cpu = get_cpu();
 	slot = gflux_r0_syscall3(GFLUX_R0_SYSCALL_IRQ_BIND, dev->bus->number << 8 | dev->devfn,
 			   desc->msi_index, (unsigned long)&message);
@@ -111,7 +111,7 @@ void gflux_handle_device_irq(unsigned int slot)
 
 	rcu_read_lock();
 	route = rcu_dereference(routes[slot]);
-	/* A late post racing unbind/rebind may still target the old worker. */
+	/* A late post racing unbind/rebind may still target the old vCPU. */
 	if (route && route->cpu == smp_processor_id())
 		generic_handle_irq(route->irq);
 	rcu_read_unlock();

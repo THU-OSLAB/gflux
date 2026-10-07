@@ -34,11 +34,11 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     crate::boot_tests::run_early();
     let (online, bsp_id) = crate::bring_up_aps();
     println!("[gflux-r0] smp ready: bsp={} online={}", bsp_id, online);
-    let worker_mask = crate::initialize_core_pool(bsp_id);
-    crate::boot_tests::run_workers(online, bsp_id, worker_mask);
-    let ready_mask = crate::verify_worker_mailbox(worker_mask);
+    let cpu_mask = crate::initialize_core_pool(bsp_id);
+    crate::boot_tests::run_cpus(online, bsp_id, cpu_mask);
+    let ready_mask = crate::verify_cpu_mailbox(cpu_mask);
     println!(
-        "[gflux-r0] sidecar mailbox ready: workers={:#x}",
+        "[gflux-r0] sidecar mailbox ready: r3_cpu_mask={:#x}",
         ready_mask
     );
     crate::retire_boot_identity();
@@ -46,12 +46,12 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     let linux_entry = crate::load_linux_image(boot_info);
     let timer_ticks = crate::initialize_sidecar();
     println!(
-        "[gflux-r0] sidecar ready: cpu={} workers={:#x} timer_ticks={}",
-        bsp_id, worker_mask, timer_ticks
+        "[gflux-r0] sidecar ready: cpu={} r3_cpu_mask={:#x} timer_ticks={}",
+        bsp_id, cpu_mask, timer_ticks
     );
     println!("[gflux-r0] boot complete");
     if let Some(entry) = linux_entry {
-        crate::start_linux(entry, worker_mask);
+        crate::start_linux(entry, cpu_mask);
     }
     crate::run_sidecar()
 }

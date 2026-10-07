@@ -7,13 +7,13 @@
 .set HUGE_PAGE_SHIFT,           21
 .set PAGE_SHIFT,                12
 .set DELEGATED_FAULT_BASE,      0x800000
-.set FAULTS_PER_WORKER,         32
+.set FAULTS_PER_CPU,         32
 .set NOTIFY_RETURN_VECTOR,      0xf2
 .set FAULT_RETURN_VECTOR,       0xf3
 .set FAULT_SUCCESS_VECTOR,      0xf4
 .set MPK_APP_READY_VECTOR,      0xf6
 .set SIDECAR_REQUEST_VECTOR,    0xf7
-.set CONTROL_WORKER_READY,      1
+.set CONTROL_CPU_READY,      1
 .set CONTROL_TLB_POLL_TEST,     2
 .set DIRECT_BENCH_VECTOR,       6
 .set BRINGUP_GFLUX_ID,          1
@@ -88,9 +88,9 @@ gflux_user_idle:
     movq (%rax), %rax
     int $FAULT_SUCCESS_VECTOR
     incq %r12
-    cmpq $FAULTS_PER_WORKER, %r12
+    cmpq $FAULTS_PER_CPU, %r12
     jne .Lrun_next_fault
-.Lreport_worker_ready:
+.Lreport_cpu_ready:
     /* Run the same inline save/restore helpers used by Linux irqflags.h. */
     movq CONTROL_NOTIFY_STATE_OFFSET(%rbx), %rdi
     leaq CONTROL_IRQ_PROBE_OFFSET(%rbx), %rsi
@@ -104,7 +104,7 @@ gflux_user_idle:
     leaq CONTROL_SEND_PROBE_OFFSET(%rbx), %rdi
     call gflux_ipi_bench_probe
     .endif
-    movq $CONTROL_WORKER_READY, %rdi
+    movq $CONTROL_CPU_READY, %rdi
     movq $BRINGUP_GFLUX_ID, %rsi
     int $SIDECAR_REQUEST_VECTOR
 .Lwait_for_tlb_probe_arm:

@@ -2,7 +2,7 @@
 /* A real ELF init for the guest boot test. This intentionally uses the Linux
  * application ABI: loading it is not evidence that application entry works.
  * The marker and C regressions require actual application execution; pause
- * then keeps PID 1 alive without consuming a worker core.
+ * then keeps PID 1 alive without consuming a CPU.
  */
 #define SYS_WRITE 1
 #define SYS_PAUSE 34

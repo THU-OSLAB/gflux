@@ -13,7 +13,7 @@ memory=${GFLUX_BENCH_MEMORY:-1G}
 [[ $iterations =~ ^[1-9][0-9]*$ && $timeout_seconds =~ ^[1-9][0-9]*$ ]] || exit 2
 IFS=, read -r -a cpus <<<"$host_cpus"
 (( ${#cpus[@]} >= 3 && ${#cpus[@]} <= 16 )) || {
-    echo 'sidecar plus two different workers required' >&2
+    echo 'sidecar plus two different vCPUs required' >&2
     exit 2
 }
 

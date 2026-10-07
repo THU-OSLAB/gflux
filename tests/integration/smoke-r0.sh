@@ -44,8 +44,8 @@ grep -Fq '[gflux-r0] mpk ' "$log_file"
 grep -Fq '[gflux-r0] address-space switch passed:' "$log_file"
 grep -Fq '[gflux-r0] percpu ready: register=gsbase' "$log_file"
 grep -Fq '[gflux-r0] local TLB fence passed: coordinator_held=1 no_publication=1' "$log_file"
-grep -Fq '[gflux-r0] sidecar mailbox ready: workers=' "$log_file"
-grep -Fq '[gflux-r0] sidecar ready: cpu=0 workers=' "$log_file"
+grep -Fq '[gflux-r0] sidecar mailbox ready: r3_cpu_mask=' "$log_file"
+grep -Fq '[gflux-r0] sidecar ready: cpu=0 r3_cpu_mask=' "$log_file"
 if (( cpus > 1 )); then
     grep -Fq '[gflux-r0] cpu1 online (GS per-CPU, pinned ring3 idle)' "$log_file"
     grep -Fq '[gflux-r0] TLB shootdown passed:' "$log_file"
@@ -87,7 +87,7 @@ if [[ ${GFLUX_EXPECT_R3_FAULT:-0} == 1 ]]; then
     if (( cpus > 2 )); then
         # R0 timer diagnostics and R3 printk share serial output and can
         # interleave this cosmetic boot line. The callback test below proves
-        # the requested worker count and actual cross-CPU execution.
+        # the requested R3 CPU count and actual cross-CPU execution.
         grep -Fq "gflux Linux SMP test passed: cpus=$((cpus - 1)) callbacks=$((32 * (cpus - 1)))" "$log_file"
         grep -Fq 'irqoff=1 irq_percpu=1' "$log_file"
         grep -Fq 'gflux cache topology test passed:' "$log_file"

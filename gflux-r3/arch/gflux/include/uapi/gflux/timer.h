@@ -29,7 +29,7 @@ static inline _Bool gflux_timer_claim(struct gflux_timer_state *timer)
 {
 	__u64 old = __atomic_load_n(&timer->deadline, __ATOMIC_ACQUIRE);
 
-	/* Only the local worker arms, cancels or claims, with software IRQs off.
+	/* Only the local CPU arms, cancels or claims, with software IRQs off.
 	 * A late notification must not cancel a newer, not-yet-expired arm.
 	 */
 	while (old & GFLUX_TIMER_PENDING) {

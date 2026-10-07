@@ -39,7 +39,7 @@ static char cmd_line[COMMAND_LINE_SIZE];
 
 long gflux_panic_blink(int state)
 {
-	gflux_stop(1);
+	gflux_cpu_stop(1);
 }
 
 static unsigned long mem_size = MIN_MEMORY_BLOCK_SIZE;

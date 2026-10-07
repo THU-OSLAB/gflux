@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* End-to-end one-shot timer wakeup lateness on one pinned worker. */
+/* End-to-end one-shot timer wakeup lateness on one pinned CPU. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <inttypes.h>

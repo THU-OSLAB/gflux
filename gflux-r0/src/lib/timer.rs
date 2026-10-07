@@ -1,4 +1,4 @@
-//! Shared R3-worker / R0-sidecar one-shot deadline ABI.
+//! Shared R3-CPU / R0-sidecar one-shot deadline ABI.
 use core::sync::atomic::{AtomicU64, Ordering};
 
 const DELIVERY_PENDING: u64 = 1 << 63;

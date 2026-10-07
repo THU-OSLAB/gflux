@@ -189,14 +189,14 @@ mod tests {
     fn concurrent_allocations_never_assign_the_same_core() {
         let allocator = Arc::new(CoreAllocator::<8>::new());
         allocator.initialize(0xff, 0).unwrap();
-        let mut workers = std::vec::Vec::new();
+        let mut threads = std::vec::Vec::new();
         for owner in 1..=7 {
             let allocator = Arc::clone(&allocator);
-            workers.push(thread::spawn(move || allocator.allocate(owner, 1).unwrap()));
+            threads.push(thread::spawn(move || allocator.allocate(owner, 1).unwrap()));
         }
         let mut assigned = 0_u64;
-        for worker in workers {
-            let lease = worker.join().unwrap();
+        for thread in threads {
+            let lease = thread.join().unwrap();
             assert_eq!(lease.cores.count_ones(), 1);
             assert_eq!(assigned & lease.cores, 0);
             assigned |= lease.cores;

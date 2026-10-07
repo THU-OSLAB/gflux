@@ -40,7 +40,7 @@ def main():
     parser.add_argument("--print-command", action="store_true", help="Print the prepared launch command")
     parser.add_argument("--details", action="store_true", help="Print the OCI configuration before launching")
     parser.add_argument("--quiet", action="store_true", help="Save backend diagnostics to a file")
-    parser.add_argument("--host-cpus", default="2,4,6,8", help="R0 sidecar followed by R3 workers")
+    parser.add_argument("--host-cpus", default="2,4,6,8", help="R0 sidecar followed by R3 CPUs")
     parser.add_argument("--backend-cpu", type=int, default=0)
     parser.add_argument("--memory", default="5G")
     parser.add_argument("image", nargs="?", default="ubuntu:22.04")
@@ -120,13 +120,13 @@ def main():
                "--host-cpus", args.host_cpus, "--backend-cpu", str(args.backend_cpu)]
     (bundle / "launch.json").write_text(json.dumps({"docker_image": args.image, "image_id": image_id,
         "command": command, "physical_cores": len(cpus) + 1, "r0_sidecars": 1,
-        "r3_workers": len(cpus) - 1, "working_directory": str(state)}, indent=2) + "\n")
+        "r3_cpus": len(cpus) - 1, "working_directory": str(state)}, indent=2) + "\n")
     print("\nOCI bundle: " + str(bundle.relative_to(state)), flush=True)
     if args.details:
         print(json.dumps(config, indent=2), flush=True)
     print("\nActual gFlux launch command (from the playground directory):", flush=True)
     print("$ " + shlex.join(command), flush=True)
-    print(f"Cores: {len(cpus)-1} R3 workers + 1 R0 sidecar + 1 backend; total {len(cpus)+1}.", flush=True)
+    print(f"Cores: {len(cpus)-1} R3 CPUs + 1 R0 sidecar + 1 backend; total {len(cpus)+1}.", flush=True)
     if args.prepare or args.print_command:
         return
     assert os.isatty(0) and os.isatty(1), "Interactive OCI run needs a terminal"

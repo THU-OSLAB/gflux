@@ -2,7 +2,7 @@
 
 use crate::sync::SpinLock;
 
-pub const CONTROL_WORKER_READY: u32 = 1;
+pub const CONTROL_CPU_READY: u32 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,7 +97,7 @@ mod tests {
 
     fn request(vcpu: u32) -> ControlRequest {
         ControlRequest {
-            opcode: CONTROL_WORKER_READY,
+            opcode: CONTROL_CPU_READY,
             instance: 1,
             vcpu,
             reserved: 0,

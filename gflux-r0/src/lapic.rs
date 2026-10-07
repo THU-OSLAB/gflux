@@ -31,7 +31,7 @@ const APIC_SPURIOUS_VECTOR: u32 = 0xff;
 const APIC_ID_SHIFT: u32 = 24;
 const LVT_TIMER_PERIODIC: u32 = 1 << 17;
 const TIMER_DIVIDE_BY_16: u32 = 0b0011;
-/* All workers share the same xAPIC physical page in R0's direct map.
+/* All CPUs share the same xAPIC physical page in R0's direct map.
  * RDMSR(IA32_APIC_BASE) otherwise exits KVM on every hot-path IPI.
  */
 static LAPIC_BASE: AtomicUsize = AtomicUsize::new(0);
@@ -82,7 +82,7 @@ impl LocalApic {
     pub fn id(&self) -> u8 {
         let id = self.read(REG_ID);
         u8::try_from(if self.x2apic { id } else { id >> APIC_ID_SHIFT })
-            .expect("APIC ID exceeds supported worker range")
+            .expect("APIC ID exceeds supported CPU range")
     }
 
     pub fn is_x2apic(&self) -> bool {

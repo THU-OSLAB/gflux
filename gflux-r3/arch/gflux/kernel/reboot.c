@@ -16,8 +16,8 @@ void gflux_cpu_exit(void)
 	WRITE_ONCE(shutdown_cpu_done[smp_processor_id()], true);
 	while (!smp_load_acquire(&shutdown_release))
 		cpu_relax();
-	/* R0 retires this worker's timer and execution binding. */
-	gflux_stop(0);
+	/* R0 retires this CPU's timer and execution binding. */
+	gflux_cpu_stop(0);
 }
 
 void machine_halt(void)
@@ -40,7 +40,7 @@ void machine_halt(void)
 		while (!READ_ONCE(shutdown_cpu_done[i]))
 			cpu_relax();
 	smp_store_release(&shutdown_release, true);
-	gflux_stop(0);
+	gflux_cpu_stop(0);
 }
 
 void machine_power_off(void)

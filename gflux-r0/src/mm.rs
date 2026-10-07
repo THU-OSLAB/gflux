@@ -22,7 +22,7 @@ const ENOMEM: i64 = -12;
 const ESTALE: i64 = -116;
 const EBUSY: i64 = -16;
 
-// Different address spaces and different workers must not bounce the same
+// Different address spaces and different CPUs must not bounce the same
 // cache line when acquiring a slot lock or publishing their active handle.
 type SlotLock = CacheAligned<SpinLock<()>>;
 const _: () = assert!(size_of::<SlotLock>() == 64);
@@ -297,7 +297,7 @@ pub fn invalidate(owner: u64, vcpu: u8, raw: u64, start: u64, end: u64) -> i64 {
             }
         } else {
             // Kernel PDPTs are shared by every application root and raw-0
-            // worker. All execution CPUs must invalidate before reuse.
+            // CPU. All execution CPUs must invalidate before reuse.
             crate::smp::synchronize_loader_mappings();
         }
         Ok(())

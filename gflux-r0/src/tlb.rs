@@ -86,21 +86,21 @@ unsafe extern "C" {
     fn gflux_invpcid_all_contexts(descriptor: *const InvpcidDescriptor);
 }
 
-struct WorkerTlb {
+struct CpuTlb {
     cache: gflux_r0::pcid::PcidCache<8>,
     pcid: bool,
     invpcid: bool,
 }
 
 crate::percpu::def_percpu! {
-static LOCAL_TLB: WorkerTlb = WorkerTlb {
+static LOCAL_TLB: CpuTlb = CpuTlb {
     cache: gflux_r0::pcid::PcidCache::new(),
     pcid: false,
     invpcid: false,
 };
 }
 
-fn with_local<T>(operation: impl FnOnce(&mut WorkerTlb) -> T) -> T {
+fn with_local<T>(operation: impl FnOnce(&mut CpuTlb) -> T) -> T {
     LOCAL_TLB.access().with_mut(operation)
 }
 

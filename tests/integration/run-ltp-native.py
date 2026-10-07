@@ -40,7 +40,7 @@ def main():
     cpus = args.host_cpus.split(",")
     if (len(cpus) < 2 or any(not cpu.isdecimal() for cpu in cpus)
             or len(set(cpus)) != len(cpus) or args.timeout <= 0):
-        parser.error("use distinct numeric host CPUs, at least sidecar + worker, and positive timeout")
+        parser.error("use distinct numeric host CPUs, at least sidecar + R3 CPU, and positive timeout")
     for name in ("env", "image", "rootfs", "ltp", "virtiofsd", "tests"):
         setattr(args, name, getattr(args, name).resolve(strict=True))
     # Do not alter either source tree. These empty mountpoints belong in the

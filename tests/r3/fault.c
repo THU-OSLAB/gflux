@@ -287,7 +287,7 @@ static void native_pcid_test(struct mm_struct *mm)
 	set_pte_at(mm, TEST_ANON_ADDRESS, ptep, saved);
 	BUG_ON(gflux_aspace_invalidate(mm, TEST_ANON_ADDRESS, TEST_ANON_ADDRESS + PAGE_SIZE));
 	BUG_ON(READ_ONCE(*(u64 *)TEST_ANON_ADDRESS) != original);
-	/* Exceed the worker's cache capacity, then reuse an old hardware tag. */
+	/* Exceed the CPU's cache capacity, then reuse an old hardware tag. */
 	for (i = 0; i < ARRAY_SIZE(other); i++)
 		BUG_ON(gflux_aspace_switch(other[i]));
 	BUG_ON(gflux_aspace_switch(mm));

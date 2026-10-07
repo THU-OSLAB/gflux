@@ -41,15 +41,15 @@ void gflux_console_write(const char *text, unsigned int len)
 	}
 }
 
-void __noreturn gflux_stop(unsigned long code)
+void __noreturn gflux_cpu_stop(unsigned long code)
 {
-	gflux_r0_syscall2(GFLUX_R0_SYSCALL_STOP_WORKER, code, 0);
+	gflux_r0_syscall2(GFLUX_R0_SYSCALL_CPU_STOP, code, 0);
 	for (;;) cpu_relax();
 }
 
 static __noreturn void platform_panic(void)
 {
-	gflux_stop(1);
+	gflux_cpu_stop(1);
 }
 
 static void platform_debug(char *format, ...)

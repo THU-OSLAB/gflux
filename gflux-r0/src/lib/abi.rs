@@ -20,7 +20,7 @@ include!(concat!(env!("OUT_DIR"), "/syscalls.rs"));
 include!(concat!(env!("OUT_DIR"), "/notify_constants.rs"));
 const _: () = assert!(NOTIFY_DEVICE_BASE as usize + NOTIFY_DEVICE_COUNT <= NOTIFY_BITS);
 const _: () = assert!(NOTIFY_BITS == u64::BITS as usize);
-// Per-worker counters; the public C enum is the single source of wire indices.
+// Per-CPU counters; the public C enum is the single source of wire indices.
 include!(concat!(env!("OUT_DIR"), "/path_counters.rs"));
 pub const CONSOLE_WRITE_RAW: u64 = 0;
 pub const CONSOLE_WRITE_TEXT: u64 = 1;
