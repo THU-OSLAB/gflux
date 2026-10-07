@@ -18,7 +18,9 @@ To inspect the OCI configuration and command without starting a VM:
 ./scripts/playground-docker.sh --details --print-command ubuntu:22.04
 ```
 
-`--prepare` exports the image and writes the bundle without launching. Options
+`--prepare` exports the image and writes the bundle without launching.
+Use `--quiet` to save backend diagnostics to `run/launcher-*.log`, keeping
+the interactive terminal focused on the application. Options
 must precede the image name; put the guest program after `--`. With no guest
 program, interactive bash is selected. `exit` or Ctrl-D returns to the host.
 `/work` and bash history persist inside this playground's exported rootfs.
@@ -28,7 +30,8 @@ For the prepared AR200CA host, the runtime and state live outside the source
 repository at `/mnt/u/tiankaifu/gflux-docker-playground`. The directory contains
 `bin/gflux-env`, `bin/virtiofsd`, `images/gflux-oci.iso`, and `bundles/IMAGE_ID/`.
 The bundle records `config.json`, the original Docker image metadata and
-`launch.json` with the exact argument array and core accounting.
+`launch.json` with the argument array, working directory and core accounting.
+Displayed launch paths are relative to the playground directory.
 
 The default has three R3 workers plus one R0 sidecar on physical CPUs
 `2,4,6,8`; backend CPU 0 is additional: five physical cores total. VM RAM is

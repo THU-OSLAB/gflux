@@ -10,11 +10,14 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 
 
-def run(command, **kwargs):
-    print("$ " + shlex.join(map(str, command)), flush=True)
-    return subprocess.run(list(map(str, command)), check=True, **kwargs)
+def run(command, *, base=None, **kwargs):
+    command = [str(value.relative_to(base)) if isinstance(value, Path) and base else str(value)
+               for value in command]
+    print("$ " + shlex.join(command), flush=True)
+    return subprocess.run(command, check=True, cwd=base, **kwargs)
 
 
 def extract_rootfs(archive, destination):
@@ -36,6 +39,7 @@ def main():
     parser.add_argument("--prepare", action="store_true", help="Export/configure only")
     parser.add_argument("--print-command", action="store_true", help="Print the prepared launch command")
     parser.add_argument("--details", action="store_true", help="Print the OCI configuration before launching")
+    parser.add_argument("--quiet", action="store_true", help="Save backend diagnostics to a file")
     parser.add_argument("--host-cpus", default="2,4,6,8", help="R0 sidecar followed by R3 workers")
     parser.add_argument("--backend-cpu", type=int, default=0)
     parser.add_argument("--memory", default="5G")
@@ -83,7 +87,7 @@ def main():
         try:
             created = run(["docker", "create", image_id, "/bin/true"], capture_output=True, text=True)
             container = created.stdout.strip()
-            run(["docker", "export", "--output", temp / "rootfs.tar", container])
+            run(["docker", "export", "--output", temp / "rootfs.tar", container], base=state)
             (temp / "rootfs").mkdir()
             extract_rootfs(temp / "rootfs.tar", temp / "rootfs")
             shutil.move(str(temp / "rootfs"), rootfs)
@@ -109,17 +113,18 @@ def main():
     (bundle / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     cpus = [int(cpu) for cpu in args.host_cpus.split(",")]
     assert len(set(cpus)) == len(cpus) and args.backend_cpu not in cpus
-    command = [str(env_bin), "run-bundle", "--name", "gflux-docker-playground",
-               "--bundle", str(bundle), "--image", str(image), "--virtiofsd", str(daemon),
+    command = [str(env_bin.relative_to(state)), "run-bundle", "--name", "gflux-docker-playground",
+               "--bundle", str(bundle.relative_to(state)), "--image", str(image.relative_to(state)),
+               "--virtiofsd", str(daemon.relative_to(state)),
                "--accel", "kvm", "--cpus", str(len(cpus)), "--memory", args.memory,
                "--host-cpus", args.host_cpus, "--backend-cpu", str(args.backend_cpu)]
     (bundle / "launch.json").write_text(json.dumps({"docker_image": args.image, "image_id": image_id,
         "command": command, "physical_cores": len(cpus) + 1, "r0_sidecars": 1,
-        "r3_workers": len(cpus) - 1}, indent=2) + "\n")
-    print("\nOCI bundle: " + str(bundle), flush=True)
+        "r3_workers": len(cpus) - 1, "working_directory": str(state)}, indent=2) + "\n")
+    print("\nOCI bundle: " + str(bundle.relative_to(state)), flush=True)
     if args.details:
         print(json.dumps(config, indent=2), flush=True)
-    print("\nActual gFlux launch command:", flush=True)
+    print("\nActual gFlux launch command (from the playground directory):", flush=True)
     print("$ " + shlex.join(command), flush=True)
     print(f"Cores: {len(cpus)-1} R3 workers + 1 R0 sidecar + 1 backend; total {len(cpus)+1}.", flush=True)
     if args.prepare or args.print_command:
@@ -128,7 +133,14 @@ def main():
     runtime = state / "run"
     runtime.mkdir(exist_ok=True)
     print("\nStarting gFlux; exit or Ctrl-D leaves bash. /work persists in this bundle.\n", flush=True)
-    result = subprocess.run(command, env={**os.environ, "TMPDIR": str(runtime)})
+    if args.quiet:
+        log = runtime / f"launcher-{time.time_ns()}.log"
+        print("Backend diagnostics: " + str(log.relative_to(state)), flush=True)
+        with log.open("wb") as diagnostics:
+            result = subprocess.run(command, cwd=state, stderr=diagnostics,
+                                    env={**os.environ, "TMPDIR": str(runtime)})
+    else:
+        result = subprocess.run(command, cwd=state, env={**os.environ, "TMPDIR": str(runtime)})
     print(f"\ngFlux session exited with status {result.returncode}", flush=True)
     raise SystemExit(result.returncode)
 
