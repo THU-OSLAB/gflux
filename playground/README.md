@@ -1,5 +1,8 @@
 # gFlux bash playground (5418)
 
+For the prepared AR200CA Docker-image playground, use
+[Docker / OCI bash](docker.md) and `scripts/playground-docker.sh`.
+
 From the local checkout, in a real terminal:
 
 ```sh
