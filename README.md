@@ -1,258 +1,140 @@
 # gFlux
 
-Source repository for the gFlux native guest-kernel and Linux-runtime work.
+gFlux runs Linux and unmodified applications inside a KVM VM with a small
+privileged Rust kernel. **R0** owns hardware, page tables and interrupt delivery;
+**R3** is the Linux runtime, executing alongside applications at CPL3 with MPK
+separating the application and kernel domains.
 
-## Source layout
+The runtime keeps Linux process, memory, filesystem and syscall behavior while
+providing native entry paths, direct fault handling and multicore translation
+consistency. The host-side `gflux-env` CLI manages the VM and OCI lifecycle.
 
-- `gflux-r0/`: Rust guest kernel.
-- `gflux-r3/`: Linux tree with the `arch/gflux` backend.
-- `gflux-env/`: Rust host-side CLI.
-- `userspace/oci-init/`: guest userspace OCI init and its virtio transports.
-- `scripts/`: production build and launch entry points.
-- `tests/`: application tests, standalone ABI checks, and test drivers.
-- `third-party/glibc/`: the original Flux-modified glibc (Git submodule).
+## Docker / OCI playground
 
-R0's privileged x86 sources are flat under `gflux-r0/src/`, with reusable
-policy in `gflux-r0/src/lib/` and feature-gated Rust timing probes in `src/perf/`.
-Modules use direct responsibility names
-(`cpu.rs`, `exception.rs`, `mm.rs`, `syscall.rs`). The coupled AP/notification state machines remain in
-`smp.rs`; `boot_tests.rs` contains the bootstrap checks. R3 C callers use
-`arch/gflux/include/asm/r0_call.h` for tagged native SYSCALL operations, including
-notification sends. `syscall.rs` owns MSR setup, shared authorization and operation
-dispatch. Handler registration and notification polling use that same gateway.
-Boot ABI version 7 rejects mixed R0/R3 transport versions; there are no legacy
-INT registration/poll aliases. Poll can replace RIP/RSP to enter a notification
-handler: R0 uses its checked IRET exit for that transfer, while an empty poll
-uses SYSRET. The remaining software INT gates belong only to R0 bootstrap
-selftests, not the native R3 interface. Ordinary operation numbers are dense
-(1–23), with `NotifySend` fixed at `0x100`. CPU registration publishes notification,
-exception and return state together; IRQ binding returns its MSI message directly.
-
-Kernel-linked R3 tests live in `tests/r3/`; Kbuild selects them
-with `CONFIG_GFLUX_SELFTEST` and writes objects to the selected `O=` directory.
-Project-level `tests/abi/` contains standalone ABI checks, while `tests/apps/`
-contains guest programs, init fixtures and launch data. Test and benchmark
-drivers are grouped under `tests/unit`, `tests/integration` and `tests/bench`; production build and
-launch scripts remain in `scripts/`. OCI init is a guest application, not an
-architecture host-filesystem backend.
-
-R3 entry ownership is explicit: `kernel/irq.c` handles notifications,
-`kernel/exception.c` handles synchronous faults, `kernel/fpu.c` owns FPU
-lifecycle, and `kernel/return.c` implements the committed return protocol.
-`mm/return.c` owns task/mm restore mappings and deferred reclamation.
-IRQ and exception source classification is shared in `include/asm/entry.h`.
-See [R3 entry and timer protocol](../docs/architecture/native-entry.md).
-The [R3 source-layout guide](gflux-r3/arch/gflux/README.md) documents file
-ownership, include groups and remote-generated local `compile_commands.json`.
-
-The default build is the native x86-64 `gflux.elf`, not a host-linkable
-`gflux.o`. There is one native `defconfig`, no PE output or Env syscall ABI.
-FNET and SPDK sources and headers remain in place; this cleanup does not
-enable or validate those legacy backends.
-
-## Build and checks
-
-To try interactive OCI bash on 5418, run `./scripts/playground.sh` from a
-local terminal. It deploys, builds remotely and starts an independent home-based
-playground; see [playground instructions](playground/README.md).
-
-R0's Rust boot checks live together in `src/boot_tests.rs`; pure unit tests use `#[cfg(test)] mod tests` beside their implementation.
-Rust performance instrumentation stays in `gflux-r0/src/perf/`. C/assembly payloads
-live in `tests/r0/bootstrap/` and `tests/r0/perf/`. Its sole IPI microbenchmark is
-`ipi-bench`, driven by `tests/bench/bench-ipi.sh`; see [measurement boundaries](../docs/benchmarks/ipi.md).
-The raw and old bootstrap IPI timing loops are retired, not compatibility modes.
+Run this from a workstation terminal in the repository:
 
 ```sh
-make doctor
-make check
-make build-r3-image
+./scripts/playground-docker.sh ubuntu:22.04 -- /bin/bash --noprofile --norc -i
 ```
 
-Run scripts describe their required environment variables. Linux import
-provenance remains in `gflux-r3/GFLUX_BASELINE.md`.
+The prepared playground connects to **AR200CA** (`tiankaifu@100.100.0.18`).
+It exports the Docker image into an independent OCI rootfs, prints the full
+launch command, starts gFlux, and opens interactive bash. `exit` or Ctrl-D returns
+to the host; `/work` files and bash history persist in the playground rootfs.
 
-For an OCI image with a high-RAM R3 lease, set `GFLUX_R3_MEMORY=16G` when
-running `scripts/build-oci-image.sh` and give QEMU enough RAM above its PCI
-aperture (for example, `--memory 32G`). The build writes
-`gflux.r3_mem=16G` into the ISO's Multiboot command line; change the value
-without changing the R0/R3 memory layout. R0 selects a backed, contiguous
-2-MiB-aligned region from the Multiboot E820 map and fails at boot if the
-request cannot fit. Without this parameter, the legacy low-RAM lease is
-retained. The R0 supervisor alias covers addresses through 64 GiB, using
-1-GiB leaves above the 4-GiB PCI aperture; hosts must expose `pdpe1gb`.
-The address range is a mapping ceiling, not an automatic 64-GiB allocation.
-Record the actual `Linux RAM lease` line and R3 `MemTotal` for every run.
+Docker supplies the image filesystem; the application runs through
+`gflux-env run-bundle` under gFlux. The displayed `docker run --runtime=flux`
+command is the reference interface from the original Flux repository.
 
-gFlux kernels default to `CONFIG_GFLUX_COMPACT_CODE=y`: SMP small PIC uses GOT
-references for zero-based per-CPU symbols; UP uses image-relative symbols.
-The linker enforces an image size below 2 GiB. Modules retain their large
-non-PIC model. Disable this option for
-comparisons against the previous large PIC kernel. Performance images should
-disable `CONFIG_GFLUX_SELFTEST` and the MM probe options.
-See [fault-path performance validation](../docs/performance/faults.md) for the
-controlled LMbench comparison, remaining gaps and correctness evidence.
-See [yield optimization and validation](../docs/performance/yield.md) for FPU/rseq
-changes, UP/SMP attribution and the distinct measurement profiles. MPK and
-automatic glibc rseq registration remain enabled. Test entry points are grouped
-under [tests](tests/README.md); [maintained documentation](../docs/README.md)
-replaces the old experiment journals in the test tree.
+To inspect the OCI configuration and command before launching:
 
-`make check` and the R3 build script verify `patches/linux/restored.sha256`:
-23 named generic bases have been restored byte-for-byte to Linux v6.6,
-including upstream whitespace. The checksum checker verifies the virtual base
-for a file covered by a maintained patch, preserving its pin while the build
-transaction is applied. They cover procfs, standard init console setup,
-the page allocator/GFP flags, task stacks, per-CPU setup, filesystem I/O,
-retired runtime fields and IRQ-yield hooks, and eventpoll; provenance
-and limits are listed in `gflux-r3/GFLUX_BASELINE.md`. These checks do not cover
-the entire imported Linux delta. The obsolete NOMMU host-smaps proxy and
-uncalled projection hooks are removed. `GFLUX_FORK_STATS`, whose old projection
-phases no longer had callers, is retired; native path measurements continue
-to use `GFLUX_PATH_STATS` below.
+```sh
+./scripts/playground-docker.sh --details --print-command ubuntu:22.04
+```
 
-Both checks also validate all maintained patches in `patches/linux/series`.
-The committed Linux tree contains the unpatched source for these files. `make
-check`, `make check-r3-abi`, and the R3 build script apply the ordered series
-for their work and restore the source afterward. Keep generic Linux changes in
-the patch files so a clean checkout starts from one consistent base state.
-The Linux 6.6 compatibility target accepts failures that the unmodified 6.6
-kernel also has. The later generic backports `0005`–`0010` and `0012` remain
-as provenance files but are excluded from the default series; they must not be
-applied solely to turn those LTP results green. Patch `0011` stays in the
-series for the configuration with transparent huge pages disabled and does not
-change the default THP-enabled runtime path.
-Patch `0014` connects ordinary Linux page migration to gFlux's execution-page
-admission. Compaction otherwise turns a previously admitted anonymous code
-page into XOL execution after its PFN changes, causing severe overhead in
-`hugefork02`. The architecture preserves a per-PTE token only for ordinary
-private read-only executable anonymous pages. Restoration requires the original
-migration PFN, both locked base folios, matching destination PFN and identical
-page bytes; every mapping still passes the normal page-table and physical-range
-checks. Failed migration can restore the original folio. Unsupported mappings
-retain normal admission. This hook preserves Linux compaction rather than
-disabling it or changing LTP's timeout.
-The native `arch/gflux/configs/defconfig` expands to the supported features
-enabled by the Flux AE LTP config at commit `4d7a5a7e`, plus gFlux-specific
-options. It keeps `CONFIG_GFLUX_MPK=y` and Flux's four 1 GiB RAM disks.
-The R3 image build still selects the required OCI device and console options;
-LTP fixtures supply guest device nodes and module indexes separately.
-The scheduler hook defaults to upstream cache-local wake-list behavior;
-gFlux selects direct activation within one LLC while retaining cross-cache
-offload and all existing scheduler synchronization. It does not change R0 ABI.
+Use `--prepare` to export/configure only. Options precede the image name;
+the guest command follows `--`. See [playground usage](playground/docker.md)
+for host selection, prepared artifacts, persistent files and VM options.
 
-## Flux glibc
+[![Docker/OCI bash demonstration](../artifact/videos/gflux-docker-playground-20261007/demo-preview.png)](../artifact/videos/gflux-docker-playground-20261007/gflux-docker-playground-demo.mp4)
 
-The runtime libc is [FastLKL/glibc](https://github.com/FastLKL/glibc), pinned
-to `4e63d6b48ffcdd1b5e25a95f11d14c70276ef1f8`, the same revision as the
-original Flux repository. Its modified syscall gates at `0x100000` and
-`0x100008` are part of the runtime ABI; do not replace it with stock glibc.
+The demo is a real PTY recording with automated input, shown at 1.5× speed.
+It includes Docker export, OCI configuration, the complete startup command,
+Ubuntu bash, pipelines, file writes, child processes and clean exit.
+[Full recording](../artifact/videos/gflux-docker-playground-20261007/gflux-docker-playground-full.mp4)
+and [raw terminal replay](../artifact/videos/gflux-docker-playground-20261007/session.cast)
+are available in this workspace; recordings and experiment data stay outside
+the source repository.
+
+The prepared profile uses **three R3 workers + one R0 sidecar + one VM backend**:
+five physical cores total. Its four vCPUs map to host CPUs `2,4,6,8`, with backend
+CPU `0`. VM RAM is 5 GiB and the R3 RAM lease is 1 GiB. These are playground
+resources, not the seventeen-core memory-performance comparison.
+
+## Components
+
+| Path | Responsibility |
+| --- | --- |
+| `gflux-r0/` | Privileged Rust kernel: CPU state, MM/PCID authority, faults, interrupts and R0 calls. |
+| `gflux-r3/` | Linux 6.6 tree with the `arch/gflux` backend. |
+| `gflux-env/` | VM lifecycle CLI running on the physical Linux host, outside the VM. |
+| `userspace/oci-init/` | Production `/init` inside R3 Linux: OCI mounts, credentials, terminal setup and application execution. |
+| `scripts/` | Build, image preparation and launch entry points. |
+| `tests/` | Unit/ABI checks, guest selftests, application fixtures and integration drivers. |
+| `playground/` | Interactive examples and usage documentation. |
+| `patches/linux/` | Maintained generic Linux changes, applied transactionally for builds/checks. |
+| `third-party/glibc/` | Pinned Flux-modified guest libc. |
+
+`oci-init` is the guest-side companion to `gflux-env`, not an application test
+or a host filesystem backend. R0 boot tests live in `src/boot_tests.rs`; linked
+R3 selftests live in `tests/r3/` and require `CONFIG_GFLUX_SELFTEST`.
+
+## Build on the VM test host
+
+The workstation playground uses prepared artifacts. To build new artifacts,
+run the following on the selected build/VM host with Rust, a C toolchain,
+QEMU/KVM, GRUB BIOS tools, xorriso and mtools installed:
 
 ```sh
 git submodule update --init third-party/glibc
-make build-libc-init
-GFLUX_INITRAMFS_SOURCE="$PWD/build/libc-rootfs" make build-r3-image
+make doctor
+make check
+make build-glibc
+GFLUX_R3_MEMORY=1G make build-oci-image
 ```
 
-The dependency is built out of tree in `build/glibc` and installed into
-`build/glibc-install`, without modifying its source or the host libc.
-`GFLUX_BUILD_JOBS` controls parallelism. These binaries are guest-only;
-do not run them or their dynamic loader directly on the host. Cross-build
-mode also prevents install-time execution of the patched `ldconfig`.
+The OCI build produces `build/gflux-oci.iso` and `target/release/gflux-env`.
+A matching `virtiofsd` binary is also required by the launcher. The default
+`make build-r3-image` instead embeds a small raw-syscall bring-up fixture;
+use `make build-oci-image` for OCI applications.
 
-`scripts/build-libc-init.sh` defaults to the patched libc and links its CRT
-and static archive explicitly. `GFLUX_LIBC_KIND=musl` or `system` selects
-supplementary compatibility fixtures, not the formal Flux runtime baseline.
-Use `GFLUX_LIBC_ROOTFS` to keep those fixtures in separate output directories.
-The default `make build-r3-image` payload remains the small raw-syscall
-bring-up fixture; use the explicit initramfs above for Flux glibc testing.
+`GFLUX_R3_MEMORY` selects the R3 RAM lease in the ISO's Multiboot command line.
+QEMU must provide enough contiguous high RAM above the PCI aperture: the
+prepared 1-GiB lease uses a 5-GiB VM; a 16-GiB lease typically uses a 32-GiB VM.
+R0 rejects a lease that cannot be backed. Record the actual `Linux RAM lease`
+and R3 `MemTotal` when comparing deployments.
 
-## Guest regressions
+The guest libc is [FastLKL/glibc](https://github.com/FastLKL/glibc), pinned to
+`4e63d6b48ffcdd1b5e25a95f11d14c70276ef1f8`. Its modified syscall gates are part
+of the runtime ABI. Builds install it into `build/glibc-install` without changing
+the host libc; the resulting libc/loader are for guest execution.
 
-Use `CONFIG_GFLUX_SELFTEST=y` for Linux boot checks and a dedicated output
-directory per configuration. Run MPK-on and MPK-off images separately.
+The R3 output is native `gflux.elf`. R0 and R3 images must use matching boot and
+call ABIs. Generic Linux patch files are applied in series and restored after
+checks/builds; keep the committed generic sources at their pinned base state.
+Import provenance and supported features are documented in
+[gflux-r3/GFLUX_BASELINE.md](gflux-r3/GFLUX_BASELINE.md).
 
-```sh
-GFLUX_R3_IMAGE_OUTPUT="$PWD/build/r3-mpk-image" make build-r3-image
-GFLUX_R3_ELF="$PWD/build/r3-mpk-image/gflux.elf" make build-r0
-GFLUX_IMAGE="$PWD/build/gflux-with-r3.iso" GFLUX_CPUS=4 \
-  GFLUX_ACCEL=kvm GFLUX_RUN_TIMEOUT=30s \
-  GFLUX_EXPECT_R3_MPK=1 tests/integration/smoke-r0.sh
-```
+## Correctness and protocols
 
-For the libc fixture, build with
-`GFLUX_INITRAMFS_SOURCE="$PWD/build/libc-rootfs"` and add
-`GFLUX_EXPECT_R3_LIBC=1` to the smoke command. Guest and OCI driver requirements
-are listed in [tests/README.md](tests/README.md); each driver documents its
-arguments with `--help`. Performance runs need matching images, runtime,
-CPU pinning and a quiet host; boot checks are not performance measurements.
+`make check` is the precommit gate: patch round trips, Rust formatting/lints,
+R0 unit tests and feature links, and C/ABI/page-table checks. It does not boot
+a VM. Real guest checks are separate; their commands and required images are
+listed in [tests/README.md](tests/README.md).
 
-## OCI hostfs cache contracts
+R0 and the MPK-protected R3 kernel form the trusted computing base. R0 checks
+the saved execution domain before privileged operations; R3 uses uaccess for
+application pointers. Root/generation validation, executable admission,
+notification/return ownership, TLB completion and page-table retirement remain
+part of the correctness contract.
 
-OCI bind exports default to `mutable` (`virtiofsd --cache never`): host changes
-are permitted, but shared mmap is not promised. For a guest-owned data tree,
-opt in through this annotation on an otherwise ordinary bundle config:
+Dormant private roots switch to the permanent kernel root and validate their
+PCID generation on rebind. Independent private TLB transactions reserve only
+the target mailbox set; shared mappings and CPU retirement retain exclusive
+fences through acknowledgement.
 
-```json
-{
-  "annotations": {
-    "org.gflux.hostfs.bind-cache": "[{\"destination\":\"/scratch\",\"cache\":\"exclusive\"}]"
-  }
-}
-```
+Implementation and measurement details are kept in the workspace documentation:
 
-Each entry must identify one unique bind-mount destination. `exclusive` uses
-`cache auto`; the caller must prevent host/other-VM writers for the export's
-entire lifetime. `immutable` uses `cache always`, requires a `ro` mount and a
-publication never modified in place while exported. These are explicit caller
-contracts, not enforced host inode locks. Neither mode enables writeback or
-`allow-mmap`. Backend namespace/seccomp isolation and backend/guest read-only
-enforcement remain enabled. The dedicated OCI root keeps its existing exclusive
-contract; the annotation only selects bind policies.
+- [R3 source ownership](gflux-r3/arch/gflux/README.md).
+- [Entry and timer protocol](../docs/architecture/native-entry.md).
+- [R0 call inventory](../docs/architecture/r0-syscall-inventory.md).
+- [Execution admission and fallback](../docs/architecture/execution-images.md).
+- [Fault measurements](../docs/performance/faults.md) and [yield analysis](../docs/performance/yield.md).
+- [TLB scalability study](../docs/performance/tlb-scalability-20261006.md).
+- [Documentation index](../docs/README.md) and [design scope](../design.md).
 
-Cached sources may not overlap other exported trees, except when both exports
-are immutable and read-only. Canonical paths catch symlink aliases; callers
-must also exclude hard-link aliases and external writers. Invalid, duplicate,
-missing-target, non-bind or immutable-writable selections fail before launch.
-
-Compile `tests/apps/hostfs-cache.c` with
-`cc -O2 -Wall -Wextra -Werror` into the dedicated bundle, then run it with
-`mutable` or `exclusive` as argv[1] and a fresh host directory bound at `/tmp`.
-The former must reject shared mmap; the latter checks shared views, fork,
-msync/fsync, truncate/SIGBUS, extension and rename/link/unlink. After the VM
-exits, inspect `result.bin` (8192 bytes, `X` at offset 0, `Z` at 4096, zeros
-after 4096), then use that stable tree read-only with `immutable` to verify
-shared reads and denied writes. Readback is not a crash-durability test.
-
-## Flux Domain trust contract
-
-R0 and the MPK-protected R3 Flux Linux kernel are one trusted computing base;
-App is untrusted. CPL3 alone does not identify App authority. R0 authenticates
-the saved execution domain before dispatching privileged syscalls. R3 must use
-uaccess for App pointers and pass only live, kernel-owned buffers to R0.
-
-Trusted R3 constructs native page tables and keeps kernel mappings present in
-all roots. Production R0 does not rescan a new PGD template or software-walk
-every kernel-buffer copy. These construction checks remain available with
-`GFLUX_R0_FEATURES=trusted-checks` (also in Rust debug builds). R3's internal
-PT ownership/address assertions and empty-directory scans run with
-`CONFIG_GFLUX_SELFTEST` or `CONFIG_DEBUG_VM`; App mapping policy is not gated.
-
-Kernel-buffer APIs carry an explicit unsafe lifetime contract: the caller or
-registration owner must keep the complete buffer mapped and appropriately
-readable/writable through the synchronous operation. Registered exception,
-notification and return records use permanent per-CPU storage or the stopped
-task's pinned stack. A diagnostic page-table walk is not a lifetime pin.
-
-The following are **not** redundant trusted-construction checks: App PKRU and
-gate authentication; user-pointer and executable-byte admission; async return
-task/root matching and prevention of privilege upgrades; hardware-valid return
-addresses/flags; allocation errors; capability generation and live references;
-TLB acknowledgements and RCU retirement; bounds on device and CPU resources.
-They remain enforced. MPK-off retains its existing explicit lack of domain
-filtering; this trust contract does not turn that mode into App isolation.
-
-## Design and protocols
-
-The [design and roadmap](../design.md) describes the one-VM, one-R3 scope.
-Core leasing remains paused. Current protocols, interface numbers and pinned
-performance reports are indexed in [docs/README.md](../docs/README.md).
+Performance reports refer to their recorded source/configuration. They are not
+fresh measurements of every later checkout. Selftests and path probes should be
+disabled in timing images. The older 5418-only bash setup remains documented in
+[playground/README.md](playground/README.md); the prepared AR200CA Docker-image
+entry above is the current quick-start path.
