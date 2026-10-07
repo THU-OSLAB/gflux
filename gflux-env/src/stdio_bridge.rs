@@ -94,11 +94,11 @@ impl Bridge {
         args
     }
 
-    pub fn connect(&mut self, child: &mut crate::supervisor::OwnedChild) -> io::Result<()> {
+    pub fn connect(&mut self, child: &mut dyn crate::host::ManagedProcess) -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         for index in 0..3 {
             let mut socket = loop {
-                crate::supervisor::interrupted()?;
+                crate::host::process::interrupted()?;
                 match self.listeners[index].accept() {
                     Ok((socket, _)) => break socket,
                     Err(error) if retry(&error) => {}

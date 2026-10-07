@@ -1,238 +1,72 @@
 use crate::{hostfs, oci, supervisor};
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use gflux_env::qemu::parse_cpu_list;
 use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const DEFAULT_IMAGE: &str = "build/gflux-r0.iso";
-const DEFAULT_MEMORY: &str = "256M";
-const DEFAULT_GUEST_NAME: &str = "gflux";
-const DEFAULT_CPUS: usize = 1;
 // One native vCPU serves R0's sidecar; at least one more runs Linux.
 const MIN_APPLICATION_CPUS: usize = 2;
 const DEFAULT_OCI_IMAGE: &str = "build/gflux-oci.iso";
-const THREAD_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
-const THREAD_DISCOVERY_INTERVAL: Duration = Duration::from_millis(10);
-const LINUX_CPU_SET_BITS: usize = 1024;
-const BITS_PER_WORD: usize = u64::BITS as usize;
-const CPU_SET_WORDS: usize = LINUX_CPU_SET_BITS / BITS_PER_WORD;
-
-unsafe extern "C" {
-    fn sched_setaffinity(pid: i32, cpusetsize: usize, mask: *const CpuSet) -> i32;
-}
-
-#[repr(C)]
-struct CpuSet {
-    words: [u64; CPU_SET_WORDS],
-}
-
-impl CpuSet {
-    fn one(cpu: usize) -> io::Result<Self> {
-        if cpu >= LINUX_CPU_SET_BITS {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("host CPU {cpu} exceeds Linux cpu_set_t capacity"),
-            ));
-        }
-        let mut set = Self {
-            words: [0; CPU_SET_WORDS],
-        };
-        set.words[cpu / BITS_PER_WORD] = 1_u64 << (cpu % BITS_PER_WORD);
-        Ok(set)
-    }
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Accelerator {
-    Kvm,
-    Tcg,
-}
-
-impl Accelerator {
-    fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "kvm" => Ok(Self::Kvm),
-            "tcg" => Ok(Self::Tcg),
-            _ => Err(format!(
-                "unsupported accelerator {value:?}; expected kvm or tcg"
-            )),
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Kvm => "kvm",
-            Self::Tcg => "tcg",
-        }
-    }
-
-    fn cpu_model(self) -> &'static str {
-        match self {
-            Self::Kvm => "host",
-            Self::Tcg => "max",
-        }
-    }
-}
-
 struct QemuConfig {
-    name: String,
-    image: PathBuf,
-    cpus: usize,
-    memory: String,
-    accelerator: Accelerator,
-    host_cpus: Option<Vec<usize>>,
+    vm: gflux_env::qemu::VmConfig,
     hostfs: Option<hostfs::Manifest>,
     virtiofsd: PathBuf,
-    console_log: Option<PathBuf>,
 }
-
 impl QemuConfig {
     fn parse(args: Vec<String>) -> Result<Self, String> {
         let mut config = Self {
-            name: DEFAULT_GUEST_NAME.to_owned(),
-            image: PathBuf::from(DEFAULT_IMAGE),
-            cpus: DEFAULT_CPUS,
-            memory: DEFAULT_MEMORY.to_owned(),
-            accelerator: Accelerator::Kvm,
-            host_cpus: None,
+            vm: gflux_env::qemu::VmConfig::new(gflux_env::host::current()),
             hostfs: None,
-            virtiofsd: PathBuf::from("virtiofsd"),
-            console_log: None,
+            virtiofsd: "virtiofsd".into(),
         };
-
         let mut iter = args.into_iter();
         while let Some(option) = iter.next() {
             let value = iter
                 .next()
                 .ok_or_else(|| format!("missing value for {option}"))?;
+            if config.vm.set_option(&option, value.clone())? {
+                continue;
+            }
             match option.as_str() {
-                "--name" => config.name = value,
-                "--image" => config.image = PathBuf::from(value),
-                "--cpus" => {
-                    config.cpus = value
-                        .parse()
-                        .map_err(|_| format!("invalid vCPU count {value:?}"))?;
-                }
-                "--memory" => config.memory = value,
-                "--accel" => config.accelerator = Accelerator::parse(&value)?,
-                "--host-cpus" => config.host_cpus = Some(parse_cpu_list(&value)?),
                 "--hostfs" => {
-                    config.hostfs = Some(
-                        hostfs::Manifest::load(Path::new(&value))
-                            .map_err(|error| error.to_string())?,
-                    )
+                    config.hostfs =
+                        Some(hostfs::Manifest::load(Path::new(&value)).map_err(|e| e.to_string())?)
                 }
-                "--virtiofsd" => config.virtiofsd = PathBuf::from(value),
-                "--console-log" => {
-                    if value.contains([',', '\0']) {
-                        return Err("invalid console-log path".into());
-                    }
-                    config.console_log = Some(PathBuf::from(value));
-                }
+                "--virtiofsd" => config.virtiofsd = value.into(),
                 _ => return Err(format!("unknown option {option:?}")),
             }
         }
-
-        if config.cpus == 0 {
-            return Err("vCPU count must be non-zero".to_owned());
-        }
-        let memory_digits = config.memory.trim_end_matches(['K', 'M', 'G', 'T']);
-        if memory_digits.is_empty()
-            || !memory_digits.bytes().all(|b| b.is_ascii_digit())
-            || config.memory.len() - memory_digits.len() > 1
-            || !matches!(memory_digits.parse::<u64>(), Ok(1..))
-        {
-            return Err("memory must be a positive integer with optional K/M/G/T suffix".into());
-        }
-        if config.name.is_empty()
-            || !config
-                .name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        {
-            return Err(
-                "guest name may contain only ASCII letters, digits, '-' and '_'".to_owned(),
-            );
-        }
-        if let Some(host_cpus) = &config.host_cpus
-            && host_cpus.len() != config.cpus
-        {
-            return Err(format!(
-                "--host-cpus contains {} CPUs but --cpus requests {}",
-                host_cpus.len(),
-                config.cpus
-            ));
-        }
+        config.vm.validate(gflux_env::host::current())?;
         if let Some(manifest) = &config.hostfs {
             manifest
-                .check_cpus(config.host_cpus.as_deref())
-                .map_err(|error| error.to_string())?;
+                .check_cpus(config.vm.host_cpus.as_deref())
+                .map_err(|e| e.to_string())?;
         }
         Ok(config)
     }
-
     fn qemu_args(
         &self,
         monitor: Option<&Path>,
-        runtime: Option<&Path>,
         console_log: Option<&Path>,
-        console_socket: Option<&Path>,
+        console_socket: Option<&str>,
     ) -> Vec<String> {
-        let mut args = vec![
-            "-name".to_owned(),
-            format!("{},debug-threads=on", self.name),
-            "-machine".to_owned(),
-            format!("q35,accel={}", self.accelerator.name()),
-            "-cpu".to_owned(),
-            self.accelerator.cpu_model().to_owned(),
-            "-smp".to_owned(),
-            self.cpus.to_string(),
-            "-m".to_owned(),
-            self.memory.clone(),
-            "-display".to_owned(),
-            "none".to_owned(),
-            "-serial".to_owned(),
-            "chardev:gflux-stdio".to_owned(),
-            "-chardev".to_owned(),
-            console_socket.map_or_else(
-                || {
-                    console_log.map_or_else(
-                        || "stdio,id=gflux-stdio,signal=off".to_owned(),
-                        |path| format!("file,id=gflux-stdio,path={},append=on", path.display()),
-                    )
-                },
-                |path| format!("socket,id=gflux-stdio,path={}", path.display()),
-            ),
-            "-monitor".to_owned(),
-            "none".to_owned(),
-            "-no-reboot".to_owned(),
-            "-no-shutdown".to_owned(),
-            "-cdrom".to_owned(),
-            self.image.display().to_string(),
-        ];
-        if let Some(path) = monitor {
-            // Pause before the first guest instruction. vCPU threads exist at
-            // this point, so every one can be pinned before measurements begin.
-            args.push("-S".to_owned());
-            args.push("-qmp".to_owned());
-            args.push(format!("unix:{},server=on,wait=off", path.display()));
-        }
-        if let (Some(manifest), Some(runtime)) = (&self.hostfs, runtime) {
-            args.extend(manifest.qemu_args(runtime, &self.memory));
-        }
-        args
+        let console = console_socket.map(str::to_owned).or_else(|| {
+            console_log.map(|p| format!("file,id=gflux-stdio,path={},append=on", p.display()))
+        });
+        let monitor = monitor.map(|p| format!("unix:{},server=on,wait=off", p.display()));
+        self.vm.args(console.as_deref(), monitor.as_deref())
     }
 }
 
 pub fn print_command(args: Vec<String>) -> ExitCode {
     match QemuConfig::parse(args) {
         Ok(config) => {
-            if config.console_log.is_some() {
+            if config.vm.console_log.is_some() {
                 eprintln!("gflux-env: --console-log requires run-bundle with terminal=false");
                 return ExitCode::from(2);
             }
@@ -242,9 +76,9 @@ pub fn print_command(args: Vec<String>) -> ExitCode {
                 );
                 return ExitCode::from(2);
             }
-            let mut argv = vec!["qemu-system-x86_64".to_owned()];
-            argv.extend(config.qemu_args(None, None, None, None));
-            println!("{}", shell_join(&argv));
+            let mut argv = vec![config.vm.qemu.display().to_string()];
+            argv.extend(config.qemu_args(None, None, None));
+            println!("{}", gflux_env::cli::display_command(&argv));
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -262,12 +96,16 @@ pub fn run(args: Vec<String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if !config.image.is_file() {
-        eprintln!("gflux-env: image not found: {}", config.image.display());
+    if !config.vm.image.is_file() {
+        eprintln!("gflux-env: image not found: {}", config.vm.image.display());
         return ExitCode::FAILURE;
     }
 
-    match run_qemu(&config, None) {
+    match if config.hostfs.is_none() {
+        gflux_env::runtime::run_config(&config.vm, gflux_env::host::current())
+    } else {
+        run_qemu(&config, None)
+    } {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("gflux-env: {error}");
@@ -315,20 +153,22 @@ pub fn run_bundle(args: Vec<String>) -> ExitCode {
         }
         let mut config = QemuConfig::parse(common)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        if config.cpus < MIN_APPLICATION_CPUS {
+        if config.vm.cpus < MIN_APPLICATION_CPUS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "native application boot requires a sidecar vCPU and at least one Linux vCPU",
             ));
         }
-        if !config.image.is_file() {
+        if !config.vm.image.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "OCI bootstrap image not found",
             ));
         }
         let prepared = oci::prepare(&bundle, backend_cpu)?;
-        prepared.manifest.check_cpus(config.host_cpus.as_deref())?;
+        prepared
+            .manifest
+            .check_cpus(config.vm.host_cpus.as_deref())?;
         config.hostfs = Some(prepared.manifest.clone());
         if prepared.terminal {
             eprintln!("gflux-env: OCI control {}", prepared.directory.display());
@@ -347,7 +187,7 @@ pub fn run_bundle(args: Vec<String>) -> ExitCode {
 fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u8> {
     supervisor::install_signals()?;
     let pipe_stdio = bundle.is_some_and(|bundle| !bundle.terminal);
-    if !pipe_stdio && config.console_log.is_some() {
+    if !pipe_stdio && config.vm.console_log.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "--console-log requires a non-terminal OCI bundle",
@@ -357,13 +197,29 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     let mut backends = config
         .hostfs
         .as_ref()
-        .map(|manifest| hostfs::Backends::start(manifest, &config.virtiofsd, pipe_stdio))
+        .map(|manifest| {
+            gflux_env::host::current()
+                .storage_backend()
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "host storage backend unavailable",
+                    )
+                })?
+                .start(gflux_env::storage::StorageRequest {
+                    exports: &manifest.exports,
+                    backend_cpu: manifest.backend_cpu,
+                    executable: &config.virtiofsd,
+                    quiet: pipe_stdio,
+                })
+        })
         .transpose()?;
     let console_log = pipe_stdio.then(|| {
         config
+            .vm
             .console_log
             .clone()
-            .unwrap_or_else(|| backends.as_ref().unwrap().runtime.join("console.log"))
+            .unwrap_or_else(|| backends.as_ref().unwrap().runtime().join("console.log"))
     });
     if let Some(path) = &console_log {
         use std::os::unix::fs::OpenOptionsExt;
@@ -374,31 +230,50 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
             .open(path)?;
     }
     let mut bridge = if pipe_stdio {
-        Some(crate::stdio_bridge::Bridge::new(
-            &backends.as_ref().unwrap().runtime,
-        )?)
+        Some(
+            gflux_env::host::current()
+                .console_backend()
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "host console backend unavailable",
+                    )
+                })?
+                .stdio(backends.as_ref().unwrap().runtime())?,
+        )
     } else {
         None
     };
     let mut terminal = if bundle.is_some_and(|bundle| bundle.terminal) {
-        Some(crate::terminal_bridge::Bridge::new(
-            &backends.as_ref().unwrap().runtime,
-        )?)
+        Some(
+            gflux_env::host::current()
+                .console_backend()
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "host console backend unavailable",
+                    )
+                })?
+                .terminal(backends.as_ref().unwrap().runtime())?,
+        )
     } else {
         None
     };
-    let monitor = config.host_cpus.as_ref().map(|_| {
+    let monitor = config.vm.host_cpus.as_ref().map(|_| {
         backends
             .as_ref()
-            .map_or_else(monitor_path, |backends| backends.runtime.join("qmp.sock"))
+            .map_or_else(monitor_path, |backends| backends.runtime().join("qmp.sock"))
     });
-    let mut command = Command::new("qemu-system-x86_64");
+    let mut command = Command::new(&config.vm.qemu);
+    let serial = terminal.as_ref().map(|terminal| terminal.serial_chardev());
     command.args(config.qemu_args(
         monitor.as_deref(),
-        backends.as_ref().map(|b| b.runtime.as_path()),
         console_log.as_deref(),
-        terminal.as_ref().map(|terminal| terminal.serial_path()),
+        serial.as_deref(),
     ));
+    if let Some(backends) = &backends {
+        command.args(backends.qemu_args(&config.vm.memory));
+    }
     if let Some(bridge) = &bridge {
         command.args(bridge.qemu_args());
     }
@@ -408,7 +283,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     if bridge.is_some() || terminal.is_some() {
         command.stdin(Stdio::null()).stdout(Stdio::null());
         command.stderr(fs::File::create(
-            backends.as_ref().unwrap().runtime.join("qemu.log"),
+            backends.as_ref().unwrap().runtime().join("qemu.log"),
         )?);
     }
     if let Some(cpu) = config
@@ -433,21 +308,20 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
         if let Some(terminal) = &mut terminal {
             terminal.connect(&mut child)?;
         }
-        if let (Some(host_cpus), Some(monitor)) = (&config.host_cpus, &monitor) {
-            let threads = wait_for_vcpu_threads(child.id(), config.cpus, &mut child)?;
+        if let (Some(host_cpus), Some(monitor)) = (&config.vm.host_cpus, &monitor) {
+            let endpoint = gflux_env::qmp::Endpoint::Unix(monitor.clone());
+            let mut qmp = gflux_env::qmp::Client::connect(&endpoint)?;
+            let threads = qmp.cpu_threads(config.vm.cpus)?;
             for (vcpu, host_cpu) in host_cpus.iter().copied().enumerate() {
-                let tid = threads.get(&vcpu).copied().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("QEMU did not create vCPU thread {vcpu}"),
-                    )
-                })?;
-                set_affinity(tid, host_cpu)?;
+                gflux_env::host::current().pin_thread(threads[&vcpu], host_cpu)?;
                 if !pipe_stdio {
-                    eprintln!("gflux-env: pinned vcpu{vcpu} tid={tid} to host cpu{host_cpu}");
+                    eprintln!(
+                        "gflux-env: pinned vcpu{vcpu} tid={} to host cpu{host_cpu}",
+                        threads[&vcpu]
+                    );
                 }
             }
-            resume_qemu(monitor)?;
+            qmp.resume()?;
         }
         Ok(())
     })();
@@ -463,7 +337,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                 "{error}; diagnostics: {}",
                 backends.as_ref().map_or_else(
                     || "QEMU stderr".into(),
-                    |backend| backend.runtime.display().to_string()
+                    |backend| backend.runtime().display().to_string()
                 )
             ),
         ));
@@ -577,166 +451,10 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     result
 }
 
-fn wait_for_vcpu_threads(
-    pid: u32,
-    expected: usize,
-    child: &mut supervisor::OwnedChild,
-) -> io::Result<BTreeMap<usize, i32>> {
-    let deadline = Instant::now() + THREAD_DISCOVERY_TIMEOUT;
-    loop {
-        supervisor::interrupted()?;
-        let threads = discover_vcpu_threads(pid)?;
-        if threads.len() == expected {
-            return Ok(threads);
-        }
-        if let Some(status) = child.try_wait()? {
-            return Err(io::Error::other(format!(
-                "QEMU exited during vCPU discovery with {status}"
-            )));
-        }
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "found {} of {expected} QEMU vCPU threads for pid {pid}",
-                    threads.len()
-                ),
-            ));
-        }
-        thread::sleep(THREAD_DISCOVERY_INTERVAL);
-    }
-}
-
-fn discover_vcpu_threads(pid: u32) -> io::Result<BTreeMap<usize, i32>> {
-    let mut threads = BTreeMap::new();
-    for entry in fs::read_dir(format!("/proc/{pid}/task"))? {
-        let entry = entry?;
-        let tid: i32 = match entry.file_name().to_string_lossy().parse() {
-            Ok(tid) => tid,
-            Err(_) => continue,
-        };
-        let name = fs::read_to_string(entry.path().join("comm"))?;
-        let Some(rest) = name.trim().strip_prefix("CPU ") else {
-            continue;
-        };
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        if let Ok(vcpu) = digits.parse() {
-            threads.insert(vcpu, tid);
-        }
-    }
-    Ok(threads)
-}
-
 fn set_affinity(tid: i32, cpu: usize) -> io::Result<()> {
-    let set = CpuSet::one(cpu)?;
-    let result = unsafe { sched_setaffinity(tid, size_of::<CpuSet>(), &set) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-fn resume_qemu(path: &Path) -> io::Result<()> {
-    let deadline = Instant::now() + THREAD_DISCOVERY_TIMEOUT;
-    loop {
-        match UnixStream::connect(path) {
-            Ok(mut monitor) => {
-                monitor.set_read_timeout(Some(Duration::from_secs(1)))?;
-                // QMP provides acknowledged state transitions. Do not rely on
-                // a best-effort HMP write that can be lost when the socket closes.
-                let greeting = read_qmp_line(&mut monitor)?;
-                if !greeting.contains("\"QMP\"") {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "QEMU monitor did not send a QMP greeting",
-                    ));
-                }
-                qmp_execute(&mut monitor, "qmp_capabilities")?;
-                qmp_execute(&mut monitor, "cont")?;
-                return Ok(());
-            }
-            Err(_) if Instant::now() < deadline => {
-                thread::sleep(THREAD_DISCOVERY_INTERVAL);
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-fn qmp_execute(stream: &mut UnixStream, command: &str) -> io::Result<()> {
-    writeln!(stream, "{{\"execute\":\"{command}\"}}")?;
-    stream.flush()?;
-    loop {
-        let response = read_qmp_line(stream)?;
-        if response.contains("\"return\"") {
-            return Ok(());
-        }
-        if response.contains("\"error\"") {
-            return Err(io::Error::other(format!(
-                "QMP command {command:?} failed: {response}"
-            )));
-        }
-        // Ignore asynchronous QMP events and wait for this command's reply.
-    }
-}
-
-fn read_qmp_line(stream: &mut UnixStream) -> io::Result<String> {
-    const MAX_QMP_LINE: usize = 64 * 1024;
-    let mut bytes = Vec::new();
-    let mut byte = [0_u8; 1];
-    while bytes.len() < MAX_QMP_LINE {
-        stream.read_exact(&mut byte)?;
-        if byte[0] == b'\n' {
-            return String::from_utf8(bytes)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
-        }
-        if byte[0] != b'\r' {
-            bytes.push(byte[0]);
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidData,
-        "QMP response exceeds line-size limit",
-    ))
-}
-
-fn parse_cpu_list(value: &str) -> Result<Vec<usize>, String> {
-    let mut cpus = Vec::new();
-    let mut seen = BTreeSet::new();
-    for part in value.split(',') {
-        if let Some((start, end)) = part.split_once('-') {
-            let start: usize = start
-                .parse()
-                .map_err(|_| format!("invalid CPU range {part:?}"))?;
-            let end: usize = end
-                .parse()
-                .map_err(|_| format!("invalid CPU range {part:?}"))?;
-            if start > end {
-                return Err(format!("descending CPU range {part:?}"));
-            }
-            for cpu in start..=end {
-                push_cpu(&mut cpus, &mut seen, cpu)?;
-            }
-        } else {
-            let cpu = part
-                .parse()
-                .map_err(|_| format!("invalid CPU number {part:?}"))?;
-            push_cpu(&mut cpus, &mut seen, cpu)?;
-        }
-    }
-    if cpus.is_empty() {
-        return Err("host CPU list must not be empty".to_owned());
-    }
-    Ok(cpus)
-}
-
-fn push_cpu(cpus: &mut Vec<usize>, seen: &mut BTreeSet<usize>, cpu: usize) -> Result<(), String> {
-    if !seen.insert(cpu) {
-        return Err(format!("host CPU {cpu} appears more than once"));
-    }
-    cpus.push(cpu);
-    Ok(())
+    let tid = u32::try_from(tid)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "negative thread ID"))?;
+    gflux_env::host::current().pin_thread(tid, cpu)
 }
 
 fn monitor_path() -> PathBuf {
@@ -745,22 +463,6 @@ fn monitor_path() -> PathBuf {
         .unwrap_or_default()
         .as_nanos();
     std::env::temp_dir().join(format!("gflux-qemu-{}-{nonce}.monitor", std::process::id()))
-}
-
-fn shell_join(args: &[String]) -> String {
-    args.iter()
-        .map(|arg| {
-            if arg
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_./,=".contains(&byte))
-            {
-                arg.clone()
-            } else {
-                format!("'{}'", arg.replace('\'', "'\\''"))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[cfg(test)]

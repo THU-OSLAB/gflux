@@ -161,11 +161,11 @@ impl Bridge {
         ]
     }
 
-    pub fn connect(&mut self, child: &mut crate::supervisor::OwnedChild) -> io::Result<()> {
+    pub fn connect(&mut self, child: &mut dyn crate::host::ManagedProcess) -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         for listener in &self.listeners {
             loop {
-                crate::supervisor::interrupted()?;
+                crate::host::process::interrupted()?;
                 match listener.accept() {
                     Ok((socket, _)) => {
                         self.sockets.push(socket);

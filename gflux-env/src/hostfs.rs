@@ -1,6 +1,6 @@
 //! Host control plane, owned by env, never compiled into Linux/R0.
 //! Explicit exports only. virtiofsd remains the sole host file-service backend.
-use crate::supervisor::{self, OwnedChild};
+use crate::host::process::{self as supervisor, OwnedChild};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::ffi::CString;
@@ -18,37 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum Cache {
-    /// Concurrent host/guest work tree: no cached data/mmap promise.
-    #[default]
-    Mutable,
-    /// Caller promises this VM is the sole writer for the export lifetime.
-    Exclusive,
-    /// Caller promises an immutable publication, never modified in place.
-    Immutable,
-}
-
-fn default_read_only() -> bool {
-    true
-}
-fn default_epoch() -> u64 {
-    1
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Export {
-    pub tag: String,
-    pub source: PathBuf,
-    #[serde(default = "default_read_only")]
-    pub read_only: bool,
-    #[serde(default)]
-    pub cache: Cache,
-    #[serde(default = "default_epoch")]
-    pub epoch: u64,
-}
+pub use crate::storage::{Cache, Export};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -206,10 +176,11 @@ struct Backend {
     socket: PathBuf,
 }
 
-pub struct Backends {
+struct Backends {
     pub runtime: PathBuf,
     backends: Vec<Backend>,
     prepared: usize,
+    manifest: Manifest,
 }
 
 impl Backends {
@@ -232,6 +203,7 @@ impl Backends {
             runtime,
             backends: Vec::new(),
             prepared: 0,
+            manifest: manifest.clone(),
         };
         for (index, export) in manifest.exports.iter().enumerate() {
             instance.start_one(export, index, manifest.backend_cpu, executable, quiet)?;
@@ -430,6 +402,43 @@ fn private_runtime() -> io::Result<PathBuf> {
     let path = std::env::temp_dir().join(format!("gflux-hostfs-{}-{nonce:x}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&path)?;
     Ok(path)
+}
+
+pub struct LinuxVirtioFs;
+
+impl crate::storage::StorageBackend for LinuxVirtioFs {
+    fn start(
+        &self,
+        request: crate::storage::StorageRequest<'_>,
+    ) -> io::Result<Box<dyn crate::storage::StorageSession>> {
+        let mut manifest = Manifest {
+            version: 1,
+            exports: request.exports.to_vec(),
+            backend_cpu: request.backend_cpu,
+        };
+        manifest.validate()?;
+        for export in &mut manifest.exports {
+            export.source = authorized_source(&export.source)?;
+        }
+        validate_cache_aliases(&manifest.exports)?;
+        Ok(Box::new(Backends::start(
+            &manifest,
+            request.executable,
+            request.quiet,
+        )?))
+    }
+}
+
+impl crate::storage::StorageSession for Backends {
+    fn runtime(&self) -> &Path {
+        &self.runtime
+    }
+    fn qemu_args(&self, memory: &str) -> Vec<String> {
+        self.manifest.qemu_args(&self.runtime, memory)
+    }
+    fn check(&mut self) -> io::Result<()> {
+        self.check()
+    }
 }
 
 #[cfg(test)]

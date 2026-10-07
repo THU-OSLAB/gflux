@@ -1,15 +1,22 @@
 use std::env;
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::ExitCode;
 
-mod hostfs;
+#[cfg(target_os = "linux")]
+use gflux_env::hostfs;
+#[cfg(target_os = "linux")]
 mod oci;
+#[cfg(target_os = "linux")]
 mod runner;
-mod stdio_bridge;
+#[cfg(target_os = "linux")]
 mod supervisor;
-mod terminal_bridge;
+
+#[cfg(windows)]
+use gflux_env::cli as runner;
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
@@ -38,9 +45,10 @@ fn usage() {
          gflux-env inspect-r3 ELF_PATH\n  \
          gflux-env qemu-command [OPTIONS]\n  \
          gflux-env run-r0 [--name NAME] [--image PATH] [--cpus N] [--memory SIZE] \
-         [--accel kvm|tcg] [--host-cpus LIST] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
+         [--accel kvm|whpx|tcg] [--qemu PATH] [--cpu-model MODEL] [--host-cpus LIST] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
          gflux-env run-bundle --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
-         [--backend-cpu CPU] [--console-log NEW_PATH] [run-r0 options, except --hostfs]"
+         [--backend-cpu CPU] [--console-log NEW_PATH] [run-r0 options, except --hostfs]\n\n\
+         OCI/hostfs options require connected storage and console backends."
     );
 }
 
@@ -78,6 +86,7 @@ fn inspect_r3(args: Vec<String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+#[cfg(target_os = "linux")]
 fn command_exists(name: &str) -> bool {
     env::var_os("PATH").is_some_and(|paths| {
         env::split_paths(&paths).any(|dir| {
@@ -89,6 +98,7 @@ fn command_exists(name: &str) -> bool {
     })
 }
 
+#[cfg(target_os = "linux")]
 fn first_cpu_flags() -> String {
     fs::read_to_string("/proc/cpuinfo")
         .ok()
@@ -101,12 +111,14 @@ fn first_cpu_flags() -> String {
         .unwrap_or_default()
 }
 
+#[cfg(target_os = "linux")]
 fn module_parameter(module: &str, parameter: &str) -> String {
     fs::read_to_string(format!("/sys/module/{module}/parameters/{parameter}"))
         .map(|text| text.trim().to_owned())
         .unwrap_or_else(|_| "n/a".to_owned())
 }
 
+#[cfg(target_os = "linux")]
 fn doctor() -> ExitCode {
     let flags = first_cpu_flags();
     let kvm = Path::new("/dev/kvm");
@@ -123,7 +135,7 @@ fn doctor() -> ExitCode {
         "unknown"
     };
 
-    println!("gFlux host doctor");
+    println!("gFlux host doctor: Linux");
     println!("  virtualization vendor: {vendor}");
     println!("  /dev/kvm present:       {}", kvm.exists());
     println!("  /dev/kvm accessible:    {kvm_access}");
@@ -171,4 +183,9 @@ fn doctor() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+#[cfg(windows)]
+fn doctor() -> ExitCode {
+    gflux_env::cli::doctor()
 }
