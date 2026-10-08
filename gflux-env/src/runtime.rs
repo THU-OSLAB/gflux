@@ -36,6 +36,8 @@ pub fn run_config(config: &VmConfig, backend: &dyn host::HostBackend) -> io::Res
         .validate(backend)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     backend.check_vm_support(config.accelerator)?;
+    #[cfg(target_os = "linux")]
+    crate::vfio::preflight(&config.vfio)?;
     if !config.image.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,

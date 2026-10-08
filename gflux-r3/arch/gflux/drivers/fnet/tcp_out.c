@@ -11,6 +11,7 @@
 
 #include "fnet.h"
 #include "core.h"
+#include "context.h"
 #include "tcp.h"
 #include "csum.h"
 
@@ -30,15 +31,8 @@ static void __tcp_hdr_chksum(struct tcphdr *hdr, uint32_t local_ip,
 {
 	len += hdr->doff * sizeof(uint32_t);
 
-	if (!fnet_dev->arg.csum_offload) {
-		hdr->check =
-			ipv4_phdr_cksum(IPPROTO_TCP, local_ip, remote_ip, len);
-		return;
-	}
-
-	hdr->check = 0;
-	hdr->check =
-		ipv4_udptcp_cksum(IPPROTO_TCP, local_ip, remote_ip, len, hdr);
+	/* Direct WQEs request the NIC's TCP checksum offload. */
+	hdr->check = ipv4_phdr_cksum(IPPROTO_TCP, local_ip, remote_ip, len);
 }
 
 static __always_inline void tcp_hdr_chksum(struct tcphdr *hdr,
@@ -53,7 +47,7 @@ __tcp_add_tcphdr(struct mbuf *m, tcp_conn_t *c, uint8_t flags, uint8_t off,
 		 uint16_t l4len, bool push)
 {
 	struct tcphdr *tcphdr;
-	uint64_t rcv_nxt_wnd = load_acquire(&c->pcb.rcv_nxt_wnd);
+	uint64_t rcv_nxt_wnd = smp_load_acquire(&c->pcb.rcv_nxt_wnd);
 	tcp_seq ack = c->tx_last_ack = (uint32_t)rcv_nxt_wnd;
 	uint32_t win = c->tx_last_win = rcv_nxt_wnd >> 32;
 
@@ -190,7 +184,7 @@ int tcp_tx_ack(tcp_conn_t *c)
 	fnet_dbg("sending ACK in 0x%llx\n", (u64)m);
 
 	m->txflags = GFLUX_OLFLAG_L3_CHKSUM;
-	m->seg_seq = load_acquire(&c->pcb.snd_nxt);
+	m->seg_seq = smp_load_acquire(&c->pcb.snd_nxt);
 	tcp_push_tcphdr(m, c, TCP_ACK, 5, 0);
 
 	/* transmit packet */
@@ -220,7 +214,7 @@ int tcp_tx_probe_window(tcp_conn_t *c)
 		return -ENOMEM;
 
 	m->txflags = GFLUX_OLFLAG_L3_CHKSUM;
-	m->seg_seq = load_acquire(&c->pcb.snd_una) - 1;
+	m->seg_seq = smp_load_acquire(&c->pcb.snd_una) - 1;
 	tcp_push_tcphdr(m, c, TCP_ACK, 5, 0);
 
 	fnet_dbg("sending window probe in 0x%llx\n", (u64)m);
@@ -285,7 +279,7 @@ int tcp_tx_ctl(tcp_conn_t *c, uint8_t flags, const struct tcp_options *opts)
 	if (opts)
 		ret = tcp_put_options(m, opts);
 	tcp_push_tcphdr(m, c, flags, 5 + ret, 0);
-	store_release(&c->pcb.snd_nxt, c->pcb.snd_nxt + 1);
+	smp_store_release(&c->pcb.snd_nxt, c->pcb.snd_nxt + 1);
 	list_add_tail(&m->link, &c->txq);
 	m->timestamp = now_us();
 	atomic_set(&m->ref, 2);
@@ -354,7 +348,7 @@ ssize_t tcp_tx_send(tcp_conn_t *c, const void *buf, size_t len, bool push)
 		}
 
 		memcpy(mbuf_put(m, seglen), pos, seglen);
-		store_release(&c->pcb.snd_nxt, c->pcb.snd_nxt + seglen);
+		smp_store_release(&c->pcb.snd_nxt, c->pcb.snd_nxt + seglen);
 		pos += seglen;
 
 		/* if not pushing, keep the last buffer for later */
@@ -428,7 +422,7 @@ static int tcp_tx_retransmit_one(tcp_conn_t *c, struct mbuf *m)
 	}
 
 	/* handle a partially acknowledged packet */
-	uint32_t una = load_acquire(&c->pcb.snd_una);
+	uint32_t una = smp_load_acquire(&c->pcb.snd_una);
 	if (unlikely(wraps_lte(m->seg_end, una))) {
 		mbuf_free(m);
 		return 0;
@@ -490,7 +484,7 @@ void tcp_tx_retransmit(tcp_conn_t *c)
 		if (now - m->timestamp < TCP_RETRANSMIT_TIMEOUT)
 			break;
 
-		if (wraps_gte(load_acquire(&c->pcb.snd_una), m->seg_end))
+		if (wraps_gte(smp_load_acquire(&c->pcb.snd_una), m->seg_end))
 			continue;
 
 		m->timestamp = now;

@@ -5,6 +5,10 @@
 
 #include "poll.h"
 
+/* Device-independent socket admission and optional epoll polling. */
+bool fnet_socket_enabled(void);
+void gflux_fast_net_poll(void);
+
 /* TCP operations */
 
 struct tcp_accq;
@@ -84,14 +88,10 @@ extern void gflux_tcp_accq_poll_install_cb(tcp_accq_t *q, poll_notif_fn_t setfn,
 					  unsigned long data);
 
 extern int gflux_tcp_init(void);
+void gflux_tcp_stop(void);
 
 /* transport operations */
 
-extern int gflux_trans_init(void);
-
-/* rx handlers */
-
-union gflux_rxq_cmd;
-extern bool gflux_fast_net_rx_recv(unsigned long payload, union gflux_rxq_cmd cmd);
+extern int gflux_trans_init(uint32_t address);
 
 #endif /* _GFLUX_IOK_NET_H */

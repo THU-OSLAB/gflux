@@ -6,6 +6,8 @@
 #include <linux/wait.h>
 #include <linux/sched.h>
 
+#include "context.h"
+
 struct tcp_wait_queue_entry;
 
 typedef int (*tcp_wait_queue_func_t)(struct tcp_wait_queue_entry *wq_entry,
@@ -119,17 +121,18 @@ static inline void tcp_wait_queue_wait(tcp_wait_queue_head_t *wq_head,
 
 	tcp_wait_queue_entry_init(&wq_entry);
 
-	list_add(&wq_entry.entry, &wq_head->head);
-
-	spin_unlock(lock);
-
+	/* Publish the sleep state while the condition/waiter lock is held.
+	 * An IRQ wake between unlock and schedule must observe this state.
+	 */
 	set_current_state(state);
+	list_add(&wq_entry.entry, &wq_head->head);
+	fnet_unlock(lock);
 
 	schedule();
 
 	__set_current_state(TASK_RUNNING);
 
-	spin_lock(lock);
+	fnet_lock(lock);
 }
 
 #endif /* _GFLUX_IOK_NET_WAIT_H */

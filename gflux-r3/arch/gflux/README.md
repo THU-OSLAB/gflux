@@ -37,8 +37,8 @@ identification invokes the FPU initializer but does not own xstate storage.
 `kernel/time.c` supplies the non-TSC fallback; `tsc.c` is the TSC clocksource,
 and `timer.c` is the sidecar clockevent. They are distinct responsibilities.
 
-FNET and SPDK are retained in `drivers/`; this layout change does not enable
-or migrate them. Architecture-standard x86 symbol names and instruction-specific
+FNET has an opt-in mlx5 directpath dataplane (`CONFIG_NET_DEV_FNET`); see
+[network smoke](../../../tests/integration/network.md). SPDK remains retained in `drivers/`. Architecture-standard x86 symbol names and instruction-specific
 assembly filenames remain meaningful and are not mechanically renamed.
 
 ## Include convention
@@ -62,8 +62,9 @@ After a successful build on 5418, run from the outer project checkout:
 
 ```sh
 python3 scripts/sync-r3-compdb.py \
-  --remote-root /tmp/gflux-build.pJfdnPJQ \
-  --remote-build /tmp/gflux-build.pJfdnPJQ/build/r3-mpk-image
+  --host tiankaifu@100.100.0.47 \
+  --remote-root /mnt/u/tiankaifu/gflux-proj \
+  --remote-build /mnt/u/tiankaifu/gflux-proj/build/r3-image
 ```
 
 This performs **no local compilation**. It runs Linux's compilation-database
@@ -80,3 +81,39 @@ Use a single completed MPK/SMP configuration at a time. After changing the
 configuration, source layout or generated headers, finish the remote build and
 run the synchronization again. The database and index mirror are generated,
 ignored artifacts; `build/r3-index/index-source.json` records their provenance.
+
+### Rust IDE checks
+
+The Cargo workspace contains a host program and a bare-metal kernel. R0's
+binary has its own entry and panic handler, so its Cargo target disables the
+standard test/bench harness. Library unit tests remain enabled.
+
+Use the rust-analyzer component matching the pinned stable toolchain:
+
+```sh
+rustup component add rust-analyzer --toolchain stable
+rustup which --toolchain stable rust-analyzer
+python3 scripts/check-editor-rust.py
+```
+
+Set `rust-analyzer.linkedProjects` to this checkout's `Cargo.toml` and
+`rust-analyzer.server.path` to the executable printed above. Keep build-script
+and proc-macro support enabled so the generated R0 ABI modules and serde
+derives are available. Use this on-save check command:
+
+```json
+{
+  "rust-analyzer.linkedProjects": ["Cargo.toml"],
+  "rust-analyzer.cargo.buildScripts.enable": true,
+  "rust-analyzer.procMacro.enable": true,
+  "rust-analyzer.cargo.targetDir": true,
+  "rust-analyzer.check.overrideCommand": ["python3", "scripts/check-editor-rust.py"]
+}
+```
+
+The override streams Cargo JSON diagnostics for the host workspace (including
+library tests), then checks the R0 binary for `x86_64-unknown-none`. Do not set
+the entire workspace's Cargo target to the bare-metal triple: gflux-env needs
+the host platform and standard library. When opening the parent workspace,
+use `gflux-proj/Cargo.toml` as the linked-project path. See the
+[rust-analyzer configuration reference](https://rust-analyzer.github.io/book/configuration).

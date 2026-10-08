@@ -21,6 +21,19 @@ static struct {
 static unsigned int grant_count;
 static DEFINE_SPINLOCK(grant_lock);
 
+u32 gflux_mmio_read(const volatile void __iomem *address, unsigned int width)
+{
+	long result = gflux_r0_syscall3(GFLUX_R0_SYSCALL_MSIX_READ,
+					(unsigned long)address, width, 0);
+	WARN_ON_ONCE(result < 0);
+	return result < 0 ? ~0U : result;
+}
+void gflux_mmio_write(u32 value, volatile void __iomem *address, unsigned int width)
+{
+	WARN_ON_ONCE(gflux_r0_syscall3(GFLUX_R0_SYSCALL_MSIX_WRITE,
+				       (unsigned long)address, width, value));
+}
+
 u32 gflux_msix_read(const volatile void __iomem *address)
 {
 	long result = gflux_r0_syscall3(GFLUX_R0_SYSCALL_MSIX_READ,
@@ -89,7 +102,8 @@ void __iomem *ioremap(phys_addr_t physical, size_t size)
 	    check_add_overflow(size, offset + PAGE_SIZE - 1, &size))
 		return NULL;
 	/* R0 classifies exact MSI-X bytes or authorizes every rounded MMIO
-	 * page. A cookie creates neither a PTE nor a DMA grant.
+	 * page. Native control views overlapping table pages also use cookies.
+	 * A cookie creates neither a PTE nor a DMA grant.
 	 */
 	kind = gflux_r0_syscall2(GFLUX_R0_SYSCALL_MMIO_CLASSIFY, physical, end - physical);
 	if (kind == GFLUX_MMIO_MSIX)

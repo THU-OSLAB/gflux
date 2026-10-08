@@ -72,28 +72,33 @@ pub fn initialize() {
             Ok(device) => device,
             Err(error) => {
                 crate::println!(
-                    "[gflux-r0] PCI hostfs rejected: devfn={:#x} error={}",
+                    "[gflux-r0] PCI endpoint rejected: devfn={:#x} error={} BARs={:x?} masks={:x?}",
                     devfn,
-                    error
+                    error,
+                    &config[4..10],
+                    &masks
                 );
                 continue;
             }
         };
         if inventory.count == MAX_DEVICES {
-            crate::println!("[gflux-r0] PCI hostfs rejected: inventory full");
+            crate::println!("[gflux-r0] PCI endpoint rejected: inventory full");
             continue;
         }
         let index = inventory.count;
         inventory.devices[index] = device;
         inventory.count += 1;
         crate::println!(
-            "[gflux-r0] PCI hostfs admitted: 00:{:02x}.{} BARs={:x?}",
+            "[gflux-r0] PCI endpoint admitted: 00:{:02x}.{} BARs={:x?}",
             devfn >> 3,
             devfn & 7,
             &config[4..10]
         );
     }
-    crate::println!("[gflux-r0] PCI inventory ready: hostfs={}", inventory.count);
+    crate::println!(
+        "[gflux-r0] PCI inventory ready: endpoints={}",
+        inventory.count
+    );
 }
 
 /// BDF is bus<<8|devfn, access is offset<<8|width. Arguments are scalar only.
@@ -158,4 +163,12 @@ pub fn classify_mmio(address: u64, size: u64) -> i64 {
         .iter()
         .find_map(|device| device.classify_mmio(address, size))
         .unwrap_or(gflux_r0::pci::EPERM)
+}
+
+/// Scalar native control registers must still exclude whole table/PBA pages.
+pub fn native_register(address: u64, width: usize) -> bool {
+    let inventory = INVENTORY.lock_with(crate::smp::poll_tlb_request);
+    inventory.devices[..inventory.count]
+        .iter()
+        .any(|device| device.native_register(address, width))
 }

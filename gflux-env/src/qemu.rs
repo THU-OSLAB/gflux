@@ -1,11 +1,12 @@
 //! Host-neutral QEMU arguments. Subprocess launch never uses a shell.
-use crate::host::{Accelerator, HostBackend};
+use crate::host::{Accelerator, HostBackend, HostOs};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 #[derive(Clone, Debug)]
 pub struct VmConfig {
     pub name: String,
     pub image: PathBuf,
+    pub bios: Option<PathBuf>,
     pub cpus: usize,
     pub memory: String,
     pub accelerator: Accelerator,
@@ -13,12 +14,15 @@ pub struct VmConfig {
     pub qemu: PathBuf,
     pub host_cpus: Option<Vec<usize>>,
     pub console_log: Option<PathBuf>,
+    /// Already bound host PCI functions; repeated --vfio arguments.
+    pub vfio: Vec<String>,
 }
 impl VmConfig {
     pub fn new(host: &dyn HostBackend) -> Self {
         Self {
             name: "gflux".into(),
             image: "build/gflux-r0.iso".into(),
+            bios: None,
             cpus: 1,
             memory: "256M".into(),
             accelerator: host.capabilities().default_accelerator,
@@ -26,6 +30,7 @@ impl VmConfig {
             qemu: host.qemu_binary().into(),
             host_cpus: None,
             console_log: None,
+            vfio: Vec::new(),
         }
     }
     /// Extension parsers use false to handle OCI or storage options.
@@ -33,6 +38,7 @@ impl VmConfig {
         match option {
             "--name" => self.name = value,
             "--image" => self.image = value.into(),
+            "--bios" => self.bios = Some(value.into()),
             "--cpus" => self.cpus = value.parse().map_err(|_| "invalid vCPU count")?,
             "--memory" => self.memory = value,
             "--accel" => self.accelerator = Accelerator::parse(&value)?,
@@ -40,6 +46,7 @@ impl VmConfig {
             "--qemu" => self.qemu = value.into(),
             "--host-cpus" => self.host_cpus = Some(parse_cpu_list(&value)?),
             "--console-log" => self.console_log = Some(value.into()),
+            "--vfio" => self.vfio.push(parse_bdf(&value)?),
             _ => return Ok(false),
         }
         Ok(true)
@@ -59,6 +66,20 @@ impl VmConfig {
         Ok(config)
     }
     pub fn validate(&self, host: &dyn HostBackend) -> Result<(), String> {
+        if !self.vfio.is_empty() {
+            if host.os() != HostOs::Linux || self.accelerator != Accelerator::Kvm {
+                return Err("VFIO requires Linux with the KVM accelerator".into());
+            }
+            if self.vfio.len() > 8 {
+                return Err("at most eight VFIO functions are supported".into());
+            }
+            let mut seen = BTreeSet::new();
+            for bdf in &self.vfio {
+                if parse_bdf(bdf)? != *bdf || !seen.insert(bdf) {
+                    return Err("VFIO functions must be unique canonical PCI BDFs".into());
+                }
+            }
+        }
         if self.cpus == 0 {
             return Err("vCPU count must be non-zero".into());
         }
@@ -135,12 +156,54 @@ impl VmConfig {
             "-cdrom".into(),
             self.image.display().to_string(),
         ]);
+        if let Some(bios) = &self.bios {
+            args.extend(["-bios".into(), bios.display().to_string()]);
+        }
+        if !self.vfio.is_empty() {
+            // R0 currently protects MSI-X through its low MMIO register gates.
+            // Place VF BARs below 4 GiB on the firmware-assigned root bus.
+            args.extend([
+                "-fw_cfg".into(),
+                "name=opt/org.seabios/pci64,string=off".into(),
+            ]);
+            for (index, bdf) in self.vfio.iter().enumerate() {
+                args.extend([
+                    "-device".into(),
+                    format!(
+                        "vfio-pci,host={bdf},id=gflux-vfio{index},bus=pcie.0,addr=0x{:x},rombar=0",
+                        0x10 + index
+                    ),
+                ]);
+            }
+        }
         if let Some(monitor) = monitor {
             args.extend(["-S".into(), "-qmp".into(), monitor.into()]);
         }
         args
     }
 }
+/// Parse before building QEMU's comma-delimited device property string.
+fn parse_bdf(value: &str) -> Result<String, String> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 12
+        || bytes[4] != b':'
+        || bytes[7] != b':'
+        || bytes[10] != b'.'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 4 | 7 | 10) || b.is_ascii_hexdigit())
+    {
+        return Err("VFIO BDF must have form dddd:bb:ss.f".into());
+    }
+    let slot = u8::from_str_radix(&value[8..10], 16).map_err(|_| "invalid PCI slot")?;
+    let function = u8::from_str_radix(&value[11..], 16).map_err(|_| "invalid PCI function")?;
+    if slot > 31 || function > 7 {
+        return Err("PCI slot/function out of range".into());
+    }
+    Ok(value.to_ascii_lowercase())
+}
+
 pub fn parse_cpu_list(value: &str) -> Result<Vec<usize>, String> {
     let mut cpus = Vec::new();
     let mut seen = BTreeSet::new();
@@ -172,6 +235,30 @@ pub fn parse_cpu_list(value: &str) -> Result<Vec<usize>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vfio_arguments_are_bounded_and_cannot_inject_qemu_properties() {
+        assert_eq!(parse_bdf("000A:6F:1F.7").unwrap(), "000a:6f:1f.7");
+        for bdf in [
+            "69:00.2",
+            "0000:69:20.0",
+            "0000:69:00.8",
+            "0000:69:00.0,rombar=1",
+        ] {
+            assert!(parse_bdf(bdf).is_err());
+        }
+        let mut config = VmConfig::new(crate::host::current());
+        config.vfio = vec!["0000:69:00.2".into()];
+        let args = config.args(None, None);
+        assert!(args.iter().any(
+            |a| a == "vfio-pci,host=0000:69:00.2,id=gflux-vfio0,bus=pcie.0,addr=0x10,rombar=0"
+        ));
+        config.vfio.push(config.vfio[0].clone());
+        assert!(config.validate(crate::host::current()).is_err());
+        config.vfio.pop();
+        config.accelerator = Accelerator::Tcg;
+        assert!(config.validate(crate::host::current()).is_err());
+    }
+
     #[test]
     fn rejects_bad_sizes_and_ranges() {
         for memory in ["", "0", "256M,id=x", "256MM", "-1G"] {

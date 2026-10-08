@@ -13,3 +13,6 @@ pub mod hostfs;
 pub mod stdio_bridge;
 #[cfg(target_os = "linux")]
 pub mod terminal_bridge;
+
+#[cfg(target_os = "linux")]
+pub mod vfio;

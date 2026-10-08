@@ -42,6 +42,41 @@ fn write(address: u64, value: u32) {
 }
 
 pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, cpu: u8) -> i64 {
+    // Non-table mlx5 initialization registers use the same unmapped-cookie
+    // transport. Dataplane register pages still have direct MMIO grants.
+    if matches!(operation, Syscall::MsixRead | Syscall::MsixWrite) {
+        let width = if second == 0 { 4 } else { second };
+        if width <= 4 && crate::pci::native_register(first, width as usize) {
+            let pointer = gflux_r0::layout::physical_pointer::<u8>(first);
+            let load = || unsafe {
+                match width {
+                    1 => u32::from(read_volatile(pointer)),
+                    2 => u32::from(read_volatile(pointer.cast::<u16>())),
+                    _ => read_volatile(pointer.cast::<u32>()),
+                }
+            };
+            if operation == Syscall::MsixRead {
+                return i64::from(load());
+            }
+            let mask = u64::from(u32::MAX) >> (32 - width * 8);
+            if value > mask {
+                return EINVAL;
+            }
+            unsafe {
+                match width {
+                    1 => write_volatile(pointer, value as u8),
+                    2 => write_volatile(pointer.cast::<u16>(), value as u16),
+                    _ => write_volatile(pointer.cast::<u32>(), value as u32),
+                }
+            };
+            let _ = load();
+            return 0;
+        }
+        // Table access retains its original DWORD-only protocol.
+        if width != 4 {
+            return EINVAL;
+        }
+    }
     let mut routes = ROUTES.lock_with(crate::smp::poll_tlb_request);
     match operation {
         Syscall::IrqBind => {

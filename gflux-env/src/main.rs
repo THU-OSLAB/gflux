@@ -44,8 +44,8 @@ fn usage() {
          Usage:\n  gflux-env doctor\n  \
          gflux-env inspect-r3 ELF_PATH\n  \
          gflux-env qemu-command [OPTIONS]\n  \
-         gflux-env run-r0 [--name NAME] [--image PATH] [--cpus N] [--memory SIZE] \
-         [--accel kvm|whpx|tcg] [--qemu PATH] [--cpu-model MODEL] [--host-cpus LIST] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
+         gflux-env run-r0 [--name NAME] [--image PATH] [--bios PATH] [--cpus N] [--memory SIZE] \
+         [--accel kvm|whpx|tcg] [--qemu PATH] [--cpu-model MODEL] [--host-cpus LIST] [--vfio BDF] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
          gflux-env run-bundle --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
          [--backend-cpu CPU] [--console-log NEW_PATH] [run-r0 options, except --hostfs]\n\n\
          OCI/hostfs options require connected storage and console backends."

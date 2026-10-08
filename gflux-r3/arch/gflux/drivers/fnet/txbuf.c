@@ -1,11 +1,10 @@
 /*
- * tx_mbuf.c - shared TX mbuf allocator
+ * txbuf.c - registered directpath TX mbufs with per-CPU caching
  */
 
 #define pr_fmt(fmt) "<fnet> " KBUILD_MODNAME ": " fmt
 
 #include <linux/etherdevice.h>
-#include <linux/slab.h>
 
 #include "fnet.h"
 #include "core.h"
@@ -15,24 +14,21 @@
 
 static DEFINE_PER_CPU(struct fnet_local_cache, tx_mbuf_cpu_caches);
 
-static inline size_t default_buf_size(void)
-{
-	return ALIGN(GFLUX_FNET_MTU + eth_headroom() + MBUF_HEAD_LEN,
-		     L1_CACHE_BYTES * 2);
-}
-
-static struct kmem_cache *tx_mbuf_cache;
-
 static struct mbuf *__net_tx_alloc_mbuf(void)
 {
 	struct mbuf *m;
 
 	m = fnet_local_cache_pop(&tx_mbuf_cpu_caches);
 
-	if (unlikely(!m))
-		m = kmem_cache_alloc(tx_mbuf_cache, GFP_KERNEL);
-	if (m)
-		m->release_data = (unsigned long)tx_mbuf_cache;
+	if (unlikely(!m)) {
+		struct fnet_netdev *fnet = READ_ONCE(fnet_dev);
+
+		if (!fnet)
+			return NULL;
+		m = fnet_direct_alloc_tx(fnet);
+		if (m)
+			m->release_data = (unsigned long)fnet;
+	}
 	return m;
 }
 
@@ -40,17 +36,8 @@ static void __net_tx_free_mbuf(struct mbuf *m)
 {
 	if (unlikely(!fnet_local_cache_push(&tx_mbuf_cpu_caches, m,
 					    TX_MBUF_CPU_CACHE_SIZE)))
-		kmem_cache_free((struct kmem_cache *)m->release_data, m);
+		fnet_direct_free_tx((struct fnet_netdev *)m->release_data, m);
 }
-
-static int net_tx_mbuf_cache_init(void)
-{
-	tx_mbuf_cache = kmem_cache_create(
-		"tx_mbuf_cache", default_buf_size(), 0,
-		SLAB_CACHE_DMA | SLAB_HWCACHE_ALIGN | SLAB_PANIC, NULL);
-	return tx_mbuf_cache ? 0 : -ENOMEM;
-}
-core_initcall(net_tx_mbuf_cache_init);
 
 void net_tx_release_mbuf(struct mbuf *m)
 {

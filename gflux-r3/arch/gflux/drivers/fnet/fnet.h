@@ -1,16 +1,16 @@
-#ifndef _IOK_NET_DEV_H
-#define _IOK_NET_DEV_H
+#ifndef _GFLUX_FNET_DEVICE_H
+#define _GFLUX_FNET_DEVICE_H
 
 #include <linux/netdevice.h>
 #include <uapi/asm/fnet.h>
 
-#include "lrpc.h"
 #include "mbuf.h"
 
 struct fnet_cpu;
 struct fnet_netdev;
 
 struct fnet_mlx5;
+struct fnet_direct;
 struct fnet_mlx5_rxq;
 struct fnet_mlx5_txq;
 
@@ -18,32 +18,16 @@ struct fnet_cpu {
 	bool init;
 	struct fnet_netdev *fnet;
 	struct task_struct *thread;
-	union {
-		struct {
-			struct lrpc_chan_in rxq;
-			struct lrpc_chan_out txcmdq;
-			struct lrpc_chan_out txpktq;
-		} lrpc;
-		struct {
-			struct fnet_mlx5_rxq *rxq;
-			struct fnet_mlx5_txq *txq;
-		} mlx5;
-	};
+	struct {
+		struct fnet_mlx5_rxq *rxq;
+		struct fnet_mlx5_txq *txq;
+	} mlx5;
+	/* Only this CPU updates these counters while polling/preemption is held. */
+	unsigned long fast_rx, fast_tx, polls;
+	bool polling;
 	/* pending overflow packets */
-	struct sk_buff_head txofq_skb;
 	struct mbufq txofq_mbuf;
 } ____cacheline_aligned;
-
-struct fnet_backend_ops {
-	int (*start)(struct fnet_netdev *fnet,
-		     const struct gflux_fnet_netdev *arg);
-	void (*deactivate)(struct fnet_netdev *fnet);
-	void (*quiesce)(struct fnet_netdev *fnet);
-	int (*stop)(struct fnet_netdev *fnet);
-	int (*rx_poll)(struct fnet_cpu *cpu, int budget);
-	bool (*xmit_skb)(struct fnet_cpu *cpu, struct sk_buff *skb);
-	bool (*xmit_mbuf)(struct fnet_cpu *cpu, struct mbuf *m);
-};
 
 DECLARE_PER_CPU_ALIGNED(struct fnet_cpu, fnet_cpus);
 
@@ -59,12 +43,10 @@ static inline void fnet_put_cpu(void)
 }
 
 struct fnet_netdev {
-	int id;
-	struct gflux_fnet_netdev arg;
+	struct fnet_direct *direct;
 	struct net_device *dev;
 	struct fnet_cpu *cpus[NR_CPUS];
 	struct fnet_mlx5 *mlx5;
-	bool quiesced;
 #ifdef CONFIG_GFLUX_FAST_NET
 	uint8_t fast_net_mac[ETH_ALEN];
 	uint32_t fast_net_ip;
@@ -73,33 +55,13 @@ struct fnet_netdev {
 #endif
 };
 
-static inline bool fnet_rx_offset_valid(const struct fnet_netdev *fnet,
-					unsigned long offset, unsigned int len)
-{
-	unsigned long end;
-
-	if (!fnet || !fnet->arg.rx_base)
-		return false;
-	if (__builtin_add_overflow(offset, len, &end))
-		return false;
-
-	return end <= fnet->arg.rx_len;
-}
-
-static inline void *fnet_rx_data_from_offset(const struct fnet_netdev *fnet,
-					     unsigned long offset,
-					     unsigned int len)
-{
-	if (!fnet_rx_offset_valid(fnet, offset, len))
-		return NULL;
-
-	return (unsigned char *)fnet->arg.rx_base + offset;
-}
-
 extern struct fnet_netdev *fnet_dev;
-extern struct fnet_backend_ops fnet_ops;
-extern const struct fnet_backend_ops fnet_lrpc_ops;
-extern const struct fnet_backend_ops fnet_mlx5_ops;
+int fnet_direct_prepare(struct fnet_netdev *fnet);
+int fnet_direct_activate(struct fnet_netdev *fnet);
+int fnet_direct_release(struct fnet_netdev *fnet);
+struct mbuf *fnet_direct_alloc_tx(struct fnet_netdev *fnet);
+void fnet_direct_free_tx(struct fnet_netdev *fnet, struct mbuf *m);
+int fnet_poll_cpu(struct fnet_cpu *cpu, int budget);
 
 #ifdef CONFIG_DEBUG_FNET
 #define fnet_dbg(fmt, ...) pr_info(fmt, ##__VA_ARGS__)

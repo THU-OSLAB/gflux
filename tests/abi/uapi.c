@@ -9,6 +9,7 @@
 #include <kernel/gflux/return.h>
 #include <kernel/gflux/timer.h>
 #include <kernel/gflux/runtime.h>
+#include <kernel/gflux/fnet.h>
 #else
 #include <uapi/gflux/abi.h>
 #include <uapi/gflux/boot.h>
@@ -18,8 +19,13 @@
 #include <uapi/gflux/return.h>
 #include <uapi/gflux/timer.h>
 #include <uapi/gflux/runtime.h>
+#include <uapi/gflux/fnet.h>
 #endif
 
+_Static_assert(sizeof(struct gflux_fnet_config) == 24, "FastNet config ABI size");
+_Static_assert(__builtin_offsetof(struct gflux_fnet_config, reserved) == 20,
+	       "FastNet reserved offset");
+_Static_assert(_IOC_SIZE(GFLUX_FNET_ATTACH) == 24, "FastNet ioctl ABI size");
 _Static_assert(GFLUX_BOOT_VERSION == 7, "native gate transport boot version");
 _Static_assert(GFLUX_R0_SYSCALL_NOTIFY_POLL == 15 &&
 	GFLUX_R0_SYSCALL_CPU_REGISTER == 6, "notification syscall numbers");

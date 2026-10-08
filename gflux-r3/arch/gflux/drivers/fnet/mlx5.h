@@ -156,15 +156,25 @@ struct fnet_mlx5 {
 	bool quiescing;
 };
 
+/* Private resources created by the guest control plane, never supplied by
+ * a host process or exposed through the userspace attachment ABI.
+ */
+struct fnet_mlx5_resources {
+	void *mem_base;
+	u64 mem_len;
+	void *bar_base;
+	u64 bar_len;
+	struct gflux_fnet_mlx5_spec *spec;
+	u32 nr_queues;
+	u32 mtu;
+};
+
 int fnet_mlx5_init(struct fnet_netdev *fnet,
-		   const struct gflux_fnet_netdev *arg);
+		   const struct fnet_mlx5_resources *arg);
 void fnet_mlx5_deactivate(struct fnet_netdev *fnet);
 void fnet_mlx5_quiesce(struct fnet_netdev *fnet);
 int fnet_mlx5_destroy(struct fnet_netdev *fnet);
 int fnet_mlx5_poll(struct fnet_cpu *cpu, int budget);
 bool fnet_mlx5_tx(struct fnet_cpu *cpu, struct mbuf *m);
-bool fnet_mlx5_xmit_skb(struct fnet_cpu *cpu, struct sk_buff *skb);
-
-extern const struct fnet_backend_ops fnet_mlx5_ops;
 
 #endif

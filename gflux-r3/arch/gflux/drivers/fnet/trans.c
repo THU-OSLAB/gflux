@@ -8,6 +8,7 @@
 
 #include "fnet.h"
 #include "core.h"
+#include "context.h"
 #include "trans.h"
 
 #define TRANS_TBL_SIZE 16384
@@ -66,27 +67,27 @@ int trans_table_add(struct trans_entry *e)
 		idx = trans_hash_5tuple(e->proto, e->laddr, e->raddr);
 	idx %= TRANS_TBL_SIZE;
 
-	spin_lock(&trans_lock);
+	fnet_lock(&trans_lock);
 	hlist_for_each_entry_rcu(pos, &trans_tbl[idx], link, true) {
 		if (pos->match != e->match)
 			continue;
 		if (e->match == TRANS_MATCH_3TUPLE && e->proto == pos->proto &&
 		    e->laddr.ip == pos->laddr.ip &&
 		    e->laddr.port == pos->laddr.port) {
-			spin_unlock(&trans_lock);
+			fnet_unlock(&trans_lock);
 			return -EADDRINUSE;
 		} else if (e->proto == pos->proto &&
 			   e->laddr.ip == pos->laddr.ip &&
 			   e->laddr.port == pos->laddr.port &&
 			   e->raddr.ip == pos->raddr.ip &&
 			   e->raddr.port == pos->raddr.port) {
-			spin_unlock(&trans_lock);
+			fnet_unlock(&trans_lock);
 			return -EADDRINUSE;
 		}
 	}
 	hlist_add_head_rcu(&e->link, &trans_tbl[idx]);
-	store_release(&ephemeral_offset, ephemeral_offset + 1);
-	spin_unlock(&trans_lock);
+	smp_store_release(&ephemeral_offset, ephemeral_offset + 1);
+	fnet_unlock(&trans_lock);
 
 	return 0;
 }
@@ -109,10 +110,10 @@ int trans_table_add_with_ephemeral_port(struct trans_entry *e)
 	e->laddr.port = 0;
 	if (e->match == TRANS_MATCH_3TUPLE) {
 		offset = trans_hash_3tuple(e->proto, e->laddr) +
-			 load_acquire(&ephemeral_offset);
+			 smp_load_acquire(&ephemeral_offset);
 	} else {
 		offset = trans_hash_5tuple(e->proto, e->laddr, e->raddr) +
-			 load_acquire(&ephemeral_offset);
+			 smp_load_acquire(&ephemeral_offset);
 	}
 
 	while (next_ephemeral < num_ephemeral) {
@@ -135,9 +136,9 @@ int trans_table_add_with_ephemeral_port(struct trans_entry *e)
  */
 void trans_table_remove(struct trans_entry *e)
 {
-	spin_lock(&trans_lock);
+	fnet_lock(&trans_lock);
 	hlist_del_rcu(&e->link);
-	spin_unlock(&trans_lock);
+	fnet_unlock(&trans_lock);
 }
 
 /* the first 4 bytes are identical for TCP and UDP */
@@ -259,7 +260,7 @@ void trans_error(struct mbuf *m, int err)
  *
  * Returns 0 (always successful).
  */
-int gflux_trans_init(void)
+int gflux_trans_init(uint32_t address)
 {
 	int i;
 
@@ -269,6 +270,6 @@ int gflux_trans_init(void)
 		INIT_HLIST_HEAD(&trans_tbl[i]);
 
 	trans_seed =
-		rand_crc32c(0x48FA8BC1 ^ rand_crc32c(fnet_dev->fast_net_ip));
+		rand_crc32c(0x48FA8BC1 ^ rand_crc32c(address));
 	return 0;
 }

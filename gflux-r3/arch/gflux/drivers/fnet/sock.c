@@ -4,19 +4,23 @@
 
 #define pr_fmt(fmt) "<fnet> " KBUILD_MODNAME ": " fmt
 
-#include <linux/atomic.h>
-#include <linux/fs.h>
-#include <linux/file.h>
-#include <linux/eventpoll.h>
 #include <linux/anon_inodes.h>
+#include <linux/atomic.h>
+#include <linux/file.h>
+#include <linux/fs.h>
+#include <linux/in.h>
 #include <linux/module.h>
 #include <linux/net.h>
 #include <linux/poll.h>
-#include <linux/in.h>
-#include <linux/socket.h>
 #include <linux/slab.h>
+#include <linux/socket.h>
 #include <linux/syscalls.h>
 #include <linux/uio.h>
+#include <linux/uaccess.h>
+
+/* eventpoll helpers require struct file and uaccess to be defined. */
+#include <linux/eventpoll.h>
+
 #include <uapi/asm/ioctls.h>
 
 #include "net.h"
@@ -896,7 +900,9 @@ static long __sys_fast_getsockname(int fd, struct sockaddr __user *usockaddr,
 
 SYSCALL_DEFINE3(fast_socket, int, family, int, type, int, protocol)
 {
-	if (family == AF_INET && (type & SOCK_TYPE_MASK) == SOCK_STREAM) {
+	if (fnet_socket_enabled() && family == AF_INET &&
+	    (type & SOCK_TYPE_MASK) == SOCK_STREAM &&
+	    (!protocol || protocol == IPPROTO_TCP)) {
 		if (!protocol)
 			protocol = IPPROTO_TCP;
 		return __sys_fast_socket(family, type, protocol);

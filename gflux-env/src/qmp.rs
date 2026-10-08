@@ -117,7 +117,21 @@ fn read_message(reader: &mut impl Read, deadline: Instant) -> io::Result<Value> 
                 "QMP message deadline exceeded",
             ));
         }
-        reader.read_exact(&mut byte)?;
+        crate::host::process::interrupted()?;
+        match reader.read_exact(&mut byte) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
         if byte[0] == b'\n' {
             return serde_json::from_slice(&bytes)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e));
@@ -245,5 +259,36 @@ mod tests {
         );
         assert!(read_message(&mut &vec![b'x'; 64 * 1024][..], deadline).is_err());
         assert!(read_message(&mut &b"not json\n"[..], deadline).is_err());
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+    struct InterleavedTimeout {
+        bytes: std::io::Cursor<Vec<u8>>,
+        timeout: bool,
+    }
+    impl Read for InterleavedTimeout {
+        fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+            self.timeout = !self.timeout;
+            if self.timeout {
+                return Err(io::Error::from(io::ErrorKind::WouldBlock));
+            }
+            self.bytes.read(output)
+        }
+    }
+    #[test]
+    fn retains_partial_message_across_socket_read_timeouts() {
+        let mut reader = InterleavedTimeout {
+            bytes: std::io::Cursor::new(b"{\"QMP\":{}}\r\n".to_vec()),
+            timeout: false,
+        };
+        assert!(
+            read_message(&mut reader, Instant::now() + Duration::from_secs(1))
+                .unwrap()
+                .get("QMP")
+                .is_some()
+        );
     }
 }

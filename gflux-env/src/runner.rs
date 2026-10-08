@@ -185,6 +185,7 @@ pub fn run_bundle(args: Vec<String>) -> ExitCode {
 }
 
 fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u8> {
+    gflux_env::vfio::preflight(&config.vm.vfio)?;
     supervisor::install_signals()?;
     let pipe_stdio = bundle.is_some_and(|bundle| !bundle.terminal);
     if !pipe_stdio && config.vm.console_log.is_some() {

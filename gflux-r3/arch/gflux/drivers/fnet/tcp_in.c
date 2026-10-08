@@ -17,6 +17,7 @@
 
 #include "fnet.h"
 #include "core.h"
+#include "context.h"
 #include "tcp.h"
 
 #define TCP_SLOWPATH_FLAGS (TCP_FIN | TCP_RST | TCP_URG)
@@ -84,7 +85,7 @@ static void tcp_rx_append_text(tcp_conn_t *c, struct mbuf *m)
 	nxt_wnd = (uint64_t)m->seg_end;
 	nxt_wnd |=
 		((uint64_t)(c->pcb.rcv_wnd - (m->seg_end - m->seg_seq)) << 32);
-	store_release(&c->pcb.rcv_nxt_wnd, nxt_wnd);
+	smp_store_release(&c->pcb.rcv_nxt_wnd, nxt_wnd);
 	list_add_tail(&m->link, &c->rxq);
 }
 
@@ -171,7 +172,7 @@ void tcp_rx_conn(struct trans_entry *e, struct mbuf *m)
 	bool do_ack = false, slow_path;
 	tcp_wait_queue_entry_t *wq_entry = NULL;
 
-	snd_nxt = load_acquire(&c->pcb.snd_nxt);
+	snd_nxt = smp_load_acquire(&c->pcb.snd_nxt);
 
 	/* find header offsets */
 	iphdr = mbuf_network_hdr(m, *iphdr);
@@ -209,7 +210,7 @@ void tcp_rx_conn(struct trans_entry *e, struct mbuf *m)
 	slow_path = (tcp_flag_byte(tcphdr) & TCP_SLOWPATH_FLAGS) != 0 ||
 		    (len == 0) || wraps_gt(ack, snd_nxt);
 
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 
 	/* Is the connection in the established state? */
 	slow_path |= (c->pcb.state != TCP_STATE_ESTABLISHED);
@@ -252,7 +253,7 @@ void tcp_rx_conn(struct trans_entry *e, struct mbuf *m)
 
 	nxt_wnd = (uint64_t)m->seg_end;
 	nxt_wnd |= ((uint64_t)(c->pcb.rcv_wnd - len) << 32);
-	store_release(&c->pcb.rcv_nxt_wnd, nxt_wnd);
+	smp_store_release(&c->pcb.rcv_nxt_wnd, nxt_wnd);
 
 	/* should we wake a thread */
 	if (!list_empty(&c->rxq) || (tcp_flag_byte(tcphdr) & TCP_PUSH) > 0) {
@@ -273,7 +274,7 @@ void tcp_rx_conn(struct trans_entry *e, struct mbuf *m)
 	}
 
 	list_add_tail(&m->link, &c->rxq);
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 
 	/* deferred work (delayed until after the lock was dropped) */
 	if (wq_entry)
@@ -568,7 +569,7 @@ done:
 		c->ack_delayed = false;
 		c->acks_delayed_cnt = 0;
 	}
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 
 	/* deferred work (delayed until after the lock was dropped) */
 	tcp_wait_queue_wake_up_all_finish(&waiters);
@@ -648,16 +649,16 @@ tcp_conn_t *tcp_rx_listener(struct net_addr laddr, struct mbuf *m)
 	}
 
 	/* finally, send a SYN/ACK to the remote host */
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 	ret = tcp_tx_ctl(c, TCP_SYN | TCP_ACK, &opts);
 	if (unlikely(ret)) {
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 		tcp_conn_destroy(c);
 		return NULL;
 	}
 	tcp_conn_get(c); /* take a ref for the state machine */
 	tcp_conn_set_state(c, TCP_STATE_SYN_RECEIVED);
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 
 	return c;
 }

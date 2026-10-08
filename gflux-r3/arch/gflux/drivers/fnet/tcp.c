@@ -11,6 +11,7 @@
 
 #include "fnet.h"
 #include "core.h"
+#include "context.h"
 #include "tcp.h"
 #include "wait.h"
 
@@ -20,15 +21,16 @@ static DEFINE_SPINLOCK(tcp_lock);
 static LIST_HEAD(tcp_conns);
 
 static struct task_struct *tcp_worker_blocked;
+static struct task_struct *tcp_service;
 
 static void tcp_retransmit(struct work_struct *w);
 
 uint32_t gflux_tcp_get_input_bytes(tcp_conn_t *c)
 {
 	uint32_t b;
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 	b = c->winmax - c->pcb.rcv_wnd;
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 	return b;
 }
 
@@ -61,7 +63,7 @@ void tcp_timer_update(tcp_conn_t *c)
 		next_timeout =
 			min(next_timeout, now_us() + TCP_OOQ_ACK_TIMEOUT);
 
-	store_release(&c->next_timeout, next_timeout);
+	smp_store_release(&c->next_timeout, next_timeout);
 }
 
 /* check for timeouts in a TCP connection */
@@ -70,9 +72,9 @@ static void tcp_handle_timeouts(tcp_conn_t *c, uint64_t now)
 	bool do_ack = false, do_probe = false, do_retransmit = false;
 	struct mbuf *m;
 
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 	if (unlikely(c->pcb.state == TCP_STATE_CLOSED)) {
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 		return;
 	}
 
@@ -80,7 +82,7 @@ static void tcp_handle_timeouts(tcp_conn_t *c, uint64_t now)
 	    now - c->attach_ts >= TCP_CONNECT_TIMEOUT) {
 		fnet_dbg("%llx connect timeout", (u64)c);
 		tcp_conn_fail(c, ETIMEDOUT);
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 		return;
 	}
 
@@ -88,7 +90,7 @@ static void tcp_handle_timeouts(tcp_conn_t *c, uint64_t now)
 	    now - c->time_wait_ts >= TCP_TIME_WAIT_TIMEOUT) {
 		fnet_dbg("%llx time wait timeout", (u64)c);
 		tcp_conn_set_state(c, TCP_STATE_CLOSED);
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 		tcp_conn_put(c);
 		return;
 	}
@@ -119,7 +121,7 @@ static void tcp_handle_timeouts(tcp_conn_t *c, uint64_t now)
 
 	tcp_timer_update(c);
 
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 
 	if (do_ack)
 		tcp_tx_ack(c);
@@ -139,13 +141,13 @@ static int tcp_worker(void *arg)
 
 	pr_info("timeout worker started\n");
 
-	while (1) {
-		spin_lock(&tcp_lock);
+	while (!kthread_should_stop()) {
+		fnet_lock(&tcp_lock);
 
 		if (unlikely(list_empty(&tcp_conns))) {
 			tcp_worker_blocked = current;
 			set_current_state(TASK_INTERRUPTIBLE);
-			spin_unlock(&tcp_lock);
+			fnet_unlock(&tcp_lock);
 			schedule();
 			__set_current_state(TASK_RUNNING);
 			continue;
@@ -153,10 +155,10 @@ static int tcp_worker(void *arg)
 
 		list_for_each_entry_safe(c, tmp, &tcp_conns, global_link) {
 			now = now_us();
-			if (load_acquire(&c->next_timeout) <= now)
+			if (smp_load_acquire(&c->next_timeout) <= now)
 				tcp_handle_timeouts(c, now);
 		}
-		spin_unlock(&tcp_lock);
+		fnet_unlock(&tcp_lock);
 		schedule_timeout_interruptible(msecs_to_jiffies(10));
 	}
 
@@ -176,20 +178,20 @@ void tcp_free_rx_bufs(void)
 	LIST_HEAD(mbufs);
 	LIST_HEAD(waiters);
 
-	spin_lock(&tcp_lock);
+	fnet_lock(&tcp_lock);
 
 	list_for_each_entry(c, &tcp_conns, global_link) {
 		if (list_empty(&c->rxq_ooo) && list_empty(&c->rxq))
 			continue;
 
-		spin_lock(&c->lock);
+		fnet_lock(&c->lock);
 		tcp_wait_queue_wake_up_all_start(&c->rx_wq, &waiters);
 		list_splice_init(&c->rxq_ooo, &mbufs);
 		c->rxq_ooo_len = 0;
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 	}
 
-	spin_unlock(&tcp_lock);
+	fnet_unlock(&tcp_lock);
 
 	mbuf_list_free(&mbufs);
 	tcp_wait_queue_wake_up_all_finish(&waiters);
@@ -213,7 +215,7 @@ void tcp_conn_ack(tcp_conn_t *c, struct list_head *freeq)
 		return;
 
 	/* dequeue buffers that are fully acknowledged */
-	while (1) {
+	while (true) {
 		m = list_first_entry_or_null(&c->txq, struct mbuf, link);
 		if (!m)
 			break;
@@ -254,9 +256,9 @@ static void tcp_conn_err(struct trans_entry *e, int err)
 {
 	tcp_conn_t *c = container_of(e, tcp_conn_t, e);
 
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 	tcp_conn_fail(c, err);
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 }
 
 /* operations for TCP sockets */
@@ -283,10 +285,10 @@ static inline uint32_t tcp_scale_window(uint32_t maxwin)
 
 int gflux_tcp_get_status(tcp_conn_t *c)
 {
-	if (load_acquire(&c->pcb.state) < TCP_STATE_ESTABLISHED)
+	if (smp_load_acquire(&c->pcb.state) < TCP_STATE_ESTABLISHED)
 		return -EINPROGRESS;
 
-	if (load_acquire(&c->tx_closed))
+	if (smp_load_acquire(&c->tx_closed))
 		return c->err ? -c->err : -EPIPE;
 
 	return 0;
@@ -301,7 +303,7 @@ tcp_conn_t *tcp_conn_alloc(void)
 {
 	tcp_conn_t *c;
 
-	c = kmalloc(sizeof(*c), GFP_KERNEL);
+	c = kmalloc(sizeof(*c), in_atomic() ? GFP_ATOMIC : GFP_KERNEL);
 	if (!c)
 		return NULL;
 
@@ -387,10 +389,10 @@ int tcp_conn_attach(tcp_conn_t *c, struct net_addr laddr, struct net_addr raddr)
 	if (ret)
 		return ret;
 
-	spin_lock(&tcp_lock);
+	fnet_lock(&tcp_lock);
 	swap(p, tcp_worker_blocked);
 	list_add_tail(&c->global_link, &tcp_conns);
-	spin_unlock(&tcp_lock);
+	fnet_unlock(&tcp_lock);
 
 	if (p) {
 		pr_info("waking up tcp worker\n");
@@ -406,9 +408,9 @@ static void tcp_conn_release(struct rcu_head *h)
 {
 	tcp_conn_t *c = container_of(h, tcp_conn_t, e.rcu);
 
-	spin_lock(&tcp_lock);
+	fnet_lock(&tcp_lock);
 	list_del(&c->global_link);
-	spin_unlock(&tcp_lock);
+	fnet_unlock(&tcp_lock);
 
 	if (c->tx_pending)
 		mbuf_free(c->tx_pending);
@@ -472,29 +474,29 @@ static void tcp_accq_recv(struct trans_entry *e, struct mbuf *m)
 	tcp_wait_queue_entry_t *wq_entry;
 
 	/* make sure the connection queue isn't full */
-	spin_lock(&q->l);
+	fnet_lock(&q->l);
 	if (unlikely(q->backlog == 0 || q->shutdown)) {
-		spin_unlock(&q->l);
+		fnet_unlock(&q->l);
 		goto done;
 	}
 	q->backlog--;
-	spin_unlock(&q->l);
+	fnet_unlock(&q->l);
 
 	/* create a new connection */
 	c = tcp_rx_listener(e->laddr, m);
 	if (!c) {
-		spin_lock(&q->l);
+		fnet_lock(&q->l);
 		q->backlog++;
-		spin_unlock(&q->l);
+		fnet_unlock(&q->l);
 		goto done;
 	}
 
 	/* wake a thread to accept the connection */
-	spin_lock(&q->l);
+	fnet_lock(&q->l);
 	list_add_tail(&c->queue_link, &q->conns);
 	wq_entry = tcp_wait_queue_signal_start(&q->wq);
 	poll_set(&q->poll, POLLIN);
-	spin_unlock(&q->l);
+	fnet_unlock(&q->l);
 	tcp_wait_queue_signal_finish(wq_entry);
 
 done:
@@ -583,11 +585,11 @@ int gflux_tcp_accept(tcp_accq_t *q, bool nonblocking, tcp_conn_t **c_out)
 {
 	tcp_conn_t *c;
 
-	spin_lock(&q->l);
+	fnet_lock(&q->l);
 
 	while (list_empty(&q->conns) && !q->shutdown) {
 		if (nonblocking) {
-			spin_unlock(&q->l);
+			fnet_unlock(&q->l);
 			return -EAGAIN;
 		}
 		tcp_wait_queue_wait(&q->wq, &q->l, TASK_INTERRUPTIBLE);
@@ -595,7 +597,7 @@ int gflux_tcp_accept(tcp_accq_t *q, bool nonblocking, tcp_conn_t **c_out)
 
 	/* was the queue drained and shutdown? */
 	if (list_empty(&q->conns) && q->shutdown) {
-		spin_unlock(&q->l);
+		fnet_unlock(&q->l);
 		return -EPIPE;
 	}
 
@@ -610,7 +612,7 @@ int gflux_tcp_accept(tcp_accq_t *q, bool nonblocking, tcp_conn_t **c_out)
 	else if (!q->shutdown)
 		poll_set(&q->poll, POLLIN);
 
-	spin_unlock(&q->l);
+	fnet_unlock(&q->l);
 
 	fnet_dbg("new conn 0x%llx accepted\n", (u64)c);
 
@@ -621,7 +623,7 @@ int gflux_tcp_accept(tcp_accq_t *q, bool nonblocking, tcp_conn_t **c_out)
 static void tcp_accq_shutdown(tcp_accq_t *q)
 {
 	/* mark the listen queue as shutdown */
-	spin_lock(&q->l);
+	fnet_lock(&q->l);
 	BUG_ON(q->shutdown);
 	q->shutdown = true;
 	poll_set(&q->poll, POLLRDHUP | POLLHUP | POLLIN);
@@ -629,7 +631,7 @@ static void tcp_accq_shutdown(tcp_accq_t *q)
 	/* wake up all pending threads */
 	tcp_wait_queue_wake_up_all(&q->wq);
 
-	spin_unlock(&q->l);
+	fnet_unlock(&q->l);
 
 	/* prevent ingress receive and error dispatch (after RCU period) */
 	trans_table_remove(&q->e);
@@ -708,19 +710,19 @@ static int __tcp_dial(struct net_addr laddr, struct net_addr raddr,
 	opts.wscale = c->pcb.rcv_wscale;
 
 	/* send a SYN to the remote host */
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 	ret = tcp_tx_ctl(c, TCP_SYN, &opts);
 	if (unlikely(ret)) {
 		tcp_conn_fail(c, ret);
 		tcp_conn_put(c); /* release user socket ref */
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 		return ret;
 	}
 	tcp_conn_get(c); /* take a ref for the state machine */
 	tcp_conn_set_state(c, TCP_STATE_SYN_SENT);
 
 	if (nonblocking) {
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 		*c_out = c;
 		return -EINPROGRESS;
 	}
@@ -735,10 +737,10 @@ static int __tcp_dial(struct net_addr laddr, struct net_addr raddr,
 		ret = -c->err;
 		tcp_conn_fail(c, c->err);
 		tcp_conn_put(c); /* release user socket ref */
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 		return ret;
 	}
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 
 	*c_out = c;
 	return 0;
@@ -803,14 +805,14 @@ static int tcp_wait_rx(tcp_conn_t *c, bool nonblocking)
 	/* block until there is an actionable event */
 	while (!c->rx_closed && (c->rx_exclusive || list_empty(&c->rxq))) {
 		if (nonblocking) {
-			spin_unlock(&c->lock);
+			fnet_unlock(&c->lock);
 			return -EAGAIN;
 		}
 		tcp_wait_queue_wait(&c->rx_wq, &c->lock, TASK_INTERRUPTIBLE);
 	}
 
 	if (c->rx_closed) {
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 		return -c->err;
 	}
 
@@ -834,7 +836,7 @@ static ssize_t tcp_read_peek(tcp_conn_t *c, void *buf, size_t len,
 	struct mbuf *m;
 	size_t tocopy, readlen = 0;
 
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 
 	ret = tcp_wait_rx(c, nonblocking);
 	if (unlikely(ret <= 0))
@@ -849,7 +851,7 @@ static ssize_t tcp_read_peek(tcp_conn_t *c, void *buf, size_t len,
 			break;
 	}
 
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 	return readlen;
 }
 
@@ -884,7 +886,7 @@ static ssize_t tcp_readv_peek(tcp_conn_t *c, const struct iovec *iov,
 	size_t tocopy, readlen = 0;
 	off_t mbuf_off = 0, iov_off = 0;
 
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 
 	ret = tcp_wait_rx(c, nonblocking);
 	if (unlikely(ret <= 0))
@@ -892,7 +894,7 @@ static ssize_t tcp_readv_peek(tcp_conn_t *c, const struct iovec *iov,
 
 	m = list_first_entry(&c->rxq, struct mbuf, link);
 	vp = &iov[0];
-	while (1) {
+	while (true) {
 		tocopy = min(vp->iov_len - iov_off,
 			     (size_t)mbuf_length(m) - mbuf_off);
 		memcpy((char *)vp->iov_base + iov_off, mbuf_data(m) + mbuf_off,
@@ -917,7 +919,7 @@ static ssize_t tcp_readv_peek(tcp_conn_t *c, const struct iovec *iov,
 		}
 	}
 
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 	return readlen;
 }
 
@@ -930,7 +932,7 @@ static ssize_t tcp_read_wait(tcp_conn_t *c, size_t len, struct list_head *q,
 	bool do_ack = false;
 
 	*mout = NULL;
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 
 	ret = tcp_wait_rx(c, nonblocking);
 	if (unlikely(ret <= 0))
@@ -969,7 +971,7 @@ static ssize_t tcp_read_wait(tcp_conn_t *c, size_t len, struct list_head *q,
 	if (list_empty(&c->rxq))
 		poll_clear(&c->poll, POLLIN);
 
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 
 	if (do_ack)
 		tcp_tx_ack(c);
@@ -984,10 +986,10 @@ static void tcp_read_finish(tcp_conn_t *c, struct mbuf *m)
 		return;
 
 	INIT_LIST_HEAD(&waiters);
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 	c->rx_exclusive = false;
 	tcp_wait_queue_wake_up_all_start(&c->rx_wq, &waiters);
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 	tcp_wait_queue_wake_up_all_finish(&waiters);
 }
 
@@ -1022,7 +1024,7 @@ ssize_t gflux_tcp_read2(tcp_conn_t *c, void *buf, size_t len, bool peek,
 		return ret;
 
 	/* copy the data from the buffers */
-	while (1) {
+	while (true) {
 		cur = list_first_entry_or_null(&q, struct mbuf, link);
 		if (!cur)
 			break;
@@ -1083,7 +1085,7 @@ ssize_t gflux_tcp_readv2(tcp_conn_t *c, const struct iovec *iov, int iovcnt,
 		return len;
 
 	/* copy the data from the buffers */
-	while (1) {
+	while (true) {
 		cur = list_first_entry_or_null(&q, struct mbuf, link);
 		if (!cur)
 			break;
@@ -1132,7 +1134,7 @@ ssize_t gflux_tcp_readv2(tcp_conn_t *c, const struct iovec *iov, int iovcnt,
 
 static int tcp_write_wait(tcp_conn_t *c, size_t *winlen, bool nonblocking)
 {
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 
 	/* block until there is an actionable event */
 	while (!c->tx_closed && (c->pcb.state < TCP_STATE_ESTABLISHED ||
@@ -1145,7 +1147,7 @@ static int tcp_write_wait(tcp_conn_t *c, size_t *winlen, bool nonblocking)
 		}
 
 		if (nonblocking) {
-			spin_unlock(&c->lock);
+			fnet_unlock(&c->lock);
 			return -EAGAIN;
 		}
 
@@ -1155,7 +1157,7 @@ static int tcp_write_wait(tcp_conn_t *c, size_t *winlen, bool nonblocking)
 
 	/* is the socket closed? */
 	if (c->tx_closed) {
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 		return c->err ? -c->err : -EPIPE;
 	}
 
@@ -1165,7 +1167,7 @@ static int tcp_write_wait(tcp_conn_t *c, size_t *winlen, bool nonblocking)
 	*winlen = c->pcb.snd_una + c->pcb.snd_wnd - c->pcb.snd_nxt;
 	c->acks_delayed_cnt = 0;
 	c->ack_delayed = false;
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 
 	return 0;
 }
@@ -1179,7 +1181,7 @@ static void tcp_write_finish(tcp_conn_t *c)
 	INIT_LIST_HEAD(&q);
 	INIT_LIST_HEAD(&waiters);
 
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 	c->tx_exclusive = false;
 	tcp_conn_ack(c, &q);
 	if (c->pcb.rcv_nxt == c->tx_last_ack) /* race condition check */
@@ -1204,7 +1206,7 @@ static void tcp_write_finish(tcp_conn_t *c)
 	if (tcp_is_snd_full(c))
 		poll_clear(&c->poll, POLLOUT);
 
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 
 	tcp_tx_fast_retransmit_finish(c, retransmit);
 	tcp_wait_queue_wake_up_all_finish(&waiters);
@@ -1286,18 +1288,18 @@ static void tcp_retransmit(struct work_struct *w)
 {
 	tcp_conn_t *c = container_of(w, tcp_conn_t, retransmit_work);
 
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 
 	while (c->tx_exclusive && c->pcb.state != TCP_STATE_CLOSED)
 		tcp_wait_queue_wait(&c->tx_wq, &c->lock, TASK_UNINTERRUPTIBLE);
 
 	if (c->pcb.state != TCP_STATE_CLOSED) {
 		c->tx_exclusive = true;
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 		tcp_tx_retransmit(c);
 		tcp_write_finish(c);
 	} else {
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 	}
 
 	tcp_conn_put(c);
@@ -1320,7 +1322,7 @@ void tcp_conn_fail(tcp_conn_t *c, int err)
 	tcp_conn_shutdown_rx(c);
 
 	if (!c->tx_closed) {
-		store_release(&c->tx_closed, true);
+		smp_store_release(&c->tx_closed, true);
 		tcp_wait_queue_wake_up_all(&c->tx_wq);
 		poll_set(&c->poll, POLLHUP);
 	}
@@ -1414,17 +1416,17 @@ int gflux_tcp_shutdown(tcp_conn_t *c, int how)
 	tx = how == SHUT_WR || how == SHUT_RDWR;
 	rx = how == SHUT_RD || how == SHUT_RDWR;
 
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 	if (tx) {
 		ret = tcp_conn_shutdown_tx(c, true);
 		if (ret) {
-			spin_unlock(&c->lock);
+			fnet_unlock(&c->lock);
 			return ret;
 		}
 	}
 	if (rx)
 		tcp_conn_shutdown_rx(c);
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 
 	return 0;
 }
@@ -1439,9 +1441,9 @@ void gflux_tcp_abort(tcp_conn_t *c)
 	uint32_t snd_nxt;
 	struct net_addr l, r;
 
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 	if (c->pcb.state == TCP_STATE_CLOSED) {
-		spin_unlock(&c->lock);
+		fnet_unlock(&c->lock);
 		return;
 	}
 
@@ -1453,7 +1455,7 @@ void gflux_tcp_abort(tcp_conn_t *c)
 		tcp_wait_queue_wait(&c->tx_wq, &c->lock, TASK_UNINTERRUPTIBLE);
 
 	snd_nxt = c->pcb.snd_nxt;
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 	tcp_tx_raw_rst(l, r, snd_nxt);
 }
 
@@ -1470,7 +1472,7 @@ void gflux_tcp_close(tcp_conn_t *c)
 {
 	int ret;
 
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 	ret = tcp_conn_shutdown_tx(c, false);
 	if (ret)
 		tcp_conn_fail(c, -ret);
@@ -1479,7 +1481,7 @@ void gflux_tcp_close(tcp_conn_t *c)
 	c->poll.set_fn = NULL;
 	c->poll.clear_fn = NULL;
 
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 
 	tcp_conn_put(c);
 }
@@ -1489,7 +1491,7 @@ void gflux_tcp_poll_install_cb(tcp_conn_t *c, poll_notif_fn_t setfn,
 {
 	unsigned int flags = 0;
 
-	spin_lock(&c->lock);
+	fnet_lock(&c->lock);
 	c->poll.set_fn = setfn;
 	c->poll.clear_fn = clearfn;
 	c->poll.data = data;
@@ -1508,7 +1510,7 @@ void gflux_tcp_poll_install_cb(tcp_conn_t *c, poll_notif_fn_t setfn,
 
 	poll_set(&c->poll, flags);
 
-	spin_unlock(&c->lock);
+	fnet_unlock(&c->lock);
 }
 
 void gflux_tcp_accq_poll_install_cb(tcp_accq_t *q, poll_notif_fn_t setfn,
@@ -1516,7 +1518,7 @@ void gflux_tcp_accq_poll_install_cb(tcp_accq_t *q, poll_notif_fn_t setfn,
 {
 	unsigned int flags = 0;
 
-	spin_lock(&q->l);
+	fnet_lock(&q->l);
 	q->poll.set_fn = setfn;
 	q->poll.clear_fn = clearfn;
 	q->poll.data = data;
@@ -1529,7 +1531,7 @@ void gflux_tcp_accq_poll_install_cb(tcp_accq_t *q, poll_notif_fn_t setfn,
 
 	poll_set(&q->poll, flags);
 
-	spin_unlock(&q->l);
+	fnet_unlock(&q->l);
 }
 
 /**
@@ -1539,6 +1541,23 @@ void gflux_tcp_accq_poll_install_cb(tcp_accq_t *q, poll_notif_fn_t setfn,
  */
 int gflux_tcp_init(void)
 {
-	kthread_run(tcp_worker, NULL, "tcp_worker");
-	return 0;
+	int ret;
+
+	if (tcp_service)
+		return 0;
+	tcp_service = kthread_run(tcp_worker, NULL, "tcp_worker");
+	ret = PTR_ERR_OR_ZERO(tcp_service);
+	if (ret)
+		tcp_service = NULL;
+	return ret;
+}
+
+/* Attachment failure only: no FastNet sockets can exist before publication. */
+void gflux_tcp_stop(void)
+{
+	if (tcp_service) {
+		kthread_stop(tcp_service);
+		tcp_service = NULL;
+		tcp_worker_blocked = NULL;
+	}
 }

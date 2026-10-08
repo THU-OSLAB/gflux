@@ -209,7 +209,7 @@ static int mlx5_validate_ring(const struct gflux_fnet_mlx5_ring_spec *ring,
 	return 0;
 }
 
-static int mlx5_validate_spec(const struct gflux_fnet_netdev *arg,
+static int mlx5_validate_spec(const struct fnet_mlx5_resources *arg,
 			      const struct gflux_fnet_mlx5_spec *spec)
 {
 	u64 spec_size;
@@ -218,14 +218,13 @@ static int mlx5_validate_spec(const struct gflux_fnet_netdev *arg,
 	u64 required = FNET_MLX5_REQUIRED_CAPS;
 	unsigned int i;
 
-	if (!spec || !arg->mlx5_base || !arg->mlx5_bar)
+	if (!spec || !arg->mem_base || !arg->bar_base)
 		return -EINVAL;
 	if (spec->magic != GFLUX_FNET_MLX5_SPEC_MAGIC ||
 	    spec->version != GFLUX_FNET_MLX5_SPEC_VERSION ||
 	    spec->header_len != offsetof(struct gflux_fnet_mlx5_spec, queues))
 		return -EPROTO;
-	if (!spec->nr_queues || spec->nr_queues != arg->nb_rx_queues ||
-	    spec->nr_queues != arg->nb_tx_queues ||
+	if (!spec->nr_queues || spec->nr_queues != arg->nr_queues ||
 	    spec->nr_queues > min_t(u32, NR_CPUS, GFLUX_FNET_MLX5_MAX_QUEUES))
 		return -EINVAL;
 	if (check_mul_overflow((u64)spec->nr_queues,
@@ -233,8 +232,8 @@ static int mlx5_validate_spec(const struct gflux_fnet_netdev *arg,
 	    check_add_overflow(spec_size, (u64)spec->header_len, &spec_size) ||
 	    spec->total_len != spec_size)
 		return -EINVAL;
-	if (spec->memfd_len != arg->mlx5_len ||
-	    spec->bar_len > arg->mlx5_bar_len ||
+	if (spec->memfd_len != arg->mem_len ||
+	    spec->bar_len > arg->bar_len ||
 	    (spec->capabilities & required) != required)
 		return -EINVAL;
 	if (spec->mtu != arg->mtu ||
@@ -254,7 +253,7 @@ static int mlx5_validate_spec(const struct gflux_fnet_netdev *arg,
 		return -EINVAL;
 	if (!mlx5_hca_range_valid(spec->rx_hca_va, spec->rx_buf_len,
 				  spec->rx_hca_va, spec->rx_mr_len) ||
-	    !spec->rx_lkey || spec->tx_hca_va != GFLUX_MEMORY_ADDR ||
+	    !spec->rx_lkey || !spec->tx_hca_va ||
 	    !spec->tx_lkey || !spec->tx_mr_len)
 		return -EINVAL;
 
@@ -708,47 +707,6 @@ static u8 mlx5_tx_csum_flags(const struct mbuf *m)
 						  0);
 }
 
-static void mlx5_release_copied_skb(struct mbuf *m)
-{
-	struct sk_buff *skb = (void *)(uintptr_t)m->timestamp;
-
-	net_tx_release_mbuf(m);
-	dev_kfree_skb_any(skb);
-}
-
-bool fnet_mlx5_xmit_skb(struct fnet_cpu *cpu, struct sk_buff *skb)
-{
-	struct mbuf *m;
-	void *dst;
-
-	m = net_tx_alloc_mbuf(0);
-	if (unlikely(!m))
-		return false;
-	if (unlikely(mbuf_tailroom(m) < skb->len)) {
-		mbuf_free(m);
-		return false;
-	}
-	dst = mbuf_put(m, skb->len);
-	memcpy(dst, skb->data, skb->len);
-	m->hash = skb->hash;
-	m->txflags = 0;
-	if (skb->ip_summed == CHECKSUM_PARTIAL) {
-		if (skb->protocol == htons(ETH_P_IP))
-			m->txflags = GFLUX_OLFLAG_IPV4 | GFLUX_OLFLAG_IP_CHKSUM |
-				     GFLUX_OLFLAG_L3_CHKSUM;
-		else if (skb->protocol == htons(ETH_P_IPV6))
-			m->txflags = GFLUX_OLFLAG_IPV6 | GFLUX_OLFLAG_L3_CHKSUM;
-	}
-	m->timestamp = (u64)(uintptr_t)skb;
-	m->release = mlx5_release_copied_skb;
-	if (likely(fnet_mlx5_tx(cpu, m)))
-		return true;
-	m->timestamp = 0;
-	m->release = net_tx_release_mbuf;
-	mbuf_free(m);
-	return false;
-}
-
 bool fnet_mlx5_tx(struct fnet_cpu *cpu, struct mbuf *m)
 {
 	struct fnet_mlx5 *mlx5 = cpu->fnet->mlx5;
@@ -905,7 +863,9 @@ static void mlx5_deliver_rx(struct fnet_cpu *cpu,
 			prefetch(metas[i + FNET_MLX5_RX_PREFETCH_STRIDE]
 					 ->mbuf.data);
 #ifdef CONFIG_GFLUX_FAST_NET
-		if (!net_rx_fast_tcp(&meta->mbuf))
+		if (net_rx_fast_tcp(&meta->mbuf))
+			cpu->fast_rx++;
+		else
 			mlx5_rx_linux_fallback(
 				cpu, meta, len,
 				meta->mbuf.csum_type ==
@@ -930,6 +890,18 @@ int fnet_mlx5_poll(struct fnet_cpu *cpu, int budget)
 	rxq = cpu->mlx5.rxq;
 	if (unlikely(rxq->stopped))
 		return 0;
+	/* Reap short TX bursts even when no new RX packet arrives. Completion
+	 * ownership remains on the queue CPU, as in the Flux CQ/WQ path.
+	 */
+	{
+		struct mbuf *done[FNET_MLX5_SQ_CLEAN_MAX];
+		int i, nr = mlx5_gather_tx_completions(done, cpu->mlx5.txq,
+						      FNET_MLX5_SQ_CLEAN_MAX);
+
+		for (i = 0; i < nr; i++)
+			if (done[i])
+				mbuf_free(done[i]);
+	}
 	count = mlx5_gather_rx(rxq, metas,
 			       budget ? min_t(unsigned int, budget,
 					      FNET_MLX5_RX_BATCH_SIZE) :
@@ -941,9 +913,9 @@ int fnet_mlx5_poll(struct fnet_cpu *cpu, int budget)
 	return count;
 }
 
-int fnet_mlx5_init(struct fnet_netdev *fnet, const struct gflux_fnet_netdev *arg)
+int fnet_mlx5_init(struct fnet_netdev *fnet, const struct fnet_mlx5_resources *arg)
 {
-	struct gflux_fnet_mlx5_spec *spec = arg->mlx5_spec;
+	struct gflux_fnet_mlx5_spec *spec = arg->spec;
 	struct fnet_mlx5 *mlx5;
 	unsigned int i;
 	int ret;
@@ -960,10 +932,10 @@ int fnet_mlx5_init(struct fnet_netdev *fnet, const struct gflux_fnet_netdev *arg
 	if (!mlx5)
 		return -ENOMEM;
 	mlx5->spec = spec;
-	mlx5->mem_base = arg->mlx5_base;
-	mlx5->mem_len = arg->mlx5_len;
-	mlx5->bar_base = arg->mlx5_bar;
-	mlx5->bar_len = arg->mlx5_bar_len;
+	mlx5->mem_base = arg->mem_base;
+	mlx5->mem_len = arg->mem_len;
+	mlx5->bar_base = arg->bar_base;
+	mlx5->bar_len = arg->bar_len;
 	mlx5->generation = spec->generation;
 	mlx5->nr_queues = spec->nr_queues;
 	mlx5->state =
@@ -1118,18 +1090,3 @@ int fnet_mlx5_destroy(struct fnet_netdev *fnet)
 	kfree(mlx5);
 	return 0;
 }
-
-static int fnet_mlx5_stop(struct fnet_netdev *fnet)
-{
-	return fnet_mlx5_destroy(fnet);
-}
-
-const struct fnet_backend_ops fnet_mlx5_ops = {
-	.start = fnet_mlx5_init,
-	.deactivate = fnet_mlx5_deactivate,
-	.quiesce = fnet_mlx5_quiesce,
-	.stop = fnet_mlx5_stop,
-	.rx_poll = fnet_mlx5_poll,
-	.xmit_skb = fnet_mlx5_xmit_skb,
-	.xmit_mbuf = fnet_mlx5_tx,
-};
