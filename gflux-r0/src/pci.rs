@@ -105,6 +105,9 @@ pub fn initialize() {
 pub fn syscall(write: bool, bdf: u64, access: u64, value: u64) -> i64 {
     let offset = (access >> 8) as usize;
     let width = (access & 255) as usize;
+    if !crate::instance::pci_allowed(bdf) {
+        return -19;
+    }
     if bdf > 255
         || access > 0xffff
         || value > u32::MAX as u64
@@ -136,6 +139,9 @@ pub fn syscall(write: bool, bdf: u64, access: u64, value: u64) -> i64 {
 }
 
 pub fn msix_layout(bdf: u64) -> Option<gflux_r0::pci::MsixLayout> {
+    if !crate::instance::pci_allowed(bdf) {
+        return None;
+    }
     let inventory = INVENTORY.lock_with(crate::smp::poll_tlb_request);
     inventory.devices[..inventory.count]
         .iter()
@@ -149,6 +155,7 @@ pub fn msix_address(address: u64, size: u64) -> Option<(u8, gflux_r0::pci::MsixL
     let inventory = INVENTORY.lock_with(crate::smp::poll_tlb_request);
     inventory.devices[..inventory.count]
         .iter()
+        .filter(|device| crate::instance::pci_allowed(u64::from(device.devfn)))
         .find_map(|device| {
             let layout = device.msix_layout().ok().flatten()?;
             layout
@@ -161,6 +168,7 @@ pub fn classify_mmio(address: u64, size: u64) -> i64 {
     let inventory = INVENTORY.lock_with(crate::smp::poll_tlb_request);
     inventory.devices[..inventory.count]
         .iter()
+        .filter(|device| crate::instance::pci_allowed(u64::from(device.devfn)))
         .find_map(|device| device.classify_mmio(address, size))
         .unwrap_or(gflux_r0::pci::EPERM)
 }
@@ -168,7 +176,8 @@ pub fn classify_mmio(address: u64, size: u64) -> i64 {
 /// Scalar native control registers must still exclude whole table/PBA pages.
 pub fn native_register(address: u64, width: usize) -> bool {
     let inventory = INVENTORY.lock_with(crate::smp::poll_tlb_request);
-    inventory.devices[..inventory.count]
-        .iter()
-        .any(|device| device.native_register(address, width))
+    inventory.devices[..inventory.count].iter().any(|device| {
+        crate::instance::pci_allowed(u64::from(device.devfn))
+            && device.native_register(address, width)
+    })
 }

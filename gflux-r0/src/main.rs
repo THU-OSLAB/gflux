@@ -7,6 +7,7 @@ use gflux_r0::abi::{
     NOTIFY_VECTOR, SIDECAR_REQUEST_VECTOR,
 };
 
+mod boot_cpus;
 mod boot_tests;
 mod serial;
 mod startup;
@@ -38,6 +39,7 @@ mod device_irq;
 mod exception;
 mod gdt;
 mod image;
+mod instance;
 mod irq;
 mod lapic;
 mod mm;
@@ -55,7 +57,6 @@ mod tlb;
 mod user_gs;
 
 pub fn initialize_devices() {
-    device_irq::initialize();
     pci::initialize();
 }
 
@@ -274,13 +275,13 @@ pub fn initialize_sidecar() -> u64 {
 }
 
 pub fn initialize_core_pool(bsp_id: u8) -> u64 {
-    let lease = sidecar::initialize_core_pool(smp::online_mask(), bsp_id);
+    let lease = boot_cpus::initialize_core_pool(smp::online_mask(), bsp_id);
     smp::bind_notification_lease(lease);
     lease.cores
 }
 
 pub fn verify_cpu_mailbox(cpu_mask: u64) -> u64 {
-    sidecar::verify_cpu_mailbox(cpu_mask)
+    boot_cpus::verify_cpu_mailbox(cpu_mask)
 }
 
 pub fn run_sidecar() -> ! {
@@ -296,6 +297,10 @@ pub fn load_linux_image(multiboot_info: u32) -> Option<u64> {
 }
 
 pub fn start_linux(entry: u64, cpu_mask: u64) {
+    if instance::active() {
+        instance::start_all();
+        return;
+    }
     let info = unsafe { image::prepare_runtime(cpu_mask.count_ones()) };
     smp::start_linux(entry, info, cpu_mask);
 }
@@ -325,7 +330,9 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
             smp::handle_sidecar_request(_frame.cast::<smp::InterruptFrame>().cast_mut())
         }
         SPURIOUS_VECTOR => {}
-        vector if device_irq::handles(vector) => device_irq::interrupt(vector),
+        vector if device_irq::handles(vector) => device_irq::interrupt(vector, unsafe {
+            &mut *_frame.cast::<smp::InterruptFrame>().cast_mut()
+        }),
         _ => halt(),
     }
     smp::validate_interrupt_return(_frame.cast::<smp::InterruptFrame>().cast_mut());

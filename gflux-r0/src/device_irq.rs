@@ -25,11 +25,6 @@ static ROUTES: SpinLock<[Route; SLOTS]> = SpinLock::new(
     }; SLOTS],
 );
 static TARGETS: [AtomicU8; SLOTS] = [const { AtomicU8::new(NONE) }; SLOTS];
-static DESTINATION: AtomicU8 = AtomicU8::new(NONE);
-
-pub fn initialize() {
-    DESTINATION.store(crate::lapic::LocalApic::current().id(), Ordering::Release);
-}
 
 fn read(address: u64) -> u32 {
     unsafe { read_volatile(gflux_r0::layout::physical_pointer(address)) }
@@ -102,7 +97,9 @@ pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, cpu: u8)
             if TARGETS[slot].load(Ordering::Acquire) != NONE {
                 return -16;
             }
-            let msg = message(DESTINATION.load(Ordering::Acquire), slot);
+            // The device interrupts the worker that bound this queue. No
+            // sidecar hop and no extra IPI on the ordinary arrival path.
+            let msg = message(cpu, slot);
             let bytes =
                 unsafe { core::slice::from_raw_parts(msg.as_ptr().cast(), size_of_val(&msg)) };
             if !unsafe { crate::image::copy_to_kernel_buffer(value, bytes) } {
@@ -121,6 +118,12 @@ pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, cpu: u8)
             let slot = first as usize;
             if first >= SLOTS as u64 || TARGETS[slot].load(Ordering::Acquire) == NONE {
                 return EINVAL;
+            }
+            if !routes[slot]
+                .identity
+                .is_some_and(|(bdf, _)| crate::instance::pci_allowed(u64::from(bdf)))
+            {
+                return EPERM;
             }
             write(routes[slot].table + CONTROL_OFFSET, MASKED);
             TARGETS[slot].store(NONE, Ordering::Release);
@@ -142,7 +145,7 @@ pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, cpu: u8)
             let slot = routes.iter().position(|r| r.identity == Some((bdf, entry)));
             let expected = slot
                 .filter(|&s| TARGETS[s].load(Ordering::Acquire) != NONE)
-                .map(|s| message(DESTINATION.load(Ordering::Acquire), s));
+                .map(|s| message(TARGETS[s].load(Ordering::Acquire), s));
             let current = core::array::from_fn(|index| read(table + index as u64 * REGISTER_BYTES));
             if !write_allowed(current, field, value as u32, expected) {
                 return EPERM;
@@ -158,11 +161,18 @@ pub fn handles(vector: u8) -> bool {
     (HARD_VECTOR..HARD_VECTOR + SLOTS as u8).contains(&vector)
 }
 
-pub fn interrupt(vector: u8) {
+pub fn interrupt(vector: u8, frame: &mut crate::smp::InterruptFrame) {
     let slot = usize::from(vector - HARD_VECTOR);
     let target = TARGETS[slot].load(Ordering::Acquire);
     crate::lapic::LocalApic::current().eoi();
     if target != NONE {
-        let _ = crate::smp::post_linux_notification(target, NOTIFY_DEVICE_BASE + slot as u8);
+        let notification = NOTIFY_DEVICE_BASE + slot as u8;
+        if usize::from(target) == crate::smp::local_state().id() {
+            crate::smp::handle_local_device_notification(frame, notification);
+        } else {
+            // A delayed MSI may reach the old destination after a queue was
+            // rebound. Forward that control race directly to its new worker.
+            let _ = crate::smp::post_linux_notification(target, notification);
+        }
     }
 }

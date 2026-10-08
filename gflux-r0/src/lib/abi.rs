@@ -1,7 +1,7 @@
 //! Versioned constants shared by gflux-r0 and the `arch/gflux` ring-3 port.
 
 pub const GFLUX_BOOT_MAGIC: u32 = 0x584c_4647; // "GFLX" in little endian.
-pub const GFLUX_BOOT_VERSION: u16 = 7;
+pub const GFLUX_BOOT_VERSION: u16 = 8;
 pub const GFLUX_BOOT_RESERVED_CAPACITY: usize = 2;
 pub const GFLUX_MAX_VCPUS: usize = 16;
 
@@ -47,9 +47,11 @@ pub struct LinuxBootInfo {
     /// Unix seconds (UTC) sampled from the guest RTC; MAX means unavailable.
     pub rtc_seconds: u64,
     pub rtc_tsc: u64,
+    pub physical_bias: u64,
+    pub instance_id: u64,
 }
 
-const _: () = assert!(size_of::<LinuxBootInfo>() == 120);
+const _: () = assert!(size_of::<LinuxBootInfo>() == 136);
 const _: () = assert!(crate::layout::USER_RESERVED.len() <= GFLUX_BOOT_RESERVED_CAPACITY);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, rtc_seconds) == 104);
 const _: () = assert!(core::mem::offset_of!(LinuxBootInfo, reserved) == 48);
@@ -86,6 +88,8 @@ impl LinuxBootInfo {
             pt_bootstrap_pages: 0,
             rtc_seconds: u64::MAX,
             rtc_tsc: 0,
+            physical_bias: 0,
+            instance_id: 1,
         }
     }
 }

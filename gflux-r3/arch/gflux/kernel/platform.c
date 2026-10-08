@@ -21,6 +21,8 @@
 #define GFLUX_LANDING_STACK_BYTES (16 * 1024)
 
 unsigned long gflux_memory_start;
+unsigned long gflux_physical_bias;
+unsigned long gflux_instance_id;
 unsigned long gflux_memory_size;
 u64 gflux_tsc_hz;
 int gflux_console_irq = -1;
@@ -149,6 +151,9 @@ void __noreturn gflux_start(const struct gflux_boot_info *boot)
 			       boot->cpu_count, sizeof(*boot), NR_CPUS);
 		platform_panic();
 	}
+	gflux_physical_bias = boot->physical_bias;
+	gflux_instance_id = boot->instance_id;
+	platform_debug("[gflux-r3] instance=%lu physical_bias=%lx\n", gflux_instance_id, gflux_physical_bias);
 	gflux_memory_start = boot->memory_start;
 	if (gflux_layout_init(boot)) {
 		platform_debug("[gflux-r3] invalid layout: start=%lx size=%lx\n",

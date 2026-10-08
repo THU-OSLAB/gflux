@@ -351,6 +351,13 @@ impl IdentityMapper {
 /// Multiboot metadata itself is bootloader-owned and lives below the kernel.
 /// Every module and ELF destination is bounded before being dereferenced.
 pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
+    if let Some(entry) = unsafe {
+        crate::instance::load(
+            crate::smp::online_mask() & !(1 << crate::lapic::LocalApic::current().id()),
+        )
+    } {
+        return Some(entry);
+    }
     assert!((info_address as usize) < 0x100000 - size_of::<MultibootPrefix>());
     let info =
         unsafe { read_unaligned(physical_pointer::<MultibootPrefix>(u64::from(info_address))) };
@@ -601,7 +608,14 @@ pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
     pointer as u64
 }
 
+pub fn r0_root() -> u64 {
+    kernel_physical(core::ptr::addr_of!(pml4_table) as u64)
+}
+
 pub fn kernel_root() -> u64 {
+    if crate::instance::active() {
+        return crate::instance::kernel_root();
+    }
     let native = NATIVE_ROOT.load(Ordering::Acquire);
     if native != 0 {
         native
@@ -611,6 +625,9 @@ pub fn kernel_root() -> u64 {
 }
 
 pub fn pt_frame(frame: u64) -> bool {
+    if crate::instance::active() {
+        return crate::instance::pt_frame(frame);
+    }
     let start = PT_START.load(Ordering::Acquire);
     start != 0
         && frame.is_multiple_of(PAGE_SIZE)
@@ -619,6 +636,9 @@ pub fn pt_frame(frame: u64) -> bool {
 }
 
 pub fn adopt_kernel_root(root: u64) -> bool {
+    if crate::instance::active() {
+        return crate::instance::adopt_root(root);
+    }
     root == PT_START.load(Ordering::Acquire)
         && root != 0
         && NATIVE_ROOT
@@ -657,8 +677,11 @@ fn user_leaf(address: u64) -> Option<u64> {
     user_translation(address).map(|(flags, _)| flags)
 }
 
-fn user_translation(address: u64) -> Option<(u64, u64)> {
-    let mut table = kernel_root();
+pub(crate) fn user_translation(address: u64) -> Option<(u64, u64)> {
+    translate_root(kernel_root(), address)
+}
+
+pub(crate) fn translate_root(mut table: u64, address: u64) -> Option<(u64, u64)> {
     let mut writable = true;
     let mut nx = false;
     for shift in [39, 30, 21, 12] {
@@ -692,6 +715,9 @@ fn kernel_buffer_range(address: u64, length: usize) -> bool {
 }
 
 fn shared_span(address: u64, end: u64) -> bool {
+    if crate::instance::active() {
+        return crate::instance::shared_span(address, end);
+    }
     let start = POOL_START.load(Ordering::Acquire);
     let pool_end = POOL_END.load(Ordering::Acquire);
     (start == LINUX_RAM_START && address >= LINUX_SHARED_START && end <= R3_DIRECT_BASE + pool_end)
@@ -701,6 +727,9 @@ fn shared_span(address: u64, end: u64) -> bool {
 
 #[cfg(any(debug_assertions, feature = "trusted-checks"))]
 fn physical_shared_range(address: u64, end: u64) -> bool {
+    if crate::instance::active() {
+        return crate::instance::physical_span(address, end);
+    }
     (address >= LINUX_IMAGE_START && end <= LINUX_IMAGE_END)
         || (address >= POOL_START.load(Ordering::Acquire)
             && end <= POOL_END.load(Ordering::Acquire))
@@ -839,4 +868,18 @@ fn checked_copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
         done += count;
     }
     true
+}
+
+// Convert cross-CPU permanent kernel registrations to supervisor aliases.
+pub fn permanent_pointer(address: u64) -> Option<u64> {
+    let (_, physical) = user_translation(address)?;
+    Some(gflux_r0::layout::direct_address(physical))
+}
+pub fn requested_memory(info_address: u32) -> Option<u64> {
+    let info =
+        unsafe { read_unaligned(physical_pointer::<MultibootPrefix>(u64::from(info_address))) };
+    requested_r3_memory(&info).expect("invalid instance memory size")
+}
+pub fn select_high_memory(info_address: u32, flags: u32, size: u64) -> Option<(u64, u64)> {
+    select_high_ram(info_address, flags, size)
 }

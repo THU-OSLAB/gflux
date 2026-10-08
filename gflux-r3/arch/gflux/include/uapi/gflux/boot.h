@@ -3,7 +3,7 @@
 #define _UAPI_ASM_GFLUX_BOOT_H
 #include "syscall.h"
 #define GFLUX_BOOT_MAGIC 0x584c4647U
-#define GFLUX_BOOT_VERSION 7U
+#define GFLUX_BOOT_VERSION 8U
 #define GFLUX_BOOT_RESERVED_MAX 2
 
 #ifndef __ASSEMBLY__
@@ -29,8 +29,10 @@ struct gflux_boot_info {
 	/* UTC seconds at rtc_tsc; ~0ULL means the guest RTC was unavailable. */
 	__u64 rtc_seconds;
 	__u64 rtc_tsc;
+	__u64 physical_bias;
+	__u64 instance_id;
 };
-_Static_assert(sizeof(struct gflux_boot_info) == 120, "gFlux boot ABI size changed");
+_Static_assert(sizeof(struct gflux_boot_info) == 136, "gFlux boot ABI size changed");
 _Static_assert(__builtin_offsetof(struct gflux_boot_info, rtc_seconds) == 104,
 	       "gFlux boot RTC offset changed");
 _Static_assert(__builtin_offsetof(struct gflux_boot_info, reserved) == 48,

@@ -1,10 +1,7 @@
+//! Synthetic guest clock service; no CPU or network scheduling.
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use gflux_r0::core_alloc::{CoreAllocator, CoreLease};
-use gflux_r0::mailbox::{CONTROL_CPU_READY, ControlMailbox, ControlRequest};
-
-use crate::MAX_CPUS;
 use crate::irq;
 use crate::lapic::LocalApic;
 
@@ -13,18 +10,12 @@ const TIMER_SELF_TEST_COUNT: u32 = 1_000;
 const TIMER_PERIODIC_COUNT: u32 = 10_000_000;
 const TIMER_SELF_TEST_TIMEOUT_CYCLES: u64 = 50_000_000;
 const TIMER_POLL_HZ: u64 = 500_000;
-const CONSOLE_POLL_HZ: u64 = 1_000;
 const PIC_MASTER_DATA_PORT: u16 = 0x21;
 const PIC_SLAVE_DATA_PORT: u16 = 0xa1;
 const PIC_MASK_ALL_IRQS: u8 = 0xff;
 
 static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
-static CORE_ALLOCATOR: CoreAllocator<MAX_CPUS> = CoreAllocator::new();
-static CONTROL_MAILBOX: ControlMailbox<MAX_CPUS> = ControlMailbox::new();
 static LINUX_TIMER_POLL_TICKS: AtomicU64 = AtomicU64::new(0);
-static LINUX_CONSOLE_POLL_TICKS: AtomicU64 = AtomicU64::new(0);
-
-const BRINGUP_GFLUX_ID: u32 = 1;
 
 pub fn initialize() -> u64 {
     mask_legacy_pic();
@@ -84,76 +75,18 @@ pub fn handle_timer_interrupt() {
     LocalApic::current().eoi();
 }
 
-pub fn initialize_core_pool(online: u64, sidecar: u8) -> CoreLease {
-    CORE_ALLOCATOR
-        .initialize(online, sidecar)
-        .expect("invalid sidecar core topology");
-    let r3_cpus = online.count_ones() as u8 - 1;
-    if r3_cpus == 0 {
-        return CoreLease {
-            owner: BRINGUP_GFLUX_ID,
-            cores: 0,
-        };
-    }
-    CORE_ALLOCATOR
-        .allocate(BRINGUP_GFLUX_ID, r3_cpus)
-        .expect("failed to assign bring-up R3 CPUs")
-}
-
-pub fn submit_cpu_ready(vcpu: u8, instance: u32) -> bool {
-    CONTROL_MAILBOX
-        .push(ControlRequest {
-            opcode: CONTROL_CPU_READY,
-            instance,
-            vcpu: u32::from(vcpu),
-            reserved: 0,
-        })
-        .is_ok()
-}
-
-pub fn verify_cpu_mailbox(cpu_mask: u64) -> u64 {
-    let mut ready = 0_u64;
-    while let Ok(request) = CONTROL_MAILBOX.pop() {
-        if request.opcode != CONTROL_CPU_READY
-            || request.instance != BRINGUP_GFLUX_ID
-            || request.vcpu >= u64::BITS
-        {
-            panic!("invalid sidecar control request");
-        }
-        let bit = 1_u64 << request.vcpu;
-        if cpu_mask & bit == 0 || ready & bit != 0 {
-            panic!("cpu-ready request violates active lease");
-        }
-        ready |= bit;
-    }
-    assert_eq!(ready, cpu_mask);
-    ready
-}
-
-/// The BSP is the permanently pinned sidecar. It owns timer and future core
-/// allocation work and never participates in a scheduler run queue.
+/// The pinned sidecar only supplies synthetic clock events. Core ownership,
+/// packet arrival and runtime handoffs never pass through this loop.
 pub fn run() -> ! {
     let poll_ticks = LINUX_TIMER_POLL_TICKS.load(Ordering::Acquire);
     if poll_ticks != 0 {
-        // A dedicated sidecar polls timer deadlines at TIMER_POLL_HZ. Console I/O
-        // retains its independent 1 ms cadence, rather than accelerating
-        // when timer polling is tuned.
-        let console_ticks = LINUX_CONSOLE_POLL_TICKS.load(Ordering::Acquire);
-        assert!(console_ticks != 0);
         let mut next = rdtsc();
-        let mut next_console = next;
         irq::enable();
         loop {
             let now = rdtsc();
             if now >= next {
                 crate::smp::poll_linux_timers(now);
                 next = now.saturating_add(poll_ticks);
-            }
-            if now >= next_console {
-                crate::console::poll();
-                // Input latency is bounded without interrupting a throttled
-                // Linux TTY at the high-frequency timer polling rate.
-                next_console = now.saturating_add(console_ticks);
             }
             core::hint::spin_loop();
         }
@@ -164,6 +97,5 @@ pub fn run() -> ! {
 }
 
 pub fn enable_linux_timers(tsc_hz: u64) {
-    LINUX_CONSOLE_POLL_TICKS.store((tsc_hz / CONSOLE_POLL_HZ).max(1), Ordering::Release);
     LINUX_TIMER_POLL_TICKS.store((tsc_hz / TIMER_POLL_HZ).max(1), Ordering::Release);
 }

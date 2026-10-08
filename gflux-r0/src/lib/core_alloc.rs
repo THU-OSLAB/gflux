@@ -1,4 +1,7 @@
-//! Fixed-core allocation owned by the pinned sidecar.
+//! Cold boot grants. Runtime elasticity is owned by the target CPU.
+//!
+//! This allocator validates deployment placement and installs exclusive boot
+//! ownership. It must never be called by the packet-arrival or yield path.
 
 use crate::sync::SpinLock;
 
@@ -11,6 +14,37 @@ pub const UNASSIGNED_VCPU: u8 = u8::MAX;
 pub struct CoreLease {
     pub owner: u32,
     pub cores: u64,
+}
+
+/// Parse an explicit list of guest CPU IDs (for example `1,3-5`). Host NUMA
+/// and SMT placement is configured separately through QEMU vCPU pinning.
+pub fn cpu_mask(value: &str) -> Result<u64, CoreAllocError> {
+    if value.is_empty() {
+        return Err(CoreAllocError::InvalidLease);
+    }
+    let mut mask = 0;
+    for part in value.split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        let parse = |text: &str| {
+            if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(CoreAllocError::InvalidLease);
+            }
+            text.parse::<u8>().map_err(|_| CoreAllocError::InvalidLease)
+        };
+        let first = parse(first)?;
+        let last = parse(last)?;
+        if first > last || last >= 64 {
+            return Err(CoreAllocError::InvalidLease);
+        }
+        for cpu in first..=last {
+            let bit = 1_u64 << cpu;
+            if mask & bit != 0 {
+                return Err(CoreAllocError::InvalidLease);
+            }
+            mask |= bit;
+        }
+    }
+    Ok(mask)
 }
 
 impl CoreLease {
@@ -51,6 +85,7 @@ pub enum CoreAllocError {
     InvalidCount,
     InsufficientCores,
     InvalidLease,
+    OverlappingCores,
 }
 
 pub struct CoreAllocator<const CORES: usize> {
@@ -136,7 +171,11 @@ impl<const CORES: usize> CoreAllocator<CORES> {
     }
 
     pub fn release(&self, lease: CoreLease) -> Result<(), CoreAllocError> {
-        if lease.cores == 0 || lease.owner == OWNER_FREE || lease.owner >= OWNER_OFFLINE {
+        if lease.cores == 0
+            || lease.owner == OWNER_FREE
+            || lease.owner >= OWNER_OFFLINE
+            || (CORES < 64 && lease.cores >> CORES != 0)
+        {
             return Err(CoreAllocError::InvalidLease);
         }
         let mut state = self.state.lock();
@@ -148,6 +187,67 @@ impl<const CORES: usize> CoreAllocator<CORES> {
         for (core, current) in state.owners.iter_mut().enumerate() {
             if lease.cores & (1_u64 << core) != 0 {
                 *current = OWNER_FREE;
+            }
+        }
+        Ok(())
+    }
+
+    /// Atomically replace the temporary probe lease with explicit boot grants.
+    /// The caller has completed bring-up probes; workers remain in boot idle
+    /// until their routes, private page tables and entry contexts are ready.
+    pub fn install_boot_leases<const INSTANCES: usize>(
+        &self,
+        probe: CoreLease,
+        leases: [CoreLease; INSTANCES],
+    ) -> Result<(), CoreAllocError> {
+        let mut state = self.state.lock();
+        if !state.initialized
+            || INSTANCES == 0
+            || probe.owner == OWNER_FREE
+            || probe.owner >= OWNER_OFFLINE
+        {
+            return Err(CoreAllocError::InvalidLease);
+        }
+        let mut pool = 0;
+        for (cpu, &owner) in state.owners.iter().enumerate() {
+            if owner != OWNER_OFFLINE && owner != OWNER_SIDECAR {
+                if owner != probe.owner {
+                    return Err(CoreAllocError::InvalidLease);
+                }
+                pool |= 1_u64 << cpu;
+            }
+        }
+        if probe.cores != pool {
+            return Err(CoreAllocError::InvalidLease);
+        }
+        let mut assigned = 0;
+        for (index, lease) in leases.iter().enumerate() {
+            if lease.owner == OWNER_FREE
+                || lease.owner >= OWNER_OFFLINE
+                || leases[..index]
+                    .iter()
+                    .any(|previous| previous.owner == lease.owner)
+            {
+                return Err(CoreAllocError::InvalidOwner);
+            }
+            if lease.cores == 0 || lease.cores & !pool != 0 {
+                return Err(CoreAllocError::InvalidLease);
+            }
+            if assigned & lease.cores != 0 {
+                return Err(CoreAllocError::OverlappingCores);
+            }
+            assigned |= lease.cores;
+        }
+        // Everything above is read-only. No failed configuration can expose
+        // a partially released or reassigned core to an instance.
+        for (cpu, owner) in state.owners.iter_mut().enumerate() {
+            if pool & (1_u64 << cpu) != 0 {
+                *owner = OWNER_FREE;
+            }
+            for lease in &leases {
+                if lease.cores & (1_u64 << cpu) != 0 {
+                    *owner = lease.owner;
+                }
             }
         }
         Ok(())
@@ -173,6 +273,114 @@ mod tests {
     use std::thread;
 
     const ONLINE_FOUR: u64 = 0b1111;
+
+    #[test]
+    fn explicit_boot_placement_supports_sparse_cpu_ids_and_idle_capacity() {
+        let allocator = CoreAllocator::<8>::new();
+        allocator.initialize(0b10101101, 0).unwrap();
+        let probe = allocator.allocate(1, 4).unwrap();
+        let lc = CoreLease {
+            owner: 1,
+            cores: cpu_mask("2,7").unwrap(),
+        };
+        let be = CoreLease {
+            owner: 2,
+            cores: cpu_mask("5").unwrap(),
+        };
+        allocator.install_boot_leases(probe, [lc, be]).unwrap();
+        assert_eq!(allocator.owner(0), Some(OWNER_SIDECAR));
+        assert_eq!(allocator.owner(3), Some(OWNER_FREE));
+        assert_eq!(allocator.owner(5), Some(2));
+        assert_eq!(&lc.notification_targets::<8>().unwrap()[..2], &[2, 7]);
+        assert_eq!(&be.notification_targets::<8>().unwrap()[..1], &[5]);
+    }
+
+    #[test]
+    fn rejected_boot_plan_keeps_the_entire_probe_lease() {
+        let allocator = CoreAllocator::<8>::new();
+        allocator.initialize(0xff, 0).unwrap();
+        let probe = allocator.allocate(1, 7).unwrap();
+        let valid = CoreLease {
+            owner: 1,
+            cores: 0b0110,
+        };
+        for (second, error) in [
+            (
+                CoreLease {
+                    owner: 2,
+                    cores: 0b1100,
+                },
+                CoreAllocError::OverlappingCores,
+            ),
+            (
+                CoreLease { owner: 2, cores: 1 },
+                CoreAllocError::InvalidLease,
+            ),
+            (
+                CoreLease {
+                    owner: 2,
+                    cores: 1 << 8,
+                },
+                CoreAllocError::InvalidLease,
+            ),
+            (
+                CoreLease { owner: 2, cores: 0 },
+                CoreAllocError::InvalidLease,
+            ),
+            (
+                CoreLease {
+                    owner: 1,
+                    cores: 0b1000,
+                },
+                CoreAllocError::InvalidOwner,
+            ),
+        ] {
+            assert_eq!(
+                allocator.install_boot_leases(probe, [valid, second]),
+                Err(error)
+            );
+            for cpu in 1..8 {
+                assert_eq!(allocator.owner(cpu), Some(probe.owner));
+            }
+        }
+        let be = CoreLease {
+            owner: 2,
+            cores: 0b1000,
+        };
+        assert_eq!(allocator.install_boot_leases(probe, [valid, be]), Ok(()));
+    }
+
+    #[test]
+    fn cpu_lists_reject_ambiguous_or_out_of_range_placement() {
+        assert_eq!(cpu_mask("1,3-5,63"), Ok(0b111010 | (1_u64 << 63)));
+        assert_eq!(cpu_mask("0-63"), Ok(u64::MAX));
+        for input in [
+            "", "1,", ",1", "1,,2", "2-1", "1-2-3", "64", "0-64", "1,1", "1-3,2", " 1", "+1", "-1",
+            "256",
+        ] {
+            assert_eq!(
+                cpu_mask(input),
+                Err(CoreAllocError::InvalidLease),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn out_of_range_release_does_not_free_a_valid_subset() {
+        let allocator = CoreAllocator::<4>::new();
+        allocator.initialize(ONLINE_FOUR, 0).unwrap();
+        let lease = allocator.allocate(1, 2).unwrap();
+        assert_eq!(
+            allocator.release(CoreLease {
+                cores: lease.cores | (1 << 8),
+                ..lease
+            }),
+            Err(CoreAllocError::InvalidLease)
+        );
+        assert_eq!(allocator.owner(1), Some(1));
+        assert_eq!(allocator.owner(2), Some(1));
+    }
 
     #[test]
     fn reserves_sidecar_and_allocates_distinct_instances() {

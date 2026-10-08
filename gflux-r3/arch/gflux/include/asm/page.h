@@ -70,11 +70,12 @@ typedef struct page *pgtable_t;
 typedef unsigned long phys_t;
 
 extern unsigned long memory_start, memory_end;
+extern unsigned long gflux_physical_bias;
 
-#define PAGE_OFFSET	(GFLUX_DIRECT_BASE + memory_start)
+#define PAGE_OFFSET	(GFLUX_DIRECT_BASE + memory_start - gflux_physical_bias)
 
-#define __va(x)		((void *)(GFLUX_DIRECT_BASE + (unsigned long)(x)))
-#define __pa(x)		((unsigned long)(x) - GFLUX_DIRECT_BASE)
+#define __va(x)		((void *)(GFLUX_DIRECT_BASE + (unsigned long)(x) - gflux_physical_bias))
+#define __pa(x)		((unsigned long)(x) - GFLUX_DIRECT_BASE + gflux_physical_bias)
 
 #define phys_to_pfn(p)	((unsigned long)((p) >> PAGE_SHIFT))
 #define pfn_to_phys(pfn)	((phys_t)(pfn) << PAGE_SHIFT)

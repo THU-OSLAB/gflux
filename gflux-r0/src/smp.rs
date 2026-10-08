@@ -75,10 +75,13 @@ enum MpkMode {
     Off,
     On,
 }
-static LINUX_MPK_MODE: AtomicU8 = AtomicU8::new(MpkMode::Unconfigured as u8);
+static LINUX_MPK_MODES: [AtomicU8; 2] = [const { AtomicU8::new(MpkMode::Unconfigured as u8) }; 2];
+fn linux_mpk_mode() -> &'static AtomicU8 {
+    &LINUX_MPK_MODES[crate::instance::current_index()]
+}
 
 pub(super) fn linux_mpk_filter() -> bool {
-    LINUX_MPK_MODE.load(Ordering::Acquire) != MpkMode::Off as u8
+    linux_mpk_mode().load(Ordering::Acquire) != MpkMode::Off as u8
 }
 
 pub(super) fn configure_linux_mpk(enabled: u64) -> i64 {
@@ -87,7 +90,7 @@ pub(super) fn configure_linux_mpk(enabled: u64) -> i64 {
         1 if crate::pkru::supported() => MpkMode::On,
         _ => return GATE_INVALID_ARGUMENT,
     };
-    match LINUX_MPK_MODE.compare_exchange(
+    match linux_mpk_mode().compare_exchange(
         MpkMode::Unconfigured as u8,
         requested as u8,
         Ordering::AcqRel,
@@ -297,6 +300,7 @@ crate::percpu::def_percpu! {
 pub(crate) struct CpuBinding {
     cpu_id: AtomicU64,
     lease_owner: AtomicU64,
+    logical_id: AtomicU8,
     linux_entry: AtomicU64,
     linux_info: AtomicU64,
     pub(crate) notify_targets: [AtomicU8; MAX_CPUS],
@@ -350,6 +354,7 @@ impl PerCpuState {
             binding: CacheAligned::new(CpuBinding {
                 cpu_id: AtomicU64::new(0),
                 lease_owner: AtomicU64::new(0),
+                logical_id: AtomicU8::new(UNASSIGNED_VCPU),
                 linux_entry: AtomicU64::new(0),
                 linux_info: AtomicU64::new(0),
                 notify_targets: [const { AtomicU8::new(UNASSIGNED_VCPU) }; MAX_CPUS],
@@ -560,6 +565,10 @@ pub fn bind_notification_lease(lease: CoreLease) {
             .binding
             .lease_owner
             .store(u64::from(lease.owner), Ordering::Release);
+        local
+            .binding
+            .logical_id
+            .store(logical as u8, Ordering::Release);
         for (slot, &target) in local.binding.notify_targets.iter().zip(&targets) {
             assert_eq!(slot.load(Ordering::Relaxed), UNASSIGNED_VCPU);
             slot.store(target, Ordering::Release);
@@ -914,10 +923,11 @@ pub(super) fn validate_linux_handlers(handler: u64, stack: u64, notify: u64) -> 
 }
 
 pub(super) fn install_linux_handlers(handler: u64, stack: u64, notify: u64) {
-    local_state()
-        .notification
-        .notify
-        .store(notify as *mut SoftUintr, Ordering::Release);
+    local_state().notification.notify.store(
+        crate::image::permanent_pointer(notify).expect("notification backing missing")
+            as *mut SoftUintr,
+        Ordering::Release,
+    );
     publish_handlers(handler, 0, stack);
 }
 
@@ -1000,7 +1010,7 @@ pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
         && frame.rdi == u64::from(CONTROL_CPU_READY)
         && frame.rsi <= u64::from(u32::MAX)
         && pkru == GFLUX_KERNEL_PKRU
-        && crate::sidecar::submit_cpu_ready(id as u8, frame.rsi as u32);
+        && crate::boot_cpus::submit_cpu_ready(id as u8, frame.rsi as u32);
     if !valid {
         crate::println!("[gflux-r0] rejected sidecar request on cpu{}", id);
         crate::halt();
@@ -1193,8 +1203,22 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
             state.exceptions = None;
             state.handlers = None;
         });
+        if crate::instance::active() {
+            unsafe {
+                crate::tlb::activate_root(
+                    local.binding.lease_owner.load(Ordering::Acquire),
+                    0,
+                    crate::instance::kernel_root(),
+                    0,
+                );
+            }
+        }
         frame.rip = entry;
-        frame.rsp = unsafe { user_stack_top(local.id() as u8) };
+        frame.rsp = if crate::instance::active() {
+            crate::instance::boot_stack(local.id())
+        } else {
+            unsafe { user_stack_top(local.id() as u8) }
+        };
         frame.rdi = local.binding.linux_info.load(Ordering::Acquire);
         frame.rax = 0;
         frame.rflags = 0x202;
@@ -1235,7 +1259,16 @@ pub fn mark_ipi_bench_r0_exit() {
 }
 
 pub fn start_linux(entry: u64, info: u64, cpu_mask: u64) {
-    assert!(cpu_mask != 0 && crate::image::user_range(entry, 1, false, true));
+    assert!(cpu_mask != 0);
+    if crate::instance::active() {
+        let owner = owner_of(cpu_mask.trailing_zeros() as usize);
+        let (flags, _) =
+            crate::image::translate_root(crate::instance::root_for(owner).unwrap(), entry)
+                .expect("instance entry unmapped");
+        assert_eq!(flags & (1 << 63), 0);
+    } else {
+        assert!(crate::image::user_range(entry, 1, false, true));
+    }
     for (logical, vcpu) in (0..MAX_CPUS)
         .filter(|vcpu| cpu_mask & (1 << vcpu) != 0)
         .enumerate()
@@ -1271,7 +1304,8 @@ impl SyscallState {
         }
         // R3 registers permanent per-CPU kernel storage. Rebinding may repeat
         // the same address, but must never retire storage under the sidecar.
-        let pointer = address as *mut DeadlineTimer;
+        let pointer = crate::image::permanent_pointer(address).expect("timer backing missing")
+            as *mut DeadlineTimer;
         match self.0.timer.deadline.compare_exchange(
             core::ptr::null_mut(),
             pointer,
@@ -1364,6 +1398,21 @@ pub fn post_linux_notification(target: u8, vector: u8) -> bool {
         send_soft_notification(&LocalApic::current(), target, vector)
     } else {
         false
+    }
+}
+
+/// Hardware has already interrupted this queue's worker. Publish and deliver
+/// through this entry frame, preserving software-masked pending notifications.
+/// Neither the sidecar nor a self-IPI participates in this path.
+pub fn handle_local_device_notification(frame: &mut InterruptFrame, vector: u8) {
+    let local = local_state();
+    if local.timer.active.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let pkru = crate::pkru::enter_r0_domain().expect("invalid PKRU at device IRQ entry");
+    assert!(local.notify().notify(1_u64 << vector));
+    if !dispatch_pending(local, frame, pkru) {
+        assert!(crate::pkru::restore_domain(pkru));
     }
 }
 
@@ -1829,4 +1878,47 @@ unsafe fn user_stack_top(apic_id: u8) -> u64 {
 unsafe fn handler_stack_top(apic_id: u8) -> u64 {
     let base = unsafe { core::ptr::addr_of_mut!(HANDLER_STACKS.0) as *mut u8 as usize };
     (base + (usize::from(apic_id) + 1) * USER_STACK_SIZE) as u64
+}
+
+pub fn owner_of(vcpu: usize) -> u64 {
+    remote_state(vcpu)
+        .binding
+        .lease_owner
+        .load(Ordering::Acquire)
+}
+pub fn logical_id_of(vcpu: usize) -> u64 {
+    u64::from(
+        remote_state(vcpu)
+            .binding
+            .logical_id
+            .load(Ordering::Acquire),
+    )
+}
+/// Discard probe routes once, before any R3 Linux has started. This is boot
+/// placement, not an elasticity operation: logical IDs are stable thereafter.
+pub fn install_instance_routes<const COUNT: usize>(mask: u64, leases: [CoreLease; COUNT]) {
+    let mut remaining = mask;
+    while remaining != 0 {
+        let cpu = remaining.trailing_zeros() as usize;
+        remaining &= remaining - 1;
+        let local = remote_state(cpu);
+        assert_eq!(local.timer.active.load(Ordering::Acquire), 0);
+        local.binding.lease_owner.store(0, Ordering::Release);
+        local
+            .binding
+            .logical_id
+            .store(UNASSIGNED_VCPU, Ordering::Release);
+        local.binding.linux_entry.store(0, Ordering::Release);
+        local.binding.linux_info.store(0, Ordering::Release);
+        local.notification.ready.store(false, Ordering::Release);
+        for target in &local.binding.notify_targets {
+            target.store(UNASSIGNED_VCPU, Ordering::Release);
+        }
+        USER_CONTROLS[cpu]
+            .logical_id
+            .store(u64::MAX, Ordering::Release);
+    }
+    for lease in leases {
+        bind_notification_lease(lease);
+    }
 }

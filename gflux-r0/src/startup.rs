@@ -31,6 +31,9 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
             "unavailable"
         }
     );
+    unsafe {
+        crate::instance::stage(boot_info);
+    }
     crate::boot_tests::run_early();
     let (online, bsp_id) = crate::bring_up_aps();
     println!("[gflux-r0] smp ready: bsp={} online={}", bsp_id, online);
@@ -38,7 +41,7 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     crate::boot_tests::run_cpus(online, bsp_id, cpu_mask);
     let ready_mask = crate::verify_cpu_mailbox(cpu_mask);
     println!(
-        "[gflux-r0] sidecar mailbox ready: r3_cpu_mask={:#x}",
+        "[gflux-r0] boot CPU mailbox ready: r3_cpu_mask={:#x}",
         ready_mask
     );
     crate::retire_boot_identity();
