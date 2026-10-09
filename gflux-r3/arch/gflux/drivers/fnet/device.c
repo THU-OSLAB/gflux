@@ -7,6 +7,7 @@
 #include <linux/inetdevice.h>
 #include <linux/if_arp.h>
 #include <linux/kthread.h>
+#include <linux/math64.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/nsproxy.h>
@@ -15,6 +16,7 @@
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
 #include <asm/idle.h>
+#include <asm/platform.h>
 #include <uapi/linux/sched/types.h>
 
 #include <uapi/gflux/fnet.h>
@@ -76,8 +78,29 @@ static int fnet_rx_thread(void *data)
 		int received;
 
 		fnet_cpu_enter();
+#ifdef CONFIG_GFLUX_FNET_WAKE_PROFILE
+		{
+			u64 wake = xchg(&cpu->wake_tsc, 0);
+
+			if (wake) {
+				u32 low, high;
+				u64 ticks, us;
+				unsigned int bin;
+
+				asm volatile("lfence; rdtsc" : "=a"(low), "=d"(high) :: "memory");
+				ticks = (((u64)high << 32) | low) - wake;
+				us = div64_u64(ticks * 1000000, gflux_tsc_hz);
+				bin = min_t(unsigned int, fls64(us), 15);
+				cpu->wake_hist[bin]++;
+				cpu->wake_samples++;
+				cpu->wake_ticks += ticks;
+				cpu->wake_max = max(cpu->wake_max, ticks);
+			}
+		}
+#endif
 		received = fnet_poll_cpu(cpu, 32);
-		if (!received && !gflux_r3cpu_has_other_work()) {
+		if (IS_ENABLED(CONFIG_GFLUX_FNET_IDLE_IRQ) &&
+		    !received && !gflux_r3cpu_has_other_work()) {
 			local_irq_save(flags);
 			set_current_state(TASK_INTERRUPTIBLE);
 			sleep = !fnet_direct_arm_rx(cpu);
@@ -251,6 +274,18 @@ static int stats_show(struct seq_file *seq, void *unused)
 	}
 	seq_printf(seq, "backend %s\ninterface %s\nfast_rx_packets %lu\nfast_tx_packets %lu\npoll_calls %lu\nrx_irq_arms %lu\nrx_irq_wakes %lu\n",
 		   fnet ? "mlx5-direct" : "none", fnet ? fnet->dev->name : "none", rx, tx, polls, arms, wakes);
+#ifdef CONFIG_GFLUX_FNET_WAKE_PROFILE
+	for_each_possible_cpu(cpu) {
+		struct fnet_cpu *local = &per_cpu(fnet_cpus, cpu);
+		unsigned int bin;
+
+		seq_printf(seq, "wake_latency_r3cpu %d samples %llu ticks %llu max_ticks %llu tsc_hz %llu\n",
+			cpu, READ_ONCE(local->wake_samples), READ_ONCE(local->wake_ticks),
+			READ_ONCE(local->wake_max), gflux_tsc_hz);
+		for (bin = 0; bin < 16; bin++)
+			seq_printf(seq, "wake_hist %d %u %llu\n", cpu, bin, READ_ONCE(local->wake_hist[bin]));
+	}
+#endif
 	return 0;
 }
 

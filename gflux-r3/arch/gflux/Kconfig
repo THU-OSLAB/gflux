@@ -101,6 +101,15 @@ config GFLUX_FAULT_STATS
 	  can be enabled by an administrator with "enable 1". This diagnostic
 	  option adds overhead when enabled; leave it off for timing runs.
 
+config GFLUX_COPY_BENCH
+	bool "Enable scratch-buffer copy experiments"
+	depends on PROC_FS && SMP
+	default n
+	help
+	  Expose a root-only ioctl comparing scalar/REP/SSE/AVX copies with
+	  the real R3 kernel FPU guard, in App and kernel-thread contexts.
+	  This is diagnostic code and does not select production copy routines.
+
 config GFLUX_CPU_STATS
 	bool "Expose R0 CPU elasticity counters"
 	depends on PROC_FS
@@ -495,6 +504,22 @@ config GFLUX_FAST_NET_WAKEUP
 	help
 	  Use the original Flux WF_CURRENT_CPU waitqueue hint. Affinity and
 	  Linux's normal wakeup eligibility checks remain authoritative.
+
+config GFLUX_FNET_IDLE_IRQ
+	bool "Arm directpath RX interrupts when the R3 CPU is idle"
+	default y
+	help
+	  Arm and recheck the RX CQ before blocking its polling thread. Disable
+	  this only for a polling-only latency control; the runnable RX thread
+	  then prevents idle CPU lending and HLT while the interface is active.
+
+config GFLUX_FNET_WAKE_PROFILE
+	bool "Measure directpath IRQ callback to polling latency"
+	default n
+	help
+	  Collect per-R3-CPU wake latency histograms in /proc/gflux_fnet.
+	  This diagnostic reads TSC on IRQ/wakeup and adds polling checks.
+	  Keep it off for production latency measurements.
 
 config GFLUX_FNET_RX_SCHED_IDLE
 	bool "Run directpath RX polling threads with SCHED_IDLE"

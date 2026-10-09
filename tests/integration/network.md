@@ -5,6 +5,39 @@ VFs. `gflux-env --vfio BDF` assigns one VF to a guest. FastNet attaches to its
 guest mlx5 interface; it has no native net_device TCP adapter or external
 host-queue attachment mode.
 
+## Hot DMA memory
+
+The control arena, RX buffers and TX buffers are separate DMA regions. Each
+region is allocated as physically contiguous, at least 2-MiB-aligned memory,
+zeroed and touched before registration. CPU access uses the existing R3 direct
+map, whose PMD leaves are checked at attach time; no 4-KiB vmap alias is used
+for these hot regions. Allocation fails explicitly if these invariants cannot
+be met. Large allocations can use the contiguous-page allocator at startup.
+
+RX/TX MKeys use 2-MiB MTT entries with PAS addresses from the DMA API. CQ/WQ
+contexts retain their queue-specific 4-KiB PAS format, while the CPU accesses
+their backing through a huge direct-map leaf. Packet buffers remain pinned
+until queues and memory keys are destroyed; failed hardware teardown retains
+the DMA allocation until VM reset.
+
+The address chain is NIC buffer VA → MKey/PAS → guest physical IOVA → host
+VFIO/IOMMU → host physical RAM. Guest DMA bookkeeping validates instance RAM
+and excludes the private page-table pool; it is not a guest IOMMU boundary.
+The measured QEMU RAM backing was entirely THP, but that observation does
+not establish the host IOMMU's actual leaf size.
+
+`CONFIG_GFLUX_FNET_IDLE_IRQ=y` remains the default. The polling-only control
+disables arm/sleep to isolate wakeup latency and cannot demonstrate LC/BE
+CPU lending. A short dedicated-core run reached roughly 12-16 µs P50 and
+19-21 µs P99, while the IRQ-idle path still requires investigation.
+
+`CONFIG_GFLUX_FNET_WAKE_PROFILE` is off by default. When enabled,
+`/proc/gflux_fnet` reports per-R3-CPU IRQ-callback-to-receiver latency in TSC
+ticks and logarithmic microsecond bins: bin 0 is below 1 µs, bin 1 is
+[1, 2) µs, and bin 15 is at least 16384 µs. This excludes NIC-to-IRQ delivery
+and receiver-to-application wakeup; no traffic-driven profile has yet been
+validated. Keep this instrumentation disabled for performance comparisons.
+
 ## Code ownership
 
 | File | Responsibility |

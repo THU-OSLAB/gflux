@@ -232,14 +232,14 @@ static int mlx5_validate_spec(const struct fnet_mlx5_resources *arg,
 	    check_add_overflow(spec_size, (u64)spec->header_len, &spec_size) ||
 	    spec->total_len != spec_size)
 		return -EINVAL;
-	if (spec->memfd_len != arg->mem_len ||
+	if (spec->queue_mem_len != arg->mem_len ||
 	    spec->bar_len > arg->bar_len ||
 	    (spec->capabilities & required) != required)
 		return -EINVAL;
 	if (spec->mtu != arg->mtu ||
 	    !mlx5_range_valid(spec->state_offset,
 			      sizeof(struct gflux_fnet_mlx5_shared_state),
-			      spec->memfd_len) ||
+			      spec->queue_mem_len) ||
 	    !spec->rx_buf_stride ||
 	    spec->rx_headroom < sizeof(struct fnet_mlx5_rx_meta) ||
 	    spec->rx_headroom >= spec->rx_buf_stride ||
@@ -248,10 +248,11 @@ static int mlx5_validate_spec(const struct fnet_mlx5_resources *arg,
 	    check_mul_overflow((u64)spec->rx_buf_count,
 			       (u64)spec->rx_buf_stride, &rx_bytes) ||
 	    rx_bytes > spec->rx_buf_len ||
-	    !mlx5_range_valid(spec->rx_buf_offset, spec->rx_buf_len,
-			      spec->memfd_len))
+	    !arg->rx_base ||
+	    !mlx5_range_valid(spec->rx_buf_offset, spec->rx_buf_len, arg->rx_len))
 		return -EINVAL;
-	if (!mlx5_hca_range_valid(spec->rx_hca_va, spec->rx_buf_len,
+	if (spec->rx_hca_va != (u64)(uintptr_t)arg->rx_base + spec->rx_buf_offset ||
+	    !mlx5_hca_range_valid(spec->rx_hca_va, spec->rx_buf_len,
 				  spec->rx_hca_va, spec->rx_mr_len) ||
 	    !spec->rx_lkey || !spec->tx_hca_va ||
 	    !spec->tx_lkey || !spec->tx_mr_len)
@@ -266,26 +267,26 @@ static int mlx5_validate_spec(const struct fnet_mlx5_resources *arg,
 			return -EINVAL;
 		ret = mlx5_validate_ring(&q->rx_cq,
 					 sizeof(struct fnet_mlx5_cqe64),
-					 spec->memfd_len);
+					 spec->queue_mem_len);
 		if (ret)
 			return ret;
 		if (q->rx_cq.stride != FNET_MLX5_CQE_SIZE)
 			return -EINVAL;
 		ret = mlx5_validate_ring(&q->tx_cq,
 					 sizeof(struct fnet_mlx5_cqe64),
-					 spec->memfd_len);
+					 spec->queue_mem_len);
 		if (ret)
 			return ret;
 		if (q->tx_cq.stride != FNET_MLX5_CQE_SIZE)
 			return -EINVAL;
 		ret = mlx5_validate_ring(&q->rx_wq,
 					 sizeof(struct fnet_mlx5_wqe_data_seg),
-					 spec->memfd_len);
+					 spec->queue_mem_len);
 		if (ret)
 			return ret;
 		if (q->rx_wq.stride != sizeof(struct fnet_mlx5_wqe_data_seg))
 			return -EINVAL;
-		ret = mlx5_validate_ring(&q->tx_wq, 64, spec->memfd_len);
+		ret = mlx5_validate_ring(&q->tx_wq, 64, spec->queue_mem_len);
 		if (ret)
 			return ret;
 		if (q->tx_wq.stride != 64 ||
@@ -493,7 +494,8 @@ mlx5_rx_meta_from_cookie(struct fnet_mlx5 *mlx5, u32 cookie)
 		return NULL;
 	offset = mlx5->spec->rx_buf_offset +
 		 (u64)cookie * mlx5->spec->rx_buf_stride;
-	meta = mlx5_mem_ptr(mlx5, offset, mlx5->spec->rx_buf_stride);
+	meta = mlx5_range_valid(offset, mlx5->spec->rx_buf_stride, mlx5->rx_len) ?
+		(void *)((u8 *)mlx5->rx_base + offset) : NULL;
 	if (!meta)
 		return NULL;
 	meta->mlx5 = mlx5;
@@ -514,7 +516,7 @@ static void mlx5_post_rx_meta(struct fnet_mlx5 *mlx5, struct fnet_mlx5_rxq *rxq,
 	seg = (void *)((u8 *)rxq->wq.buf + (index << rxq->wq.log_stride));
 	hca_addr = mlx5->spec->rx_hca_va +
 		   ((u8 *)meta->buf -
-		    ((u8 *)mlx5->mem_base + mlx5->spec->rx_buf_offset));
+		    ((u8 *)mlx5->rx_base + mlx5->spec->rx_buf_offset));
 	seg->addr = cpu_to_be64(hca_addr);
 	rxq->wq.buffers[index] = meta;
 }
@@ -945,6 +947,8 @@ int fnet_mlx5_init(struct fnet_netdev *fnet, const struct fnet_mlx5_resources *a
 	mlx5->spec = spec;
 	mlx5->mem_base = arg->mem_base;
 	mlx5->mem_len = arg->mem_len;
+	mlx5->rx_base = arg->rx_base;
+	mlx5->rx_len = arg->rx_len;
 	mlx5->bar_base = arg->bar_base;
 	mlx5->bar_len = arg->bar_len;
 	mlx5->generation = spec->generation;

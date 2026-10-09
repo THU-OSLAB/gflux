@@ -10,6 +10,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
 #include <linux/interrupt.h>
+#include <linux/mm.h>
 #include <linux/mlx5/cq.h>
 #include <linux/mlx5/driver.h>
 #include <linux/mlx5/fs.h>
@@ -17,7 +18,7 @@
 #include <linux/pci.h>
 #include <linux/slab.h>
 #include <linux/string.h>
-#include <linux/vmalloc.h>
+#include <linux/sizes.h>
 #include <uapi/gflux/fnet.h>
 
 #include "core.h"
@@ -31,12 +32,14 @@
 #define DIRECT_TX_STRIDE 2048
 #define DIRECT_MAX_CPUS GFLUX_FNET_MLX5_MAX_QUEUES
 
-/* Match mlx5's native fragmented coherent allocation: CPU VA is contiguous,
- * hardware PAS entries retain each pinned page's actual DMA address.
+/* Permanently resident, contiguous DMA regions. CPU access uses the huge
+ * direct map; NIC queue PAS and packet MTT choose their own page sizes.
  */
 struct direct_dma {
-	struct mlx5_frag_buf pages;
 	void *address;
+	size_t size;
+	dma_addr_t dma;
+	bool mapped;
 };
 
 struct direct_queue {
@@ -49,7 +52,8 @@ struct direct_queue {
 struct fnet_direct {
 	struct mlx5_core_dev *mdev;
 	struct device *dma_dev;
-	struct direct_dma arena, tx;
+	struct direct_dma arena;
+	struct direct_dma rx, tx;
 	struct gflux_fnet_mlx5_spec *spec;
 	struct gflux_fnet_mlx5_shared_state *state;
 	struct direct_queue queues[DIRECT_MAX_CPUS];
@@ -71,6 +75,14 @@ static void rx_completion(struct mlx5_core_cq *cq, struct mlx5_eqe *eqe)
 
 	/* Hardirq wakeup only: CQ draining and TCP stay in the polling path. */
 	queue->owner->rx_wakes++;
+#ifdef CONFIG_GFLUX_FNET_WAKE_PROFILE
+	{
+		u32 low, high;
+
+		asm volatile("lfence; rdtsc" : "=a"(low), "=d"(high) :: "memory");
+		cmpxchg(&queue->owner->wake_tsc, 0, ((u64)high << 32) | low);
+	}
+#endif
 	if (thread)
 		wake_up_process(thread);
 }
@@ -90,53 +102,15 @@ static u64 reserve(struct fnet_direct *direct, size_t size, size_t alignment)
 {
 	u64 offset = ALIGN(direct->offset, alignment);
 
-	if (offset + size > direct->arena.pages.size)
+	if (offset + size > direct->arena.size)
 		return U64_MAX;
 	direct->offset = offset + size;
 	return offset;
 }
 
-static int alloc_dma(struct fnet_direct *direct, struct direct_dma *dma, size_t size)
-{
-	struct page **pages;
-	unsigned int i;
-	int ret;
-
-	ret = mlx5_frag_buf_alloc_node(direct->mdev, size, &dma->pages,
-				      dev_to_node(direct->dma_dev));
-	if (ret) {
-		memset(&dma->pages, 0, sizeof(dma->pages));
-		return ret;
-	}
-	pages = kcalloc(dma->pages.npages, sizeof(*pages), GFP_KERNEL);
-	if (!pages) {
-		ret = -ENOMEM;
-		goto fail;
-	}
-	for (i = 0; i < dma->pages.npages; i++)
-		pages[i] = virt_to_page(dma->pages.frags[i].buf);
-	dma->address = vmap(pages, dma->pages.npages, VM_MAP, PAGE_KERNEL);
-	kfree(pages);
-	if (dma->address)
-		return 0;
-	ret = -ENOMEM;
-fail:
-	mlx5_frag_buf_free(direct->mdev, &dma->pages);
-	memset(&dma->pages, 0, sizeof(dma->pages));
-	return ret;
-}
-
-static void free_dma(struct fnet_direct *direct, struct direct_dma *dma)
-{
-	if (dma->address) {
-		vunmap(dma->address);
-		mlx5_frag_buf_free(direct->mdev, &dma->pages);
-	}
-}
-
 static dma_addr_t dma_offset(struct direct_dma *dma, size_t offset)
 {
-	return dma->pages.frags[offset >> PAGE_SHIFT].map + (offset & ~PAGE_MASK);
+	return dma->dma + offset;
 }
 
 static void fill_pas(__be64 *pas, struct direct_dma *dma, size_t offset, size_t size)
@@ -147,10 +121,87 @@ static void fill_pas(__be64 *pas, struct direct_dma *dma, size_t offset, size_t 
 		pas[i] = cpu_to_be64(dma_offset(dma, offset + i * PAGE_SIZE));
 }
 
-static int create_mkey(struct fnet_direct *direct, struct direct_dma *dma, u32 *key)
+static bool dma_huge_mapped(struct direct_dma *pool)
 {
-	size_t size = dma->pages.size;
-	unsigned int pages = dma->pages.npages, octwords = DIV_ROUND_UP(pages, 2);
+	unsigned long addr = (unsigned long)pool->address;
+	unsigned long end = addr + pool->size;
+
+	for (; addr < end; addr += SZ_2M) {
+		pgd_t *pgd = pgd_offset_k(addr);
+		p4d_t *p4d;
+		pud_t *pud;
+		pmd_t *pmd;
+
+		if (pgd_none(*pgd) || pgd_bad(*pgd))
+			return false;
+		p4d = p4d_offset(pgd, addr);
+		if (p4d_none(*p4d) || p4d_bad(*p4d))
+			return false;
+		pud = pud_offset(p4d, addr);
+		if (pud_none(*pud) || pud_bad(*pud))
+			return false;
+		pmd = pmd_offset(pud, addr);
+		if (!pmd_present(*pmd) || !pmd_leaf(*pmd) ||
+		    (pmd_pfn(*pmd) << PAGE_SHIFT) != __pa(addr))
+			return false;
+	}
+	return true;
+}
+
+static void free_dma(struct fnet_direct *direct, struct direct_dma *pool)
+{
+	if (!pool->address)
+		return;
+	if (pool->mapped)
+		dma_unmap_single(direct->dma_dev, pool->dma, pool->size, DMA_BIDIRECTIONAL);
+	free_contig_range(page_to_pfn(virt_to_page(pool->address)), pool->size >> PAGE_SHIFT);
+	memset(pool, 0, sizeof(*pool));
+}
+
+static int alloc_dma(struct fnet_direct *direct, struct direct_dma *pool, size_t bytes)
+{
+	int ret = -ENOMEM;
+
+	pool->size = roundup_pow_of_two(max_t(size_t, bytes, SZ_2M));
+	if (get_order(pool->size) <= MAX_ORDER)
+		pool->address = alloc_pages_exact(pool->size, GFP_KERNEL);
+#ifdef CONFIG_CONTIG_ALLOC
+	if (!pool->address) {
+		int node = dev_to_node(direct->dma_dev);
+		struct page *first;
+
+		if (node == NUMA_NO_NODE)
+			node = numa_node_id();
+		first = alloc_contig_pages(pool->size >> PAGE_SHIFT, GFP_KERNEL, node, NULL);
+		if (first)
+			pool->address = page_address(first);
+	}
+#endif
+	if (!pool->address)
+		return -ENOMEM;
+	/* Populate and zero every page before registering it or posting buffers. */
+	memset(pool->address, 0, pool->size);
+	ret = -EOPNOTSUPP;
+	if (!IS_ALIGNED((unsigned long)pool->address, SZ_2M) || !dma_huge_mapped(pool))
+		goto fail;
+	pool->dma = dma_map_single(direct->dma_dev, pool->address, pool->size, DMA_BIDIRECTIONAL);
+	ret = -EIO;
+	if (dma_mapping_error(direct->dma_dev, pool->dma))
+		goto fail;
+	pool->mapped = true;
+	if (!IS_ALIGNED(pool->dma, SZ_2M))
+		goto fail;
+	return 0;
+fail:
+	pr_err("2-MiB DMA region allocation/mapping failed: %d\n", ret);
+	free_dma(direct, pool);
+	return ret;
+}
+
+static int create_mkey(struct fnet_direct *direct, struct direct_dma *pool, u32 *key)
+{
+	size_t size = pool->size;
+	unsigned int pages = size / SZ_2M, octwords = DIV_ROUND_UP(pages, 2), i;
 	size_t len = MLX5_ST_SZ_BYTES(create_mkey_in) + octwords * 16;
 	void *in = kvzalloc(len, GFP_KERNEL), *mkc;
 	int ret;
@@ -163,12 +214,14 @@ static int create_mkey(struct fnet_direct *direct, struct direct_dma *dma, u32 *
 	MLX5_SET(mkc, mkc, lw, 1);
 	MLX5_SET(mkc, mkc, qpn, 0xffffff);
 	MLX5_SET(mkc, mkc, pd, direct->pd);
-	MLX5_SET(mkc, mkc, log_page_size, PAGE_SHIFT);
-	MLX5_SET64(mkc, mkc, start_addr, (unsigned long)dma->address);
+	MLX5_SET(mkc, mkc, log_page_size, 21);
+	MLX5_SET64(mkc, mkc, start_addr, (unsigned long)pool->address);
 	MLX5_SET64(mkc, mkc, len, size);
 	MLX5_SET(mkc, mkc, translations_octword_size, octwords);
 	MLX5_SET(create_mkey_in, in, translations_octword_actual_size, octwords);
-	fill_pas(MLX5_ADDR_OF(create_mkey_in, in, klm_pas_mtt), dma, 0, size);
+	for (i = 0; i < pages; i++)
+		((__be64 *)MLX5_ADDR_OF(create_mkey_in, in, klm_pas_mtt))[i] =
+			cpu_to_be64(pool->dma + (u64)i * SZ_2M);
 	ret = mlx5_core_create_mkey(direct->mdev, key, in, len);
 	kvfree(in);
 	return ret;
@@ -467,6 +520,7 @@ int fnet_direct_release(struct fnet_netdev *fnet)
 		MLX5_SET(dealloc_uar_in, in, uar, direct->uar);
 		mlx5_cmd_exec_in(direct->mdev, dealloc_uar, in);
 	}
+	free_dma(direct, &direct->rx);
 	free_dma(direct, &direct->tx);
 	free_dma(direct, &direct->arena);
 	bitmap_free(direct->tx_used);
@@ -506,18 +560,21 @@ int fnet_direct_prepare(struct fnet_netdev *fnet)
 	spin_lock_init(&direct->tx_lock);
 	{
 		size_t arena_size = PAGE_ALIGN(8 * PAGE_SIZE + direct->count *
-			(DIRECT_RING_SIZE * (64 * 3 + 16) + 4 * PAGE_SIZE +
-			 DIRECT_RING_SIZE * 2 * DIRECT_RX_STRIDE));
+			(DIRECT_RING_SIZE * (64 * 3 + 16) + 4 * PAGE_SIZE));
 		size_t tx_size = PAGE_ALIGN(max_t(size_t, DIRECT_ARENA_SIZE,
 			direct->count * DIRECT_RING_SIZE * 2 * DIRECT_TX_STRIDE));
 
 		ret = alloc_dma(direct, &direct->arena, arena_size);
 		if (ret)
 			goto fail;
+		ret = alloc_dma(direct, &direct->rx,
+			direct->count * DIRECT_RING_SIZE * 2 * DIRECT_RX_STRIDE);
+		if (ret)
+			goto fail;
 		ret = alloc_dma(direct, &direct->tx, tx_size);
 		if (ret)
 			goto fail;
-		direct->tx_used = bitmap_zalloc(tx_size / DIRECT_TX_STRIDE, GFP_KERNEL);
+		direct->tx_used = bitmap_zalloc(direct->tx.size / DIRECT_TX_STRIDE, GFP_KERNEL);
 		if (!direct->tx_used) {
 			ret = -ENOMEM;
 			goto fail;
@@ -533,7 +590,7 @@ int fnet_direct_prepare(struct fnet_netdev *fnet)
 	spec->generation = 1;
 	spec->nr_queues = direct->count;
 	spec->mtu = fnet->dev->mtu;
-	spec->memfd_len = direct->arena.pages.size;
+	spec->queue_mem_len = direct->arena.size;
 	spec->capabilities = GFLUX_FNET_MLX5_CAP_REGULAR_RQ | GFLUX_FNET_MLX5_CAP_CQE64 |
 		GFLUX_FNET_MLX5_CAP_FIXED_RQT | GFLUX_FNET_MLX5_CAP_DIRECT_HCA_VA |
 		GFLUX_FNET_MLX5_CAP_VFIO_BAR;
@@ -595,25 +652,23 @@ int fnet_direct_prepare(struct fnet_netdev *fnet)
 	spec->rx_buf_stride = DIRECT_RX_STRIDE;
 	spec->rx_buf_count = direct->count * DIRECT_RING_SIZE * 2;
 	spec->rx_buf_len = (u64)spec->rx_buf_count * DIRECT_RX_STRIDE;
-	spec->rx_buf_offset = reserve(direct, spec->rx_buf_len, PAGE_SIZE);
-	if (spec->rx_buf_offset == U64_MAX) {
-		ret = -ENOMEM;
-		goto fail;
-	}
-	ret = create_mkey(direct, &direct->arena, &spec->rx_lkey);
+	spec->rx_buf_offset = 0;
+	ret = create_mkey(direct, &direct->rx, &spec->rx_lkey);
 	if (ret)
 		goto fail;
 	ret = create_mkey(direct, &direct->tx, &spec->tx_lkey);
 	if (ret)
 		goto fail;
-	spec->rx_hca_va = (unsigned long)direct->arena.address + spec->rx_buf_offset;
-	spec->rx_mr_len = spec->rx_buf_len;
+	spec->rx_hca_va = (unsigned long)direct->rx.address;
+	spec->rx_mr_len = direct->rx.size;
 	spec->tx_hca_va = (unsigned long)direct->tx.address;
-	spec->tx_mr_len = direct->tx.pages.size;
+	spec->tx_mr_len = direct->tx.size;
 	spec->bar_len = PAGE_SIZE;
 	resources = (struct fnet_mlx5_resources) {
 		.mem_base = direct->arena.address,
-		.mem_len = direct->arena.pages.size,
+		.mem_len = direct->arena.size,
+		.rx_base = direct->rx.address,
+		.rx_len = direct->rx.size,
 		.bar_base = (void __force *)direct->uar_map,
 		.bar_len = PAGE_SIZE,
 		.spec = spec,
@@ -648,7 +703,8 @@ int fnet_direct_activate(struct fnet_netdev *fnet)
 	if (ret)
 		return ret;
 	smp_store_release(&direct->state->state, GFLUX_FNET_MLX5_STATE_ACTIVE);
-	pr_info("%u private queues, RX/TX CQ polling with idle RX IRQ, coherent DMA arenas\n", direct->count);
+	pr_info("%u private queues, packet pools: RX=%zu TX=%zu, CPU PMD=2MiB (queues and packets), NIC MTT=2MiB; queue/control PAS=4KiB\n",
+		direct->count, direct->rx.size, direct->tx.size);
 	return 0;
 }
 
@@ -678,11 +734,11 @@ struct mbuf *fnet_direct_alloc_tx(struct fnet_netdev *fnet)
 	unsigned long flags, index;
 
 	spin_lock_irqsave(&direct->tx_lock, flags);
-	index = find_first_zero_bit(direct->tx_used, direct->tx.pages.size / DIRECT_TX_STRIDE);
-	if (index < direct->tx.pages.size / DIRECT_TX_STRIDE)
+	index = find_first_zero_bit(direct->tx_used, direct->tx.size / DIRECT_TX_STRIDE);
+	if (index < direct->tx.size / DIRECT_TX_STRIDE)
 		__set_bit(index, direct->tx_used);
 	spin_unlock_irqrestore(&direct->tx_lock, flags);
-	return index == direct->tx.pages.size / DIRECT_TX_STRIDE ? NULL :
+	return index == direct->tx.size / DIRECT_TX_STRIDE ? NULL :
 		(void *)((char *)direct->tx.address + index * DIRECT_TX_STRIDE);
 }
 

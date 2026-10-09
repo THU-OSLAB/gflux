@@ -148,6 +148,8 @@ struct fnet_mlx5 {
 	u32 rx_upper_owned;
 	void *mem_base;
 	u64 mem_len;
+	void *rx_base;
+	u64 rx_len;
 	void *bar_base;
 	u64 bar_len;
 	u32 generation;
@@ -162,6 +164,8 @@ struct fnet_mlx5 {
 struct fnet_mlx5_resources {
 	void *mem_base;
 	u64 mem_len;
+	void *rx_base;
+	u64 rx_len;
 	void *bar_base;
 	u64 bar_len;
 	struct gflux_fnet_mlx5_spec *spec;

@@ -82,7 +82,7 @@ struct gflux_fnet_mlx5_spec {
 	gflux_fnet_u32 generation;
 	gflux_fnet_u32 nr_queues;
 	gflux_fnet_u32 mtu;
-	gflux_fnet_u64 memfd_len;
+	gflux_fnet_u64 queue_mem_len;
 	gflux_fnet_u64 state_offset;
 	gflux_fnet_u64 rx_buf_offset;
 	gflux_fnet_u64 rx_buf_len;

@@ -11,6 +11,7 @@
 #include <kernel/gflux/runtime.h>
 #include <kernel/gflux/fnet.h>
 #include <kernel/gflux/cpu_stats.h>
+#include <kernel/gflux/copy_bench.h>
 #else
 #include <uapi/gflux/abi.h>
 #include <uapi/gflux/boot.h>
@@ -22,9 +23,12 @@
 #include <uapi/gflux/runtime.h>
 #include <uapi/gflux/fnet.h>
 #include <uapi/gflux/cpu_stats.h>
+#include <uapi/gflux/copy_bench.h>
 #endif
 
 _Static_assert(sizeof(struct gflux_fnet_config) == 24, "FastNet config ABI size");
+_Static_assert(_IOC_SIZE(GFLUX_COPY_BENCH) == sizeof(struct gflux_copy_bench),
+	       "copy experiment ioctl size");
 _Static_assert(__builtin_offsetof(struct gflux_fnet_config, reserved) == 20,
 	       "FastNet reserved offset");
 _Static_assert(_IOC_SIZE(GFLUX_FNET_ATTACH) == 24, "FastNet ioctl ABI size");

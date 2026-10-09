@@ -25,6 +25,11 @@ struct fnet_cpu {
 	/* Only this CPU updates these counters while polling/preemption is held. */
 	unsigned long fast_rx, fast_tx, polls;
 	unsigned long rx_arms, rx_wakes;
+#ifdef CONFIG_GFLUX_FNET_WAKE_PROFILE
+	u64 wake_tsc;
+	u64 wake_hist[16];
+	u64 wake_samples, wake_ticks, wake_max;
+#endif
 	bool polling;
 	/* pending overflow packets */
 	struct mbufq txofq_mbuf;
