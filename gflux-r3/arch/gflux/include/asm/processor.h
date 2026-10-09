@@ -126,27 +126,16 @@ extern unsigned long __end_init_task[];
 
 extern void fill_cpuinfo(struct cpuinfo_x86 *c);
 
-/**
- * Task stack layout (high address -> low address)
- *
- *   +----------------------------------+
- *   | xstate page                      |
- *   | (PAGE_SIZE bytes)                |
- *   +----------------------------------+ <- task_stack_top()
- *   | syscall regs                  	|
- *   +----------------------------------+ THREAD_SIZE / 2 bytes
- *   | syscall stack             		|
- *   | ...                              |
- *   +----------------------------------+ <- uintr stack top
- *   | ...                              |
- *   | uintr stack                      | THREAD_SIZE / 2 bytes
- *   | ...                              |
- *   +----------------------------------+ <- task stack base
+/*
+ * One task-owned execution stack for syscalls, exceptions and notifications.
+ * The top page holds persistent application xstate; the canonical syscall
+ * pt_regs immediately below it survives asynchronous entry/return windows.
+ * Kernel notifications grow below the interrupted RSP (including red zone),
+ * while App notifications start below that canonical register slot. Frames
+ * and temporary xstate remain task-owned across sleeping faults/migration.
  */
 #define task_xstate(p) (task_stack_page(p) + THREAD_SIZE - PAGE_SIZE)
 #define task_stack_top(p) ((unsigned long)(task_xstate(p)))
-#define irq_stack_top(p) \
-	((unsigned long)(task_stack_page(p) + (THREAD_SIZE / 2)))
 #define task_sys_regs(p) ((void *)task_stack_top(p) - sizeof(struct pt_regs))
 #define task_pt_regs(p) (p->thread.regs)
 

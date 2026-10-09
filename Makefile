@@ -6,6 +6,8 @@ R3_EXCEPTION_TEST := target/gflux-r3-exception-test
 R3_UAPI_TEST := target/gflux-r3-uapi-test
 R3_TIMER_TEST := target/gflux-r3-timer-test
 R3_TOPOLOGY_TEST := target/gflux-r3-topology-test
+R3_IRQ_STACK_TEST := target/gflux-r3-irq-stack-test
+R3_IRQ_STACK_NO_MPK_TEST := target/gflux-r3-irq-stack-no-mpk-test
 R3_RETURN_FLAGS_TEST := target/gflux-r3-return-flags-test
 
 all: build
@@ -53,13 +55,15 @@ check-patched:
 check-r3-abi:
 	python3 scripts/linux-patches.py run -- $(MAKE) check-r3-abi-patched
 
-check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3_UAPI_TEST) $(R3_TIMER_TEST) $(R3_TOPOLOGY_TEST) $(R3_RETURN_FLAGS_TEST)
+check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TEST) $(R3_UAPI_TEST) $(R3_TIMER_TEST) $(R3_TOPOLOGY_TEST) $(R3_RETURN_FLAGS_TEST) $(R3_IRQ_STACK_TEST) $(R3_IRQ_STACK_NO_MPK_TEST)
 	./$(R3_ABI_TEST)
 	./$(R3_EXCEPTION_TEST)
 	./$(R3_UAPI_TEST)
 	./$(R3_TIMER_TEST)
 	./$(R3_TOPOLOGY_TEST)
 	./$(R3_RETURN_FLAGS_TEST)
+	./$(R3_IRQ_STACK_TEST)
+	./$(R3_IRQ_STACK_NO_MPK_TEST)
 	python3 tests/unit/test-r3-elf.py $(R3_UAPI_TEST) $(R3_EXCEPTION_TEST)
 	python3 tests/unit/test-wake-hook.py --cc $(CC)
 	python3 tests/unit/test-pte-publication.py --cc $(CC)
@@ -81,6 +85,12 @@ check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TE
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -Igflux-r3/arch/gflux/include/uapi -fsyntax-only \
 		tests/apps/native-tlb-residency.c tests/apps/native-tlb-groups.c tests/apps/native-tlb-revoke.c
 	test -s $(R0_NOTIFY_PROBE_OBJECT)
+
+$(R3_IRQ_STACK_TEST) $(R3_IRQ_STACK_NO_MPK_TEST): tests/abi/irq_stack.c tests/abi/irq_stack.S \
+		gflux-r3/arch/gflux/include/asm/irq_stack.h gflux-r3/arch/gflux/include/asm/stack_layout.h
+	mkdir -p target
+	$(CC) -O2 -Wall -Wextra -Werror $(if $(filter $(R3_IRQ_STACK_TEST),$@),-DCONFIG_GFLUX_MPK) \
+		-Igflux-r3/arch/gflux/include tests/abi/irq_stack.c tests/abi/irq_stack.S -o $@
 
 $(R3_TOPOLOGY_TEST): tests/abi/cache-topology.c gflux-r3/arch/gflux/include/asm/cache_topology.h
 	mkdir -p target

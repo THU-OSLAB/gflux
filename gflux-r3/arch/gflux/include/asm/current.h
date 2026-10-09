@@ -30,11 +30,8 @@ struct tls_pcpu {
 		struct {
 			struct task_struct *current_task;
 			unsigned long stack_top;
-			unsigned long irq_stack_top;
 			int preempt_count;
 			int cpu_number;
-			/* Keep live entry offsets stable after retiring the host key. */
-			u8 __reserved0[5];
 			bool in_kernel;
 		};
 		u8 pad0[64];

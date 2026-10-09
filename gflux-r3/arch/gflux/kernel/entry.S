@@ -6,6 +6,7 @@
 #include <asm/percpu.h>
 #include <asm/page.h>
 #include <asm/thread_info.h>
+#include <asm/irq_stack.h>
 #include <asm/irq.h>
 #include <asm/processor-flags.h>
 #include <asm/ptrace.h>
@@ -570,30 +571,28 @@ SYM_CODE_START(gflux_irq_entry)
 	rdfsbase %rax
 	movq %rax, %gs:UENTRY_fsbase(%r10)
 
-	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_irq_stack_top %r11
-
-.Luintr_select_stack:
-	movq %gs:UENTRY_hw_rsp(%r10), %rax
-	/* A temporary r0 landing stack is not the interrupted task stack.
-	 * A nested entry after detach must grow below the saved task RSP.
+	/* Select without calling C or touching the interrupted stack. The
+	 * captured domain, not an App-selected RSP, authorizes continuation
+	 * below a live kernel frame. Keep the canonical syscall regs intact.
 	 */
+	movq %gs:UENTRY_hw_rsp(%r10), %rax
 	movq 0x18(%rax), %rax
-	subq $(THREAD_SIZE / 2), %r11
-	cmpq %r11, %rax
-	jb .Luintr_use_stack_top
-	addq $(THREAD_SIZE / 2), %r11
-	cmpq %r11, %rax
-	jb .Luintr_build_regs
-
-.Luintr_use_stack_top:
-	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_irq_stack_top %r11
+#ifdef CONFIG_GFLUX_MPK
+	GFLUX_IRQ_STACK_CEILING %rax, %r11, PCPU_MEM(tls_pcpu+PCPU_stack_top), %gs:UENTRY_pkru(%r10)
+#else
+	GFLUX_IRQ_STACK_CEILING %rax, %r11, PCPU_MEM(tls_pcpu+PCPU_stack_top)
+#endif
+	/* Refuse an exhausted stack before writing the register/xstate image.
+	 * Leave at least 8 KiB for IRQ C work, in addition to entry storage.
+	 */
+	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_stack_top %rax
+	subq $(THREAD_SIZE - PAGE_SIZE), %rax
+	addq $(REGS_SIZE + PAGE_SIZE + 63 + 8 + GFLUX_IRQ_ENTRY_HEADROOM), %rax
+	cmpq %rax, %r11
+	jae .Luintr_stack_available
+	ud2
+.Luintr_stack_available:
 	movq %r11, %rsp
-	jmp .Luintr_have_stack
-
-.Luintr_build_regs:
-	subq $GFLUX_CONTEXT_RED_ZONE, %rax
-	movq %rax, %rsp
-	jmp .Luintr_have_stack
 
 .Luintr_have_stack:
 	subq $0x28, %rsp /* orig_ax + copied uirrv/ip/flags/sp */

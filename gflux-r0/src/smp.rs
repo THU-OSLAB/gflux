@@ -796,7 +796,7 @@ fn deliver_linux_exception(
     let Some((stack_top, in_kernel)) = crate::exception::read_stack_state(&config) else {
         return false;
     };
-    let Some(placement) = config.stack_placement_registered(stack_top, frame.rsp) else {
+    let Some(placement) = config.stack_placement_registered(stack_top, frame.rsp, pkru) else {
         return false;
     };
     #[cfg(feature = "exception-probe")]

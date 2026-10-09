@@ -20,7 +20,6 @@ void asm_offsets(void)
 
 	OFFSET(PCPU_current_task, tls_pcpu, current_task);
 	OFFSET(PCPU_stack_top, tls_pcpu, stack_top);
-	OFFSET(PCPU_irq_stack_top, tls_pcpu, irq_stack_top);
 	OFFSET(PCPU_preempt_count, tls_pcpu, preempt_count);
 	OFFSET(PCPU_cpu_number, tls_pcpu, cpu_number);
 	OFFSET(PCPU_in_kernel, tls_pcpu, in_kernel);
@@ -35,6 +34,7 @@ void asm_offsets(void)
 	OFFSET(UENTRY_rsi, gflux_irq_entry_scratch, rsi);
 	OFFSET(UENTRY_pkru, gflux_irq_entry_scratch, pkru);
 
+	DEFINE(REGS_SIZE, sizeof(struct pt_regs));
 	OFFSET(REG_r11, pt_regs, r11);
 	OFFSET(REG_r10, pt_regs, r10);
 	OFFSET(REG_ax, pt_regs, ax);

@@ -57,7 +57,6 @@ DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 	.stack_top = (unsigned long)init_stack + THREAD_SIZE
 		- PAGE_SIZE
 		,
-	.irq_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
 	.preempt_count = INIT_PREEMPT_COUNT,
 	.in_kernel = true,
 };
@@ -307,7 +306,6 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 
 	raw_cpu_write(tls_pcpu.current_task, next_p);
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));
-	raw_cpu_write(tls_pcpu.irq_stack_top, irq_stack_top(next_p));
 
 	/* The scheduler has already switched or transferred active_mm.
 	 * Kernel threads keep that borrowed root; do not replace it here.

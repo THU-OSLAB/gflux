@@ -3,18 +3,7 @@
 
 #include <asm/page.h>
 
-#ifdef CONFIG_KASAN
-#define KASAN_STACK_ORDER 1
-#else
-#define KASAN_STACK_ORDER 0
-#endif
-
-/* Thread information allocation.  */
-#define THREAD_SIZE_ORDER (4 + KASAN_STACK_ORDER)
-#define THREAD_SIZE (PAGE_SIZE << THREAD_SIZE_ORDER)
-
-#define IRQ_STACK_ORDER (2 + KASAN_STACK_ORDER)
-#define IRQ_STACK_SIZE (PAGE_SIZE << IRQ_STACK_ORDER)
+#include <asm/stack_layout.h>
 
 #ifndef __ASSEMBLY__
 

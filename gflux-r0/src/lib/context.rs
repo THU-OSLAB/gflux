@@ -124,11 +124,16 @@ impl ExceptionRegistration {
     /// Place the snapshot below the interrupted kernel stack/red zone, or
     /// below the reserved syscall-register slot when arriving from user RSP.
     /// The caller additionally checks actual destination mappings and rights.
-    pub fn stack_placement(&self, top: u64, interrupted_rsp: u64) -> Option<StackPlacement> {
+    pub fn stack_placement(
+        &self,
+        top: u64,
+        interrupted_rsp: u64,
+        pkru: u32,
+    ) -> Option<StackPlacement> {
         if !self.valid_layout() {
             return None;
         }
-        self.stack_placement_registered(top, interrupted_rsp)
+        self.stack_placement_registered(top, interrupted_rsp, pkru)
     }
 
     /// Layout was validated when R0 stored the registration. Dynamic stack
@@ -138,6 +143,7 @@ impl ExceptionRegistration {
         &self,
         top: u64,
         interrupted_rsp: u64,
+        pkru: u32,
     ) -> Option<StackPlacement> {
         debug_assert!(self.valid_layout());
         if top >= USER_LIMIT {
@@ -146,8 +152,10 @@ impl ExceptionRegistration {
         let base = top
             .checked_add(self.top_gap)?
             .checked_sub(self.stack_bytes)?;
-        let ceiling = if (base..top).contains(&interrupted_rsp) {
-            interrupted_rsp
+        // Only the captured kernel domain can own a live execution stack.
+        // App-selected RSP must not choose the destination of this snapshot.
+        let ceiling = if pkru == GFLUX_KERNEL_PKRU && (base..top).contains(&interrupted_rsp) {
+            interrupted_rsp.min(top.checked_sub(self.user_regs_bytes)?)
         } else {
             top.checked_sub(self.user_regs_bytes)?
         };
@@ -318,6 +326,43 @@ mod tests {
     }
 
     #[test]
+    fn shared_32k_stack_snapshots_reject_exhaustion_and_ignore_app_rsp() {
+        let config = ExceptionRegistration {
+            version: CONTEXT_VERSION,
+            size: size_of::<ExceptionRegistration>() as u64,
+            stack_bytes: MIN_STACK_BYTES,
+            top_gap: XSTATE_STACK_GAP,
+            user_regs_bytes: LINUX_REGS_BYTES,
+            ..ExceptionRegistration::empty()
+        };
+        let base = 0x800_0000;
+        let top = base + config.stack_bytes - config.top_gap;
+        let fresh = config
+            .stack_placement(top, 0, crate::mpk::GFLUX_APP_PKRU)
+            .unwrap();
+        for rsp in [base, base + 128, top - 4096, top - 8, top, u64::MAX] {
+            assert_eq!(
+                config.stack_placement(top, rsp, crate::mpk::GFLUX_APP_PKRU),
+                Some(fresh)
+            );
+        }
+        let nested = config
+            .stack_placement(top, top - 4096, GFLUX_KERNEL_PKRU)
+            .unwrap();
+        assert!(nested.context + size_of::<GuestContext>() as u64 + RED_ZONE <= top - 4096);
+        assert!(nested.call_stack - ENTRY_HEADROOM >= base);
+        assert_eq!(
+            config.stack_placement(top, top - 8, GFLUX_KERNEL_PKRU),
+            Some(fresh)
+        );
+        assert!(
+            config
+                .stack_placement(top, base + 8192, GFLUX_KERNEL_PKRU)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn task_stack_placement_preserves_redzone_and_syscall_frame() {
         let config = ExceptionRegistration {
             version: CONTEXT_VERSION,
@@ -331,11 +376,13 @@ mod tests {
         let top = base + config.stack_bytes - config.top_gap;
         for rsp in [0, base + 128, top - 4096, top, 0x4000_0000, u64::MAX] {
             assert_eq!(
-                config.stack_placement(top, rsp),
-                config.stack_placement_registered(top, rsp)
+                config.stack_placement(top, rsp, GFLUX_KERNEL_PKRU),
+                config.stack_placement_registered(top, rsp, GFLUX_KERNEL_PKRU)
             );
         }
-        let user = config.stack_placement(top, 0x4000_0000).unwrap();
+        let user = config
+            .stack_placement(top, 0x4000_0000, GFLUX_KERNEL_PKRU)
+            .unwrap();
         assert!(
             user.context + size_of::<GuestContext>() as u64 + RED_ZONE <= top - LINUX_REGS_BYTES
         );
@@ -346,17 +393,27 @@ mod tests {
             STACK_ALIGNMENT - CALL_RETURN_BYTES
         );
         let interrupted = top - 4096;
-        let kernel = config.stack_placement(top, interrupted).unwrap();
+        let kernel = config
+            .stack_placement(top, interrupted, GFLUX_KERNEL_PKRU)
+            .unwrap();
         assert!(kernel.context + size_of::<GuestContext>() as u64 + RED_ZONE <= interrupted);
-        assert!(config.stack_placement(top, base + 128).is_none());
-        assert!(config.stack_placement(0, 0).is_none());
-        assert!(config.stack_placement(u64::MAX, 0).is_none());
+        assert!(
+            config
+                .stack_placement(top, base + 128, GFLUX_KERNEL_PKRU)
+                .is_none()
+        );
+        assert!(config.stack_placement(0, 0, GFLUX_KERNEL_PKRU).is_none());
+        assert!(
+            config
+                .stack_placement(u64::MAX, 0, GFLUX_KERNEL_PKRU)
+                .is_none()
+        );
         assert!(
             ExceptionRegistration {
                 stack_bytes: 1,
                 ..config
             }
-            .stack_placement(top, 0)
+            .stack_placement(top, 0, GFLUX_KERNEL_PKRU)
             .is_none()
         );
     }
