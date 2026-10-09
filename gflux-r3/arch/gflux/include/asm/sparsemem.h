@@ -3,6 +3,7 @@
 #define _ASM_GFLUX_SPARSEMEM_H
 
 #include <linux/types.h>
+#include <uapi/gflux/abi.h>
 
 #ifdef CONFIG_SPARSEMEM
 /*
@@ -16,8 +17,14 @@
  *
  */
 
-#define SECTION_SIZE_BITS 28 /* 256MB */
-#define MAX_PHYSMEM_BITS 57
+/* Keep 256-MiB sections for the supported MAX_ORDER=16 allocations.
+ * With SPARSEMEM_EXTREME, size the root directory for the existing R0
+ * admission ceiling instead of the inherited 57-bit address space, which
+ * otherwise costs 16 MiB per R3 regardless of its online RAM size.
+ * No Linux subsystem, allocation order or application interface is removed.
+ */
+#define SECTION_SIZE_BITS 28
+#define MAX_PHYSMEM_BITS GFLUX_MAX_PHYS_BITS
 
 #endif /* CONFIG_SPARSEMEM */
 

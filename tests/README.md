@@ -47,7 +47,7 @@ the VM host. `--timeout` defaults to 90 seconds.
   a writable key-zero symbol such as `_sdata` in the **matching guest ELF**.
   Obtain it with `nm -n path/to/gflux.elf`; do not reuse an address from another
   build. The C fixture accepts the same address as its sole argument. This
-  avoids assuming that physical 4 GiB belongs to the selected RAM lease.
+  avoids assuming that physical 4 GiB belongs to the selected RAM allocation.
 - AVX/opmask fixtures require the corresponding guest CPU features.
 - `apps/cow-debug.c` remains a separate TF+COW regression: the general fault
   fixture covers TF demand faults and COW independently, not their combination.

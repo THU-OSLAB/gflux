@@ -9,6 +9,8 @@
 #endif
 
 #define GFLUX_MAX_R0CPUS 16U
+/* Existing R0 physical-address admission ceiling, including high PCI BARs. */
+#define GFLUX_MAX_PHYS_BITS 46U
 
 #define GFLUX_NOTIFY_ENABLED (1ULL << 0)
 #define GFLUX_NOTIFY_IN_HANDLER (1ULL << 1)

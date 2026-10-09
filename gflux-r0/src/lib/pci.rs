@@ -21,7 +21,7 @@ pub const EPERM: i64 = -1;
 // The R0 direct map ends here. BARs above it have no cached R0 alias; R3 may
 // map admitted register pages UC through its vmalloc-only ioremap path.
 pub const HIGH_MMIO_START: u64 = crate::layout::DIRECT_SIZE;
-pub const HIGH_MMIO_END: u64 = 1 << 46;
+pub const HIGH_MMIO_END: u64 = 1 << crate::abi::GFLUX_MAX_PHYS_BITS;
 const LOW_MMIO_START: u64 = 0xc000_0000;
 const LOW_MMIO_END: u64 = 0xfec0_0000;
 

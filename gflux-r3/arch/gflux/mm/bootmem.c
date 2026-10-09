@@ -40,7 +40,7 @@ static unsigned long __init bootmem_node_chunk(unsigned long size,
 	return (unsigned long)chunk_units * unit;
 }
 
-/* R0 has already leased and mapped this RAM; Linux only registers its own
+/* R0 has already allocated and mapped this RAM; Linux only registers its own
  * allocator's ranges. There is no host page-allocation callback or mmap.
  */
 static void __init bootmem_add_region(unsigned long *base, unsigned long size,
@@ -71,11 +71,11 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 	if (dma_mem_size < dma_sz || normal_mem_size < mem_sz ||
 	    dma_mem_size > gflux_memory_size ||
 	    normal_mem_size > gflux_memory_size - dma_mem_size)
-		panic("boot memory exceeds R0 RAM lease");
+		panic("boot memory exceeds R0 RAM allocation");
 	mem_size = dma_mem_size + normal_mem_size;
 	memory_start = gflux_memory_start;
 	if (!mem_size || memory_start > ULONG_MAX - mem_size)
-		panic("invalid R0 RAM lease");
+		panic("invalid R0 RAM allocation");
 	memory_end = memory_start + mem_size;
 
 	base_addr = memory_start;

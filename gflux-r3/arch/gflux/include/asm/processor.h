@@ -191,7 +191,7 @@ struct mm_struct;
  *
  * 0x0000_0000_0000 .. 0x6000_0000_0000: application (PGD slots 0..191)
  * 0x6800_0000_0000 .. 0x7000_0000_0000: vmalloc/modules
- * 0x7000_0000_0000 + physical: R3 image and leased RAM
+ * 0x7000_0000_0000 + physical: R3 image and allocated RAM
  * The upper canonical half is reserved for supervisor-only R0 mappings.
  */
 

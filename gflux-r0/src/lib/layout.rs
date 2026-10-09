@@ -4,9 +4,10 @@
 pub const KERNEL_BASE: u64 = 0xffff_ffff_c000_0000;
 pub const KERNEL_WINDOW: u64 = 4 * 1024 * 1024;
 pub const DIRECT_BASE: u64 = 0xffff_8000_0000_0000;
-// Mapping ceiling, not a fixed lease. E820 selects a backed high-RAM extent
+// Mapping ceiling, not a fixed allocation. E820 selects a backed high-RAM extent
 // and the Multiboot command line supplies its requested size at boot.
 pub const DIRECT_SIZE: u64 = 64 * 1024 * 1024 * 1024;
+const _: () = assert!(DIRECT_SIZE <= 1_u64 << crate::abi::GFLUX_MAX_PHYS_BITS);
 pub const KERNEL_PML4_SLOT: usize = (KERNEL_BASE >> 39) as usize & 511;
 pub const DIRECT_PML4_SLOT: usize = (DIRECT_BASE >> 39) as usize & 511;
 // Keep the boot payload's physical backing below the GRUB module, but move
@@ -19,10 +20,10 @@ pub const PROBE_END: u64 = PROBE_START + 4 * 1024 * 1024;
 pub const R3_DIRECT_BASE: u64 = 0x7000_0000_0000;
 pub const LINUX_SHARED_START: u64 = R3_DIRECT_BASE + crate::elf::LINUX_IMAGE_START;
 pub const LINUX_RAM_START: u64 = crate::elf::LINUX_IMAGE_END;
-// The legacy profile leases contiguous low RAM. A separately requested
+// The legacy profile allocates contiguous low RAM. A separately requested
 // high-memory profile selects a contiguous E820 range beyond the PCI hole.
 pub const LINUX_PHYSICAL_LIMIT: u64 = crate::mm::MMIO_START;
-// Layout ceiling only: runtime buffer admission uses the actual lease end.
+// Layout ceiling only: runtime buffer admission uses the actual allocation end.
 pub const LINUX_SHARED_END: u64 = R3_DIRECT_BASE + DIRECT_SIZE;
 
 /// Multiboot v1 mem_upper is KiB above 1 MiB, bounded by the first RAM hole.
@@ -34,7 +35,7 @@ pub fn linux_ram_end(mem_upper_kib: u32) -> Option<u64> {
     (end > LINUX_RAM_START).then_some(end)
 }
 
-/// Choose a backed 2-MiB-aligned high-RAM lease from one E820 entry. The
+/// Choose a backed 2-MiB-aligned high-RAM allocation from one E820 entry. The
 /// direct map is a ceiling; its unbacked portion is never touched.
 pub fn high_ram_range(base: u64, length: u64, requested: u64) -> Option<(u64, u64)> {
     let huge = crate::mm::PMD_SIZE;
@@ -90,7 +91,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ram_lease_tracks_boot_capacity_without_including_holes() {
+    fn ram_allocation_tracks_boot_capacity_without_including_holes() {
         const MIB: u64 = 1024 * 1024;
         for size in [256, 512, 1024, 2048] {
             // A typical PC firmware reserves 128 KiB at the end of low RAM.
@@ -168,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn selects_only_backed_high_ram_with_variable_lease_size() {
+    fn selects_only_backed_high_ram_with_variable_allocation_size() {
         const GIB: u64 = 1024 * 1024 * 1024;
         assert_eq!(
             high_ram_range(4 * GIB, 30 * GIB, 16 * GIB),

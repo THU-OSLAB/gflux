@@ -17,7 +17,7 @@ const HUGE_SIZE: u64 = 2 * 1024 * 1024;
 const MODULE_MIN: u64 = 6 * 1024 * 1024;
 const TABLE_START: u64 = 40 * 1024 * 1024;
 // The module ends before TABLE_START and the ELF destination starts at
-// LINUX_IMAGE_START. Use that reserved gap, including for larger RAM leases.
+// LINUX_IMAGE_START. Use that reserved gap, including for larger RAM allocations.
 const TABLE_END: u64 = LINUX_IMAGE_START;
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 1 << 1;
@@ -41,7 +41,7 @@ static PT_SIZE: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C, align(4096))]
 struct BootPage([LinuxBootInfo; crate::MAX_CPUS]);
-#[unsafe(link_section = ".user_bss")]
+#[unsafe(link_section = ".user_bss.boot_info")]
 static mut BOOT_PAGE: BootPage = BootPage([LinuxBootInfo::new(); crate::MAX_CPUS]);
 const _: () = assert!(size_of::<LinuxBootInfo>() * crate::MAX_CPUS <= PAGE_SIZE as usize);
 
@@ -106,11 +106,11 @@ fn requested_r3_memory(info: &MultibootPrefix) -> Result<Option<u64>, &'static s
         .map_err(|_| "invalid gflux.r3_mem value")?
         .checked_mul(multiplier)
         .ok_or("gflux.r3_mem overflow")?;
-    if value < 128 * 1024 * 1024
+    if value < 32 * 1024 * 1024
         || !value.is_multiple_of(HUGE_SIZE)
         || value > DIRECT_SIZE - gflux_r0::mm::MMIO_END
     {
-        return Err("gflux.r3_mem must be a 2-MiB-aligned size within the high direct-map window");
+        return Err("gflux.r3_mem must be at least 32 MiB and 2-MiB-aligned within the direct map");
     }
     Ok(Some(value))
 }
@@ -391,7 +391,7 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
     POOL_START.store(pool_start, Ordering::Release);
     POOL_END.store(pool_end, Ordering::Release);
     crate::println!(
-        "[gflux-r0] Linux RAM lease: start={:#x} end={:#x} bytes={} boot_low_end={:#x}",
+        "[gflux-r0] Linux RAM allocation: start={:#x} end={:#x} bytes={} boot_low_end={:#x}",
         pool_start,
         pool_end,
         pool_end - pool_start,
@@ -511,11 +511,6 @@ pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
     };
     assert!(mapper.next_table >= TABLE_START);
     unsafe {
-        write_bytes(
-            physical_pointer::<u8>(pool_start),
-            0,
-            (pool_end - pool_start) as usize,
-        );
         if pool_start >= gflux_r0::mm::MMIO_END {
             mapper.map_r3_huge_range(pool_start, pool_end, PRESENT | WRITABLE | USER | NX);
         } else {
@@ -529,13 +524,21 @@ pub unsafe fn prepare_runtime(cpu_count: u32) -> u64 {
         memory_size: pool_end - pool_start,
         ..LinuxBootInfo::new()
     };
-    // Bootstrap reserve is a resource-policy fraction of the instance lease,
+    // Bootstrap reserve is a resource-policy fraction of the instance RAM allocation,
     // not another fixed physical arena. The remaining pages stay Linux data.
     info.pt_size = (info.memory_size / 16) & !(PAGE_SIZE - 1);
     info.pt_start = info.memory_start + info.memory_size - info.pt_size;
     info.pt_bootstrap_pages = 1 + ((VMALLOC_END - VMALLOC_START) >> PGD_SHIFT);
     assert!(info.pt_size > info.pt_bootstrap_pages * PAGE_SIZE);
     unsafe {
+        // Initialize only the root and the vmalloc bootstrap directories.
+        // Cloned tables are filled by copy; unused PT reserve and ordinary
+        // RAM stay untouched until Linux allocates and initializes them.
+        write_bytes(
+            physical_pointer::<u8>(info.pt_start),
+            0,
+            (info.pt_bootstrap_pages * PAGE_SIZE) as usize,
+        );
         let root = physical_pointer::<u64>(info.pt_start);
         let first = (gflux_r0::mm::USER_END >> PGD_SHIFT) as usize;
         /* The kernel root keeps a supervisor-only low MMIO alias for boot
@@ -651,7 +654,7 @@ pub fn adopt_kernel_root(root: u64) -> bool {
             .is_ok()
 }
 
-/// The image and leased memory pool use the biased R3 direct map. Validate
+/// The image and allocated memory pool use the biased R3 direct map. Validate
 /// every leaf, not merely the arena bounds, before r0 touches a CPL3 buffer.
 pub fn user_range(address: u64, length: u64, writable: bool, executable: bool) -> bool {
     let Some(end) = address.checked_add(length) else {

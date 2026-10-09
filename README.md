@@ -63,7 +63,7 @@ prepared artifacts, persistent files and VM options.
 | VM backend | 1 additional physical core |
 | Physical CPUs | vCPUs on `2,4,6,8`; backend on `0` |
 | Total physical cores | 5 |
-| VM RAM / R3 lease | 5 GiB / 1 GiB |
+| VM RAM / R3 RAM allocation | 5 GiB / 1 GiB |
 
 This is the interactive playground profile. The seventeen-core memory study
 uses a separate deployment. Rootfs, recordings and experiment data live outside
@@ -143,11 +143,19 @@ applications.
 <details>
 <summary>Memory, libc and image contracts</summary>
 
-`GFLUX_R3_MEMORY` writes the R3 RAM lease into the ISO's Multiboot command line.
+`GFLUX_R3_MEMORY` writes the R3 RAM allocation into the ISO's Multiboot command line.
 QEMU must provide enough contiguous high RAM above the PCI aperture. The
-prepared 1-GiB lease uses a 5-GiB VM; a 16-GiB lease typically uses a 32-GiB VM.
-R0 rejects a lease that cannot be backed. Record the actual `Linux RAM lease`
+prepared 1-GiB allocation uses a 5-GiB VM; a 16-GiB allocation typically uses a 32-GiB VM.
+R0 rejects an allocation that cannot be backed. Record the actual `Linux RAM allocation`
 and R3 `MemTotal` when comparing deployments.
+
+`GFLUX_R3_MEMORY` declares the R3 GPA RAM capacity; it does not pre-populate
+that many host pages. R0 initializes the live bootstrap tables and ELF state,
+and Linux initializes ordinary pages when needed. There is no separate
+initial-RAM parameter. A minimum 32-MiB region is supported for small boot
+profiles; application memory requirements still apply. See the
+[small-memory and backing measurements](../docs/performance/r3-low-memory-20261009.md)
+for the distinction between declared RAM, resident backing and total footprint.
 
 The guest libc is [FastLKL/glibc](https://github.com/FastLKL/glibc), pinned to
 `4e63d6b48ffcdd1b5e25a95f11d14c70276ef1f8`. Its modified syscall gates are part
@@ -176,6 +184,7 @@ Selftests and path probes should be disabled in timing images.
 | Executable pages | [Admission and fallback](../docs/architecture/execution-images.md) |
 | Pinned performance studies | [Faults](../docs/performance/faults.md), [yield](../docs/performance/yield.md), [TLB scalability](../docs/performance/tlb-scalability-20261006.md) |
 | Further design | [Documentation index](../docs/README.md), [design scope](../design.md) |
+| R3 density, image seeds and startup | [Measurements and resource audit](../docs/architecture/r3-density-boot.md) |
 
 The linked media and protocol/performance documents are workspace resources
 outside this Git repository. Reports refer to their recorded source/configuration.

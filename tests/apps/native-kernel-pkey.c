@@ -66,7 +66,7 @@ int main(int argc, char **argv)
           kernel_address >= 0x700000000000ULL && kernel_address < 0x800000000000ULL);
     CHECK(!sigemptyset(&action.sa_mask) && !sigaction(SIGSEGV, &action, NULL));
     /* Use a writable key-zero mapping present in the actual guest image.
-     * A fixed 4-GiB physical address is absent in the default low-RAM lease.
+     * A fixed 4-GiB physical address is absent in the default low-RAM allocation.
      * The existing signal ABI reports MAPERR outside the App arena, while
      * retaining the hardware PKU bit in the saved error. Run only in a VM.
      */

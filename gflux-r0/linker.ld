@@ -67,6 +67,15 @@ SECTIONS
     .user_bss ALIGN(2M) (NOLOAD) : AT(PROBE_PHYSICAL_START + 2M) {
         __user_bss_start = .;
         *(.user_bss)
+        /* The first MiB becomes R0's MM registry after the probes retire.
+         * Boot descriptors must survive that reuse until every R3 CPU has
+         * entered Linux. Keep them in a separately bounded final MiB.
+         */
+        ASSERT(. <= __user_bss_start + 1M, "probe state overlaps boot descriptors")
+        . = __user_bss_start + 1M;
+        __boot_info_start = .;
+        KEEP(*(.user_bss.boot_info))
+        __boot_info_end = .;
         . = ALIGN(2M);
         __user_bss_end = .;
     }
@@ -74,6 +83,8 @@ SECTIONS
     ASSERT(__kernel_end - KERNEL_BASE <= KERNEL_WINDOW, "ring-0 image overlaps the user payload window")
     ASSERT(__user_text_start == PROBE_START, "unexpected probe text VMA")
     ASSERT(__user_bss_start == PROBE_START + 2M, "unexpected probe data VMA")
+    ASSERT(__boot_info_start == PROBE_START + 3M, "unexpected boot descriptor VMA")
+    ASSERT(__boot_info_end <= __boot_info_start + 4K, "boot descriptors exceed one page")
     ASSERT(__user_bss_end == PROBE_START + 4M, "probe backing exceeds reserved pages")
 
     /DISCARD/ : {

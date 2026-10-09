@@ -28,12 +28,12 @@ type SlotLock = CacheAligned<SpinLock<()>>;
 const _: () = assert!(size_of::<SlotLock>() == 64);
 const _: () = assert!(align_of::<SlotLock>() == 64);
 
-// GRUB's R3 module occupies physical 6..40 MiB only until image::load has
-// copied its ELF segments. Reuse its first 2 MiB after that point for bounded
-// R0-only metadata. The supervisor direct map owns the writable alias; R3's
-// hardware roots cannot map this low physical range.
+// The retired startup probes occupied physical 6..8 MiB. Reuse only 6..7 MiB
+// for bounded R0-only metadata: linker.ld retains the live boot descriptors
+// at 7 MiB until every R3 CPU enters Linux. The supervisor direct map owns
+// the registry's writable alias; R3 roots cannot map these metadata pages.
 const REGISTRY_START: u64 = 6 * 1024 * 1024;
-const REGISTRY_END: u64 = REGISTRY_START + 2 * 1024 * 1024;
+const REGISTRY_END: u64 = 7 * 1024 * 1024;
 const LOCKS_START: u64 = REGISTRY_START + size_of::<AddressSpaceTable<MAX_SPACES>>() as u64;
 const ROOTS_START: u64 = LOCKS_START + size_of::<[SlotLock; MAX_SPACES]>() as u64;
 const _: () = assert!(LOCKS_START.is_multiple_of(align_of::<SlotLock>() as u64));

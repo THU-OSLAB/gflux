@@ -139,7 +139,7 @@ static void native_pte_test(struct mm_struct *mm)
 	root = gflux_r0_syscall1(GFLUX_R0_SYSCALL_MM_ROOT, mm->context.aspace_handle);
 	BUG_ON(root != __pa(mm->pgd));
 	BUG_ON(gflux_user_pte_present(mm, 0x0c400000UL));
-	/* High-memory leases use huge direct-map leaves. Check the resolved
+	/* High-memory allocations use huge direct-map leaves. Check the resolved
 	 * page and protection bits without assuming the PGD alias is a PTE.
 	 */
 	old = pmd_leaf(*kernel_pmd) ? pmd_val(READ_ONCE(*kernel_pmd)) :

@@ -4,6 +4,7 @@ pub const GFLUX_BOOT_MAGIC: u32 = 0x584c_4647; // "GFLX" in little endian.
 pub const GFLUX_BOOT_VERSION: u16 = 8;
 pub const GFLUX_BOOT_RESERVED_CAPACITY: usize = 2;
 pub const GFLUX_MAX_R0CPUS: usize = 16;
+include!(concat!(env!("OUT_DIR"), "/platform_constants.rs"));
 
 pub const NOTIFY_ENABLED: u64 = 1 << 0;
 pub const NOTIFY_IN_HANDLER: u64 = 1 << 1;

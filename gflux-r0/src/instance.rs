@@ -332,9 +332,8 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
         let pool_size = size - LINUX_IMAGE_END;
         let pt_size = (pool_size / 16) & !(PAGE - 1);
         let pt_start = bias + size - pt_size;
-        unsafe {
-            write_bytes(physical_pointer::<u8>(pool_start), 0, pool_size as usize);
-        }
+        // Mapper::table initializes each actual bootstrap table. Ordinary
+        // RAM and the unused PT reserve acquire backing only on first use.
         let mut mapper = Mapper {
             root: pt_start,
             next: pt_start,

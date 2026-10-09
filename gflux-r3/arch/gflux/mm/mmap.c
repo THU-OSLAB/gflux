@@ -162,7 +162,7 @@ unsigned long arch_randomize_brk(struct mm_struct *mm)
 			return addr;
 	}
 	addr = layout_unmapped_area(&info);
-	/* If no full-lease gap exists, brk growth still has mandatory admission. */
+	/* If no full-allocation gap exists, brk growth still has mandatory admission. */
 	return IS_ERR_VALUE(addr) ? mm->brk : addr;
 }
 

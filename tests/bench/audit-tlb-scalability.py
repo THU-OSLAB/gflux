@@ -66,7 +66,7 @@ for row in apps:
     assert command[command.index("--memory") + 1] == "32G"
     assert command[command.index("--backend-cpu") + 1] == "0"
     assert command[command.index("--host-cpus") + 1] == "3,2,4,5,6,7,8,9,10,11,12,13,14,15,16,17"
-    assert launch["r3_ram_lease_bytes"] == 17179869184
+    assert launch.get("r3_ram_allocation_bytes", launch.get("r3_ram_lease_bytes")) == 17179869184
     assert launch["files"]["IMAGE"]["sha256"] == images[row["variant"]]
     paired.setdefault(row["case"], []).append(launch)
 for pair in paired.values():

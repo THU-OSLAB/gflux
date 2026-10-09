@@ -1,6 +1,33 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+// Physical admission and SparseMEM use one platform ceiling.
+fn generate_platform_constants() {
+    let path = "../gflux-r3/arch/gflux/include/uapi/gflux/abi.h";
+    println!("cargo:rerun-if-changed={path}");
+    let source = std::fs::read_to_string(path).expect("read platform constants");
+    let values: Vec<_> = source
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            (fields.len() == 3 && fields[0] == "#define" && fields[1] == "GFLUX_MAX_PHYS_BITS")
+                .then(|| {
+                    fields[2]
+                        .trim_end_matches('U')
+                        .parse::<u32>()
+                        .expect("physical bits")
+                })
+        })
+        .collect();
+    assert_eq!(values.len(), 1, "physical ceiling must have one definition");
+    assert!((1..64).contains(&values[0]));
+    std::fs::write(
+        PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("platform_constants.rs"),
+        format!("pub const GFLUX_MAX_PHYS_BITS: u32 = {};\n", values[0]),
+    )
+    .expect("write platform constants");
+}
+
 // One wire-number registry feeds the Rust enum, C enum and assembly symbols.
 fn generate_syscalls() {
     use std::collections::HashSet;
@@ -178,6 +205,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=../tests/r0");
     generate_syscalls();
+    generate_platform_constants();
     generate_notify_constants();
     generate_path_counters();
     println!("cargo:rerun-if-changed=../tests/r0/bootstrap/irq_enable.c");
