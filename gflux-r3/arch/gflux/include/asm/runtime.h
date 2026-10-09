@@ -42,7 +42,7 @@ struct gflux_rodata {
 	void *syscall;
 	void *syscall_rewrite;
 	void *syscall_sigreturn_nostack;
-	struct gflux_return_target return_ip[GFLUX_MAX_VCPUS];
+	struct gflux_return_target return_ip[GFLUX_MAX_R0CPUS];
 	struct gflux_runtime_operands return_operands[GFLUX_RUNTIME_RETURN_SLOTS];
 } __attribute__((__aligned__(4096)));
 

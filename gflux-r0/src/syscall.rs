@@ -125,8 +125,8 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         }
     };
     match operation {
-        Syscall::CpuState => {
-            let snapshot = crate::elastic::snapshot();
+        Syscall::CpuStats => {
+            let snapshot = crate::elastic::stats_snapshot();
             let bytes = unsafe {
                 core::slice::from_raw_parts(snapshot.as_ptr().cast(), size_of_val(&snapshot))
             };

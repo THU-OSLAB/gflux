@@ -167,12 +167,12 @@ pub fn create(owner: u64, root: u64, kernel: u64) -> i64 {
     handle.to_raw() as i64
 }
 
-pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
+pub fn switch(owner: u64, r0cpu: u8, raw: u64) -> i64 {
     result((|| {
-        if usize::from(vcpu) >= crate::MAX_CPUS {
+        if usize::from(r0cpu) >= crate::MAX_CPUS {
             return Err(EINVAL);
         }
-        debug_assert_eq!(usize::from(vcpu), crate::smp::syscall_state().id());
+        debug_assert_eq!(usize::from(r0cpu), crate::smp::syscall_state().id());
         let previous = ACTIVE
             .access()
             .with(|active| active[crate::smp::current_slot()]);
@@ -191,7 +191,7 @@ pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
             if previous == raw {
                 return Ok(());
             }
-            let (root, generation) = authority.activate(vcpu).map_err(|_| ESTALE)?;
+            let (root, generation) = authority.activate(r0cpu).map_err(|_| ESTALE)?;
             drop(authority);
             unsafe { crate::tlb::activate_root(owner, raw, root, generation) };
             assert_eq!(crate::tlb::current_root(), root);
@@ -210,7 +210,7 @@ pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
             let old = decode(previous)?;
             let _guard = locks()[usize::from(old.slot)].lock_with(crate::smp::poll_tlb_request);
             spaces()
-                .deactivate(old, vcpu)
+                .deactivate(old, r0cpu)
                 .expect("old root still referenced");
         }
         Ok(())
@@ -219,7 +219,7 @@ pub fn switch(owner: u64, vcpu: u8, raw: u64) -> i64 {
 
 /// A resident instance retains its active reference while suspended. Restore
 /// its root using the current lifetime/generation, never a saved raw CR3.
-pub(crate) fn resume_resident(owner: u64, vcpu: u8) -> i64 {
+pub(crate) fn resume_resident(owner: u64, r0cpu: u8) -> i64 {
     result((|| {
         let raw = ACTIVE
             .access()
@@ -232,7 +232,7 @@ pub(crate) fn resume_resident(owner: u64, vcpu: u8) -> i64 {
             let handle = decode(raw)?;
             let _guard = locks()[usize::from(handle.slot)].lock_with(crate::smp::poll_tlb_request);
             let mut authority = spaces().authorize(handle, owner).map_err(|_| ESTALE)?;
-            let (root, generation) = authority.activate(vcpu).map_err(|_| ESTALE)?;
+            let (root, generation) = authority.activate(r0cpu).map_err(|_| ESTALE)?;
             drop(authority);
             unsafe {
                 crate::tlb::activate_root(owner, raw, root, generation);
@@ -260,11 +260,11 @@ pub fn destroy(owner: u64, raw: u64) -> i64 {
 }
 
 /// Diagnostic: compare the actual CR3 with the registered native PGD.
-pub fn current_root(owner: u64, vcpu: u8, raw: u64) -> i64 {
-    if usize::from(vcpu) >= crate::MAX_CPUS {
+pub fn current_root(owner: u64, r0cpu: u8, raw: u64) -> i64 {
+    if usize::from(r0cpu) >= crate::MAX_CPUS {
         return EINVAL;
     }
-    debug_assert_eq!(usize::from(vcpu), crate::smp::syscall_state().id());
+    debug_assert_eq!(usize::from(r0cpu), crate::smp::syscall_state().id());
     let Ok(handle) = decode(raw) else {
         return ESTALE;
     };
@@ -284,7 +284,7 @@ pub fn current_root(owner: u64, vcpu: u8, raw: u64) -> i64 {
     root as i64
 }
 
-pub fn invalidate(owner: u64, vcpu: u8, raw: u64, start: u64, end: u64) -> i64 {
+pub fn invalidate(owner: u64, r0cpu: u8, raw: u64, start: u64, end: u64) -> i64 {
     result((|| {
         if start >= end || !start.is_multiple_of(PAGE_SIZE) || !end.is_multiple_of(PAGE_SIZE) {
             return Err(EINVAL);
@@ -307,7 +307,7 @@ pub fn invalidate(owner: u64, vcpu: u8, raw: u64, start: u64, end: u64) -> i64 {
                 if end > USER_END && !(start >= USER_END && end <= 0x6800_0000_0000) {
                     return Err(EINVAL);
                 }
-                Some(space.page_table_changed(vcpu).map_err(|_| EBUSY)?)
+                Some(space.page_table_changed(r0cpu).map_err(|_| EBUSY)?)
             };
             (root, transaction)
         }; // Drop metadata guard before remote ACK waits; lifetime lock stays held.

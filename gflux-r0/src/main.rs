@@ -86,7 +86,7 @@ const SPURIOUS_VECTOR: u8 = 0xff;
 const KERNEL_CODE_SELECTOR: u16 = 0x08;
 const IDT_PRESENT_INTERRUPT_GATE: u8 = 0x8e;
 const IDT_PRESENT_DPL3_INTERRUPT_GATE: u8 = 0xee;
-pub const MAX_CPUS: usize = gflux_r0::abi::GFLUX_MAX_VCPUS;
+pub const MAX_CPUS: usize = gflux_r0::abi::GFLUX_MAX_R0CPUS;
 const CPUID_APIC: u32 = 1 << 9;
 const CPUID_VMX: u32 = 1 << 5;
 const CPUID_X2APIC: u32 = 1 << 21;
@@ -278,10 +278,10 @@ pub fn initialize_sidecar() -> u64 {
     sidecar::initialize()
 }
 
-pub fn initialize_core_pool(bsp_id: u8) -> u64 {
-    let lease = boot_cpus::initialize_core_pool(smp::online_mask(), bsp_id);
+pub fn initialize_r0cpu_pool(bsp_id: u8) -> u64 {
+    let lease = boot_cpus::initialize_r0cpu_pool(smp::online_mask(), bsp_id);
     smp::bind_notification_lease(lease);
-    lease.cores
+    lease.r0cpu_mask
 }
 
 pub fn verify_cpu_mailbox(cpu_mask: u64) -> u64 {

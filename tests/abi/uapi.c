@@ -10,6 +10,7 @@
 #include <kernel/gflux/timer.h>
 #include <kernel/gflux/runtime.h>
 #include <kernel/gflux/fnet.h>
+#include <kernel/gflux/cpu_stats.h>
 #else
 #include <uapi/gflux/abi.h>
 #include <uapi/gflux/boot.h>
@@ -20,6 +21,7 @@
 #include <uapi/gflux/timer.h>
 #include <uapi/gflux/runtime.h>
 #include <uapi/gflux/fnet.h>
+#include <uapi/gflux/cpu_stats.h>
 #endif
 
 _Static_assert(sizeof(struct gflux_fnet_config) == 24, "FastNet config ABI size");
@@ -50,7 +52,7 @@ _Static_assert(GFLUX_R0_SYSCALL_CONSOLE_READ == 1 &&
 	GFLUX_R0_SYSCALL_CONSOLE_SUBSCRIBE == 3 &&
 	GFLUX_R0_SYSCALL_PATH_COUNTERS == 23 &&
 	GFLUX_R0_SYSCALL_CPU_IDLE == 24 &&
-	GFLUX_R0_SYSCALL_CPU_STATE == 25 &&
+	GFLUX_R0_SYSCALL_CPU_STATS == 25 &&
 	GFLUX_R0_SYSCALL_NOTIFY_SEND == 0x100, "syscall wire numbers");
 _Static_assert(sizeof(struct gflux_path_snapshot) == 144, "snapshot ABI");
 _Static_assert(sizeof(struct gflux_return_context) == 184, "return context ABI");

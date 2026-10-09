@@ -20,7 +20,7 @@ enum gflux_r0_syscall_op {
 #define GFLUX_MMIO_DIRECT 1
 #define GFLUX_MMIO_MSIX 2
 
-/* IRQ_BIND(bdf, table_entry, message_pointer, logical_cpu) creates or updates
+/* IRQ_BIND(bdf, table_entry, message_pointer, r3cpu) creates or updates
  * the instance-owned route. It returns its stable slot and hardware message.
  */
 struct gflux_irq_message {

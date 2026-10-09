@@ -84,7 +84,7 @@ pub(crate) struct UserControl {
     pub(crate) irq_release: AtomicU64,
     pub(crate) irq_result: AtomicU64,
     pub(crate) handler_stack: AtomicU64,
-    pub(crate) logical_id: AtomicU64,
+    pub(crate) r3cpu: AtomicU64,
     pub(crate) send_target: AtomicU64,
     pub(crate) send_arm: AtomicU64,
     pub(crate) send_result: AtomicU64,
@@ -105,7 +105,7 @@ impl UserControl {
             irq_release: AtomicU64::new(0),
             irq_result: AtomicU64::new(0),
             handler_stack: AtomicU64::new(0),
-            logical_id: AtomicU64::new(0),
+            r3cpu: AtomicU64::new(0),
             send_target: AtomicU64::new(0),
             send_arm: AtomicU64::new(0),
             send_result: AtomicU64::new(0),
@@ -122,7 +122,7 @@ const _: () = assert!(core::mem::offset_of!(UserControl, irq_ready) == 48);
 const _: () = assert!(core::mem::offset_of!(UserControl, irq_release) == 56);
 const _: () = assert!(core::mem::offset_of!(UserControl, irq_result) == 64);
 const _: () = assert!(core::mem::offset_of!(UserControl, handler_stack) == 72);
-const _: () = assert!(core::mem::offset_of!(UserControl, logical_id) == 80);
+const _: () = assert!(core::mem::offset_of!(UserControl, r3cpu) == 80);
 const _: () = assert!(core::mem::offset_of!(UserControl, send_target) == 88);
 const _: () = assert!(core::mem::offset_of!(UserControl, send_arm) == 96);
 const _: () = assert!(core::mem::offset_of!(UserControl, send_result) == 104);
@@ -134,7 +134,7 @@ const _: () = assert!(align_of::<UserControl>() == 64);
 #[unsafe(link_section = ".user_bss")]
 pub(crate) static USER_CONTROLS: [UserControl; MAX_CPUS] = [const { UserControl::new() }; MAX_CPUS];
 // Shared backing for the pinned test payload; current-CPU lookup is through
-// the pointer in GS-selected PerCpuState, not an ID-indexed hot path. A Linux
+// the pointer in GS-selected InstanceCpuState, not an ID-indexed hot path. A Linux
 // loader will bind the corresponding r3 per-CPU gflux_irq_state instead.
 #[unsafe(link_section = ".user_bss")]
 pub(crate) static USER_NOTIFICATIONS: [SoftUintr; MAX_CPUS] =
@@ -228,7 +228,7 @@ pub(crate) fn fault_completed() {
 
 fn check_page_faults(online: u8, bsp_id: u8) {
     if online <= 1 {
-        crate::println!("[gflux-r0] page-fault delegation skipped (single vCPU)");
+        crate::println!("[gflux-r0] page-fault delegation skipped (single r0cpu)");
         return;
     }
 
@@ -241,7 +241,7 @@ fn check_page_faults(online: u8, bsp_id: u8) {
             continue;
         }
         // Arm one AP at a time so the measurement does not include startup and
-        // serial-console contention from every vCPU faulting concurrently.
+        // serial-console contention from every r0cpu faulting concurrently.
         USER_CONTROLS[usize::from(id)]
             .start
             .store(1, Ordering::Release);
@@ -271,7 +271,7 @@ fn check_page_faults(online: u8, bsp_id: u8) {
 
 fn check_mpk_return(online: u8, bsp_id: u8) {
     if online <= 1 {
-        crate::println!("[gflux-r0] MPK return skipped (single vCPU)");
+        crate::println!("[gflux-r0] MPK return skipped (single r0cpu)");
         return;
     }
     for id in 0..MAX_CPUS as u8 {
@@ -365,7 +365,7 @@ fn check_local_tlb_fence() {
 
 fn check_tlb_shootdown(online_count: u8, bsp_id: u8) {
     if online_count <= 1 {
-        crate::println!("[gflux-r0] TLB shootdown skipped (single vCPU)");
+        crate::println!("[gflux-r0] TLB shootdown skipped (single r0cpu)");
         return;
     }
 
@@ -414,7 +414,7 @@ fn check_tlb_shootdown(online_count: u8, bsp_id: u8) {
 
 fn check_ipi(online: u8, bsp_id: u8) {
     if online <= 1 {
-        crate::println!("[gflux-r0] ipi self-test skipped (single vCPU)");
+        crate::println!("[gflux-r0] ipi self-test skipped (single r0cpu)");
         return;
     }
 
@@ -545,7 +545,7 @@ fn check_notification_send(cpu_mask: u64) {
         if cpu_mask & (1_u64 << source) == 0 {
             continue;
         }
-        let logical = control.logical_id.load(Ordering::Acquire) as usize;
+        let logical = control.r3cpu.load(Ordering::Acquire) as usize;
         let destination_logical = (logical + 1) % count;
         let destination = usize::from(
             remote_state(source).binding.notify_targets[destination_logical]
@@ -597,9 +597,9 @@ pub(crate) fn direct_ipi_peers(cpu_mask: u64) -> Option<(u64, u64, usize)> {
     }
     let sender = cpu_mask.trailing_zeros() as usize;
     let receiver = (cpu_mask & !(1_u64 << sender)).trailing_zeros() as usize;
-    assert_ne!(sender, receiver, "direct IPI benchmark must cross vCPUs");
-    let sender_logical = USER_CONTROLS[sender].logical_id.load(Ordering::Acquire);
-    let receiver_logical = USER_CONTROLS[receiver].logical_id.load(Ordering::Acquire);
+    assert_ne!(sender, receiver, "direct IPI benchmark must cross r0cpus");
+    let sender_logical = USER_CONTROLS[sender].r3cpu.load(Ordering::Acquire);
+    let receiver_logical = USER_CONTROLS[receiver].r3cpu.load(Ordering::Acquire);
     assert!(sender_logical < MAX_CPUS as u64 && receiver_logical < MAX_CPUS as u64);
     assert_eq!(
         remote_state(sender).binding.notify_targets[receiver_logical as usize]
@@ -615,7 +615,7 @@ pub(crate) fn direct_ipi_peers(cpu_mask: u64) -> Option<(u64, u64, usize)> {
 const PAGE_TABLE_ENTRIES: usize = 512;
 const ALTERNATE_PCID: u16 = 1;
 const TEST_OWNER: u64 = 1;
-const TEST_VCPU: u8 = 0;
+const TEST_R0CPU: u8 = 0;
 unsafe extern "C" {
     static pml4_table: u64;
     static mut alternate_pml4_table: u64;
@@ -647,18 +647,18 @@ fn check_address_spaces() -> TlbCapabilities {
         enable_pcid();
     }
     let alternate_frame = spaces
-        .activate(alternate, TEST_VCPU)
+        .activate(alternate, TEST_R0CPU)
         .expect("failed to activate alternate address space");
     unsafe { load_cr3(alternate_frame, if caps.pcid { ALTERNATE_PCID } else { 0 }) };
     assert_eq!(current_root(), alternate_root);
-    spaces.deactivate(alternate, TEST_VCPU).unwrap();
+    spaces.deactivate(alternate, TEST_R0CPU).unwrap();
 
     let original_frame = spaces
-        .activate(original, TEST_VCPU)
+        .activate(original, TEST_R0CPU)
         .expect("failed to reactivate original address space");
     unsafe { load_cr3(original_frame, 0) };
     assert_eq!(current_root(), original_root);
-    spaces.deactivate(original, TEST_VCPU).unwrap();
+    spaces.deactivate(original, TEST_R0CPU).unwrap();
 
     if caps.pcid && caps.invpcid {
         invalidate_pcid(ALTERNATE_PCID);

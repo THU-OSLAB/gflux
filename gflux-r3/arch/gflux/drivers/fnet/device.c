@@ -14,7 +14,7 @@
 #include <linux/rtnetlink.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
-#include <asm/core.h>
+#include <asm/idle.h>
 #include <uapi/linux/sched/types.h>
 
 #include <uapi/gflux/fnet.h>
@@ -77,7 +77,7 @@ static int fnet_rx_thread(void *data)
 
 		fnet_cpu_enter();
 		received = fnet_poll_cpu(cpu, 32);
-		if (!received && !gflux_core_has_other_work()) {
+		if (!received && !gflux_r3cpu_has_other_work()) {
 			local_irq_save(flags);
 			set_current_state(TASK_INTERRUPTIBLE);
 			sleep = !fnet_direct_arm_rx(cpu);

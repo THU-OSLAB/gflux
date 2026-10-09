@@ -68,7 +68,7 @@ void gflux_notification_send_probe(struct gflux_notify_state *notify,
 	flags = gflux_irq_save(notify);
 	if (gflux_notify_send(~0UL, GFLUX_NOTIFY_TIMER) != GFLUX_GATE_INVALID_ARGUMENT ||
 	    gflux_notify_send(probe->logical_id, GFLUX_NOTIFY_BITS) != GFLUX_GATE_INVALID_ARGUMENT ||
-	    gflux_notify_send(GFLUX_MAX_VCPUS - 1, GFLUX_NOTIFY_TIMER) != GFLUX_GATE_PERMISSION_DENIED)
+	    gflux_notify_send(GFLUX_MAX_R0CPUS - 1, GFLUX_NOTIFY_TIMER) != GFLUX_GATE_PERMISSION_DENIED)
 		goto out;
 	if (gflux_notify_pending(notify) != 0)
 		goto out;

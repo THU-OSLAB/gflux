@@ -11,7 +11,7 @@ const CACHE_LINE_BYTES: usize = 64;
 const ATOMIC_FIELDS_BYTES: usize = 2 * size_of::<AtomicU64>();
 const RESERVED_BYTES: usize = CACHE_LINE_BYTES - ATOMIC_FIELDS_BYTES;
 
-/// One cache line shared by gflux-r0 and one pinned gflux-r3 vCPU.
+/// One cache line shared by gflux-r0 and one pinned gflux-r3 r0cpu.
 ///
 /// Ring 3 may update `ENABLED` only through the specified protocol. r0 owns
 /// `IN_HANDLER`, consumes `pending`, and validates the registered entry frame.
@@ -64,7 +64,7 @@ impl SoftUintr {
 
     /// Claim the lowest numbered pending vector and enter handler state.
     ///
-    /// The caller must be r0 on the target vCPU with local interrupts masked.
+    /// The caller must be r0 on the target r0cpu with local interrupts masked.
     pub fn try_claim(&self) -> Option<u8> {
         let old = self.state.load(Ordering::Relaxed);
         if old & NOTIFY_ENABLED == 0 || old & NOTIFY_IN_HANDLER != 0 {

@@ -106,7 +106,7 @@ pub struct TargetLock {
     exclusive: SpinLock<()>,
 }
 
-const TARGET_CPUS: u64 = (1 << crate::abi::GFLUX_MAX_VCPUS) - 1;
+const TARGET_CPUS: u64 = (1 << crate::abi::GFLUX_MAX_R0CPUS) - 1;
 const TARGET_EXCLUSIVE_PENDING: u64 = 1 << 63;
 
 impl TargetLock {

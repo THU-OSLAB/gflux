@@ -1,5 +1,5 @@
-//! Resident LC/BE handoffs owned by the home CPU. No sidecar transaction,
-//! global allocation lock, queue selection, or logical-CPU remapping.
+//! Resident LC/BE handoffs owned by the R0 CPU. No sidecar transaction,
+//! global allocation lock, queue selection, or R3-CPU remapping.
 use crate::smp::InterruptFrame;
 use core::arch::asm;
 
@@ -23,14 +23,14 @@ impl Resident {
         }
     }
 }
-struct CoreState {
+struct CpuResidency {
     residents: [Resident; 2],
     handoffs: u64,
     preemptions: u64,
     halts: u64,
 }
 crate::percpu::def_percpu! {
-    static STATE: CoreState = CoreState {
+    static STATE: CpuResidency = CpuResidency {
         residents: [const { Resident::new() }; 2],
         handoffs: 0, preemptions: 0, halts: 0,
     };
@@ -148,7 +148,7 @@ pub fn idle(frame: &mut InterruptFrame, pkru: u32) -> u32 {
     }
 }
 
-pub fn snapshot() -> [u64; 5] {
+pub fn stats_snapshot() -> [u64; 5] {
     let local = crate::smp::syscall_state();
     STATE.access().with(|state| {
         [
@@ -161,7 +161,7 @@ pub fn snapshot() -> [u64; 5] {
     })
 }
 
-/// Stop only the current resident, retaining the home CPU for its partner.
+/// Stop only the current resident, retaining the R0 CPU for its partner.
 pub fn stop(frame: &mut InterruptFrame) -> u32 {
     let current = crate::smp::current_slot();
     STATE.access().with_mut(|state| {

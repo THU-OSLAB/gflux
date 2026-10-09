@@ -8,7 +8,7 @@
 #include <linux/types.h>
 #endif
 
-#define GFLUX_MAX_VCPUS 16U
+#define GFLUX_MAX_R0CPUS 16U
 
 #define GFLUX_NOTIFY_ENABLED (1ULL << 0)
 #define GFLUX_NOTIFY_IN_HANDLER (1ULL << 1)
@@ -28,7 +28,7 @@
 	(GFLUX_CACHE_LINE_SIZE - GFLUX_NOTIFY_ATOMIC_BYTES)
 
 /*
- * One cache line shared by gflux-r0 and a pinned ring-3 vCPU. Atomic accesses
+ * One cache line shared by R0 and a pinned r3cpu. Atomic accesses
  * must use the ordering documented by gflux-r0/src/lib/notify.rs; plain loads and
  * stores are not ABI compliant.
  */

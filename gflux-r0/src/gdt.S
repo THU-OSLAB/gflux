@@ -14,7 +14,7 @@ gflux_load_gdt:
     movw %ax, %es
     movw %ax, %ss
 
-    /* A far return reloads CS from the new per-vCPU GDT. */
+    /* A far return reloads CS from the new per-r0cpu GDT. */
     pushq $KERNEL_CODE_SELECTOR
     leaq .Lgdt_code_segment_reloaded(%rip), %rax
     pushq %rax

@@ -1,9 +1,9 @@
-//! r0-owned address spaces independent from pinned vCPU execution contexts.
+//! r0-owned address spaces independent from pinned r0cpu execution contexts.
 
 use crate::sync::{CacheAligned, SpinLock, SpinLockGuard};
 
 const PAGE_SIZE: u64 = 4096;
-const MAX_VCPUS: u8 = u64::BITS as u8;
+const MAX_R0CPUS: u8 = u64::BITS as u8;
 const SLOT_FREE: u8 = 0;
 const SLOT_LIVE: u8 = 1;
 
@@ -42,7 +42,7 @@ pub struct TlbShootdown {
 pub enum AddressSpaceError {
     Full,
     InvalidRootFrame,
-    InvalidVcpu,
+    InvalidCpu,
     StaleHandle,
     PermissionDenied,
     NotActive,
@@ -69,16 +69,16 @@ impl AuthorizedAddressSpace<'_> {
 
     /// Publish residency and snapshot the root/generation under the same
     /// authorization transaction. The outer lifetime lock spans CR3 use.
-    pub fn activate(&mut self, vcpu: u8) -> Result<(u64, u64), AddressSpaceError> {
-        self.data.active_vcpus |= vcpu_bit(vcpu)?;
+    pub fn activate(&mut self, r0cpu: u8) -> Result<(u64, u64), AddressSpaceError> {
+        self.data.active_r0cpus |= r0cpu_bit(r0cpu)?;
         Ok((self.data.root_frame, self.data.tlb_generation))
     }
 
     pub fn page_table_changed(
         &mut self,
-        origin_vcpu: u8,
+        origin_r0cpu: u8,
     ) -> Result<TlbShootdown, AddressSpaceError> {
-        self.data.page_table_changed(origin_vcpu)
+        self.data.page_table_changed(origin_r0cpu)
     }
 }
 
@@ -126,7 +126,7 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
             };
             data.owner = owner;
             data.root_frame = root_frame;
-            data.active_vcpus = 0;
+            data.active_r0cpus = 0;
             data.tlb_generation = 1;
             data.shootdown_pending = 0;
             data.state = SLOT_LIVE;
@@ -150,35 +150,39 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         self.create(child_owner, child_root_frame)
     }
 
-    /// Bind a handle to a pinned vCPU and return the r0-authorized CR3 frame.
-    pub fn activate(&self, handle: AddressSpaceHandle, vcpu: u8) -> Result<u64, AddressSpaceError> {
-        let bit = vcpu_bit(vcpu)?;
+    /// Bind a handle to a pinned r0cpu and return the r0-authorized CR3 frame.
+    pub fn activate(
+        &self,
+        handle: AddressSpaceHandle,
+        r0cpu: u8,
+    ) -> Result<u64, AddressSpaceError> {
+        let bit = r0cpu_bit(r0cpu)?;
         let slot = self.slot(handle)?;
         let mut data = slot.lock();
         validate_locked(&data, handle)?;
         // The slot lock already serializes writers. A locked RMW here adds
         // a full cache-coherence round trip without protecting new state.
-        data.active_vcpus |= bit;
+        data.active_r0cpus |= bit;
         Ok(data.root_frame)
     }
 
     pub fn deactivate(
         &self,
         handle: AddressSpaceHandle,
-        vcpu: u8,
+        r0cpu: u8,
     ) -> Result<(), AddressSpaceError> {
-        let bit = vcpu_bit(vcpu)?;
+        let bit = r0cpu_bit(r0cpu)?;
         let slot = self.slot(handle)?;
         let mut data = slot.lock();
         validate_locked(&data, handle)?;
-        let active = data.active_vcpus;
+        let active = data.active_r0cpus;
         if active & bit == 0 {
             return Err(AddressSpaceError::NotActive);
         }
         if data.shootdown_pending & bit != 0 {
             return Err(AddressSpaceError::ShootdownInProgress);
         }
-        data.active_vcpus = active & !bit;
+        data.active_r0cpus = active & !bit;
         Ok(())
     }
 
@@ -186,7 +190,7 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         let slot = self.slot(handle)?;
         let mut data = slot.lock();
         validate_locked(&data, handle)?;
-        if data.active_vcpus != 0 || data.shootdown_pending != 0 {
+        if data.active_r0cpus != 0 || data.shootdown_pending != 0 {
             return Err(AddressSpaceError::Busy);
         }
 
@@ -197,11 +201,11 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         Ok(())
     }
 
-    pub fn active_vcpus(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
+    pub fn active_r0cpus(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
         let slot = self.slot(handle)?;
         let data = slot.lock();
         validate_locked(&data, handle)?;
-        Ok(data.active_vcpus)
+        Ok(data.active_r0cpus)
     }
 
     pub fn owner(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
@@ -232,16 +236,16 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
     }
 
     /// Publish a page-table mutation and return the currently active remote
-    /// vCPUs that must observe the new generation before stale entries are safe.
+    /// r0cpus that must observe the new generation before stale entries are safe.
     pub fn page_table_changed(
         &self,
         handle: AddressSpaceHandle,
-        origin_vcpu: u8,
+        origin_r0cpu: u8,
     ) -> Result<TlbShootdown, AddressSpaceError> {
         let slot = self.slot(handle)?;
         let mut data = slot.lock();
         validate_locked(&data, handle)?;
-        data.page_table_changed(origin_vcpu)
+        data.page_table_changed(origin_r0cpu)
     }
 
     pub fn tlb_generation(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
@@ -251,15 +255,15 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         Ok(data.tlb_generation)
     }
 
-    /// Acknowledge that one target vCPU has invalidated this exact generation.
+    /// Acknowledge that one target r0cpu has invalidated this exact generation.
     /// Returns true only after every target in the snapshot has acknowledged.
     pub fn acknowledge_tlb(
         &self,
         handle: AddressSpaceHandle,
-        vcpu: u8,
+        r0cpu: u8,
         generation: u64,
     ) -> Result<bool, AddressSpaceError> {
-        let bit = vcpu_bit(vcpu)?;
+        let bit = r0cpu_bit(r0cpu)?;
         let slot = self.slot(handle)?;
         let mut data = slot.lock();
         validate_locked(&data, handle)?;
@@ -310,19 +314,19 @@ struct SlotData {
     generation: u32,
     owner: u64,
     root_frame: u64,
-    active_vcpus: u64,
+    active_r0cpus: u64,
     tlb_generation: u64,
     shootdown_pending: u64,
 }
 
 impl SlotData {
-    fn page_table_changed(&mut self, origin_vcpu: u8) -> Result<TlbShootdown, AddressSpaceError> {
-        let origin = vcpu_bit(origin_vcpu)?;
+    fn page_table_changed(&mut self, origin_r0cpu: u8) -> Result<TlbShootdown, AddressSpaceError> {
+        let origin = r0cpu_bit(origin_r0cpu)?;
         if self.shootdown_pending != 0 {
             return Err(AddressSpaceError::ShootdownInProgress);
         }
         let generation = next_tlb_generation(&mut self.tlb_generation);
-        let active = self.active_vcpus;
+        let active = self.active_r0cpus;
         let targets = active & !origin;
         self.shootdown_pending = targets;
         Ok(TlbShootdown {
@@ -343,7 +347,7 @@ impl AddressSpaceSlot {
             generation: 0,
             owner: 0,
             root_frame: 0,
-            active_vcpus: 0,
+            active_r0cpus: 0,
             tlb_generation: 0,
             shootdown_pending: 0,
         })))
@@ -378,11 +382,11 @@ fn next_tlb_generation(generation: &mut u64) -> u64 {
     next
 }
 
-fn vcpu_bit(vcpu: u8) -> Result<u64, AddressSpaceError> {
-    if vcpu >= MAX_VCPUS {
-        Err(AddressSpaceError::InvalidVcpu)
+fn r0cpu_bit(r0cpu: u8) -> Result<u64, AddressSpaceError> {
+    if r0cpu >= MAX_R0CPUS {
+        Err(AddressSpaceError::InvalidCpu)
     } else {
-        Ok(1_u64 << vcpu)
+        Ok(1_u64 << r0cpu)
     }
 }
 
@@ -416,14 +420,14 @@ mod tests {
     }
 
     #[test]
-    fn active_vcpus_are_independent_from_address_space_identity() {
+    fn active_r0cpus_are_independent_from_address_space_identity() {
         let table = AddressSpaceTable::<2>::new();
         let handle = table.create(OWNER, ROOT).unwrap();
         assert_eq!(table.activate(handle, 2).unwrap(), ROOT);
         assert_eq!(table.activate(handle, 5).unwrap(), ROOT);
-        assert_eq!(table.active_vcpus(handle).unwrap(), (1 << 2) | (1 << 5));
+        assert_eq!(table.active_r0cpus(handle).unwrap(), (1 << 2) | (1 << 5));
         table.deactivate(handle, 2).unwrap();
-        assert_eq!(table.active_vcpus(handle).unwrap(), 1 << 5);
+        assert_eq!(table.active_r0cpus(handle).unwrap(), 1 << 5);
     }
 
     #[test]
@@ -436,15 +440,15 @@ mod tests {
         ));
         {
             let mut authority = table.authorize(handle, OWNER).unwrap();
-            assert_eq!(authority.activate(64), Err(AddressSpaceError::InvalidVcpu));
+            assert_eq!(authority.activate(64), Err(AddressSpaceError::InvalidCpu));
         }
-        assert_eq!(table.active_vcpus(handle).unwrap(), 0);
+        assert_eq!(table.active_r0cpus(handle).unwrap(), 0);
         let generation = table.page_table_changed(handle, 0).unwrap().generation;
         {
             let mut authority = table.authorize(handle, OWNER).unwrap();
             assert_eq!(authority.activate(2), Ok((ROOT, generation)));
         }
-        assert_eq!(table.active_vcpus(handle).unwrap(), 1 << 2);
+        assert_eq!(table.active_r0cpus(handle).unwrap(), 1 << 2);
         table.deactivate(handle, 2).unwrap();
         table.destroy(handle).unwrap();
         let replacement = table.create(OWNER, ROOT + PAGE_SIZE).unwrap();
@@ -452,7 +456,7 @@ mod tests {
             table.authorize(handle, OWNER),
             Err(AddressSpaceError::StaleHandle)
         ));
-        assert_eq!(table.active_vcpus(replacement).unwrap(), 0);
+        assert_eq!(table.active_r0cpus(replacement).unwrap(), 0);
     }
 
     #[test]
@@ -492,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_root_alignment_and_vcpu_range() {
+    fn validates_root_alignment_and_r0cpu_range() {
         let table = AddressSpaceTable::<1>::new();
         assert_eq!(
             table.create(OWNER, ROOT + 1),
@@ -500,13 +504,13 @@ mod tests {
         );
         let handle = table.create(OWNER, ROOT).unwrap();
         assert_eq!(
-            table.activate(handle, MAX_VCPUS),
-            Err(AddressSpaceError::InvalidVcpu)
+            table.activate(handle, MAX_R0CPUS),
+            Err(AddressSpaceError::InvalidCpu)
         );
     }
 
     #[test]
-    fn concurrent_activations_block_destroy_until_all_vcpus_leave() {
+    fn concurrent_activations_block_destroy_until_all_r0cpus_leave() {
         const CPU_COUNT: usize = 8;
         let table = Arc::new(AddressSpaceTable::<1>::new());
         let handle = table.create(OWNER, ROOT).unwrap();
@@ -514,15 +518,15 @@ mod tests {
         let may_leave = Arc::new(Barrier::new(CPU_COUNT + 1));
 
         let mut threads = std::vec::Vec::new();
-        for vcpu in 0..CPU_COUNT {
+        for r0cpu in 0..CPU_COUNT {
             let table = Arc::clone(&table);
             let all_active = Arc::clone(&all_active);
             let may_leave = Arc::clone(&may_leave);
             threads.push(thread::spawn(move || {
-                table.activate(handle, vcpu as u8).unwrap();
+                table.activate(handle, r0cpu as u8).unwrap();
                 all_active.wait();
                 may_leave.wait();
-                table.deactivate(handle, vcpu as u8).unwrap();
+                table.deactivate(handle, r0cpu as u8).unwrap();
             }));
         }
 
@@ -536,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn page_table_change_targets_other_active_vcpus() {
+    fn page_table_change_targets_other_active_r0cpus() {
         let table = AddressSpaceTable::<1>::new();
         let handle = table.create(OWNER, ROOT).unwrap();
         table.activate(handle, 1).unwrap();
@@ -628,8 +632,8 @@ mod tests {
         {
             let mut space = table.authorize(handle, OWNER).unwrap();
             assert_eq!(
-                space.page_table_changed(MAX_VCPUS),
-                Err(AddressSpaceError::InvalidVcpu)
+                space.page_table_changed(MAX_R0CPUS),
+                Err(AddressSpaceError::InvalidCpu)
             );
         }
         assert_eq!(table.tlb_generation(handle), Ok(1));

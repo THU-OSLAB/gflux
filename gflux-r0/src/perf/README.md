@@ -13,7 +13,7 @@ There is one R0 IPI benchmark. All three features below are opt-in:
 phase deltas. Outputs use invariant **TSC ticks**, not frequency-scaled core
 cycles. Quantiles preserve original sample pairing; do not add phase medians.
 Each optional receiver probe owns its CPU-local storage. No probe fields live
-in the SMP runtime's `LocalState` or `PerCpuState`.
+in the SMP runtime's `LocalState` or `InstanceCpuState`.
 
 Rust correctness checks for IPI delivery, masking and pending notifications
 live in `boot_tests.rs`. Their C/assembly fixtures are in `tests/r0/bootstrap/`.

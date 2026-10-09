@@ -101,6 +101,16 @@ config GFLUX_FAULT_STATS
 	  can be enabled by an administrator with "enable 1". This diagnostic
 	  option adds overhead when enabled; leave it off for timing runs.
 
+config GFLUX_CPU_STATS
+	bool "Expose R0 CPU elasticity counters"
+	depends on PROC_FS
+	default n
+	help
+	  Provide read-only /proc/gflux_cpu_stats snapshots of R0 CPU
+	  identities and existing handoff/preemption/HLT counters. Reads send
+	  instance-local IPIs and enter R0; collect them outside timed intervals.
+	  Instance startup and idle handling do not depend on this interface.
+
 config GFLUX_PATH_STATS
 	bool "Expose native R0 path counter snapshots"
 	depends on PROC_FS
@@ -316,7 +326,7 @@ config GFLUX_MAX_CPUS
 	range 1 1 if !SMP
 	default 1
 	help
-	  Match R0's GFLUX_MAX_VCPUS admission limit. The mm-private runtime
+	  Match R0's GFLUX_MAX_R0CPUS admission limit. The mm-private runtime
 	  header has one cacheline-isolated local-return target per CPU.
 
 if SMP

@@ -3,7 +3,7 @@
 use core::ptr::{copy_nonoverlapping, read_unaligned, read_volatile, write_bytes, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use gflux_r0::abi::LinuxBootInfo;
-use gflux_r0::core_alloc::{CoreLease, cpu_mask};
+use gflux_r0::cpu_alloc::{R0CpuLease, r0cpu_mask};
 use gflux_r0::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START, PF_EXECUTE, PF_WRITE};
 use gflux_r0::layout::{R3_DIRECT_BASE, physical_pointer};
 use gflux_r0::mm::{PGD_SHIFT, VMALLOC_END, VMALLOC_START};
@@ -30,7 +30,7 @@ struct Instance {
     size: AtomicU64,
     source_size: AtomicU64,
     entry: AtomicU64,
-    cores: AtomicU64,
+    r0cpu_mask: AtomicU64,
     pt_start: AtomicU64,
     pt_size: AtomicU64,
     root: AtomicU64,
@@ -43,7 +43,7 @@ impl Instance {
             size: AtomicU64::new(0),
             source_size: AtomicU64::new(0),
             entry: AtomicU64::new(0),
-            cores: AtomicU64::new(0),
+            r0cpu_mask: AtomicU64::new(0),
             pt_start: AtomicU64::new(0),
             pt_size: AtomicU64::new(0),
             root: AtomicU64::new(0),
@@ -130,9 +130,9 @@ pub fn pci_allowed(bdf: u64) -> bool {
             && current_owner() != 0
             && PCI_OWNERS[bdf as usize].load(Ordering::Acquire) == current_owner())
 }
-pub fn boot_stack(vcpu: usize) -> u64 {
-    let owner = crate::smp::owner_of(vcpu);
-    let logical = crate::smp::logical_id_of(vcpu);
+pub fn boot_stack(r0cpu: usize) -> u64 {
+    let owner = crate::smp::owner_of(r0cpu);
+    let logical = crate::smp::r3cpu_of(r0cpu);
     assert!(instance(owner).is_some());
     R3_DIRECT_BASE + STACK_OFFSET + (logical + 1) * STACK_SIZE
 }
@@ -226,8 +226,8 @@ pub unsafe fn stage(info_address: u32) {
                 .next()
                 .expect("instance needs explicit gflux.cpus placement");
             assert!(placement.next().is_none(), "duplicate gflux.cpus placement");
-            item.cores.store(
-                cpu_mask(cpus).expect("invalid gflux.cpus list"),
+            item.r0cpu_mask.store(
+                r0cpu_mask(cpus).expect("invalid gflux.cpus list"),
                 Ordering::Relaxed,
             );
             if let Some(devices) = command
@@ -314,18 +314,18 @@ impl Mapper {
     }
 }
 
-pub unsafe fn load(cpu_mask: u64) -> Option<u64> {
+pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
     if !STAGED.load(Ordering::Acquire) {
         return None;
     }
-    let leases = core::array::from_fn::<_, COUNT, _>(|index| CoreLease {
+    let leases = core::array::from_fn::<_, COUNT, _>(|index| R0CpuLease {
         owner: index as u32 + 1,
-        cores: INSTANCES[index].cores.load(Ordering::Relaxed),
+        r0cpu_mask: INSTANCES[index].r0cpu_mask.load(Ordering::Relaxed),
     });
-    crate::boot_cpus::install_instances(cpu_mask, leases, LOCAL_ELASTIC.load(Ordering::Acquire));
-    crate::smp::install_instance_routes(cpu_mask, leases);
+    crate::boot_cpus::install_instances(r0cpu_mask, leases, LOCAL_ELASTIC.load(Ordering::Acquire));
+    crate::smp::install_instance_routes(r0cpu_mask, leases);
     for (index, (item, lease)) in INSTANCES.iter().zip(leases).enumerate() {
-        item.cores.store(lease.cores, Ordering::Relaxed);
+        item.r0cpu_mask.store(lease.r0cpu_mask, Ordering::Relaxed);
         let bias = item.bias.load(Ordering::Relaxed);
         let size = item.size.load(Ordering::Relaxed);
         let pool_start = bias + LINUX_IMAGE_END;
@@ -402,12 +402,12 @@ pub unsafe fn load(cpu_mask: u64) -> Option<u64> {
             mapper.map(
                 R3_DIRECT_BASE + STACK_OFFSET,
                 bias + STACK_OFFSET,
-                bias + STACK_OFFSET + lease.cores.count_ones() as u64 * STACK_SIZE,
+                bias + STACK_OFFSET + lease.r0cpu_mask.count_ones() as u64 * STACK_SIZE,
                 P | W | U | NX,
             );
         }
         let mut info = LinuxBootInfo {
-            cpu_count: lease.cores.count_ones(),
+            cpu_count: lease.r0cpu_mask.count_ones(),
             memory_start: pool_start,
             memory_size: pool_size,
             tsc_hz: crate::cpu::tsc_hz(),
@@ -435,9 +435,9 @@ pub unsafe fn load(cpu_mask: u64) -> Option<u64> {
         item.pt_size.store(pt_size, Ordering::Relaxed);
         item.root.store(pt_start, Ordering::Release);
         crate::println!(
-            "[gflux-r0] instance {} ready: cores={:#x} bias={:#x} root={:#x} RAM={:#x}+{:#x}",
+            "[gflux-r0] instance {} ready: r0cpu_mask={:#x} bias={:#x} root={:#x} RAM={:#x}+{:#x}",
             index + 1,
-            lease.cores,
+            lease.r0cpu_mask,
             bias,
             pt_start,
             pool_start,
@@ -459,12 +459,12 @@ pub unsafe fn load(cpu_mask: u64) -> Option<u64> {
 pub fn start_all() {
     let mut assigned = 0;
     for (index, item) in INSTANCES.iter().enumerate() {
-        assigned |= item.cores.load(Ordering::Acquire);
+        assigned |= item.r0cpu_mask.load(Ordering::Acquire);
         crate::smp::start_linux(
             index as u64 + 1,
             item.entry.load(Ordering::Acquire),
             R3_DIRECT_BASE + INFO_OFFSET,
-            item.cores.load(Ordering::Acquire),
+            item.r0cpu_mask.load(Ordering::Acquire),
         );
     }
     crate::smp::park_unused(
