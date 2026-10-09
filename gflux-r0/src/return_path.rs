@@ -4,7 +4,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicU8, Ordering};
 use gflux_r0::return_path::{Registration, ReturnContext};
 
-crate::percpu::def_percpu! { static REGISTRATION: Option<Registration> = None; }
+crate::percpu::def_percpu! { static REGISTRATION: [Option<Registration>; 2] = [None; 2]; }
 
 // Cross-CPU boot-test evidence only; this never authorizes a return or changes
 // the recovery path. The assembly injects each phase through the ordinary gate.
@@ -50,7 +50,9 @@ pub fn validate_registration(config: &Registration) -> i64 {
     0
 }
 pub fn install_registration(config: Registration) {
-    REGISTRATION.access().with_mut(|slot| *slot = Some(config));
+    REGISTRATION
+        .access()
+        .with_mut(|slots| slots[crate::smp::current_slot()] = Some(config));
 }
 
 fn restore(frame: &mut InterruptFrame, target: &ReturnContext) {
@@ -63,7 +65,10 @@ pub fn assist(frame: &mut InterruptFrame) -> bool {
     if frame.cs & 3 != 3 {
         return false;
     }
-    let Some(config) = REGISTRATION.access().with(|slot| *slot) else {
+    let Some(config) = REGISTRATION
+        .access()
+        .with(|slots| slots[crate::smp::current_slot()])
+    else {
         return false;
     };
     if !config.contains(frame.instruction_pointer()) {
@@ -102,7 +107,10 @@ fn assist_committed(frame: &mut InterruptFrame, config: Registration) -> bool {
 
 /// Explicit slow return for TF/RF and invalid-target fault attribution.
 pub fn resume(frame: &mut InterruptFrame) -> Result<(), i64> {
-    let config = REGISTRATION.access().with(|slot| *slot).ok_or(-22_i64)?;
+    let config = REGISTRATION
+        .access()
+        .with(|slots| slots[crate::smp::current_slot()])
+        .ok_or(-22_i64)?;
     let target = read::<ReturnContext>(config.record).ok_or(-22_i64)?;
     // This entry is an authenticated R3 syscall, not an App jump into a
     // committed-return window. The trusted caller owns this ready record.

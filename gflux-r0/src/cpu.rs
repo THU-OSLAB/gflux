@@ -23,6 +23,12 @@ const XSTATE_PKRU: u32 = 1 << 9;
 const XSAVE_LEGACY_BYTES: usize = 512;
 const XSAVE_HEADER_BYTES: usize = 64;
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
+crate::percpu::def_percpu! { shared static XSTATE_MASK: AtomicU64 = AtomicU64::new(0); }
+
+pub(crate) fn xstate_mask() -> u64 {
+    XSTATE_MASK.current().load(Ordering::Relaxed)
+}
+
 crate::percpu::def_percpu! { static LOCAL_PF_RF_SAFE: bool = false; }
 
 /// Current R0 has no runtime DR-register writer or hardware-breakpoint API.
@@ -84,6 +90,13 @@ pub fn enable() {
     }
     assert_eq!(observed, xcr0);
     assert_eq!(observed & XSTATE_PKRU, 0);
+    assert!(
+        core::arch::x86_64::__cpuid_count(CPUID_XSTATE, 0).ebx <= 4096,
+        "resident XSTATE exceeds its R0 reserve"
+    );
+    XSTATE_MASK
+        .current()
+        .store(u64::from(observed), Ordering::Release);
     if crate::pkru::supported() {
         assert!(crate::pkru::restore_domain(gflux_r0::mpk::GFLUX_APP_PKRU));
         // RFBM = EDX:EAX & XCR0. Requesting only the disabled PKRU component

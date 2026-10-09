@@ -24,6 +24,7 @@ struct fnet_cpu {
 	} mlx5;
 	/* Only this CPU updates these counters while polling/preemption is held. */
 	unsigned long fast_rx, fast_tx, polls;
+	unsigned long rx_arms, rx_wakes;
 	bool polling;
 	/* pending overflow packets */
 	struct mbufq txofq_mbuf;
@@ -59,6 +60,7 @@ extern struct fnet_netdev *fnet_dev;
 int fnet_direct_prepare(struct fnet_netdev *fnet);
 int fnet_direct_activate(struct fnet_netdev *fnet);
 int fnet_direct_release(struct fnet_netdev *fnet);
+bool fnet_direct_arm_rx(struct fnet_cpu *cpu);
 struct mbuf *fnet_direct_alloc_tx(struct fnet_netdev *fnet);
 void fnet_direct_free_tx(struct fnet_netdev *fnet, struct mbuf *m);
 int fnet_poll_cpu(struct fnet_cpu *cpu, int budget);

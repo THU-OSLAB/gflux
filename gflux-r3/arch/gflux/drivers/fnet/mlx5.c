@@ -878,6 +878,17 @@ static void mlx5_deliver_rx(struct fnet_cpu *cpu,
 	}
 }
 
+bool fnet_mlx5_rx_pending(struct fnet_cpu *cpu)
+{
+	struct fnet_mlx5_rxq *rxq = cpu->mlx5.rxq;
+	struct fnet_mlx5_cqe64 *cqe;
+
+	if (!rxq || rxq->stopped)
+		return false;
+	cqe = &rxq->cq.cqes[rxq->cq.head & (rxq->cq.cnt - 1)];
+	return mlx5_cqe_status(cqe, rxq->cq.cnt, rxq->cq.head) != FNET_MLX5_CQE_INVALID;
+}
+
 int fnet_mlx5_poll(struct fnet_cpu *cpu, int budget)
 {
 	struct fnet_mlx5_rx_meta *metas[FNET_MLX5_RX_BATCH_SIZE];

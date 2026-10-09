@@ -175,6 +175,7 @@ void fnet_mlx5_deactivate(struct fnet_netdev *fnet);
 void fnet_mlx5_quiesce(struct fnet_netdev *fnet);
 int fnet_mlx5_destroy(struct fnet_netdev *fnet);
 int fnet_mlx5_poll(struct fnet_cpu *cpu, int budget);
+bool fnet_mlx5_rx_pending(struct fnet_cpu *cpu);
 bool fnet_mlx5_tx(struct fnet_cpu *cpu, struct mbuf *m);
 
 #endif

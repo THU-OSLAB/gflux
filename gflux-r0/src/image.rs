@@ -181,6 +181,11 @@ pub fn retire_boot_identity() {
     }
     assert!(gdt.base >= gflux_r0::layout::KERNEL_BASE && idt.base >= gflux_r0::layout::KERNEL_BASE);
     verify_supervisor_mapping(gflux_r0::layout::KERNEL_BASE, false, false);
+    verify_supervisor_mapping(
+        gflux_r0::layout::KERNEL_BASE + gflux_r0::layout::KERNEL_WINDOW - 1,
+        false,
+        false,
+    );
     verify_supervisor_mapping(gflux_r0::layout::DIRECT_BASE, true, false);
     verify_supervisor_mapping(
         gflux_r0::layout::DIRECT_BASE + gflux_r0::mm::MMIO_END,

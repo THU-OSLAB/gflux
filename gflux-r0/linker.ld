@@ -1,7 +1,8 @@
 ENTRY(_start)
 KERNEL_BASE = 0xffffffffc0000000;
 PROBE_START = 196M;
-PROBE_PHYSICAL_START = 2M;
+KERNEL_WINDOW = 4M;
+PROBE_PHYSICAL_START = KERNEL_WINDOW;
 
 SECTIONS
 {
@@ -70,7 +71,7 @@ SECTIONS
         __user_bss_end = .;
     }
 
-    ASSERT(__kernel_end - KERNEL_BASE <= 2M, "ring-0 image overlaps the user payload window")
+    ASSERT(__kernel_end - KERNEL_BASE <= KERNEL_WINDOW, "ring-0 image overlaps the user payload window")
     ASSERT(__user_text_start == PROBE_START, "unexpected probe text VMA")
     ASSERT(__user_bss_start == PROBE_START + 2M, "unexpected probe data VMA")
     ASSERT(__user_bss_end == PROBE_START + 4M, "probe backing exceeds reserved pages")

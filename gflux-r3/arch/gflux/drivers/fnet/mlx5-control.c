@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Native mlx5 control plane for the retained Flux direct CQ/WQ dataplane.
  * Queues own coherent DMA arenas and PD/MKEYs; no host pointers or DEVX umem
- * descriptors cross the guest attachment ABI. TCP flows use unarmed CQs.
+ * descriptors cross the guest attachment ABI. Active workers poll their CQs;
+ * a one-shot notification wakes an idle worker without a second RX path.
  */
 #define pr_fmt(fmt) "gflux-direct: " fmt
 
 #include <linux/bitmap.h>
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
+#include <linux/interrupt.h>
 #include <linux/mlx5/cq.h>
 #include <linux/mlx5/driver.h>
 #include <linux/mlx5/fs.h>
@@ -41,6 +43,7 @@ struct direct_queue {
 	struct mlx5_core_cq rx, tx;
 	u32 rq, sq;
 	bool rq_ready, sq_ready;
+	struct fnet_cpu *owner;
 };
 
 struct fnet_direct {
@@ -61,9 +64,20 @@ struct fnet_direct {
 	size_t offset;
 };
 
+static void rx_completion(struct mlx5_core_cq *cq, struct mlx5_eqe *eqe)
+{
+	struct direct_queue *queue = container_of(cq, struct direct_queue, rx);
+	struct task_struct *thread = READ_ONCE(queue->owner->thread);
+
+	/* Hardirq wakeup only: CQ draining and TCP stay in the polling path. */
+	queue->owner->rx_wakes++;
+	if (thread)
+		wake_up_process(thread);
+}
+
 static void unexpected_cq(struct mlx5_core_cq *cq, struct mlx5_eqe *eqe)
 {
-	/* Directpath never arms a CQ. Async device errors are reported below. */
+	/* The TX CQ remains polling-only. Async errors are reported below. */
 	pr_warn_ratelimited("unexpected completion event on polling CQ %u\n", cq->cqn);
 }
 
@@ -161,7 +175,7 @@ static int create_mkey(struct fnet_direct *direct, struct direct_dma *dma, u32 *
 }
 
 static int create_cq(struct fnet_direct *direct, struct mlx5_core_cq *cq,
-		     struct gflux_fnet_mlx5_ring_spec *ring)
+		     struct gflux_fnet_mlx5_ring_spec *ring, unsigned int cpu, bool rx)
 {
 	unsigned int pages = DIRECT_RING_SIZE * 64 / PAGE_SIZE;
 	size_t len = MLX5_ST_SZ_BYTES(create_cq_in) + pages * sizeof(__be64);
@@ -171,7 +185,11 @@ static int create_cq(struct fnet_direct *direct, struct mlx5_core_cq *cq,
 
 	if (!in)
 		return -ENOMEM;
-	ret = mlx5_comp_eqn_get(direct->mdev, 0, &eqn);
+	if (cpu >= mlx5_comp_vectors_max(direct->mdev)) {
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+	ret = mlx5_comp_eqn_get(direct->mdev, cpu, &eqn);
 	if (ret)
 		goto out;
 	ring->buf_offset = reserve(direct, DIRECT_RING_SIZE * 64, PAGE_SIZE);
@@ -189,9 +207,16 @@ static int create_cq(struct fnet_direct *direct, struct mlx5_core_cq *cq,
 	MLX5_SET64(cqc, cqc, dbr_addr, dma_offset(&direct->arena, ring->dbr_offset));
 	fill_pas(MLX5_ADDR_OF(create_cq_in, in, pas), &direct->arena, ring->buf_offset,
 		 DIRECT_RING_SIZE * 64);
-	cq->comp = unexpected_cq;
+	cq->comp = rx ? rx_completion : unexpected_cq;
 	cq->event = cq_error;
+	cq->set_ci_db = direct->arena.address + ring->dbr_offset;
+	cq->arm_db = direct->arena.address + ring->dbr_offset + 4;
 	ret = mlx5_core_create_cq(direct->mdev, cq, in, len, out, sizeof(out));
+	if (!ret) {
+		ret = irq_set_affinity(cq->irqn, cpumask_of(cpu));
+		if (ret && !mlx5_core_destroy_cq(direct->mdev, cq))
+			cq->cqn = 0;
+	}
 out:
 	kvfree(in);
 	return ret;
@@ -550,11 +575,12 @@ int fnet_direct_prepare(struct fnet_netdev *fnet)
 		q->uarn = direct->uar;
 		q->bf_offset = 0x800;
 		q->bf_size = 256;
-		ret = create_cq(direct, &direct->queues[i].rx, &q->rx_cq);
+		direct->queues[i].owner = fnet->cpus[i];
+		ret = create_cq(direct, &direct->queues[i].rx, &q->rx_cq, i, true);
 		if (ret)
 			goto fail;
 		q->cqn_rx = direct->queues[i].rx.cqn;
-		ret = create_cq(direct, &direct->queues[i].tx, &q->tx_cq);
+		ret = create_cq(direct, &direct->queues[i].tx, &q->tx_cq, i, false);
 		if (ret)
 			goto fail;
 		q->cqn_tx = direct->queues[i].tx.cqn;
@@ -622,8 +648,28 @@ int fnet_direct_activate(struct fnet_netdev *fnet)
 	if (ret)
 		return ret;
 	smp_store_release(&direct->state->state, GFLUX_FNET_MLX5_STATE_ACTIVE);
-	pr_info("%u private queues, RX/TX CQ polling, coherent DMA arenas\n", direct->count);
+	pr_info("%u private queues, RX/TX CQ polling with idle RX IRQ, coherent DMA arenas\n", direct->count);
 	return 0;
+}
+
+/* Caller owns this queue, has published TASK_INTERRUPTIBLE, and holds local
+ * software IRQs/preemption disabled. Arm_sn cannot change under this guard.
+ * Recheck after the MMIO arm; a late IRQ is only a harmless wakeup hint.
+ */
+bool fnet_direct_arm_rx(struct fnet_cpu *cpu)
+{
+	struct fnet_direct *direct = cpu->fnet->direct;
+	struct fnet_mlx5_rxq *rxq = cpu->mlx5.rxq;
+	struct mlx5_core_cq *cq;
+
+	if (!READ_ONCE(cpu->init) || !rxq || rxq->stopped)
+		return true;
+	cq = &direct->queues[rxq->owner_cpu].rx;
+	cpu->rx_arms++;
+	mlx5_cq_arm(cq, MLX5_CQ_DB_REQ_NOT, direct->uar_map, rxq->cq.head);
+	/* Complete the WC doorbell before observing the coherent CQ owner bit. */
+	asm volatile("sfence; lfence" ::: "memory");
+	return fnet_mlx5_rx_pending(cpu);
 }
 
 struct mbuf *fnet_direct_alloc_tx(struct fnet_netdev *fnet)

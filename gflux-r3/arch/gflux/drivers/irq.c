@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* MSI-X arch glue. Linux owns IRQ descriptors and MSI-X programming; R0 owns
  * the physical delivery destination and translates to existing notifications.
- * Affinity is fixed to the setup CPU (no silent success for migration).
+ * Affinity resolves an instance-local worker to its fixed home guest CPU.
  */
 #include <linux/interrupt.h>
 #include <linux/irq.h>
@@ -14,14 +14,40 @@
 #include <uapi/gflux/boot.h>
 
 struct gflux_device_irq {
-	unsigned int irq, slot, cpu;
+	unsigned int irq, slot, cpu, bdf, entry;
 };
 static struct gflux_device_irq __rcu *routes[GFLUX_NOTIFY_DEVICE_COUNT];
+
+static int gflux_msix_affinity(struct irq_data *data, const struct cpumask *mask, bool force)
+{
+	struct gflux_device_irq *route = irq_data_get_irq_chip_data(data);
+	struct gflux_irq_message message;
+	struct msi_msg msg;
+	unsigned int cpu = cpumask_any_and(mask, cpu_online_mask);
+	long ret;
+
+	if (cpu >= nr_cpu_ids)
+		return -EINVAL;
+	ret = gflux_r0_syscall4(GFLUX_R0_SYSCALL_IRQ_BIND, route->bdf,
+		route->entry, (unsigned long)&message, cpu);
+	if (ret < 0)
+		return ret;
+	if (WARN_ON_ONCE(ret != route->slot))
+		return -EINVAL;
+	WRITE_ONCE(route->cpu, cpu);
+	msg.address_lo = message.address_lo;
+	msg.address_hi = message.address_hi;
+	msg.data = message.data;
+	pci_write_msi_msg(data->irq, &msg);
+	irq_data_update_effective_affinity(data, cpumask_of(cpu));
+	return IRQ_SET_MASK_OK;
+}
 
 static struct irq_chip gflux_msix_chip = {
 	.name = "gflux-msix",
 	.irq_mask = pci_msi_mask_irq,
 	.irq_unmask = pci_msi_unmask_irq,
+	.irq_set_affinity = gflux_msix_affinity,
 };
 
 int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
@@ -44,8 +70,8 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 	}
 	/* Binding captures the physical vCPU behind this logical Linux CPU. */
 	cpu = get_cpu();
-	slot = gflux_r0_syscall3(GFLUX_R0_SYSCALL_IRQ_BIND, dev->bus->number << 8 | dev->devfn,
-			   desc->msi_index, (unsigned long)&message);
+	slot = gflux_r0_syscall4(GFLUX_R0_SYSCALL_IRQ_BIND, dev->bus->number << 8 | dev->devfn,
+			   desc->msi_index, (unsigned long)&message, cpu);
 	if (slot < 0) {
 		put_cpu();
 		ret = slot;
@@ -62,9 +88,10 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 	route->irq = irq;
 	route->slot = slot;
 	route->cpu = cpu;
+	route->bdf = dev->bus->number << 8 | dev->devfn;
+	route->entry = desc->msi_index;
 	irq_set_chip_data(irq, route);
 	irq_set_chip_and_handler(irq, &gflux_msix_chip, handle_simple_irq);
-	irq_set_status_flags(irq, IRQ_NO_BALANCING);
 	ret = irq_set_msi_desc(irq, desc);
 	if (ret)
 		goto unbind;
@@ -111,8 +138,10 @@ void gflux_handle_device_irq(unsigned int slot)
 
 	rcu_read_lock();
 	route = rcu_dereference(routes[slot]);
-	/* A late post racing unbind/rebind may still target the old vCPU. */
-	if (route && route->cpu == smp_processor_id())
+	/* R0 keeps the instance identity and forwards stale destinations. A
+	 * retarget may race this lookup; the EQ is shared inside this instance.
+	 */
+	if (route)
 		generic_handle_irq(route->irq);
 	rcu_read_unlock();
 }

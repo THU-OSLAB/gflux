@@ -19,6 +19,8 @@ use crate::MAX_CPUS;
 use crate::lapic::LocalApic;
 use crate::perf::clock::rdtsc_begin;
 
+const INSTANCE_SLOTS: usize = 2;
+
 const AP_TRAMPOLINE_PA: usize = 0x8000;
 const AP_STARTUP_VECTOR: u8 = (AP_TRAMPOLINE_PA >> 12) as u8;
 const AP_STACK_SIZE: usize = 32 * 1024;
@@ -113,6 +115,7 @@ pub(super) fn configure_linux_mpk(enabled: u64) -> i64 {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub struct InterruptFrame {
     // Field order must match the push sequence in GFLUX_INTERRUPT_ENTRY.
     r15: u64,
@@ -138,6 +141,18 @@ pub struct InterruptFrame {
 }
 
 impl InterruptFrame {
+    pub(crate) fn boot(entry: u64, stack: u64, argument: u64) -> Self {
+        Self {
+            rip: entry,
+            rsp: stack,
+            rdi: argument,
+            rflags: 0x202,
+            cs: crate::gdt::USER_CODE_SELECTOR,
+            ss: crate::gdt::USER_DATA_SELECTOR,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn instruction_pointer(&self) -> u64 {
         self.rip
     }
@@ -284,15 +299,61 @@ struct LocalState {
     fault_return: FaultReturn,
 }
 
-crate::percpu::def_percpu! {
-    static LOCAL_STATE: LocalState = LocalState {
-        gs_base: 0,
-        exceptions: None,
-        handlers: None,
-        paths: [0; gflux_r0::abi::PathCounter::COUNT],
-        user_return: UserReturn::Empty,
-        fault_return: FaultReturn::new(),
-    };
+impl LocalState {
+    const fn new() -> Self {
+        Self {
+            gs_base: 0,
+            exceptions: None,
+            handlers: None,
+            paths: [0; gflux_r0::abi::PathCounter::COUNT],
+            user_return: UserReturn::Empty,
+            fault_return: FaultReturn::new(),
+        }
+    }
+}
+crate::percpu::def_percpu! { static LOCAL_STATE: LocalState = LocalState::new(); }
+crate::percpu::def_percpu! { static BACKGROUND_STATE: LocalState = LocalState::new(); }
+struct PhysicalCpuState {
+    active_endpoint: AtomicU8,
+    tlb: TlbMailbox,
+}
+impl PhysicalCpuState {
+    const fn new() -> Self {
+        Self {
+            active_endpoint: AtomicU8::new(0),
+            tlb: TlbMailbox {
+                request: CacheAligned::new(TlbRequest {
+                    generation: AtomicU64::new(0),
+                    scope: AtomicPtr::new(core::ptr::null_mut()),
+                }),
+                ack: CacheAligned::new(AtomicU64::new(0)),
+            },
+        }
+    }
+}
+crate::percpu::def_percpu! { shared static PHYSICAL_CPU: PhysicalCpuState = PhysicalCpuState::new(); }
+
+pub(crate) fn current_slot() -> usize {
+    usize::from(
+        PHYSICAL_CPU
+            .current()
+            .active_endpoint
+            .load(Ordering::Relaxed),
+    )
+}
+pub(crate) fn select_slot(slot: usize) {
+    assert!(slot < INSTANCE_SLOTS);
+    PHYSICAL_CPU
+        .current()
+        .active_endpoint
+        .store(slot as u8, Ordering::Release);
+}
+fn local_registration() -> crate::percpu::LocalGuard<'static, LocalState> {
+    if current_slot() == 0 {
+        LOCAL_STATE.access()
+    } else {
+        BACKGROUND_STATE.access()
+    }
 }
 
 /// BSP publishes binding/startup metadata; CPUs consume it after the
@@ -336,7 +397,6 @@ pub(crate) struct PerCpuState {
     pub(crate) binding: CacheAligned<CpuBinding>,
     notification: CacheAligned<NotificationRoute>,
     timer: CacheAligned<CpuTimer>,
-    pub(crate) tlb: TlbMailbox,
 }
 
 const _: () = assert!(size_of::<CacheAligned<CpuBinding>>() == 64);
@@ -346,7 +406,6 @@ const _: () = assert!(size_of::<TlbMailbox>() == 128);
 const _: () = assert!(core::mem::offset_of!(PerCpuState, binding).is_multiple_of(64));
 const _: () = assert!(core::mem::offset_of!(PerCpuState, notification).is_multiple_of(64));
 const _: () = assert!(core::mem::offset_of!(PerCpuState, timer).is_multiple_of(64));
-const _: () = assert!(core::mem::offset_of!(PerCpuState, tlb).is_multiple_of(64));
 
 impl PerCpuState {
     const fn new() -> Self {
@@ -367,13 +426,6 @@ impl PerCpuState {
                 active: AtomicU64::new(0),
                 deadline: AtomicPtr::new(core::ptr::null_mut()),
             }),
-            tlb: TlbMailbox {
-                request: CacheAligned::new(TlbRequest {
-                    generation: AtomicU64::new(0),
-                    scope: AtomicPtr::new(core::ptr::null_mut()),
-                }),
-                ack: CacheAligned::new(AtomicU64::new(0)),
-            },
         }
     }
 
@@ -390,33 +442,31 @@ impl PerCpuState {
 }
 
 crate::percpu::def_percpu! {
-    shared static PERCPU_STATE: PerCpuState = PerCpuState::new();
+    shared static PERCPU_STATE: [PerCpuState; INSTANCE_SLOTS] = [const { PerCpuState::new() }; INSTANCE_SLOTS];
 }
 
 #[inline(always)]
 pub(crate) fn local_state() -> &'static PerCpuState {
-    PERCPU_STATE.current()
+    &PERCPU_STATE.current()[current_slot()]
 }
 
 pub fn count_path(counter: gflux_r0::abi::PathCounter) {
     let index = counter as usize;
-    LOCAL_STATE.access().with_mut(|state| {
+    local_registration().with_mut(|state| {
         state.paths[index] = state.paths[index].wrapping_add(1);
     });
 }
 
 fn return_slot_active() -> bool {
-    LOCAL_STATE
-        .access()
-        .with(|state| !matches!(state.user_return, UserReturn::Empty))
+    local_registration().with(|state| !matches!(state.user_return, UserReturn::Empty))
 }
 
 fn registered_handlers() -> Option<RegisteredHandlers> {
-    LOCAL_STATE.access().with(|state| state.handlers)
+    local_registration().with(|state| state.handlers)
 }
 
 fn publish_handlers(notify_handler: u64, fault_handler: u64, handler_stack: u64) {
-    LOCAL_STATE.access().with_mut(|state| {
+    local_registration().with_mut(|state| {
         state.handlers = Some(RegisteredHandlers {
             notify_handler,
             fault_handler,
@@ -430,13 +480,28 @@ fn publish_handlers(notify_handler: u64, fault_handler: u64, handler_stack: u64)
 }
 
 fn path_snapshot() -> [u64; gflux_r0::abi::PathCounter::COUNT] {
-    LOCAL_STATE.access().with(|state| state.paths)
+    local_registration().with(|state| state.paths)
 }
 
 /// Remote per-CPU references are restricted to cross-CPU producer and
 /// observation paths. All fields touched remotely are atomic.
 pub(crate) fn remote_state(cpu: usize) -> &'static PerCpuState {
-    unsafe { PERCPU_STATE.remote(cpu) }
+    let slot = unsafe { PHYSICAL_CPU.remote(cpu) }
+        .active_endpoint
+        .load(Ordering::Acquire) as usize;
+    &(unsafe { PERCPU_STATE.remote(cpu) })[slot]
+}
+
+pub(crate) fn endpoint(cpu: usize, owner: u64) -> &'static PerCpuState {
+    assert!((1..=INSTANCE_SLOTS as u64).contains(&owner));
+    &(unsafe { PERCPU_STATE.remote(cpu) })[owner as usize - 1]
+}
+fn physical_state(cpu: usize) -> &'static PhysicalCpuState {
+    unsafe { PHYSICAL_CPU.remote(cpu) }
+}
+
+pub(crate) fn tlb_mailbox(cpu: usize) -> &'static TlbMailbox {
+    &physical_state(cpu).tlb
 }
 
 unsafe extern "C" {
@@ -464,18 +529,18 @@ pub fn bring_up_aps() -> (u8, u8) {
     let area_count = crate::percpu::init_in_place().expect("invalid per-CPU linker layout");
     for id in 0..MAX_CPUS {
         crate::syscall::set_stack_top(id, unsafe { stack_top(id as u8) });
-        remote_state(id)
-            .binding
-            .cpu_id
-            .store(id as u64, Ordering::Relaxed);
-        let notify = core::ptr::from_ref(&USER_NOTIFICATIONS[id]).cast_mut();
-        remote_state(id)
-            .notification
-            .notify
-            .store(notify, Ordering::Relaxed);
+        let probe_notify = core::ptr::from_ref(&USER_NOTIFICATIONS[id]).cast_mut();
+        let notify = gflux_r0::layout::physical_pointer::<SoftUintr>(
+            gflux_r0::layout::probe_physical(probe_notify as u64),
+        );
+        for slot in 0..INSTANCE_SLOTS {
+            let state = &(unsafe { PERCPU_STATE.remote(id) })[slot];
+            state.binding.cpu_id.store(id as u64, Ordering::Relaxed);
+            state.notification.notify.store(notify, Ordering::Relaxed);
+        }
         USER_CONTROLS[id]
             .notify_state
-            .store(notify as u64, Ordering::Relaxed);
+            .store(probe_notify as u64, Ordering::Relaxed);
     }
     crate::percpu::init_percpu_reg(usize::from(bsp_id));
     crate::user_gs::initialize();
@@ -560,7 +625,7 @@ pub fn bind_notification_lease(lease: CoreLease) {
         if vcpu == UNASSIGNED_VCPU {
             break;
         }
-        let local = remote_state(usize::from(vcpu));
+        let local = endpoint(usize::from(vcpu), u64::from(lease.owner));
         local
             .binding
             .lease_owner
@@ -652,8 +717,7 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
         && frame.cs & 3 == 3
         && frame.error & PF_ERROR_CLASS_MASK == PF_USER_READ_NOT_PRESENT
         && fault_index.is_some()
-        && LOCAL_STATE
-            .access()
+        && local_registration()
             .with_mut(|state| state.fault_return.save(address, frame, interrupted_pkru));
     if !valid {
         crate::println!(
@@ -729,7 +793,7 @@ fn deliver_linux_exception(
 ) -> bool {
     #[cfg(feature = "exception-probe")]
     let probe_start = rdtsc_begin();
-    let Some(config) = LOCAL_STATE.access().with(|state| state.exceptions) else {
+    let Some(config) = local_registration().with(|state| state.exceptions) else {
         return false;
     };
     let Some((stack_top, in_kernel)) = crate::exception::read_stack_state(&config) else {
@@ -1184,6 +1248,7 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     #[cfg(feature = "ipi-path-probe")]
     let entry_tsc = rdtsc_begin();
     let lapic = LocalApic::current();
+    #[cfg(any(feature = "ipi-bench", feature = "ipi-path-probe"))]
     let local = local_state();
     count_path(gflux_r0::abi::PathCounter::NotifyIpis);
     let frame = unsafe { &mut *frame };
@@ -1191,48 +1256,18 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
         crate::pkru::enter_r0_domain().expect("invalid PKRU at notification entry");
     #[cfg(feature = "ipi-bench")]
     crate::perf::ipi::mark_r0_entry(local.id(), direct_entry_tsc);
-    let entry = local.binding.linux_entry.swap(0, Ordering::AcqRel);
-    if entry != 0 {
-        assert_eq!(frame.cs & 3, 3);
-        assert!(!return_slot_active());
-        crate::cpu::enable();
-        local.notify().disable();
-        local.notification.ready.store(false, Ordering::Release);
-        local.timer.active.store(1, Ordering::Release);
-        LOCAL_STATE.access().with_mut(|state| {
-            state.exceptions = None;
-            state.handlers = None;
-        });
-        if crate::instance::active() {
-            unsafe {
-                crate::tlb::activate_root(
-                    local.binding.lease_owner.load(Ordering::Acquire),
-                    0,
-                    crate::instance::kernel_root(),
-                    0,
-                );
-            }
-        }
-        frame.rip = entry;
-        frame.rsp = if crate::instance::active() {
-            crate::instance::boot_stack(local.id())
-        } else {
-            unsafe { user_stack_top(local.id() as u8) }
-        };
-        frame.rdi = local.binding.linux_info.load(Ordering::Acquire);
-        frame.rax = 0;
-        frame.rflags = 0x202;
-        crate::println!(
-            "[gflux-r0] Linux CPU handoff: vcpu={} entry={:#x}",
-            local.id(),
-            entry
-        );
+    if crate::instance::active() && syscall_state().owner() == 0 {
+        lapic.eoi();
+        crate::halt();
+    }
+    if begin_linux(frame) {
         lapic.eoi();
         return;
     }
+    let interrupted_pkru = crate::elastic::preempt_for_pending(frame, interrupted_pkru);
     #[cfg(feature = "ipi-path-probe")]
     let before_dispatch = rdtsc_begin();
-    let entered_handler = dispatch_pending(local, frame, interrupted_pkru);
+    let entered_handler = dispatch_pending(local_state(), frame, interrupted_pkru);
     #[cfg(feature = "ipi-path-probe")]
     let after_dispatch = rdtsc_begin();
     if !entered_handler {
@@ -1258,10 +1293,67 @@ pub fn mark_ipi_bench_r0_exit() {
     crate::perf::ipi::mark_r0_exit(local.id(), crate::perf::clock::rdtsc_end());
 }
 
-pub fn start_linux(entry: u64, info: u64, cpu_mask: u64) {
+pub(crate) fn has_boot_entry(slot: usize) -> bool {
+    PERCPU_STATE.current()[slot]
+        .binding
+        .linux_entry
+        .load(Ordering::Acquire)
+        != 0
+}
+
+/// Start a resident kernel once. Incoming R0 execution is on supervisor
+/// mappings shared by both roots; the private boot frame is entered by IRET.
+pub(crate) fn begin_linux(frame: &mut InterruptFrame) -> bool {
+    let local = local_state();
+    let entry = local.binding.linux_entry.swap(0, Ordering::AcqRel);
+    if entry == 0 {
+        return false;
+    }
+    assert!(!return_slot_active());
+    crate::cpu::enable();
+    local.notify().disable();
+    local.notification.ready.store(false, Ordering::Release);
+    local.timer.active.store(1, Ordering::Release);
+    local_registration().with_mut(|state| {
+        state.exceptions = None;
+        state.handlers = None;
+    });
+    if crate::instance::active() {
+        unsafe {
+            crate::tlb::activate_root(
+                syscall_state().owner(),
+                0,
+                crate::instance::kernel_root(),
+                0,
+            );
+        }
+    }
+    unsafe {
+        asm!("wrfsbase {}", in(reg) 0_u64, options(nostack, preserves_flags));
+        crate::msr::write(crate::msr::IA32_KERNEL_GS_BASE, 0);
+    }
+    let stack = if crate::instance::active() {
+        crate::instance::boot_stack(local.id())
+    } else {
+        unsafe { user_stack_top(local.id() as u8) }
+    };
+    *frame = InterruptFrame::boot(
+        entry,
+        stack,
+        local.binding.linux_info.load(Ordering::Acquire),
+    );
+    crate::println!(
+        "[gflux-r0] Linux CPU handoff: vcpu={} instance={} entry={:#x}",
+        local.id(),
+        syscall_state().owner(),
+        entry
+    );
+    true
+}
+
+pub fn start_linux(owner: u64, entry: u64, info: u64, cpu_mask: u64) {
     assert!(cpu_mask != 0);
     if crate::instance::active() {
-        let owner = owner_of(cpu_mask.trailing_zeros() as usize);
         let (flags, _) =
             crate::image::translate_root(crate::instance::root_for(owner).unwrap(), entry)
                 .expect("instance entry unmapped");
@@ -1273,13 +1365,15 @@ pub fn start_linux(entry: u64, info: u64, cpu_mask: u64) {
         .filter(|vcpu| cpu_mask & (1 << vcpu) != 0)
         .enumerate()
     {
-        let remote = remote_state(vcpu);
+        let remote = endpoint(vcpu, owner);
         remote.binding.linux_info.store(
             info + (logical * size_of::<gflux_r0::abi::LinuxBootInfo>()) as u64,
             Ordering::Relaxed,
         );
         remote.binding.linux_entry.store(entry, Ordering::Release);
-        LocalApic::current().send_ipi(vcpu as u8, NOTIFY_VECTOR);
+        if owner_of(vcpu) == owner {
+            LocalApic::current().send_ipi(vcpu as u8, NOTIFY_VECTOR);
+        }
     }
 }
 
@@ -1335,13 +1429,44 @@ pub(super) fn stop_current_cpu(code: u64) -> ! {
 }
 
 pub(super) fn set_linux_gs_base(base: u64) {
-    LOCAL_STATE.access().with_mut(|state| state.gs_base = base);
+    local_registration().with_mut(|state| state.gs_base = base);
+}
+
+pub(crate) fn registered_guest_gs() -> u64 {
+    local_registration().with(|state| state.gs_base)
+}
+
+/// A suspended endpoint can accumulate timer/IPI/device work without another
+/// edge after it resumes. Drain its existing pending state before returning;
+/// its original software IRQ mask still controls R3 handler entry.
+pub(crate) fn resume_resident_pending(frame: &mut InterruptFrame, pkru: u32) {
+    if !dispatch_pending(local_state(), frame, pkru) {
+        assert!(crate::pkru::restore_domain(pkru));
+    }
 }
 
 pub(super) fn install_exceptions(config: context::ExceptionRegistration) {
-    LOCAL_STATE
-        .access()
-        .with_mut(|state| state.exceptions = Some(config));
+    local_registration().with_mut(|state| state.exceptions = Some(config));
+}
+
+pub(crate) fn stop_resident(code: u64) {
+    let local = local_state();
+    local.notification.ready.store(false, Ordering::Release);
+    local.notify().disable();
+    local.timer.active.store(0, Ordering::Release);
+    if let Some(timer) = unsafe { local.timer.deadline.load(Ordering::Acquire).as_ref() } {
+        timer.arm(crate::cpu::tsc(), 0);
+    }
+    assert_eq!(
+        crate::mm::switch(syscall_state().owner(), local.id() as u8, 0),
+        0
+    );
+    crate::println!(
+        "[gflux-r0] resident stopped: vcpu={} instance={} code={}",
+        local.id(),
+        syscall_state().owner(),
+        code
+    );
 }
 
 fn stop_cpu(local: &PerCpuState, code: u64) -> ! {
@@ -1369,51 +1494,57 @@ fn stop_cpu(local: &PerCpuState, code: u64) -> ! {
 }
 
 pub fn poll_linux_timers(now: u64) {
-    // Snapshot once per scan and visit only live vCPUs. A vCPU retiring
-    // after this snapshot clears linux_active before leaving the online mask.
     let mut online = online_mask();
     while online != 0 {
-        let id = online.trailing_zeros() as usize;
+        let cpu = online.trailing_zeros() as usize;
         online &= online - 1;
-        let remote = remote_state(id);
-        if remote.timer.active.load(Ordering::Acquire) == 0 {
-            continue;
-        }
-        let pointer = remote.timer.deadline.load(Ordering::Acquire);
-        // Registration publishes permanent, mapped R3 kernel-key storage.
-        if unsafe { pointer.as_ref() }.is_some_and(|timer| timer.poll(now)) {
-            let _ = send_soft_notification(&LocalApic::current(), id as u8, NOTIFY_TIMER);
+        for owner in 1..=INSTANCE_SLOTS as u64 {
+            let remote = endpoint(cpu, owner);
+            if remote.timer.active.load(Ordering::Acquire) == 0 {
+                continue;
+            }
+            let pointer = remote.timer.deadline.load(Ordering::Acquire);
+            if unsafe { pointer.as_ref() }.is_some_and(|timer| timer.poll(now)) {
+                let _ = post_endpoint_notification(owner, cpu as u8, NOTIFY_TIMER);
+            }
         }
     }
 }
 
-pub fn post_linux_notification(target: u8, vector: u8) -> bool {
-    if usize::from(target) < MAX_CPUS
-        && remote_state(usize::from(target))
-            .timer
-            .active
-            .load(Ordering::Acquire)
-            != 0
-    {
-        send_soft_notification(&LocalApic::current(), target, vector)
-    } else {
-        false
+pub fn post_endpoint_notification(owner: u64, cpu: u8, vector: u8) -> bool {
+    if cpu as usize >= MAX_CPUS || !(1..=INSTANCE_SLOTS as u64).contains(&owner) {
+        return false;
     }
+    let remote = endpoint(cpu as usize, owner);
+    if remote.timer.active.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    send_soft_notification_to(&LocalApic::current(), cpu, remote, vector)
 }
 
 /// Hardware has already interrupted this queue's worker. Publish and deliver
 /// through this entry frame, preserving software-masked pending notifications.
 /// Neither the sidecar nor a self-IPI participates in this path.
-pub fn handle_local_device_notification(frame: &mut InterruptFrame, vector: u8) {
-    let local = local_state();
+pub fn handle_local_device_notification(frame: &mut InterruptFrame, owner: u64, vector: u8) {
+    let local = endpoint(local_state().id(), owner);
     if local.timer.active.load(Ordering::Acquire) == 0 {
         return;
     }
     let pkru = crate::pkru::enter_r0_domain().expect("invalid PKRU at device IRQ entry");
     assert!(local.notify().notify(1_u64 << vector));
-    if !dispatch_pending(local, frame, pkru) {
+    let pkru = crate::elastic::preempt_for_pending(frame, pkru);
+    if syscall_state().owner() != owner || !dispatch_pending(local_state(), frame, pkru) {
         assert!(crate::pkru::restore_domain(pkru));
     }
+}
+
+pub(crate) fn endpoint_pending(slot: usize) -> bool {
+    let endpoint = &PERCPU_STATE.current()[slot];
+    endpoint.timer.active.load(Ordering::Acquire) != 0 && endpoint.notify().pending() != 0
+}
+
+pub fn local_pending() -> bool {
+    local_state().notify().pending() != 0
 }
 
 /// r0 control traffic is independent of r3's software IRQ-enable state.
@@ -1428,7 +1559,7 @@ pub fn handle_tlb_interrupt() {
 /// A CPU spinning inside a CLI syscall must still retire private r0 TLB work.
 /// No r3 handler or shared state is touched, and the later hardware IPI owns EOI.
 pub fn poll_tlb_request() {
-    let local = local_state();
+    let local = physical_state(local_state().id());
     let generation = local.tlb.request.generation.load(Ordering::Acquire);
     if local.tlb.ack.load(Ordering::Acquire) == generation {
         return;
@@ -1455,7 +1586,7 @@ pub fn poll_tlb_request() {
 }
 
 pub(crate) fn request_tlb_flush(lapic: &LocalApic, target: u8, generation: u64) {
-    let request = &remote_state(usize::from(target)).tlb.request;
+    let request = &physical_state(usize::from(target)).tlb.request;
     request
         .scope
         .store(core::ptr::null_mut(), Ordering::Relaxed);
@@ -1526,7 +1657,7 @@ pub fn synchronize_tlb(mask: u64, scope: crate::tlb::Invalidation) {
         if id == current || online & (1_u64 << id) == 0 {
             continue;
         }
-        let remote = remote_state(id);
+        let remote = physical_state(id);
         let generation = remote
             .tlb
             .request
@@ -1559,7 +1690,7 @@ pub fn synchronize_tlb(mask: u64, scope: crate::tlb::Invalidation) {
         if generation == 0 {
             continue;
         }
-        while remote_state(id).tlb.ack.load(Ordering::Acquire) != generation {
+        while physical_state(id).tlb.ack.load(Ordering::Acquire) != generation {
             poll_tlb_request();
             core::hint::spin_loop();
         }
@@ -1617,7 +1748,7 @@ pub(super) fn send_notification(target_logical: u64, vector: u64) -> i64 {
     if usize::from(target) >= MAX_CPUS || !local.notification.ready.load(Ordering::Acquire) {
         return GATE_PERMISSION_DENIED;
     }
-    let remote = remote_state(usize::from(target));
+    let remote = endpoint(usize::from(target), syscall_state().owner());
     if !remote.notification.ready.load(Ordering::Acquire) {
         return GATE_PERMISSION_DENIED;
     }
@@ -1625,10 +1756,18 @@ pub(super) fn send_notification(target_logical: u64, vector: u64) -> i64 {
     GATE_SUCCESS
 }
 
+pub(crate) fn notification_target(logical: u64) -> Option<u8> {
+    if logical >= MAX_CPUS as u64 {
+        return None;
+    }
+    let target = local_state().binding.notify_targets[logical as usize].load(Ordering::Acquire);
+    ((target as usize) < MAX_CPUS).then_some(target)
+}
+
 fn restore_linux_gs() {
     // Entry has SWAPGS'd to R0. Repair the inactive CPL3 base before R3
     // uses GS, including after an application's segment-selector write.
-    let registered = LOCAL_STATE.access().with(|state| state.gs_base);
+    let registered = local_registration().with(|state| state.gs_base);
     unsafe {
         if crate::msr::read(crate::msr::IA32_KERNEL_GS_BASE) != registered {
             crate::msr::write(crate::msr::IA32_KERNEL_GS_BASE, registered);
@@ -1661,8 +1800,7 @@ fn dispatch_pending(
     while let Some(vector) = local.notify().try_claim() {
         if frame.cs & 3 == 3
             && (linux
-                || LOCAL_STATE
-                    .access()
+                || local_registration()
                     .with_mut(|state| state.user_return.save(frame, interrupted_pkru)))
         {
             #[cfg(feature = "ipi-path-probe")]
@@ -1777,9 +1915,7 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
         return;
     }
     let interrupted_pkru = if id < MAX_CPUS && frame.cs & 3 == 3 {
-        LOCAL_STATE
-            .access()
-            .with_mut(|state| state.user_return.restore(frame))
+        local_registration().with_mut(|state| state.user_return.restore(frame))
     } else {
         None
     };
@@ -1901,19 +2037,27 @@ pub fn install_instance_routes<const COUNT: usize>(mask: u64, leases: [CoreLease
     while remaining != 0 {
         let cpu = remaining.trailing_zeros() as usize;
         remaining &= remaining - 1;
-        let local = remote_state(cpu);
-        assert_eq!(local.timer.active.load(Ordering::Acquire), 0);
-        local.binding.lease_owner.store(0, Ordering::Release);
-        local
-            .binding
-            .logical_id
-            .store(UNASSIGNED_VCPU, Ordering::Release);
-        local.binding.linux_entry.store(0, Ordering::Release);
-        local.binding.linux_info.store(0, Ordering::Release);
-        local.notification.ready.store(false, Ordering::Release);
-        for target in &local.binding.notify_targets {
-            target.store(UNASSIGNED_VCPU, Ordering::Release);
+        for state in unsafe { PERCPU_STATE.remote(cpu) } {
+            assert_eq!(state.timer.active.load(Ordering::Acquire), 0);
+            state.binding.lease_owner.store(0, Ordering::Release);
+            state
+                .binding
+                .logical_id
+                .store(UNASSIGNED_VCPU, Ordering::Release);
+            state.binding.linux_entry.store(0, Ordering::Release);
+            state.binding.linux_info.store(0, Ordering::Release);
+            state.notification.ready.store(false, Ordering::Release);
+            for target in &state.binding.notify_targets {
+                target.store(UNASSIGNED_VCPU, Ordering::Release);
+            }
         }
+        let first = leases
+            .iter()
+            .find(|lease| lease.cores & (1_u64 << cpu) != 0);
+        let slot = first.map_or(0, |lease| lease.owner as u8 - 1);
+        unsafe { PHYSICAL_CPU.remote(cpu) }
+            .active_endpoint
+            .store(slot, Ordering::Release);
         USER_CONTROLS[cpu]
             .logical_id
             .store(u64::MAX, Ordering::Release);
@@ -1921,4 +2065,9 @@ pub fn install_instance_routes<const COUNT: usize>(mask: u64, leases: [CoreLease
     for lease in leases {
         bind_notification_lease(lease);
     }
+}
+
+/// Deployment omitted these CPUs; park them after the boot probes finish.
+pub fn park_unused(mask: u64) {
+    LocalApic::current().send_ipi_mask(mask, NOTIFY_VECTOR);
 }

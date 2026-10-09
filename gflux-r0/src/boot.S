@@ -11,7 +11,9 @@
 .set DELEGATED_PT_COUNT,         (DELEGATED_PDE_END - DELEGATED_PDE_FIRST)
 .set SHARED_PT_ALIAS_PDE,        3
 .set PROBE_VIRTUAL_START,       (196 * 1024 * 1024)
-.set PROBE_PHYSICAL_START,      (2 * 1024 * 1024)
+.set PROBE_PHYSICAL_START,      {probe_physical_start}
+.set KERNEL_WINDOW,             {kernel_window}
+.set KERNEL_PDE_COUNT,          (KERNEL_WINDOW >> HUGE_PAGE_SHIFT)
 .set USER_TEXT_PDE,             (PROBE_VIRTUAL_START >> HUGE_PAGE_SHIFT)
 .set USER_STACK_PDE,            (USER_TEXT_PDE + 1)
 .set USER_PDE_END,              (USER_STACK_PDE + 1)
@@ -79,7 +81,7 @@ _start:
     jb .Lstore_low_page
     cmpl $USER_PDE_END, %ecx
     jae .Lstore_low_page
-    /* Relocated CPL3 payload; its load addresses remain physical 2..6 MiB. */
+    /* Relocated CPL3 payload follows the supervisor image's physical window. */
     subl $(PROBE_VIRTUAL_START - PROBE_PHYSICAL_START), %eax
     orl $PTE_USER, %eax
     cmpl $USER_TEXT_PDE, %ecx
@@ -197,7 +199,7 @@ _start:
     jne .Linstall_direct_directories
 
     /* Above the 4-GiB PCI aperture, one-GiB supervisor-only leaves avoid
-     * embedding dozens of 4-KiB directory pages in the 2-MiB R0 image.
+     * embedding dozens of 4-KiB directory pages in the R0 image.
      */
     movl $DIRECT_PD_COUNT, %ecx
 .Linstall_high_direct:
@@ -215,10 +217,19 @@ _start:
     movl $(direct_pdpt - KERNEL_BASE + SUPERVISOR_TABLE_FLAGS), %eax
     movl %eax, pml4_table - KERNEL_BASE + DIRECT_PML4_SLOT * PAGE_TABLE_ENTRY_SIZE
 
-    /* The r0 image/stack/per-CPU area occupies the first physical 2 MiB.
+    /* Map the entire R0 image/stack/per-CPU window with supervisor leaves.
      * The separate executable high alias is not a user-accessible mapping.
      */
-    movl $HUGE_KERNEL_FLAGS, kernel_pd - KERNEL_BASE
+    movl $(kernel_pd - KERNEL_BASE), %edi
+    xorl %ecx, %ecx
+.Lfill_kernel_directory:
+    movl %ecx, %eax
+    shll $HUGE_PAGE_SHIFT, %eax
+    orl $HUGE_KERNEL_FLAGS, %eax
+    movl %eax, (%edi, %ecx, PAGE_TABLE_ENTRY_SIZE)
+    incl %ecx
+    cmpl $KERNEL_PDE_COUNT, %ecx
+    jne .Lfill_kernel_directory
     movl $(kernel_pd - KERNEL_BASE + SUPERVISOR_TABLE_FLAGS), %eax
     movl %eax, kernel_pdpt - KERNEL_BASE + KERNEL_PDPT_SLOT * PAGE_TABLE_ENTRY_SIZE
     movl $(kernel_pdpt - KERNEL_BASE + SUPERVISOR_TABLE_FLAGS), %eax

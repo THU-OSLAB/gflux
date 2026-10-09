@@ -10,6 +10,10 @@ use gflux_r0::mm::{PGD_SHIFT, VMALLOC_END, VMALLOC_START};
 
 const PAGE: u64 = 4096;
 const HUGE: u64 = 2 * 1024 * 1024;
+// Loader staging is dead after all ELF segments have been installed. Reserve
+// supervisor-only XSTATE pages below the private boot metadata, outside every
+// R3 mapping, rather than growing the R0 linker/per-CPU image into probe RAM.
+const XSTATE_OFFSET: u64 = 56 * 1024 * 1024;
 const INFO_OFFSET: u64 = 60 * 1024 * 1024;
 const STACK_OFFSET: u64 = 62 * 1024 * 1024;
 const STACK_SIZE: u64 = 16 * 1024;
@@ -50,11 +54,24 @@ impl Instance {
 static INSTANCES: [Instance; COUNT] = [const { Instance::new() }; COUNT];
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STAGED: AtomicBool = AtomicBool::new(false);
+static LOCAL_ELASTIC: AtomicBool = AtomicBool::new(false);
 static PCI_OWNERS: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
 
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
+pub fn elastic_enabled() -> bool {
+    active() && LOCAL_ELASTIC.load(Ordering::Acquire)
+}
+
+pub(crate) fn xstate_buffer(cpu: usize, slot: usize) -> *mut u8 {
+    assert!(active() && cpu < crate::MAX_CPUS && slot < COUNT);
+    let physical = INSTANCES[0].bias.load(Ordering::Acquire)
+        + XSTATE_OFFSET
+        + (cpu * COUNT + slot) as u64 * PAGE;
+    physical_pointer(physical)
+}
+
 pub fn current_owner() -> u64 {
     crate::smp::syscall_state().owner()
 }
@@ -100,6 +117,7 @@ pub fn shared_span(address: u64, end: u64) -> bool {
             && end <= R3_DIRECT_BASE + i.size.load(Ordering::Acquire)
     })
 }
+#[cfg(any(debug_assertions, feature = "trusted-checks"))]
 pub fn physical_span(address: u64, end: u64) -> bool {
     instance(current_owner()).is_some_and(|i| {
         let bias = i.bias.load(Ordering::Acquire);
@@ -162,6 +180,7 @@ pub unsafe fn stage(info_address: u32) {
     let slot_size = LINUX_IMAGE_END + requested;
     let (base, _) = crate::image::select_high_memory(info_address, flags, slot_size * COUNT as u64)
         .expect("two R3 arenas require backed high RAM");
+    let mut elastic_mode = None;
     for (index, item) in INSTANCES.iter().enumerate() {
         let module =
             unsafe { read_unaligned(physical_pointer::<Module>(u64::from(modules)).add(index)) };
@@ -187,6 +206,19 @@ pub unsafe fn stage(info_address: u32) {
             let (bytes, length) = command_line(module.command);
             let command =
                 core::str::from_utf8(&bytes[..length]).expect("module command must be UTF-8");
+            let mode = command
+                .split_ascii_whitespace()
+                .find_map(|x| x.strip_prefix("gflux.elastic="));
+            let shared = match mode {
+                None => false,
+                Some("local") => true,
+                _ => panic!("unknown instance elasticity mode"),
+            };
+            assert!(
+                elastic_mode.is_none_or(|previous| previous == shared),
+                "all instances must use the same elasticity mode"
+            );
+            elastic_mode = Some(shared);
             let mut placement = command
                 .split_ascii_whitespace()
                 .filter_map(|part| part.strip_prefix("gflux.cpus="));
@@ -221,6 +253,7 @@ pub unsafe fn stage(info_address: u32) {
             length
         );
     }
+    LOCAL_ELASTIC.store(elastic_mode.unwrap_or(false), Ordering::Release);
     STAGED.store(true, Ordering::Release);
 }
 
@@ -289,7 +322,7 @@ pub unsafe fn load(cpu_mask: u64) -> Option<u64> {
         owner: index as u32 + 1,
         cores: INSTANCES[index].cores.load(Ordering::Relaxed),
     });
-    crate::boot_cpus::install_instances(cpu_mask, leases);
+    crate::boot_cpus::install_instances(cpu_mask, leases, LOCAL_ELASTIC.load(Ordering::Acquire));
     crate::smp::install_instance_routes(cpu_mask, leases);
     for (index, (item, lease)) in INSTANCES.iter().zip(leases).enumerate() {
         item.cores.store(lease.cores, Ordering::Relaxed);
@@ -411,17 +444,30 @@ pub unsafe fn load(cpu_mask: u64) -> Option<u64> {
             pool_size
         );
     }
+    unsafe {
+        write_bytes(
+            physical_pointer::<u8>(INSTANCES[0].bias.load(Ordering::Relaxed) + XSTATE_OFFSET),
+            0,
+            crate::MAX_CPUS * COUNT * PAGE as usize,
+        );
+    }
     ACTIVE.store(true, Ordering::Release);
     crate::sidecar::enable_linux_timers(crate::cpu::tsc_hz());
     Some(INSTANCES[0].entry.load(Ordering::Acquire))
 }
 
 pub fn start_all() {
-    for item in &INSTANCES {
+    let mut assigned = 0;
+    for (index, item) in INSTANCES.iter().enumerate() {
+        assigned |= item.cores.load(Ordering::Acquire);
         crate::smp::start_linux(
+            index as u64 + 1,
             item.entry.load(Ordering::Acquire),
             R3_DIRECT_BASE + INFO_OFFSET,
             item.cores.load(Ordering::Acquire),
         );
     }
+    crate::smp::park_unused(
+        crate::smp::online_mask() & !assigned & !(1 << crate::lapic::LocalApic::current().id()),
+    );
 }

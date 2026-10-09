@@ -352,6 +352,15 @@ void arch_cpu_idle_enter(void)
 {
 }
 
+void arch_cpu_idle(void)
+{
+	/* Keep software IRQs masked until the generic idle path reenables them.
+	 * R0 atomically waits for hardware IRQs and retains their pending state.
+	 */
+	if (gflux_r0_syscall2(GFLUX_R0_SYSCALL_CPU_IDLE, 0, 0))
+		__builtin_trap();
+}
+
 SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 {
 	int ret = 0;

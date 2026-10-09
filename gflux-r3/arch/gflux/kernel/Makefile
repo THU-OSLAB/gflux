@@ -13,7 +13,8 @@ obj-y = setup.o \
 	vdso.o \
 	vdso/
 
-obj-y += platform.o runtime.o return.o irq.o fpu.o timer.o
+obj-y += platform.o runtime.o return.o irq.o fpu.o timer.o elastic.o
+CFLAGS_elastic.o += -I$(srctree)/kernel/sched
 obj-$(CONFIG_GFLUX_PATH_STATS) += path_stats.o
 
 obj-$(CONFIG_MODULES) += module.o

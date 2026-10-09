@@ -25,6 +25,7 @@ static ROUTES: SpinLock<[Route; SLOTS]> = SpinLock::new(
     }; SLOTS],
 );
 static TARGETS: [AtomicU8; SLOTS] = [const { AtomicU8::new(NONE) }; SLOTS];
+static OWNERS: [AtomicU8; SLOTS] = [const { AtomicU8::new(0) }; SLOTS];
 
 fn read(address: u64) -> u32 {
     unsafe { read_volatile(gflux_r0::layout::physical_pointer(address)) }
@@ -36,7 +37,7 @@ fn write(address: u64, value: u32) {
     let _ = read(address); // Complete posted writes before changing route state.
 }
 
-pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, cpu: u8) -> i64 {
+pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, logical: u64) -> i64 {
     // Non-table mlx5 initialization registers use the same unmapped-cookie
     // transport. Dataplane register pages still have direct MMIO grants.
     if matches!(operation, Syscall::MsixRead | Syscall::MsixWrite) {
@@ -94,11 +95,11 @@ pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, cpu: u8)
             let Some(slot) = slot else {
                 return -28;
             };
-            if TARGETS[slot].load(Ordering::Acquire) != NONE {
-                return -16;
-            }
-            // The device interrupts the worker that bound this queue. No
-            // sidecar hop and no extra IPI on the ordinary arrival path.
+            let Some(cpu) = crate::smp::notification_target(logical) else {
+                return EINVAL;
+            };
+            // Bind describes the complete desired route. Repeating it updates
+            // affinity while retaining the (BDF, entry) hardware vector identity.
             let msg = message(cpu, slot);
             let bytes =
                 unsafe { core::slice::from_raw_parts(msg.as_ptr().cast(), size_of_val(&msg)) };
@@ -106,12 +107,25 @@ pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, cpu: u8)
                 return EINVAL;
             }
             let table = layout.table + second * ENTRY_BYTES;
-            write(table + CONTROL_OFFSET, MASKED);
-            routes[slot] = Route {
-                identity: Some(identity),
-                table,
-            };
-            TARGETS[slot].store(cpu, Ordering::Release);
+            let previous = TARGETS[slot].load(Ordering::Acquire);
+            if previous != cpu {
+                let control = if previous == NONE {
+                    MASKED
+                } else {
+                    read(table + CONTROL_OFFSET)
+                };
+                write(table + CONTROL_OFFSET, MASKED);
+                for (index, word) in msg.into_iter().enumerate() {
+                    write(table + index as u64 * REGISTER_BYTES, word);
+                }
+                routes[slot] = Route {
+                    identity: Some(identity),
+                    table,
+                };
+                OWNERS[slot].store(crate::smp::syscall_state().owner() as u8, Ordering::Relaxed);
+                TARGETS[slot].store(cpu, Ordering::Release);
+                write(table + CONTROL_OFFSET, control & MASKED);
+            }
             slot as i64
         }
         Syscall::IrqUnbind => {
@@ -164,15 +178,16 @@ pub fn handles(vector: u8) -> bool {
 pub fn interrupt(vector: u8, frame: &mut crate::smp::InterruptFrame) {
     let slot = usize::from(vector - HARD_VECTOR);
     let target = TARGETS[slot].load(Ordering::Acquire);
+    let owner = u64::from(OWNERS[slot].load(Ordering::Relaxed));
     crate::lapic::LocalApic::current().eoi();
     if target != NONE {
         let notification = NOTIFY_DEVICE_BASE + slot as u8;
         if usize::from(target) == crate::smp::local_state().id() {
-            crate::smp::handle_local_device_notification(frame, notification);
+            crate::smp::handle_local_device_notification(frame, owner, notification);
         } else {
             // A delayed MSI may reach the old destination after a queue was
             // rebound. Forward that control race directly to its new worker.
-            let _ = crate::smp::post_linux_notification(target, notification);
+            let _ = crate::smp::post_endpoint_notification(owner, target, notification);
         }
     }
 }

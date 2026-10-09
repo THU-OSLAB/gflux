@@ -168,11 +168,11 @@ mod tests {
         for &operation in ALL_SYSCALLS {
             assert_eq!(Syscall::try_from(operation as u64), Ok(operation));
         }
-        assert_eq!(ALL_SYSCALLS.len(), 24);
-        for raw in 1..=23 {
+        assert_eq!(ALL_SYSCALLS.len(), 26);
+        for raw in 1..=25 {
             assert!(Syscall::try_from(raw).is_ok());
         }
-        for raw in (24..=255).chain([0, 257, R0_SYSCALL_TAG, u64::MAX]) {
+        for raw in (26..=255).chain([0, 257, R0_SYSCALL_TAG, u64::MAX]) {
             assert_eq!(Syscall::try_from(raw), Err(()));
         }
         assert_eq!(SYSCALL_MAX_OPCODE, Syscall::NotifySend as u64);

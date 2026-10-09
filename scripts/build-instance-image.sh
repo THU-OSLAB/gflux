@@ -6,6 +6,11 @@ cd "$repo_root"
 lc=${GFLUX_INSTANCE_LC_ELF:-$repo_root/build/r3-image/gflux.elf}
 be=${GFLUX_INSTANCE_BE_ELF:-$lc}
 memory=${GFLUX_INSTANCE_MEMORY:-512M}
+case ${GFLUX_INSTANCE_MODE:-fixed} in
+    fixed) elastic= ;;
+    local) elastic='gflux.elastic=local' ;;
+    *) echo 'invalid instance mode (fixed or local)' >&2; exit 2 ;;
+esac
 # Guest CPU IDs, independently pinned to host CPUs by the VM runner.
 # Fixed boot deliberately leaves unspecified CPUs idle; no automatic split.
 lc_cpus=${GFLUX_INSTANCE_LC_CPUS:-1}
@@ -34,8 +39,8 @@ terminal_input serial
 terminal_output serial
 menuentry "gFlux instances" {
     multiboot /boot/gflux-r0 gflux.r3_mem=$memory
-    module /boot/lc.elf gflux.cpus=$lc_cpus gflux.pci=${GFLUX_INSTANCE_LC_PCI:-}
-    module /boot/be.elf gflux.cpus=$be_cpus gflux.pci=${GFLUX_INSTANCE_BE_PCI:-}
+    module /boot/lc.elf gflux.cpus=$lc_cpus $elastic gflux.pci=${GFLUX_INSTANCE_LC_PCI:-}
+    module /boot/be.elf gflux.cpus=$be_cpus $elastic gflux.pci=${GFLUX_INSTANCE_BE_PCI:-}
     boot
 }
 EOF

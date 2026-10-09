@@ -12,7 +12,10 @@ mod boot_tests;
 mod serial;
 mod startup;
 
-global_asm!(include_str!("boot.S"), options(att_syntax));
+global_asm!(include_str!("boot.S"),
+    kernel_window = const gflux_r0::layout::KERNEL_WINDOW,
+    probe_physical_start = const gflux_r0::layout::PROBE_PHYSICAL_START,
+    options(att_syntax));
 global_asm!(include_str!("ap_trampoline.S"), options(att_syntax));
 global_asm!(include_str!("gdt.S"), options(att_syntax));
 global_asm!(include_str!("trap.S"),
@@ -36,6 +39,7 @@ mod console;
 mod cpu;
 mod cpu_registration;
 mod device_irq;
+mod elastic;
 mod exception;
 mod gdt;
 mod image;
@@ -302,7 +306,7 @@ pub fn start_linux(entry: u64, cpu_mask: u64) {
         return;
     }
     let info = unsafe { image::prepare_runtime(cpu_mask.count_ones()) };
-    smp::start_linux(entry, info, cpu_mask);
+    smp::start_linux(1, entry, info, cpu_mask);
 }
 
 #[unsafe(no_mangle)]

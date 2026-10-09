@@ -11,7 +11,7 @@ use crate::lapic::LocalApic;
 use crate::perf::clock::rdtsc_end;
 use crate::smp::{
     TLB_COORDINATOR, local_state, logical_cpu_count, online_mask, poll_tlb_request, remote_state,
-    request_tlb_flush, send_soft_notification, synchronize_mappings, synchronize_tlb,
+    request_tlb_flush, send_soft_notification, synchronize_mappings, synchronize_tlb, tlb_mailbox,
 };
 use crate::tlb::{
     TlbCapabilities, capabilities, current_root, enable_pcid, invalidate_pcid, load_cr3,
@@ -331,11 +331,7 @@ fn check_local_tlb_fence() {
         let _coordinator = TLB_COORDINATOR.lock_with(poll_tlb_request);
         let requests: [u64; MAX_CPUS] = core::array::from_fn(|id| {
             if online & (1_u64 << id) != 0 {
-                remote_state(id)
-                    .tlb
-                    .request
-                    .generation
-                    .load(Ordering::Acquire)
+                tlb_mailbox(id).request.generation.load(Ordering::Acquire)
             } else {
                 0
             }
@@ -357,11 +353,7 @@ fn check_local_tlb_fence() {
         for (id, generation) in requests.into_iter().enumerate() {
             if online & (1_u64 << id) != 0 {
                 assert_eq!(
-                    remote_state(id)
-                        .tlb
-                        .request
-                        .generation
-                        .load(Ordering::Acquire),
+                    tlb_mailbox(id).request.generation.load(Ordering::Acquire),
                     generation
                 );
             }
@@ -401,7 +393,7 @@ fn check_tlb_shootdown(online_count: u8, bsp_id: u8) {
         if shootdown.targets & (1_u64 << id) == 0 {
             continue;
         }
-        wait_for_atomic(&remote_state(usize::from(id)).tlb.ack, shootdown.generation);
+        wait_for_atomic(&tlb_mailbox(usize::from(id)).ack, shootdown.generation);
         spaces
             .acknowledge_tlb(handle, id, shootdown.generation)
             .unwrap();
@@ -457,7 +449,7 @@ fn check_pending_notifications(online: u8, bsp_id: u8) {
     let lapic = LocalApic::current();
     let completed = boot_remote(remote.id()).ipi_count.load(Ordering::Acquire);
     let entered = control.notify_entered.load(Ordering::Acquire);
-    let generation = remote.tlb.ack.load(Ordering::Acquire) + 1;
+    let generation = tlb_mailbox(remote.id()).ack.load(Ordering::Acquire) + 1;
 
     control.notify_hold.store(1, Ordering::Release);
     assert!(send_soft_notification(
@@ -482,7 +474,7 @@ fn check_pending_notifications(online: u8, bsp_id: u8) {
     // A privileged TLB kick must complete even while the user handler is
     // held. It must not consume or re-enable the software notification bits.
     request_tlb_flush(&lapic, target, generation);
-    wait_for_atomic(&remote.tlb.ack, generation);
+    wait_for_atomic(&tlb_mailbox(remote.id()).ack, generation);
     assert_eq!(control.notify_entered.load(Ordering::Acquire), entered + 1);
     assert!(send_soft_notification(
         &lapic,
@@ -496,7 +488,7 @@ fn check_pending_notifications(online: u8, bsp_id: u8) {
     control.notify_hold.store(0, Ordering::Release);
 
     wait_for_atomic(&boot_remote(remote.id()).ipi_count, completed + 3);
-    wait_for_atomic(&remote.tlb.ack, generation);
+    wait_for_atomic(&tlb_mailbox(remote.id()).ack, generation);
     assert_eq!(control.notify_entered.load(Ordering::Acquire), entered + 3);
     assert_eq!(remote.notify().pending(), 0);
     assert_eq!(remote.notify().state(), gflux_r0::abi::NOTIFY_ENABLED);
@@ -521,9 +513,9 @@ fn check_irq_enable(online: u8, bsp_id: u8) {
         wait_for_atomic(&control.irq_ready, 1);
         assert_eq!(remote.notify().state() & gflux_r0::abi::NOTIFY_ENABLED, 0);
         let completed = boot_remote(remote.id()).ipi_count.load(Ordering::Acquire);
-        let generation = remote.tlb.ack.load(Ordering::Acquire) + 1;
+        let generation = tlb_mailbox(remote.id()).ack.load(Ordering::Acquire) + 1;
         request_tlb_flush(&lapic, id, generation);
-        wait_for_atomic(&remote.tlb.ack, generation);
+        wait_for_atomic(&tlb_mailbox(remote.id()).ack, generation);
         assert_eq!(remote.notify().state() & gflux_r0::abi::NOTIFY_ENABLED, 0);
         assert_eq!(
             boot_remote(remote.id()).ipi_count.load(Ordering::Acquire),

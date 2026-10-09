@@ -50,6 +50,18 @@ static __always_inline long gflux_r0_syscall3(enum gflux_r0_syscall_op operation
 	return result;
 }
 
+static __always_inline long gflux_r0_syscall4(enum gflux_r0_syscall_op operation,
+		unsigned long first, unsigned long second,
+		unsigned long third, unsigned long fourth)
+{
+	register unsigned long r10 asm("r10") = fourth;
+	long result = operation | GFLUX_R0_SYSCALL_TAG;
+
+	asm volatile("syscall" : "+a"(result) : "D"(first), "S"(second),
+		     "d"(third), "r"(r10) : "rcx", "r11", "memory", "cc");
+	return result;
+}
+
 /* Typed notification operations share the same authorization and dispatcher.
  * Poll may enter a notification handler before returning to this continuation.
  * R0 selects a checked full-frame return for that transfer; callers still use

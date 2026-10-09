@@ -2,7 +2,7 @@
 //! PTEs/CR3 are never Rust pointers; access backing through the NX direct map.
 
 pub const KERNEL_BASE: u64 = 0xffff_ffff_c000_0000;
-pub const KERNEL_WINDOW: u64 = 2 * 1024 * 1024;
+pub const KERNEL_WINDOW: u64 = 4 * 1024 * 1024;
 pub const DIRECT_BASE: u64 = 0xffff_8000_0000_0000;
 // Mapping ceiling, not a fixed lease. E820 selects a backed high-RAM extent
 // and the Multiboot command line supplies its requested size at boot.
@@ -11,7 +11,7 @@ pub const KERNEL_PML4_SLOT: usize = (KERNEL_BASE >> 39) as usize & 511;
 pub const DIRECT_PML4_SLOT: usize = (DIRECT_BASE >> 39) as usize & 511;
 // Keep the boot payload's physical backing below the GRUB module, but move
 // its CPL3 addresses away from normal static ELF text/data at 4 MiB.
-pub const PROBE_PHYSICAL_START: u64 = 2 * 1024 * 1024;
+pub const PROBE_PHYSICAL_START: u64 = KERNEL_WINDOW;
 pub const PROBE_START: u64 = 196 * 1024 * 1024;
 pub const PROBE_END: u64 = PROBE_START + 4 * 1024 * 1024;
 // R3 remains CPL3: use the upper part of the *lower canonical half*,
@@ -152,7 +152,11 @@ mod tests {
         assert_eq!(KERNEL_PML4_SLOT, 511);
         assert_eq!(DIRECT_PML4_SLOT, 256);
         assert_eq!(probe_physical(PROBE_START), PROBE_PHYSICAL_START);
-        assert_eq!(probe_physical(PROBE_END - 1), 6 * 1024 * 1024 - 1);
+        assert_eq!(
+            kernel_physical(KERNEL_BASE + KERNEL_WINDOW - 1),
+            KERNEL_WINDOW - 1
+        );
+        assert_eq!(probe_physical(PROBE_END - 1), 8 * 1024 * 1024 - 1);
         assert!(linux_shared_address(LINUX_SHARED_START));
         assert!(linux_shared_address(LINUX_SHARED_END - 1));
         assert!(!linux_shared_address(PROBE_START));

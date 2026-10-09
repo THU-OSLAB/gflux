@@ -14,6 +14,7 @@
 #include <linux/rtnetlink.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
+#include <asm/core.h>
 #include <uapi/linux/sched/types.h>
 
 #include <uapi/gflux/fnet.h>
@@ -59,7 +60,7 @@ void gflux_fast_net_poll(void)
 	fnet_cpu_leave();
 }
 
-static int receiver(void *data)
+static int fnet_rx_thread(void *data)
 {
 	struct fnet_cpu *cpu = data;
 
@@ -68,11 +69,28 @@ static int receiver(void *data)
 
 		sched_setscheduler(current, SCHED_IDLE, &param);
 	}
+
 	while (!kthread_should_stop()) {
+		unsigned long flags;
+		bool sleep = false;
+		int received;
+
 		fnet_cpu_enter();
-		fnet_poll_cpu(cpu, 32);
+		received = fnet_poll_cpu(cpu, 32);
+		if (!received && !gflux_core_has_other_work()) {
+			local_irq_save(flags);
+			set_current_state(TASK_INTERRUPTIBLE);
+			sleep = !fnet_direct_arm_rx(cpu);
+			if (!sleep)
+				__set_current_state(TASK_RUNNING);
+			local_irq_restore(flags);
+		}
 		fnet_cpu_leave();
-		cond_resched();
+		if (sleep)
+			schedule();
+		else
+			cond_resched();
+		__set_current_state(TASK_RUNNING);
 	}
 	__set_current_state(TASK_RUNNING);
 	return 0;
@@ -148,13 +166,13 @@ static long attach(unsigned long arg)
 	ret = gflux_tcp_init();
 	if (ret)
 		goto release;
-	/* Bind all workers before packets can arrive. The receiver observes
+	/* Bind all workers before packets can arrive. The RX thread observes
 	 * init only after the control plane has activated its queues.
 	 */
 	for_each_possible_cpu(cpu) {
 		struct fnet_cpu *local = fnet->cpus[cpu];
 
-		local->thread = kthread_create_on_cpu(receiver, local, cpu, "fnet-rx/%u");
+		local->thread = kthread_create_on_cpu(fnet_rx_thread, local, cpu, "fnet-rx/%u");
 		if (IS_ERR(local->thread)) {
 			ret = PTR_ERR(local->thread);
 			local->thread = NULL;
@@ -219,7 +237,7 @@ static struct miscdevice control = {
 static int stats_show(struct seq_file *seq, void *unused)
 {
 	struct fnet_netdev *fnet = smp_load_acquire(&fnet_dev);
-	unsigned long rx = 0, tx = 0, polls = 0;
+	unsigned long rx = 0, tx = 0, polls = 0, arms = 0, wakes = 0;
 	int cpu;
 
 	for_each_possible_cpu(cpu) {
@@ -228,9 +246,11 @@ static int stats_show(struct seq_file *seq, void *unused)
 		rx += READ_ONCE(local->fast_rx);
 		tx += READ_ONCE(local->fast_tx);
 		polls += READ_ONCE(local->polls);
+		arms += READ_ONCE(local->rx_arms);
+		wakes += READ_ONCE(local->rx_wakes);
 	}
-	seq_printf(seq, "backend %s\ninterface %s\nfast_rx_packets %lu\nfast_tx_packets %lu\npoll_calls %lu\n",
-		   fnet ? "mlx5-direct" : "none", fnet ? fnet->dev->name : "none", rx, tx, polls);
+	seq_printf(seq, "backend %s\ninterface %s\nfast_rx_packets %lu\nfast_tx_packets %lu\npoll_calls %lu\nrx_irq_arms %lu\nrx_irq_wakes %lu\n",
+		   fnet ? "mlx5-direct" : "none", fnet ? fnet->dev->name : "none", rx, tx, polls, arms, wakes);
 	return 0;
 }
 

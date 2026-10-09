@@ -200,6 +200,25 @@ impl<const CORES: usize> CoreAllocator<CORES> {
         probe: CoreLease,
         leases: [CoreLease; INSTANCES],
     ) -> Result<(), CoreAllocError> {
+        self.install(probe, leases, false)
+    }
+
+    /// Admit resident workers on fixed home CPUs; the first resident starts.
+    /// Runtime switching is local and never changes this admission map.
+    pub fn install_resident_leases<const INSTANCES: usize>(
+        &self,
+        probe: CoreLease,
+        leases: [CoreLease; INSTANCES],
+    ) -> Result<(), CoreAllocError> {
+        self.install(probe, leases, true)
+    }
+
+    fn install<const INSTANCES: usize>(
+        &self,
+        probe: CoreLease,
+        leases: [CoreLease; INSTANCES],
+        shared: bool,
+    ) -> Result<(), CoreAllocError> {
         let mut state = self.state.lock();
         if !state.initialized
             || INSTANCES == 0
@@ -233,7 +252,7 @@ impl<const CORES: usize> CoreAllocator<CORES> {
             if lease.cores == 0 || lease.cores & !pool != 0 {
                 return Err(CoreAllocError::InvalidLease);
             }
-            if assigned & lease.cores != 0 {
+            if !shared && assigned & lease.cores != 0 {
                 return Err(CoreAllocError::OverlappingCores);
             }
             assigned |= lease.cores;
@@ -247,6 +266,7 @@ impl<const CORES: usize> CoreAllocator<CORES> {
             for lease in &leases {
                 if lease.cores & (1_u64 << cpu) != 0 {
                     *owner = lease.owner;
+                    break;
                 }
             }
         }
@@ -273,6 +293,53 @@ mod tests {
     use std::thread;
 
     const ONLINE_FOUR: u64 = 0b1111;
+
+    #[test]
+    fn resident_admission_preserves_each_worker_map_on_shared_home_cpus() {
+        let allocator = CoreAllocator::<8>::new();
+        allocator.initialize(0b10101101, 0).unwrap();
+        let probe = allocator.allocate(1, 4).unwrap();
+        let lc = CoreLease {
+            owner: 1,
+            cores: 0b10000100,
+        };
+        let be = CoreLease {
+            owner: 2,
+            cores: 0b10100100,
+        };
+        allocator.install_resident_leases(probe, [lc, be]).unwrap();
+        assert_eq!(&lc.notification_targets::<8>().unwrap()[..2], &[2, 7]);
+        assert_eq!(&be.notification_targets::<8>().unwrap()[..3], &[2, 5, 7]);
+        assert_eq!(allocator.owner(2), Some(1));
+        assert_eq!(allocator.owner(5), Some(2));
+        assert_eq!(allocator.owner(7), Some(1));
+        assert_eq!(allocator.owner(3), Some(OWNER_FREE));
+        assert_eq!(allocator.owner(0), Some(OWNER_SIDECAR));
+    }
+
+    #[test]
+    fn sharing_never_admits_an_offline_or_clock_cpu() {
+        let allocator = CoreAllocator::<8>::new();
+        allocator.initialize(0b1111, 0).unwrap();
+        let probe = allocator.allocate(1, 3).unwrap();
+        let lc = CoreLease {
+            owner: 1,
+            cores: 0b0110,
+        };
+        for invalid in [0b0111, 1 << 6] {
+            let be = CoreLease {
+                owner: 2,
+                cores: invalid,
+            };
+            assert_eq!(
+                allocator.install_resident_leases(probe, [lc, be]),
+                Err(CoreAllocError::InvalidLease)
+            );
+            for cpu in 1..4 {
+                assert_eq!(allocator.owner(cpu), Some(1));
+            }
+        }
+    }
 
     #[test]
     fn explicit_boot_placement_supports_sparse_cpu_ids_and_idle_capacity() {

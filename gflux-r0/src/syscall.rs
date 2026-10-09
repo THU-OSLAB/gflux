@@ -125,6 +125,30 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         }
     };
     match operation {
+        Syscall::CpuState => {
+            let snapshot = crate::elastic::snapshot();
+            let bytes = unsafe {
+                core::slice::from_raw_parts(snapshot.as_ptr().cast(), size_of_val(&snapshot))
+            };
+            frame.rax = if frame.rsi == bytes.len() as u64
+                && unsafe { crate::image::copy_to_kernel_buffer(frame.rdi, bytes) }
+            {
+                0
+            } else {
+                GATE_INVALID_ARGUMENT as u64
+            };
+        }
+        Syscall::CpuIdle => {
+            if frame.rdi != 0 || frame.rsi != 0 {
+                frame.rax = GATE_INVALID_ARGUMENT as u64;
+            } else {
+                frame.rax = 0;
+                let pkru = crate::elastic::idle(frame, original_pkru);
+                crate::smp::resume_resident_pending(frame, pkru);
+                crate::smp::validate_interrupt_return(frame);
+                return GateReturn::Iret;
+            }
+        }
         Syscall::ReturnPoll => frame.rax = GATE_PERMISSION_DENIED as u64,
         Syscall::ContextResume => match crate::return_path::resume(frame) {
             Ok(()) => {
@@ -159,13 +183,9 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
             frame.rax = crate::smp::send_notification(frame.rdi, frame.rsi) as u64;
         }
         Syscall::MsixRead | Syscall::MsixWrite | Syscall::IrqBind | Syscall::IrqUnbind => {
-            frame.rax = crate::device_irq::syscall(
-                operation,
-                frame.rdi,
-                frame.rsi,
-                frame.rdx,
-                local.id() as u8,
-            ) as u64;
+            frame.rax =
+                crate::device_irq::syscall(operation, frame.rdi, frame.rsi, frame.rdx, frame.r10)
+                    as u64;
         }
         Syscall::MmioClassify => {
             frame.rax = crate::pci::classify_mmio(frame.rdi, frame.rsi) as u64;
@@ -200,6 +220,13 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
             frame.rax = crate::console::write(frame.rdi, frame.rsi, frame.rdx) as u64
         }
         Syscall::CpuStop => {
+            if crate::instance::elastic_enabled() {
+                crate::smp::stop_resident(frame.rdi);
+                let pkru = crate::elastic::stop(frame);
+                crate::smp::resume_resident_pending(frame, pkru);
+                crate::smp::validate_interrupt_return(frame);
+                return GateReturn::Iret;
+            }
             crate::smp::stop_current_cpu(frame.rdi);
         }
         Syscall::TimerRegister => {
