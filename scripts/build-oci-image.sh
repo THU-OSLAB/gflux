@@ -22,7 +22,7 @@ fi
     -d VIRTIO_PCI_LEGACY -e FUSE_FS -e VIRTIO_FS -e VIRTIO_CONSOLE \
     -e TTY -e GFLUX_CONSOLE_TTY -d VGA_CONSOLE
 GFLUX_LIBC_ROOTFS="$rootfs" \
-    GFLUX_LIBC_INIT_SOURCE="$repo_root/userspace/oci-init/main.c" \
+    GFLUX_LIBC_INIT_SOURCE="$repo_root/gflux-env/oci-init/main.c" \
     "$repo_root/scripts/build-libc-init.sh"
 mkdir -p "$rootfs/gflux-runtime"
 for library in "$prefix"/lib/*.so.*; do

@@ -1,9 +1,19 @@
-# gflux-env host runtime
+# gflux-env runtime
 
 gflux-env is a Rust library and CLI for the same x86-64 gFlux guest under
 standard QEMU. Linux and Windows are the initial host implementations.
 Guest R0/R3, Linux syscall numbering and the OCI wire ABI remain separate
 from host APIs. macOS is deferred.
+
+## Source layout
+
+- `src/`: Rust host runtime and CLI.
+- `tests/`: Host runtime integration tests.
+- `oci-init/`: C guest `/init`, including OCI setup and terminal/stdio transports.
+
+The host runtime prepares the launch description consumed by the guest init.
+`scripts/build-oci-image.sh` builds `oci-init/main.c` with the fixed Flux glibc
+and embeds it in the guest image.
 
 ## Module ownership
 

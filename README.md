@@ -1,25 +1,17 @@
-<div align="center">
-
 # gFlux
 
 **Linux and unmodified applications on a native Rust kernel inside KVM**
 
 [Try OCI bash](#quick-start) · [Architecture](#architecture) · [Source layout](#source-layout) · [Build](#build) · [Tests and documentation](#tests-and-documentation)
 
-</div>
-
 gFlux pairs a small privileged Rust kernel (**R0**) with a Linux 6.6 runtime
 (**R3**). Linux and applications execute at CPL3, with MPK separating their
 memory domains. R0 owns privileged hardware, page-table authority and interrupt
 delivery. `gflux-env` manages the VM and OCI lifecycle from the physical host.
 
-<p align="center">
-  <a href="../artifact/playground/results/20261007-docker-demo/gflux-docker-playground-demo.mp4">
-    <img src="../artifact/playground/results/20261007-docker-demo/demo-preview.png" alt="gFlux running Ubuntu bash from a Docker image" width="820">
-  </a>
-</p>
+[![gFlux running Ubuntu bash from a Docker image](playground/assets/demo-preview.png)](playground/assets/gflux-docker-playground-demo.mp4)
 
-<p align="center"><sub>Run Ubuntu bash on gFlux from a Docker image · click to play</sub></p>
+[Watch the demo: Ubuntu bash on gFlux from a Docker image](playground/assets/gflux-docker-playground-demo.mp4).
 
 ## Quick start
 
@@ -53,8 +45,7 @@ from the original Flux repository.
 See [Docker / OCI playground usage](playground/docker.md) for host selection,
 prepared artifacts, persistent files and VM options.
 
-<details>
-<summary>Prepared playground resources</summary>
+### Prepared playground resources
 
 | Resource | Allocation |
 | --- | --- |
@@ -66,10 +57,7 @@ prepared artifacts, persistent files and VM options.
 | VM RAM / R3 RAM allocation | 5 GiB / 1 GiB |
 
 This is the interactive playground profile. The seventeen-core memory study
-uses a separate deployment. Rootfs, recordings and experiment data live outside
-the source repository.
-
-</details>
+uses a separate deployment. Rootfs and experiment data live outside the source repository.
 
 ## Architecture
 
@@ -96,8 +84,9 @@ fences through acknowledgement.
 ```text
 gflux-r0/             Rust privileged kernel and R0 unit/boot checks
 gflux-r3/             Linux 6.6 tree with the arch/gflux backend
-gflux-env/            Host VM/OCI lifecycle CLI
-userspace/oci-init/   Production guest init and terminal/stdio transports
+gflux-env/            VM/OCI lifecycle tooling
+  src/                Host runtime and CLI
+  oci-init/           Production guest init and terminal/stdio transports
 scripts/             Build, image preparation and launch entry points
 tests/
   r0/                R0 C/assembly boot and optional measurement fixtures
@@ -112,8 +101,9 @@ patches/linux/       Transactionally maintained generic Linux changes
 third-party/glibc/   Pinned Flux-modified guest libc
 ```
 
-`oci-init` is the guest-side companion to `gflux-env`. Pure Rust tests stay
-beside their implementation; R0 boot checks live in `src/boot_tests.rs`.
+`gflux-env/oci-init/` contains the guest-side companion to the host runtime.
+Pure Rust tests stay beside their implementation; R0 boot checks live in
+`src/boot_tests.rs`.
 R3 selftests in `tests/r3/` require `CONFIG_GFLUX_SELFTEST`.
 
 ## Build
@@ -140,8 +130,7 @@ The launcher also needs a matching `virtiofsd`. `make build-r3-image` embeds
 a small raw-syscall bring-up fixture; use `make build-oci-image` for OCI
 applications.
 
-<details>
-<summary>Memory, libc and image contracts</summary>
+### Memory, libc and image contracts
 
 `GFLUX_R3_MEMORY` writes the R3 RAM allocation into the ISO's Multiboot command line.
 QEMU must provide enough contiguous high RAM above the PCI aperture. The
@@ -167,8 +156,6 @@ call ABIs. Generic Linux patches are applied in series and restored after
 checks/builds; committed generic sources stay at their pinned base state.
 See [Linux import provenance](gflux-r3/GFLUX_BASELINE.md) for supported features.
 
-</details>
-
 ## Tests and documentation
 
 `make check` covers patch round trips, Rust format/lints, R0 unit tests and
@@ -186,7 +173,8 @@ Selftests and path probes should be disabled in timing images.
 | Further design | [Documentation index](../docs/README.md), [design scope](../design.md) |
 | R3 density, image seeds and startup | [Measurements and resource audit](../docs/architecture/r3-density-boot.md) |
 
-The linked media and protocol/performance documents are workspace resources
-outside this Git repository. Reports refer to their recorded source/configuration.
+The demo media is included under `playground/assets/`. The linked protocol
+and performance documents are workspace resources outside this Git repository.
+Reports refer to their recorded source/configuration.
 The older 5418-only bash setup remains in [playground/README.md](playground/README.md);
 the AR200CA Docker-image entry above is the current quick-start path.
