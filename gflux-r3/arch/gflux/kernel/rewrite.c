@@ -23,6 +23,7 @@
 #include <asm/insn_compat.h>
 #include <asm/ptrace.h>
 #include <asm/sections.h>
+#include <asm/seed.h>
 #include <asm/xol.h>
 #include <asm/cpuid.h>
 #include <asm/processor-flags.h>
@@ -752,11 +753,20 @@ int __init gflux_rewrite_init(void)
 		pr_err("gflux MPK admission requires XCR0.PKRU disabled\n");
 		return -EPERM;
 	}
+	if (gflux_seed_admission(&text)) {
+		if (text != __gflux_mpk_gates_end - __gflux_mpk_gates)
+			return -ENOEXEC;
+		pr_info("gflux MPK seed admission reused: gates=%d\n", text);
+		return 0;
+	}
 	text = scan_image_text(_stext, _etext);
 	init = scan_image_text(_sinittext, _einittext);
 
-	if (text < 0 || init < 0 || text + init != __gflux_mpk_gates_end - __gflux_mpk_gates)
+	if (text < 0 || init < 0 || text + init != __gflux_mpk_gates_end - __gflux_mpk_gates) {
+		gflux_seed_publish_admission(-1);
 		return -ENOEXEC;
+	}
+	gflux_seed_publish_admission(text + init);
 	pr_info("gflux MPK image admission passed: gates=%d\n", text + init);
 #endif
 	return 0;

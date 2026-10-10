@@ -1,0 +1,58 @@
+Subject: raid6: reuse validated per-image gFlux calibration results
+
+Keep all implementations and benchmark the first publisher; later instances
+restore indices only under the matching CPU and exact-Seed identity.
+
+--- a/lib/raid6/algos.c
++++ b/lib/raid6/algos.c
+@@ -18,6 +18,9 @@
+ #else
+ #include <linux/module.h>
+ #include <linux/gfp.h>
++#if defined(CONFIG_GFLUX) && !defined(MODULE)
++#include <asm/seed.h>
++#endif
+ /* In .bss so it's zeroed */
+ const char raid6_empty_zero_page[PAGE_SIZE] __attribute__((aligned(256)));
+ EXPORT_SYMBOL(raid6_empty_zero_page);
+@@ -252,6 +255,24 @@
+ 	char *disk_ptr, *p;
+ 	void *dptrs[RAID6_TEST_DISKS];
+ 	int i, cycle;
++#if defined(CONFIG_GFLUX) && !defined(MODULE)
++	unsigned int cached_gen, cached_rec;
++	if (gflux_seed_raid6(&cached_gen, &cached_rec)) {
++		const struct raid6_calls *g = NULL;
++		const struct raid6_recov_calls *r = NULL;
++		for (i = 0; raid6_algos[i]; i++)
++			if (i == cached_gen) g = raid6_algos[i];
++		for (i = 0; raid6_recov_algos[i]; i++)
++			if (i == cached_rec) r = raid6_recov_algos[i];
++		if (g && r && (!g->valid || g->valid()) && (!r->valid || r->valid())) {
++			raid6_call = *g;
++			raid6_2data_recov = r->data2;
++			raid6_datap_recov = r->datap;
++			pr_info("raid6: reused seed algorithms %s/%s\n", g->name, r->name);
++			return 0;
++		}
++	}
++#endif
+ 
+ 	/* prepare the buffer and fill it circularly with gfmul table */
+ 	disk_ptr = (char *)__get_free_pages(GFP_KERNEL, RAID6_TEST_DISKS_ORDER);
+@@ -279,6 +300,15 @@
+ 	/* select raid recover functions */
+ 	rec_best = raid6_choose_recov();
+ 
++#if defined(CONFIG_GFLUX) && !defined(MODULE)
++	if (gen_best && rec_best) {
++		for (cached_gen = 0; raid6_algos[cached_gen] != gen_best; cached_gen++) { }
++		for (cached_rec = 0; raid6_recov_algos[cached_rec] != rec_best; cached_rec++) { }
++		gflux_seed_publish_raid6(cached_gen, cached_rec);
++	} else {
++		gflux_seed_publish_raid6(UINT_MAX, UINT_MAX);
++	}
++#endif
+ 	free_pages((unsigned long)disk_ptr, RAID6_TEST_DISKS_ORDER);
+ 
+ 	return gen_best && rec_best ? 0 : -EINVAL;

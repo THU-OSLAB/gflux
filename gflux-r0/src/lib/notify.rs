@@ -1,5 +1,6 @@
 //! Reliable-IPI notification protocol. Every post is followed by a hardware
-//! IPI, ordered after the pending write by the LAPIC sender. Only the receiving
+//! IPI, ordered after the pending write by the LAPIC sender. A clock batch
+//! can cover multiple resident endpoints on one worker with one IPI. Only the receiving
 //! CPU updates state; masked arrivals retain pending until its local enable
 //! check. No producer reads ENABLED, and no cross-CPU KICK handshake is needed.
 

@@ -31,6 +31,7 @@
 
 #ifndef __ASSEMBLY__
 
+#include <linux/compiler.h>
 #include <linux/pfn.h>
 #include <linux/types.h>
 
@@ -74,8 +75,29 @@ extern unsigned long gflux_physical_bias;
 
 #define PAGE_OFFSET	(GFLUX_DIRECT_BASE + memory_start - gflux_physical_bias)
 
-#define __va(x)		((void *)(GFLUX_DIRECT_BASE + (unsigned long)(x) - gflux_physical_bias))
-#define __pa(x)		((unsigned long)(x) - GFLUX_DIRECT_BASE + gflux_physical_bias)
+extern unsigned long gflux_seed_virt(unsigned long physical);
+static __always_inline void *gflux_phys_virt(unsigned long physical)
+{
+	/* All VM-owned Seeds precede every private arena. RAM/PT pages keep
+	 * the affine path, using the bias load already needed for translation.
+	 */
+	if (unlikely(physical < gflux_physical_bias))
+		return (void *)gflux_seed_virt(physical);
+	return (void *)(GFLUX_DIRECT_BASE + physical - gflux_physical_bias);
+}
+#define __va(x) gflux_phys_virt((unsigned long)(x))
+extern unsigned long gflux_image_phys(unsigned long offset);
+#define __pa(x) gflux_virt_phys((unsigned long)(x))
+static __always_inline unsigned long gflux_virt_phys(unsigned long address)
+{
+	unsigned long offset = address - GFLUX_DIRECT_BASE;
+	/* Data RAM and PT pages keep the affine fast path. Shared image pages
+	 * live below the ordinary 128-MiB RAM window, outside struct page.
+	 */
+	if (unlikely(offset >= 59UL * 1024 * 1024 && offset < 128UL * 1024 * 1024))
+		return gflux_image_phys(offset);
+	return offset + gflux_physical_bias;
+}
 
 #define phys_to_pfn(p)	((unsigned long)((p) >> PAGE_SHIFT))
 #define pfn_to_phys(pfn)	((phys_t)(pfn) << PAGE_SHIFT)

@@ -23,3 +23,6 @@ pub mod timer;
 #[cfg(test)]
 #[path = "../perf/stats.rs"]
 mod perf_stats;
+
+pub mod boot_manifest;
+pub mod console_ring;

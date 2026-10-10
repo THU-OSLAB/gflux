@@ -81,6 +81,7 @@ pub fn run() -> ! {
     let poll_ticks = LINUX_TIMER_POLL_TICKS.load(Ordering::Acquire);
     if poll_ticks != 0 {
         let mut next = rdtsc();
+        let mut console = crate::console::Drain::new();
         irq::enable();
         loop {
             let now = rdtsc();
@@ -88,6 +89,7 @@ pub fn run() -> ! {
                 crate::smp::poll_linux_timers(now);
                 next = now.saturating_add(poll_ticks);
             }
+            console.poll();
             core::hint::spin_loop();
         }
     }
@@ -97,5 +99,6 @@ pub fn run() -> ! {
 }
 
 pub fn enable_linux_timers(tsc_hz: u64) {
+    crate::serial::buffer_runtime_output();
     LINUX_TIMER_POLL_TICKS.store((tsc_hz / TIMER_POLL_HZ).max(1), Ordering::Release);
 }

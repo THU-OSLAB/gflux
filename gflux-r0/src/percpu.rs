@@ -331,3 +331,24 @@ fn areas_start() -> usize {
 fn areas_end() -> usize {
     core::ptr::addr_of!(__percpu_areas_end) as usize
 }
+
+/// Storage whose ownership follows one pinned R0 worker, rather than linker
+/// template placement. Only the selected resident may expose a local guard.
+pub(crate) struct Affine<T>(RefCell<T>);
+// SAFETY: access is unsafe and requires this worker's CPU-affinity capability.
+// Remote code never reads or mutates these cells; shared producers use atomics.
+unsafe impl<T: Send> Sync for Affine<T> {}
+impl<T> Affine<T> {
+    pub(crate) const fn new(value: T) -> Self {
+        Self(RefCell::new(value))
+    }
+    /// # Safety
+    /// Caller runs on the owning R0 worker. No selection/migration may span
+    /// the returned guard; its closures must preserve the local IRQ mask.
+    pub(crate) unsafe fn access(&'static self) -> LocalGuard<'static, T> {
+        LocalGuard {
+            data: &self.0,
+            _irq: crate::irq::IrqSave::new(),
+        }
+    }
+}

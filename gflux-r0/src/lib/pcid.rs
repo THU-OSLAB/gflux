@@ -1,6 +1,15 @@
 //! CPU-local PCID replacement policy; hardware invalidation is the caller's
 //! responsibility. A handle includes its allocation generation, not just a PFN.
 
+pub const RESIDENT_USER_TAGS: usize = 8;
+pub const RESIDENT_TAGS: usize = RESIDENT_USER_TAGS + 1;
+/// Tags 0..8 remain a shared fallback. Each admitted resident can retain
+/// its kernel root and eight private roots across local dispatches.
+pub fn resident_base(slot: usize) -> Option<u16> {
+    let base = slot.checked_add(1)?.checked_mul(RESIDENT_TAGS)?;
+    (base + RESIDENT_USER_TAGS < 4096).then_some(base as u16)
+}
+
 /// Conservative initial ceiling, not an assumed universal hardware optimum.
 pub const ADDRESS_FLUSH_LIMIT: u64 = 16;
 
@@ -129,6 +138,18 @@ impl<const N: usize> PcidCache<N> {
         false
     }
 
+    /// Revoke every cached root in this namespace. Kernel tag zero can refill
+    /// after a previous fence even when its cached identity was invalidated.
+    pub fn invalidate_namespace(&mut self, mut flush: impl FnMut(u16)) {
+        flush(0);
+        for (index, entry) in self.entries.iter().enumerate() {
+            if entry.is_some() {
+                flush((index + 1) as u16);
+            }
+        }
+        self.invalidate_all();
+    }
+
     /// Discard identities when initializing/resetting this CPU's cache.
     pub fn clear(&mut self) {
         self.entries.fill(None);
@@ -146,6 +167,35 @@ impl<const N: usize> Default for PcidCache<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_namespaces_are_disjoint_and_exhaustion_uses_fallback() {
+        let mut previous = RESIDENT_USER_TAGS as u16;
+        for slot in 0..454 {
+            let base = resident_base(slot).unwrap();
+            assert!(base > previous);
+            previous = base + RESIDENT_USER_TAGS as u16;
+            assert!(previous < 4096);
+        }
+        assert_eq!(resident_base(454), None);
+        assert_eq!(resident_base(usize::MAX), None);
+    }
+    #[test]
+    fn namespace_fence_includes_refilled_kernel_tag_and_retains_user_identities() {
+        let mut cache = PcidCache::<8>::new();
+        cache.activate_kernel(1, 0x1000);
+        cache.activate(1, 3, 0x2000, 1);
+        cache.invalidate_all();
+        let mut tags = [99; 2];
+        let mut at = 0;
+        cache.invalidate_namespace(|tag| {
+            tags[at] = tag;
+            at += 1;
+        });
+        assert_eq!(tags, [0, 1]);
+        assert!(!cache.activate_kernel(1, 0x1000).retain);
+        assert!(!cache.activate(1, 3, 0x2000, 1).retain);
+    }
 
     #[test]
     fn range_fences_require_complete_history_and_bounded_aligned_pages() {

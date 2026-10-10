@@ -82,6 +82,16 @@ config GFLUX_SELFTEST
 	  exception contexts. This does not indicate successful application startup.
 
 
+config GFLUX_BOOT_PROFILE
+	bool "Collect buffered R3 boot stage and initcall timings"
+	depends on PROC_FS
+	default n
+	help
+	  Record invariant-TSC timestamps before the Linux clock is initialized,
+	  initcall intervals, and synchronous console costs. Read the root-only
+	  /proc/gflux_boot_profile after init. No boot-path logging is added.
+	  Leave this diagnostic option off for production performance runs.
+
 config GFLUX_IPI_BENCH
 	bool "Measure cross-core R3 IPI handler and local return"
 	depends on GFLUX_SELFTEST && SMP

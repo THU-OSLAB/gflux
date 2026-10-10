@@ -23,7 +23,11 @@ done
 [[ $memory =~ ^[1-9][0-9]*[GM]$ ]] || { echo 'invalid instance memory size' >&2; exit 2; }
 test -s "$lc"
 test -s "$be"
-cargo build --release -p gflux-r0 --target x86_64-unknown-none
+feature_flag=()
+if [[ -n ${GFLUX_R0_FEATURES:-} ]]; then
+    feature_flag=(--features "$GFLUX_R0_FEATURES")
+fi
+cargo build --release -p gflux-r0 --target x86_64-unknown-none "${feature_flag[@]}"
 kernel="$repo_root/target/x86_64-unknown-none/release/gflux-r0"
 grub-file --is-x86-multiboot "$kernel"
 out="$repo_root/build/iso-root-instance"

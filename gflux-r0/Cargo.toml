@@ -16,6 +16,7 @@ test = false
 bench = false
 
 [features]
+boot-profile = []
 trusted-checks = []
 ipi-path-probe = []
 exception-probe = []

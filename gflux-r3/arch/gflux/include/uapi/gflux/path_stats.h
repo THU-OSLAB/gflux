@@ -27,7 +27,10 @@ enum gflux_path_counter {
 	GFLUX_PATH_COUNTER_COUNT,
 };
 
-/* All R0 syscalls, including notification sends, share the syscall counter. */
+/* All R0 syscalls, including notification sends, share the syscall counter.
+ * PCID/CR3 counters cover R3 MM operations. R0 resident dispatch is counted
+ * in CPU stats; TLB requests/namespace fences are charged to their owner.
+ */
 #define GFLUX_PATH_STATS_VERSION 3
 struct gflux_path_snapshot {
 	__u32 version;

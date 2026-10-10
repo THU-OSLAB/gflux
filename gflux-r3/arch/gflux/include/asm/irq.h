@@ -13,6 +13,10 @@
 struct pt_regs;
 struct xregs_state;
 
+#ifdef CONFIG_GFLUX_SELFTEST
+void gflux_test_resched_callback(void (*fn)(void *), void *argument);
+#endif
+
 /* R0 notification entry, implemented by the architecture assembly. */
 void gflux_irq_entry(void);
 

@@ -9,3 +9,5 @@
 0017-rseq-inactive-notify-hook.patch
 0018-rseq-task-owned-notify.patch
 0019-fastnet-epoll-poll-hook.patch
+0020-buffered-gflux-boot-profile.patch
+0021-gflux-seed-calibration.patch

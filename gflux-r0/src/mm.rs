@@ -107,8 +107,15 @@ pub fn initialize() {
 // both hold it until the slot's lifetime transition is complete.
 // CR3's software shadow belongs only to this CPU. Cross-CPU residency is
 // already maintained by the address-space table under its slot locks.
-crate::percpu::def_percpu! { static ACTIVE: [u64; 2] = [0; 2]; }
+crate::percpu::def_percpu! { static ACTIVE:u64=0; }
 
+fn active() -> crate::percpu::LocalGuard<'static, u64> {
+    if let Some(resident) = crate::residency::current() {
+        unsafe { resident.active.access() }
+    } else {
+        ACTIVE.access()
+    }
+}
 fn decode(raw: u64) -> Result<AddressSpaceHandle, i64> {
     let handle = AddressSpaceHandle::from_raw(raw).ok_or(ESTALE)?;
     if usize::from(handle.slot) >= MAX_SPACES {
@@ -173,9 +180,7 @@ pub fn switch(owner: u64, r0cpu: u8, raw: u64) -> i64 {
             return Err(EINVAL);
         }
         debug_assert_eq!(usize::from(r0cpu), crate::smp::syscall_state().id());
-        let previous = ACTIVE
-            .access()
-            .with(|active| active[crate::smp::current_slot()]);
+        let previous = active().with(|active| *active);
         if raw != 0 {
             let handle = decode(raw)?;
             let _guard = locks()[usize::from(handle.slot)].lock_with(crate::smp::poll_tlb_request);
@@ -195,14 +200,10 @@ pub fn switch(owner: u64, r0cpu: u8, raw: u64) -> i64 {
             drop(authority);
             unsafe { crate::tlb::activate_root(owner, raw, root, generation) };
             assert_eq!(crate::tlb::current_root(), root);
-            ACTIVE
-                .access()
-                .with_mut(|active| active[crate::smp::current_slot()] = raw);
+            active().with_mut(|active| *active = raw);
         } else {
             unsafe { crate::tlb::activate_root(owner, 0, crate::image::kernel_root(), 0) };
-            ACTIVE
-                .access()
-                .with_mut(|active| active[crate::smp::current_slot()] = 0);
+            active().with_mut(|active| *active = 0);
         }
         // Retain the old active reference until CR3 has actually changed.
         // A concurrent fence may over-flush, but cannot miss an old user.
@@ -221,12 +222,10 @@ pub fn switch(owner: u64, r0cpu: u8, raw: u64) -> i64 {
 /// its root using the current lifetime/generation, never a saved raw CR3.
 pub(crate) fn resume_resident(owner: u64, r0cpu: u8) -> i64 {
     result((|| {
-        let raw = ACTIVE
-            .access()
-            .with(|active| active[crate::smp::current_slot()]);
+        let raw = active().with(|active| *active);
         if raw == 0 {
             unsafe {
-                crate::tlb::activate_root(owner, 0, crate::image::kernel_root(), 0);
+                crate::tlb::resume_root(owner, 0, crate::image::kernel_root(), 0);
             }
         } else {
             let handle = decode(raw)?;
@@ -235,7 +234,7 @@ pub(crate) fn resume_resident(owner: u64, r0cpu: u8) -> i64 {
             let (root, generation) = authority.activate(r0cpu).map_err(|_| ESTALE)?;
             drop(authority);
             unsafe {
-                crate::tlb::activate_root(owner, raw, root, generation);
+                crate::tlb::resume_root(owner, raw, root, generation);
             }
         }
         Ok(())
@@ -272,11 +271,7 @@ pub fn current_root(owner: u64, r0cpu: u8, raw: u64) -> i64 {
     if let Err(error) = authorize(owner, handle) {
         return error;
     }
-    if ACTIVE
-        .access()
-        .with(|active| active[crate::smp::current_slot()])
-        != raw
-    {
+    if active().with(|active| *active) != raw {
         return EBUSY;
     }
     let root = spaces().root(handle).expect("authorized root");

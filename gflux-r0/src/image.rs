@@ -419,8 +419,10 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
     };
     let image = ElfImage::parse(source, LINUX_IMAGE_START, LINUX_IMAGE_END)
         .expect("invalid Linux guest ELF");
+    crate::boot_profile::mark("elf.parse.end");
     let mut segments = 0;
     for segment in image.segments() {
+        crate::boot_profile::mark("elf.segment.begin");
         let destination = physical_pointer::<u8>(segment.physical_address);
         let data = image.segment_bytes(&segment);
         unsafe {
@@ -428,6 +430,7 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
             write_bytes(destination, 0, footprint as usize);
             copy_nonoverlapping(data.as_ptr(), destination, data.len());
         }
+        crate::boot_profile::mark("elf.segment.copy.end");
         let flags = PRESENT
             | USER
             | if segment.flags & PF_WRITE != 0 {
@@ -447,6 +450,7 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
                 flags,
             )
         };
+        crate::boot_profile::mark("elf.segment.map.end");
         let copied = unsafe { core::slice::from_raw_parts(destination, data.len()) };
         assert_eq!(copied, data, "Linux load copy verification failed");
         let bss = unsafe {
@@ -459,6 +463,7 @@ pub unsafe fn load_multiboot_module(info_address: u32) -> Option<u64> {
             bss.iter().all(|byte| *byte == 0),
             "Linux BSS was not zeroed"
         );
+        crate::boot_profile::mark("elf.segment.verify.end");
         segments += 1;
     }
     crate::smp::synchronize_loader_mappings();

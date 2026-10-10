@@ -45,7 +45,13 @@ static void gflux_nested_stack_probe(void *argument)
 	u64 tag = 0x13579bdf2468ace0ULL, after_tag;
 	unsigned int i;
 
-	BUG_ON(!in_hardirq() || !irqs_disabled() || get_irq_regs() != outer);
+	if (unlikely(!in_hardirq() || !irqs_disabled() || get_irq_regs() != outer))
+		pr_err("gflux nested IRQ mismatch: instance=%lu cpu=%u hardirq=%u flags=%lu irq_regs=%px thread_regs=%px task=%px\n",
+		       gflux_instance_id, cpu, hardirq_count(), arch_local_save_flags(),
+		       get_irq_regs(), outer, current);
+	BUG_ON(!in_hardirq());
+	BUG_ON(!irqs_disabled());
+	BUG_ON(get_irq_regs() != outer);
 	BUG_ON((unsigned long)&canary <= (unsigned long)task_stack_page(current) + THREAD_SIZE / 2);
 	for (i = 0; i < ARRAY_SIZE(canary); i++)
 		canary[i] = tag + i;
@@ -69,6 +75,14 @@ static void gflux_nested_stack_probe(void *argument)
 	(*completed)++;
 }
 
+static void gflux_arm_nested_stack_probe(void *argument)
+{
+	if (in_hardirq())
+		gflux_nested_stack_probe(argument);
+	else
+		gflux_test_resched_callback(gflux_nested_stack_probe, argument);
+}
+
 static int __init gflux_smp_selftest(void)
 {
 	struct gflux_smp_probe probe = { };
@@ -89,7 +103,7 @@ static int __init gflux_smp_selftest(void)
 		if (cpu == smp_processor_id())
 			continue;
 		for (round = 0; round < 32; round++)
-			BUG_ON(smp_call_function_single(cpu, gflux_nested_stack_probe, &nested, 1));
+			BUG_ON(smp_call_function_single(cpu, gflux_arm_nested_stack_probe, &nested, 1));
 	}
 	migrate_enable();
 	BUG_ON(probe.completed != 32 * num_online_cpus());

@@ -204,7 +204,7 @@ impl<const CPUS: usize> R0CpuAllocator<CPUS> {
         probe: R0CpuLease,
         leases: [R0CpuLease; INSTANCES],
     ) -> Result<(), R0CpuAllocError> {
-        self.install(probe, leases, false)
+        self.install_slice(probe, &leases, false)
     }
 
     /// Admit resident workers on fixed r0cpus; the first resident starts.
@@ -214,18 +214,18 @@ impl<const CPUS: usize> R0CpuAllocator<CPUS> {
         probe: R0CpuLease,
         leases: [R0CpuLease; INSTANCES],
     ) -> Result<(), R0CpuAllocError> {
-        self.install(probe, leases, true)
+        self.install_slice(probe, &leases, true)
     }
 
-    fn install<const INSTANCES: usize>(
+    pub fn install_slice(
         &self,
         probe: R0CpuLease,
-        leases: [R0CpuLease; INSTANCES],
+        leases: &[R0CpuLease],
         shared: bool,
     ) -> Result<(), R0CpuAllocError> {
         let mut state = self.state.lock();
         if !state.initialized
-            || INSTANCES == 0
+            || leases.is_empty()
             || probe.owner == OWNER_FREE
             || probe.owner >= OWNER_OFFLINE
         {
@@ -267,7 +267,7 @@ impl<const CPUS: usize> R0CpuAllocator<CPUS> {
             if pool & (1_u64 << cpu) != 0 {
                 *owner = OWNER_FREE;
             }
-            for lease in &leases {
+            for lease in leases {
                 if lease.r0cpu_mask & (1_u64 << cpu) != 0 {
                     *owner = lease.owner;
                     break;

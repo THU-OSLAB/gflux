@@ -1,6 +1,7 @@
 use crate::irq::IrqSave;
 use core::arch::asm;
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
 use gflux_r0::sync::{CacheAligned, SpinLock};
 
 const COM1: u16 = 0x3f8;
@@ -18,6 +19,7 @@ const TRANSMIT_EMPTY: u8 = 1 << 5;
 const DATA_READY: u8 = 1;
 const BAUD_DIVISOR_115200: u8 = 1;
 static TX: CacheAligned<SpinLock<Serial>> = CacheAligned::new(SpinLock::new(Serial));
+static BUFFERED: AtomicBool = AtomicBool::new(false);
 static RX: CacheAligned<SpinLock<()>> = CacheAligned::new(SpinLock::new(()));
 
 #[inline]
@@ -67,29 +69,55 @@ impl Write for Serial {
     }
 }
 
+pub fn buffer_runtime_output() {
+    BUFFERED.store(true, Ordering::Release);
+}
+
+struct Diagnostic {
+    bytes: [u8; 1024],
+    len: usize,
+}
+impl Write for Diagnostic {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let end = self.len + text.len();
+        if end > self.bytes.len() {
+            return Err(fmt::Error);
+        }
+        self.bytes[self.len..end].copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
 pub fn write(args: fmt::Arguments<'_>) {
+    if BUFFERED.load(Ordering::Acquire) {
+        let mut line = Diagnostic {
+            bytes: [0; 1024],
+            len: 0,
+        };
+        if line.write_fmt(args).is_ok() {
+            crate::console::write_diagnostic(
+                core::str::from_utf8(&line.bytes[..line.len]).unwrap(),
+            );
+            return;
+        }
+        // Exceptional oversized diagnostics still reach the UART intact.
+    }
     let _irq = IrqSave::new();
     let _ = TX.lock().write_fmt(args);
 }
 
-pub fn write_bytes(bytes: &[u8]) {
-    transmit(bytes, true);
-}
-
-/// TTY and hvc already apply their own output processing. Do not add CR.
-pub fn write_raw(bytes: &[u8]) {
-    transmit(bytes, false);
-}
-
-fn transmit(bytes: &[u8], translate_newline: bool) {
+/// Single sidecar consumer; never poll-wait for UART readiness.
+pub fn try_write_byte(byte: u8) -> bool {
     let _irq = IrqSave::new();
-    let mut serial = TX.lock();
-    for &byte in bytes {
-        if translate_newline && byte == b'\n' {
-            serial.write_byte(b'\r');
-        }
-        serial.write_byte(byte);
+    let Some(_serial) = TX.try_lock() else {
+        return false;
+    };
+    if unsafe { inb(COM1 + LINE_STATUS) } & TRANSMIT_EMPTY == 0 {
+        return false;
     }
+    unsafe { outb(COM1 + DATA, byte) };
+    true
 }
 
 pub fn input_ready() -> bool {

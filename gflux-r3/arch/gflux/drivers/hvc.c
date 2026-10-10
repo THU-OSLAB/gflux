@@ -3,6 +3,7 @@
 #include <linux/console.h>
 #include <linux/init.h>
 #include <asm/platform.h>
+#include <asm/boot_profile.h>
 #include <asm/r0_call.h>
 #include <uapi/gflux/syscall.h>
 #include <uapi/gflux/boot.h>
@@ -16,8 +17,11 @@ static int gflux_hvc_get(u32 term, char *buffer, int count)
 
 static int gflux_hvc_put(u32 term, const char *buffer, int count)
 {
-	return gflux_r0_syscall3(GFLUX_R0_SYSCALL_CONSOLE_WRITE, (unsigned long)buffer,
+	u64 start = gflux_boot_cycles();
+	int ret = gflux_r0_syscall3(GFLUX_R0_SYSCALL_CONSOLE_WRITE, (unsigned long)buffer,
 		min(count, 256), GFLUX_CONSOLE_WRITE_RAW);
+	gflux_boot_console(start, ret > 0 ? ret : 0);
+	return ret;
 }
 
 static const struct hv_ops gflux_hvc_ops = {

@@ -9,7 +9,7 @@ binary="$target_dir/x86_64-unknown-none/release/gflux-r0"
 build=(cargo build -p gflux-r0 --release --target x86_64-unknown-none --no-default-features)
 # Each diagnostic links alone and in the useful two-feature combinations.
 # Also link all probes together within the supervisor image window.
-for features in '' trusted-checks ipi-bench ipi-path-probe exception-probe \
+for features in '' boot-profile trusted-checks ipi-bench ipi-path-probe exception-probe \
     trusted-checks,exception-probe ipi-bench,ipi-path-probe \
     ipi-bench,exception-probe ipi-path-probe,exception-probe \
     ipi-bench,ipi-path-probe,exception-probe; do
@@ -34,7 +34,13 @@ for features in '' trusted-checks ipi-bench ipi-path-probe exception-probe \
             exit 1
         fi
     done
-    if rg -q 'gflux_(raw_|direct_)' <<<"$symbols"; then
+    if [[ $features == *boot-profile* ]]; then
+        rg -q '::boot_profile::EVENTS$' <<<"$symbols"
+    elif rg -q '::boot_profile::EVENTS$' <<<"$symbols"; then
+        echo 'boot-profile records leaked into a disabled image' >&2
+        exit 1
+    fi
+    if rg -q 'gflux_(raw_|direct_)'  <<<"$symbols"; then
         echo 'retired IPI implementation remains linked' >&2
         exit 1
     fi

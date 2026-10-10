@@ -32,7 +32,7 @@ _Static_assert(_IOC_SIZE(GFLUX_COPY_BENCH) == sizeof(struct gflux_copy_bench),
 _Static_assert(__builtin_offsetof(struct gflux_fnet_config, reserved) == 20,
 	       "FastNet reserved offset");
 _Static_assert(_IOC_SIZE(GFLUX_FNET_ATTACH) == 24, "FastNet ioctl ABI size");
-_Static_assert(GFLUX_BOOT_VERSION == 8, "native gate transport boot version");
+_Static_assert(GFLUX_BOOT_VERSION == 9, "native gate transport boot version");
 _Static_assert(GFLUX_R0_SYSCALL_NOTIFY_POLL == 15 &&
 	GFLUX_R0_SYSCALL_CPU_REGISTER == 6, "notification syscall numbers");
 _Static_assert(GFLUX_NOTIFY_TIMER == 1 && GFLUX_NOTIFY_IPI_BASE == 3 &&

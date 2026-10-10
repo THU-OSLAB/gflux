@@ -54,15 +54,12 @@ pub fn verify_cpu_mailbox(cpu_mask: u64) -> u64 {
 }
 
 /// All workers have finished their probes and are still in boot idle.
-pub fn install_instances<const COUNT: usize>(mask: u64, leases: [R0CpuLease; COUNT], shared: bool) {
+pub fn install_instances(mask: u64, leases: &[R0CpuLease], shared: bool) {
     let probe = R0CpuLease {
         owner: BRINGUP_GFLUX_ID,
         r0cpu_mask: mask,
     };
-    let result = if shared {
-        R0_CPU_ALLOCATOR.install_resident_leases(probe, leases)
-    } else {
-        R0_CPU_ALLOCATOR.install_boot_leases(probe, leases)
-    };
-    result.expect("invalid instance boot CPU placement");
+    R0_CPU_ALLOCATOR
+        .install_slice(probe, leases, shared)
+        .expect("invalid instance CPU placement");
 }

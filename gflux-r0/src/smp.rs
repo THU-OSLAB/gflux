@@ -19,8 +19,6 @@ use crate::MAX_CPUS;
 use crate::lapic::LocalApic;
 use crate::perf::clock::rdtsc_begin;
 
-const INSTANCE_SLOTS: usize = 2;
-
 const AP_TRAMPOLINE_PA: usize = 0x8000;
 const AP_STARTUP_VECTOR: u8 = (AP_TRAMPOLINE_PA >> 12) as u8;
 const AP_STACK_SIZE: usize = 32 * 1024;
@@ -77,9 +75,13 @@ enum MpkMode {
     Off,
     On,
 }
-static LINUX_MPK_MODES: [AtomicU8; 2] = [const { AtomicU8::new(MpkMode::Unconfigured as u8) }; 2];
+static BOOT_MPK_MODE: AtomicU8 = AtomicU8::new(MpkMode::Unconfigured as u8);
 fn linux_mpk_mode() -> &'static AtomicU8 {
-    &LINUX_MPK_MODES[crate::instance::current_index()]
+    if crate::instance::active() {
+        crate::instance::mpk_mode(current_owner()).unwrap_or(&BOOT_MPK_MODE)
+    } else {
+        &BOOT_MPK_MODE
+    }
 }
 
 pub(super) fn linux_mpk_filter() -> bool {
@@ -290,7 +292,7 @@ impl UserReturn {
 /// State owned by exactly one CPU.  The single object below is only the
 /// initialized linker template; execution uses its GS-selected copies.
 /// Registration, GS repair and once-only diagnostics have no remote readers.
-struct LocalState {
+pub(crate) struct LocalState {
     gs_base: u64,
     exceptions: Option<context::ExceptionRegistration>,
     handlers: Option<RegisteredHandlers>,
@@ -300,7 +302,7 @@ struct LocalState {
 }
 
 impl LocalState {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             gs_base: 0,
             exceptions: None,
@@ -312,15 +314,12 @@ impl LocalState {
     }
 }
 crate::percpu::def_percpu! { static LOCAL_STATE: LocalState = LocalState::new(); }
-crate::percpu::def_percpu! { static BACKGROUND_STATE: LocalState = LocalState::new(); }
 struct R0CpuState {
-    active_endpoint: AtomicU8,
     tlb: TlbMailbox,
 }
 impl R0CpuState {
     const fn new() -> Self {
         Self {
-            active_endpoint: AtomicU8::new(0),
             tlb: TlbMailbox {
                 request: CacheAligned::new(TlbRequest {
                     generation: AtomicU64::new(0),
@@ -334,25 +333,20 @@ impl R0CpuState {
 crate::percpu::def_percpu! { shared static R0_CPU_STATE: R0CpuState = R0CpuState::new(); }
 
 pub(crate) fn current_slot() -> usize {
-    usize::from(
-        R0_CPU_STATE
-            .current()
-            .active_endpoint
-            .load(Ordering::Relaxed),
-    )
+    crate::residency::slot()
 }
 pub(crate) fn select_slot(slot: usize) {
-    assert!(slot < INSTANCE_SLOTS);
-    R0_CPU_STATE
-        .current()
-        .active_endpoint
-        .store(slot as u8, Ordering::Release);
+    crate::residency::select(slot);
+}
+fn current_owner() -> u64 {
+    local_state().owner()
 }
 fn local_registration() -> crate::percpu::LocalGuard<'static, LocalState> {
-    if current_slot() == 0 {
-        LOCAL_STATE.access()
+    if let Some(resident) = crate::residency::current() {
+        // SAFETY: selected context is permanently pinned to this worker.
+        unsafe { resident.local.access() }
     } else {
-        BACKGROUND_STATE.access()
+        LOCAL_STATE.access()
     }
 }
 
@@ -408,7 +402,7 @@ const _: () = assert!(core::mem::offset_of!(InstanceCpuState, notification).is_m
 const _: () = assert!(core::mem::offset_of!(InstanceCpuState, timer).is_multiple_of(64));
 
 impl InstanceCpuState {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             binding: CacheAligned::new(InstanceCpuBinding {
                 r0cpu: AtomicU64::new(0),
@@ -429,6 +423,19 @@ impl InstanceCpuState {
         }
     }
 
+    pub(crate) fn set_worker(&self, cpu: usize) {
+        self.binding.r0cpu.store(cpu as u64, Ordering::Relaxed);
+        let pointer = core::ptr::from_ref(&USER_NOTIFICATIONS[cpu]).cast_mut();
+        self.notification.notify.store(
+            gflux_r0::layout::physical_pointer::<SoftUintr>(gflux_r0::layout::probe_physical(
+                pointer as u64,
+            )),
+            Ordering::Relaxed,
+        );
+    }
+    pub(crate) fn owner(&self) -> u64 {
+        self.binding.lease_owner.load(Ordering::Acquire)
+    }
     pub(crate) fn id(&self) -> usize {
         self.binding.r0cpu.load(Ordering::Relaxed) as usize
     }
@@ -441,13 +448,23 @@ impl InstanceCpuState {
     }
 }
 
-crate::percpu::def_percpu! {
-    shared static INSTANCE_CPUS: [InstanceCpuState; INSTANCE_SLOTS] = [const { InstanceCpuState::new() }; INSTANCE_SLOTS];
-}
-
+crate::percpu::def_percpu! { shared static PROBE_CPU:InstanceCpuState=InstanceCpuState::new(); }
 #[inline(always)]
 pub(crate) fn local_state() -> &'static InstanceCpuState {
-    &INSTANCE_CPUS.current()[current_slot()]
+    crate::residency::current().map_or(PROBE_CPU.current(), |r| &r.state)
+}
+
+pub(crate) fn count_owner_path(owner: u64, counter: gflux_r0::abi::PathCounter) {
+    if owner == 0 || owner == current_owner() {
+        count_path(counter);
+    } else if let Some(resident) = crate::instance::resident(owner, local_state().id()) {
+        // SAFETY: TLB work runs on the same pinned worker. Its suspended
+        // resident has no concurrent local writer; producers touch atomics.
+        unsafe { resident.local.access() }.with_mut(|state| {
+            let value = &mut state.paths[counter as usize];
+            *value = value.wrapping_add(1);
+        });
+    }
 }
 
 pub fn count_path(counter: gflux_r0::abi::PathCounter) {
@@ -486,15 +503,15 @@ fn path_snapshot() -> [u64; gflux_r0::abi::PathCounter::COUNT] {
 /// Remote per-CPU references are restricted to cross-CPU producer and
 /// observation paths. All fields touched remotely are atomic.
 pub(crate) fn remote_state(cpu: usize) -> &'static InstanceCpuState {
-    let slot = unsafe { R0_CPU_STATE.remote(cpu) }
-        .active_endpoint
-        .load(Ordering::Acquire) as usize;
-    &(unsafe { INSTANCE_CPUS.remote(cpu) })[slot]
+    crate::residency::remote_current(cpu).map_or(unsafe { PROBE_CPU.remote(cpu) }, |r| &r.state)
 }
-
 pub(crate) fn endpoint(cpu: usize, owner: u64) -> &'static InstanceCpuState {
-    assert!((1..=INSTANCE_SLOTS as u64).contains(&owner));
-    &(unsafe { INSTANCE_CPUS.remote(cpu) })[owner as usize - 1]
+    if crate::residency::entries(cpu).is_empty() {
+        return unsafe { PROBE_CPU.remote(cpu) };
+    }
+    &crate::instance::resident(owner, cpu)
+        .expect("instance CPU not admitted")
+        .state
 }
 fn r0cpu_state(cpu: usize) -> &'static R0CpuState {
     unsafe { R0_CPU_STATE.remote(cpu) }
@@ -533,11 +550,9 @@ pub fn bring_up_aps() -> (u8, u8) {
         let notify = gflux_r0::layout::physical_pointer::<SoftUintr>(
             gflux_r0::layout::probe_physical(probe_notify as u64),
         );
-        for slot in 0..INSTANCE_SLOTS {
-            let state = &(unsafe { INSTANCE_CPUS.remote(id) })[slot];
-            state.binding.r0cpu.store(id as u64, Ordering::Relaxed);
-            state.notification.notify.store(notify, Ordering::Relaxed);
-        }
+        let state = unsafe { PROBE_CPU.remote(id) };
+        state.binding.r0cpu.store(id as u64, Ordering::Relaxed);
+        state.notification.notify.store(notify, Ordering::Relaxed);
         USER_CONTROLS[id]
             .notify_state
             .store(probe_notify as u64, Ordering::Relaxed);
@@ -1255,6 +1270,7 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     crate::perf::ipi::mark_r0_entry(local.id(), direct_entry_tsc);
     if crate::instance::active() && syscall_state().owner() == 0 {
         lapic.eoi();
+        retire_stopped_cpu();
         crate::halt();
     }
     if begin_linux(frame) {
@@ -1291,7 +1307,8 @@ pub fn mark_ipi_bench_r0_exit() {
 }
 
 pub(crate) fn has_boot_entry(slot: usize) -> bool {
-    INSTANCE_CPUS.current()[slot]
+    crate::residency::get(slot)
+        .state
         .binding
         .linux_entry
         .load(Ordering::Acquire)
@@ -1491,28 +1508,59 @@ fn stop_cpu(local: &InstanceCpuState, code: u64) -> ! {
 }
 
 pub fn poll_linux_timers(now: u64) {
-    let mut online = online_mask();
-    while online != 0 {
-        let cpu = online.trailing_zeros() as usize;
-        online &= online - 1;
-        for owner in 1..=INSTANCE_SLOTS as u64 {
-            let remote = endpoint(cpu, owner);
+    let mut targets = 0;
+    for instance in crate::instance::all() {
+        let mut mask = instance.cpu_mask();
+        while mask != 0 {
+            let cpu = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let remote = &instance
+                .resident(cpu)
+                .expect("timer endpoint missing")
+                .state;
             if remote.timer.active.load(Ordering::Acquire) == 0 {
                 continue;
             }
-            let pointer = remote.timer.deadline.load(Ordering::Acquire);
-            if unsafe { pointer.as_ref() }.is_some_and(|timer| timer.poll(now)) {
-                let _ = post_endpoint_notification(owner, cpu as u8, NOTIFY_TIMER);
+            let ptr = remote.timer.deadline.load(Ordering::Acquire);
+            if unsafe { ptr.as_ref() }.is_some_and(|timer| timer.poll(now)) {
+                assert!(remote.notify().notify(1_u64 << NOTIFY_TIMER));
+                targets |= 1_u64 << cpu;
             }
         }
     }
+    // Legacy single-image boot has one endpoint per worker.
+    if !crate::instance::active() {
+        let mut mask = online_mask();
+        while mask != 0 {
+            let cpu = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let remote = remote_state(cpu);
+            if remote.timer.active.load(Ordering::Acquire) != 0
+                && unsafe { remote.timer.deadline.load(Ordering::Acquire).as_ref() }
+                    .is_some_and(|t| t.poll(now))
+            {
+                assert!(remote.notify().notify(1_u64 << NOTIFY_TIMER));
+                targets |= 1_u64 << cpu;
+            }
+        }
+    }
+    // Every endpoint retains its own software pending bit. One physical
+    // interrupt per worker covers the whole publication batch, even when
+    // dozens of its resident Linux clocks expire together.
+    LocalApic::current().send_ipi_mask(targets, NOTIFY_VECTOR);
 }
-
 pub fn post_endpoint_notification(owner: u64, cpu: u8, vector: u8) -> bool {
-    if cpu as usize >= MAX_CPUS || !(1..=INSTANCE_SLOTS as u64).contains(&owner) {
+    if cpu as usize >= MAX_CPUS || owner == 0 {
         return false;
     }
-    let remote = endpoint(cpu as usize, owner);
+    let remote = if crate::instance::active() {
+        let Some(resident) = crate::instance::resident(owner, cpu as usize) else {
+            return false;
+        };
+        &resident.state
+    } else {
+        remote_state(cpu as usize)
+    };
     if remote.timer.active.load(Ordering::Acquire) == 0 {
         return false;
     }
@@ -1536,7 +1584,7 @@ pub fn handle_local_device_notification(frame: &mut InterruptFrame, owner: u64, 
 }
 
 pub(crate) fn endpoint_pending(slot: usize) -> bool {
-    let endpoint = &INSTANCE_CPUS.current()[slot];
+    let endpoint = &crate::residency::get(slot).state;
     endpoint.timer.active.load(Ordering::Acquire) != 0 && endpoint.notify().pending() != 0
 }
 
@@ -1548,7 +1596,6 @@ pub fn local_pending() -> bool {
 /// Snapshot the request before invalidation; never acknowledge a newer
 /// generation read only after the flush has already completed.
 pub fn handle_tlb_interrupt() {
-    count_path(gflux_r0::abi::PathCounter::TlbIpis);
     poll_tlb_request();
     LocalApic::current().eoi();
 }
@@ -1574,10 +1621,11 @@ pub fn poll_tlb_request() {
     // Copy it before ACK; completed/late IPIs never dereference stale pointers.
     // Null is the boot-only full-flush request, with no borrowed descriptor.
     let scope = if pointer.is_null() {
-        crate::tlb::Invalidation::All
+        crate::tlb::Invalidation::All { owner: 0 }
     } else {
         unsafe { pointer.read() }
     };
+    count_owner_path(scope.owner(), gflux_r0::abi::PathCounter::TlbIpis);
     scope.apply();
     local.tlb.ack.fetch_max(generation, Ordering::Release);
 }
@@ -1612,7 +1660,12 @@ fn retire_stopped_cpu() {
 /// Shared kernel fences retain a whole-machine rendezvous. Private-root
 /// fences reserve only their target mailboxes in synchronize_tlb().
 pub fn synchronize_mappings(mask: u64) {
-    synchronize_tlb(mask, crate::tlb::Invalidation::All);
+    synchronize_tlb(
+        mask,
+        crate::tlb::Invalidation::All {
+            owner: current_owner(),
+        },
+    );
 }
 
 pub fn synchronize_tlb(mask: u64, scope: crate::tlb::Invalidation) {
@@ -1634,7 +1687,7 @@ pub fn synchronize_tlb(mask: u64, scope: crate::tlb::Invalidation) {
     // Reserving through ACK keeps each per-CPU mailbox single-publisher and
     // each stack-owned descriptor live. Disjoint private mms can overlap;
     // shared mappings still exclude every publisher, including inactive tags.
-    let reservation = if matches!(scope, crate::tlb::Invalidation::All) {
+    let reservation = if matches!(scope, crate::tlb::Invalidation::All { .. }) {
         u64::MAX
     } else {
         mask
@@ -2024,40 +2077,23 @@ pub fn r3cpu_of(r0cpu: usize) -> u64 {
 }
 /// Discard probe routes once, before any R3 Linux has started. This is boot
 /// placement, not an elasticity operation: logical IDs are stable thereafter.
-pub fn install_instance_routes<const COUNT: usize>(mask: u64, leases: [R0CpuLease; COUNT]) {
+pub fn install_instance_routes(mask: u64, leases: &[R0CpuLease]) {
     let mut remaining = mask;
     while remaining != 0 {
         let cpu = remaining.trailing_zeros() as usize;
         remaining &= remaining - 1;
-        for state in unsafe { INSTANCE_CPUS.remote(cpu) } {
-            assert_eq!(state.timer.active.load(Ordering::Acquire), 0);
-            state.binding.lease_owner.store(0, Ordering::Release);
-            state
-                .binding
-                .r3cpu
-                .store(UNASSIGNED_R0_CPU, Ordering::Release);
-            state.binding.linux_entry.store(0, Ordering::Release);
-            state.binding.linux_info.store(0, Ordering::Release);
-            state.notification.ready.store(false, Ordering::Release);
-            for target in &state.binding.notify_targets {
-                target.store(UNASSIGNED_R0_CPU, Ordering::Release);
-            }
-        }
-        let first = leases
-            .iter()
-            .find(|lease| lease.r0cpu_mask & (1_u64 << cpu) != 0);
-        let slot = first.map_or(0, |lease| lease.owner as u8 - 1);
-        unsafe { R0_CPU_STATE.remote(cpu) }
-            .active_endpoint
-            .store(slot, Ordering::Release);
         USER_CONTROLS[cpu].r3cpu.store(u64::MAX, Ordering::Release);
+        unsafe { PROBE_CPU.remote(cpu) }
+            .binding
+            .lease_owner
+            .store(0, Ordering::Release);
     }
-    for lease in leases {
+    for &lease in leases {
         bind_notification_lease(lease);
     }
 }
 
-/// Deployment omitted these CPUs; park them after the boot probes finish.
+/// Park workers omitted from the deployment.
 pub fn park_unused(mask: u64) {
     LocalApic::current().send_ipi_mask(mask, NOTIFY_VECTOR);
 }

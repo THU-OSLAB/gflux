@@ -7,8 +7,20 @@ use gflux_r0::abi::{
     NOTIFY_VECTOR, SIDECAR_REQUEST_VECTOR,
 };
 
+#[cfg(feature = "boot-profile")]
+mod boot_profile;
+#[cfg(not(feature = "boot-profile"))]
+mod boot_profile {
+    #[inline(always)]
+    pub fn mark(_name: &'static str) {}
+    #[inline(always)]
+    pub fn dump() {}
+}
 mod boot_cpus;
+mod boot_pool;
 mod boot_tests;
+mod residency;
+mod seed;
 mod serial;
 mod startup;
 
@@ -305,7 +317,10 @@ pub fn start_linux(entry: u64, cpu_mask: u64) {
         instance::start_all();
         return;
     }
+    boot_profile::mark("runtime.begin");
     let info = unsafe { image::prepare_runtime(cpu_mask.count_ones()) };
+    boot_profile::mark("runtime.end");
+    boot_profile::dump();
     smp::start_linux(1, entry, info, cpu_mask);
 }
 
