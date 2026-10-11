@@ -29,6 +29,7 @@ pub(crate) struct InstanceMemory {
     pt_size: u64,
     bootstrap_root: u64,
     adopted: AtomicBool,
+    image_pages: super::image::pages::ImagePages,
 }
 
 impl InstanceMemory {
@@ -48,6 +49,7 @@ impl InstanceMemory {
             pt_size,
             bootstrap_root: pt_start,
             adopted: AtomicBool::new(false),
+            image_pages: super::image::pages::ImagePages::new(),
         }
     }
 
@@ -63,11 +65,16 @@ impl InstanceMemory {
             pt_size: info.pt_size,
             bootstrap_root: crate::mm::image::r0_root(),
             adopted: AtomicBool::new(false),
+            image_pages: super::image::pages::ImagePages::new(),
         }
     }
 
     pub(crate) fn bias(&self) -> u64 {
         self.bias
+    }
+
+    pub(crate) fn image_pages(&self) -> &super::image::pages::ImagePages {
+        &self.image_pages
     }
 
     pub(crate) fn size(&self) -> u64 {

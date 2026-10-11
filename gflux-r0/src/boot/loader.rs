@@ -33,7 +33,10 @@ impl Mapper {
     }
     unsafe fn map(&mut self, mut va: u64, mut pa: u64, end: u64, flags: u64) {
         while pa < end {
-            let huge = va.is_multiple_of(HUGE) && pa.is_multiple_of(HUGE) && end - pa >= HUGE;
+            let huge = flags & crate::instance::image::pages::COW == 0
+                && va.is_multiple_of(HUGE)
+                && pa.is_multiple_of(HUGE)
+                && end - pa >= HUGE;
             let leaf_shift = if huge { 21 } else { 12 };
             let mut table = self.root;
             for shift in [39, 30, 21] {
@@ -140,10 +143,13 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
             mark("instance.segment.begin");
             let bytes = (segment.memory_size + PAGE - 1) & !(PAGE - 1);
             let readonly = segment.flags & PF_WRITE == 0;
+            let cow = crate::instance::image::pages::deferred(segment);
             let physical = if readonly {
                 let info = seed.shared(segment);
                 unsafe { shared.add(shared_count).write(info) };
                 shared_count += 1;
+                seed.physical(segment)
+            } else if cow {
                 seed.physical(segment)
             } else {
                 let target = bias + segment.physical_address;
@@ -163,7 +169,13 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
                     physical,
                     physical + bytes,
                     P | U
-                        | if readonly { 0 } else { W }
+                        | if cow {
+                            crate::instance::image::pages::COW
+                        } else if readonly {
+                            0
+                        } else {
+                            W
+                        }
                         | if segment.flags & PF_EXECUTE == 0 {
                             NX
                         } else {

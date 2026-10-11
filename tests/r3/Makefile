@@ -2,6 +2,7 @@
 # Included by arch/gflux/kernel/Makefile. Test sources stay in project tests/;
 # objects/dependency files remain in the selected kernel O= directory.
 gflux-test-y := fault fault_probe syscall
+gflux-test-y += image
 gflux-test-$(CONFIG_RSEQ) += rseq
 gflux-test-$(CONFIG_PCI) += hostfs
 gflux-test-$(CONFIG_SMP) += smp

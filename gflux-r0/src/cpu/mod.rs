@@ -22,6 +22,7 @@ const FEATURE_XSAVE: u32 = 1 << 26;
 const CR0_MP: u64 = 1 << 1;
 const CR0_EM: u64 = 1 << 2;
 const CR0_TS: u64 = 1 << 3;
+const CR0_WRITE_PROTECT: u64 = 1 << 16;
 const CR4_OSFXSR: u64 = 1 << 9;
 const CR4_OSXMMEXCPT: u64 = 1 << 10;
 const CR4_FSGSBASE: u64 = 1 << 16;
@@ -81,7 +82,7 @@ pub fn enable() {
     let mut cr4: u64;
     unsafe {
         asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
-        cr0 = (cr0 | CR0_MP) & !(CR0_EM | CR0_TS);
+        cr0 = (cr0 | CR0_MP | CR0_WRITE_PROTECT) & !(CR0_EM | CR0_TS);
         asm!("mov cr0, {}", in(reg) cr0, options(nostack, preserves_flags));
         asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
         cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_FSGSBASE | CR4_OSXSAVE;

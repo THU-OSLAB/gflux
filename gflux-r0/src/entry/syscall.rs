@@ -125,6 +125,22 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         }
     };
     match operation {
+        Syscall::ImagePrivate => {
+            frame.rax = crate::instance::current().map_or(GATE_INVALID_ARGUMENT, |i| {
+                if frame.rdi == 0 {
+                    i.memory().image_pages().copied_pages() as i64
+                } else if frame.rdi < crate::mm::layout::R3_DIRECT_BASE {
+                    crate::instance::image::pages::seed_virtual(frame.rdi)
+                        .map_or(GATE_INVALID_ARGUMENT, |p| p as i64)
+                } else {
+                    i.memory()
+                        .image_pages()
+                        .materialize(i.memory(), frame.rdi)
+                        .map_or(GATE_INVALID_ARGUMENT, |p| p as i64)
+                }
+            }) as u64;
+        }
+
         Syscall::CpuStats => {
             let snapshot = crate::sched::stats_snapshot();
             let bytes = unsafe {

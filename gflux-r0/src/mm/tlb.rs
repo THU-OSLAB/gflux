@@ -13,6 +13,10 @@ const ORIGINAL_PCID: u16 = 0;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Invalidation {
+    Image {
+        owner: u64,
+        address: u64,
+    },
     All {
         owner: u64,
     },
@@ -29,11 +33,20 @@ pub(crate) enum Invalidation {
 impl Invalidation {
     pub(crate) fn owner(self) -> u64 {
         match self {
-            Self::All { owner } | Self::Private { owner, .. } => owner,
+            Self::All { owner } | Self::Private { owner, .. } | Self::Image { owner, .. } => owner,
         }
     }
 
     pub(crate) fn apply(self) {
+        if let Self::Image { owner, address } = self {
+            let capabilities = LOCAL_TLB.access().with(|local| (local.pcid, local.invpcid));
+            if capabilities.0 && capabilities.1 {
+                with_cache(owner, |cache, base| {
+                    cache.image_changed(owner, |tag| invalidate_address(tag + base, address));
+                });
+                return;
+            }
+        }
         if let Self::Private {
             owner,
             handle,

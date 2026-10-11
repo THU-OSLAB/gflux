@@ -58,6 +58,17 @@ SECTIONS
 	.rodata.start ALIGN(PAGE_SIZE) : { } :rodata
 	RO_DATA(PAGE_SIZE)
 	. = ALIGN(PAGE_SIZE);
+	/* Fully linked const pointer tables need no per-instance relocation. */
+	.rodata.rel : AT(ADDR(.rodata.rel) - LOAD_OFFSET) {
+		*(.data.rel.ro.local) *(.data.rel.ro.local.*)
+		*(.data.rel.ro) *(.data.rel.ro.*)
+	} :rodata
+	. = ALIGN(PAGE_SIZE);
+	/* The built-in archive is an immutable input to each rootfs unpacker. */
+	.init.ramfs : AT(ADDR(.init.ramfs) - LOAD_OFFSET) {
+		INIT_RAM_FS
+	} :rodata
+	. = ALIGN(PAGE_SIZE);
 
 	/* Data */
 	.data : AT(ADDR(.data) - LOAD_OFFSET) {
@@ -103,7 +114,12 @@ SECTIONS
 #endif
 
 	. = ALIGN(PAGE_SIZE);
-	INIT_DATA_SECTION(16)
+	.init.data : AT(ADDR(.init.data) - LOAD_OFFSET) {
+		INIT_DATA
+		INIT_SETUP(16)
+		INIT_CALLS
+		CON_INITCALL
+	}
 #ifdef CONFIG_X86_64
 	:initdata
 #endif

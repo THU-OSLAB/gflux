@@ -20,6 +20,11 @@ enum gflux_r0_syscall_op {
 #define GFLUX_MMIO_DIRECT 1
 #define GFLUX_MMIO_MSIX 2
 
+/* IMAGE_PRIVATE: a kernel image VA acquires stable private backing before
+ * physical address export. A Seed GPA resolves only while mapped in this
+ * instance; zero returns the number of image pages materialized so far.
+ */
+
 /* IRQ_BIND(bdf, table_entry, message_pointer, r3cpu) creates or updates
  * the instance-owned route. It returns its stable slot and hardware message.
  */

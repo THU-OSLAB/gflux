@@ -57,6 +57,7 @@ _Static_assert(GFLUX_R0_SYSCALL_CONSOLE_READ == 1 &&
 	GFLUX_R0_SYSCALL_PATH_COUNTERS == 23 &&
 	GFLUX_R0_SYSCALL_CPU_IDLE == 24 &&
 	GFLUX_R0_SYSCALL_CPU_STATS == 25 &&
+	GFLUX_R0_SYSCALL_IMAGE_PRIVATE == 26 &&
 	GFLUX_R0_SYSCALL_NOTIFY_SEND == 0x100, "syscall wire numbers");
 _Static_assert(sizeof(struct gflux_path_snapshot) == 144, "snapshot ABI");
 _Static_assert(sizeof(struct gflux_return_context) == 184, "return context ABI");

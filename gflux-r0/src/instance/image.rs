@@ -1,10 +1,11 @@
-//! VM-owned loaded image templates. Mutable segments are copied per instance;
-//! immutable pages and seed-wide initialization proofs retain stable backing.
+//! Loaded image templates shared by a deployment. Mutable pages become private
+//! on demand; immutable pages and initialization proofs retain stable backing.
 use crate::boot::BootArena;
 use crate::mm::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START, LoadSegment, PF_WRITE};
 use crate::mm::layout::physical_pointer;
 use core::alloc::Layout;
 use core::ptr::{copy_nonoverlapping, write_bytes};
+pub(crate) mod pages;
 
 pub const MAX_SEGMENTS: usize = 32;
 pub const CACHE_VA: u64 = crate::mm::layout::R3_DIRECT_BASE + 59 * 1024 * 1024;
@@ -87,8 +88,7 @@ impl ImageSeed {
                 .iter()
                 .flatten()
                 .any(|s| {
-                    s.flags & PF_WRITE == 0
-                        && address >= self.physical(s)
+                    address >= self.physical(s)
                         && end <= self.physical(s) + ((s.memory_size + 4095) & !4095)
                 })
     }

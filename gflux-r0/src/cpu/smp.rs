@@ -382,6 +382,16 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
 pub fn handle_exception(vector: u64, address: u64, frame: *mut PageFaultFrame) {
     let local = local_state();
     let frame = unsafe { &mut *frame };
+    if vector == super::idt::PAGE_FAULT_VECTOR as u64
+        && local.active()
+        && let Ok(pkru) = crate::cpu::pkru::enter_r0_domain()
+    {
+        let resolved = crate::instance::image::pages::resolve_fault(address, frame.error, pkru);
+        assert!(crate::cpu::pkru::restore_domain(pkru));
+        if resolved {
+            return;
+        }
+    }
     if local.active() && frame.cs & 3 == 3 {
         if let Ok(pkru) = crate::cpu::pkru::enter_r0_domain()
             && deliver_linux_exception(local, vector, address, frame, pkru)

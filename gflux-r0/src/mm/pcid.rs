@@ -111,6 +111,17 @@ impl<const N: usize> PcidCache<N> {
         self.kernel = None;
     }
 
+    /// Image leaves are common to this owner's kernel and application roots.
+    /// Their virtual addresses never migrate between owners or tags.
+    pub fn image_changed(&self, owner: u64, mut flush: impl FnMut(u16)) {
+        flush(0);
+        for (index, entry) in self.entries.iter().enumerate() {
+            if entry.is_some_and(|entry| entry.owner == owner) {
+                flush(index as u16 + 1);
+            }
+        }
+    }
+
     /// Locate this CPU's tag, invalidate it, then publish the observed epoch.
     /// `flush` must invalidate the required hardware translations before it
     /// returns. The address-space lifetime lock and local IRQ exclusion span
@@ -167,6 +178,20 @@ impl<const N: usize> Default for PcidCache<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_fence_visits_only_owner_tags_without_evicting_them() {
+        let mut cache = PcidCache::<4>::new();
+        cache.activate_kernel(1, 0x1000);
+        cache.activate(1, 11, 0x2000, 1);
+        cache.activate(2, 21, 0x3000, 1);
+        cache.activate(1, 12, 0x4000, 1);
+        let mut tags = Vec::new();
+        cache.image_changed(1, |tag| tags.push(tag));
+        assert_eq!(tags, vec![0, 1, 3]);
+        assert!(cache.activate(1, 11, 0x2000, 1).retain);
+        assert!(cache.activate(2, 21, 0x3000, 1).retain);
+    }
 
     #[test]
     fn resident_namespaces_are_disjoint_and_exhaustion_uses_fallback() {

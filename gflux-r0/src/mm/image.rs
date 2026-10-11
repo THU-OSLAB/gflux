@@ -37,6 +37,9 @@ pub fn user_range(address: u64, length: u64, writable: bool, executable: bool) -
     {
         return false;
     }
+    if writable && !crate::instance::image::pages::prepare_range(address, length) {
+        return false;
+    }
     let mut page = address & !(PAGE_SIZE - 1);
     while page < end {
         let Some(leaf) = user_leaf(page) else {
@@ -242,6 +245,9 @@ fn checked_copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
 
 // Convert cross-CPU permanent kernel registrations to supervisor aliases.
 pub fn permanent_pointer(address: u64) -> Option<u64> {
+    if !crate::instance::image::pages::prepare_range(address, 1) {
+        return None;
+    }
     let (_, physical) = user_translation(address)?;
     Some(crate::mm::layout::direct_address(physical))
 }
