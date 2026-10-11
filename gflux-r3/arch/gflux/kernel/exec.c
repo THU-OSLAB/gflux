@@ -11,8 +11,10 @@
 #include <linux/syscalls.h>
 
 #include <asm/aspace.h>
+#include <asm/boot_profile.h>
 #include <asm/exec_image.h>
 #include <asm/return.h>
+#include <asm/rewrite.h>
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
 #include <asm/vdso.h>
@@ -38,6 +40,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	/* No application thread can execute this new mm until exec completes.
 	 * Snapshot each interval before mprotect, which may split/merge VMAs.
 	 */
+	gflux_boot_mark("exec.vmas.begin");
 	for (;;) {
 		struct vm_area_struct *vma;
 		unsigned long start, end, prot;
@@ -46,21 +49,30 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		vma = find_vma(mm, cursor);
 		if (!vma) {
 			mmap_read_unlock(mm);
+			gflux_boot_mark("exec.vmas.end");
 			ret = gflux_map_vdso(mm);
+			gflux_boot_mark("exec.vdso.end");
 			if (!ret)
 				ret = gflux_map_runtime(mm);
-			return ret ? ret : gflux_return_alloc(current);
+			gflux_boot_mark("exec.runtime.end");
+			if (!ret)
+				ret = gflux_return_alloc(current);
+			gflux_boot_mark("exec.return.end");
+			return ret;
 		}
 		start = vma->vm_start;
 		end = vma->vm_end;
 		prot = vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC);
 		mmap_read_unlock(mm);
 		if (prot & PROT_EXEC) {
+			gflux_boot_mark("exec.image.begin");
 			mutex_lock(&mm->context.rewrite_mutex);
 			ret = gflux_exec_image_prepare_exec(start, end - start);
 			mutex_unlock(&mm->context.rewrite_mutex);
+			gflux_boot_mark("exec.image.end");
 			if (!ret)
-				ret = sys_gflux_mprotect(start, end - start, prot);
+				ret = gflux_exec_mprotect(start, end - start, prot);
+			gflux_boot_mark("exec.protect.end");
 			if (ret < 0)
 				return ret;
 		}

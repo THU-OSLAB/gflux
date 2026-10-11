@@ -59,6 +59,10 @@ void *memmove(void *dest, const void *src, size_t count);
 void *__memmove(void *dest, const void *src, size_t count);
 
 int memcmp(const void *cs, const void *ct, size_t count);
+/* Keep byte-granular instrumentation when an allocator sanitizer is enabled. */
+#if !defined(CONFIG_KASAN) && !defined(CONFIG_KMSAN)
+#define __HAVE_ARCH_STRLEN
+#endif
 size_t strlen(const char *s);
 char *strcpy(char *dest, const char *src);
 char *strcat(char *dest, const char *src);

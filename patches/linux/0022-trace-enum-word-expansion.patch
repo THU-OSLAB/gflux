@@ -1,31 +1,51 @@
-Subject: tracing: expand literal enums in a single format walk
+Subject: tracing: expand literal enums with a sorted system index
 
-Reuse the existing lexer and group maps by system. Preserve original map
-ordering for sizeof, signed values, escapes, member-access bases, and values
-that cannot fit. Allocation failure uses the original path. Field updates
-are unchanged.
+Validate and index maps once per system. Skip field passes without enum
+expressions and preserve the original ordered fallback for unusual values,
+repeated names, escapes, member bases and allocation failures.
 
 --- a/kernel/trace/trace_events.c
 +++ b/kernel/trace/trace_events.c
-@@ -2586,11 +2586,80 @@
+@@ -18,6 +18,7 @@
+ #include <linux/tracefs.h>
+ #include <linux/uaccess.h>
+ #include <linux/module.h>
++#include <linux/sort.h>
+ #include <linux/ctype.h>
+ #include <linux/sort.h>
+ #include <linux/slab.h>
+@@ -2586,11 +2587,131 @@
  	return ptr + elen;
  }
  
-+static struct trace_eval_map *
-+find_eval_word(struct trace_event_call *call, struct trace_eval_map **maps,
-+	       int count, const char *word, int *length)
++static int compare_eval_words(const void *a, const void *b)
 +{
-+	int i, len = 0;
++	const struct trace_eval_map * const *first = a;
++	const struct trace_eval_map * const *second = b;
++
++	return strcmp((*first)->eval_string, (*second)->eval_string);
++}
++
++static struct trace_eval_map *
++find_eval_word(struct trace_eval_map **maps, int count,
++	       const char *word, int *length)
++{
++	int low = 0, high = count, len = 0;
 +
 +	while (isalnum(word[len]) || word[len] == '_')
 +		len++;
-+	for (i = 0; i < count; i++) {
-+		if (maps[i]->system == call->class->system &&
-+		    !strncmp(maps[i]->eval_string, word, len) &&
-+		    !maps[i]->eval_string[len]) {
++	while (low < high) {
++		int middle = low + (high - low) / 2;
++		int order = strncmp(maps[middle]->eval_string, word, len);
++
++		if (!order && !maps[middle]->eval_string[len]) {
 +			*length = len;
-+			return maps[i];
++			return maps[middle];
 +		}
++		if (order < 0)
++			low = middle + 1;
++		else
++			high = middle;
 +	}
 +	return NULL;
 +}
@@ -33,13 +53,12 @@ are unchanged.
 +/* Literal enum names can be looked up while walking a format once. Keep
 + * the ordered original passes for sizeof expressions and unusual values.
 + */
-+static bool eval_maps_are_words(struct trace_event_call *call,
++static bool eval_maps_are_words(const char *system,
 +				struct trace_eval_map **maps, int count)
 +{
-+	const char *p;
 +	int i;
 +
-+	if (!count || !call->print_fmt || strchr(call->print_fmt, '\\'))
++	if (!count)
 +		return false;
 +	for (i = 0; i < count; i++) {
 +		struct trace_eval_map *map = maps[i];
@@ -47,8 +66,11 @@ are unchanged.
 +		char value[24];
 +		int length;
 +
-+		if (map->system != call->class->system)
++		if (map->system != system)
 +			continue;
++		/* Repeated names must retain the original first-map order. */
++		if (i && !strcmp(maps[i - 1]->eval_string, map->eval_string))
++			return false;
 +		p = map->eval_string;
 +		if (!isalpha(*p) && *p != '_')
 +			return false;
@@ -56,9 +78,20 @@ are unchanged.
 +			;
 +		length = p - map->eval_string;
 +		if (*p || (long)map->eval_value < 0 ||
-+		    snprintf(value, sizeof(value), "%ld", map->eval_value) > length)
++		    snprintf(value, sizeof(value), "%ld", map->eval_value) >= length)
 +			return false;
 +	}
++	return true;
++}
++
++static bool eval_format_has_words(struct trace_event_call *call,
++				struct trace_eval_map **maps, int count)
++{
++	const char *p;
++	bool quote = false;
++
++	if (!call->print_fmt)
++		return false;
 +	/* Replacing an enum used as a member-access base can expose a later
 +	 * token. Retain the original map order for that unusual spelling.
 +	 */
@@ -66,13 +99,38 @@ are unchanged.
 +		const char *word;
 +		int length;
 +
-+		if (*p != '.' && !(p[0] == '-' && p[1] == '>'))
++		if (*p == '\\') {
++			/* Quoted escapes cannot expose enum tokens. Keep the
++			 * ordered parser for escapes in an expression.
++			 */
++			if (!quote)
++				return false;
++			if (p[1])
++				p++;
 +			continue;
++		}
++		if (quote) {
++			if (*p == '"')
++				quote = false;
++			continue;
++		}
++		if (*p == '"') {
++			/* The legacy lexer skips a quote directly after a word
++			 * or number. Do not infer a quoted span in that case.
++			 */
++			if (p > call->print_fmt &&
++			    (isalnum(p[-1]) || p[-1] == '_'))
++				return false;
++			quote = true;
++			continue;
++		} else if (*p != '.' && !(p[0] == '-' && p[1] == '>')) {
++			continue;
++		}
 +		word = p;
 +		while (word > call->print_fmt &&
 +		       (isalnum(word[-1]) || word[-1] == '_'))
 +			word--;
-+		if (word != p && find_eval_word(call, maps, count, word, &length))
++		if (word != p && find_eval_word(maps, count, word, &length))
 +			return false;
 +	}
 +	return true;
@@ -89,34 +147,66 @@ are unchanged.
  	int len = strlen(map->eval_string);
  
  	for (ptr = call->print_fmt; *ptr; ptr++) {
-@@ -2622,7 +2691,9 @@
+@@ -2622,7 +2743,9 @@
  			continue;
  		}
  		if (isalpha(*ptr) || *ptr == '_') {
 -			if (strncmp(map->eval_string, ptr, len) == 0 &&
 +			if (words)
-+				map = find_eval_word(call, maps, count, ptr, &len);
++				map = find_eval_word(maps, count, ptr, &len);
 +			if (map && strncmp(map->eval_string, ptr, len) == 0 &&
  			    !isalnum(ptr[len]) && ptr[len] != '_') {
  				ptr = eval_replace(ptr, map, len);
  				/* enum/sizeof string smaller than value */
-@@ -2735,11 +2806,15 @@
+@@ -2732,14 +2855,47 @@
+ 	}
+ }
+ 
++/* Numeric array sizes and scalar fields cannot contain enum expressions. */
++static bool event_fields_have_evals(struct trace_event_call *call,
++				    struct trace_eval_map **maps, int count)
++{
++	struct ftrace_event_field *field;
++	struct list_head *head;
++	const char *size;
++	int i;
++
++	if (call->flags & TRACE_EVENT_FL_DYNAMIC)
++		return true;
++	head = trace_get_fields(call);
++	list_for_each_entry(field, head, link) {
++		size = strchr(field->type, '[');
++		if (!size || (!isalpha(size[1]) && size[1] != '_'))
++			continue;
++		size++;
++		for (i = 0; i < count; i++) {
++			const char *name = maps[i]->eval_string;
++
++			/* Match update_event_fields, including its prefix semantics. */
++			if (*name == *size && !strncmp(name, size, strlen(name)))
++				return true;
++		}
++	}
++	return false;
++}
++
  void trace_event_eval_update(struct trace_eval_map **map, int len)
  {
  	struct trace_event_call *call, *p;
-+	struct trace_eval_map **system_maps;
++	struct trace_eval_map **system_maps, **word_maps;
 +	int system_count = 0;
  	const char *last_system = NULL;
  	bool first = false;
-+	bool words;
++	bool words, system_words = false, fields;
  	int last_i;
  	int i;
  
-+	system_maps = kmalloc_array(len, sizeof(*system_maps), GFP_KERNEL);
++	system_maps = kmalloc_array(len, 2 * sizeof(*system_maps), GFP_KERNEL);
++	word_maps = system_maps ? system_maps + len : NULL;
  	down_write(&trace_event_sem);
  	list_for_each_entry_safe(call, p, &ftrace_events, list) {
  		/* events are usually grouped together with systems */
-@@ -2747,6 +2822,12 @@
+@@ -2747,6 +2903,18 @@
  			first = true;
  			last_i = 0;
  			last_system = call->class->system;
@@ -125,29 +215,50 @@ are unchanged.
 +				for (i = 0; i < len; i++)
 +					if (map[i]->system == last_system)
 +						system_maps[system_count++] = map[i];
++				memcpy(word_maps, system_maps,
++				       system_count * sizeof(*word_maps));
++				sort(word_maps, system_count, sizeof(*word_maps),
++				     compare_eval_words, NULL);
++				system_words = eval_maps_are_words(last_system,
++								word_maps, system_count);
 +			}
  		}
  
  		/*
-@@ -2759,6 +2840,11 @@
+@@ -2759,6 +2927,27 @@
  		 * will be the index of the first map[] that has a matching
  		 * system.
  		 */
-+		words = system_maps &&
-+			eval_maps_are_words(call, system_maps, system_count);
-+		if (words)
-+			update_event_printk(call, system_maps, system_count, true);
++		if (system_maps) {
++			/* Most systems have no eval maps. Never scan unrelated maps
++			 * or fields; the original group order handles all fallbacks.
++			 */
++			if (system_count) {
++				words = system_words &&
++					eval_format_has_words(call, word_maps, system_count);
++				if (words)
++					update_event_printk(call, word_maps, system_count, true);
++				fields = event_fields_have_evals(call, system_maps, system_count);
++				for (i = 0; i < system_count; i++) {
++					if (!words)
++						update_event_printk(call, &system_maps[i], 1, false);
++					if (fields)
++						update_event_fields(call, system_maps[i]);
++				}
++			}
++			cond_resched();
++			continue;
++		}
 +
  		for (i = last_i; i < len; i++) {
  			if (call->class->system == map[i]->system) {
  				/* Save the first system if need be */
-@@ -2766,13 +2852,15 @@
+@@ -2766,13 +2955,14 @@
  					last_i = i;
  					first = false;
  				}
 -				update_event_printk(call, map[i]);
-+				if (!words)
-+					update_event_printk(call, &map[i], 1, false);
++				update_event_printk(call, &map[i], 1, false);
  				update_event_fields(call, map[i]);
  			}
  		}

@@ -14,6 +14,7 @@ struct gflux_exec_policy {
 	unsigned long *xol;
 };
 int gflux_rewrite_init(void);
+long gflux_exec_mprotect(unsigned long start, size_t len, unsigned long prot);
 bool gflux_rewrite_exception(struct pt_regs *regs);
 bool gflux_exec_bytes_safe(const u8 *code, size_t length);
 int gflux_rewrite_exec(void *address, unsigned long length, struct gflux_exec_policy *policy);

@@ -71,6 +71,12 @@ typedef struct page *pgtable_t;
 typedef unsigned long phys_t;
 
 extern unsigned long memory_start, memory_end;
+
+static inline bool gflux_pfn_in_ram(unsigned long pfn)
+{
+	return pfn >= (READ_ONCE(memory_start) >> PAGE_SHIFT) &&
+		pfn < (READ_ONCE(memory_end) >> PAGE_SHIFT);
+}
 extern unsigned long gflux_physical_bias;
 
 #define PAGE_OFFSET	(GFLUX_DIRECT_BASE + memory_start - gflux_physical_bias)

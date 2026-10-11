@@ -150,6 +150,7 @@ static void update_end_of_memory_vars(u64 start, u64 size)
 		max_pfn = end_pfn;
 		max_low_pfn = end_pfn;
 		high_memory = (void *)__va(max_pfn * PAGE_SIZE - 1) + 1;
+		memory_end = max_pfn << PAGE_SHIFT;
 	}
 }
 

@@ -1,0 +1,85 @@
+Subject: crypto: validate gFlux jitterentropy on first transform
+
+Retain complete timer health checks and private per-kernel eligibility.
+Normal gFlux boot only registers the provider; first allocation performs
+validation before collecting entropy. FIPS and other architectures retain
+eager initialization. An unusable provider follows crypto allocation retry.
+
+--- a/crypto/jitterentropy-kcapi.c
++++ b/crypto/jitterentropy-kcapi.c
+@@ -42,6 +42,7 @@
+ #include <linux/fips.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/slab.h>
+ #include <linux/time.h>
+ #include <crypto/internal/rng.h>
+@@ -209,6 +210,33 @@
+ 	spin_unlock(&rng->jent_lock);
+ }
+ 
++/* Timer eligibility is private to this kernel, never a shared entropy state. */
++static struct {
++	struct mutex lock;
++	bool checked;
++	int result;
++} validation = {
++	.lock = __MUTEX_INITIALIZER(validation.lock),
++};
++
++static int jent_validate(struct shash_desc *desc)
++{
++	struct crypto_shash *hash = desc->tfm;
++	int ret;
++
++	mutex_lock(&validation.lock);
++	if (!validation.checked) {
++		crypto_shash_init(desc);
++		validation.result = jent_entropy_init(desc);
++		shash_desc_zero(desc);
++		desc->tfm = hash;
++		validation.checked = true;
++	}
++	ret = validation.result;
++	mutex_unlock(&validation.lock);
++	return ret;
++}
++
+ static int jent_kcapi_init(struct crypto_tfm *tfm)
+ {
+ 	struct jitterentropy *rng = crypto_tfm_ctx(tfm);
+@@ -242,8 +270,19 @@
+ 	}
+ 
+ 	sdesc->tfm = hash;
++	rng->sdesc = sdesc;
++	if (IS_ENABLED(CONFIG_GFLUX) && !fips_enabled) {
++		ret = jent_validate(sdesc);
++		if (ret) {
++			pr_info("jitterentropy: Initialization failed with host not compliant with requirements: %d\n", ret);
++			/* Crypto allocation retires an unusable provider on -EAGAIN and
++			 * retries lookup, so callers can select another implementation.
++			 */
++			ret = -EAGAIN;
++			goto err;
++		}
++	}
+ 	crypto_shash_init(sdesc);
+-	rng->sdesc = sdesc;
+ 
+ 	rng->entropy_collector = jent_entropy_collector_alloc(1, 0, sdesc);
+ 	if (!rng->entropy_collector) {
+@@ -326,6 +365,12 @@
+ 
+ 	jent_testing_init();
+ 
++	/* LibOS boot need not instantiate an unused entropy provider. Every
++	 * transform validates before collection; FIPS retains its boot check.
++	 */
++	if (IS_ENABLED(CONFIG_GFLUX) && !fips_enabled)
++		return crypto_register_rng(&jent_alg);
++
+ 	tfm = crypto_alloc_shash(JENT_CONDITIONING_HASH, 0, 0);
+ 	if (IS_ERR(tfm)) {
+ 		jent_testing_exit();

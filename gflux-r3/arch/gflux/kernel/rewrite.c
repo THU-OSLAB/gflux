@@ -24,6 +24,7 @@
 #include <asm/ptrace.h>
 #include <asm/sections.h>
 #include <asm/seed.h>
+#include <asm/unaligned.h>
 #include <asm/xol.h>
 #include <asm/cpuid.h>
 #include <asm/processor-flags.h>
@@ -715,13 +716,35 @@ static bool image_sensitive_bytes(const u8 *code, size_t offset)
 	return inat_is_legacy_prefix(previous) || inat_is_rex_prefix(previous);
 }
 
+/* Sensitive encodings all start with 0x0f. Skip words without that byte;
+ * candidate offsets still pass the existing instruction and gate checks.
+ * Loads stay within the image, including at an unaligned section boundary.
+ */
+static size_t __init next_image_opcode(const u8 *code, size_t length, size_t offset)
+{
+	while (length - offset >= sizeof(u64)) {
+		u64 word = get_unaligned_le64(code + offset) ^ 0x0f0f0f0f0f0f0f0fULL;
+		u64 matches = (word - 0x0101010101010101ULL) & ~word &
+			      0x8080808080808080ULL;
+
+		if (matches)
+			return offset + (__ffs64(matches) >> 3);
+		offset += sizeof(word);
+	}
+	while (offset < length && code[offset] != 0x0f)
+		offset++;
+	return offset;
+}
+
 static int __init scan_image_text(const char *begin, const char *end)
 {
 	const u8 *code = (const u8 *)begin;
 	size_t length = end - begin, offset;
 	int gates = 0;
 
-	for (offset = 0; offset + SENSITIVE_BYTES <= length; offset++) {
+	for (offset = next_image_opcode(code, length, 0);
+	     offset + SENSITIVE_BYTES <= length;
+	     offset = next_image_opcode(code, length, offset + 1)) {
 		if (!image_sensitive_bytes(code, offset))
 			continue;
 		if (code[offset + 1] != 0x01 || !checked_gate(code + offset, length - offset)) {

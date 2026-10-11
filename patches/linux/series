@@ -12,3 +12,6 @@
 0020-buffered-gflux-boot-profile.patch
 0021-gflux-seed-calibration.patch
 0022-trace-enum-word-expansion.patch
+0023-gflux-jitterentropy-lazy-validation.patch
+0024-gflux-devtmpfs-boot-create.patch
+0025-gflux-owned-pfn-valid.patch

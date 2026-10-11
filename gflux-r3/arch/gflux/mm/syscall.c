@@ -12,6 +12,7 @@
 #include <linux/syscalls.h>
 
 #include <asm/aspace.h>
+#include <asm/boot_profile.h>
 #include <asm/exec_image.h>
 #include <asm/mmu.h>
 #include <asm/mm_probe.h>
@@ -229,7 +230,7 @@ static long gflux_populate_rewrite_range(unsigned long start, unsigned long len)
 #endif
 
 static long gflux_protect_user_range(unsigned long start, unsigned long len,
-				     unsigned long final_prot)
+				     unsigned long final_prot, bool initial_exec)
 {
 	unsigned long rewrite_len;
 	unsigned int read_implies_exec;
@@ -271,9 +272,14 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 		ret = -EPERM;
 		goto out_restore_personality;
 	}
-	gflux_rewrite_range_publish(start, start + rewrite_len);
+	if (initial_exec)
+		gflux_exec_rewrite_range_publish(start, start + rewrite_len);
+	else
+		gflux_rewrite_range_publish(start, start + rewrite_len);
 	range_published = true;
+	gflux_boot_mark("exec.write.begin");
 	ret = sys_mprotect(start, rewrite_len, rewrite_prot);
+	gflux_boot_mark("exec.write.end");
 	if (ret)
 		goto out_restore_personality;
 #ifdef CONFIG_GFLUX_MPK
@@ -281,6 +287,7 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 #else
 	ret = gflux_populate_rewrite_range(start, rewrite_len);
 #endif
+	gflux_boot_mark("exec.populate.end");
 	if (ret)
 		goto out_failure_prot;
 #ifdef CONFIG_GFLUX_MPK
@@ -296,6 +303,7 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 		ret = gflux_rewrite_exec((void *)start, rewrite_len, &policy);
 	else
 		ret = gflux_invalidate_exec_range(start, rewrite_len, true);
+	gflux_boot_mark("exec.rewrite.end");
 	if (ret)
 		goto out_failure_prot;
 	/* Only this checked publication may install fresh directly executable
@@ -303,6 +311,7 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 	 */
 	smp_store_release(&current->mm->context.exec_publish, &policy);
 	ret = sys_mprotect(start, rewrite_len, final_prot);
+	gflux_boot_mark("exec.publish.end");
 	smp_store_release(&current->mm->context.exec_publish, NULL);
 	if (!ret)
 		goto out_release_protection;
@@ -365,7 +374,7 @@ SYSCALL_DEFINE1(gflux_pkey_free, int, pkey)
  * backed pages; an executable mmap beyond EOF must retain ordinary SIGBUS.
  */
 static long gflux_protect_mapping(unsigned long start, unsigned long len,
-				unsigned long prot)
+				unsigned long prot, bool initial_exec)
 {
 	unsigned long end, cursor;
 	bool read_implies_exec = (prot & PROT_READ) &&
@@ -373,7 +382,7 @@ static long gflux_protect_mapping(unsigned long start, unsigned long len,
 	long ret = 0;
 
 	if (!(prot & PROT_EXEC) && !read_implies_exec)
-		return gflux_protect_user_range(start, len, prot);
+		return gflux_protect_user_range(start, len, prot, initial_exec);
 	if (offset_in_page(start) || len > ULONG_MAX - (PAGE_SIZE - 1))
 		return -EINVAL;
 	len = PAGE_ALIGN(len);
@@ -402,7 +411,7 @@ static long gflux_protect_mapping(unsigned long start, unsigned long len,
 			/* Restore any old private RX rewrite before granting W+X. */
 			if (restore) {
 				ret = gflux_protect_user_range(cursor, next - cursor,
-							     PROT_READ | PROT_WRITE);
+							     PROT_READ | PROT_WRITE, initial_exec);
 				if (ret)
 					return ret;
 			}
@@ -429,7 +438,7 @@ static long gflux_protect_mapping(unsigned long start, unsigned long len,
 		mmap_read_unlock(current->mm);
 		if (scan_end > cursor) {
 			ret = gflux_protect_user_range(cursor, scan_end - cursor,
-						       final_prot);
+						       final_prot, initial_exec);
 			if (ret)
 				return ret;
 		}
@@ -443,8 +452,8 @@ static long gflux_protect_mapping(unsigned long start, unsigned long len,
 	return ret;
 }
 
-SYSCALL_DEFINE3(gflux_mprotect, unsigned long, start, size_t, len,
-		unsigned long, prot)
+static long gflux_mprotect_range(unsigned long start, size_t len,
+				 unsigned long prot, bool initial_exec)
 {
 	long ret;
 	u64 total, waiting, held;
@@ -457,11 +466,26 @@ SYSCALL_DEFINE3(gflux_mprotect, unsigned long, start, size_t, len,
 	mutex_lock(&current->mm->context.rewrite_mutex);
 	held = gflux_mm_probe_begin();
 	gflux_mm_probe_end(GFLUX_MM_REWRITE_WAIT, waiting);
-	ret = gflux_protect_mapping(start, len, prot);
+	ret = gflux_protect_mapping(start, len, prot, initial_exec);
 	gflux_mm_probe_end(GFLUX_MM_REWRITE_HELD, held);
 	mutex_unlock(&current->mm->context.rewrite_mutex);
 	gflux_mm_probe_end(GFLUX_MM_PROTECT, total);
 	return ret;
+}
+
+SYSCALL_DEFINE3(gflux_mprotect, unsigned long, start, size_t, len,
+		unsigned long, prot)
+{
+	return gflux_mprotect_range(start, len, prot, false);
+}
+
+/* Binfmt owns a fresh mm: argv copies have completed and no App can use it.
+ * Keep normal permission checks and rewriting; there are no old copy readers
+ * to drain. Ordinary mmap/mprotect still performs its SRCU grace period.
+ */
+long gflux_exec_mprotect(unsigned long start, size_t len, unsigned long prot)
+{
+	return gflux_mprotect_range(start, len, prot, true);
 }
 
 SYSCALL_DEFINE2(gflux_munmap, unsigned long, addr, size_t, len)
@@ -574,7 +598,7 @@ static long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long 
 		}
 		if (!err && !image_ready && ((prot & PROT_EXEC) ||
 		    (read_implies_exec && (prot & PROT_READ))))
-			err = gflux_protect_mapping(ret, len, prot);
+			err = gflux_protect_mapping(ret, len, prot, false);
 		if (err) {
 			vm_munmap(ret, len);
 			ret = err;

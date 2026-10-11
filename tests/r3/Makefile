@@ -7,6 +7,10 @@ gflux-test-$(CONFIG_PCI) += hostfs
 gflux-test-$(CONFIG_SMP) += smp
 gflux-test-$(CONFIG_GFLUX_IPI_BENCH) += ipi
 gflux-test-$(CONFIG_STACKTRACE) += stacktrace
+gflux-test-$(CONFIG_CRYPTO_JITTERENTROPY) += entropy
+ifeq ($(CONFIG_DEVTMPFS),y)
+gflux-test-$(CONFIG_LEGACY_PTYS) += devtmpfs
+endif
 obj-y += $(addprefix gflux-test-,$(addsuffix .o,$(gflux-test-y)))
 
 $(obj)/gflux-test-%.o: $(srctree)/../tests/r3/%.c FORCE
