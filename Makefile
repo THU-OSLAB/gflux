@@ -72,6 +72,7 @@ check-r3-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION_TE
 	python3 tests/unit/test-migration-pte.py --cc $(CC)
 	python3 tests/unit/test-exec-scan.py --cc $(CC)
 	python3 tests/unit/test-exec-analysis-cache.py --cc $(CC)
+	python3 tests/unit/test-trace-enums.py --cc $(CC)
 	python3 tests/unit/test-guest-fault-driver.py
 	python3 tests/unit/test-syscall-entry.py --cc $(CC)
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -fsyntax-only \

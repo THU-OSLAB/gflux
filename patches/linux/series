@@ -11,3 +11,4 @@
 0019-fastnet-epoll-poll-hook.patch
 0020-buffered-gflux-boot-profile.patch
 0021-gflux-seed-calibration.patch
+0022-trace-enum-word-expansion.patch
