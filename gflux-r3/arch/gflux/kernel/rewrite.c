@@ -716,24 +716,46 @@ static bool image_sensitive_bytes(const u8 *code, size_t offset)
 	return inat_is_legacy_prefix(previous) || inat_is_rex_prefix(previous);
 }
 
-/* Sensitive encodings all start with 0x0f. Skip words without that byte;
- * candidate offsets still pass the existing instruction and gate checks.
- * Loads stay within the image, including at an unaligned section boundary.
+/* Match both alignments of the 0f 01 / 0f ae opcode prefixes. Subtraction
+ * may mark extra lanes after a match; the full byte predicate rejects those.
+ * Every candidate retains the existing preceding-prefix and gate checks.
  */
-static size_t __init next_image_opcode(const u8 *code, size_t length, size_t offset)
+static __always_inline u64 image_opcode_pairs(u64 word)
 {
-	while (length - offset >= sizeof(u64)) {
-		u64 word = get_unaligned_le64(code + offset) ^ 0x0f0f0f0f0f0f0f0fULL;
-		u64 matches = (word - 0x0101010101010101ULL) & ~word &
-			      0x8080808080808080ULL;
+	u64 wrpkru = word ^ 0x010f010f010f010fULL;
+	u64 wrgsbase = word ^ 0xae0fae0fae0fae0fULL;
+	const u64 ones = 0x0001000100010001ULL;
+	const u64 high = 0x8000800080008000ULL;
 
-		if (matches)
-			return offset + (__ffs64(matches) >> 3);
-		offset += sizeof(word);
-	}
-	while (offset < length && code[offset] != 0x0f)
+	return ((wrpkru - ones) & ~wrpkru & high) |
+	       ((wrgsbase - ones) & ~wrgsbase & high);
+}
+
+static size_t __init next_image_sensitive(const u8 *code, size_t length, size_t offset)
+{
+	/* Eight candidate starts need ten bytes, including the final third byte.
+	 * Unaligned loads and the byte tail never extend beyond the section.
+	 */
+	while (length - offset >= sizeof(u64) + SENSITIVE_BYTES - 1) {
+		u64 even = image_opcode_pairs(get_unaligned_le64(code + offset));
+		u64 odd = image_opcode_pairs(get_unaligned_le64(code + offset + 1));
+		u64 matches = (even >> 8) | odd;
+
+		if (!matches) {
+			offset += sizeof(u64);
+			continue;
+		}
+		offset += __ffs64(matches) >> 3;
+		if (sensitive_bytes(code + offset))
+			return offset;
 		offset++;
-	return offset;
+	}
+	while (length - offset >= SENSITIVE_BYTES) {
+		if (sensitive_bytes(code + offset))
+			return offset;
+		offset++;
+	}
+	return length;
 }
 
 static int __init scan_image_text(const char *begin, const char *end)
@@ -742,9 +764,9 @@ static int __init scan_image_text(const char *begin, const char *end)
 	size_t length = end - begin, offset;
 	int gates = 0;
 
-	for (offset = next_image_opcode(code, length, 0);
+	for (offset = next_image_sensitive(code, length, 0);
 	     offset + SENSITIVE_BYTES <= length;
-	     offset = next_image_opcode(code, length, offset + 1)) {
+	     offset = next_image_sensitive(code, length, offset + 1)) {
 		if (!image_sensitive_bytes(code, offset))
 			continue;
 		if (code[offset + 1] != 0x01 || !checked_gate(code + offset, length - offset)) {

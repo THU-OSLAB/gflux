@@ -12,10 +12,13 @@ parser.add_argument("--elf", type=Path)
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
 source = (root / "gflux-r3/arch/gflux/kernel/rewrite.c").read_text()
-start = source.index("static size_t __init next_image_opcode(")
+start = source.index("static bool sensitive_bytes(")
+predicate = source[start:source.index("\nstatic bool mov_imm32", start)]
+start = source.index("static __always_inline u64 image_opcode_pairs(")
 selector = source[start:source.index("\nstatic int __init scan_image_text(", start)]
 prelude = r'''
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +28,7 @@ prelude = r'''
 typedef uint8_t u8;
 typedef uint64_t u64;
 #define __init
+#define SENSITIVE_BYTES 3
 #define __ffs64(x) __builtin_ctzll(x)
 static u64 get_unaligned_le64(const void *p)
 {
@@ -38,9 +42,12 @@ static void check(const u8 *code, size_t length)
     size_t cursor = 0;
     for (;;) {
         size_t expected = cursor;
-        while (expected < length && code[expected] != 0x0f)
+        while (length - expected >= SENSITIVE_BYTES &&
+               !sensitive_bytes(code + expected))
             expected++;
-        size_t actual = next_image_opcode(code, length, cursor);
+        if (length - expected < SENSITIVE_BYTES)
+            expected = length;
+        size_t actual = next_image_sensitive(code, length, cursor);
         assert(actual == expected);
         if (actual == length)
             break;
@@ -65,6 +72,10 @@ int main(int argc, char **argv)
         }
         check(bytes + page - length, length); /* Protected following page. */
         check(bytes, length);                /* Protected preceding page. */
+        if (length >= SENSITIVE_BYTES) {
+            memcpy(bytes + page - SENSITIVE_BYTES, "\x0f\x01\xef", SENSITIVE_BYTES);
+            check(bytes + page - length, length);
+        }
     }
     for (unsigned int fill = 0; fill < 256; fill++) {
         for (size_t alignment = 0; alignment < 64; alignment++) {
@@ -76,6 +87,17 @@ int main(int argc, char **argv)
                 code[position] = 0x0f;
                 check(code, 128); /* Includes adjacent 0x0e borrow cases. */
                 code[position] = old;
+                if (position + SENSITIVE_BYTES <= 128) {
+                    u8 saved[SENSITIVE_BYTES];
+                    memcpy(saved, code + position, sizeof(saved));
+                    for (unsigned int pattern = 0; pattern < 9; pattern++) {
+                        code[position] = 0x0f;
+                        code[position + 1] = pattern ? 0xae : 0x01;
+                        code[position + 2] = pattern ? 0xd7 + pattern : 0xef;
+                        check(code, 128);
+                    }
+                    memcpy(code + position, saved, sizeof(saved));
+                }
             }
         }
     }
@@ -96,7 +118,7 @@ int main(int argc, char **argv)
 '''
 with tempfile.TemporaryDirectory(prefix="gflux-image-scan.") as directory:
     path = Path(directory)
-    (path / "test.c").write_text(prelude + selector + harness)
+    (path / "test.c").write_text(prelude + predicate + selector + harness)
     subprocess.run([args.cc, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror",
                     str(path / "test.c"), "-o", str(path / "test")], check=True)
     segments = []
