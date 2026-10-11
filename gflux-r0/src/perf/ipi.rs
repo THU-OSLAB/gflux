@@ -37,7 +37,7 @@ fn skip() {
 
 pub(crate) fn run(cpu_mask: u64) {
     let Some((sender_logical, receiver_logical, receiver_cpu)) =
-        crate::boot_tests::direct_ipi_peers(cpu_mask)
+        crate::boot::tests::direct_ipi_peers(cpu_mask)
     else {
         skip();
         return;

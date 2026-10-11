@@ -8,6 +8,7 @@
 #include <asm/platform.h>
 #include <asm/boot_profile.h>
 #include <asm/seed.h>
+#include <asm/image.h>
 #include <asm/irq.h>
 #include <asm/ptpool.h>
 #include <asm/aspace.h>
@@ -23,39 +24,15 @@
 #define GFLUX_LANDING_STACK_BYTES (16 * 1024)
 
 unsigned long gflux_memory_start;
-unsigned long gflux_physical_bias;
 unsigned long gflux_instance_id;
 unsigned long gflux_memory_size;
 u64 gflux_tsc_hz;
-static const struct gflux_shared_segment *image_shared_segments;
-static unsigned int image_shared_count;
-unsigned long gflux_image_phys(unsigned long offset)
-{
-	unsigned int i;
-	for (i = 0; i < image_shared_count; i++) {
-		const struct gflux_shared_segment *s = &image_shared_segments[i];
-		if (offset >= s->offset && offset - s->offset < s->bytes)
-			return s->physical + offset - s->offset;
-	}
-	return offset + gflux_physical_bias;
-}
-EXPORT_SYMBOL(gflux_image_phys);
-unsigned long gflux_seed_virt(unsigned long physical)
-{
-	unsigned int i;
-
-	for (i = 0; i < image_shared_count; i++) {
-		const struct gflux_shared_segment *s = &image_shared_segments[i];
-		if (physical >= s->physical && physical - s->physical < s->bytes)
-			return GFLUX_DIRECT_BASE + s->offset + physical - s->physical;
-	}
-	return GFLUX_DIRECT_BASE + physical - gflux_physical_bias;
-}
-EXPORT_SYMBOL(gflux_seed_virt);
 int gflux_console_irq = -1;
-static u64 platform_tsc_origin;
-static u64 platform_rtc_seconds = U64_MAX;
-static u64 platform_rtc_tsc;
+static struct {
+	u64 origin;
+	u64 rtc_seconds;
+	u64 rtc_tsc;
+} clock = { .rtc_seconds = U64_MAX };
 static unsigned char landing_stack[NR_CPUS][GFLUX_LANDING_STACK_BYTES] __aligned(PAGE_SIZE);
 
 void gflux_console_write(const char *text, unsigned int len)
@@ -105,7 +82,7 @@ u64 gflux_clock_read(void)
 		platform_panic();
 	}
 	asm volatile("lfence; rdtsc" : "=a"(low), "=d"(high) : : "memory");
-	cycles = (((u64)high << 32) | low) - platform_tsc_origin;
+	cycles = (((u64)high << 32) | low) - clock.origin;
 	return mul_u64_u64_div_u64(cycles, NSEC_PER_SEC, gflux_tsc_hz);
 }
 
@@ -114,7 +91,7 @@ void gflux_wall_clock_read(struct timespec64 *ts)
 	u32 low, high;
 	u64 elapsed, remainder;
 
-	if (platform_rtc_seconds == U64_MAX) {
+	if (clock.rtc_seconds == U64_MAX) {
 		ts->tv_sec = 0;
 		ts->tv_nsec = 0;
 		return;
@@ -125,8 +102,8 @@ void gflux_wall_clock_read(struct timespec64 *ts)
 	 * must rebase this sample if its TSC stops across suspend.
 	 */
 	asm volatile("lfence; rdtsc" : "=a"(low), "=d"(high) : : "memory");
-	elapsed = (((u64)high << 32) | low) - platform_rtc_tsc;
-	ts->tv_sec = platform_rtc_seconds + div64_u64_rem(elapsed, gflux_tsc_hz, &remainder);
+	elapsed = (((u64)high << 32) | low) - clock.rtc_tsc;
+	ts->tv_sec = clock.rtc_seconds + div64_u64_rem(elapsed, gflux_tsc_hz, &remainder);
 	ts->tv_nsec = mul_u64_u64_div_u64(remainder, NSEC_PER_SEC, gflux_tsc_hz);
 }
 
@@ -183,11 +160,8 @@ void __noreturn gflux_start(const struct gflux_boot_info *boot)
 			       boot->cpu_count, sizeof(*boot), NR_CPUS);
 		platform_panic();
 	}
-	gflux_physical_bias = boot->physical_bias;
-	if (boot->shared_count > 33 || (boot->shared_count && !boot->shared_segments))
+	if (gflux_image_init(boot))
 		platform_panic();
-	image_shared_segments = (void *)boot->shared_segments;
-	image_shared_count = boot->shared_count;
 #ifdef CONFIG_GFLUX_SELFTEST
 	gflux_test_seed_addresses(boot);
 #endif
@@ -205,10 +179,10 @@ void __noreturn gflux_start(const struct gflux_boot_info *boot)
 		       boot->memory_start, boot->memory_size, boot->pt_start, boot->pt_size);
 	gflux_pt_boot_info(boot);
 	gflux_tsc_hz = boot->tsc_hz;
-	platform_rtc_seconds = boot->rtc_seconds;
-	platform_rtc_tsc = boot->rtc_tsc;
+	clock.rtc_seconds = boot->rtc_seconds;
+	clock.rtc_tsc = boot->rtc_tsc;
 	asm volatile("rdtsc" : "=a"(low), "=d"(high));
-	platform_tsc_origin = ((u64)high << 32) | low;
+	clock.origin = ((u64)high << 32) | low;
 	register_console(&platform_console);
 	platform_debug("[gflux-r3] entry: memory=%lx+%lx tsc_hz=%llu\n",
 		    gflux_memory_start, gflux_memory_size, gflux_tsc_hz);

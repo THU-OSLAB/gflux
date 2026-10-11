@@ -1,6 +1,6 @@
 //! Allocation-free TSC summaries. Quantiles retain the existing index rule.
 
-pub(super) fn summarize<T: Copy + Ord, const N: usize>(values: &[T; N]) -> (T, T, T, T) {
+pub(crate) fn summarize<T: Copy + Ord, const N: usize>(values: &[T; N]) -> (T, T, T, T) {
     assert!(N != 0, "empty timing samples");
     // Do not sort the source: another summary may combine phases from the
     // same sample. Summing sorted phases or their medians breaks pairing.
@@ -15,7 +15,7 @@ pub(super) fn summarize<T: Copy + Ord, const N: usize>(values: &[T; N]) -> (T, T
 }
 
 #[cfg(any(test, feature = "ipi-path-probe", feature = "exception-probe"))]
-pub(super) fn elapsed(start: u64, end: u64) -> u32 {
+pub(crate) fn elapsed(start: u64, end: u64) -> u32 {
     end.saturating_sub(start).min(u64::from(u32::MAX)) as u32
 }
 

@@ -5,6 +5,7 @@
  */
 #include <linux/interrupt.h>
 #include <linux/irq.h>
+#include <linux/irqdesc.h>
 #include <linux/msi.h>
 #include <linux/pci.h>
 #include <linux/rcupdate.h>
@@ -14,6 +15,7 @@
 #include <uapi/gflux/boot.h>
 
 struct gflux_device_irq {
+	struct irq_desc *desc;
 	unsigned int irq, slot, cpu, bdf, entry;
 };
 static struct gflux_device_irq __rcu *routes[GFLUX_NOTIFY_DEVICE_COUNT];
@@ -86,6 +88,7 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 		goto unbind;
 	}
 	route->irq = irq;
+	route->desc = irq_to_desc(irq);
 	route->slot = slot;
 	route->cpu = cpu;
 	route->bdf = dev->bus->number << 8 | dev->devfn;
@@ -142,6 +145,6 @@ void gflux_handle_device_irq(unsigned int slot)
 	 * retarget may race this lookup; the EQ is shared inside this instance.
 	 */
 	if (route)
-		generic_handle_irq(route->irq);
+		handle_irq_desc(route->desc);
 	rcu_read_unlock();
 }

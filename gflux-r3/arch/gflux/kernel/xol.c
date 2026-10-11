@@ -392,7 +392,7 @@ bool gflux_xol_exception(int *sig, siginfo_t *si, struct pt_regs *interrupted,
 
 illegal:
 	if (show_unhandled_signals && unhandled_signal(current, SIGILL) && printk_ratelimit())
-		pr_warn("gflux XOL rejection: comm=%s pid=%d ip=%lx stage=%s\n",
+		pr_warn("gflux XOL rejection: comm=%s pid=%d ip=%llx stage=%s\n",
 			current->comm, task_pid_nr(current), interrupted->ip, rejection);
 	*sig = SIGILL;
 	si->si_signo = SIGILL;

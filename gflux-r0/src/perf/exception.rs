@@ -5,7 +5,9 @@ use super::stats::{elapsed, summarize};
 const SAMPLES: usize = 64;
 const PHASES: usize = 6;
 
-crate::percpu::def_percpu! { static PROBE: ExceptionProbe = ExceptionProbe::new(); }
+crate::cpu::percpu::def_percpu! {
+    static PROBE: ExceptionProbe = ExceptionProbe::new();
+}
 
 pub(crate) fn record(cpu: usize, vector: u64, stamps: [u64; PHASES]) {
     PROBE

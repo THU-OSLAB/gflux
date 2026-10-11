@@ -4,6 +4,7 @@
 #include <linux/types.h>
 #include <linux/mm.h>
 #include <linux/irq.h>
+#include <linux/irqdesc.h>
 #include <linux/irqchip.h>
 #include <linux/hardirq.h>
 #include <linux/interrupt.h>
@@ -94,6 +95,7 @@ static irqreturn_t ipi_handler(int irq, void *dev_id)
 }
 
 static struct irq_chip gflux_ipi_irq_chip;
+static struct irq_desc *gflux_ipi_desc;
 
 int gflux_ipi_init(void)
 {
@@ -113,6 +115,15 @@ int gflux_ipi_init(void)
 
 void init_IRQ(void)
 {
+#ifdef CONFIG_SPARSE_IRQ
+	/* Reserve only the fixed IPI number. Other descriptors are created by
+	 * timer/device admission; NR_IRQS remains the numbering capacity.
+	 */
+	if (irq_alloc_desc_at(GFLUX_IRQ_IPI, NUMA_NO_NODE) < 0)
+		panic("cannot allocate gFlux IPI descriptor");
+#endif
+	gflux_ipi_desc = irq_to_desc(GFLUX_IRQ_IPI);
+	BUG_ON(!gflux_ipi_desc);
 	gflux_ipi_irq_chip = dummy_irq_chip;
 	gflux_ipi_irq_chip.name = "gflux-ipi";
 	/* IPIs target explicit CPUs. A shared simple-IRQ descriptor needlessly
@@ -201,13 +212,13 @@ void arch_send_call_function_ipi_mask(const struct cpumask *mask)
 }
 #endif /* CONFIG_SMP */
 
-static void do_irq(struct pt_regs *regs, int irq)
+static void do_irq(struct pt_regs *regs, struct irq_desc *desc)
 {
 	struct pt_regs *old_regs;
 
 	irq_enter_rcu();
 	old_regs = set_irq_regs(regs);
-	generic_handle_irq(irq);
+	handle_irq_desc(desc);
 	set_irq_regs(old_regs);
 	irq_exit_rcu();
 }
@@ -218,9 +229,9 @@ static void gflux_irq_dispatch_vector(struct pt_regs *regs, u64 vector)
 	regs->uirrv = vector;
 
 	if (vector == GFLUX_NOTIFY_TIMER) {
-		do_irq(regs, gflux_timer_irq);
+		do_irq(regs, gflux_timer_desc);
 	} else if (vector == GFLUX_NOTIFY_CONSOLE && gflux_console_irq >= 0) {
-		do_irq(regs, gflux_console_irq);
+		do_irq(regs, irq_to_desc(gflux_console_irq));
 	} else if (vector >= GFLUX_NOTIFY_DEVICE_BASE &&
 		   vector < GFLUX_NOTIFY_DEVICE_BASE + GFLUX_NOTIFY_DEVICE_COUNT) {
 		struct pt_regs *old_regs;
@@ -232,7 +243,7 @@ static void gflux_irq_dispatch_vector(struct pt_regs *regs, u64 vector)
 		irq_exit_rcu();
 	} else if (vector >= GFLUX_NOTIFY_IPI_BASE &&
 		   vector < GFLUX_NOTIFY_IPI_BASE + GFLUX_IPI_NR) {
-		do_irq(regs, GFLUX_IRQ_IPI);
+		do_irq(regs, gflux_ipi_desc);
 	} else {
 		pr_err("unknown notification vector: %llu\n",
 		       (unsigned long long)vector);

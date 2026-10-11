@@ -35,8 +35,8 @@ for features in '' boot-profile trusted-checks ipi-bench ipi-path-probe exceptio
         fi
     done
     if [[ $features == *boot-profile* ]]; then
-        rg -q '::boot_profile::EVENTS$' <<<"$symbols"
-    elif rg -q '::boot_profile::EVENTS$' <<<"$symbols"; then
+        rg -q '::boot::profile::EVENTS$' <<<"$symbols"
+    elif rg -q '::boot::profile::EVENTS$' <<<"$symbols"; then
         echo 'boot-profile records leaked into a disabled image' >&2
         exit 1
     fi

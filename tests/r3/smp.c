@@ -46,7 +46,7 @@ static void gflux_nested_stack_probe(void *argument)
 	unsigned int i;
 
 	if (unlikely(!in_hardirq() || !irqs_disabled() || get_irq_regs() != outer))
-		pr_err("gflux nested IRQ mismatch: instance=%lu cpu=%u hardirq=%u flags=%lu irq_regs=%px thread_regs=%px task=%px\n",
+		pr_err("gflux nested IRQ mismatch: instance=%lu cpu=%u hardirq=%lu flags=%lu irq_regs=%px thread_regs=%px task=%px\n",
 		       gflux_instance_id, cpu, hardirq_count(), arch_local_save_flags(),
 		       get_irq_regs(), outer, current);
 	BUG_ON(!in_hardirq());

@@ -12,6 +12,7 @@
 #include <linux/printk.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
+#include <linux/irqdesc.h>
 #include <linux/tick.h>
 
 #include <asm/platform.h>
@@ -23,6 +24,7 @@
 #include <uapi/gflux/timer.h>
 
 int gflux_timer_irq;
+struct irq_desc *gflux_timer_desc;
 static DEFINE_PER_CPU_SHARED_ALIGNED(struct gflux_timer_state, timer_state);
 static DEFINE_PER_CPU(bool, timer_logged);
 
@@ -142,6 +144,7 @@ int __init gflux_timer_init(void)
 		goto out_free_desc;
 	}
 
+	gflux_timer_desc = irq_to_desc(gflux_timer_irq);
 	ret = cpuhp_setup_state(CPUHP_AP_CLINT_TIMER_STARTING,
 				"clockevents/gflux/timer:starting",
 				gflux_timer_starting_cpu,
@@ -155,6 +158,7 @@ int __init gflux_timer_init(void)
 
 	return 0;
 out_free_irq:
+	gflux_timer_desc = NULL;
 	free_percpu_irq(gflux_timer_irq, &gflux_clock_event);
 out_free_desc:
 	irq_free_desc(gflux_timer_irq);

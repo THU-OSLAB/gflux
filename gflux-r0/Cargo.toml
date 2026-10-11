@@ -4,15 +4,12 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-[lib]
-path = "src/lib/mod.rs"
-
 [[bin]]
 name = "gflux-r0"
 path = "src/main.rs"
 # The Multiboot kernel has its own entry and panic handler. Host unit tests
-# exercise the library; the binary is checked for x86_64-unknown-none.
-test = false
+# exercise the same module tree; the kernel builds for x86_64-unknown-none.
+test = true
 bench = false
 
 [features]

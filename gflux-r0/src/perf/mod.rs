@@ -3,6 +3,7 @@
 
 pub(crate) mod clock;
 #[cfg(any(
+    test,
     feature = "ipi-bench",
     feature = "ipi-path-probe",
     feature = "exception-probe"

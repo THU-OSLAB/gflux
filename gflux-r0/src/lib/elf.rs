@@ -7,6 +7,7 @@ const MAX_PROGRAM_HEADERS: usize = 32;
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
+pub const LINUX_DIRECT_BASE: u64 = 0x7000_0000_0000;
 pub const PF_EXECUTE: u32 = 1;
 pub const PF_WRITE: u32 = 2;
 pub const PF_READ: u32 = 4;
@@ -132,10 +133,10 @@ impl<'a> ElfImage<'a> {
             {
                 return Err(ElfError::Alignment);
             }
-            let mapped_start = crate::layout::R3_DIRECT_BASE
+            let mapped_start = LINUX_DIRECT_BASE
                 .checked_add(segment.physical_address)
                 .ok_or(ElfError::VirtualAddress)?;
-            let mapped_end = crate::layout::R3_DIRECT_BASE
+            let mapped_end = LINUX_DIRECT_BASE
                 .checked_add(memory_end)
                 .filter(|end| *end <= 1 << 47)
                 .ok_or(ElfError::VirtualAddress)?;
@@ -202,9 +203,11 @@ impl<'a> ElfImage<'a> {
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
 }
+
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
+
 fn u64_at(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
@@ -219,13 +222,14 @@ mod tests {
     fn put64(bytes: &mut [u8], at: usize, value: u64) {
         bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
     }
+
     fn fixture() -> Vec<u8> {
         let mut bytes = vec![0_u8; 8192];
         bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         bytes[16..18].copy_from_slice(&2_u16.to_le_bytes());
         bytes[18..20].copy_from_slice(&62_u16.to_le_bytes());
         bytes[20..24].copy_from_slice(&1_u32.to_le_bytes());
-        put64(&mut bytes, 24, crate::layout::R3_DIRECT_BASE + BASE);
+        put64(&mut bytes, 24, LINUX_DIRECT_BASE + BASE);
         put64(&mut bytes, 32, 64);
         bytes[52..54].copy_from_slice(&64_u16.to_le_bytes());
         bytes[54..56].copy_from_slice(&56_u16.to_le_bytes());
@@ -233,22 +237,24 @@ mod tests {
         bytes[64..68].copy_from_slice(&PT_LOAD.to_le_bytes());
         bytes[68..72].copy_from_slice(&(PF_READ | PF_EXECUTE).to_le_bytes());
         put64(&mut bytes, 72, 4096);
-        put64(&mut bytes, 80, crate::layout::R3_DIRECT_BASE + BASE);
+        put64(&mut bytes, 80, LINUX_DIRECT_BASE + BASE);
         put64(&mut bytes, 88, BASE);
         put64(&mut bytes, 96, 16);
         put64(&mut bytes, 104, 4096);
         put64(&mut bytes, 112, 4096);
         bytes
     }
+
     #[test]
     fn accepts_bss_and_valid_entry() {
         let data = fixture();
         let image = ElfImage::parse(&data, BASE, LIMIT).unwrap();
-        assert_eq!(image.entry(), crate::layout::R3_DIRECT_BASE + BASE);
+        assert_eq!(image.entry(), LINUX_DIRECT_BASE + BASE);
         let segment = image.segments().next().unwrap();
         assert_eq!(image.segment_bytes(&segment).len(), 16);
         assert_eq!(segment.memory_size, 4096);
     }
+
     #[test]
     fn rejects_writable_code_and_foreign_load_addresses() {
         let mut data = fixture();
@@ -264,6 +270,7 @@ mod tests {
             Err(ElfError::MemoryRange)
         ));
     }
+
     #[test]
     fn rejects_truncated_overflow_and_dynamic_images() {
         assert!(matches!(
@@ -289,6 +296,7 @@ mod tests {
             Err(ElfError::DynamicImage)
         ));
     }
+
     #[test]
     fn accepts_zero_vma_percpu_but_rejects_aliases_and_overlap() {
         let mut data = fixture();
@@ -311,10 +319,11 @@ mod tests {
             Err(ElfError::Overlap)
         ));
     }
+
     #[test]
     fn entry_must_be_executable() {
         let mut data = fixture();
-        put64(&mut data, 24, crate::layout::R3_DIRECT_BASE + BASE + 4096);
+        put64(&mut data, 24, LINUX_DIRECT_BASE + BASE + 4096);
         assert!(matches!(
             ElfImage::parse(&data, BASE, LIMIT),
             Err(ElfError::Entry)
@@ -327,10 +336,7 @@ mod tests {
         let image = ElfImage::parse(&data, BASE, LIMIT).unwrap();
         let segment = image.segments().next().unwrap();
         assert_eq!(segment.physical_address, BASE);
-        assert_eq!(
-            segment.virtual_address,
-            crate::layout::R3_DIRECT_BASE + BASE
-        );
+        assert_eq!(segment.virtual_address, LINUX_DIRECT_BASE + BASE);
         put64(&mut data, 80, BASE);
         put64(&mut data, 24, BASE);
         assert!(matches!(

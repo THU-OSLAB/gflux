@@ -20,6 +20,7 @@
 #include <asm/syscalls.h>
 #include <asm/exec_image.h>
 #include <asm/aspace.h>
+#include <asm/boot_profile.h>
 #include <asm/return.h>
 #include <asm/rewrite.h>
 #include <asm/uaccess_guard.h>
@@ -299,6 +300,7 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 {
 	bool shared_call_fp;
 
+	gflux_boot_switch(prev_p, next_p);
 	WARN_ON(current != prev_p);
 	shared_call_fp = switch_fpu_prepare(prev_p, next_p);
 	switch_fpu_finish(prev_p, next_p, shared_call_fp);

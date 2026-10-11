@@ -610,7 +610,7 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
         mounts.push(normalize_mount(mount, &base, &mut exports, cache)?);
     }
     crate::hostfs::validate_cache_aliases(&exports)?;
-    if exports.len() + 1 + usize::from(!process.terminal) > gflux_r0::pci::MAX_DEVICES {
+    if exports.len() + 1 + usize::from(!process.terminal) > gflux_r0::limits::MAX_PCI_DEVICES {
         return Err(invalid("too many OCI host exports"));
     }
     let mut bytes = LAUNCH_MAGIC.to_vec();

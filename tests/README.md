@@ -3,7 +3,7 @@
 Run commands from the repository root. Tests are grouped by execution environment;
 application fixtures and build fragments are shared rather than copied per driver.
 R3 selftests and R0 C/assembly fixtures live here. R0 Rust tests stay inside R0:
-`src/boot_tests.rs` holds the live boot checks, `#[cfg(test)] mod tests` holds host
+`src/boot/tests.rs` holds the live boot checks, `#[cfg(test)] mod tests` holds host
 unit tests beside their implementation, and `perf` holds optional measurement code.
 
 | Directory | Purpose | Entry point |

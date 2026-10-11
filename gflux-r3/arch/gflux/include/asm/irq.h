@@ -12,6 +12,10 @@
 #ifndef __ASSEMBLY__
 struct pt_regs;
 struct xregs_state;
+struct irq_desc;
+
+/* Permanent descriptor for the per-CPU timer, published before activation. */
+extern struct irq_desc *gflux_timer_desc;
 
 #ifdef CONFIG_GFLUX_SELFTEST
 void gflux_test_resched_callback(void (*fn)(void *), void *argument);

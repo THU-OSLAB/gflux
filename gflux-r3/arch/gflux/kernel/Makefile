@@ -13,7 +13,7 @@ obj-y = setup.o \
 	vdso.o \
 	vdso/
 
-obj-y += seed.o
+obj-y += image.o calibration.o
 obj-y += platform.o runtime.o return.o irq.o fpu.o timer.o idle.o
 CFLAGS_idle.o += -I$(srctree)/kernel/sched
 obj-$(CONFIG_PROC_FS) += instance.o

@@ -6,7 +6,9 @@ use super::stats::{elapsed, summarize};
 const SAMPLES: usize = 512;
 const RESCHEDULE_VECTOR: u8 = 3;
 
-crate::percpu::def_percpu! { static PROBE: IpiPathProbe = IpiPathProbe::new(); }
+crate::cpu::percpu::def_percpu! {
+    static PROBE: IpiPathProbe = IpiPathProbe::new();
+}
 
 pub(crate) fn mark_vector(vector: u8) {
     PROBE.access().with_mut(|probe| probe.mark_vector(vector));

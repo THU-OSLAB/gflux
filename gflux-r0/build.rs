@@ -188,7 +188,7 @@ fn generate_path_counters() {
     assert!(!names.is_empty());
     generated.push_str("}\nimpl PathCounter {\n");
     writeln!(generated, "    pub const COUNT: usize = {};", names.len()).unwrap();
-    generated.push_str("    pub const ALL: [Self; Self::COUNT] = [\n");
+    generated.push_str("    #[cfg(test)]\n    pub const ALL: [Self; Self::COUNT] = [\n");
     for name in &names {
         writeln!(generated, "        Self::{name},").unwrap();
     }
