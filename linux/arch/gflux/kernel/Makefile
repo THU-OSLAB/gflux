@@ -1,3 +1,6 @@
+ifeq ($(CONFIG_GFLUX_HOST),y)
+extra-y := vmlinux.lds
+else
 extra-y := vmlinux.lds
 
 KASAN_SANITIZE_stacktrace.o := n
@@ -81,4 +84,6 @@ obj-$(CONFIG_RSEQ) += rseq.o
 
 ifeq ($(CONFIG_GFLUX_SELFTEST),y)
 include $(srctree)/../tests/libos/Makefile
+endif
+
 endif

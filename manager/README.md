@@ -9,25 +9,29 @@ from host APIs. macOS is deferred.
 
 - `src/`: Rust host runtime and CLI.
 - `tests/`: Host runtime integration tests.
-- `oci-init/`: C guest `/init`, including OCI setup and terminal/stdio transports.
+- `../init/`: independent Rust LibOS init and terminal/stdio transports.
 
 The host runtime prepares the launch description consumed by the guest init.
-`scripts/build-oci-image.sh` builds `oci-init/main.c` with the fixed Flux glibc
-and embeds it in the guest image.
+`scripts/build-init.sh` links Rust init with the fixed Flux glibc.
+`scripts/build-oci-image.sh` embeds it in the monitor image.
+For Linux, `run-bundle --backend linux --bundle BUNDLE --kernel LIBOS_SO
+--init INIT --runtime LIBC_DIRECTORY --host-cpus LIST --timer-cpu CPU` owns
+the native backend process. RV64 uses `--counter-hz HZ` and its local timer.
+Linux `--memory` is a byte count; monitor retains QEMU size syntax.
 
 ## Module ownership
 
 | Module | Responsibility |
 | --- | --- |
 | qemu | Shared VM configuration, validation and argv construction |
-| runtime | Raw VM ownership, paused bring-up, CPU binding and exit supervision |
+| lifecycle | Raw VM ownership, paused bring-up, CPU binding and exit supervision |
 | qmp | Bounded JSON requests, matching response IDs, CPU identities and resume acknowledgement |
-| host | OS capabilities, native process ownership and exact CPU binding |
+| platform | OS capabilities, native process ownership and exact CPU binding |
 | storage | Authorized export/cache policy and backend/session interfaces |
 | console | Guest stdio and terminal session interfaces |
 | hostfs, stdio_bridge, terminal_bridge | Existing Linux implementations, reused by the CLI through those interfaces |
 | cli | Shared raw VM commands, command display and runtime diagnostics |
-| binary oci / runner | Existing Linux OCI preparation and result/timeout policy |
+| oci / native / runner | Existing Linux OCI preparation and result/timeout policy |
 
 HostBackend provides native process, storage and console providers.
 ManagedProcess, StorageSession, StdioSession and TerminalSession

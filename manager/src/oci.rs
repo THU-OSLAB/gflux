@@ -1,6 +1,7 @@
-//! Env's OCI control plane. No application runs on the host; guest_init.c consumes
+//! OCI preparation and authority admission. The LibOS init consumes
 //! a bounded, versioned launch description and uses normal Linux syscalls.
 use crate::hostfs::{Cache, Export, Manifest, authorized_source};
+use gflux_abi::launch::{self, Launch, Mount as LaunchMount};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -12,7 +13,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 const MAX_STRINGS: usize = 1024;
 const MAX_MOUNTS: usize = 64;
-const LAUNCH_MAGIC: &[u8; 8] = b"GFLXOCI6";
 const FLAG_ROOT_RO: u32 = 1;
 const FLAG_TERMINAL: u32 = 2;
 const FLAG_NO_NEW_PRIVS: u32 = 4;
@@ -304,14 +304,6 @@ struct Namespace {
     path: Option<String>,
 }
 
-struct GuestMount {
-    target: String,
-    source: String,
-    kind: String,
-    data: String,
-    flags: u64,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BindCache {
@@ -397,27 +389,12 @@ fn validate_policy_paths(paths: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-fn string(bytes: &mut Vec<u8>, value: &str) -> io::Result<()> {
-    valid_string(value)?;
-    word(bytes, value.len() as u32 + 1);
-    bytes.extend_from_slice(value.as_bytes());
-    bytes.push(0);
-    Ok(())
-}
-
-fn word(bytes: &mut Vec<u8>, value: u32) {
-    bytes.extend_from_slice(&value.to_le_bytes());
-}
-fn wide(bytes: &mut Vec<u8>, value: u64) {
-    bytes.extend_from_slice(&value.to_le_bytes());
-}
-
 fn normalize_mount(
     mount: Mount,
     base: &Path,
     exports: &mut Vec<Export>,
     cache: Cache,
-) -> io::Result<GuestMount> {
+) -> io::Result<LaunchMount> {
     container_path(&mount.destination)?;
     if mount.destination == "/" {
         return Err(invalid("mounts must not replace the OCI root"));
@@ -481,7 +458,7 @@ fn normalize_mount(
             epoch: 1,
         });
         flags |= libc::MS_NODEV | libc::MS_NOSUID;
-        (tag, "virtiofs".into())
+        (tag, launch::EXPORT_FILESYSTEM.into())
     } else {
         match mount.kind.as_str() {
             "proc" | "sysfs" | "tmpfs" | "devpts" | "mqueue" | "cgroup2" => (),
@@ -497,7 +474,7 @@ fn normalize_mount(
             mount.kind,
         )
     };
-    Ok(GuestMount {
+    Ok(LaunchMount {
         target: mount.destination,
         source,
         kind,
@@ -507,6 +484,18 @@ fn normalize_mount(
 }
 
 pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared> {
+    prepare_resources(bundle, backend_cpu, true)
+}
+
+pub fn prepare_linux(bundle: &Path) -> io::Result<Prepared> {
+    prepare_resources(bundle, None, false)
+}
+
+fn prepare_resources(
+    bundle: &Path,
+    backend_cpu: Option<usize>,
+    monitor: bool,
+) -> io::Result<Prepared> {
     let base = fs::canonicalize(bundle)?;
     let mut json = Vec::new();
     File::open(base.join("config.json"))?
@@ -562,7 +551,10 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
         if process.env.len() == MAX_STRINGS {
             return Err(invalid("no room for runtime library path"));
         }
+        #[cfg(target_arch="x86_64")]
         process.env.push("LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/lib64:/usr/lib64:/lib:/usr/lib".into());
+        #[cfg(target_arch="riscv64")]
+        process.env.push("LD_LIBRARY_PATH=/lib/riscv64-linux-gnu:/usr/lib/riscv64-linux-gnu:/lib64:/usr/lib64:/lib:/usr/lib".into());
     }
     let mut namespaces: u32 = libc::CLONE_NEWNS as u32;
     let mut seen = std::collections::BTreeSet::new();
@@ -606,14 +598,19 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
     let mut caches = bind_cache_policies(&config.annotations, &config.mounts)?;
     let mut mounts = Vec::new();
     for mount in config.mounts {
-        let cache = caches.remove(&mount.destination).unwrap_or_default();
+        let cache = caches.remove(&mount.destination).unwrap_or(if monitor {
+            Cache::Mutable
+        } else {
+            Cache::Exclusive
+        });
         mounts.push(normalize_mount(mount, &base, &mut exports, cache)?);
     }
     crate::hostfs::validate_cache_aliases(&exports)?;
-    if exports.len() + 1 + usize::from(!process.terminal) > gflux_abi::limits::MAX_PCI_DEVICES {
+    if monitor
+        && exports.len() + 1 + usize::from(!process.terminal) > gflux_abi::limits::MAX_PCI_DEVICES
+    {
         return Err(invalid("too many OCI host exports"));
     }
-    let mut bytes = LAUNCH_MAGIC.to_vec();
     let flags = if config.root.readonly {
         FLAG_ROOT_RO
     } else {
@@ -629,61 +626,37 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
         width: 80,
         height: 24,
     });
-    for value in [
+    let bytes = Launch {
         flags,
         namespaces,
-        process.user.uid,
-        process.user.gid,
+        uid: process.user.uid,
+        gid: process.user.gid,
         umask,
-        size.width as u32,
-        size.height as u32,
-        process.args.len() as u32,
-        process.env.len() as u32,
-        process.user.additional_gids.len() as u32,
-        mounts.len() as u32,
-        rlimits.len() as u32,
-    ] {
-        word(&mut bytes, value);
+        width: size.width as u32,
+        height: size.height as u32,
+        cwd: process.cwd,
+        hostname: config.hostname,
+        argv: process.args,
+        env: process.env,
+        groups: process.user.additional_gids,
+        mounts,
+        limits: rlimits
+            .into_iter()
+            .map(|(resource, soft, hard)| launch::ResourceLimit {
+                resource,
+                soft,
+                hard,
+            })
+            .collect(),
+        capabilities: launch::Capabilities {
+            present: cap_present,
+            masks: cap_masks,
+        },
+        masked_paths: config.linux.masked_paths,
+        readonly_paths: config.linux.readonly_paths,
     }
-    string(&mut bytes, &process.cwd)?;
-    string(&mut bytes, &config.hostname)?;
-    for arg in &process.args {
-        string(&mut bytes, arg)?;
-    }
-    for env in &process.env {
-        string(&mut bytes, env)?;
-    }
-    for gid in &process.user.additional_gids {
-        word(&mut bytes, *gid);
-    }
-    for mount in mounts {
-        wide(&mut bytes, mount.flags);
-        for value in [mount.target, mount.source, mount.kind, mount.data] {
-            string(&mut bytes, &value)?;
-        }
-    }
-    for (resource, soft, hard) in rlimits {
-        word(&mut bytes, resource);
-        wide(&mut bytes, soft);
-        wide(&mut bytes, hard);
-    }
-    word(&mut bytes, cap_present);
-    for mask in cap_masks {
-        wide(&mut bytes, mask);
-    }
-    word(&mut bytes, config.linux.masked_paths.len() as u32);
-    word(&mut bytes, config.linux.readonly_paths.len() as u32);
-    for path in config
-        .linux
-        .masked_paths
-        .iter()
-        .chain(&config.linux.readonly_paths)
-    {
-        string(&mut bytes, path)?;
-    }
-    if bytes.len() as u64 > CONFIG_LIMIT {
-        return Err(invalid("normalized OCI launch exceeds 1 MiB"));
-    }
+    .encode()
+    .map_err(|error| invalid(error.to_string()))?;
     // Other annotations remain metadata, never host command execution/hooks.
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -705,7 +678,11 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
         exports,
         backend_cpu,
     };
-    manifest.validate()?;
+    manifest.validate_resources(if monitor {
+        gflux_abi::limits::MAX_PCI_DEVICES
+    } else {
+        MAX_MOUNTS + 2
+    })?;
     crate::hostfs::validate_cache_aliases(&manifest.exports)?;
     fs::DirBuilder::new().mode(0o700).create(&directory)?;
     let mut launch = OpenOptions::new()
@@ -723,29 +700,42 @@ pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared
 }
 
 impl Prepared {
-    pub fn result(&self) -> io::Result<Option<u8>> {
-        let mut result = String::new();
-        match OpenOptions::new()
+    fn read_control(&self, name: &str, maximum: u64) -> io::Result<Option<String>> {
+        let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(self.directory.join("result"))
+            .open(self.directory.join(name))
         {
-            Ok(file) => {
-                let metadata = file.metadata()?;
-                if !metadata.is_file() || metadata.len() > 64 {
-                    return Err(invalid("guest result must be a small regular file"));
-                }
-                file.take(64).read_to_string(&mut result)?;
-            }
+            Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
+        };
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.len() > maximum {
+            return Err(invalid("init control records must be small regular files"));
         }
-        let status = result
-            .strip_prefix("exit ")
-            .and_then(|v| v.strip_suffix('\n'))
-            .and_then(|v| v.parse::<u8>().ok())
-            .ok_or_else(|| invalid("malformed guest exit result"))?;
-        Ok(Some(status))
+        let mut value = String::new();
+        file.take(maximum + 1).read_to_string(&mut value)?;
+        if value.len() as u64 > maximum {
+            return Err(invalid("init control record grew beyond its bound"));
+        }
+        Ok(Some(value))
+    }
+
+    pub fn failure(&self) -> io::Result<Option<String>> {
+        self.read_control("failed", 4096)
+    }
+
+    pub fn result(&self) -> io::Result<Option<u8>> {
+        self.read_control("result", 64)?
+            .map(|result| {
+                result
+                    .strip_prefix("exit ")
+                    .and_then(|value| value.strip_suffix('\n'))
+                    .and_then(|value| value.parse::<u8>().ok())
+                    .ok_or_else(|| invalid("malformed workload exit result"))
+            })
+            .transpose()
     }
 }
 
@@ -811,7 +801,7 @@ mod tests {
             policies["/scratch"],
         )
         .unwrap();
-        assert_eq!(guest.kind, "virtiofs");
+        assert_eq!(guest.kind, launch::EXPORT_FILESYSTEM);
         assert_eq!(guest.data, "");
         assert_eq!(exports[0].cache, Cache::Exclusive);
         assert!(!exports[0].read_only);
@@ -920,12 +910,5 @@ mod tests {
         assert!(validate_policy_paths(&["/proc/sys".into(), "/missing".into()]).is_ok());
         assert!(validate_policy_paths(&["../outside".into()]).is_err());
         assert!(validate_policy_paths(&vec!["/same".into(); MAX_STRINGS + 1]).is_err());
-    }
-    #[test]
-    fn wire_strings_are_length_bounded_and_nul_terminated() {
-        let mut bytes = Vec::new();
-        string(&mut bytes, "arg").unwrap();
-        assert_eq!(bytes, b"\x04\0\0\0arg\0");
-        assert!(string(&mut bytes, &"x".repeat(4096)).is_err());
     }
 }

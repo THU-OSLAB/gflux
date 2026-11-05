@@ -1,0 +1,9 @@
+[package]
+name = "gflux-init"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gflux-abi = { path = "../abi", features = ["alloc"] }
+libc = "0.2"

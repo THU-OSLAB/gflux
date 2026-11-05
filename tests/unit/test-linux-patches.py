@@ -69,6 +69,20 @@ class PatchTests(unittest.TestCase):
         self.call("reverse")
         self.assertEqual(self.file.read_text(), BASE)
 
+    def test_make_jobserver_survives_transaction(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        env = dict(os.environ, MAKEFLAGS=f" -j --jobserver-auth={reader},{writer}")
+        probe = ("import os,sys; r,w=map(int,sys.argv[1:]); "
+                 "os.write(w,b'x'); assert os.read(r,1)==b'x'")
+        result = subprocess.run(self.command("run", sys.executable, "-c", probe,
+                                              str(reader), str(writer)),
+                                env=env, pass_fds=(reader, writer),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.file.read_text(), BASE)
+
     def test_failure_restores_base_and_preserves_unrelated_files(self):
         note = self.source / "user-note"
         note.write_text("keep me\n")

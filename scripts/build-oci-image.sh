@@ -21,12 +21,10 @@ fi
     -e GFLUX_MPK -e PCI -e PCI_MSI -e VIRTIO_MENU -e VIRTIO_PCI \
     -d VIRTIO_PCI_LEGACY -e FUSE_FS -e VIRTIO_FS -e VIRTIO_CONSOLE \
     -e TTY -e GFLUX_CONSOLE_TTY -d VGA_CONSOLE
-GFLUX_LIBC_ROOTFS="$rootfs" \
-    GFLUX_LIBC_INIT_SOURCE="$repo_root/init/main.c" \
-    "$repo_root/scripts/build-libc-init.sh"
-mkdir -p "$rootfs/backends/linux"
+GFLUX_INIT_OUTPUT="$rootfs" "$repo_root/scripts/build-init.sh"
+mkdir -p "$rootfs/gflux-runtime"
 for library in "$prefix"/lib/*.so.*; do
-    install -m 0755 "$library" "$rootfs/backends/linux/$(basename "$library")"
+    install -m 0755 "$library" "$rootfs/gflux-runtime/$(basename "$library")"
 done
 GFLUX_R3_IMAGE_OUTPUT="$output" GFLUX_INITRAMFS_SOURCE="$rootfs" \
     "$repo_root/scripts/build-libos-image.sh"

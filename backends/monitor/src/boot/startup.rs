@@ -1,5 +1,5 @@
 use crate::println;
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "none"))]
 use core::panic::PanicInfo;
 
 const MULTIBOOT_BOOTLOADER_MAGIC: u32 = 0x2badb002;
@@ -76,7 +76,7 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     crate::sidecar::run()
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
     println!("[gflux-monitor] panic: {}", info);

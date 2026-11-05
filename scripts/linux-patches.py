@@ -192,10 +192,25 @@ def source_git(source):
     prefix = source.relative_to(top).as_posix()
     head = git(["rev-parse", "HEAD"], top)
     tree = git(["rev-parse", "HEAD^{tree}" if prefix == "." else f"HEAD:{prefix}"], top)
-    delta = git(["diff", "--binary", "--full-index", "--no-ext-diff", "HEAD", "--", prefix], top)
-    if head.returncode or tree.returncode or delta.returncode:
+    if head.returncode:
         raise PatchError("cannot fingerprint tracked kernel source")
-    return {"head": head.stdout.decode().strip(), "tree": tree.stdout.decode().strip(),
+    if tree.returncode:
+        # A directory move may be staged before the commit naming the new
+        # prefix exists. Fingerprint the staged tree and its worktree delta.
+        index = git(["ls-files", "--stage", "--", prefix], top)
+        if index.returncode:
+            raise PatchError("cannot fingerprint kernel index")
+        if not index.stdout:
+            return None
+        tree_id = "index-sha256:" + digest(index.stdout)
+        delta_args = ["diff", "--binary", "--full-index", "--no-ext-diff", "--", prefix]
+    else:
+        tree_id = tree.stdout.decode().strip()
+        delta_args = ["diff", "--binary", "--full-index", "--no-ext-diff", "HEAD", "--", prefix]
+    delta = git(delta_args, top)
+    if delta.returncode:
+        raise PatchError("cannot fingerprint tracked kernel source")
+    return {"head": head.stdout.decode().strip(), "tree": tree_id,
             "tracked_diff_sha256": digest(delta.stdout)}
 
 
@@ -237,7 +252,21 @@ def rollback(source, before, patched):
 
 def run_command(command, cwd):
     checkpoint()
-    process = subprocess.Popen(command, cwd=cwd, start_new_session=True)
+    # GNU make's pipe jobserver must survive this transaction wrapper. FIFO
+    # jobservers need no descriptors; ignore stale pipe numbers from callers.
+    jobserver = re.search(r"(?:^|\s)--jobserver-(?:auth|fds)=(\d+),(\d+)(?=\s|$)",
+                          os.environ.get("MAKEFLAGS", ""))
+    descriptors = ()
+    if jobserver:
+        candidates = tuple(int(value) for value in jobserver.groups())
+        try:
+            if all(value >= 3 and stat.S_ISFIFO(os.fstat(value).st_mode)
+                   for value in candidates):
+                descriptors = candidates
+        except OSError:
+            pass
+    process = subprocess.Popen(command, cwd=cwd, start_new_session=True,
+                               pass_fds=descriptors)
     try:
         while True:
             if STOP:

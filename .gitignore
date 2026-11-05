@@ -15,3 +15,14 @@ __pycache__/
 /native-r0-interface-proposal.md
 /core-leasing-design.md
 /linux/GFLUX.md
+
+# Host runtime/module build products and cross-libc staging.
+/kmod/**/*.o
+/kmod/**/*.ko
+/kmod/**/*.mod
+/kmod/**/*.mod.c
+/kmod/**/.*.cmd
+/kmod/**/Module.symvers
+/kmod/**/modules.order
+/kmod/**/.tmp_versions/
+/third-party/install*/

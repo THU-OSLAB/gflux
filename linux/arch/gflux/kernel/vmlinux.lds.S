@@ -1,3 +1,6 @@
+#ifdef CONFIG_GFLUX_HOST
+#include "../backends/linux/kernel/vmlinux.lds.S"
+#else
 /* SPDX-License-Identifier: GPL-2.0 */
 #include <linux/export.h>
 
@@ -146,3 +149,5 @@ SECTIONS
 
 	DISCARDS
 }
+
+#endif /* CONFIG_GFLUX_HOST */

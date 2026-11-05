@@ -144,7 +144,7 @@ static void platform_console_write(struct console *console, const char *text, un
 }
 
 static struct console platform_console = {
-	.name = "gflux-backend-monitor", .write = platform_console_write,
+	.name = "backends/monitor", .write = platform_console_write,
 	.flags = CON_BOOT | CON_PRINTBUFFER | CON_ENABLED, .index = -1,
 };
 

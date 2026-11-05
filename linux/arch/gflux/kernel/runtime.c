@@ -50,7 +50,7 @@ static vm_fault_t header_fault(const struct vm_special_mapping *mapping,
 }
 
 static const struct vm_special_mapping header_mapping = {
-	.name = "[gflux-runtime]", .fault = header_fault,
+	.name = "[backends/linux]", .fault = header_fault,
 };
 
 #ifdef CONFIG_GFLUX_SELFTEST

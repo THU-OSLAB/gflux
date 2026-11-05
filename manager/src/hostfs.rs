@@ -67,10 +67,11 @@ impl Manifest {
     }
 
     pub fn validate(&self) -> io::Result<()> {
-        if self.version != 1
-            || self.exports.is_empty()
-            || self.exports.len() > gflux_abi::limits::MAX_PCI_DEVICES
-        {
+        self.validate_resources(gflux_abi::limits::MAX_PCI_DEVICES)
+    }
+
+    pub fn validate_resources(&self, limit: usize) -> io::Result<()> {
+        if self.version != 1 || self.exports.is_empty() || self.exports.len() > limit {
             return Err(invalid(
                 "hostfs requires version=1 and a bounded nonempty export list",
             ));

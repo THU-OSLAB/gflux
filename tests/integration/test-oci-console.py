@@ -10,6 +10,9 @@ import time
 
 def main():
     command = sys.argv[1:]
+    skip_runtime = command[:1] == ["--skip-runtime-probe"]
+    if skip_runtime:
+        command = command[1:]
     io_only = command[:1] == ["--io-only"]
     if io_only:
         command = command[1:]
@@ -47,6 +50,9 @@ def main():
                 if io_only:
                     send(b"IFS= read -r value; test \"$value\" = GFLUX_INPUT && printf 'OCI_JOB_OK\\n'; exit 9\nGFLUX_INPUT\n")
                     stage, output = 9, b""
+                elif skip_runtime:
+                    send(b"printf 'OCI_SLEEP_READY\\n'; /bin/sleep 30\n")
+                    stage, output = 3, b""
                 else:
                     send(b"/bin/runtime-check\n")
                     stage, output = 2, b""
@@ -77,7 +83,7 @@ def main():
         if io_only:
             print("OCI bash console I/O passed: tty=1 read=1 write=1 exit_status=9")
         else:
-            print("OCI bash terminal passed: dynamic_runtime=1 sigint=1 stop_job=1 exit_status=9")
+            print(f"OCI bash terminal passed: dynamic_runtime={'skipped' if skip_runtime else '1'} sigint=1 stop_job=1 exit_status=9")
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGTERM)

@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0
+#include <linux/elf.h>
+#include <linux/sched/task_stack.h>
+#include <asm/ptrace.h>
+#include <asm/x86/fpu.h>
+
+#ifdef CONFIG_COREDUMP
+int flux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs)
+{
+	flux_elf_core_copy_regs(*regs, task_pt_regs(task));
+	(*regs)[21] = task->thread.fsbase;
+	return 1;
+}
+
+int elf_core_copy_task_fpregs(struct task_struct *task, elf_fpregset_t *fp)
+{
+	if (task == current && !test_thread_flag(TIF_NEED_FPU_LOAD)) {
+		preempt_disable();
+		save_xstate_full(task_xstate(task));
+		preempt_enable();
+	}
+	memcpy(fp, task_xstate(task), sizeof(*fp));
+	return 1;
+}
+#endif

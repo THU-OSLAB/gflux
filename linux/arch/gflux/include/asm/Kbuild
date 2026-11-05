@@ -27,3 +27,5 @@ generic-y += qrwlock.h
 
 generated-y += syscalls_64.h
 generated-y += syscalls_noshim_64.h
+
+generic-y += qrwlock_types.h

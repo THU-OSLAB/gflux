@@ -47,17 +47,17 @@ REMOTE
     trap 'rm -f -- "$manifest"' EXIT
     git -C "$repo_root" ls-files -z --cached --others --exclude-standard -- \
         .cargo Cargo.toml Cargo.lock Makefile rust-toolchain.toml \
-        abi manager backends linux init scripts tests patches playground > "$manifest"
+        abi manager backends linux init include kmod configs scripts tests patches playground > "$manifest"
     [[ -s $manifest ]] || die 'empty source manifest'
     source_id=$({
         git -C "$repo_root" rev-parse HEAD
         git -C "$repo_root" diff --binary HEAD -- .cargo Cargo.toml Cargo.lock Makefile rust-toolchain.toml \
-            abi manager backends linux init scripts tests patches playground
+            abi manager backends linux init include kmod configs scripts tests patches playground
         while IFS= read -r -d '' file; do
             sha256sum "$repo_root/$file"
         done < <(git -C "$repo_root" ls-files -z --others --exclude-standard -- \
             .cargo Cargo.toml Cargo.lock Makefile rust-toolchain.toml \
-            abi manager backends linux init scripts tests patches playground)
+            abi manager backends linux init include kmod configs scripts tests patches playground)
     } | sha256sum | cut -d ' ' -f 1)
     deployed_id=$(ssh "$host" "test ! -f $play_root/state/deployed-id || head -n 1 $play_root/state/deployed-id")
     if [[ $source_id != "$deployed_id" ]]; then

@@ -1,4 +1,5 @@
-use crate::{hostfs, oci, supervisor};
+use crate::{hostfs, supervisor};
+use gflux_manager::oci;
 #[cfg(test)]
 use gflux_manager::qemu::parse_cpu_list;
 use std::fs;
@@ -117,7 +118,35 @@ pub fn run(args: Vec<String>) -> ExitCode {
     }
 }
 
-pub fn run_bundle(args: Vec<String>) -> ExitCode {
+pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
+    if let Some(index) = (0..args.len())
+        .step_by(2)
+        .find(|index| args[*index] == "--backend")
+    {
+        let Some(backend) = args.get(index + 1) else {
+            eprintln!("gflux-manager: missing --backend value");
+            return ExitCode::from(2);
+        };
+        match backend.as_str() {
+            "linux" => {
+                args.drain(index..index + 2);
+                return match gflux_manager::native::run_bundle(args) {
+                    Ok(code) => ExitCode::from(code),
+                    Err(error) => {
+                        eprintln!("gflux-manager: {error}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            "monitor" => {
+                args.drain(index..index + 2);
+            }
+            _ => {
+                eprintln!("gflux-manager: --backend expects linux or monitor");
+                return ExitCode::from(2);
+            }
+        }
+    }
     let result = (|| -> io::Result<u8> {
         let mut common = Vec::new();
         let mut bundle = None;
@@ -411,10 +440,11 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                 backends.check()?;
             }
             if let Some(bundle) = bundle {
-                if bundle.directory.join("failed").is_file() {
-                    return Err(io::Error::other(
-                        "guest OCI bootstrap failed (see console log)",
-                    ));
+                if let Some(error) = bundle.failure()? {
+                    return Err(io::Error::other(format!(
+                        "LibOS init failed: {}",
+                        error.trim_end()
+                    )));
                 }
                 if let Some(status) = bundle.result()? {
                     if bridge.as_ref().is_some_and(|bridge| !bridge.outputs_done()) {

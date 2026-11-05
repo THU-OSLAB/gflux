@@ -9,8 +9,6 @@ use std::process::ExitCode;
 #[cfg(target_os = "linux")]
 use gflux_manager::hostfs;
 #[cfg(target_os = "linux")]
-mod oci;
-#[cfg(target_os = "linux")]
 mod runner;
 #[cfg(target_os = "linux")]
 mod supervisor;
@@ -40,15 +38,15 @@ fn main() -> ExitCode {
 
 fn usage() {
     println!(
-        "gflux-manager - gFlux guest lifecycle CLI\n\n\
+        "gflux-manager - gFlux instance lifecycle CLI\n\n\
          Usage:\n  gflux-manager doctor\n  \
          gflux-manager inspect-linux ELF_PATH\n  \
          gflux-manager qemu-command [OPTIONS]\n  \
          gflux-manager run-monitor [--name NAME] [--image PATH] [--bios PATH] [--cpus N] [--memory SIZE] \
          [--accel kvm|whpx|tcg] [--qemu PATH] [--cpu-model MODEL] [--host-cpus LIST] [--vfio BDF] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
-         gflux-manager run-bundle --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
+         gflux-manager run-bundle [--backend monitor] --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
          [--backend-cpu CPU] [--console-log NEW_PATH] [run-monitor options, except --hostfs]\n\n\
-         OCI/hostfs options require connected storage and console backends."
+         Linux: run-bundle --backend linux --bundle DIRECTORY --kernel LIBOS_SO --init INIT --runtime LIBC_DIRECTORY --host-cpus LIST [--timer-cpu CPU] [--counter-hz HZ] [--memory BYTES] [--linux-backend EXECUTABLE]"
     );
 }
 

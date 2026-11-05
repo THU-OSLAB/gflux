@@ -1,0 +1,4 @@
+$(module)-y += arch/x86/uintr.o arch/x86/hook.o arch/x86/mpk.o \
+	arch/x86/compat.o \
+	arch/x86/posted_irq.o
+$(module)-y += arch/x86/projection.o

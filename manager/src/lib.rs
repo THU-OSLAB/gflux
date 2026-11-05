@@ -16,3 +16,9 @@ pub mod terminal_bridge;
 
 #[cfg(target_os = "linux")]
 pub mod vfio;
+
+#[cfg(target_os = "linux")]
+pub mod oci;
+
+#[cfg(target_os = "linux")]
+pub mod native;

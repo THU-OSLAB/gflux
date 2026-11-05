@@ -1,19 +1,51 @@
 # gFlux
 
-**Linux and unmodified applications on a native Rust kernel inside KVM**
+**One Linux source tree for x86 and RISC-V, on host modules or a guest kernel**
 
 [Try OCI bash](#quick-start) · [Architecture](#architecture) · [Source layout](#source-layout) · [Build](#build) · [Tests and documentation](#tests-and-documentation)
 
-gFlux pairs a small privileged Rust kernel (**R0**) with a Linux 6.6 runtime
-(**R3**). Linux and applications execute at CPL3, with MPK separating their
-memory domains. R0 owns privileged hardware, page-table authority and interrupt
-delivery. `gflux-manager` manages the VM and OCI lifecycle from the physical host.
+gFlux runs one Linux LibOS on two execution backends: a Linux host adapter
+and a privileged Rust monitor. OCI preparation and lifecycle ownership live in
+`manager/`; workload initialization runs inside the LibOS in `init/`.
+
+```text
+manager/              OCI preparation, resource admission and lifecycle
+backends/linux/       Rust Linux execution backend
+backends/monitor/     Privileged Rust monitor
+linux/                Shared LibOS Linux, with one arch/gflux port
+init/                 Common workload initialization and exec
+abi/                  Shared boot/image and launch contracts
+kmod/                 Linux kernel-side interface
+```
+
+Select `GFLUX_BACKEND=linux|monitor`, `GFLUX_ARCH=x86|riscv`, and, for Linux,
+`GFLUX_MM=kmod|umm`. The monitor supports x86 without hardware UINTR; Linux
+supports x86/kmod and RV64/kmod or UMM. `make backend-info` prints the selection.
+See [component ownership and backend contracts](BACKENDS.md).
+
+The monitor runs inside the VM at CPL0. The shared Linux instance and
+applications run at CPL3, with MPK separating their memory domains. The Linux
+backend supplies the corresponding execution services through its host and
+kernel module. Each mode preserves its own privileged-operation ABI.
 
 [![gFlux running Ubuntu bash from a Docker image](playground/assets/demo-preview.png)](playground/assets/gflux-docker-playground-demo.mp4)
 
 [Watch the demo: Ubuntu bash on gFlux from a Docker image](playground/assets/gflux-docker-playground-demo.mp4).
 
 ## Quick start
+
+For the host backends, build from this repository (no separate Flux checkout):
+
+```sh
+make -j8 build GFLUX_ARCH=x86 GFLUX_BACKEND=linux GFLUX_MM=kmod \
+    KCONFIG=linux66_compat_defconfig SMP=1 MAX_CPUS=4 MPK=1
+make -j8 build GFLUX_ARCH=riscv GFLUX_BACKEND=linux GFLUX_MM=kmod \
+    CROSS_COMPILE=riscv64-linux-gnu- SMP=1 MAX_CPUS=4 MPK=1
+make -j8 build GFLUX_ARCH=riscv GFLUX_BACKEND=linux GFLUX_MM=umm \
+    CROSS_COMPILE=riscv64-linux-gnu- SMP=1 MAX_CPUS=4 UPF_TLB=utlbflush-sync
+```
+
+For the prepared x86 guest playground:
 
 From a workstation terminal in this repository:
 
@@ -63,11 +95,12 @@ uses a separate deployment. Rootfs and experiment data live outside the source r
 
 | Component | Execution location | Responsibility |
 | --- | --- | --- |
-| **R0** | Inside the VM, CPL0 | Privileged CPU state, MM/PCID authority, faults, interrupts and R0 calls. |
-| **R3 Linux** | Inside the VM, CPL3 | Linux scheduling, memory management, filesystems and syscall handling. |
-| **Applications** | Inside the VM, CPL3 | Unmodified programs in the MPK application domain. |
-| **gflux-manager** | Physical host Linux | Launch, supervise and tear down the VM and its OCI/backend resources. |
-| **oci-init** | Process `/init` inside R3 Linux | Apply OCI mounts, credentials and terminal settings, then execute the application. |
+| **monitor backend** | VM, CPL0 | Privileged CPU state, MM/PCID authority, faults and interrupts. |
+| **Linux backend** | Linux host, CPL3 | CPU workers, shared memory, signals and kmod/UMM integration. |
+| **LibOS Linux** | CPL3 on either backend | Linux scheduling, memory management, filesystems and syscall handling. |
+| **Applications** | LibOS userspace | Unmodified programs in the MPK application domain. |
+| **manager** | Host | Prepare OCI resources, launch and supervise backend instances. |
+| **init** | LibOS process | Apply namespaces, mounts, identity, limits and terminal settings, then execute the application. |
 
 R0 and the MPK-protected R3 kernel form the trusted computing base. R0 checks
 the saved execution domain before privileged operations; R3 uses uaccess for
@@ -82,29 +115,23 @@ fences through acknowledgement.
 ## Source layout
 
 ```text
-backends/monitor/             Rust privileged kernel and R0 unit/boot checks
-linux/             Linux 6.6 tree with the arch/gflux backend
-manager/            VM/OCI lifecycle tooling
-  src/                Host runtime and CLI
-  oci-init/           Production guest init and terminal/stdio transports
-scripts/             Build, image preparation and launch entry points
-tests/
-  r0/                R0 C/assembly boot and optional measurement fixtures
-  r3/                Kernel-linked Linux selftests
-  abi/               Standalone ABI probes
-  unit/              Host-side code and helper checks
-  integration/       Real VM and OCI regression drivers
-  apps/              Guest application fixtures
-  bench/             Measurement drivers
-playground/          Interactive examples and usage documentation
-patches/linux/       Transactionally maintained generic Linux changes
-third-party/glibc/   Pinned Flux-modified guest libc
+abi/                 Shared boot, image and workload launch contracts
+manager/             OCI preparation and backend lifecycle (Rust)
+init/                Container initialization, stdio/tty and exec (Rust)
+backends/linux/      Linux host execution backend (Rust and entry assembly)
+backends/monitor/    Privileged monitor backend (Rust and entry assembly)
+linux/               Shared Linux 6.6 tree; arch/gflux/arch/{x86,riscv}
+include/             Shared Linux/kmod ABI and RV64 instruction wrappers
+kmod/                x86 and RV64 host module
+scripts/             Build and image preparation entry points
+tests/               ABI, unit, monitor, LibOS and application regressions
+playground/          Interactive examples
+patches/             Transactional generic Linux patch profiles
+third-party/glibc/   Pinned LibOS libc
 ```
 
-`init/` contains the guest-side companion to the host runtime.
-Pure Rust tests stay beside their implementation; R0 boot checks live in
-`src/boot_tests.rs`.
-R3 selftests in `tests/libos/` require `CONFIG_GFLUX_SELFTEST`.
+Rust tests stay beside their implementation. Kernel-linked selftests in
+`tests/libos/` require `CONFIG_GFLUX_SELFTEST`.
 
 ## Build
 
@@ -146,8 +173,10 @@ profiles; application memory requirements still apply. See the
 [small-memory and backing measurements](../docs/performance/r3-low-memory-20261009.md)
 for the distinction between declared RAM, resident backing and total footprint.
 
-The guest libc is [FastLKL/glibc](https://github.com/FastLKL/glibc), pinned to
-`4e63d6b48ffcdd1b5e25a95f11d14c70276ef1f8`. Its modified syscall gates are part
+The shared libc is [FastLKL/glibc](https://github.com/FastLKL/glibc), pinned to
+`f3f5b1d9860392cace394934c3022fcb8d50cba1`. Compared with the former guest pin,
+this adds only RV64 syscall/context gate fixes; x86 sources are identical.
+Its modified syscall gates are part
 of the runtime ABI. It is installed out of tree without changing the host libc;
 the resulting libc/loader are for guest execution.
 

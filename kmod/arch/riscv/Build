@@ -1,0 +1,19 @@
+# Native user interrupts and the ftrace argument frame are required.
+# MPK isolation is optional in the trusted software-dispatch configuration.
+ifneq ($(KERNELRELEASE),)
+ifneq ($(CONFIG_RISCV_UINTR),y)
+$(error RV64 Flux requires CONFIG_RISCV_UINTR=y)
+endif
+ifneq ($(CONFIG_DYNAMIC_FTRACE_WITH_ARGS),y)
+$(error RV64 Flux requires CONFIG_DYNAMIC_FTRACE_WITH_ARGS=y)
+endif
+ifneq ($(CONFIG_KPROBES),y)
+$(error RV64 Flux requires CONFIG_KPROBES=y for symbol lookup)
+endif
+ifneq ($(CONFIG_KALLSYMS_ALL),y)
+$(error RV64 Flux requires CONFIG_KALLSYMS_ALL=y for MM symbols)
+endif
+endif
+
+$(module)-y += arch/riscv/hook.o arch/riscv/uintr.o arch/riscv/mpk.o arch/riscv/mm.o
+$(module)-y += arch/riscv/projection.o

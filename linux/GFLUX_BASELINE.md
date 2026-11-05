@@ -19,10 +19,28 @@ global include path have since been removed: the native port uses only
 `arch/gflux/include/uapi/gflux/`. The original headers remain recoverable from
 the import commit or the source repository; future imports do not copy them.
 
-This is an import baseline, not itself evidence that Linux boots under gflux-backend-monitor.
+This is an import baseline, not itself evidence that Linux boots under backends/monitor.
 At import, the inherited host runtime calls, UINTR instructions, and signal
 bridge required replacement in `arch/gflux`; subsequent commits record that work.
 The original Flux repository has not been modified.
+
+## Unified host-backend import
+
+On 2026-11-05, the host runtime and `arch/flux` from Flux commit
+`c1b54bb55` were integrated into the single `arch/gflux` architecture. Host services live
+in `arch/gflux/backends/linux`, and ISA implementations live in
+`arch/gflux/arch/{x86,riscv}`. Every backend builds with `ARCH=gflux` and
+`CONFIG_GFLUX_*`; there is no second `arch/flux` port.
+The removal of `arch/flux` and host ABI headers described above records the
+earlier guest-only import; the unified repository now maintains these as the
+active x86/RV64 host port and its runtime/module ABI.
+
+There is still one Linux source tree. The 35 differing generic base files and
+the ordered host compatibility patches live in `../patches/flux-linux/` and
+are applied only during host-port builds. Guest builds retain the source
+restorations below and their existing patch profile. Both profiles use the
+same transaction engine and source lock. See [backend contracts](../BACKENDS.md)
+and the full import hashes in `../patches/flux-linux/provenance.json`.
 
 ## Generic-source restorations
 
