@@ -29,7 +29,7 @@ parser.add_argument("--linux-possible-cpus", type=int, default=1)
 parser.add_argument("--linux-smp-locks", action="store_true", help="Keep stock x86 SMP LOCK prefixes with noreplace-smp")
 parser.add_argument("--guest-kernel-release", default=os.uname().release,
                     help="Expected stock guest release; defaults to the host release")
-parser.add_argument("--gflux-runtime", default="/gflux-runtime", help="Primary: patched runtime; a native runtime is diagnostic-only")
+parser.add_argument("--backends/linux", default="/backends/linux", help="Primary: patched runtime; a native runtime is diagnostic-only")
 parser.add_argument("--platform", choices=("native", "kvm", "gflux"), action="append")
 args = parser.parse_args()
 assert os.geteuid() == 0 and 1 <= args.repetitions <= 12

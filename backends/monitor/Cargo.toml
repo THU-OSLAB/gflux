@@ -1,0 +1,23 @@
+[package]
+name = "gflux-backend-monitor"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "gflux-backend-monitor"
+path = "src/main.rs"
+# The Multiboot kernel has its own entry and panic handler. Host unit tests
+# exercise the same module tree; the kernel builds for x86_64-unknown-none.
+test = true
+bench = false
+
+[features]
+boot-profile = []
+trusted-checks = []
+ipi-path-probe = []
+exception-probe = []
+ipi-bench = []
+
+[dependencies]
+gflux-abi = { path = "../../abi" }

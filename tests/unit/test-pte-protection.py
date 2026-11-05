@@ -10,7 +10,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--cc", default="cc")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-source = (root / "gflux-r3/arch/gflux/include/asm/pgtable-mmu.h").read_text()
+source = (root / "linux/arch/gflux/include/asm/pgtable-mmu.h").read_text()
 start = source.index("static inline bool gflux_pte_prot_reuses_admission(")
 body = source[start:source.index("\n#define __HAVE_ARCH_PTE_SAME", start)]
 constants = "\n".join(re.findall(r"^#define (?:_PAGE_\w+|GFLUX_PFN_MASK)\s+[^\n]+",

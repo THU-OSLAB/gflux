@@ -7,7 +7,7 @@
 gFlux pairs a small privileged Rust kernel (**R0**) with a Linux 6.6 runtime
 (**R3**). Linux and applications execute at CPL3, with MPK separating their
 memory domains. R0 owns privileged hardware, page-table authority and interrupt
-delivery. `gflux-env` manages the VM and OCI lifecycle from the physical host.
+delivery. `gflux-manager` manages the VM and OCI lifecycle from the physical host.
 
 [![gFlux running Ubuntu bash from a Docker image](playground/assets/demo-preview.png)](playground/assets/gflux-docker-playground-demo.mp4)
 
@@ -38,7 +38,7 @@ command, and opens interactive bash under gFlux.
 ```
 
 Options precede the image name; the guest program follows `--`. Docker supplies
-the image filesystem; `gflux-env run-bundle` executes the application under
+the image filesystem; `gflux-manager run-bundle` executes the application under
 gFlux. The printed `docker run --runtime=flux` line is the reference interface
 from the original Flux repository.
 
@@ -66,7 +66,7 @@ uses a separate deployment. Rootfs and experiment data live outside the source r
 | **R0** | Inside the VM, CPL0 | Privileged CPU state, MM/PCID authority, faults, interrupts and R0 calls. |
 | **R3 Linux** | Inside the VM, CPL3 | Linux scheduling, memory management, filesystems and syscall handling. |
 | **Applications** | Inside the VM, CPL3 | Unmodified programs in the MPK application domain. |
-| **gflux-env** | Physical host Linux | Launch, supervise and tear down the VM and its OCI/backend resources. |
+| **gflux-manager** | Physical host Linux | Launch, supervise and tear down the VM and its OCI/backend resources. |
 | **oci-init** | Process `/init` inside R3 Linux | Apply OCI mounts, credentials and terminal settings, then execute the application. |
 
 R0 and the MPK-protected R3 kernel form the trusted computing base. R0 checks
@@ -82,9 +82,9 @@ fences through acknowledgement.
 ## Source layout
 
 ```text
-gflux-r0/             Rust privileged kernel and R0 unit/boot checks
-gflux-r3/             Linux 6.6 tree with the arch/gflux backend
-gflux-env/            VM/OCI lifecycle tooling
+backends/monitor/             Rust privileged kernel and R0 unit/boot checks
+linux/             Linux 6.6 tree with the arch/gflux backend
+manager/            VM/OCI lifecycle tooling
   src/                Host runtime and CLI
   oci-init/           Production guest init and terminal/stdio transports
 scripts/             Build, image preparation and launch entry points
@@ -101,10 +101,10 @@ patches/linux/       Transactionally maintained generic Linux changes
 third-party/glibc/   Pinned Flux-modified guest libc
 ```
 
-`gflux-env/oci-init/` contains the guest-side companion to the host runtime.
+`init/` contains the guest-side companion to the host runtime.
 Pure Rust tests stay beside their implementation; R0 boot checks live in
 `src/boot_tests.rs`.
-R3 selftests in `tests/r3/` require `CONFIG_GFLUX_SELFTEST`.
+R3 selftests in `tests/libos/` require `CONFIG_GFLUX_SELFTEST`.
 
 ## Build
 
@@ -123,10 +123,10 @@ GFLUX_R3_MEMORY=1G make build-oci-image
 | Output | Purpose |
 | --- | --- |
 | `build/gflux-oci.iso` | R0/R3 image with OCI init. |
-| `target/release/gflux-env` | Host lifecycle CLI. |
+| `target/release/gflux-manager` | Host lifecycle CLI. |
 | `build/glibc-install` | Guest libc and loader. |
 
-The launcher also needs a matching `virtiofsd`. `make build-r3-image` embeds
+The launcher also needs a matching `virtiofsd`. `make build-libos-image` embeds
 a small raw-syscall bring-up fixture; use `make build-oci-image` for OCI
 applications.
 
@@ -154,7 +154,7 @@ the resulting libc/loader are for guest execution.
 The R3 output is native `gflux.elf`. R0/R3 images must use matching boot and
 call ABIs. Generic Linux patches are applied in series and restored after
 checks/builds; committed generic sources stay at their pinned base state.
-See [Linux import provenance](gflux-r3/GFLUX_BASELINE.md) for supported features.
+See [Linux import provenance](linux/GFLUX_BASELINE.md) for supported features.
 
 ## Tests and documentation
 
@@ -165,7 +165,7 @@ Selftests and path probes should be disabled in timing images.
 
 | Topic | Guide |
 | --- | --- |
-| Implementation ownership | [R3 source layout](gflux-r3/arch/gflux/README.md) |
+| Implementation ownership | [R3 source layout](linux/arch/gflux/README.md) |
 | Entry and timers | [Native entry protocol](../docs/architecture/native-entry.md) |
 | R0 operations | [Call inventory](../docs/architecture/r0-syscall-inventory.md) |
 | Executable pages | [Admission and fallback](../docs/architecture/execution-images.md) |

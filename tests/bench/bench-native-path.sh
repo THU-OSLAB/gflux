@@ -2,7 +2,7 @@
 # Run on the test host. Existing image/bundle/backend; never builds or loads modules.
 set -euo pipefail
 
-: "${GFLUX_ENV:?path to gflux-env}"
+: "${GFLUX_ENV:?path to gflux-manager}"
 : "${GFLUX_IMAGE:?path to native OCI image}"
 : "${GFLUX_BUNDLE:?path to OCI benchmark bundle}"
 : "${GFLUX_HOST_BENCH:?host-linked native-path-bench, NOT Flux libc}"

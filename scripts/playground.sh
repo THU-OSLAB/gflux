@@ -47,17 +47,17 @@ REMOTE
     trap 'rm -f -- "$manifest"' EXIT
     git -C "$repo_root" ls-files -z --cached --others --exclude-standard -- \
         .cargo Cargo.toml Cargo.lock Makefile rust-toolchain.toml \
-        gflux-r0 gflux-r3 gflux-env scripts tests patches playground > "$manifest"
+        abi manager backends linux init scripts tests patches playground > "$manifest"
     [[ -s $manifest ]] || die 'empty source manifest'
     source_id=$({
         git -C "$repo_root" rev-parse HEAD
         git -C "$repo_root" diff --binary HEAD -- .cargo Cargo.toml Cargo.lock Makefile rust-toolchain.toml \
-            gflux-r0 gflux-r3 gflux-env scripts tests patches playground
+            abi manager backends linux init scripts tests patches playground
         while IFS= read -r -d '' file; do
             sha256sum "$repo_root/$file"
         done < <(git -C "$repo_root" ls-files -z --others --exclude-standard -- \
             .cargo Cargo.toml Cargo.lock Makefile rust-toolchain.toml \
-            gflux-r0 gflux-r3 gflux-env scripts tests patches playground)
+            abi manager backends linux init scripts tests patches playground)
     } | sha256sum | cut -d ' ' -f 1)
     deployed_id=$(ssh "$host" "test ! -f $play_root/state/deployed-id || head -n 1 $play_root/state/deployed-id")
     if [[ $source_id != "$deployed_id" ]]; then
@@ -148,14 +148,14 @@ fi
 
 stamp="$state/build-complete"
 needs_build=$rebuild
-if [[ ! -s $state/gflux-oci.iso || ! -x $state/gflux-env || ! -f $stamp ]]; then
+if [[ ! -s $state/gflux-oci.iso || ! -x $state/gflux-manager || ! -f $stamp ]]; then
     needs_build=1
 elif [[ -n $(find "$repo_root" \( -name build -o -name target -o -name __pycache__ -o -name .git \) -prune -o \
     -type f -newer "$stamp" -print -quit) ]]; then
     needs_build=1
 fi
 if (( no_build )); then
-    [[ -s $state/gflux-oci.iso && -x $state/gflux-env ]] || die 'no completed image; run --prepare first'
+    [[ -s $state/gflux-oci.iso && -x $state/gflux-manager ]] || die 'no completed image; run --prepare first'
     needs_build=0
 fi
 if (( needs_build )); then
@@ -165,16 +165,16 @@ if (( needs_build )); then
     echo "playground: building on 5418 (16 jobs); log: $state/build.log"
     if ! (
         if [[ ! -f $output/.config ]]; then
-            make -C gflux-r3 O="$output" ARCH=gflux defconfig || exit
+            make -C linux O="$output" ARCH=gflux defconfig || exit
         fi
-        gflux-r3/scripts/config --file "$output/.config" \
+        linux/scripts/config --file "$output/.config" \
             -e MMU -e SMP --set-val NR_CPUS 4 -e GFLUX_MPK \
             -e PCI -e PCI_MSI -e VIRTIO_MENU -e VIRTIO_PCI -d VIRTIO_PCI_LEGACY \
             -e FUSE_FS -e VIRTIO_FS \
             -e VIRTIO_CONSOLE -e TMPFS -e PROC_FS -e DEVTMPFS -e BINFMT_ELF \
             -e NAMESPACES -e PID_NS -e TTY -e VT -d VGA_CONSOLE \
             -d GFLUX_SELFTEST -d GFLUX_IPI_BENCH || exit
-        make -C gflux-r3 O="$output" ARCH=gflux olddefconfig || exit
+        make -C linux O="$output" ARCH=gflux olddefconfig || exit
         for required in GFLUX_MPK PCI_MSI VIRTIO_PCI VIRTIO_FS VIRTIO_CONSOLE GFLUX_CONSOLE_TTY; do
             grep -qx "CONFIG_$required=y" "$output/.config" || die "missing required Kconfig: $required"
         done
@@ -184,7 +184,7 @@ if (( needs_build )); then
         # A fresh profile or changed Kconfig must not reuse objects built with
         # removed options, including stale per-symbol dependency timestamps.
         if [[ -f $output/vmlinux.o && $config_id != "$previous_config" ]]; then
-            make -C gflux-r3 O="$output" ARCH=gflux clean || exit
+            make -C linux O="$output" ARCH=gflux clean || exit
         fi
         COMPILER_PATH=/usr/bin MAKEFLAGS=AR=/usr/bin/ar GFLUX_BUILD_JOBS=16 \
             GFLUX_GLIBC_PREFIX="$glibc" ./scripts/build-oci-image.sh
@@ -193,7 +193,7 @@ if (( needs_build )); then
         die 'build failed; previous completed playground image is preserved'
     fi
     install -m 0644 build/gflux-oci.iso "$state/gflux-oci.iso"
-    install -m 0755 target/release/gflux-env "$state/gflux-env"
+    install -m 0755 target/release/gflux-manager "$state/gflux-manager"
     sha256sum "$output/.config" | cut -d ' ' -f 1 > "$state/kernel-config-id"
     touch "$stamp"
 fi
@@ -202,7 +202,7 @@ if (( prepare )); then exit 0; fi
 [[ -t 0 && -t 1 ]] || die 'interactive launch requires a terminal'
 echo 'playground: exit or Ctrl-D leaves the VM; guest files are retained.'
 mkdir -p "$play_root/run"
-sudo -n env TMPDIR="$play_root/run" "$state/gflux-env" run-bundle --name gflux-playground \
+sudo -n env TMPDIR="$play_root/run" "$state/gflux-manager" run-bundle --name gflux-playground \
     --bundle "$bundle" --image "$state/gflux-oci.iso" --virtiofsd "$state/virtiofsd" \
     --accel kvm --cpus 4 --memory 2G \
     --host-cpus "${GFLUX_HOST_CPUS:-20,4,5,6}" --backend-cpu "${GFLUX_BACKEND_CPU:-0}"

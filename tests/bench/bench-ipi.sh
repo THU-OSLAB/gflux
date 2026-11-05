@@ -2,7 +2,7 @@
 # Cross-physical-core CPL3 notification IPI. No Linux/Flux module.
 set -euo pipefail
 
-: "${GFLUX_ENV:?path to gflux-env}"
+: "${GFLUX_ENV:?path to gflux-manager}"
 : "${GFLUX_IMAGE:?R0-only ISO built with the ipi-bench feature}"
 
 iterations=${GFLUX_BENCH_ITERATIONS:-3}
@@ -56,15 +56,15 @@ for ((run = 1; run <= iterations; run++)); do
     fi
     log="$output/run-$run.log"
     set +e
-    sudo -n taskset -c "$backend_cpu" timeout --foreground "${timeout_seconds}s" "$GFLUX_ENV" run-r0 \
+    sudo -n taskset -c "$backend_cpu" timeout --foreground "${timeout_seconds}s" "$GFLUX_ENV" run-monitor \
         --name "gflux-ipi-$$-$run" --image "$GFLUX_IMAGE" \
         --cpus "${#cpus[@]}" --memory "$memory" --accel kvm \
         --host-cpus "$host_cpus" >"$log" 2>&1 </dev/null
     status=$?
     set -e
     if [[ $status -ne 124 ]] ||
-       ! rg -Fq "[gflux-r0] IPI benchmark passed:" "$log" ||
-       ! rg -Fq '[gflux-r0] boot complete' "$log" ||
+       ! rg -Fq "[gflux-monitor] IPI benchmark passed:" "$log" ||
+       ! rg -Fq '[gflux-monitor] boot complete' "$log" ||
        rg -q 'panic:|fatal page fault' "$log"; then
         echo "IPI run $run failed (exit=$status): $log" >&2
         exit 1
@@ -77,5 +77,5 @@ if [[ -n $(active_kvm_users) ]]; then
     active_kvm_users >&2
     exit 1
 fi
-rg "^\[gflux-r0\] IPI:" "$output"/run-*.log >"$output/summary.txt"
+rg "^\[gflux-monitor\] IPI:" "$output"/run-*.log >"$output/summary.txt"
 printf 'Passed %u runs. Summary: %s/summary.txt\n' "$iterations" "$output"

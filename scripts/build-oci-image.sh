@@ -13,25 +13,25 @@ fi
 mkdir -p "$output"
 output=$(cd "$output" && pwd)
 if [[ ! -f "$output/.config" ]]; then
-    make -C "$repo_root/gflux-r3" O="$output" ARCH=gflux defconfig
+    make -C "$repo_root/linux" O="$output" ARCH=gflux defconfig
 fi
 # OCI uses modern PCI virtqueues and MSI-X. A plain architecture defconfig
 # must work too, not only a previously hand-configured regression output.
-"$repo_root/gflux-r3/scripts/config" --file "$output/.config" \
+"$repo_root/linux/scripts/config" --file "$output/.config" \
     -e GFLUX_MPK -e PCI -e PCI_MSI -e VIRTIO_MENU -e VIRTIO_PCI \
     -d VIRTIO_PCI_LEGACY -e FUSE_FS -e VIRTIO_FS -e VIRTIO_CONSOLE \
     -e TTY -e GFLUX_CONSOLE_TTY -d VGA_CONSOLE
 GFLUX_LIBC_ROOTFS="$rootfs" \
-    GFLUX_LIBC_INIT_SOURCE="$repo_root/gflux-env/oci-init/main.c" \
+    GFLUX_LIBC_INIT_SOURCE="$repo_root/init/main.c" \
     "$repo_root/scripts/build-libc-init.sh"
-mkdir -p "$rootfs/gflux-runtime"
+mkdir -p "$rootfs/backends/linux"
 for library in "$prefix"/lib/*.so.*; do
-    install -m 0755 "$library" "$rootfs/gflux-runtime/$(basename "$library")"
+    install -m 0755 "$library" "$rootfs/backends/linux/$(basename "$library")"
 done
 GFLUX_R3_IMAGE_OUTPUT="$output" GFLUX_INITRAMFS_SOURCE="$rootfs" \
-    "$repo_root/scripts/build-r3-image.sh"
-GFLUX_R3_ELF="$output/gflux.elf" "$repo_root/scripts/build-r0.sh"
+    "$repo_root/scripts/build-libos-image.sh"
+GFLUX_R3_ELF="$output/gflux.elf" "$repo_root/scripts/build-monitor.sh"
 # The launcher and image share a versioned launch-description format.
-cargo build --release --manifest-path "$repo_root/Cargo.toml" -p gflux-env
-install -m 0644 "$repo_root/build/gflux-with-r3.iso" "$repo_root/build/gflux-oci.iso"
+cargo build --release --manifest-path "$repo_root/Cargo.toml" -p gflux-manager
+install -m 0644 "$repo_root/build/gflux-monitor-linux.iso" "$repo_root/build/gflux-oci.iso"
 echo "OCI bootstrap image: $repo_root/build/gflux-oci.iso"

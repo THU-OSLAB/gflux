@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Transactions are tested only in disposable source trees, never gflux-r3."""
+"""Transactions are tested only in disposable source trees, never linux."""
 import difflib
 import hashlib
 import importlib.util
@@ -236,7 +236,7 @@ class PatchTests(unittest.TestCase):
         for name in names:
             file = self.source / name
             file.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / "gflux-r3" / name, file)
+            shutil.copyfile(ROOT / "linux" / name, file)
             original[name] = file.read_bytes()
         state = subprocess.run(
             [sys.executable, str(TOOL), "--source", str(self.source),

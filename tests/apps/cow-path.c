@@ -14,7 +14,7 @@
 #include <unistd.h>
 #ifdef COW_PATH_COUNTS
 #include <sys/ioctl.h>
-#include "../../gflux-r3/arch/gflux/include/uapi/gflux/path_stats.h"
+#include "../../linux/arch/gflux/include/uapi/gflux/path_stats.h"
 #endif
 #if defined(COW_PATH_COUNTS) && defined(COW_PATH_MM_PROBE)
 #error Select one diagnostic observer, never combine their timing overhead.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Whole production R3 IPI path, including return to an interrupted R3 thread.
 set -euo pipefail
-: "${GFLUX_ENV:?path to gflux-env}"
+: "${GFLUX_ENV:?path to gflux-manager}"
 : "${GFLUX_IMAGE:?R0+R3 ISO built with CONFIG_GFLUX_IPI_BENCH=y}"
 iterations=${GFLUX_BENCH_ITERATIONS:-3}
 timeout_seconds=${GFLUX_BENCH_TIMEOUT_SECONDS:-6}
@@ -20,7 +20,7 @@ for cpu in "${cpus[@]:1}"; do
 done
 active_qemu() { ps -eo comm= | awk '$1 ~ /^qemu-system/ {print}'; }
 [[ -z $(active_qemu) ]] || { echo 'another QEMU is active' >&2; exit 1; }
-output=$(mktemp -d "${GFLUX_BENCH_OUTPUT_PARENT:-/tmp}/gflux-r3-ipi.XXXXXXXX")
+output=$(mktemp -d "${GFLUX_BENCH_OUTPUT_PARENT:-/tmp}/linux-ipi.XXXXXXXX")
 {
     date -u +%FT%TZ
     uname -a
@@ -41,15 +41,15 @@ for ((run=1; run<=iterations; run++)); do
     [[ -z $(active_qemu) ]] || exit 1
     log="$output/run-$run.log"
     set +e
-    sudo -n taskset -c "${GFLUX_BACKEND_CPUS:-0-3}" timeout --foreground "${timeout_seconds}s" "$GFLUX_ENV" run-r0 \
-        --name "gflux-r3-ipi-$$-$run" --image "$GFLUX_IMAGE" \
+    sudo -n taskset -c "${GFLUX_BACKEND_CPUS:-0-3}" timeout --foreground "${timeout_seconds}s" "$GFLUX_ENV" run-monitor \
+        --name "linux-ipi-$$-$run" --image "$GFLUX_IMAGE" \
         --cpus "${#cpus[@]}" --memory 2G --accel kvm --host-cpus "$host_cpus" >"$log" 2>&1 </dev/null
     result=$?
     set -e
     if [[ $result != 124 ]] ||
        ! rg -Fq 'gflux R3 IPI benchmark: sender=0 receiver=1 ' "$log" ||
        ! rg -Fq 'gflux R3 IPI benchmark passed: production_return=1 cross_cpu=1' "$log" ||
-       rg -q 'Kernel panic|BUG:|\[gflux-r0\] (fatal|panic)' "$log"; then
+       rg -q 'Kernel panic|BUG:|\[gflux-monitor\] (fatal|panic)' "$log"; then
         echo "R3 IPI run failed: $log (exit=$result)" >&2; exit 1;
     fi
     printf 'Completed R3 cross-core run %u/%u\n' "$run" "$iterations"

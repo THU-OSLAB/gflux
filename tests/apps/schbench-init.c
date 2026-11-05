@@ -24,7 +24,7 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
-#include "../../gflux-r3/arch/gflux/include/uapi/gflux/path_stats.h"
+#include "../../linux/arch/gflux/include/uapi/gflux/path_stats.h"
 
 static unsigned long long before[GFLUX_PATH_COUNTER_COUNT];
 static unsigned long long after[GFLUX_PATH_COUNTER_COUNT];

@@ -19,7 +19,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("env", "image", "rootfs", "virtiofsd"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--runtime", default="/gflux-runtime")
+    parser.add_argument("--runtime", default="/backends/linux")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("run the VM harness as root")

@@ -9,7 +9,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "../../gflux-r3/arch/gflux/include/uapi/gflux/path_stats.h"
+#include "../../linux/arch/gflux/include/uapi/gflux/path_stats.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "OCI_USERNS line=%d errno=%d: %s\n", __LINE__, errno, #c); exit(2); } } while (0)
 

@@ -37,7 +37,7 @@ def main():
                     output += chunk
                 elif process.poll() is not None:
                     break
-            if any(marker in output for marker in [b"Kernel panic", b"[gflux-r0] panic:",
+            if any(marker in output for marker in [b"Kernel panic", b"[gflux-monitor] panic:",
                                                    b"[gflux-oci] failed:"]):
                 raise RuntimeError("guest failure")
             if stage == 0 and b"GF_BASH> " in output:

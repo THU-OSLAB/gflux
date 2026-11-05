@@ -9,7 +9,7 @@ parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--cc',default='cc')
 args=parser.parse_args()
 root=Path(__file__).resolve().parents[2]
-source=(root/'gflux-r3/arch/gflux/kernel/rewrite.c').read_text()
+source=(root/'linux/arch/gflux/kernel/rewrite.c').read_text()
 cache=source[source.index('struct rewrite_patch {'):source.index('\nstruct rewrite_site {')]
 predicate=source[source.index('static bool sensitive_bytes('):source.index('\nstatic bool mov_imm32(')]
 scanner=source[source.index('static bool scan_byte('):source.index('\nstatic int analyze_mpk_if_needed(')]

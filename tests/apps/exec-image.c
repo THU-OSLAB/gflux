@@ -24,8 +24,8 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "../../gflux-r3/arch/gflux/include/uapi/gflux/path_stats.h"
-#include "../../gflux-r3/arch/gflux/include/uapi/gflux/exec_image.h"
+#include "../../linux/arch/gflux/include/uapi/gflux/path_stats.h"
+#include "../../linux/arch/gflux/include/uapi/gflux/exec_image.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s errno=%d\n", __func__, __LINE__, #c, errno); _exit(2); } } while (0)
 #define PAGE 4096UL

@@ -16,7 +16,7 @@ PATCHES = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PATCHES)
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--source', type=Path, default=ROOT / 'gflux-r3')
+parser.add_argument('--source', type=Path, default=ROOT / 'linux')
 parser.add_argument('--patch-dir', type=Path, default=ROOT / 'patches/linux')
 parser.add_argument('--hashes', type=Path, default=ROOT / 'patches/linux/restored.sha256')
 args = parser.parse_args()

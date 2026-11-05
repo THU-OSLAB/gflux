@@ -162,7 +162,7 @@ def main():
             for kind in ("passed", "failed", "broken", "skipped", "warnings"):
                 matches = re.findall(r"^" + kind + r"\s+(\d+)\s*$", content, re.MULTILINE)
                 counts[kind] = int(matches[-1]) if matches else None
-            if "Kernel panic" in boot_content or "[gflux-r0] panic:" in boot_content:
+            if "Kernel panic" in boot_content or "[gflux-monitor] panic:" in boot_content:
                 status = "KERNEL_FAILURE"
             elif code == 124:
                 status = "TIMEOUT"

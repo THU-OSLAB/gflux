@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix="gflux-wake-hook-") as directory:
     for relative in ("kernel/sched/core.c", "arch/gflux/include/asm/smp.h"):
         destination = temp / "source" / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / "gflux-r3" / relative, destination)
+        shutil.copyfile(root / "linux" / relative, destination)
     integrated = (temp / "source/kernel/sched/core.c").read_text()
     subprocess.run(["git", "apply", "--reverse", "--directory=source", str(patch)],
                    cwd=temp, check=True)

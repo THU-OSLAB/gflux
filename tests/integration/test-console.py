@@ -39,7 +39,7 @@ def main():
             sys.stdout.buffer.write(chunk)
             sys.stdout.buffer.flush()
             output += chunk
-            if any(marker in output for marker in [b"FAILED:", b"Kernel panic", b"[gflux-r0] panic:"]):
+            if any(marker in output for marker in [b"FAILED:", b"Kernel panic", b"[gflux-monitor] panic:"]):
                 raise RuntimeError("guest failure")
             if stage < len(stages) and stages[stage][0] in output:
                 process.stdin.write(stages[stage][1])

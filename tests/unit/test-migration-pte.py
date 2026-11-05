@@ -10,8 +10,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--cc", default="cc")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-header = (root / "gflux-r3/arch/gflux/include/asm/pgtable-mmu.h").read_text()
-source = (root / "gflux-r3/arch/gflux/mm/mmu.c").read_text()
+header = (root / "linux/arch/gflux/include/asm/pgtable-mmu.h").read_text()
+source = (root / "linux/arch/gflux/mm/mmu.c").read_text()
 start = source.index("static bool migration_exec_pte(")
 helpers = source[start:source.index("\nvoid gflux_restore_migration_pte", start)]
 definitions = "\n".join(re.findall(r"^#define (?:_PAGE_\w+|GFLUX_PFN_MASK)\b[^\n]*",

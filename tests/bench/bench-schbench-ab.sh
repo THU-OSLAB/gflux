@@ -2,7 +2,7 @@
 # Isolated 17-vCPU experiment: 16 Linux CPUs plus one sidecar. Not a mainline
 # capacity change. Freeze R3 for an R0 experiment, or R0 for an R3 experiment.
 set -euo pipefail
-: "${GFLUX_ENV:?path to gflux-env}"
+: "${GFLUX_ENV:?path to gflux-manager}"
 : "${GFLUX_BASELINE_IMAGE:?baseline ISO}"
 : "${GFLUX_CANDIDATE_IMAGE:?candidate ISO}"
 : "${GFLUX_HOST_CPUS:?sidecar CPU followed by 16 distinct physical workload CPUs}"
@@ -25,7 +25,7 @@ done
 images=("$GFLUX_BASELINE_IMAGE" "$GFLUX_CANDIDATE_IMAGE")
 for variant in 0 1; do
     xorriso -osirrox on -indev "${images[$variant]}" \
-        -extract /boot/gflux-r0 "$output/r0-$variant.elf" \
+        -extract /boot/gflux-monitor "$output/r0-$variant.elf" \
         -extract /boot/gflux.elf "$output/r3-$variant.elf" \
         >"$output/extract-$variant.log" 2>&1
 done
@@ -55,7 +55,7 @@ for pair in 1 2 3; do
         log="$output/$label-$pair.log"
         set +e
         sudo -n taskset -c "${GFLUX_BACKEND_CPUS:-0-3}" timeout --foreground 45s \
-            "$GFLUX_ENV" run-r0 --name "schbench-$label-$$-$pair" \
+            "$GFLUX_ENV" run-monitor --name "schbench-$label-$$-$pair" \
             --image "${images[$variant]}" --cpus 17 --memory 2G --accel kvm \
             --host-cpus "$GFLUX_HOST_CPUS" >"$log" 2>&1 </dev/null
         run_rc=$?

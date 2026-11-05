@@ -9,7 +9,7 @@ From the source repository on the workstation:
 This deploys the small Python driver to AR200CA (`tiankaifu@100.100.0.18`),
 exports the Docker image into an independent OCI rootfs, prints the complete
 gFlux command, and opens a real guest PTY. Docker is used to obtain the image
-filesystem; `gflux-env run-bundle` executes the process under gFlux. The printed
+filesystem; `gflux-manager run-bundle` executes the process under gFlux. The printed
 `docker run --runtime=flux` line is a reference to the original Flux interface.
 
 To inspect the OCI configuration and command without starting a VM:
@@ -28,7 +28,7 @@ The original Docker image is unchanged; temporary export containers are removed.
 
 For the prepared AR200CA host, the runtime and state live outside the source
 repository at `/mnt/u/tiankaifu/gflux-docker-playground`. The directory contains
-`bin/gflux-env`, `bin/virtiofsd`, `images/gflux-oci.iso`, and `bundles/IMAGE_ID/`.
+`bin/gflux-manager`, `bin/virtiofsd`, `images/gflux-oci.iso`, and `bundles/IMAGE_ID/`.
 The bundle records `config.json`, the original Docker image metadata and
 `launch.json` with the argument array, working directory and core accounting.
 Displayed launch paths are relative to the playground directory.

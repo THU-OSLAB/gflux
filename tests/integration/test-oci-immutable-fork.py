@@ -18,7 +18,7 @@ import tempfile
 parser = argparse.ArgumentParser(description=__doc__)
 for name in ("env", "image", "rootfs", "virtiofsd", "source"):
     parser.add_argument("--" + name, type=Path, required=True)
-parser.add_argument("--runtime", default="/gflux-runtime")
+parser.add_argument("--runtime", default="/backends/linux")
 parser.add_argument("--control-image", type=Path, help="Also measure an older ISO with image registration enabled")
 parser.add_argument("--repetitions", type=int, default=6)
 args = parser.parse_args()

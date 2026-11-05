@@ -110,6 +110,6 @@ main(void)
 	assert(pthread_join(consumer, NULL) == 0);
 	pthread_barrier_destroy(&context.begin);
 	pthread_barrier_destroy(&context.end);
-	puts("gflux-r3 notification ABI test passed");
+	puts("linux notification ABI test passed");
 	return 0;
 }

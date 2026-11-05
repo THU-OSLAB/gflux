@@ -59,7 +59,7 @@ def main():
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     host_lock = open("/tmp/flux-ltp.lock", "a")
     fcntl.flock(host_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    env_bin = state / "bin/gflux-env"
+    env_bin = state / "bin/gflux-manager"
     image = state / "images/gflux-oci.iso"
     daemon = state / "bin/virtiofsd"
     for file in [env_bin, image, daemon]:

@@ -1,7 +1,7 @@
 # gFlux networking: mlx5 directpath
 
 The host retains `mlx5_core` on the physical PF and can provision independent
-VFs. `gflux-env --vfio BDF` assigns one VF to a guest. FastNet attaches to its
+VFs. `gflux-manager --vfio BDF` assigns one VF to a guest. FastNet attaches to its
 guest mlx5 interface; it has no native net_device TCP adapter or external
 host-queue attachment mode.
 
@@ -123,8 +123,8 @@ checks or claimed as implemented.
 ```sh
 ./scripts/build-network-image.sh
 
-sudo ./target/release/gflux-env run-r0 \
-  --name gflux-network --image build/gflux-with-r3.iso \
+sudo ./target/release/gflux-manager run-monitor \
+  --name gflux-network --image build/gflux-monitor-linux.iso \
   --cpus 4 --memory 8G --host-cpus 2,4,6,8 --vfio 0000:69:00.2 \
   --bios /mnt/u/tiankaifu/flux-gr3-lmbench-20261002/build/seabios-rel-1.17.0/out/bios.bin
 ```

@@ -27,12 +27,12 @@ feature_flag=()
 if [[ -n ${GFLUX_R0_FEATURES:-} ]]; then
     feature_flag=(--features "$GFLUX_R0_FEATURES")
 fi
-cargo build --release -p gflux-r0 --target x86_64-unknown-none "${feature_flag[@]}"
-kernel="$repo_root/target/x86_64-unknown-none/release/gflux-r0"
+cargo build --release -p gflux-backend-monitor --target x86_64-unknown-none "${feature_flag[@]}"
+kernel="$repo_root/target/x86_64-unknown-none/release/gflux-backend-monitor"
 grub-file --is-x86-multiboot "$kernel"
 out="$repo_root/build/iso-root-instance"
 mkdir -p "$out/boot/grub"
-install -m 0644 "$kernel" "$out/boot/gflux-r0"
+install -m 0644 "$kernel" "$out/boot/gflux-monitor"
 install -m 0644 "$lc" "$out/boot/lc.elf"
 install -m 0644 "$be" "$out/boot/be.elf"
 cat >"$out/boot/grub/grub.cfg" <<EOF
@@ -42,7 +42,7 @@ serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1
 terminal_input serial
 terminal_output serial
 menuentry "gFlux instances" {
-    multiboot /boot/gflux-r0 gflux.r3_mem=$memory
+    multiboot /boot/gflux-monitor gflux.r3_mem=$memory
     module /boot/lc.elf gflux.cpus=$lc_cpus $elastic gflux.pci=${GFLUX_INSTANCE_LC_PCI:-}
     module /boot/be.elf gflux.cpus=$be_cpus $elastic gflux.pci=${GFLUX_INSTANCE_BE_PCI:-}
     boot

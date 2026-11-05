@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["gflux-env", "gflux-r0"]
+members = ["abi", "manager", "backends/monitor"]
 
 [profile.dev]
 panic = "abort"

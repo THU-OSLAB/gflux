@@ -35,8 +35,8 @@ metadata = {field: {"path": str(getattr(args, field)), "sha256": digest(getattr(
 metadata.update(fixture=digest(args.rootfs / "bin" / fixture), diagnostic=args.diagnostic,
                 mm_probe=args.mm_probe,
                 source=digest(Path(__file__).parent.parent / "apps/cow-path.c"),
-                libc=digest(args.rootfs / "gflux-runtime/libc.so.6"),
-                loader=digest(args.rootfs / "gflux-runtime/ld-linux-x86-64.so.2"),
+                libc=digest(args.rootfs / "backends/linux/libc.so.6"),
+                loader=digest(args.rootfs / "backends/linux/ld-linux-x86-64.so.2"),
                 repetitions=args.repetitions, samples=args.samples, host_cpus=[2, 3],
                 frequency_khz=2000000, statistic="serialized store interval; PFN-verified")
 (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
@@ -59,7 +59,7 @@ for repetition in range(args.repetitions):
             config = {"ociVersion": "1.2.0", "root": {"path": str(args.rootfs), "readonly": True},
                 "annotations": {"org.gflux.exec-image": "immutable-root"},
                 "process": {"terminal": False, "user": {"uid": 0, "gid": 0},
-                    "args": ["/gflux-runtime/ld-linux-x86-64.so.2", "--library-path", "/gflux-runtime",
+                    "args": ["/backends/linux/ld-linux-x86-64.so.2", "--library-path", "/backends/linux",
                              "/bin/" + fixture, mode, str(args.samples)],
                     "env": ["PATH=/bin:/usr/bin", "LD_BIND_NOW=1"], "cwd": "/", "noNewPrivileges": True},
                 "mounts": [{"destination": "/proc", "type": "proc", "source": "proc", "options": ["nosuid", "nodev", "noexec"]},

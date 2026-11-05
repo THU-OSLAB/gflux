@@ -21,7 +21,7 @@ Everything is under **`/home/tiankaifu/gflux-playground`** on 5418:
 ```text
 repo/                       managed source mirror and build outputs
 state/gflux-oci.iso          completed OCI image
-state/gflux-env              matching launcher
+state/gflux-manager              matching launcher
 state/virtiofsd              independent copy of the filesystem daemon
 state/build.log             build diagnostics
 state/bundle/config.json    editable OCI configuration

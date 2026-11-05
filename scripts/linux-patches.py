@@ -352,7 +352,7 @@ def execute(args, series, before, state_name, alternative):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, default=ROOT / "gflux-r3")
+    parser.add_argument("--source", type=Path, default=ROOT / "linux")
     parser.add_argument("--patch-dir", type=Path, default=ROOT / "patches/linux")
     parser.add_argument("--cwd", type=Path, default=ROOT)
     parser.add_argument("--expect", choices=("base", "applied", "any"), default="applied")

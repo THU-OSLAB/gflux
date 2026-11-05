@@ -3,19 +3,26 @@
 version = 4
 
 [[package]]
-name = "gflux-env"
+name = "gflux-abi"
+version = "0.1.0"
+
+[[package]]
+name = "gflux-backend-monitor"
 version = "0.1.0"
 dependencies = [
- "gflux-r0",
+ "gflux-abi",
+]
+
+[[package]]
+name = "gflux-manager"
+version = "0.1.0"
+dependencies = [
+ "gflux-abi",
  "libc",
  "serde",
  "serde_json",
  "windows-sys",
 ]
-
-[[package]]
-name = "gflux-r0"
-version = "0.1.0"
 
 [[package]]
 name = "itoa"

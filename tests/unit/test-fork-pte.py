@@ -10,8 +10,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--cc", default="cc")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-header = (root / "gflux-r3/arch/gflux/include/asm/pgtable-mmu.h").read_text()
-source = (root / "gflux-r3/arch/gflux/mm/mmu.c").read_text()
+header = (root / "linux/arch/gflux/include/asm/pgtable-mmu.h").read_text()
+source = (root / "linux/arch/gflux/mm/mmu.c").read_text()
 start = source.index("static bool fork_pte_matches(")
 predicate = source[start:source.index("\nstatic struct mm_struct *fork_source", start)]
 start = header.index("static inline void __set_pte(")

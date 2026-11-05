@@ -9,7 +9,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--cc', default='cc')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-source = (root / 'gflux-r3/arch/gflux/kernel/syscall.c').read_text()
+source = (root / 'linux/arch/gflux/kernel/syscall.c').read_text()
 start = source.index('static const char *syscall_name(')
 helper = source[start:source.index('\n#define dbg_sys', start)]
 start = source.index('static void __noreturn syscall_dispatch_work(')

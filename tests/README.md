@@ -11,15 +11,15 @@ unit tests beside their implementation, and `perf` holds optional measurement co
 | `r0/bootstrap/` | R0 C/assembly CPL3 fixtures | R0 build + VM smoke |
 | `r0/perf/` | Optional R0 C benchmark payload | R0 feature builds |
 | `r3/` | Linked Linux selftests, included private-state checks and Kbuild rules | `CONFIG_GFLUX_SELFTEST` guest |
-| `unit/` | Host-side source, patch transaction, ABI helper and tool checks | `make check` / `make check-r3-abi` |
-| `abi/` | Small C probes compiled by the local gate | `make check-r3-abi` |
+| `unit/` | Host-side source, patch transaction, ABI helper and tool checks | `make check` / `make check-linux-abi` |
+| `abi/` | Small C probes compiled by the local gate | `make check-linux-abi` |
 | `integration/` | Real R0/OCI guest regressions and playground checks | Explicit VM-host arguments; see each driver's `--help` |
 | `bench/` | Timing drivers and native Linux comparison-image builder | Explicit matching images, rootfs, CPU profile and output paths |
 | `apps/` | Guest programs, OCI configurations and LTP fixtures | Build on the VM test host, with the intended runtime |
 | `configs/` | Supported build variants and fork failure injection | Merge into a dedicated test image |
 
 `make check` is the precommit gate: patch round trips, Rust checks, R0 feature
-links, and R3 source/ABI checks. `make check-r3-abi` is its narrower C/helper gate.
+links, and R3 source/ABI checks. `make check-linux-abi` is its narrower C/helper gate.
 Maintained Linux patches are applied transactionally and restored afterward.
 These checks do not boot a guest. `make test` builds R0 and runs
 `integration/smoke-r0.sh`; OCI drivers separately boot their supplied images.

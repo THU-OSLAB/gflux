@@ -12,7 +12,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#include "../../gflux-r3/arch/gflux/include/uapi/gflux/path_stats.h"
+#include "../../linux/arch/gflux/include/uapi/gflux/path_stats.h"
 
 #define PAGE_BYTES 4096UL
 #define TABLE_SPAN (2UL * 1024 * 1024)
