@@ -14,12 +14,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "../../linux/arch/gflux/include/uapi/gflux/syscall.h"
+#include "../../kernel/arch/gflux/include/uapi/gflux/syscall.h"
 
 /* Assembly fixtures consume the same registry as C and R0. */
 #define GFLUX_R0_OP(rust_name, c_name, number) \
     asm(".set GFLUX_TEST_OP_" #c_name ", " #number);
-#include "../../linux/arch/gflux/include/uapi/gflux/syscall_defs.h"
+#include "../../kernel/arch/gflux/include/uapi/gflux/syscall_defs.h"
 #undef GFLUX_R0_OP
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line=%d errno=%d: %s\n", __LINE__, errno, #c); exit(2); } } while (0)

@@ -9,7 +9,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--cc", default="cc")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-source = (root / "linux/crypto/jitterentropy-kcapi.c").read_text()
+source = (root / "kernel/linux-6.6/crypto/jitterentropy-kcapi.c").read_text()
 start = source.index("/* Timer eligibility")
 implementation = source[start:source.index("static int jent_kcapi_init(", start)]
 prelude = r'''

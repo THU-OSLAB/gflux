@@ -30,12 +30,17 @@ class Workspace(unittest.TestCase):
                             if dependency.get("path") and dependency["kind"] != "dev"}
                 self.assertEqual(internal, set() if name == "gflux-abi" else {"gflux-abi"})
 
-    def test_source_layout_has_one_libos_and_two_backends(self):
+    def test_source_layout_has_shared_arch_and_parallel_backends(self):
         for old in ("gflux-env", "gflux-r0", "gflux-r3", "gflux-runtime"):
             self.assertFalse((ROOT / old).exists(), old)
         self.assertEqual({path.name for path in (ROOT / "backends").iterdir()}, {"linux", "monitor"})
-        self.assertTrue((ROOT / "linux/arch/gflux/Kconfig").is_file())
-        self.assertFalse((ROOT / "linux/arch/flux").exists())
+        self.assertTrue((ROOT / "kernel/arch/gflux/Kconfig").is_file())
+        for version in ("6.6", "7.2"):
+            arch = ROOT / "kernel" / ("linux-" + version) / "arch/gflux"
+            self.assertTrue(arch.is_symlink())
+            self.assertEqual(arch.resolve(), (ROOT / "kernel/arch/gflux").resolve())
+            self.assertTrue((ROOT / "kernel/arch/gflux/versions" / version / "Makefile").is_file())
+        self.assertFalse((ROOT / "kernel/linux-6.6/arch/flux").exists())
         self.assertFalse((ROOT / "backends/linux/host/uos").exists())
         self.assertFalse((ROOT / "backends/linux/legacy").exists())
         for component in ("backends/linux", "init"):

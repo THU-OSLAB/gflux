@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _ASM_GFLUX_ENTRY_COMPAT_H
+#define _ASM_GFLUX_ENTRY_COMPAT_H
+#include <linux/sched/task_stack.h>
+
+static __always_inline bool on_thread_stack(void)
+{
+	unsigned long stack_pointer = (unsigned long)&stack_pointer;
+	unsigned long base = (unsigned long)task_stack_page(current);
+
+	return stack_pointer - base < THREAD_SIZE;
+}
+
+#endif

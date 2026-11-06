@@ -13,7 +13,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--cc", default="cc")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-source = (root / "linux/arch/gflux/include/asm/pgtable-mmu.h").read_text()
+source = (root / "kernel/arch/gflux/include/asm/pgtable-mmu.h").read_text()
 start = source.index("static inline void __set_ptes(")
 body = source[start:source.index("\n#define set_ptes", start)]
 prelude = r'''

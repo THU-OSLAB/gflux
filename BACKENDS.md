@@ -1,6 +1,6 @@
 # gFlux components and execution backends
 
-The workspace has five Rust crates and one common LibOS Linux source tree.
+The workspace has five Rust crates and one shared architecture over versioned Linux source trees.
 
 | Component | Ownership |
 | --- | --- |
@@ -9,7 +9,7 @@ The workspace has five Rust crates and one common LibOS Linux source tree.
 | `backends/linux/` (`gflux-backend-linux`) | Linux host CPU workers, memory, signals and kmod/UMM integration |
 | `backends/monitor/` (`gflux-backend-monitor`) | Privileged monitor boot, page tables, interrupts and timers |
 | `abi/` (`gflux-abi`) | Runtime-independent boot/image and bounded launch contracts |
-| `linux/` | Shared Linux scheduler, MM, VFS, syscall and process semantics; one `arch/gflux` port |
+| `kernel/` | Shared `arch/gflux`, Linux 6.6/7.2 source trees, and versioned generic patches |
 | `kmod/` | Kernel-side interface used by the Linux backend |
 
 The manager depends on `gflux-abi`, not on either execution implementation.
@@ -36,16 +36,18 @@ The previous `guest`, `kmod` and `umm` backend values remain accepted build
 aliases. `FLUX_ARCH` and `FLUX_BACKEND` are also accepted while existing scripts
 are migrated. `make backend-info` prints the canonical selection.
 
-`linux/arch/gflux/arch/{x86,riscv}` holds ISA code. Internal backend glue lives
-in `linux/arch/gflux/backends/{linux,monitor}`. Both modes use `ARCH=gflux` and
-`CONFIG_GFLUX_*`. Native outputs default to `build/<isa>-<mm>`; `BUILD_DIR`
-overrides them. Keep independent configurations in independent output trees.
+`kernel/arch/gflux/` is the sole architecture implementation. Both
+`kernel/linux-6.6/arch/gflux` and `kernel/linux-7.2/arch/gflux` link to it.
+ISA and backend code stay in `arch/{x86,riscv}` and `backends/{linux,monitor}`.
+Linux API differences live in `versions/{6.6,7.2}` and are selected from the
+upstream source version. No kernel-version Kconfig choice is introduced.
 
-The shared source has two maintained generic-Linux patch profiles:
-`patches/linux/series` for the monitor path and `patches/flux-linux/series`
-for Linux. Both use the same source lock and transactional restoration. A
-competing build fails before changing source. Run builds through the root
-Makefile rather than bypassing the transaction.
+Select the LibOS with `KERNEL_VERSION=6.6|7.2`. Each build uses its own
+`kernel/linux-<version>`, `kernel/patches/<version>/<backend>` and
+`build/<version>/` output. Patches are locked per source tree, so independent
+versions can build concurrently. The Linux and monitor profiles for one source
+share its lock. Kmod's `KDIR` continues to identify the host kernel, separately
+from the LibOS version.
 
 ## Native execution
 
@@ -59,3 +61,19 @@ those resources through virtio devices; Linux mounts the prepared host resources
 before invoking init. Init resolves export identifiers through the selected
 transport and applies one shared set of container policies. No backend parses
 OCI JSON or contains a second OCI lifecycle implementation.
+
+## Linux 7.2 port
+
+Both versions have maintained Linux and monitor patch profiles. Shared code
+stays in `kernel/arch/gflux`; `versions/<version>` adapts Linux APIs without
+creating another architecture. `kernel/patches/7.2/port.json` records the upstream
+pin and validation evidence.
+
+The manifests in `tests/ltp/` retain original LTP 20260130 commands. Run them
+with `tests/integration/run-ltp-native.py --backend linux|monitor`, then compare
+version lanes with `compare-ltp-kernels.py`. Keep the workload binaries, SDK,
+init, controller, resources and startup prerequisites identical. The comparison
+rejects changed workloads, kernel warnings and newly skipped/failed cases;
+skips are never passes.
+`timerfd04` needs `--startup-delay-tag timerfd04=12` for its -10s time namespace
+offsets. File-cache cases use `--disk-tmp --disk-cache exclusive`.

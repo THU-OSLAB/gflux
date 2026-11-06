@@ -14,7 +14,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--cc", default="cc")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-patch = root / "patches/linux/0002-sched-cache-local-wake-policy.patch"
+patch = root / "kernel/patches/6.6/monitor/0002-sched-cache-local-wake-policy.patch"
 
 
 def predicate(source):
@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix="gflux-wake-hook-") as directory:
     for relative in ("kernel/sched/core.c", "arch/gflux/include/asm/smp.h"):
         destination = temp / "source" / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / "linux" / relative, destination)
+        shutil.copyfile(root / "kernel/linux-6.6" / relative, destination)
     integrated = (temp / "source/kernel/sched/core.c").read_text()
     subprocess.run(["git", "apply", "--reverse", "--directory=source", str(patch)],
                    cwd=temp, check=True)

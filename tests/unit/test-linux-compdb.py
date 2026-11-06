@@ -14,16 +14,16 @@ class Translation(unittest.TestCase):
     def test_source_build_and_quoted_definitions(self):
         records = [{
             "directory": "/remote/repo/build/on",
-            "file": "/remote/repo/linux/arch/gflux/kernel/irq.c",
+            "file": "/remote/repo/kernel/arch/gflux/kernel/irq.c",
             "command": 'gcc -I/remote/repo/linux/include -I./include '
                        '-include /remote/repo/build/on/include/generated/autoconf.h '
                        """-DKBUILD_MODNAME='"irq"' -c """
-                       '/remote/repo/linux/arch/gflux/kernel/irq.c',
+                       '/remote/repo/kernel/arch/gflux/kernel/irq.c',
         }]
         entry = COMPDB.convert(records, "/remote/repo", "/remote/repo/build/on",
                                "/local/repo", "/local/repo/build/index")[0]
         self.assertEqual(entry["directory"], "/local/repo/build/index")
-        self.assertEqual(entry["file"], "/local/repo/linux/arch/gflux/kernel/irq.c")
+        self.assertEqual(entry["file"], "/local/repo/kernel/arch/gflux/kernel/irq.c")
         self.assertIn("-I/local/repo/linux/include", entry["arguments"])
         self.assertIn("-I./include", entry["arguments"])
         self.assertIn("/local/repo/build/index/include/generated/autoconf.h",

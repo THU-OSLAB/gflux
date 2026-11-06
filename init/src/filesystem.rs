@@ -2,7 +2,7 @@
 //! become host authority. Policies preserve restrictions on nested mounts.
 use crate::{
     Transport,
-    sys::{self, check, string},
+    sys::{self, MountAttr, check, string},
 };
 use gflux_abi::launch::{IMMUTABLE_EXEC, Launch, Mount, ROOT_READONLY};
 use std::io;
@@ -16,14 +16,6 @@ struct OpenHow {
     flags: u64,
     mode: u64,
     resolve: u64,
-}
-#[repr(C)]
-#[derive(Default)]
-struct MountAttr {
-    set: u64,
-    clear: u64,
-    propagation: u64,
-    userns_fd: u64,
 }
 
 fn in_root(root: &OwnedFd, path: &str, flags: i32) -> io::Result<OwnedFd> {
@@ -118,21 +110,10 @@ fn bind_runtime(root: &OwnedFd, source: &str, target: &str) -> io::Result<bool> 
     if stat.st_mode & libc::S_IFMT != libc::S_IFREG {
         return Err(io::Error::other("runtime target must be a regular file"));
     }
-    sys::mount(
-        Some(&string(source)?),
+    sys::bind_mount(
+        &string(source)?,
         &fd_path(&fd),
-        None,
-        libc::MS_BIND,
-        None,
-    )?;
-    drop(fd);
-    let fd = in_root(root, target, libc::O_PATH)?;
-    sys::mount(
-        None,
-        &fd_path(&fd),
-        None,
-        libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NODEV | libc::MS_NOSUID,
-        None,
+        libc::MS_RDONLY | libc::MS_NODEV | libc::MS_NOSUID,
     )?;
     Ok(true)
 }
@@ -325,7 +306,8 @@ pub fn setup(config: &Launch, transport: Transport) -> io::Result<()> {
     )?;
     let root = open_root()?;
     for mount in &config.mounts {
-        mount_at(&root, mount, transport)?;
+        mount_at(&root, mount, transport)
+            .map_err(|error| io::Error::other(format!("mount {}: {error}", mount.target)))?;
         if mount.target == "/dev" && mount.kind == "tmpfs" {
             setup_dev(&root)?;
         }

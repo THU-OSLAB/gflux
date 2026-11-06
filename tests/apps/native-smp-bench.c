@@ -15,7 +15,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#include "../../linux/arch/gflux/include/uapi/gflux/path_stats.h"
+#include "../../kernel/arch/gflux/include/uapi/gflux/path_stats.h"
 
 #define MM_SAMPLES 128U
 #define SIGNAL_SAMPLES 256U

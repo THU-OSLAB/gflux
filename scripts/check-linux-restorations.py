@@ -16,9 +16,9 @@ PATCHES = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PATCHES)
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--source', type=Path, default=ROOT / 'linux')
-parser.add_argument('--patch-dir', type=Path, default=ROOT / 'patches/linux')
-parser.add_argument('--hashes', type=Path, default=ROOT / 'patches/linux/restored.sha256')
+parser.add_argument('--source', type=Path, default=PATCHES.Layout(ROOT).source)
+parser.add_argument('--patch-dir', type=Path, default=PATCHES.Layout(ROOT).patch_dir('monitor'))
+parser.add_argument('--hashes', type=Path, default=PATCHES.Layout(ROOT).patch_dir('monitor') / 'restored.sha256')
 args = parser.parse_args()
 args.source = args.source.resolve(strict=True)
 series = PATCHES.Series(args.patch_dir.resolve(strict=True))
@@ -30,10 +30,7 @@ for line in args.hashes.read_text().splitlines():
     if not line.strip() or line.startswith('#'):
         continue
     expected, name = line.split(None, 1)
-    prefix = args.source.name + '/'
-    if not name.startswith(prefix):
-        raise SystemExit(f'Checksum target must be inside {prefix}: {name}')
-    relative = PATCHES.relative(name[len(prefix):])
+    relative = PATCHES.relative(name)
     data = base[relative][0] if relative in base else PATCHES.read_file(
         PATCHES.target(args.source, relative))[0]
     actual = hashlib.sha256(data).hexdigest()

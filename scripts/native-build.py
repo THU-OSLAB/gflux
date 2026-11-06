@@ -11,10 +11,11 @@ def migrate_config(build):
     if not config.is_file():
         return
     original = config.read_text()
-    if not re.search(r"\bCONFIG_FLUX(?:_|\b)", original):
+    if not re.search(r"\bCONFIG_FLUX(?:_|\b)", original) and "CONFIG_GFLUX_LINUX66_COMPAT" not in original:
         return
     updated = original.replace("CONFIG_FLUX_", "CONFIG_GFLUX_")
     updated = re.sub(r"\bCONFIG_FLUX\b", "CONFIG_GFLUX_HOST", updated)
+    updated = updated.replace("CONFIG_GFLUX_LINUX66_COMPAT", "CONFIG_GFLUX_NATIVE_FULL")
     if "CONFIG_GFLUX=y\n" not in updated:
         updated += "\nCONFIG_GFLUX=y\n"
     temporary = config.with_name(".config.gflux-migration")

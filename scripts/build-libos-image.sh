@@ -2,7 +2,8 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-output=${GFLUX_R3_IMAGE_OUTPUT:-"$repo_root/build/r3-image"}
+source "$repo_root/scripts/kernel-paths.sh"
+output=${GFLUX_R3_IMAGE_OUTPUT:-"$repo_root/build/$KERNEL_VERSION/libos-image"}
 mkdir -p "$output"
 output=$(cd "$output" && pwd)
 
@@ -19,18 +20,18 @@ if [[ -z ${GFLUX_INITRAMFS_SOURCE:-} ]]; then
 fi
 
 if [[ ! -f "$output/.config" ]]; then
-    make -C "$repo_root/linux" O="$output" ARCH=gflux defconfig
+    make -C "$GFLUX_LINUX_SOURCE" O="$output" ARCH=gflux defconfig
 fi
 # Linux's standard /dev/console bootstrap needs its device node in the cpio.
 # Reuse the upstream file list; never create host device nodes or alter the
 # supplied directory. Explicit cpio/file-list inputs keep their own contents.
 initramfs_source="$initramfs"
 if [[ -d "$initramfs" && ! -e "$initramfs/dev/console" && ! -L "$initramfs/dev/console" ]]; then
-    initramfs_source="$repo_root/linux/usr/default_cpio_list $initramfs"
+    initramfs_source="$GFLUX_LINUX_SOURCE/usr/default_cpio_list $initramfs"
 fi
-"$repo_root/linux/scripts/config" --file "$output/.config" \
+"$GFLUX_LINUX_SOURCE/scripts/config" --file "$output/.config" \
     -e BLK_DEV_INITRD --set-str INITRAMFS_SOURCE "$initramfs_source"
-make -C "$repo_root/linux" O="$output" ARCH=gflux olddefconfig
+make -C "$GFLUX_LINUX_SOURCE" O="$output" ARCH=gflux olddefconfig
 GFLUX_R3_OUTPUT="$output" "$repo_root/scripts/build-linux.sh"
 cargo run --quiet --manifest-path "$repo_root/Cargo.toml" -p gflux-manager -- inspect-linux "$output/gflux.elf"
 echo "Guest ELF: $output/gflux.elf (run the application regression smoke to verify execution)"

@@ -46,7 +46,7 @@ fn usage() {
          [--accel kvm|whpx|tcg] [--qemu PATH] [--cpu-model MODEL] [--host-cpus LIST] [--vfio BDF] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
          gflux-manager run-bundle [--backend monitor] --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
          [--backend-cpu CPU] [--console-log NEW_PATH] [run-monitor options, except --hostfs]\n\n\
-         Linux: run-bundle --backend linux --bundle DIRECTORY --kernel LIBOS_SO --init INIT --runtime LIBC_DIRECTORY --host-cpus LIST [--timer-cpu CPU] [--counter-hz HZ] [--memory BYTES] [--linux-backend EXECUTABLE]"
+         Linux: run-bundle --backend linux --bundle DIRECTORY --kernel LIBOS_SO --init INIT --runtime LIBC_DIRECTORY --host-cpus LIST [--timer-cpu CPU] [--counter-hz HZ] [--memory BYTES] [--linux-backend EXECUTABLE] [--console-log NEW_PATH]"
     );
 }
 

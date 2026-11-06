@@ -35,6 +35,26 @@ pub fn tls() -> usize {
 }
 
 /// # Safety
+/// PKU must be supported and enabled by the host.
+pub unsafe fn read_rights() -> u32 {
+    let rights;
+    unsafe {
+        asm!("rdpkru", in("ecx") 0u32, out("eax") rights, out("edx") _,
+             options(nostack, preserves_flags));
+    }
+    rights
+}
+
+/// # Safety
+/// PKU must be enabled; the new rights must allow the active stack and data.
+pub unsafe fn write_rights(rights: u32) {
+    unsafe {
+        asm!("wrpkru", "lfence", in("eax") rights, in("ecx") 0u32, in("edx") 0u32,
+             options(nostack, preserves_flags));
+    }
+}
+
+/// # Safety
 /// Native UINTR ownership and CPU capability must have been established.
 pub unsafe fn enable_notifications() {
     unsafe {

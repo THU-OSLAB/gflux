@@ -3,6 +3,7 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$repo_root/scripts/kernel-paths.sh"
 mode=${1:-check}
 if (($#)); then
     shift
@@ -17,6 +18,6 @@ case "$mode" in
         ;;
 esac
 exec python3 "$repo_root/scripts/linux-patches.py" \
-    --source "$repo_root/linux" \
-    --patch-dir "$repo_root/patches/flux-linux" \
+    --source "$GFLUX_LINUX_SOURCE" \
+    --patch-dir "$GFLUX_KERNEL_PATCHES/linux" \
     --cwd "$repo_root" --expect "$expect" "$mode" "$@"

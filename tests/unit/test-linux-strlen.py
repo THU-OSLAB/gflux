@@ -10,7 +10,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--cc", default="cc")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-source = (root / "linux/arch/gflux/lib/strlen_64.S").read_text()
+source = (root / "kernel/arch/gflux/lib/strlen_64.S").read_text()
 start = source.index("SYM_FUNC_START(strlen)")
 source = source[start:source.index("EXPORT_SYMBOL(strlen)", start)]
 source = source.replace("SYM_FUNC_START(strlen)", ".text\n.globl r3_strlen\n.type r3_strlen,@function\nr3_strlen:")

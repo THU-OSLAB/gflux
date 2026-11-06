@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(srctree)/arch/gflux/versions/$(GFLUX_KERNEL_SERIES)/asm.Kbuild

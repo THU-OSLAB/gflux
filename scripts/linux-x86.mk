@@ -1,4 +1,4 @@
-KCONFIG ?= linux66_compat_defconfig
+KCONFIG ?= native_full_defconfig
 
 
 define flux_arch_configure

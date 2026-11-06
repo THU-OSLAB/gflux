@@ -14,11 +14,11 @@ gflux-test-$(CONFIG_LEGACY_PTYS) += devtmpfs
 endif
 obj-y += $(addprefix gflux-test-,$(addsuffix .o,$(gflux-test-y)))
 
-$(obj)/gflux-test-%.o: $(srctree)/../tests/libos/%.c FORCE
+$(obj)/gflux-test-%.o: $(GFLUX_ROOT)/tests/libos/%.c FORCE
 	$(call if_changed_rule,cc_o_c)
-$(obj)/gflux-test-fault_probe.o: $(srctree)/../tests/libos/fault_probe.S FORCE
+$(obj)/gflux-test-fault_probe.o: $(GFLUX_ROOT)/tests/libos/fault_probe.S FORCE
 	$(call if_changed_rule,as_o_S)
-$(obj)/gflux-test-ipi.o: $(srctree)/../tests/libos/perf/ipi.c FORCE
+$(obj)/gflux-test-ipi.o: $(GFLUX_ROOT)/tests/libos/perf/ipi.c FORCE
 	$(call if_changed_rule,cc_o_c)
 
 # Other test C files are included by their owner under CONFIG_GFLUX_SELFTEST.

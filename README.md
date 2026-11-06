@@ -1,6 +1,6 @@
 # gFlux
 
-**One Linux source tree for x86 and RISC-V, on host modules or a guest kernel**
+**One gFlux architecture for versioned Linux kernels on host modules or a guest monitor**
 
 [Try OCI bash](#quick-start) · [Architecture](#architecture) · [Source layout](#source-layout) · [Build](#build) · [Tests and documentation](#tests-and-documentation)
 
@@ -12,7 +12,7 @@ and a privileged Rust monitor. OCI preparation and lifecycle ownership live in
 manager/              OCI preparation, resource admission and lifecycle
 backends/linux/       Rust Linux execution backend
 backends/monitor/     Privileged Rust monitor
-linux/                Shared LibOS Linux, with one arch/gflux port
+kernel/               Shared arch/gflux, Linux 6.6/7.2 and versioned patches
 init/                 Common workload initialization and exec
 abi/                  Shared boot/image and launch contracts
 kmod/                 Linux kernel-side interface
@@ -22,6 +22,10 @@ Select `GFLUX_BACKEND=linux|monitor`, `GFLUX_ARCH=x86|riscv`, and, for Linux,
 `GFLUX_MM=kmod|umm`. The monitor supports x86 without hardware UINTR; Linux
 supports x86/kmod and RV64/kmod or UMM. `make backend-info` prints the selection.
 See [component ownership and backend contracts](BACKENDS.md).
+Use `KERNEL_VERSION=6.6|7.2` to select a source tree and isolated build output.
+Linux 6.6 and 7.2 have matching selected LTP results on x86/kmod and the
+UINTR-free monitor with four LibOS CPUs and MPK. See the
+[validation record](kernel/patches/7.2/port.json) for tested scope and TCONF limits.
 
 The monitor runs inside the VM at CPL0. The shared Linux instance and
 applications run at CPL3, with MPK separating their memory domains. The Linux
@@ -38,7 +42,7 @@ For the host backends, build from this repository (no separate Flux checkout):
 
 ```sh
 make -j8 build GFLUX_ARCH=x86 GFLUX_BACKEND=linux GFLUX_MM=kmod \
-    KCONFIG=linux66_compat_defconfig SMP=1 MAX_CPUS=4 MPK=1
+    KERNEL_VERSION=7.2 KCONFIG=native_full_defconfig SMP=1 MAX_CPUS=4 MPK=1
 make -j8 build GFLUX_ARCH=riscv GFLUX_BACKEND=linux GFLUX_MM=kmod \
     CROSS_COMPILE=riscv64-linux-gnu- SMP=1 MAX_CPUS=4 MPK=1
 make -j8 build GFLUX_ARCH=riscv GFLUX_BACKEND=linux GFLUX_MM=umm \
@@ -120,7 +124,7 @@ manager/             OCI preparation and backend lifecycle (Rust)
 init/                Container initialization, stdio/tty and exec (Rust)
 backends/linux/      Linux host execution backend (Rust and entry assembly)
 backends/monitor/    Privileged monitor backend (Rust and entry assembly)
-linux/               Shared Linux 6.6 tree; arch/gflux/arch/{x86,riscv}
+kernel/              Shared arch/gflux plus linux-6.6 and linux-7.2 trees
 include/             Shared Linux/kmod ABI and RV64 instruction wrappers
 kmod/                x86 and RV64 host module
 scripts/             Build and image preparation entry points
@@ -149,7 +153,7 @@ GFLUX_R3_MEMORY=1G make build-oci-image
 
 | Output | Purpose |
 | --- | --- |
-| `build/gflux-oci.iso` | R0/R3 image with OCI init. |
+| `build/<version>/gflux-oci.iso` | R0/R3 image with OCI init. |
 | `target/release/gflux-manager` | Host lifecycle CLI. |
 | `build/glibc-install` | Guest libc and loader. |
 
@@ -194,7 +198,7 @@ Selftests and path probes should be disabled in timing images.
 
 | Topic | Guide |
 | --- | --- |
-| Implementation ownership | [R3 source layout](linux/arch/gflux/README.md) |
+| Implementation ownership | [R3 source layout](kernel/arch/gflux/README.md) |
 | Entry and timers | [Native entry protocol](../docs/architecture/native-entry.md) |
 | R0 operations | [Call inventory](../docs/architecture/r0-syscall-inventory.md) |
 | Executable pages | [Admission and fallback](../docs/architecture/execution-images.md) |

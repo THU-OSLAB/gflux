@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Guest-only LTP environment preparation; never configure host loop devices. */
+/* LibOS-only LTP environment preparation; never configure host loop devices. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -8,13 +8,16 @@
 #include <linux/major.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <sys/syscall.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
-#include "../../linux/arch/gflux/include/uapi/gflux/path_stats.h"
+#include "../../kernel/arch/gflux/include/uapi/gflux/path_stats.h"
+#include "../../kernel/arch/gflux/include/uapi/gflux/runtime.h"
 
 /* Linux's registered misc-device ABI; not a host pathname or host FD. */
 #define LOOP_CONTROL_MINOR 237
@@ -101,9 +104,28 @@ int main(int argc, char **argv)
 	 * A regular file with the same name cannot implement the snapshot ioctl.
 	 */
 	stats = open("/proc/gflux_path_stats", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-	CHECK(stats >= 0 && !ioctl(stats, GFLUX_PATH_STATS_SNAPSHOT, &snapshot));
-	CHECK(snapshot.version == GFLUX_PATH_STATS_VERSION && snapshot.tsc_hz);
-	CHECK(!close(stats));
+	if (stats >= 0) {
+		CHECK(!ioctl(stats, GFLUX_PATH_STATS_SNAPSHOT, &snapshot));
+		CHECK(snapshot.version == GFLUX_PATH_STATS_VERSION && snapshot.tsc_hz);
+		CHECK(!close(stats));
+	} else {
+#ifdef __x86_64__
+		typedef long (*linux_gate_t)(long, ...);
+		linux_gate_t gate;
+#endif
+
+		CHECK(errno == ENOENT);
+#ifdef __x86_64__
+		/* Native Linux has no monitor statistics. Its fixed CALL gate
+		 * must execute the same LibOS getpid as libc. An ordinary host
+		 * has no such gate and faults here, before any device is created.
+		 */
+		gate = *(linux_gate_t *)GFLUX_RUNTIME_HEADER_ADDR;
+		CHECK(gate && gate(SYS_getpid, 0L, 0L, 0L, 0L, 0L, 0L) == getpid());
+#else
+		CHECK(0);
+#endif
+	}
 	directory = open("/dev", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	CHECK(directory >= 0 && !fstatfs(directory, &filesystem));
 	CHECK(filesystem.f_type == TMPFS_MAGIC && geteuid() == 0);

@@ -26,6 +26,7 @@ struct Options {
     timer_cpu: Option<u32>,
     memory: u64,
     counter_hz: u64,
+    console_log: Option<PathBuf>,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -53,6 +54,7 @@ impl Options {
                 "--timer-cpu",
                 "--memory",
                 "--counter-hz",
+                "--console-log",
             ]
             .contains(&option.as_str())
             {
@@ -101,6 +103,7 @@ impl Options {
                 .transpose()?,
             memory: number("--memory", 512 << 20)?,
             counter_hz: number("--counter-hz", 0)?,
+            console_log: options.get("--console-log").map(PathBuf::from),
         })
     }
 }
@@ -190,8 +193,15 @@ fn boot(
         } else {
             options.counter_hz
         },
-        command_line: "console=flux_console".into(),
-        diagnostics: Some(prepared.directory.join("console.log").display().to_string()),
+        command_line: "console=flux_cons0".into(),
+        diagnostics: Some(
+            options
+                .console_log
+                .as_deref()
+                .unwrap_or(&prepared.directory.join("console.log"))
+                .display()
+                .to_string(),
+        ),
         mounts,
     })
 }

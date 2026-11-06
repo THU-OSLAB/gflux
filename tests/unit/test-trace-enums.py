@@ -9,7 +9,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--cc", default="cc")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-source = (root / "linux/kernel/trace/trace_events.c").read_text()
+source = (root / "kernel/linux-6.6/kernel/trace/trace_events.c").read_text()
 start = source.index("static char *eval_replace(")
 implementation = source[start:source.index("\nstatic void add_str_to_module", start)]
 start = source.index("static void update_event_fields(")

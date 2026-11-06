@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$repo_root/scripts/kernel-paths.sh"
 if [[ ${GFLUX_PATCH_TRANSACTION:-} != 1 ]]; then
     if python3 "$repo_root/scripts/linux-patches.py" --expect base check >/dev/null 2>&1; then
         exec python3 "$repo_root/scripts/linux-patches.py" --cwd "$repo_root" run -- \
@@ -9,11 +10,11 @@ if [[ ${GFLUX_PATCH_TRANSACTION:-} != 1 ]]; then
     fi
     python3 "$repo_root/scripts/linux-patches.py" --expect applied check
 fi
-output_dir=${GFLUX_R3_OUTPUT:-"$repo_root/build/r3"}
+output_dir=${GFLUX_R3_OUTPUT:-"$repo_root/build/$KERNEL_VERSION/libos-monitor"}
 config=${GFLUX_R3_CONFIG:-defconfig}
 jobs=${GFLUX_BUILD_JOBS:-16}
 
-if [[ ! -f "$repo_root/linux/init/main.c" ]]; then
+if [[ ! -f "$GFLUX_LINUX_SOURCE/init/main.c" ]]; then
     echo "linux is missing its Flux Linux baseline; run scripts/import-linux.sh" >&2
     exit 1
 fi
@@ -25,12 +26,12 @@ fi
 )
 mkdir -p "$output_dir"
 output_dir=$(cd "$output_dir" && pwd)
-kernel_make=(make -C "$repo_root/linux" O="$output_dir" ARCH=gflux)
+kernel_make=(make -C "$GFLUX_LINUX_SOURCE" O="$output_dir" ARCH=gflux)
 if [[ ! -f "$output_dir/.config" ]]; then
     "${kernel_make[@]}" "$config"
 fi
 "${kernel_make[@]}" olddefconfig
-build_inputs_hash=$(python3 - "$output_dir/.config" "$repo_root/patches/linux" <<'PY'
+build_inputs_hash=$(python3 - "$output_dir/.config" "$GFLUX_KERNEL_PATCHES/monitor" <<'PY'
 import hashlib
 from pathlib import Path
 import sys
@@ -49,14 +50,21 @@ print(digest.hexdigest())
 PY
 )
 stamp="$output_dir/.gflux-built-inputs.sha256"
-# Kbuild has retained stale objects after Kconfig expansion. Removing a patch
-# from the series also leaves its formerly patched source older than the old
-# object. Rebuild every object when either the effective config or patch series
-# changes, including the first use of this stamp in an existing output tree.
-if [[ ! -f $stamp || $(cat "$stamp") != "$build_inputs_hash" ]]; then
+configured_stamp="$output_dir/.gflux-configured-inputs.sha256"
+# A changed config or patch series must retire stale objects. A failed compile
+# with unchanged inputs can retain Kbuild's completed objects for the next try.
+previous_inputs=
+if [[ -f $configured_stamp ]]; then
+    previous_inputs=$(cat "$configured_stamp")
+elif [[ -f $stamp ]]; then
+    previous_inputs=$(cat "$stamp")
+fi
+if [[ $previous_inputs != "$build_inputs_hash" ]]; then
     "${kernel_make[@]}" clean
     "${kernel_make[@]}" olddefconfig
 fi
+printf '%s\n' "$build_inputs_hash" > "$configured_stamp.tmp"
+mv "$configured_stamp.tmp" "$configured_stamp"
 "${kernel_make[@]}" -j"$jobs"
 
 # Validate the R0-loaded Linux image and its notification instructions.

@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
-#include "../../linux/arch/gflux/include/uapi/gflux/mpk.h"
+#include "../../kernel/arch/gflux/include/uapi/gflux/mpk.h"
 
 static _Thread_local int tls = 17;
 

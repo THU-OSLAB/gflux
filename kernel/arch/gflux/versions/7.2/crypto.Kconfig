@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: GPL-2.0
+# Use Linux 7.2 generic crypto implementations during kernel bring-up.

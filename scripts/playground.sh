@@ -2,6 +2,7 @@
 # Local entry deploys source to 5418. Compilation/VM execution happens there.
 set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$repo_root/scripts/kernel-paths.sh"
 host=${GFLUX_PLAYGROUND_HOST:-oslab-xeon-5418}
 play_root=${GFLUX_PLAYGROUND_DIR:-/home/tiankaifu/gflux-playground}
 glibc=${GFLUX_GLIBC_PREFIX:-/home/tiankaifu/flux-sosp26-ae/flux/third-party/install}
@@ -47,17 +48,21 @@ REMOTE
     trap 'rm -f -- "$manifest"' EXIT
     git -C "$repo_root" ls-files -z --cached --others --exclude-standard -- \
         .cargo Cargo.toml Cargo.lock Makefile rust-toolchain.toml \
-        abi manager backends linux init include kmod configs scripts tests patches playground > "$manifest"
+        abi manager backends kernel init include kmod configs scripts tests playground > "$manifest"
     [[ -s $manifest ]] || die 'empty source manifest'
     source_id=$({
         git -C "$repo_root" rev-parse HEAD
         git -C "$repo_root" diff --binary HEAD -- .cargo Cargo.toml Cargo.lock Makefile rust-toolchain.toml \
-            abi manager backends linux init include kmod configs scripts tests patches playground
+            abi manager backends kernel init include kmod configs scripts tests playground
         while IFS= read -r -d '' file; do
-            sha256sum "$repo_root/$file"
+            if [[ -L $repo_root/$file ]]; then
+                printf '%s\0%s\0' "$file" "$(readlink "$repo_root/$file")"
+            else
+                sha256sum "$repo_root/$file"
+            fi
         done < <(git -C "$repo_root" ls-files -z --others --exclude-standard -- \
             .cargo Cargo.toml Cargo.lock Makefile rust-toolchain.toml \
-            abi manager backends linux init include kmod configs scripts tests patches playground)
+            abi manager backends kernel init include kmod configs scripts tests playground)
     } | sha256sum | cut -d ' ' -f 1)
     deployed_id=$(ssh "$host" "test ! -f $play_root/state/deployed-id || head -n 1 $play_root/state/deployed-id")
     if [[ $source_id != "$deployed_id" ]]; then
@@ -74,7 +79,7 @@ REMOTE
     (( !no_build )) || forwarded+=(--no-build)
     printf -v remote_command '%q ' env \
         "GFLUX_PLAYGROUND_DIR=$play_root" "GFLUX_GLIBC_PREFIX=$glibc" \
-        "GFLUX_VIRTIOFSD=$virtiofsd" \
+        "GFLUX_VIRTIOFSD=$virtiofsd" "KERNEL_VERSION=$KERNEL_VERSION" \
         "GFLUX_HOST_CPUS=${GFLUX_HOST_CPUS:-20,4,5,6}" \
         "GFLUX_BACKEND_CPU=${GFLUX_BACKEND_CPU:-0}" \
         "$play_root/repo/scripts/playground.sh" "${forwarded[@]}"
@@ -148,6 +153,10 @@ fi
 
 stamp="$state/build-complete"
 needs_build=$rebuild
+cached_kernel=$(cat "$state/kernel-version" 2>/dev/null || printf '6.6')
+if [[ $cached_kernel != "$KERNEL_VERSION" ]]; then
+    needs_build=1
+fi
 if [[ ! -s $state/gflux-oci.iso || ! -x $state/gflux-manager || ! -f $stamp ]]; then
     needs_build=1
 elif [[ -n $(find "$repo_root" \( -name build -o -name target -o -name __pycache__ -o -name .git \) -prune -o \
@@ -156,25 +165,26 @@ elif [[ -n $(find "$repo_root" \( -name build -o -name target -o -name __pycache
 fi
 if (( no_build )); then
     [[ -s $state/gflux-oci.iso && -x $state/gflux-manager ]] || die 'no completed image; run --prepare first'
+    [[ $cached_kernel == "$KERNEL_VERSION" ]] || die 'completed image uses a different kernel; rebuild first'
     needs_build=0
 fi
 if (( needs_build )); then
     [[ -s $glibc/lib/libc.a ]] || die "missing fixed Flux libc: $glibc"
-    output="$repo_root/build/r3-oci-image"
+    output="$repo_root/build/$KERNEL_VERSION/oci-image"
     mkdir -p "$output"
     echo "playground: building on 5418 (16 jobs); log: $state/build.log"
     if ! (
         if [[ ! -f $output/.config ]]; then
-            make -C linux O="$output" ARCH=gflux defconfig || exit
+            make -C "$GFLUX_LINUX_SOURCE" O="$output" ARCH=gflux defconfig || exit
         fi
-        linux/scripts/config --file "$output/.config" \
+        "$GFLUX_LINUX_SOURCE/scripts/config" --file "$output/.config" \
             -e MMU -e SMP --set-val NR_CPUS 4 -e GFLUX_MPK \
             -e PCI -e PCI_MSI -e VIRTIO_MENU -e VIRTIO_PCI -d VIRTIO_PCI_LEGACY \
             -e FUSE_FS -e VIRTIO_FS \
             -e VIRTIO_CONSOLE -e TMPFS -e PROC_FS -e DEVTMPFS -e BINFMT_ELF \
             -e NAMESPACES -e PID_NS -e TTY -e VT -d VGA_CONSOLE \
             -d GFLUX_SELFTEST -d GFLUX_IPI_BENCH || exit
-        make -C linux O="$output" ARCH=gflux olddefconfig || exit
+        make -C "$GFLUX_LINUX_SOURCE" O="$output" ARCH=gflux olddefconfig || exit
         for required in GFLUX_MPK PCI_MSI VIRTIO_PCI VIRTIO_FS VIRTIO_CONSOLE GFLUX_CONSOLE_TTY; do
             grep -qx "CONFIG_$required=y" "$output/.config" || die "missing required Kconfig: $required"
         done
@@ -184,7 +194,7 @@ if (( needs_build )); then
         # A fresh profile or changed Kconfig must not reuse objects built with
         # removed options, including stale per-symbol dependency timestamps.
         if [[ -f $output/vmlinux.o && $config_id != "$previous_config" ]]; then
-            make -C linux O="$output" ARCH=gflux clean || exit
+            make -C "$GFLUX_LINUX_SOURCE" O="$output" ARCH=gflux clean || exit
         fi
         COMPILER_PATH=/usr/bin MAKEFLAGS=AR=/usr/bin/ar GFLUX_BUILD_JOBS=16 \
             GFLUX_GLIBC_PREFIX="$glibc" ./scripts/build-oci-image.sh
@@ -192,9 +202,10 @@ if (( needs_build )); then
         tail -60 "$state/build.log" >&2
         die 'build failed; previous completed playground image is preserved'
     fi
-    install -m 0644 build/gflux-oci.iso "$state/gflux-oci.iso"
+    install -m 0644 "build/$KERNEL_VERSION/gflux-oci.iso" "$state/gflux-oci.iso"
     install -m 0755 target/release/gflux-manager "$state/gflux-manager"
     sha256sum "$output/.config" | cut -d ' ' -f 1 > "$state/kernel-config-id"
+    printf '%s\n' "$KERNEL_VERSION" > "$state/kernel-version"
     touch "$stamp"
 fi
 echo "playground: ready; guest /work = $bundle/rootfs/work"

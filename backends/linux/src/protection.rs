@@ -13,6 +13,21 @@ pub struct Protection {
     keys: Vec<i32>,
 }
 
+pub struct CpuRights {
+    #[cfg(target_arch = "x86_64")]
+    original: Option<u32>,
+    thread: std::marker::PhantomData<*mut ()>,
+}
+
+impl Drop for CpuRights {
+    fn drop(&mut self) {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(original) = self.original {
+            unsafe { crate::arch::write_rights(original) };
+        }
+    }
+}
+
 impl Protection {
     pub fn acquire(description: &native::Description) -> io::Result<Self> {
         let mut owner = Self {
@@ -39,6 +54,23 @@ impl Protection {
             }
         }
         Ok(owner)
+    }
+
+    /// Enter the fixed kernel domain before admitting native interrupts.
+    /// The caller keeps this thread-bound guard until registration retires.
+    pub fn enter_current_cpu(&self) -> CpuRights {
+        #[cfg(target_arch = "x86_64")]
+        let original = self.enabled.then(|| {
+            // acquire() and preflight() have established PKU capability.
+            let original = unsafe { crate::arch::read_rights() };
+            unsafe { crate::arch::write_rights(0) };
+            original
+        });
+        CpuRights {
+            #[cfg(target_arch = "x86_64")]
+            original,
+            thread: std::marker::PhantomData,
+        }
     }
 
     /// # Safety
@@ -280,5 +312,29 @@ impl Gates {
             None
         };
         Ok(Self { table, returns })
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_rights_enter_kernel_domain_and_restore_the_host_value() {
+        if unsafe { core::arch::x86_64::__cpuid_count(7, 0) }.ecx & (1 << 4) == 0 {
+            return;
+        }
+        let protection = Protection {
+            enabled: true,
+            kernel: 0,
+            shared: 2,
+            keys: Vec::new(),
+        };
+        let original = unsafe { crate::arch::read_rights() };
+        {
+            let _rights = protection.enter_current_cpu();
+            assert_eq!(unsafe { crate::arch::read_rights() }, 0);
+        }
+        assert_eq!(unsafe { crate::arch::read_rights() }, original);
     }
 }

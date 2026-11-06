@@ -38,10 +38,13 @@ void gflux_layout_selftest(struct mm_struct *mm)
 	addr = 1UL << 32;
 	BUG_ON(get_unmapped_area(NULL, addr, PAGE_SIZE, 0, MAP_FIXED) != addr);
 	mm->brk = SZ_4M;
+	mmap_write_unlock(mm);
+	/* Match ELF exec: arch_randomize_brk owns the VMA read lock. */
 	for (i = 0; i < 256; i++) {
 		addr = arch_randomize_brk(mm);
 		BUG_ON(!gflux_range_valid(addr, layout_heap_headroom));
 	}
+	mmap_write_lock(mm);
 	mm->brk = saved_brk;
 	mmap_write_unlock(mm);
 	for (i = 2; i < layout_reserved_count; i++) {

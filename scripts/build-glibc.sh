@@ -24,12 +24,22 @@ fi
 # executables (including install-time ldconfig) on the build host.
 unset LD_LIBRARY_PATH
 cd "$output"
-if [[ ! -f config.status ]]; then
+# Compile standard guest paths; the host installation directory is staging only.
+if [[ ! -f config.status ]] || ! grep -Fxq 'prefix = /usr' config.make; then
     CC="$compiler" CFLAGS='-U_FORTIFY_SOURCE -O3' "$source_dir/configure" \
-        --prefix="$prefix" --libdir="$prefix/lib" \
+        --prefix=/usr --libdir=/lib/x86_64-linux-gnu --sysconfdir=/etc \
         --build="$("$source_dir/scripts/config.guess")" \
         --host=x86_64-gflux-linux-gnu
 fi
 make -j "${GFLUX_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
-make -j "${GFLUX_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}" install cross-compiling=yes
+make -j "${GFLUX_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}" install \
+    cross-compiling=yes DESTDIR="$prefix/.sysroot"
+# Keep the SDK's flat lib/include interface while the loader retains guest paths.
+mkdir -p "$prefix/lib" "$prefix/include"
+for directory in lib64 lib/x86_64-linux-gnu usr/lib64 usr/lib; do
+    if [[ -d "$prefix/.sysroot/$directory" ]]; then
+        cp -a "$prefix/.sysroot/$directory/." "$prefix/lib/"
+    fi
+done
+cp -a "$prefix/.sysroot/usr/include/." "$prefix/include/"
 echo "Built Flux glibc: $prefix (guest use only)"

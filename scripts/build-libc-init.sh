@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$repo_root/scripts/kernel-paths.sh"
 kind=${GFLUX_LIBC_KIND:-flux}
 compiler=${GFLUX_LIBC_CC:-gcc}
 output=${GFLUX_LIBC_ROOTFS:-"$repo_root/build/libc-rootfs"}
@@ -40,7 +41,7 @@ if [[ "$kind" == flux ]]; then
 fi
 mkdir -p "$output"
 "$compiler" -static -O2 -pthread -fno-pie -no-pie -Wall -Wextra -Werror \
-    -iquote "$repo_root/linux/arch/gflux/include/uapi" \
+    -iquote "$repo_root/kernel/arch/gflux/include/uapi" \
     "-DGFLUX_EXPECTED_APP_PKRU=$expected_pkru" \
     "${link_flags[@]}" "${start_files[@]}" \
     "$source" \

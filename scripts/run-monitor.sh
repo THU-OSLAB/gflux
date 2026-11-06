@@ -2,8 +2,9 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$repo_root/scripts/kernel-paths.sh"
 profile=${GFLUX_PROFILE:-release}
-image=${GFLUX_IMAGE:-"$repo_root/build/gflux-monitor.iso"}
+image=${GFLUX_IMAGE:-"$repo_root/build/$KERNEL_VERSION/gflux-monitor.iso"}
 accel=${GFLUX_ACCEL:-kvm}
 cpus=${GFLUX_CPUS:-1}
 memory=${GFLUX_MEMORY:-256M}

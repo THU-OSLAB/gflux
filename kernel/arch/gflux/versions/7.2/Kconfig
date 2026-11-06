@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-2.0
+# Linux 7.2 integration capabilities.
+
+config PAGE_SHIFT
+	int
+	default 12
+
+config GFLUX
+	select HAVE_SYSCALL_TRACEPOINTS
+	select HAVE_ARCH_TLB_REMOVE_TABLE if GFLUX_GUEST
+
+config CRYPTO_LIB_AES_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_BLAKE2B_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_BLAKE2S_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_CHACHA_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_CURVE25519_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_GF128HASH_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_NH_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_POLY1305_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_SHA1_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_SHA256_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_SHA512_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_SHA3_ARCH
+	bool
+	default n
+
+config CRYPTO_LIB_SM3_ARCH
+	bool
+	default n
+
+config XOR_BLOCKS_ARCH
+	bool
+	default n
+
+config KALLSYMS_USE_DATA_SECTION
+	bool "Use writable kallsyms storage for library relocation"
+	depends on KALLSYMS
+	default n

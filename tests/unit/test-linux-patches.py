@@ -105,7 +105,7 @@ class PatchTests(unittest.TestCase):
 
     def test_pinned_restoration_checks_virtual_base_without_reversing_source(self):
         pin = self.root / 'restored.sha256'
-        pin.write_text(hashlib.sha256(BASE.encode()).hexdigest() + '  source/file.c\n')
+        pin.write_text(hashlib.sha256(BASE.encode()).hexdigest() + '  file.c\n')
         check = [sys.executable, str(ROOT / 'scripts/check-linux-restorations.py'),
                  '--source', str(self.source), '--patch-dir', str(self.patches),
                  '--hashes', str(pin)]
@@ -180,7 +180,8 @@ class PatchTests(unittest.TestCase):
         ready = self.root / "ready"
         ready.unlink(missing_ok=True)
         code = ("import os,time; from pathlib import Path; "
-                f"Path({str(ready)!r}).write_text(str(os.getpid())); time.sleep(30)")
+                f"ready=Path({str(ready)!r}); temporary=ready.with_suffix('.tmp'); "
+                "temporary.write_text(str(os.getpid())); temporary.replace(ready); time.sleep(30)")
         process = subprocess.Popen(self.command("run", sys.executable, "-c", code),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         def finish():
@@ -241,7 +242,7 @@ class PatchTests(unittest.TestCase):
         build(True)
 
     def test_real_series_roundtrip_in_disposable_tree(self):
-        self.patches = ROOT / "patches/linux"
+        self.patches = ROOT / "kernel/patches/6.6/monitor"
         spec = importlib.util.spec_from_file_location("linux_patches", TOOL)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -250,7 +251,7 @@ class PatchTests(unittest.TestCase):
         for name in names:
             file = self.source / name
             file.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / "linux" / name, file)
+            shutil.copyfile(ROOT / "kernel/linux-6.6" / name, file)
             original[name] = file.read_bytes()
         state = subprocess.run(
             [sys.executable, str(TOOL), "--source", str(self.source),

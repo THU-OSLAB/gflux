@@ -1,7 +1,0 @@
-# SPDX-License-Identifier: GPL-2.0
-config GFLUX
-	def_bool y
-
-# The backend is selected before Kconfig so config, headers and Kbuild use
-# the same privilege and ISA contract.
-source "arch/gflux/backends/$(GFLUX_PLATFORM)/Kconfig"

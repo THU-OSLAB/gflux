@@ -50,7 +50,7 @@ class Selection(unittest.TestCase):
                 self.assertIn(f"GFLUX_BACKEND={backend}\n", result.stdout)
                 self.assertIn(f"UPF_MM={int(mm == 'umm')}\n", result.stdout)
                 if mm:
-                    self.assertIn(f"build/{arch}-{mm}\n", result.stdout)
+                    self.assertIn(f"build/6.6/{arch}-{mm}\n", result.stdout)
 
     def test_defaults_and_legacy_riscv_selection(self):
         self.assertIn("GFLUX_BACKEND=monitor", self.make().stdout)
@@ -67,8 +67,8 @@ class Selection(unittest.TestCase):
                 self.assertIn("Linux port: gflux\n", result.stdout)
 
     def test_one_architecture_tree(self):
-        architecture = ROOT / "linux/arch/gflux"
-        self.assertFalse((ROOT / "linux/arch/flux").exists())
+        architecture = ROOT / "kernel/arch/gflux"
+        self.assertFalse((ROOT / "kernel/linux-6.6/arch/flux").exists())
         self.assertFalse((architecture / "isa").exists())
         for isa in ("x86", "riscv"):
             self.assertTrue((architecture / "arch" / isa / "Kconfig").is_file())
@@ -108,7 +108,7 @@ class Profiles(unittest.TestCase):
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(config.read_text(),
-                             "CONFIG_GFLUX_HOST=y\nCONFIG_GFLUX_LINUX66_COMPAT=y\n"
+                             "CONFIG_GFLUX_HOST=y\nCONFIG_GFLUX_NATIVE_FULL=y\n"
                              "# CONFIG_GFLUX_UPF_MM is not set\nCONFIG_NR_CPUS=4\n"
                              "\nCONFIG_GFLUX=y\n")
             self.assertEqual(config.stat().st_mode & 0o777, 0o640)
@@ -118,7 +118,7 @@ class Profiles(unittest.TestCase):
             self.assertEqual(config.stat().st_mtime_ns, before)
 
     def test_profiles_restore_on_failure_and_share_lock(self):
-        directories = [ROOT / "patches/linux", ROOT / "patches/flux-linux"]
+        directories = [ROOT / "kernel/patches/6.6/monitor", ROOT / "kernel/patches/6.6/linux"]
         series = [PATCHES.Series(directory) for directory in directories]
         paths = set().union(*(item.paths for item in series))
         with tempfile.TemporaryDirectory(prefix="gflux-profiles-") as temporary:

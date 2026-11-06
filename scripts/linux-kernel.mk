@@ -4,7 +4,7 @@
 .SUFFIXES:
 MAKEFLAGS += -r --no-print-directory
 
-KERNEL_DIR := $(CURDIR)/linux
+KERNEL_DIR := $(GFLUX_LINUX_SOURCE)
 
 ifneq ($(silent),1)
   ifneq ($(V),1)

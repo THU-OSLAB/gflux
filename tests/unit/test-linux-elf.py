@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix="gflux-elf-refresh-") as directory:
     for fixture in fixtures:
         subprocess.run([
             "make", "-s", "-f", str(root / "tests/unit/fixtures/elf-refresh.mk"),
-            "srctree=" + str(root / "linux"), "FIXTURE=" + str(fixture),
+            "srctree=" + str(root / "kernel/linux-6.6"), "VERSION=6", "PATCHLEVEL=6", "KERNEL_VERSION=6.6", "FIXTURE=" + str(fixture),
         ], cwd=output, check=True)
         expected = output / "expected.elf"
         subprocess.run(["objcopy", "--strip-debug", str(fixture), str(expected)],

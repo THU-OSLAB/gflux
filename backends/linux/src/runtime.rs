@@ -262,7 +262,12 @@ fn preflight(description: &native::Description) -> io::Result<()> {
             .and_then(|line| line.split_once(':'))
             .map(|(_, flags)| flags)
             .unwrap_or("");
-        for feature in ["uintr", "fsgsbase"] {
+        if core::arch::x86_64::__cpuid_count(7, 0).edx & (1 << 5) == 0 {
+            return Err(invalid("x86 Linux requires UINTR hardware"));
+        }
+        // The module owns UINTR enablement; upstream Linux may omit that
+        // feature from /proc/cpuinfo even when CPUID advertises the hardware.
+        for feature in ["fsgsbase"] {
             if !flags.split_whitespace().any(|flag| flag == feature) {
                 return Err(invalid(
                     "x86 Linux requires native UINTR and FSGSBASE; select monitor on this host",
@@ -355,6 +360,7 @@ unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
         (*worker.context.get()).host_tls = arch::tls();
         *state.fsbases[worker.logical].get() = arch::tls() as u64;
     }
+    let rights = state.protection.enter_current_cpu();
     state.signals.unblock_current()?;
     state.bound.fetch_add(1, Ordering::AcqRel);
     while state.bound.load(Ordering::Acquire) != state.workers.len() {
@@ -393,6 +399,7 @@ unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
     }
     state.signals.block_current()?;
     drop(registration);
+    drop(rights);
     drop(stack);
     Ok(())
 }

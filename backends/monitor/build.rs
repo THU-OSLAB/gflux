@@ -3,7 +3,7 @@ use std::process::Command;
 
 // Physical admission and SparseMEM use one platform ceiling.
 fn generate_platform_constants() {
-    let path = "../../linux/arch/gflux/include/uapi/gflux/abi.h";
+    let path = "../../kernel/arch/gflux/include/uapi/gflux/abi.h";
     println!("cargo:rerun-if-changed={path}");
     let source = std::fs::read_to_string(path).expect("read platform constants");
     let values: Vec<_> = source
@@ -32,7 +32,7 @@ fn generate_platform_constants() {
 fn generate_syscalls() {
     use std::collections::HashSet;
     use std::fmt::Write;
-    let path = "../../linux/arch/gflux/include/uapi/gflux/syscall_defs.h";
+    let path = "../../kernel/arch/gflux/include/uapi/gflux/syscall_defs.h";
     println!("cargo:rerun-if-changed={path}");
     let source = std::fs::read_to_string(path).expect("read syscall registry");
     let mut entries = Vec::new();
@@ -109,7 +109,7 @@ fn generate_syscalls() {
 // Shared software-notification allocation, distinct from R0 hardware vectors.
 fn generate_notify_constants() {
     use std::fmt::Write;
-    let path = "../../linux/arch/gflux/include/uapi/gflux/notify.h";
+    let path = "../../kernel/arch/gflux/include/uapi/gflux/notify.h";
     println!("cargo:rerun-if-changed={path}");
     let source = std::fs::read_to_string(path).expect("read notification constants");
     let mut generated = String::new();
@@ -145,7 +145,7 @@ fn generate_notify_constants() {
 // Path counters are not used by assembly: the public C enum is the registry.
 fn generate_path_counters() {
     use std::fmt::Write;
-    let path = "../../linux/arch/gflux/include/uapi/gflux/path_stats.h";
+    let path = "../../kernel/arch/gflux/include/uapi/gflux/path_stats.h";
     println!("cargo:rerun-if-changed={path}");
     let source = std::fs::read_to_string(path).expect("read path counter enum");
     let mut names = Vec::new();
@@ -210,11 +210,11 @@ fn main() {
     generate_path_counters();
     println!("cargo:rerun-if-changed=../../tests/monitor/bootstrap/irq_enable.c");
     println!("cargo:rerun-if-changed=../../tests/monitor/perf/ipi.c");
-    println!("cargo:rerun-if-changed=../../linux/arch/gflux/include/asm/notify.h");
-    println!("cargo:rerun-if-changed=../../linux/arch/gflux/include/asm/r0_call.h");
-    println!("cargo:rerun-if-changed=../../linux/arch/gflux/include/uapi/gflux/boot.h");
-    println!("cargo:rerun-if-changed=../../linux/arch/gflux/include/uapi/gflux/syscall.h");
-    println!("cargo:rerun-if-changed=../../linux/arch/gflux/include/uapi/gflux/abi.h");
+    println!("cargo:rerun-if-changed=../../kernel/arch/gflux/include/asm/notify.h");
+    println!("cargo:rerun-if-changed=../../kernel/arch/gflux/include/asm/r0_call.h");
+    println!("cargo:rerun-if-changed=../../kernel/arch/gflux/include/uapi/gflux/boot.h");
+    println!("cargo:rerun-if-changed=../../kernel/arch/gflux/include/uapi/gflux/syscall.h");
+    println!("cargo:rerun-if-changed=../../kernel/arch/gflux/include/uapi/gflux/abi.h");
     println!("cargo:rerun-if-env-changed=CC");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_IPI_BENCH");
     if std::env::var("TARGET").unwrap() != "x86_64-unknown-none" {
@@ -235,7 +235,7 @@ fn main() {
         "-Wall",
         "-Wextra",
         "-Werror",
-        "-I../../linux/arch/gflux/include",
+        "-I../../kernel/arch/gflux/include",
     ];
     let mut irq = Command::new(&compiler);
     irq.args(common_args);

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$repo_root/scripts/kernel-paths.sh"
 profile=${GFLUX_PROFILE:-release}
 
 for command in rustup cargo grub-file grub-mkrescue xorriso mformat; do
@@ -40,13 +41,13 @@ if ! grub-file --is-x86-multiboot "$kernel"; then
     exit 1
 fi
 
-iso_root="$repo_root/build/iso-root"
-iso_image="$repo_root/build/gflux-monitor.iso"
+iso_root="$repo_root/build/$KERNEL_VERSION/iso-root"
+iso_image="$repo_root/build/$KERNEL_VERSION/gflux-monitor.iso"
 grub_config="$repo_root/scripts/grub.cfg"
 if [[ -n ${GFLUX_R3_ELF:-} ]]; then
     test -f "$GFLUX_R3_ELF"
-    iso_root="$repo_root/build/iso-root-r3"
-    iso_image="$repo_root/build/gflux-monitor-linux.iso"
+    iso_root="$repo_root/build/$KERNEL_VERSION/iso-root-r3"
+    iso_image="$repo_root/build/$KERNEL_VERSION/gflux-monitor-linux.iso"
     grub_config="$repo_root/scripts/grub-linux.cfg"
 fi
 mkdir -p "$iso_root/boot/grub"

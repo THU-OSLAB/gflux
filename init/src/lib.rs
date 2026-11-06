@@ -41,14 +41,7 @@ impl Transport {
             ),
             Self::Linux => {
                 let source = sys::string(&format!("/gflux-exports/{tag}"))?;
-                sys::mount(Some(&source), target, None, libc::MS_BIND, None)?;
-                sys::mount(
-                    None,
-                    target,
-                    None,
-                    libc::MS_BIND | libc::MS_REMOUNT | flags,
-                    None,
-                )
+                sys::bind_mount(&source, target, flags)
             }
         }
     }

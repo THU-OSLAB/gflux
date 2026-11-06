@@ -10,8 +10,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--cc", default="cc")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-header = (root / "linux/arch/gflux/include/asm/pgtable-mmu.h").read_text()
-source = (root / "linux/arch/gflux/mm/mmu.c").read_text()
+header = (root / "kernel/arch/gflux/include/asm/pgtable-mmu.h").read_text()
+source = (root / "kernel/arch/gflux/mm/mmu.c").read_text()
 start = source.index("static bool migration_exec_pte(")
 helpers = source[start:source.index("\nvoid gflux_restore_migration_pte", start)]
 definitions = "\n".join(re.findall(r"^#define (?:_PAGE_\w+|GFLUX_PFN_MASK)\b[^\n]*",
@@ -120,7 +120,7 @@ int main(void)
 '''
 with tempfile.TemporaryDirectory(prefix="gflux-migration-pte.") as directory:
     path = Path(directory)
-    (path / "test.c").write_text(prelude + definitions + "\n" + helpers + harness)
+    (path / "test.c").write_text(prelude + definitions + "\n" + (root / "kernel/arch/gflux/versions/6.6/include/asm/gflux-migration-api.h").read_text() + helpers + harness)
     subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
                     str(path / "test.c"), "-o", str(path / "test")], check=True)
     subprocess.run([str(path / "test")], check=True)

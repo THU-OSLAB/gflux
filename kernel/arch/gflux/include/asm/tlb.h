@@ -1,0 +1,19 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _ASM_GFLUX_TLB_H
+#define _ASM_GFLUX_TLB_H
+
+#include <linux/mm.h>
+
+#include <asm/tlbflush.h>
+#include <asm/ptpool.h>
+#include <asm/gflux-ptpool-api.h>
+
+static inline void __tlb_remove_table(void *table)
+{
+	gflux_pt_rcu_dtor(table);
+	gflux_pt_free(table);
+}
+/* The generic flush also handles fullmm forced by concurrent PTE gathers. */
+#include <asm-generic/tlb.h>
+
+#endif /* _ASM_GFLUX_TLB_H */

@@ -1,46 +1,37 @@
 #!/usr/bin/env bash
+# Install an upstream release without importing or rewriting architecture code.
 set -euo pipefail
-
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source_repo=${1:-"$HOME/flux-sosp26-ae/flux"}
-destination="$repo_root/linux"
-
-if [[ -f "$source_repo/kernel/Makefile" && -d "$source_repo/kernel/arch/flux" ]]; then
-    source_tree="$source_repo/kernel"
-elif [[ -f "$source_repo/Makefile" && -d "$source_repo/arch/flux" ]]; then
-    source_tree="$source_repo"
-    source_repo=$(cd "$source_tree/.." && pwd)
-else
-    echo "not the Flux repository or its Linux tree: $source_repo" >&2
+version=${KERNEL_VERSION:-7.2}
+if [[ $version != 7.2 ]]; then
+    echo 'The maintained 6.6 baseline is stored in Git; restore kernel/linux-6.6 from this repository.' >&2
     exit 2
 fi
-if [[ -e "$destination/init/main.c" ]]; then
-    echo "linux already contains a Linux source tree; refusing to overwrite it" >&2
+source_repo=${1:?Usage: KERNEL_VERSION=7.2 scripts/import-linux.sh UPSTREAM_GIT [REF]}
+reference=${2:-v7.2}
+destination="$repo_root/kernel/linux-$version"
+if [[ -e $destination ]]; then
+    echo "Kernel source already exists: $destination" >&2
     exit 1
 fi
-
-# Preserve the gFlux-specific ABI and entry work while arch/flux is copied as
-# the complete architectural baseline. No file in the Flux source is modified.
-overlay=$(mktemp -d /tmp/gflux-arch-overlay.XXXXXX)
-trap 'rm -rf "$overlay"' EXIT
-rsync -a "$destination/arch/gflux/" "$overlay/"
-
-rsync -a --exclude=.git --exclude=/arch/flux/ --exclude='*.o' --exclude='*.cmd' \
-    --exclude='*.ko' --exclude='*.mod' --exclude='Module.symvers' \
-    "$source_tree/" "$destination/"
-
-mkdir -p "$destination/arch/gflux"
-rsync -a "$source_tree/arch/flux/" "$destination/arch/gflux/"
-
-# The native arch/gflux overlay supplies its own ABI. Do not import the old
-# Flux userspace runtime/kmod headers from the outer include/ directory.
-
-"$repo_root/scripts/normalize-linux-namespace.sh" "$destination"
-rsync -a "$overlay/" "$destination/arch/gflux/"
-
-source_commit=unknown
-if git -C "$source_repo" rev-parse --verify HEAD >/dev/null 2>&1; then
-    source_commit=$(git -C "$source_repo" rev-parse --verify HEAD)
+stage=$(mktemp -d "$repo_root/kernel/.linux-import.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+git -C "$source_repo" archive "$reference" | tar -xf - -C "$stage"
+python3 - "$stage/Makefile" "$version" <<'PY'
+from pathlib import Path
+import re
+import sys
+text = Path(sys.argv[1]).read_text()
+major = re.search(r'^VERSION\s*=\s*(\d+)\s*$', text, re.M)[1]
+minor = re.search(r'^PATCHLEVEL\s*=\s*(\d+)\s*$', text, re.M)[1]
+if major + '.' + minor != sys.argv[2]:
+    raise SystemExit('upstream reference does not match KERNEL_VERSION')
+PY
+if [[ -e $stage/arch/gflux ]]; then
+    echo 'Upstream archive unexpectedly contains arch/gflux; refusing to replace shared architecture ownership.' >&2
+    exit 2
 fi
-echo "Imported Flux $source_commit from $source_repo"
-echo "Imported arch/flux only as arch/gflux and restored the gFlux overlay"
+ln -s ../../arch/gflux "$stage/arch/gflux"
+mv "$stage" "$destination"
+trap - EXIT
+echo "Installed $reference at $destination using kernel/arch/gflux"

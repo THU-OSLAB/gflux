@@ -1,0 +1,11 @@
+# Original LTP 20260130 commands; run with --disk-tmp --disk-cache exclusive.
+syscalls	ftruncate01	ftruncate01
+syscalls	mmap01	mmap01
+syscalls	mmap03	mmap03
+syscalls	mmap06	mmap06
+syscalls	msync01	msync01
+syscalls	pread01	pread01
+syscalls	pwrite01	pwrite01
+syscalls	pwritev01	pwritev01
+syscalls	readv01	readv01
+syscalls	writev01	writev01

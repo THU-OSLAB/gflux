@@ -1,5 +1,6 @@
 # One source tree, with privileged operations selected by backend.
 .DEFAULT_GOAL := all
+include scripts/kernel-paths.mk
 include scripts/backends.mk
 
 .PHONY: help backend-info check-backends
@@ -12,8 +13,9 @@ help:
 
 backend-info:
 	@echo 'GFLUX_ARCH=$(FLUX_ARCH) GFLUX_BACKEND=$(GFLUX_BACKEND)'
+	@echo 'KERNEL_VERSION=$(KERNEL_VERSION)'
 	@echo 'GFLUX_MM=$(GFLUX_MM)'
-	@echo 'Linux source: $(CURDIR)/linux'
+	@echo 'Linux source: $(GFLUX_LINUX_SOURCE)'
 	@echo 'Linux port: gflux'
 	@echo 'Backend implementation: $(GFLUX_PLATFORM)'
 	@echo 'Build directory: $(BUILD_DIR)'
@@ -22,6 +24,7 @@ backend-info:
 check-backends:
 	python3 tests/unit/test-workspace.py
 	python3 tests/unit/test-backends.py
+	python3 tests/unit/test-kernel-port.py
 
 ifeq ($(GFLUX_BACKEND),monitor)
 include scripts/monitor.mk

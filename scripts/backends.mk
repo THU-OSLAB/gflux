@@ -48,7 +48,7 @@ $(error UPF_MM requires the Linux UMM backend)
 endif
 override FLUX_BACKEND := guest
 UPF_MM := 0
-BUILD_DIR ?= $(CURDIR)/build
+BUILD_DIR ?= $(GFLUX_ROOT)/build/$(KERNEL_VERSION)
 else
 ifeq ($(filter $(selected_mm),kmod umm),)
 $(error Unsupported GFLUX_MM '$(selected_mm)'; expected kmod or umm)
@@ -91,7 +91,7 @@ RUNC ?= 0
 else
 RUNC ?= 1
 endif
-BUILD_DIR ?= $(if $(OUTPUT),$(abspath $(OUTPUT)),$(CURDIR)/build/$(FLUX_ARCH)-$(selected_mm))
+BUILD_DIR ?= $(if $(OUTPUT),$(abspath $(OUTPUT)),$(GFLUX_ROOT)/build/$(KERNEL_VERSION)/$(FLUX_ARCH)-$(selected_mm))
 FNET ?= 0
 FAST_NET ?= 0
 SPDK ?= 0

@@ -9,7 +9,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--cc", default="cc")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-source = (root / "linux/arch/gflux/kernel/rewrite.c").read_text()
+source = (root / "kernel/arch/gflux/kernel/rewrite.c").read_text()
 start = source.index("static bool sensitive_bytes(")
 predicate = source[start:source.index("\nstatic bool mov_imm32", start)]
 start = source.index("static bool scan_byte(")
