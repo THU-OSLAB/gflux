@@ -5,5 +5,5 @@ edition = "2024"
 publish = false
 
 [dependencies]
-gflux-abi = { path = "../abi", features = ["alloc"] }
+gflux-abi = { path = "../../abi", features = ["alloc"] }
 libc = "0.2"

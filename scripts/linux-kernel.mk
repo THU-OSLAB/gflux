@@ -84,7 +84,7 @@ fi
 endef
 
 RUST_TARGET := $(if $(filter riscv,$(FLUX_ARCH)),riscv64gc-unknown-linux-gnu,x86_64-unknown-linux-gnu)
-RUST_SOURCES := $(shell find backends/linux/src abi/src -type f) backends/linux/Cargo.toml abi/Cargo.toml Cargo.lock
+RUST_SOURCES := $(shell find flux/arch flux/core flux/host abi/src -type f) flux/lib.rs flux/Cargo.toml abi/Cargo.toml Cargo.lock
 TARGETS := $(EXEC_DIR)/gflux-backend-linux $(EXEC_DIR)/libgflux-linux.so
 
 .PHONY: all kernel-library

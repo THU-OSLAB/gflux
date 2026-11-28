@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-gflux-abi = { path = "../abi", features = ["alloc", "serde"] }
+gflux-abi = { path = "../../abi", features = ["alloc", "serde"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

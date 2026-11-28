@@ -4,9 +4,9 @@ The workspace has five Rust crates and one shared architecture over versioned Li
 
 | Component | Ownership |
 | --- | --- |
-| `manager/` (`gflux-manager`) | OCI input, authorized host resources, instance lifecycle and backend process ownership |
-| `init/` (`gflux-init`) | Workload launch validation and initialization inside the LibOS, followed by application exec |
-| `backends/linux/` (`gflux-backend-linux`) | Linux host CPU workers, memory, signals and kmod/UMM integration |
+| `flux/env/` (`gflux-manager`) | OCI input, authorized host resources, instance lifecycle and backend process ownership |
+| `flux/init/` (`gflux-init`) | Workload launch validation and initialization inside the LibOS, followed by application exec |
+| `flux/host/linux/` (`gflux-backend-linux`) | Linux host CPU workers, memory, signals and kmod/UMM integration |
 | `backends/monitor/` (`gflux-backend-monitor`) | Privileged monitor boot, page tables, interrupts and timers |
 | `abi/` (`gflux-abi`) | Runtime-independent boot/image and bounded launch contracts |
 | `kernel/` | Shared `arch/gflux`, Linux 6.6/7.2 source trees, and versioned generic patches |

@@ -16,9 +16,9 @@ class Workspace(unittest.TestCase):
         packages = {item["name"]: item for item in json.loads(result.stdout)["packages"]}
         expected = {
             "gflux-abi": "abi",
-            "gflux-manager": "manager",
-            "gflux-init": "init",
-            "gflux-backend-linux": "backends/linux",
+            "gflux-manager": "flux/env",
+            "gflux-init": "flux/init",
+            "gflux-backend-linux": "flux",
             "gflux-backend-monitor": "backends/monitor",
         }
         self.assertEqual(set(packages), set(expected))
@@ -33,7 +33,7 @@ class Workspace(unittest.TestCase):
     def test_source_layout_has_shared_arch_and_parallel_backends(self):
         for old in ("gflux-env", "gflux-r0", "gflux-r3", "gflux-runtime"):
             self.assertFalse((ROOT / old).exists(), old)
-        self.assertEqual({path.name for path in (ROOT / "backends").iterdir()}, {"linux", "monitor"})
+        self.assertEqual({path.name for path in (ROOT / "backends").iterdir()}, {"monitor"})
         self.assertTrue((ROOT / "kernel/arch/gflux/Kconfig").is_file())
         for version in ("6.6", "7.2"):
             arch = ROOT / "kernel" / ("linux-" + version) / "arch/gflux"
@@ -41,11 +41,11 @@ class Workspace(unittest.TestCase):
             self.assertEqual(arch.resolve(), (ROOT / "kernel/arch/gflux").resolve())
             self.assertTrue((ROOT / "kernel/arch/gflux/versions" / version / "Makefile").is_file())
         self.assertFalse((ROOT / "kernel/linux-6.6/arch/flux").exists())
-        self.assertFalse((ROOT / "backends/linux/host/uos").exists())
-        self.assertFalse((ROOT / "backends/linux/legacy").exists())
-        for component in ("backends/linux", "init"):
+        self.assertFalse((ROOT / "flux/host/uos").exists())
+        self.assertFalse((ROOT / "flux/legacy").exists())
+        for component in ("flux/host/linux", "flux/init"):
             self.assertFalse(list((ROOT / component).rglob("*.c")), component)
-        self.assertTrue((ROOT / "init/src/main.rs").is_file())
+        self.assertTrue((ROOT / "flux/init/src/main.rs").is_file())
         self.assertFalse((ROOT / "include/flux/host/uos.h").exists())
 
 

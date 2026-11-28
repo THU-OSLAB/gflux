@@ -72,8 +72,8 @@ class Selection(unittest.TestCase):
         self.assertFalse((architecture / "isa").exists())
         for isa in ("x86", "riscv"):
             self.assertTrue((architecture / "arch" / isa / "Kconfig").is_file())
-        self.assertFalse((ROOT / "flux").exists())
-        self.assertTrue((ROOT / "backends/linux/Cargo.toml").is_file())
+        self.assertTrue((ROOT / "flux/arch/x86/rewrite.rs").is_file())
+        self.assertTrue((ROOT / "flux/Cargo.toml").is_file())
 
     def test_reject_inconsistent_profiles(self):
         cases = (("FLUX_ARCH=riscv", "FLUX_BACKEND=guest"),

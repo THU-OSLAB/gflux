@@ -247,10 +247,6 @@ fn mask(operation: i32, set: &libc::sigset_t, old: *mut libc::sigset_t) -> io::R
     Ok(())
 }
 
-#[cfg(target_arch = "x86_64")]
-core::arch::global_asm!(include_str!("arch/x86/signal.S"), options(att_syntax));
-#[cfg(target_arch = "riscv64")]
-core::arch::global_asm!(include_str!("arch/riscv/signal.S"));
 unsafe extern "C" {
     fn gflux_signal_protected();
     fn gflux_signal_trusted();

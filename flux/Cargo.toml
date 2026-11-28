@@ -4,8 +4,19 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "gflux-backend-linux"
+path = "host/linux/main.rs"
+
+[[test]]
+name = "kernel_contract"
+path = "../tests/kernel_contract.rs"
+
 [dependencies]
-gflux-abi = { path = "../../abi", features = ["alloc", "serde"] }
+gflux-abi = { path = "../abi", features = ["alloc", "serde"] }
 libc = "0.2"
 libloading = "0.8.9"
 serde_json = "1"

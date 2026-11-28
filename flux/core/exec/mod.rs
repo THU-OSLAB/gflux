@@ -5,7 +5,7 @@ mod records;
 #[cfg(any(test, target_arch = "riscv64"))]
 mod riscv;
 #[cfg(target_arch = "x86_64")]
-mod x86;
+use crate::arch::rewrite as x86;
 
 use crate::{kernel::Kernel, protection::Protection};
 use gflux_abi::native;

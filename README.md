@@ -6,14 +6,14 @@
 
 gFlux runs one Linux LibOS on two execution backends: a Linux host adapter
 and a privileged Rust monitor. OCI preparation and lifecycle ownership live in
-`manager/`; workload initialization runs inside the LibOS in `init/`.
+`flux/env/`; workload initialization runs inside the LibOS in `flux/init/`.
 
 ```text
-manager/              OCI preparation, resource admission and lifecycle
-backends/linux/       Rust Linux execution backend
+flux/env/              OCI preparation, resource admission and lifecycle
+flux/host/linux/       Rust Linux execution backend
 backends/monitor/     Privileged Rust monitor
 kernel/               Shared arch/gflux, Linux 6.6/7.2 and versioned patches
-init/                 Common workload initialization and exec
+flux/init/                 Common workload initialization and exec
 abi/                  Shared boot/image and launch contracts
 kmod/                 Linux kernel-side interface
 ```
@@ -120,9 +120,9 @@ fences through acknowledgement.
 
 ```text
 abi/                 Shared boot, image and workload launch contracts
-manager/             OCI preparation and backend lifecycle (Rust)
-init/                Container initialization, stdio/tty and exec (Rust)
-backends/linux/      Linux host execution backend (Rust and entry assembly)
+flux/env/             OCI preparation and backend lifecycle (Rust)
+flux/init/                Container initialization, stdio/tty and exec (Rust)
+flux/host/linux/      Linux host execution backend (Rust and entry assembly)
 backends/monitor/    Privileged monitor backend (Rust and entry assembly)
 kernel/              Shared arch/gflux plus linux-6.6 and linux-7.2 trees
 include/             Shared Linux/kmod ABI and RV64 instruction wrappers

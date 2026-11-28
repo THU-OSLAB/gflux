@@ -2,8 +2,8 @@
 
 This independent Rust crate owns the host CPU, mapping, signal and backend
 resource lifetimes. It depends on `gflux-abi`; it does not depend on manager
-or monitor implementation code. OCI input/lifecycle belong to `manager/`,
-and workload initialization/exec belong to `init/`.
+or monitor implementation code. OCI input/lifecycle belong to `flux/env/`,
+and workload initialization/exec belong to `flux/init/`.
 
 The executable is built by Cargo. The LibOS is linked separately as
 `libgflux-linux.so` and admitted through the versioned `gflux-abi` interface.

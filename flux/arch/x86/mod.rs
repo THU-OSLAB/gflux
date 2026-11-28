@@ -2,6 +2,8 @@ use core::arch::{asm, global_asm};
 use core::ffi::c_void;
 
 global_asm!(include_str!("context.S"), options(att_syntax));
+global_asm!(include_str!("signal.S"), options(att_syntax));
+pub(crate) mod rewrite;
 
 #[repr(C)]
 #[derive(Default)]

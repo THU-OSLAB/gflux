@@ -2,6 +2,7 @@ use core::arch::{asm, global_asm};
 use core::ffi::c_void;
 
 global_asm!(include_str!("context.S"));
+global_asm!(include_str!("signal.S"));
 
 #[repr(C)]
 #[derive(Default)]

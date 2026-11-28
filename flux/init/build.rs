@@ -11,5 +11,5 @@ fn main() {
             Path::new(&prefix).join("lib").display()
         );
     }
-    println!("cargo:rerun-if-changed=../scripts/init-linker.sh");
+    println!("cargo:rerun-if-changed=../../scripts/init-linker.sh");
 }
