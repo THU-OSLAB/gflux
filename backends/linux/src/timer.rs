@@ -2,13 +2,11 @@
 //! consume a newer deadline installed after a previous IRQ was claimed.
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 
 const PENDING: u64 = 1 << 63;
 const RETRY_NS: u64 = 1_000_000;
-#[cfg(target_arch = "x86_64")]
-const POLL_NS: u64 = 10_000;
 
 pub struct Timer {
     deadline: AtomicU64,
@@ -90,7 +88,72 @@ pub fn now_ns() -> u64 {
     value.tv_sec as u64 * 1_000_000_000 + value.tv_nsec as u64
 }
 
+// The timer callbacks can run in separate Linux mm views of the shared arena.
+// Use a process-shared futex and keep a notification latched across the scan
+// and the transition to sleep.
+#[derive(Default)]
+struct Wake(AtomicU32);
+
+impl Wake {
+    fn notify(&self) {
+        if self.0.swap(1, Ordering::Release) == 0 {
+            unsafe {
+                libc::syscall(libc::SYS_futex, self.0.as_ptr(), libc::FUTEX_WAKE, 1);
+            }
+        }
+    }
+
+    fn wait(&self, deadline: Option<u64>) {
+        let timeout = deadline.map(|ns| libc::timespec {
+            tv_sec: (ns / 1_000_000_000) as _,
+            tv_nsec: (ns % 1_000_000_000) as _,
+        });
+        let timeout = timeout
+            .as_ref()
+            .map_or(std::ptr::null(), std::ptr::from_ref);
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_futex,
+                self.0.as_ptr(),
+                libc::FUTEX_WAIT_BITSET,
+                0,
+                timeout,
+                std::ptr::null::<u32>(),
+                libc::FUTEX_BITSET_MATCH_ANY,
+            )
+        };
+        if result < 0
+            && !matches!(
+                io::Error::last_os_error().raw_os_error(),
+                Some(libc::EAGAIN | libc::EINTR | libc::ETIMEDOUT)
+            )
+        {
+            std::process::abort();
+        }
+    }
+
+    fn serve(&self, timers: &[Timer], stop: &AtomicBool, mut notify: impl FnMut(usize)) {
+        loop {
+            self.0.swap(0, Ordering::Acquire);
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            let now = now_ns();
+            let mut earliest = None;
+            for timer in timers {
+                timer.deliver(now, &mut notify);
+                let next = timer.deadline.load(Ordering::Acquire) & !PENDING;
+                if next != 0 {
+                    earliest = Some(earliest.map_or(next, |ns: u64| ns.min(next)));
+                }
+            }
+            self.wait(earliest);
+        }
+    }
+}
+
 pub struct Service {
+    wake: Arc<Wake>,
     stop: Arc<AtomicBool>,
     quiescent: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -101,6 +164,8 @@ impl Service {
     pub fn start(timers: Arc<[Timer]>, host_cpu: usize) -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let owned_stop = stop.clone();
+        let wake = Arc::new(Wake::default());
+        let worker_wake = wake.clone();
         let quiescent = Arc::new(AtomicBool::new(false));
         let owned_quiescent = quiescent.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -121,24 +186,15 @@ impl Service {
                         return;
                     }
                 };
-                let mut next_poll = 0;
-                while !owned_stop.load(Ordering::Acquire) {
-                    let now = now_ns();
-                    if now >= next_poll {
-                        next_poll = now.saturating_add(POLL_NS);
-                        for timer in timers.iter() {
-                            timer.deliver(now, |index| unsafe {
-                                crate::arch::notify(index);
-                            });
-                        }
-                    }
-                    std::hint::spin_loop();
-                }
+                worker_wake.serve(&timers, &owned_stop, |index| unsafe {
+                    crate::arch::notify(index);
+                });
                 drop(sender_fd);
                 owned_quiescent.store(true, Ordering::Release);
             })?;
         match receiver.recv() {
             Ok(Ok(())) => Ok(Self {
+                wake,
                 stop,
                 quiescent,
                 worker: Some(worker),
@@ -156,9 +212,14 @@ impl Service {
 }
 
 impl Service {
+    pub fn deadline_changed(&self) {
+        self.wake.notify();
+    }
+
     /// Finish every send before CPU owners withdraw native UINTR receivers.
     pub fn quiesce(&self) {
         self.stop.store(true, Ordering::Release);
+        self.wake.notify();
         let deadline = now_ns().saturating_add(5_000_000_000);
         while !self.quiescent.load(Ordering::Acquire) {
             if now_ns() >= deadline {
@@ -202,6 +263,7 @@ mod tests {
             owned_quiescent.store(true, Ordering::Release);
         });
         let service = Service {
+            wake: Arc::default(),
             stop: stop.clone(),
             quiescent,
             worker: Some(worker),

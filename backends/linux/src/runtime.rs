@@ -621,9 +621,14 @@ unsafe extern "C" fn timer_arm(timer: *mut c_void, delta: u64) -> i32 {
     if timer.is_null() {
         return -libc::EINVAL;
     }
-    unsafe { &*(timer as *const Timer) }
+    let result = unsafe { &*(timer as *const Timer) }
         .arm(timer::now_ns(), delta)
-        .unwrap_or(-libc::EINVAL)
+        .unwrap_or(-libc::EINVAL);
+    #[cfg(target_arch = "x86_64")]
+    if result == 0 && delta != 0 && delta != u64::MAX {
+        unsafe { instance() }.timer_service.deadline_changed();
+    }
+    result
 }
 unsafe extern "C" fn register_ipi(cpu: i32, vector: i32) -> i32 {
     unsafe { instance() }.routes.validate_ipi(cpu, vector)
