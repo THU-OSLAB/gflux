@@ -71,6 +71,29 @@ struct State<'a> {
 }
 unsafe impl Sync for State<'_> {}
 
+fn kernel_command_line(config: &LinuxBoot) -> io::Result<CString> {
+    let mut line = format!(
+        "{} mem={} dma_size={}",
+        config.command_line, config.memory_bytes, config.dma_bytes
+    );
+    #[cfg(target_arch = "x86_64")]
+    if config.counter_hz != 0 {
+        // The x86 early boot ABI represents TSC frequency in whole kHz.
+        let khz = u32::try_from(config.counter_hz / 1000)
+            .ok()
+            .filter(|&value| value != 0)
+            .ok_or_else(|| invalid("TSC frequency outside the representable kHz range"))?;
+        if line
+            .split_ascii_whitespace()
+            .any(|word| word.starts_with("tsc_early_khz="))
+        {
+            return Err(invalid("specify the TSC frequency only once"));
+        }
+        line.push_str(&format!(" tsc_early_khz={khz}"));
+    }
+    CString::new(line).map_err(io::Error::other)
+}
+
 /// # Safety
 /// The kernel library is trusted native code, and this isolated process has
 /// completed the kmod exec bootstrap. Call at most once, before other threads
@@ -84,6 +107,7 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     {
         return Err(invalid("invalid Linux boot contract"));
     }
+    let command_line = kernel_command_line(config)?;
     let kernel = unsafe { Kernel::open(Path::new(&config.kernel))? };
     preflight(kernel.description())?;
     if config.cpus.len() > kernel.description().max_cpus as usize {
@@ -176,11 +200,7 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
         operations: operations(),
         counter_hz: config.counter_hz,
         interpreter: CString::new(config.interpreter.as_str()).map_err(io::Error::other)?,
-        command_line: CString::new(format!(
-            "{} mem={} dma_size={}",
-            config.command_line, config.memory_bytes, config.dma_bytes
-        ))
-        .map_err(io::Error::other)?,
+        command_line,
     });
     let pointer = &*state as *const State<'_> as *mut c_void;
     if ACTIVE
