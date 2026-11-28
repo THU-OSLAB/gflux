@@ -62,7 +62,7 @@ __flux_host_dev_alias_pages(unsigned long user_va, unsigned long src_va,
 		.src_va = src_va,
 		.nr = nr,
 		.prot = (u32)prot,
-#if defined(CONFIG_GFLUX_MPK) || defined(CONFIG_GFLUX_RISCV_MPK)
+#if defined(CONFIG_GFLUX_MPK)
 		.pkey = FLUX_MPK_APP_PKEY,
 #else
 		.pkey = 0,

@@ -6,10 +6,10 @@
 
 gFlux runs one Linux LibOS on two execution backends: a Linux host adapter
 and a privileged Rust monitor. OCI preparation and lifecycle ownership live in
-`flux/env/`; workload initialization runs inside the LibOS in `flux/init/`.
+`manager/`; workload initialization runs inside the LibOS in `flux/init/`.
 
 ```text
-flux/env/              OCI preparation, resource admission and lifecycle
+manager/              OCI preparation, resource admission and lifecycle
 flux/host/linux/       Rust Linux execution backend
 backends/monitor/     Privileged Rust monitor
 kernel/               Shared arch/gflux, Linux 6.6/7.2 and versioned patches
@@ -18,11 +18,11 @@ abi/                  Shared boot/image and launch contracts
 kmod/                 Linux kernel-side interface
 ```
 
-Select `GFLUX_BACKEND=linux|monitor`, `GFLUX_ARCH=x86|riscv`, and, for Linux,
-`GFLUX_MM=kmod|umm`. The monitor supports x86 without hardware UINTR; Linux
-supports x86/kmod and RV64/kmod or UMM. `make backend-info` prints the selection.
+Select `GFLUX_BACKEND=linux|monitor`, `GFLUX_ARCH=x86`, and, for Linux,
+`GFLUX_MM=kmod`. The monitor supports x86 without hardware UINTR; Linux
+uses the x86 kmod backend. `make backend-info` prints the selection.
 See [component ownership and backend contracts](BACKENDS.md).
-Use `KERNEL_VERSION=6.6|7.2` to select a source tree and isolated build output.
+Linux 7.2 is the default. Use `KERNEL_VERSION=6.6|7.2` to select a source tree and isolated build output.
 Linux 6.6 and 7.2 have matching selected LTP results on x86/kmod and the
 UINTR-free monitor with four LibOS CPUs and MPK. See the
 [validation record](kernel/patches/7.2/port.json) for tested scope and TCONF limits.
@@ -43,10 +43,6 @@ For the host backends, build from this repository (no separate Flux checkout):
 ```sh
 make -j8 build GFLUX_ARCH=x86 GFLUX_BACKEND=linux GFLUX_MM=kmod \
     KERNEL_VERSION=7.2 KCONFIG=native_full_defconfig SMP=1 MAX_CPUS=4 MPK=1
-make -j8 build GFLUX_ARCH=riscv GFLUX_BACKEND=linux GFLUX_MM=kmod \
-    CROSS_COMPILE=riscv64-linux-gnu- SMP=1 MAX_CPUS=4 MPK=1
-make -j8 build GFLUX_ARCH=riscv GFLUX_BACKEND=linux GFLUX_MM=umm \
-    CROSS_COMPILE=riscv64-linux-gnu- SMP=1 MAX_CPUS=4 UPF_TLB=utlbflush-sync
 ```
 
 For the prepared x86 guest playground:
@@ -100,7 +96,7 @@ uses a separate deployment. Rootfs and experiment data live outside the source r
 | Component | Execution location | Responsibility |
 | --- | --- | --- |
 | **monitor backend** | VM, CPL0 | Privileged CPU state, MM/PCID authority, faults and interrupts. |
-| **Linux backend** | Linux host, CPL3 | CPU workers, shared memory, signals and kmod/UMM integration. |
+| **Linux backend** | Linux host, CPL3 | CPU workers, shared memory, signals and kmod integration. |
 | **LibOS Linux** | CPL3 on either backend | Linux scheduling, memory management, filesystems and syscall handling. |
 | **Applications** | LibOS userspace | Unmodified programs in the MPK application domain. |
 | **manager** | Host | Prepare OCI resources, launch and supervise backend instances. |
@@ -120,13 +116,13 @@ fences through acknowledgement.
 
 ```text
 abi/                 Shared boot, image and workload launch contracts
-flux/env/             OCI preparation and backend lifecycle (Rust)
+manager/             OCI preparation and backend lifecycle (Rust)
 flux/init/                Container initialization, stdio/tty and exec (Rust)
 flux/host/linux/      Linux host execution backend (Rust and entry assembly)
 backends/monitor/    Privileged monitor backend (Rust and entry assembly)
 kernel/              Shared arch/gflux plus linux-6.6 and linux-7.2 trees
-include/             Shared Linux/kmod ABI and RV64 instruction wrappers
-kmod/                x86 and RV64 host module
+include/             Shared Linux/kmod ABI
+kmod/                x86 host module
 scripts/             Build and image preparation entry points
 tests/               ABI, unit, monitor, LibOS and application regressions
 playground/          Interactive examples
@@ -178,8 +174,7 @@ profiles; application memory requirements still apply. See the
 for the distinction between declared RAM, resident backing and total footprint.
 
 The shared libc is [FastLKL/glibc](https://github.com/FastLKL/glibc), pinned to
-`f3f5b1d9860392cace394934c3022fcb8d50cba1`. Compared with the former guest pin,
-this adds only RV64 syscall/context gate fixes; x86 sources are identical.
+`f3f5b1d9860392cace394934c3022fcb8d50cba1`.
 Its modified syscall gates are part
 of the runtime ABI. It is installed out of tree without changing the host libc;
 the resulting libc/loader are for guest execution.

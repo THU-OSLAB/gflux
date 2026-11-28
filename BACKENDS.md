@@ -4,9 +4,9 @@ The workspace has five Rust crates and one shared architecture over versioned Li
 
 | Component | Ownership |
 | --- | --- |
-| `flux/env/` (`gflux-manager`) | OCI input, authorized host resources, instance lifecycle and backend process ownership |
+| `manager/` (`gflux-manager`) | OCI input, authorized host resources, instance lifecycle and backend process ownership |
 | `flux/init/` (`gflux-init`) | Workload launch validation and initialization inside the LibOS, followed by application exec |
-| `flux/host/linux/` (`gflux-backend-linux`) | Linux host CPU workers, memory, signals and kmod/UMM integration |
+| `flux/host/linux/` (`gflux-backend-linux`) | Linux host CPU workers, memory, signals and kmod integration |
 | `backends/monitor/` (`gflux-backend-monitor`) | Privileged monitor boot, page tables, interrupts and timers |
 | `abi/` (`gflux-abi`) | Runtime-independent boot/image and bounded launch contracts |
 | `kernel/` | Shared `arch/gflux`, Linux 6.6/7.2 source trees, and versioned generic patches |
@@ -26,19 +26,12 @@ Linux task scheduler.
 ## Build dimensions
 
 `GFLUX_BACKEND=linux|monitor` selects the execution environment.
-`GFLUX_ARCH=x86|riscv` selects its ISA. `GFLUX_MM=kmod|umm` selects a Linux
-memory mechanism; it is not a third execution backend. The monitor currently
-supports x86, including machines without UINTR. Linux supports x86/kmod,
-RV64/kmod and RV64/UMM. UMM requires RV64 MPK and retains the kernel-side adapter
-for admission and privileged operations.
-
-The previous `guest`, `kmod` and `umm` backend values remain accepted build
-aliases. `FLUX_ARCH` and `FLUX_BACKEND` are also accepted while existing scripts
+Linux 7.2 is the default LibOS. The Linux backend uses x86/kmod. The monitor also supports x86 without UINTR. The legacy backend names are `guest` and `kmod`. `FLUX_ARCH` and `FLUX_BACKEND` are also accepted while existing scripts
 are migrated. `make backend-info` prints the canonical selection.
 
 `kernel/arch/gflux/` is the sole architecture implementation. Both
 `kernel/linux-6.6/arch/gflux` and `kernel/linux-7.2/arch/gflux` link to it.
-ISA and backend code stay in `arch/{x86,riscv}` and `backends/{linux,monitor}`.
+ISA and backend code stay in `arch/x86` and `backends/{linux,monitor}`.
 Linux API differences live in `versions/{6.6,7.2}` and are selected from the
 upstream source version. No kernel-version Kconfig choice is introduced.
 

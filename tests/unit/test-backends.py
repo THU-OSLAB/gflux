@@ -37,8 +37,7 @@ class Selection(unittest.TestCase):
                               cwd=ROOT, env=environment(), capture_output=True, text=True)
 
     def test_supported_matrix(self):
-        cases = (("x86", "monitor", None), ("x86", "linux", "kmod"),
-                 ("riscv", "linux", "kmod"), ("riscv", "linux", "umm"))
+        cases = (("x86", "monitor", None), ("x86", "linux", "kmod"))
         for arch, backend, mm in cases:
             with self.subTest(arch=arch, backend=backend, mm=mm):
                 args = [f"GFLUX_ARCH={arch}", f"GFLUX_BACKEND={backend}"]
@@ -50,16 +49,14 @@ class Selection(unittest.TestCase):
                 self.assertIn(f"GFLUX_BACKEND={backend}\n", result.stdout)
                 self.assertIn(f"UPF_MM={int(mm == 'umm')}\n", result.stdout)
                 if mm:
-                    self.assertIn(f"build/6.6/{arch}-{mm}\n", result.stdout)
+                    self.assertIn(f"build/7.2/{arch}-{mm}\n", result.stdout)
 
     def test_defaults_and_legacy_riscv_selection(self):
         self.assertIn("GFLUX_BACKEND=monitor", self.make().stdout)
-        self.assertIn("GFLUX_BACKEND=linux", self.make("FLUX_ARCH=riscv").stdout)
-        self.assertIn("GFLUX_MM=umm", self.make("FLUX_ARCH=riscv", "UPF_MM=1").stdout)
+        self.assertNotEqual(self.make("FLUX_ARCH=riscv").returncode, 0)
 
     def test_gflux_names_select_the_same_architecture(self):
-        for arch, backend in (("x86", "guest"), ("x86", "kmod"),
-                              ("riscv", "kmod"), ("riscv", "umm")):
+        for arch, backend in (("x86", "guest"), ("x86", "kmod")):
             with self.subTest(arch=arch, backend=backend):
                 result = self.make(f"GFLUX_ARCH={arch}", f"GFLUX_BACKEND={backend}")
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -70,7 +67,7 @@ class Selection(unittest.TestCase):
         architecture = ROOT / "kernel/arch/gflux"
         self.assertFalse((ROOT / "kernel/linux-6.6/arch/flux").exists())
         self.assertFalse((architecture / "isa").exists())
-        for isa in ("x86", "riscv"):
+        for isa in ("x86",):
             self.assertTrue((architecture / "arch" / isa / "Kconfig").is_file())
         self.assertTrue((ROOT / "flux/arch/x86/rewrite.rs").is_file())
         self.assertTrue((ROOT / "flux/Cargo.toml").is_file())

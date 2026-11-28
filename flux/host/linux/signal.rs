@@ -197,11 +197,7 @@ impl SignalStack {
         let mut original = unsafe { std::mem::zeroed() };
         let stack = libc::stack_t {
             ss_sp: (mapping.address() + PAGE_SIZE) as *mut c_void,
-            ss_size: if cfg!(target_arch = "x86_64") {
-                slot_bytes
-            } else {
-                arena_bytes
-            },
+            ss_size: slot_bytes,
             ss_flags: 0,
         };
         if unsafe { libc::sigaltstack(&stack, &mut original) } != 0 {
@@ -291,65 +287,4 @@ unsafe extern "C" fn gflux_dispatch_host_signal(
             libc::_exit(128 + signal);
         }
     }
-}
-
-#[cfg(target_arch = "riscv64")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn gflux_dispatch_host_signal(
-    signal: i32,
-    info: *mut c_void,
-    frame: *mut c_void,
-    status: u64,
-) -> i32 {
-    let Some(target) = (unsafe { DISPATCH.load(Ordering::Acquire).as_ref() }) else {
-        unsafe {
-            libc::_exit(128 + signal);
-        }
-    };
-    let flags = frame.cast::<u64>();
-    let saved = unsafe { flags.read() };
-    if signal == gflux_abi::linux::SIGNAL_DOORBELL && !target.ready.load(Ordering::Acquire) {
-        // A stop request during bootstrap aborts the isolated process before
-        // a kernel task exists to receive it.
-        unsafe {
-            libc::_exit(128 + signal);
-        }
-    }
-    let protected = target.features & native::MPK != 0;
-    let gate: *const native::RiscvGate;
-    unsafe {
-        core::arch::asm!("csrr {}, 0x040", out(reg) gate, options(nostack));
-    }
-    let gate = unsafe { &*gate };
-    if gate.cpu >= target.cpus as u64 {
-        unsafe {
-            libc::_exit(128 + signal);
-        }
-    }
-    let cookie = if protected {
-        saved
-    } else {
-        0x4d50_0000_0000_0000
-            | u64::from(saved & (1 << 48) != 0)
-            | (u64::from(gate.phase == 1) << 1)
-            | (u64::from(status & 0x100 != 0) << 2)
-    };
-    if !protected {
-        unsafe {
-            flags.write(cookie);
-        }
-    }
-    let result = unsafe {
-        (*target.kernel).signal(signal, info, frame, 0, gate.cpu as i32, (cookie & 1) as i32)
-    };
-    if !protected {
-        unsafe {
-            flags.write(if result == 2 {
-                saved & !(1 << 48)
-            } else {
-                saved
-            });
-        }
-    }
-    result
 }

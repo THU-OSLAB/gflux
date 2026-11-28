@@ -1,9 +1,4 @@
-//! Only the non-local return and native register boundaries use assembly.
-#[cfg(target_arch = "x86_64")]
-mod x86;
-#[cfg(target_arch = "x86_64")]
-pub use x86::*;
-#[cfg(target_arch = "riscv64")]
-mod riscv;
-#[cfg(target_arch = "riscv64")]
-pub use riscv::*;
+pub(crate) mod x86;
+
+// Preserve the native backend library's register-context API.
+pub use crate::host::linux::arch::x86::*;

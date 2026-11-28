@@ -36,19 +36,6 @@ fn main() {
                 ));
             }
         }
-        #[cfg(target_arch = "riscv64")]
-        if let Some(rights) = rights {
-            let expected = rights.parse::<u32>().map_err(std::io::Error::other)?;
-            if expected != 0 {
-                let actual: usize;
-                unsafe {
-                    core::arch::asm!("csrr {}, 0x8c0", out(reg) actual, options(nostack));
-                }
-                if actual != expected as usize {
-                    return Err(std::io::Error::other("application protection domain"));
-                }
-            }
-        }
         gflux_init::run(mode)
     })();
     match result {

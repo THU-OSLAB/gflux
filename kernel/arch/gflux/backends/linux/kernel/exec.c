@@ -16,9 +16,6 @@
 #include <asm/syscalls.h>
 #include <asm/vdso.h>
 #include <asm/syscall.h>
-#ifdef CONFIG_GFLUX_UPF_MM
-#include <asm/upf.h>
-#endif
 
 int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 {
@@ -73,10 +70,6 @@ long flux_kernel_exec(const char *path, char **argv, char **envp)
 {
 	long ret;
 
-#ifdef CONFIG_GFLUX_UPF_MM
-	/* The runtime has completed END_MAP_SHARED before entering this bridge. */
-	flux_upf_finish_bootstrap();
-#endif
 	arch_enter_from_user_mode(NULL);
 	local_irq_enable();
 	ret = kernel_execve(path, (const char *const *)argv,

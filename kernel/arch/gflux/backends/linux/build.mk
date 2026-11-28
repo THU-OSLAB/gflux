@@ -52,7 +52,7 @@ FLUX_INSTALL_JOBS = $(strip $(if $(FLUX_INSTALL_JOB_FLAG),\
 LDFLAGS_vmlinux += -r
 FLUX_ENTRY_POINTS := $(shell cat $(srctree)/arch/gflux/backends/linux/export.syms)
 
-KBUILD_DEFCONFIG := $(if $(filter riscv,$(FLUX_ARCH)),riscv_defconfig,x86_host_defconfig)
+KBUILD_DEFCONFIG := x86_host_defconfig
 
 core-y += arch/gflux/kernel/
 core-y += arch/gflux/backends/linux/kernel/
@@ -63,8 +63,7 @@ core-y += arch/gflux/backends/linux/drivers/
 
 all: gflux.o arch/gflux/include/generated/uapi/asm/syscall_defs.h
 
-gflux.o: vmlinux $(if $(filter riscv,$(FLUX_ARCH)),$(srctree)/arch/gflux/backends/linux/scripts/check_integer_abi.py)
-	$(if $(filter riscv,$(FLUX_ARCH)),$(Q)$(PYTHON3) $(srctree)/arch/gflux/backends/linux/scripts/check_integer_abi.py $(objtree))
+gflux.o: vmlinux
 	$(OBJCOPY) $(if $(KEEP_EH_FRAMES),,-R .eh_frame) \
 		$(FLUX_OBJCOPY_ALIGN_FLAGS) \
 		-R .syscall_defs $(foreach sym,$(FLUX_ENTRY_POINTS),-G$(prefix)$(sym)) --prefix-symbols=$(prefix) \

@@ -6,28 +6,15 @@
 #include <linux/errno.h>
 #include <linux/mutex.h>
 #include <linux/seqlock.h>
-#ifdef CONFIG_RISCV
-#include <linux/rbtree.h>
-#include <linux/spinlock.h>
-#endif
 
 struct mm_struct;
-struct flux_upf_space;
 
 typedef struct {
 	int proc_key;
-#ifdef CONFIG_GFLUX_UPF_MM
-	struct flux_upf_space *upf;
-#endif
 #ifdef CONFIG_GFLUX_FORK_STATS
 	u64 fork_copy_start;
 #endif
 	unsigned long vdso;
-#ifdef CONFIG_RISCV
-	/* Protects only the index; faulting byte scans run outside this lock. */
-	spinlock_t exec_range_lock;
-	struct rb_root exec_ranges;
-#else
 	/* Serializes executable-byte transactions across Linux MM calls. */
 	struct mutex host_rewrite_mutex;
 	/* Guards record storage, never application memory accesses. */
@@ -36,16 +23,8 @@ typedef struct {
 	seqlock_t host_rewrite_range_lock;
 	unsigned long host_rewrite_start;
 	unsigned long host_rewrite_end;
-#endif
 } mm_context_t;
 
-#ifdef CONFIG_RISCV
-#define INIT_MM_CONTEXT(name)                                       \
-	.context.proc_key = 0,                                      \
-	.context.exec_range_lock =                                  \
-		__SPIN_LOCK_UNLOCKED(name.context.exec_range_lock), \
-	.context.exec_ranges = RB_ROOT,
-#else
 #define INIT_MM_CONTEXT(name)                                               \
 	.context.proc_key = 0,                                              \
 	.context.host_rewrite_mutex =                                       \
@@ -54,7 +33,6 @@ typedef struct {
 		__MUTEX_INITIALIZER(name.context.host_rewrite_state_mutex), \
 	.context.host_rewrite_range_lock =                                  \
 		__SEQLOCK_UNLOCKED(name.context.host_rewrite_range_lock),
-#endif
 
 bool flux_user_alias_addr_valid(unsigned long addr);
 bool flux_user_pte_present(struct mm_struct *mm, unsigned long addr);

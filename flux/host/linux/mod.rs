@@ -1,3 +1,4 @@
+pub mod arch;
 pub mod arena;
 pub mod cpu;
 pub mod device;

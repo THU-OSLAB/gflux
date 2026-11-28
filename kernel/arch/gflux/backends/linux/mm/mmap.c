@@ -4,12 +4,7 @@
 #include <linux/sched/mm.h>
 #include <linux/mman.h>
 #include <linux/rmap.h>
-#ifndef CONFIG_GFLUX_UPF_MM
 #include <asm/host_mm.h>
-#endif
-#ifdef CONFIG_RISCV
-#include <asm/exec_range.h>
-#endif
 
 /* Flux physical addresses are identity-mapped inside this host-backed window. */
 int valid_phys_addr_range(phys_addr_t addr, size_t size)
@@ -62,29 +57,17 @@ unsigned long arch_get_unmapped_area(GFLUX_UNMAPPED_AREA_ARGS(filp))
 /* Linux has selected/unmapped the interval; prepare only its host projection. */
 int arch_prepare_mmap(unsigned long addr, unsigned long len, vm_flags_t flags)
 {
-#ifdef CONFIG_GFLUX_UPF_MM
-	if (addr >= FLUX_RODATA_ADDR || len > FLUX_RODATA_ADDR - addr ||
-	    (addr < VMALLOC_END && addr + len > VMALLOC_START))
-		return -EINVAL;
-#else
 	int error =
 		flux_host_mm_reserve_alias_range(addr, len, flags & VM_SHARED);
 
 	if (error)
 		return error;
-#endif
-#ifdef CONFIG_RISCV
-	/* Address selection is final; MAP_POPULATE/LOCKED run after this hook. */
-	flux_exec_range_mmap_selected(addr, len);
-#endif
 	return 0;
 }
 
-#ifndef CONFIG_GFLUX_UPF_MM
 void arch_complete_mmap(struct vm_area_struct *vma)
 {
 	/* First-touch signal handling uses the existing per-VMA fault path. */
 	if (vma_is_anonymous(vma))
 		(void)gflux_anon_vma_prepare(vma);
 }
-#endif

@@ -8,9 +8,6 @@
 #include <asm/smp.h>
 #include <asm/host_mm.h>
 #include <asm/host_ops.h>
-#ifdef CONFIG_GFLUX_UPF_MM
-#include <asm/upf.h>
-#endif
 
 atomic_t shutdown_cpu = ATOMIC_INIT(-1);
 static bool shutdown_cpu_done[NR_CPUS] = { false };
@@ -33,15 +30,7 @@ static void flux_restore_host_mm(int cpu)
 	int err;
 
 	if (proc_key) {
-#ifdef CONFIG_GFLUX_UPF_MM
-		flux_upf_flush_lazy_mmu_mode();
-		raw_cpu_write(tls_pcpu.current_proc_key, 0);
-		/* Publish departure before another CPU retires this root. */
-		smp_mb();
-		err = flux_upf_switch_space(NULL, 0, proc_key);
-#else
 		err = flux_host_mm_switch_mm(0, proc_key);
-#endif
 		if (unlikely(err)) {
 			pr_emerg(
 				"flux: failed to restore host mm on CPU%d: proc=%d err=%d\n",
@@ -64,9 +53,6 @@ void flux_cpu_exit(void)
 	WRITE_ONCE(shutdown_cpu_done[cpu], true);
 
 	while (READ_ONCE(is_running)) {
-#ifdef CONFIG_GFLUX_UPF_MM
-		flux_upf_service_tlb();
-#endif
 		cpu_relax();
 	}
 

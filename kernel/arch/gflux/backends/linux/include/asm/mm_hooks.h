@@ -3,61 +3,9 @@
 #define _ASM_FLUX_MM_HOOKS_H
 
 #include <asm/fork_stats.h>
-#ifndef CONFIG_GFLUX_UPF_MM
 #include <asm/host_mm.h>
-#endif
 #include <asm/tlbflush.h>
-#ifdef CONFIG_RISCV
-#include <asm/exec_range.h>
 
-/* Fork cannot inherit another task's temporary monitor-only scan mapping. */
-#define arch_dup_mmap_begin flux_exec_fork_begin
-#define arch_dup_mmap_end flux_exec_fork_end
-#endif
-
-#ifdef CONFIG_GFLUX_UPF_MM
-#include <asm/upf-fault.h>
-#include <asm/upf-tlb.h>
-
-#define arch_handle_mm_fault flux_upf_anon_write_fault
-
-static inline int arch_dup_mmap_prepare(struct mm_struct *oldmm,
-					struct mm_struct *mm)
-{
-	/*
-	 * Inner PTE walks may drop locks/reschedule. Keep a fork-wide lazy
-	 * region, with the scheduler flushing before every actual task switch.
-	  */
-	flux_upf_enter_lazy_mmu_mode();
-	return 0;
-}
-#define arch_dup_mmap_prepare arch_dup_mmap_prepare
-
-static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
-{
-	return 0;
-}
-
-static inline int arch_dup_mmap_finish(struct mm_struct *oldmm,
-				       struct mm_struct *mm, int error)
-{
-	/* Parent write protection must complete before the child is runnable. */
-	flux_upf_leave_lazy_mmu_mode();
-	flush_tlb_mm(oldmm);
-	return error;
-}
-#define arch_dup_mmap_finish arch_dup_mmap_finish
-
-static inline void arch_exit_mmap(struct mm_struct *mm)
-{
-	flush_tlb_mm(mm);
-}
-
-static inline void arch_unmap(struct mm_struct *mm, unsigned long start,
-			      unsigned long end)
-{
-}
-#else
 
 int flux_init_host_mm(struct mm_struct *mm, bool for_fork);
 void flux_release_host_mm(struct mm_struct *mm);
@@ -163,18 +111,12 @@ static inline void arch_unmap(struct mm_struct *mm, unsigned long start,
 	flux_flush_tlb_gather(mm, start, end);
 #endif
 }
-#endif /* CONFIG_GFLUX_UPF_MM */
 
 static inline bool arch_vma_access_permitted(struct vm_area_struct *vma,
 					     bool write, bool execute,
 					     bool foreign)
 {
-	/*
-	 * Executable bytes were validated before publication. FOLL_FORCE from
-	 * ptrace or /proc/pid/mem must not modify them behind that validator.
-	  */
-	return !(IS_ENABLED(CONFIG_GFLUX_RISCV_MPK) && write &&
-		 (vma->vm_flags & VM_EXEC));
+	return true;
 }
 
 #endif /* _ASM_FLUX_MM_HOOKS_H */

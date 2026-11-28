@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Common Linux TLB boundaries: the alias provider revokes host projections;
- * the native UPF provider drains lazy invalidations before source-page reuse.
+ * Linux TLB invalidation revokes host projections before source-page reuse.
  */
 #ifndef _ASM_FLUX_TLBFLUSH_H
 #define _ASM_FLUX_TLBFLUSH_H

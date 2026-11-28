@@ -23,7 +23,7 @@ impl Drop for CpuRights {
     fn drop(&mut self) {
         #[cfg(target_arch = "x86_64")]
         if let Some(original) = self.original {
-            unsafe { crate::arch::write_rights(original) };
+            unsafe { crate::host::linux::arch::x86::write_rights(original) };
         }
     }
 }
@@ -62,8 +62,8 @@ impl Protection {
         #[cfg(target_arch = "x86_64")]
         let original = self.enabled.then(|| {
             // acquire() and preflight() have established PKU capability.
-            let original = unsafe { crate::arch::read_rights() };
-            unsafe { crate::arch::write_rights(0) };
+            let original = unsafe { crate::host::linux::arch::x86::read_rights() };
+            unsafe { crate::host::linux::arch::x86::write_rights(0) };
             original
         });
         CpuRights {
@@ -118,80 +118,6 @@ impl Protection {
         }
         Ok(())
     }
-
-    pub fn protect_runtime(&self) -> io::Result<()> {
-        if self.enabled && cfg!(target_arch = "riscv64") {
-            self.protect_maps(None)?;
-        }
-        Ok(())
-    }
-
-    pub fn protect_thread(&self) -> io::Result<()> {
-        if !self.enabled || !cfg!(target_arch = "riscv64") {
-            return Ok(());
-        }
-        let mut attribute = unsafe { std::mem::zeroed() };
-        let mut base = std::ptr::null_mut();
-        let mut length = 0;
-        let result = unsafe { libc::pthread_getattr_np(libc::pthread_self(), &mut attribute) };
-        if result != 0 {
-            return Err(io::Error::from_raw_os_error(result));
-        }
-        let result = unsafe { libc::pthread_attr_getstack(&attribute, &mut base, &mut length) };
-        unsafe {
-            libc::pthread_attr_destroy(&mut attribute);
-        }
-        if result != 0 {
-            return Err(io::Error::from_raw_os_error(result));
-        }
-        unsafe {
-            self.kernel(base as usize, length, libc::PROT_READ | libc::PROT_WRITE)?;
-        }
-        self.protect_maps(Some(crate::arch::tls()))
-    }
-
-    fn protect_maps(&self, containing: Option<usize>) -> io::Result<()> {
-        for line in std::fs::read_to_string("/proc/self/maps")?.lines() {
-            if line.contains("[vdso]") || line.contains("[vvar") {
-                continue;
-            }
-            let mut fields = line.split_whitespace();
-            let range = fields
-                .next()
-                .ok_or_else(|| io::Error::other("invalid maps record"))?;
-            let permissions = fields
-                .next()
-                .ok_or_else(|| io::Error::other("invalid maps permissions"))?;
-            let (start, end) = range
-                .split_once('-')
-                .ok_or_else(|| io::Error::other("invalid maps range"))?;
-            let start = usize::from_str_radix(start, 16).map_err(io::Error::other)?;
-            let end = usize::from_str_radix(end, 16).map_err(io::Error::other)?;
-            if containing.is_some_and(|address| address < start || address >= end) {
-                continue;
-            }
-            let permission = |index, flag| {
-                if permissions.as_bytes().get(index) == Some(&flag) {
-                    1
-                } else {
-                    0
-                }
-            };
-            let protection = (permission(0, b'r') * libc::PROT_READ)
-                | (permission(1, b'w') * libc::PROT_WRITE)
-                | (permission(2, b'x') * libc::PROT_EXEC);
-            unsafe {
-                self.kernel(start, end - start, protection)?;
-            }
-            if containing.is_some() {
-                return Ok(());
-            }
-        }
-        if containing.is_some() {
-            return Err(io::Error::other("host TLS mapping is unavailable"));
-        }
-        Ok(())
-    }
 }
 
 impl Drop for Protection {
@@ -212,10 +138,10 @@ pub struct Gates {
 impl Gates {
     pub fn publish(kernel: &Kernel, protection: &Protection) -> io::Result<Self> {
         let description = kernel.description();
-        let pages = if cfg!(target_arch = "riscv64") { 2 } else { 1 };
+
         let table = Mapping::shared_at(
             description.rodata_address as usize,
-            pages * PAGE_SIZE,
+            PAGE_SIZE,
             PageSize::Base,
         )?;
         let entries = [
@@ -230,42 +156,6 @@ impl Gates {
                 table.address() as *mut *const c_void,
                 4,
             );
-        }
-        #[cfg(target_arch = "riscv64")]
-        {
-            // Preserve the signal frame SP and tail-enter the kernel gate from
-            // the fixed table; a direct ECALL would bypass that transition.
-            let code = [0x0000_0297u32, 0x0102_b283, 0x0182_b283, 0x0002_8067];
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    code.as_ptr(),
-                    (table.address() + PAGE_SIZE) as *mut u32,
-                    4,
-                );
-                ((table.address() + PAGE_SIZE + 16) as *mut u64).write(description.rodata_address);
-                if libc::syscall(
-                    gflux_abi::linux::RISCV_FLUSH_ICACHE,
-                    table.address() + PAGE_SIZE,
-                    table.address() + 2 * PAGE_SIZE,
-                    0,
-                ) < 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::mprotect(
-                    (table.address() + PAGE_SIZE) as *mut c_void,
-                    PAGE_SIZE,
-                    libc::PROT_READ | libc::PROT_EXEC,
-                ) != 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                protection.shared(
-                    table.address() + PAGE_SIZE,
-                    PAGE_SIZE,
-                    libc::PROT_READ | libc::PROT_EXEC,
-                )?;
-            }
         }
         unsafe {
             if libc::mprotect(table.address() as *mut c_void, PAGE_SIZE, libc::PROT_READ) != 0 {
@@ -330,11 +220,14 @@ mod tests {
             shared: 2,
             keys: Vec::new(),
         };
-        let original = unsafe { crate::arch::read_rights() };
+        let original = unsafe { crate::host::linux::arch::x86::read_rights() };
         {
             let _rights = protection.enter_current_cpu();
-            assert_eq!(unsafe { crate::arch::read_rights() }, 0);
+            assert_eq!(unsafe { crate::host::linux::arch::x86::read_rights() }, 0);
         }
-        assert_eq!(unsafe { crate::arch::read_rights() }, original);
+        assert_eq!(
+            unsafe { crate::host::linux::arch::x86::read_rights() },
+            original
+        );
     }
 }

@@ -1,6 +1,6 @@
 # Kernel versions choose independent source and output trees, never Kconfig.
 GFLUX_ROOT ?= $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
-KERNEL_VERSION ?= 6.6
+KERNEL_VERSION ?= 7.2
 ifneq ($(words $(KERNEL_VERSION)),1)
 $(error Select exactly one KERNEL_VERSION)
 endif

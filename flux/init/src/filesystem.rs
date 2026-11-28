@@ -128,15 +128,6 @@ fn install_runtime(root: &OwnedFd) -> io::Result<()> {
         "/lib",
         "/usr/lib",
     ];
-    #[cfg(target_arch = "riscv64")]
-    const DIRECTORIES: &[&str] = &[
-        "/lib/riscv64-linux-gnu",
-        "/usr/lib/riscv64-linux-gnu",
-        "/lib64",
-        "/usr/lib64",
-        "/lib",
-        "/usr/lib",
-    ];
     let mut libc_installed = false;
     let mut loader_installed = false;
     for entry in std::fs::read_dir(RUNTIME)? {

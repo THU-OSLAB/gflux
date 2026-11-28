@@ -4,7 +4,7 @@
 
 #include <linux/types.h>
 
-#if defined(CONFIG_GFLUX_MPK) || defined(CONFIG_GFLUX_RISCV_MPK)
+#if defined(CONFIG_GFLUX_MPK)
 int flux_mpk_uaccess_init(void);
 void flux_mpk_uaccess_enter(void);
 void flux_mpk_uaccess_exit(void);

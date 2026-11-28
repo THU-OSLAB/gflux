@@ -21,7 +21,6 @@ $(module)-y := main.o compat/symbols.o \
 	mm/context.o mm/fork.o mm/fork_stats.o mm/maps.o mm/hooks.o mm/symbols.o \
 	mm/reservation.o mm/alias.o mm/core.o mm/elastic.o
 
-$(module)-y += mm/upf.o
 include $(flux-kmod-dir)arch/$(FLUX_ARCH)/Build
 
 all:

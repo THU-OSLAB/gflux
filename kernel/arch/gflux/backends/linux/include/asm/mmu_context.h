@@ -20,9 +20,6 @@ static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 {
 }
 
-#ifdef CONFIG_GFLUX_UPF_MM
-int flux_upf_prepare_exec_mm(struct mm_struct *mm);
-#endif
 
 void activate_mm(struct mm_struct *prev, struct mm_struct *next);
 #define activate_mm activate_mm

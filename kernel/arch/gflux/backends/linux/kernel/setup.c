@@ -19,9 +19,6 @@
 #include <linux/memblock.h>
 #include <asm/host_ops.h>
 #include <asm/host_task.h>
-#ifdef CONFIG_RISCV
-#include <asm/timer.h>
-#endif
 #include <asm/unistd.h>
 #include <asm/setup.h>
 #include <asm/syscalls.h>
@@ -32,9 +29,6 @@
 #include <asm/host_mm.h>
 #include <asm/signal.h>
 #include <asm/vdso.h>
-#ifdef CONFIG_GFLUX_UPF_MM
-#include <asm/upf.h>
-#endif
 
 #include <asm/boot.h>
 
@@ -168,11 +162,6 @@ void __init __noreturn flux_start_kernel(struct flux_host_info *host,
 	flux_elf_interpreter = host->elf_interpreter;
 	flux_elf_hwcap = host->hwcap;
 	flux_elf_hwcap2 = host->hwcap2;
-#ifdef CONFIG_RISCV
-	if (!host->counter_hz || host->counter_hz > NSEC_PER_SEC)
-		panic("invalid UTIME frequency %lu", host->counter_hz);
-	flux_riscv_timebase = host->counter_hz;
-#endif
 	if (host->nr_cpus < 1 || host->nr_cpus > NR_CPUS)
 		panic("invalid Flux CPU count %d (expected 1..%d)",
 		      host->nr_cpus, NR_CPUS);
@@ -194,7 +183,7 @@ void __init __noreturn flux_start_kernel(struct flux_host_info *host,
 
 	flux_host_mm_init();
 
-#if defined(CONFIG_GFLUX_MPK) || defined(CONFIG_GFLUX_RISCV_MPK)
+#if defined(CONFIG_GFLUX_MPK)
 	if (flux_host_mm_enable_mpk())
 		panic("failed to enable host MPK policy");
 #endif
@@ -241,9 +230,6 @@ void __init __noreturn flux_start_kernel_secondary(int cpu)
 	while (!smp_load_acquire(&early_per_cpu(boot_flag, cpu)))
 		cpu_relax();
 
-#ifdef CONFIG_GFLUX_UPF_MM
-	flux_upf_attach_cpu();
-#endif
 
 	flux_arch_start_secondary(cpu, per_cpu(tls_pcpu.stack_top, cpu));
 }
@@ -316,9 +302,6 @@ static int main_entry_wrapper(void *unused)
 	pr_info("starting main entry\n");
 
 	flux_main_entry(NULL);
-#ifdef CONFIG_RISCV
-	flux_riscv_rebind_cpu();
-#endif
 
 	return 0;
 }

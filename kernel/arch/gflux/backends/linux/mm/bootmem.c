@@ -8,9 +8,6 @@
 #include <asm/host_ops.h>
 #include <asm/spdk.h>
 #include <asm/numa.h>
-#ifdef CONFIG_GFLUX_UPF_MM
-#include <asm/upf.h>
-#endif
 #ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
 #include <asm/host_mm.h>
 #endif
@@ -209,9 +206,6 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 	flux_debug("kernel dma memory: 0x%lx - 0x%lx\n", memory_start,
 		   memory_start + dma_mem_size);
 
-#ifdef CONFIG_GFLUX_UPF_MM
-	flux_upf_bootmem_setup(memory_start, mem_size);
-#endif
 
 	empty_zero_page = memblock_alloc(PAGE_SIZE, PAGE_SIZE);
 	memset(empty_zero_page, 0, PAGE_SIZE);
@@ -237,9 +231,6 @@ void __init misc_mem_init(void)
 	arch_numa_init();
 	gflux_sparse_init();
 	gflux_zone_init();
-#ifdef CONFIG_GFLUX_UPF_MM
-	flux_upf_init_boot_tables();
-#endif
 	memblock_dump_all();
 }
 

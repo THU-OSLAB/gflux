@@ -17,7 +17,6 @@ struct file;
 struct mm_struct;
 struct vm_area_struct;
 struct flux_fork_mm_entry;
-struct upf_mm_domain;
 
 #define TIF_HOOK_ACTIVE 30
 
@@ -39,7 +38,6 @@ struct flux_proc {
 	bool released;
 	/* Immutable construction intent, not a readiness or gate state. */
 	bool for_fork;
-	unsigned long upf_ack_offset;
 	/* Structural reference identifies the parent without retaining its VMAs. */
 	struct mm_struct *fork_parent;
 	struct rcu_head rcu;
@@ -75,7 +73,6 @@ struct flux_mm_ctx {
 	struct xarray alias_sources;
 	struct list_head registry_node;
 	bool mpk_enabled;
-	struct upf_mm_domain *upf_domain;
 	spinlock_t fork_cache_lock;
 	struct flux_fork_mm_entry *fork_cache[FLUX_FORK_MM_CACHE_SIZE];
 	bool fork_cache_stopping;
@@ -89,9 +86,6 @@ extern int flux_mm_hook_init(void);
 extern void flux_mm_hook_exit(void);
 extern int flux_mm_hook_install(void);
 extern int flux_mm_hook_remove(void);
-long flux_upf_ioctl(struct flux_mm_ctx *, unsigned int, unsigned long);
-void flux_upf_put(struct flux_mm_ctx *);
-void flux_upf_detach_boot(struct flux_mm_ctx *);
 
 /* Context and process-slot ownership. */
 extern int flux_mm_setup_ctx(struct file *filp);

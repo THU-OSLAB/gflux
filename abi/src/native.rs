@@ -5,10 +5,8 @@ use core::ffi::{c_char, c_int, c_void};
 pub const MAGIC: u32 = 0x4746_4e31;
 pub const VERSION: u16 = 1;
 pub const X86: u16 = 1;
-pub const RISCV: u16 = 2;
 pub const UINTR: u32 = 1;
 pub const MPK: u32 = 2;
-pub const UMM: u32 = 4;
 pub const SMP: u32 = 8;
 pub const FNET: u32 = 16;
 pub const SPDK: u32 = 32;
@@ -100,12 +98,6 @@ pub struct X86Uipi {
     pub tables: [*mut c_int; VECTORS],
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub struct RiscvUipi {
-    pub page: *mut u64,
-    pub receiver: u64,
-}
 
 const _: () = assert!(core::mem::size_of::<Description>() == 88);
 const _: () = assert!(core::mem::size_of::<Host>() == 88);
@@ -131,31 +123,6 @@ pub struct UintrSetup {
     pub synthetic_handler: u64,
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub struct RiscvGate {
-    pub offset: u64,
-    pub host_tp: u64,
-    pub host_gp: u64,
-    pub stack: u64,
-    pub phase: u64,
-    pub t0: u64,
-    pub t1: u64,
-    pub t2: u64,
-    pub sp: u64,
-    pub cpu: u64,
-    pub return_frame: u64,
-    pub pcpu: u64,
-}
 
-#[repr(C)]
-#[derive(Default)]
-pub struct RiscvBinding {
-    pub gate: RiscvGate,
-    pub interrupt_fd: i64,
-    pub protection_fd: i64,
-}
 
 const _: () = assert!(core::mem::size_of::<UintrSetup>() == 48);
-const _: () = assert!(core::mem::size_of::<RiscvGate>() == 96);
-const _: () = assert!(core::mem::size_of::<RiscvBinding>() == 112);

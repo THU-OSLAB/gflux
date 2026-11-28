@@ -113,31 +113,6 @@ static int flux_uintr_release(struct inode *inode, struct file *filp)
 	return 0;
 }
 
-/* Delegated roots must never be modified through the projection backend. */
-static bool flux_projection_ioctl(unsigned int command)
-{
-	switch (command) {
-	case FLUX_DEV_IO_COPY_MM:
-	case FLUX_DEV_IO_COPY_EXEC_MM:
-	case FLUX_DEV_IO_RELEASE_MM:
-	case FLUX_DEV_IO_SWITCH_MM:
-	case FLUX_DEV_IO_ALIAS_PAGES:
-	case FLUX_DEV_IO_UNALIAS_PAGES:
-	case FLUX_DEV_IO_UNALIAS_USER_MM:
-	case FLUX_DEV_IO_UNALIAS_KERNEL_PAGES:
-	case FLUX_DEV_IO_REPROTECT_ALIASES:
-	case FLUX_DEV_IO_REKEY_ALIASES:
-	case FLUX_DEV_IO_FORK_ALIAS_BEGIN:
-	case FLUX_DEV_IO_FORK_ALIAS_END:
-	case FLUX_DEV_IO_RESERVE_ALIAS_RANGE:
-	case FLUX_DEV_IO_BIND_FORK_PROJECTION:
-	case FLUX_DEV_IO_FLUSH_USER_MM:
-		return true;
-	default:
-		return false;
-	}
-}
-
 static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 			  unsigned long arg)
 {
@@ -146,10 +121,6 @@ static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 
 	if (!ctx || !kref_get_unless_zero(&ctx->refcount))
 		return -EINVAL;
-	if (ctx->upf_domain && flux_projection_ioctl(cmd)) {
-		err = -EOPNOTSUPP;
-		goto out;
-	}
 
 	switch (cmd) {
 	case FLUX_DEV_IO_UPF_SETUP:
@@ -158,7 +129,7 @@ static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case FLUX_DEV_IO_UPF_FAULT:
 	case FLUX_DEV_IO_UPF_SWITCH:
 	case FLUX_DEV_IO_UPF_TABLE:
-		err = flux_upf_ioctl(ctx, cmd, arg);
+		err = -EOPNOTSUPP;
 		break;
 	case FLUX_DEV_IO_TAKE_FRAME_UINTR:
 		err = uintr_take_frame_fault(arg);
@@ -166,8 +137,6 @@ static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case FLUX_DEV_IO_MM_FEATURES:
 		err = IS_ENABLED(CONFIG_HUGETLB_PMD_PAGE_TABLE_SHARING) ?
 			FLUX_MM_FEATURE_HUGETLB_PMD_SHARE : 0;
-		if (ctx->upf_domain)
-			err |= FLUX_MM_FEATURE_UPF_DOMAIN;
 		break;
 	case FLUX_DEV_IO_PREPARE_FORK_FAULTS:
 		/* The old bounded snapshot was optional; old guests fall back. */
@@ -239,7 +208,6 @@ static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 		break;
 	}
 
-out:
 	kref_put(&ctx->refcount, flux_mm_ctx_release);
 	return err;
 }

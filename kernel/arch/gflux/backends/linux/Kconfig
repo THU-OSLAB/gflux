@@ -34,7 +34,7 @@ config GFLUX_HOST
 	select HAVE_MEMBLOCK
 	select HAVE_REGS_AND_STACK_ACCESS_API
 	select HAVE_PERF_EVENTS if GFLUX_NATIVE_FULL
-	select HAVE_ARCH_TRANSPARENT_HUGEPAGE if MMU && !GFLUX_UPF_MM
+	select HAVE_ARCH_TRANSPARENT_HUGEPAGE if MMU
 	select HAVE_GENERIC_VDSO if X86_64
 	select GENERIC_VDSO_TIME_NS if GFLUX_NATIVE_FULL && X86_64
 	select GENERIC_TIME_VSYSCALL if X86_64
@@ -45,7 +45,7 @@ config GFLUX_HOST
 	select HAVE_UID16 if GFLUX_NATIVE_FULL
 	select HIGH_RES_TIMERS
 	select MMU_GATHER_MERGE_VMAS 	if MMU
-	select ARCH_SUPPORTS_HUGETLBFS	if MMU && !GFLUX_UPF_MM
+	select ARCH_SUPPORTS_HUGETLBFS	if MMU
 	select ARCH_WANT_GENERAL_HUGETLB	if MMU
 	select ARCH_SUPPORTS_MEMORY_FAILURE if MMU
 	select NEED_PER_CPU_EMBED_FIRST_CHUNK
@@ -58,7 +58,7 @@ config ARCH_HAS_PROC_MAPS
 menu "gFlux Linux host configuration"
 
 config GFLUX_LOCAL_TIMER
-	def_bool RISCV
+	def_bool n
 
 config GFLUX_DIRECT_LIBC
 	bool "Use patched libc syscall gates without executable rewriting"
@@ -68,12 +68,12 @@ config GFLUX_DIRECT_LIBC
 	  Run controlled applications with the Flux-patched libc and loader.
 	  On x86, application syscalls must use the direct gates, including the
 	  no-stack signal-return gate; native syscall instructions are not
-	  intercepted. RISC-V also accepts hardware-delegated ECALL. This option
+	  intercepted. This option
 	  omits the executable decoder and rewrite state.
 
 config GFLUX_STATIC_HUGETLB_SHARE
 	bool "Use shared hugetlb PMDs for static Flux memory"
-	depends on !NUMA && !GFLUX_MPK && !GFLUX_FNET && !GFLUX_SPDK && !GFLUX_UPF_MM
+	depends on !NUMA && !GFLUX_MPK && !GFLUX_FNET && !GFLUX_SPDK
 	default n
 	help
 	  Experimental native host hugetlb page-table sharing. Static memory
@@ -84,7 +84,6 @@ config GFLUX_STATIC_HUGETLB_SHARE
 
 config GFLUX_HOST_FAULT_REPAIR
 	bool "Resolve fork-child read faults in the host with fault-around"
-	depends on !GFLUX_UPF_MM
 	default n
 	help
 	  Bind the software page-table root and readable private-anonymous VMA
@@ -157,7 +156,6 @@ config ARCH_MMAP_RND_BITS_DEFAULT
 config PGTABLE_LEVELS
 	int
 	depends on MMU
-	default 3 if GFLUX_UPF_MM
 	default 4
 
 config COREDUMP

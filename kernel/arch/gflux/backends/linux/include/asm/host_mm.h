@@ -3,7 +3,6 @@
 #define _ASM_FLUX_HOST_MM_H
 
 #include <flux/mm.h>
-#include <flux/upf_mm.h>
 
 /*
  * Implemented by host/$(FLUX_HOST), selected at link time.
@@ -12,11 +11,6 @@
   */
 void flux_host_mm_init(void);
 void flux_host_mm_exit(void);
-int flux_host_mm_upf_setup(struct flux_upf_setup *);
-int flux_host_mm_upf_root(struct flux_upf_root *);
-int flux_host_mm_upf_attach(struct flux_upf_attach *);
-int flux_host_mm_upf_switch(struct flux_upf_switch *);
-int flux_host_mm_upf_table(struct flux_upf_table *);
 long flux_host_mm_reserve_alias_range(unsigned long addr, unsigned long len,
 				      bool shared);
 int flux_host_mm_copy_mm(bool for_fork);

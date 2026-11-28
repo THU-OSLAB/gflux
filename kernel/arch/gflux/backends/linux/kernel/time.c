@@ -24,7 +24,7 @@ void read_persistent_clock64(struct timespec64 *ts)
 	}
 }
 
-#if !defined(CONFIG_X86_TSC) && !defined(CONFIG_RISCV)
+#if !defined(CONFIG_X86_TSC)
 
 static u64 native_clock(void)
 {

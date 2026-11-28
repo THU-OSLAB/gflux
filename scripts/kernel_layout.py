@@ -13,7 +13,7 @@ VERSIONS = ("6.6", "7.2")
 class Layout:
     def __init__(self, root=ROOT, version=None):
         self.root = Path(root)
-        self.version = version or os.environ.get("KERNEL_VERSION", "6.6")
+        self.version = version or os.environ.get("KERNEL_VERSION", "7.2")
         if self.version not in VERSIONS:
             raise ValueError("KERNEL_VERSION must be 6.6 or 7.2")
         self.source = self.root / "kernel" / ("linux-" + self.version)

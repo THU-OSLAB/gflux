@@ -5,9 +5,6 @@
 #ifndef _ASM_FLUX_PGTABLE_MMU_H
 #define _ASM_FLUX_PGTABLE_MMU_H
 
-#ifdef CONFIG_GFLUX_UPF_MM
-#include <asm/upf-pgtable.h>
-#else
 
 #include <asm/page.h>
 #include <asm-generic/pgtable-nop4d.h>
@@ -633,5 +630,4 @@ static inline void update_mmu_cache_pmd(struct vm_area_struct *vma,
 
 #define HAVE_ARCH_UNMAPPED_AREA
 
-#endif /* CONFIG_GFLUX_UPF_MM */
 #endif /* _ASM_FLUX_PGTABLE_MMU_H */

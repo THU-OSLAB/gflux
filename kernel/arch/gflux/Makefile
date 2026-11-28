@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
 # ARCH is always gflux. ISA and privileged services select implementation
 # fragments within this architecture, including Kconfig and header ownership.
-FLUX_ARCH ?= $(if $(GFLUX_ARCH),$(GFLUX_ARCH),$(if $(filter y,$(CONFIG_RISCV)),riscv,x86))
+FLUX_ARCH ?= $(if $(GFLUX_ARCH),$(GFLUX_ARCH),x86)
 GFLUX_ROOT ?= $(abspath $(srctree)/../..)
 KERNEL_VERSION ?= $(VERSION).$(PATCHLEVEL)
 include $(GFLUX_ROOT)/scripts/kernel-paths.mk

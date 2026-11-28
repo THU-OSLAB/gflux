@@ -8,7 +8,7 @@ kmod:
 	$(MAKE) -C kmod FLUX_ARCH=$(FLUX_ARCH)
 
 build-glibc:
-	./scripts/$(if $(filter riscv,$(FLUX_ARCH)),build-riscv-glibc.sh,build-glibc.sh)
+	./scripts/build-glibc.sh
 
 # Keep the whole Linux/runtime build inside one patch transaction, including
 # failed builds and multiple goals. The lock is shared with guest builds.

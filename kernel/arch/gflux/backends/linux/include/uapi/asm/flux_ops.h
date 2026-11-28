@@ -179,12 +179,7 @@ struct flux_uipi_vec_info {
 #define FLUX_UINTR_VEC_NR (FLUX_UINTR_VEC_IPI_BASE + FLUX_IPI_NR)
 
 struct flux_uipi_pcpu {
-#ifdef __riscv
-	volatile unsigned long *send_page;
-	unsigned long send_tid;
-#else
 	struct flux_uipi_vec_info vecs[FLUX_UINTR_VEC_NR];
-#endif
 };
 
 #define FLUX_FD_OFFSET (512)

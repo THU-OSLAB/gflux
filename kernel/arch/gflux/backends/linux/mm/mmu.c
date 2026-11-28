@@ -193,25 +193,6 @@ static int flux_install_user_alias_stable(struct mm_struct *mm,
 	if (!flux_user_alias_get_shared(mm, addr, &shared))
 		return -EAGAIN;
 
-#ifdef CONFIG_GFLUX_RISCV_MPK
-	if (prot & PROT_EXEC) {
-		struct vm_area_struct *vma = vma_lookup(mm, addr);
-
-		/* Validation forces file code through private anonymous COW pages.
-		 * Truncation/refault must not republish mutable file-cache bytes.
-		 */
-		if (shared || (prot & PROT_WRITE) || !vma ||
-		    (vma->vm_file && !PageAnon(virt_to_page((void *)src))))
-			return -EACCES;
-		/* Refaults and userfaultfd publication also pass the validator.
-		 * Every page boundary is checked, including RVC halfword entries.
-		 */
-		ret = flux_ops_rewrite_exec((void *)src,
-					   (unsigned long)nr * PAGE_SIZE);
-		if (ret)
-			return ret;
-	}
-#endif
 
 	if (repeat_source)
 		ret = flux_host_mm_alias_repeated_pages(addr, src, nr, prot, shared);

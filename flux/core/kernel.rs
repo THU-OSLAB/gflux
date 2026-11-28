@@ -198,16 +198,8 @@ unsafe fn symbol<T: Copy>(library: &Library, name: &CStr) -> io::Result<T> {
 }
 
 fn validate(description: &Description) -> io::Result<()> {
-    let architecture = if cfg!(target_arch = "x86_64") {
-        native::X86
-    } else {
-        native::RISCV
-    };
-    let uipi_bytes = if cfg!(target_arch = "x86_64") {
-        std::mem::size_of::<native::X86Uipi>()
-    } else {
-        std::mem::size_of::<native::RiscvUipi>()
-    };
+    let architecture = native::X86;
+    let uipi_bytes = std::mem::size_of::<native::X86Uipi>();
     if description.magic != native::MAGIC
         || description.version != native::VERSION
         || description.arch != architecture

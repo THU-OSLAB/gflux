@@ -4,8 +4,6 @@ FAST_NET_ORIGIN := $(origin FAST_NET)
 SPDK_ORIGIN := $(origin SPDK)
 RUNC_ORIGIN := $(origin RUNC)
 MPK_ORIGIN := $(origin MPK)
-UPF_MM_ORIGIN := $(origin UPF_MM)
-UPF_TLB_ORIGIN := $(origin UPF_TLB)
 DIRECT_LIBC_ORIGIN := $(origin DIRECT_LIBC)
 MAX_CPUS_ORIGIN := $(origin MAX_CPUS)
 flux_input_origins := command line environment environment override
@@ -88,19 +86,11 @@ define flux_apply_build_config
         $(error DIRECT_LIBC=1 requires MPK=0))
 	$(call flux_arch_configure)
     $(eval EXEC_FMT := $(shell echo $(LD_FMT) | cut -d "-" -f1))
-	$(if $(filter $(flux_input_origins),$(UPF_MM_ORIGIN)),$(call flux_set_config_var,UPF_MM,$(if $(call flux_flag_enabled,$(UPF_MM)),y,n)),$(call flux_set_config_var,UPF_MM,n))
-	$(if $(filter y,$(CONFIG_GFLUX_UPF_MM)),$(if $(and $(filter riscv,$(FLUX_ARCH)),$(filter y,$(CONFIG_GFLUX_RISCV_MPK))),,$(error UPF_MM=1 requires FLUX_ARCH=riscv and MPK=1)))
-	$(if $(filter $(flux_input_origins),$(UPF_TLB_ORIGIN)),$(if $(filter y,$(CONFIG_GFLUX_UPF_MM)),,$(error UPF_TLB requires UPF_MM=1)))
-	$(if $(filter y,$(CONFIG_GFLUX_UPF_MM)),\
-		$(eval flux_upf_tlb := $(if $(strip $(UPF_TLB)),$(strip $(UPF_TLB)),utlbflush-sync))\
-		$(if $(filter 1,$(words $(flux_upf_tlb))),,$(error UPF_TLB selects exactly one transport))\
-		$(if $(filter uipi utlbflush-sync,$(flux_upf_tlb)),,$(error Unsupported UPF_TLB '$(flux_upf_tlb)'; expected uipi or utlbflush-sync))\
-		$(call flux_set_config_var,UPF_TLB_UIPI,$(if $(filter uipi,$(flux_upf_tlb)),y,n))\
-		$(call flux_set_config_var,UPF_TLB_UTLBFLUSH_SYNC,$(if $(filter utlbflush-sync,$(flux_upf_tlb)),y,n)))
+
     $(call flux_host_configure)
 endef
 
-CONFIG_EXPORTS := LOCAL_TIMER UINTR MAX_CPUS SMP FNET FAST_NET SPDK RUNC MPK RISCV_MPK UPF_MM UPF_TLB_UIPI UPF_TLB_UTLBFLUSH_SYNC POSIX JSMN DIRECT_LIBC
+CONFIG_EXPORTS := LOCAL_TIMER UINTR MAX_CPUS SMP FNET FAST_NET SPDK RUNC MPK POSIX JSMN DIRECT_LIBC
 
 define flux_reset_exported_config
 $(foreach name,$(CONFIG_EXPORTS),$(eval undefine CONFIG_GFLUX_$(name)))

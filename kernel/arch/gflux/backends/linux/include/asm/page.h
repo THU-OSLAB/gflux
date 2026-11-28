@@ -49,11 +49,9 @@ typedef struct {
 typedef struct {
 	unsigned long pmd;
 } pmd_t;
-#ifndef CONFIG_GFLUX_UPF_MM
 typedef struct {
 	unsigned long pud;
 } pud_t;
-#endif
 typedef struct {
 	unsigned long pgd;
 } pgd_t;
@@ -64,17 +62,13 @@ typedef struct page *pgtable_t;
 
 #define pte_val(x) ((x).pte)
 #define pmd_val(x) ((x).pmd)
-#ifndef CONFIG_GFLUX_UPF_MM
 #define pud_val(x) ((x).pud)
-#endif
 #define pgd_val(x) ((x).pgd)
 #define pgprot_val(x) ((x).pgprot)
 
 #define __pte(x) ((pte_t){ (x) })
 #define __pmd(x) ((pmd_t){ (x) })
-#ifndef CONFIG_GFLUX_UPF_MM
 #define __pud(x) ((pud_t){ (x) })
-#endif
 #define __pgd(x) ((pgd_t){ (x) })
 #define __pgprot(x) ((pgprot_t){ (x) })
 

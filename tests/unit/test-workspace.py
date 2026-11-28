@@ -16,7 +16,7 @@ class Workspace(unittest.TestCase):
         packages = {item["name"]: item for item in json.loads(result.stdout)["packages"]}
         expected = {
             "gflux-abi": "abi",
-            "gflux-manager": "flux/env",
+            "gflux-manager": "manager",
             "gflux-init": "flux/init",
             "gflux-backend-linux": "flux",
             "gflux-backend-monitor": "backends/monitor",

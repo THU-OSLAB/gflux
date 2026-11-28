@@ -23,7 +23,7 @@ jiffies = jiffies_64;
 PHDRS {
 	text PT_LOAD FLAGS(5);          /* R_E */
 	data PT_LOAD FLAGS(6);          /* RW_ */
-#if defined(CONFIG_X86_64) || defined(CONFIG_RISCV)
+#if defined(CONFIG_X86_64)
 #ifdef CONFIG_SMP
 	percpu PT_LOAD FLAGS(6);        /* RW_ */
 #endif
@@ -88,7 +88,7 @@ SECTIONS
 		__init_begin = .; /* paired with __init_end */
 	}
 
-#if (defined(CONFIG_X86_64) || defined(CONFIG_RISCV)) && defined(CONFIG_SMP)
+#if (defined(CONFIG_X86_64)) && defined(CONFIG_SMP)
 	/*
 	 * percpu offsets are zero-based on SMP.  PERCPU_VADDR() changes the
 	 * output PHDR, so the next output section - .init.text - should
@@ -99,7 +99,7 @@ SECTIONS
 #endif
 
 	INIT_TEXT_SECTION(PAGE_SIZE)
-#if defined(CONFIG_X86_64) || defined(CONFIG_RISCV)
+#if defined(CONFIG_X86_64)
 	:init
 #endif
 

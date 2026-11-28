@@ -4,8 +4,6 @@
 
 #if defined(__x86_64__)
 #include <flux/arch/x86/signal_abi.h>
-#elif defined(__riscv) && __riscv_xlen == 64
-#include <flux/arch/riscv/signal_abi.h>
 #else
 #error "Unsupported Flux signal ABI"
 #endif

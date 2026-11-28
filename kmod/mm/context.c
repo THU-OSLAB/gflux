@@ -4,9 +4,6 @@
 
 #include "fork_stats.h"
 #include "internal.h"
-#if IS_ENABLED(CONFIG_RISCV_UPF)
-#include <linux/upf_mm.h>
-#endif
 
 LIST_HEAD(flux_mm_ctx_registry);
 DEFINE_MUTEX(flux_mm_ctx_registry_lock);
@@ -178,7 +175,6 @@ void flux_proc_restore_stats(const struct flux_proc *proc,
 void flux_proc_init(struct flux_proc *proc, int count, struct mm_struct *mm)
 {
 	proc->key = 0;
-	proc->upf_ack_offset = ULONG_MAX;
 	refcount_set(&proc->refs, count);
 	proc->released = false;
 	proc->for_fork = false;
@@ -229,21 +225,13 @@ void flux_proc_release(struct flux_mm_ctx *ctx, int proc_key,
 		u64 start;
 		bool saved;
 
-		if (!ctx->upf_domain)
-			flux_alias_release_mm(ctx, proc->mm);
+		flux_alias_release_mm(ctx, proc->mm);
 		start = flux_fork_stats_start();
-		saved = !ctx->upf_domain && flux_fork_mm_put(ctx, proc);
+		saved = flux_fork_mm_put(ctx, proc);
 		flux_fork_stats_end(FLUX_FORK_STAT_CACHE_PUT, start);
 		if (!saved) {
 			start = flux_fork_stats_start();
 			mmput(proc->mm);
-#if IS_ENABLED(CONFIG_RISCV_UPF)
-			if (ctx->upf_domain &&
-			    proc->upf_ack_offset != ULONG_MAX)
-				BUG_ON(upf_domain_ack(ctx->upf_domain,
-						      proc->upf_ack_offset,
-						      proc_key));
-#endif
 			flux_fork_stats_end(FLUX_FORK_STAT_HOST_MMPUT, start);
 		}
 	}
@@ -399,13 +387,9 @@ void flux_mm_ctx_release(struct kref *ref)
 	mutex_unlock(&ctx->lock);
 
 	if (ctx->proc0.mm) {
-		if (ctx->upf_domain)
-			flux_upf_detach_boot(ctx);
-		else
-			flux_alias_release_mm(ctx, ctx->proc0.mm);
+		flux_alias_release_mm(ctx, ctx->proc0.mm);
 		mmput(ctx->proc0.mm);
 	}
-	flux_upf_put(ctx);
 
 	WARN_ON_ONCE(!xa_empty(&ctx->alias_sources));
 	xa_destroy(&ctx->alias_sources);

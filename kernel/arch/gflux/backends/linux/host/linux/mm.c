@@ -2,44 +2,11 @@
 #include <linux/errno.h>
 #include <asm/host_mm.h>
 #include "mm.h"
-#ifdef CONFIG_GFLUX_UPF_MM
-#include <asm/upf.h>
-#include <flux/layout.h>
-#endif
-
-int flux_host_mm_upf_setup(struct flux_upf_setup *setup)
-{
-	return flux_host_dev_call_mm(FLUX_DEV_IO_UPF_SETUP, setup);
-}
-
-int flux_host_mm_upf_switch(struct flux_upf_switch *request)
-{
-	return flux_host_dev_call_mm(FLUX_DEV_IO_UPF_SWITCH, request);
-}
-int flux_host_mm_upf_root(struct flux_upf_root *root)
-{
-	return flux_host_dev_call_mm(FLUX_DEV_IO_UPF_ROOT, root);
-}
-int flux_host_mm_upf_attach(struct flux_upf_attach *attach)
-{
-	return flux_host_dev_call_mm(FLUX_DEV_IO_UPF_ATTACH, attach);
-}
-
-int flux_host_mm_upf_table(struct flux_upf_table *request)
-{
-	return flux_host_dev_call_mm(FLUX_DEV_IO_UPF_TABLE, request);
-}
 
 long flux_host_mm_reserve_alias_range(unsigned long addr, unsigned long len,
 				      bool shared)
 {
-#ifdef CONFIG_GFLUX_UPF_MM
-	return addr < FLUX_RODATA_ADDR && len <= FLUX_RODATA_ADDR - addr ?
-		       0 :
-		       -EINVAL;
-#else
 	return flux_host_dev_reserve_alias_range(addr, len, shared);
-#endif
 }
 
 int flux_host_mm_copy_mm(bool for_fork)
@@ -82,11 +49,7 @@ int flux_host_mm_alias_kernel_page_checked(unsigned long va, unsigned long src,
 
 int flux_host_mm_rekey_aliases(unsigned long va, unsigned long nr, int pkey)
 {
-#ifdef CONFIG_GFLUX_UPF_MM
-	return flux_upf_rekey_range(va, nr, pkey);
-#else
 	return flux_host_dev_rekey_aliases(va, nr, pkey);
-#endif
 }
 
 int flux_host_mm_unalias_user_mm(int proc_key)

@@ -309,7 +309,7 @@ static pgprot_t flux_alias_pgprot(pgprot_t prot, unsigned int pkey)
  * installed it.  NOWAIT compares against the original request so a transient
  * gate-downgraded alias cannot complete a writable fault.  The caller passes
  * the effective writable state for blocking operations. Permission helpers
- * can return bit masks (e.g. RISC-V), so normalize them before bool comparison.
+ * can return bit masks, so normalize them before bool comparison.
  */
 static int
 flux_alias_verify_postcondition_locked(struct vm_area_struct *vma,

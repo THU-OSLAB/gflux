@@ -29,22 +29,14 @@ const struct gflux_native_description *gflux_native_describe(void)
 		.magic = GFLUX_NATIVE_MAGIC,
 		.version = GFLUX_NATIVE_VERSION,
 		.bytes = sizeof(struct gflux_native_description),
-#ifdef CONFIG_RISCV
-		.arch = GFLUX_NATIVE_RISCV,
-		.kernel_key = 1,
-		.application_key = 2,
-		.shared_key = 3,
-#else
 		.arch = GFLUX_NATIVE_X86,
 		.return_address = FLUX_MPK_RETURN_ADDR,
 		.return_bytes = FLUX_MPK_RETURN_AREA_SIZE,
 		.kernel_key = 0,
 		.application_key = 1,
 		.shared_key = 2,
-#endif
 		.features = (IS_ENABLED(CONFIG_GFLUX_UINTR) ? GFLUX_NATIVE_UINTR : 0) |
-			(IS_ENABLED(CONFIG_GFLUX_MPK) || IS_ENABLED(CONFIG_GFLUX_RISCV_MPK) ? GFLUX_NATIVE_MPK : 0) |
-			(IS_ENABLED(CONFIG_GFLUX_UPF_MM) ? GFLUX_NATIVE_UMM : 0) |
+			(IS_ENABLED(CONFIG_GFLUX_MPK) ? GFLUX_NATIVE_MPK : 0) |
 			(IS_ENABLED(CONFIG_SMP) ? GFLUX_NATIVE_SMP : 0) |
 			(IS_ENABLED(CONFIG_GFLUX_FNET) ? GFLUX_NATIVE_FNET : 0) |
 			(IS_ENABLED(CONFIG_GFLUX_SPDK) ? GFLUX_NATIVE_SPDK : 0) |
@@ -56,15 +48,13 @@ const struct gflux_native_description *gflux_native_describe(void)
 		.uipi_bytes = sizeof(struct flux_uipi_pcpu),
 		.physical_base = FLUX_PHYS_BASE,
 		.rodata_address = FLUX_RODATA_ADDR,
-		.application_rights = (IS_ENABLED(CONFIG_GFLUX_MPK) || IS_ENABLED(CONFIG_GFLUX_RISCV_MPK)) ? FLUX_MPK_APP_PKRU : 0,
+		.application_rights = (IS_ENABLED(CONFIG_GFLUX_MPK)) ? FLUX_MPK_APP_PKRU : 0,
 		.signal_slots = FLUX_SIGNAL_STACK_SLOTS,
 	};
 
 	BUILD_BUG_ON(sizeof(struct gflux_native_description) != 88);
-#ifndef CONFIG_RISCV
 	BUILD_BUG_ON(FLUX_SYSCALL_FLAGS_STACK_ADDR - FLUX_MPK_RETURN_ADDR != 8192);
 	BUILD_BUG_ON(FLUX_SYSCALL_FLAGS_STACK_SIZE != 8192);
-#endif
 	BUILD_BUG_ON(sizeof(struct gflux_native_host) != 88);
 	return &description;
 }

@@ -13,7 +13,6 @@
 #include <flux/mm.h>
 #include <flux/elastic_abi.h>
 #include <flux/projection_abi.h>
-#include <flux/upf_mm.h>
 
 /* Character devices are allocated dynamically at module init. */
 

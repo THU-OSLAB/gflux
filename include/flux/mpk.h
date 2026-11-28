@@ -5,11 +5,9 @@
 
 struct flux_mpk_cmp64;
 
-#if defined(CONFIG_GFLUX_MPK) || defined(CONFIG_GFLUX_RISCV_MPK)
+#if defined(CONFIG_GFLUX_MPK)
 #if defined(__x86_64__)
 #include <flux/arch/x86/mpk.h>
-#elif defined(__riscv)
-#include <flux/arch/riscv/mpk.h>
 #else
 #error "Flux MPK is only implemented for x86-64"
 #endif

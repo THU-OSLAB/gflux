@@ -72,7 +72,6 @@ tmp_config=$$(mktemp); \
 	} > $$tmp_autoconf; \
 	{ \
 	$(foreach name,$(CONFIG_EXPORTS),$(if $(strip $(CONFIG_GFLUX_$(name))),$(if $(call flux_kconfig_line,$(name)),printf '%s\n' '$(call flux_kconfig_line,$(name))';))) \
-	$(if $(filter y,$(CONFIG_GFLUX_UPF_MM)),printf '%s\n' '# CONFIG_TRANSPARENT_HUGEPAGE is not set' '# CONFIG_HUGETLBFS is not set' '# CONFIG_COMPACTION is not set' '# CONFIG_MIGRATION is not set' '# CONFIG_USERFAULTFD is not set' '# CONFIG_SWAP is not set';) \
 	} > $$tmp_config; \
 mkdir -p $(dir $(AUTOCONF_H)); \
 if ! cmp -s $$tmp_autoconf $(AUTOCONF_H) 2>/dev/null; then mv $$tmp_autoconf $(AUTOCONF_H); changed=1; else rm -f $$tmp_autoconf; fi; \
@@ -83,7 +82,7 @@ if [ "$$changed" -eq 1 ] || [ ! -f $(CONFIG_STAMP) ] || [ "$$(cat $(CONFIG_STAMP
 fi
 endef
 
-RUST_TARGET := $(if $(filter riscv,$(FLUX_ARCH)),riscv64gc-unknown-linux-gnu,x86_64-unknown-linux-gnu)
+RUST_TARGET := x86_64-unknown-linux-gnu
 RUST_SOURCES := $(shell find flux/arch flux/core flux/host abi/src -type f) flux/lib.rs flux/Cargo.toml abi/Cargo.toml Cargo.lock
 TARGETS := $(EXEC_DIR)/gflux-backend-linux $(EXEC_DIR)/libgflux-linux.so
 
@@ -97,8 +96,7 @@ $(EXEC_DIR)/libgflux-linux.so: FORCE $(KERNEL_FLUX_O) scripts/linux-library.lds 
 		-Wl,-T,scripts/linux-library.lds -Wl,--no-undefined -o $@ $(KERNEL_FLUX_O)
 
 $(EXEC_DIR)/gflux-backend-linux: $(RUST_SOURCES) | $(EXEC_DIR)
-	+CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER=$(CC) \
-		cargo build --release -p gflux-backend-linux --target $(RUST_TARGET)
+	+cargo build --release -p gflux-backend-linux --target $(RUST_TARGET)
 	install -m 0755 target/$(RUST_TARGET)/release/gflux-backend-linux $@
 
 all compile-commands:

@@ -5,9 +5,7 @@
 #include <asm/page.h>
 
 /* ---- Real MMU 4-level page tables (P4D folded, real PUD) ---- */
-#ifndef CONFIG_GFLUX_UPF_MM
 #include <asm-generic/pgtable-nop4d.h>
-#endif
 #include <asm/pgtable-mmu.h>
 #include <asm/processor.h>
 #include <asm/io.h>
@@ -25,10 +23,8 @@ int arch_prepare_mmap(unsigned long addr, unsigned long len,
 		      unsigned long flags);
 #define arch_prepare_mmap arch_prepare_mmap
 struct vm_area_struct;
-#ifndef CONFIG_GFLUX_UPF_MM
 void arch_complete_mmap(struct vm_area_struct *vma);
 #define arch_complete_mmap arch_complete_mmap
-#endif
 
 /* x86 hardware pte flag, only used when writing host page tables. */
 #ifndef _PAGE_GLOBAL
@@ -43,11 +39,7 @@ static inline void set_pte(pte_t *pteptr, pte_t pteval)
 	__set_pte(pteptr, pteval);
 }
 
-#ifdef CONFIG_GFLUX_UPF_MM
-#define pte_flags(pte) (pte_val(pte) & ~FLUX_UPF_PPN_MASK)
-#else
 #define pte_flags(pte) (pte_val(pte) & ~PAGE_MASK)
-#endif
 #define pte_pgprot(pte) __pgprot(pte_flags(pte))
 
 #define arch_supports_memmap_on_memory arch_supports_memmap_on_memory

@@ -10,13 +10,6 @@ case "$arch" in
         default_prefix="$repo_root/build/glibc-install"
         default_rights=4294967267
         ;;
-    riscv)
-        target=riscv64gc-unknown-linux-gnu
-        export GFLUX_INIT_CC=${GFLUX_INIT_CC:-riscv64-linux-gnu-gcc}
-        entry='-C link-arg=-Wl,--no-relax'
-        default_prefix="$repo_root/third-party/install-riscv/opt/flux-libc"
-        default_rights=132
-        ;;
     *) echo "unsupported GFLUX_ARCH=$arch" >&2; exit 2 ;;
 esac
 export GFLUX_GLIBC_PREFIX=${GFLUX_GLIBC_PREFIX:-"$default_prefix"}

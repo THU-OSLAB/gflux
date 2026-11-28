@@ -4,8 +4,6 @@
 
 #if defined(__x86_64__)
 #include <flux/arch/x86/cpu.h>
-#elif defined(__riscv) && __riscv_xlen == 64
-#include <flux/arch/riscv/cpu.h>
 #else
 #error "Flux CPU helpers are only implemented for x86-64"
 #endif

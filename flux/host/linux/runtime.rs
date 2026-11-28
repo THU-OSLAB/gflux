@@ -1,11 +1,12 @@
 //! One isolated process owns one LibOS instance. CPU leases and register
 //! contexts are established before entry and retired before resource teardown.
 use crate::{
-    arch, arena,
+    arena,
     bootstrap::Program,
     cpu,
     device::{Module, Registration},
     exec::Engine,
+    host::linux::arch::x86 as arch,
     kernel::Kernel,
     memory::{Mapping, PageSize},
     protection::{Gates, Protection},
@@ -130,10 +131,6 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     if placement.cpus().contains(&control_cpu) {
         return Err(invalid("timer CPU overlaps LibOS CPU workers"));
     }
-    #[cfg(target_arch = "riscv64")]
-    if config.counter_hz == 0 || config.counter_hz > 1_000_000_000 {
-        return Err(invalid("native RV64 requires its UTIME frequency"));
-    }
     // Forked host views must observe one runtime state, not ELF/private-heap COW.
     unsafe {
         crate::kernel::share_runtime_globals()?;
@@ -143,7 +140,6 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     let config = Box::new(config.clone());
     let module = Box::new(Module::open(config.cpus.len())?);
     let protection = Box::new(Protection::acquire(kernel.description())?);
-    protection.protect_runtime()?;
     let _gates = Gates::publish(&kernel, &protection)?;
     let routes = Box::new(Routes::new(&module, placement.cpus())?);
     let signals = Box::new(unsafe { Actions::install(&kernel, placement.cpus().len(), &[])? });
@@ -371,11 +367,7 @@ unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
     cpu::bind_current(worker.physical)?;
     disable_host_rseq()?;
     let stack = SignalStack::install()?;
-    let registration = Registration::bind(state.kernel, state.protection, worker.logical, &stack)?;
-    #[cfg(target_arch = "riscv64")]
-    unsafe {
-        state.routes.publish(worker.logical, registration.route());
-    }
+    let registration = Registration::bind(state.kernel, worker.logical, &stack)?;
     unsafe {
         (*worker.context.get()).host_tls = arch::tls();
         *state.fsbases[worker.logical].get() = arch::tls() as u64;
@@ -667,11 +659,7 @@ fn disable_host_rseq() -> io::Result<()> {
         return Ok(());
     }
     let address = (arch::tls() as isize).wrapping_add(unsafe { __rseq_offset }) as usize;
-    let signature: u32 = if cfg!(target_arch = "riscv64") {
-        0xf1401073
-    } else {
-        0x53053053
-    };
+    let signature: u32 = 0x53053053;
     if unsafe { libc::syscall(libc::SYS_rseq, address, size, 1, signature) } < 0 {
         return Err(io::Error::last_os_error());
     }

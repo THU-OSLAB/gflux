@@ -4,10 +4,6 @@
 
 #include "internal.h"
 #include "fork_stats.h"
-#if IS_ENABLED(CONFIG_RISCV_UPF)
-#include <linux/upf_mm.h>
-#include <asm/tlbflush.h>
-#endif
 
 /**
  * flux_execve() - execute the host execve path for a Flux request
@@ -265,20 +261,6 @@ int flux_switch_mm_proc(struct flux_mm_ctx *ctx, int proc_key_from,
 	started = flux_fork_stats_start();
 	flux_switch_mm_irqs_off(mm_from, mm_to, p);
 	flux_fork_stats_end(FLUX_FORK_STAT_SWITCH_NATIVE, started);
-#if IS_ENABLED(CONFIG_RISCV_UPF)
-	if (ctx->upf_domain) {
-		/*
-		 * User maintenance is current-ASID only. A root can have changed
-		 * while inactive; the existing S-mode switch is its re-entry fence.
-		 * This also closes a race with Flux's active-CPU publication.
-		  */
-		started = flux_fork_stats_start();
-		BUG_ON(!mm_to->context.upf_asid);
-		local_flush_tlb_all_asid(mm_to->context.upf_asid);
-		upf_domain_switch(p);
-		flux_fork_stats_end(FLUX_FORK_STAT_SWITCH_UPF_FENCE, started);
-	}
-#endif
 	lru_gen_use_mm(mm_to);
 	local_irq_enable();
 	task_unlock(p);

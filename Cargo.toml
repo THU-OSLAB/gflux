@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["abi", "flux/init", "flux/env", "backends/monitor", "flux"]
+members = ["abi", "flux/init", "manager", "backends/monitor", "flux"]
 
 [profile.dev]
 panic = "abort"

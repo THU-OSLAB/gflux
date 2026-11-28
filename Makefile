@@ -5,8 +5,8 @@ include scripts/backends.mk
 
 .PHONY: help backend-info check-backends
 help:
-	@echo 'gFlux: make [build|check|run|kmod] GFLUX_ARCH=x86|riscv GFLUX_BACKEND=linux|monitor [GFLUX_MM=kmod|umm]'
-	@echo 'Backends: monitor (x86, no UINTR), linux (x86/RV64, kmod or UMM)'
+	@echo 'gFlux: make [build|check|run|kmod] GFLUX_ARCH=x86 GFLUX_BACKEND=linux|monitor [GFLUX_MM=kmod]'
+	@echo 'Backends: monitor (x86, no UINTR), linux (x86, kmod)'
 	@echo 'Native output: build/<arch>-<backend>; override BUILD_DIR if needed.'
 	@echo 'Run: make run ... RUN_ARGS="run --config BOOT_JSON"'
 	@echo 'Guest run arguments use the existing GFLUX_* environment and gflux-manager CLI.'

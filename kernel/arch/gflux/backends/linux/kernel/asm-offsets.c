@@ -2,9 +2,6 @@
 
 #include <linux/kbuild.h>
 #include <linux/sched.h>
-#ifdef CONFIG_RISCV
-#include <linux/entry-common.h>
-#endif
 #include <asm/ptrace.h>
 
 void asm_offsets(void);

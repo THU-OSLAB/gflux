@@ -5,11 +5,7 @@ set -e
 SCRIPT_DIR=$(dirname $(readlink -f $0))
 ROOT_DIR=$(realpath ${SCRIPT_DIR}/../)
 
-# Both ISAs use the shared pinned libc and an out-of-tree build.
 if [ "${1:-}" = glibc ]; then
-    if [ "${FLUX_ARCH:-x86}" = riscv ]; then
-        exec "$SCRIPT_DIR/build-riscv-glibc.sh"
-    fi
     export GFLUX_GLIBC_OUTPUT="${GLIBC_BUILD_DIR:-$ROOT_DIR/build/glibc-host-x86}"
     export GFLUX_GLIBC_PREFIX="${GLIBC_DESTDIR:-$ROOT_DIR/third-party/install}"
     exec "$SCRIPT_DIR/build-glibc.sh"

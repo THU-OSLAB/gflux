@@ -2,10 +2,8 @@
 //! is private to the owning host mm and survives fork through COW.
 #[cfg(target_arch = "x86_64")]
 mod records;
-#[cfg(any(test, target_arch = "riscv64"))]
-mod riscv;
 #[cfg(target_arch = "x86_64")]
-use crate::arch::rewrite as x86;
+use crate::arch::x86::rewrite as x86;
 
 use crate::{kernel::Kernel, protection::Protection};
 use gflux_abi::native;
@@ -32,8 +30,6 @@ pub struct Engine<'a> {
 
 impl<'a> Engine<'a> {
     pub fn new(kernel: &'a Kernel, protection: &'a Protection) -> io::Result<Self> {
-        #[cfg(target_arch = "riscv64")]
-        let _ = protection;
         #[cfg(target_arch = "x86_64")]
         let zero = if kernel.description().features & native::DIRECT_LIBC == 0 {
             Some(ZeroGate::publish(protection)?)
@@ -100,14 +96,6 @@ impl<'a> Engine<'a> {
                     .map_err(|_| 0usize)?;
             }
         }
-        #[cfg(target_arch = "riscv64")]
-        if protected {
-            let mut source = snapshot_buffer(bytes)?;
-            unsafe {
-                std::ptr::copy_nonoverlapping(address as *const u8, source.as_mut_ptr(), bytes);
-            }
-            riscv::scan(&source, address)?;
-        }
         Ok(())
     }
 
@@ -122,8 +110,6 @@ impl<'a> Engine<'a> {
                     .invalidate(self.kernel, address, bytes, restore)?;
             }
         }
-        #[cfg(target_arch = "riscv64")]
-        let _ = (address, bytes, restore);
         Ok(())
     }
 
@@ -138,11 +124,6 @@ impl<'a> Engine<'a> {
     ) -> i32 {
         #[cfg(target_arch = "x86_64")]
         return unsafe { self.records.fault(signal, context, comparison) };
-        #[cfg(target_arch = "riscv64")]
-        {
-            let _ = (signal, context, comparison);
-            0
-        }
     }
 }
 

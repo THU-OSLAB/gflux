@@ -187,7 +187,7 @@ impl Service {
                     }
                 };
                 worker_wake.serve(&timers, &owned_stop, |index| unsafe {
-                    crate::arch::notify(index);
+                    crate::host::linux::arch::x86::notify(index);
                 });
                 drop(sender_fd);
                 owned_quiescent.store(true, Ordering::Release);
