@@ -153,6 +153,11 @@ mod linux {
         if result.is_err() {
             let _ = child.kill();
             let _ = child.wait();
+            if let Ok(fd) = File::open(dir.join("backend.json")) {
+                let backend: ProcessIdentity = serde_json::from_reader(fd)?;
+                backend.wait_for_exit(Duration::from_secs(5))?;
+            }
+            gflux_manager_host::cgroup::cleanup(dir)?;
             fs::remove_dir_all(dir)?;
         }
         result
@@ -286,6 +291,7 @@ mod linux {
                 let backend: ProcessIdentity =
                     serde_json::from_reader(File::open(dir.join("backend.json"))?)?;
                 backend.wait_for_exit(Duration::from_secs(5))?;
+                gflux_manager_host::cgroup::cleanup(&dir)?;
                 fs::remove_dir_all(dir)?;
             }
             _ => return Err(error("unsupported command or arguments")),

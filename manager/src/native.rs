@@ -263,6 +263,30 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let _terminal = Terminal::acquire(prepared.terminal)?;
     let mut command = Command::new(executable);
     command.arg("run").arg("--config").arg(&config_path);
+    let cgroup_lock = match (
+        prepared.cgroup_path.as_ref(),
+        control.and_then(Path::parent),
+    ) {
+        (Some(_), Some(state)) => Some(gflux_manager_host::cgroup::lock_state_root(state)?),
+        _ => None,
+    };
+    let mut placement = prepared
+        .cgroup_path
+        .as_deref()
+        .map(gflux_manager_host::cgroup::Placement::prepare)
+        .transpose()?;
+    if let Some(group) = &mut placement {
+        if let Some(control) = control {
+            group.enter_supervisor(
+                control
+                    .parent()
+                    .ok_or_else(|| invalid("missing container directory"))?,
+            )?;
+        } else {
+            group.place_child(&mut command)?;
+        }
+    }
+    drop(cgroup_lock);
     let mut child = if control.is_some() {
         OwnedChild::spawn_container(&mut command)?
     } else {

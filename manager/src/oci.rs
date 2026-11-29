@@ -289,6 +289,7 @@ struct Mount {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Linux {
+    cgroups_path: Option<PathBuf>,
     #[serde(default)]
     resources: Resources,
     #[serde(default)]
@@ -415,6 +416,7 @@ fn bind_cache_policies(
 }
 
 pub struct Prepared {
+    pub cgroup_path: Option<PathBuf>,
     pub manifest: Manifest,
     pub directory: PathBuf,
     pub terminal: bool,
@@ -577,6 +579,9 @@ fn prepare_resources(
     }
     let config: Config =
         serde_json::from_slice(&json).map_err(|error| invalid(format!("OCI JSON: {error}")))?;
+    if monitor && config.linux.cgroups_path.is_some() {
+        return Err(invalid("cgroupsPath is available on the Linux backend"));
+    }
     let version: Vec<_> = config.oci_version.split('.').collect();
     if version.len() != 3
         || version[0] != "1"
@@ -827,6 +832,7 @@ fn prepare_resources(
     launch.write_all(&bytes)?;
     launch.sync_all()?;
     Ok(Prepared {
+        cgroup_path: config.linux.cgroups_path,
         manifest,
         directory,
         terminal: process.terminal,

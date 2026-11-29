@@ -1,4 +1,6 @@
 //! Host resources used by the manager and virtual machine controller.
+#[cfg(target_os = "linux")]
+pub mod cgroup;
 pub mod console;
 #[cfg(target_os = "linux")]
 pub mod hostfs;
