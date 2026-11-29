@@ -1,12 +1,13 @@
-//! uos ports carry only bytes/control. Linux supplies ordinary inherited
-//! streams; tty, sessions and job control always belong to the guest Linux.
-use crate::sys::{self, check};
+//! Guest uos ports: framed stdio, terminal control frames and terminal device.
+use crate::mount;
+use crate::reaper;
+use crate::syscall::{check, event, fd, retry, string};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 
 pub fn ports(names: &[&str], hello: u8) -> io::Result<Vec<OwnedFd>> {
-    sys::mkdir("/gflux-sys", 0o700)?;
-    sys::mount(
+    mount::mkdir("/gflux-sys", 0o700)?;
+    mount::mount(
         Some(c"sysfs"),
         c"/gflux-sys",
         Some(c"sysfs"),
@@ -40,7 +41,7 @@ pub fn ports(names: &[&str], hello: u8) -> io::Result<Vec<OwnedFd>> {
                     major.parse().map_err(io::Error::other)?,
                     minor.parse().map_err(io::Error::other)?,
                 );
-                let node = sys::string(&format!("/gflux-stream-{index}"))?;
+                let node = string(&format!("/gflux-stream-{index}"))?;
                 check(
                     unsafe {
                         libc::mknod(
@@ -51,7 +52,7 @@ pub fn ports(names: &[&str], hello: u8) -> io::Result<Vec<OwnedFd>> {
                     } as _,
                     "port device",
                 )?;
-                ports[index] = Some(sys::fd(
+                ports[index] = Some(fd(
                     unsafe {
                         libc::open(
                             node.as_ptr(),
@@ -94,59 +95,6 @@ pub fn ports(names: &[&str], hello: u8) -> io::Result<Vec<OwnedFd>> {
     Err(io::Error::other("virtio ports ready timeout"))
 }
 
-fn retry() -> bool {
-    matches!(
-        io::Error::last_os_error().raw_os_error(),
-        Some(libc::EINTR | libc::EAGAIN)
-    )
-}
-fn event(fd: i32, events: i16) -> libc::pollfd {
-    libc::pollfd {
-        fd,
-        events,
-        revents: 0,
-    }
-}
-fn wait(fds: &mut [libc::pollfd]) -> io::Result<()> {
-    loop {
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } >= 0 {
-            return Ok(());
-        }
-        if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return Err(io::Error::last_os_error());
-        }
-    }
-}
-fn disconnected(events: i16) -> io::Result<()> {
-    if events & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-        Err(io::Error::other("control port disconnected"))
-    } else {
-        Ok(())
-    }
-}
-fn signal(child: i32, value: u8) -> io::Result<()> {
-    if !(1..=64).contains(&value) {
-        return Err(io::Error::other("invalid application signal"));
-    }
-    if unsafe { libc::kill(-child, value as _) } != 0
-        && io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-pub fn reap(child: i32) -> io::Result<i32> {
-    let mut status = 0;
-    loop {
-        if unsafe { libc::waitpid(child, &mut status, 0) } == child {
-            return Ok(status);
-        }
-        if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return Err(io::Error::last_os_error());
-        }
-    }
-}
-
 pub fn terminal_device() -> io::Result<OwnedFd> {
     let mut device = 0u32;
     check(
@@ -163,7 +111,7 @@ pub fn terminal_device() -> io::Result<OwnedFd> {
         } as _,
         "terminal node",
     )?;
-    let fd = sys::fd(
+    let fd = fd(
         unsafe {
             libc::open(
                 c"/gflux-terminal".as_ptr(),
@@ -177,7 +125,7 @@ pub fn terminal_device() -> io::Result<OwnedFd> {
 }
 
 pub fn terminal_wait(child: i32, port: &OwnedFd, terminal: &OwnedFd) -> io::Result<i32> {
-    let pidfd = sys::fd(
+    let pidfd = fd(
         check(
             unsafe { libc::syscall(libc::SYS_pidfd_open, child, 0) },
             "child pidfd",
@@ -192,9 +140,9 @@ pub fn terminal_wait(child: i32, port: &OwnedFd, terminal: &OwnedFd) -> io::Resu
             event(port.as_raw_fd(), libc::POLLIN),
             event(pidfd.as_raw_fd(), libc::POLLIN),
         ];
-        wait(&mut fds)?;
+        crate::syscall::wait(&mut fds)?;
         if fds[1].revents & libc::POLLIN != 0 {
-            return reap(child);
+            return reaper::reap(child);
         }
         if fds[0].revents & libc::POLLIN != 0 {
             let got = unsafe {
@@ -210,9 +158,6 @@ pub fn terminal_wait(child: i32, port: &OwnedFd, terminal: &OwnedFd) -> io::Resu
                 return Err(io::Error::other("terminal control read"));
             }
             if have == 12 {
-                if frame[1..4] != [0; 3] {
-                    return Err(io::Error::other("terminal reserved bytes"));
-                }
                 match frame[0] {
                     1 => {
                         let word = |at| u16::from_le_bytes([frame[at], frame[at + 1]]);
@@ -234,7 +179,7 @@ pub fn terminal_wait(child: i32, port: &OwnedFd, terminal: &OwnedFd) -> io::Resu
                             )?;
                         }
                     }
-                    2 if frame[4..] == [0; 8] => {
+                    2 => {
                         if !hung_up {
                             check(
                                 unsafe { libc::ioctl(terminal.as_raw_fd(), 0x5437u64) } as _,
@@ -243,13 +188,13 @@ pub fn terminal_wait(child: i32, port: &OwnedFd, terminal: &OwnedFd) -> io::Resu
                         }
                         hung_up = true;
                     }
-                    3 if frame[5..] == [0; 7] => signal(child, frame[4])?,
+                    3 if frame[5..] == [0; 7] => reaper::signal(child, frame[4])?,
                     _ => return Err(io::Error::other("terminal control frame")),
                 }
                 have = 0;
             }
         }
-        disconnected(fds[0].revents)?;
+        crate::syscall::disconnected(fds[0].revents)?;
     }
 }
 
@@ -262,7 +207,7 @@ struct Output {
 }
 
 pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> io::Result<i32> {
-    let pidfd = sys::fd(
+    let pidfd = fd(
         check(
             unsafe { libc::syscall(libc::SYS_pidfd_open, child, 0) },
             "child pidfd",
@@ -339,7 +284,7 @@ pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> 
             },
             libc::POLLIN,
         ));
-        wait(&mut fds)?;
+        crate::syscall::wait(&mut fds)?;
         if fds[0].revents & libc::POLLIN != 0 {
             let buffer = if header_have < 4 {
                 &mut header[header_have..]
@@ -363,7 +308,7 @@ pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> 
                         }
                         if size == 0 {
                             input_closed = true;
-                            close(&mut pipes[0][1]);
+                            crate::syscall::close(&mut pipes[0][1]);
                         }
                     }
                 } else {
@@ -389,7 +334,7 @@ pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> 
             }
         }
         if !input_closed && fds[1].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
-            close(&mut pipes[0][1]);
+            crate::syscall::close(&mut pipes[0][1]);
             input_closed = true;
             notify_closed = true;
         }
@@ -401,7 +346,7 @@ pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> 
                 return Err(io::Error::last_os_error());
             }
         }
-        disconnected(fds[0].revents)?;
+        crate::syscall::disconnected(fds[0].revents)?;
         for (index, out) in output.iter_mut().enumerate() {
             let port = ports[index + 1].as_raw_fd();
             if fds[4 + index].revents & libc::POLLIN != 0 {
@@ -410,7 +355,7 @@ pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> 
                 if got == 1 {
                     if (1..=64).contains(&reply) {
                         if status.is_none() {
-                            signal(child, reply)?;
+                            reaper::signal(child, reply)?;
                         }
                     } else {
                         if reply != 0xe1
@@ -418,7 +363,7 @@ pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> 
                         {
                             return Err(io::Error::other("stdio output acknowledgement"));
                         }
-                        close(&mut pipes[index + 1][0]);
+                        crate::syscall::close(&mut pipes[index + 1][0]);
                         out.eof = true;
                         out.acknowledged = true;
                     }
@@ -440,7 +385,7 @@ pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> 
                     out.sent = 0;
                     if got == 0 {
                         out.eof = true;
-                        close(&mut pipes[index + 1][0]);
+                        crate::syscall::close(&mut pipes[index + 1][0]);
                     }
                 } else if !retry() {
                     return Err(io::Error::last_os_error());
@@ -460,12 +405,12 @@ pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> 
                     return Err(io::Error::last_os_error());
                 }
             }
-            disconnected(fds[4 + index].revents)?;
+            crate::syscall::disconnected(fds[4 + index].revents)?;
         }
         if status.is_none() && fds[6].revents & libc::POLLIN != 0 {
-            status = Some(reap(child)?);
+            status = Some(reaper::reap(child)?);
             if !input_closed {
-                close(&mut pipes[0][1]);
+                crate::syscall::close(&mut pipes[0][1]);
                 input_closed = true;
                 notify_closed = true;
             }
@@ -474,207 +419,14 @@ pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> 
     Ok(status.unwrap())
 }
 
-pub fn close(fd: &mut i32) {
-    if *fd >= 0 {
-        unsafe {
-            libc::close(*fd);
-        }
-        *fd = -1;
-    }
-}
-
-/// Relay native bootstrap streams while the payload owns real guest pipes.
-/// This preserves terminal=false even when manager was launched from a tty.
-pub fn raw_wait(child: i32, streams: [i32; 3], pipes: &mut [[i32; 2]; 3]) -> io::Result<i32> {
-    let pidfd = sys::fd(
-        check(
-            unsafe { libc::syscall(libc::SYS_pidfd_open, child, 0) },
-            "child pidfd",
-        )? as _,
-        "pidfd",
-    )?;
-    let mut buffers = [Vec::new(), Vec::new(), Vec::new()];
-    let mut sent = [0usize; 3];
-    let mut closed = [false; 3];
-    let mut status = None;
-    for fd in [
-        streams[0],
-        streams[1],
-        streams[2],
-        pipes[0][1],
-        pipes[1][0],
-        pipes[2][0],
-    ] {
-        let flags = check(
-            unsafe { libc::fcntl(fd, libc::F_GETFL) } as _,
-            "stream flags",
-        )?;
-        check(
-            unsafe { libc::fcntl(fd, libc::F_SETFL, flags as i32 | libc::O_NONBLOCK) } as _,
-            "stream nonblock",
-        )?;
-    }
-    while status.is_none()
-        || (1..3).any(|index| !closed[index] || sent[index] < buffers[index].len())
-    {
-        let sources = [streams[0], pipes[1][0], pipes[2][0]];
-        let targets = [pipes[0][1], streams[1], streams[2]];
-        let mut fds = Vec::new();
-        for index in 0..3 {
-            fds.push(event(
-                if closed[index] || sent[index] < buffers[index].len() {
-                    -1
-                } else {
-                    sources[index]
-                },
-                libc::POLLIN,
-            ));
-            fds.push(event(
-                if sent[index] == buffers[index].len() {
-                    -1
-                } else {
-                    targets[index]
-                },
-                libc::POLLOUT,
-            ));
-        }
-        fds.push(event(
-            if status.is_none() {
-                pidfd.as_raw_fd()
-            } else {
-                -1
-            },
-            libc::POLLIN,
-        ));
-        wait(&mut fds)?;
-        for index in 0..3 {
-            if fds[2 * index].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-                let mut bytes = [0u8; 4096];
-                let got =
-                    unsafe { libc::read(sources[index], bytes.as_mut_ptr().cast(), bytes.len()) };
-                if got > 0 {
-                    buffers[index] = bytes[..got as usize].to_vec();
-                    sent[index] = 0;
-                } else if got == 0
-                    || (index == 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EIO))
-                {
-                    closed[index] = true;
-                    if index == 0 {
-                        close(&mut pipes[0][1]);
-                    } else {
-                        close(&mut pipes[index][0]);
-                    }
-                } else if !retry() {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            if fds[2 * index + 1].revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0 {
-                let bytes = &buffers[index][sent[index]..];
-                let wrote =
-                    unsafe { libc::write(targets[index], bytes.as_ptr().cast(), bytes.len()) };
-                if wrote > 0 {
-                    sent[index] += wrote as usize;
-                } else if wrote < 0
-                    && io::Error::last_os_error().raw_os_error() == Some(libc::EPIPE)
-                {
-                    closed[index] = true;
-                    buffers[index].clear();
-                    sent[index] = 0;
-                    if index == 0 {
-                        close(&mut pipes[0][1]);
-                    } else {
-                        close(&mut pipes[index][0]);
-                    }
-                } else if !retry() {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-        }
-        if status.is_none() && fds[6].revents & libc::POLLIN != 0 {
-            status = Some(reap(child)?);
-            closed[0] = true;
-            buffers[0].clear();
-            sent[0] = 0;
-            close(&mut pipes[0][1]);
-        }
-    }
-    Ok(status.unwrap())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::syscall::close;
     use std::io::{Read, Write};
-    use std::os::fd::{FromRawFd, IntoRawFd};
+    use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use std::process::{Command, Stdio};
-
-    #[test]
-    fn native_streams_keep_pipe_semantics_and_drain_large_outputs() {
-        let mut pipes = [[-1; 2]; 3];
-        for pair in &mut pipes {
-            assert_eq!(
-                unsafe { libc::pipe2(pair.as_mut_ptr(), libc::O_CLOEXEC) },
-                0
-            );
-        }
-        let mut child = Command::new("sh")
-            .args(["-c", "test ! -t 0 && cat; printf diagnostic >&2; exit 7"])
-            .stdin(unsafe { Stdio::from_raw_fd(pipes[0][0]) })
-            .stdout(unsafe { Stdio::from_raw_fd(pipes[1][1]) })
-            .stderr(unsafe { Stdio::from_raw_fd(pipes[2][1]) })
-            .spawn()
-            .unwrap();
-        pipes[0][0] = -1;
-        pipes[1][1] = -1;
-        pipes[2][1] = -1;
-        let mut local = Vec::new();
-        let mut remote = Vec::new();
-        for _ in 0..3 {
-            let (left, right) = UnixStream::pair().unwrap();
-            local.push(left);
-            remote.push(right);
-        }
-        let mut input = remote.remove(0);
-        let payload = vec![b'x'; 9217];
-        input.write_all(&payload).unwrap();
-        input.shutdown(std::net::Shutdown::Write).unwrap();
-        let readers: Vec<_> = remote
-            .into_iter()
-            .map(|mut stream| {
-                std::thread::spawn(move || {
-                    let mut bytes = Vec::new();
-                    stream.read_to_end(&mut bytes).unwrap();
-                    bytes
-                })
-            })
-            .collect();
-        let status = raw_wait(
-            child.id() as _,
-            [
-                local[0].as_raw_fd(),
-                local[1].as_raw_fd(),
-                local[2].as_raw_fd(),
-            ],
-            &mut pipes,
-        )
-        .unwrap();
-        assert_eq!(child.wait().unwrap_err().raw_os_error(), Some(libc::ECHILD));
-        assert!(libc::WIFEXITED(status));
-        assert_eq!(libc::WEXITSTATUS(status), 7);
-        drop(local);
-        let bytes: Vec<_> = readers
-            .into_iter()
-            .map(|thread| thread.join().unwrap())
-            .collect();
-        assert_eq!(bytes[0], payload);
-        assert_eq!(bytes[1], b"diagnostic");
-        for pair in &mut pipes {
-            for fd in pair {
-                close(fd);
-            }
-        }
-    }
 
     #[test]
     fn framed_streams_drain_before_acknowledged_exit() {

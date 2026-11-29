@@ -1,12 +1,14 @@
 //! Bounded ELF64 executable loading for the actual linux Linux image.
 //! Validation completes before any destination bytes or permissions change.
+mod segment;
+
+pub use segment::LoadSegment;
+use segment::{
+    EM_X86_64, ET_EXEC, MAX_PROGRAM_HEADERS, PROGRAM_HEADER_SIZE, PT_DYNAMIC, PT_INTERP,
+    header_offset, load_segment, u16_at, u32_at, u64_at,
+};
 
 const ELF_HEADER_SIZE: usize = 64;
-const PROGRAM_HEADER_SIZE: usize = 56;
-const MAX_PROGRAM_HEADERS: usize = 32;
-const PT_LOAD: u32 = 1;
-const PT_DYNAMIC: u32 = 2;
-const PT_INTERP: u32 = 3;
 pub const LINUX_DIRECT_BASE: u64 = 0x7000_0000_0000;
 pub const PF_EXECUTE: u32 = 1;
 pub const PF_WRITE: u32 = 2;
@@ -14,8 +16,6 @@ pub const PF_READ: u32 = 4;
 pub const PAGE_SIZE: u64 = 4096;
 pub const LINUX_IMAGE_START: u64 = 64 * 1024 * 1024;
 pub const LINUX_IMAGE_END: u64 = 128 * 1024 * 1024;
-const ET_EXEC: u16 = 2;
-const EM_X86_64: u16 = 62;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ElfError {
@@ -29,16 +29,6 @@ pub enum ElfError {
     VirtualAddress,
     Overlap,
     Entry,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct LoadSegment {
-    pub virtual_address: u64,
-    pub physical_address: u64,
-    pub memory_size: u64,
-    pub file_offset: usize,
-    pub file_size: usize,
-    pub flags: u32,
 }
 
 pub struct ElfImage<'a> {
@@ -183,38 +173,19 @@ impl<'a> ElfImage<'a> {
     }
 
     fn header(&self, index: usize) -> &[u8] {
-        let offset = self.ph_offset + index * PROGRAM_HEADER_SIZE;
+        let offset = header_offset(self.ph_offset, index);
         &self.bytes[offset..offset + PROGRAM_HEADER_SIZE]
     }
 
     fn segment(&self, index: usize) -> Option<LoadSegment> {
-        let header = self.header(index);
-        (u32_at(header, 0) == PT_LOAD).then(|| LoadSegment {
-            flags: u32_at(header, 4),
-            file_offset: u64_at(header, 8) as usize,
-            virtual_address: u64_at(header, 16),
-            physical_address: u64_at(header, 24),
-            file_size: u64_at(header, 32) as usize,
-            memory_size: u64_at(header, 40),
-        })
+        load_segment(self.header(index))
     }
-}
-
-fn u16_at(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
-}
-
-fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-}
-
-fn u64_at(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
 #[cfg(test)]
 mod tests {
     extern crate std;
+    use super::segment::PT_LOAD;
     use super::*;
     use std::{vec, vec::Vec};
     const BASE: u64 = 64 * 1024 * 1024;

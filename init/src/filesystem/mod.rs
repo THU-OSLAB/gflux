@@ -1,0 +1,98 @@
+//! Resolve every workload path against the held root; proc magic links never
+//! become host authority. Policies preserve restrictions on nested mounts.
+mod dev;
+mod mounts;
+mod policy;
+mod runtime;
+
+use crate::host::Host;
+use crate::mount;
+use crate::syscall;
+use gflux_abi::launch::{Launch, ROOT_READONLY};
+use std::io;
+use std::os::fd::{AsRawFd, OwnedFd};
+
+pub const ROOT: &str = "/gflux-root";
+pub const RUNTIME: &str = "/gflux-runtime";
+
+#[repr(C)]
+struct OpenHow {
+    flags: u64,
+    mode: u64,
+    resolve: u64,
+}
+
+pub(super) fn in_root(root: &OwnedFd, path: &str, flags: i32) -> io::Result<OwnedFd> {
+    let how = OpenHow {
+        flags: (flags | libc::O_CLOEXEC) as _,
+        mode: 0,
+        resolve: 0x10 | 0x02,
+    };
+    let path = syscall::string(path)?;
+    let raw = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            root.as_raw_fd(),
+            path.as_ptr(),
+            &how,
+            std::mem::size_of::<OpenHow>(),
+        )
+    };
+    // Keep the original errno for optional absent paths.
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    syscall::fd(raw as i32, "open root path")
+}
+
+pub(super) fn open_root() -> io::Result<OwnedFd> {
+    syscall::fd(
+        unsafe {
+            libc::open(
+                c"/gflux-root".as_ptr(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        },
+        "root handle",
+    )
+}
+
+pub(super) fn fd_path(fd: &OwnedFd) -> std::ffi::CString {
+    syscall::string(&format!("/proc/self/fd/{}", fd.as_raw_fd())).unwrap()
+}
+
+pub fn setup(config: &Launch, host: Host) -> io::Result<()> {
+    mount::mkdir("/proc", 0o555)?;
+    mount::mount(
+        Some(c"proc"),
+        c"/proc",
+        Some(c"proc"),
+        libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC,
+        None,
+    )?;
+    mount::mkdir(ROOT, 0o700)?;
+    host.mount_export(
+        "gflux-root",
+        c"/gflux-root",
+        libc::MS_NODEV
+            | libc::MS_NOSUID
+            | if config.flags & ROOT_READONLY != 0 {
+                libc::MS_RDONLY
+            } else {
+                0
+            },
+    )?;
+    let root = open_root()?;
+    mounts::apply(&root, config, host)?;
+    runtime::install(&root)?;
+    if !config.masked_paths.is_empty() {
+        let _ = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open("/gflux-mask-file")?;
+    }
+    policy::apply(&root, &config.masked_paths, true)?;
+    policy::apply(&root, &config.readonly_paths, false)?;
+    Ok(())
+}

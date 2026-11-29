@@ -1,0 +1,188 @@
+//! Stdio assembly: host streams, private pipes and the start-gate socket.
+use crate::host::Host;
+use crate::syscall::{self, check};
+use crate::transport;
+use gflux_abi::launch::{self, Launch};
+use std::io;
+use std::os::fd::OwnedFd;
+
+pub struct Pipes([[i32; 2]; 3]);
+
+impl Pipes {
+    fn empty() -> Self {
+        Self([[-1; 2]; 3])
+    }
+
+    fn new() -> io::Result<Self> {
+        let mut pipes = Self::empty();
+        for pair in &mut pipes.0 {
+            *pair = pipe()?;
+        }
+        Ok(pipes)
+    }
+
+    pub fn pair(&self, stream: usize) -> [i32; 2] {
+        self.0[stream]
+    }
+}
+
+impl Drop for Pipes {
+    fn drop(&mut self) {
+        for pair in &mut self.0 {
+            for fd in pair {
+                syscall::close(fd);
+            }
+        }
+    }
+}
+
+fn pipe() -> io::Result<[i32; 2]> {
+    let mut pair = [-1; 2];
+    check(
+        unsafe { libc::pipe2(pair.as_mut_ptr(), libc::O_CLOEXEC) } as _,
+        "pipe",
+    )?;
+    Ok(pair)
+}
+
+fn socketpair() -> io::Result<[i32; 2]> {
+    let mut pair = [-1; 2];
+    check(
+        unsafe {
+            libc::socketpair(
+                libc::AF_UNIX,
+                libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                0,
+                pair.as_mut_ptr(),
+            )
+        } as _,
+        "start handshake",
+    )?;
+    Ok(pair)
+}
+
+/// Everything the trusted init holds for the application's stdio and start gate.
+pub struct Console {
+    handshake: [i32; 2],
+    pipes: Pipes,
+    terminal: bool,
+    tty: Option<OwnedFd>,
+    ports: Vec<OwnedFd>,
+}
+
+impl Console {
+    pub fn prepare(config: &Launch, mode: Host) -> io::Result<Self> {
+        let handshake = if config.flags & launch::WAIT_FOR_START != 0 {
+            socketpair()?
+        } else {
+            pipe()?
+        };
+        let terminal = config.flags & launch::TERMINAL != 0;
+        let ports = if mode == Host::Uos {
+            if terminal {
+                transport::ports(&["gflux.terminal"], 0xa7)
+                    .map_err(|error| io::Error::other(format!("terminal ports: {error}")))?
+            } else {
+                transport::ports(&["gflux.stdin", "gflux.stdout", "gflux.stderr"], 0xa6)
+                    .map_err(|error| io::Error::other(format!("stdio ports: {error}")))?
+            }
+        } else {
+            Vec::new()
+        };
+        if mode == Host::Linux && !terminal && unsafe { libc::isatty(0) } == 1 {
+            let mut attributes = unsafe { std::mem::zeroed() };
+            check(
+                unsafe { libc::tcgetattr(0, &mut attributes) } as _,
+                "bootstrap tty attributes",
+            )?;
+            unsafe {
+                libc::cfmakeraw(&mut attributes);
+            }
+            check(
+                unsafe { libc::tcsetattr(0, libc::TCSANOW, &attributes) } as _,
+                "bootstrap byte streams",
+            )?;
+        }
+        let tty = if terminal && mode == Host::Uos {
+            Some(transport::terminal_device()?)
+        } else {
+            None
+        };
+        let pipes = if terminal {
+            Pipes::empty()
+        } else {
+            Pipes::new()?
+        };
+        Ok(Self {
+            handshake,
+            pipes,
+            terminal,
+            tty,
+            ports,
+        })
+    }
+
+    pub fn terminal(&self) -> bool {
+        self.terminal
+    }
+
+    pub fn tty(&self) -> Option<i32> {
+        self.tty.as_ref().map(|fd| {
+            use std::os::fd::AsRawFd;
+            fd.as_raw_fd()
+        })
+    }
+
+    pub fn ports(&self) -> &[OwnedFd] {
+        &self.ports
+    }
+
+    pub fn tty_ref(&self) -> Option<&OwnedFd> {
+        self.tty.as_ref()
+    }
+
+    pub fn pipes_mut(&mut self) -> &mut [[i32; 2]; 3] {
+        &mut self.pipes.0
+    }
+
+    /// Borrow the uos port and pipe sets together for the stream pump.
+    pub fn stream_parts(&mut self) -> (&[OwnedFd], &mut [[i32; 2]; 3]) {
+        (&self.ports, &mut self.pipes.0)
+    }
+
+    pub fn handshake(&self) -> [i32; 2] {
+        self.handshake
+    }
+
+    /// Descriptors the application receives as stdin, stdout and stderr.
+    pub fn child_descriptors(&self) -> [i32; 3] {
+        if let Some(tty) = self.tty() {
+            [tty; 3]
+        } else if self.terminal {
+            // Linux installed the guest terminal files at bootstrap. Keep their
+            // distinct read and write modes when handing them to the workload.
+            [0, 1, 2]
+        } else {
+            [
+                self.pipes.pair(0)[0],
+                self.pipes.pair(1)[1],
+                self.pipes.pair(2)[1],
+            ]
+        }
+    }
+
+    /// Drop the gate's read end in the child; it only acknowledges exec.
+    pub fn close_child_read_end(&mut self) {
+        syscall::close(&mut self.handshake[0]);
+    }
+
+    /// Drop the gate's write end and the child's pipe ends in the parent.
+    pub fn close_child_ends(&mut self) {
+        syscall::close(&mut self.handshake[1]);
+        if !self.terminal {
+            for (stream, end) in [(0, 0), (1, 1), (2, 1)] {
+                syscall::close(&mut self.pipes.0[stream][end]);
+            }
+        }
+    }
+}

@@ -1,5 +1,5 @@
 //! Linux credentials are applied before resource ceilings and exec.
-use crate::sys::check;
+use crate::syscall::check;
 use gflux_abi::launch::Capabilities;
 use std::io;
 
@@ -74,6 +74,20 @@ pub fn prepare(policy: &Capabilities, uid: u32) -> io::Result<()> {
     }
     if uid != 0 {
         prctl(libc::PR_SET_KEEPCAPS, 1, 0)?;
+    }
+    Ok(())
+}
+
+/// Switch to the workload identity after capabilities were prepared.
+pub fn set_identity(uid: u32, gid: u32, groups: &[u32], mask: u32) -> io::Result<()> {
+    check(
+        unsafe { libc::setgroups(groups.len(), groups.as_ptr()) } as _,
+        "supplementary groups",
+    )?;
+    check(unsafe { libc::setgid(gid) } as _, "application gid")?;
+    check(unsafe { libc::setuid(uid) } as _, "application uid")?;
+    unsafe {
+        libc::umask(mask);
     }
     Ok(())
 }

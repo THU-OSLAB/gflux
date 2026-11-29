@@ -1,6 +1,8 @@
-use std::ffi::{CStr, CString};
+//! Mount installation used to assemble the workload's filesystem view.
+use crate::syscall::{check, fd, string};
+use std::ffi::CStr;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 
 #[repr(C)]
 #[derive(Default)]
@@ -9,26 +11,6 @@ pub struct MountAttr {
     pub clear: u64,
     pub propagation: u64,
     pub userns_fd: u64,
-}
-
-pub fn string(value: &str) -> io::Result<CString> {
-    CString::new(value).map_err(io::Error::other)
-}
-
-pub fn check(value: libc::c_long, operation: &str) -> io::Result<libc::c_long> {
-    if value < 0 {
-        Err(io::Error::other(format!(
-            "{operation}: {}",
-            io::Error::last_os_error()
-        )))
-    } else {
-        Ok(value)
-    }
-}
-
-pub fn fd(value: i32, operation: &str) -> io::Result<OwnedFd> {
-    check(value as _, operation)?;
-    Ok(unsafe { OwnedFd::from_raw_fd(value) })
 }
 
 pub fn mount(

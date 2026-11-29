@@ -1,51 +1,24 @@
-use gflux_init::Transport;
-
-#[cfg(target_arch = "x86_64")]
-core::arch::global_asm!(include_str!("entry-x86.S"), options(att_syntax));
-
-#[unsafe(no_mangle)]
-static mut gflux_libc_entry_pkru: u32 = 0;
+//! Entry point: an argv-derived host mode, then the init exit status.
+use gflux_init::{Host, run};
 
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let (mode, rights) = match args.as_slice() {
-        [] if unsafe { libc::getpid() } == 1 => (Transport::Uos, None),
-        [option, value, rights, number]
-            if option == "--transport" && value == "linux" && rights == "--rights" =>
-        {
-            (Transport::Linux, Some(number.as_str()))
-        }
+    let mode = match args.as_slice() {
+        [] if unsafe { libc::getpid() } == 1 => Host::Uos,
+        [option, value] if option == "--transport" && value == "linux" => Host::Linux,
         _ => {
             eprintln!("gflux-init runs inside a prepared guest instance");
             std::process::exit(2);
         }
     };
-    let result = (|| {
-        #[cfg(target_arch = "x86_64")]
-        {
-            let expected = rights
-                .or(option_env!("GFLUX_INIT_APP_RIGHTS"))
-                .unwrap_or("4294967267")
-                .parse::<u32>()
-                .map_err(std::io::Error::other)?;
-            if (mode == Transport::Uos || expected != 0)
-                && unsafe { gflux_libc_entry_pkru } != expected
-            {
-                return Err(std::io::Error::other(
-                    "initial application protection domain",
-                ));
-            }
-        }
-        gflux_init::run(mode)
-    })();
-    match result {
-        Ok(status) if mode == Transport::Linux => std::process::exit(status as _),
+    match run(mode) {
+        Ok(status) if mode == Host::Linux => std::process::exit(status as _),
         Ok(status) => eprintln!("[gflux-oci] application exit={status}"),
         Err(error) => {
             eprintln!("[gflux-oci] failed: {error}");
             let _ = gflux_init::publish("failed", &format!("{error}\n"));
             let _ = gflux_init::publish("result", "exit 126\n");
-            if mode == Transport::Linux {
+            if mode == Host::Linux {
                 std::process::exit(126);
             }
         }

@@ -1,0 +1,82 @@
+//! cgroup placement of the workload and attachment of its compiled device filter.
+use crate::mount;
+use crate::syscall::{check, fd};
+use gflux_abi::launch::DeviceRule;
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::{AsRawFd, OwnedFd};
+
+const ROOT: &str = "/gflux-cgroup";
+const POLICY: &str = "/gflux-cgroup/policy";
+const WORKLOAD: &str = "/gflux-cgroup/policy/workload";
+
+const PROG_LOAD: u32 = 5;
+const PROG_ATTACH: u32 = 8;
+const CGROUP_DEVICE_PROGRAM: u32 = 15;
+const CGROUP_DEVICE_ATTACH: u32 = 6;
+
+/// Holds the policy cgroup open across the child's cgroup namespace transition.
+pub struct DeviceGroup(File);
+
+impl DeviceGroup {
+    pub fn join() -> io::Result<Self> {
+        mount::mkdir(ROOT, 0o700)?;
+        mount::mount(
+            Some(c"none"),
+            c"/gflux-cgroup",
+            Some(c"cgroup2"),
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            None,
+        )?;
+        fs::create_dir(POLICY)?;
+        fs::create_dir(WORKLOAD)?;
+        let policy = File::open(POLICY)?;
+        fs::write(format!("{WORKLOAD}/cgroup.procs"), b"0")?;
+        Ok(Self(policy))
+    }
+
+    /// Attach before exec, after the trusted init has prepared the device nodes.
+    pub fn enforce(&self, rules: &[DeviceRule]) -> io::Result<()> {
+        let insns = super::filter::compile(rules);
+        let attr = Load {
+            program_type: CGROUP_DEVICE_PROGRAM,
+            count: insns.len() as u32,
+            instructions: insns.as_ptr() as u64,
+            license: c"GPL".as_ptr() as u64,
+        };
+        // SAFETY: attr is the aligned Linux bpf_attr load prefix. Both buffers
+        // remain live for the synchronous verifier call.
+        let program: OwnedFd = fd(
+            unsafe { libc::syscall(libc::SYS_bpf, PROG_LOAD, &attr, size_of::<Load>()) as i32 },
+            "load device policy",
+        )?;
+        let attach = Attach {
+            target: self.0.as_raw_fd() as u32,
+            program: program.as_raw_fd() as u32,
+            attach_type: CGROUP_DEVICE_ATTACH,
+            flags: 0,
+        };
+        // SAFETY: the cgroup and program descriptors are owned across attachment.
+        check(
+            unsafe { libc::syscall(libc::SYS_bpf, PROG_ATTACH, &attach, size_of::<Attach>()) },
+            "attach device policy",
+        )?;
+        Ok(())
+    }
+}
+
+#[repr(C)]
+struct Load {
+    program_type: u32,
+    count: u32,
+    instructions: u64,
+    license: u64,
+}
+
+#[repr(C)]
+struct Attach {
+    target: u32,
+    program: u32,
+    attach_type: u32,
+    flags: u32,
+}
