@@ -56,3 +56,9 @@ pub fn start_linux(entry: u64, cpu_mask: u64) {
     let info = unsafe { prepare_single(entry, cpu_mask) };
     crate::entry::notify::start_linux(1, entry, info, cpu_mask);
 }
+
+pub(crate) fn initialize_r0cpu_pool(bsp_id: u8) -> u64 {
+    let assignment = cpus::initialize_r0cpu_pool(crate::cpu::smp::online_mask(), bsp_id);
+    crate::cpu::smp::bind_notification_assignment(assignment);
+    assignment.r0cpu_mask
+}

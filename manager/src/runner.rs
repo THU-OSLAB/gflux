@@ -322,11 +322,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
             backends.as_ref().unwrap().runtime().join("qemu.log"),
         )?);
     }
-    if let Some(cpu) = config
-        .hostfs
-        .as_ref()
-        .and_then(|manifest| manifest.l1_cpu)
-    {
+    if let Some(cpu) = config.hostfs.as_ref().and_then(|manifest| manifest.l1_cpu) {
         // QEMU emulator/I/O threads remain off measured vCPU CPUs. Paused
         // vCPU threads are repinned individually before the first instruction.
         unsafe {

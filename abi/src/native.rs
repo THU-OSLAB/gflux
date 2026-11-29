@@ -102,7 +102,7 @@ pub struct X86Uipi {
 }
 
 const _: () = assert!(core::mem::size_of::<Description>() == 88);
-const _: () = assert!(core::mem::size_of::<Host>() == 88);
+const _: () = assert!(core::mem::size_of::<Host>() == 80);
 const _: () = assert!(core::mem::size_of::<Operations>() == 96);
 const _: () = assert!(core::mem::size_of::<Compare64>() == 24);
 

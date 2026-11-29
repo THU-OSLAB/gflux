@@ -8,8 +8,8 @@ use crate::boot::tests::{self, USER_CONTROLS};
 use crate::cpu::deadline::DeadlineTimer;
 use crate::cpu::lapic::LocalApic;
 use crate::cpu::smp::{
-    endpoint, local_registration, local_state, online_mask, owner_of,
-    registered_handlers, remote_state, retire_stopped_cpu, return_slot_active, user_stack_top,
+    endpoint, local_registration, local_state, online_mask, owner_of, registered_handlers,
+    remote_state, retire_stopped_cpu, return_slot_active, user_stack_top,
 };
 use crate::entry::frame::InterruptFrame;
 use crate::instance::cpu::{BootContext, Endpoint};
@@ -153,7 +153,6 @@ impl SyscallState {
             Err(_) => GATE_INVALID_ARGUMENT,
         }
     }
-
 }
 
 pub(crate) fn syscall_state() -> SyscallState {
@@ -468,10 +467,7 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
         None
     };
     let Some(interrupted_pkru) = interrupted_pkru else {
-        crate::println!(
-            "[gflux-l1] invalid ring3 interrupt return on cpu{}",
-            id
-        );
+        crate::println!("[gflux-l1] invalid ring3 interrupt return on cpu{}", id);
         crate::halt();
     };
     // Restore the protected interrupted frame before chaining another entry.
@@ -485,10 +481,7 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
         false
     };
     if !entered_handler && !crate::cpu::pkru::restore_domain(interrupted_pkru) {
-        crate::println!(
-            "[gflux-l1] rejected notification return PKRU on cpu{}",
-            id
-        );
+        crate::println!("[gflux-l1] rejected notification return PKRU on cpu{}", id);
         crate::halt();
     }
     tests::local().ipi_count.fetch_add(1, Ordering::Release);

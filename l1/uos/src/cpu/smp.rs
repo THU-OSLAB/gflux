@@ -19,6 +19,7 @@ use crate::boot::tests::{self, FAULTS_PER_CPU, USER_CONTROLS, USER_NOTIFICATIONS
 
 use crate::MAX_CPUS;
 use crate::cpu::lapic::LocalApic;
+use crate::cpu::tsc::rdtsc_begin;
 
 const AP_TRAMPOLINE_PA: usize = 0x8000;
 const AP_STARTUP_VECTOR: u8 = (AP_TRAMPOLINE_PA >> 12) as u8;
@@ -470,8 +471,7 @@ fn deliver_linux_exception(
     frame.ss = crate::cpu::gdt::USER_DATA_SELECTOR;
     frame.rflags = context::RFLAGS_FIXED | context::RFLAGS_IF;
     crate::entry::notify::restore_linux_gs();
-    if vector == 14 {
-    }
+    if vector == 14 {}
 
     // Successful delegation is a normal runtime event. Path counters and
     // optional probes observe it without serial I/O in the fault-return path.
@@ -674,27 +674,18 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
         .then(|| local_registration().with_mut(|state| state.fault_return.restore(frame)))
         .flatten()
     else {
-        crate::println!(
-            "[gflux-l1] invalid delegated fault return on cpu{}",
-            id
-        );
+        crate::println!("[gflux-l1] invalid delegated fault return on cpu{}", id);
         crate::halt();
     };
 
     // Revalidate r0-owned metadata; never trust gate registers supplied by CPL3.
     if error & PF_ERROR_CLASS_MASK != PF_USER_READ_NOT_PRESENT || fault_index(id, address).is_none()
     {
-        crate::println!(
-            "[gflux-l1] rejected delegated fault commit on cpu{}",
-            id
-        );
+        crate::println!("[gflux-l1] rejected delegated fault commit on cpu{}", id);
         crate::halt();
     }
     if !validate_and_revoke_lent_pt(id, address) {
-        crate::println!(
-            "[gflux-l1] rejected lent page-table update on cpu{}",
-            id
-        );
+        crate::println!("[gflux-l1] rejected lent page-table update on cpu{}", id);
         crate::halt();
     }
     if !crate::cpu::pkru::restore_domain(interrupted_pkru) {

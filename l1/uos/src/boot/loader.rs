@@ -88,12 +88,6 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
     crate::sched::install(&mut arena, instances);
     crate::cpu::smp::install_instance_routes(r0cpu_mask, assignments, instances);
     for (index, item) in instances.iter().enumerate() {
-        // Record sub-stages for the first instance without more serial I/O.
-        let mark = |phase| {
-            if index == 0 {
-            }
-        };
-        mark("instance.prepare.begin");
         let assignment = assignments[index];
         let memory = item.memory();
         let seed = memory.seed().expect("shared image required by loader");
@@ -125,7 +119,6 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
                 );
             }
         }
-        mark("instance.tables.end");
         let table_offset = (crate::MAX_CPUS * size_of::<LinuxBootInfo>()) as u64;
         let shared = physical_pointer::<SharedSegment>(bias + INFO_OFFSET + table_offset);
         // Include the shared kernel control page in both address conversions.
@@ -138,7 +131,6 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
         };
         let mut shared_count = 1;
         for segment in seed.segments[..seed.segment_count].iter().flatten() {
-            mark("instance.segment.begin");
             let bytes = (segment.memory_size + PAGE - 1) & !(PAGE - 1);
             let readonly = segment.flags & PF_WRITE == 0;
             let cow = crate::instance::image::pages::deferred(segment);
@@ -160,7 +152,6 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
                 }
                 target
             };
-            mark("instance.segment.copied");
             unsafe {
                 mapper.map(
                     R3_DIRECT_BASE + segment.physical_address,
@@ -181,9 +172,7 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
                         },
                 );
             }
-            mark("instance.segment.mapped");
         }
-        mark("instance.image.end");
         unsafe {
             mapper.map(
                 R3_DIRECT_BASE + LINUX_IMAGE_END,
@@ -205,7 +194,6 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
                 P | W | U | NX,
             );
         }
-        mark("instance.maps.end");
         assert!(table_offset + shared_count as u64 * size_of::<SharedSegment>() as u64 <= PAGE);
         let mut info = LinuxBootInfo {
             cpu_count: assignment.r0cpu_mask.count_ones(),
@@ -226,7 +214,6 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
             info.rtc_seconds = seconds;
             info.rtc_tsc = tsc;
         }
-        mark("instance.rtc.end");
         let output = physical_pointer::<LinuxBootInfo>(bias + INFO_OFFSET);
         for cpu_id in 0..info.cpu_count {
             unsafe {
@@ -235,7 +222,6 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
                     .write(LinuxBootInfo { cpu_id, ..info });
             }
         }
-        mark("instance.info.end");
         crate::println!(
             "[gflux-l1] instance {} ready: r0cpu_mask={:#x} seed_ro_bytes={} bias={:#x} root={:#x} RAM={:#x}+{:#x}",
             index + 1,

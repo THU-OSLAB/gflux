@@ -13,6 +13,7 @@ use crate::MAX_CPUS;
 use crate::abi::NOTIFY_TIMER;
 use crate::cpu::lapic::LocalApic;
 use crate::cpu::smp::{local_state, logical_cpu_count, online_mask, remote_state};
+use crate::cpu::tsc::rdtsc_end;
 use crate::mm::address_space::AddressSpaceTable;
 use crate::mm::shootdown::{
     COORDINATOR as TLB_COORDINATOR, poll_tlb_request, request_tlb_flush, synchronize_mappings,
@@ -21,7 +22,6 @@ use crate::mm::shootdown::{
 use crate::mm::tlb::{
     TlbCapabilities, capabilities, current_root, enable_pcid, invalidate_pcid, load_cr3,
 };
-use crate::cpu::tsc::rdtsc_end;
 use crate::sync::{CacheAligned, OnceValue};
 use core::ptr::copy_nonoverlapping;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -593,7 +593,6 @@ fn wait_until(mut ready: impl FnMut() -> bool) {
     }
     assert!(ready(), "boot handshake timed out");
 }
-
 
 const PAGE_TABLE_ENTRIES: usize = 512;
 const ALTERNATE_PCID: u16 = 1;

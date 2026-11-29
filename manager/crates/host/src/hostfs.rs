@@ -110,9 +110,7 @@ impl Manifest {
                 invalid("pinned VMs require an explicit hostfs l1_cpu outside --host-cpus")
             })?;
             if cpus.contains(&backend) {
-                return Err(invalid(
-                    "hostfs l1_cpu must not overlap vCPU host CPUs",
-                ));
+                return Err(invalid("hostfs l1_cpu must not overlap vCPU host CPUs"));
             }
         }
         Ok(())

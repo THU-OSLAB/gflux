@@ -6,8 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 #[global_allocator]
-static ALLOCATOR: gflux_l1_linux::arena::SharedAllocator =
-    gflux_l1_linux::arena::SharedAllocator;
+static ALLOCATOR: gflux_l1_linux::arena::SharedAllocator = gflux_l1_linux::arena::SharedAllocator;
 
 fn main() {
     match command() {

@@ -96,7 +96,10 @@ fn create(dir: &Path, args: &[String]) -> io::Result<()> {
     let bundle = fs::canonicalize(bundle)?;
     let control = dir.join("control");
     let mut cmd = Command::new(env::current_exe()?);
-    cmd.arg("__supervise").arg(&control).arg("--bundle").arg(&bundle);
+    cmd.arg("__supervise")
+        .arg(&control)
+        .arg("--bundle")
+        .arg(&bundle);
     if let Some(socket) = console_socket {
         // The shim waits for the create command's diagnostic pipe to close.
         // The L1 Linux backend receives its own PTY when the supervisor starts it.

@@ -184,10 +184,5 @@ fn main() {
         .status()
         .expect("failed to launch the x86-64 C compiler for the CPL3 IRQ probe");
     assert!(status.success(), "failed to compile the CPL3 IRQ probe");
-    println!(
-        "cargo:rustc-link-arg-bin=gflux-l1-uos={}",
-        output.display()
-    );
-
-
+    println!("cargo:rustc-link-arg-bin=gflux-l1-uos={}", output.display());
 }

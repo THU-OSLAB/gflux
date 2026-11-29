@@ -123,9 +123,7 @@ fn boot(
     let launch = launch::Launch::decode(&fs::read(prepared.directory.join("launch.bin"))?)
         .map_err(|error| invalid(&error.to_string()))?;
     if launch.flags & launch::IMMUTABLE_EXEC != 0 {
-        return Err(invalid(
-            "immutable execution images require the uos ABI",
-        ));
+        return Err(invalid("immutable execution images require the uos ABI"));
     }
     let mut mounts = Vec::new();
     let mut file_exports = Vec::new();

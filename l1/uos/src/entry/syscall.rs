@@ -140,19 +140,6 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
             }) as u64;
         }
 
-        Syscall::CpuStats => {
-            let snapshot = crate::sched::stats_snapshot();
-            let bytes = unsafe {
-                core::slice::from_raw_parts(snapshot.as_ptr().cast(), size_of_val(&snapshot))
-            };
-            frame.rax = if frame.rsi == bytes.len() as u64
-                && unsafe { crate::mm::image::copy_to_kernel_buffer(frame.rdi, bytes) }
-            {
-                0
-            } else {
-                GATE_INVALID_ARGUMENT as u64
-            };
-        }
         Syscall::CpuIdle => {
             if frame.rdi != 0 || frame.rsi != 0 {
                 frame.rax = GATE_INVALID_ARGUMENT as u64;

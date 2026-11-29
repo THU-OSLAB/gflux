@@ -37,10 +37,7 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     }
     crate::boot::tests::run_early();
     let (online, bsp_id) = crate::cpu::smp::bring_up_aps();
-    println!(
-        "[gflux-l1] smp ready: bsp={} online={}",
-        bsp_id, online
-    );
+    println!("[gflux-l1] smp ready: bsp={} online={}", bsp_id, online);
     let cpu_mask = crate::boot::initialize_r0cpu_pool(bsp_id);
     crate::boot::tests::run_cpus(online, bsp_id, cpu_mask);
     let ready_mask = crate::boot::cpus::verify_cpu_mailbox(cpu_mask);
