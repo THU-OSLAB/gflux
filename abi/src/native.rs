@@ -4,6 +4,7 @@ use core::ffi::{c_char, c_int, c_void};
 
 pub const MAGIC: u32 = 0x4746_4e31;
 pub const VERSION: u16 = 1;
+pub const SIGNAL_VERSION: u16 = 2;
 pub const X86: u16 = 1;
 pub const UINTR: u32 = 1;
 pub const MPK: u32 = 2;
@@ -12,7 +13,9 @@ pub const FNET: u32 = 16;
 pub const SPDK: u32 = 32;
 pub const DIRECT_LIBC: u32 = 64;
 pub const EXEC_CONTROL: u32 = 128;
+pub const SIGNAL_IPI: u32 = 512;
 pub const TIMER_FRAME: u32 = 256;
+pub const EVENT_WORKER_IRQ: c_int = -1;
 pub const EVENT_TIMER: c_int = 0;
 
 #[repr(C)]

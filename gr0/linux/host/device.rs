@@ -4,7 +4,7 @@ use crate::{kernel::Kernel, memory::Mapping, signal::SignalStack};
 use gflux_abi::{linux as wire, native};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 
 pub struct Module {
@@ -32,6 +32,16 @@ impl Module {
             possible_cpus: possible as usize,
         })
     }
+    /// Bind the calling worker and return its close-on-exec software IRQ endpoint.
+    pub fn bind_worker_irq(&self) -> io::Result<OwnedFd> {
+        let fd = unsafe { libc::ioctl(self.control.as_raw_fd(), wire::BIND_WORKER_IRQ as _, 0) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: BIND_WORKER_IRQ transfers a new fd to the caller.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
     pub fn possible_cpus(&self) -> usize {
         self.possible_cpus
     }

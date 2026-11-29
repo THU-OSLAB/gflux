@@ -26,6 +26,8 @@
  * the following RIP/RFLAGS/RSP words, so this does not alter return state.
  */
 #define FLUX_UINTR_SYNTHETIC_FLAG (1ULL << 63)
+/* Internal dispatch marker outside the hardware and kmod vector ranges. */
+#define FLUX_WORKER_IRQ_DRAIN 256
 
 /**
  * uintr_state - state of the CPU at the time of a UINTR.

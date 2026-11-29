@@ -27,7 +27,8 @@ const struct gflux_native_description *gflux_native_describe(void)
 {
 	static const struct gflux_native_description description = {
 		.magic = GFLUX_NATIVE_MAGIC,
-		.version = GFLUX_NATIVE_VERSION,
+		.version = IS_ENABLED(CONFIG_GFLUX_UINTR) ? GFLUX_NATIVE_VERSION :
+			   GFLUX_NATIVE_SIGNAL_VERSION,
 		.bytes = sizeof(struct gflux_native_description),
 		.arch = GFLUX_NATIVE_X86,
 		.return_address = FLUX_MPK_RETURN_ADDR,
@@ -36,7 +37,7 @@ const struct gflux_native_description *gflux_native_describe(void)
 		.application_key = 1,
 		.shared_key = 2,
 		.features = GFLUX_NATIVE_TIMER_FRAME |
-			(IS_ENABLED(CONFIG_GFLUX_UINTR) ? GFLUX_NATIVE_UINTR : 0) |
+			(IS_ENABLED(CONFIG_GFLUX_UINTR) ? GFLUX_NATIVE_UINTR : GFLUX_NATIVE_SIGNAL_IPI) |
 			(IS_ENABLED(CONFIG_GFLUX_MPK) ? GFLUX_NATIVE_MPK : 0) |
 			(IS_ENABLED(CONFIG_SMP) ? GFLUX_NATIVE_SMP : 0) |
 			(IS_ENABLED(CONFIG_GFLUX_FNET) ? GFLUX_NATIVE_FNET : 0) |
@@ -46,7 +47,8 @@ const struct gflux_native_description *gflux_native_describe(void)
 		.max_cpus = NR_CPUS,
 		.host_bytes = sizeof(struct gflux_native_host),
 		.ops_bytes = sizeof(struct flux_host_operations),
-		.uipi_bytes = sizeof(struct flux_uipi_pcpu),
+		.uipi_bytes = IS_ENABLED(CONFIG_GFLUX_UINTR) ? sizeof(struct flux_uipi_pcpu) :
+			      sizeof(int),
 		.physical_base = FLUX_PHYS_BASE,
 		.rodata_address = FLUX_RODATA_ADDR,
 		.application_rights = (IS_ENABLED(CONFIG_GFLUX_MPK)) ? FLUX_MPK_APP_PKRU : 0,
@@ -64,7 +66,7 @@ int __init gflux_native_start(const struct gflux_native_host *host, const char *
 {
 	static struct flux_host_info binding;
 
-	if (!host || !command_line || !host->operations || !host->main ||
+	if (!host || !command_line || !host->operations || !host->main || !host->uipi ||
 	    host->cpus < 1 || host->cpus > NR_CPUS || !host->fsbases || !host->wait_status)
 		return -EINVAL;
 

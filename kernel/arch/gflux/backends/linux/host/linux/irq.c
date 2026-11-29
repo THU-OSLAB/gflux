@@ -35,3 +35,14 @@ void flux_host_irq_enable(void)
 {
 	update_mask(SIG_UNBLOCK, &irq_mask);
 }
+
+long flux_host_irq_post(int fd, unsigned int vector)
+{
+	return host_syscall(__NR_ioctl, fd, FLUX_WORKER_IRQ_POST, vector);
+}
+
+/* Returns zero when drained, or the highest pending vector plus one. */
+long flux_host_irq_claim(int fd)
+{
+	return host_syscall(__NR_ioctl, fd, FLUX_WORKER_IRQ_CLAIM, 0);
+}

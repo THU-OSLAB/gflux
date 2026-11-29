@@ -86,6 +86,9 @@ impl<'a> Actions<'a> {
             libc::SIGUSR2,
             gflux_abi::linux::SIGNAL_DOORBELL,
         ];
+        if guard.target.features & native::SIGNAL_IPI != 0 {
+            signals.push(gflux_abi::linux::WORKER_IRQ_SIGNAL);
+        }
         for signal in extra {
             if *signal <= 0 || *signal >= 65 || [libc::SIGKILL, libc::SIGSTOP].contains(signal) {
                 return Err(io::Error::new(
@@ -387,6 +390,12 @@ unsafe extern "C" fn gflux_dispatch_host_signal(
     let logical = (cookie & native::SIGNAL_COOKIE_CPU) as usize;
     let valid = cookie & native::SIGNAL_COOKIE_VALID != 0 && logical < target.cpus;
     let mut event = signal;
+    if signal == gflux_abi::linux::WORKER_IRQ_SIGNAL && target.features & native::SIGNAL_IPI != 0 {
+        if !valid {
+            unsafe { libc::_exit(128 + signal) }
+        }
+        event = native::EVENT_WORKER_IRQ;
+    }
     if signal == crate::timer::SIGNAL && !info.is_null() {
         let si = unsafe { &*info.cast::<libc::siginfo_t>() };
         if si.si_code == libc::SI_TIMER {

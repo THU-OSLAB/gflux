@@ -981,6 +981,17 @@ int flux_signal_handler(int sig, void *info, void *ucontext,
 	}
 	restore_tsc = flux_tsc_enter_kernel_mode();
 
+#ifndef CONFIG_GFLUX_UINTR
+	if (sig == GFLUX_NATIVE_EVENT_WORKER_IRQ) {
+		/* Leave the endpoint untouched until the IRQ frame is installed. */
+		if (!captured_uif || flux_cpu != raw_smp_processor_id() ||
+		    !flux_sig_prepare_vector(ucontext, interrupted_pkru, FLUX_WORKER_IRQ_DRAIN))
+			handled = -EFAULT;
+		else
+			handled = 1;
+		goto out_restore_tsc;
+	}
+#endif
 	if (sig == GFLUX_NATIVE_EVENT_TIMER) {
 		/* An unavailable frame leaves the POSIX timer armed for retry. */
 		if (captured_uif && flux_cpu == raw_smp_processor_id())

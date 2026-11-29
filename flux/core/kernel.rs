@@ -199,9 +199,19 @@ unsafe fn symbol<T: Copy>(library: &Library, name: &CStr) -> io::Result<T> {
 
 fn validate(description: &Description) -> io::Result<()> {
     let architecture = native::X86;
-    let uipi_bytes = std::mem::size_of::<native::X86Uipi>();
+    // Older hosts interpret host.uipi as UITT rows. Version the fd-table
+    // layout so they reject a signal image before binding its resources.
+    let signal_ipi = description.features & native::SIGNAL_IPI != 0;
+    let (version, uipi_bytes) = if signal_ipi {
+        (
+            native::SIGNAL_VERSION,
+            std::mem::size_of::<std::ffi::c_int>(),
+        )
+    } else {
+        (native::VERSION, std::mem::size_of::<native::X86Uipi>())
+    };
     if description.magic != native::MAGIC
-        || description.version != native::VERSION
+        || description.version != version
         || description.arch != architecture
         || description.reserved != 0
         || description.bytes as usize != std::mem::size_of::<Description>()

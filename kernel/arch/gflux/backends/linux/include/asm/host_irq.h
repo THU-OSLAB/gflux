@@ -7,4 +7,7 @@ unsigned long flux_host_irq_flags(void);
 unsigned long flux_host_irq_save(void);
 void flux_host_irq_enable(void);
 
+long flux_host_irq_post(int fd, unsigned int vector);
+long flux_host_irq_claim(int fd);
+
 #endif

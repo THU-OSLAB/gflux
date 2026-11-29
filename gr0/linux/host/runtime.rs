@@ -129,7 +129,11 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     let module = Box::new(Module::open(config.cpus.len())?);
     let protection = Box::new(Protection::acquire(kernel.description())?);
     let _gates = Gates::publish(&kernel, &protection)?;
-    let routes = Box::new(Routes::new(&module, placement.cpus())?);
+    let routes = Box::new(if kernel.description().features & native::SIGNAL_IPI != 0 {
+        Routes::signals(placement.cpus().len())
+    } else {
+        Routes::new(&module, placement.cpus())?
+    });
     let signals =
         Box::new(unsafe { Actions::install(&kernel, placement.cpus().len(), &[timer::SIGNAL])? });
     let engine = Box::new(Engine::new(&kernel, &protection)?);
@@ -247,6 +251,14 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
 }
 
 fn preflight(description: &native::Description) -> io::Result<()> {
+    if description.features & native::SIGNAL_IPI != 0 {
+        if description.features & (native::UINTR | native::MPK) != 0 {
+            return Err(invalid("inconsistent software IRQ image features"));
+        }
+        return Err(invalid(
+            "software IRQ image still requires a POSIX context return",
+        ));
+    }
     if description.features & (native::FNET | native::SPDK) != 0 {
         return Err(invalid(
             "accelerated IO requires its configured Rust IO service",
@@ -356,7 +368,13 @@ unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
     } else {
         None
     };
-    let registration = Registration::bind(state.kernel, worker.logical, &stack)?;
+    let signal_ipi = state.kernel.description().features & native::SIGNAL_IPI != 0;
+    let registration = if signal_ipi {
+        state.routes.bind(state.module, worker.logical)?;
+        None
+    } else {
+        Some(Registration::bind(state.kernel, worker.logical, &stack)?)
+    };
     unsafe {
         (*worker.context.get()).host_tls = arch::tls();
         *state.fsbases[worker.logical].get() = arch::tls() as u64;
@@ -372,7 +390,9 @@ unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
         std::thread::yield_now();
     }
     unsafe {
-        arch::enable_notifications();
+        if !signal_ipi {
+            arch::enable_notifications();
+        }
         arch::gflux_enter_kernel(
             worker.context.get(),
             enter,
@@ -395,7 +415,9 @@ unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
         std::thread::yield_now();
     }
     unsafe {
-        arch::disable_notifications();
+        if !signal_ipi {
+            arch::disable_notifications();
+        }
     }
     state.signals.block_current()?;
     drop(timer_binding);

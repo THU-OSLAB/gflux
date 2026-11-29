@@ -13,6 +13,7 @@
 #include <linux/signal.h>
 #include <linux/pid.h>
 #include <asm/irq.h>
+#include <asm/host_irq.h>
 #include <asm/irq_regs.h>
 #include <asm/irqflags.h>
 #include <asm/processor.h>
@@ -29,7 +30,11 @@ extern int uintr_timer_irq;
 
 #define UINTR_IS(name, v) ((v) == (FLUX_UINTR_VECTOR_##name))
 
+#ifdef CONFIG_GFLUX_UINTR
 struct flux_uipi_pcpu flux_uipi[NR_CPUS] __read_mostly;
+#else
+int flux_worker_irq_fds[NR_CPUS] __read_mostly;
+#endif
 
 extern char __flux_syscall_fast_end[];
 extern char __flux_syscall_rewrite_fast_end[];
@@ -102,13 +107,16 @@ int arch_show_interrupts(struct seq_file *p, int prec)
 
 void flux_uintr_send_ipi(int from, int to, int vector)
 {
-	senduipi(
-		flux_uipi[from].vecs[FLUX_UINTR_VEC_IPI_BASE + vector].uitt[to]);
+	flux_uintr_send_uvec(from, to, FLUX_UINTR_VEC_IPI_BASE + vector);
 }
 
 void flux_uintr_send_uvec(int from, int to, int vector)
 {
+#ifdef CONFIG_GFLUX_UINTR
 	senduipi(flux_uipi[from].vecs[vector].uitt[to]);
+#else
+	BUG_ON(flux_host_irq_post(flux_worker_irq_fds[to], vector));
+#endif
 }
 
 #ifdef CONFIG_SMP
@@ -280,7 +288,7 @@ void flux_uintr_defer_signal_delivery(int cpu)
 	flux_uintr_send_uvec(cpu, cpu, FLUX_UINTR_VECTOR_SIGNAL);
 }
 
-static void flux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
+static void flux_dispatch_one(struct pt_regs *regs, u64 vector)
 {
 	u64 saved_uirrv = regs->uirrv;
 
@@ -298,6 +306,22 @@ static void flux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 		       (unsigned long long)vector);
 	}
 	regs->uirrv = saved_uirrv;
+}
+
+static void flux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
+{
+#ifndef CONFIG_GFLUX_UINTR
+	if (vector == FLUX_WORKER_IRQ_DRAIN) {
+		int fd = flux_worker_irq_fds[raw_smp_processor_id()];
+		long claim;
+
+		while ((claim = flux_host_irq_claim(fd)) > 0)
+			flux_dispatch_one(regs, claim - 1);
+		BUG_ON(claim < 0);
+		return;
+	}
+#endif
+	flux_dispatch_one(regs, vector);
 }
 
 /*
