@@ -12,7 +12,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-// One native vCPU serves host's sidecar; at least one more runs Linux.
+// One VM CPU runs the uos sidecar; at least one more runs the guest kernel.
 const MIN_APPLICATION_CPUS: usize = 2;
 const DEFAULT_OCI_IMAGE: &str = "build/gflux-oci.iso";
 struct QemuConfig {
@@ -80,7 +80,7 @@ pub fn print_command(args: Vec<String>) -> ExitCode {
             }
             if config.hostfs.is_some() {
                 eprintln!(
-                    "gflux-manager: hostfs requires run-uos to supervise backends; no standalone QEMU command"
+                    "gflux-manager: hostfs requires run-uos to supervise export daemons; no standalone QEMU command"
                 );
                 return ExitCode::from(2);
             }
@@ -130,11 +130,11 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
         .step_by(2)
         .find(|index| args[*index] == "--host")
     {
-        let Some(backend) = args.get(index + 1) else {
+        let Some(host) = args.get(index + 1) else {
             eprintln!("gflux-manager: missing --host value");
             return ExitCode::from(2);
         };
-        match backend.as_str() {
+        match host.as_str() {
             "linux" => {
                 args.drain(index..index + 2);
                 return match crate::launch::linux::run_bundle(args) {
@@ -170,7 +170,7 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
                 "--bundle" => bundle = Some(PathBuf::from(value)),
                 "--host-cpu" => {
                     host_cpu = Some(value.parse::<usize>().map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidInput, "invalid backend CPU")
+                        io::Error::new(io::ErrorKind::InvalidInput, "invalid virtiofsd CPU")
                     })?)
                 }
                 "--hostfs" => {
@@ -195,7 +195,7 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
         if config.vm.cpus < MIN_APPLICATION_CPUS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "native application boot requires a sidecar vCPU and at least one Linux vCPU",
+                "guest application boot requires one VM CPU for the sidecar and one for the guest",
             ));
         }
         if !config.vm.image.is_file() {
@@ -236,17 +236,17 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
             "--console-log requires a non-terminal OCI bundle",
         ));
     }
-    // Declare backends before QEMU so unwinding always reaps the VM first.
-    let mut backends = config
+    // Declare the export session before QEMU so unwinding always reaps the VM first.
+    let mut storage_session = config
         .hostfs
         .as_ref()
         .map(|manifest| {
             crate::platform::current()
-                .storage_backend()
+                .storage_provider()
                 .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "host storage backend unavailable",
+                        "host storage provider unavailable",
                     )
                 })?
                 .start(crate::exports::StorageRequest {
@@ -258,11 +258,13 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
         })
         .transpose()?;
     let console_log = pipe_stdio.then(|| {
-        config
-            .vm
-            .console_log
-            .clone()
-            .unwrap_or_else(|| backends.as_ref().unwrap().runtime().join("console.log"))
+        config.vm.console_log.clone().unwrap_or_else(|| {
+            storage_session
+                .as_ref()
+                .unwrap()
+                .runtime()
+                .join("console.log")
+        })
     });
     if let Some(path) = &console_log {
         use std::os::unix::fs::OpenOptionsExt;
@@ -275,14 +277,14 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     let mut bridge = if pipe_stdio {
         Some(
             crate::platform::current()
-                .console_backend()
+                .console_provider()
                 .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "host console backend unavailable",
+                        "host console provider unavailable",
                     )
                 })?
-                .stdio(backends.as_ref().unwrap().runtime())?,
+                .stdio(storage_session.as_ref().unwrap().runtime())?,
         )
     } else {
         None
@@ -290,22 +292,24 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     let mut terminal = if bundle.is_some_and(|bundle| bundle.terminal) {
         Some(
             crate::platform::current()
-                .console_backend()
+                .console_provider()
                 .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "host console backend unavailable",
+                        "host console provider unavailable",
                     )
                 })?
-                .terminal(backends.as_ref().unwrap().runtime())?,
+                .terminal(storage_session.as_ref().unwrap().runtime())?,
         )
     } else {
         None
     };
     let monitor = config.vm.host_cpus.as_ref().map(|_| {
-        backends
+        storage_session
             .as_ref()
-            .map_or_else(monitor_path, |backends| backends.runtime().join("qmp.sock"))
+            .map_or_else(monitor_path, |storage_session| {
+                storage_session.runtime().join("qmp.sock")
+            })
     });
     let mut command = Command::new(&config.vm.qemu);
     let serial = terminal.as_ref().map(|terminal| terminal.serial_chardev());
@@ -314,8 +318,8 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
         console_log.as_deref(),
         serial.as_deref(),
     ));
-    if let Some(backends) = &backends {
-        command.args(backends.qemu_args(&config.vm.memory));
+    if let Some(storage_session) = &storage_session {
+        command.args(storage_session.qemu_args(&config.vm.memory));
     }
     if let Some(bridge) = &bridge {
         command.args(bridge.qemu_args());
@@ -326,7 +330,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     if bridge.is_some() || terminal.is_some() {
         command.stdin(Stdio::null()).stdout(Stdio::null());
         command.stderr(fs::File::create(
-            backends.as_ref().unwrap().runtime().join("qemu.log"),
+            storage_session.as_ref().unwrap().runtime().join("qemu.log"),
         )?);
     }
     if let Some(cpu) = config
@@ -334,8 +338,8 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
         .as_ref()
         .and_then(|manifest| manifest.host_cpu)
     {
-        // QEMU emulator/I/O threads remain off measured vCPU CPUs. Paused
-        // vCPU threads are repinned individually before the first instruction.
+        // QEMU emulator/I/O threads remain off CPUs assigned to VM threads. Paused
+        // VM CPU threads are repinned individually before the first instruction.
         unsafe {
             command.pre_exec(move || set_affinity(0, cpu));
         }
@@ -355,12 +359,12 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
             let endpoint = crate::qmp::Endpoint::Unix(monitor.clone());
             let mut qmp = crate::qmp::Client::connect(&endpoint)?;
             let threads = qmp.cpu_threads(config.vm.cpus)?;
-            for (vcpu, host_cpu) in host_cpus.iter().copied().enumerate() {
-                crate::platform::current().pin_thread(threads[&vcpu], host_cpu)?;
+            for (vm_cpu, host_cpu) in host_cpus.iter().copied().enumerate() {
+                crate::platform::current().pin_thread(threads[&vm_cpu], host_cpu)?;
                 if !pipe_stdio {
                     eprintln!(
-                        "gflux-manager: pinned vcpu{vcpu} tid={} to host cpu{host_cpu}",
-                        threads[&vcpu]
+                        "gflux-manager: pinned VM CPU {vm_cpu} tid={} to host cpu{host_cpu}",
+                        threads[&vm_cpu]
                     );
                 }
             }
@@ -378,9 +382,9 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
             error.kind(),
             format!(
                 "{error}; diagnostics: {}",
-                backends.as_ref().map_or_else(
+                storage_session.as_ref().map_or_else(
                     || "QEMU stderr".into(),
-                    |backend| backend.runtime().display().to_string()
+                    |session| session.runtime().display().to_string()
                 )
             ),
         ));
@@ -443,8 +447,8 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                 }
                 return Ok(status.code().unwrap_or(1).clamp(0, u8::MAX as i32) as u8);
             }
-            if let Some(backends) = &mut backends {
-                backends.check()?;
+            if let Some(storage_session) = &mut storage_session {
+                storage_session.check()?;
             }
             if let Some(bundle) = bundle {
                 if let Some(error) = bundle.failure()? {
@@ -482,7 +486,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
             }
         }
     })();
-    // Backend failure is fail-stop, not a fictitious DMA reset completion.
+    // Export daemon failure is fail-stop, not a fictitious DMA reset completion.
     child.stop();
     if let Some(path) = &console_log
         && let Err(error) = &result
@@ -537,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn host_cpu_count_must_match_vcpu_count() {
+    fn host_cpu_count_must_match_vm_cpu_count() {
         let result = QemuConfig::parse(vec![
             "--cpus".into(),
             "2".into(),

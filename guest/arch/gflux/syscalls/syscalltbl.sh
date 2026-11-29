@@ -5,12 +5,12 @@
 #
 # Each line of the syscall table should have the following format:
 #
-# NR ABI NAME [NATIVE] [COMPAT]
+# NR ABI NAME [ENTRY] [COMPAT]
 #
 # NR       syscall number
 # ABI      ABI name
 # NAME     syscall name
-# NATIVE   native entry point (optional)
+# ENTRY   entry entry point (optional)
 # COMPAT   compat entry point (optional)
 #
 # Unlike scripts/syscalltbl.sh, this variant allows duplicate syscall numbers.
@@ -57,16 +57,16 @@ grep -E "^[0-9]+[[:space:]]+$abis" "$infile" | \
 awk '
 {
 	nr = $1 + 0
-	native = $4
+	entry = $4
 	compat = $5
 
 	if (nr > max)
 		max = nr
 
 	if (compat != "")
-		line[nr] = "__SYSCALL_WITH_COMPAT(" nr ", " native ", " compat ")"
-	else if (native != "")
-		line[nr] = "__SYSCALL(" nr ", " native ")"
+		line[nr] = "__SYSCALL_WITH_COMPAT(" nr ", " entry ", " compat ")"
+	else if (entry != "")
+		line[nr] = "__SYSCALL(" nr ", " entry ")"
 	else
 		line[nr] = "__SYSCALL(" nr ", sys_ni_syscall)"
 }

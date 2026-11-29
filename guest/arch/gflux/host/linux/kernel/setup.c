@@ -30,19 +30,19 @@
 
 #include <asm/boot.h>
 
-extern int flux_worker_irq_fds[NR_CPUS];
+extern int gflux_thread_irq_fds[NR_CPUS];
 
 int is_running;
 
-struct flux_host_operations *flux_ops __read_mostly;
-unsigned long *flux_host_fsbases __read_mostly;
-static void (*flux_main_entry)(void *);
-static int *flux_wait_status;
-const char *flux_elf_interpreter;
-unsigned long flux_elf_hwcap;
-unsigned long flux_elf_hwcap2;
+struct gflux_host_operations *gflux_ops __read_mostly;
+unsigned long *gflux_host_fsbases __read_mostly;
+static void (*gflux_main_entry)(void *);
+static int *gflux_wait_status;
+const char *gflux_elf_interpreter;
+unsigned long gflux_elf_hwcap;
+unsigned long gflux_elf_hwcap2;
 
-static unsigned int flux_nr_cpus __initdata = NR_CPUS;
+static unsigned int gflux_nr_cpus __initdata = NR_CPUS;
 
 static char cmd_line[COMMAND_LINE_SIZE];
 static char *cmd_line_ptr __initdata = boot_command_line;
@@ -53,9 +53,9 @@ DEFINE_EARLY_PER_CPU(bool, boot_flag, false);
 
 char **early_debug_buf;
 
-long flux_panic_blink(int state)
+long gflux_panic_blink(int state)
 {
-	flux_ops_panic();
+	gflux_ops_panic();
 	return 0;
 }
 
@@ -86,14 +86,14 @@ void __init setup_arch(char **cl)
 
 	*cl = cmd_line;
 
-	panic_blink = flux_panic_blink;
+	panic_blink = gflux_panic_blink;
 
 	fill_cpuinfo(&boot_cpu_data);
 
 	parse_early_param();
 
 	init_cpu_possible(cpu_none_mask);
-	for (i = 0; i < flux_nr_cpus; i++)
+	for (i = 0; i < gflux_nr_cpus; i++)
 		set_cpu_possible(i, true);
 
 	bootmem_init(mem_size, dma_size);
@@ -145,35 +145,35 @@ static inline __init void cmd_line_append(const char *fmt, ...)
 	va_end(ap);
 }
 
-void __init __noreturn flux_start_kernel(struct flux_host_info *host,
+void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 					 const char *fmt, ...)
 {
 	int i;
 	va_list ap;
 
-	flux_arch_bootstrap_cpu();
+	gflux_arch_bootstrap_cpu();
 
 	/* init host ops */
-	flux_ops = host->ops;
-	flux_elf_interpreter = host->elf_interpreter;
-	flux_elf_hwcap = host->hwcap;
-	flux_elf_hwcap2 = host->hwcap2;
+	gflux_ops = host->ops;
+	gflux_elf_interpreter = host->elf_interpreter;
+	gflux_elf_hwcap = host->hwcap;
+	gflux_elf_hwcap2 = host->hwcap2;
 	if (host->nr_cpus < 1 || host->nr_cpus > NR_CPUS)
-		panic("invalid Flux CPU count %d (expected 1..%d)",
+		panic("invalid gflux CPU count %d (expected 1..%d)",
 		      host->nr_cpus, NR_CPUS);
-	flux_nr_cpus = host->nr_cpus;
+	gflux_nr_cpus = host->nr_cpus;
 
-	flux_host_fsbases = host->fsbases;
-	flux_main_entry = host->main;
-	flux_wait_status = host->wait_status;
+	gflux_host_fsbases = host->fsbases;
+	gflux_main_entry = host->main;
+	gflux_wait_status = host->wait_status;
 
 	/* init early debug buffer */
 	early_debug_buf =
-		(char **)flux_ops->mem_alloc(host->max_cpus * sizeof(char *));
+		(char **)gflux_ops->mem_alloc(host->max_cpus * sizeof(char *));
 	for (i = 0; i < host->max_cpus; i++)
-		early_debug_buf[i] = (char *)flux_ops->mem_alloc(4096);
+		early_debug_buf[i] = (char *)gflux_ops->mem_alloc(4096);
 
-	flux_host_mm_init();
+	gflux_host_mm_init();
 
 	/* init command line */
 	cmd_line_append("%s ", CONFIG_BUILTIN_CMDLINE);
@@ -184,12 +184,12 @@ void __init __noreturn flux_start_kernel(struct flux_host_info *host,
 
 #ifndef CONFIG_SMP
 	tls_pcpu.cpu_number = 0;
-	tls_pcpu.host_tid = flux_host_gettid();
+	tls_pcpu.host_tid = gflux_host_gettid();
 #endif
 
 #ifdef CONFIG_SMP
 	smp_store_release(&early_per_cpu(init_done, 0), true);
-	for (i = 1; i < flux_nr_cpus; i++) {
+	for (i = 1; i < gflux_nr_cpus; i++) {
 		while (!smp_load_acquire(&early_per_cpu(init_done, i)))
 			cpu_relax();
 	}
@@ -197,17 +197,17 @@ void __init __noreturn flux_start_kernel(struct flux_host_info *host,
 	smp_store_release(&early_per_cpu(init_done, 0), true);
 #endif
 
-	/* All worker endpoint descriptors are published before this barrier. */
-	memcpy(flux_worker_irq_fds, host->irq_endpoints,
-	       sizeof(int) * flux_nr_cpus);
+	/* All host thread endpoint descriptors are published before this barrier. */
+	memcpy(gflux_thread_irq_fds, host->irq_endpoints,
+	       sizeof(int) * gflux_nr_cpus);
 
-	flux_arch_start_kernel();
+	gflux_arch_start_kernel();
 }
 
 #ifdef CONFIG_SMP
-void __init __noreturn flux_start_kernel_secondary(int cpu)
+void __init __noreturn gflux_start_kernel_secondary(int cpu)
 {
-	flux_arch_setup_secondary(cpu);
+	gflux_arch_setup_secondary(cpu);
 
 	smp_store_release(&early_per_cpu(init_done, cpu), true);
 
@@ -215,11 +215,11 @@ void __init __noreturn flux_start_kernel_secondary(int cpu)
 		cpu_relax();
 
 
-	flux_arch_start_secondary(cpu, per_cpu(tls_pcpu.stack_top, cpu));
+	gflux_arch_start_secondary(cpu, per_cpu(tls_pcpu.stack_top, cpu));
 }
 #endif
 
-void flux_may_change_sched_class(struct task_struct *p)
+void gflux_may_change_sched_class(struct task_struct *p)
 {
 #ifdef CONFIG_GFLUX_SCHED_FIFO
 	{
@@ -239,28 +239,28 @@ void flux_may_change_sched_class(struct task_struct *p)
 #endif
 }
 
-void *flux_kmalloc(unsigned long size)
+void *gflux_kmalloc(unsigned long size)
 {
 	return kmalloc(size, irqs_disabled() ? GFP_ATOMIC : GFP_KERNEL);
 }
 
-void flux_kfree(const void *addr)
+void gflux_kfree(const void *addr)
 {
 	kfree(addr);
 }
 
-int flux_is_kernel_memory(const void *ptr)
+int gflux_is_kernel_memory(const void *ptr)
 {
 	unsigned long addr = (unsigned long)ptr;
 
 	return addr >= memory_start && addr < memory_end;
 }
 
-static int flux_run_init(struct linux_binprm *bprm);
+static int gflux_run_init(struct linux_binprm *bprm);
 
-static struct linux_binfmt flux_run_init_binfmt = {
+static struct linux_binfmt gflux_run_init_binfmt = {
 	.module = THIS_MODULE,
-	.load_binary = flux_run_init,
+	.load_binary = gflux_run_init,
 };
 
 struct mm_struct *main_mm = NULL;
@@ -275,7 +275,7 @@ static int main_entry_wrapper(void *unused)
 
 	/*
 	 * host->main runs the env entry code with the userspace ABI.
-	 * Keep IRQ disabled through runtime setup. flux_kernel_exec() enters
+	 * Keep IRQ disabled through runtime setup. gflux_kernel_exec() enters
 	 * Linux exec and completes the transition through the arch return path.
 	 */
 	arch_local_irq_disable();
@@ -285,7 +285,7 @@ static int main_entry_wrapper(void *unused)
 
 	pr_info("starting main entry\n");
 
-	flux_main_entry(NULL);
+	gflux_main_entry(NULL);
 
 	return 0;
 }
@@ -299,7 +299,7 @@ int init(void *unused)
 	int ret = 0;
 	int stat = 0;
 
-	if (!flux_main_entry)
+	if (!gflux_main_entry)
 		return -EINVAL;
 
 	main_mm = mm_alloc();
@@ -314,7 +314,7 @@ int init(void *unused)
 	mmget(main_mm);
 	tsk->mm = main_mm;
 	tsk->active_mm = main_mm;
-	set_binfmt(&flux_run_init_binfmt);
+	set_binfmt(&gflux_run_init_binfmt);
 	BUG_ON(main_mm != current->mm);
 	task_exec_state_set_dumpable(TASK_DUMPABLE_OWNER);
 	/* Host-mm projections do not support the scheduler MM-CID cache. */
@@ -323,25 +323,25 @@ int init(void *unused)
 	/* set flag for interrupt handler */
 	set_ti_thread_flag(ti, TIF_USER);
 
-#define FLUX_KTHREAD_MAX_FDS 1048575
+#define GFLUX_KTHREAD_MAX_FDS 1048575
 	/* set max fds (kthread cannot inherit rlimit from kthreadd) */
-	rlim.rlim_cur = FLUX_KTHREAD_MAX_FDS;
-	rlim.rlim_max = FLUX_KTHREAD_MAX_FDS;
+	rlim.rlim_cur = GFLUX_KTHREAD_MAX_FDS;
+	rlim.rlim_max = GFLUX_KTHREAD_MAX_FDS;
 	sys_setrlimit(RLIMIT_NOFILE, &rlim);
 
 	/* we should set following threads back to normal affinity */
 	set_cpus_allowed_ptr(current, cpu_possible_mask);
 
 	/* may change default scheduler and all childs inherit scheduler class */
-	flux_may_change_sched_class(current);
+	gflux_may_change_sched_class(current);
 
 	/* I'm not a kthread! */
 	current->flags &= ~PF_KTHREAD;
 
-	flux_signal_register_init_task(current);
+	gflux_signal_register_init_task(current);
 
 	/* init execd before main entry */
-	flux_exec_init();
+	gflux_exec_init();
 
 	pid = kernel_thread(main_entry_wrapper, NULL, "main",
 			    CLONE_FS | CLONE_FILES | SIGCHLD);
@@ -368,12 +368,12 @@ int init(void *unused)
 	ret = stat;
 
 out:
-	flux_signal_unregister_init_task(NULL);
+	gflux_signal_unregister_init_task(NULL);
 
 	return ret;
 }
 
-static int flux_run_init(struct linux_binprm *bprm)
+static int gflux_run_init(struct linux_binprm *bprm)
 {
 	struct ksignal ksig;
 	int ret;
@@ -389,12 +389,12 @@ static int flux_run_init(struct linux_binprm *bprm)
 
 	set_personality(PER_LINUX);
 	setup_new_exec(bprm);
-	set_binfmt(&flux_run_init_binfmt);
+	set_binfmt(&gflux_run_init_binfmt);
 
 	/* run init as a daemon */
 	set_cpus_allowed_ptr(current, cpumask_of(0));
-	snprintf(current->comm, sizeof(current->comm), "flux_idle/0");
-	flux_cpu_clock_init(0);
+	snprintf(current->comm, sizeof(current->comm), "gflux_idle/0");
+	gflux_cpu_clock_init(0);
 
 	pid = kernel_thread(init, NULL, "init",
 			    CLONE_FS | CLONE_FILES | SIGCHLD);
@@ -405,8 +405,8 @@ static int flux_run_init(struct linux_binprm *bprm)
 
 	/*
 	 * This is the global PID 1 task and never returns to userspace after the
-	 * Flux binfmt takes over.  Service ptrace/job-control state explicitly
-	 * when its wait is interrupted, then resume waiting for the Flux init
+	 * gflux binfmt takes over.  Service ptrace/job-control state explicitly
+	 * when its wait is interrupted, then resume waiting for the gflux init
 	 * task.  Fatal default actions are handled inside get_signal().
 	 */
 	for (;;) {
@@ -424,9 +424,9 @@ static int flux_run_init(struct linux_binprm *bprm)
 		machine_halt();
 	}
 
-	flux_exec_record_init_status(stat);
-	if (flux_wait_status)
-		smp_store_release(flux_wait_status, stat);
+	gflux_exec_record_init_status(stat);
+	if (gflux_wait_status)
+		smp_store_release(gflux_wait_status, stat);
 	pr_info("init exited with %d\n", stat);
 
 	machine_halt();
@@ -453,7 +453,7 @@ static int __init fs_setup(void)
 	if (ret && ret != -EINVAL)
 		pr_warn("failed to mount devtmpfs: %d\n", ret);
 
-	register_binfmt(&flux_run_init_binfmt);
+	register_binfmt(&gflux_run_init_binfmt);
 
 	return 0;
 }

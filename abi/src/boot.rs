@@ -1,4 +1,4 @@
-//! Backend boot inputs, distinct from the workload's OCI-derived launch data.
+//! Host boot inputs, distinct from the workload's OCI-derived launch data.
 use alloc::{string::String, vec::Vec};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -20,7 +20,7 @@ pub struct LinuxBoot {
     pub arguments: Vec<String>,
     pub environment: Vec<String>,
     pub cpus: Vec<u32>,
-    /// Legacy boot field. Clock events are delivered to the owning worker.
+    /// Legacy boot field. Clock events are delivered to the owning host thread.
     pub timer_cpu: Option<u32>,
     pub memory_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

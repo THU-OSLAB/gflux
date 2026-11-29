@@ -108,7 +108,7 @@ void __user *get_sigframe(struct ksignal *ksig, struct pt_regs *regs,
 		save_xstate_full(task_xstate(current));
 		set_thread_flag(TIF_NEED_FPU_LOAD);
 	}
-	if (copy_to_user(xbuf, task_xstate(current), flux_xstate_copy_size))
+	if (copy_to_user(xbuf, task_xstate(current), gflux_xstate_copy_size))
 		return (void __user *)-1L;
 
 	return (void __user *)sp;
@@ -151,7 +151,7 @@ __unsafe_setup_sigcontext(struct sigcontext __user *sc, void __user *fpstate,
 	unsafe_put_user(0, &sc->trapno, efault);
 	unsafe_put_user(0, &sc->err, efault);
 	unsafe_put_user(regs->ip, &sc->ip, efault);
-	/* The upper half also carries Flux software mode, not user RFLAGS. */
+	/* The upper half also carries gflux software mode, not user RFLAGS. */
 	unsafe_put_user((unsigned long)regs->eflags, &sc->flags, efault);
 	unsafe_put_user(0x33, &sc->cs, efault);
 	unsafe_put_user(0, &sc->gs, efault);

@@ -1,5 +1,5 @@
-//! Host virtiofsd backend supervision and QEMU wiring.
-use super::{Cache, Export, Manifest, StorageBackend, StorageRequest, StorageSession};
+//! Host virtiofsd supervision and QEMU wiring.
+use super::{Cache, Export, Manifest, StorageProvider, StorageRequest, StorageSession};
 use crate::process::{self, OwnedChild};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
@@ -19,22 +19,22 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-struct Backend {
+struct ExportDaemon {
     process: OwnedChild,
     tag: String,
     socket: PathBuf,
 }
 
-struct Backends {
+struct VirtiofsSession {
     pub runtime: PathBuf,
-    backends: Vec<Backend>,
+    daemons: Vec<ExportDaemon>,
     prepared: usize,
     manifest: Manifest,
 }
 
-impl Backends {
+impl VirtiofsSession {
     pub fn start(manifest: &Manifest, executable: &Path, quiet: bool) -> io::Result<Self> {
-        // Native host mount namespaces provide read-only enforcement independent
+        // Host mount namespaces provide read-only enforcement independent
         // of guest mount flags. No sandbox=none or silent writable fallback.
         if unsafe { libc::geteuid() } != 0 {
             return Err(invalid(
@@ -50,7 +50,7 @@ impl Backends {
         }
         let mut instance = Self {
             runtime,
-            backends: Vec::new(),
+            daemons: Vec::new(),
             prepared: 0,
             manifest: manifest.clone(),
         };
@@ -61,8 +61,8 @@ impl Backends {
         loop {
             process::interrupted()?;
             instance.check()?;
-            if instance.backends.iter().all(|backend| {
-                fs::symlink_metadata(&backend.socket).is_ok_and(|meta| meta.file_type().is_socket())
+            if instance.daemons.iter().all(|daemon| {
+                fs::symlink_metadata(&daemon.socket).is_ok_and(|meta| meta.file_type().is_socket())
             }) {
                 return Ok(instance);
             }
@@ -205,7 +205,7 @@ impl Backends {
                 export.cache
             );
         }
-        self.backends.push(Backend {
+        self.daemons.push(ExportDaemon {
             process,
             tag: export.tag.clone(),
             socket,
@@ -214,11 +214,11 @@ impl Backends {
     }
 
     pub fn check(&mut self) -> io::Result<()> {
-        for backend in &mut self.backends {
-            if let Some(status) = backend.process.try_wait()? {
+        for daemon in &mut self.daemons {
+            if let Some(status) = daemon.process.try_wait()? {
                 return Err(io::Error::other(format!(
                     "virtiofsd export {} exited with {status}; logs in {}",
-                    backend.tag,
+                    daemon.tag,
                     self.runtime.display()
                 )));
             }
@@ -227,12 +227,12 @@ impl Backends {
     }
 }
 
-impl Drop for Backends {
+impl Drop for VirtiofsSession {
     fn drop(&mut self) {
         // Caller must stop/reap QEMU first. Never recycle live guest buffers
-        // based only on a failed backend or a reset timeout.
-        for backend in &mut self.backends {
-            backend.process.stop();
+        // based only on a failed daemon or a reset timeout.
+        for daemon in &mut self.daemons {
+            daemon.process.stop();
         }
         // Logs stay for diagnosis. Remove only our exact sockets/mountpoints.
         for index in 0..self.prepared {
@@ -255,14 +255,14 @@ fn private_runtime() -> io::Result<PathBuf> {
 
 pub struct VirtioFs;
 
-impl StorageBackend for VirtioFs {
+impl StorageProvider for VirtioFs {
     fn start(&self, request: StorageRequest<'_>) -> io::Result<Box<dyn StorageSession>> {
         let manifest = Manifest {
             version: 1,
             exports: request.exports.to_vec(),
             host_cpu: request.host_cpu,
         };
-        Ok(Box::new(Backends::start(
+        Ok(Box::new(VirtiofsSession::start(
             &manifest,
             request.executable,
             request.quiet,
@@ -270,7 +270,7 @@ impl StorageBackend for VirtioFs {
     }
 }
 
-impl StorageSession for Backends {
+impl StorageSession for VirtiofsSession {
     fn runtime(&self) -> &Path {
         &self.runtime
     }

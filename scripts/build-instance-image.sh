@@ -42,7 +42,7 @@ set default=0
 serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1
 terminal_input serial
 terminal_output serial
-menuentry "gFlux instances" {
+menuentry "gflux instances" {
     multiboot /boot/gflux-host-uos gflux.guest_mem=$memory
     module /boot/lc.elf gflux.cpus=$lc_cpus $elastic gflux.pci=${GFLUX_INSTANCE_LC_PCI:-}
     module /boot/be.elf gflux.cpus=$be_cpus $elastic gflux.pci=${GFLUX_INSTANCE_BE_PCI:-}

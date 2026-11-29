@@ -13,7 +13,7 @@
 #if defined(CONFIG_FRAME_POINTER) && !defined(__s390__)
 /*
  * Stack frame layout with frame pointers enabled. It should work all
- * architectures gFlux supports, including arm, aarch64, i386, powerpc and x86_64.
+ * architectures gflux supports, including arm, aarch64, i386, powerpc and x86_64.
  *
  * FIXME: update for s390
  */

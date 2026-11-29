@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Native port-I/O policy; no host syscall or shared CPL3 IOPL escalation. */
+/* Guest port-I/O policy; no host syscall or shared CPL3 IOPL escalation. */
 #include <linux/capability.h>
 #include <linux/security.h>
 #include <linux/syscalls.h>

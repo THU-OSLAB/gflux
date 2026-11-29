@@ -6,7 +6,7 @@
 #include <gflux/linux/layout.h>
 #include "alias.h"
 
-struct flux_app_view {
+struct gflux_app_view {
 	struct mmu_interval_notifier notifier;
 	struct mm_struct *root;
 	int key;
@@ -31,12 +31,12 @@ static const struct vm_special_mapping app_mapping = {
 	.fault = app_missing,
 };
 
-static void revoke_locked(struct flux_app_view *view, unsigned long start,
+static void revoke_locked(struct gflux_app_view *view, unsigned long start,
 			  unsigned long end)
 {
 	unsigned long index = start >> PAGE_SHIFT;
 	unsigned long last = (end - 1) >> PAGE_SHIFT;
-	struct flux_alias_source *pin;
+	struct gflux_alias_source *pin;
 
 	if (!xa_find(&view->pins, &index, last, XA_PRESENT))
 		return;
@@ -46,12 +46,12 @@ static void revoke_locked(struct flux_app_view *view, unsigned long start,
 		struct vm_area_struct *vma = vma_lookup(view->root, addr);
 
 		if (vma)
-			flux_compat_zap_vma_ptes(vma, addr, PAGE_SIZE);
+			gflux_compat_zap_vma_ptes(vma, addr, PAGE_SIZE);
 		pr_debug("app leaf revoked: va=%#lx exec=%u write=%u key=%d\n", addr,
 			 xa_get_mark(&view->pins, index, XA_MARK_0),
 			 xa_get_mark(&view->pins, index, XA_MARK_1), view->key);
 		xa_erase(&view->pins, index);
-		flux_alias_source_put(pin);
+		gflux_alias_source_put(pin);
 		view->revoked++;
 	}
 	mmap_write_unlock(view->root);
@@ -60,7 +60,7 @@ static void revoke_locked(struct flux_app_view *view, unsigned long start,
 static bool app_invalidate(struct mmu_interval_notifier *mn,
 			   const struct mmu_notifier_range *range, unsigned long seq)
 {
-	struct flux_app_view *view = container_of(mn, struct flux_app_view, notifier);
+	struct gflux_app_view *view = container_of(mn, struct gflux_app_view, notifier);
 	unsigned long index = range->start >> PAGE_SHIFT;
 
 	if (mmu_notifier_range_blockable(range))
@@ -82,11 +82,11 @@ static const struct mmu_interval_notifier_ops app_notifier_ops = {
 	.invalidate = app_invalidate,
 };
 
-void flux_app_revoke_locked(struct mm_struct *mm, unsigned long start, unsigned long end)
+void gflux_app_revoke_locked(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
-	struct flux_app_view *view;
+	struct gflux_app_view *view;
 
-	lockdep_assert_held(flux_alias_mm_lock(mm));
+	lockdep_assert_held(gflux_alias_mm_lock(mm));
 	view = xa_load(&app_views, (unsigned long)mm);
 	if (!view)
 		return;
@@ -96,28 +96,28 @@ void flux_app_revoke_locked(struct mm_struct *mm, unsigned long start, unsigned 
 }
 
 /* Guest permission changes and the fork gate can precede trusted PTE edits. */
-void flux_app_limit_locked(struct mm_struct *mm, unsigned long addr,
+void gflux_app_limit_locked(struct mm_struct *mm, unsigned long addr,
 			   bool executable, bool writable)
 {
-	struct flux_app_view *view;
+	struct gflux_app_view *view;
 
-	lockdep_assert_held(flux_alias_mm_lock(mm));
+	lockdep_assert_held(gflux_alias_mm_lock(mm));
 	view = xa_load(&app_views, (unsigned long)mm);
 	if (view && ((!executable && xa_get_mark(&view->pins, addr >> PAGE_SHIFT, XA_MARK_0)) ||
 		     (!writable && xa_get_mark(&view->pins, addr >> PAGE_SHIFT, XA_MARK_1))))
-		flux_app_revoke_locked(mm, addr, addr + PAGE_SIZE);
+		gflux_app_revoke_locked(mm, addr, addr + PAGE_SIZE);
 }
 
-int flux_app_bind(struct flux_proc *proc)
+int gflux_app_bind(struct gflux_proc *proc)
 {
-	struct flux_app_view *view;
+	struct gflux_app_view *view;
 	int err = 0;
 
 	if (!proc->app_mm || smp_load_acquire(&proc->app_view))
 		return 0;
 	if (!proc->mm)
 		return -ENOENT;
-	if (!flux_install_special_mapping)
+	if (!gflux_install_special_mapping)
 		return -EOPNOTSUPP;
 	mutex_lock(&proc->app_lock);
 	if (proc->app_view)
@@ -134,9 +134,9 @@ int flux_app_bind(struct flux_proc *proc)
 	err = mmu_interval_notifier_insert(&view->notifier, proc->mm, 0,
 					   TASK_SIZE_MAX, &app_notifier_ops);
 	if (!err) {
-		mutex_lock(flux_alias_mm_lock(proc->mm));
+		mutex_lock(gflux_alias_mm_lock(proc->mm));
 		err = xa_insert(&app_views, (unsigned long)proc->mm, view, GFP_KERNEL);
-		mutex_unlock(flux_alias_mm_lock(proc->mm));
+		mutex_unlock(gflux_alias_mm_lock(proc->mm));
 		if (err)
 			mmu_interval_notifier_remove(&view->notifier);
 	}
@@ -149,16 +149,16 @@ out:
 	return err;
 }
 
-void flux_app_unbind(struct flux_proc *proc)
+void gflux_app_unbind(struct gflux_proc *proc)
 {
-	struct flux_app_view *view = proc->app_view;
+	struct gflux_app_view *view = proc->app_view;
 	unsigned long invalidated;
 
 	if (!view)
 		return;
-	mutex_lock(flux_alias_mm_lock(proc->mm));
+	mutex_lock(gflux_alias_mm_lock(proc->mm));
 	xa_erase(&app_views, (unsigned long)proc->mm);
-	mutex_unlock(flux_alias_mm_lock(proc->mm));
+	mutex_unlock(gflux_alias_mm_lock(proc->mm));
 	mmu_interval_notifier_remove(&view->notifier);
 	mutex_lock(&view->lock);
 	invalidated = view->revoked;
@@ -171,20 +171,20 @@ void flux_app_unbind(struct flux_proc *proc)
 	kfree(view);
 }
 
-/* Begin before GUP or any source mmap/alias lock. The bound worker owns
+/* Begin before GUP or any source mmap/alias lock. The bound host thread owns
  * the process-slot reference through this ioctl.
  */
-struct flux_app_view *flux_app_read_begin(struct flux_mm_ctx *ctx, unsigned long start,
+struct gflux_app_view *gflux_app_read_begin(struct gflux_mm_ctx *ctx, unsigned long start,
 					  unsigned long end, unsigned long *seq)
 {
-	struct flux_worker_mm *worker = xa_load(&ctx->workers, (unsigned long)task_pid(current));
-	struct flux_app_view *view;
+	struct gflux_host_thread_mm *host_thread = xa_load(&ctx->host_threads, (unsigned long)task_pid(current));
+	struct gflux_app_view *view;
 
-	if (!worker || !worker->active || worker->active->mm != current->mm)
+	if (!host_thread || !host_thread->active || host_thread->active->mm != current->mm)
 		return NULL;
-	view = smp_load_acquire(&worker->active->app_view);
+	view = smp_load_acquire(&host_thread->active->app_view);
 	if (!view || !smp_load_acquire(&ctx->base_maps_ready) ||
-	    flux_mm_range_list_overlaps(&ctx->base_maps, start, end))
+	    gflux_mm_range_list_overlaps(&ctx->base_maps, start, end))
 		return NULL;
 	*seq = mmu_interval_read_begin(&view->notifier);
 	return view;
@@ -193,29 +193,29 @@ struct flux_app_view *flux_app_read_begin(struct flux_mm_ctx *ctx, unsigned long
 static bool app_leaf_matches(struct vm_area_struct *vma, unsigned long addr,
 			     unsigned long pfn, bool executable, bool writable)
 {
-	struct flux_follow_pfnmap_args leaf = { .vma = vma, .address = addr };
+	struct gflux_follow_pfnmap_args leaf = { .vma = vma, .address = addr };
 	bool matches;
 
-	if (flux_follow_pfnmap_start(&leaf))
+	if (gflux_follow_pfnmap_start(&leaf))
 		return false;
 	matches = leaf.pfn == pfn && leaf.writable == writable &&
 		  !!pte_exec(__pte(pgprot_val(leaf.pgprot))) == executable;
-	flux_follow_pfnmap_end(&leaf);
+	gflux_follow_pfnmap_end(&leaf);
 	return matches;
 }
 
-int flux_app_project(struct flux_app_view *view, unsigned long seq,
+int gflux_app_project(struct gflux_app_view *view, unsigned long seq,
 		     struct vm_area_struct *trusted, unsigned long addr,
-		     struct flux_alias_source *source, bool executable, bool writable)
+		     struct gflux_alias_source *source, bool executable, bool writable)
 {
 	struct vm_area_struct *vma;
-	struct flux_alias_source *old;
+	struct gflux_alias_source *old;
 	unsigned long index = addr >> PAGE_SHIFT;
 	int err = 0;
 
-	if (!view || addr < PAGE_SIZE || addr >= FLUX_PHYS_BASE ||
-	    (addr >= FLUX_RODATA_ADDR && addr < FLUX_RUNTIME_END) ||
-	    flux_kernel_alias(addr) || !flux_alias_reservation_vma(trusted))
+	if (!view || addr < PAGE_SIZE || addr >= GFLUX_PHYS_BASE ||
+	    (addr >= GFLUX_RODATA_ADDR && addr < GFLUX_RUNTIME_END) ||
+	    gflux_kernel_alias(addr) || !gflux_alias_reservation_vma(trusted))
 		return 0;
 
 	mutex_lock(&view->lock);
@@ -239,7 +239,7 @@ int flux_app_project(struct flux_app_view *view, unsigned long seq,
 		/* The first PMD also contains the fixed runtime return area. */
 		unsigned long size = addr < PMD_SIZE ? PAGE_SIZE : PMD_SIZE;
 
-		vma = flux_install_special_mapping(view->root, round_down(addr, size), size,
+		vma = gflux_install_special_mapping(view->root, round_down(addr, size), size,
 				      VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP, &app_mapping);
 		if (IS_ERR(vma)) {
 			err = PTR_ERR(vma);
@@ -251,11 +251,11 @@ int flux_app_project(struct flux_app_view *view, unsigned long seq,
 		goto out_mmap;
 	refcount_inc(&source->refs);
 	if (vmf_insert_pfn_prot(vma, addr, page_to_pfn(source->page),
-				 flux_arch_alias_prot(writable, executable)) & VM_FAULT_ERROR ||
+				 gflux_arch_alias_prot(writable, executable)) & VM_FAULT_ERROR ||
 	    !app_leaf_matches(vma, addr, page_to_pfn(source->page), executable, writable)) {
-		flux_compat_zap_vma_ptes(vma, addr, PAGE_SIZE);
+		gflux_compat_zap_vma_ptes(vma, addr, PAGE_SIZE);
 		xa_erase(&view->pins, index);
-		flux_alias_source_put(source);
+		gflux_alias_source_put(source);
 		err = -EFAULT;
 	} else {
 		if (executable) {

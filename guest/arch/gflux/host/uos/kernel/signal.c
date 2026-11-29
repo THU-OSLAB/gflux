@@ -153,7 +153,7 @@ __unsafe_setup_sigcontext(struct sigcontext __user *sc, void __user *fpstate,
 	unsafe_put_user(current->thread.trap_nr, &sc->trapno, efault);
 	unsafe_put_user(current->thread.error_code, &sc->err, efault);
 	unsafe_put_user(regs->ip, &sc->ip, efault);
-	/* The upper half also carries gFlux software mode, not user RFLAGS. */
+	/* The upper half also carries gflux software mode, not user RFLAGS. */
 	unsafe_put_user((unsigned long)regs->eflags, &sc->flags, efault);
 	unsafe_put_user(0x33, &sc->cs, efault);
 	unsafe_put_user(0, &sc->gs, efault);

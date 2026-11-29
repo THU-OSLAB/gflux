@@ -1,5 +1,5 @@
 #!/bin/bash
 
-sudo rm /tmp/flux_*
+sudo rm /tmp/gflux_*
 
-sudo rm /dev/hugepages/flux*
+sudo rm /dev/hugepages/gflux*

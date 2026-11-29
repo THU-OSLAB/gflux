@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* MSI-X arch glue. Linux owns IRQ descriptors and MSI-X programming; host owns
  * the physical delivery destination and translates to existing notifications.
- * Affinity resolves an instance-local worker to its fixed home guest CPU.
+ * Affinity resolves an instance-local guest CPU to its home VM CPU.
  */
 #include <linux/interrupt.h>
 #include <linux/irq.h>
@@ -10,7 +10,7 @@
 #include <linux/pci.h>
 #include <linux/rcupdate.h>
 #include <linux/slab.h>
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 #include <gflux/uos/syscall.h>
 #include <gflux/uos/boot.h>
 
@@ -30,7 +30,7 @@ static int gflux_msix_affinity(struct irq_data *data, const struct cpumask *mask
 
 	if (cpu >= nr_cpu_ids)
 		return -EINVAL;
-	ret = gflux_abi_syscall4(GFLUX_R0_SYSCALL_IRQ_BIND, route->bdf,
+	ret = gflux_abi_syscall4(GFLUX_HOST_SYSCALL_IRQ_BIND, route->bdf,
 		route->entry, (unsigned long)&message, cpu);
 	if (ret < 0)
 		return ret;
@@ -70,9 +70,9 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 		kfree(route);
 		return irq;
 	}
-	/* Binding captures the physical vCPU behind this logical Linux CPU. */
+	/* Binding captures the VM CPU behind this logical Linux CPU. */
 	cpu = get_cpu();
-	slot = gflux_abi_syscall4(GFLUX_R0_SYSCALL_IRQ_BIND, dev->bus->number << 8 | dev->devfn,
+	slot = gflux_abi_syscall4(GFLUX_HOST_SYSCALL_IRQ_BIND, dev->bus->number << 8 | dev->devfn,
 			   desc->msi_index, (unsigned long)&message, cpu);
 	if (slot < 0) {
 		put_cpu();
@@ -105,7 +105,7 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 	pci_write_msi_msg(irq, &msg);
 	return 0;
 unbind:
-	gflux_abi_syscall2(GFLUX_R0_SYSCALL_IRQ_UNBIND, slot, 0);
+	gflux_abi_syscall2(GFLUX_HOST_SYSCALL_IRQ_UNBIND, slot, 0);
 free_desc:
 	irq_free_desc(irq);
 	kfree(route);
@@ -122,7 +122,7 @@ void arch_teardown_msi_irq(unsigned int irq)
 	/* The device driver must already have stopped/reset DMA and free_irq'd
 	 * its handler. Unbinding itself masks/flushes the physical table entry.
 	 */
-	WARN_ON_ONCE(gflux_abi_syscall2(GFLUX_R0_SYSCALL_IRQ_UNBIND, route->slot, 0));
+	WARN_ON_ONCE(gflux_abi_syscall2(GFLUX_HOST_SYSCALL_IRQ_UNBIND, route->slot, 0));
 	rcu_assign_pointer(routes[route->slot], NULL);
 	synchronize_rcu();
 	irq_set_msi_desc(irq, NULL);

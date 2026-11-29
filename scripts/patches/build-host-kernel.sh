@@ -12,7 +12,7 @@ Options:
                     Default: $HOME/work/kernel
   --install         Install the generated linux-image/linux-headers packages.
   --jobs N          Parallel build jobs. Default: nproc
-  --localversion S  LOCALVERSION passed to the kernel build. Default: -flux
+  --localversion S  LOCALVERSION passed to the kernel build. Default: -gflux
   -h, --help        Show this help.
 EOF
 }
@@ -44,7 +44,7 @@ enable_deb_src() {
 WORKDIR="${HOME}/work/kernel"
 INSTALL_PACKAGES=0
 JOBS="$(nproc)"
-LOCALVERSION="-flux"
+LOCALVERSION="-gflux"
 
 while (($#)); do
   case "$1" in

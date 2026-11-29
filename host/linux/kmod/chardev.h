@@ -1,13 +1,13 @@
-#ifndef _FLUX_KMOD_CHARDEV_H
-#define _FLUX_KMOD_CHARDEV_H
+#ifndef _GFLUX_KMOD_CHARDEV_H
+#define _GFLUX_KMOD_CHARDEV_H
 
 #include <gflux/linux/abi.h>
 
-struct flux_mm_ctx;
-struct flux_proc;
+struct gflux_mm_ctx;
+struct gflux_proc;
 
-extern __read_mostly struct flux_shm *flux_shm;
+extern __read_mostly struct gflux_shm *gflux_shm;
 
-int flux_worker_irq_bind(void);
+int gflux_thread_irq_bind(void);
 
-#endif /* _FLUX_KMOD_CHARDEV_H */
+#endif /* _GFLUX_KMOD_CHARDEV_H */

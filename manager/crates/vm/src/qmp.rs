@@ -229,7 +229,7 @@ fn parse_cpu_threads(value: &Value, expected: usize) -> io::Result<BTreeMap<usiz
         }
     }
     if result.len() != expected {
-        return Err(io::Error::other("QMP vCPU count mismatch"));
+        return Err(io::Error::other("QMP VM CPU count mismatch"));
     }
     Ok(result)
 }

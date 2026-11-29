@@ -1,20 +1,20 @@
 /* VMA snapshots and map/smaps ioctl handlers. */
 
-#define pr_fmt(fmt) "flux_mm: " fmt
+#define pr_fmt(fmt) "gflux_mm: " fmt
 
 #include "lifecycle.h"
 
-int (*flux_walk_page_vma)(struct vm_area_struct *,
+int (*gflux_walk_page_vma)(struct vm_area_struct *,
 			 const struct mm_walk_ops *, void *);
-int (*flux_smaps_pte_range)(pmd_t *, unsigned long, unsigned long,
+int (*gflux_smaps_pte_range)(pmd_t *, unsigned long, unsigned long,
 			 struct mm_walk *);
-struct mm_walk_ops flux_smaps_walk_ops = {
+struct mm_walk_ops gflux_smaps_walk_ops = {
 	.walk_lock = PGWALK_RDLOCK,
 };
 
-void flux_mm_ranges_clear(struct list_head *head)
+void gflux_mm_ranges_clear(struct list_head *head)
 {
-	struct flux_mm_range *range, *tmp;
+	struct gflux_mm_range *range, *tmp;
 
 	list_for_each_entry_safe(range, tmp, head, list) {
 		list_del(&range->list);
@@ -24,10 +24,10 @@ void flux_mm_ranges_clear(struct list_head *head)
 	}
 }
 
-struct flux_mm_range *flux_mm_range_from_vma(struct vm_area_struct *vma,
+struct gflux_mm_range *gflux_mm_range_from_vma(struct vm_area_struct *vma,
 						 gfp_t gfp)
 {
-	struct flux_mm_range *range;
+	struct gflux_mm_range *range;
 
 	range = kmalloc(sizeof(*range), gfp);
 	if (!range)
@@ -44,10 +44,10 @@ struct flux_mm_range *flux_mm_range_from_vma(struct vm_area_struct *vma,
 	return range;
 }
 
-bool flux_mm_range_list_overlaps(struct list_head *head,
+bool gflux_mm_range_list_overlaps(struct list_head *head,
 					unsigned long start, unsigned long end)
 {
-	struct flux_mm_range *range;
+	struct gflux_mm_range *range;
 
 	list_for_each_entry(range, head, list) {
 		if (start < range->end && end > range->start)
@@ -57,11 +57,11 @@ bool flux_mm_range_list_overlaps(struct list_head *head,
 	return false;
 }
 
-static int flux_mm_ranges_snapshot(struct mm_struct *mm, struct list_head *head)
+static int gflux_mm_ranges_snapshot(struct mm_struct *mm, struct list_head *head)
 {
 	struct vma_iterator vmi;
 	struct vm_area_struct *vma;
-	struct flux_mm_range *range;
+	struct gflux_mm_range *range;
 	int err = 0;
 
 	if (mmap_read_lock_killable(mm))
@@ -69,7 +69,7 @@ static int flux_mm_ranges_snapshot(struct mm_struct *mm, struct list_head *head)
 
 	vma_iter_init(&vmi, mm, 0);
 	for_each_vma(vmi, vma) {
-		range = flux_mm_range_from_vma(vma, GFP_KERNEL);
+		range = gflux_mm_range_from_vma(vma, GFP_KERNEL);
 		if (!range) {
 			err = -ENOMEM;
 			break;
@@ -78,21 +78,21 @@ static int flux_mm_ranges_snapshot(struct mm_struct *mm, struct list_head *head)
 	}
 
 	if (err)
-		flux_mm_ranges_clear(head);
+		gflux_mm_ranges_clear(head);
 
 	mmap_read_unlock(mm);
 
 	return err;
 }
 
-int flux_mm_record_base_maps(struct flux_mm_ctx *ctx,
+int gflux_mm_record_base_maps(struct gflux_mm_ctx *ctx,
 					 struct mm_struct *mm)
 {
 	LIST_HEAD(ranges);
 	struct mm_struct *exec_mm;
 	int err;
 
-	err = flux_mm_ranges_snapshot(mm, &ranges);
+	err = gflux_mm_ranges_snapshot(mm, &ranges);
 	if (err)
 		return err;
 
@@ -106,26 +106,26 @@ int flux_mm_record_base_maps(struct flux_mm_ctx *ctx,
 		goto out;
 	}
 	/* VM_DONTCOPY keeps projections out of the execution template. */
-	exec_mm = flux_dup_mm(current, mm);
+	exec_mm = gflux_dup_mm(current, mm);
 	err = exec_mm ? 0 : -ENOMEM;
 	if (err)
 		goto out;
 	ctx->exec_mm = exec_mm;
-	flux_mm_ranges_clear(&ctx->base_maps);
+	gflux_mm_ranges_clear(&ctx->base_maps);
 	list_splice_tail_init(&ranges, &ctx->base_maps);
 	/* Immutable until the last context reference is released. */
 	smp_store_release(&ctx->base_maps_ready, true);
 out:
 	mutex_unlock(&ctx->lock);
-	flux_mm_ranges_clear(&ranges);
+	gflux_mm_ranges_clear(&ranges);
 	return err;
 }
 
-int flux_mm_get_base_maps(struct flux_mm_ctx *ctx, unsigned long arg)
+int gflux_mm_get_base_maps(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	struct flux_base_maps req;
-	struct flux_base_map *maps = NULL;
-	struct flux_mm_range *range;
+	struct gflux_base_maps req;
+	struct gflux_base_map *maps = NULL;
+	struct gflux_mm_range *range;
 	unsigned int nr = 0, i = 0;
 	int err = 0;
 
@@ -173,12 +173,12 @@ out_copy_req:
 	return err;
 }
 
-int flux_mm_get_app_maps(struct flux_mm_ctx *ctx, unsigned long arg)
+int gflux_mm_get_app_maps(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	struct flux_mm_app_maps req;
-	struct flux_base_map *maps = NULL;
+	struct gflux_mm_app_maps req;
+	struct gflux_base_map *maps = NULL;
 	struct vm_area_struct *vma;
-	struct flux_proc *proc;
+	struct gflux_proc *proc;
 	struct mm_struct *mm;
 	struct vma_iterator vmi;
 	unsigned int nr = 0;
@@ -193,7 +193,7 @@ int flux_mm_get_app_maps(struct flux_mm_ctx *ctx, unsigned long arg)
 	if (req.capacity > 65536)
 		return -E2BIG;
 
-	proc = flux_proc_get_by_key(ctx, req.proc_key);
+	proc = gflux_proc_get_by_key(ctx, req.proc_key);
 	if (!proc)
 		return -ENOENT;
 
@@ -229,7 +229,7 @@ int flux_mm_get_app_maps(struct flux_mm_ctx *ctx, unsigned long arg)
 	for_each_vma(vmi, vma) {
 		bool app_vma;
 
-		app_vma = !flux_mm_range_list_overlaps(
+		app_vma = !gflux_mm_range_list_overlaps(
 			&ctx->base_maps, vma->vm_start, vma->vm_end);
 		if (!app_vma)
 			continue;
@@ -255,16 +255,16 @@ out_unlock:
 out_free:
 	kvfree(maps);
 out_put:
-	flux_proc_put(ctx, req.proc_key, proc);
+	gflux_proc_put(ctx, req.proc_key, proc);
 	return err;
 }
 
-int flux_mm_get_app_smaps(struct flux_mm_ctx *ctx, unsigned long arg)
+int gflux_mm_get_app_smaps(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	struct flux_host_mem_size_stats mss = {};
-	struct flux_mm_smaps_stats req;
+	struct gflux_host_mem_size_stats mss = {};
+	struct gflux_mm_smaps_stats req;
 	struct vm_area_struct *vma;
-	struct flux_proc *proc;
+	struct gflux_proc *proc;
 	struct mm_struct *mm;
 	struct vma_iterator vmi;
 	int proc_key;
@@ -275,10 +275,10 @@ int flux_mm_get_app_smaps(struct flux_mm_ctx *ctx, unsigned long arg)
 	proc_key = req.proc_key;
 	if (proc_key < 0)
 		return -EINVAL;
-	if (!flux_walk_page_vma || !flux_smaps_walk_ops.pmd_entry)
+	if (!gflux_walk_page_vma || !gflux_smaps_walk_ops.pmd_entry)
 		return -EOPNOTSUPP;
 
-	proc = flux_proc_get_by_key(ctx, proc_key);
+	proc = gflux_proc_get_by_key(ctx, proc_key);
 	if (!proc)
 		return -ENOENT;
 
@@ -301,7 +301,7 @@ int flux_mm_get_app_smaps(struct flux_mm_ctx *ctx, unsigned long arg)
 
 	vma_iter_init(&vmi, mm, 0);
 	for_each_vma(vmi, vma) {
-		if (flux_mm_range_list_overlaps(&ctx->base_maps,
+		if (gflux_mm_range_list_overlaps(&ctx->base_maps,
 						vma->vm_start, vma->vm_end))
 			continue;
 		if (is_vm_hugetlb_page(vma)) {
@@ -315,7 +315,7 @@ int flux_mm_get_app_smaps(struct flux_mm_ctx *ctx, unsigned long arg)
 		req.size += vma->vm_end - vma->vm_start;
 		req.nr_vmas++;
 
-		err = flux_walk_page_vma(vma, &flux_smaps_walk_ops, &mss);
+		err = gflux_walk_page_vma(vma, &gflux_smaps_walk_ops, &mss);
 		if (err)
 			goto out_unlock_smaps;
 	}
@@ -325,11 +325,11 @@ int flux_mm_get_app_smaps(struct flux_mm_ctx *ctx, unsigned long arg)
 	}
 
 	req.resident = mss.resident;
-	req.pss = mss.pss >> FLUX_SMAPS_PSS_SHIFT;
-	req.pss_dirty = mss.pss_dirty >> FLUX_SMAPS_PSS_SHIFT;
-	req.pss_anon = mss.pss_anon >> FLUX_SMAPS_PSS_SHIFT;
-	req.pss_file = mss.pss_file >> FLUX_SMAPS_PSS_SHIFT;
-	req.pss_shmem = mss.pss_shmem >> FLUX_SMAPS_PSS_SHIFT;
+	req.pss = mss.pss >> GFLUX_SMAPS_PSS_SHIFT;
+	req.pss_dirty = mss.pss_dirty >> GFLUX_SMAPS_PSS_SHIFT;
+	req.pss_anon = mss.pss_anon >> GFLUX_SMAPS_PSS_SHIFT;
+	req.pss_file = mss.pss_file >> GFLUX_SMAPS_PSS_SHIFT;
+	req.pss_shmem = mss.pss_shmem >> GFLUX_SMAPS_PSS_SHIFT;
 	req.shared_clean = mss.shared_clean;
 	req.shared_dirty = mss.shared_dirty;
 	req.private_clean = mss.private_clean;
@@ -344,14 +344,14 @@ int flux_mm_get_app_smaps(struct flux_mm_ctx *ctx, unsigned long arg)
 	req.shared_hugetlb = mss.shared_hugetlb;
 	req.private_hugetlb = mss.private_hugetlb;
 	req.swap = mss.swap;
-	req.swap_pss = mss.swap_pss >> FLUX_SMAPS_PSS_SHIFT;
-	req.locked = mss.pss_locked >> FLUX_SMAPS_PSS_SHIFT;
+	req.swap_pss = mss.swap_pss >> GFLUX_SMAPS_PSS_SHIFT;
+	req.locked = mss.pss_locked >> GFLUX_SMAPS_PSS_SHIFT;
 
 out_unlock_smaps:
 	mmap_read_unlock(mm);
 	if (!err && copy_to_user((void __user *)arg, &req, sizeof(req)))
 		err = -EFAULT;
 out_put:
-	flux_proc_put(ctx, proc_key, proc);
+	gflux_proc_put(ctx, proc_key, proc);
 	return err;
 }

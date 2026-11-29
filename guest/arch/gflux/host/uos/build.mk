@@ -11,8 +11,8 @@ KBUILD_CFLAGS_KERNEL += $(call cc-option,-fno-semantic-interposition)
 # absolute 32-bit immediates. Per-CPU symbols remain zero-based offsets.
 KBUILD_LDFLAGS += --no-relax
 
-# gFlux uses the x86-64 ABI even though the build ARCH is "gflux".  Expose the
-# hardware ABI through uname(2) so userspace feature probes do not treat gFlux as
+# gflux uses the x86-64 ABI even though the build ARCH is "gflux".  Expose the
+# hardware ABI through uname(2) so userspace feature probes do not treat gflux as
 # an unknown/compat architecture.
 UTS_MACHINE := x86_64
 
@@ -75,5 +75,5 @@ install: gflux.elf scripts_unifdef
 		$(INSTALL_PATH)/include
 
 define archhelp
-  echo '  install	- Install native ELF and headers to INSTALL_PATH/{boot,include}'
+  echo '  install	- Install guest ELF and headers to INSTALL_PATH/{boot,include}'
 endef

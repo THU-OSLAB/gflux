@@ -70,7 +70,7 @@ fn syscalls() -> String {
     let mut numbers = HashSet::new();
     let mut names = HashSet::new();
     for line in source.lines().map(str::trim) {
-        let Some(args) = line.strip_prefix("GFLUX_R0_OP(") else {
+        let Some(args) = line.strip_prefix("GFLUX_HOST_OP(") else {
             continue;
         };
         let parts: Vec<_> = args
@@ -133,7 +133,7 @@ fn main() {
                 ("GFLUX_MAX_PHYS_BITS", "MAX_PHYS_BITS", "u32"),
                 ("GFLUX_NOTIFY_ENABLED", "NOTIFY_ENABLED", "u64"),
                 ("GFLUX_NOTIFY_IN_HANDLER", "NOTIFY_IN_HANDLER", "u64"),
-                ("GFLUX_R0_SYSCALL_TAG", "R0_SYSCALL_TAG", "u64"),
+                ("GFLUX_HOST_SYSCALL_TAG", "HOST_SYSCALL_TAG", "u64"),
                 ("GFLUX_GATE_SUCCESS", "GATE_SUCCESS", "i64"),
                 (
                     "GFLUX_GATE_PERMISSION_DENIED",

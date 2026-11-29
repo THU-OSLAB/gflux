@@ -34,7 +34,7 @@ asmlinkage long sys_gflux_madvise(unsigned long start, size_t len_in, int behavi
 asmlinkage long sys_gflux_mprotect(unsigned long start, size_t len,
 				 unsigned long prot);
 asmlinkage long sys_gflux_munmap(unsigned long addr, size_t len);
-extern const char *flux_elf_interpreter;
+extern const char *gflux_elf_interpreter;
 #else
 asmlinkage long sys_gflux_iopl(unsigned int level);
 asmlinkage long sys_gflux_ioperm(unsigned long from, unsigned long num,

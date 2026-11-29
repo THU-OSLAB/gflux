@@ -135,8 +135,8 @@ int gflux_runtime_fork(struct mm_struct *oldmm, struct mm_struct *mm)
 
 static int __init runtime_init(void)
 {
-	/* Flux's zpoline entry: tag the two-byte syscall's synthetic return
-	 * address and enter the existing r3 Linux syscall-ABI dispatcher.
+	/* gflux's zpoline entry: tag the two-byte syscall's synthetic return
+	 * address and enter the existing guest Linux syscall-ABI dispatcher.
 	 */
 	static const unsigned char syscall_entry[] = {
 		0x48, 0x0f, 0xba, 0x2c, 0x24, 0x3f,

@@ -219,9 +219,9 @@ CONFIG_TRACEPOINTS=y
 CONFIG_GFLUX_HOST_LINUX=y
 
 #
-# Flux configuration
+# gflux configuration
 #
-CONFIG_GFLUX_NATIVE_FULL=y
+CONFIG_GFLUX_LINUX_FULL=y
 CONFIG_64BIT=y
 CONFIG_X86_64=y
 CONFIG_X86_UMIP=y
@@ -278,14 +278,14 @@ CONFIG_GENERIC_CALIBRATE_DELAY=y
 CONFIG_GFLUX_CONSOLE_READ_PATH=y
 
 #
-# Flux Debug Options
+# gflux Debug Options
 #
 # CONFIG_X86_DEBUG_FPU is not set
 # CONFIG_X86_DEBUG_SYSCALL is not set
 # CONFIG_DEBUG_CONS_INPUT is not set
 # CONFIG_DEBUG_PROC_SWITCH is not set
-# end of Flux Debug Options
-# end of Flux configuration
+# end of gflux Debug Options
+# end of gflux configuration
 
 #
 # General architecture-dependent options
@@ -1593,7 +1593,7 @@ CONFIG_HWMON=y
 # CONFIG_HWMON_DEBUG_CHIP is not set
 
 #
-# Native drivers
+# Device drivers
 #
 # CONFIG_SENSORS_AS370 is not set
 # CONFIG_SENSORS_AXI_FAN_CONTROL is not set
@@ -2726,9 +2726,9 @@ CONFIG_TRACING=y
 # CONFIG_SAMPLES is not set
 
 #
-# flux Debugging
+# gflux Debugging
 #
-# end of flux Debugging
+# end of gflux Debugging
 
 #
 # Kernel Testing and Coverage

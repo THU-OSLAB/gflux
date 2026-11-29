@@ -59,7 +59,7 @@ static void signature(u32 *key)
 	key[8] = 0;
 	if (maximum >= 0x1a) {
 		cpuid_count(0x1a, 0, &a, &b, &c, &d);
-		key[8] = a; /* Hybrid core type/native model, if advertised. */
+		key[8] = a; /* Hybrid core type/model ID, if advertised. */
 	}
 }
 
@@ -75,7 +75,7 @@ static bool acquire_result(struct seed_result *r, bool *writer,
 		*writer = true;
 		return false;
 	}
-	/* Sleeping permits the sibling publisher to run on a shared worker.
+	/* Sleeping permits the sibling publisher to run on a shared VM CPU.
 	 * A failed/stalled publisher falls back to ordinary initialization.
 	 */
 	for (wait = 0; wait < RESULT_WAIT_MS && smp_load_acquire(&r->state) == RESULT_WRITING; wait++)

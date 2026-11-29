@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) struct Linux;
-pub(super) static BACKEND: Linux = Linux;
+pub(super) static PLATFORM: Linux = Linux;
 impl Platform for Linux {
     fn os(&self) -> Os {
         Os::Linux
@@ -16,10 +16,10 @@ impl Platform for Linux {
             bridged_terminal: true,
         }
     }
-    fn storage_backend(&self) -> Option<&dyn crate::exports::StorageBackend> {
+    fn storage_provider(&self) -> Option<&dyn crate::exports::StorageProvider> {
         Some(&crate::exports::VirtioFs)
     }
-    fn console_backend(&self) -> Option<&dyn crate::console::ConsoleBackend> {
+    fn console_provider(&self) -> Option<&dyn crate::console::ConsoleProvider> {
         Some(&crate::console::LinuxConsole)
     }
     fn check_vm_support(&self, _: Accelerator) -> io::Result<()> {
@@ -105,7 +105,7 @@ pub fn take_resize() -> bool {
     RESIZED.swap(false, Ordering::Relaxed)
 }
 
-/// Backends and bridged OCI terminal VMs get private process groups. Raw
+/// Host processes and bridged OCI terminal VMs get private process groups. Raw
 /// bring-up VMs may retain the foreground group for direct stdio. Both get a
 /// parent-death signal and a post-prctl check.
 fn own(command: &mut Command, process_group: bool, parent_death_signal: i32) {
@@ -137,7 +137,7 @@ impl OwnedChild {
     }
 
     /// A detached OCI supervisor can be killed directly by the container shim.
-    /// Tie the entire backend process to its lifetime, even if SIGTERM is masked.
+    /// Tie the entire host process to its lifetime, even if SIGTERM is masked.
     pub fn spawn_container(command: &mut Command) -> io::Result<Self> {
         Self::spawn_with_parent_signal(command, true, libc::SIGKILL)
     }

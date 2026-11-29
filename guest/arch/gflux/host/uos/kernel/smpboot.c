@@ -64,7 +64,7 @@ void start_secondary(int cpu)
 {
 	struct mm_struct *mm = &init_mm;
 
-	/* Assembly has bound the native root, idle stack, and this CPU's GS. */
+	/* Assembly has bound the guest page-table root, idle stack, and this CPU's GS. */
 	gflux_rebind_notify();
 
 	BUG_ON(cpu != smp_processor_id());

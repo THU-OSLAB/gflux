@@ -1,4 +1,4 @@
-#define pr_fmt(fmt) "flux_hook: " fmt
+#define pr_fmt(fmt) "gflux_hook: " fmt
 
 #include <linux/ftrace.h>
 #include <linux/module.h>
@@ -7,12 +7,12 @@
 #include "hook.h"
 #include "symbols.h"
 
-static int flux_resolve_hook(struct flux_ftrace_hook *hook)
+static int gflux_resolve_hook(struct gflux_ftrace_hook *hook)
 {
 	if (hook->address)
 		return -EEXIST;
 
-	hook->address = flux_lookup_symbol(hook->name);
+	hook->address = gflux_lookup_symbol(hook->name);
 	if (!hook->address) {
 		pr_err("unresolved symbol: %s\n", hook->name);
 		return -ENOENT;
@@ -22,13 +22,13 @@ static int flux_resolve_hook(struct flux_ftrace_hook *hook)
 	return 0;
 }
 
-static void notrace flux_ftrace_thunk(unsigned long ip,
+static void notrace gflux_ftrace_thunk(unsigned long ip,
 				      unsigned long parent_ip,
 				      struct ftrace_ops *ops,
 				      struct ftrace_regs *regs)
 {
-	struct flux_ftrace_hook *hook =
-		container_of(ops, struct flux_ftrace_hook, ops);
+	struct gflux_ftrace_hook *hook =
+		container_of(ops, struct gflux_ftrace_hook, ops);
 	struct pt_regs *regs_ptr = ftrace_get_regs(regs);
 
 	if (hook->bypass_nonreturning_syscalls &&
@@ -44,15 +44,15 @@ static void notrace flux_ftrace_thunk(unsigned long ip,
 	}
 }
 
-static int flux_install_hook(struct flux_ftrace_hook *hook)
+static int gflux_install_hook(struct gflux_ftrace_hook *hook)
 {
 	int err;
 
-	err = flux_resolve_hook(hook);
+	err = gflux_resolve_hook(hook);
 	if (err)
 		return err;
 
-	hook->ops.func = flux_ftrace_thunk;
+	hook->ops.func = gflux_ftrace_thunk;
 	hook->ops.flags = FTRACE_OPS_FL_SAVE_REGS | FTRACE_OPS_FL_RECURSION |
 			  FTRACE_OPS_FL_IPMODIFY;
 	err = ftrace_set_filter_ip(&hook->ops, hook->address, 0, 1);
@@ -73,7 +73,7 @@ out_clear:
 	return err;
 }
 
-static int flux_remove_hook(struct flux_ftrace_hook *hook)
+static int gflux_remove_hook(struct gflux_ftrace_hook *hook)
 {
 	int err;
 
@@ -91,35 +91,35 @@ static int flux_remove_hook(struct flux_ftrace_hook *hook)
 	return 0;
 }
 
-int flux_hook_group_install(struct flux_hook_group *group)
+int gflux_hook_group_install(struct gflux_hook_group *group)
 {
 	int i, err;
 
 	for (i = 0; i < group->nr_hooks; i++) {
-		err = flux_install_hook(&group->hooks[i]);
+		err = gflux_install_hook(&group->hooks[i]);
 		if (err) {
 			while (--i >= 0)
-				flux_remove_hook(&group->hooks[i]);
+				gflux_remove_hook(&group->hooks[i]);
 			return err;
 		}
 	}
 	return 0;
 }
 
-int flux_hook_group_remove(struct flux_hook_group *group)
+int gflux_hook_group_remove(struct gflux_hook_group *group)
 {
 	int i, err;
 	int first_err = 0;
 
 	for (i = 0; i < group->nr_hooks; i++) {
-		err = flux_remove_hook(&group->hooks[i]);
+		err = gflux_remove_hook(&group->hooks[i]);
 		if (err && !first_err)
 			first_err = err;
 	}
 	return first_err;
 }
 
-bool flux_hook_group_active(struct flux_hook_group *group)
+bool gflux_hook_group_active(struct gflux_hook_group *group)
 {
 	int i;
 

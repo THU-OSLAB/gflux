@@ -15,11 +15,11 @@ pub fn verify(mode: Host) -> io::Result<()> {
         && !std::fs::read_to_string("/proc/self/mountinfo")?
             .lines()
             .any(|line| {
-                line.split_whitespace().nth(4) == Some(CONTROL) && line.contains(" - flux_hostfs ")
+                line.split_whitespace().nth(4) == Some(CONTROL) && line.contains(" - gflux_hostfs ")
             })
     {
         return Err(io::Error::other(
-            "Linux init requires its backend control mount",
+            "Linux init requires its host control mount",
         ));
     }
     Ok(())

@@ -1,4 +1,4 @@
-//! Platform-side gFlux manager.
+//! Platform-side gflux manager.
 pub mod cli;
 pub mod launch;
 pub use gflux_manager_platform as platform;

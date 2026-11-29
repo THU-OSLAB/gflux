@@ -12,7 +12,7 @@ __pycache__/
 
 # Project designs and experiment notes are maintained outside this repository.
 /docs/
-/native-r0-interface-proposal.md
+/host-call-interface-proposal.md
 /core-leasing-design.md
 /linux/GFLUX.md
 

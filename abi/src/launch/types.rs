@@ -1,5 +1,5 @@
 //! Workload launch description and the policy invariants it must satisfy.
-//! No host path, backend implementation or OCI JSON parser is needed here.
+//! No host path, host implementation or OCI JSON parser is needed here.
 use alloc::string::String;
 use alloc::vec::Vec;
 

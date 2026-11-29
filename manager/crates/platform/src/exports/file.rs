@@ -1,4 +1,4 @@
-//! Private single-file exports for the Linux guest-kernel backend.
+//! Private single-file exports for the Linux host process.
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -49,7 +49,7 @@ impl FileExport {
         })
     }
 
-    /// Publish detached mounts only in the new backend's mount namespace.
+    /// Publish detached mounts only in the new host process's mount namespace.
     pub fn install(command: &mut Command, exports: Vec<Self>) {
         if exports.is_empty() {
             return;

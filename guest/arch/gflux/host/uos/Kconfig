@@ -61,10 +61,10 @@ config GFLUX_HOST_UOS
 config ARCH_HAS_PROC_MAPS
 	def_bool y
 
-menu "gFlux configuration"
+menu "gflux configuration"
 
 config GFLUX_CONSOLE_TTY
-	bool "Native gFlux TTY console"
+	bool "Guest TTY console"
 	depends on TTY
 	default y
 	select HVC_DRIVER
@@ -77,20 +77,20 @@ choice
 	prompt "Application SYSCALL dispatch"
 	default GFLUX_ZPOLINE_SYSCALLS
 	help
-	  Select how native application SYSCALL instructions reach the guest Linux kernel.
+	  Select how application SYSCALL instructions reach the guest Linux kernel.
 
-config GFLUX_NATIVE_SYSCALLS
-	bool "A: host delegates native application SYSCALL to guest"
+config GFLUX_DIRECT_SYSCALLS
+	bool "A: host delegates application SYSCALL to guest"
 	help
 	  Keep application syscall and red-zone bytes unchanged, including JIT.
-	  The host delegates native application syscalls to the guest's Linux
+	  The host delegates application syscalls to the guest's Linux
 	  dispatcher.
 
 config GFLUX_ZPOLINE_SYSCALLS
 	bool "B: host delegates application SYSCALL through the guest gates"
 	help
 	  Application SYSCALL instructions reach the guest through the existing
-	  call gates; the host keeps native-syscall delegation for instructions
+	  call gates; the host keeps direct syscall delegation for instructions
 	  that do not use a gate.
 
 endchoice
@@ -99,7 +99,7 @@ config GFLUX_COMPACT_CODE
 	bool "Compact position-independent kernel code"
 	default y
 	help
-	  Use small PIC for the bounded native ELF image. SMP retains GOT accesses
+	  Use small PIC for the bounded guest ELF image. SMP retains GOT accesses
 	  to zero-based per-CPU symbols through Linux's weak-percpu definitions;
 	  UP uses ordinary image-relative data symbols.
 	  Does not move the image. Modules retain large
@@ -118,7 +118,7 @@ config X86_UMIP
 	bool "Expose host x86 UMIP capability"
 	depends on X86_64
 	help
-	  gFlux user instructions execute on the x86 host. Enable this only when
+	  gflux user instructions execute on the x86 host. Enable this only when
 	  the host kernel enforces User-Mode Instruction Prevention so userspace
 	  and capability probes observe the effective execution environment.
 
@@ -207,7 +207,7 @@ config BUILTIN_CMDLINE
 	  command line.
 
 config GFLUX_SMP
-	bool "Build gFlux with SMP support"
+	bool "Build gflux with SMP support"
 	default n
 	select GENERIC_SMP_IDLE_THREAD
 	help
@@ -226,7 +226,7 @@ config SMP
 	default GFLUX_SMP
 
 config GFLUX_MAX_CPUS
-	int "Maximum number of CPUs supported by gFlux"
+	int "Maximum number of CPUs supported by gflux"
 	range 1 16 if SMP
 	range 1 1 if !SMP
 	default 1
@@ -250,26 +250,26 @@ config ARCH_FORCE_MAX_ORDER
 	default 16
 
 choice
-	prompt "Default scheduler policy for gFlux user tasks"
+	prompt "Default scheduler policy for gflux user tasks"
 	default GFLUX_SCHED_NORMAL
 	help
-	  Select the scheduler policy assigned to the initial gFlux user task.
+	  Select the scheduler policy assigned to the initial gflux user task.
 	  Child tasks inherit this policy unless changed later.
 
 config GFLUX_SCHED_NORMAL
 	bool "SCHED_NORMAL"
 	help
-	  Run gFlux user tasks in the fair scheduling class.
+	  Run gflux user tasks in the fair scheduling class.
 
 config GFLUX_SCHED_FIFO
 	bool "SCHED_FIFO"
 	help
-	  Run gFlux user tasks in the real-time FIFO scheduling class.
+	  Run gflux user tasks in the real-time FIFO scheduling class.
 
 config GFLUX_SCHED_RR
 	bool "SCHED_RR"
 	help
-	  Run gFlux user tasks in the real-time round-robin scheduling class.
+	  Run gflux user tasks in the real-time round-robin scheduling class.
 
 endchoice
 
@@ -303,7 +303,7 @@ config GFLUX_NUMA_EMULATION
 	depends on NUMA
 	default n
 	help
-	  Split the gFlux memory map into two virtual NUMA nodes when no
+	  Split the gflux memory map into two virtual NUMA nodes when no
 	  explicit numa= topology was supplied and the boot command line contains
 	  gflux_numa_emulation=on. Linux's generic memory-policy implementation
 	  remains authoritative; this option does not fabricate syscall return
@@ -370,7 +370,7 @@ config GENERIC_CALIBRATE_DELAY
 	def_bool y
 
 
-menu "gFlux Debug Options"
+menu "gflux Debug Options"
 	depends on DEBUG_KERNEL
 
 	config X86_DEBUG_FPU

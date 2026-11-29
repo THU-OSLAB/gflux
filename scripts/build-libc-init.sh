@@ -2,7 +2,7 @@
 set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo_root/scripts/kernel-paths.sh"
-kind=${GFLUX_LIBC_KIND:-flux}
+kind=${GFLUX_LIBC_KIND:-gflux}
 compiler=${GFLUX_LIBC_CC:-gcc}
 output=${GFLUX_LIBC_ROOTFS:-"$repo_root/build/libc-rootfs"}
 source=${GFLUX_LIBC_INIT_SOURCE:?"set GFLUX_LIBC_INIT_SOURCE to a guest init source file"}
@@ -10,10 +10,10 @@ link_flags=()
 start_files=()
 end_files=()
 case "$kind" in
-    flux)
+    gflux)
         prefix=${GFLUX_GLIBC_PREFIX:-"$repo_root/build/glibc-install"}
         if [[ ! -f "$prefix/lib/libc.a" ]]; then
-            echo "Build the patched Flux glibc first: make build-glibc" >&2
+            echo "Build the patched gflux glibc first: make build-glibc" >&2
             exit 1
         fi
         prefix=$(cd "$prefix" && pwd)
@@ -23,13 +23,13 @@ case "$kind" in
         ;;
     musl) compiler=${GFLUX_LIBC_CC:-musl-gcc} ;;
     system) ;;
-    *) echo "Unknown GFLUX_LIBC_KIND: $kind (flux, musl, system)" >&2; exit 1 ;;
+    *) echo "Unknown GFLUX_LIBC_KIND: $kind (gflux, musl, system)" >&2; exit 1 ;;
 esac
 if ! command -v "$compiler" >/dev/null; then
     echo "missing libc compiler: $compiler" >&2
     exit 1
 fi
-if [[ "$kind" == flux ]]; then
+if [[ "$kind" == gflux ]]; then
     start_files+=("$("$compiler" -print-file-name=crtbeginT.o)")
     end_files=(-Wl,--start-group "$prefix/lib/libc.a" -lgcc -lgcc_eh -Wl,--end-group
         "$("$compiler" -print-file-name=crtend.o)" "$prefix/lib/crtn.o")

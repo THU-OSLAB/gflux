@@ -1,27 +1,27 @@
-# gFlux
+# gflux
 
 A secure container that runs inside one VM, comparable to gVisor in a VM.
-gFlux runs a Linux guest kernel in a deprivileged domain and delegates
+gflux runs a Linux guest kernel in a deprivileged domain and delegates
 privileged CPU and memory operations to one of two **host** implementations.
 
 ## Layers
 
 | Layer | Implementation | Responsibility |
 | --- | --- | --- |
-| **host `linux`** | `host/linux` (guest process and kernel module) | Linux worker threads, shared memory, signals, timers and the kernel-module interface. |
+| **host `linux`** | `host/linux` (guest process and kernel module) | Linux host thread threads, shared memory, signals, timers and the kernel-module interface. |
 | **host `uos`** | `host/uos` (privileged kernel) | Boot, page tables, PCID handling, faults, interrupts and host calls for the guest. |
 | **guest** | `guest/arch/gflux` on `guest/linux` (Linux 7.2) | Scheduling, memory management, filesystems, syscalls and device drivers of the guest kernel. |
 | **manager** | `manager` | OCI preparation, resource admission and instance lifecycle. |
 | **init** | `init` | Namespace, mount, identity, limit and terminal setup inside the guest, then exec. |
 
 `host` is the privileged layer under the guest. `GFLUX_HOST=linux|uos` selects
-its implementation. The guest is one Linux tree (`guest/linux`) with the gFlux
+its implementation. The guest is one Linux tree (`guest/linux`) with the gflux
 architecture at `guest/arch/gflux`, which the source tree reaches through the
 `arch/gflux` symlink. The architecture has a single Kconfig, a single Makefile
 and one `guest/arch/gflux/host/<implementation>` directory per host
 implementation.
 
-gFlux does not use user interrupts, protection keys or binary rewriting for
+gflux does not use user interrupts, protection keys or binary rewriting for
 isolation. Application isolation is provided by the host switcher: each
 application runs on its own page tables and every application entry (syscall,
 fault, interrupt) goes through the switcher. The switcher is being implemented
@@ -103,7 +103,7 @@ implementation lives in the manager library (`manager/src/runtime/`).
 ## Patch series
 
 `guest/patches/linux` and `guest/patches/uos` hold the downstream series for the
-two host implementations. `scripts/flux-kernel-patches.sh` applies them in a
+two host implementations. `scripts/gflux-kernel-patches.sh` applies them in a
 reversible transaction that also locks the source tree; builds enter that
 transaction automatically and restore the base tree afterwards.
 

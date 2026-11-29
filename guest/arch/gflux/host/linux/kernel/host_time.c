@@ -4,12 +4,12 @@
 #include <asm/host_time.h>
 #include <asm/unistd.h>
 
-int flux_host_read_persistent_clock(struct timespec64 *time)
+int gflux_host_read_persistent_clock(struct timespec64 *time)
 {
 	return host_syscall(__NR_clock_gettime, CLOCK_REALTIME, time);
 }
 
-unsigned long long flux_host_monotonic_ns(void)
+unsigned long long gflux_host_monotonic_ns(void)
 {
 	struct timespec64 time;
 

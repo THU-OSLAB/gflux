@@ -125,7 +125,7 @@ pub fn tsc_hz() -> u64 {
 }
 
 // Q35 legacy-PIT fallback, following Linux arch/x86/kernel/tsc.c's mode-0
-// channel-2 calibration. This runs once in r0, never on an IRQ fast path.
+// channel-2 calibration. This runs once in host, never on an IRQ fast path.
 fn calibrate_pit() -> u64 {
     const PIT_HZ: u64 = 1_193_182;
     const LATCH: u16 = (PIT_HZ / 100) as u16;

@@ -9,7 +9,7 @@ use gflux_abi::uos::boot::SharedSegment;
 pub(crate) mod pages;
 
 pub const MAX_SEGMENTS: usize = 32;
-pub const CACHE_VA: u64 = crate::mm::layout::R3_DIRECT_BASE + 59 * 1024 * 1024;
+pub const CACHE_VA: u64 = crate::mm::layout::GUEST_DIRECT_BASE + 59 * 1024 * 1024;
 pub struct ImageSeed {
     pub entry: u64,
     pub image: u64,

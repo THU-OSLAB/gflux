@@ -56,7 +56,7 @@ static inline void user_access_restore(unsigned long flags)
  * Leave RCX at the original size on fault and clear it only after the store,
  * preserving raw_copy_*_user's uncopied-byte result without widening access.
  */
-#define FLUX_COPY_USER_SCALAR(insn, reg)                                  \
+#define GFLUX_COPY_USER_SCALAR(insn, reg)                                  \
 	asm volatile("1: " insn " (%%rsi), %%" reg "\n\t"                 \
 		     "2: " insn " %%" reg ", (%%rdi)\n\t"                 \
 		     "xor %%ecx, %%ecx\n\t"                                 \
@@ -74,16 +74,16 @@ copy_user_generic(void *to, const void *from, unsigned long len)
 		case 0:
 			return 0;
 		case 1:
-			FLUX_COPY_USER_SCALAR("movb", "al");
+			GFLUX_COPY_USER_SCALAR("movb", "al");
 			return len;
 		case 2:
-			FLUX_COPY_USER_SCALAR("movw", "ax");
+			GFLUX_COPY_USER_SCALAR("movw", "ax");
 			return len;
 		case 4:
-			FLUX_COPY_USER_SCALAR("movl", "eax");
+			GFLUX_COPY_USER_SCALAR("movl", "eax");
 			return len;
 		case 8:
-			FLUX_COPY_USER_SCALAR("movq", "rax");
+			GFLUX_COPY_USER_SCALAR("movq", "rax");
 			return len;
 		}
 	}
@@ -96,7 +96,7 @@ copy_user_generic(void *to, const void *from, unsigned long len)
 		     : "memory", "rax");
 	return len;
 }
-#undef FLUX_COPY_USER_SCALAR
+#undef GFLUX_COPY_USER_SCALAR
 #else
 /*
  * A fixed-width user access needs one load and one store, not a REP setup.
@@ -180,7 +180,7 @@ __clear_user(void __user *addr, unsigned long size)
 }
 #define __clear_user __clear_user
 
-static inline bool flux_arch_uaccess_range_ok(unsigned long start,
+static inline bool gflux_arch_uaccess_range_ok(unsigned long start,
 					      unsigned long end)
 {
 	return true;
@@ -209,7 +209,7 @@ __clear_user(void __user *addr, unsigned long size)
 #include <linux/unaligned.h>
 
 #ifdef CONFIG_GFLUX_HOST_LINUX
-static __always_inline int flux_access_ok(const void __user *ptr,
+static __always_inline int gflux_access_ok(const void __user *ptr,
 					  unsigned long size)
 {
 	unsigned long addr = (unsigned long)ptr;
@@ -221,8 +221,8 @@ static __always_inline int flux_access_ok(const void __user *ptr,
 		return 1;
 
 	/*
-	 * Keep Flux compatible with runtime/internal host C pointers and early
-	 * Flux startup: a full Flux-VMA access_ok() rejects valid loader argv/env
+	 * Keep gflux compatible with runtime/internal host C pointers and early
+	 * gflux startup: a full gflux-VMA access_ok() rejects valid loader argv/env
 	 * paths before user code is running.  Still reject the low guard page so
 	 * NULL/0x1 bad-user-pointer tests fault before host alias mappings can turn
 	 * them into EINVAL/EBADF.
@@ -232,7 +232,7 @@ static __always_inline int flux_access_ok(const void __user *ptr,
 
 	return 1;
 }
-#define __access_ok flux_access_ok
+#define __access_ok gflux_access_ok
 #else
 static __always_inline int gflux_access_ok(const void __user *ptr,
 					  unsigned long size)

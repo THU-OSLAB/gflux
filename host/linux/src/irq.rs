@@ -1,4 +1,4 @@
-//! Worker IRQ endpoints owned by one guest instance. Each logical CPU binds
+//! Host thread IRQ endpoints owned by one guest instance. Each logical CPU binds
 //! its own endpoint descriptor before the guest can post a notification.
 use crate::device::Module;
 use std::io;
@@ -23,14 +23,14 @@ impl Routes {
             .endpoints
             .get(logical)
             .ok_or_else(|| io::Error::other("invalid IRQ endpoint"))?;
-        slot.set(module.bind_worker_irq()?)
+        slot.set(module.bind_host_thread_irq()?)
             .map_err(|_| io::Error::other("IRQ endpoint already bound"))
     }
 
     pub fn address(&self) -> *mut i32 {
         self.descriptors
             .get_or_init(|| {
-                // The bound-worker barrier precedes guest boot. The endpoint
+                // The host thread binding barrier precedes guest boot. The endpoint
                 // owners remain live until all guest CPUs have retired.
                 self.endpoints
                     .iter()

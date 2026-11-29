@@ -6,7 +6,7 @@
 #include <asm-generic/numa.h>
 
 #ifdef CONFIG_GFLUX_HOST_LINUX
-extern int flux_max_nodes;
+extern int gflux_max_nodes;
 #else
 extern int gflux_max_nodes;
 #endif

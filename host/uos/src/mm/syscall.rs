@@ -288,7 +288,7 @@ pub fn destroy(owner: u64, raw: u64) -> i64 {
     })())
 }
 
-/// Diagnostic: compare the actual CR3 with the registered native PGD.
+/// Diagnostic: compare the actual CR3 with the registered guest PGD.
 pub fn current_root(owner: u64, host_cpu: u8, raw: u64) -> i64 {
     if usize::from(host_cpu) >= crate::MAX_CPUS {
         return EINVAL;
@@ -357,7 +357,7 @@ pub fn invalidate(owner: u64, host_cpu: u8, raw: u64, start: u64, end: u64) -> i
                 if transaction.targets & (1_u64 << cpu) != 0 {
                     spaces()
                         .acknowledge_tlb(handle, cpu as u8, transaction.generation)
-                        .expect("completed native table fence");
+                        .expect("completed guest page-table fence");
                 }
             }
         } else {

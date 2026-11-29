@@ -127,8 +127,8 @@ fn with_cache<T>(
     if let Some(resident) = crate::instance::cpu(owner, crate::cpu::smp::local_state().id())
         && let Some(base) = resident.pcid_base()
     {
-        // SAFETY: this cache belongs to this pinned worker, including when
-        // an incoming fence targets a suspended resident on the same worker.
+        // SAFETY: this cache belongs to this VM CPU, including when
+        // an incoming fence targets a suspended resident on the same VM CPU.
         return resident.pcid().with_mut(|cache| operation(cache, base));
     }
     LOCAL_TLB
@@ -220,7 +220,7 @@ unsafe fn bind_root(owner: u64, handle: u64, root: u64, generation: u64) {
 }
 
 /// Shared guest kernel mappings require every tag in its namespace to be revoked.
-/// Native guest leaves exclude GLOBAL; host-owned mapping changes revoke all tags.
+/// Guest leaves exclude GLOBAL; host-owned mapping changes revoke all tags.
 /// Inactive private roots need no IPI: their generation forces a flush on bind.
 fn flush_all_for(owner: u64) {
     // The guest kernel mappings are shared only within that instance. Revoke its

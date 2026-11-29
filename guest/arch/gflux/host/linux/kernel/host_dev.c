@@ -8,21 +8,21 @@
 #include <asm/unistd.h>
 #include <asm/ioctl.h>
 
-int flux_host_dev_fd = -1;
+int gflux_host_dev_fd = -1;
 
-void flux_host_mm_init(void)
+void gflux_host_mm_init(void)
 {
-	flux_host_dev_fd =
-		host_syscall(__NR_open, FLUX_MM_DEV_PATH, O_RDWR | O_CLOEXEC);
-	if (flux_host_dev_fd < 0) {
-		pr_err("failed to open " FLUX_MM_DEV_PATH "\n");
+	gflux_host_dev_fd =
+		host_syscall(__NR_open, GFLUX_MM_DEV_PATH, O_RDWR | O_CLOEXEC);
+	if (gflux_host_dev_fd < 0) {
+		pr_err("failed to open " GFLUX_MM_DEV_PATH "\n");
 	}
 }
 
-void flux_host_mm_exit(void)
+void gflux_host_mm_exit(void)
 {
-	if (flux_host_dev_fd >= 0) {
-		host_syscall(__NR_close, flux_host_dev_fd);
-		flux_host_dev_fd = -1;
+	if (gflux_host_dev_fd >= 0) {
+		host_syscall(__NR_close, gflux_host_dev_fd);
+		gflux_host_dev_fd = -1;
 	}
 }

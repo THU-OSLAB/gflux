@@ -205,7 +205,7 @@ void __init setup_per_cpu_areas(void)
 	delta = (unsigned long)pcpu_base_addr - (unsigned long)__per_cpu_start;
 	for_each_possible_cpu(cpu) {
 		__per_cpu_offset[cpu] = delta + pcpu_unit_offsets[cpu];
-		/* gFlux-specific percpu finalization (mirrors arch/gflux percpu.c). */
+		/* gflux-specific percpu finalization (mirrors arch/gflux percpu.c). */
 		per_cpu(this_cpu_off, cpu) = __per_cpu_offset[cpu];
 		per_cpu(tls_pcpu.cpu_number, cpu) = cpu;
 

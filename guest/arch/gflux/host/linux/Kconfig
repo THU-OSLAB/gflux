@@ -3,7 +3,7 @@ config GFLUX_HOST_LINUX
 	def_bool y
 	depends on !COMPAT && !USER_RETURN_NOTIFIER
 	select ARCH_SUPPORTS_ATOMIC_RMW
-	select ARCH_SUPPORTS_PER_VMA_LOCK if GFLUX_NATIVE_FULL
+	select ARCH_SUPPORTS_PER_VMA_LOCK if GFLUX_LINUX_FULL
 	select ARCH_USE_QUEUED_RWLOCKS
 	select ARCH_USE_QUEUED_SPINLOCKS if X86_64
 	select ARCH_WANTS_NO_INSTR
@@ -30,19 +30,19 @@ config GFLUX_HOST_LINUX
 	select HAS_DMA
 	select HAVE_ARCH_KASAN
 	select HAVE_ARCH_MMAP_RND_BITS	if MMU
-	select HAVE_ARCH_SECCOMP_FILTER if GFLUX_NATIVE_FULL
+	select HAVE_ARCH_SECCOMP_FILTER if GFLUX_LINUX_FULL
 	select HAVE_MEMBLOCK
 	select HAVE_REGS_AND_STACK_ACCESS_API
-	select HAVE_PERF_EVENTS if GFLUX_NATIVE_FULL
+	select HAVE_PERF_EVENTS if GFLUX_LINUX_FULL
 	select HAVE_ARCH_TRANSPARENT_HUGEPAGE if MMU
 	select HAVE_GENERIC_VDSO if X86_64
-	select GENERIC_VDSO_TIME_NS if GFLUX_NATIVE_FULL && X86_64
+	select GENERIC_VDSO_TIME_NS if GFLUX_LINUX_FULL && X86_64
 	select GENERIC_TIME_VSYSCALL if X86_64
 	select HAVE_RSEQ
 	select HAVE_ARCH_USERFAULTFD_WP if USERFAULTFD
 	select HAVE_ARCH_USERFAULTFD_MINOR if USERFAULTFD
 	select HAVE_SETUP_PER_CPU_AREA
-	select HAVE_UID16 if GFLUX_NATIVE_FULL
+	select HAVE_UID16 if GFLUX_LINUX_FULL
 	select HIGH_RES_TIMERS
 	select MMU_GATHER_MERGE_VMAS 	if MMU
 	select ARCH_SUPPORTS_HUGETLBFS	if MMU
@@ -55,17 +55,17 @@ config GFLUX_HOST_LINUX
 config ARCH_HAS_PROC_MAPS
 	def_bool y
 
-menu "gFlux Linux host configuration"
+menu "gflux Linux host configuration"
 
 config GFLUX_LOCAL_TIMER
 	def_bool n
 
 config GFLUX_STATIC_HUGETLB_SHARE
-	bool "Use shared hugetlb PMDs for static Flux memory"
+	bool "Use shared hugetlb PMDs for static gflux memory"
 	depends on !NUMA
 	default n
 	help
-	  Experimental native host hugetlb page-table sharing. Static memory
+	  Experimental host hugetlb page-table sharing. Static memory
 	  (DMA plus normal memory minus the elastic pool) must be a multiple
 	  of 1 GiB. Requires a preallocated host 2 MiB hugepage pool. Allocation
 	  failure aborts boot; there is no silent base-page fallback. Elastic
@@ -83,8 +83,8 @@ config GFLUX_HOST_LINUX_FAULT_REPAIR
 	  shared mappings, and failed registration retain the normal fault path.
 	  The module must enable fork_fault_repair separately.
 
-config GFLUX_NATIVE_FULL
-	bool "Enable the full Linux native profile"
+config GFLUX_LINUX_FULL
+	bool "Enable the full Linux host profile"
 	default n
 	help
 	  Enable the complete process, security, tracing and namespace
@@ -101,9 +101,9 @@ config X86_64
 
 config X86_UMIP
 	bool "Expose host x86 UMIP capability"
-	depends on X86_64 && GFLUX_NATIVE_FULL
+	depends on X86_64 && GFLUX_LINUX_FULL
 	help
-	  Flux user instructions execute on the x86 host. Enable this only when
+	  gflux user instructions execute on the x86 host. Enable this only when
 	  the host kernel enforces User-Mode Instruction Prevention so userspace
 	  and capability probes observe the effective execution environment.
 
@@ -142,7 +142,7 @@ config PGTABLE_LEVELS
 	default 4
 
 config COREDUMP
-	def_bool GFLUX_NATIVE_FULL
+	def_bool GFLUX_LINUX_FULL
 
 config BIG_ENDIAN
 	def_bool n
@@ -191,11 +191,11 @@ config BUILTIN_CMDLINE
 	help
 	  Enter arguments here that should be compiled into the kernel
 	  image and used at boot time. The command line provided to
-	  flux_start_kernel is appended to this string to form the full
+	  gflux_start_kernel is appended to this string to form the full
 	  command line.
 
 config GFLUX_SMP
-	bool "Build Flux with SMP support"
+	bool "Build gflux with SMP support"
 	default n
 	select GENERIC_SMP_IDLE_THREAD
 	help
@@ -214,13 +214,13 @@ config SMP
 	default GFLUX_SMP
 
 config GFLUX_MAX_CPUS
-	int "Maximum number of CPUs supported by Flux"
+	int "Maximum number of CPUs supported by gflux"
 	range 1 64 if SMP
 	range 1 1 if !SMP
 	default 1
 	help
 	  The shared return area provides 64 independent slots for each return
-	  class. Keep this limit synchronized with FLUX_RETURN_SLOT_CAPACITY.
+	  class. Keep this limit synchronized with GFLUX_RETURN_SLOT_CAPACITY.
 
 if SMP
 config NR_CPUS
@@ -238,26 +238,26 @@ config ARCH_FORCE_MAX_ORDER
 	default 16
 
 choice
-	prompt "Default scheduler policy for Flux user tasks"
+	prompt "Default scheduler policy for gflux user tasks"
 	default GFLUX_SCHED_NORMAL
 	help
-	  Select the scheduler policy assigned to the initial Flux user task.
+	  Select the scheduler policy assigned to the initial gflux user task.
 	  Child tasks inherit this policy unless changed later.
 
 config GFLUX_SCHED_NORMAL
 	bool "SCHED_NORMAL"
 	help
-	  Run Flux user tasks in the fair scheduling class.
+	  Run gflux user tasks in the fair scheduling class.
 
 config GFLUX_SCHED_FIFO
 	bool "SCHED_FIFO"
 	help
-	  Run Flux user tasks in the real-time FIFO scheduling class.
+	  Run gflux user tasks in the real-time FIFO scheduling class.
 
 config GFLUX_SCHED_RR
 	bool "SCHED_RR"
 	help
-	  Run Flux user tasks in the real-time round-robin scheduling class.
+	  Run gflux user tasks in the real-time round-robin scheduling class.
 
 endchoice
 
@@ -288,12 +288,12 @@ config NODES_SHIFT
 
 config GFLUX_NUMA_EMULATION
 	bool "Expose a two-node virtual NUMA topology"
-	depends on NUMA && GFLUX_NATIVE_FULL
+	depends on NUMA && GFLUX_LINUX_FULL
 	default n
 	help
-	  Split the Flux memory map into two virtual NUMA nodes when no
+	  Split the gflux memory map into two virtual NUMA nodes when no
 	  explicit numa= topology was supplied and the boot command line contains
-	  flux_numa_emulation=on. Linux's generic memory-policy implementation
+	  gflux_numa_emulation=on. Linux's generic memory-policy implementation
 	  remains authoritative; this option does not fabricate syscall return
 	  values. Leave the boot option unset when host-backed NUMA locality is
 	  required.
@@ -347,12 +347,12 @@ config HZ
 	default 1000
 
 config GFLUX_RUNC
-	bool "Build Flux OCI/runc userspace support"
+	bool "Build gflux OCI/runc userspace support"
 	default y
 	help
-	  Build the Flux userspace OCI/runc integration, including the
-	  flux-runc binary and OCI bundle parsing/rootfs setup helpers used
-	  by the Flux launcher.
+	  Build the gflux userspace OCI/runc integration, including the
+	  gflux-runc binary and OCI bundle parsing/rootfs setup helpers used
+	  by the gflux launcher.
 
 config X86_TSC
 	depends on X86_64
@@ -364,13 +364,13 @@ config GENERIC_CALIBRATE_DELAY
 	def_bool y
 
 config GFLUX_CONSOLE_READ_PATH
-	bool "Enable flux_console read path"
+	bool "Enable gflux_console read path"
 	default y
 	help
-	  If this option is enabled then /dev/flux_console0 will support
+	  If this option is enabled then /dev/gflux_console0 will support
 	  reading console input from the host via a dedicated input thread.
 
-	  If this option is disabled then flux_console still supports the
+	  If this option is disabled then gflux_console still supports the
 	  printk and TTY write paths, but no console read path is compiled in.
 
 config GFLUX_ELASTIC_MEMORY
@@ -381,7 +381,7 @@ config GFLUX_ELASTIC_MEMORY
 	help
 	  Reserve a separate bitmap-allocated pool at boot. Capacity changes
 	  revoke and release whole empty host extents without memory hotplug.
-	  Order-0 movable allocations opt in through /proc/flux_elastic.
+	  Order-0 movable allocations opt in through /proc/gflux_elastic.
 	  This experimental pool has separate accounting from buddy memory.
 
 config GFLUX_ELASTIC_MIGRATION
@@ -400,7 +400,7 @@ config GFLUX_ELASTIC_POOL_MB
 	range 2 512
 	default 32
 
-menu "Flux Debug Options"
+menu "gflux Debug Options"
 	depends on DEBUG_KERNEL
 
 	config X86_DEBUG_FPU

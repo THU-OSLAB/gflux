@@ -246,7 +246,7 @@ static inline void ptrace_disable(struct task_struct *child)
  * Bits 34..37 are internal flags, not sequential operation numbers.
  */
 #define GFLUX_REGS_IRQ_DISABLED (1ULL << 34)
-#define GFLUX_REGS_R0_ENTRY (1ULL << 35)
+#define GFLUX_REGS_HOST_ENTRY (1ULL << 35)
 #define GFLUX_REGS_SYSCALL_C_ABI_BIT 36
 #define GFLUX_REGS_SYSCALL_C_ABI (1ULL << GFLUX_REGS_SYSCALL_C_ABI_BIT)
 #define GFLUX_REGS_EXIT_WORK (1ULL << 37)

@@ -50,14 +50,14 @@ unsigned long profile_pc(struct pt_regs *regs)
 
 #ifndef CONFIG_X86_TSC
 
-static u64 native_clock(void)
+static u64 read_host_clock(void)
 {
 	return gflux_clock_read();
 }
 
 static u64 clock_read(struct clocksource *cs)
 {
-	return native_clock();
+	return read_host_clock();
 }
 
 static struct clocksource gflux_clocksource = {
@@ -72,9 +72,9 @@ static unsigned long long boot_time;
 
 void __ndelay(unsigned long nsecs)
 {
-	unsigned long long start = native_clock();
+	unsigned long long start = read_host_clock();
 
-	while (native_clock() < start + nsecs)
+	while (read_host_clock() < start + nsecs)
 		;
 }
 
@@ -97,14 +97,14 @@ unsigned long long sched_clock(void)
 	if (!boot_time)
 		return 0;
 
-	return native_clock() - boot_time;
+	return read_host_clock() - boot_time;
 }
 
 void __init time_init(void)
 {
 	int ret;
 
-	boot_time = native_clock();
+	boot_time = read_host_clock();
 
 	ret = clocksource_register_hz(&gflux_clocksource, NSEC_PER_SEC);
 	if (ret) {

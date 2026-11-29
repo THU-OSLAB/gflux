@@ -1,4 +1,4 @@
-//! One borrowed guest ABI, retained for the complete worker lifetime.
+//! One borrowed guest ABI, retained for the complete host process lifetime.
 use gflux_abi::linux::{
     guest_image::{self, Description, Host},
     host_ops::Operations,
@@ -38,11 +38,11 @@ unsafe impl Sync for Kernel {}
 impl Kernel {
     /// # Safety
     /// Load only a trusted, locally built guest artifact. ELF constructors have
-    /// native host authority, just as the executable owning this backend does.
+    /// the host process's authority, just as its executable does.
     pub unsafe fn open(path: &Path) -> io::Result<Self> {
         let library = unsafe { Library::new(path) }.map_err(load_error)?;
         let describe: unsafe extern "C" fn() -> *const Description =
-            unsafe { symbol(&library, c"gflux_native_describe")? };
+            unsafe { symbol(&library, c"gflux_guest_image_describe")? };
         let pointer = unsafe { describe() };
         if pointer.is_null() {
             return Err(invalid("guest returned no ABI description"));
@@ -50,26 +50,26 @@ impl Kernel {
         let description = unsafe { pointer.read() };
         validate(&description)?;
         let secondary = if description.features & guest_image::SMP != 0 {
-            Some(unsafe { symbol(&library, c"flux_start_kernel_secondary")? })
+            Some(unsafe { symbol(&library, c"gflux_start_kernel_secondary")? })
         } else {
             None
         };
         let kernel = Self {
             description,
-            start: unsafe { symbol(&library, c"gflux_native_start")? },
+            start: unsafe { symbol(&library, c"gflux_guest_image_start")? },
             secondary,
-            syscall: unsafe { symbol(&library, c"flux_syscall_env")? },
-            exec: unsafe { symbol(&library, c"flux_kernel_exec")? },
-            signal: unsafe { symbol(&library, c"flux_signal_handler")? },
-            syscall_fast: unsafe { symbol::<Empty>(&library, c"flux_syscall_fast")? }
+            syscall: unsafe { symbol(&library, c"gflux_syscall_env")? },
+            exec: unsafe { symbol(&library, c"gflux_kernel_exec")? },
+            signal: unsafe { symbol(&library, c"gflux_signal_handler")? },
+            syscall_fast: unsafe { symbol::<Empty>(&library, c"gflux_syscall_fast")? }
                 as *const c_void,
-            syscall_entry: unsafe { symbol::<Empty>(&library, c"flux_syscall")? } as *const c_void,
-            syscall_dispatch: unsafe { symbol::<Empty>(&library, c"flux_syscall_dispatch")? }
+            syscall_entry: unsafe { symbol::<Empty>(&library, c"gflux_syscall")? } as *const c_void,
+            syscall_dispatch: unsafe { symbol::<Empty>(&library, c"gflux_syscall_dispatch")? }
                 as *const c_void,
             sigreturn_entry: unsafe {
-                symbol::<Empty>(&library, c"flux_syscall_sigreturn_nostack")?
+                symbol::<Empty>(&library, c"gflux_syscall_sigreturn_nostack")?
             } as *const c_void,
-            interrupt_entry: unsafe { symbol::<Empty>(&library, c"flux_irq_entry")? }
+            interrupt_entry: unsafe { symbol::<Empty>(&library, c"gflux_irq_entry")? }
                 as *const c_void,
             _library: library,
         };
@@ -84,7 +84,7 @@ impl Kernel {
     }
 
     /// # Safety
-    /// Caller owns CPU zero, registered its native context and retains every
+    /// Caller owns CPU zero, registered its host thread context and retains every
     /// pointer in Host until all guest CPUs and deferred entries have retired.
     pub unsafe fn start(&self, host: &Host, command_line: &CStr) -> i32 {
         unsafe { (self.start)(host, command_line.as_ptr()) }
@@ -120,13 +120,13 @@ impl Kernel {
     /// # Safety
     /// The kernel init task owns this call and all strings and pointer vectors
     /// remain live through exec. Successful exec may leave through the saved
-    /// backend exit frame instead of returning along this stack.
+    /// host thread exit frame instead of returning along this stack.
     pub unsafe fn exec(&self, path: &CStr, argv: *mut *mut c_char, env: *mut *mut c_char) -> i64 {
         unsafe { (self.exec)(path.as_ptr(), argv, env) }
     }
 
     /// # Safety
-    /// Entry assembly restored host TLS and captured native metadata before
+    /// Entry assembly restored host TLS and captured host signal metadata before
     /// this dispatch. The signal frame is writable for the whole call.
     pub unsafe fn signal(
         &self,
@@ -164,7 +164,7 @@ fn validate(description: &Description) -> io::Result<()> {
         || description.signal_slots == 0
         || description.signal_slots > 64
     {
-        return Err(invalid("incompatible native guest ABI"));
+        return Err(invalid("incompatible guest image ABI"));
     }
     if description.features & guest_image::SMP == 0 && description.max_cpus != 1 {
         return Err(invalid("single-CPU guest advertises multiple CPUs"));
@@ -323,8 +323,8 @@ unsafe fn share_image_data(symbol: *const c_void) -> io::Result<()> {
 }
 
 /// # Safety
-/// Called once in the isolated worker before creating threads or publishing
-/// mutable runtime state. The native executable's data becomes shared backing.
+/// Called once in the isolated host process before creating threads or publishing
+/// mutable runtime state. The host executable's data becomes shared backing.
 pub unsafe fn share_runtime_globals() -> io::Result<()> {
     unsafe { share_image_data(share_runtime_globals as *const c_void) }
 }

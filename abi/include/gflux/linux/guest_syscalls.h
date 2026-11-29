@@ -238,35 +238,35 @@ typedef __kernel_rwf_t rwf_t;
 #define __SC_TABLE(t, a) { sizeof(t), (long long)(a) }
 #define __SC_DECL(t, a) t a
 
-#define FLUX_SYSCALL0(name)                                                     \
-	static inline long flux_sys##name(void)                                 \
+#define GFLUX_SYSCALL0(name)                                                     \
+	static inline long gflux_sys##name(void)                                 \
 	{                                                                      \
-		return flux_syscall_env(__flux__NR##name, 0, 0, 0, 0, 0, 0); \
+		return gflux_syscall_env(__gflux__NR##name, 0, 0, 0, 0, 0, 0); \
 	}
 
-#define FLUX_PAD_REST_1(a) FLUX_PAD_REST_2(a), a
-#define FLUX_PAD_REST_2(a) FLUX_PAD_REST_3(a), a
-#define FLUX_PAD_REST_3(a) FLUX_PAD_REST_4(a), a
-#define FLUX_PAD_REST_4(a) FLUX_PAD_REST_5(a), a
-#define FLUX_PAD_REST_5(a) FLUX_PAD_REST_6(a), a
-#define FLUX_PAD_REST_6(a)
-#define FLUX_PAD_REST(n, a) FLUX_PAD_REST_##n(a)
+#define GFLUX_PAD_REST_1(a) GFLUX_PAD_REST_2(a), a
+#define GFLUX_PAD_REST_2(a) GFLUX_PAD_REST_3(a), a
+#define GFLUX_PAD_REST_3(a) GFLUX_PAD_REST_4(a), a
+#define GFLUX_PAD_REST_4(a) GFLUX_PAD_REST_5(a), a
+#define GFLUX_PAD_REST_5(a) GFLUX_PAD_REST_6(a), a
+#define GFLUX_PAD_REST_6(a)
+#define GFLUX_PAD_REST(n, a) GFLUX_PAD_REST_##n(a)
 
-#define FLUX_SYSCALLx(n, name, ...)                                          \
-	static inline long flux_sys##name(__MAP(n, __SC_DECL, __VA_ARGS__))  \
+#define GFLUX_SYSCALLx(n, name, ...)                                          \
+	static inline long gflux_sys##name(__MAP(n, __SC_DECL, __VA_ARGS__))  \
 	{                                                                   \
-		return flux_syscall_env(__flux__NR##name,                 \
+		return gflux_syscall_env(__gflux__NR##name,                 \
 					   __MAP(n, __SC_LONG, __VA_ARGS__) \
-						   FLUX_PAD_REST(n, 0));     \
+						   GFLUX_PAD_REST(n, 0));     \
 	}
 
-#define SYSCALL_DEFINE0(name, ...) FLUX_SYSCALL0(name)
-#define SYSCALL_DEFINE1(name, ...) FLUX_SYSCALLx(1, name, __VA_ARGS__)
-#define SYSCALL_DEFINE2(name, ...) FLUX_SYSCALLx(2, name, __VA_ARGS__)
-#define SYSCALL_DEFINE3(name, ...) FLUX_SYSCALLx(3, name, __VA_ARGS__)
-#define SYSCALL_DEFINE4(name, ...) FLUX_SYSCALLx(4, name, __VA_ARGS__)
-#define SYSCALL_DEFINE5(name, ...) FLUX_SYSCALLx(5, name, __VA_ARGS__)
-#define SYSCALL_DEFINE6(name, ...) FLUX_SYSCALLx(6, name, __VA_ARGS__)
+#define SYSCALL_DEFINE0(name, ...) GFLUX_SYSCALL0(name)
+#define SYSCALL_DEFINE1(name, ...) GFLUX_SYSCALLx(1, name, __VA_ARGS__)
+#define SYSCALL_DEFINE2(name, ...) GFLUX_SYSCALLx(2, name, __VA_ARGS__)
+#define SYSCALL_DEFINE3(name, ...) GFLUX_SYSCALLx(3, name, __VA_ARGS__)
+#define SYSCALL_DEFINE4(name, ...) GFLUX_SYSCALLx(4, name, __VA_ARGS__)
+#define SYSCALL_DEFINE5(name, ...) GFLUX_SYSCALLx(5, name, __VA_ARGS__)
+#define SYSCALL_DEFINE6(name, ...) GFLUX_SYSCALLx(6, name, __VA_ARGS__)
 
 #include <asm/syscall_defs.h>
 

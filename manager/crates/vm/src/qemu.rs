@@ -39,7 +39,7 @@ impl VmConfig {
             "--name" => self.name = value,
             "--image" => self.image = value.into(),
             "--bios" => self.bios = Some(value.into()),
-            "--cpus" => self.cpus = value.parse().map_err(|_| "invalid vCPU count")?,
+            "--cpus" => self.cpus = value.parse().map_err(|_| "invalid VM CPU count")?,
             "--memory" => self.memory = value,
             "--accel" => self.accelerator = Accelerator::parse(&value)?,
             "--cpu-model" => self.cpu_model = Some(value),
@@ -81,7 +81,7 @@ impl VmConfig {
             }
         }
         if self.cpus == 0 {
-            return Err("vCPU count must be non-zero".into());
+            return Err("VM CPU count must be non-zero".into());
         }
         let digits = self.memory.trim_end_matches(['K', 'M', 'G', 'T']);
         if digits.is_empty()
@@ -111,7 +111,7 @@ impl VmConfig {
             .as_ref()
             .is_some_and(|cpus| cpus.len() != self.cpus)
         {
-            return Err("host CPU count must match vCPU count".into());
+            return Err("host CPU count must match VM CPU count".into());
         }
         if self.host_cpus.is_some() && !host.capabilities().exact_cpu_affinity {
             return Err(format!(

@@ -58,7 +58,7 @@ impl Program {
     }
 
     /// # Safety
-    /// This is the initialized guest main task with a live native CPU binding.
+    /// This is the initialized guest main task with a live host thread binding.
     pub unsafe fn execute(&self, kernel: &Kernel) -> io::Result<()> {
         let roots = [
             ("devtmpfs", "/dev", "devtmpfs", ""),
@@ -106,7 +106,7 @@ impl Program {
                     [
                         source.as_ptr() as usize,
                         target.as_ptr() as usize,
-                        c"flux_hostfs".as_ptr() as usize,
+                        c"gflux_hostfs".as_ptr() as usize,
                         flags as usize,
                         0,
                         0,

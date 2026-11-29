@@ -1,4 +1,4 @@
-//! Per-vCPU LAPIC interrupts deliver clock events to locally bound guest CPUs.
+//! Per-VM-CPU LAPIC interrupts deliver clock events to locally bound guest CPUs.
 use crate::cpu::lapic::LocalApic;
 use crate::sync::once::OnceValue;
 use core::arch::asm;
@@ -31,7 +31,7 @@ pub fn initialize() {
 
 fn mask_legacy_pic() {
     // SeaBIOS leaves the 8259 PIC active. Once IF is set, its IRQ0 would use
-    // vector 8 and collide with x86 #DF, so r0 masks both PICs before APIC mode.
+    // vector 8 and collide with x86 #DF, so host masks both PICs before APIC mode.
     unsafe {
         asm!(
             "out dx, al",
@@ -77,7 +77,7 @@ pub fn handle_timer_interrupt() {
     }
 }
 
-/// Start the virtual LAPIC clock on the worker registering its guest clock event.
+/// Start the virtual LAPIC clock on the VM CPU hosting the guest clock event.
 pub fn start_local() {
     let period = *LAPIC_PERIOD.get().expect("LAPIC timer calibration");
     LocalApic::current().configure_periodic_timer(VECTOR, period);

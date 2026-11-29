@@ -1,4 +1,4 @@
-Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
+Subject: [PATCH] Linux 7.2: integrate the gflux Linux host
 
 --- a/Makefile
 +++ b/Makefile
@@ -186,9 +186,9 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +#ifdef CONFIG_GFLUX_HOST_LINUX
 +
 +/* Proxy host accounting while exposing only the active guest application's VMAs. */
-+#define FLUX_SMAPS_LINE_SIZE (PATH_MAX + 512)
++#define GFLUX_SMAPS_LINE_SIZE (PATH_MAX + 512)
 +
-+static bool flux_smaps_range_is_app(const struct flux_base_map *maps,
++static bool gflux_smaps_range_is_app(const struct gflux_base_map *maps,
 +				    unsigned int nr, unsigned long start,
 +				    unsigned long end)
 +{
@@ -203,30 +203,30 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +	return false;
 +}
 +
-+static void flux_smaps_process_line(struct seq_file *m, char *line, size_t len,
-+				    const struct flux_base_map *maps,
++static void gflux_smaps_process_line(struct seq_file *m, char *line, size_t len,
++				    const struct gflux_base_map *maps,
 +				    unsigned int nr, bool *emit)
 +{
 +	unsigned long start, end;
 +
 +	line[len] = '\0';
 +	if (sscanf(line, "%lx-%lx", &start, &end) == 2)
-+		*emit = flux_smaps_range_is_app(maps, nr, start, end);
++		*emit = gflux_smaps_range_is_app(maps, nr, start, end);
 +	if (*emit) {
 +		seq_write(m, line, len);
 +		seq_putc(m, '\n');
 +	}
 +}
 +
-+static int flux_smaps_get_app_maps(int proc_key,
-+				   struct flux_base_map **maps_out,
++static int gflux_smaps_get_app_maps(int proc_key,
++				   struct gflux_base_map **maps_out,
 +				   unsigned int *nr_out)
 +{
-+	struct flux_base_map *maps;
++	struct gflux_base_map *maps;
 +	unsigned int nr = 0, fetched = 0;
 +	int ret;
 +
-+	ret = flux_host_dev_get_app_maps(proc_key, NULL, 0, &nr);
++	ret = gflux_host_dev_get_app_maps(proc_key, NULL, 0, &nr);
 +	if (ret != -ENOSPC || !nr)
 +		return ret ? ret : -ENOENT;
 +
@@ -234,7 +234,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +	if (!maps)
 +		return -ENOMEM;
 +
-+	ret = flux_host_dev_get_app_maps(proc_key, maps, nr, &fetched);
++	ret = gflux_host_dev_get_app_maps(proc_key, maps, nr, &fetched);
 +	if (ret || fetched != nr) {
 +		kfree(maps);
 +		return ret ? ret : -EAGAIN;
@@ -245,10 +245,10 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +	return 0;
 +}
 +
-+static int flux_smaps_show_proxy(struct seq_file *m)
++static int gflux_smaps_show_proxy(struct seq_file *m)
 +{
 +	static const char host_path[] = "/proc/thread-self/smaps";
-+	struct flux_base_map *maps = NULL;
++	struct gflux_base_map *maps = NULL;
 +	char *read_buf = NULL, *line = NULL;
 +	unsigned int nr = 0;
 +	long host_fd, nread;
@@ -258,12 +258,12 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +	long i;
 +	int ret;
 +
-+	ret = flux_smaps_get_app_maps(proc_key, &maps, &nr);
++	ret = gflux_smaps_get_app_maps(proc_key, &maps, &nr);
 +	if (ret)
 +		return ret;
 +
 +	read_buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
-+	line = kmalloc(FLUX_SMAPS_LINE_SIZE, GFP_KERNEL);
++	line = kmalloc(GFLUX_SMAPS_LINE_SIZE, GFP_KERNEL);
 +	if (!read_buf || !line) {
 +		ret = -ENOMEM;
 +		goto out_free;
@@ -286,7 +286,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +		}
 +		if (!nread) {
 +			if (line_len)
-+				flux_smaps_process_line(m, line, line_len, maps, nr,
++				gflux_smaps_process_line(m, line, line_len, maps, nr,
 +							&emit);
 +			ret = 0;
 +			break;
@@ -294,12 +294,12 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +
 +		for (i = 0; i < nread; i++) {
 +			if (read_buf[i] == '\n') {
-+				flux_smaps_process_line(m, line, line_len, maps, nr,
++				gflux_smaps_process_line(m, line, line_len, maps, nr,
 +							&emit);
 +				line_len = 0;
 +				continue;
 +			}
-+			if (line_len == FLUX_SMAPS_LINE_SIZE - 1) {
++			if (line_len == GFLUX_SMAPS_LINE_SIZE - 1) {
 +				ret = -EOVERFLOW;
 +				goto out_close;
 +			}
@@ -316,63 +316,63 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +	return ret;
 +}
 +
-+static void flux_smaps_put_kb(struct seq_file *m, const char *field, u64 bytes)
++static void gflux_smaps_put_kb(struct seq_file *m, const char *field, u64 bytes)
 +{
 +	seq_printf(m, "%-16s %8llu kB\n", field, bytes >> 10);
 +}
 +
-+static int flux_smaps_show_fast(struct seq_file *m)
++static int gflux_smaps_show_fast(struct seq_file *m)
 +{
-+	struct flux_mm_smaps_stats stats = {};
++	struct gflux_mm_smaps_stats stats = {};
 +	int proc_key = (int)(long)m->private;
 +	int ret;
 +
-+	ret = flux_host_dev_get_app_smaps(proc_key, &stats);
++	ret = gflux_host_dev_get_app_smaps(proc_key, &stats);
 +	if (ret)
 +		return ret;
 +
 +	seq_printf(m,
-+		   "%08llx-%08llx ---p 00000000 00:00 0 [flux-app-rollup]\n",
++		   "%08llx-%08llx ---p 00000000 00:00 0 [gflux-app-rollup]\n",
 +		   stats.start, stats.end);
-+	flux_smaps_put_kb(m, "Size:", stats.size);
-+	flux_smaps_put_kb(m, "Rss:", stats.resident);
-+	flux_smaps_put_kb(m, "Pss:", stats.pss);
-+	flux_smaps_put_kb(m, "Pss_Dirty:", stats.pss_dirty);
-+	flux_smaps_put_kb(m, "Pss_Anon:", stats.pss_anon);
-+	flux_smaps_put_kb(m, "Pss_File:", stats.pss_file);
-+	flux_smaps_put_kb(m, "Pss_Shmem:", stats.pss_shmem);
-+	flux_smaps_put_kb(m, "Shared_Clean:", stats.shared_clean);
-+	flux_smaps_put_kb(m, "Shared_Dirty:", stats.shared_dirty);
-+	flux_smaps_put_kb(m, "Private_Clean:", stats.private_clean);
-+	flux_smaps_put_kb(m, "Private_Dirty:", stats.private_dirty);
-+	flux_smaps_put_kb(m, "Referenced:", stats.referenced);
-+	flux_smaps_put_kb(m, "Anonymous:", stats.anonymous);
-+	flux_smaps_put_kb(m, "KSM:", stats.ksm);
-+	flux_smaps_put_kb(m, "LazyFree:", stats.lazyfree);
-+	flux_smaps_put_kb(m, "AnonHugePages:", stats.anonymous_thp);
-+	flux_smaps_put_kb(m, "ShmemPmdMapped:", stats.shmem_thp);
-+	flux_smaps_put_kb(m, "FilePmdMapped:", stats.file_thp);
-+	flux_smaps_put_kb(m, "Shared_Hugetlb:", stats.shared_hugetlb);
-+	flux_smaps_put_kb(m, "Private_Hugetlb:", stats.private_hugetlb);
-+	flux_smaps_put_kb(m, "Swap:", stats.swap);
-+	flux_smaps_put_kb(m, "SwapPss:", stats.swap_pss);
-+	flux_smaps_put_kb(m, "Locked:", stats.locked);
++	gflux_smaps_put_kb(m, "Size:", stats.size);
++	gflux_smaps_put_kb(m, "Rss:", stats.resident);
++	gflux_smaps_put_kb(m, "Pss:", stats.pss);
++	gflux_smaps_put_kb(m, "Pss_Dirty:", stats.pss_dirty);
++	gflux_smaps_put_kb(m, "Pss_Anon:", stats.pss_anon);
++	gflux_smaps_put_kb(m, "Pss_File:", stats.pss_file);
++	gflux_smaps_put_kb(m, "Pss_Shmem:", stats.pss_shmem);
++	gflux_smaps_put_kb(m, "Shared_Clean:", stats.shared_clean);
++	gflux_smaps_put_kb(m, "Shared_Dirty:", stats.shared_dirty);
++	gflux_smaps_put_kb(m, "Private_Clean:", stats.private_clean);
++	gflux_smaps_put_kb(m, "Private_Dirty:", stats.private_dirty);
++	gflux_smaps_put_kb(m, "Referenced:", stats.referenced);
++	gflux_smaps_put_kb(m, "Anonymous:", stats.anonymous);
++	gflux_smaps_put_kb(m, "KSM:", stats.ksm);
++	gflux_smaps_put_kb(m, "LazyFree:", stats.lazyfree);
++	gflux_smaps_put_kb(m, "AnonHugePages:", stats.anonymous_thp);
++	gflux_smaps_put_kb(m, "ShmemPmdMapped:", stats.shmem_thp);
++	gflux_smaps_put_kb(m, "FilePmdMapped:", stats.file_thp);
++	gflux_smaps_put_kb(m, "Shared_Hugetlb:", stats.shared_hugetlb);
++	gflux_smaps_put_kb(m, "Private_Hugetlb:", stats.private_hugetlb);
++	gflux_smaps_put_kb(m, "Swap:", stats.swap);
++	gflux_smaps_put_kb(m, "SwapPss:", stats.swap_pss);
++	gflux_smaps_put_kb(m, "Locked:", stats.locked);
 +	return 0;
 +}
 +
-+static int flux_smaps_show(struct seq_file *m, void *unused)
++static int gflux_smaps_show(struct seq_file *m, void *unused)
 +{
 +	int ret;
 +
 +	(void)unused;
 +
-+	ret = flux_smaps_show_fast(m);
++	ret = gflux_smaps_show_fast(m);
 +	if (!ret)
 +		return 0;
-+	return flux_smaps_show_proxy(m);
++	return gflux_smaps_show_proxy(m);
 +}
 +
-+static int flux_smaps_open(struct inode *inode, struct file *file)
++static int gflux_smaps_open(struct inode *inode, struct file *file)
 +{
 +	struct task_struct *task;
 +	struct mm_struct *mm;
@@ -393,11 +393,11 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +	if (ret)
 +		return ret;
 +
-+	return single_open(file, flux_smaps_show, (void *)(long)proc_key);
++	return single_open(file, gflux_smaps_show, (void *)(long)proc_key);
 +}
 +
 +const struct file_operations proc_pid_smaps_operations = {
-+	.open		= flux_smaps_open,
++	.open		= gflux_smaps_open,
 +	.read		= seq_read,
 +	.llseek		= seq_lseek,
 +	.release	= single_release,
@@ -641,7 +641,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  /* Open /dev/console, for stdin/stdout/stderr, this should never fail */
  void __init console_on_rootfs(void)
  {
-+	if (flux_cons_install_boot_stdio() >= 0)
++	if (gflux_cons_install_boot_stdio() >= 0)
 +		return;
 +
  	struct file *file = filp_open("/dev/console", O_RDWR, 0);
@@ -969,7 +969,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	int i, j, zone_id = 0, nid;
 +
 +#if defined(CONFIG_GFLUX_HOST_LINUX) && defined(CONFIG_SPARSEMEM)
-+	/* Flux's physical window starts at a high userspace address. There
++	/* gflux's physical window starts at a high userspace address. There
 +	 * are no memory sections below it; walking that leading hole one
 +	 * pageblock at a time can dwarf initialization of actual memory.
 +	 * Keep any leading hole inside the first section for normal reserved
@@ -1356,7 +1356,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
        cmd_strip_relocs = $(OBJCOPY) $(patsubst %,--set-section-flags %=noload,$(remove-section-y)) $< $@; \
                           $(OBJCOPY) $(addprefix --remove-section=,$(remove-section-y)) $(remove-symbols) $@
  
-+# The gFlux Linux backend is linked again as a shared library. Its ET_REL
++# The gflux Linux host is linked again as a shared library. Its ET_REL
 +# relocations still refer to .modinfo and must survive this intermediate step.
 +ifeq ($(CONFIG_GFLUX_HOST_LINUX),y)
 +quiet_cmd_strip_relocs = COPY    $@
@@ -1419,7 +1419,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +			unsigned long long address = table[i]->addr;
 +			long long offset;
 +
-+			/* gFlux maps per-CPU offsets near zero and the image high.
++			/* gflux maps per-CPU offsets near zero and the image high.
 +			 * Keep the checked 32-bit split encoding used by 6.6:
 +			 * low absolute values >=0, high image-relative values <0.
 +			 */

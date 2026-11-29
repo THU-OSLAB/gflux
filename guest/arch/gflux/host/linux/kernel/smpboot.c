@@ -13,8 +13,8 @@ void smp_prepare_cpus(unsigned int max_cpus)
 {
 	int cpu;
 
-	if (flux_ipi_init())
-		panic("flux: failed to initialize IPIs\n");
+	if (gflux_ipi_init())
+		panic("gflux: failed to initialize IPIs\n");
 
 	cpu = smp_processor_id();
 	numa_store_cpu_info(cpu);
@@ -60,10 +60,10 @@ void start_secondary(int cpu)
 {
 	struct mm_struct *mm = &init_mm;
 
-	flux_arch_set_percpu(per_cpu_offset(cpu));
+	gflux_arch_set_percpu(per_cpu_offset(cpu));
 
 	/* Cached physical CPU number. */
-	this_cpu_write(tls_pcpu.host_tid, (int)flux_host_gettid());
+	this_cpu_write(tls_pcpu.host_tid, (int)gflux_host_gettid());
 	BUG_ON(cpu != smp_processor_id());
 
 	/* All kernel threads share the same mm context.  */
@@ -84,7 +84,7 @@ void start_secondary(int cpu)
 	local_irq_enable();
 
 	/* init local clock */
-	flux_cpu_clock_init(cpu);
+	gflux_cpu_clock_init(cpu);
 
 	cpu_startup_entry(CPUHP_AP_ONLINE_IDLE);
 }

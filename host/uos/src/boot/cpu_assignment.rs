@@ -50,7 +50,7 @@ pub fn host_cpu_mask(value: &str) -> Result<u64, HostCpuAllocError> {
 
 impl CpuAssignment {
     /// Build an immutable guest_cpu -> host_cpu map at assignment setup.
-    /// A sender later indexes its r0-owned map without scanning owners or
+    /// A sender later indexes its host-owned map without scanning owners or
     /// acquiring the sidecar allocator lock on every IPI.
     pub fn notification_targets<const CPUS: usize>(&self) -> Result<[u8; CPUS], HostCpuAllocError> {
         let valid_mask = match CPUS {
@@ -271,7 +271,7 @@ mod tests {
         }
 
         /// Atomically replace the temporary bring-up assignment with explicit
-        /// boot grants. The caller has completed bring-up; workers remain in
+        /// boot grants. The caller has completed bring-up; VM CPUs remain in
         /// the parked context until their routes, private page tables and
         /// entry contexts are ready.
         pub fn install_boot_assignments<const INSTANCES: usize>(
@@ -282,7 +282,7 @@ mod tests {
             self.install_slice(probe, &assignments, false)
         }
 
-        /// Admit resident workers on fixed host_cpus; the first resident starts.
+        /// Admit resident guest CPUs on fixed VM CPUs; the first resident starts.
         /// Runtime switching is local and never changes this admission map.
         pub fn install_resident_assignments<const INSTANCES: usize>(
             &self,
@@ -306,7 +306,7 @@ mod tests {
     const ONLINE_FOUR: u64 = 0b1111;
 
     #[test]
-    fn resident_admission_preserves_each_worker_map_on_shared_host_cpus() {
+    fn resident_admission_preserves_each_guest_cpu_map_on_shared_vm_cpus() {
         let allocator = HostCpuAllocator::<8>::new();
         allocator.initialize(0b10101101, 0).unwrap();
         let probe = allocator.allocate(1, 4).unwrap();

@@ -177,11 +177,11 @@ pub fn classify_mmio(address: u64, size: u64) -> i64 {
         .unwrap_or(crate::io::pci_config::EPERM)
 }
 
-/// Scalar native control registers must still exclude whole table/PBA pages.
-pub fn native_register(address: u64, width: usize) -> bool {
+/// Scalar mlx5 control registers must still exclude whole table/PBA pages.
+pub fn mlx5_control_register(address: u64, width: usize) -> bool {
     let inventory = INVENTORY.lock_with(crate::mm::shootdown::poll_tlb_request);
     inventory.devices[..inventory.count].iter().any(|device| {
         crate::instance::pci_allowed(u64::from(device.devfn))
-            && device.native_register(address, width)
+            && device.mlx5_control_register(address, width)
     })
 }

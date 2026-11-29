@@ -11,25 +11,25 @@
 #define VDSO_HAS_TIME 1
 #define VDSO_HAS_CLOCK_GETRES 1
 
-extern long __flux_vdso_syscall2(long nr, long arg1, long arg2)
+extern long __gflux_vdso_syscall2(long nr, long arg1, long arg2)
 	__attribute__((visibility("hidden")));
 
 static __always_inline long
 gettimeofday_fallback(struct __kernel_old_timeval *tv, struct timezone *tz)
 {
-	return __flux_vdso_syscall2(__NR_gettimeofday, (long)tv, (long)tz);
+	return __gflux_vdso_syscall2(__NR_gettimeofday, (long)tv, (long)tz);
 }
 
 static __always_inline long
 clock_gettime_fallback(clockid_t clock, struct __kernel_timespec *ts)
 {
-	return __flux_vdso_syscall2(__NR_clock_gettime, clock, (long)ts);
+	return __gflux_vdso_syscall2(__NR_clock_gettime, clock, (long)ts);
 }
 
 static __always_inline long
 clock_getres_fallback(clockid_t clock, struct __kernel_timespec *ts)
 {
-	return __flux_vdso_syscall2(__NR_clock_getres, clock, (long)ts);
+	return __gflux_vdso_syscall2(__NR_clock_getres, clock, (long)ts);
 }
 
 static __always_inline u64 __arch_get_hw_counter(s32 clock_mode,

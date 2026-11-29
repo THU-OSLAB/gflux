@@ -10,7 +10,7 @@ unsafe extern "C" {
     static pml4_table: u64;
 }
 
-pub fn r0_root() -> u64 {
+pub fn host_root() -> u64 {
     kernel_physical(core::ptr::addr_of!(pml4_table) as u64)
 }
 
@@ -27,7 +27,7 @@ pub fn adopt_kernel_root(root: u64) -> bool {
 }
 
 /// The image and allocated memory pool use the biased guest direct map. Validate
-/// every leaf, not merely the arena bounds, before r0 touches a CPL3 buffer.
+/// every leaf, not merely the arena bounds, before host touches a CPL3 buffer.
 pub fn user_range(address: u64, length: u64, writable: bool, executable: bool) -> bool {
     let Some(end) = address.checked_add(length) else {
         return false;
@@ -106,10 +106,10 @@ fn physical_shared_range(address: u64, end: u64) -> bool {
     crate::instance::current().is_some_and(|i| i.memory().physical_span(address, end))
 }
 
-/// Copy an authenticated Flux-domain buffer. guest and host are the same TCB.
+/// Copy an authenticated gflux-domain buffer. guest and host are the same TCB.
 ///
 /// # Safety
-/// The caller must authenticate the Flux domain (or use a previously registered
+/// The caller must authenticate the gflux domain (or use a previously registered
 /// kernel-owned object). guest must keep the whole buffer mapped, readable and
 /// stable until the operation finishes; App pointers require guest uaccess first.
 /// The destination must not overlap the source. Diagnostic builds retain the
@@ -127,7 +127,7 @@ pub unsafe fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
     }
 }
 
-/// Publish to a Flux-domain buffer under the same ownership contract as read.
+/// Publish to a gflux-domain buffer under the same ownership contract as read.
 ///
 /// # Safety
 /// The authenticated/registered destination must be writable, nonoverlapping
@@ -148,7 +148,7 @@ pub unsafe fn copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
 #[cfg(not(any(debug_assertions, feature = "trusted-checks")))]
 unsafe fn copy_kernel_bytes(source: *const u8, destination: *mut u8, length: usize) {
     // Preserve explicit loads/stores of cross-domain memory. No software
-    // translation is needed: kernel mappings are shared by all native roots.
+    // translation is needed: kernel mappings are shared by all guest roots.
     if (source as usize | destination as usize | length).is_multiple_of(8) {
         for index in 0..length / 8 {
             unsafe {

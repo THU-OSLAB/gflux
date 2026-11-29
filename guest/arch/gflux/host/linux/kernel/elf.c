@@ -5,9 +5,9 @@
 #include <asm/fpu.h>
 
 #ifdef CONFIG_COREDUMP
-int flux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs)
+int gflux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs)
 {
-	flux_elf_core_copy_regs(*regs, task_pt_regs(task));
+	gflux_elf_core_copy_regs(*regs, task_pt_regs(task));
 	(*regs)[21] = task->thread.fsbase;
 	return 1;
 }

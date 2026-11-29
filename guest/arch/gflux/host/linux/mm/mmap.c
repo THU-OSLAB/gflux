@@ -6,7 +6,7 @@
 #include <linux/rmap.h>
 #include <asm/host_mm.h>
 
-/* Flux physical addresses are identity-mapped inside this host-backed window. */
+/* gflux physical addresses are identity-mapped inside this host-backed window. */
 int valid_phys_addr_range(phys_addr_t addr, size_t size)
 {
 	if (addr < memory_start || addr > memory_end)
@@ -60,7 +60,7 @@ unsigned long arch_get_unmapped_area(struct file *filp, unsigned long addr,
 int arch_prepare_mmap(unsigned long addr, unsigned long len, vm_flags_t flags)
 {
 	int error =
-		flux_host_mm_reserve_alias_range(addr, len, flags & VM_SHARED);
+		gflux_host_mm_reserve_alias_range(addr, len, flags & VM_SHARED);
 
 	if (error)
 		return error;

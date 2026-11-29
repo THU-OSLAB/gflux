@@ -1,4 +1,4 @@
-//! One pinned worker owns its admitted CPUs and current selection.
+//! Each VM CPU owns its admitted guest CPUs and current selection.
 use crate::sync::once::OnceValue;
 use crate::{MAX_CPUS, boot::BootArena, instance::cpu::InstanceCpu};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -68,7 +68,7 @@ pub(crate) fn select(slot: usize) {
 }
 
 pub(crate) fn install(arena: &mut BootArena, instances: &'static [crate::instance::Instance]) {
-    // Build instance-owned directories first; worker order determines PCID slots.
+    // Build instance-owned directories first; VM CPU order determines PCID slots.
     let mut slots = [0; MAX_CPUS];
     for instance in instances {
         let mut mask = instance.cpu_mask();
@@ -79,26 +79,26 @@ pub(crate) fn install(arena: &mut BootArena, instances: &'static [crate::instanc
         let pointers = crate::mm::layout::physical_pointer::<&InstanceCpu>(cpu_pa);
         let mut logical = 0;
         while mask != 0 {
-            let worker = mask.trailing_zeros() as usize;
+            let vm_cpu = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            let value = InstanceCpu::new(arena, instance, worker, slots[worker]);
+            let value = InstanceCpu::new(arena, instance, vm_cpu, slots[vm_cpu]);
             let cpu = arena.value(value);
             unsafe {
                 pointers.add(logical).write(cpu);
             }
             logical += 1;
-            slots[worker] += 1;
+            slots[vm_cpu] += 1;
         }
         let cpus = unsafe { core::slice::from_raw_parts(pointers, logical) };
         instance.install_cpus(cpus);
     }
-    for (worker, &count) in slots.iter().enumerate() {
+    for (vm_cpu, &count) in slots.iter().enumerate() {
         if count == 0 {
             continue;
         }
-        let mut items = instances.iter().filter_map(|instance| instance.cpu(worker));
+        let mut items = instances.iter().filter_map(|instance| instance.cpu(vm_cpu));
         let cpus = arena.array(count, |_| items.next().unwrap());
-        assert!(unsafe { CORE.remote(worker) }.cpus.publish(cpus).is_ok());
+        assert!(unsafe { CORE.remote(vm_cpu) }.cpus.publish(cpus).is_ok());
     }
 }
 
@@ -146,8 +146,8 @@ pub(crate) fn boot_endpoint() -> &'static crate::instance::cpu::Endpoint {
     &CORE.current().boot.endpoint
 }
 
-pub(crate) fn remote_boot_endpoint(worker: usize) -> &'static crate::instance::cpu::Endpoint {
-    &unsafe { CORE.remote(worker) }.boot.endpoint
+pub(crate) fn remote_boot_endpoint(vm_cpu: usize) -> &'static crate::instance::cpu::Endpoint {
+    &unsafe { CORE.remote(vm_cpu) }.boot.endpoint
 }
 
 pub(crate) fn boot_local()
@@ -164,6 +164,6 @@ pub(crate) fn boot_returns()
     unsafe { CORE.current().boot.returns.access() }
 }
 
-pub(crate) fn tlb_mailbox(worker: usize) -> &'static crate::mm::shootdown::TlbMailbox {
-    &unsafe { CORE.remote(worker) }.tlb
+pub(crate) fn tlb_mailbox(vm_cpu: usize) -> &'static crate::mm::shootdown::TlbMailbox {
+    &unsafe { CORE.remote(vm_cpu) }.tlb
 }

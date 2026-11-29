@@ -8,7 +8,7 @@ rootfs=${GFLUX_OCI_INITRAMFS:-"$repo_root/build/uos/oci-initramfs"}
 output=${GFLUX_GUEST_IMAGE_OUTPUT:-"$repo_root/build/uos/oci-image"}
 
 if [[ ! -s "$prefix/lib/ld-linux-x86-64.so.2" || ! -s "$prefix/lib/libc.so.6" ]]; then
-    echo "Build the fixed Flux glibc first: make build-glibc" >&2
+    echo "Build the fixed gflux glibc first: make build-glibc" >&2
     exit 1
 fi
 mkdir -p "$output"

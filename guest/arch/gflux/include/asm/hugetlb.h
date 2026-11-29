@@ -6,7 +6,7 @@
 #include <asm-generic/hugetlb.h>
 
 /*
- * gFlux hugetlb support. ARCH_WANT_GENERAL_HUGETLB provides the generic
+ * gflux hugetlb support. ARCH_WANT_GENERAL_HUGETLB provides the generic
  * huge_pte_alloc()/huge_pte_offset() walkers, and asm-generic/hugetlb.h
  * provides the huge_pte_* accessors as thin wrappers over the normal
  * pte helpers (set_huge_pte_at -> set_pte_at, huge_ptep_get -> ptep_get,

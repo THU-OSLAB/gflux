@@ -88,7 +88,7 @@ pub fn now_ns() -> u64 {
     value.tv_sec as u64 * 1_000_000_000 + value.tv_nsec as u64
 }
 
-/// A CLOCK_MONOTONIC timer owned by the worker identified at creation.
+/// A CLOCK_MONOTONIC timer owned by the host thread identified at creation.
 /// Dropping the binding blocks further timer signals before retiring the IRQ receiver.
 pub(crate) struct Binding<'a>(&'a Timer);
 

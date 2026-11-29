@@ -1,6 +1,6 @@
 //! Published geometry is immutable. Only adoption of the kernel root changes.
 use crate::instance::image::ImageSeed;
-use crate::mm::layout::{LINUX_SHARED_START, R3_DIRECT_BASE};
+use crate::mm::layout::{GUEST_DIRECT_BASE, LINUX_SHARED_START};
 use core::sync::atomic::{AtomicBool, Ordering};
 use gflux_abi::elf::LINUX_IMAGE_END;
 #[cfg(any(debug_assertions, feature = "trusted-checks"))]
@@ -63,7 +63,7 @@ impl InstanceMemory {
             ram_end: info.memory_start + info.memory_size,
             pt_start: info.pt_start,
             pt_size: info.pt_size,
-            bootstrap_root: crate::mm::translation::r0_root(),
+            bootstrap_root: crate::mm::translation::host_root(),
             adopted: AtomicBool::new(false),
             image_pages: super::image::pages::ImagePages::new(),
         }
@@ -111,16 +111,16 @@ impl InstanceMemory {
 
     pub(crate) fn shared_span(&self, address: u64, end: u64) -> bool {
         if self.seed.is_some() {
-            (address >= LINUX_SHARED_START && end <= R3_DIRECT_BASE + self.size)
+            (address >= LINUX_SHARED_START && end <= GUEST_DIRECT_BASE + self.size)
                 || (address >= crate::instance::image::CACHE_VA
                     && end <= crate::instance::image::CACHE_VA + PAGE)
         } else {
             (self.ram_start == LINUX_IMAGE_END
                 && address >= LINUX_SHARED_START
-                && end <= R3_DIRECT_BASE + self.ram_end)
-                || (address >= LINUX_SHARED_START && end <= R3_DIRECT_BASE + LINUX_IMAGE_END)
-                || (address >= R3_DIRECT_BASE + self.ram_start
-                    && end <= R3_DIRECT_BASE + self.ram_end)
+                && end <= GUEST_DIRECT_BASE + self.ram_end)
+                || (address >= LINUX_SHARED_START && end <= GUEST_DIRECT_BASE + LINUX_IMAGE_END)
+                || (address >= GUEST_DIRECT_BASE + self.ram_start
+                    && end <= GUEST_DIRECT_BASE + self.ram_end)
         }
     }
 

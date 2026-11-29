@@ -47,7 +47,7 @@ static int host_available(unsigned long *available)
 
 static void policy_tick(struct work_struct *work)
 {
-	struct flux_elastic_snapshot s;
+	struct gflux_elastic_snapshot s;
 	unsigned long available;
 	unsigned int low = READ_ONCE(low_mb), high = READ_ONCE(high_mb);
 	int ret;
@@ -59,18 +59,18 @@ static void policy_tick(struct work_struct *work)
 	if (ret)
 		goto out;
 	WRITE_ONCE(host_available_mb, available);
-	flux_elastic_snapshot(&s);
+	gflux_elastic_snapshot(&s);
 	if (s.enabled && low < high) {
 		if (available < low && s.resident_mb) {
 			/* At most one live extent evacuation per tick. Busy extents
 			 * stay resident; a later tick can retry without losing data.
 			 */
-			ret = flux_elastic_resize(s.resident_mb - 2, 1);
+			ret = gflux_elastic_resize(s.resident_mb - 2, 1);
 			if (!ret)
 				WRITE_ONCE(shrinks, shrinks + 1);
 		} else if (available > high && s.resident_mb < s.capacity_mb &&
 			   s.free_pages < READ_ONCE(reserve_mb) * 256) {
-			ret = flux_elastic_resize(s.resident_mb + 2, 0);
+			ret = gflux_elastic_resize(s.resident_mb + 2, 0);
 			if (!ret)
 				WRITE_ONCE(grows, grows + 1);
 		}
@@ -111,7 +111,7 @@ static ssize_t policy_write(struct file *file, const char __user *buf,
 	input[count] = 0;
 	if (sscanf(input, "%23s %u %c", command, &value, &extra) != 2)
 		return -EINVAL;
-	/* The worker never takes policy_lock, so cancel cannot deadlock with it.
+	/* The delayed work callback never takes policy_lock, so cancel cannot deadlock with it.
 	 * Writers stay serialized through cancellation and re-enabling.
 	 */
 	mutex_lock(&policy_lock);
@@ -154,7 +154,7 @@ static const struct proc_ops policy_ops = {
 
 static int __init policy_init(void)
 {
-	return proc_create("flux_elastic_policy", 0600, NULL, &policy_ops) ?
+	return proc_create("gflux_elastic_policy", 0600, NULL, &policy_ops) ?
 		       0 :
 		       -ENOMEM;
 }

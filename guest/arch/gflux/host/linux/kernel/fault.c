@@ -9,8 +9,8 @@
 #include <asm/mmu.h>
 #include <asm/smp.h>
 
-bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
-			     const struct flux_fault_context *context)
+bool gflux_resolve_user_fault(int *sigp, siginfo_t *si,
+			     const struct gflux_fault_context *context)
 {
 	struct mm_struct *mm = current->mm;
 	struct vm_area_struct *vma;
@@ -30,37 +30,37 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 
 	/*
 	 * Only user-address faults are handled here (from application code AND
-	 * from flux-kernel uaccess like copy_to_user into skas memory). Faults
+	 * from gflux-kernel uaccess like copy_to_user into skas memory). Faults
 	 * on kernel addresses fall through to the uaccess exception fixup.
 	 */
-	if (!flux_user_alias_addr_valid(addr))
+	if (!gflux_user_alias_addr_valid(addr))
 		return false;
 
 	/*
-	 * A host SIGSEGV can recur while an outer handler is resolving a Flux
+	 * A host SIGSEGV can recur while an outer handler is resolving a gflux
 	 * fault because SIGSEGV/SIGBUS use SA_NODEFER.  Do not recursively enter
-	 * handle_mm_fault() when the Flux PTE already exists: this case only means
+	 * handle_mm_fault() when the gflux PTE already exists: this case only means
 	 * that the active host mm is missing its alias (typically after fork/COW).
 	 * Recursing through the full VM fault path can self-deadlock on folio and
 	 * runqueue locks held by the outer handler.
 	 */
-	pte_was_present = flux_user_pte_present(mm, addr);
+	pte_was_present = gflux_user_pte_present(mm, addr);
 	uffd_wp_fault = (flags & FAULT_FLAG_WRITE) &&
-		flux_user_pte_uffd_wp(mm, addr);
+		gflux_user_pte_uffd_wp(mm, addr);
 	/*
 	 * The raw host error is synthesized by the signal path and its protection bit
 	 * is not reliable enough to distinguish an absent host alias from a real
 	 * write-protection/COW fault.  si_code is the host VM's authoritative
 	 * classification: only SEGV_MAPERR means that the active host mm lacks the
 	 * alias.  SEGV_ACCERR must take the normal handle_mm_fault() path so the
-	 * Flux PTE can be made writable/COW instead of repeatedly reinstalling the
+	 * gflux PTE can be made writable/COW instead of repeatedly reinstalling the
 	 * same read-only alias.
 	 */
 	/*
 	 * Match normal Linux uaccess semantics: a kernel access made while an
 	 * atomic/scheduler lock was held in the interrupted context must not enter
 	 * the sleeping MM path.  Use the entry snapshot rather than live
-	 * in_atomic(): flux_signal_handler() adds its own migration pin before it
+	 * in_atomic(): gflux_signal_handler() adds its own migration pin before it
 	 * calls this resolver, and that pin must not classify every app fault atomic.
 	 * The host-alias repair ioctl takes a mutex and the host mmap lock, so calling
 	 * it here can recurse through schedule_tail()/rseq with the rq lock held
@@ -78,42 +78,42 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 		return false;
 	}
 	/*
-	 * A present Flux PTE that already permits the access means only the host
-	 * alias is stale.  This includes SEGV_PKUERR: the Flux PTE is the
+	 * A present gflux PTE that already permits the access means only the host
+	 * alias is stale.  This includes SEGV_PKUERR: the gflux PTE is the
 	 * authoritative application permission, while the host alias belongs only
 	 * to the SKAS alias.  Repair it directly even for the outermost fault.
-	 * If the Flux PTE changes between validation and repair, fall through to
+	 * If the gflux PTE changes between validation and repair, fall through to
 	 * the normal fault path instead of misreporting the host-alias race as a
-	 * Flux SIGSEGV.  The slow path revalidates the current PTE under the MM
+	 * gflux SIGSEGV.  The slow path revalidates the current PTE under the MM
 	 * locks and repairs the matching alias before the host context is resumed.
-	 * A write to a read-only Flux PTE still takes the normal COW path below.
+	 * A write to a read-only gflux PTE still takes the normal COW path below.
 	 */
 	if (pte_was_present && si &&
 	    (si->si_code == SEGV_MAPERR ||
 	     si->si_code == SEGV_ACCERR || si->si_code == SEGV_PKUERR)) {
 		if (deferred && !IS_ENABLED(CONFIG_GFLUX_IRQ)) {
-			if (flux_repair_present_user_alias_blocking(mm, addr, flags))
+			if (gflux_repair_present_user_alias_blocking(mm, addr, flags))
 				return true;
-		} else if (flux_repair_present_user_alias_atomic(mm, addr, flags)) {
+		} else if (gflux_repair_present_user_alias_atomic(mm, addr, flags)) {
 			return true;
 		}
 	}
 
 	/*
 	 * The POSIX fault handler runs on the host pthread stack, not on the
-	 * Flux task stack.  It may sleep in handle_mm_fault(), but the Flux task
+	 * gflux task stack.  It may sleep in handle_mm_fault(), but the gflux task
 	 * must not migrate while that host stack is suspended: the source CPU's
 	 * pthread can otherwise reuse and overwrite the suspended frames before
 	 * the task resumes on another CPU.
 	 */
 	migrate_disable();
 
-	/* Enter kernel mode before resolving the Flux MM fault. */
+	/* Enter kernel mode before resolving the gflux MM fault. */
 	this_cpu_write(tls_pcpu.in_kernel, true);
 
 	/*
 	 * A host POSIX signal frame is live here and kmod has cleared IRQ mask.  If a
-	 * Flux-user fault sleeps behind another CPU's mmap or page lock, its
+	 * gflux-user fault sleeps behind another CPU's mmap or page lock, its
 	 * wakeup remains a pending IRQ that cannot be consumed before this frame
 	 * returns.  Avoid that circular wait: on contention, return through the
 	 * libc restorer and retry the original instruction after rt_sigreturn has
@@ -217,7 +217,7 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	/*
 	 * set_ptes() cannot return its host-alias result to handle_mm_fault().  A
 	 * signal-side NOWAIT install can therefore lose the alias mutex while the
-	 * Flux fault still returns success.  For the anonymous first-touch path,
+	 * gflux fault still returns success.  For the anonymous first-touch path,
 	 * finish that transaction synchronously with the non-destructive present-PTE
 	 * repair before reporting the host fault complete.
 	 *
@@ -230,13 +230,13 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 		       VM_FAULT_ERROR | VM_FAULT_SIGSEGV | VM_FAULT_SIGBUS)) &&
 	    (pte_was_present || entry_frame_fault || new_anon_fault)) {
 		if (entry_frame_fault)
-			flux_repair_present_user_alias_locked(mm, addr);
+			gflux_repair_present_user_alias_locked(mm, addr);
 		else if (new_anon_fault)
 			alias_complete =
-				flux_repair_present_user_alias_locked(mm, addr);
+				gflux_repair_present_user_alias_locked(mm, addr);
 		else
 			/* Present-PTE repair must remain non-destructive. */
-			flux_ensure_alias(mm, addr);
+			gflux_ensure_alias(mm, addr);
 	}
 	if (vma_lock_held) {
 		if (!(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED)))
@@ -260,7 +260,7 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 		fault = VM_FAULT_RETRY;
 
 	/*
-	 * Match the native page-fault exit path: a userspace allocation that
+	 * Match the Linux page-fault exit path: a userspace allocation that
 	 * reached a memcg OOM leaves the OOM synchronization pending until the
 	 * architecture calls pagefault_out_of_memory().  Without this step the
 	 * task retries the same host SIGSEGV forever instead of selecting and
@@ -271,7 +271,7 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 		pagefault_out_of_memory();
 		fault &= ~VM_FAULT_OOM;
 		/*
-		 * Native fault return consumes a fatal signal at its user-exit
+		 * The Linux fault return path consumes a fatal signal at its user-exit
 		 * boundary.  This handler instead returns through the host
 		 * rt_sigreturn, so post a real self IRQ while IRQ mask is still clear.
 		 *
@@ -279,7 +279,7 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 		 * set; otherwise it remains pending until a genuine later STUI.
 		 */
 		if (fatal_signal_pending(current))
-			flux_arch_defer_fault_signal();
+			gflux_arch_defer_fault_signal();
 	}
 	out:
 	this_cpu_write(tls_pcpu.in_kernel, entered_in_kernel);
@@ -289,9 +289,9 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 		     VM_FAULT_HWPOISON_LARGE)) {
 		/*
 		 * The host sees a missing skas alias as SIGSEGV even when the
-		 * Flux fault resolver determines that the VMA fault is SIGBUS or
+		 * gflux fault resolver determines that the VMA fault is SIGBUS or
 		 * HWPOISON (for example, a hugetlb file access beyond i_size or a
-		 * MADV_HWPOISON page).  Preserve the Flux MM result and its fault
+		 * MADV_HWPOISON page).  Preserve the gflux MM result and its fault
 		 * address when queuing the signal.  Report poisoned
 		 * pages as SIGBUS/BUS_MCEERR_AR; ordinary SIGBUS faults remain
 		 * SIGBUS/BUS_ADRERR.

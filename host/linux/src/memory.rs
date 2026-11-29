@@ -1,4 +1,4 @@
-//! Mapping ownership ends only after native registrations and CPUs retire.
+//! Mapping ownership ends only after host thread registrations and CPUs retire.
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::ptr::NonNull;
@@ -202,7 +202,7 @@ impl Mapping {
     }
 
     /// # Safety
-    /// The range is one live mmap allocation with all native registrations
+    /// The range is one live mmap allocation with all host thread registrations
     /// withdrawn, and no other owner may free it.
     pub unsafe fn from_raw(address: NonNull<u8>, length: usize) -> Self {
         Self { address, length }

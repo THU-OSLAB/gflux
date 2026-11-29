@@ -1,5 +1,5 @@
 //! Authorized export policy shared by storage providers.
-//! A session owns backend processes and must outlive its VM.
+//! A session owns export daemons and must outlive its VM.
 #[cfg(target_os = "linux")]
 mod file;
 #[cfg(target_os = "linux")]
@@ -57,6 +57,6 @@ pub trait StorageSession {
     fn qemu_args(&self, memory: &str) -> Vec<String>;
     fn check(&mut self) -> io::Result<()>;
 }
-pub trait StorageBackend: Sync {
+pub trait StorageProvider: Sync {
     fn start(&self, request: StorageRequest<'_>) -> io::Result<Box<dyn StorageSession>>;
 }

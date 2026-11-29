@@ -1,6 +1,6 @@
 //! Reliable-IPI notification protocol. Every post is followed by a hardware
 //! IPI, ordered after the pending write by the LAPIC sender. A clock batch
-//! can cover multiple resident endpoints on one worker with one IPI. Only the receiving
+//! can cover multiple resident endpoints on one VM CPU with one IPI. Only the receiving
 //! CPU updates state; masked arrivals retain pending until its local enable
 //! check. No producer reads ENABLED, and no cross-CPU KICK handshake is needed.
 
@@ -14,7 +14,7 @@ const RESERVED_BYTES: usize = CACHE_LINE_BYTES - ATOMIC_FIELDS_BYTES;
 
 /// One cache line shared by host/uos and one pinned linux host_cpu.
 ///
-/// Ring 3 may update `ENABLED` only through the specified protocol. r0 owns
+/// Ring 3 may update `ENABLED` only through the specified protocol. host owns
 /// `IN_HANDLER`, consumes `pending`, and validates the registered entry frame.
 #[repr(C, align(64))]
 pub struct NotifyState {
@@ -43,7 +43,7 @@ impl NotifyState {
     }
 
     /// Enable delivery. Returns true when pending work requires the caller to
-    /// enter the r0 fast gate rather than resume ordinary ring-3 execution.
+    /// enter the host fast gate rather than resume ordinary ring-3 execution.
     pub fn enable(&self) -> bool {
         let old = self.state.load(Ordering::Relaxed);
         self.state.store(old | NOTIFY_ENABLED, Ordering::Release);
@@ -65,7 +65,7 @@ impl NotifyState {
 
     /// Claim the lowest numbered pending vector and enter handler state.
     ///
-    /// The caller must be r0 on the target host_cpu with local interrupts masked.
+    /// The caller must be host on the target host_cpu with local interrupts masked.
     pub fn try_claim(&self) -> Option<u8> {
         let old = self.state.load(Ordering::Relaxed);
         if old & NOTIFY_ENABLED == 0 || old & NOTIFY_IN_HANDLER != 0 {
@@ -90,7 +90,7 @@ impl NotifyState {
     }
 
     /// Finish one IRQ handler. Returns true if re-enabling exposes
-    /// another pending vector and r0 should immediately claim it.
+    /// another pending vector and host should immediately claim it.
     pub fn complete(&self, reenable: bool) -> bool {
         self.state
             .store(if reenable { NOTIFY_ENABLED } else { 0 }, Ordering::Release);

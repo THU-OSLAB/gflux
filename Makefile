@@ -5,9 +5,9 @@ include scripts/host.mk
 
 .PHONY: help info
 help:
-	@echo 'gFlux: make [build|check|run|kmod] GFLUX_HOST=linux|uos'
+	@echo 'gflux: make [build|check|run|kmod] GFLUX_HOST=linux|uos'
 	@echo 'host: linux (guest process plus host module), uos (privileged guest kernel)'
-	@echo 'Native output: build/$(GFLUX_HOST); override BUILD_DIR if needed.'
+	@echo 'Build output: build/$(GFLUX_HOST); override BUILD_DIR if needed.'
 	@echo 'Run: make run ... RUN_ARGS="run --config BOOT_JSON"'
 
 info:

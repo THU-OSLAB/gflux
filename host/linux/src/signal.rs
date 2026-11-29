@@ -1,4 +1,4 @@
-//! Signal actions are process-wide; stacks and native registrations are CPU
+//! Signal actions are process-wide; stacks and thread registrations are CPU
 //! owned. The instance retains this guard until every CPU and sender joins.
 use crate::{
     kernel::Kernel,
@@ -19,23 +19,23 @@ struct Dispatch {
     kernel: *const Kernel,
     cpus: usize,
     features: u32,
-    workers: Box<[SignalWorker]>,
+    host_threads: Box<[SignalHostThread]>,
 }
 
 #[derive(Default)]
-struct SignalWorker {
+struct SignalHostThread {
     tid: AtomicI32,
     tls: AtomicUsize,
 }
 
-/// Holds one worker's POSIX signal identity until its signals have been blocked.
-pub struct BoundSignalWorker<'a> {
+/// Holds one host thread's POSIX signal identity until its signals have been blocked.
+pub struct BoundSignalHostThread<'a> {
     actions: &'a Actions<'a>,
-    slot: &'a SignalWorker,
+    slot: &'a SignalHostThread,
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
-impl Drop for BoundSignalWorker<'_> {
+impl Drop for BoundSignalHostThread<'_> {
     fn drop(&mut self) {
         if self.actions.block_current().is_err() {
             unsafe { libc::_exit(1) }
@@ -63,14 +63,14 @@ impl<'a> Actions<'a> {
     /// before this guard is dropped.
     pub unsafe fn install(kernel: &'a Kernel, cpus: usize, extra: &[i32]) -> io::Result<Self> {
         if cpus == 0 || cpus > COOKIE_CPU as usize + 1 {
-            return Err(io::Error::other("worker count exceeds signal ABI"));
+            return Err(io::Error::other("host thread count exceeds signal ABI"));
         }
         let target = Box::new(Dispatch {
             ready: AtomicBool::new(false),
             kernel,
             cpus,
             features: kernel.description().features,
-            workers: (0..cpus).map(|_| SignalWorker::default()).collect(),
+            host_threads: (0..cpus).map(|_| SignalHostThread::default()).collect(),
         });
         let mut guard = Self {
             target,
@@ -90,12 +90,12 @@ impl<'a> Actions<'a> {
             libc::SIGUSR2,
             signal::SIGNAL_DOORBELL,
         ];
-        signals.push(signal::WORKER_IRQ_SIGNAL);
+        signals.push(signal::THREAD_IRQ_SIGNAL);
         for signal in extra {
             if *signal <= 0 || *signal >= 65 || [libc::SIGKILL, libc::SIGSTOP].contains(signal) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "invalid native bridge signal",
+                    "invalid host bridge signal",
                 ));
             }
             if !signals.contains(signal) {
@@ -158,20 +158,20 @@ impl<'a> Actions<'a> {
     }
 
     /// Bind the calling thread and its host TLS before unblocking POSIX signals.
-    pub fn bind_worker(&self, logical: usize) -> io::Result<BoundSignalWorker<'_>> {
+    pub fn bind_host_thread(&self, logical: usize) -> io::Result<BoundSignalHostThread<'_>> {
         let slot = self
             .target
-            .workers
+            .host_threads
             .get(logical)
             .ok_or_else(|| io::Error::other("invalid logical CPU"))?;
         let tls = crate::arch::x86::tls();
         if tls == 0 {
-            return Err(io::Error::other("worker has no host TLS"));
+            return Err(io::Error::other("host thread has no host TLS"));
         }
         let tid = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
         if self
             .target
-            .workers
+            .host_threads
             .iter()
             .any(|w| w.tid.load(Ordering::Acquire) == tid)
             || slot
@@ -179,11 +179,13 @@ impl<'a> Actions<'a> {
                 .compare_exchange(0, -1, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
         {
-            return Err(io::Error::other("worker signal identity already bound"));
+            return Err(io::Error::other(
+                "host thread signal identity already bound",
+            ));
         }
         slot.tls.store(tls, Ordering::Relaxed);
         slot.tid.store(tid, Ordering::Release);
-        Ok(BoundSignalWorker {
+        Ok(BoundSignalHostThread {
             actions: self,
             slot,
             _thread: std::marker::PhantomData,
@@ -297,8 +299,8 @@ impl SignalStack {
 impl Drop for SignalStack {
     fn drop(&mut self) {
         if unsafe { libc::sigaltstack(&self.original, ptr::null_mut()) } != 0 {
-            // An active native frame must never be left pointing into freed
-            // storage. This is the isolated worker, so fail the whole instance.
+            // An active host signal frame must never be left pointing into freed
+            // storage. This is the isolated host process, so fail the whole instance.
             unsafe {
                 libc::_exit(1);
             }
@@ -330,12 +332,12 @@ struct SignalIdentity {
 // Called before host FS is restored. Only inspect immutable storage and atomics.
 #[unsafe(no_mangle)]
 extern "C" fn gflux_posix_identity(tid: i32) -> SignalIdentity {
-    // SAFETY: Actions owns the table until every worker has joined.
+    // SAFETY: Actions owns the table until every host thread has joined.
     if let Some(dispatch) = unsafe { DISPATCH.load(Ordering::Acquire).as_ref() } {
-        for (logical, worker) in dispatch.workers.iter().enumerate() {
-            if worker.tid.load(Ordering::Acquire) == tid {
+        for (logical, host_thread) in dispatch.host_threads.iter().enumerate() {
+            if host_thread.tid.load(Ordering::Acquire) == tid {
                 return SignalIdentity {
-                    tls: worker.tls.load(Ordering::Relaxed),
+                    tls: host_thread.tls.load(Ordering::Relaxed),
                     logical,
                 };
             }
@@ -354,7 +356,7 @@ unsafe extern "C" fn gflux_dispatch_posix_signal(
     // SAFETY: Linux supplies the interrupted mask in the SA_SIGINFO ucontext.
     let interrupted = unsafe { &(*frame.cast::<libc::ucontext_t>()).uc_sigmask };
     let enabled = unsafe {
-        libc::sigismember(interrupted, signal::WORKER_IRQ_SIGNAL) == 0
+        libc::sigismember(interrupted, signal::THREAD_IRQ_SIGNAL) == 0
             && libc::sigismember(interrupted, crate::timer::SIGNAL) == 0
     };
     let mut cookie = COOKIE_VALID | logical as u64;
@@ -388,11 +390,11 @@ unsafe extern "C" fn gflux_dispatch_host_signal(
     let logical = (cookie & COOKIE_CPU) as usize;
     let valid = cookie & COOKIE_VALID != 0 && logical < target.cpus;
     let mut event = signal;
-    if signal == signal::WORKER_IRQ_SIGNAL {
+    if signal == signal::THREAD_IRQ_SIGNAL {
         if !valid {
             unsafe { libc::_exit(128 + signal) }
         }
-        event = signal::EVENT_WORKER_IRQ;
+        event = signal::EVENT_THREAD_IRQ;
     }
     if signal == crate::timer::SIGNAL && !info.is_null() {
         let si = unsafe { &*info.cast::<libc::siginfo_t>() };

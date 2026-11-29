@@ -1,4 +1,4 @@
-//! Linux guest-kernel backend launched as a native process. Backend internals
+//! Linux host process launch. Host internals
 //! are reached only through their CLI.
 mod boot;
 mod options;

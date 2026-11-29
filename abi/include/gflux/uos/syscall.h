@@ -3,13 +3,13 @@
 #define _UAPI_ASM_GFLUX_SYSCALL_H
 
 #ifdef __ASSEMBLY__
-#define GFLUX_R0_OP(rust, name, number) .set GFLUX_R0_SYSCALL_##name, number;
+#define GFLUX_HOST_OP(rust, name, number) .set GFLUX_HOST_SYSCALL_##name, number;
 #else
 enum gflux_abi_syscall_op {
-#define GFLUX_R0_OP(rust, name, number) GFLUX_R0_SYSCALL_##name = number,
+#define GFLUX_HOST_OP(rust, name, number) GFLUX_HOST_SYSCALL_##name = number,
 #endif
 #include "syscall_defs.h"
-#undef GFLUX_R0_OP
+#undef GFLUX_HOST_OP
 #ifndef __ASSEMBLY__
 };
 

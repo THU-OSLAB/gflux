@@ -1,9 +1,9 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Codex <codex@openai.com>
 Date: Wed, 15 Apr 2026 00:00:00 +0800
-Subject: [PATCH] fork: export dup_mm for Flux kmod
+Subject: [PATCH] fork: export dup_mm for gflux kmod
 
-Make dup_mm visible to GPL modules so Flux can keep resolving it through
+Make dup_mm visible to GPL modules so gflux can keep resolving it through
 kallsyms on stock module code paths.
 ---
 kernel/fork.c | 4 +++-

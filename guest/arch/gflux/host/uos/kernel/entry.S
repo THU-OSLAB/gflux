@@ -10,7 +10,7 @@
 #include <asm/irq.h>
 #include <asm/processor-flags.h>
 #include <asm/ptrace.h>
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 
 #include <uapi/asm/unistd_64.h>
 #include <gflux/uos/boot.h>
@@ -128,7 +128,7 @@ SYM_CODE_END(ret_from_fork_asm)
 .popsection
 
 /*
- * Switch from gFlux kernel to user after a syscall.
+ * Switch from gflux kernel to user after a syscall.
  * Keep this bounded assembly range: source-domain classification uses its
  * start/end symbols for interruptions during the user-return transition.
  * Unlike the retired IRQ forwarding stubs, it has a PC-range contract.
@@ -198,7 +198,7 @@ SYM_CODE_END(syscall_ret_to_user)
 /*
  * Select the entry before either path changes the syscall ABI or switches
  * the IRQ mask.  These syscalls need the complete pt_regs frame built by the slow
- * path; all other calls use the same fast helper as the gFlux libc gate.
+ * path; all other calls use the same fast helper as the gflux libc gate.
  *
  * rax: syscall number
  * rdi, rsi, rdx, r10, r8, r9: args 1~6
@@ -402,7 +402,7 @@ SYM_CODE_START(gflux_irq_entry)
 
 	/*
 	 * The hardware return frame can end exactly at the bottom of a mapped
-	 * gFlux stack page.  Do not push even one word there.  Atomically reserve
+	 * gflux stack page.  Do not push even one word there.  Atomically reserve
 	 * the per-CPU scratch without clobbering any interrupted register,
 	 * then save the three scratch GPRs and the hardware-frame pointer there.
 	 * The host delegation enters with software IRQ delivery masked, so the
@@ -413,7 +413,7 @@ SYM_CODE_START(gflux_irq_entry)
 
 	/*
 	 * Save the interrupted runtime FSBASE before the C handler can schedule
-	 * or switch gFlux tasks.  r10 now addresses this entry's reserved scratch;
+	 * or switch gflux tasks.  r10 now addresses this entry's reserved scratch;
 	 * all following scratch accesses use %gs and remain isolated from nesting.
 	 */
 	rdfsbase %rax
@@ -512,15 +512,15 @@ __gflux_return_committed:
 .Lreturn_kernel:
 	jmp .Lreturn_kernel_tail
 .Lreturn_pending:
-	movq $GFLUX_R0_SYSCALL_RETURN_POLL, %rax
-	GFLUX_R0_SYSCALL_GATE
+	movq $GFLUX_HOST_SYSCALL_RETURN_POLL, %rax
+	GFLUX_HOST_SYSCALL_GATE
 	ud2 /* host completes the committed target; this continuation is abandoned. */
 
 .macro RETURN_PROBE phase, probe
 	.if \phase == \probe
 		movl $\phase, %edi /* Diagnostic only; the protected record restores RDI. */
-		movq $GFLUX_R0_SYSCALL_RETURN_POLL, %rax
-		GFLUX_R0_SYSCALL_GATE
+		movq $GFLUX_HOST_SYSCALL_RETURN_POLL, %rax
+		GFLUX_HOST_SYSCALL_GATE
 		ud2
 	.endif
 .endm
@@ -588,8 +588,8 @@ SYM_CODE_START(gflux_entry)
 	xorl %eax, %eax
 #endif
 	movq %rax, %rdi
-	movl $GFLUX_R0_SYSCALL_SET_GSBASE, %eax
-	GFLUX_R0_SYSCALL_GATE
+	movl $GFLUX_HOST_SYSCALL_SET_GSBASE, %eax
+	GFLUX_HOST_SYSCALL_GATE
 	testq %rax, %rax
 	jne .Lgflux_boot_gs_rejected
 	movq %rbx, %rdi
@@ -613,15 +613,15 @@ SYM_CODE_START(gflux_entry)
 	/* The boot CPU has adopted Linux's common kernel page-table root.
 	 * Leave the bootstrap root before accessing newly allocated mappings. */
 	xorl %edi, %edi
-	movl $GFLUX_R0_SYSCALL_MM_SWITCH, %eax
-	GFLUX_R0_SYSCALL_GATE
+	movl $GFLUX_HOST_SYSCALL_MM_SWITCH, %eax
+	GFLUX_HOST_SYSCALL_GATE
 	testq %rax, %rax
 	jne .Lgflux_boot_gs_rejected
 	movq %r12, %rsp
 	leaq __per_cpu_offset(%rip), %rax
 	movq (%rax,%rbx,8), %rdi
-	movl $GFLUX_R0_SYSCALL_SET_GSBASE, %eax
-	GFLUX_R0_SYSCALL_GATE
+	movl $GFLUX_HOST_SYSCALL_SET_GSBASE, %eax
+	GFLUX_HOST_SYSCALL_GATE
 	testq %rax, %rax
 	jne .Lgflux_boot_gs_rejected
 	movl %ebx, %edi

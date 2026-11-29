@@ -27,23 +27,23 @@
 #include <gflux/linux/control.h>
 #include <asm/irq.h>
 
-extern int flux_timer_irq;
+extern int gflux_timer_irq;
 
-#define IRQ_IS(name, v) ((v) == (FLUX_IRQ_VECTOR_##name))
+#define IRQ_IS(name, v) ((v) == (GFLUX_IRQ_VECTOR_##name))
 
-int flux_worker_irq_fds[NR_CPUS] __read_mostly;
+int gflux_thread_irq_fds[NR_CPUS] __read_mostly;
 
-extern char __flux_syscall_fast_end[];
-extern char __flux_syscall_raw_end[];
-extern void flux_syscall_raw(void);
+extern char __gflux_syscall_fast_end[];
+extern char __gflux_syscall_raw_end[];
+extern void gflux_syscall_raw(void);
 
-static __always_inline bool flux_on_user_return_path(unsigned long ip)
+static __always_inline bool gflux_on_user_return_path(unsigned long ip)
 {
-	return flux_syscall_on_user_return_path(ip) ||
-	       (ip >= (unsigned long)flux_syscall_fast &&
-		ip < (unsigned long)__flux_syscall_fast_end) ||
-	       (ip >= (unsigned long)flux_syscall_raw &&
-		ip < (unsigned long)__flux_syscall_raw_end);
+	return gflux_syscall_on_user_return_path(ip) ||
+	       (ip >= (unsigned long)gflux_syscall_fast &&
+		ip < (unsigned long)__gflux_syscall_fast_end) ||
+	       (ip >= (unsigned long)gflux_syscall_raw &&
+		ip < (unsigned long)__gflux_syscall_raw_end);
 }
 
 static irqreturn_t ipi_handler(int irq, void *dev_id)
@@ -51,24 +51,24 @@ static irqreturn_t ipi_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-static int flux_ipi_set_affinity(struct irq_data *data,
+static int gflux_ipi_set_affinity(struct irq_data *data,
 				 const struct cpumask *dest, bool force)
 {
 	/*
-	 * Flux IPIs are delivered to their explicit target CPU independently of
+	 * gflux IPIs are delivered to their explicit target CPU independently of
 	 * the generic IRQ affinity mask.  Accept userspace policy updates so the
 	 * generic IRQ core can publish the requested mask through procfs.
 	 */
 	return IRQ_SET_MASK_OK;
 }
 
-static struct irq_chip flux_ipi_irq_chip;
+static struct irq_chip gflux_ipi_irq_chip;
 
-int flux_ipi_init(void)
+int gflux_ipi_init(void)
 {
 	int ret;
 
-	ret = request_irq(FLUX_IRQ_IPI, ipi_handler, IRQF_NO_THREAD, "flux_ipi",
+	ret = request_irq(GFLUX_IRQ_IPI, ipi_handler, IRQF_NO_THREAD, "gflux_ipi",
 			  NULL);
 	if (ret < 0) {
 		pr_err("failed to register IPI irq %d\n", ret);
@@ -80,11 +80,11 @@ int flux_ipi_init(void)
 
 void init_IRQ(void)
 {
-	flux_host_idle_init();
-	flux_ipi_irq_chip = dummy_irq_chip;
-	flux_ipi_irq_chip.name = "flux-ipi";
-	flux_ipi_irq_chip.irq_set_affinity = flux_ipi_set_affinity;
-	irq_set_chip_and_handler(FLUX_IRQ_IPI, &flux_ipi_irq_chip,
+	gflux_host_idle_init();
+	gflux_ipi_irq_chip = dummy_irq_chip;
+	gflux_ipi_irq_chip.name = "gflux-ipi";
+	gflux_ipi_irq_chip.irq_set_affinity = gflux_ipi_set_affinity;
+	irq_set_chip_and_handler(GFLUX_IRQ_IPI, &gflux_ipi_irq_chip,
 				 handle_simple_irq);
 
 	pr_info("irqs initialized\n");
@@ -103,54 +103,54 @@ int arch_show_interrupts(struct seq_file *p, int prec)
 	return 0;
 }
 
-void flux_send_ipi(int from, int to, int vector)
+void gflux_send_ipi(int from, int to, int vector)
 {
-	flux_irq_post(from, to, FLUX_IRQ_VEC_IPI_BASE + vector);
+	gflux_irq_post(from, to, GFLUX_IRQ_VEC_IPI_BASE + vector);
 }
 
-void flux_irq_post(int from, int to, int vector)
+void gflux_irq_post(int from, int to, int vector)
 {
-	BUG_ON(flux_host_irq_post(flux_worker_irq_fds[to], vector));
+	BUG_ON(gflux_host_irq_post(gflux_thread_irq_fds[to], vector));
 }
 
 #ifdef CONFIG_SMP
 void arch_smp_send_reschedule(int cpu)
 {
-	flux_send_ipi(raw_smp_processor_id(), cpu, FLUX_IPI_RESCHED);
+	gflux_send_ipi(raw_smp_processor_id(), cpu, GFLUX_IPI_RESCHED);
 }
 
 void arch_send_call_function_single_ipi(int cpu)
 {
-	flux_send_ipi(raw_smp_processor_id(), cpu, FLUX_IPI_CALLFUNC);
+	gflux_send_ipi(raw_smp_processor_id(), cpu, GFLUX_IPI_CALLFUNC);
 }
 
-void flux_tick_broadcast(int cpu)
+void gflux_tick_broadcast(int cpu)
 {
-	flux_send_ipi(raw_smp_processor_id(), cpu, FLUX_IPI_TICKBC);
+	gflux_send_ipi(raw_smp_processor_id(), cpu, GFLUX_IPI_TICKBC);
 }
 
-void flux_shutdown(int cpu)
+void gflux_shutdown(int cpu)
 {
-	flux_send_ipi(raw_smp_processor_id(), cpu, FLUX_IPI_SHUTDOWN);
+	gflux_send_ipi(raw_smp_processor_id(), cpu, GFLUX_IPI_SHUTDOWN);
 }
 
 static void handle_ipi(struct pt_regs *regs)
 {
 	unsigned long irq_vector = regs->irq_vector;
-	unsigned long vec = irq_vector - FLUX_IRQ_VECTOR_IPI;
+	unsigned long vec = irq_vector - GFLUX_IRQ_VECTOR_IPI;
 
 	switch (vec) {
-	case FLUX_IPI_RESCHED:
+	case GFLUX_IPI_RESCHED:
 		scheduler_ipi();
 		break;
-	case FLUX_IPI_CALLFUNC:
+	case GFLUX_IPI_CALLFUNC:
 		generic_smp_call_function_interrupt();
 		break;
-	case FLUX_IPI_TICKBC:
+	case GFLUX_IPI_TICKBC:
 		tick_receive_broadcast();
 		break;
-	case FLUX_IPI_SHUTDOWN:
-		flux_cpu_exit();
+	case GFLUX_IPI_SHUTDOWN:
+		gflux_cpu_exit();
 		break;
 	default:
 		pr_err("Unknown IPI vector: %lu\n", vec);
@@ -178,7 +178,7 @@ static void do_irq(struct pt_regs *regs, int irq)
 	old_regs = set_irq_regs(regs);
 	generic_handle_irq(irq);
 #ifdef CONFIG_SMP
-	if (irq == FLUX_IRQ_IPI)
+	if (irq == GFLUX_IRQ_IPI)
 		handle_ipi(regs);
 #endif
 	set_irq_regs(old_regs);
@@ -187,7 +187,7 @@ static void do_irq(struct pt_regs *regs, int irq)
 static void do_signal_irq(struct pt_regs *regs)
 {
 	struct pt_regs *old_regs;
-	struct flux_sig_entry *entry;
+	struct gflux_sig_entry *entry;
 	struct llist_node *node = NULL;
 	struct task_struct *target;
 	kernel_siginfo_t info;
@@ -205,19 +205,19 @@ static void do_signal_irq(struct pt_regs *regs)
 	 */
 	for (;;) {
 		if (!node) {
-			node = flux_sig_take_batch(cpu);
+			node = gflux_sig_take_batch(cpu);
 			if (!node)
 				break;
 		}
-		entry = llist_entry(node, struct flux_sig_entry, sig_node);
+		entry = llist_entry(node, struct gflux_sig_entry, sig_node);
 		node = node->next;
 
 		target = NULL;
 
 		if (IS_ENABLED(CONFIG_GFLUX_RUNC) &&
-		    (entry->ctrl_op == FLUX_SIGNAL_CTRL_EXEC ||
-		     entry->ctrl_op == FLUX_SIGNAL_CTRL_RESOURCE)) {
-			flux_exec_wake();
+		    (entry->ctrl_op == GFLUX_SIGNAL_CTRL_EXEC ||
+		     entry->ctrl_op == GFLUX_SIGNAL_CTRL_RESOURCE)) {
+			gflux_exec_wake();
 			goto out_entry;
 		}
 
@@ -271,7 +271,7 @@ out_entry:
 	irq_exit_rcu();
 }
 
-void flux_defer_signal_delivery(int cpu)
+void gflux_defer_signal_delivery(int cpu)
 {
 	/*
 	 * Signal entry has already cleared live IRQ mask. Posting the real SIGNAL
@@ -279,22 +279,22 @@ void flux_defer_signal_delivery(int cpu)
 	 * UIRR coalescing is safe because the per-CPU signal queue retains every
 	 * payload; a genuine later STUI admits one IRQ which drains the queue.
 	 */
-	flux_irq_post(cpu, cpu, FLUX_IRQ_VECTOR_SIGNAL);
+	gflux_irq_post(cpu, cpu, GFLUX_IRQ_VECTOR_SIGNAL);
 }
 
-static void flux_dispatch_one(struct pt_regs *regs, u64 vector)
+static void gflux_dispatch_one(struct pt_regs *regs, u64 vector)
 {
 	u64 saved_irq_vector = regs->irq_vector;
 
 	regs->irq_vector = vector;
 
 	if (IRQ_IS(TIMER, vector)) {
-		do_irq(regs, flux_timer_irq);
+		do_irq(regs, gflux_timer_irq);
 	} else if (IRQ_IS(SIGNAL, vector)) {
 		do_signal_irq(regs);
-	} else if (vector >= FLUX_IRQ_VECTOR_IPI &&
-		   vector < FLUX_IRQ_VECTOR_IPI + FLUX_IPI_NR) {
-		do_irq(regs, FLUX_IRQ_IPI);
+	} else if (vector >= GFLUX_IRQ_VECTOR_IPI &&
+		   vector < GFLUX_IRQ_VECTOR_IPI + GFLUX_IPI_NR) {
+		do_irq(regs, GFLUX_IRQ_IPI);
 	} else {
 		pr_err("unknown IRQ vector: %llu\n",
 		       (unsigned long long)vector);
@@ -302,25 +302,25 @@ static void flux_dispatch_one(struct pt_regs *regs, u64 vector)
 	regs->irq_vector = saved_irq_vector;
 }
 
-static void flux_dispatch_vector(struct pt_regs *regs, u64 vector)
+static void gflux_dispatch_vector(struct pt_regs *regs, u64 vector)
 {
-	if (vector == FLUX_WORKER_IRQ_DRAIN) {
-		int fd = flux_worker_irq_fds[raw_smp_processor_id()];
+	if (vector == GFLUX_THREAD_IRQ_DRAIN) {
+		int fd = gflux_thread_irq_fds[raw_smp_processor_id()];
 		long claim;
 
-		while ((claim = flux_host_irq_claim(fd)) > 0)
-			flux_dispatch_one(regs, claim - 1);
+		while ((claim = gflux_host_irq_claim(fd)) > 0)
+			gflux_dispatch_one(regs, claim - 1);
 		BUG_ON(claim < 0);
 		return;
 	}
-	flux_dispatch_one(regs, vector);
+	gflux_dispatch_one(regs, vector);
 }
 
 /* The saved registers live above the continuation's stack. Once sigreturn
- * consumes the worker-owned frame, any scheduler or fault work belongs
+ * consumes the host-thread-owned frame, any scheduler or fault work belongs
  * entirely to the interrupted task.
  */
-bool flux_prepare_user_irq(struct ucontext *uc, u64 vector, bool page_fault)
+bool gflux_prepare_user_irq(struct ucontext *uc, u64 vector, bool page_fault)
 {
 	struct sigcontext *sc = &uc->uc_mcontext;
 	unsigned long base = (unsigned long)task_stack_page(current);
@@ -328,39 +328,39 @@ bool flux_prepare_user_irq(struct ucontext *uc, u64 vector, bool page_fault)
 	if (!current->mm || this_cpu_read(tls_pcpu.in_kernel) ||
 	    this_cpu_read(tls_pcpu.host_signal_depth) != 1 ||
 	    (sc->sp >= base && sc->sp < task_stack_top(current)) ||
-	    flux_on_user_return_path(sc->ip) ||
+	    gflux_on_user_return_path(sc->ip) ||
 	    (sc->flags & X86_EFLAGS_TF) ||
 	    /* x86 sets RF in the saved flags of an instruction that faulted.
 	     * Keep traced tasks on the original Linux signal-return path.
 	     */
 	    ((sc->flags & X86_EFLAGS_RF) && (!page_fault || current->ptrace)) ||
-	    sigismember(&uc->uc_sigmask, FLUX_WORKER_IRQ_SIGNAL) ||
-	    sigismember(&uc->uc_sigmask, FLUX_WORKER_TIMER_SIGNAL))
+	    sigismember(&uc->uc_sigmask, GFLUX_THREAD_IRQ_SIGNAL) ||
+	    sigismember(&uc->uc_sigmask, GFLUX_THREAD_TIMER_SIGNAL))
 		return false;
 
-	flux_stage_user_irq(uc, top, flux_host_fsbase(), vector);
+	gflux_stage_user_irq(uc, top, gflux_host_fsbase(), vector);
 	return true;
 }
 
-asmlinkage __noreturn void flux_resume_user_irq(struct pt_regs *regs, unsigned long fsbase)
+asmlinkage __noreturn void gflux_resume_user_irq(struct pt_regs *regs, unsigned long fsbase)
 {
 	struct pt_regs *old_regs = current->thread.regs;
 	struct xregs_state *xstate = task_xstate(current);
-	struct flux_deferred_fault fault;
+	struct gflux_deferred_fault fault;
 
 	current->thread.fsbase = fsbase;
 	current->thread.regs = regs;
 	memset(&xstate->header, 0, sizeof(xstate->header));
 	save_xstate_full(xstate);
 	set_thread_flag(TIF_NEED_FPU_LOAD);
-	flux_take_deferred_fault(&fault);
+	gflux_take_deferred_fault(&fault);
 	irqentry_enter(regs);
-	flux_dispatch_vector(regs, regs->irq_vector);
+	gflux_dispatch_vector(regs, regs->irq_vector);
 	regs->irq_vector = 0;
 
 	if (fault.signal) {
 		local_irq_enable();
-		flux_complete_user_fault(regs, &fault);
+		gflux_complete_user_fault(regs, &fault);
 		local_irq_disable();
 	}
 	irqentry_exit_to_user_mode(regs);
@@ -373,9 +373,9 @@ asmlinkage __noreturn void flux_resume_user_irq(struct pt_regs *regs, unsigned l
 /* Stay on Linux's active signal stack for the complete kernel IRQ. Linux
  * determines whether to reuse that stack from the live RSP; moving off it
  * here would let a nested SA_ONSTACK signal overwrite the original frame.
- * No L2 task switch may escape while the worker owns this frame.
+ * No guest task switch may escape while the host thread owns this frame.
  */
-bool flux_try_kernel_irq(struct sigcontext *sc, u64 vector)
+bool gflux_try_kernel_irq(struct sigcontext *sc, u64 vector)
 {
 	struct pt_regs *old_regs = current->thread.regs;
 	unsigned long base = (unsigned long)task_stack_page(current);
@@ -385,20 +385,20 @@ bool flux_try_kernel_irq(struct sigcontext *sc, u64 vector)
 
 	if (!in_kernel && this_cpu_read(tls_pcpu.host_signal_depth) == 1 &&
 	    !(sc->sp >= base && sc->sp < task_stack_top(current)) &&
-	    !flux_on_user_return_path(sc->ip))
+	    !gflux_on_user_return_path(sc->ip))
 		return false;
 
-	flux_regs_from_signal(&regs, sc, false);
+	gflux_regs_from_signal(&regs, sc, false);
 	preempt_disable();
 	this_cpu_write(tls_pcpu.in_kernel, true);
 	current->thread.regs = &regs;
 	state = irqentry_enter(&regs);
-	flux_dispatch_vector(&regs, vector);
+	gflux_dispatch_vector(&regs, vector);
 	irqentry_exit(&regs, state);
 	current->thread.regs = old_regs;
 	this_cpu_write(tls_pcpu.in_kernel, in_kernel);
 	preempt_enable_no_resched();
-	flux_regs_to_signal(sc, &regs);
+	gflux_regs_to_signal(sc, &regs);
 	return true;
 }
 
@@ -408,19 +408,19 @@ bool flux_try_kernel_irq(struct sigcontext *sc, u64 vector)
  * pending schedule, then use the ordinary JMP-based user return.  That return
  * path preserves live IRQ mask and restores the context saved in this IRQ frame.
  */
-struct flux_user_irq_fault {
+struct gflux_user_irq_fault {
 	struct pt_regs *regs;
 	struct pt_regs *old_regs;
-	struct flux_deferred_fault fault;
+	struct gflux_deferred_fault fault;
 };
 
-asmlinkage __noreturn void flux_user_irq_exit(struct flux_user_irq_fault *context)
+asmlinkage __noreturn void gflux_user_irq_exit(struct gflux_user_irq_fault *context)
 {
-	struct flux_user_irq_fault saved = *context;
+	struct gflux_user_irq_fault saved = *context;
 	struct pt_regs *regs = saved.regs;
 
 	regs->irq_vector = 0;
-	flux_complete_user_fault(regs, &saved.fault);
+	gflux_complete_user_fault(regs, &saved.fault);
 	irqentry_exit_to_user_mode(regs);
 	current->thread.regs = saved.old_regs;
 	syscall_ret_to_user(regs);
@@ -429,11 +429,11 @@ asmlinkage __noreturn void flux_user_irq_exit(struct flux_user_irq_fault *contex
 
 /*
  * User FPU and FSBASE state belongs to the task. Any sleepable fault, signal or
- * reschedule work runs through flux_user_irq_exit, after UIRET restores IRQ mask.
+ * reschedule work runs through gflux_user_irq_exit, after UIRET restores IRQ mask.
  */
-static __noreturn void flux_irq_handle_user(struct pt_regs *regs,
+static __noreturn void gflux_irq_handle_user(struct pt_regs *regs,
 				       unsigned long interrupted_fsbase,
-				       const struct flux_deferred_fault *fault)
+				       const struct gflux_deferred_fault *fault)
 {
 	struct pt_regs *old_regs = current->thread.regs;
 	struct xregs_state *xstate = task_xstate(current);
@@ -443,13 +443,13 @@ static __noreturn void flux_irq_handle_user(struct pt_regs *regs,
 	memset(&xstate->header, 0, sizeof(xstate->header));
 	save_xstate_full(xstate);
 	set_thread_flag(TIF_NEED_FPU_LOAD);
-	flux_tsc_enter_kernel_mode();
+	gflux_tsc_enter_kernel_mode();
 
 	irqentry_enter(regs);
-	flux_dispatch_vector(regs, regs->irq_vector & ~FLUX_IRQ_STAGED_FLAG);
+	gflux_dispatch_vector(regs, regs->irq_vector & ~GFLUX_IRQ_STAGED_FLAG);
 
 	if (fault->signal || (read_thread_flags() & EXIT_TO_USER_MODE_WORK)) {
-		struct flux_user_irq_fault context = {
+		struct gflux_user_irq_fault context = {
 			.regs = regs,
 			.old_regs = old_regs,
 			.fault = *fault,
@@ -465,8 +465,8 @@ static __noreturn void flux_irq_handle_user(struct pt_regs *regs,
 	);
 }
 
-struct flux_kernel_irq_fault {
-	struct flux_deferred_fault fault;
+struct gflux_kernel_irq_fault {
+	struct gflux_deferred_fault fault;
 	struct pt_regs *regs;
 	struct pt_regs *old_regs;
 	struct xregs_state *xstate;
@@ -476,18 +476,18 @@ struct flux_kernel_irq_fault {
 };
 
 /* UIRET has ended the synthetic entry before any fault work can sleep. */
-asmlinkage __noreturn void flux_kernel_irq_fault(
-				struct flux_kernel_irq_fault *context)
+asmlinkage __noreturn void gflux_kernel_irq_fault(
+				struct gflux_kernel_irq_fault *context)
 {
-	struct flux_kernel_irq_fault saved = *context;
+	struct gflux_kernel_irq_fault saved = *context;
 
-	flux_complete_kernel_fault(saved.regs, &saved.fault);
+	gflux_complete_kernel_fault(saved.regs, &saved.fault);
 	preempt_check_resched();
 	current->thread.regs = saved.old_regs;
 	if (saved.restore_in_kernel)
 		this_cpu_write(tls_pcpu.in_kernel, false);
 	wrfsbase(saved.fsbase);
-	flux_tsc_restore_user_mode(saved.restore_tsc);
+	gflux_tsc_restore_user_mode(saved.restore_tsc);
 	BUG_ON(restore_xstate(saved.xstate));
 	__ret_from_kernel_fault(saved.regs);
 }
@@ -498,8 +498,8 @@ asmlinkage __noreturn void flux_kernel_irq_fault(
  * receiver with IRQ mask clear. The interrupted kernel boundary handles NEED_RESCHED
  * after UIRET; FSBASE, SIMD and a partial user-return transition resume exactly.
  */
-static __noreturn void flux_irq_handle_kernel(struct pt_regs *regs,
-					 const struct flux_deferred_fault *fault,
+static __noreturn void gflux_irq_handle_kernel(struct pt_regs *regs,
+					 const struct gflux_deferred_fault *fault,
 					 struct xregs_state *interrupted_xstate,
 					 unsigned long interrupted_fsbase,
 					 bool restore_in_kernel
@@ -512,16 +512,16 @@ static __noreturn void flux_irq_handle_kernel(struct pt_regs *regs,
 	memset(&interrupted_xstate->header, 0,
 	       sizeof(interrupted_xstate->header));
 	save_xstate_full(interrupted_xstate);
-	restore_tsc = flux_tsc_enter_kernel_mode();
+	restore_tsc = gflux_tsc_enter_kernel_mode();
 
 	current->thread.regs = regs;
 	preempt_disable();
 	irq_state = irqentry_enter(regs);
-	flux_dispatch_vector(regs, regs->irq_vector & ~FLUX_IRQ_STAGED_FLAG);
+	gflux_dispatch_vector(regs, regs->irq_vector & ~GFLUX_IRQ_STAGED_FLAG);
 	irqentry_exit(regs, irq_state);
 	preempt_enable_no_resched();
 	if (fault->signal) {
-		struct flux_kernel_irq_fault context = {
+		struct gflux_kernel_irq_fault context = {
 			.fault = *fault,
 			.regs = regs,
 			.old_regs = old_regs,
@@ -538,7 +538,7 @@ static __noreturn void flux_irq_handle_kernel(struct pt_regs *regs,
 	if (restore_in_kernel)
 		this_cpu_write(tls_pcpu.in_kernel, false);
 	wrfsbase(interrupted_fsbase);
-	flux_tsc_restore_user_mode(restore_tsc);
+	gflux_tsc_restore_user_mode(restore_tsc);
 	BUG_ON(restore_xstate(interrupted_xstate));
 	__ret_from_irq(regs
 	);
@@ -549,7 +549,7 @@ static __noreturn void flux_irq_handle_kernel(struct pt_regs *regs,
  * using only integer state; each path saves SIMD to its owner before calling
  * any IRQ or host code.
  */
-asmlinkage __noreturn void flux_irq_dispatch(
+asmlinkage __noreturn void gflux_irq_dispatch(
 	struct pt_regs *regs
 	, struct xregs_state *interrupted_xstate
 )
@@ -558,12 +558,12 @@ asmlinkage __noreturn void flux_irq_dispatch(
 	bool on_task_stack =
 		regs->sp >= (unsigned long)task_stack_page(current) &&
 		regs->sp < task_stack_top(current);
-	bool on_user_return_path = flux_on_user_return_path(regs->ip);
+	bool on_user_return_path = gflux_on_user_return_path(regs->ip);
 	bool from_user, restore_in_kernel;
-	struct flux_deferred_fault fault;
+	struct gflux_deferred_fault fault;
 
 	/* Claim before any dispatch can admit nesting; this helper uses only GPRs. */
-	flux_take_deferred_fault(&fault);
+	gflux_take_deferred_fault(&fault);
 
 	/*
 	 * Both halves of the protected task stack are kernel context. A return
@@ -580,8 +580,8 @@ asmlinkage __noreturn void flux_irq_dispatch(
 	regs->orig_ax = -1;
 
 	if (from_user)
-		flux_irq_handle_user(regs, interrupted_fsbase, &fault);
-	flux_irq_handle_kernel(regs, &fault, interrupted_xstate, interrupted_fsbase,
+		gflux_irq_handle_user(regs, interrupted_fsbase, &fault);
+	gflux_irq_handle_kernel(regs, &fault, interrupted_xstate, interrupted_fsbase,
 			    restore_in_kernel
 	);
 }

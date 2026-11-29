@@ -8,7 +8,7 @@
  * coherent runtime mappings, after checking the same parent's VMAs and COW
  * pages under its MM/VMA locks. Any uncertainty falls back to dup_mm().
  */
-#define pr_fmt(fmt) "flux_mm: " fmt
+#define pr_fmt(fmt) "gflux_mm: " fmt
 
 #include <linux/hugetlb.h>
 #include <linux/rmap.h>
@@ -19,16 +19,16 @@
 
 #include "lifecycle.h"
 
-#define FLUX_FORK_MM_RETRY_INTERVAL 32
-#define FLUX_FORK_RESERVATION_PAGES 512
+#define GFLUX_FORK_MM_RETRY_INTERVAL 32
+#define GFLUX_FORK_RESERVATION_PAGES 512
 /* Preserve the aggregate bounds of the original four-entry cache. */
-#define FLUX_FORK_CACHE_PGTABLE_BYTES SZ_8M
-#define FLUX_FORK_CACHE_VMAS 1024
-#define FLUX_FORK_CACHE_PRIVATE_PAGES 256
-#define FLUX_FORK_CACHE_RESERVATION_PAGES 2048
+#define GFLUX_FORK_CACHE_PGTABLE_BYTES SZ_8M
+#define GFLUX_FORK_CACHE_VMAS 1024
+#define GFLUX_FORK_CACHE_PRIVATE_PAGES 256
+#define GFLUX_FORK_CACHE_RESERVATION_PAGES 2048
 
 /* Opt-in diagnostics avoid walking tables in performance builds/runs. */
-static void flux_fork_pmd_observe(struct mm_struct *parent,
+static void gflux_fork_pmd_observe(struct mm_struct *parent,
 				  struct mm_struct *child);
 static bool fork_pmd_share_supported =
 	IS_ENABLED(CONFIG_HUGETLB_PMD_PAGE_TABLE_SHARING);
@@ -63,40 +63,40 @@ static atomic_long_t fork_mm_kernel_reservations_kept = ATOMIC_LONG_INIT(0);
 static atomic_long_t fork_mm_prune_user_rejects = ATOMIC_LONG_INIT(0);
 static atomic_long_t fork_mm_prune_kernel_rejects = ATOMIC_LONG_INIT(0);
 
-static int flux_fork_counter_get(char *buffer, const struct kernel_param *kp)
+static int gflux_fork_counter_get(char *buffer, const struct kernel_param *kp)
 {
 	return scnprintf(buffer, PAGE_SIZE, "%ld\n", atomic_long_read(kp->arg));
 }
 
-static const struct kernel_param_ops flux_fork_counter_ops = {
-	.get = flux_fork_counter_get,
+static const struct kernel_param_ops gflux_fork_counter_ops = {
+	.get = gflux_fork_counter_get,
 };
-module_param_cb(fork_pmd_shared, &flux_fork_counter_ops, &fork_pmd_shared,
+module_param_cb(fork_pmd_shared, &gflux_fork_counter_ops, &fork_pmd_shared,
 		0444);
-module_param_cb(fork_pmd_absent, &flux_fork_counter_ops, &fork_pmd_absent,
+module_param_cb(fork_pmd_absent, &gflux_fork_counter_ops, &fork_pmd_absent,
 		0444);
-module_param_cb(fork_pmd_unshared, &flux_fork_counter_ops, &fork_pmd_unshared,
+module_param_cb(fork_pmd_unshared, &gflux_fork_counter_ops, &fork_pmd_unshared,
 		0444);
-module_param_cb(fork_mm_budget_rejects, &flux_fork_counter_ops,
+module_param_cb(fork_mm_budget_rejects, &gflux_fork_counter_ops,
 		&fork_mm_budget_rejects, 0444);
-module_param_cb(fork_mm_hits, &flux_fork_counter_ops, &fork_mm_hits, 0444);
-module_param_cb(fork_mm_misses, &flux_fork_counter_ops, &fork_mm_misses, 0444);
-module_param_cb(fork_mm_saved, &flux_fork_counter_ops, &fork_mm_saved, 0444);
-module_param_cb(fork_mm_cached, &flux_fork_counter_ops, &fork_mm_cached, 0444);
-module_param_cb(fork_mm_bypasses, &flux_fork_counter_ops, &fork_mm_bypasses,
+module_param_cb(fork_mm_hits, &gflux_fork_counter_ops, &fork_mm_hits, 0444);
+module_param_cb(fork_mm_misses, &gflux_fork_counter_ops, &fork_mm_misses, 0444);
+module_param_cb(fork_mm_saved, &gflux_fork_counter_ops, &fork_mm_saved, 0444);
+module_param_cb(fork_mm_cached, &gflux_fork_counter_ops, &fork_mm_cached, 0444);
+module_param_cb(fork_mm_bypasses, &gflux_fork_counter_ops, &fork_mm_bypasses,
 		0444);
-module_param_cb(fork_mm_reservations_kept, &flux_fork_counter_ops,
+module_param_cb(fork_mm_reservations_kept, &gflux_fork_counter_ops,
 		&fork_mm_reservations_kept, 0444);
-module_param_cb(fork_mm_reservations_pruned, &flux_fork_counter_ops,
+module_param_cb(fork_mm_reservations_pruned, &gflux_fork_counter_ops,
 		&fork_mm_reservations_pruned, 0444);
-module_param_cb(fork_mm_kernel_reservations_kept, &flux_fork_counter_ops,
+module_param_cb(fork_mm_kernel_reservations_kept, &gflux_fork_counter_ops,
 		&fork_mm_kernel_reservations_kept, 0444);
-module_param_cb(fork_mm_prune_user_rejects, &flux_fork_counter_ops,
+module_param_cb(fork_mm_prune_user_rejects, &gflux_fork_counter_ops,
 		&fork_mm_prune_user_rejects, 0444);
-module_param_cb(fork_mm_prune_kernel_rejects, &flux_fork_counter_ops,
+module_param_cb(fork_mm_prune_kernel_rejects, &gflux_fork_counter_ops,
 		&fork_mm_prune_kernel_rejects, 0444);
 
-struct flux_fork_mm_entry {
+struct gflux_fork_mm_entry {
 	struct mm_struct *mm;
 	struct mm_struct *parent;
 	/* Resource charges captured after retirement and reservation pruning. */
@@ -105,8 +105,8 @@ struct flux_fork_mm_entry {
 };
 
 /* Called under the cache lock, before publishing or displacing any entry. */
-static bool flux_fork_mm_budget(struct flux_mm_ctx *ctx,
-				const struct flux_fork_mm_entry *entry,
+static bool gflux_fork_mm_budget(struct gflux_mm_ctx *ctx,
+				const struct gflux_fork_mm_entry *entry,
 				unsigned int slot)
 {
 	unsigned long pgtables = entry->pgtables;
@@ -115,8 +115,8 @@ static bool flux_fork_mm_budget(struct flux_mm_ctx *ctx,
 	unsigned int vmas = entry->vmas, i;
 
 	lockdep_assert_held(&ctx->fork_cache_lock);
-	for (i = 0; i < FLUX_FORK_MM_CACHE_SIZE; i++) {
-		const struct flux_fork_mm_entry *old = ctx->fork_cache[i];
+	for (i = 0; i < GFLUX_FORK_MM_CACHE_SIZE; i++) {
+		const struct gflux_fork_mm_entry *old = ctx->fork_cache[i];
 
 		if (!old || i == slot)
 			continue;
@@ -125,14 +125,14 @@ static bool flux_fork_mm_budget(struct flux_mm_ctx *ctx,
 		reservation_pages += old->reservation_pages;
 		vmas += old->vmas;
 	}
-	return pgtables <= FLUX_FORK_CACHE_PGTABLE_BYTES &&
-	       private_pages <= FLUX_FORK_CACHE_PRIVATE_PAGES &&
-	       reservation_pages <= FLUX_FORK_CACHE_RESERVATION_PAGES &&
-	       vmas <= FLUX_FORK_CACHE_VMAS;
+	return pgtables <= GFLUX_FORK_CACHE_PGTABLE_BYTES &&
+	       private_pages <= GFLUX_FORK_CACHE_PRIVATE_PAGES &&
+	       reservation_pages <= GFLUX_FORK_CACHE_RESERVATION_PAGES &&
+	       vmas <= GFLUX_FORK_CACHE_VMAS;
 }
 
 /* The MM and VMA write locks exclude faults and PTE-table removal. */
-static bool flux_fork_pte_slot(struct mm_struct *mm, unsigned long addr,
+static bool gflux_fork_pte_slot(struct mm_struct *mm, unsigned long addr,
 			       pte_t **slot, spinlock_t **lock)
 {
 	pgd_t *pgd = pgd_offset(mm, addr);
@@ -161,14 +161,14 @@ static bool flux_fork_pte_slot(struct mm_struct *mm, unsigned long addr,
 		return true;
 	if (pmd_leaf(*pmd) || pmd_bad(*pmd))
 		return false;
-	/* Flux's x86 host has no highmem PTE pages. */
+	/* gflux's x86 host has no highmem PTE pages. */
 	*slot = pte_offset_kernel(pmd, addr);
 	*lock = pte_lockptr(mm, pmd);
 	return true;
 }
 
 /* The process is unreachable, its alias index and source pins retired. */
-static bool flux_fork_reservation_empty(struct vm_area_struct *vma)
+static bool gflux_fork_reservation_empty(struct vm_area_struct *vma)
 {
 	unsigned long addr;
 
@@ -177,7 +177,7 @@ static bool flux_fork_reservation_empty(struct vm_area_struct *vma)
 		pte_t *slot;
 		bool empty;
 
-		if (!flux_fork_pte_slot(vma->vm_mm, addr, &slot, &lock))
+		if (!gflux_fork_pte_slot(vma->vm_mm, addr, &slot, &lock))
 			return false;
 		if (!slot)
 			continue;
@@ -190,15 +190,15 @@ static bool flux_fork_reservation_empty(struct vm_area_struct *vma)
 	return true;
 }
 
-static bool flux_fork_pte_equal(struct vm_area_struct *a,
+static bool gflux_fork_pte_equal(struct vm_area_struct *a,
 				struct vm_area_struct *b, unsigned long addr)
 {
 	pte_t *xp, *yp, x, y;
 	spinlock_t *xl, *yl;
 	bool equal = false;
 
-	if (!flux_fork_pte_slot(a->vm_mm, addr, &xp, &xl) ||
-	    !flux_fork_pte_slot(b->vm_mm, addr, &yp, &yl))
+	if (!gflux_fork_pte_slot(a->vm_mm, addr, &xp, &xl) ||
+	    !gflux_fork_pte_slot(b->vm_mm, addr, &yp, &yl))
 		return false;
 	/* No other two-MM operation can involve the inactive MM. */
 	if (xl)
@@ -237,8 +237,8 @@ out:
 	return equal;
 }
 
-/* Accept page-cache mappings and Flux's explicitly coherent backing objects. */
-static bool flux_fork_file_mapping(const struct vm_area_struct *vma)
+/* Accept page-cache mappings and gflux's explicitly coherent backing objects. */
+static bool gflux_fork_file_mapping(const struct vm_area_struct *vma)
 {
 	return vma->vm_file && vma->vm_ops &&
 	       !(vma->vm_flags & (VM_IO | VM_PFNMAP | VM_MIXEDMAP)) &&
@@ -246,24 +246,24 @@ static bool flux_fork_file_mapping(const struct vm_area_struct *vma)
 		vma->vm_ops->map_pages == filemap_map_pages);
 }
 
-static bool flux_fork_private_equal(struct vm_area_struct *a,
+static bool gflux_fork_private_equal(struct vm_area_struct *a,
 				    struct vm_area_struct *b)
 {
 	unsigned long addr;
 
 	/* Clean private file mappings follow the same page cache. */
-	if (flux_fork_file_mapping(a) && !a->anon_vma && !b->anon_vma)
+	if (gflux_fork_file_mapping(a) && !a->anon_vma && !b->anon_vma)
 		return true;
 	/* Unfaulted vDSO pages still refer to the same immutable host image. */
-	if (flux_vdso_mapping && a->vm_private_data == flux_vdso_mapping &&
+	if (gflux_vdso_mapping && a->vm_private_data == gflux_vdso_mapping &&
 	    !a->anon_vma && !b->anon_vma && !(a->vm_flags & VM_WRITE) &&
-	    flux_arch_vdso_equal(a->vm_mm, b->vm_mm))
+	    gflux_arch_vdso_equal(a->vm_mm, b->vm_mm))
 		return true;
 	/* Unknown special/device fault handlers may carry per-MM state. */
-	if (!vma_is_anonymous(a) && !flux_fork_file_mapping(a) &&
-	    !(flux_vdso_mapping && a->vm_private_data == flux_vdso_mapping) &&
-	    !(flux_vvar_mapping && a->vm_private_data == flux_vvar_mapping) &&
-	    !(flux_vclock_mapping && a->vm_private_data == flux_vclock_mapping))
+	if (!vma_is_anonymous(a) && !gflux_fork_file_mapping(a) &&
+	    !(gflux_vdso_mapping && a->vm_private_data == gflux_vdso_mapping) &&
+	    !(gflux_vvar_mapping && a->vm_private_data == gflux_vvar_mapping) &&
+	    !(gflux_vclock_mapping && a->vm_private_data == gflux_vclock_mapping))
 		return false;
 	if (!!a->anon_vma != !!b->anon_vma ||
 	    (a->anon_vma && a->anon_vma->root != b->anon_vma->root))
@@ -272,12 +272,12 @@ static bool flux_fork_private_equal(struct vm_area_struct *a,
 	if (a->vm_end - a->vm_start > 64 * PAGE_SIZE)
 		return false;
 	for (addr = a->vm_start; addr < a->vm_end; addr += PAGE_SIZE)
-		if (!flux_fork_pte_equal(a, b, addr))
+		if (!gflux_fork_pte_equal(a, b, addr))
 			return false;
 	return true;
 }
 
-static bool flux_fork_vma_equal(struct vm_area_struct *a,
+static bool gflux_fork_vma_equal(struct vm_area_struct *a,
 				struct vm_area_struct *b)
 {
 	/* dup_mmap clears locking flags; other attributes must match. */
@@ -303,27 +303,27 @@ static bool flux_fork_vma_equal(struct vm_area_struct *a,
 #endif
 	if (is_vm_hugetlb_page(a)) {
 		if ((flags & VM_SHARED) && a->vm_file &&
-		    a->vm_start >= FLUX_PHYS_BASE && !a->anon_vma &&
+		    a->vm_start >= GFLUX_PHYS_BASE && !a->anon_vma &&
 		    !b->anon_vma && huge_page_size(hstate_vma(a)) == SZ_2M)
 			return true;
 		return false;
 	}
 	if (flags & VM_SHARED) {
-		if (flux_fork_file_mapping(a) || flux_control_vma_shared(a) ||
-		    flux_backing_vma_shared(a))
+		if (gflux_fork_file_mapping(a) || gflux_control_vma_shared(a) ||
+		    gflux_backing_vma_shared(a))
 			return true;
 		return false;
 	}
-	return flux_fork_private_equal(a, b);
+	return gflux_fork_private_equal(a, b);
 }
 
 /* Preserve the cached MM's identity/TLB state; compare inherited ABI state. */
-static bool flux_fork_layout_equal(struct mm_struct *a, struct mm_struct *b)
+static bool gflux_fork_layout_equal(struct mm_struct *a, struct mm_struct *b)
 {
 	if (a->task_size != b->task_size || a->mmap_base != b->mmap_base ||
 	    a->mmap_legacy_base != b->mmap_legacy_base ||
-	    !flux_compat_mm_area_equal(a, b) || a->def_flags != b->def_flags ||
-	    !flux_compat_mm_inherited_equal(a, b) ||
+	    !gflux_compat_mm_area_equal(a, b) || a->def_flags != b->def_flags ||
+	    !gflux_compat_mm_inherited_equal(a, b) ||
 	    a->exe_file != b->exe_file || a->binfmt != b->binfmt ||
 	    a->start_code != b->start_code ||
 	    a->end_code != b->end_code || a->start_data != b->start_data ||
@@ -332,18 +332,18 @@ static bool flux_fork_layout_equal(struct mm_struct *a, struct mm_struct *b)
 	    a->arg_start != b->arg_start || a->arg_end != b->arg_end ||
 	    a->env_start != b->env_start || a->env_end != b->env_end ||
 	    memcmp(a->saved_auxv, b->saved_auxv, sizeof(a->saved_auxv)) ||
-	    !flux_arch_mm_context_equal(a, b))
+	    !gflux_arch_mm_context_equal(a, b))
 		return false;
 	return true;
 }
 
 /* Both MMs are write locked; only stateless empty reservations are excluded. */
-static bool flux_fork_reservation_matches(struct vm_area_struct *source,
+static bool gflux_fork_reservation_matches(struct vm_area_struct *source,
 					  struct vm_area_struct *target)
 {
 	return source && source->vm_start <= target->vm_start &&
 	       source->vm_end >= target->vm_end &&
-	       flux_alias_reservation_vma(source) &&
+	       gflux_alias_reservation_vma(source) &&
 	       source->vm_flags == target->vm_flags &&
 	       source->vm_ops == target->vm_ops &&
 	       pgprot_val(source->vm_page_prot) ==
@@ -354,30 +354,30 @@ static bool flux_fork_reservation_matches(struct vm_area_struct *source,
  * Kernel-vmalloc addresses belong to the context's shared init_mm, not an
  * application's private layout. A retired reservation there is only an empty
  * container: reuse does not preserve a kernel PTE or a source-page pin. The
- * normal checked fault path reconstructs it from the current global Flux PTE.
+ * normal checked fault path reconstructs it from the current global gflux PTE.
  *
  * Both host MMs are write locked. Keep only a fully contained, bounded, empty
  * reservation of the known stateless type. A parent runtime mapping or a
  * differently typed/protected reservation is a conflict, never an exemption.
  */
 static bool
-flux_fork_kernel_reservation_matches(struct mm_struct *parent,
+gflux_fork_kernel_reservation_matches(struct mm_struct *parent,
 				     struct vm_area_struct *target)
 {
 	struct vm_area_struct *source;
 	unsigned long start = target->vm_start, end = target->vm_end;
 
-	if (!fork_mm_kernel_reservations || start < FLUX_VMALLOC_START ||
-	    end > FLUX_VMALLOC_END ||
-	    (target->vm_ops && target->vm_ops != flux_vma_dummy_vm_ops) ||
+	if (!fork_mm_kernel_reservations || start < GFLUX_VMALLOC_START ||
+	    end > GFLUX_VMALLOC_END ||
+	    (target->vm_ops && target->vm_ops != gflux_vma_dummy_vm_ops) ||
 	    (target->vm_flags & VM_SHARED) ||
-	    vma_pages(target) > FLUX_FORK_RESERVATION_PAGES ||
-	    !flux_alias_reservation_vma(target) ||
-	    !flux_fork_reservation_empty(target))
+	    vma_pages(target) > GFLUX_FORK_RESERVATION_PAGES ||
+	    !gflux_alias_reservation_vma(target) ||
+	    !gflux_fork_reservation_empty(target))
 		return false;
 	for (source = find_vma(parent, start); source && source->vm_start < end;
 	     source = find_vma(parent, source->vm_end)) {
-		if (!flux_alias_reservation_vma(source) ||
+		if (!gflux_alias_reservation_vma(source) ||
 		    source->vm_flags != target->vm_flags ||
 		    source->vm_ops != target->vm_ops ||
 		    pgprot_val(source->vm_page_prot) !=
@@ -387,7 +387,7 @@ flux_fork_kernel_reservation_matches(struct mm_struct *parent,
 	return true;
 }
 
-static bool flux_fork_mm_equal(struct mm_struct *parent, struct mm_struct *mm)
+static bool gflux_fork_mm_equal(struct mm_struct *parent, struct mm_struct *mm)
 {
 	VMA_ITERATOR(src, parent, 0);
 	VMA_ITERATOR(dst, mm, 0);
@@ -398,14 +398,14 @@ static bool flux_fork_mm_equal(struct mm_struct *parent, struct mm_struct *mm)
 	mmap_write_lock(parent);
 	/* The cached MM is unreachable and has no task or gate references. */
 	mmap_write_lock_nested(mm, SINGLE_DEPTH_NESTING);
-	if (!flux_fork_layout_equal(parent, mm)) {
+	if (!gflux_fork_layout_equal(parent, mm)) {
 		goto out;
 	}
 	a = vma_next(&src);
 	b = vma_next(&dst);
 	while (a || b) {
 		if (b && (b->vm_flags & VM_DONTCOPY) &&
-		    flux_alias_reservation_vma(b)) {
+		    gflux_alias_reservation_vma(b)) {
 			unsigned long start = b->vm_start, end = b->vm_end;
 
 			/* Advance only excluded source VMAs; an inherited VMA
@@ -414,9 +414,9 @@ static bool flux_fork_mm_equal(struct mm_struct *parent, struct mm_struct *mm)
 			while (a && (a->vm_flags & VM_DONTCOPY) &&
 			       a->vm_end <= start)
 				a = vma_next(&src);
-			if (flux_fork_reservation_matches(a, b)) {
+			if (gflux_fork_reservation_matches(a, b)) {
 				kept++;
-			} else if (flux_fork_kernel_reservation_matches(parent, b)) {
+			} else if (gflux_fork_kernel_reservation_matches(parent, b)) {
 				kept++;
 				kernel_kept++;
 			} else {
@@ -424,9 +424,9 @@ static bool flux_fork_mm_equal(struct mm_struct *parent, struct mm_struct *mm)
 				 * not survive into the next execution. Removing an
 				 * empty VMA cannot change any inherited runtime data.
 				 */
-				if (flux_compat_prune_vma(flux_do_munmap, mm,
+				if (gflux_compat_prune_vma(gflux_do_munmap, mm,
 							  start, end - start)) {
-					atomic_long_inc(flux_kernel_alias(start) ?
+					atomic_long_inc(gflux_kernel_alias(start) ?
 						&fork_mm_prune_kernel_rejects :
 						&fork_mm_prune_user_rejects);
 					goto out;
@@ -445,7 +445,7 @@ static bool flux_fork_mm_equal(struct mm_struct *parent, struct mm_struct *mm)
 			goto out;
 		}
 		vma_start_write(a);
-		if (!flux_fork_vma_equal(a, b))
+		if (!gflux_fork_vma_equal(a, b))
 			goto out;
 		a = vma_next(&src);
 		b = vma_next(&dst);
@@ -464,13 +464,13 @@ out:
 }
 
 /* The cache lock protects retry state; only a construction consumes a retry. */
-static bool flux_fork_skip_locked(struct flux_mm_ctx *ctx,
+static bool gflux_fork_skip_locked(struct gflux_mm_ctx *ctx,
 				  struct mm_struct *parent, bool consume)
 {
 	unsigned int i;
 
-	for (i = 0; i < FLUX_FORK_MM_RETRY_SIZE; i++) {
-		struct flux_fork_mm_retry *retry = &ctx->fork_retry[i];
+	for (i = 0; i < GFLUX_FORK_MM_RETRY_SIZE; i++) {
+		struct gflux_fork_mm_retry *retry = &ctx->fork_retry[i];
 
 		if (retry->parent == parent && retry->remaining) {
 			if (consume)
@@ -481,7 +481,7 @@ static bool flux_fork_skip_locked(struct flux_mm_ctx *ctx,
 	return false;
 }
 
-static void flux_fork_retry_later(struct flux_mm_ctx *ctx,
+static void gflux_fork_retry_later(struct gflux_mm_ctx *ctx,
 				  struct mm_struct *parent)
 {
 	struct mm_struct *old;
@@ -490,7 +490,7 @@ static void flux_fork_retry_later(struct flux_mm_ctx *ctx,
 	mmgrab(parent);
 	spin_lock(&ctx->fork_cache_lock);
 	slot = ctx->fork_retry_next;
-	for (i = 0; i < FLUX_FORK_MM_RETRY_SIZE; i++) {
+	for (i = 0; i < GFLUX_FORK_MM_RETRY_SIZE; i++) {
 		if (ctx->fork_retry[i].parent == parent) {
 			slot = i;
 			break;
@@ -498,41 +498,41 @@ static void flux_fork_retry_later(struct flux_mm_ctx *ctx,
 	}
 	old = ctx->fork_retry[slot].parent;
 	ctx->fork_retry[slot].parent = parent;
-	ctx->fork_retry[slot].remaining = FLUX_FORK_MM_RETRY_INTERVAL;
-	ctx->fork_retry_next = (slot + 1) % FLUX_FORK_MM_RETRY_SIZE;
+	ctx->fork_retry[slot].remaining = GFLUX_FORK_MM_RETRY_INTERVAL;
+	ctx->fork_retry_next = (slot + 1) % GFLUX_FORK_MM_RETRY_SIZE;
 	spin_unlock(&ctx->fork_cache_lock);
 	if (old)
 		mmdrop(old);
 }
 
 /**
- * flux_fork_mm_get() - consume a compatible inactive MM, or return NULL
+ * gflux_fork_mm_get() - consume a compatible inactive MM, or return NULL
  * @ctx: owner of the bounded cache
  * @parent: referenced fork parent, with its alias gate already held
  *
  * A successful return transfers one mm_users reference to the caller. Neither
  * VMA comparisons nor MM destruction run while the cache spinlock is held.
  */
-struct mm_struct *flux_fork_mm_get(struct flux_mm_ctx *ctx,
+struct mm_struct *gflux_fork_mm_get(struct gflux_mm_ctx *ctx,
 				   struct mm_struct *parent)
 {
-	struct flux_fork_mm_entry *entry = NULL;
+	struct gflux_fork_mm_entry *entry = NULL;
 	struct mm_struct *mm;
 	int i;
 
 	if (!fork_mm_cache) {
 		return NULL;
 	}
-	if (!flux_do_munmap) {
+	if (!gflux_do_munmap) {
 		return NULL;
 	}
 	spin_lock(&ctx->fork_cache_lock);
-	if (flux_fork_skip_locked(ctx, parent, true)) {
+	if (gflux_fork_skip_locked(ctx, parent, true)) {
 		spin_unlock(&ctx->fork_cache_lock);
 		atomic_long_inc(&fork_mm_bypasses);
 		return NULL;
 	}
-	for (i = 0; i < FLUX_FORK_MM_CACHE_SIZE; i++) {
+	for (i = 0; i < GFLUX_FORK_MM_CACHE_SIZE; i++) {
 		if (ctx->fork_cache[i] &&
 		    ctx->fork_cache[i]->parent == parent) {
 			entry = ctx->fork_cache[i];
@@ -548,28 +548,28 @@ struct mm_struct *flux_fork_mm_get(struct flux_mm_ctx *ctx,
 	mm = entry->mm;
 	mmdrop(entry->parent);
 	kfree(entry);
-	if (flux_fork_mm_equal(parent, mm)) {
+	if (gflux_fork_mm_equal(parent, mm)) {
 		atomic_long_inc(&fork_mm_hits);
 		return mm;
 	}
 	atomic_long_inc(&fork_mm_misses);
-	flux_fork_retry_later(ctx, parent);
+	gflux_fork_retry_later(ctx, parent);
 	mmput(mm);
 	return NULL;
 }
 
 /**
- * flux_fork_mm_put() - transfer a retired process MM into the cache
+ * gflux_fork_mm_put() - transfer a retired process MM into the cache
  * @ctx: owner of the bounded cache
  * @proc: unreachable process slot, with all alias PTEs and pins retired
  *
  * Return: true if the cache consumed the MM and parent references. A false
  * return leaves them with the caller. Any replacement is destroyed unlocked.
  */
-bool flux_fork_mm_put(struct flux_mm_ctx *ctx, struct flux_proc *proc)
+bool gflux_fork_mm_put(struct gflux_mm_ctx *ctx, struct gflux_proc *proc)
 {
 	struct mm_struct *mm = proc->mm;
-	struct flux_fork_mm_entry *entry, *victim = NULL;
+	struct gflux_fork_mm_entry *entry, *victim = NULL;
 	struct vm_area_struct *vma;
 	unsigned long addr = 0, private_pages = 0, reservation_pages = 0;
 	int i, ret = 0;
@@ -581,19 +581,19 @@ bool flux_fork_mm_put(struct flux_mm_ctx *ctx, struct flux_proc *proc)
 	if (fork_pmd_diagnostics && proc->fork_parent &&
 	    atomic_read(&mm->mm_users) == 1 &&
 	    mmget_not_zero(proc->fork_parent)) {
-		flux_fork_pmd_observe(proc->fork_parent, mm);
+		gflux_fork_pmd_observe(proc->fork_parent, mm);
 		mmput(proc->fork_parent);
 	}
 
 	if (!fork_mm_cache)
 		return false;
-	if (!flux_do_munmap ||
+	if (!gflux_do_munmap ||
 	    !proc->fork_parent || READ_ONCE(ctx->fork_cache_stopping) ||
 	    atomic_read(&mm->mm_users) != 1 || mm->map_count > 256 ||
 	    mm_pgtables_bytes(mm) > SZ_2M)
 		return false;
 	spin_lock(&ctx->fork_cache_lock);
-	skip = flux_fork_skip_locked(ctx, proc->fork_parent, false);
+	skip = gflux_fork_skip_locked(ctx, proc->fork_parent, false);
 	spin_unlock(&ctx->fork_cache_lock);
 	if (skip)
 		return false;
@@ -613,16 +613,16 @@ bool flux_fork_mm_put(struct flux_mm_ctx *ctx, struct flux_proc *proc)
 			}
 		}
 		if (vma->vm_flags & VM_DONTCOPY) {
-			/* Keep only a bounded set of proven-empty Flux reservations. */
+			/* Keep only a bounded set of proven-empty gflux reservations. */
 			if (fork_mm_reservations &&
-			    flux_alias_reservation_vma(vma) &&
-			    vma_pages(vma) <= FLUX_FORK_RESERVATION_PAGES -
+			    gflux_alias_reservation_vma(vma) &&
+			    vma_pages(vma) <= GFLUX_FORK_RESERVATION_PAGES -
 						      reservation_pages &&
-			    flux_fork_reservation_empty(vma)) {
+			    gflux_fork_reservation_empty(vma)) {
 				reservation_pages += vma_pages(vma);
 				continue;
 			}
-			ret = flux_compat_prune_vma(flux_do_munmap, mm, start,
+			ret = gflux_compat_prune_vma(gflux_do_munmap, mm, start,
 						    end - start);
 			if (ret) {
 				break;
@@ -643,17 +643,17 @@ bool flux_fork_mm_put(struct flux_mm_ctx *ctx, struct flux_proc *proc)
 		unsigned int slot = ctx->fork_cache_next;
 
 		/* Empty or dead-parent entries should not evict a useful MM. */
-		for (i = 0; i < FLUX_FORK_MM_CACHE_SIZE; i++) {
+		for (i = 0; i < GFLUX_FORK_MM_CACHE_SIZE; i++) {
 			unsigned int index =
-				(slot + i) % FLUX_FORK_MM_CACHE_SIZE;
-			struct flux_fork_mm_entry *old = ctx->fork_cache[index];
+				(slot + i) % GFLUX_FORK_MM_CACHE_SIZE;
+			struct gflux_fork_mm_entry *old = ctx->fork_cache[index];
 
 			if (!old || !atomic_read(&old->parent->mm_users)) {
 				slot = index;
 				break;
 			}
 		}
-		if (!flux_fork_mm_budget(ctx, entry, slot)) {
+		if (!gflux_fork_mm_budget(ctx, entry, slot)) {
 			atomic_long_inc(&fork_mm_budget_rejects);
 			goto unlock;
 		}
@@ -661,7 +661,7 @@ bool flux_fork_mm_put(struct flux_mm_ctx *ctx, struct flux_proc *proc)
 		if (!victim)
 			atomic_long_inc(&fork_mm_cached);
 		ctx->fork_cache[slot] = entry;
-		ctx->fork_cache_next = (slot + 1) % FLUX_FORK_MM_CACHE_SIZE;
+		ctx->fork_cache_next = (slot + 1) % GFLUX_FORK_MM_CACHE_SIZE;
 		proc->fork_parent = NULL;
 		saved = true;
 	}
@@ -681,33 +681,33 @@ out:
 }
 
 /**
- * flux_fork_mm_drain() - permanently stop insertion and release cached MMs
+ * gflux_fork_mm_drain() - permanently stop insertion and release cached MMs
  * @ctx: context entering its final release
  */
-void flux_fork_mm_drain(struct flux_mm_ctx *ctx)
+void gflux_fork_mm_drain(struct gflux_mm_ctx *ctx)
 {
-	struct flux_fork_mm_entry *entries[FLUX_FORK_MM_CACHE_SIZE];
-	struct mm_struct *parents[FLUX_FORK_MM_RETRY_SIZE];
+	struct gflux_fork_mm_entry *entries[GFLUX_FORK_MM_CACHE_SIZE];
+	struct mm_struct *parents[GFLUX_FORK_MM_RETRY_SIZE];
 	int i;
 
 	spin_lock(&ctx->fork_cache_lock);
 	ctx->fork_cache_stopping = true;
-	for (i = 0; i < FLUX_FORK_MM_RETRY_SIZE; i++) {
+	for (i = 0; i < GFLUX_FORK_MM_RETRY_SIZE; i++) {
 		parents[i] = ctx->fork_retry[i].parent;
 		ctx->fork_retry[i].parent = NULL;
 	}
-	for (i = 0; i < FLUX_FORK_MM_CACHE_SIZE; i++) {
+	for (i = 0; i < GFLUX_FORK_MM_CACHE_SIZE; i++) {
 		entries[i] = ctx->fork_cache[i];
 		if (entries[i])
 			atomic_long_dec(&fork_mm_cached);
 		ctx->fork_cache[i] = NULL;
 	}
 	spin_unlock(&ctx->fork_cache_lock);
-	for (i = 0; i < FLUX_FORK_MM_RETRY_SIZE; i++) {
+	for (i = 0; i < GFLUX_FORK_MM_RETRY_SIZE; i++) {
 		if (parents[i])
 			mmdrop(parents[i]);
 	}
-	for (i = 0; i < FLUX_FORK_MM_CACHE_SIZE; i++) {
+	for (i = 0; i < GFLUX_FORK_MM_CACHE_SIZE; i++) {
 		if (!entries[i])
 			continue;
 		mmput(entries[i]->mm);
@@ -717,7 +717,7 @@ void flux_fork_mm_drain(struct flux_mm_ctx *ctx)
 }
 
 /* Only compare PUD values, never export or dereference a borrowed PMD page. */
-static unsigned long flux_fork_pmd_page(struct mm_struct *mm,
+static unsigned long gflux_fork_pmd_page(struct mm_struct *mm,
 					unsigned long addr)
 {
 	pgd_t *pgd = pgd_offset(mm, addr);
@@ -737,11 +737,11 @@ static unsigned long flux_fork_pmd_page(struct mm_struct *mm,
 	return pud_pfn(value);
 }
 
-static void flux_fork_pmd_observe(struct mm_struct *parent,
+static void gflux_fork_pmd_observe(struct mm_struct *parent,
 				  struct mm_struct *child)
 {
 	struct vm_area_struct *vma;
-	unsigned long addr = FLUX_PHYS_BASE;
+	unsigned long addr = GFLUX_PHYS_BASE;
 
 	if (!fork_pmd_diagnostics)
 		return;
@@ -755,9 +755,9 @@ static void flux_fork_pmd_observe(struct mm_struct *parent,
 			for (addr = ALIGN(vma->vm_start, SZ_1G);
 			     addr < end && end - addr >= SZ_1G; addr += SZ_1G) {
 				unsigned long a =
-					flux_fork_pmd_page(parent, addr);
+					gflux_fork_pmd_page(parent, addr);
 				unsigned long b =
-					flux_fork_pmd_page(child, addr);
+					gflux_fork_pmd_page(child, addr);
 
 				if (!a || !b)
 					atomic_long_inc(&fork_pmd_absent);

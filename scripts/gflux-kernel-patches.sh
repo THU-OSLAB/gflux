@@ -13,7 +13,7 @@ case "$mode" in
     check|manifest|apply) expect=base ;;
     run|reverse) ;;
     *)
-        echo 'Usage: scripts/flux-kernel-patches.sh check|manifest|apply|reverse|run [-- COMMAND...]' >&2
+        echo 'Usage: scripts/gflux-kernel-patches.sh check|manifest|apply|reverse|run [-- COMMAND...]' >&2
         exit 2
         ;;
 esac

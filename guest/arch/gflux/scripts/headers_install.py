@@ -22,7 +22,7 @@ class Installer:
         self.objtree = os.environ["objtree"]
         self.project = os.environ["GFLUX_ROOT"]
         self.linux = os.environ["GFLUX_HOST"] == "linux"
-        self.prefix = "flux" if self.linux else "gflux"
+        self.prefix = "gflux"
         self.additional_headers = self.prefix.upper() + "_INSTALL_ADDITIONAL_HEADERS"
         self.header_paths = [
             f"arch/gflux/host/{os.environ['GFLUX_HOST']}/include/uapi/",
@@ -102,7 +102,7 @@ class Installer:
                     self.includes.add(include)
                     pending.append(resolved)
 
-    def has_flux_prefix(self, w):
+    def has_gflux_prefix(self, w):
         return w.lstrip("_").startswith((self.prefix, self.prefix.upper())) or \
             w.startswith("__attribute")
 
@@ -114,7 +114,7 @@ class Installer:
                     continue
                 for e in reversed(m.groups()):
                     if e:
-                        if not self.has_flux_prefix(e):
+                        if not self.has_gflux_prefix(e):
                             store.add(e)
                         break
 
@@ -123,7 +123,7 @@ class Installer:
             for i in regexp.finditer(self.read_content(h)):
                 for j in reversed(i.groups()):
                     if j:
-                        if not self.has_flux_prefix(j):
+                        if not self.has_gflux_prefix(j):
                             store.add(j)
                         break
 
@@ -135,11 +135,11 @@ class Installer:
                         for k in symbol_regexp.finditer(j):
                             for l in k.groups():
                                 if l:
-                                    if not self.has_flux_prefix(l):
+                                    if not self.has_gflux_prefix(l):
                                         store.add(l)
                                     break
 
-    def flux_prefix(self, w):
+    def gflux_prefix(self, w):
         r = ""
 
         if w.startswith("__"):
@@ -259,7 +259,7 @@ class Installer:
         tmp = ""
         for w in re.split(r"(\W+)", content):
             if w in self.defines:
-                w = self.flux_prefix(w)
+                w = self.gflux_prefix(w)
             tmp += w
         content = tmp
         for s in self.structs:
@@ -267,11 +267,11 @@ class Installer:
             if s == 'TAG':
                 continue
             search_str = r"(\W?struct\s+)" + s + r"(\W)"
-            replace_str = "\\1" + self.flux_prefix(s) + "\\2"
+            replace_str = "\\1" + self.gflux_prefix(s) + "\\2"
             content = re.sub(search_str, replace_str, content, flags = re.MULTILINE)
         for s in self.unions:
             search_str = r"(\W?union\s+)" + s + r"(\W)"
-            replace_str = "\\1" + self.flux_prefix(s) + "\\2"
+            replace_str = "\\1" + self.gflux_prefix(s) + "\\2"
             content = re.sub(search_str, replace_str, content, flags = re.MULTILINE)
         return content
 

@@ -1,10 +1,10 @@
-//! Native CPL3 SYSCALL entry. The host-owned per-CPU stack and the registered
+//! Application CPL3 SYSCALL entry. The host-owned per-CPU stack and the registered
 //! return window determine authority; guest's writable task flags do not
 //! authorize a host operation.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use gflux_abi::uos::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, R0_SYSCALL_TAG};
+use gflux_abi::uos::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, HOST_SYSCALL_TAG};
 use gflux_abi::uos::context;
 use gflux_abi::uos::syscall::Syscall;
 
@@ -81,7 +81,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
     // Authorization is the
     // registered window + protected task/root-bound record, never this opcode
     // alone. Recovery also restores the RCX/R11 clobbered by SYSCALL.
-    if frame.rax == R0_SYSCALL_TAG | Syscall::ReturnPoll as u64 {
+    if frame.rax == HOST_SYSCALL_TAG | Syscall::ReturnPoll as u64 {
         if crate::entry::return_path::assist(frame) {
             crate::entry::notify::poll_return_notifications(frame);
             crate::entry::fault::validate_interrupt_return(frame);
@@ -90,11 +90,11 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return GateReturn::Sysret;
     }
-    if frame.cs & 3 != 3 || frame.rax & R0_SYSCALL_TAG == 0 {
+    if frame.cs & 3 != 3 || frame.rax & HOST_SYSCALL_TAG == 0 {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return GateReturn::Sysret;
     }
-    frame.rax &= !R0_SYSCALL_TAG;
+    frame.rax &= !HOST_SYSCALL_TAG;
     // Before Linux starts, the parked context has only notification operations.
     if !local.is_linux()
         && frame.rax != Syscall::NotifySend as u64
@@ -116,7 +116,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
             frame.rax = crate::instance::current().map_or(GATE_INVALID_ARGUMENT, |i| {
                 if frame.rdi == 0 {
                     i.memory().image_pages().copied_pages() as i64
-                } else if frame.rdi < crate::mm::layout::R3_DIRECT_BASE {
+                } else if frame.rdi < crate::mm::layout::GUEST_DIRECT_BASE {
                     crate::instance::image::pages::seed_virtual(frame.rdi)
                         .map_or(GATE_INVALID_ARGUMENT, |p| p as i64)
                 } else {

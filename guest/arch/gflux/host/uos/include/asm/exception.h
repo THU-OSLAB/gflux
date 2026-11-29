@@ -16,7 +16,7 @@ void __noreturn gflux_exception_entry(struct gflux_context *context,
 #endif
 
 
-/* Hardware PF privilege bit 2 cannot classify a gFlux application: the
+/* Hardware PF privilege bit 2 cannot classify a gflux application: the
  * application and the Linux library kernel both execute at CPL3.
  */
 static inline _Bool gflux_fault_access_error(unsigned long error,
@@ -33,7 +33,7 @@ static inline _Bool gflux_fault_access_error(unsigned long error,
 
 /* The entry glue must copy registers onto the current Linux task's stack,
  * save interrupted FS/FPU state, classify regs->umode from the interrupted
- * gFlux domain (both domains are CPL3), and release any CPU-owned r0 entry
+ * gflux domain (both domains are CPL3), and release any CPU-owned host entry
  * slot before permitting this handler to sleep. Exit consumes Linux pending
  * signals and restores the resulting register frame locally in CPL3.
  */

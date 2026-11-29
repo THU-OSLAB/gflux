@@ -30,7 +30,7 @@
 
 
 #else
-#error "Flux only supports x86_64"
+#error "gflux only supports x86_64"
 #endif
 
 #define __SC_ASCII(t, a) #t "," #a
@@ -83,7 +83,7 @@
 
 
 #else
-#error "gFlux only supports x86_64"
+#error "gflux only supports x86_64"
 #endif
 #endif
 

@@ -77,14 +77,14 @@ static const struct user_regset general_regsets[] = {
 	},
 };
 
-static const struct user_regset_view native_view = {
+static const struct user_regset_view x86_64_view = {
 	.name = "x86_64", .e_machine = EM_X86_64,
 	.regsets = general_regsets, .n = ARRAY_SIZE(general_regsets),
 };
 
 const struct user_regset_view *task_user_regset_view(struct task_struct *task)
 {
-	return &native_view;
+	return &x86_64_view;
 }
 
 long arch_ptrace(struct task_struct *child, long request,
@@ -103,10 +103,10 @@ long arch_ptrace(struct task_struct *child, long request,
 			return -EIO;
 		return ptrace_request(child, request, addr, data);
 	case PTRACE_GETREGS:
-		return copy_regset_to_user(child, &native_view, 0, 0,
+		return copy_regset_to_user(child, &x86_64_view, 0, 0,
 					   sizeof(elf_gregset_t), (void __user *)data);
 	case PTRACE_SETREGS:
-		return copy_regset_from_user(child, &native_view, 0, 0,
+		return copy_regset_from_user(child, &x86_64_view, 0, 0,
 					     sizeof(elf_gregset_t), (void __user *)data);
 	default:
 		return ptrace_request(child, request, addr, data);

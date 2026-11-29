@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _FLUX_KMOD_COMPAT_MM_H
-#define _FLUX_KMOD_COMPAT_MM_H
+#ifndef _GFLUX_KMOD_COMPAT_MM_H
+#define _GFLUX_KMOD_COMPAT_MM_H
 
 #include <linux/errno.h>
 #include <linux/gfp.h>
@@ -10,9 +10,9 @@
 #include <linux/shmem_fs.h>
 #include <linux/version.h>
 
-/* follow_pfnmap_* replaced follow_pte in 6.12. Flux aliases are base pages. */
+/* follow_pfnmap_* replaced follow_pte in 6.12. gflux aliases are base pages. */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
-struct flux_follow_pfnmap_args {
+struct gflux_follow_pfnmap_args {
 	struct vm_area_struct *vma;
 	unsigned long address;
 	spinlock_t *lock;
@@ -22,7 +22,7 @@ struct flux_follow_pfnmap_args {
 	bool writable;
 };
 
-static inline int flux_follow_pfnmap_start(struct flux_follow_pfnmap_args *args)
+static inline int gflux_follow_pfnmap_start(struct gflux_follow_pfnmap_args *args)
 {
 	pte_t pte;
 	int ret;
@@ -43,18 +43,18 @@ static inline int flux_follow_pfnmap_start(struct flux_follow_pfnmap_args *args)
 	return 0;
 }
 
-static inline void flux_follow_pfnmap_end(struct flux_follow_pfnmap_args *args)
+static inline void gflux_follow_pfnmap_end(struct gflux_follow_pfnmap_args *args)
 {
 	pte_unmap_unlock(args->ptep, args->lock);
 }
 #else
-#define flux_follow_pfnmap_args follow_pfnmap_args
-#define flux_follow_pfnmap_start follow_pfnmap_start
-#define flux_follow_pfnmap_end follow_pfnmap_end
+#define gflux_follow_pfnmap_args follow_pfnmap_args
+#define gflux_follow_pfnmap_start follow_pfnmap_start
+#define gflux_follow_pfnmap_end follow_pfnmap_end
 #endif
 
 /* get_unmapped_area moved out of mm_struct in Linux 6.12. */
-static inline bool flux_compat_mm_area_equal(const struct mm_struct *a,
+static inline bool gflux_compat_mm_area_equal(const struct mm_struct *a,
 					     const struct mm_struct *b)
 {
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
@@ -65,7 +65,7 @@ static inline bool flux_compat_mm_area_equal(const struct mm_struct *a,
 }
 
 /* Compare inherited MM state without changing cached-MM reuse policy. */
-static inline bool flux_compat_mm_inherited_equal(const struct mm_struct *a,
+static inline bool gflux_compat_mm_inherited_equal(const struct mm_struct *a,
 						  const struct mm_struct *b)
 {
 #ifdef MMF_INIT_LEGACY_MASK
@@ -88,7 +88,7 @@ static inline bool flux_compat_mm_inherited_equal(const struct mm_struct *a,
 	return true;
 }
 
-static inline struct file *flux_compat_shmem_file_setup(const char *name,
+static inline struct file *gflux_compat_shmem_file_setup(const char *name,
 						       loff_t size,
 						       unsigned long flags)
 {
@@ -99,7 +99,7 @@ static inline struct file *flux_compat_shmem_file_setup(const char *name,
 #endif
 }
 
-static inline void flux_compat_zap_vma_ptes(struct vm_area_struct *vma,
+static inline void gflux_compat_zap_vma_ptes(struct vm_area_struct *vma,
 					    unsigned long address,
 					    unsigned long size)
 {
@@ -111,7 +111,7 @@ static inline void flux_compat_zap_vma_ptes(struct vm_area_struct *vma,
 }
 
 #ifdef CONFIG_SCHED_MM_CID
-static inline bool flux_compat_mm_cid_active(const struct task_struct *task)
+static inline bool gflux_compat_mm_cid_active(const struct task_struct *task)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
 	return READ_ONCE(task->mm_cid.active);
@@ -121,7 +121,7 @@ static inline bool flux_compat_mm_cid_active(const struct task_struct *task)
 }
 #endif
 
-typedef int (*flux_host_munmap_fn)(struct mm_struct *, unsigned long, size_t,
+typedef int (*gflux_host_munmap_fn)(struct mm_struct *, unsigned long, size_t,
 				   struct list_head *);
 
 /* Both cache admission and reuse may prune VMAs from an inactive MM.
@@ -130,7 +130,7 @@ typedef int (*flux_host_munmap_fn)(struct mm_struct *, unsigned long, size_t,
  * candidate through mmput(). Never switch current->mm for cache pruning.
  * The caller holds the target MM's mmap_write_lock().
  */
-static inline int flux_compat_prune_vma(flux_host_munmap_fn munmap,
+static inline int gflux_compat_prune_vma(gflux_host_munmap_fn munmap,
 					struct mm_struct *mm,
 					unsigned long start, size_t length)
 {
@@ -144,7 +144,7 @@ static inline int flux_compat_prune_vma(flux_host_munmap_fn munmap,
 }
 
 /* Use the host's bulk allocator name; retain its partial-progress result. */
-static inline unsigned long flux_compat_alloc_pages_bulk(gfp_t gfp,
+static inline unsigned long gflux_compat_alloc_pages_bulk(gfp_t gfp,
 							 unsigned long count,
 							 struct page **pages)
 {
@@ -158,7 +158,7 @@ static inline unsigned long flux_compat_alloc_pages_bulk(gfp_t gfp,
 /* Private host ABI: keep in sync with fs/proc/task_mmu.c::mem_size_stats.
  * The kernels validated for this layout are listed in ../docs/host-compat.md.
  */
-struct flux_host_mem_size_stats {
+struct gflux_host_mem_size_stats {
 	unsigned long resident;
 	unsigned long shared_clean;
 	unsigned long shared_dirty;
@@ -183,4 +183,4 @@ struct flux_host_mem_size_stats {
 	u64 swap_pss;
 };
 
-#endif /* _FLUX_KMOD_COMPAT_MM_H */
+#endif /* _GFLUX_KMOD_COMPAT_MM_H */

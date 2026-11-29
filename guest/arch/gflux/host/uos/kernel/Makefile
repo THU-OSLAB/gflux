@@ -25,7 +25,7 @@ obj-y += entry.o process.o cpu.o syscall.o ptrace.o signal.o extable.o
 obj-$(CONFIG_SMP) += percpu.o
 obj-$(CONFIG_X86_TSC) += tsc.o
 
-# Reuse Linux 6.6's names, using the gFlux copy of the feature definitions.
+# Reuse Linux 6.6's names, using the gflux copy of the feature definitions.
 obj-$(CONFIG_PROC_FS) += capflags.o proc_cpuinfo.o
 CFLAGS_capflags.o += -include $(srctree)/arch/gflux/include/asm/cpufeatures.h
 
@@ -38,7 +38,7 @@ $(obj)/capflags.c: $(srctree)/arch/gflux/include/asm/cpufeatures.h \
 	$(call if_changed,gflux_mkcapflags)
 targets += capflags.c
 
-# Decode denied application I/O instructions with the native decoder headers.
+# Decode denied application I/O instructions with the x86 decoder headers.
 gflux-x86-includes := -I$(srctree)/arch/x86/include
 CFLAGS_ioport.o += $(gflux-x86-includes)
 obj-y += ioport.o

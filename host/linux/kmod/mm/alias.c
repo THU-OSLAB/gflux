@@ -1,28 +1,28 @@
-/* Linux alias PTEs for Flux mappings and the fork write-protection gate. */
+/* Linux alias PTEs for gflux mappings and the fork write-protection gate. */
 
-#define pr_fmt(fmt) "flux_mm: " fmt
+#define pr_fmt(fmt) "gflux_mm: " fmt
 
 #include "alias.h"
 
 /*
- * Alias VMAs use SPECIAL PFNMAP PTEs that reference the Flux page
+ * Alias VMAs use SPECIAL PFNMAP PTEs that reference the gflux page
  * direct-map PFN. The mapping is not a normal host rmap. Context-wide source
  * objects hold long-term pins; each target alias owns a source reference.
  */
 /*
  * The host mm is the PTE/reservation serialization domain, including across
- * Flux contexts. Fixed buckets avoid a dynamically allocated lock lifetime.
+ * gflux contexts. Fixed buckets avoid a dynamically allocated lock lifetime.
  * Different host mms can run their expensive mmap/PTE work concurrently.
  */
-struct mutex flux_alias_locks[FLUX_ALIAS_LOCK_COUNT];
-static atomic_t flux_alias_gate_active = ATOMIC_INIT(0);
+struct mutex gflux_alias_locks[GFLUX_ALIAS_LOCK_COUNT];
+static atomic_t gflux_alias_gate_active = ATOMIC_INIT(0);
 
-void __init flux_alias_locks_init(void)
+void __init gflux_alias_locks_init(void)
 {
 	unsigned int bucket;
 
-	for (bucket = 0; bucket < FLUX_ALIAS_LOCK_COUNT; bucket++)
-		mutex_init(&flux_alias_locks[bucket]);
+	for (bucket = 0; bucket < GFLUX_ALIAS_LOCK_COUNT; bucket++)
+		mutex_init(&gflux_alias_locks[bucket]);
 }
 
 /*
@@ -30,26 +30,26 @@ void __init flux_alias_locks_init(void)
  * of any execution mm. Target xarray entries hold references directly; each
  * new projection resolves its source before sharing an existing page pin.
  */
-struct flux_alias_mm *
-flux_alias_mm_find_locked(struct flux_mm_ctx *ctx, struct mm_struct *mm)
+struct gflux_alias_mm *
+gflux_alias_mm_find_locked(struct gflux_mm_ctx *ctx, struct mm_struct *mm)
 {
-	struct flux_alias_mm *alias_mm;
+	struct gflux_alias_mm *alias_mm;
 
-	lockdep_assert_held(flux_alias_mm_lock(mm));
-	list_for_each_entry(alias_mm, &ctx->alias_mms[flux_alias_bucket(mm)], node) {
+	lockdep_assert_held(gflux_alias_mm_lock(mm));
+	list_for_each_entry(alias_mm, &ctx->alias_mms[gflux_alias_bucket(mm)], node) {
 		if (alias_mm->mm == mm)
 			return alias_mm;
 	}
 	return NULL;
 }
 
-struct flux_alias_mm *
-flux_alias_mm_get_locked(struct flux_mm_ctx *ctx, struct mm_struct *mm,
+struct gflux_alias_mm *
+gflux_alias_mm_get_locked(struct gflux_mm_ctx *ctx, struct mm_struct *mm,
 			     gfp_t gfp)
 {
-	struct flux_alias_mm *alias_mm;
+	struct gflux_alias_mm *alias_mm;
 
-	alias_mm = flux_alias_mm_find_locked(ctx, mm);
+	alias_mm = gflux_alias_mm_find_locked(ctx, mm);
 	if (alias_mm)
 		return alias_mm;
 	alias_mm = kzalloc(sizeof(*alias_mm), gfp);
@@ -57,7 +57,7 @@ flux_alias_mm_get_locked(struct flux_mm_ctx *ctx, struct mm_struct *mm,
 		return NULL;
 	alias_mm->mm = mm;
 	xa_init(&alias_mm->aliases);
-	list_add_tail(&alias_mm->node, &ctx->alias_mms[flux_alias_bucket(mm)]);
+	list_add_tail(&alias_mm->node, &ctx->alias_mms[gflux_alias_bucket(mm)]);
 	return alias_mm;
 }
 
@@ -65,13 +65,13 @@ flux_alias_mm_get_locked(struct flux_mm_ctx *ctx, struct mm_struct *mm,
  * Consume a newly acquired pin. Resolve each new request before this lookup:
  * the registry deduplicates held page identities, never cached source VAs.
  */
-struct flux_alias_source *
-flux_alias_source_take(struct flux_mm_ctx *ctx,
+struct gflux_alias_source *
+gflux_alias_source_take(struct gflux_mm_ctx *ctx,
 		       struct page *page, gfp_t gfp)
 {
 	unsigned long index = page_to_pfn(page);
 	XA_STATE(xas, &ctx->alias_sources, index);
-	struct flux_alias_source *source, *fresh;
+	struct gflux_alias_source *source, *fresh;
 	int ret;
 
 	/* Existing pins need only the short registry/refcount critical section. */
@@ -115,7 +115,7 @@ flux_alias_source_take(struct flux_mm_ctx *ctx,
 	return ret ? ERR_PTR(ret) : source;
 }
 
-void flux_alias_source_put(struct flux_alias_source *source)
+void gflux_alias_source_put(struct gflux_alias_source *source)
 {
 	struct xarray *registry;
 	bool last;
@@ -136,38 +136,38 @@ void flux_alias_source_put(struct flux_alias_source *source)
 }
 
 /* Consume one source reference; preserve the displaced reference for rollback. */
-int flux_alias_track_source_locked(struct flux_mm_ctx *ctx,
+int gflux_alias_track_source_locked(struct gflux_mm_ctx *ctx,
 					 struct mm_struct *mm,
 					 unsigned long addr,
-					 struct flux_alias_source *source,
+					 struct gflux_alias_source *source,
 					 gfp_t gfp,
-					 struct flux_alias_source **old_source)
+					 struct gflux_alias_source **old_source)
 {
-	struct flux_alias_mm *alias_mm = flux_alias_mm_get_locked(ctx, mm, gfp);
+	struct gflux_alias_mm *alias_mm = gflux_alias_mm_get_locked(ctx, mm, gfp);
 	void *old;
 
 	if (!alias_mm || alias_mm->released) {
-		flux_alias_source_put(source);
+		gflux_alias_source_put(source);
 		return alias_mm ? -ENOENT : -ENOMEM;
 	}
 	old = xa_store(&alias_mm->aliases, addr >> PAGE_SHIFT, source, gfp);
 	if (xa_is_err(old)) {
-		flux_alias_source_put(source);
+		gflux_alias_source_put(source);
 		return xa_err(old);
 	}
 	*old_source = old;
 	return 0;
 }
 
-void flux_alias_restore_source_locked(struct flux_mm_ctx *ctx,
+void gflux_alias_restore_source_locked(struct gflux_mm_ctx *ctx,
 					  struct mm_struct *mm,
 					  unsigned long addr,
-					  struct flux_alias_source *old_source)
+					  struct gflux_alias_source *old_source)
 {
-	struct flux_alias_mm *alias_mm;
+	struct gflux_alias_mm *alias_mm;
 	void *replaced;
 
-	alias_mm = flux_alias_mm_find_locked(ctx, mm);
+	alias_mm = gflux_alias_mm_find_locked(ctx, mm);
 	if (WARN_ON_ONCE(!alias_mm))
 		return;
 	if (!old_source)
@@ -177,36 +177,36 @@ void flux_alias_restore_source_locked(struct flux_mm_ctx *ctx,
 				    old_source, GFP_NOWAIT);
 	if (WARN_ON_ONCE(xa_is_err(replaced)))
 		return;
-	flux_alias_source_put(replaced);
+	gflux_alias_source_put(replaced);
 }
 
-static void flux_alias_sources_release_range_locked(struct flux_mm_ctx *ctx,
+static void gflux_alias_sources_release_range_locked(struct gflux_mm_ctx *ctx,
 						 struct mm_struct *mm,
 						 unsigned long start,
 						 unsigned long end)
 {
-	struct flux_alias_mm *alias_mm;
+	struct gflux_alias_mm *alias_mm;
 	unsigned long index, last;
-	struct flux_alias_source *pin;
+	struct gflux_alias_source *pin;
 
-	lockdep_assert_held(flux_alias_mm_lock(mm));
+	lockdep_assert_held(gflux_alias_mm_lock(mm));
 	if (start >= end)
 		return;
-	alias_mm = flux_alias_mm_find_locked(ctx, mm);
+	alias_mm = gflux_alias_mm_find_locked(ctx, mm);
 	if (!alias_mm)
 		return;
 	index = start >> PAGE_SHIFT;
 	last = (end - 1) >> PAGE_SHIFT;
 	while ((pin = xa_find(&alias_mm->aliases, &index, last, XA_PRESENT))) {
 		xa_erase(&alias_mm->aliases, index);
-		flux_alias_source_put(pin);
+		gflux_alias_source_put(pin);
 		if (index == last)
 			break;
 		index++;
 	}
 }
 
-static void flux_alias_zap_range_locked(struct flux_mm_ctx *ctx,
+static void gflux_alias_zap_range_locked(struct gflux_mm_ctx *ctx,
 					 struct mm_struct *mm,
 					 unsigned long start,
 					 unsigned long end);
@@ -216,41 +216,41 @@ static void flux_alias_zap_range_locked(struct flux_mm_ctx *ctx,
  * execution-mm teardown must not zap unrelated runtime/device PFNMAP mappings.
  * Revocation erases this mm's index; the alias mutex keeps the walk stable.
  */
-static void flux_alias_retire_index_locked(struct flux_mm_ctx *ctx,
+static void gflux_alias_retire_index_locked(struct gflux_mm_ctx *ctx,
 					  struct mm_struct *mm,
 					  struct xarray *aliases, bool user_only)
 {
 	unsigned long index = 0, first, last;
 
-	lockdep_assert_held(flux_alias_mm_lock(mm));
+	lockdep_assert_held(gflux_alias_mm_lock(mm));
 	while (xa_find(aliases, &index, ULONG_MAX >> PAGE_SHIFT, XA_PRESENT)) {
-		if (user_only && flux_kernel_alias(index << PAGE_SHIFT)) {
-			index = FLUX_VMALLOC_END >> PAGE_SHIFT;
+		if (user_only && gflux_kernel_alias(index << PAGE_SHIFT)) {
+			index = GFLUX_VMALLOC_END >> PAGE_SHIFT;
 			continue;
 		}
 		first = index;
 		last = index;
 		while (last + 1 < (ULONG_MAX >> PAGE_SHIFT) &&
-		       (!user_only || !flux_kernel_alias((last + 1) << PAGE_SHIFT)) &&
+		       (!user_only || !gflux_kernel_alias((last + 1) << PAGE_SHIFT)) &&
 		       xa_load(aliases, last + 1))
 			last++;
-		flux_alias_zap_range_locked(ctx, mm, first << PAGE_SHIFT,
+		gflux_alias_zap_range_locked(ctx, mm, first << PAGE_SHIFT,
 					    (last + 1) << PAGE_SHIFT);
 		index = last + 1;
 	}
 }
 
-static void flux_alias_mm_release_locked(struct flux_mm_ctx *ctx,
+static void gflux_alias_mm_release_locked(struct gflux_mm_ctx *ctx,
 					struct mm_struct *mm)
 {
-	struct flux_alias_mm *alias_mm;
+	struct gflux_alias_mm *alias_mm;
 
-	lockdep_assert_held(flux_alias_mm_lock(mm));
-	alias_mm = flux_alias_mm_find_locked(ctx, mm);
+	lockdep_assert_held(gflux_alias_mm_lock(mm));
+	alias_mm = gflux_alias_mm_find_locked(ctx, mm);
 	if (!alias_mm)
 		return;
-	flux_projection_mm_release(alias_mm);
-	flux_alias_retire_index_locked(ctx, mm, &alias_mm->aliases, false);
+	gflux_projection_mm_release(alias_mm);
+	gflux_alias_retire_index_locked(ctx, mm, &alias_mm->aliases, false);
 	alias_mm->released = true;
 	/* A child construction can still own a gate on this execution mm. */
 	if (alias_mm->gate_refs)
@@ -260,14 +260,14 @@ static void flux_alias_mm_release_locked(struct flux_mm_ctx *ctx,
 	kfree(alias_mm);
 }
 
-void flux_alias_release_mm(struct flux_mm_ctx *ctx, struct mm_struct *mm)
+void gflux_alias_release_mm(struct gflux_mm_ctx *ctx, struct mm_struct *mm)
 {
-	mutex_lock(flux_alias_mm_lock(mm));
-	flux_alias_mm_release_locked(ctx, mm);
-	mutex_unlock(flux_alias_mm_lock(mm));
+	mutex_lock(gflux_alias_mm_lock(mm));
+	gflux_alias_mm_release_locked(ctx, mm);
+	mutex_unlock(gflux_alias_mm_lock(mm));
 }
 
-int flux_alias_munmap_range(struct flux_mm_ctx *ctx, unsigned long start,
+int gflux_alias_munmap_range(struct gflux_mm_ctx *ctx, unsigned long start,
 			    size_t len)
 {
 	struct mm_struct *mm = current->mm;
@@ -277,23 +277,23 @@ int flux_alias_munmap_range(struct flux_mm_ctx *ctx, unsigned long start,
 	if (!mm || !len || start > ULONG_MAX - len)
 		return -EINVAL;
 	end = start + len;
-	mutex_lock(flux_alias_mm_lock(mm));
+	mutex_lock(gflux_alias_mm_lock(mm));
 	ret = vm_munmap(start, len);
 	if (!ret)
-		flux_alias_sources_release_range_locked(ctx, mm, start, end);
-	mutex_unlock(flux_alias_mm_lock(mm));
+		gflux_alias_sources_release_range_locked(ctx, mm, start, end);
+	mutex_unlock(gflux_alias_mm_lock(mm));
 	return ret;
 }
 
-static int flux_alias_gate_count_get(char *buffer, const struct kernel_param *kp)
+static int gflux_alias_gate_count_get(char *buffer, const struct kernel_param *kp)
 {
-	return scnprintf(buffer, PAGE_SIZE, "%d", atomic_read(&flux_alias_gate_active));
+	return scnprintf(buffer, PAGE_SIZE, "%d", atomic_read(&gflux_alias_gate_active));
 }
 
-static const struct kernel_param_ops flux_alias_gate_count_ops = {
-	.get = flux_alias_gate_count_get,
+static const struct kernel_param_ops gflux_alias_gate_count_ops = {
+	.get = gflux_alias_gate_count_get,
 };
-module_param_cb(fork_alias_gate_active, &flux_alias_gate_count_ops, NULL, 0444);
+module_param_cb(fork_alias_gate_active, &gflux_alias_gate_count_ops, NULL, 0444);
 
 /*
  * Validate every alias before releasing the exact mmap/alias lock domain which
@@ -303,19 +303,19 @@ module_param_cb(fork_alias_gate_active, &flux_alias_gate_count_ops, NULL, 0444);
  * can return bit masks, so normalize them before bool comparison.
  */
 static int
-flux_alias_verify_postcondition_locked(struct vm_area_struct *vma,
+gflux_alias_verify_postcondition_locked(struct vm_area_struct *vma,
 				       unsigned long uva, unsigned long pfn,
 				       bool requested_writable,
 				       bool executable)
 {
-	struct flux_follow_pfnmap_args follow = {
+	struct gflux_follow_pfnmap_args follow = {
 		.vma = vma,
 		.address = uva,
 	};
 	pte_t host_pte;
 	int ret;
 
-	ret = flux_follow_pfnmap_start(&follow);
+	ret = gflux_follow_pfnmap_start(&follow);
 	if (ret)
 		return -EAGAIN;
 
@@ -324,24 +324,24 @@ flux_alias_verify_postcondition_locked(struct vm_area_struct *vma,
 	      pte_pfn(host_pte) == pfn &&
 	      !!pte_write(host_pte) == requested_writable &&
 	      !!pte_exec(host_pte) == executable ? 0 : -EAGAIN;
-	flux_follow_pfnmap_end(&follow);
+	gflux_follow_pfnmap_end(&follow);
 	return ret;
 }
 
 /*
- * A kernel-vmalloc fault reads the Flux PTE before entering this module.  A
+ * A kernel-vmalloc fault reads the gflux PTE before entering this module.  A
  * concurrent pte_clear() can publish non-present and finish its cross-mm zap
  * before the delayed fault acquires the alias mutex.  Validate after install,
  * in the same lock domain, so that stale request cannot resurrect the old PFN.
  */
 static int
-flux_alias_verify_pte_locked(struct mm_struct *mm,
-			     const struct flux_alias_args *a)
+gflux_alias_verify_pte_locked(struct mm_struct *mm,
+			     const struct gflux_alias_args *a)
 {
 	__u64 current_pte;
 
-	lockdep_assert_held(flux_alias_mm_lock(mm));
-	if (!(a->flags & FLUX_ALIAS_F_CHECK_PTE))
+	lockdep_assert_held(gflux_alias_mm_lock(mm));
+	if (!(a->flags & GFLUX_ALIAS_F_CHECK_PTE))
 		return 0;
 	if (copy_from_user_nofault(
 			&current_pte,
@@ -352,9 +352,9 @@ flux_alias_verify_pte_locked(struct mm_struct *mm,
 		-EAGAIN : 0;
 }
 
-static bool flux_alias_app_readable(const struct flux_alias_args *a)
+static bool gflux_alias_app_readable(const struct gflux_alias_args *a)
 {
-	const unsigned int required = PROT_READ | FLUX_ALIAS_PROT_APP_READ;
+	const unsigned int required = PROT_READ | GFLUX_ALIAS_PROT_APP_READ;
 
 	return (a->prot & required) == required;
 }
@@ -365,26 +365,26 @@ static bool flux_alias_app_readable(const struct flux_alias_args *a)
  * The caller owns both locks and decides how to retire/restore source refs.
  * This is not a nonblocking interface: insertion may allocate page tables.
  */
-int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
+int gflux_alias_install_pfn_locked(struct gflux_mm_ctx *ctx,
 					struct vm_area_struct *vma,
 					unsigned long uva, unsigned long pfn,
-					const struct flux_alias_args *a,
+					const struct gflux_alias_args *a,
 					bool *alias_absent, bool *app_writable)
 {
-	struct flux_follow_pfnmap_args follow = {
+	struct gflux_follow_pfnmap_args follow = {
 		.vma = vma,
 		.address = uva,
 	};
 	struct mm_struct *mm = vma->vm_mm;
-	struct flux_alias_mm *alias_mm = flux_alias_mm_find_locked(ctx, mm);
-	bool shared = a->flags & FLUX_ALIAS_F_SHARED;
-	bool nowait = a->flags & FLUX_ALIAS_F_NOWAIT;
+	struct gflux_alias_mm *alias_mm = gflux_alias_mm_find_locked(ctx, mm);
+	bool shared = a->flags & GFLUX_ALIAS_F_SHARED;
+	bool nowait = a->flags & GFLUX_ALIAS_F_NOWAIT;
 	bool writable = (a->prot & PROT_WRITE) &&
 		(shared || !alias_mm || !alias_mm->gate_refs ||
-		 flux_kernel_alias(uva));
+		 gflux_kernel_alias(uva));
 	bool executable = a->prot & PROT_EXEC;
-	bool allow_write = writable && (a->prot & FLUX_ALIAS_PROT_APP_WRITE) &&
-			   !(a->prot & FLUX_ALIAS_PROT_APP_EXEC);
+	bool allow_write = writable && (a->prot & GFLUX_ALIAS_PROT_APP_WRITE) &&
+			   !(a->prot & GFLUX_ALIAS_PROT_APP_EXEC);
 	bool required_writable = nowait ? !!(a->prot & PROT_WRITE) : writable;
 	bool alias_present = false;
 	bool alias_matches = false;
@@ -392,28 +392,28 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 	vm_fault_t vmf;
 	int ret;
 
-	lockdep_assert_held(flux_alias_mm_lock(mm));
+	lockdep_assert_held(gflux_alias_mm_lock(mm));
 	mmap_assert_write_locked(mm);
 	if (WARN_ON_ONCE(!alias_mm))
 		return -EFAULT;
-	prot = flux_arch_alias_prot(writable, executable);
+	prot = gflux_arch_alias_prot(writable, executable);
 
 	/* The fork gate and the guest may revoke access independently. */
-	if (!flux_alias_app_readable(a))
-		flux_app_revoke_locked(mm, uva, uva + PAGE_SIZE);
+	if (!gflux_alias_app_readable(a))
+		gflux_app_revoke_locked(mm, uva, uva + PAGE_SIZE);
 	else
-		flux_app_limit_locked(mm, uva, a->prot & FLUX_ALIAS_PROT_APP_EXEC,
+		gflux_app_limit_locked(mm, uva, a->prot & GFLUX_ALIAS_PROT_APP_EXEC,
 				      allow_write);
 	/* Reservation construction owns VMA flags, never the PTE installer. */
 	if (!(vma->vm_flags & VM_PFNMAP))
 		return -EAGAIN;
-	if (!flux_follow_pfnmap_start(&follow)) {
+	if (!gflux_follow_pfnmap_start(&follow)) {
 		alias_present = true;
 		alias_matches = follow.pfn == pfn &&
 			follow.writable == writable &&
 			!!pte_exec(__pte(pgprot_val(follow.pgprot))) ==
 				executable;
-		flux_follow_pfnmap_end(&follow);
+		gflux_follow_pfnmap_end(&follow);
 	}
 	/* Only replacement needs revocation. Empty PFNMAP slots, including
 	 * a child's first fault, have no PTE/TLB state to discard. The caller
@@ -421,7 +421,7 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 	 */
 	if (!alias_matches) {
 		if (alias_present)
-			flux_compat_zap_vma_ptes(vma, uva, PAGE_SIZE);
+			gflux_compat_zap_vma_ptes(vma, uva, PAGE_SIZE);
 		*alias_absent = true;
 		vmf = vmf_insert_pfn_prot(vma, uva, pfn, prot);
 		if (vmf & VM_FAULT_ERROR) {
@@ -432,17 +432,17 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 		}
 	}
 	/* Both identical and newly installed PTEs have the same contract. */
-	ret = flux_alias_verify_postcondition_locked(
+	ret = gflux_alias_verify_postcondition_locked(
 		vma, uva, pfn, required_writable, executable);
 	if (!ret)
-		ret = flux_alias_verify_pte_locked(mm, a);
+		ret = gflux_alias_verify_pte_locked(mm, a);
 	if (ret) {
-		flux_compat_zap_vma_ptes(vma, uva, PAGE_SIZE);
+		gflux_compat_zap_vma_ptes(vma, uva, PAGE_SIZE);
 		*alias_absent = true;
 		return ret;
 	}
 	/* XArray marks are a sparse bitmap of private writable projections. */
-	if (writable && !shared && !flux_kernel_alias(uva))
+	if (writable && !shared && !gflux_kernel_alias(uva))
 		xa_set_mark(&alias_mm->aliases, uva >> PAGE_SHIFT, XA_MARK_0);
 	else
 		xa_clear_mark(&alias_mm->aliases, uva >> PAGE_SHIFT, XA_MARK_0);
@@ -452,14 +452,14 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 	return 0;
 }
 
-#define FLUX_ALIAS_SOURCE_BATCH 32
+#define GFLUX_ALIAS_SOURCE_BATCH 32
 
 /*
  * Return a positive pinned prefix or an error. Consume short blocking GUP
  * results before preparing the next prefix. NOWAIT stays single-page and
  * never uses the blocking fast-GUP fallback.
  */
-static long flux_alias_pin_source_pages(struct mm_struct *mm,
+static long gflux_alias_pin_source_pages(struct mm_struct *mm,
 				       unsigned long addr, unsigned int nr,
 				       bool write_pin, bool nowait,
 				       struct page **pages)
@@ -484,16 +484,16 @@ static long flux_alias_pin_source_pages(struct mm_struct *mm,
 	return pinned == 1 ? 1 : (pinned < 0 ? pinned : -EAGAIN);
 }
 
-static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
+static int gflux_alias_pages_impl(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	struct flux_app_view *view;
+	struct gflux_app_view *view;
 	unsigned long seq = 0;
-	struct flux_alias_args a;
+	struct gflux_alias_args a;
 	struct mm_struct *mm = current->mm;
-	struct flux_alias_source *old_source = NULL;
-	struct flux_alias_source *source;
-	struct page *source_pages[FLUX_ALIAS_SOURCE_BATCH];
-	struct flux_alias_source *repeat_source = NULL;
+	struct gflux_alias_source *old_source = NULL;
+	struct gflux_alias_source *source;
+	struct page *source_pages[GFLUX_ALIAS_SOURCE_BATCH];
+	struct gflux_alias_source *repeat_source = NULL;
 	bool repeat, write_pin;
 	unsigned int pinned = 0, cursor = 0;
 	unsigned long source_uva = 0;
@@ -508,14 +508,14 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 		return -EINVAL;
 	if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
 		return -EFAULT;
-	repeat = a.flags & FLUX_ALIAS_F_REPEAT_SOURCE;
+	repeat = a.flags & GFLUX_ALIAS_F_REPEAT_SOURCE;
 	if (!a.nr || a.nr > (1UL << 20) ||
 	    a.user_va > ULONG_MAX - a.nr * PAGE_SIZE ||
 	    a.src_va > ULONG_MAX - (repeat ? 1 : a.nr) * PAGE_SIZE ||
-	    (a.flags & ~(FLUX_ALIAS_F_SHARED | FLUX_ALIAS_F_NOWAIT |
-			 FLUX_ALIAS_F_CHECK_PTE | FLUX_ALIAS_F_REPEAT_SOURCE)) || a.pad)
+	    (a.flags & ~(GFLUX_ALIAS_F_SHARED | GFLUX_ALIAS_F_NOWAIT |
+			 GFLUX_ALIAS_F_CHECK_PTE | GFLUX_ALIAS_F_REPEAT_SOURCE)) || a.pad)
 		return -EINVAL;
-	if (a.flags & FLUX_ALIAS_F_CHECK_PTE) {
+	if (a.flags & GFLUX_ALIAS_F_CHECK_PTE) {
 		if (a.nr != 1 || !a.expected_pte_addr || !a.expected_pte_mask ||
 		    (a.expected_pte_addr & (sizeof(__u64) - 1)))
 			return -EINVAL;
@@ -523,34 +523,34 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 		   a.expected_pte_mask) {
 		return -EINVAL;
 	}
-	write_pin = !(a.flags & FLUX_ALIAS_F_SHARED) || (a.prot & FLUX_ALIAS_PROT_APP_WRITE);
-	nowait = a.flags & FLUX_ALIAS_F_NOWAIT;
+	write_pin = !(a.flags & GFLUX_ALIAS_F_SHARED) || (a.prot & GFLUX_ALIAS_PROT_APP_WRITE);
+	nowait = a.flags & GFLUX_ALIAS_F_NOWAIT;
 	view = NULL;
-	if (!nowait && flux_alias_app_readable(&a))
-		view = flux_app_read_begin(ctx, a.user_va, a.user_va + a.nr * PAGE_SIZE, &seq);
+	if (!nowait && gflux_alias_app_readable(&a))
+		view = gflux_app_read_begin(ctx, a.user_va, a.user_va + a.nr * PAGE_SIZE, &seq);
 	/* Repeated-source preparation is normal-context only. */
 	if (repeat && nowait)
 		return -EOPNOTSUPP;
 	if (repeat) {
 		struct page *page;
 
-		ret = flux_alias_pin_source_pages(mm, a.src_va, 1,
+		ret = gflux_alias_pin_source_pages(mm, a.src_va, 1,
 				 write_pin, false, &page);
 		if (ret > 0) {
-			mutex_lock(flux_alias_mm_lock(mm));
-			repeat_source = flux_alias_source_take(ctx, page, GFP_KERNEL);
+			mutex_lock(gflux_alias_mm_lock(mm));
+			repeat_source = gflux_alias_source_take(ctx, page, GFP_KERNEL);
 			if (IS_ERR(repeat_source)) {
 				ret = PTR_ERR(repeat_source);
 				repeat_source = NULL;
 			}
-			mutex_unlock(flux_alias_mm_lock(mm));
+			mutex_unlock(gflux_alias_mm_lock(mm));
 		}
 		if (ret < 0)
 			return ret;
 	}
 	for (i = 0; i < a.nr;) {
 		unsigned int want = nowait ? 1 :
-			min_t(unsigned long, FLUX_ALIAS_SOURCE_BATCH, a.nr - i);
+			min_t(unsigned long, GFLUX_ALIAS_SOURCE_BATCH, a.nr - i);
 
 		pinned = 0;
 		cursor = 0;
@@ -559,13 +559,13 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 		alias_absent = false;
 		/*
 		 * GUP owns temporary pins before registry publication. Resolve the
-		 * source under its native mmap/GUP locks; a host backing-page fault
+		 * source under its host mmap/GUP locks; a host backing-page fault
 		 * must not serialize every execution mm on the alias registry.
 		 */
 		if (repeat) {
 			pinned = want;
 		} else {
-			ret = flux_alias_pin_source_pages(mm, a.src_va + i * PAGE_SIZE,
+			ret = gflux_alias_pin_source_pages(mm, a.src_va + i * PAGE_SIZE,
 						 want, write_pin,
 						 nowait, source_pages);
 			if (ret < 0)
@@ -573,13 +573,13 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 			pinned = ret;
 		}
 		if (nowait) {
-			if (!mutex_trylock(flux_alias_mm_lock(mm))) {
+			if (!mutex_trylock(gflux_alias_mm_lock(mm))) {
 				/* NOWAIT is single-page and cannot use repeat_source. */
 				unpin_user_page(source_pages[0]);
 				return -EAGAIN;
 			}
 		} else {
-			mutex_lock(flux_alias_mm_lock(mm));
+			mutex_lock(gflux_alias_mm_lock(mm));
 		}
 
 		for (cursor = 0; cursor < pinned; cursor++, i++) {
@@ -588,7 +588,7 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 			struct vm_area_struct *vma;
 			bool reservation_prepared = false;
 			bool app_writable;
-			bool shared = a.flags & FLUX_ALIAS_F_SHARED;
+			bool shared = a.flags & GFLUX_ALIAS_F_SHARED;
 			long reserve;
 
 			old_source = NULL;
@@ -600,7 +600,7 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 				source = repeat_source;
 				refcount_inc(&source->refs);
 			} else {
-				source = flux_alias_source_take(ctx,
+				source = gflux_alias_source_take(ctx,
 					source_pages[cursor],
 					nowait ? GFP_NOWAIT : GFP_KERNEL);
 				source_pages[cursor] = NULL;
@@ -610,7 +610,7 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 				}
 			}
 			pfn = page_to_pfn(source->page);
-			ret = flux_alias_track_source_locked(ctx, mm, uva, source,
+			ret = gflux_alias_track_source_locked(ctx, mm, uva, source,
 				nowait ? GFP_NOWAIT : GFP_KERNEL, &old_source);
 			if (ret)
 				goto out_unlock_alias;
@@ -641,7 +641,7 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 				}
 				mmap_write_unlock(mm);
 				mmap_locked = false;
-				reserve = flux_alias_reserve_range(uva, reserve_len, shared, replace);
+				reserve = gflux_alias_reserve_range(uva, reserve_len, shared, replace);
 				/* A concurrent mapper may have occupied the inspected hole. */
 				if (!replace && reserve == -EEXIST) {
 					ret = -EAGAIN;
@@ -669,20 +669,20 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 				ret = -EINVAL;
 				goto out_unlock_alias;
 			}
-			ret = flux_alias_install_pfn_locked(ctx, vma, uva, pfn, &a,
+			ret = gflux_alias_install_pfn_locked(ctx, vma, uva, pfn, &a,
 							    &alias_absent, &app_writable);
 			if (ret)
 				goto out_unlock_alias;
-			flux_alias_source_put(old_source);
+			gflux_alias_source_put(old_source);
 			old_source = NULL;
 			source_tracked = false;
 			/* The trusted leaf now owns its pin even if the secondary
 			 * allocation fails. A retry can complete either projection.
 			 */
 			if (view) {
-				bool exec = a.prot & FLUX_ALIAS_PROT_APP_EXEC;
+				bool exec = a.prot & GFLUX_ALIAS_PROT_APP_EXEC;
 
-				ret = flux_app_project(view, seq, vma, uva, source,
+				ret = gflux_app_project(view, seq, vma, uva, source,
 						       exec, app_writable);
 				if (ret)
 					goto out_unlock_alias;
@@ -691,13 +691,13 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 		mmap_write_unlock(mm);
 		mmap_locked = false;
 		pinned = 0;
-		mutex_unlock(flux_alias_mm_lock(mm));
+		mutex_unlock(gflux_alias_mm_lock(mm));
 	}
 
 	if (repeat_source) {
-		mutex_lock(flux_alias_mm_lock(mm));
-		flux_alias_source_put(repeat_source);
-		mutex_unlock(flux_alias_mm_lock(mm));
+		mutex_lock(gflux_alias_mm_lock(mm));
+		gflux_alias_source_put(repeat_source);
+		mutex_unlock(gflux_alias_mm_lock(mm));
 	}
 	return 0;
 
@@ -706,10 +706,10 @@ out_unlock_alias:
 		mmap_write_unlock(mm);
 	if (source_tracked) {
 		if (alias_absent) {
-			flux_alias_restore_source_locked(ctx, mm, source_uva, NULL);
-			flux_alias_source_put(old_source);
+			gflux_alias_restore_source_locked(ctx, mm, source_uva, NULL);
+			gflux_alias_source_put(old_source);
 		} else {
-			flux_alias_restore_source_locked(ctx, mm, source_uva, old_source);
+			gflux_alias_restore_source_locked(ctx, mm, source_uva, old_source);
 		}
 	}
 	/* Unconsumed prepared pins still belong to this batch. */
@@ -718,40 +718,40 @@ out_unlock_alias:
 			unpin_user_page(source_pages[cursor]);
 	}
 	if (repeat_source)
-		flux_alias_source_put(repeat_source);
-	mutex_unlock(flux_alias_mm_lock(mm));
+		gflux_alias_source_put(repeat_source);
+	mutex_unlock(gflux_alias_mm_lock(mm));
 	return ret;
 }
 
 /**
- * flux_alias_pages() - install Linux PFN aliases in current's mm
- * @ctx: owning Flux MM context
- * @arg: userspace pointer to struct flux_alias_args
+ * gflux_alias_pages() - install Linux PFN aliases in current's mm
+ * @ctx: owning gflux MM context
+ * @arg: userspace pointer to struct gflux_alias_args
  *
  * Return: 0 on success, or a negative errno.
  */
-int flux_alias_pages(struct flux_mm_ctx *ctx, unsigned long arg)
+int gflux_alias_pages(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	return flux_alias_pages_impl(ctx, arg);
+	return gflux_alias_pages_impl(ctx, arg);
 }
 
-static void flux_alias_zap_range_locked(struct flux_mm_ctx *ctx,
+static void gflux_alias_zap_range_locked(struct gflux_mm_ctx *ctx,
 					 struct mm_struct *mm,
 					 unsigned long start,
 					 unsigned long end)
 {
 	struct vm_area_struct *vma;
-	struct flux_alias_mm *alias_mm;
+	struct gflux_alias_mm *alias_mm;
 	unsigned long index = start >> PAGE_SHIFT;
 
-	lockdep_assert_held(flux_alias_mm_lock(mm));
+	lockdep_assert_held(gflux_alias_mm_lock(mm));
 	if (start >= end)
 		return;
 	/* Every installed projection owns an indexed source under this lock. */
-	alias_mm = flux_alias_mm_find_locked(ctx, mm);
+	alias_mm = gflux_alias_mm_find_locked(ctx, mm);
 	/* Even an empty alias index must synchronize software table walkers. */
 	if (alias_mm)
-		flux_projection_invalidate_locked(alias_mm, start, end);
+		gflux_projection_invalidate_locked(alias_mm, start, end);
 	if (!alias_mm || !xa_find(&alias_mm->aliases, &index,
 				 (end - 1) >> PAGE_SHIFT, XA_PRESENT))
 		return;
@@ -762,32 +762,32 @@ static void flux_alias_zap_range_locked(struct flux_mm_ctx *ctx,
 		unsigned long last = min(end, vma->vm_end);
 
 		if ((vma->vm_flags & VM_PFNMAP) && first < last)
-			flux_compat_zap_vma_ptes(vma, first, last - first);
+			gflux_compat_zap_vma_ptes(vma, first, last - first);
 		vma = find_vma(mm, vma->vm_end);
 	}
 	mmap_write_unlock(mm);
-	flux_alias_sources_release_range_locked(ctx, mm, start, end);
+	gflux_alias_sources_release_range_locked(ctx, mm, start, end);
 }
 
 /**
- * flux_unalias_pages() - remove stale aliases from a Flux process slot
+ * gflux_unalias_pages() - remove stale aliases from a gflux process slot
  * @ctx: MM context containing the target process slot
- * @arg: userspace pointer to struct flux_unalias_args
+ * @arg: userspace pointer to struct gflux_unalias_args
  *
- * Flux page-table updates can be performed by a kernel worker while another
- * Flux mm is inactive (KSM is the important example).  Its hardware-visible
- * host alias then still points at the old PFN and will not fault, so the Flux
+ * gflux page-table updates can be performed by a guest kernel task while another
+ * gflux mm is inactive (KSM is the important example).  Its hardware-visible
+ * host alias then still points at the old PFN and will not fault, so the gflux
  * never gets a chance to rebuild it.  Zap only the requested special aliases
  * in that mm; the normal synchronous-fault path recreates them from the new
- * Flux PTE when the task next accesses the page.
+ * gflux PTE when the task next accesses the page.
  *
  * Return: 0 on success, or a negative errno.
  */
-int flux_unalias_pages(struct flux_mm_ctx *ctx, unsigned long arg)
+int gflux_unalias_pages(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	struct flux_unalias_args a;
+	struct gflux_unalias_args a;
 	struct mm_struct *mm;
-	struct flux_proc *proc;
+	struct gflux_proc *proc;
 	unsigned long start, end;
 
 	if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
@@ -798,19 +798,19 @@ int flux_unalias_pages(struct flux_mm_ctx *ctx, unsigned long arg)
 
 	start = a.user_va & PAGE_MASK;
 	end = start + a.nr * PAGE_SIZE;
-	proc = flux_proc_get_by_key(ctx, a.proc_key);
+	proc = gflux_proc_get_by_key(ctx, a.proc_key);
 	if (!proc)
 		return -ENOENT;
 	mm = READ_ONCE(proc->mm);
 	if (!mm) {
-		flux_proc_put(ctx, a.proc_key, proc);
+		gflux_proc_put(ctx, a.proc_key, proc);
 		return -ENOENT;
 	}
 
-	mutex_lock(flux_alias_mm_lock(mm));
-	flux_alias_zap_range_locked(ctx, mm, start, end);
-	mutex_unlock(flux_alias_mm_lock(mm));
-	flux_proc_put(ctx, a.proc_key, proc);
+	mutex_lock(gflux_alias_mm_lock(mm));
+	gflux_alias_zap_range_locked(ctx, mm, start, end);
+	mutex_unlock(gflux_alias_mm_lock(mm));
+	gflux_proc_put(ctx, a.proc_key, proc);
 	return 0;
 }
 
@@ -821,16 +821,16 @@ int flux_unalias_pages(struct flux_mm_ctx *ctx, unsigned long arg)
  * Kernel-vmalloc aliases can still serve the exiting task and remain until
  * the host process slot is released or a normal kernel invalidation occurs.
  */
-static int flux_retire_user_mm(struct flux_mm_ctx *ctx, int proc_key, bool exiting)
+static int gflux_retire_user_mm(struct gflux_mm_ctx *ctx, int proc_key, bool exiting)
 {
-	struct flux_alias_mm *alias_mm;
-	struct flux_proc *proc;
+	struct gflux_alias_mm *alias_mm;
+	struct gflux_proc *proc;
 	struct mm_struct *mm;
 	int ret = 0;
 
 	if (proc_key <= 0)
 		return -EINVAL;
-	proc = flux_proc_get_by_key(ctx, proc_key);
+	proc = gflux_proc_get_by_key(ctx, proc_key);
 	if (!proc)
 		return -ENOENT;
 	mm = READ_ONCE(proc->mm);
@@ -838,47 +838,47 @@ static int flux_retire_user_mm(struct flux_mm_ctx *ctx, int proc_key, bool exiti
 		ret = -ENOENT;
 		goto out_put;
 	}
-	mutex_lock(flux_alias_mm_lock(mm));
-	alias_mm = flux_alias_mm_find_locked(ctx, mm);
+	mutex_lock(gflux_alias_mm_lock(mm));
+	alias_mm = gflux_alias_mm_find_locked(ctx, mm);
 	if (alias_mm) {
 		if (exiting)
-			flux_projection_mm_release(alias_mm);
+			gflux_projection_mm_release(alias_mm);
 		else
-			flux_projection_invalidate_locked(alias_mm, 0, ULONG_MAX);
-		flux_alias_retire_index_locked(ctx, mm, &alias_mm->aliases, true);
+			gflux_projection_invalidate_locked(alias_mm, 0, ULONG_MAX);
+		gflux_alias_retire_index_locked(ctx, mm, &alias_mm->aliases, true);
 	}
-	mutex_unlock(flux_alias_mm_lock(mm));
+	mutex_unlock(gflux_alias_mm_lock(mm));
 out_put:
-	flux_proc_put(ctx, proc_key, proc);
+	gflux_proc_put(ctx, proc_key, proc);
 	return ret;
 }
 
-int flux_unalias_user_mm(struct flux_mm_ctx *ctx, int proc_key)
+int gflux_unalias_user_mm(struct gflux_mm_ctx *ctx, int proc_key)
 {
-	return flux_retire_user_mm(ctx, proc_key, true);
+	return gflux_retire_user_mm(ctx, proc_key, true);
 }
 
-int flux_flush_user_mm(struct flux_mm_ctx *ctx, int proc_key)
+int gflux_flush_user_mm(struct gflux_mm_ctx *ctx, int proc_key)
 {
-	return flux_retire_user_mm(ctx, proc_key, false);
+	return gflux_retire_user_mm(ctx, proc_key, false);
 }
 
 /**
- * flux_unalias_kernel_pages() - invalidate a Flux kernel alias in every host mm
+ * gflux_unalias_kernel_pages() - invalidate a gflux kernel alias in every host mm
  * @ctx: MM context containing every host mm with pinned aliases
- * @arg: userspace pointer to struct flux_kernel_unalias_args
+ * @arg: userspace pointer to struct gflux_kernel_unalias_args
  *
- * A Flux vmalloc PTE is shared by all Flux mms, but each SKAS host mm owns
- * an independent PFNMAP alias.  Once Flux publishes a non-present PTE,
+ * A gflux vmalloc PTE is shared by all gflux mms, but each SKAS host mm owns
+ * an independent PFNMAP alias.  Once gflux publishes a non-present PTE,
  * zap the corresponding host alias everywhere before the backing page can be
  * reused. Participating mm state remains registered until explicit teardown.
  *
  * Return: 0 on success, or a negative errno.
  */
-int flux_unalias_kernel_pages(struct flux_mm_ctx *ctx, unsigned long arg)
+int gflux_unalias_kernel_pages(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	struct flux_kernel_unalias_args a;
-	struct flux_alias_mm *alias_mm;
+	struct gflux_kernel_unalias_args a;
+	struct gflux_alias_mm *alias_mm;
 	unsigned long start, end;
 
 	if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
@@ -890,20 +890,20 @@ int flux_unalias_kernel_pages(struct flux_mm_ctx *ctx, unsigned long arg)
 
 	start = a.user_va;
 	end = start + a.nr * PAGE_SIZE;
-	if (start < FLUX_VMALLOC_START ||
-	    end > FLUX_VMALLOC_END)
+	if (start < GFLUX_VMALLOC_START ||
+	    end > GFLUX_VMALLOC_END)
 		return -EINVAL;
 
 	/*
-	 * The Flux PTE was cleared before this call. A new installer behind an
+	 * The gflux PTE was cleared before this call. A new installer behind an
 	 * already-visited bucket must fail its expected-PTE validation, under
 	 * that same bucket lock. Do not hold two buckets at the same time.
 	 */
-	for (unsigned int bucket = 0; bucket < FLUX_ALIAS_LOCK_COUNT; bucket++) {
-		mutex_lock(&flux_alias_locks[bucket]);
+	for (unsigned int bucket = 0; bucket < GFLUX_ALIAS_LOCK_COUNT; bucket++) {
+		mutex_lock(&gflux_alias_locks[bucket]);
 		list_for_each_entry(alias_mm, &ctx->alias_mms[bucket], node)
-			flux_alias_zap_range_locked(ctx, alias_mm->mm, start, end);
-		mutex_unlock(&flux_alias_locks[bucket]);
+			gflux_alias_zap_range_locked(ctx, alias_mm->mm, start, end);
+		mutex_unlock(&gflux_alias_locks[bucket]);
 	}
 	return 0;
 }
@@ -916,46 +916,46 @@ int flux_unalias_kernel_pages(struct flux_mm_ctx *ctx, unsigned long arg)
  *
  * Alias VMAs can merge and therefore contain more than one PTE.  Protecting
  * only vm_start leaves the remaining aliases writable across fork and lets
- * the parent modify COW-shared Flux pages.
+ * the parent modify COW-shared gflux pages.
  */
-static int flux_alias_writeprotect_ptes_locked(struct flux_alias_mm *alias_mm)
+static int gflux_alias_writeprotect_ptes_locked(struct gflux_alias_mm *alias_mm)
 {
 	struct mm_struct *mm = alias_mm->mm;
 	struct vm_area_struct *vma = NULL;
-	struct flux_alias_source *source;
+	struct gflux_alias_source *source;
 	unsigned long index, first = ULONG_MAX, last = 0;
 
-	lockdep_assert_held(flux_alias_mm_lock(mm));
+	lockdep_assert_held(gflux_alias_mm_lock(mm));
 	if (!xa_marked(&alias_mm->aliases, XA_MARK_0))
 		return 0;
 	mmap_write_lock(mm);
 	/* Only projections installed writable since the last gate need a walk. */
 	xa_for_each_marked(&alias_mm->aliases, index, source, XA_MARK_0) {
 		unsigned long addr = index << PAGE_SHIFT;
-		struct flux_follow_pfnmap_args follow = { .address = addr };
+		struct gflux_follow_pfnmap_args follow = { .address = addr };
 
-		if (flux_kernel_alias(addr))
+		if (gflux_kernel_alias(addr))
 			continue;
 		/* Revoke before acquiring the trusted PTE spinlock. */
-		flux_app_limit_locked(mm, addr, true, false);
+		gflux_app_limit_locked(mm, addr, true, false);
 		if (!vma || addr >= vma->vm_end)
 			vma = find_vma(mm, addr);
 		if (!vma || addr < vma->vm_start ||
 		    !(vma->vm_flags & VM_PFNMAP) || (vma->vm_flags & VM_SHARED))
 			continue;
 		follow.vma = vma;
-		if (flux_follow_pfnmap_start(&follow))
+		if (gflux_follow_pfnmap_start(&follow))
 			continue;
 		if (follow.writable) {
 			ptep_set_wrprotect(mm, addr, follow.ptep);
 			first = min(first, addr);
 			last = addr + PAGE_SIZE;
 		}
-		flux_follow_pfnmap_end(&follow);
+		gflux_follow_pfnmap_end(&follow);
 		xa_clear_mark(&alias_mm->aliases, index, XA_MARK_0);
 	}
 	if (last)
-		flux_flush_tlb_mm_range(mm, first, last, PAGE_SHIFT, false);
+		gflux_flush_tlb_mm_range(mm, first, last, PAGE_SHIFT, false);
 	mmap_write_unlock(mm);
 	return 0;
 }
@@ -965,59 +965,59 @@ static int flux_alias_writeprotect_ptes_locked(struct flux_alias_mm *alias_mm)
  * The first gate holds mm_users until the last gate closes; slot retirement
  * revokes projections immediately but keeps this state until that close.
  */
-int flux_alias_gate_acquire_mm(struct flux_mm_ctx *ctx, struct mm_struct *mm)
+int gflux_alias_gate_acquire_mm(struct gflux_mm_ctx *ctx, struct mm_struct *mm)
 {
-	struct flux_alias_mm *alias_mm;
+	struct gflux_alias_mm *alias_mm;
 	bool put_mm = false;
 	int ret;
 
-	mutex_lock(flux_alias_mm_lock(mm));
-	alias_mm = flux_alias_mm_get_locked(ctx, mm, GFP_KERNEL);
+	mutex_lock(gflux_alias_mm_lock(mm));
+	alias_mm = gflux_alias_mm_get_locked(ctx, mm, GFP_KERNEL);
 	if (!alias_mm || alias_mm->released) {
 		ret = alias_mm ? -ENOENT : -ENOMEM;
 		goto out_unlock;
 	}
 	if (!alias_mm->gate_refs++)
 		mmget(mm);
-	atomic_inc(&flux_alias_gate_active);
-	ret = flux_alias_writeprotect_ptes_locked(alias_mm);
+	atomic_inc(&gflux_alias_gate_active);
+	ret = gflux_alias_writeprotect_ptes_locked(alias_mm);
 	if (ret) {
-		atomic_dec(&flux_alias_gate_active);
+		atomic_dec(&gflux_alias_gate_active);
 		put_mm = !--alias_mm->gate_refs;
 	}
 out_unlock:
-	mutex_unlock(flux_alias_mm_lock(mm));
+	mutex_unlock(gflux_alias_mm_lock(mm));
 	if (put_mm)
 		mmput(mm);
 	return ret;
 }
 
-int flux_alias_gate_release(struct flux_mm_ctx *ctx, struct mm_struct *mm)
+int gflux_alias_gate_release(struct gflux_mm_ctx *ctx, struct mm_struct *mm)
 {
-	struct flux_alias_mm *alias_mm;
+	struct gflux_alias_mm *alias_mm;
 	bool put_mm;
 
-	mutex_lock(flux_alias_mm_lock(mm));
-	alias_mm = flux_alias_mm_find_locked(ctx, mm);
+	mutex_lock(gflux_alias_mm_lock(mm));
+	alias_mm = gflux_alias_mm_find_locked(ctx, mm);
 	if (WARN_ON_ONCE(!alias_mm || !alias_mm->gate_refs)) {
-		mutex_unlock(flux_alias_mm_lock(mm));
+		mutex_unlock(gflux_alias_mm_lock(mm));
 		return -EINVAL;
 	}
 	/* The install honors the gate; no second walk is needed. */
-	atomic_dec(&flux_alias_gate_active);
+	atomic_dec(&gflux_alias_gate_active);
 	put_mm = !--alias_mm->gate_refs;
 	if (put_mm && alias_mm->released)
-		flux_alias_mm_release_locked(ctx, mm);
-	mutex_unlock(flux_alias_mm_lock(mm));
+		gflux_alias_mm_release_locked(ctx, mm);
+	mutex_unlock(gflux_alias_mm_lock(mm));
 	if (put_mm)
 		mmput(mm);
 	return 0;
 }
 
 /**
- * flux_fork_alias_begin() - complete a prepared fork's host address space
+ * gflux_fork_alias_begin() - complete a prepared fork's host address space
  * @ctx: MM context containing the prepared process slot
- * @proc_key: nonzero key returned by flux_copy_mm()
+ * @proc_key: nonzero key returned by gflux_copy_mm()
  *
  * The parent alias gate already covers guest COW. Delay this expensive host
  * copy until guest dup_mmap has accepted every VMA and copied its PTEs. Host
@@ -1027,23 +1027,23 @@ int flux_alias_gate_release(struct flux_mm_ctx *ctx, struct mm_struct *mm)
  * Return: 0 after publishing the host mm, or a negative errno. Failure leaves
  * the prepared slot for RELEASE_MM to discard together with its alias gate.
  */
-int flux_fork_alias_begin(struct flux_mm_ctx *ctx, int proc_key)
+int gflux_fork_alias_begin(struct gflux_mm_ctx *ctx, int proc_key)
 {
 	struct mm_struct *oldmm = NULL, *mm;
-	struct flux_proc *proc;
+	struct gflux_proc *proc;
 	int ret = -EINVAL;
 
 	if (proc_key <= 0)
 		return -EINVAL;
-	proc = flux_proc_get_by_key(ctx, proc_key);
+	proc = gflux_proc_get_by_key(ctx, proc_key);
 	if (!proc)
 		return -ENOENT;
 
 	xa_lock(&ctx->procs);
 	if (!READ_ONCE(proc->released) && proc->for_fork &&
 	    !proc->mm && proc->alias_gate_mm &&
-	    atomic_read(&proc->alias_state) == FLUX_ALIAS_STATE_PENDING) {
-		atomic_set(&proc->alias_state, FLUX_ALIAS_STATE_COPYING);
+	    atomic_read(&proc->alias_state) == GFLUX_ALIAS_STATE_PENDING) {
+		atomic_set(&proc->alias_state, GFLUX_ALIAS_STATE_COPYING);
 		oldmm = proc->alias_gate_mm;
 		/* RELEASE_MM may claim the gate while host duplication sleeps. */
 		mmget(oldmm);
@@ -1052,9 +1052,9 @@ int flux_fork_alias_begin(struct flux_mm_ctx *ctx, int proc_key)
 	if (!oldmm)
 		goto out_put;
 
-	mm = flux_fork_mm_get(ctx, oldmm);
+	mm = gflux_fork_mm_get(ctx, oldmm);
 	if (!mm)
-		mm = flux_dup_mm(current, oldmm);
+		mm = gflux_dup_mm(current, oldmm);
 	if (mm) {
 		mmgrab(oldmm);
 		proc->fork_parent = oldmm;
@@ -1062,14 +1062,14 @@ int flux_fork_alias_begin(struct flux_mm_ctx *ctx, int proc_key)
 	mmput(oldmm);
 	xa_lock(&ctx->procs);
 	if (READ_ONCE(proc->released) ||
-	    atomic_read(&proc->alias_state) != FLUX_ALIAS_STATE_COPYING) {
+	    atomic_read(&proc->alias_state) != GFLUX_ALIAS_STATE_COPYING) {
 		ret = -ENOENT;
 	} else if (!mm) {
-		atomic_set(&proc->alias_state, FLUX_ALIAS_STATE_PENDING);
+		atomic_set(&proc->alias_state, GFLUX_ALIAS_STATE_PENDING);
 		ret = -ENOMEM;
 	} else {
 		WRITE_ONCE(proc->mm, mm);
-		atomic_set(&proc->alias_state, FLUX_ALIAS_STATE_ACTIVE);
+		atomic_set(&proc->alias_state, GFLUX_ALIAS_STATE_ACTIVE);
 		mm = NULL; /* Transfer the clone's ownership to the slot. */
 		ret = 0;
 	}
@@ -1077,38 +1077,38 @@ int flux_fork_alias_begin(struct flux_mm_ctx *ctx, int proc_key)
 	if (mm)
 		mmput(mm);
 out_put:
-	flux_proc_put(ctx, proc_key, proc);
+	gflux_proc_put(ctx, proc_key, proc);
 	return ret;
 }
 
 /**
- * flux_fork_alias_end() - finish Flux fork and release its alias gate
+ * gflux_fork_alias_end() - finish gflux fork and release its alias gate
  * @ctx: MM context containing the copied process slot
- * @proc_key: nonzero key passed to flux_fork_alias_begin()
+ * @proc_key: nonzero key passed to gflux_fork_alias_begin()
  *
  * Return: 0 when the active-to-none transition and gate release succeed, or
  * a negative errno.
  */
-int flux_fork_alias_end(struct flux_mm_ctx *ctx, int proc_key)
+int gflux_fork_alias_end(struct gflux_mm_ctx *ctx, int proc_key)
 {
 	struct mm_struct *gate_mm;
-	struct flux_proc *proc;
+	struct gflux_proc *proc;
 	int old_state;
 	int ret;
 
 	if (proc_key <= 0)
 		return -EINVAL;
-	proc = flux_proc_get_by_key(ctx, proc_key);
+	proc = gflux_proc_get_by_key(ctx, proc_key);
 	if (!proc)
 		return -ENOENT;
 	/* RELEASE_MM uses this same lock to claim state and gate together. */
 	xa_lock(&ctx->procs);
 	old_state = atomic_cmpxchg(&proc->alias_state,
-				   FLUX_ALIAS_STATE_ACTIVE,
-				   FLUX_ALIAS_STATE_NONE);
-	if (old_state != FLUX_ALIAS_STATE_ACTIVE) {
+				   GFLUX_ALIAS_STATE_ACTIVE,
+				   GFLUX_ALIAS_STATE_NONE);
+	if (old_state != GFLUX_ALIAS_STATE_ACTIVE) {
 		xa_unlock(&ctx->procs);
-		flux_proc_put(ctx, proc_key, proc);
+		gflux_proc_put(ctx, proc_key, proc);
 		return -EINVAL;
 	}
 
@@ -1118,7 +1118,7 @@ int flux_fork_alias_end(struct flux_mm_ctx *ctx, int proc_key)
 	if (WARN_ON_ONCE(!gate_mm))
 		ret = -EINVAL;
 	else
-		ret = flux_alias_gate_release(ctx, gate_mm);
-	flux_proc_put(ctx, proc_key, proc);
+		ret = gflux_alias_gate_release(ctx, gate_mm);
+	gflux_proc_put(ctx, proc_key, proc);
 	return ret;
 }

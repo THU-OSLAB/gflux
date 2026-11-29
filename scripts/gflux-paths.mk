@@ -16,4 +16,4 @@ KERNEL_OUT := $(BUILD_DIR)/kernel
 CONFIG_DIR := $(OBJ_DIR)
 
 AUTOCONF_H := $(CONFIG_DIR)/include/autoconf.h
-FLUX_CONFIG := $(CONFIG_DIR)/.config
+GFLUX_CONFIG := $(CONFIG_DIR)/.config

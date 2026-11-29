@@ -1,5 +1,5 @@
-module := flux
-flux-kmod-dir := $(dir $(lastword $(MAKEFILE_LIST)))
+module := gflux
+gflux-kmod-dir := $(dir $(lastword $(MAKEFILE_LIST)))
 
 KDIR ?= /lib/modules/$(shell uname -r)/build
 DEBUG ?=
@@ -16,11 +16,11 @@ endif
 
 obj-m := $(module).o
 
-$(module)-y := chardev.o hook.o worker_irq.o symbols.o \
+$(module)-y := chardev.o hook.o thread_irq.o symbols.o \
 	mm/context.o mm/app_view.o mm/fork.o mm/maps.o mm/hooks.o mm/projection.o \
 	mm/reservation.o mm/alias.o mm/lifecycle.o mm/elastic.o
 
-include $(flux-kmod-dir)arch/x86/Build
+include $(gflux-kmod-dir)arch/x86/Build
 
 all:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) PAHOLE=true modules

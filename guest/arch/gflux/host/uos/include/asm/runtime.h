@@ -16,7 +16,7 @@ bool gflux_runtime_shared_page(struct mm_struct *mm, const struct page *page);
 bool gflux_runtime_mapping_allowed(struct mm_struct *mm, const struct page *page, unsigned long addr);
 int gflux_runtime_fork(struct mm_struct *oldmm, struct mm_struct *mm);
 
-/* Native returns use per-mm mappings elsewhere. Keep this historical VMA
+/* Application returns use per-mm mappings elsewhere. Keep this historical VMA
  * exclusion boundary explicit until its separate mapping policy is revised;
  * the interval after the one-page header is NOT a live return-stack layout.
  */

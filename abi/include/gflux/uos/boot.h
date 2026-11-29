@@ -46,15 +46,15 @@ struct gflux_boot_info {
 	/* Kernel-key calibration state VA, or zero for an uncached image. */
 	__u64 seed_state;
 };
-_Static_assert(sizeof(struct gflux_shared_segment) == 24, "gFlux shared segment ABI size");
-_Static_assert(sizeof(struct gflux_boot_info) == 160, "gFlux boot ABI size changed");
+_Static_assert(sizeof(struct gflux_shared_segment) == 24, "gflux shared segment ABI size");
+_Static_assert(sizeof(struct gflux_boot_info) == 160, "gflux boot ABI size changed");
 _Static_assert(__builtin_offsetof(struct gflux_boot_info, rtc_seconds) == 104,
-	       "gFlux boot RTC offset changed");
+	       "gflux boot RTC offset changed");
 _Static_assert(__builtin_offsetof(struct gflux_boot_info, reserved) == 48,
-	       "gFlux boot reserved-range offset changed");
+	       "gflux boot reserved-range offset changed");
 _Static_assert(__builtin_offsetof(struct gflux_boot_info, memory_start) == 16,
-	       "gFlux boot memory offset changed");
+	       "gflux boot memory offset changed");
 _Static_assert(__builtin_offsetof(struct gflux_boot_info, tsc_hz) == 32,
-	       "gFlux boot TSC offset changed");
+	       "gflux boot TSC offset changed");
 #endif
 #endif

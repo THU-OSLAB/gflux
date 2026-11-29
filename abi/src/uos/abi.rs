@@ -1,7 +1,7 @@
 //! Platform limits, syscall control bits, and interrupt frame layout.
 include!(concat!(env!("OUT_DIR"), "/abi.rs"));
 
-/// Four-word notification tail. Native guest restores it through its software
+/// Four-word notification tail. The guest restores it through its software
 /// return path.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

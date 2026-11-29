@@ -2,12 +2,12 @@
 #ifndef _ASM_GFLUX_NOTIFY_H
 #define _ASM_GFLUX_NOTIFY_H
 
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 
 #include <gflux/uos/abi.h>
 
 /* Destination is a Linux-instance-local CPU number, not an APIC ID or
- * index. r0 resolves it through the sender's protected pinned-core lease.
+ * index. host resolves it through the sender's protected pinned-core lease.
  * Success means the pending bit was posted, even when delivery is disabled.
  */
 static inline long gflux_notify_send(unsigned long cpu, unsigned long vector)
@@ -48,7 +48,7 @@ gflux_notify_pending(const struct gflux_notify_state *notify)
 	return __atomic_load_n(&notify->pending, __ATOMIC_ACQUIRE);
 }
 
-/* Keep the gFlux flags ABI: bit 0 is the software interrupt-enable state. */
+/* Keep the gflux flags ABI: bit 0 is the software interrupt-enable state. */
 static inline unsigned long
 gflux_irq_flags(const struct gflux_notify_state *notify)
 {

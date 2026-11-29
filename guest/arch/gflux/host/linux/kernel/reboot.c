@@ -14,34 +14,34 @@ static bool shutdown_cpu_done[NR_CPUS] = { false };
 static bool shutdown_cpu_host_mm_done[NR_CPUS] = { false };
 extern int is_running;
 
-static __always_inline __noreturn void flux_thread_longjmp_exit(int cpu)
+static __always_inline __noreturn void gflux_thread_longjmp_exit(int cpu)
 {
-	flux_host_call_restore_fsbase(flux_host_fsbase());
-	flux_ops->thread_longjmp(cpu);
+	gflux_host_call_restore_fsbase(gflux_host_fsbase());
+	gflux_ops->thread_longjmp(cpu);
 	unreachable();
 }
 
-static void flux_restore_host_mm(int cpu)
+static void gflux_restore_host_mm(int cpu)
 {
 	int proc_key = current_proc_key();
 	int err;
 
 	if (proc_key) {
-		err = flux_host_mm_switch_mm(0, proc_key);
+		err = gflux_host_mm_switch_mm(0, proc_key);
 		if (unlikely(err)) {
 			pr_emerg(
-				"flux: failed to restore host mm on CPU%d: proc=%d err=%d\n",
+				"gflux: failed to restore host mm on CPU%d: proc=%d err=%d\n",
 				cpu, proc_key, err);
 			BUG();
 		}
 		raw_cpu_write(tls_pcpu.current_proc_key, 0);
 	}
 
-	/* The leader must not close flux_mm until every CPU is back in proc0. */
+	/* The leader must not close gflux_mm until every CPU is back in proc0. */
 	WRITE_ONCE(shutdown_cpu_host_mm_done[cpu], true);
 }
 
-void flux_cpu_exit(void)
+void gflux_cpu_exit(void)
 {
 	int cpu = smp_processor_id();
 
@@ -53,9 +53,9 @@ void flux_cpu_exit(void)
 		cpu_relax();
 	}
 
-	flux_restore_host_mm(cpu);
+	gflux_restore_host_mm(cpu);
 	/* just exit and wait the leader */
-	flux_thread_longjmp_exit(cpu);
+	gflux_thread_longjmp_exit(cpu);
 }
 
 void machine_halt(void)
@@ -63,7 +63,7 @@ void machine_halt(void)
 	int cpu = smp_processor_id();
 	int i;
 
-	pr_warn("flux: shutting down\n");
+	pr_warn("gflux: shutting down\n");
 
 	if (atomic_cmpxchg(&shutdown_cpu, -1, cpu) != -1)
 		return;
@@ -73,7 +73,7 @@ void machine_halt(void)
 #ifdef CONFIG_SMP
 	for_each_online_cpu(i)
 		if (i != cpu)
-			flux_shutdown(i);
+			gflux_shutdown(i);
 #endif
 
 	WRITE_ONCE(shutdown_cpu_done[cpu], true);
@@ -84,15 +84,15 @@ void machine_halt(void)
 
 	/* Release the APs while the shared mm descriptor is still usable. */
 	WRITE_ONCE(is_running, false);
-	flux_restore_host_mm(cpu);
+	gflux_restore_host_mm(cpu);
 
 	for_each_online_cpu(i)
 		while (!READ_ONCE(shutdown_cpu_host_mm_done[i]))
 			cpu_relax();
 
-	flux_host_mm_exit();
+	gflux_host_mm_exit();
 
-	flux_thread_longjmp_exit(cpu);
+	gflux_thread_longjmp_exit(cpu);
 }
 
 void machine_power_off(void)

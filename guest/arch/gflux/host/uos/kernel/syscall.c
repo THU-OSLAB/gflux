@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Native application syscall table, entry work and dispatch. */
+/* Application syscall table, entry work and dispatch. */
 #define pr_fmt(fmt) "sys: " fmt
 
 #include <linux/entry-common.h>
@@ -181,7 +181,7 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 
 #ifdef CONFIG_SECCOMP
 	/*
-	 * gFlux's direct-call ABI can reach this entry with the derived syscall
+	 * gflux's direct-call ABI can reach this entry with the derived syscall
 	 * work bit missing after task creation. The seccomp mode is authoritative;
 	 * restore its work bit before the generic entry code evaluates filters.
 	 */
@@ -295,7 +295,7 @@ void __noreturn gflux_direct_syscall(struct pt_regs *interrupted)
 	current->thread.regs = regs;
 	regs->orig_ax = nr;
 	regs->ax = -ENOSYS;
-	regs->irq_vector = 1; /* Native two-byte syscall restart semantics. */
+	regs->irq_vector = 1; /* x86 two-byte syscall restart semantics. */
 	regs->ip += 2;
 	regs->cx = regs->ip;
 	regs->r11 = regs->eflags;

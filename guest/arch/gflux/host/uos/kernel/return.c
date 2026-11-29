@@ -6,7 +6,7 @@
 #include <asm/aspace.h>
 #include <asm/ptrace.h>
 #include <asm/return.h>
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 #include <asm/notify.h>
 #include <asm/irq.h>
 #include <asm/current.h>
@@ -76,7 +76,7 @@ void __noreturn gflux_return_regs(const struct pt_regs *regs,
 		((long)(record->sp << 16) >> 16) != (long)record->sp) {
 		long error;
 
-		error = gflux_abi_syscall1(GFLUX_R0_SYSCALL_CONTEXT_RESUME, 0);
+		error = gflux_abi_syscall1(GFLUX_HOST_SYSCALL_CONTEXT_RESUME, 0);
 		panic("gflux context resume returned: %ld", error);
 	}
 

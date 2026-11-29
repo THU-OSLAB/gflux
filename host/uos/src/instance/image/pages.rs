@@ -1,6 +1,6 @@
 //! Private image backing. The GPA of an exported page never changes.
 use crate::instance::InstanceMemory;
-use crate::mm::layout::{R3_DIRECT_BASE, physical_pointer};
+use crate::mm::layout::{GUEST_DIRECT_BASE, physical_pointer};
 use crate::mm::paging::{ADDRESS_MASK, HUGE, PRESENT, USER, WRITABLE};
 use crate::sync::lock::SpinLock;
 use core::arch::asm;
@@ -37,7 +37,7 @@ impl ImagePages {
     }
 
     pub(crate) fn materialize(&self, memory: &InstanceMemory, address: u64) -> Option<u64> {
-        let offset = address.checked_sub(R3_DIRECT_BASE)?;
+        let offset = address.checked_sub(GUEST_DIRECT_BASE)?;
         let seed = memory.seed()?;
         let segment = mutable_segment(memory, offset)?;
         let page = offset & !(PAGE - 1);
@@ -45,7 +45,7 @@ impl ImagePages {
         let source = seed.physical(segment) + page - segment.physical_address;
         let _irq = crate::cpu::irq::IrqSave::new();
         let _guard = self.lock.lock_with(crate::mm::shootdown::poll_tlb_request);
-        let leaf = unsafe { image_leaf(memory, R3_DIRECT_BASE + page)? };
+        let leaf = unsafe { image_leaf(memory, GUEST_DIRECT_BASE + page)? };
         let old = leaf.load(Ordering::Acquire);
         if old & PRESENT == 0 {
             return None;
@@ -79,7 +79,7 @@ impl ImagePages {
             if old & (1 << 8) == 0 {
                 crate::mm::tlb::Invalidation::Image {
                     owner: owner.id().raw(),
-                    address: R3_DIRECT_BASE + page,
+                    address: GUEST_DIRECT_BASE + page,
                 }
             } else {
                 crate::mm::tlb::Invalidation::All {
@@ -89,7 +89,7 @@ impl ImagePages {
         );
         leaf.store(private | WRITABLE, Ordering::Release);
         unsafe {
-            asm!("invlpg [{}]", in(reg) R3_DIRECT_BASE + page, options(nostack, preserves_flags));
+            asm!("invlpg [{}]", in(reg) GUEST_DIRECT_BASE + page, options(nostack, preserves_flags));
         }
         self.copied.fetch_add(1, Ordering::Relaxed);
         Some(target + (offset & (PAGE - 1)))
@@ -131,7 +131,7 @@ pub(crate) fn prepare_range(address: u64, length: u64) -> bool {
     let mut page = address & !(PAGE - 1);
     while page < end {
         if page
-            .checked_sub(R3_DIRECT_BASE)
+            .checked_sub(GUEST_DIRECT_BASE)
             .is_some_and(|offset| mutable_segment(memory, offset).is_some())
             && memory.image_pages().materialize(memory, page).is_none()
         {
@@ -150,7 +150,7 @@ pub(crate) fn seed_virtual(physical: u64) -> Option<u64> {
         let start = seed.physical(segment);
         let bytes = (segment.memory_size + PAGE - 1) & !(PAGE - 1);
         if physical >= start && physical - start < bytes {
-            let address = R3_DIRECT_BASE + segment.physical_address + physical - start;
+            let address = GUEST_DIRECT_BASE + segment.physical_address + physical - start;
             let leaf = unsafe { image_leaf(memory, address)? };
             let entry = leaf.load(Ordering::Acquire);
             if entry & PRESENT != 0 && entry & ADDRESS_MASK == physical & !(PAGE - 1) {

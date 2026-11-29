@@ -38,7 +38,7 @@ pub(crate) fn tlb_mailbox(cpu: usize) -> &'static TlbMailbox {
     crate::sched::tlb_mailbox(cpu)
 }
 
-/// r0 control traffic is independent of r3's software IRQ-enable state.
+/// host control traffic is independent of guest's software IRQ-enable state.
 /// Snapshot the request before invalidation; never acknowledge a newer
 /// generation read only after the flush has already completed.
 pub fn handle_tlb_interrupt() {
@@ -46,8 +46,8 @@ pub fn handle_tlb_interrupt() {
     LocalApic::current().eoi();
 }
 
-/// A CPU spinning inside a CLI syscall must still retire private r0 TLB work.
-/// No r3 handler or shared state is touched, and the later hardware IPI owns EOI.
+/// A CPU spinning inside a CLI syscall must still retire private host TLB work.
+/// No guest handler or shared state is touched, and the later hardware IPI owns EOI.
 pub fn poll_tlb_request() {
     let local = tlb_mailbox(local_state().id());
     let generation = local.request.generation.load(Ordering::Acquire);

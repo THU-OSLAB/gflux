@@ -52,7 +52,7 @@ def main():
     parser.add_argument("--remote-root", required=True)
     parser.add_argument("--remote-build", required=True,
                         help="absolute, completed guest O= directory on the build host")
-    parser.add_argument("--local-build", type=Path, default=root / "build/r3-index")
+    parser.add_argument("--local-build", type=Path, default=root / "build/guest-index")
     parser.add_argument("--output", type=Path, default=root / "compile_commands.json")
     args = parser.parse_args()
     for path in (args.remote_root, args.remote_build):

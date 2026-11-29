@@ -28,7 +28,7 @@ fn command() -> io::Result<i32> {
             Ok(0)
         }
         [command, option, path] if command == "run" && option == "--config" => {
-            // The manager owns this file until the backend process exits.
+            // The manager owns this file until the host process exits.
             let _ = load(Path::new(path))?;
             reexec(path)
         }

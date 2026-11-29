@@ -5,6 +5,8 @@
 #include <linux/cpu.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
+#include <linux/profile.h>
+#include <linux/sched.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
@@ -17,7 +19,7 @@ void read_persistent_clock64(struct timespec64 *ts)
 {
 	long ret;
 
-	ret = flux_host_read_persistent_clock(ts);
+	ret = gflux_host_read_persistent_clock(ts);
 	if (ret < 0) {
 		ts->tv_sec = 0;
 		ts->tv_nsec = 0;
@@ -26,18 +28,18 @@ void read_persistent_clock64(struct timespec64 *ts)
 
 #if !defined(CONFIG_X86_TSC)
 
-static u64 native_clock(void)
+static u64 read_host_clock(void)
 {
-	return flux_host_monotonic_ns();
+	return gflux_host_monotonic_ns();
 }
 
 static u64 clock_read(struct clocksource *cs)
 {
-	return native_clock();
+	return read_host_clock();
 }
 
-static struct clocksource flux_clocksource = {
-	.name = "flux",
+static struct clocksource gflux_clocksource = {
+	.name = "gflux",
 	.rating = 499,
 	.mask = CLOCKSOURCE_MASK(64),
 	.flags = CLOCK_SOURCE_IS_CONTINUOUS,
@@ -48,9 +50,9 @@ static unsigned long long boot_time;
 
 void __ndelay(unsigned long nsecs)
 {
-	unsigned long long start = native_clock();
+	unsigned long long start = read_host_clock();
 
-	while (native_clock() < start + nsecs)
+	while (read_host_clock() < start + nsecs)
 		;
 }
 
@@ -73,23 +75,46 @@ unsigned long long sched_clock(void)
 	if (!boot_time)
 		return 0;
 
-	return native_clock() - boot_time;
+	return read_host_clock() - boot_time;
 }
 
 void __init time_init(void)
 {
 	int ret;
 
-	boot_time = native_clock();
+	boot_time = read_host_clock();
 
-	ret = clocksource_register_hz(&flux_clocksource, NSEC_PER_SEC);
+	ret = clocksource_register_hz(&gflux_clocksource, NSEC_PER_SEC);
 	if (ret) {
-		flux_debug("failed to register clocksource %d\n", ret);
+		gflux_debug("failed to register clocksource %d\n", ret);
 		return;
 	}
 
-	flux_timer_irq_init();
+	gflux_timer_irq_init();
 
 	return;
 }
 #endif /* !CONFIG_X86_TSC */
+
+unsigned long profile_pc(struct pt_regs *regs)
+{
+	unsigned long pc = instruction_pointer(regs);
+
+	if (!user_mode(regs) && in_lock_functions(pc)) {
+#ifdef CONFIG_FRAME_POINTER
+		return *(unsigned long *)(regs->bp + sizeof(long));
+#else
+		unsigned long *sp = (unsigned long *)regs->sp;
+		/*
+		 * Return address is either directly at stack pointer
+		 * or above a saved flags. Eflags has bits 22-31 zero,
+		 * kernel addresses don't.
+		 */
+		if (sp[0] >> 22)
+			return sp[0];
+		if (sp[1] >> 22)
+			return sp[1];
+#endif
+	}
+	return pc;
+}

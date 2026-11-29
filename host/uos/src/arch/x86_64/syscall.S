@@ -89,7 +89,7 @@ gflux_syscall_entry:
 
 .Lsave_raw:
     SAVE_GPRS
-    subq $2, 128(%rsp) /* context RIP names the native SYSCALL itself */
+    subq $2, 128(%rsp) /* context RIP names the application SYSCALL itself */
     cld
     movq %rsp, %r12
     movq $0x100, %rdi /* synthetic GFLUX_TRAP_SYSCALL */

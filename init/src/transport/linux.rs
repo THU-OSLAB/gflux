@@ -4,7 +4,7 @@ use crate::syscall::{check, event, fd, retry};
 use std::io;
 use std::os::fd::AsRawFd;
 
-/// Relay native bootstrap streams while the payload owns real guest pipes.
+/// Relay host bootstrap streams while the payload owns real guest pipes.
 /// This preserves terminal=false even when manager was launched from a tty.
 pub fn raw_wait(child: i32, streams: [i32; 3], pipes: &mut [[i32; 2]; 3]) -> io::Result<i32> {
     let pidfd = fd(
@@ -132,7 +132,7 @@ mod tests {
     use std::process::{Command, Stdio};
 
     #[test]
-    fn native_streams_keep_pipe_semantics_and_drain_large_outputs() {
+    fn bootstrap_streams_keep_pipe_semantics_and_drain_large_outputs() {
         let mut pipes = [[-1; 2]; 3];
         for pair in &mut pipes {
             assert_eq!(

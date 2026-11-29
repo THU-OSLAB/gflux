@@ -1,5 +1,5 @@
 //! Shared runtime heap. Addresses remain stable across synthetic host mm views.
-//! Allocation is lock-free and monotonic for one isolated backend process.
+//! Allocation is lock-free and monotonic for one isolated host process.
 use crate::memory::{Mapping, PageSize};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io;
@@ -138,7 +138,7 @@ mod tests {
         let arena = Arena::new();
         arena.install(Mapping::shared(65536).unwrap()).unwrap();
         std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..4)
+            let host_threads: Vec<_> = (0..4)
                 .map(|_| {
                     scope.spawn(|| {
                         (0..64)
@@ -153,9 +153,9 @@ mod tests {
                     })
                 })
                 .collect();
-            let mut addresses: Vec<_> = workers
+            let mut addresses: Vec<_> = host_threads
                 .into_iter()
-                .flat_map(|worker| worker.join().unwrap())
+                .flat_map(|host_thread| host_thread.join().unwrap())
                 .collect();
             addresses.sort_unstable();
             assert!(addresses.windows(2).all(|pair| pair[1] - pair[0] >= 16));

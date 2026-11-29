@@ -8,7 +8,7 @@ prefix=${GFLUX_GLIBC_PREFIX:-"$repo_root/build/glibc-install"}
 compiler=${GFLUX_LIBC_CC:-gcc}
 
 if [[ ! -f "$source_dir/configure" ]]; then
-    echo "Initialize the Flux glibc dependency: git submodule update --init third-party/glibc" >&2
+    echo "Initialize the gflux glibc dependency: git submodule update --init third-party/glibc" >&2
     exit 1
 fi
 mkdir -p "$output" "$prefix"
@@ -20,7 +20,7 @@ if [[ "$output" == "$source_dir" || "$output" == "$source_dir/"* ||
     exit 1
 fi
 
-# This libc calls the Flux gates at 0x100000/0x100008. Never run its
+# This libc calls the gflux gates at 0x100000/0x100008. Never run its
 # executables (including install-time ldconfig) on the build host.
 unset LD_LIBRARY_PATH
 cd "$output"
@@ -42,4 +42,4 @@ for directory in lib64 lib/x86_64-linux-gnu usr/lib64 usr/lib; do
     fi
 done
 cp -a "$prefix/.sysroot/usr/include/." "$prefix/include/"
-echo "Built Flux glibc: $prefix (guest use only)"
+echo "Built gflux glibc: $prefix (guest use only)"

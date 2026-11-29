@@ -34,7 +34,7 @@ impl Drop for Active {
     }
 }
 
-struct Worker {
+struct HostThread {
     instance: AtomicPtr<c_void>,
     logical: usize,
     physical: usize,
@@ -44,7 +44,7 @@ struct Worker {
     done: AtomicBool,
     error: AtomicI32,
 }
-unsafe impl Sync for Worker {}
+unsafe impl Sync for HostThread {}
 
 struct State<'a> {
     kernel: &'a Kernel,
@@ -54,7 +54,7 @@ struct State<'a> {
     timers: Box<[Timer]>,
     program: Program,
     diagnostics: Option<std::fs::File>,
-    workers: Box<[Worker]>,
+    host_threads: Box<[HostThread]>,
     bound: AtomicUsize,
     failed: AtomicBool,
     retired: AtomicUsize,
@@ -92,9 +92,9 @@ fn kernel_command_line(config: &LinuxBoot) -> io::Result<CString> {
 }
 
 /// # Safety
-/// The kernel library is trusted native code, and this isolated process has
+/// The kernel library is trusted code, and this isolated process has
 /// completed the kmod exec bootstrap. Call at most once, before other threads
-/// or native signal registrations are created.
+/// or host signal registrations are created.
 pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     if config.version != 1
         || config.cpus.is_empty()
@@ -134,9 +134,9 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
         .iter()
         .map(|physical| Timer::new(*physical))
         .collect();
-    let mut workers = Vec::new();
+    let mut host_threads = Vec::new();
     for (logical, physical) in placement.cpus().iter().copied().enumerate() {
-        workers.push(Worker {
+        host_threads.push(HostThread {
             instance: AtomicPtr::new(ptr::null_mut()),
             logical,
             physical,
@@ -165,7 +165,7 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
                     .open(path)
             })
             .transpose()?,
-        workers: workers.into_boxed_slice(),
+        host_threads: host_threads.into_boxed_slice(),
         bound: AtomicUsize::new(0),
         failed: AtomicBool::new(false),
         retired: AtomicUsize::new(0),
@@ -190,12 +190,12 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
         return Err(invalid("a guest instance is already active"));
     }
     let active = Active;
-    for worker in &state.workers {
-        worker.instance.store(pointer, Ordering::Release);
+    for host_thread in &state.host_threads {
+        host_thread.instance.store(pointer, Ordering::Release);
     }
     let mut threads = Vec::new();
-    for worker in &state.workers {
-        match unsafe { Thread::spawn(worker) } {
+    for host_thread in &state.host_threads {
+        match unsafe { Thread::spawn(host_thread) } {
             Ok(thread) => threads.push(thread),
             Err(error) => {
                 state.failed.store(true, Ordering::Release);
@@ -211,7 +211,7 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     for (index, thread) in threads.into_iter().enumerate() {
         if index != 0 {
             let deadline = timer::now_ns() + 20_000_000_000;
-            while !state.workers[index].done.load(Ordering::Acquire) {
+            while !state.host_threads[index].done.load(Ordering::Acquire) {
                 if timer::now_ns() >= deadline {
                     unsafe {
                         libc::_exit(1);
@@ -224,10 +224,10 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
             thread.join();
         }
     }
-    // No CPU can enter these callbacks after its native registration retires.
+    // No CPU can enter these callbacks after its host thread registration retires.
     drop(active);
     if state.failed.load(Ordering::Acquire) {
-        return Err(invalid("native CPU startup or teardown failed"));
+        return Err(invalid("host thread startup or teardown failed"));
     }
     let status = unsafe { state.wait_status.get().read() };
     if status < 0 {
@@ -255,7 +255,7 @@ fn preflight(description: &guest_image::Description) -> io::Result<()> {
             .unwrap_or("");
         for feature in ["fsgsbase"] {
             if !flags.split_whitespace().any(|flag| flag == feature) {
-                return Err(invalid("x86 Linux needs FSGSBASE for worker TLS"));
+                return Err(invalid("x86 Linux needs FSGSBASE for host thread TLS"));
             }
         }
     }
@@ -264,7 +264,7 @@ fn preflight(description: &guest_image::Description) -> io::Result<()> {
 
 struct Thread(libc::pthread_t);
 impl Thread {
-    unsafe fn spawn(worker: &Worker) -> io::Result<Self> {
+    unsafe fn spawn(host_thread: &HostThread) -> io::Result<Self> {
         let mut attributes = unsafe { std::mem::zeroed() };
         let mut id = unsafe { std::mem::zeroed() };
         let init = unsafe { libc::pthread_attr_init(&mut attributes) };
@@ -274,8 +274,8 @@ impl Thread {
         let stack = unsafe {
             libc::pthread_attr_setstack(
                 &mut attributes,
-                worker.stack.address() as *mut c_void,
-                worker.stack.len(),
+                host_thread.stack.address() as *mut c_void,
+                host_thread.stack.len(),
             )
         };
         let result = if stack != 0 {
@@ -286,7 +286,7 @@ impl Thread {
                     &mut id,
                     &attributes,
                     thread_entry,
-                    worker as *const Worker as *mut c_void,
+                    host_thread as *const HostThread as *mut c_void,
                 )
             }
         };
@@ -308,16 +308,16 @@ impl Thread {
 }
 
 extern "C" fn thread_entry(argument: *mut c_void) -> *mut c_void {
-    let worker = unsafe { &*(argument as *const Worker) };
-    let state = unsafe { &*(worker.instance.load(Ordering::Acquire) as *const State<'_>) };
-    let result = unsafe { run_cpu(worker, state) };
+    let host_thread = unsafe { &*(argument as *const HostThread) };
+    let state = unsafe { &*(host_thread.instance.load(Ordering::Acquire) as *const State<'_>) };
+    let result = unsafe { run_cpu(host_thread, state) };
     if let Err(error) = result {
-        worker
+        host_thread
             .error
             .store(error.raw_os_error().unwrap_or(libc::EIO), Ordering::Release);
         state.failed.store(true, Ordering::Release);
     }
-    worker.done.store(true, Ordering::Release);
+    host_thread.done.store(true, Ordering::Release);
     // Avoid glibc cleanup machinery after synthetic host-mm switching. The
     // kernel's CLONE_CHILD_CLEARTID still wakes the matching pthread_join.
     unsafe {
@@ -326,40 +326,40 @@ extern "C" fn thread_entry(argument: *mut c_void) -> *mut c_void {
     }
 }
 
-unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
-    cpu::bind_current(worker.physical)?;
+unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()> {
+    cpu::bind_current(host_thread.physical)?;
     disable_host_rseq()?;
     let stack = SignalStack::install()?;
-    let _signal_worker = state.signals.bind_worker(worker.logical)?;
-    state.routes.bind(state.module, worker.logical)?;
+    let _signal_host_thread = state.signals.bind_host_thread(host_thread.logical)?;
+    state.routes.bind(state.module, host_thread.logical)?;
     unsafe {
-        (*worker.context.get()).host_tls = arch::tls();
-        *state.fsbases[worker.logical].get() = arch::tls() as u64;
+        (*host_thread.context.get()).host_tls = arch::tls();
+        *state.fsbases[host_thread.logical].get() = arch::tls() as u64;
     }
-    let timer_binding = state.timers[worker.logical].bind(worker.logical)?;
+    let timer_binding = state.timers[host_thread.logical].bind(host_thread.logical)?;
     state.signals.unblock_current()?;
     state.bound.fetch_add(1, Ordering::AcqRel);
-    while state.bound.load(Ordering::Acquire) != state.workers.len() {
+    while state.bound.load(Ordering::Acquire) != state.host_threads.len() {
         if state.failed.load(Ordering::Acquire) {
-            return Err(invalid("another CPU failed native setup"));
+            return Err(invalid("another CPU failed host thread setup"));
         }
         std::thread::yield_now();
     }
     unsafe {
         arch::gflux_enter_kernel(
-            worker.context.get(),
+            host_thread.context.get(),
             enter,
-            worker as *const Worker as *mut c_void,
+            host_thread as *const HostThread as *mut c_void,
         );
     }
-    if !worker.exited.load(Ordering::Acquire) {
+    if !host_thread.exited.load(Ordering::Acquire) {
         unsafe {
             libc::_exit(1);
         }
     }
     state.retired.fetch_add(1, Ordering::AcqRel);
     let deadline = timer::now_ns() + 5_000_000_000;
-    while state.retired.load(Ordering::Acquire) != state.workers.len() {
+    while state.retired.load(Ordering::Acquire) != state.host_threads.len() {
         if timer::now_ns() >= deadline {
             unsafe {
                 libc::_exit(1);
@@ -374,9 +374,9 @@ unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
 }
 
 unsafe extern "C" fn enter(argument: *mut c_void) {
-    let worker = unsafe { &*(argument as *const Worker) };
+    let host_thread = unsafe { &*(argument as *const HostThread) };
     let state = unsafe { instance() };
-    if worker.logical == 0 {
+    if host_thread.logical == 0 {
         let host = guest_image::Host {
             interpreter: state.interpreter.as_ptr(),
             hwcap: unsafe { libc::getauxval(libc::AT_HWCAP) },
@@ -386,7 +386,7 @@ unsafe extern "C" fn enter(argument: *mut c_void) {
             main: Some(main_task),
             fsbases: state.fsbases.as_ptr() as *mut u64,
             possible_cpus: state.module.possible_cpus() as i32,
-            cpus: state.workers.len() as i32,
+            cpus: state.host_threads.len() as i32,
             wait_status: state.wait_status.get(),
             counter_hz: state.counter_hz,
         };
@@ -396,7 +396,7 @@ unsafe extern "C" fn enter(argument: *mut c_void) {
         }
     } else {
         unsafe {
-            state.kernel.start_secondary(worker.logical);
+            state.kernel.start_secondary(host_thread.logical);
         }
     }
     unsafe {
@@ -473,15 +473,15 @@ unsafe extern "C" fn fatal() {
 }
 unsafe extern "C" fn leave(cpu: i32) {
     let state = unsafe { instance() };
-    if cpu < 0 || cpu as usize >= state.workers.len() {
+    if cpu < 0 || cpu as usize >= state.host_threads.len() {
         unsafe {
             libc::_exit(1);
         }
     }
-    let worker = &state.workers[cpu as usize];
-    worker.exited.store(true, Ordering::Release);
+    let host_thread = &state.host_threads[cpu as usize];
+    host_thread.exited.store(true, Ordering::Release);
     unsafe {
-        arch::gflux_leave_kernel(worker.context.get());
+        arch::gflux_leave_kernel(host_thread.context.get());
     }
 }
 unsafe extern "C" fn allocate(bytes: u64) -> *mut c_void {
@@ -581,7 +581,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-/// Reserve a due timer notification for the worker endpoint of `logical`.
+/// Reserve a due timer notification for the host thread endpoint of `logical`.
 pub(crate) fn timer_expired(logical: usize) -> bool {
     let state = unsafe { instance() };
     state.timers[logical].deliver(timer::now_ns())

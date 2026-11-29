@@ -24,7 +24,7 @@ endif
 export srctree
 
 include $(srctree)/tools/scripts/Makefile.include
-include scripts/flux-paths.mk
+include scripts/gflux-paths.mk
 include scripts/linux-x86.mk
 include scripts/linux-host.mk
 NO_CONFIG_GOALS := clean mrproper clean-conf compile-commands
@@ -38,13 +38,13 @@ ifeq ($(strip $(MAKECMDGOALS)),)
 else ifneq ($(filter-out $(NO_CONFIG_GOALS),$(MAKECMDGOALS)),)
 -include $(KERNEL_OUT)/.config
 endif
-include scripts/flux-config.mk
+include scripts/gflux-config.mk
 
 # Keep kernel .config as the merge base, but make each top-level build derive
-# its exported FLUX_* knobs from the current invocation instead of reusing the
+# its exported GFLUX_* knobs from the current invocation instead of reusing the
 # previously merged values. Preserve the imported values only for menuconfig.
 ifeq ($(filter menuconfig,$(MAKECMDGOALS)),)
-$(eval $(call flux_reset_exported_config))
+$(eval $(call gflux_reset_exported_config))
 endif
 
 OUTPUT := $(OBJ_DIR)/
@@ -52,30 +52,30 @@ export OUTPUT
 KERNEL_MAKE := $(MAKE) -C $(srctree) O=$(KERNEL_OUT) ARCH=gflux $(KOPT)
 BUILD_PATHS := $(sort $(BUILD_DIR) $(OUTPUT) $(EXEC_DIR) $(KERNEL_OUT))
 CONFIG_STAMP := $(CONFIG_DIR)/.config.stamp
-KERNEL_FLUX_O := $(KERNEL_OUT)/gflux.o
+KERNEL_GFLUX_O := $(KERNEL_OUT)/gflux.o
 KERNEL_SYSCALL_DEFS := $(KERNEL_OUT)/arch/gflux/include/generated/uapi/asm/syscall_defs.h
 INSTALL_STAMP := $(OUTPUT)include/kernel/.install.stamp
 
-$(eval $(call flux_apply_build_config))
+$(eval $(call gflux_apply_build_config))
 export $(addprefix CONFIG_GFLUX_,$(CONFIG_EXPORTS))
 CONFIG_SIGNATURE := $(strip $(foreach name,$(CONFIG_EXPORTS),$(name)=$(strip $(CONFIG_GFLUX_$(name)));))
 
 
 # fixdep watches these split-config markers rather than generated autoconf.h.
-# Recreate them whenever the exported Flux configuration changes.
-define flux_sync_config
+# Recreate them whenever the exported gflux configuration changes.
+define gflux_sync_config
 tmp_autoconf=$$(mktemp); \
 tmp_config=$$(mktemp); \
 	changed=0; \
 	{ \
-	$(foreach name,$(CONFIG_EXPORTS),$(if $(strip $(CONFIG_GFLUX_$(name))),$(if $(call flux_autoconf_line,$(name)),printf '%s\n' '$(call flux_autoconf_line,$(name))';))) \
+	$(foreach name,$(CONFIG_EXPORTS),$(if $(strip $(CONFIG_GFLUX_$(name))),$(if $(call gflux_autoconf_line,$(name)),printf '%s\n' '$(call gflux_autoconf_line,$(name))';))) \
 	} > $$tmp_autoconf; \
 	{ \
-	$(foreach name,$(CONFIG_EXPORTS),$(if $(strip $(CONFIG_GFLUX_$(name))),$(if $(call flux_kconfig_line,$(name)),printf '%s\n' '$(call flux_kconfig_line,$(name))';))) \
+	$(foreach name,$(CONFIG_EXPORTS),$(if $(strip $(CONFIG_GFLUX_$(name))),$(if $(call gflux_kconfig_line,$(name)),printf '%s\n' '$(call gflux_kconfig_line,$(name))';))) \
 	} > $$tmp_config; \
 mkdir -p $(dir $(AUTOCONF_H)); \
 if ! cmp -s $$tmp_autoconf $(AUTOCONF_H) 2>/dev/null; then mv $$tmp_autoconf $(AUTOCONF_H); changed=1; else rm -f $$tmp_autoconf; fi; \
-if ! cmp -s $$tmp_config $(FLUX_CONFIG) 2>/dev/null; then mv $$tmp_config $(FLUX_CONFIG); changed=1; else rm -f $$tmp_config; fi; \
+if ! cmp -s $$tmp_config $(GFLUX_CONFIG) 2>/dev/null; then mv $$tmp_config $(GFLUX_CONFIG); changed=1; else rm -f $$tmp_config; fi; \
 if [ "$$changed" -eq 1 ] || [ ! -f $(CONFIG_STAMP) ] || [ "$$(cat $(CONFIG_STAMP) 2>/dev/null || true)" != '$(CONFIG_SIGNATURE)' ]; then \
 	$(RM) $(KERNEL_OUT)/include/config/GFLUX_*; \
 	printf '%s\n' '$(CONFIG_SIGNATURE)' > $(CONFIG_STAMP); \
@@ -91,9 +91,9 @@ all: $(TARGETS)
 
 kernel-library: $(EXEC_DIR)/libgflux-linux.so
 
-$(EXEC_DIR)/libgflux-linux.so: FORCE $(KERNEL_FLUX_O) scripts/linux-library.lds | $(EXEC_DIR)
+$(EXEC_DIR)/libgflux-linux.so: FORCE $(KERNEL_GFLUX_O) scripts/linux-library.lds | $(EXEC_DIR)
 	$(CC) -shared -Wl,-Bsymbolic -Wl,-z,noexecstack -Wl,-z,notext \
-		-Wl,-T,scripts/linux-library.lds -Wl,--no-undefined -o $@ $(KERNEL_FLUX_O)
+		-Wl,-T,scripts/linux-library.lds -Wl,--no-undefined -o $@ $(KERNEL_GFLUX_O)
 
 $(EXEC_DIR)/gflux-host-linux: $(RUST_SOURCES) | $(EXEC_DIR)
 	+cargo build --release -p gflux-host-linux --target $(RUST_TARGET)
@@ -113,15 +113,15 @@ $(ASM_CONFIG):
 	$(Q)mkdir -p $$(dirname $@)
 	$(Q)echo "" > $@
 
-$(CONFIG_STAMP): FORCE scripts/flux-config.mk | $(OUTPUT)
-	$(Q)$(call flux_sync_config)
+$(CONFIG_STAMP): FORCE scripts/gflux-config.mk | $(OUTPUT)
+	$(Q)$(call gflux_sync_config)
 
-# flux_sync_config updates both the stamp and the exported outer config files.
-$(FLUX_CONFIG) $(AUTOCONF_H): $(CONFIG_STAMP)
+# gflux_sync_config updates both the stamp and the exported outer config files.
+$(GFLUX_CONFIG) $(AUTOCONF_H): $(CONFIG_STAMP)
 
-$(DOT_CONFIG): $(CONFIG_STAMP) $(FLUX_CONFIG) | $(KERNEL_OUT)
+$(DOT_CONFIG): $(CONFIG_STAMP) $(GFLUX_CONFIG) | $(KERNEL_OUT)
 	+$(call QUIET_CONF, $@)if [ ! -f $@ ]; then $(KERNEL_MAKE) $(KCONFIG); fi
-	+$(Q)$(srctree)/scripts/kconfig/merge_config.sh -m -O $(KERNEL_OUT) $(DOT_CONFIG) $(FLUX_CONFIG)
+	+$(Q)$(srctree)/scripts/kconfig/merge_config.sh -m -O $(KERNEL_OUT) $(DOT_CONFIG) $(GFLUX_CONFIG)
 	+$(Q)$(KERNEL_MAKE) olddefconfig
 	+$(Q)$(KERNEL_MAKE) syncconfig
 
@@ -140,14 +140,14 @@ kernel-check: $(DOT_CONFIG) $(ASM_CONFIG) | $(KERNEL_OUT)
 	+$(Q)$(KERNEL_MAKE)
 
 # Validate that the expected kernel outputs exist after kernel-check.
-$(KERNEL_FLUX_O): $(DOT_CONFIG) $(ASM_CONFIG) | kernel-check
+$(KERNEL_GFLUX_O): $(DOT_CONFIG) $(ASM_CONFIG) | kernel-check
 	@test -f $@
 
 $(KERNEL_SYSCALL_DEFS): $(DOT_CONFIG) $(ASM_CONFIG) | kernel-check
 	@test -f $@
 
 # Install the exported kernel object and headers into the outer build tree.
-$(OUTPUT)lib/flux.o $(INSTALL_STAMP) &: $(KERNEL_FLUX_O) $(KERNEL_SYSCALL_DEFS) | $(OUTPUT)
+$(OUTPUT)lib/gflux.o $(INSTALL_STAMP) &: $(KERNEL_GFLUX_O) $(KERNEL_SYSCALL_DEFS) | $(OUTPUT)
 	$(Q)$(RM) -r $(OUTPUT)include/kernel
 	+$(Q)$(KERNEL_MAKE) install INSTALL_PATH=$(OUTPUT)
 	@touch $(INSTALL_STAMP)
@@ -161,7 +161,7 @@ mrproper: clean
 	$(KERNEL_MAKE) mrproper
 
 clean-conf:
-	$(RM) $(AUTOCONF_H) $(FLUX_CONFIG)
+	$(RM) $(AUTOCONF_H) $(GFLUX_CONFIG)
 
 FORCE:
 .PHONY: all compile-commands clean mrproper clean-conf conf conf-kernel menuconfig FORCE kernel-check

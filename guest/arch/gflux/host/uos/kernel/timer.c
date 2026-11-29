@@ -19,7 +19,7 @@
 #include <asm/ptrace.h>
 #include <asm/irq.h>
 #include <asm/irqflags.h>
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 
 #include <gflux/uos/timer.h>
 
@@ -69,10 +69,10 @@ static DEFINE_PER_CPU(struct clock_event_device, gflux_clock_event) = {
 static int gflux_timer_starting_cpu(unsigned int cpu)
 {
 	struct clock_event_device *ce = per_cpu_ptr(&gflux_clock_event, cpu);
-	/* The host resolves this CPU from the current worker binding; no timer handle. */
+	/* The host resolves this CPU from the current guest CPU binding; no timer handle. */
 	if (WARN_ON(cpu != smp_processor_id()))
 		return -EINVAL;
-	if (WARN_ON(gflux_abi_syscall1(GFLUX_R0_SYSCALL_TIMER_REGISTER,
+	if (WARN_ON(gflux_abi_syscall1(GFLUX_HOST_SYSCALL_TIMER_REGISTER,
 				   (unsigned long)this_cpu_ptr(&timer_state))))
 		return -EINVAL;
 	ce->cpumask = cpumask_of(cpu);
@@ -112,7 +112,7 @@ static irqreturn_t gflux_timer_interrupt(int irq, void *dev_id)
 		return IRQ_HANDLED;
 	if (!this_cpu_read(timer_logged)) {
 		this_cpu_write(timer_logged, true);
-		pr_info("gflux shared timer delivery: cpu=%u arm_claim_r0_calls=0\n",
+		pr_info("gflux shared timer delivery: cpu=%u arm_claim_host_calls=0\n",
 			smp_processor_id());
 	}
 

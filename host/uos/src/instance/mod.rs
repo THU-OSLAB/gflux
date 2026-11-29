@@ -46,13 +46,13 @@ impl Instance {
         &self.memory
     }
 
-    pub(crate) fn cpu(&self, worker: usize) -> Option<&'static InstanceCpu> {
+    pub(crate) fn cpu(&self, vm_cpu: usize) -> Option<&'static InstanceCpu> {
         // Sparse physical placement is converted directly to dense logical ID.
         // No registry scan enters syscall or IRQ paths.
-        if worker >= crate::MAX_CPUS || self.cpu_mask & (1 << worker) == 0 {
+        if vm_cpu >= crate::MAX_CPUS || self.cpu_mask & (1 << vm_cpu) == 0 {
             return None;
         }
-        let logical = (self.cpu_mask & ((1 << worker) - 1)).count_ones() as usize;
+        let logical = (self.cpu_mask & ((1 << vm_cpu) - 1)).count_ones() as usize;
         self.cpus.get()?.get(logical).copied()
     }
 
@@ -134,8 +134,8 @@ impl Runtime {
         self.outputs
     }
 }
-// Single-image boot reuses the existing console and worker storage, so unifying
-// memory ownership adds neither an RW template nor a per-worker allocation.
+// Single-image boot reuses the existing console and per-VM-CPU storage, so unifying
+// memory ownership adds neither an RW template nor a per-VM-CPU allocation.
 static SINGLE_INSTANCE: OnceValue<Instance> = OnceValue::new();
 static RUNTIME: OnceValue<Runtime> = OnceValue::new();
 pub(crate) fn publish(runtime: Runtime) {
@@ -167,8 +167,8 @@ pub fn current_owner() -> u64 {
     crate::entry::notify::syscall_state().owner()
 }
 
-pub(crate) fn cpu(owner: u64, worker: usize) -> Option<&'static InstanceCpu> {
-    lookup(owner)?.cpu(worker)
+pub(crate) fn cpu(owner: u64, vm_cpu: usize) -> Option<&'static InstanceCpu> {
+    lookup(owner)?.cpu(vm_cpu)
 }
 // Bootstrap hardware probes have no instance. This mode test is only used
 // for their stack/handoff boundary; runtime memory queries use one descriptor.
@@ -191,12 +191,12 @@ pub fn root_for(owner: u64) -> Option<u64> {
 }
 
 pub fn kernel_root() -> u64 {
-    current().map_or_else(crate::mm::translation::r0_root, |i| i.memory.root())
+    current().map_or_else(crate::mm::translation::host_root, |i| i.memory.root())
 }
 
 pub fn boot_stack(cpu: usize) -> u64 {
     assert!(lookup(crate::cpu::smp::owner_of(cpu)).is_some());
-    crate::mm::layout::R3_DIRECT_BASE
+    crate::mm::layout::GUEST_DIRECT_BASE
         + memory::layout::STACK_OFFSET
         + (crate::cpu::smp::guest_cpu_of(cpu) + 1) * memory::layout::STACK_SIZE
 }
@@ -208,7 +208,7 @@ pub fn start_all() {
         crate::entry::notify::start_linux(
             item.id.raw(),
             item.memory.entry(),
-            crate::mm::layout::R3_DIRECT_BASE + memory::layout::INFO_OFFSET,
+            crate::mm::layout::GUEST_DIRECT_BASE + memory::layout::INFO_OFFSET,
             item.cpu_mask(),
         );
     }

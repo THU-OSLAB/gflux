@@ -33,7 +33,7 @@ set default=0
 serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1
 terminal_input serial
 terminal_output serial
-menuentry "gFlux instances" {
+menuentry "gflux instances" {
     multiboot /boot/gflux-host-uos gflux.guest_mem=$memory
 GRUB
 index=0

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Export a Docker image as an OCI bundle and run it under gFlux.
+# Export a Docker image as an OCI bundle and run it under gflux.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 host=${GFLUX_PLAYGROUND_HOST:-tiankaifu@100.100.0.18}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Minimal x86-64 module relocation support for gFlux. */
+/* Minimal x86-64 module relocation support for gflux. */
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 

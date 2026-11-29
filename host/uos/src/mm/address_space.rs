@@ -1,4 +1,4 @@
-//! r0-owned address spaces independent from pinned host_cpu execution contexts.
+//! host-owned address spaces independent from pinned host_cpu execution contexts.
 
 use crate::sync::lock::{CacheAligned, SpinLock, SpinLockGuard};
 
@@ -330,7 +330,7 @@ mod tests {
 
     // Helpers for the host model tests, absent from the host runtime API.
     impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
-        /// Bind a handle to a pinned host_cpu and return the r0-authorized CR3 frame.
+        /// Bind a handle to a pinned host_cpu and return the host-authorized CR3 frame.
         pub fn activate(
             &self,
             handle: AddressSpaceHandle,

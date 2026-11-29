@@ -1,4 +1,4 @@
-//! The control device, its shared control page and the per-worker IRQ
+//! The control device, its shared control page and the per-host-thread IRQ
 //! endpoints are RAII objects owned by one guest instance.
 use crate::memory::Mapping;
 use gflux_abi::linux::abi as wire;
@@ -33,13 +33,13 @@ impl Module {
             possible_cpus: possible as usize,
         })
     }
-    /// Bind the calling worker and return its close-on-exec software IRQ endpoint.
-    pub fn bind_worker_irq(&self) -> io::Result<OwnedFd> {
-        let fd = unsafe { libc::ioctl(self.control.as_raw_fd(), wire::BIND_WORKER_IRQ as _, 0) };
+    /// Bind the calling host thread and return its close-on-exec software IRQ endpoint.
+    pub fn bind_host_thread_irq(&self) -> io::Result<OwnedFd> {
+        let fd = unsafe { libc::ioctl(self.control.as_raw_fd(), wire::BIND_THREAD_IRQ as _, 0) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: BIND_WORKER_IRQ transfers a new fd to the caller.
+        // SAFETY: BIND_THREAD_IRQ transfers a new fd to the caller.
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 

@@ -4,8 +4,8 @@ use crate::boot::cpu_assignment::CpuAssignment;
 use crate::instance::Runtime;
 use crate::instance::image::CACHE_VA;
 use crate::instance::memory::layout::*;
+use crate::mm::layout::{GUEST_DIRECT_BASE, physical_pointer};
 use crate::mm::layout::{PGD_SHIFT, VMALLOC_END, VMALLOC_START};
-use crate::mm::layout::{R3_DIRECT_BASE, physical_pointer};
 use crate::mm::paging::{
     ADDRESS_MASK as ADDRESS, HUGE as H, NO_EXECUTE as NX, PRESENT as P, USER as U, WRITABLE as W,
 };
@@ -106,7 +106,7 @@ pub unsafe fn load(host_cpu_mask: u64) -> Option<u64> {
         assert_eq!(unsafe { mapper.table() }, pt_start);
         unsafe {
             copy_nonoverlapping(
-                physical_pointer::<u64>(crate::mm::translation::r0_root()).add(256),
+                physical_pointer::<u64>(crate::mm::translation::host_root()).add(256),
                 physical_pointer::<u64>(pt_start).add(256),
                 256,
             );
@@ -125,7 +125,7 @@ pub unsafe fn load(host_cpu_mask: u64) -> Option<u64> {
         // Include the shared kernel control page in both address conversions.
         unsafe {
             shared.write(SharedSegment {
-                offset: CACHE_VA - R3_DIRECT_BASE,
+                offset: CACHE_VA - GUEST_DIRECT_BASE,
                 bytes: PAGE,
                 physical: seed.state,
             })
@@ -155,7 +155,7 @@ pub unsafe fn load(host_cpu_mask: u64) -> Option<u64> {
             };
             unsafe {
                 mapper.map(
-                    R3_DIRECT_BASE + segment.physical_address,
+                    GUEST_DIRECT_BASE + segment.physical_address,
                     physical,
                     physical + bytes,
                     P | U
@@ -176,20 +176,20 @@ pub unsafe fn load(host_cpu_mask: u64) -> Option<u64> {
         }
         unsafe {
             mapper.map(
-                R3_DIRECT_BASE + LINUX_IMAGE_END,
+                GUEST_DIRECT_BASE + LINUX_IMAGE_END,
                 pool_start,
                 bias + size,
                 P | W | U | NX,
             );
             mapper.map(
-                R3_DIRECT_BASE + INFO_OFFSET,
+                GUEST_DIRECT_BASE + INFO_OFFSET,
                 bias + INFO_OFFSET,
                 bias + INFO_OFFSET + PAGE,
                 P | U | NX,
             );
             mapper.map(CACHE_VA, seed.state, seed.state + PAGE, P | W | U | NX);
             mapper.map(
-                R3_DIRECT_BASE + STACK_OFFSET,
+                GUEST_DIRECT_BASE + STACK_OFFSET,
                 bias + STACK_OFFSET,
                 bias + STACK_OFFSET + assignment.host_cpu_mask.count_ones() as u64 * STACK_SIZE,
                 P | W | U | NX,
@@ -206,7 +206,7 @@ pub unsafe fn load(host_cpu_mask: u64) -> Option<u64> {
             pt_bootstrap_pages: (mapper.next - pt_start) / PAGE,
             physical_bias: bias,
             instance_id: index as u64 + 1,
-            shared_segments: R3_DIRECT_BASE + INFO_OFFSET + table_offset,
+            shared_segments: GUEST_DIRECT_BASE + INFO_OFFSET + table_offset,
             shared_count: shared_count as u64,
             seed_state: CACHE_VA,
             ..crate::boot::BOOT_INFO

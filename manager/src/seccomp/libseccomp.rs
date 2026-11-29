@@ -59,9 +59,9 @@ impl Compiler {
         // SAFETY: these symbols use libseccomp's stable C ABI. The library
         // outlives every filter context and symbol borrowed from it.
         let lib = unsafe { Library::new("libseccomp.so.2") }.map_err(io::Error::other)?;
-        let native_arch: unsafe extern "C" fn() -> u32 =
+        let process_arch: unsafe extern "C" fn() -> u32 =
             unsafe { symbol(&lib, c"seccomp_arch_native")? };
-        if unsafe { native_arch() } != 0xc000003e {
+        if unsafe { process_arch() } != 0xc000003e {
             return Err(io::Error::other(
                 "seccomp compilation requires the x86-64 syscall ABI",
             ));

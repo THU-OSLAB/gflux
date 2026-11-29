@@ -1,4 +1,4 @@
-//! Admission for firmware-assigned virtio transports and native mlx5 VFs.
+//! Admission for firmware-assigned virtio transports and physical mlx5 VFs.
 //! This is not a PCI bus emulator: ungranted functions and writes fail closed.
 
 use gflux_abi::uos::syscall::{MMIO_DIRECT, MMIO_MSIX};
@@ -6,12 +6,12 @@ use gflux_abi::uos::syscall::{MMIO_DIRECT, MMIO_MSIX};
 pub const HOSTFS_ID: u32 = 0x105a_1af4;
 pub const CONSOLE_ID: u32 = 0x1043_1af4;
 pub const MLX5_VF_ID: u32 = 0x1016_15b3;
-pub const fn native_network_id(id: u32) -> bool {
+pub const fn mlx5_network_id(id: u32) -> bool {
     id == MLX5_VF_ID
 }
 
 pub const fn transport_id(id: u32) -> bool {
-    id == HOSTFS_ID || id == CONSOLE_ID || native_network_id(id)
+    id == HOSTFS_ID || id == CONSOLE_ID || mlx5_network_id(id)
 }
 
 pub const MAX_DEVICES: usize = gflux_abi::platform::MAX_PCI_DEVICES;
@@ -228,7 +228,7 @@ impl Device {
         // mlx5's initialization struct includes reserved tail bytes on the
         // MSI-X page. Keep the entire control view unmapped and use checked
         // scalar register gates, rather than exposing the table to CPL3.
-        (native_network_id(self.config[0])
+        (mlx5_network_id(self.config[0])
             && start >= LOW_MMIO_START
             && end <= LOW_MMIO_END
             && (0..6).any(|bar| {
@@ -238,8 +238,8 @@ impl Device {
         .then_some(MMIO_MSIX)
     }
 
-    pub fn native_register(&self, address: u64, width: usize) -> bool {
-        native_network_id(self.config[0])
+    pub fn mlx5_control_register(&self, address: u64, width: usize) -> bool {
+        mlx5_network_id(self.config[0])
             && matches!(width, 1 | 2 | 4)
             && address.is_multiple_of(width as u64)
             && self.classify_mmio(address, width as u64) == Some(MMIO_DIRECT)
@@ -257,9 +257,9 @@ impl Device {
         }
         let mut next = (self.config[0x34 / 4] & 255) as usize;
         let mut visited = 0u64;
-        // Native device register windows are the firmware-assigned BARs.
+        // Physical device register windows are the firmware-assigned BARs.
         // The same walk still excludes every MSI-X table/PBA page.
-        let mut allowed = native_network_id(self.config[0])
+        let mut allowed = mlx5_network_id(self.config[0])
             && (0..6).any(|bar| {
                 self.bar_range(bar)
                     .is_some_and(|(start, length)| address >= start && end <= start + length)
@@ -290,7 +290,7 @@ impl Device {
                         return false;
                     }
                 }
-            } else if id == 9 && !native_network_id(self.config[0]) {
+            } else if id == 9 && !mlx5_network_id(self.config[0]) {
                 let length = ((header >> 16) & 255) as usize;
                 let kind = header >> 24;
                 if length < 16 || next + length > CONFIG_BYTES {
@@ -386,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn native_nic_registers_exclude_msix_and_pba_pages() {
+    fn mlx5_control_registers_exclude_msix_and_pba_pages() {
         let mut config = [0; 64];
         config[0] = MLX5_VF_ID;
         config[4] = 0xe000_000c;
@@ -404,13 +404,13 @@ mod tests {
         assert_eq!(device.classify_mmio(0xe000_2000, 16), Some(MMIO_MSIX));
         assert_eq!(device.classify_mmio(0xe000_0000, 0x2010), Some(MMIO_MSIX));
         assert_eq!(device.classify_mmio(0xe200_0000, 4), None);
-        assert!(device.native_register(0xe000_023d, 1));
-        assert!(device.native_register(0xe000_023e, 2));
-        assert!(!device.native_register(0xe000_023d, 2));
-        assert!(!device.native_register(0xe000_0000, 8));
+        assert!(device.mlx5_control_register(0xe000_023d, 1));
+        assert!(device.mlx5_control_register(0xe000_023e, 2));
+        assert!(!device.mlx5_control_register(0xe000_023d, 2));
+        assert!(!device.mlx5_control_register(0xe000_0000, 8));
         for width in [1, 2, 4] {
-            assert!(!device.native_register(0xe000_2000, width));
-            assert!(!device.native_register(0xe000_3000, width));
+            assert!(!device.mlx5_control_register(0xe000_2000, width));
+            assert!(!device.mlx5_control_register(0xe000_3000, width));
         }
     }
 

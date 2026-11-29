@@ -13,7 +13,7 @@
 .set BRINGUP_GFLUX_ID,          1
 .set CONTROL_HANDLER_STACK_OFFSET, 8
 
-/* Only this privilege-changing stub executes at CPL0. Keep it in the r0
+/* Only this privilege-changing stub executes at CPL0. Keep it in the host
  * high-half text rather than exposing privileged entry code in the payload.
  */
 .pushsection .text, "ax"
@@ -60,7 +60,7 @@ gflux_user_idle:
 .global gflux_parked_notification_entry
 .type gflux_parked_notification_entry, @function
 gflux_parked_notification_entry:
-    /* R0 saved the interrupted context and set RSP to the synthetic IRQ tail.
+    /* host saved the interrupted context and set RSP to the synthetic IRQ tail.
      * The parked context has no work before the handoff, so commit the return.
      */
     int $NOTIFY_RETURN_VECTOR

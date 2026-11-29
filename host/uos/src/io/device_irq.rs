@@ -43,7 +43,7 @@ pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, logical:
     // transport. Dataplane register pages still have direct MMIO grants.
     if matches!(operation, Syscall::MsixRead | Syscall::MsixWrite) {
         let width = if second == 0 { 4 } else { second };
-        if width <= 4 && crate::io::pci::native_register(first, width as usize) {
+        if width <= 4 && crate::io::pci::mlx5_control_register(first, width as usize) {
             let pointer = crate::mm::layout::physical_pointer::<u8>(first);
             let load = || unsafe {
                 match width {
@@ -190,7 +190,7 @@ pub fn interrupt(vector: u8, frame: &mut crate::entry::frame::InterruptFrame) {
             crate::entry::notify::handle_local_device_notification(frame, owner, notification);
         } else {
             // A delayed MSI may reach the old destination after a queue was
-            // rebound. Forward that control race directly to its new worker.
+            // rebound. Forward that control race directly to the new VM CPU.
             let _ = crate::entry::notify::post_endpoint_notification(owner, target, notification);
         }
     }

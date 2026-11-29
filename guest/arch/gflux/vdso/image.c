@@ -65,11 +65,11 @@ void __init gflux_vdso_init(void)
 	vdso_size = gflux_vdso_end - gflux_vdso_start;
 	if (!vdso_size || !PAGE_ALIGNED(vdso_size) ||
 	    memcmp(gflux_vdso_start, ELFMAG, SELFMAG))
-		panic("invalid built-in gFlux vDSO");
+		panic("invalid built-in gflux vDSO");
 
 	vdso_code = memblock_alloc(vdso_size, PAGE_SIZE);
 	if (!vdso_code)
-		panic("cannot allocate gFlux vDSO pages");
+		panic("cannot allocate gflux vDSO pages");
 	memcpy(vdso_code, gflux_vdso_start, vdso_size);
 }
 
@@ -81,7 +81,7 @@ static int __init vdso_init_pages(void)
 
 	pages = kcalloc(count + 1, sizeof(*pages), GFP_KERNEL);
 	if (!pages)
-		panic("cannot allocate gFlux vDSO page list");
+		panic("cannot allocate gflux vDSO page list");
 	for (i = 0; i < count; i++)
 		pages[i] = virt_to_page(vdso_code + i * PAGE_SIZE);
 	vdso_mapping.pages = pages;
@@ -104,7 +104,7 @@ int gflux_map_vdso(struct mm_struct *mm)
 	if (IS_ERR_VALUE(base))
 		goto out;
 #ifdef CONFIG_GFLUX_HOST_LINUX
-	ret = flux_host_mm_reserve_alias_range(base, vvar_size + vdso_size, false);
+	ret = gflux_host_mm_reserve_alias_range(base, vvar_size + vdso_size, false);
 	if (ret)
 		goto out;
 #else

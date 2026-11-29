@@ -7,7 +7,7 @@ use windows_sys::Win32::System::Threading::{
     THREAD_SET_INFORMATION,
 };
 pub(super) struct Windows;
-pub(super) static BACKEND: Windows = Windows;
+pub(super) static PLATFORM: Windows = Windows;
 impl Platform for Windows {
     fn os(&self) -> Os {
         Os::Windows
@@ -22,10 +22,10 @@ impl Platform for Windows {
             bridged_terminal: false,
         }
     }
-    fn storage_backend(&self) -> Option<&dyn crate::exports::StorageBackend> {
+    fn storage_provider(&self) -> Option<&dyn crate::exports::StorageProvider> {
         None
     }
-    fn console_backend(&self) -> Option<&dyn crate::console::ConsoleBackend> {
+    fn console_provider(&self) -> Option<&dyn crate::console::ConsoleProvider> {
         None
     }
     fn check_vm_support(&self, accelerator: Accelerator) -> io::Result<()> {
@@ -163,16 +163,16 @@ mod tests {
     #[test]
     fn requires_whpx_and_rejects_tcg() {
         assert_eq!(
-            BACKEND.capabilities().default_accelerator,
+            PLATFORM.capabilities().default_accelerator,
             Accelerator::Whpx
         );
         assert!(
-            !BACKEND
+            !PLATFORM
                 .capabilities()
                 .accelerators
                 .contains(&Accelerator::Tcg)
         );
-        assert!(BACKEND.check_vm_support(Accelerator::Tcg).is_err());
+        assert!(PLATFORM.check_vm_support(Accelerator::Tcg).is_err());
     }
 }
 

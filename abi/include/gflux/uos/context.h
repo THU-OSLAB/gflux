@@ -10,7 +10,7 @@
 #define GFLUX_CONTEXT_LOCAL_PF_RF_SAFE (1ULL << 2)
 #define GFLUX_CONTEXT_RED_ZONE 128
 
-/* Order matches the protected r0 trap frame, not Linux's pt_regs order. */
+/* Order matches the protected host trap frame, not Linux's pt_regs order. */
 #define GFLUX_GPR_R15 0
 #define GFLUX_GPR_R14 1
 #define GFLUX_GPR_R13 2

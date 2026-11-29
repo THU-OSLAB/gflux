@@ -58,7 +58,7 @@ pub(crate) fn validate(bundle: &Path, uos: bool) -> io::Result<()> {
 fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     admission::validate_process_bounds(config)?;
     if uos && config.linux.cgroups_path.is_some() {
-        return Err(invalid("cgroupsPath is available on the Linux backend"));
+        return Err(invalid("cgroupsPath is available on the Linux host"));
     }
     let process = &config.process;
     let rlimits = limits::normalize_rlimits(&process.rlimits)?;
@@ -208,8 +208,8 @@ fn prepare_resources(
     let config = Config::load(&base)?;
     let admitted = admit(&config, uos)?;
     let mut process = config.process;
-    // Match Flux's configured runtime fallback only when OCI did not supply
-    // LD_LIBRARY_PATH. The image's Flux DSOs replace these files by guest bind
+    // Match gflux's configured runtime fallback only when OCI did not supply
+    // LD_LIBRARY_PATH. The image's gflux DSOs replace these files by guest bind
     // mounts; no bundle file is overwritten and no host environment leaks in.
     if !process
         .env

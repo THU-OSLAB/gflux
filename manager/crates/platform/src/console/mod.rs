@@ -26,7 +26,7 @@ pub trait TerminalSession {
     fn hung_up(&self) -> bool;
     fn output_pending(&self) -> io::Result<bool>;
 }
-pub trait ConsoleBackend: Sync {
+pub trait ConsoleProvider: Sync {
     fn stdio(&self, runtime: &Path) -> io::Result<Box<dyn StdioSession>>;
     fn terminal(&self, runtime: &Path) -> io::Result<Box<dyn TerminalSession>>;
 }
@@ -34,7 +34,7 @@ pub trait ConsoleBackend: Sync {
 #[cfg(target_os = "linux")]
 pub struct LinuxConsole;
 #[cfg(target_os = "linux")]
-impl ConsoleBackend for LinuxConsole {
+impl ConsoleProvider for LinuxConsole {
     fn stdio(&self, runtime: &Path) -> io::Result<Box<dyn StdioSession>> {
         Ok(Box::new(stdio::Bridge::new(runtime)?))
     }

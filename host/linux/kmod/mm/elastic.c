@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Explicit, revocable backing for the optional Flux extent allocator. */
+/* Explicit, revocable backing for the optional gflux extent allocator. */
 #include <linux/anon_inodes.h>
 #include <linux/file.h>
 #include <linux/page_ref.h>
@@ -12,7 +12,7 @@
 
 #include "lifecycle.h"
 
-#define EXTENT_PAGES (FLUX_ELASTIC_EXTENT_SIZE / PAGE_SIZE)
+#define EXTENT_PAGES (GFLUX_ELASTIC_EXTENT_SIZE / PAGE_SIZE)
 #define ELASTIC_FAULT_BATCH_MAX 64U
 
 static unsigned int elastic_fault_batch = 1;
@@ -20,7 +20,7 @@ module_param(elastic_fault_batch, uint, 0444);
 MODULE_PARM_DESC(elastic_fault_batch,
 		 "Maximum adaptive backing fault-around pages (1-64)");
 
-struct flux_backing_extent {
+struct gflux_backing_extent {
 	/* fault installation and backing replacement share this lock. */
 	struct mutex lock;
 	struct page **pages;
@@ -32,9 +32,9 @@ struct flux_backing_extent {
 	unsigned int fault_window;
 };
 
-struct flux_backing_domain {
+struct gflux_backing_domain {
 	unsigned int nr_extents;
-	struct flux_backing_extent *extents;
+	struct gflux_backing_extent *extents;
 	atomic64_t resident_pages;
 	atomic64_t commits;
 	atomic64_t decommits;
@@ -57,7 +57,7 @@ static const struct kernel_param_ops elastic_pages_ops = {
 module_param_cb(elastic_resident_pages, &elastic_pages_ops, NULL, 0444);
 MODULE_PARM_DESC(elastic_resident_pages, "Unique pages owned by elastic domains");
 
-static void flux_backing_free_pages(struct flux_backing_extent *extent)
+static void gflux_backing_free_pages(struct gflux_backing_extent *extent)
 {
 	unsigned int i, nr = 0;
 
@@ -72,8 +72,8 @@ static void flux_backing_free_pages(struct flux_backing_extent *extent)
 	extent->pages = NULL;
 }
 
-static int flux_backing_commit(struct flux_backing_domain *domain,
-			       struct flux_backing_extent *extent)
+static int gflux_backing_commit(struct gflux_backing_domain *domain,
+			       struct gflux_backing_extent *extent)
 {
 	unsigned int populated = 0, next;
 
@@ -84,10 +84,10 @@ static int flux_backing_commit(struct flux_backing_domain *domain,
 		return -ENOMEM;
 	/* The bulk helper may make partial progress; keep already-filled slots. */
 	while (populated < EXTENT_PAGES) {
-		next = flux_compat_alloc_pages_bulk(GFP_KERNEL | __GFP_ZERO,
+		next = gflux_compat_alloc_pages_bulk(GFP_KERNEL | __GFP_ZERO,
 						    EXTENT_PAGES, extent->pages);
 		if (next <= populated) {
-			flux_backing_free_pages(extent);
+			gflux_backing_free_pages(extent);
 			return -ENOMEM;
 		}
 		populated = next;
@@ -103,10 +103,10 @@ static int flux_backing_commit(struct flux_backing_domain *domain,
 	return 0;
 }
 
-static int flux_backing_decommit(struct file *file, unsigned int index)
+static int gflux_backing_decommit(struct file *file, unsigned int index)
 {
-	struct flux_backing_domain *domain = file->private_data;
-	struct flux_backing_extent *extent = &domain->extents[index];
+	struct gflux_backing_domain *domain = file->private_data;
+	struct gflux_backing_extent *extent = &domain->extents[index];
 	unsigned int i, frozen = 0;
 	int ret = 0;
 
@@ -114,16 +114,16 @@ static int flux_backing_decommit(struct file *file, unsigned int index)
 		return -EALREADY;
 	/*
 	 * The caller holds extent->lock. New fault installations must wait.
-	 * First remove *all* file mappings, including inactive Flux mms and
-	 * copies inherited by native fork. No user VMA/PTE may reacquire a page
+	 * First remove *all* file mappings, including inactive gflux mms and
+	 * copies inherited by host fork. No user VMA/PTE may reacquire a page
 	 * while we test references. The private inode makes this domain-local.
 	 */
 	extent->available = false;
 	extent->last_fault_mm = NULL;
 	extent->fault_window = 0;
 	unmap_mapping_range(file->f_mapping,
-			    (loff_t)index << FLUX_ELASTIC_EXTENT_SHIFT,
-			    FLUX_ELASTIC_EXTENT_SIZE, 1);
+			    (loff_t)index << GFLUX_ELASTIC_EXTENT_SHIFT,
+			    GFLUX_ELASTIC_EXTENT_SIZE, 1);
 	/*
 	 * A raw alias, GUP pin, or any other external page reference makes the
 	 * extent busy. Freeze the sole ownership reference atomically instead
@@ -143,7 +143,7 @@ static int flux_backing_decommit(struct file *file, unsigned int index)
 		atomic64_inc(&domain->busy);
 		return ret;
 	}
-	flux_backing_free_pages(extent);
+	gflux_backing_free_pages(extent);
 	extent->generation++;
 	atomic64_sub(EXTENT_PAGES, &domain->resident_pages);
 	atomic_long_sub(EXTENT_PAGES, &elastic_resident_pages);
@@ -151,11 +151,11 @@ static int flux_backing_decommit(struct file *file, unsigned int index)
 	return 0;
 }
 
-static vm_fault_t flux_backing_fault(struct vm_fault *vmf)
+static vm_fault_t gflux_backing_fault(struct vm_fault *vmf)
 {
-	struct flux_backing_domain *domain = vmf->vma->vm_file->private_data;
+	struct gflux_backing_domain *domain = vmf->vma->vm_file->private_data;
 	unsigned long index = vmf->pgoff / EXTENT_PAGES;
-	struct flux_backing_extent *extent;
+	struct gflux_backing_extent *extent;
 	vm_fault_t ret;
 
 	if (index >= domain->nr_extents)
@@ -207,19 +207,19 @@ out:
 	return ret;
 }
 
-static const struct vm_operations_struct flux_backing_vm_ops = {
-	.fault = flux_backing_fault,
+static const struct vm_operations_struct gflux_backing_vm_ops = {
+	.fault = gflux_backing_fault,
 };
 
 /* Revoke updates every VMA through this file's address_space. */
-bool flux_backing_vma_shared(const struct vm_area_struct *vma)
+bool gflux_backing_vma_shared(const struct vm_area_struct *vma)
 {
-	return vma->vm_ops == &flux_backing_vm_ops;
+	return vma->vm_ops == &gflux_backing_vm_ops;
 }
 
-static int flux_backing_mmap(struct file *file, struct vm_area_struct *vma)
+static int gflux_backing_mmap(struct file *file, struct vm_area_struct *vma)
 {
-	struct flux_backing_domain *domain = file->private_data;
+	struct gflux_backing_domain *domain = file->private_data;
 	unsigned long nr_pages = vma_pages(vma);
 	unsigned long max_pages = (unsigned long)domain->nr_extents * EXTENT_PAGES;
 
@@ -228,22 +228,22 @@ static int flux_backing_mmap(struct file *file, struct vm_area_struct *vma)
 		return -EINVAL;
 	vm_flags_clear(vma, VM_MAYEXEC);
 	vm_flags_set(vma, VM_MIXEDMAP | VM_DONTEXPAND | VM_DONTDUMP);
-	vma->vm_ops = &flux_backing_vm_ops;
+	vma->vm_ops = &gflux_backing_vm_ops;
 	return 0;
 }
 
-static long flux_backing_ioctl(struct file *file, unsigned int cmd,
+static long gflux_backing_ioctl(struct file *file, unsigned int cmd,
 			       unsigned long arg)
 {
-	struct flux_backing_domain *domain = file->private_data;
-	struct flux_elastic_extent req;
-	struct flux_backing_extent *extent;
+	struct gflux_backing_domain *domain = file->private_data;
+	struct gflux_elastic_extent req;
+	struct gflux_backing_extent *extent;
 	int ret = 0;
 
-	if (cmd == FLUX_ELASTIC_INFO) {
-		struct flux_elastic_info info = {
+	if (cmd == GFLUX_ELASTIC_INFO) {
+		struct gflux_elastic_info info = {
 			.nr_extents = domain->nr_extents,
-			.extent_shift = FLUX_ELASTIC_EXTENT_SHIFT,
+			.extent_shift = GFLUX_ELASTIC_EXTENT_SHIFT,
 			.resident_pages = atomic64_read(&domain->resident_pages),
 			.commits = atomic64_read(&domain->commits),
 			.decommits = atomic64_read(&domain->decommits),
@@ -255,8 +255,8 @@ static long flux_backing_ioctl(struct file *file, unsigned int cmd,
 		return copy_to_user((void __user *)arg, &info, sizeof(info)) ?
 			-EFAULT : 0;
 	}
-	if (cmd != FLUX_ELASTIC_QUERY && cmd != FLUX_ELASTIC_COMMIT &&
-	    cmd != FLUX_ELASTIC_DECOMMIT)
+	if (cmd != GFLUX_ELASTIC_QUERY && cmd != GFLUX_ELASTIC_COMMIT &&
+	    cmd != GFLUX_ELASTIC_DECOMMIT)
 		return -ENOTTY;
 	if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
 		return -EFAULT;
@@ -264,18 +264,18 @@ static long flux_backing_ioctl(struct file *file, unsigned int cmd,
 		return -EINVAL;
 	extent = &domain->extents[req.index];
 	mutex_lock(&extent->lock);
-	if (cmd != FLUX_ELASTIC_QUERY) {
+	if (cmd != GFLUX_ELASTIC_QUERY) {
 		if (req.generation != extent->generation)
 			ret = -ESTALE;
 		else if (extent->generation == U64_MAX)
 			ret = -EOVERFLOW;
-		else if (cmd == FLUX_ELASTIC_COMMIT)
-			ret = flux_backing_commit(domain, extent);
+		else if (cmd == GFLUX_ELASTIC_COMMIT)
+			ret = gflux_backing_commit(domain, extent);
 		else
-			ret = flux_backing_decommit(file, req.index);
+			ret = gflux_backing_decommit(file, req.index);
 	}
 	req.generation = extent->generation;
-	req.state = extent->available ? FLUX_ELASTIC_AVAILABLE : FLUX_ELASTIC_UNBACKED;
+	req.state = extent->available ? GFLUX_ELASTIC_AVAILABLE : GFLUX_ELASTIC_UNBACKED;
 	req.resident_pages = extent->available ? EXTENT_PAGES : 0;
 	mutex_unlock(&extent->lock);
 	/* On copyout failure QUERY reconciles the actual committed state. */
@@ -284,40 +284,40 @@ static long flux_backing_ioctl(struct file *file, unsigned int cmd,
 	return ret;
 }
 
-static int flux_backing_release(struct inode *inode, struct file *file)
+static int gflux_backing_release(struct inode *inode, struct file *file)
 {
-	struct flux_backing_domain *domain = file->private_data;
+	struct gflux_backing_domain *domain = file->private_data;
 	unsigned int i;
 
 	/* Last file reference: no VMA or fault can still enter this domain. */
 	for (i = 0; i < domain->nr_extents; i++) {
 		if (domain->extents[i].available)
 			atomic_long_sub(EXTENT_PAGES, &elastic_resident_pages);
-		flux_backing_free_pages(&domain->extents[i]);
+		gflux_backing_free_pages(&domain->extents[i]);
 	}
 	kfree(domain->extents);
 	kfree(domain);
 	return 0;
 }
 
-static const struct file_operations flux_backing_ops = {
+static const struct file_operations gflux_backing_ops = {
 	.owner = THIS_MODULE,
-	.mmap = flux_backing_mmap,
-	.unlocked_ioctl = flux_backing_ioctl,
-	.release = flux_backing_release,
+	.mmap = gflux_backing_mmap,
+	.unlocked_ioctl = gflux_backing_ioctl,
+	.release = gflux_backing_release,
 };
 
-int flux_elastic_create(unsigned long arg)
+int gflux_elastic_create(unsigned long arg)
 {
-	struct flux_elastic_create req;
-	struct flux_backing_domain *domain;
+	struct gflux_elastic_create req;
+	struct gflux_backing_domain *domain;
 	struct file *file;
 	unsigned int i;
 	int fd;
 
 	if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
 		return -EFAULT;
-	if (req.flags || !req.nr_extents || req.nr_extents > FLUX_ELASTIC_MAX_EXTENTS)
+	if (req.flags || !req.nr_extents || req.nr_extents > GFLUX_ELASTIC_MAX_EXTENTS)
 		return -EINVAL;
 	domain = kzalloc(sizeof(*domain), GFP_KERNEL);
 	if (!domain)
@@ -336,7 +336,7 @@ int flux_elastic_create(unsigned long arg)
 	if (fd < 0)
 		goto out_free;
 	/* A distinct inode is required for domain-local mapping invalidation. */
-	file = anon_inode_create_getfile("flux-elastic", &flux_backing_ops,
+	file = anon_inode_create_getfile("gflux-elastic", &gflux_backing_ops,
 					domain, O_RDWR, NULL);
 	if (IS_ERR(file)) {
 		put_unused_fd(fd);

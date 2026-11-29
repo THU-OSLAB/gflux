@@ -34,17 +34,17 @@
 #include <gflux/linux/control.h>
 
 
-DEFINE_PER_CPU(struct flux_sig_list, flux_sig_lists);
-static bool flux_sig_initialized = false;
-static struct pid *flux_init_pid;
-static struct pid *flux_sig_get_init_pid(void);
+DEFINE_PER_CPU(struct gflux_sig_list, gflux_sig_lists);
+static bool gflux_sig_initialized = false;
+static struct pid *gflux_init_pid;
+static struct pid *gflux_sig_get_init_pid(void);
 
-static bool flux_sig_prepare_vector(void *ucontext, unsigned int vector)
+static bool gflux_sig_prepare_vector(void *ucontext, unsigned int vector)
 {
-	return flux_prepare_user_irq(ucontext, vector, false);
+	return gflux_prepare_user_irq(ucontext, vector, false);
 }
 
-static bool flux_host_signal_enter(void)
+static bool gflux_host_signal_enter(void)
 {
 	unsigned int depth = this_cpu_read(tls_pcpu.host_signal_depth);
 
@@ -54,7 +54,7 @@ static bool flux_host_signal_enter(void)
 	return true;
 }
 
-static void flux_host_signal_exit(void)
+static void gflux_host_signal_exit(void)
 {
 	unsigned int depth = this_cpu_read(tls_pcpu.host_signal_depth);
 
@@ -63,23 +63,23 @@ static void flux_host_signal_exit(void)
 	this_cpu_write(tls_pcpu.host_signal_depth, depth - 1);
 }
 
-static __init int flux_sig_init(void)
+static __init int gflux_sig_init(void)
 {
 	int cpu;
 
 	for_each_possible_cpu(cpu) {
-		struct flux_sig_list *list = &per_cpu(flux_sig_lists, cpu);
+		struct gflux_sig_list *list = &per_cpu(gflux_sig_lists, cpu);
 
 		init_llist_head(&list->pending);
 	}
 
-	flux_sig_initialized = true;
+	gflux_sig_initialized = true;
 
 	pr_info("signal lists initialized\n");
 
 	return 0;
 }
-late_initcall(flux_sig_init);
+late_initcall(gflux_sig_init);
 
 /*
  * Host signal entry always touches only the atomic pending head. A real or
@@ -87,20 +87,20 @@ late_initcall(flux_sig_init);
  * return a detached batch whose cursor stays private to that entry's C stack.
  * Reversing the producer LIFO preserves arrival order within each batch.
  */
-struct llist_node *flux_sig_take_batch(int cpu)
+struct llist_node *gflux_sig_take_batch(int cpu)
 {
-	struct flux_sig_list *list;
+	struct gflux_sig_list *list;
 	struct llist_node *batch;
 
 	if (cpu < 0 || cpu >= nr_cpu_ids)
 		return NULL;
 
-	list = &per_cpu(flux_sig_lists, cpu);
+	list = &per_cpu(gflux_sig_lists, cpu);
 	batch = llist_del_all(&list->pending);
 	return batch ? llist_reverse_order(batch) : NULL;
 }
 
-static bool flux_sig_is_sync_fault(int sig, const siginfo_t *si)
+static bool gflux_sig_is_sync_fault(int sig, const siginfo_t *si)
 {
 	if (!si || si->si_signo != sig || si->si_code <= 0)
 		return false;
@@ -117,7 +117,7 @@ static bool flux_sig_is_sync_fault(int sig, const siginfo_t *si)
 	}
 }
 
-static bool flux_sig_try_fixup_fault(int sig, const siginfo_t *si,
+static bool gflux_sig_try_fixup_fault(int sig, const siginfo_t *si,
 					  void *ucontext)
 {
 	struct ucontext *uc = ucontext;
@@ -125,14 +125,14 @@ static bool flux_sig_try_fixup_fault(int sig, const siginfo_t *si,
 	struct pt_regs regs = { 0 };
 	unsigned long fault_addr;
 
-	if (!flux_sig_is_sync_fault(sig, si) || !uc)
+	if (!gflux_sig_is_sync_fault(sig, si) || !uc)
 		return false;
 
 	sc = &uc->uc_mcontext;
 	fault_addr = sc->cr2 ?: (unsigned long)si->si_addr;
 
 	/*
-	 * Host faults raised by Flux uaccess helpers have to be fixed up
+	 * Host faults raised by gflux uaccess helpers have to be fixed up
 	 * against the exact register image at the faulting instruction. In
 	 * particular, rep movsb/stosb uses cx/di/si as live in/out operands and
 	 * returns the remaining byte count after the exception-table fixup.
@@ -180,28 +180,28 @@ static bool flux_sig_try_fixup_fault(int sig, const siginfo_t *si,
 	return true;
 }
 
-static bool flux_sig_parse_control_signal(int sig, const siginfo_t *si,
-					  struct flux_sig_entry *entry)
+static bool gflux_sig_parse_control_signal(int sig, const siginfo_t *si,
+					  struct gflux_sig_entry *entry)
 {
 	unsigned int packed;
 	unsigned int op;
 	unsigned int signo;
 
-	if (!si || sig != FLUX_SIGNAL_CTRL_DOORBELL || si->si_code != SI_QUEUE)
+	if (!si || sig != GFLUX_SIGNAL_CTRL_DOORBELL || si->si_code != SI_QUEUE)
 		return false;
 
 	packed = (unsigned int)si->si_value.sival_int;
-	op = flux_signal_ctrl_op(packed);
-	signo = flux_signal_ctrl_signo(packed);
+	op = gflux_signal_ctrl_op(packed);
+	signo = gflux_signal_ctrl_signo(packed);
 
-	if (op == FLUX_SIGNAL_CTRL_NONE)
+	if (op == GFLUX_SIGNAL_CTRL_NONE)
 		return false;
 
 	entry->ctrl_op = (int)op;
-	entry->ctrl_arg = flux_signal_ctrl_arg(packed);
+	entry->ctrl_arg = gflux_signal_ctrl_arg(packed);
 
 	switch (op) {
-	case FLUX_SIGNAL_CTRL_KILL:
+	case GFLUX_SIGNAL_CTRL_KILL:
 		if (!valid_signal((int)signo))
 			return false;
 		entry->sig_nr = (int)signo;
@@ -211,11 +211,11 @@ static bool flux_sig_parse_control_signal(int sig, const siginfo_t *si,
 		entry->sig_info_pid = 0;
 		entry->sig_info_uid = 0;
 		entry->sig_has_info = true;
-		entry->sig_pid = flux_sig_get_init_pid();
+		entry->sig_pid = gflux_sig_get_init_pid();
 		return true;
 #ifdef CONFIG_GFLUX_RUNC
-	case FLUX_SIGNAL_CTRL_EXEC:
-	case FLUX_SIGNAL_CTRL_RESOURCE:
+	case GFLUX_SIGNAL_CTRL_EXEC:
+	case GFLUX_SIGNAL_CTRL_RESOURCE:
 		entry->sig_nr = 0;
 		entry->sig_code = SI_QUEUE;
 		entry->sig_addr = 0;
@@ -228,29 +228,29 @@ static bool flux_sig_parse_control_signal(int sig, const siginfo_t *si,
 	}
 }
 
-static struct pid *flux_sig_get_init_pid(void)
+static struct pid *gflux_sig_get_init_pid(void)
 {
 	struct pid *pid;
 
-	pid = flux_init_pid;
+	pid = gflux_init_pid;
 	if (pid)
 		get_pid(pid);
 
 	return pid;
 }
 
-static struct pid *flux_sig_get_current_task_pid(int flux_cpu)
+static struct pid *gflux_sig_get_current_task_pid(int gflux_cpu)
 {
 	struct task_struct *target;
 
-	target = per_cpu(tls_pcpu.current_task, flux_cpu);
+	target = per_cpu(tls_pcpu.current_task, gflux_cpu);
 	if (!target)
 		return NULL;
 
 	return get_task_pid(target, PIDTYPE_PID);
 }
 
-void flux_signal_register_init_task(struct task_struct *task)
+void gflux_signal_register_init_task(struct task_struct *task)
 {
 	struct pid *old;
 	struct pid *new;
@@ -262,8 +262,8 @@ void flux_signal_register_init_task(struct task_struct *task)
 	if (!new)
 		return;
 
-	old = flux_init_pid;
-	flux_init_pid = new;
+	old = gflux_init_pid;
+	gflux_init_pid = new;
 
 	if (old)
 		put_pid(old);
@@ -271,7 +271,7 @@ void flux_signal_register_init_task(struct task_struct *task)
 	pr_info("registered init task pid %d\n", task_pid_nr(task));
 }
 
-void flux_signal_unregister_init_task(struct task_struct *task)
+void gflux_signal_unregister_init_task(struct task_struct *task)
 {
 	struct pid *old = NULL;
 	struct pid *task_pid = NULL;
@@ -279,10 +279,10 @@ void flux_signal_unregister_init_task(struct task_struct *task)
 	if (task)
 		task_pid = get_task_pid(task, PIDTYPE_PID);
 
-	if (flux_init_pid &&
-	    (!task_pid || flux_init_pid == task_pid)) {
-		old = flux_init_pid;
-		flux_init_pid = NULL;
+	if (gflux_init_pid &&
+	    (!task_pid || gflux_init_pid == task_pid)) {
+		old = gflux_init_pid;
+		gflux_init_pid = NULL;
 	}
 
 	if (task_pid)
@@ -308,7 +308,7 @@ void flux_signal_unregister_init_task(struct task_struct *task)
  * application SIGSEGV. A real instruction fault remains observable on retry.
  */
 
-static unsigned int flux_x86_fault_flags(unsigned long error)
+static unsigned int gflux_x86_fault_flags(unsigned long error)
 {
 	unsigned int flags = FAULT_FLAG_DEFAULT;
 
@@ -319,16 +319,16 @@ static unsigned int flux_x86_fault_flags(unsigned long error)
 	return flags;
 }
 
-void flux_arch_defer_fault_signal(void)
+void gflux_arch_defer_fault_signal(void)
 {
-	flux_defer_signal_delivery(raw_smp_processor_id());
+	gflux_defer_signal_delivery(raw_smp_processor_id());
 }
 
-static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
+static bool gflux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 				       bool interrupted_in_atomic, bool deferred)
 {
 	struct ucontext *uc = ucontext;
-	struct flux_fault_context context;
+	struct gflux_fault_context context;
 	struct sigcontext *sc;
 	int sig = *sigp;
 
@@ -341,7 +341,7 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 	 * code).  Treating their stale CR2 value as a page fault can consume the
 	 * signal and retry the instruction after the kernel-side handler has
 	 * temporarily re-enabled TSC.  SEGV_PKUERR is a page fault too: an SKAS
-	 * alias can retain stale permission state while its Flux PTE already
+	 * alias can retain stale permission state while its gflux PTE already
 	 * permits the access, and that narrow case is repaired below.
 	 */
 	if (sig == SIGSEGV && si->si_code != SEGV_MAPERR &&
@@ -352,14 +352,14 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 		return false;
 	sc = &uc->uc_mcontext;
 	context.address = sc->cr2 ?: (unsigned long)si->si_addr;
-	context.flags = flux_x86_fault_flags(sc->err);
+	context.flags = gflux_x86_fault_flags(sc->err);
 	context.in_kernel = this_cpu_read(tls_pcpu.in_kernel);
 	context.deferred = deferred;
 	context.interrupted_in_atomic = interrupted_in_atomic;
-	context.on_user_return = flux_syscall_on_user_return_path(sc->ip);
+	context.on_user_return = gflux_syscall_on_user_return_path(sc->ip);
 	if (deferred || !context.in_kernel)
 		context.flags |= FAULT_FLAG_USER;
-	return flux_resolve_user_fault(sigp, si, &context);
+	return gflux_resolve_user_fault(sigp, si, &context);
 }
 
 /*
@@ -368,7 +368,7 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
  * owns its snapshot, so a nested interrupt cannot consume the outer fault
  * using the nested interrupt's unrelated register frame.
  */
-void flux_take_deferred_fault(struct flux_deferred_fault *fault)
+void gflux_take_deferred_fault(struct gflux_deferred_fault *fault)
 {
 	struct thread_struct *thread = &current->thread;
 
@@ -385,8 +385,8 @@ void flux_take_deferred_fault(struct flux_deferred_fault *fault)
  * RETRY_NOWAIT is not a no-sleep contract for every Linux vm_ops->fault
  * implementation (notably shmem). Let Linux wait normally with a live receiver.
  */
-void flux_complete_user_fault(struct pt_regs *regs,
-			      const struct flux_deferred_fault *fault)
+void gflux_complete_user_fault(struct pt_regs *regs,
+			      const struct gflux_deferred_fault *fault)
 {
 	struct ucontext uc = { };
 	siginfo_t si = { };
@@ -403,7 +403,7 @@ void flux_complete_user_fault(struct pt_regs *regs,
 	uc.uc_mcontext.sp = regs->sp;
 	uc.uc_mcontext.trapno = 14;
 
-	if (!flux_try_handle_user_fault(&sig, &si, &uc, false, true))
+	if (!gflux_try_handle_user_fault(&sig, &si, &uc, false, true))
 		force_sig_fault(sig, si.si_code, si.si_addr);
 }
 
@@ -412,8 +412,8 @@ void flux_complete_user_fault(struct pt_regs *regs,
  * while a fault in the final user-return stack preparation needs user exit.
  * Both run after rt_sigreturn/UIRET, with no host frame holding the receiver.
  */
-void flux_complete_kernel_fault(struct pt_regs *regs,
-				const struct flux_deferred_fault *fault)
+void gflux_complete_kernel_fault(struct pt_regs *regs,
+				const struct gflux_deferred_fault *fault)
 {
 	struct ucontext uc = { };
 	siginfo_t si = { };
@@ -433,11 +433,11 @@ void flux_complete_kernel_fault(struct pt_regs *regs,
 	uc.uc_mcontext.trapno = 14;
 
 	/* Keep kernel fault permissions and exception semantics. */
-	if (flux_try_handle_user_fault(&sig, &si, &uc, false, false))
+	if (gflux_try_handle_user_fault(&sig, &si, &uc, false, false))
 		return;
 	if (fixup_exception(regs, 14, error, addr))
 		return;
-	if (flux_syscall_on_user_return_path(regs->ip)) {
+	if (gflux_syscall_on_user_return_path(regs->ip)) {
 		struct pt_regs *user_regs = task_sys_regs(current);
 
 		current->thread.regs = user_regs;
@@ -455,7 +455,7 @@ void flux_complete_kernel_fault(struct pt_regs *regs,
  * stack preparation can block in the MM core. Do not let them schedule while
  * the host signal frame quarantines this CPU's receiver.
  */
-static bool flux_defer_kernel_fault(int sig, siginfo_t *si, void *ucontext)
+static bool gflux_defer_kernel_fault(int sig, siginfo_t *si, void *ucontext)
 {
 	struct ucontext *uc = ucontext;
 	struct sigcontext *sc;
@@ -476,12 +476,12 @@ static bool flux_defer_kernel_fault(int sig, siginfo_t *si, void *ucontext)
 	    sc->sp >= task_stack_top(current))
 		return false;
 	addr = sc->cr2 ?: (unsigned long)si->si_addr;
-	if (!flux_user_alias_addr_valid(addr))
+	if (!gflux_user_alias_addr_valid(addr))
 		return false;
-	if (flux_repair_present_user_alias_atomic(current->mm, addr,
-					  flux_x86_fault_flags(sc->err)))
+	if (gflux_repair_present_user_alias_atomic(current->mm, addr,
+					  gflux_x86_fault_flags(sc->err)))
 		return true;
-	if (!flux_prepare_user_irq(ucontext, FLUX_IRQ_VECTOR_SIGNAL, true))
+	if (!gflux_prepare_user_irq(ucontext, GFLUX_IRQ_VECTOR_SIGNAL, true))
 		return false;
 
 	current->thread.fault_address = addr;
@@ -496,7 +496,7 @@ static bool flux_defer_kernel_fault(int sig, siginfo_t *si, void *ucontext)
  * before any sleepable page-fault work begins.
  * Present-PTE projection repair keeps its existing atomic fast path.
  */
-static bool flux_defer_user_fault(int sig, siginfo_t *si, void *ucontext)
+static bool gflux_defer_user_fault(int sig, siginfo_t *si, void *ucontext)
 {
 	struct ucontext *uc = ucontext;
 	struct sigcontext *sc;
@@ -514,15 +514,15 @@ static bool flux_defer_user_fault(int sig, siginfo_t *si, void *ucontext)
 		return false;
 	sc = &uc->uc_mcontext;
 	addr = sc->cr2 ?: (unsigned long)si->si_addr;
-	if (!flux_user_alias_addr_valid(addr) ||
-	    flux_syscall_on_user_return_path(sc->ip))
+	if (!gflux_user_alias_addr_valid(addr) ||
+	    gflux_syscall_on_user_return_path(sc->ip))
 		return false;
 
 	/* An active POSIX frame can repair the trusted alias only. Stage the
 	 * task continuation so its application root receives the same leaf.
 	 */
 	prepared = sc->trapno == 14 &&
-		   flux_prepare_user_irq(uc, FLUX_IRQ_VECTOR_SIGNAL, true);
+		   gflux_prepare_user_irq(uc, GFLUX_IRQ_VECTOR_SIGNAL, true);
 	if (!prepared)
 		return false;
 	current->thread.fault_address = addr;
@@ -532,7 +532,7 @@ static bool flux_defer_user_fault(int sig, siginfo_t *si, void *ucontext)
 	return true;
 }
 
-static bool flux_try_handle_kernel_vmalloc_fault(int sig, const siginfo_t *si,
+static bool gflux_try_handle_kernel_vmalloc_fault(int sig, const siginfo_t *si,
 						 void *ucontext)
 {
 	struct ucontext *uc = ucontext;
@@ -561,7 +561,7 @@ static bool flux_try_handle_kernel_vmalloc_fault(int sig, const siginfo_t *si,
 	was_in_kernel = this_cpu_read(tls_pcpu.in_kernel);
 	migrate_disable();
 	this_cpu_write(tls_pcpu.in_kernel, true);
-	ret = flux_ensure_kernel_vmalloc_alias(addr, sc->err & 0x2);
+	ret = gflux_ensure_kernel_vmalloc_alias(addr, sc->err & 0x2);
 	this_cpu_write(tls_pcpu.in_kernel, was_in_kernel);
 	migrate_enable();
 
@@ -574,17 +574,17 @@ static bool flux_try_handle_kernel_vmalloc_fault(int sig, const siginfo_t *si,
 	return !ret || ret == -EAGAIN;
 }
 
-static void flux_host_signal_unpin_no_resched(void)
+static void gflux_host_signal_unpin_no_resched(void)
 {
 	/*
 	 * The Linux signal frame is still live until libc invokes rt_sigreturn.
 	 * The outermost migrate_enable() ends with preempt_enable(), which may
-	 * otherwise schedule here and move the suspended Flux task away from
-	 * the CPU worker that owns the signal frame and kmod record.
+	 * otherwise schedule here and move the suspended gflux task away from
+	 * the host thread that owns the signal frame and kmod record.
 	 *
 	 * Hold one outer preemption reference while ending the migration pin,
 	 * then drop it without scheduling.  IRQ mask remains clear across the
-	 * immediately following libc restorer, so no other Flux entry can
+	 * immediately following libc restorer, so no other gflux entry can
 	 * intervene before the host kernel consumes the frame.
 	 */
 	preempt_disable();
@@ -592,14 +592,14 @@ static void flux_host_signal_unpin_no_resched(void)
 	preempt_enable_no_resched();
 }
 
-int flux_signal_handler(int sig, void *info, void *ucontext, int flux_cpu)
+int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 {
 	bool staged_entry;
 	bool interrupted_in_atomic;
 	bool restore_tsc;
 	int handled = 0;
-	struct flux_sig_list *list;
-	struct flux_sig_entry *entry;
+	struct gflux_sig_list *list;
+	struct gflux_sig_entry *entry;
 	struct task_struct *target;
 	siginfo_t *si = info;
 
@@ -611,34 +611,34 @@ int flux_signal_handler(int sig, void *info, void *ucontext, int flux_cpu)
 	 */
 	interrupted_in_atomic = in_atomic() || pagefault_disabled();
 	migrate_disable();
-	if (unlikely(!flux_host_signal_enter())) {
-		flux_host_signal_unpin_no_resched();
+	if (unlikely(!gflux_host_signal_enter())) {
+		gflux_host_signal_unpin_no_resched();
 		return 0;
 	}
-	restore_tsc = flux_tsc_enter_kernel_mode();
+	restore_tsc = gflux_tsc_enter_kernel_mode();
 
-	if ((sig == GFLUX_NATIVE_EVENT_TIMER || sig == GFLUX_NATIVE_EVENT_WORKER_IRQ) &&
-	    ucontext && flux_cpu == raw_smp_processor_id() &&
-	    flux_try_kernel_irq(&((struct ucontext *)ucontext)->uc_mcontext,
-				      sig == GFLUX_NATIVE_EVENT_TIMER ?
-				      FLUX_IRQ_VECTOR_TIMER : FLUX_WORKER_IRQ_DRAIN)) {
+	if ((sig == GFLUX_SIGNAL_EVENT_TIMER || sig == GFLUX_SIGNAL_EVENT_THREAD_IRQ) &&
+	    ucontext && gflux_cpu == raw_smp_processor_id() &&
+	    gflux_try_kernel_irq(&((struct ucontext *)ucontext)->uc_mcontext,
+				      sig == GFLUX_SIGNAL_EVENT_TIMER ?
+				      GFLUX_IRQ_VECTOR_TIMER : GFLUX_THREAD_IRQ_DRAIN)) {
 		handled = 1;
 		goto out_restore_tsc;
 	}
-	if (sig == GFLUX_NATIVE_EVENT_WORKER_IRQ) {
+	if (sig == GFLUX_SIGNAL_EVENT_THREAD_IRQ) {
 		/* Leave the endpoint untouched until the IRQ frame is installed. */
-		if (flux_cpu != raw_smp_processor_id() ||
-		    !flux_sig_prepare_vector(ucontext, FLUX_WORKER_IRQ_DRAIN))
+		if (gflux_cpu != raw_smp_processor_id() ||
+		    !gflux_sig_prepare_vector(ucontext, GFLUX_THREAD_IRQ_DRAIN))
 			handled = -EFAULT;
 		else
 			handled = 1;
 		goto out_restore_tsc;
 	}
-	if (sig == GFLUX_NATIVE_EVENT_TIMER) {
+	if (sig == GFLUX_SIGNAL_EVENT_TIMER) {
 		/* An unavailable frame leaves the POSIX timer armed for retry. */
-		if (flux_cpu == raw_smp_processor_id())
-			handled = flux_sig_prepare_vector(ucontext,
-							  FLUX_IRQ_VECTOR_TIMER);
+		if (gflux_cpu == raw_smp_processor_id())
+			handled = gflux_sig_prepare_vector(ucontext,
+							  GFLUX_IRQ_VECTOR_TIMER);
 		goto out_restore_tsc;
 	}
 	if (!valid_signal(sig))
@@ -646,35 +646,35 @@ int flux_signal_handler(int sig, void *info, void *ucontext, int flux_cpu)
 
 
 
-	if (flux_try_handle_kernel_vmalloc_fault(sig, si, ucontext))
+	if (gflux_try_handle_kernel_vmalloc_fault(sig, si, ucontext))
 		goto out_restore_tsc;
 
 	/*
 	 * Try skas user-fault handling first: a fault on a valid user VMA
-	 * (from application code or flux-kernel uaccess into skas memory) is
+	 * (from application code or gflux-kernel uaccess into skas memory) is
 	 * resolved by handle_mm_fault. Only if that fails do we fall back to
 	 * the uaccess exception fixup (for genuinely bad user pointers).
 	 */
-	if (!interrupted_in_atomic && flux_defer_kernel_fault(sig, si, ucontext))
+	if (!interrupted_in_atomic && gflux_defer_kernel_fault(sig, si, ucontext))
 		goto out_restore_tsc;
 
-	if (!interrupted_in_atomic && flux_defer_user_fault(sig, si, ucontext))
+	if (!interrupted_in_atomic && gflux_defer_user_fault(sig, si, ucontext))
 		goto out_restore_tsc;
 
-	if (flux_try_handle_user_fault(&sig, si, ucontext,
+	if (gflux_try_handle_user_fault(&sig, si, ucontext,
 				       interrupted_in_atomic, false))
 		goto out_restore_tsc;
 
-	if (flux_sig_try_fixup_fault(sig, si, ucontext))
+	if (gflux_sig_try_fixup_fault(sig, si, ucontext))
 		goto out_restore_tsc;
 
-	if (!flux_sig_initialized)
+	if (!gflux_sig_initialized)
 		goto out_restore_tsc;
 
-	if (flux_cpu < 0 || flux_cpu >= nr_cpu_ids) {
+	if (gflux_cpu < 0 || gflux_cpu >= nr_cpu_ids) {
 		pr_warn_ratelimited(
-			"recovered signal %d for unknown Flux CPU %d\n",
-			sig, flux_cpu);
+			"recovered signal %d for unknown gflux CPU %d\n",
+			sig, gflux_cpu);
 		goto out_restore_tsc;
 	}
 	entry = kmalloc(sizeof(*entry), GFP_ATOMIC);
@@ -682,7 +682,7 @@ int flux_signal_handler(int sig, void *info, void *ucontext, int flux_cpu)
 		goto out_restore_tsc;
 
 	entry->sig_nr = sig;
-	entry->ctrl_op = FLUX_SIGNAL_CTRL_NONE;
+	entry->ctrl_op = GFLUX_SIGNAL_CTRL_NONE;
 	entry->ctrl_arg = 0;
 	entry->sig_code = 0;
 	entry->sig_addr = 0;
@@ -692,7 +692,7 @@ int flux_signal_handler(int sig, void *info, void *ucontext, int flux_cpu)
 	entry->sig_info_uid = 0;
 	entry->sig_pid = NULL;
 
-	if (flux_sig_parse_control_signal(sig, si, entry))
+	if (gflux_sig_parse_control_signal(sig, si, entry))
 		goto out_queue;
 
 	if (si && si->si_signo == sig) {
@@ -718,19 +718,19 @@ int flux_signal_handler(int sig, void *info, void *ucontext, int flux_cpu)
 	 * Control signals parsed above are container/runtime requests and pick
 	 * their own target, normally init.  Ordinary host-delivered signals are
 	 * different: in multiproc mode they may be the host representation of a
-	 * Flux task signal, so deliver them to the Flux task that was running
-	 * on the interrupted Flux CPU instead of collapsing them onto init.
+	 * gflux task signal, so deliver them to the gflux task that was running
+	 * on the interrupted gflux CPU instead of collapsing them onto init.
 	 */
-	entry->sig_pid = flux_sig_get_current_task_pid(flux_cpu);
+	entry->sig_pid = gflux_sig_get_current_task_pid(gflux_cpu);
 
-	target = per_cpu(tls_pcpu.current_task, flux_cpu);
+	target = per_cpu(tls_pcpu.current_task, gflux_cpu);
 	if (target && !entry->sig_pid)
 		entry->sig_pid = get_task_pid(target, PIDTYPE_PID);
 
 out_queue:
-	staged_entry = flux_sig_prepare_vector(ucontext, FLUX_IRQ_VECTOR_SIGNAL);
+	staged_entry = gflux_sig_prepare_vector(ucontext, GFLUX_IRQ_VECTOR_SIGNAL);
 
-	list = &per_cpu(flux_sig_lists, flux_cpu);
+	list = &per_cpu(gflux_sig_lists, gflux_cpu);
 	llist_add(&entry->sig_node, &list->pending);
 
 	/*
@@ -740,11 +740,11 @@ out_queue:
 	 * boundary drain the queued work.
 	 */
 	if (!staged_entry)
-		flux_defer_signal_delivery(flux_cpu);
+		gflux_defer_signal_delivery(gflux_cpu);
 
 out_restore_tsc:
-	flux_tsc_restore_user_mode(restore_tsc);
-	flux_host_signal_exit();
-	flux_host_signal_unpin_no_resched();
+	gflux_tsc_restore_user_mode(restore_tsc);
+	gflux_host_signal_exit();
+	gflux_host_signal_unpin_no_resched();
 	return handled;
 }

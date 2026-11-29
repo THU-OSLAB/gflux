@@ -1,4 +1,4 @@
-//! VM process ownership and QMP bring-up, shared by host backends.
+//! VM process ownership and QMP bring-up, shared by host implementations.
 use crate::{qemu::VmConfig, qmp};
 use gflux_manager_platform as platform;
 use std::fs;
@@ -33,11 +33,11 @@ impl Drop for Runtime {
         let _ = fs::remove_dir(&self.0);
     }
 }
-pub fn boot(config: &VmConfig, backend: &dyn platform::Platform) -> io::Result<u8> {
+pub fn boot(config: &VmConfig, platform: &dyn platform::Platform) -> io::Result<u8> {
     config
-        .validate(backend)
+        .validate(platform)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    backend.check_vm_support(config.accelerator)?;
+    platform.check_vm_support(config.accelerator)?;
     #[cfg(target_os = "linux")]
     gflux_manager_platform::vfio::preflight(&config.vfio)?;
     if !config.image.is_file() {
@@ -62,14 +62,14 @@ pub fn boot(config: &VmConfig, backend: &dyn platform::Platform) -> io::Result<u
     let monitor = endpoint.as_ref().map(qmp::Endpoint::qemu_arg);
     let mut command = Command::new(&config.qemu);
     command.args(config.args(None, monitor.as_deref()));
-    let mut child = backend.spawn(&mut command, false)?;
+    let mut child = platform.spawn(&mut command, false)?;
     if let (Some(cpus), Some(endpoint)) = (&config.host_cpus, &endpoint) {
         let mut monitor = qmp::Client::connect(endpoint)?;
         let threads = monitor.cpu_threads(config.cpus)?;
         for (index, cpu) in cpus.iter().enumerate() {
-            backend.pin_thread(threads[&index], *cpu)?;
+            platform.pin_thread(threads[&index], *cpu)?;
             eprintln!(
-                "gflux-manager: pinned vcpu{index} tid={} to host cpu{cpu}",
+                "gflux-manager: pinned VM CPU {index} tid={} to host cpu{cpu}",
                 threads[&index]
             );
         }

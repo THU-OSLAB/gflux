@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Linux binfmt_elf owns the image and hardware mappings. gFlux validates
+/* Linux binfmt_elf owns the image and hardware mappings. gflux validates
  * executable bytes before Linux enters the application.
  */
 #include <linux/binfmts.h>
@@ -24,7 +24,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	int ret;
 
 	/* setup_arg_pages moved the argument PTEs. Check the final stack against
-	 * the native application layout before create_elf_tables touches it.
+	 * the application layout before create_elf_tables touches it.
 	 */
 	mmap_write_lock(mm);
 	ret = gflux_range_valid(bprm->vma->vm_start,

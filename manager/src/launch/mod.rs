@@ -1,4 +1,4 @@
-//! VM launch paths: the uos QEMU supervisor and the native Linux backend.
+//! VM launch paths: the uos QEMU supervisor and the Linux host process.
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]

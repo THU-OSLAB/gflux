@@ -26,7 +26,7 @@
 #define GFLUX_PF_RESERVED (1UL << 3)
 #define GFLUX_PF_INSTRUCTION (1UL << 4)
 
-/* Snapshot from r0, independent of the Linux application signal-frame ABI. */
+/* Snapshot from host, independent of the Linux application signal-frame ABI. */
 struct gflux_exception {
 	__u64 vector;
 	__u64 address;

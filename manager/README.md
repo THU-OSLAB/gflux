@@ -18,7 +18,7 @@ implementation is linked in.
 | --- | --- |
 | `cli` | Every command implementation and host diagnostics |
 | `oci` | Parse OCI configuration once, authorize exports and emit the launch contract |
-| `launch/qemu` | `run-bundle`, `run-uos` and QEMU assembly for the uos backend |
+| `launch/qemu` | `run-bundle`, `run-uos` and QEMU assembly for the uos host |
 | `launch/linux` | Supervise the host Linux runtime process and its workload result |
 | `runtime` | OCI runtime commands (`create`, `start`, `state`, `kill`, `delete`) used by the container shim |
 | `crates/platform/src/` | `os` contract, `process`, `console`, `exports`, `cgroup` and `vfio` providers |

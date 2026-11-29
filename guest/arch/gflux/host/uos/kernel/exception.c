@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* r0 places both the snapshot and xstate storage on this Linux task's stack.
+/* host places both the snapshot and xstate storage on this Linux task's stack.
  * The stack and current->thread.regs remain owned by the task across sleep.
  */
 #include <linux/entry-common.h>
@@ -9,7 +9,7 @@
 #include <linux/sched/task_stack.h>
 
 #include <asm/exception.h>
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 #include <asm/return.h>
 #include <asm/entry.h>
 #include <asm/fpu.h>
@@ -19,7 +19,7 @@
 #include <gflux/uos/context.h>
 #include <gflux/uos/ops.h>
 
-/* Direct r0 exception delivery into Linux MM, exception tables and signals.
+/* Direct host exception delivery into Linux MM, exception tables and signals.
  * The mmap-lock retry/completion protocol follows arch/x86/mm/fault.c in this
  * Linux tree; no host alias repair or signal-restorer retry is involved.
  */
@@ -89,7 +89,7 @@ static void gflux_fault_signal(struct pt_regs *regs,
 			    exception->address))
 		return;
 	show_regs(regs);
-	panic("unhandled gFlux kernel exception %llu: ip=%lx address=%llx error=%llx",
+	panic("unhandled gflux kernel exception %llu: ip=%lx address=%llx error=%llx",
 	      exception->vector, (unsigned long)regs->ip, exception->address,
 	      exception->error);
 }
@@ -120,7 +120,7 @@ static void gflux_page_fault(struct pt_regs *regs,
 	vm_fault_t fault;
 
 	if (error & GFLUX_PF_RESERVED)
-		panic("reserved-bit violation in gFlux page table at %lx", address);
+		panic("reserved-bit violation in gflux page table at %lx", address);
 	if (faulthandler_disabled() || (!user_mode(regs) && irqs_disabled()) ||
 	    !mm || !gflux_user_alias_addr_valid(address)) {
 		gflux_fault_signal(regs, exception, SIGSEGV, SEGV_MAPERR);
@@ -134,7 +134,7 @@ static void gflux_page_fault(struct pt_regs *regs,
 	if (error & GFLUX_PF_INSTRUCTION)
 		flags |= FAULT_FLAG_INSTRUCTION;
 
-	/* Follow x86's per-VMA fast path. Resolver retries and gFlux admission
+	/* Follow x86's per-VMA fast path. Resolver retries and gflux admission
 	 * decisions still fall back to mmap_lock before retrying or signaling.
 	 */
 	if (flags & FAULT_FLAG_USER) {
@@ -260,10 +260,10 @@ static void gflux_handle_exception_slow(struct pt_regs *regs,
 	case GFLUX_TRAP_GP: signal = SIGSEGV; code = SI_KERNEL; break;
 	case GFLUX_TRAP_PF: signal = SIGSEGV; code = SEGV_MAPERR; break;
 	default:
-		panic("unsupported r0 exception vector %llu", exception.vector);
+		panic("unsupported host exception vector %llu", exception.vector);
 	}
 	if (exception.vector == GFLUX_TRAP_PF && (exception.error & GFLUX_PF_RESERVED))
-		panic("reserved-bit violation in r0 exception at %llx", exception.address);
+		panic("reserved-bit violation in host exception at %llx", exception.address);
 	if (exception.vector != GFLUX_TRAP_PF)
 		exception.address = code == SI_KERNEL || exception.vector == GFLUX_TRAP_AC ? 0 : regs->ip;
 	info.si_signo = signal;
@@ -329,7 +329,7 @@ static void context_to_regs(const struct gflux_context *context,
 #undef COPY_GPR
 	regs->ip = context->ip;
 	regs->sp = context->sp;
-	regs->flags = (context->flags & GFLUX_RETURN_RFLAGS_MASK) | GFLUX_REGS_R0_ENTRY;
+	regs->flags = (context->flags & GFLUX_RETURN_RFLAGS_MASK) | GFLUX_REGS_HOST_ENTRY;
 	if (!(context->software_flags & GFLUX_CONTEXT_IRQ_ENABLED))
 		regs->flags |= GFLUX_REGS_IRQ_DISABLED;
 	regs->orig_ax = -1;

@@ -2,7 +2,7 @@
 //! This runs after the parked context, whose delegated-fault virtual window
 //! is reused to read the Multiboot module. Linux entry is a separate phase.
 
-use crate::mm::layout::{DIRECT_SIZE, LINUX_RAM_START, R3_DIRECT_BASE, physical_pointer};
+use crate::mm::layout::{DIRECT_SIZE, GUEST_DIRECT_BASE, LINUX_RAM_START, physical_pointer};
 use crate::mm::layout::{PGD_SHIFT, VMALLOC_END, VMALLOC_START};
 use crate::mm::paging::{
     ACCESSED, ADDRESS_MASK, CACHE_DISABLE, DIRTY, HUGE, NO_EXECUTE as NX, PRESENT, USER, WRITABLE,
@@ -145,7 +145,7 @@ unsafe extern "C" {
 }
 
 /// All APs have left the low trampoline and installed high-half GDTs. Removing
-/// this alias makes accidental physical-as-virtual r0 accesses fail visibly,
+/// this alias makes accidental physical-as-virtual host accesses fail visibly,
 /// and frees the zero-page/runtime-header window for future process mappings.
 pub fn retire_boot_identity() {
     let (text_flags, text_physical) =
@@ -201,18 +201,18 @@ pub fn retire_boot_identity() {
     assert_eq!(unsafe { read_volatile(core::ptr::addr_of!(pd_table)) }, 0);
     assert_eq!(
         crate::mm::tlb::current_root(),
-        crate::mm::translation::r0_root()
+        crate::mm::translation::host_root()
     );
     crate::println!(
         "[gflux-uos] high-half ready: ip={:#x} sp={:#x} cr3={:#x} low_boot_unmapped=true",
         ip,
         sp,
-        crate::mm::translation::r0_root(),
+        crate::mm::translation::host_root(),
     );
 }
 
 fn verify_supervisor_mapping(address: u64, nx: bool, uncached: bool) {
-    let mut table = crate::mm::translation::r0_root();
+    let mut table = crate::mm::translation::host_root();
     for shift in [39, 30, 21] {
         let entry = unsafe {
             read_volatile(physical_pointer::<u64>(table).add(((address >> shift) & 511) as usize))
@@ -235,11 +235,11 @@ struct IdentityMapper {
 impl IdentityMapper {
     // Construct the distinct guest mapping without creating a low identity alias
     // of its image/RAM. Only the parked context uses map_page_to below.
-    unsafe fn map_r3_range(&mut self, start: u64, end: u64, flags: u64) {
+    unsafe fn map_guest_range(&mut self, start: u64, end: u64, flags: u64) {
         let mut physical = start;
         while physical < end {
-            let address = R3_DIRECT_BASE + physical;
-            let mut table = crate::mm::translation::r0_root();
+            let address = GUEST_DIRECT_BASE + physical;
+            let mut table = crate::mm::translation::host_root();
             for shift in [39, 30, 21] {
                 let slot = unsafe {
                     physical_pointer::<u64>(table).add(((address >> shift) & 511) as usize)
@@ -266,12 +266,12 @@ impl IdentityMapper {
         }
     }
 
-    unsafe fn map_r3_huge_range(&mut self, start: u64, end: u64, flags: u64) {
+    unsafe fn map_guest_huge_range(&mut self, start: u64, end: u64, flags: u64) {
         assert!(start.is_multiple_of(HUGE_SIZE) && end.is_multiple_of(HUGE_SIZE));
         let mut physical = start;
         while physical < end {
-            let address = R3_DIRECT_BASE + physical;
-            let mut table = crate::mm::translation::r0_root();
+            let address = GUEST_DIRECT_BASE + physical;
+            let mut table = crate::mm::translation::host_root();
             for shift in [39, 30] {
                 let slot = unsafe {
                     physical_pointer::<u64>(table).add(((address >> shift) & 511) as usize)
@@ -363,10 +363,10 @@ pub unsafe fn load_single(info_address: u32) -> Option<u64> {
         "insufficient low RAM for Linux image arena"
     );
     let (pool_start, pool_end) = if let Some(requested) =
-        requested_guest_memory(&info).expect("invalid gFlux guest memory request")
+        requested_guest_memory(&info).expect("invalid gflux guest memory request")
     {
         select_high_ram(info_address, info.flags, requested)
-            .expect("requested gFlux guest memory is not backed by contiguous high RAM")
+            .expect("requested gflux guest memory is not backed by contiguous high RAM")
     } else {
         (
             LINUX_RAM_START,
@@ -430,7 +430,7 @@ pub unsafe fn load_single(info_address: u32) -> Option<u64> {
                 0
             };
         unsafe {
-            mapper.map_r3_range(
+            mapper.map_guest_range(
                 segment.physical_address,
                 segment.physical_address + segment.memory_size,
                 flags,
@@ -466,7 +466,7 @@ pub unsafe fn load_single(info_address: u32) -> Option<u64> {
 
 // Clone only the guest half of the template into its typed reserve. The host
 // supervisor half remains borrowed and never gets a writable guest table view.
-unsafe fn clone_r3_table(source: u64, level: u32, next: &mut u64, end: u64) -> u64 {
+unsafe fn clone_guest_table(source: u64, level: u32, next: &mut u64, end: u64) -> u64 {
     assert!(*next + PAGE_SIZE <= end, "bootstrap PT reserve exhausted");
     let table = *next;
     *next += PAGE_SIZE;
@@ -481,7 +481,7 @@ unsafe fn clone_r3_table(source: u64, level: u32, next: &mut u64, end: u64) -> u
                 let slot = physical_pointer::<u64>(table).add(index);
                 let entry = read_volatile(slot);
                 if entry & PRESENT != 0 && entry & HUGE == 0 {
-                    let child = clone_r3_table(entry & ADDRESS_MASK, level - 1, next, end);
+                    let child = clone_guest_table(entry & ADDRESS_MASK, level - 1, next, end);
                     write_volatile(slot, child | (entry & !ADDRESS_MASK));
                 }
             }
@@ -503,9 +503,9 @@ pub unsafe fn prepare_runtime(entry: u64, cpu_mask: u64) -> u64 {
     assert!(mapper.next_table >= TABLE_START);
     unsafe {
         if pool_start >= crate::mm::layout::MMIO_END {
-            mapper.map_r3_huge_range(pool_start, pool_end, PRESENT | WRITABLE | USER | NX);
+            mapper.map_guest_huge_range(pool_start, pool_end, PRESENT | WRITABLE | USER | NX);
         } else {
-            mapper.map_r3_range(pool_start, pool_end, PRESENT | WRITABLE | USER | NX);
+            mapper.map_guest_range(pool_start, pool_end, PRESENT | WRITABLE | USER | NX);
         }
     }
     let mut info = BootInfo {
@@ -539,7 +539,7 @@ pub unsafe fn prepare_runtime(entry: u64, cpu_mask: u64) -> u64 {
             assert_eq!(read_volatile(root.add(index)), 0);
         }
         copy_nonoverlapping(
-            physical_pointer::<u64>(crate::mm::translation::r0_root()).add(first),
+            physical_pointer::<u64>(crate::mm::translation::host_root()).add(first),
             root.add(first),
             512 - first,
         );
@@ -564,7 +564,7 @@ pub unsafe fn prepare_runtime(entry: u64, cpu_mask: u64) -> u64 {
             }
             let entry = read_volatile(root.add(index));
             if entry & PRESENT != 0 {
-                let child = clone_r3_table(
+                let child = clone_guest_table(
                     entry & ADDRESS_MASK,
                     3,
                     &mut next,

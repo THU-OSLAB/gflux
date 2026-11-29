@@ -45,7 +45,7 @@ def main():
     kernel = collect(build / "kernel", build / "kernel")
     entries = runtime + kernel
     if not entries:
-        parser.error("no saved compile commands found; build Flux first")
+        parser.error("no saved compile commands found; build gflux first")
     entries.sort(key=lambda entry: (entry["file"], entry["directory"], entry["command"]))
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)

@@ -7,8 +7,8 @@
 
 #include "alias.h"
 
-#define FLUX_PROJECTION_BATCH_MAX 64
-#define FLUX_PROJECTION_INVALIDATION_LIMIT 1024
+#define GFLUX_PROJECTION_BATCH_MAX 64
+#define GFLUX_PROJECTION_INVALIDATION_LIMIT 1024
 
 static bool fork_fault_repair;
 module_param(fork_fault_repair, bool, 0444);
@@ -60,7 +60,7 @@ module_param_cb(fork_fault_no_reservation, &fault_count_ops,
 module_param_cb(fork_fault_full_flush, &fault_count_ops, &fault_full_flush,
 		0444);
 
-struct flux_projection {
+struct gflux_projection {
 	unsigned long pgd;
 	unsigned long memory_start;
 	unsigned long memory_end;
@@ -70,9 +70,9 @@ struct flux_projection {
 	unsigned int invalidations;
 	struct maple_tree admission;
 	/* The alias mutex serializes this scratch space; keep it off fault stacks. */
-	u64 leaves[FLUX_PROJECTION_BATCH_MAX];
-	struct page *pages[FLUX_PROJECTION_BATCH_MAX];
-	struct flux_projection_range ranges[];
+	u64 leaves[GFLUX_PROJECTION_BATCH_MAX];
+	struct page *pages[GFLUX_PROJECTION_BATCH_MAX];
+	struct gflux_projection_range ranges[];
 };
 
 /*
@@ -81,18 +81,18 @@ struct flux_projection {
  * retires overlapping admission before guest pages or tables can be reused.
  * arch_unmap supplies the same barrier for VMAs with no present PTEs.
  */
-void flux_projection_invalidate_locked(struct flux_alias_mm *alias_mm,
+void gflux_projection_invalidate_locked(struct gflux_alias_mm *alias_mm,
 				       unsigned long start, unsigned long end)
 {
-	struct flux_projection *projection = alias_mm->projection;
+	struct gflux_projection *projection = alias_mm->projection;
 	unsigned long pages = 0;
 	MA_STATE(mas, NULL, start, end - 1);
 
-	lockdep_assert_held(flux_alias_mm_lock(alias_mm->mm));
+	lockdep_assert_held(gflux_alias_mm_lock(alias_mm->mm));
 	if (!projection || !projection->admitted_pages || start >= end)
 		return;
 	if ((!start && end == ULONG_MAX) ||
-	    projection->invalidations == FLUX_PROJECTION_INVALIDATION_LIMIT) {
+	    projection->invalidations == GFLUX_PROJECTION_INVALIDATION_LIMIT) {
 		if (!start && end == ULONG_MAX)
 			atomic_long_inc(&fault_full_flush);
 		pages = projection->admitted_pages;
@@ -124,22 +124,22 @@ void flux_projection_invalidate_locked(struct flux_alias_mm *alias_mm,
 	atomic_long_add(pages, &fault_retired);
 }
 
-void flux_projection_mm_release(struct flux_alias_mm *alias_mm)
+void gflux_projection_mm_release(struct gflux_alias_mm *alias_mm)
 {
-	lockdep_assert_held(flux_alias_mm_lock(alias_mm->mm));
-	flux_projection_invalidate_locked(alias_mm, 0, ULONG_MAX);
+	lockdep_assert_held(gflux_alias_mm_lock(alias_mm->mm));
+	gflux_projection_invalidate_locked(alias_mm, 0, ULONG_MAX);
 	if (alias_mm->projection)
 		mtree_destroy(&alias_mm->projection->admission);
 	kvfree(alias_mm->projection);
 	alias_mm->projection = NULL;
 }
 
-int flux_bind_fork_projection(struct flux_mm_ctx *ctx, unsigned long arg)
+int gflux_bind_fork_projection(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	struct flux_bind_fork_projection a;
-	struct flux_projection *projection;
-	struct flux_alias_mm *alias_mm;
-	struct flux_proc *proc;
+	struct gflux_bind_fork_projection a;
+	struct gflux_projection *projection;
+	struct gflux_alias_mm *alias_mm;
+	struct gflux_proc *proc;
 	unsigned long pages = 0;
 	unsigned int i;
 	int ret = -EINVAL;
@@ -149,8 +149,8 @@ int flux_bind_fork_projection(struct flux_mm_ctx *ctx, unsigned long arg)
 	if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
 		return -EFAULT;
 	if (!a.proc_key || !a.nr_ranges ||
-	    a.nr_ranges > FLUX_PROJECTION_MAX_RANGES || !a.ranges ||
-	    a.memory_start < FLUX_PHYS_BASE || a.memory_end > TASK_SIZE_MAX ||
+	    a.nr_ranges > GFLUX_PROJECTION_MAX_RANGES || !a.ranges ||
+	    a.memory_start < GFLUX_PHYS_BASE || a.memory_end > TASK_SIZE_MAX ||
 	    a.memory_end <= a.memory_start ||
 	    a.memory_end - a.memory_start < PAGE_SIZE ||
 	    ((a.pgd | a.memory_start | a.memory_end) & ~PAGE_MASK) ||
@@ -167,12 +167,12 @@ int flux_bind_fork_projection(struct flux_mm_ctx *ctx, unsigned long arg)
 		goto out_free;
 	}
 	for (i = 0; i < a.nr_ranges; i++) {
-		struct flux_projection_range *range = &projection->ranges[i];
+		struct gflux_projection_range *range = &projection->ranges[i];
 
-		if (range->start >= range->end || range->end > FLUX_PHYS_BASE ||
+		if (range->start >= range->end || range->end > GFLUX_PHYS_BASE ||
 		    ((range->start | range->end) & ~PAGE_MASK) ||
-		    (range->start < FLUX_VMALLOC_END &&
-		     range->end > FLUX_VMALLOC_START) ||
+		    (range->start < GFLUX_VMALLOC_END &&
+		     range->end > GFLUX_VMALLOC_START) ||
 		    (i && projection->ranges[i - 1].end > range->start)) {
 			ret = -EINVAL;
 			goto out_free;
@@ -188,17 +188,17 @@ int flux_bind_fork_projection(struct flux_mm_ctx *ctx, unsigned long arg)
 	projection->memory_end = a.memory_end;
 	projection->admitted_pages = pages;
 	ret = -EINVAL;
-	proc = flux_proc_get_by_key(ctx, a.proc_key);
+	proc = gflux_proc_get_by_key(ctx, a.proc_key);
 	if (!proc) {
 		ret = -ENOENT;
 		goto out_free;
 	}
 	if (!proc->for_fork || !proc->mm || proc->mm == current->mm ||
 	    proc->fork_parent != current->mm ||
-	    atomic_read(&proc->alias_state) != FLUX_ALIAS_STATE_ACTIVE)
+	    atomic_read(&proc->alias_state) != GFLUX_ALIAS_STATE_ACTIVE)
 		goto out_proc;
-	mutex_lock(flux_alias_mm_lock(proc->mm));
-	alias_mm = flux_alias_mm_get_locked(ctx, proc->mm, GFP_KERNEL);
+	mutex_lock(gflux_alias_mm_lock(proc->mm));
+	alias_mm = gflux_alias_mm_get_locked(ctx, proc->mm, GFP_KERNEL);
 	if (!alias_mm) {
 		ret = -ENOMEM;
 	} else if (!alias_mm->released && !alias_mm->projection &&
@@ -209,9 +209,9 @@ int flux_bind_fork_projection(struct flux_mm_ctx *ctx, unsigned long arg)
 		atomic_long_add(pages, &fault_pending);
 		ret = 0;
 	}
-	mutex_unlock(flux_alias_mm_lock(proc->mm));
+	mutex_unlock(gflux_alias_mm_lock(proc->mm));
 out_proc:
-	flux_proc_put(ctx, a.proc_key, proc);
+	gflux_proc_put(ctx, a.proc_key, proc);
 out_free:
 	if (projection)
 		mtree_destroy(&projection->admission);
@@ -220,7 +220,7 @@ out_free:
 }
 
 static unsigned long
-flux_projection_range_end(struct flux_projection *projection,
+gflux_projection_range_end(struct gflux_projection *projection,
 			  unsigned long address)
 {
 	MA_STATE(mas, &projection->admission, address, address);
@@ -236,7 +236,7 @@ flux_projection_range_end(struct flux_projection *projection,
 }
 
 static bool
-flux_projection_table_valid(const struct flux_projection *projection,
+gflux_projection_table_valid(const struct gflux_projection *projection,
 			    unsigned long address)
 {
 	return !(address & ~PAGE_MASK) && address >= projection->memory_start &&
@@ -245,7 +245,7 @@ flux_projection_table_valid(const struct flux_projection *projection,
 
 /* Alias lock excludes completion of guest table reclamation, not PTE updates. */
 static unsigned long
-flux_projection_leaf_table(const struct flux_projection *projection,
+gflux_projection_leaf_table(const struct gflux_projection *projection,
 			   unsigned long address)
 {
 	unsigned long table = projection->pgd;
@@ -255,20 +255,20 @@ flux_projection_leaf_table(const struct flux_projection *projection,
 	for (shift = 39; shift > PAGE_SHIFT; shift -= 9) {
 		unsigned long slot = ((address >> shift) & 511) * sizeof(entry);
 
-		if (!flux_projection_table_valid(projection, table) ||
+		if (!gflux_projection_table_valid(projection, table) ||
 		    copy_from_user_nofault(&entry,
 					   (void __user *)(table + slot),
 					   sizeof(entry)) ||
-		    !(entry & FLUX_PROJECTION_PT_PRESENT) ||
-		    (entry & FLUX_PROJECTION_PT_HUGE))
+		    !(entry & GFLUX_PROJECTION_PT_PRESENT) ||
+		    (entry & GFLUX_PROJECTION_PT_HUGE))
 			return 0;
 		table = entry & PAGE_MASK;
 	}
-	return flux_projection_table_valid(projection, table) ? table : 0;
+	return gflux_projection_table_valid(projection, table) ? table : 0;
 }
 
 /* Return with the host mmap write lock held only on success. */
-static struct vm_area_struct *flux_projection_reserve(struct mm_struct *mm,
+static struct vm_area_struct *gflux_projection_reserve(struct mm_struct *mm,
 						      unsigned long address,
 						      unsigned int *nr)
 {
@@ -282,7 +282,7 @@ static struct vm_area_struct *flux_projection_reserve(struct mm_struct *mm,
 		if (vma)
 			end = min(end, vma->vm_start);
 		mmap_write_unlock(mm);
-		reserved = flux_alias_reserve_range(address, end - address,
+		reserved = gflux_alias_reserve_range(address, end - address,
 						    false, false);
 		if (reserved != address)
 			return NULL;
@@ -290,7 +290,7 @@ static struct vm_area_struct *flux_projection_reserve(struct mm_struct *mm,
 		vma = find_vma(mm, address);
 	}
 	if (!vma || address < vma->vm_start ||
-	    !flux_alias_reservation_vma(vma) || (vma->vm_flags & VM_SHARED)) {
+	    !gflux_alias_reservation_vma(vma) || (vma->vm_flags & VM_SHARED)) {
 		mmap_write_unlock(mm);
 		return NULL;
 	}
@@ -299,8 +299,8 @@ static struct vm_area_struct *flux_projection_reserve(struct mm_struct *mm,
 }
 
 /* Pin a readable prefix before taking the target mmap write lock. */
-static unsigned int flux_projection_pin_pages(
-	struct mm_struct *mm, const struct flux_projection *projection,
+static unsigned int gflux_projection_pin_pages(
+	struct mm_struct *mm, const struct gflux_projection *projection,
 	const u64 *leaves, unsigned int nr, struct page **pages)
 {
 	unsigned int i = 0;
@@ -316,12 +316,12 @@ static unsigned int flux_projection_pin_pages(
 		while (i + run < nr) {
 			u64 leaf = leaves[i + run];
 
-			if ((leaf & (FLUX_PROJECTION_PT_PRESENT |
-				     FLUX_PROJECTION_PT_USER |
-				     FLUX_PROJECTION_PT_NONE)) !=
-				    (FLUX_PROJECTION_PT_PRESENT |
-				     FLUX_PROJECTION_PT_USER) ||
-			    !flux_projection_table_valid(projection,
+			if ((leaf & (GFLUX_PROJECTION_PT_PRESENT |
+				     GFLUX_PROJECTION_PT_USER |
+				     GFLUX_PROJECTION_PT_NONE)) !=
+				    (GFLUX_PROJECTION_PT_PRESENT |
+				     GFLUX_PROJECTION_PT_USER) ||
+			    !gflux_projection_table_valid(projection,
 							 leaf & PAGE_MASK) ||
 			    (leaf & PAGE_MASK) != backing + run * PAGE_SIZE)
 				break;
@@ -344,12 +344,12 @@ static unsigned int flux_projection_pin_pages(
 	return i;
 }
 
-static bool flux_projection_fault(struct flux_mm_ctx *ctx,
+static bool gflux_projection_fault(struct gflux_mm_ctx *ctx,
 				  unsigned long address)
 {
 	struct mm_struct *mm = current->mm;
-	struct flux_projection *projection;
-	struct flux_alias_mm *alias_mm;
+	struct gflux_projection *projection;
+	struct gflux_alias_mm *alias_mm;
 	struct vm_area_struct *vma;
 	unsigned long table, slot, end;
 	u64 *leaves;
@@ -358,9 +358,9 @@ static bool flux_projection_fault(struct flux_mm_ctx *ctx,
 	bool repaired = false;
 
 	address &= PAGE_MASK;
-	if (!mutex_trylock(flux_alias_mm_lock(mm)))
+	if (!mutex_trylock(gflux_alias_mm_lock(mm)))
 		return false;
-	alias_mm = flux_alias_mm_find_locked(ctx, mm);
+	alias_mm = gflux_alias_mm_find_locked(ctx, mm);
 	if (!alias_mm || alias_mm->released || !alias_mm->projection) {
 		atomic_long_inc(&fault_no_domain);
 		goto out_alias;
@@ -368,12 +368,12 @@ static bool flux_projection_fault(struct flux_mm_ctx *ctx,
 	projection = alias_mm->projection;
 	leaves = projection->leaves;
 	pages = projection->pages;
-	end = flux_projection_range_end(projection, address);
+	end = gflux_projection_range_end(projection, address);
 	if (!end) {
 		atomic_long_inc(&fault_no_range);
 		goto out_alias;
 	}
-	table = flux_projection_leaf_table(projection, address);
+	table = gflux_projection_leaf_table(projection, address);
 	if (!table) {
 		atomic_long_inc(&fault_bad_walk);
 		goto out_alias;
@@ -390,58 +390,58 @@ static bool flux_projection_fault(struct flux_mm_ctx *ctx,
 				   nr * sizeof(*leaves)))
 		goto out_alias;
 	/* A non-readable first leaf is a real guest fault, not projection work. */
-	if ((leaves[0] & (FLUX_PROJECTION_PT_PRESENT | FLUX_PROJECTION_PT_USER |
-			  FLUX_PROJECTION_PT_NONE)) !=
-	    (FLUX_PROJECTION_PT_PRESENT | FLUX_PROJECTION_PT_USER))
+	if ((leaves[0] & (GFLUX_PROJECTION_PT_PRESENT | GFLUX_PROJECTION_PT_USER |
+			  GFLUX_PROJECTION_PT_NONE)) !=
+	    (GFLUX_PROJECTION_PT_PRESENT | GFLUX_PROJECTION_PT_USER))
 		goto out_alias;
-	pinned = flux_projection_pin_pages(mm, projection, leaves, nr, pages);
+	pinned = gflux_projection_pin_pages(mm, projection, leaves, nr, pages);
 	if (!pinned) {
 		atomic_long_inc(&fault_no_pin);
 		goto out_alias;
 	}
 	nr = pinned;
-	vma = flux_projection_reserve(mm, address, &nr);
+	vma = gflux_projection_reserve(mm, address, &nr);
 	if (!vma) {
 		atomic_long_inc(&fault_no_reservation);
 		goto out_pins;
 	}
 	for (i = 0; i < nr; i++) {
-		struct flux_alias_args a = {
+		struct gflux_alias_args a = {
 			.user_va = address + i * PAGE_SIZE,
 			.nr = 1,
 			.prot = PROT_READ,
-			.flags = FLUX_ALIAS_F_CHECK_PTE,
+			.flags = GFLUX_ALIAS_F_CHECK_PTE,
 			.expected_pte_addr = table + (slot + i) * sizeof(u64),
 			.expected_pte = leaves[i],
 			.expected_pte_mask = ~0ULL,
 		};
-		struct flux_alias_source *source, *old;
+		struct gflux_alias_source *source, *old;
 		bool absent = false;
 		int ret;
 
 		/* Never downgrade already installed neighboring aliases. */
 		if (i && xa_load(&alias_mm->aliases, a.user_va >> PAGE_SHIFT))
 			continue;
-		source = flux_alias_source_take(ctx, pages[i], GFP_KERNEL);
+		source = gflux_alias_source_take(ctx, pages[i], GFP_KERNEL);
 		pages[i] = NULL;
 		if (IS_ERR(source))
 			break;
-		ret = flux_alias_track_source_locked(ctx, mm, a.user_va, source,
+		ret = gflux_alias_track_source_locked(ctx, mm, a.user_va, source,
 						     GFP_KERNEL, &old);
 		if (ret)
 			break;
-		ret = flux_alias_install_pfn_locked(ctx, vma, a.user_va,
+		ret = gflux_alias_install_pfn_locked(ctx, vma, a.user_va,
 						    page_to_pfn(source->page),
 						    &a, &absent, NULL);
 		if (ret) {
-			flux_alias_restore_source_locked(ctx, mm, a.user_va,
+			gflux_alias_restore_source_locked(ctx, mm, a.user_va,
 							 absent ? NULL : old);
 			if (absent)
-				flux_alias_source_put(old);
+				gflux_alias_source_put(old);
 			atomic_long_inc(&fault_failed);
 			break;
 		}
-		flux_alias_source_put(old);
+		gflux_alias_source_put(old);
 		atomic_long_inc(&fault_pages);
 		if (!i)
 			repaired = true;
@@ -459,30 +459,30 @@ out_pins:
 			unpin_user_page(pages[i]);
 	}
 out_alias:
-	mutex_unlock(flux_alias_mm_lock(mm));
+	mutex_unlock(gflux_alias_mm_lock(mm));
 	return repaired;
 }
 
 static void (*original_bad_area)(struct pt_regs *, unsigned long, unsigned long,
 				 u32, int);
 
-static void flux_bad_area(struct pt_regs *regs, unsigned long error,
+static void gflux_bad_area(struct pt_regs *regs, unsigned long error,
 			  unsigned long address, u32 key, int code)
 {
-	struct flux_mm_ctx *ctx = NULL;
+	struct gflux_mm_ctx *ctx = NULL;
 	bool repaired = false;
 
 	/* Ordinary CPL3 data reads only: never COW, execute or uaccess. */
 	if (READ_ONCE(fork_fault_repair) && user_mode(regs) && (error & 4) &&
-	    !(error & ~0x5UL) && address < FLUX_PHYS_BASE &&
-	    !flux_kernel_alias(address) &&
+	    !(error & ~0x5UL) && address < GFLUX_PHYS_BASE &&
+	    !gflux_kernel_alias(address) &&
 	    (code == SEGV_MAPERR || code == SEGV_ACCERR))
-		ctx = flux_mm_ctx_get_current_rcu();
+		ctx = gflux_mm_ctx_get_current_rcu();
 	if (ctx) {
 		local_irq_enable();
 		return;
-			repaired = flux_projection_fault(ctx, address);
-		flux_mm_ctx_put(ctx);
+			repaired = gflux_projection_fault(ctx, address);
+		gflux_mm_ctx_put(ctx);
 		if (repaired)
 			local_irq_disable();
 		else
@@ -493,28 +493,28 @@ static void flux_bad_area(struct pt_regs *regs, unsigned long error,
 	atomic_dec(&fault_hook_calls);
 }
 
-static struct flux_ftrace_hook projection_hooks[] = {
-	FLUX_GLOBAL_TRACKED_HOOK("__bad_area_nosemaphore", flux_bad_area,
+static struct gflux_ftrace_hook projection_hooks[] = {
+	GFLUX_GLOBAL_TRACKED_HOOK("__bad_area_nosemaphore", gflux_bad_area,
 				 &original_bad_area, &fault_hook_calls),
 };
-static struct flux_hook_group projection_group = {
+static struct gflux_hook_group projection_group = {
 	.name = "fork projection fault",
 	.hooks = projection_hooks,
 	.nr_hooks = ARRAY_SIZE(projection_hooks),
 };
 
-int flux_projection_hook_init(void)
+int gflux_projection_hook_init(void)
 {
-	if (!fork_fault_batch || fork_fault_batch > FLUX_PROJECTION_BATCH_MAX)
+	if (!fork_fault_batch || fork_fault_batch > GFLUX_PROJECTION_BATCH_MAX)
 		return -EINVAL;
-	return fork_fault_repair ? flux_hook_group_install(&projection_group) :
+	return fork_fault_repair ? gflux_hook_group_install(&projection_group) :
 				   0;
 }
 
-void flux_projection_hook_exit(void)
+void gflux_projection_hook_exit(void)
 {
 	WRITE_ONCE(fork_fault_repair, false);
-	flux_hook_group_remove(&projection_group);
+	gflux_hook_group_remove(&projection_group);
 	while (atomic_read(&fault_hook_calls))
 		usleep_range(1000, 2000);
 	WARN_ON_ONCE(atomic_long_read(&fault_pending));

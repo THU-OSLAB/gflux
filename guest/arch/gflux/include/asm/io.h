@@ -16,7 +16,7 @@ static inline u8 __raw_readb(const volatile void __iomem *addr)
 	int ret;
 	u8 value;
 
-	ret = flux_host_iomem_access(addr, &value, sizeof(value), 0);
+	ret = gflux_host_iomem_access(addr, &value, sizeof(value), 0);
 	WARN(ret, "error reading iomem %p", addr);
 
 	return value;
@@ -28,7 +28,7 @@ static inline u16 __raw_readw(const volatile void __iomem *addr)
 	int ret;
 	u16 value;
 
-	ret = flux_host_iomem_access(addr, &value, sizeof(value), 0);
+	ret = gflux_host_iomem_access(addr, &value, sizeof(value), 0);
 	WARN(ret, "error reading iomem %p", addr);
 
 	return value;
@@ -40,7 +40,7 @@ static inline u32 __raw_readl(const volatile void __iomem *addr)
 	int ret;
 	u32 value;
 
-	ret = flux_host_iomem_access(addr, &value, sizeof(value), 0);
+	ret = gflux_host_iomem_access(addr, &value, sizeof(value), 0);
 	WARN(ret, "error reading iomem %p", addr);
 
 	return value;
@@ -53,7 +53,7 @@ static inline u64 __raw_readq(const volatile void __iomem *addr)
 	int ret;
 	u64 value;
 
-	ret = flux_host_iomem_access(addr, &value, sizeof(value), 0);
+	ret = gflux_host_iomem_access(addr, &value, sizeof(value), 0);
 	WARN(ret, "error reading iomem %p", addr);
 
 	return value;
@@ -65,7 +65,7 @@ static inline void __raw_writeb(u8 value, volatile void __iomem *addr)
 {
 	int ret;
 
-	ret = flux_host_iomem_access(addr, &value, sizeof(value), 1);
+	ret = gflux_host_iomem_access(addr, &value, sizeof(value), 1);
 	WARN(ret, "error writing iomem %p", addr);
 }
 
@@ -74,7 +74,7 @@ static inline void __raw_writew(u16 value, volatile void __iomem *addr)
 {
 	int ret;
 
-	ret = flux_host_iomem_access(addr, &value, sizeof(value), 1);
+	ret = gflux_host_iomem_access(addr, &value, sizeof(value), 1);
 	WARN(ret, "error writing iomem %p", addr);
 }
 
@@ -83,7 +83,7 @@ static inline void __raw_writel(u32 value, volatile void __iomem *addr)
 {
 	int ret;
 
-	ret = flux_host_iomem_access(addr, &value, sizeof(value), 1);
+	ret = gflux_host_iomem_access(addr, &value, sizeof(value), 1);
 	WARN(ret, "error writing iomem %p", addr);
 }
 
@@ -93,7 +93,7 @@ static inline void __raw_writeq(u64 value, volatile void __iomem *addr)
 {
 	int ret;
 
-	ret = flux_host_iomem_access(addr, &value, sizeof(value), 1);
+	ret = gflux_host_iomem_access(addr, &value, sizeof(value), 1);
 	WARN(ret, "error writing iomem %p", addr);
 }
 #endif /* CONFIG_64BIT */
@@ -101,7 +101,7 @@ static inline void __raw_writeq(u64 value, volatile void __iomem *addr)
 #define ioremap ioremap
 static inline void __iomem *ioremap(phys_addr_t offset, size_t size)
 {
-	return (void __iomem *)flux_host_ioremap(offset, size);
+	return (void __iomem *)gflux_host_ioremap(offset, size);
 }
 
 static inline void __iounmap(void __iomem *addr)
@@ -110,7 +110,7 @@ static inline void __iounmap(void __iomem *addr)
 }
 #define iounmap __iounmap
 #else
-/* The host grants page-isolated device registers. MSI-X and mixed native control
+/* The host grants page-isolated device registers. MSI-X and mixed device control
  * views use unmapped low-MMIO cookies; tables require DWORD accesses.
  */
 #define ioremap ioremap
@@ -127,7 +127,7 @@ static inline bool gflux_mmio_cookie(const volatile void __iomem *address)
 	return (unsigned long)address >= 0xc0000000UL &&
 	       (unsigned long)address < 0x100000000UL;
 }
-/* Native control cookies also service mlx5 byte/word health registers. */
+/* Device control cookies also service mlx5 byte/word health registers. */
 #define __raw_readb __raw_readb
 static inline u8 __raw_readb(const volatile void __iomem *address)
 {

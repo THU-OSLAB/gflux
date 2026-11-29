@@ -12,26 +12,26 @@
 #endif
 
 #ifdef CONFIG_GFLUX_HOST_LINUX
-int flux_init_host_mm(struct mm_struct *mm, bool for_fork);
-void flux_release_host_mm(struct mm_struct *mm);
+int gflux_init_host_mm(struct mm_struct *mm, bool for_fork);
+void gflux_release_host_mm(struct mm_struct *mm);
 
 #ifdef CONFIG_GFLUX_HOST_LINUX_FAULT_REPAIR
-void flux_prepare_fork_projection(struct mm_struct *mm);
+void gflux_prepare_fork_projection(struct mm_struct *mm);
 #else
-static inline void flux_prepare_fork_projection(struct mm_struct *mm)
+static inline void gflux_prepare_fork_projection(struct mm_struct *mm)
 {
 }
 #endif
 
 /*
- * Acquire the parent alias gate with both Flux mmap write locks held, before
+ * Acquire the parent alias gate with both gflux mmap write locks held, before
  * copy_page_range establishes COW PTEs. The child slot has no host mm yet:
  * failed VMA admission must not copy a potentially huge host reservation tree.
  */
 static inline int arch_dup_mmap_prepare(struct mm_struct *oldmm,
 					struct mm_struct *mm)
 {
-	return flux_init_host_mm(mm, true);
+	return gflux_init_host_mm(mm, true);
 }
 #define arch_dup_mmap_prepare arch_dup_mmap_prepare
 
@@ -39,10 +39,10 @@ static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {
 	int ret;
 
-	/* All Flux VMAs and PTEs are copied; the gate still protects COW. */
-	ret = flux_host_mm_fork_alias_begin(mm->context.proc_key);
+	/* All gflux VMAs and PTEs are copied; the gate still protects COW. */
+	ret = gflux_host_mm_fork_alias_begin(mm->context.proc_key);
 	if (!ret)
-		flux_prepare_fork_projection(mm);
+		gflux_prepare_fork_projection(mm);
 	return ret;
 }
 
@@ -62,12 +62,12 @@ static inline int arch_dup_mmap_finish(struct mm_struct *oldmm,
 		return error;
 	}
 	if (error) {
-		flux_release_host_mm(mm);
+		gflux_release_host_mm(mm);
 		return error;
 	}
-	ret = flux_host_mm_fork_alias_end(mm->context.proc_key);
+	ret = gflux_host_mm_fork_alias_end(mm->context.proc_key);
 	if (ret) {
-		flux_release_host_mm(mm);
+		gflux_release_host_mm(mm);
 		flush_tlb_mm(oldmm);
 	}
 	return ret;
@@ -78,7 +78,7 @@ static inline void arch_exit_mmap(struct mm_struct *mm)
 {
 	/* Revoke before unmap_vmas frees pages; kernel projections stay usable. */
 	if (mm->context.proc_key > 0)
-		BUG_ON(flux_host_mm_unalias_user_mm(mm->context.proc_key));
+		BUG_ON(gflux_host_mm_unalias_user_mm(mm->context.proc_key));
 }
 
 static inline void arch_unmap(struct mm_struct *mm, unsigned long start,
@@ -86,13 +86,13 @@ static inline void arch_unmap(struct mm_struct *mm, unsigned long start,
 {
 #ifdef CONFIG_GFLUX_HOST_LINUX_FAULT_REPAIR
 	/* Retire admission even when the removed VMA has no present PTEs. */
-	flux_flush_tlb_gather(mm, start, end);
+	gflux_flush_tlb_gather(mm, start, end);
 #endif
 }
 #else
 static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {
-	/* Child set_ptes commits into its already-created r0 root. Generic
+	/* Child set_ptes commits into its already-created host root. Generic
 	 * dup_mmap() calls flush_tlb_mm(oldmm) before unlocking the parent, on
 	 * both success and failure; no second host fork transaction is needed.
 	 */

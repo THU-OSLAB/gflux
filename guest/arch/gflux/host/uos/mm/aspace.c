@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Linux owns native hardware PTEs/COW; host binds roots and fences TLBs. */
+/* Linux owns hardware PTEs/COW; host binds roots and fences TLBs. */
 #include <linux/mm.h>
 #include <linux/rmap.h>
 #include <linux/irqflags.h>
@@ -12,7 +12,7 @@
 
 #include <asm/aspace.h>
 #include <asm/return.h>
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 
 #include <gflux/uos/boot.h>
 
@@ -34,7 +34,7 @@ int gflux_aspace_init(struct mm_struct *mm)
 	long result;
 
 	mm->context.aspace_handle = 0;
-	result = gflux_abi_syscall3(GFLUX_R0_SYSCALL_MM_CREATE, __pa(mm->pgd),
+	result = gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MM_CREATE, __pa(mm->pgd),
 				   mm == &init_mm, 0);
 	if (result == -ENOMEM && mm != &init_mm) {
 		/* The bounded host capability table can fill before the PT reserve.
@@ -43,7 +43,7 @@ int gflux_aspace_init(struct mm_struct *mm)
 		 * mm_init has not published this new mm or taken its return_mutex.
 		 */
 		gflux_return_reclaim();
-		result = gflux_abi_syscall3(GFLUX_R0_SYSCALL_MM_CREATE, __pa(mm->pgd), 0, 0);
+		result = gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MM_CREATE, __pa(mm->pgd), 0, 0);
 		pr_info_ratelimited("gflux root reclaim: recovered=%u\n", result >= 0);
 	}
 	if (result < 0) {
@@ -69,14 +69,14 @@ int gflux_aspace_switch(struct mm_struct *mm)
 	unsigned long flags;
 	long result = 0;
 
-	/* Keep the CPU-local cache and r0's active reference in one scheduling
+	/* Keep the CPU-local cache and host's active reference in one scheduling
 	 * interval. Hardware TLB IPIs remain independent of software IRQ flags.
 	 */
 	local_irq_save(flags);
 	if (this_cpu_read(gflux_active_mm_handle) == handle)
 		goto out;
 	gflux_return_invalidate();
-	result = gflux_abi_syscall3(GFLUX_R0_SYSCALL_MM_SWITCH, handle, 0, 0);
+	result = gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MM_SWITCH, handle, 0, 0);
 	if (!result) {
 		this_cpu_write(gflux_active_mm_handle, handle);
 		this_cpu_write(gflux_active_root, __pa(mm ? mm->pgd : init_mm.pgd));
@@ -93,14 +93,14 @@ void gflux_aspace_release(struct mm_struct *mm)
 
 	if (!handle)
 		return;
-	/* pgd_free unregisters before Linux can recycle the native PGD. Borrowed
+	/* pgd_free unregisters before Linux can recycle the guest PGD. Borrowed
 	 * roots hold Linux mm_count and are switched out before their last drop;
 	 * The host must not retain an active reference beyond that Linux lifetime.
 	 */
 	local_irq_save(flags);
 	if (this_cpu_read(gflux_active_mm_handle) == handle)
 		BUG_ON(gflux_aspace_switch(NULL));
-	BUG_ON(gflux_abi_syscall3(GFLUX_R0_SYSCALL_MM_DESTROY, handle, 0, 0));
+	BUG_ON(gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MM_DESTROY, handle, 0, 0));
 	mm->context.aspace_handle = 0;
 	local_irq_restore(flags);
 }
@@ -111,7 +111,7 @@ int gflux_aspace_invalidate(struct mm_struct *mm, unsigned long start, unsigned 
 
 	if (!mm || !mm->context.aspace_handle || start >= end)
 		return 0;
-	result = gflux_abi_syscall3(GFLUX_R0_SYSCALL_MM_INVALIDATE,
+	result = gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MM_INVALIDATE,
 				 mm->context.aspace_handle, start, end);
 	return result;
 }

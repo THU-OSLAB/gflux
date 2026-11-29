@@ -7,7 +7,7 @@
 #include <asm/host.h>
 #include <asm/image.h>
 #include <asm/page.h>
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 
 unsigned long gflux_physical_bias;
 /* Initialized before Linux starts; readers never mutate the descriptor. */
@@ -24,7 +24,7 @@ unsigned long gflux_image_phys(unsigned long offset)
 			return s->physical + offset - s->offset;
 	}
 	if (image.count && offset >= 64UL * 1024 * 1024 && offset < 128UL * 1024 * 1024) {
-		long physical = gflux_abi_syscall1(GFLUX_R0_SYSCALL_IMAGE_PRIVATE, GFLUX_DIRECT_BASE + offset);
+		long physical = gflux_abi_syscall1(GFLUX_HOST_SYSCALL_IMAGE_PRIVATE, GFLUX_DIRECT_BASE + offset);
 		if (physical >= 0)
 			return physical;
 	}
@@ -41,7 +41,7 @@ unsigned long gflux_seed_virt(unsigned long physical)
 			return GFLUX_DIRECT_BASE + s->offset + physical - s->physical;
 	}
 	if (image.count) {
-		long address = gflux_abi_syscall1(GFLUX_R0_SYSCALL_IMAGE_PRIVATE, physical);
+		long address = gflux_abi_syscall1(GFLUX_HOST_SYSCALL_IMAGE_PRIVATE, physical);
 		if (address >= 0)
 			return address;
 	}

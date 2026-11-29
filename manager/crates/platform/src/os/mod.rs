@@ -55,8 +55,8 @@ pub struct Capabilities {
 pub trait Platform: Sync {
     fn os(&self) -> Os;
     fn capabilities(&self) -> Capabilities;
-    fn storage_backend(&self) -> Option<&dyn crate::exports::StorageBackend>;
-    fn console_backend(&self) -> Option<&dyn crate::console::ConsoleBackend>;
+    fn storage_provider(&self) -> Option<&dyn crate::exports::StorageProvider>;
+    fn console_provider(&self) -> Option<&dyn crate::console::ConsoleProvider>;
     fn check_vm_support(&self, accelerator: Accelerator) -> io::Result<()>;
     fn qemu_binary(&self) -> &'static str;
     fn spawn(
@@ -69,11 +69,11 @@ pub trait Platform: Sync {
 pub fn current() -> &'static dyn Platform {
     #[cfg(target_os = "linux")]
     {
-        &linux::BACKEND
+        &linux::PLATFORM
     }
     #[cfg(windows)]
     {
-        &windows::BACKEND
+        &windows::PLATFORM
     }
 }
 #[cfg(not(any(target_os = "linux", windows)))]

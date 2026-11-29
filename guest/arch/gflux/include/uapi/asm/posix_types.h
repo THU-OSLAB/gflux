@@ -4,7 +4,7 @@
 
 /*
  * Match the x86-64 UAPI layout: historical structure fields retain the
- * 16-bit old uid/gid types, while the native uid/gid types are 32-bit.
+ * 16-bit old uid/gid types, while the current uid/gid types are 32-bit.
  */
 typedef unsigned short __kernel_old_uid_t;
 typedef unsigned short __kernel_old_gid_t;

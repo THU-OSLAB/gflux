@@ -14,24 +14,24 @@
 #define ELF_EXEC_PAGESIZE 4096
 #define ELF_ET_DYN_BASE 0x280000000000UL
 #define ELF_PLATFORM "x86_64"
-#define ELF_HWCAP flux_elf_hwcap
-#define ELF_HWCAP2 flux_elf_hwcap2
+#define ELF_HWCAP gflux_elf_hwcap
+#define ELF_HWCAP2 gflux_elf_hwcap2
 #define STACK_RND_MASK 0x3fffff
 #define ARCH_HAS_SETUP_ADDITIONAL_PAGES 1
 #define ARCH_DLINFO NEW_AUX_ENT(AT_SYSINFO_EHDR, current->mm->context.vdso)
 #define arch_elf_interpreter(path) \
-	(flux_elf_interpreter && *flux_elf_interpreter ? \
-	 flux_elf_interpreter : (path))
+	(gflux_elf_interpreter && *gflux_elf_interpreter ? \
+	 gflux_elf_interpreter : (path))
 
 struct linux_binprm;
-extern const char *flux_elf_interpreter;
-extern unsigned long flux_elf_hwcap, flux_elf_hwcap2;
+extern const char *gflux_elf_interpreter;
+extern unsigned long gflux_elf_hwcap, gflux_elf_hwcap2;
 int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp);
 
 typedef unsigned long elf_gregset_t[27];
 typedef struct { unsigned char fxsave[512]; } elf_fpregset_t;
 
-static inline void flux_elf_core_copy_regs(elf_gregset_t dst,
+static inline void gflux_elf_core_copy_regs(elf_gregset_t dst,
 					   struct pt_regs *r)
 {
 	dst[0] = r->r15; dst[1] = r->r14; dst[2] = r->r13;
@@ -44,11 +44,11 @@ static inline void flux_elf_core_copy_regs(elf_gregset_t dst,
 	dst[21] = 0; dst[22] = 0; dst[23] = 0;
 	dst[24] = 0; dst[25] = 0; dst[26] = 0;
 }
-#define ELF_CORE_COPY_REGS(dst, regs) flux_elf_core_copy_regs(dst, regs);
+#define ELF_CORE_COPY_REGS(dst, regs) gflux_elf_core_copy_regs(dst, regs);
 
 struct task_struct;
-int flux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs);
-#define ELF_CORE_COPY_TASK_REGS(task, regs) flux_elf_core_copy_task_regs(task, regs)
+int gflux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs);
+#define ELF_CORE_COPY_TASK_REGS(task, regs) gflux_elf_core_copy_task_regs(task, regs)
 #else
 /* The ELF loader checks ET_EXEC/ET_DYN; the module loader checks ET_REL. */
 #define elf_check_arch(x) ((x)->e_machine == EM_X86_64)

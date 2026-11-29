@@ -80,7 +80,7 @@ void init_IRQ(void)
 	 * timer/device admission; NR_IRQS remains the numbering capacity.
 	 */
 	if (irq_alloc_desc_at(GFLUX_IRQ_IPI, NUMA_NO_NODE) < 0)
-		panic("cannot allocate gFlux IPI descriptor");
+		panic("cannot allocate gflux IPI descriptor");
 #endif
 	gflux_ipi_desc = irq_to_desc(GFLUX_IRQ_IPI);
 	BUG_ON(!gflux_ipi_desc);
@@ -217,7 +217,7 @@ static __noreturn void irq_exit_to_user(struct pt_regs *regs,
 				       struct pt_regs *old_regs)
 {
 	/* The task owns its registers before generic exit work can schedule. */
-	regs->flags |= GFLUX_REGS_R0_ENTRY;
+	regs->flags |= GFLUX_REGS_HOST_ENTRY;
 	regs->irq_vector = 0;
 	irqentry_exit_to_user_mode(regs);
 	current->thread.regs = old_regs;

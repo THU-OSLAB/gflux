@@ -12,7 +12,7 @@
     "versions": [
       "7.2"
     ],
-    "backends": [
+    "hosts": [
       "linux",
       "uos"
     ],
@@ -57,7 +57,7 @@
       ],
       "vm_cpus": 5,
       "vm_memory": "6G",
-      "libos_memory": "2G",
+      "guest_memory": "2G",
       "image_sha256": "ad5028d8a30ee80dd8bb2701ded8da4bc4e8a368a9d783b0ba99d14dd2974e50"
     },
     "limits": {
@@ -74,7 +74,7 @@
     "checks": [
       "make check GFLUX_HOST=linux",
       "git diff --check",
-      "all four version/backend patch profiles restored to base"
+      "all four version/host patch profiles restored to base"
     ],
     "scope": "Measured x86 profiles and selected LTP commands; skips/partial TCONF are not full PASS. RV64 Linux 7.2 is not validated."
   }

@@ -5,7 +5,7 @@
 #include <asm/ipcbuf.h>
 
 /*
- * gFlux exposes the x86_64 userspace ABI, so SysV semaphore IPC structures
+ * gflux exposes the x86_64 userspace ABI, so SysV semaphore IPC structures
  * must match x86_64 rather than asm-generic. x86_64 has historical padding
  * after the time fields; without it userspace reads sem_nsems at the wrong
  * offset.

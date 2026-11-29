@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* A software IRQ endpoint follows a Linux worker even when its vCPU is shared. */
+/* A software IRQ endpoint follows a Linux host thread even when its VM CPU is shared. */
 #include <linux/anon_inodes.h>
 #include <linux/bitops.h>
 #include <linux/file.h>
@@ -12,16 +12,16 @@
 #include <gflux/linux/abi.h>
 #include "chardev.h"
 
-struct flux_worker_irq {
+struct gflux_thread_irq {
 	struct pid *receiver;
 	struct pid *group;
 	struct mutex lock;
 	unsigned long pending;
 };
 
-static long worker_irq_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+static long thread_irq_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	struct flux_worker_irq *irq = file->private_data;
+	struct gflux_thread_irq *irq = file->private_data;
 	struct task_struct *target;
 	long ret = 0;
 
@@ -30,8 +30,8 @@ static long worker_irq_ioctl(struct file *file, unsigned int cmd, unsigned long 
 
 	mutex_lock(&irq->lock);
 	switch (cmd) {
-	case FLUX_WORKER_IRQ_POST:
-		if (arg >= FLUX_WORKER_IRQ_VECTORS) {
+	case GFLUX_THREAD_IRQ_POST:
+		if (arg >= GFLUX_THREAD_IRQ_VECTORS) {
 			ret = -EINVAL;
 			break;
 		}
@@ -42,12 +42,12 @@ static long worker_irq_ioctl(struct file *file, unsigned int cmd, unsigned long 
 		}
 		/* The mutex orders publication with claim, including self-posts. */
 		if (!irq->pending)
-			ret = send_sig(FLUX_WORKER_IRQ_SIGNAL, target, 0);
+			ret = send_sig(GFLUX_THREAD_IRQ_SIGNAL, target, 0);
 		if (!ret)
 			irq->pending |= BIT(arg);
 		put_task_struct(target);
 		break;
-	case FLUX_WORKER_IRQ_CLAIM:
+	case GFLUX_THREAD_IRQ_CLAIM:
 		if (task_pid(current) != irq->receiver) {
 			ret = -EPERM;
 			break;
@@ -67,9 +67,9 @@ static long worker_irq_ioctl(struct file *file, unsigned int cmd, unsigned long 
 	return ret;
 }
 
-static int worker_irq_release(struct inode *inode, struct file *file)
+static int thread_irq_release(struct inode *inode, struct file *file)
 {
-	struct flux_worker_irq *irq = file->private_data;
+	struct gflux_thread_irq *irq = file->private_data;
 
 	put_pid(irq->receiver);
 	put_pid(irq->group);
@@ -77,15 +77,15 @@ static int worker_irq_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static const struct file_operations worker_irq_ops = {
+static const struct file_operations thread_irq_ops = {
 	.owner = THIS_MODULE,
-	.unlocked_ioctl = worker_irq_ioctl,
-	.release = worker_irq_release,
+	.unlocked_ioctl = thread_irq_ioctl,
+	.release = thread_irq_release,
 };
 
-int flux_worker_irq_bind(void)
+int gflux_thread_irq_bind(void)
 {
-	struct flux_worker_irq *irq;
+	struct gflux_thread_irq *irq;
 	int fd;
 
 	irq = kzalloc(sizeof(*irq), GFP_KERNEL);
@@ -94,7 +94,7 @@ int flux_worker_irq_bind(void)
 	irq->receiver = get_task_pid(current, PIDTYPE_PID);
 	irq->group = get_task_pid(current, PIDTYPE_TGID);
 	mutex_init(&irq->lock);
-	fd = anon_inode_getfd("gflux-worker-irq", &worker_irq_ops, irq,
+	fd = anon_inode_getfd("gflux-thread-irq", &thread_irq_ops, irq,
 			      O_RDWR | O_CLOEXEC);
 	if (fd < 0) {
 		put_pid(irq->receiver);

@@ -7,7 +7,7 @@
 struct mm_struct;
 
 #ifdef CONFIG_GFLUX_HOST_LINUX
-int flux_map_runtime(struct mm_struct *mm);
+int gflux_map_runtime(struct mm_struct *mm);
 long arch_proc_maps_ioctl(struct mm_struct *mm, unsigned int cmd,
 			  unsigned long arg);
 #else

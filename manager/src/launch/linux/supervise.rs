@@ -1,4 +1,4 @@
-//! Linux backend supervision: terminal handoff, signal forwarding and result.
+//! Linux host process supervision: terminal handoff, signal forwarding and result.
 use super::boot::boot;
 use super::options::{Options, invalid};
 use crate::exports::FileExport;
@@ -49,7 +49,7 @@ pub fn run_bundle(args: Vec<String>) -> io::Result<u8> {
     run(args, None)
 }
 
-/// Run the Linux backend under a supervisor that waits for OCI start.
+/// Run the Linux host process under a supervisor that waits for OCI start.
 pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let options = Options::parse(args)?;
     let executable = fs::canonicalize(&options.executable)?;
@@ -59,7 +59,7 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         .output()?;
     if !output.status.success() {
         return Err(io::Error::other(format!(
-            "Linux backend ABI probe failed: {}",
+            "Linux host process ABI probe failed: {}",
             String::from_utf8_lossy(&output.stderr)
         )));
     }
@@ -122,17 +122,17 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     };
     drop(command);
     if let Some(control) = control {
-        let backend = process::ProcessIdentity::capture(child.id() as i32)?;
+        let host_process = process::ProcessIdentity::capture(child.id() as i32)?;
         let path = control
             .parent()
             .ok_or_else(|| invalid("missing container directory"))?
-            .join("backend.json");
+            .join("host-process.json");
         let fd = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(path)?;
-        serde_json::to_writer(fd, &backend)?;
+        serde_json::to_writer(fd, &host_process)?;
     }
     let mut bootstrap = Instant::now();
     let mut signal_deadline = None;
@@ -169,7 +169,7 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
                     Ok(code)
                 }
                 _ => Err(io::Error::other(format!(
-                    "Linux backend exited without a matching workload result ({status}); control: {}",
+                    "Linux host process exited without a matching workload result ({status}); control: {}",
                     prepared.directory.display()
                 ))),
             };
@@ -211,7 +211,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let root = std::env::temp_dir().join(format!(
-                "gflux-native-test-{}-{}",
+                "gflux-host-process-test-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -236,7 +236,7 @@ mod tests {
         let _guard = SERIAL.lock().unwrap();
         let fixture = Fixture::new();
         let root = &fixture.0;
-        let executable = root.join("backend");
+        let executable = root.join("host-process");
         let description = Description {
             magic: guest_image::MAGIC,
             version: 1,
@@ -270,7 +270,7 @@ else:
         let sender = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !watched.exists() {
-                assert!(Instant::now() < deadline, "backend never became ready");
+                assert!(Instant::now() < deadline, "host process never became ready");
                 std::thread::sleep(Duration::from_millis(5));
             }
             unsafe {
@@ -300,11 +300,11 @@ else:
     }
 
     #[test]
-    fn process_contract_requires_both_workload_result_and_backend_status() {
+    fn process_contract_requires_both_workload_result_and_host_process_status() {
         let _guard = SERIAL.lock().unwrap();
         let fixture = Fixture::new();
         let root = &fixture.0;
-        let executable = root.join("backend");
+        let executable = root.join("host-process");
         let description = Description {
             magic: guest_image::MAGIC,
             version: 1,

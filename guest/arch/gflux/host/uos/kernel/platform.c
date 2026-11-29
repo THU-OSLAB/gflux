@@ -14,7 +14,7 @@
 #include <asm/exception.h>
 #include <asm/return.h>
 #include <asm/notify.h>
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 #include <asm/irqflags.h>
 
 #include <gflux/uos/context.h>
@@ -38,7 +38,7 @@ void gflux_console_write(const char *text, unsigned int len)
 	unsigned int total = len;
 	while (len > 0) {
 		unsigned int bytes = min(len, 4096U);
-		if (gflux_abi_syscall3(GFLUX_R0_SYSCALL_CONSOLE_WRITE,
+		if (gflux_abi_syscall3(GFLUX_HOST_SYSCALL_CONSOLE_WRITE,
 				      (unsigned long)text, bytes, GFLUX_CONSOLE_WRITE_TEXT) < 0)
 			break;
 		text += bytes;
@@ -48,7 +48,7 @@ void gflux_console_write(const char *text, unsigned int len)
 
 void __noreturn gflux_cpu_stop(unsigned long code)
 {
-	gflux_abi_syscall2(GFLUX_R0_SYSCALL_CPU_STOP, code, 0);
+	gflux_abi_syscall2(GFLUX_HOST_SYSCALL_CPU_STOP, code, 0);
 	for (;;) cpu_relax();
 }
 
@@ -94,7 +94,7 @@ void gflux_wall_clock_read(struct timespec64 *ts)
 	}
 	/* Boot RTC resolution is one second. Subsequent reads use the same
 	 * invariant guest TSC as the monotonic clock, never CMOS I/O or host calls.
-	 * The native platform has no suspend/resume implementation; adding one
+	 * The guest platform has no suspend/resume implementation; adding one
 	 * must rebase this sample if its TSC stops across suspend.
 	 */
 	asm volatile("lfence; rdtsc" : "=a"(low), "=d"(high) : : "memory");

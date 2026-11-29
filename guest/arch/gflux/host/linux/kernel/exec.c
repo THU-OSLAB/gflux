@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Linux binfmt_elf owns the image. Flux prepares only its host projection
+ * Linux binfmt_elf owns the image. gflux prepares only its host projection
  * and validates executable bytes before Linux enters the application.
   */
 #include <linux/binfmts.h>
@@ -28,7 +28,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	 * stack VMA needs a host reservation before create_elf_tables touches it.
 	  */
 	mmap_write_lock(mm);
-	ret = flux_host_mm_reserve_alias_range(
+	ret = gflux_host_mm_reserve_alias_range(
 		bprm->vma->vm_start, bprm->vma->vm_end - bprm->vma->vm_start,
 		false);
 	mmap_write_unlock(mm);
@@ -50,7 +50,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		if (!vma) {
 			mmap_read_unlock(mm);
 			ret = gflux_map_vdso(mm);
-			return ret ? ret : flux_map_runtime(mm);
+			return ret ? ret : gflux_map_runtime(mm);
 		}
 		start = vma->vm_start;
 		end = vma->vm_end;
@@ -66,7 +66,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 }
 
 /* Bootstrap enters once from runtime setup, with the initial IRQ mask still clear. */
-long flux_kernel_exec(const char *path, char **argv, char **envp)
+long gflux_kernel_exec(const char *path, char **argv, char **envp)
 {
 	long ret;
 

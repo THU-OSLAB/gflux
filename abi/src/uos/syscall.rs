@@ -18,7 +18,7 @@ mod tests {
         for raw in (last_ordinary + 1..SYSCALL_MAX_OPCODE).chain([
             0,
             SYSCALL_MAX_OPCODE + 1,
-            super::super::abi::R0_SYSCALL_TAG,
+            super::super::abi::HOST_SYSCALL_TAG,
             u64::MAX,
         ]) {
             assert_eq!(Syscall::try_from(raw), Err(()));

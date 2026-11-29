@@ -112,7 +112,7 @@ void __init gflux_pt_init(void)
 	init_mm.pgd = __va(pool_start);
 	BUG_ON(gflux_aspace_init(&init_mm));
 	BUG_ON(gflux_aspace_switch(&init_mm));
-	pr_info("gflux native PT pool: %lu pages, root=%lx, bootstrap=%lu\n",
+	pr_info("gflux guest PT pool: %lu pages, root=%lx, bootstrap=%lu\n",
 		pool_pages, pool_start, bootstrap_pages);
 }
 
@@ -169,7 +169,7 @@ void *gflux_pt_alloc_reclaim(struct mm_struct *mm, unsigned int level)
 		return table;
 	rcu_barrier();
 	table = gflux_pt_alloc(mm, level);
-	pr_info_ratelimited("gflux native PT reclaim: level=%u recovered=%u\n",
+	pr_info_ratelimited("gflux guest PT reclaim: level=%u recovered=%u\n",
 			    level, !!table);
 	return table;
 }

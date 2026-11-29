@@ -52,7 +52,7 @@ pub(crate) fn current_slot() -> usize {
 
 pub(crate) fn local_registration() -> crate::cpu::percpu::LocalGuard<'static, LocalState> {
     if let Some(resident) = crate::sched::current() {
-        // SAFETY: selected context is permanently pinned to this worker.
+        // SAFETY: selected context is permanently pinned to this VM CPU.
         resident.local()
     } else {
         crate::sched::boot_local()
@@ -122,7 +122,7 @@ pub fn bring_up_aps() -> (u8, u8) {
         crate::entry::syscall::set_stack_top(id, unsafe { stack_top(id as u8) });
         let notify = core::ptr::from_ref(&USER_NOTIFICATIONS[id]).cast_mut();
         let state = crate::sched::remote_boot_endpoint(id);
-        state.set_worker(id);
+        state.bind_vm_cpu(id);
         USER_CONTROLS[id]
             .notify_state
             .store(notify as u64, Ordering::Relaxed);
@@ -419,21 +419,21 @@ pub fn install_instance_routes(
     }
     for (&assignment, instance) in assignments.iter().zip(instances) {
         let targets = assignment.notification_targets::<MAX_CPUS>().unwrap();
-        for (logical, &worker) in targets.iter().enumerate() {
-            if worker == UNASSIGNED_HOST_CPU {
+        for (logical, &vm_cpu) in targets.iter().enumerate() {
+            if vm_cpu == UNASSIGNED_HOST_CPU {
                 break;
             }
-            let local = &instance.cpu(worker as usize).unwrap().state;
+            let local = &instance.cpu(vm_cpu as usize).unwrap().state;
             assert_eq!(local.owner(), assignment.owner as u64);
             assert_eq!(local.logical_id(), logical as u8);
-            USER_CONTROLS[worker as usize]
+            USER_CONTROLS[vm_cpu as usize]
                 .guest_cpu
                 .store(logical as u64, Ordering::Release);
         }
     }
 }
 
-/// Park workers omitted from the deployment.
+/// Park VM CPUs omitted from the deployment.
 pub fn park_unused(mask: u64) {
     LocalApic::current().send_ipi_mask(mask, NOTIFY_VECTOR);
 }

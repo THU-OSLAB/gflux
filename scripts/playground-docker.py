@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Docker image -> independent OCI rootfs -> real gFlux bash session."""
+"""Docker image -> independent OCI rootfs -> real gflux bash session."""
 import argparse
 import fcntl
 import json
@@ -39,7 +39,7 @@ def main():
     parser.add_argument("--prepare", action="store_true", help="Export/configure only")
     parser.add_argument("--print-command", action="store_true", help="Print the prepared launch command")
     parser.add_argument("--details", action="store_true", help="Print the OCI configuration before launching")
-    parser.add_argument("--quiet", action="store_true", help="Save backend diagnostics to a file")
+    parser.add_argument("--quiet", action="store_true", help="Save virtiofsd diagnostics to a file")
     parser.add_argument("--host-cpus", default="2,4,6,8", help="host sidecar followed by guest CPUs")
     parser.add_argument("--host-cpu", type=int, default=0)
     parser.add_argument("--memory", default="5G")
@@ -57,7 +57,7 @@ def main():
     marker.touch()
     lock = (state / ".lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    host_lock = open("/tmp/flux-ltp.lock", "a")
+    host_lock = open("/tmp/gflux-ltp.lock", "a")
     fcntl.flock(host_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     env_bin = state / "bin/gflux-manager"
     image = state / "images/gflux-oci.iso"
@@ -68,9 +68,9 @@ def main():
     if program[0] == "--":
         program = program[1:]
     assert program
-    print("Flux reference command (shown for comparison):", flush=True)
+    print("Historical gflux reference command (shown for comparison):", flush=True)
     print("$ " + shlex.join(["docker", "run", "--rm", "-it", "--runtime=flux", args.image, *program]), flush=True)
-    print("gFlux imports the Docker filesystem and runs the OCI process in its VM.", flush=True)
+    print("gflux imports the Docker filesystem and runs the OCI process in its VM.", flush=True)
     inspected = subprocess.run(["docker", "image", "inspect", args.image], capture_output=True, text=True)
     if inspected.returncode:
         run(["docker", "pull", args.image])
@@ -124,24 +124,24 @@ def main():
     print("\nOCI bundle: " + str(bundle.relative_to(state)), flush=True)
     if args.details:
         print(json.dumps(config, indent=2), flush=True)
-    print("\nActual gFlux launch command (from the playground directory):", flush=True)
+    print("\nActual gflux launch command (from the playground directory):", flush=True)
     print("$ " + shlex.join(command), flush=True)
-    print(f"Cores: {len(cpus)-1} guest CPUs + 1 host sidecar + 1 backend; total {len(cpus)+1}.", flush=True)
+    print(f"Cores: {len(cpus)-1} guest CPUs + 1 host sidecar + 1 virtiofsd CPU; total {len(cpus)+1}.", flush=True)
     if args.prepare or args.print_command:
         return
     assert os.isatty(0) and os.isatty(1), "Interactive OCI run needs a terminal"
     runtime = state / "run"
     runtime.mkdir(exist_ok=True)
-    print("\nStarting gFlux; exit or Ctrl-D leaves bash. /work persists in this bundle.\n", flush=True)
+    print("\nStarting gflux; exit or Ctrl-D leaves bash. /work persists in this bundle.\n", flush=True)
     if args.quiet:
         log = runtime / f"launcher-{time.time_ns()}.log"
-        print("Backend diagnostics: " + str(log.relative_to(state)), flush=True)
+        print("Virtiofsd diagnostics: " + str(log.relative_to(state)), flush=True)
         with log.open("wb") as diagnostics:
             result = subprocess.run(command, cwd=state, stderr=diagnostics,
                                     env={**os.environ, "TMPDIR": str(runtime)})
     else:
         result = subprocess.run(command, cwd=state, env={**os.environ, "TMPDIR": str(runtime)})
-    print(f"\ngFlux session exited with status {result.returncode}", flush=True)
+    print(f"\ngflux session exited with status {result.returncode}", flush=True)
     raise SystemExit(result.returncode)
 
 

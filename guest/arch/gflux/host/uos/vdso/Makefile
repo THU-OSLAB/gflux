@@ -12,7 +12,7 @@ ccflags-y += -DDISABLE_BRANCH_PROFILING
 CFLAGS_vclock_gettime.o += -I$(srctree)
 CFLAGS_REMOVE_vclock_gettime.o = $(CC_FLAGS_FTRACE)
 
-# Linux x86 exports the ABI and uses lib/vdso/gettimeofday.c. gFlux supplies
+# Linux x86 exports the ABI and uses lib/vdso/gettimeofday.c. gflux supplies
 # only asm/vdso/gettimeofday.h and the syscall gate.
 $(obj)/vclock_gettime.o: $(GFLUX_VDSO_CLOCK_SOURCE) FORCE
 	$(call if_changed_rule,cc_o_c)

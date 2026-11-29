@@ -36,14 +36,14 @@ pub const PROBE_START: u64 = 196 * 1024 * 1024;
 pub const PROBE_END: u64 = PROBE_START + 4 * 1024 * 1024;
 // The guest remains CPL3: use the upper part of the *lower canonical half*,
 // disjoint from application PGD slots. The upper canonical half is host-only.
-pub const R3_DIRECT_BASE: u64 = gflux_abi::elf::LINUX_DIRECT_BASE;
-pub const LINUX_SHARED_START: u64 = R3_DIRECT_BASE + gflux_abi::elf::LINUX_IMAGE_START;
+pub const GUEST_DIRECT_BASE: u64 = gflux_abi::elf::LINUX_DIRECT_BASE;
+pub const LINUX_SHARED_START: u64 = GUEST_DIRECT_BASE + gflux_abi::elf::LINUX_IMAGE_START;
 pub const LINUX_RAM_START: u64 = gflux_abi::elf::LINUX_IMAGE_END;
 // The legacy profile allocates contiguous low RAM. A separately requested
 // high-memory profile selects a contiguous E820 range beyond the PCI hole.
 pub const LINUX_PHYSICAL_LIMIT: u64 = MMIO_START;
 // Layout ceiling only: runtime buffer admission uses the actual allocation end.
-pub const LINUX_SHARED_END: u64 = R3_DIRECT_BASE + DIRECT_SIZE;
+pub const LINUX_SHARED_END: u64 = GUEST_DIRECT_BASE + DIRECT_SIZE;
 
 /// Multiboot v1 mem_upper is KiB above 1 MiB, bounded by the first RAM hole.
 /// Round down, never up into firmware memory. This is a capacity, not a claim
@@ -71,7 +71,7 @@ pub const USER_RESERVED: [ReservedRange; 1] = [ReservedRange {
 }];
 const _: () = assert!(KERNEL_PML4_SLOT == 511 && DIRECT_PML4_SLOT == 256);
 const _: () = assert!(USER_END <= VMALLOC_START);
-const _: () = assert!(VMALLOC_END <= R3_DIRECT_BASE);
+const _: () = assert!(VMALLOC_END <= GUEST_DIRECT_BASE);
 const _: () = assert!(LINUX_SHARED_END < 1 << 47);
 const _: () = assert!(KERNEL_WINDOW <= PROBE_PHYSICAL_START);
 
@@ -97,8 +97,8 @@ pub fn physical_pointer<T>(physical: u64) -> *mut T {
 #[cfg(test)]
 mod tests {
     pub const fn linux_shared_address(address: u64) -> bool {
-        (address >= LINUX_SHARED_START && address < R3_DIRECT_BASE + LINUX_PHYSICAL_LIMIT)
-            || (address >= R3_DIRECT_BASE + MMIO_END && address < LINUX_SHARED_END)
+        (address >= LINUX_SHARED_START && address < GUEST_DIRECT_BASE + LINUX_PHYSICAL_LIMIT)
+            || (address >= GUEST_DIRECT_BASE + MMIO_END && address < LINUX_SHARED_END)
     }
 
     use super::*;
@@ -169,8 +169,8 @@ mod tests {
         assert!(linux_shared_address(LINUX_SHARED_END - 1));
         assert!(!linux_shared_address(PROBE_START));
         assert!(!linux_shared_address(PROBE_END - 1));
-        assert!(!linux_shared_address(R3_DIRECT_BASE + MMIO_START));
-        assert!(linux_shared_address(R3_DIRECT_BASE + MMIO_END));
+        assert!(!linux_shared_address(GUEST_DIRECT_BASE + MMIO_START));
+        assert!(linux_shared_address(GUEST_DIRECT_BASE + MMIO_END));
     }
 
     #[test]

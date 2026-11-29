@@ -54,7 +54,7 @@ fn create(dir: &Path, options: &CreateOptions) -> io::Result<()> {
         .arg(&options.bundle);
     if let Some(socket) = &options.console_socket {
         // The shim waits for the create command's diagnostic pipe to close.
-        // The host Linux backend receives its own PTY when the supervisor starts it.
+        // The Linux host process receives its own PTY when the supervisor starts it.
         cmd.arg("--console-socket")
             .arg(socket)
             .stdin(std::process::Stdio::null())
@@ -113,9 +113,9 @@ fn create(dir: &Path, options: &CreateOptions) -> io::Result<()> {
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
-        if let Ok(fd) = File::open(dir.join("backend.json")) {
-            let backend: ProcessIdentity = serde_json::from_reader(fd)?;
-            backend.wait_for_exit(Duration::from_secs(5))?;
+        if let Ok(fd) = File::open(dir.join("host-process.json")) {
+            let host_process: ProcessIdentity = serde_json::from_reader(fd)?;
+            host_process.wait_for_exit(Duration::from_secs(5))?;
         }
         crate::platform::cgroup::cleanup(dir)?;
         fs::remove_dir_all(dir)?;
@@ -256,9 +256,9 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
                 p.owner.signal(libc::SIGKILL)?;
                 p.owner.wait_for_exit(Duration::from_secs(5))?;
             }
-            let backend: ProcessIdentity =
-                serde_json::from_reader(File::open(dir.join("backend.json"))?)?;
-            backend.wait_for_exit(Duration::from_secs(5))?;
+            let host_process: ProcessIdentity =
+                serde_json::from_reader(File::open(dir.join("host-process.json"))?)?;
+            host_process.wait_for_exit(Duration::from_secs(5))?;
             crate::platform::cgroup::cleanup(&dir)?;
             fs::remove_dir_all(dir)?;
         }

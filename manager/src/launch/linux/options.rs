@@ -1,4 +1,4 @@
-//! Options accepted by the Linux native backend.
+//! Options accepted by the Linux host process.
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ pub(super) fn path(path: &Path) -> io::Result<String> {
     fs::canonicalize(path)?
         .into_os_string()
         .into_string()
-        .map_err(|_| invalid("native resource path is not UTF-8"))
+        .map_err(|_| invalid("host resource path is not UTF-8"))
 }
 
 impl Options {

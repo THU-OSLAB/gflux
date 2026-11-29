@@ -1,4 +1,4 @@
-//! Export manifest validation and QEMU arguments for the storage backend.
+//! Export manifest validation and QEMU arguments for the storage provider.
 use super::{Cache, Export};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -79,11 +79,13 @@ impl Manifest {
 
     pub fn check_cpus(&self, cpus: Option<&[usize]>) -> io::Result<()> {
         if let Some(cpus) = cpus {
-            let backend = self.host_cpu.ok_or_else(|| {
+            let export_cpu = self.host_cpu.ok_or_else(|| {
                 invalid("pinned VMs require an explicit hostfs host_cpu outside --host-cpus")
             })?;
-            if cpus.contains(&backend) {
-                return Err(invalid("hostfs host_cpu must not overlap vCPU host CPUs"));
+            if cpus.contains(&export_cpu) {
+                return Err(invalid(
+                    "hostfs host_cpu must not overlap VM CPU placement CPUs",
+                ));
             }
         }
         Ok(())
@@ -193,7 +195,7 @@ mod tests {
         );
     }
     #[test]
-    fn separates_backend_and_vcpus() {
+    fn separates_export_daemon_and_vm_cpu_placement() {
         let mut manifest = parse(r#"{"version":1,"exports":[{"tag":"x","source":"x"}]}"#);
         assert!(manifest.check_cpus(Some(&[2, 3])).is_err());
         manifest.host_cpu = Some(2);

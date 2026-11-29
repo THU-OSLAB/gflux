@@ -49,7 +49,7 @@ pub fn inspect_linux(args: Vec<String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Report host virtualization readiness for both the QEMU and Linux backends.
+/// Report host virtualization readiness for the QEMU VM and Linux host.
 pub fn doctor() -> ExitCode {
     let host = platform::current();
     let caps = host.capabilities();
@@ -60,7 +60,7 @@ pub fn doctor() -> ExitCode {
             false
         }
     };
-    println!("gFlux host doctor: {:?}", host.os());
+    println!("gflux host doctor: {:?}", host.os());
     println!("  default accelerator: {}", caps.default_accelerator.name());
     println!("  host accelerators: {:?}", caps.accelerators);
     println!("  exact CPU binding: {}", caps.exact_cpu_affinity);
@@ -184,7 +184,7 @@ fn linux_tools() -> bool {
 
 pub fn usage() {
     println!(
-        "gflux-manager - gFlux instance lifecycle CLI\n\n\
+        "gflux-manager - gflux instance lifecycle CLI\n\n\
          Usage:\n  gflux-manager doctor\n  \
          gflux-manager inspect-linux ELF_PATH\n  \
          gflux-manager qemu-command [OPTIONS]\n  \

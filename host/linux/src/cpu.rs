@@ -1,4 +1,4 @@
-//! Logical-to-host CPU placement. One worker owns each selected host CPU.
+//! Logical-to-host CPU placement. One host thread owns each selected host CPU.
 use std::collections::BTreeSet;
 use std::io;
 

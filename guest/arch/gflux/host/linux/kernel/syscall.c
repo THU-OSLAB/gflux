@@ -31,24 +31,24 @@
 
 typedef long (*syscall_ptr_t)(long a1, ...);
 
-#define FLUX_IOPORT_COUNT 65536UL
+#define GFLUX_IOPORT_COUNT 65536UL
 
-#define FLUX_MAP_FIXED_FLAGS (MAP_FIXED | MAP_FIXED_NOREPLACE)
+#define GFLUX_MAP_FIXED_FLAGS (MAP_FIXED | MAP_FIXED_NOREPLACE)
 
 /* The runtime header, call gates and return targets are guest-owned. Linux
  * mm syscalls must never split, remap or protect that interval.
  */
-static __always_inline bool flux_runtime_reserved_range(unsigned long start,
+static __always_inline bool gflux_runtime_reserved_range(unsigned long start,
 						       unsigned long len)
 {
 	if (!len)
 		return false;
 	if (start < PAGE_SIZE)
 		return true;
-	if (start >= FLUX_RUNTIME_END)
+	if (start >= GFLUX_RUNTIME_END)
 		return false;
 
-	return start >= FLUX_RODATA_ADDR || len > FLUX_RODATA_ADDR - start;
+	return start >= GFLUX_RODATA_ADDR || len > GFLUX_RODATA_ADDR - start;
 }
 
 SYSCALL_DEFINE5(gflux_perf_event_open,
@@ -167,7 +167,7 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 
 #ifdef CONFIG_SECCOMP
 	/*
-	 * Flux's direct-call ABI can reach this entry with the derived syscall
+	 * gflux's direct-call ABI can reach this entry with the derived syscall
 	 * work bit missing after task creation. The seccomp mode is authoritative;
 	 * restore its work bit before the generic entry code evaluates filters.
 	 */
@@ -222,7 +222,7 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 		     (ti_work & (_TIF_SIGPENDING | _TIF_NOTIFY_RESUME))))
 		goto slow_exit;
 
-	flux_restore_user_fpstate(ti_work);
+	gflux_restore_user_fpstate(ti_work);
 	/*
 	 * Host calls restore their captured TLS and task switches install this
 	 * task's saved TLS before resuming the C call. No return context changed
@@ -264,7 +264,7 @@ asmlinkage void syscall_entry_slow(struct pt_regs *regs, int nr)
 
 
 /**
- * syscall_entry_env - slow path for syscalls called from Flux
+ * syscall_entry_env - slow path for syscalls called from gflux
  * Env.
  */
 asmlinkage void syscall_entry_env(struct pt_regs *regs, int nr)
@@ -290,12 +290,12 @@ asmlinkage void syscall_entry_env(struct pt_regs *regs, int nr)
 
 
 	/*
-	 * Env syscalls return to Flux runtime C code, not directly to Flux
+	 * Env syscalls return to gflux runtime C code, not directly to gflux
 	 * userspace.  Running the full syscall_exit_to_user_mode() path here can
-	 * deliver Flux signals on the runtime C stack saved in regs->sp, corrupting
-	 * the host-side loader frame before we jump into the Flux program.  Bounce
+	 * deliver gflux signals on the runtime C stack saved in regs->sp, corrupting
+	 * the host-side loader frame before we jump into the gflux program.  Bounce
 	 * context tracking without processing pending user work; real signal
-	 * delivery is deferred until an actual Flux-user return path.
+	 * delivery is deferred until an actual gflux-user return path.
 	 */
 	exit_to_user_mode();
 	enter_from_user_mode(regs);
@@ -317,7 +317,7 @@ SYSCALL_DEFINE1(gflux_iopl, unsigned int, level)
 			return -EPERM;
 	}
 
-	ret = flux_host_iopl(level);
+	ret = gflux_host_iopl(level);
 	if (!ret)
 		current->thread.iopl_emul = level;
 	return ret;
@@ -326,7 +326,7 @@ SYSCALL_DEFINE1(gflux_iopl, unsigned int, level)
 SYSCALL_DEFINE3(gflux_ioperm, unsigned long, from, unsigned long, num, int,
 		turn_on)
 {
-	if ((from + num <= from) || (from + num > FLUX_IOPORT_COUNT))
+	if ((from + num <= from) || (from + num > GFLUX_IOPORT_COUNT))
 		return -EINVAL;
 
 	if (turn_on &&
@@ -334,7 +334,7 @@ SYSCALL_DEFINE3(gflux_ioperm, unsigned long, from, unsigned long, num, int,
 	     security_locked_down(LOCKDOWN_IOPORT)))
 		return -EPERM;
 
-	return flux_host_ioperm(from, num, turn_on);
+	return gflux_host_ioperm(from, num, turn_on);
 }
 
 SYSCALL_DEFINE3(gflux_mprotect, unsigned long, start, size_t, len,
@@ -342,14 +342,14 @@ SYSCALL_DEFINE3(gflux_mprotect, unsigned long, start, size_t, len,
 {
 	if (offset_in_page(start))
 		return -EINVAL;
-	if (flux_runtime_reserved_range(start, len))
+	if (gflux_runtime_reserved_range(start, len))
 		return start < PAGE_SIZE ? -ENOMEM : -EPERM;
 	return sys_mprotect(start, len, prot);
 }
 
 SYSCALL_DEFINE2(gflux_munmap, unsigned long, addr, size_t, len)
 {
-	if (flux_runtime_reserved_range(addr, len))
+	if (gflux_runtime_reserved_range(addr, len))
 		return -EPERM;
 	return vm_munmap(addr, len);
 }
@@ -360,9 +360,9 @@ SYSCALL_DEFINE5(gflux_mremap, unsigned long, addr, unsigned long, old_len,
 {
 	if (!PAGE_ALIGNED(addr))
 		return -EINVAL;
-	if (flux_runtime_reserved_range(addr, old_len) ||
+	if (gflux_runtime_reserved_range(addr, old_len) ||
 	    ((flags & MREMAP_FIXED) &&
-	     flux_runtime_reserved_range(new_addr, new_len)))
+	     gflux_runtime_reserved_range(new_addr, new_len)))
 		return -EPERM;
 	return sys_mremap(addr, old_len, new_len, flags, new_addr);
 }
@@ -371,12 +371,12 @@ SYSCALL_DEFINE3(gflux_madvise, unsigned long, start, size_t, len, int, behavior)
 {
 	if (!PAGE_ALIGNED(start))
 		return -EINVAL;
-	if (flux_runtime_reserved_range(start, len))
+	if (gflux_runtime_reserved_range(start, len))
 		return -EPERM;
 	return sys_madvise(start, len, behavior);
 }
 
-long flux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
+long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
 		   unsigned long flags, unsigned long fd, unsigned long off)
 {
 	unsigned int read_implies_exec = current->personality & READ_IMPLIES_EXEC;
@@ -384,8 +384,8 @@ long flux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
 
 	if (offset_in_page(off))
 		return -EINVAL;
-	if ((flags & FLUX_MAP_FIXED_FLAGS) &&
-	    flux_runtime_reserved_range(addr, len))
+	if ((flags & GFLUX_MAP_FIXED_FLAGS) &&
+	    gflux_runtime_reserved_range(addr, len))
 		return -EPERM;
 	/* Resolve effective executable permissions against the resulting VMA. */
 	current->personality &= ~READ_IMPLIES_EXEC;
@@ -398,5 +398,5 @@ SYSCALL_DEFINE6(gflux_mmap, unsigned long, addr, unsigned long, len,
 		unsigned long, prot, unsigned long, flags,
 		unsigned long, fd, unsigned long, off)
 {
-	return flux_sys_mmap(addr, len, prot, flags, fd, off);
+	return gflux_sys_mmap(addr, len, prot, flags, fd, off);
 }

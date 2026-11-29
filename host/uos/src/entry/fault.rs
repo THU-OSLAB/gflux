@@ -6,7 +6,7 @@ use core::arch::asm;
 use gflux_abi::uos::context::{self, GuestContext};
 
 /// Hardware exceptions from Linux are already copied onto the current task's
-/// stack before CPL3 is entered. No r0 fault-return slot must survive a sleep.
+/// stack before CPL3 is entered. No host fault-return slot must survive a sleep.
 #[unsafe(no_mangle)]
 extern "C" fn gflux_exception(vector: u64, address: u64, frame: *mut PageFaultFrame) {
     let local = local_state();

@@ -1,4 +1,4 @@
-//! Backend boot description built from one prepared OCI launch.
+//! Host boot description built from one prepared OCI launch.
 use super::options::{Options, invalid, path};
 use crate::exports::{Cache, FileExport};
 use crate::oci;
@@ -23,7 +23,7 @@ pub(super) fn boot(
     for export in &prepared.manifest.exports {
         if export.cache == Cache::Mutable {
             return Err(invalid(
-                "native hostfs needs exclusive or immutable export caching",
+                "Linux hostfs needs exclusive or immutable export caching",
             ));
         }
         let source = if launch
@@ -84,7 +84,7 @@ pub(super) fn boot(
             oom_score_adj: launch.oom_score_adj,
             dma_bytes: 0,
             counter_hz: options.counter_hz,
-            command_line: "console=flux_cons0".into(),
+            command_line: "console=gflux_cons0".into(),
             diagnostics: Some(
                 options
                     .console_log

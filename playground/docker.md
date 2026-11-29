@@ -8,9 +8,9 @@ From the source repository on the workstation:
 
 This deploys the small Python driver to AR200CA (`tiankaifu@100.100.0.18`),
 exports the Docker image into an independent OCI rootfs, prints the complete
-gFlux command, and opens a real guest PTY. Docker is used to obtain the image
-filesystem; `gflux-manager run-bundle` executes the process under gFlux. The printed
-`docker run --runtime=flux` line is a reference to the original Flux interface.
+gflux command, and opens a real guest PTY. Docker is used to obtain the image
+filesystem; `gflux-manager run-bundle` executes the process under gflux. The printed
+`docker run --runtime=flux` line is a reference to the original gflux interface.
 
 To inspect the OCI configuration and command without starting a VM:
 
@@ -19,7 +19,7 @@ To inspect the OCI configuration and command without starting a VM:
 ```
 
 `--prepare` exports the image and writes the bundle without launching.
-Use `--quiet` to save backend diagnostics to `run/launcher-*.log`, keeping
+Use `--quiet` to save virtiofsd diagnostics to `run/launcher-*.log`, keeping
 the interactive terminal focused on the application. Options
 must precede the image name; put the guest program after `--`. With no guest
 program, interactive bash is selected. `exit` or Ctrl-D returns to the host.
@@ -33,8 +33,8 @@ The bundle records `config.json`, the original Docker image metadata and
 `launch.json` with the argument array, working directory and core accounting.
 Displayed launch paths are relative to the playground directory.
 
-The default has three guest workers plus one host sidecar on physical CPUs
-`2,4,6,8`; backend CPU 0 is additional: five physical cores total. VM RAM is
+The default has three guest host threads plus one host sidecar on physical CPUs
+`2,4,6,8`; virtiofsd CPU 0 is additional: five physical cores total. VM RAM is
 5 GiB, sufficient for the prepared image's 1-GiB contiguous high-RAM guest lease.
 `--host-cpus`, `--host-cpu` and `--memory` can override the VM profile.
 Host-local launches use the same driver through `sudo`:

@@ -17,7 +17,7 @@
 #include <asm/irq.h>
 #include <asm/irqflags.h>
 
-int flux_timer_irq;
+int gflux_timer_irq;
 
 struct irq_timer {
 	int cpu;
@@ -32,7 +32,7 @@ static int irq_clock_next_event(unsigned long delta,
 	struct irq_timer *timer =
 		container_of((char (*)[64])ce->name, struct irq_timer, name);
 
-	return flux_ops_timer_set_oneshot(timer->handle, delta);
+	return gflux_ops_timer_set_oneshot(timer->handle, delta);
 }
 
 static int irq_clock_shutdown(struct clock_event_device *ce)
@@ -40,7 +40,7 @@ static int irq_clock_shutdown(struct clock_event_device *ce)
 	struct irq_timer *timer =
 		container_of((char (*)[64])ce->name, struct irq_timer, name);
 
-	return flux_ops_timer_set_oneshot(timer->handle, 0);
+	return gflux_ops_timer_set_oneshot(timer->handle, 0);
 }
 
 static void irq_clock_broadcast(const struct cpumask *mask)
@@ -49,7 +49,7 @@ static void irq_clock_broadcast(const struct cpumask *mask)
 	int cpu;
 
 	for_each_cpu(cpu, mask) {
-		flux_tick_broadcast(cpu);
+		gflux_tick_broadcast(cpu);
 	}
 #endif
 }
@@ -69,38 +69,38 @@ static int irq_timer_starting_cpu(unsigned int cpu)
 {
 	struct clock_event_device *ce = per_cpu_ptr(&irq_clock_event, cpu);
 	struct irq_timer *timer = per_cpu_ptr(&irq_timer, cpu);
-	struct flux_timer_args args;
+	struct gflux_timer_args args;
 
 	snprintf(timer->name, sizeof(timer->name), "irq_timer%d", cpu);
 	timer->ce = ce;
 	timer->cpu = cpu;
 	args.cpu = cpu;
 	args.oneshot = 1; /* support periodic ? */
-	timer->handle = flux_ops_timer_alloc(&args);
+	timer->handle = gflux_ops_timer_alloc(&args);
 	if (!timer->handle) {
-		flux_debug("failed to allocate timer\n");
+		gflux_debug("failed to allocate timer\n");
 		return -ENODEV;
 	}
 
 	/* hack: ce->name implies the address of irq_timer! */
 	ce->name = timer->name;
 	ce->cpumask = cpumask_of(cpu);
-	ce->irq = flux_timer_irq;
+	ce->irq = gflux_timer_irq;
 
 	clockevents_config_and_register(ce, NSEC_PER_SEC, 50000, 0x7fffffff);
 
-	enable_percpu_irq(flux_timer_irq,
-			  irq_get_trigger_type(flux_timer_irq));
+	enable_percpu_irq(gflux_timer_irq,
+			  irq_get_trigger_type(gflux_timer_irq));
 	return 0;
 }
 
 static int irq_timer_dying_cpu(unsigned int cpu)
 {
-	disable_percpu_irq(flux_timer_irq);
+	disable_percpu_irq(gflux_timer_irq);
 	return 0;
 }
 
-static irqreturn_t flux_timer_interrupt(int irq, void *dev_id)
+static irqreturn_t gflux_timer_interrupt(int irq, void *dev_id)
 {
 	struct clock_event_device *dev = this_cpu_ptr(&irq_clock_event);
 	struct irq_timer *timer = this_cpu_ptr(&irq_timer);
@@ -110,7 +110,7 @@ static irqreturn_t flux_timer_interrupt(int irq, void *dev_id)
 	 * event.  A stale retry returns zero and must not run the handler or clear
 	 * the newer deadline.  ULONG_MAX is reserved as the claim operation.
 	 */
-	if (flux_ops_timer_set_oneshot(timer->handle, ~0UL) <= 0)
+	if (gflux_ops_timer_set_oneshot(timer->handle, ~0UL) <= 0)
 		return IRQ_HANDLED;
 
 	dev->event_handler(dev);
@@ -118,33 +118,33 @@ static irqreturn_t flux_timer_interrupt(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-int __init flux_timer_irq_init(void)
+int __init gflux_timer_irq_init(void)
 {
 	int ret = 0;
 
-	flux_timer_irq = irq_alloc_desc(NUMA_NO_NODE);
-	if (flux_timer_irq < 0) {
-		flux_debug("failed to allocate timer irq %d\n",
-			  flux_timer_irq);
+	gflux_timer_irq = irq_alloc_desc(NUMA_NO_NODE);
+	if (gflux_timer_irq < 0) {
+		gflux_debug("failed to allocate timer irq %d\n",
+			  gflux_timer_irq);
 		goto out;
 	}
-	irq_set_percpu_devid(flux_timer_irq);
-	irq_set_chip_and_handler(flux_timer_irq, &dummy_irq_chip,
+	irq_set_percpu_devid(gflux_timer_irq);
+	irq_set_chip_and_handler(gflux_timer_irq, &dummy_irq_chip,
 				 handle_percpu_irq);
 
-	ret = request_percpu_irq(flux_timer_irq, flux_timer_interrupt,
+	ret = request_percpu_irq(gflux_timer_irq, gflux_timer_interrupt,
 				 "irq-timer", &irq_clock_event);
 	if (ret) {
-		flux_debug("failed to register timer irq %d\n", ret);
+		gflux_debug("failed to register timer irq %d\n", ret);
 		goto out;
 	}
 
 	ret = cpuhp_setup_state(CPUHP_AP_CLINT_TIMER_STARTING,
-				"clockevents/flux/timer:starting",
+				"clockevents/gflux/timer:starting",
 				irq_timer_starting_cpu,
 				irq_timer_dying_cpu);
 	if (ret) {
-		flux_debug("cpuhp setup state failed %d\n", ret);
+		gflux_debug("cpuhp setup state failed %d\n", ret);
 		goto out_free_irq;
 	}
 
@@ -152,12 +152,12 @@ int __init flux_timer_irq_init(void)
 
 	return 0;
 out_free_irq:
-	free_percpu_irq(flux_timer_irq, &irq_clock_event);
+	free_percpu_irq(gflux_timer_irq, &irq_clock_event);
 out:
-	flux_debug("failed to init timer\n");
+	gflux_debug("failed to init timer\n");
 	return ret;
 }
 
-void flux_cpu_clock_init(int cpu)
+void gflux_cpu_clock_init(int cpu)
 {
 }

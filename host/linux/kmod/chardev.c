@@ -1,4 +1,4 @@
-#define pr_fmt(fmt) "flux: " fmt
+#define pr_fmt(fmt) "gflux: " fmt
 
 #include <linux/mman.h>
 #include <linux/module.h>
@@ -23,9 +23,9 @@
 #include "symbols.h"
 
 /* shared memory region between kernel and user space */
-__read_mostly struct flux_shm *flux_shm;
+__read_mostly struct gflux_shm *gflux_shm;
 
-struct flux_dev {
+struct gflux_dev {
 	const char *name;
 	int init;
 	int minor;
@@ -33,24 +33,24 @@ struct flux_dev {
 	struct file_operations fops;
 };
 
-static dev_t flux_dev_base;
-static int flux_dev_region_init;
+static dev_t gflux_dev_base;
+static int gflux_dev_region_init;
 
-static long flux_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+static long gflux_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	switch (cmd) {
-	case FLUX_DEV_IO_POSSIBLE_CPUS:
+	case GFLUX_DEV_IO_POSSIBLE_CPUS:
 		return arg ? -EINVAL : (long)nr_cpu_ids;
-	case FLUX_DEV_IO_BIND_WORKER_IRQ:
-		return arg ? -EINVAL : flux_worker_irq_bind();
-	case FLUX_DEV_IO_START_MAP_SHARED:
-		return flux_mm_hook_install();
-	case FLUX_DEV_IO_END_MAP_SHARED:
-		return flux_mm_hook_remove();
-	case FLUX_DEV_IO_EXECVE:
-		return flux_execve(arg);
-	case FLUX_DEV_IO_DUMP_VMAS:
-		/* Retired diagnostic ioctl; use native /proc/<pid>/maps. */
+	case GFLUX_DEV_IO_BIND_THREAD_IRQ:
+		return arg ? -EINVAL : gflux_thread_irq_bind();
+	case GFLUX_DEV_IO_START_MAP_SHARED:
+		return gflux_mm_hook_install();
+	case GFLUX_DEV_IO_END_MAP_SHARED:
+		return gflux_mm_hook_remove();
+	case GFLUX_DEV_IO_EXECVE:
+		return gflux_execve(arg);
+	case GFLUX_DEV_IO_DUMP_VMAS:
+		/* Retired diagnostic ioctl; use host /proc/<pid>/maps. */
 		return 0;
 	default:
 		pr_err("unknown ioctl command: %u\n", cmd);
@@ -59,16 +59,16 @@ static long flux_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	return 0;
 }
 
-static int flux_mmap(struct file *filp, struct vm_area_struct *vma)
+static int gflux_mmap(struct file *filp, struct vm_area_struct *vma)
 {
 	int err;
 	unsigned long pfn;
-	size_t shm_size = sizeof(struct flux_shm);
+	size_t shm_size = sizeof(struct gflux_shm);
 
 	if (vma->vm_end - vma->vm_start < shm_size)
 		return -EINVAL;
 
-	pfn = virt_to_phys((void __force *)flux_shm) >> PAGE_SHIFT;
+	pfn = virt_to_phys((void __force *)gflux_shm) >> PAGE_SHIFT;
 
 	err = remap_pfn_range(vma, vma->vm_start, pfn, shm_size,
 			      vma->vm_page_prot);
@@ -80,89 +80,89 @@ static int flux_mmap(struct file *filp, struct vm_area_struct *vma)
 }
 
 /* The control mapping always projects the module's fixed shared allocation. */
-bool flux_control_vma_shared(const struct vm_area_struct *vma)
+bool gflux_control_vma_shared(const struct vm_area_struct *vma)
 {
-	return vma->vm_file && vma->vm_file->f_op->mmap == flux_mmap;
+	return vma->vm_file && vma->vm_file->f_op->mmap == gflux_mmap;
 }
 
-static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
+static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 			  unsigned long arg)
 {
-	struct flux_mm_ctx *ctx = (struct flux_mm_ctx *)filp->private_data;
+	struct gflux_mm_ctx *ctx = (struct gflux_mm_ctx *)filp->private_data;
 	long err = 0;
 
 	if (!ctx || !kref_get_unless_zero(&ctx->refcount))
 		return -EINVAL;
 
 	switch (cmd) {
-	case FLUX_DEV_IO_UPF_SETUP:
-	case FLUX_DEV_IO_UPF_ROOT:
-	case FLUX_DEV_IO_UPF_ATTACH:
-	case FLUX_DEV_IO_UPF_FAULT:
-	case FLUX_DEV_IO_UPF_SWITCH:
-	case FLUX_DEV_IO_UPF_TABLE:
+	case GFLUX_DEV_IO_UPF_SETUP:
+	case GFLUX_DEV_IO_UPF_ROOT:
+	case GFLUX_DEV_IO_UPF_ATTACH:
+	case GFLUX_DEV_IO_UPF_FAULT:
+	case GFLUX_DEV_IO_UPF_SWITCH:
+	case GFLUX_DEV_IO_UPF_TABLE:
 		err = -EOPNOTSUPP;
 		break;
-	case FLUX_DEV_IO_MM_FEATURES:
+	case GFLUX_DEV_IO_MM_FEATURES:
 		err = IS_ENABLED(CONFIG_HUGETLB_PMD_PAGE_TABLE_SHARING) ?
-			FLUX_MM_FEATURE_HUGETLB_PMD_SHARE : 0;
+			GFLUX_MM_FEATURE_HUGETLB_PMD_SHARE : 0;
 		break;
-	case FLUX_DEV_IO_PREPARE_FORK_FAULTS:
+	case GFLUX_DEV_IO_PREPARE_FORK_FAULTS:
 		/* The old bounded snapshot was optional; old guests fall back. */
 		err = -EOPNOTSUPP;
 		break;
-	case FLUX_DEV_IO_BIND_FORK_PROJECTION:
-		err = flux_bind_fork_projection(ctx, arg);
+	case GFLUX_DEV_IO_BIND_FORK_PROJECTION:
+		err = gflux_bind_fork_projection(ctx, arg);
 		break;
-	case FLUX_DEV_IO_FLUSH_USER_MM:
-		err = flux_flush_user_mm(ctx, arg);
+	case GFLUX_DEV_IO_FLUSH_USER_MM:
+		err = gflux_flush_user_mm(ctx, arg);
 		break;
-	case FLUX_DEV_IO_ELASTIC_CREATE:
-		err = flux_elastic_create(arg);
+	case GFLUX_DEV_IO_ELASTIC_CREATE:
+		err = gflux_elastic_create(arg);
 		break;
-	case FLUX_DEV_IO_COPY_PAIRED_MM:
-	case FLUX_DEV_IO_COPY_MM:
-		err = flux_copy_mm(ctx, (int __user *)arg, true, cmd == FLUX_DEV_IO_COPY_PAIRED_MM);
+	case GFLUX_DEV_IO_COPY_PAIRED_MM:
+	case GFLUX_DEV_IO_COPY_MM:
+		err = gflux_copy_mm(ctx, (int __user *)arg, true, cmd == GFLUX_DEV_IO_COPY_PAIRED_MM);
 		break;
-	case FLUX_DEV_IO_COPY_PAIRED_EXEC_MM:
-	case FLUX_DEV_IO_COPY_EXEC_MM:
-		err = flux_copy_mm(ctx, (int __user *)arg, false, cmd == FLUX_DEV_IO_COPY_PAIRED_EXEC_MM);
+	case GFLUX_DEV_IO_COPY_PAIRED_EXEC_MM:
+	case GFLUX_DEV_IO_COPY_EXEC_MM:
+		err = gflux_copy_mm(ctx, (int __user *)arg, false, cmd == GFLUX_DEV_IO_COPY_PAIRED_EXEC_MM);
 		break;
-	case FLUX_DEV_IO_RELEASE_MM:
-		err = flux_release_mm(ctx, arg);
+	case GFLUX_DEV_IO_RELEASE_MM:
+		err = gflux_release_mm(ctx, arg);
 		break;
-	case FLUX_DEV_IO_SWITCH_MM:
-		err = flux_switch_mm(ctx, arg >> 32, arg);
+	case GFLUX_DEV_IO_SWITCH_MM:
+		err = gflux_switch_mm(ctx, arg >> 32, arg);
 		break;
-	case FLUX_DEV_IO_RESERVE_ALIAS_RANGE:
-		err = flux_prepare_alias_reservation(ctx, arg);
+	case GFLUX_DEV_IO_RESERVE_ALIAS_RANGE:
+		err = gflux_prepare_alias_reservation(ctx, arg);
 		break;
-	case FLUX_DEV_IO_ALIAS_PAGES:
-		err = flux_alias_pages(ctx, arg);
+	case GFLUX_DEV_IO_ALIAS_PAGES:
+		err = gflux_alias_pages(ctx, arg);
 		break;
-	case FLUX_DEV_IO_UNALIAS_USER_MM:
-		err = flux_unalias_user_mm(ctx, arg);
+	case GFLUX_DEV_IO_UNALIAS_USER_MM:
+		err = gflux_unalias_user_mm(ctx, arg);
 		break;
-	case FLUX_DEV_IO_UNALIAS_PAGES:
-		err = flux_unalias_pages(ctx, arg);
+	case GFLUX_DEV_IO_UNALIAS_PAGES:
+		err = gflux_unalias_pages(ctx, arg);
 		break;
-	case FLUX_DEV_IO_UNALIAS_KERNEL_PAGES:
-		err = flux_unalias_kernel_pages(ctx, arg);
+	case GFLUX_DEV_IO_UNALIAS_KERNEL_PAGES:
+		err = gflux_unalias_kernel_pages(ctx, arg);
 		break;
-	case FLUX_DEV_IO_FORK_ALIAS_BEGIN:
-		err = flux_fork_alias_begin(ctx, arg);
+	case GFLUX_DEV_IO_FORK_ALIAS_BEGIN:
+		err = gflux_fork_alias_begin(ctx, arg);
 		break;
-	case FLUX_DEV_IO_FORK_ALIAS_END:
-		err = flux_fork_alias_end(ctx, arg);
+	case GFLUX_DEV_IO_FORK_ALIAS_END:
+		err = gflux_fork_alias_end(ctx, arg);
 		break;
-	case FLUX_DEV_IO_GET_BASE_MAPS:
-		err = flux_mm_get_base_maps(ctx, arg);
+	case GFLUX_DEV_IO_GET_BASE_MAPS:
+		err = gflux_mm_get_base_maps(ctx, arg);
 		break;
-	case FLUX_DEV_IO_GET_APP_MAPS:
-		err = flux_mm_get_app_maps(ctx, arg);
+	case GFLUX_DEV_IO_GET_APP_MAPS:
+		err = gflux_mm_get_app_maps(ctx, arg);
 		break;
-	case FLUX_DEV_IO_GET_APP_SMAPS:
-		err = flux_mm_get_app_smaps(ctx, arg);
+	case GFLUX_DEV_IO_GET_APP_SMAPS:
+		err = gflux_mm_get_app_smaps(ctx, arg);
 		break;
 	default:
 		pr_err("unknown mm ioctl command: %u\n", cmd);
@@ -170,59 +170,59 @@ static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 		break;
 	}
 
-	kref_put(&ctx->refcount, flux_mm_ctx_release);
+	kref_put(&ctx->refcount, gflux_mm_ctx_release);
 	return err;
 }
 
-static int flux_mm_open(struct inode *inode, struct file *filp)
+static int gflux_mm_open(struct inode *inode, struct file *filp)
 {
 	int err;
 
 	pr_info("mm device opened %lx\n", (unsigned long)filp);
-	err = flux_mm_setup_ctx(filp);
+	err = gflux_mm_setup_ctx(filp);
 	if (err)
 		pr_err("failed to setup mm context: %d\n", err);
 
 	return err;
 }
 
-static int flux_mm_release(struct inode *inode, struct file *filp)
+static int gflux_mm_release(struct inode *inode, struct file *filp)
 {
-	struct flux_mm_ctx *ctx = (struct flux_mm_ctx *)filp->private_data;
+	struct gflux_mm_ctx *ctx = (struct gflux_mm_ctx *)filp->private_data;
 	if (ctx) {
 		filp->private_data = NULL;
-		kref_put(&ctx->refcount, flux_mm_ctx_release);
+		kref_put(&ctx->refcount, gflux_mm_ctx_release);
 	}
 	pr_info("mm device released %lx\n", (unsigned long)filp);
 	return 0;
 }
 
-static struct flux_dev flux_devs[] = {
-	[FLUX_DEV] = {
-		.minor = FLUX_DEV,
-		.name = FLUX_DEV_NAME,
+static struct gflux_dev gflux_devs[] = {
+	[GFLUX_DEV] = {
+		.minor = GFLUX_DEV,
+		.name = GFLUX_DEV_NAME,
 		.fops = {
 			.owner = THIS_MODULE,
-			.unlocked_ioctl = flux_ioctl,
-			.mmap = flux_mmap,
+			.unlocked_ioctl = gflux_ioctl,
+			.mmap = gflux_mmap,
 		}
 	},
-	[FLUX_MM_DEV] = {
-		.minor = FLUX_MM_DEV,
-		.name = FLUX_MM_DEV_NAME,
+	[GFLUX_MM_DEV] = {
+		.minor = GFLUX_MM_DEV,
+		.name = GFLUX_MM_DEV_NAME,
 		.fops = {
 			.owner = THIS_MODULE,
-			.unlocked_ioctl = flux_mm_ioctl,
-			.open = flux_mm_open,
-			.release = flux_mm_release,
+			.unlocked_ioctl = gflux_mm_ioctl,
+			.open = gflux_mm_open,
+			.release = gflux_mm_release,
 		},
 	},
 };
 
-static int flux_dev_init(struct flux_dev *dev)
+static int gflux_dev_init(struct gflux_dev *dev)
 {
 	int err;
-	dev_t devno = MKDEV(MAJOR(flux_dev_base), dev->minor);
+	dev_t devno = MKDEV(MAJOR(gflux_dev_base), dev->minor);
 
 	cdev_init(&dev->cdev, &dev->fops);
 	err = cdev_add(&dev->cdev, devno, 1);
@@ -240,7 +240,7 @@ static int flux_dev_init(struct flux_dev *dev)
 	return 0;
 }
 
-static void flux_dev_del(struct flux_dev *dev)
+static void gflux_dev_del(struct gflux_dev *dev)
 {
 	if (!dev->init)
 		return;
@@ -251,37 +251,37 @@ static void flux_dev_del(struct flux_dev *dev)
 	pr_info("device %s unregistered\n", dev->name);
 }
 
-static int __init flux_init(void)
+static int __init gflux_init(void)
 {
 	int err, i;
 	size_t size;
 	unsigned int order;
 
-	pr_info("---- Flux Kernel Module Initializing ----\n");
+	pr_info("---- gflux Kernel Module Initializing ----\n");
 
-	err = flux_symbols_init();
+	err = gflux_symbols_init();
 	if (err) {
 		pr_err("failed to resolve host symbols: %d\n", err);
 		return err;
 	}
 
-	err = alloc_chrdev_region(&flux_dev_base, 0, FLUX_NR_DEVS,
-				  FLUX_DEV_NAME);
+	err = alloc_chrdev_region(&gflux_dev_base, 0, GFLUX_NR_DEVS,
+				  GFLUX_DEV_NAME);
 	if (err) {
 		pr_err("failed to allocate char dev region: %d\n", err);
 		return err;
 	}
-	flux_dev_region_init = 1;
+	gflux_dev_region_init = 1;
 
-	for (i = 0; i < FLUX_NR_DEVS; i++) {
-		err = flux_dev_init(&flux_devs[i]);
+	for (i = 0; i < GFLUX_NR_DEVS; i++) {
+		err = gflux_dev_init(&gflux_devs[i]);
 		if (err) {
-			pr_err("failed to init device %s\n", flux_devs[i].name);
+			pr_err("failed to init device %s\n", gflux_devs[i].name);
 			goto fail_dev_init;
 		}
 	}
 
-	size = sizeof(struct flux_shm);
+	size = sizeof(struct gflux_shm);
 	if (size > 2 * 1024 * 1024) {
 		pr_err("shared memory size %zu exceeds 2MB\n", size);
 		err = -ENOMEM;
@@ -290,19 +290,19 @@ static int __init flux_init(void)
 	order = get_order(size);
 
 	// We need to alloc contiguous pages for the shared memory region.
-	flux_shm = (struct flux_shm *)__get_free_pages(GFP_KERNEL | __GFP_ZERO,
+	gflux_shm = (struct gflux_shm *)__get_free_pages(GFP_KERNEL | __GFP_ZERO,
 						       order);
-	if (!flux_shm) {
+	if (!gflux_shm) {
 		pr_err("failed to allocate shared memory\n");
 		err = -ENOMEM;
 		goto fail_shm;
 	}
 
-	flux_shm->nr_cpus = nr_cpu_ids;
+	gflux_shm->nr_cpus = nr_cpu_ids;
 	pr_info("number of CPUs: %d\n", nr_cpu_ids);
-	pr_info("shared memory allocated at %llx\n", (u64)flux_shm);
+	pr_info("shared memory allocated at %llx\n", (u64)gflux_shm);
 
-	err = flux_mm_hook_init();
+	err = gflux_mm_hook_init();
 	if (err) {
 		pr_err("failed to initialize mm hooks: %d\n", err);
 		goto fail_filter;
@@ -310,40 +310,40 @@ static int __init flux_init(void)
 
 	return 0;
 fail_filter:
-	free_pages((unsigned long)flux_shm, order);
+	free_pages((unsigned long)gflux_shm, order);
 fail_shm:
 fail_dev_init:
-	for (i = 0; i < FLUX_NR_DEVS; i++)
-		flux_dev_del(&flux_devs[i]);
-	if (flux_dev_region_init) {
-		unregister_chrdev_region(flux_dev_base, FLUX_NR_DEVS);
-		flux_dev_region_init = 0;
+	for (i = 0; i < GFLUX_NR_DEVS; i++)
+		gflux_dev_del(&gflux_devs[i]);
+	if (gflux_dev_region_init) {
+		unregister_chrdev_region(gflux_dev_base, GFLUX_NR_DEVS);
+		gflux_dev_region_init = 0;
 	}
 	return err;
 }
 
-static void __exit flux_exit(void)
+static void __exit gflux_exit(void)
 {
 	int i;
-	unsigned int order = get_order(sizeof(struct flux_shm));
+	unsigned int order = get_order(sizeof(struct gflux_shm));
 
-	flux_mm_hook_exit();
+	gflux_mm_hook_exit();
 
-	free_pages((unsigned long)flux_shm, order);
+	free_pages((unsigned long)gflux_shm, order);
 
-	for (i = 0; i < FLUX_NR_DEVS; i++)
-		flux_dev_del(&flux_devs[i]);
+	for (i = 0; i < GFLUX_NR_DEVS; i++)
+		gflux_dev_del(&gflux_devs[i]);
 
-	if (flux_dev_region_init) {
-		unregister_chrdev_region(flux_dev_base, FLUX_NR_DEVS);
-		flux_dev_region_init = 0;
+	if (gflux_dev_region_init) {
+		unregister_chrdev_region(gflux_dev_base, GFLUX_NR_DEVS);
+		gflux_dev_region_init = 0;
 	}
 
-	pr_info("---- Flux Kernel Module Exited ----\n");
+	pr_info("---- gflux Kernel Module Exited ----\n");
 }
 
-module_init(flux_init);
-module_exit(flux_exit);
+module_init(gflux_init);
+module_exit(gflux_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Kaifu Tian");

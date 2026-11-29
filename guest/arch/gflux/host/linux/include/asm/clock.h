@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_FLUX_X86_CLOCK_H
-#define _ASM_FLUX_X86_CLOCK_H
+#ifndef _ASM_GFLUX_X86_CLOCK_H
+#define _ASM_GFLUX_X86_CLOCK_H
 
 static inline u64 now_tsc(void)
 {
@@ -11,4 +11,4 @@ static inline u64 now_tsc(void)
 	return ((u64)hi << 32) | lo;
 }
 
-#endif /* _ASM_FLUX_X86_CLOCK_H */
+#endif /* _ASM_GFLUX_X86_CLOCK_H */

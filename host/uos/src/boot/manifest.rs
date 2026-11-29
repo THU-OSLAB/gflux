@@ -113,7 +113,7 @@ impl InstanceSpec {
 mod tests {
     use super::*;
     #[test]
-    fn one_seed_can_admit_many_residents_on_a_worker() {
+    fn one_seed_can_admit_many_residents_on_one_vm_cpu() {
         let text = "GFLUX_INSTANCES_V1\nseed=0 cpus=1 mode=shared\nseed=0 cpus=1 mode=shared\nseed=0 cpus=1 mode=shared\n";
         let mut iter = specs(text, 1).unwrap();
         for owner in 1..=3 {

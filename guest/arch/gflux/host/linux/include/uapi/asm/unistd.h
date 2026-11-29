@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
-#ifndef _UAPI_ASM_FLUX_UNISTD_H
-#define _UAPI_ASM_FLUX_UNISTD_H
+#ifndef _UAPI_ASM_GFLUX_UNISTD_H
+#define _UAPI_ASM_GFLUX_UNISTD_H
 
 #ifndef __KERNEL__
 #include <asm/unistd_64.h>

@@ -1,4 +1,4 @@
-//! Generic QEMU VM launch used when no OCI backend is available.
+//! Generic QEMU VM launch used when no OCI platform support is available.
 use crate::qemu::VmConfig;
 use std::process::ExitCode;
 
@@ -39,7 +39,7 @@ pub fn print_command(args: Vec<String>) -> ExitCode {
 
 pub fn run_bundle(_: Vec<String>) -> ExitCode {
     eprintln!(
-        "gflux-manager: {:?} OCI storage/terminal backend is not connected yet",
+        "gflux-manager: {:?} OCI storage/terminal support is not connected yet",
         crate::platform::current().os()
     );
     ExitCode::from(2)

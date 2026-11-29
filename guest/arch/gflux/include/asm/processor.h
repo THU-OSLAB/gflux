@@ -105,8 +105,8 @@ struct thread_struct {
 
 int get_tsc_mode(unsigned long adr);
 int set_tsc_mode(unsigned int val);
-bool flux_tsc_enter_kernel_mode(void);
-void flux_tsc_restore_user_mode(bool restore);
+bool gflux_tsc_enter_kernel_mode(void);
+void gflux_tsc_restore_user_mode(bool restore);
 
 extern unsigned long __end_init_task[];
 
@@ -180,7 +180,7 @@ struct mm_struct;
 #ifndef __ASSEMBLY__
 
 #include <asm/cpufeatures.h>
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 
 /*
  *  CPU type and hardware bug flags. Kept separately for each CPU.
@@ -314,7 +314,7 @@ extern void fill_cpuinfo(struct cpuinfo_x86 *c);
 static __always_inline void wrgsbase(u64 val)
 {
 	/* Route this GS update through host instead of a CPL3 WRGSBASE. */
-	if (gflux_abi_syscall1(GFLUX_R0_SYSCALL_SET_GSBASE, val))
+	if (gflux_abi_syscall1(GFLUX_HOST_SYSCALL_SET_GSBASE, val))
 		__builtin_trap();
 }
 
@@ -340,7 +340,7 @@ struct mm_struct;
 #endif
 
 /*
- * Default System Memory Map on gFlux
+ * Default System Memory Map on gflux
  *
  * We assume no memory region overlaps with mapped regions of
  * the address space. Data and code sections are located out of
@@ -391,7 +391,7 @@ void start_thread(struct pt_regs *regs, unsigned long new_ip,
 void start_thread(struct pt_regs *regs, unsigned long new_ip,
 		  unsigned long new_sp);
 
-/* Native user entries save a task-owned frame. Kernel threads may have no
+/* Application entries save a task-owned frame. Kernel threads may have no
  * user frame; do not report a fabricated zero PC for a live user syscall.
  */
 static inline unsigned long gflux_saved_ip(const struct pt_regs *regs)

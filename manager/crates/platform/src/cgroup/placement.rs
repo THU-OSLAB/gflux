@@ -1,4 +1,4 @@
-//! Linux guest cgroup placement and cleanup for native guest processes.
+//! Linux guest cgroup placement and cleanup for host processes.
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
@@ -113,7 +113,7 @@ impl Placement {
         }
     }
 
-    /// The detached supervisor joins before spawning its backend. The runtime
+    /// The detached supervisor joins before spawning its host process. The runtime
     /// CLI retains the ownership record until both processes have exited.
     pub fn enter_supervisor(&mut self, state: &Path) -> io::Result<()> {
         let temp = state.join("cgroups.tmp");
@@ -231,7 +231,7 @@ pub fn cleanup(state: &Path) -> io::Result<()> {
     });
     nodes.dedup_by(|a, b| a.path == b.path && a.dev == b.dev && a.ino == b.ino);
     let mut busy = remove_owned(&nodes)?;
-    // A killed worker can already be a zombie while cgroup v2 is finishing
+    // A killed host thread can already be a zombie while cgroup v2 is finishing
     // task teardown. Give the kernel a bounded interval before journaling
     // directories still owned by a live sibling.
     let until = std::time::Instant::now() + std::time::Duration::from_millis(250);

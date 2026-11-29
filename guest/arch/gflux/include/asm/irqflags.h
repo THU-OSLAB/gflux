@@ -10,34 +10,34 @@
 
 #include <asm/host_irq.h>
 
-static __always_inline unsigned long native_save_flags(void)
+static __always_inline unsigned long guest_save_irq_flags(void)
 {
-	return flux_host_irq_flags();
+	return gflux_host_irq_flags();
 }
 
-static __always_inline void native_irq_enable(void)
+static __always_inline void guest_irq_enable(void)
 {
-	flux_host_irq_enable();
+	gflux_host_irq_enable();
 }
 
-static __always_inline void native_irq_disable(void)
+static __always_inline void guest_irq_disable(void)
 {
-	flux_host_irq_save();
+	gflux_host_irq_save();
 }
 
 static __always_inline unsigned long arch_local_save_flags(void)
 {
-	return native_save_flags();
+	return guest_save_irq_flags();
 }
 
 static __always_inline void arch_local_irq_disable(void)
 {
-	native_irq_disable();
+	guest_irq_disable();
 }
 
 static __always_inline void arch_local_irq_enable(void)
 {
-	native_irq_enable();
+	guest_irq_enable();
 }
 
 static __always_inline int arch_irqs_disabled_flags(unsigned long flags)
@@ -54,7 +54,7 @@ static __always_inline int arch_irqs_disabled(void)
 
 static __always_inline unsigned long arch_local_irq_save(void)
 {
-	return flux_host_irq_save();
+	return gflux_host_irq_save();
 }
 
 static __always_inline void arch_local_irq_restore(unsigned long flags)
@@ -76,7 +76,7 @@ static __always_inline void arch_local_irq_restore(unsigned long flags)
  * The symbol is defined with DEFINE_PER_CPU_SHARED_ALIGNED in gflux_irq.c.
  * Use Linux's existing GS offset directly, without including percpu.h here:
  * generic percpu/preemption headers themselves depend on irqflags.h.
- * The boot path must initialize r3 GS before executing Linux code, as gFlux
+ * The boot path must initialize guest GS before executing Linux code, as gflux
  * already requires for current/task and its other per-CPU variables.
  */
 static __always_inline struct gflux_notify_state *gflux_current_notify(void)
@@ -93,34 +93,34 @@ static __always_inline struct gflux_notify_state *gflux_current_notify(void)
 	return notify;
 }
 
-static __always_inline unsigned long native_save_flags(void)
+static __always_inline unsigned long guest_save_irq_flags(void)
 {
 	return gflux_irq_flags(gflux_current_notify());
 }
 
-static __always_inline void native_irq_enable(void)
+static __always_inline void guest_irq_enable(void)
 {
 	gflux_irq_enable(gflux_current_notify());
 }
 
-static __always_inline void native_irq_disable(void)
+static __always_inline void guest_irq_disable(void)
 {
 	gflux_notify_disable(gflux_current_notify());
 }
 
 static __always_inline unsigned long arch_local_save_flags(void)
 {
-	return native_save_flags();
+	return guest_save_irq_flags();
 }
 
 static __always_inline void arch_local_irq_disable(void)
 {
-	native_irq_disable();
+	guest_irq_disable();
 }
 
 static __always_inline void arch_local_irq_enable(void)
 {
-	native_irq_enable();
+	guest_irq_enable();
 }
 
 static __always_inline int arch_irqs_disabled_flags(unsigned long flags)

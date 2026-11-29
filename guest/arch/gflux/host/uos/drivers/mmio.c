@@ -7,7 +7,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/vmalloc.h>
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 #include <gflux/uos/syscall.h>
 #include <gflux/uos/boot.h>
 
@@ -23,20 +23,20 @@ static DEFINE_SPINLOCK(grant_lock);
 
 u32 gflux_mmio_read(const volatile void __iomem *address, unsigned int width)
 {
-	long result = gflux_abi_syscall3(GFLUX_R0_SYSCALL_MSIX_READ,
+	long result = gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MSIX_READ,
 					(unsigned long)address, width, 0);
 	WARN_ON_ONCE(result < 0);
 	return result < 0 ? ~0U : result;
 }
 void gflux_mmio_write(u32 value, volatile void __iomem *address, unsigned int width)
 {
-	WARN_ON_ONCE(gflux_abi_syscall3(GFLUX_R0_SYSCALL_MSIX_WRITE,
+	WARN_ON_ONCE(gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MSIX_WRITE,
 				       (unsigned long)address, width, value));
 }
 
 u32 gflux_msix_read(const volatile void __iomem *address)
 {
-	long result = gflux_abi_syscall3(GFLUX_R0_SYSCALL_MSIX_READ,
+	long result = gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MSIX_READ,
 					(unsigned long)address, 0, 0);
 
 	WARN_ON_ONCE(result < 0);
@@ -46,7 +46,7 @@ EXPORT_SYMBOL(gflux_msix_read);
 
 void gflux_msix_write(u32 value, volatile void __iomem *address)
 {
-	WARN_ON_ONCE(gflux_abi_syscall3(GFLUX_R0_SYSCALL_MSIX_WRITE,
+	WARN_ON_ONCE(gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MSIX_WRITE,
 				       (unsigned long)address, 0, value));
 }
 EXPORT_SYMBOL(gflux_msix_write);
@@ -102,10 +102,10 @@ void __iomem *ioremap(phys_addr_t physical, size_t size)
 	    check_add_overflow(size, offset + PAGE_SIZE - 1, &size))
 		return NULL;
 	/* The host classifies exact MSI-X bytes or authorizes every rounded MMIO
-	 * page. Native control views overlapping table pages also use cookies.
+	 * page. Device control views overlapping table pages also use cookies.
 	 * A cookie creates neither a PTE nor a DMA grant.
 	 */
-	kind = gflux_abi_syscall2(GFLUX_R0_SYSCALL_MMIO_CLASSIFY, physical, end - physical);
+	kind = gflux_abi_syscall2(GFLUX_HOST_SYSCALL_MMIO_CLASSIFY, physical, end - physical);
 	if (kind == GFLUX_MMIO_MSIX)
 		return (void __iomem *)(unsigned long)physical;
 	if (kind != GFLUX_MMIO_DIRECT)

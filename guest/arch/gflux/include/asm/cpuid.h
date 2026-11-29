@@ -22,7 +22,7 @@ enum cpuid_regs_idx {
 	CPUID_EDX,
 };
 
-static inline void native_cpuid(unsigned int *eax, unsigned int *ebx,
+static inline void hardware_cpuid(unsigned int *eax, unsigned int *ebx,
 				unsigned int *ecx, unsigned int *edx)
 {
 	/* ecx is often an input as well as an output. */
@@ -32,23 +32,23 @@ static inline void native_cpuid(unsigned int *eax, unsigned int *ebx,
 		     : "memory");
 }
 
-#define native_cpuid_reg(reg)                                          \
-	static inline unsigned int native_cpuid_##reg(unsigned int op) \
+#define hardware_cpuid_reg(reg)                                          \
+	static inline unsigned int hardware_cpuid_##reg(unsigned int op) \
 	{                                                              \
 		unsigned int eax = op, ebx, ecx = 0, edx;              \
                                                                        \
-		native_cpuid(&eax, &ebx, &ecx, &edx);                  \
+		hardware_cpuid(&eax, &ebx, &ecx, &edx);                  \
                                                                        \
 		return reg;                                            \
 	}
 
 /*
- * Native CPUID functions returning a single datum.
+ * Hardware CPUID functions returning a single datum.
  */
-native_cpuid_reg(eax) native_cpuid_reg(ebx) native_cpuid_reg(ecx)
-	native_cpuid_reg(edx)
+hardware_cpuid_reg(eax) hardware_cpuid_reg(ebx) hardware_cpuid_reg(ecx)
+	hardware_cpuid_reg(edx)
 
-#define __cpuid native_cpuid
+#define __cpuid hardware_cpuid
 
 	/*
  * Generic CPUID function

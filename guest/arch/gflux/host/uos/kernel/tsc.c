@@ -29,7 +29,7 @@ static unsigned int __initdata tsc_early_khz;
 static DEFINE_STATIC_KEY_FALSE(__use_tsc);
 
 /*
- * gFlux calibrates once before enabling the TSC clock and gives every vCPU
+ * gflux calibrates once before enabling the TSC clock and gives every guest CPU
  * the same conversion. There is no runtime frequency update or per-CPU
  * offset adjustment, so readers need neither a latch nor a CPU lookup.
  */
@@ -125,7 +125,7 @@ static void __init gflux_init_cyc2ns(unsigned long khz,
 /*
  * Scheduler clock - returns current time in nanosec units.
  */
-noinstr u64 native_sched_clock(void)
+noinstr u64 gflux_tsc_sched_clock(void)
 {
 	if (static_branch_likely(&__use_tsc)) {
 		u64 tsc_now = rdtsc();
@@ -150,16 +150,16 @@ noinstr u64 native_sched_clock(void)
 /*
  * Generate a sched_clock if you already have a TSC value.
  */
-u64 native_sched_clock_from_tsc(u64 tsc)
+u64 gflux_sched_clock_from_tsc(u64 tsc)
 {
 	return cycles_2_ns(tsc);
 }
 
 #if defined(CONFIG_ARCH_WANTS_NO_INSTR) || defined(CONFIG_GENERIC_SCHED_CLOCK)
-u64 sched_clock_noinstr(void) __attribute__((alias("native_sched_clock")));
+u64 sched_clock_noinstr(void) __attribute__((alias("gflux_tsc_sched_clock")));
 #define gflux_sched_clock_noinstr sched_clock_noinstr
 #else
-#define gflux_sched_clock_noinstr native_sched_clock
+#define gflux_sched_clock_noinstr gflux_tsc_sched_clock
 #endif
 
 notrace u64 sched_clock(void)

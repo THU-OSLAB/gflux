@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _FLUX_KMOD_CPU_REGS_H
-#define _FLUX_KMOD_CPU_REGS_H
+#ifndef _GFLUX_KMOD_CPU_REGS_H
+#define _GFLUX_KMOD_CPU_REGS_H
 
 #include <asm/extable.h>
 #include <asm/fpu/types.h>
@@ -15,26 +15,26 @@
 
 /* Linux 7.2 removed the old long-sized MSR aliases. */
 #ifdef rdmsrq
-#define flux_rdmsr rdmsrq
-#define flux_wrmsr wrmsrq
+#define gflux_rdmsr rdmsrq
+#define gflux_wrmsr wrmsrq
 #else
-#define flux_rdmsr rdmsrl
-#define flux_wrmsr wrmsrl
+#define gflux_rdmsr rdmsrl
+#define gflux_wrmsr wrmsrl
 #endif
 
 /* Linux 6.19 restricts the CR4 exports to KVM modules. */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
-int flux_cr4_resolve(void);
-unsigned long flux_cr4_read_shadow(void);
-void flux_cr4_set_bits(unsigned long mask);
-void flux_cr4_clear_bits(unsigned long mask);
+int gflux_cr4_resolve(void);
+unsigned long gflux_cr4_read_shadow(void);
+void gflux_cr4_set_bits(unsigned long mask);
+void gflux_cr4_clear_bits(unsigned long mask);
 #else
-#define flux_cr4_read_shadow cr4_read_shadow
-#define flux_cr4_set_bits cr4_set_bits
-#define flux_cr4_clear_bits cr4_clear_bits
+#define gflux_cr4_read_shadow cr4_read_shadow
+#define gflux_cr4_set_bits cr4_set_bits
+#define gflux_cr4_clear_bits cr4_clear_bits
 #endif
 
-static inline int flux_rdmsr_safe(u32 msr, u64 *value)
+static inline int gflux_rdmsr_safe(u32 msr, u64 *value)
 {
 	u32 low, high;
 	int ret = rdmsr_safe(msr, &low, &high);
@@ -44,9 +44,9 @@ static inline int flux_rdmsr_safe(u32 msr, u64 *value)
 }
 
 #ifdef TIF_NOTIFY_SIGNAL
-#define FLUX_TIF_NOTIFY_SIGNAL TIF_NOTIFY_SIGNAL
+#define GFLUX_TIF_NOTIFY_SIGNAL TIF_NOTIFY_SIGNAL
 #else
-#define FLUX_TIF_NOTIFY_SIGNAL TIF_SIGPENDING
+#define GFLUX_TIF_NOTIFY_SIGNAL TIF_SIGPENDING
 #endif
 
 /* Older host headers expose XSTATE_OP through fpu/internal.h. */
@@ -54,9 +54,9 @@ static inline int flux_rdmsr_safe(u32 msr, u64 *value)
 #include <asm/fpu/internal.h>
 #endif
 #ifdef XSTATE_OP
-#define FLUX_XSTATE_OP XSTATE_OP
+#define GFLUX_XSTATE_OP XSTATE_OP
 #else
-#define FLUX_XSTATE_OP(op, st, lmask, hmask, err)                       \
+#define GFLUX_XSTATE_OP(op, st, lmask, hmask, err)                       \
 	asm volatile("1:" op "\n\t"                                     \
 		     "xor %[err], %[err]\n"                             \
 		     "2:\n\t" _ASM_EXTABLE_TYPE(1b, 2b,                 \
@@ -66,4 +66,4 @@ static inline int flux_rdmsr_safe(u32 msr, u64 *value)
 		     : "memory")
 #endif
 
-#endif /* _FLUX_KMOD_CPU_REGS_H */
+#endif /* _GFLUX_KMOD_CPU_REGS_H */

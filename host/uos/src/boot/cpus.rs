@@ -17,15 +17,15 @@ pub fn initialize_host_cpu_pool(online: u64, sidecar: u8) -> CpuAssignment {
     CPUS.allocator
         .initialize(online, sidecar)
         .expect("invalid boot host CPU topology");
-    let worker_count = online.count_ones() as u8 - 1;
-    if worker_count == 0 {
+    let bringup_cpu_count = online.count_ones() as u8 - 1;
+    if bringup_cpu_count == 0 {
         return CpuAssignment {
             owner: BRINGUP_GFLUX_ID,
             host_cpu_mask: 0,
         };
     }
     CPUS.allocator
-        .allocate(BRINGUP_GFLUX_ID, worker_count)
+        .allocate(BRINGUP_GFLUX_ID, bringup_cpu_count)
         .expect("failed to assign bring-up guest CPUs")
 }
 
@@ -63,7 +63,7 @@ pub fn wait_for_cpu_ready(cpu_mask: u64) {
     }
 }
 
-/// All workers have reported parked-context readiness and stay in boot idle.
+/// All bring-up CPUs have reported parked-context readiness and stay in boot idle.
 pub fn install_instances(mask: u64, assignments: &[CpuAssignment], shared: bool) {
     let probe = CpuAssignment {
         owner: BRINGUP_GFLUX_ID,

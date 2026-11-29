@@ -1,6 +1,6 @@
-# Native gFlux default with Flux AE LTP feature coverage.
-# Derived from flux-sosp26-ae 4d7a5a7e flux_configs/ltp.config via
-# gFlux Kconfig, preserving architecture-specific options.
+# gflux uos default with artifact evaluation LTP feature coverage.
+# Derived from the artifact evaluation LTP configuration at 4d7a5a7e via
+# gflux Kconfig, preserving architecture-specific options.
 # CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_SYSVIPC=y
 CONFIG_POSIX_MQUEUE=y

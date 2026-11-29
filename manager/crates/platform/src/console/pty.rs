@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
 
-/// Attach all three backend streams to a raw PTY and pass its master to the shim.
+/// Attach all three host process streams to a raw PTY and pass its master to the shim.
 /// The guest terminal owns echo and line editing.
 pub fn attach(command: &mut Command, socket: &Path, width: u16, height: u16) -> io::Result<()> {
     let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;

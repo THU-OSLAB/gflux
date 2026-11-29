@@ -38,7 +38,7 @@ struct CpuTimer {
 }
 
 pub(crate) struct Endpoint {
-    worker: OnceValue<usize>,
+    vm_cpu: OnceValue<usize>,
     placement: OnceValue<Placement>,
     boot: OnceValue<BootContext>,
     started: AtomicBool,
@@ -51,7 +51,7 @@ const _: () = assert!(size_of::<CacheAligned<CpuTimer>>() == 64);
 impl Endpoint {
     pub(crate) const fn new() -> Self {
         Self {
-            worker: OnceValue::new(),
+            vm_cpu: OnceValue::new(),
             placement: OnceValue::new(),
             boot: OnceValue::new(),
             started: AtomicBool::new(false),
@@ -67,8 +67,8 @@ impl Endpoint {
         }
     }
 
-    pub(crate) fn set_worker(&self, cpu: usize) {
-        assert!(self.worker.publish(cpu).is_ok(), "worker already assigned");
+    pub(crate) fn bind_vm_cpu(&self, cpu: usize) {
+        assert!(self.vm_cpu.publish(cpu).is_ok(), "VM CPU already assigned");
         let address = core::ptr::from_ref(&USER_NOTIFICATIONS[cpu]) as u64;
         self.notification.notify.store(
             crate::mm::layout::physical_pointer(crate::mm::layout::probe_physical(address)),
@@ -100,7 +100,7 @@ impl Endpoint {
     }
 
     pub(crate) fn id(&self) -> usize {
-        self.worker.get().copied().unwrap_or(0)
+        self.vm_cpu.get().copied().unwrap_or(0)
     }
 
     pub(crate) fn logical_id(&self) -> u8 {
@@ -219,13 +219,13 @@ impl InstanceCpu {
     pub(crate) fn new(
         arena: &mut BootArena,
         instance: &'static super::Instance,
-        worker: usize,
+        vm_cpu: usize,
         slot: usize,
     ) -> Self {
         let pa = arena.alloc(Layout::from_size_align(4096, 4096).unwrap(), true);
         let state = Endpoint::new();
-        state.set_worker(worker);
-        let logical = (instance.cpu_mask() & ((1_u64 << worker) - 1)).count_ones() as u8;
+        state.bind_vm_cpu(vm_cpu);
+        let logical = (instance.cpu_mask() & ((1_u64 << vm_cpu) - 1)).count_ones() as u8;
         state.bind(
             CpuAssignment {
                 owner: instance.id().raw() as u32,
@@ -261,7 +261,7 @@ impl InstanceCpu {
 
     fn guard<T>(&'static self, cell: &'static Affine<T>) -> LocalGuard<'static, T> {
         debug_assert_eq!(self.state.id(), smp::local_state().id());
-        // SAFETY: InstanceCpu is pinned to its worker. IRQ scope and checked
+        // SAFETY: InstanceCpu is pinned to its VM CPU. IRQ scope and checked
         // short borrows prevent simultaneous owner access, also when suspended.
         unsafe { cell.access() }
     }

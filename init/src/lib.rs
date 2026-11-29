@@ -1,5 +1,5 @@
 //! Container policy executes inside the guest. Only the manager reads OCI JSON;
-//! both host backends provide resources for the same launch contract.
+//! both host implementations provide resources for the same launch contract.
 mod control;
 mod credentials;
 mod devices;
@@ -25,7 +25,7 @@ pub use host::Host;
 /// Run one prepared guest instance and return the application exit status.
 ///
 /// Must run as a single-threaded program in the guest bootstrap mount view.
-/// The Linux host mounts the resources prepared by its native backend; uos mode
+/// The Linux host mounts the resources prepared by the host process; uos mode
 /// starts as PID 1 and acquires its resources from named device exports.
 pub fn run(mode: Host) -> io::Result<u8> {
     namespace::verify(mode)?;

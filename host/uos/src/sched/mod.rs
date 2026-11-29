@@ -1,4 +1,4 @@
-//! Pinned host workers and their instance dispatch policy.
+//! VM CPUs and their instance dispatch policy.
 pub(crate) mod context;
 mod core;
 mod policy;

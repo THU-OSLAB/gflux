@@ -186,7 +186,7 @@ mod tests {
         }
 
         pub fn hardware_flags(&self) -> u64 {
-            // Software IRQ masking is separate. CPL3 must never disable r0 IPIs.
+            // Software IRQ masking is separate. CPL3 must never disable host IPIs.
             self.rflags | RFLAGS_FIXED | RFLAGS_IF
         }
     }
@@ -254,7 +254,7 @@ mod tests {
             );
         }
         // Canonical but unmapped/supervisor addresses must fault in CPL3,
-        // not cause IRET/WRFSBASE to fault in r0. Page permissions still apply.
+        // not cause IRET/WRFSBASE to fault in host. Page permissions still apply.
         assert!(
             GuestContext {
                 rip: u64::MAX,

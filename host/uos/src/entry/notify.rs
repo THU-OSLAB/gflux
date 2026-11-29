@@ -30,7 +30,7 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     crate::sched::preempt_for_pending(frame);
     dispatch_pending(local_state(), frame);
     // A return-gate continuation has no hardware interrupt to acknowledge.
-    // Only the actual LAPIC entry issues EOI, once, after draining r0 work.
+    // Only the actual LAPIC entry issues EOI, once, after draining host work.
     lapic.eoi();
 }
 
@@ -230,7 +230,7 @@ pub fn post_endpoint_notification(owner: u64, cpu: u8, vector: u8) -> bool {
     send_notification_to(&LocalApic::current(), cpu, remote, vector)
 }
 
-/// Hardware has already interrupted this queue's worker. Publish and deliver
+/// Hardware has already interrupted this queue's VM CPU. Publish and deliver
 /// through this entry frame, preserving software-masked pending notifications.
 /// Neither the sidecar nor a self-IPI participates in this path.
 pub fn handle_local_device_notification(frame: &mut InterruptFrame, owner: u64, vector: u8) {
@@ -266,7 +266,7 @@ pub fn resume_notifications(frame: &mut InterruptFrame, enabled: bool) {
     dispatch_pending(local, frame);
 }
 
-/// Synchronous check after r3 enables notifications and observes pending work.
+/// Synchronous check after guest enables notifications and observes pending work.
 /// It uses the CPU's registered state, never a caller-supplied state pointer,
 /// and does not acknowledge the LAPIC because the poll is synchronous.
 /// Delivery core: the caller owns authorization and the return transport.
@@ -331,7 +331,7 @@ pub(crate) fn restore_linux_gs() {
 /// Returns true when the frame now enters a CPL3 notification handler.
 ///
 /// A completion can expose more pending bits without a producer sending an
-/// IPI. Drain r0 work here and construct at most one user entry; subsequent
+/// IPI. Drain host work here and construct at most one user entry; subsequent
 /// Linux re-enables via the shared protocol after detaching the entry frame.
 fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame) -> bool {
     let id = local.id();
@@ -378,7 +378,7 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame) -> bool {
                 if !unsafe { crate::mm::translation::copy_to_kernel_buffer(address, bytes) } {
                     stop_cpu(local, 1);
                 }
-                // No saved r0 frame survives the transfer. ENABLED stays
+                // No saved host frame survives the transfer. ENABLED stays
                 // clear until Linux has copied GPR/FP state to its task stack.
                 // Re-enabling can then admit nesting or schedule another task.
                 local.notify().complete(false);

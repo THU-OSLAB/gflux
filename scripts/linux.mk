@@ -22,14 +22,14 @@ check:
 	$(MAKE) conf-kernel
 
 else
-native_goals := $(filter-out help info run kmod build-glibc,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),all))
-native_first := $(firstword $(native_goals))
-.PHONY: $(native_goals)
-ifneq ($(native_first),)
-$(native_first):
-	+./scripts/flux-kernel-patches.sh run -- $(MAKE) GFLUX_PATCH_TRANSACTION=1 \
-		$(native_goals)
-$(filter-out $(native_first),$(native_goals)): $(native_first)
+delegated_goals := $(filter-out help info run kmod build-glibc,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),all))
+first_goal := $(firstword $(delegated_goals))
+.PHONY: $(delegated_goals)
+ifneq ($(first_goal),)
+$(first_goal):
+	+./scripts/gflux-kernel-patches.sh run -- $(MAKE) GFLUX_PATCH_TRANSACTION=1 \
+		$(delegated_goals)
+$(filter-out $(first_goal),$(delegated_goals)): $(first_goal)
 	@:
 endif
 endif

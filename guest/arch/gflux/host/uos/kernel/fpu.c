@@ -40,7 +40,7 @@ void gflux_save_task_xstate(struct task_struct *task)
 /* A SysV C call may clobber vector/x87 data, but never another task's
  * FP controls. Retain an initialized task-private image (never the incoming
  * task's live registers) and update its actual control state before
- * restoring it on return. Native syscalls, faults and tracing stay exact.
+ * restoring it on return. Application syscalls, faults and tracing stay exact.
  */
 void gflux_save_call_fp_control(struct task_struct *task)
 {

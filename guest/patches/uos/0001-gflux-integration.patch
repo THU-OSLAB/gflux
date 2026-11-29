@@ -1,4 +1,4 @@
-Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
+Subject: [PATCH] Linux 7.2: integrate the gflux uos host
 
 --- a/Makefile
 +++ b/Makefile
@@ -814,7 +814,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
 +			unsigned long long address = table[i]->addr;
 +			long long offset;
 +
-+			/* gFlux maps per-CPU offsets near zero and the image high.
++			/* gflux maps per-CPU offsets near zero and the image high.
 +			 * Keep the checked 32-bit split encoding used by 6.6:
 +			 * low absolute values >=0, high image-relative values <0.
 +			 */

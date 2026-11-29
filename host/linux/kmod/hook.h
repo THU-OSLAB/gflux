@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _FLUX_KMOD_HOOK_H
-#define _FLUX_KMOD_HOOK_H
+#ifndef _GFLUX_KMOD_HOOK_H
+#define _GFLUX_KMOD_HOOK_H
 
 #include <linux/atomic.h>
 #include <linux/ftrace.h>
 
 
-#define FLUX_HOOK(_name, _func, _orig) \
+#define GFLUX_HOOK(_name, _func, _orig) \
 	{                                 \
 		.name = (_name),            \
 		.func = (_func),            \
@@ -14,7 +14,7 @@
 		.address = 0,               \
 	}
 
-#define FLUX_TRACKED_HOOK(_name, _func, _orig, _active_calls) \
+#define GFLUX_TRACKED_HOOK(_name, _func, _orig, _active_calls) \
 	{                                                        \
 		.name = (_name),                                   \
 		.func = (_func),                                   \
@@ -23,7 +23,7 @@
 		.active_calls = (_active_calls),                    \
 	}
 
-#define FLUX_GLOBAL_TRACKED_HOOK(_name, _func, _orig, _active_calls) \
+#define GFLUX_GLOBAL_TRACKED_HOOK(_name, _func, _orig, _active_calls) \
 	{                                                               \
 		.name = (_name),                                         \
 		.func = (_func),                                         \
@@ -32,7 +32,7 @@
 		.active_calls = (_active_calls),                          \
 	}
 
-#define FLUX_SYSCALL_HOOK(_name, _func, _orig, _active_calls) \
+#define GFLUX_SYSCALL_HOOK(_name, _func, _orig, _active_calls) \
 	{                                                       \
 		.name = (_name),                                  \
 		.func = (_func),                                  \
@@ -42,7 +42,7 @@
 		.bypass_nonreturning_syscalls = true,             \
 	}
 
-struct flux_ftrace_hook {
+struct gflux_ftrace_hook {
 	const char *name;
 	void *func;
 	void *orig;
@@ -52,14 +52,14 @@ struct flux_ftrace_hook {
 	struct ftrace_ops ops;
 };
 
-struct flux_hook_group {
+struct gflux_hook_group {
 	const char *name;
-	struct flux_ftrace_hook *hooks;
+	struct gflux_ftrace_hook *hooks;
 	size_t nr_hooks;
 };
 
-extern int flux_hook_group_install(struct flux_hook_group *group);
-extern int flux_hook_group_remove(struct flux_hook_group *group);
-extern bool flux_hook_group_active(struct flux_hook_group *group);
+extern int gflux_hook_group_install(struct gflux_hook_group *group);
+extern int gflux_hook_group_remove(struct gflux_hook_group *group);
+extern bool gflux_hook_group_active(struct gflux_hook_group *group);
 
-#endif /* _FLUX_KMOD_HOOK_H */
+#endif /* _GFLUX_KMOD_HOOK_H */

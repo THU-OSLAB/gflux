@@ -2,14 +2,14 @@
 /* Firmware-assigned, host-authorized endpoints; no raw port I/O in guest. */
 #include <linux/init.h>
 #include <linux/pci.h>
-#include <asm/r0_call.h>
+#include <asm/host_call.h>
 #include <gflux/uos/boot.h>
 
 static long config_syscall(bool write, unsigned int bdf, int where, int size, u32 value)
 {
 	unsigned long access = ((unsigned long)where << 8) | size;
 
-	return gflux_abi_syscall3(write ? GFLUX_R0_SYSCALL_PCI_WRITE : GFLUX_R0_SYSCALL_PCI_READ,
+	return gflux_abi_syscall3(write ? GFLUX_HOST_SYSCALL_PCI_WRITE : GFLUX_HOST_SYSCALL_PCI_READ,
 				 (unsigned long)bdf, access, value);
 }
 

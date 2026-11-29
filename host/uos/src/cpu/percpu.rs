@@ -334,10 +334,10 @@ fn areas_end() -> usize {
     core::ptr::addr_of!(__percpu_areas_end) as usize
 }
 
-/// Storage whose ownership follows one pinned host worker, rather than linker
+/// Storage whose ownership follows one VM CPU, rather than linker
 /// template placement. Only the selected resident may expose a local guard.
 pub(crate) struct Affine<T>(RefCell<T>);
-// SAFETY: access is unsafe and requires this worker's CPU-affinity capability.
+// SAFETY: access is unsafe and requires the VM CPU affinity capability.
 // Remote code never reads or mutates these cells; shared producers use atomics.
 unsafe impl<T: Send> Sync for Affine<T> {}
 impl<T> Affine<T> {
@@ -346,7 +346,7 @@ impl<T> Affine<T> {
     }
 
     /// # Safety
-    /// Caller runs on the owning host worker. No selection/migration may span
+    /// Caller runs on the owning VM CPU. No selection/migration may span
     /// the returned guard; its closures must preserve the local IRQ mask.
     pub(crate) unsafe fn access(&'static self) -> LocalGuard<'static, T> {
         LocalGuard {

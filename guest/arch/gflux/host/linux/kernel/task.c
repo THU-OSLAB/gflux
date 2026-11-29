@@ -3,7 +3,7 @@
 #include <asm/unistd.h>
 #include "../syscall.h"
 
-long flux_host_gettid(void)
+long gflux_host_gettid(void)
 {
 	return host_syscall(__NR_gettid);
 }
