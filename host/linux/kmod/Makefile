@@ -8,8 +8,6 @@ DEVICE_MODE ?= 666
 ccflags-y += -I$(src)/../../../abi/include
 ccflags-y += -I$(src) -I$(src)/arch/x86
 asflags-y += -I$(src)/../../../abi/include
-# The ftrace bypass identifies original calls by their module return address.
-ccflags-y += -fno-optimize-sibling-calls
 
 ifneq ($(DEBUG),)
   KBUILD_CFLAGS += -DDEBUG
@@ -17,9 +15,8 @@ endif
 
 obj-m := $(module).o
 
-$(module)-y := chardev.o hook.o symbols.o switcher.o switcher_entry.o \
-	mm/context.o mm/aspace.o mm/fork.o mm/maps.o mm/hooks.o \
-	mm/reservation.o mm/alias.o mm/lifecycle.o mm/elastic.o
+$(module)-y := chardev.o symbols.o switcher.o switcher_entry.o \
+	mm/context.o mm/aspace.o mm/vmalloc.o mm/elastic.o
 
 include $(gflux-kmod-dir)arch/x86/Build
 

@@ -18,9 +18,9 @@
 #include <linux/uaccess.h>
 #include <asm/host_ops.h>
 #include <asm/syscalls.h>
-#include <asm/host_mm.h>
+#include "../mm.h"
 #include <asm/current.h>
-#include <asm/mmu.h>
+#include <asm/mmu_context.h>
 #include <asm/smp.h>
 #include <asm/ptrace.h>
 #include <asm/switch_to.h>
@@ -32,34 +32,17 @@
 #include <uapi/asm/prctl.h>
 #include <uapi/asm/unistd_64.h>
 
-#ifdef CONFIG_DEBUG_PROC_SWITCH
-#define dbg_create(p) pr_info("create process %d\n", p)
-#define dbg_switch(from, to) pr_info("switch from %d to %d\n", from, to)
-#define dbg_exit(p) pr_info("exit process %d\n", p)
-#else
-#define dbg_create(p)
-#define dbg_switch(from, to)
-#define dbg_exit(p)
-#endif
-
 DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 	.current_task = &init_task,
 	.stack_top = (unsigned long)init_stack + THREAD_SIZE,
 	.irq_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
 	.preempt_count = INIT_PREEMPT_COUNT,
-	.current_proc_key = 0,
 	.host_tid = -1,
 	.in_kernel = true,
 	/* The boot CPU's page; secondary CPUs attach their own when they start. */
 	.thread_state = &gflux_thread_pages[0].state,
 };
 EXPORT_PER_CPU_SYMBOL(tls_pcpu);
-
-static inline int task_proc_key(const struct task_struct *task)
-{
-	struct mm_struct *mm = task->mm;
-	return mm ? mm->context.proc_key : 0;
-}
 
 /* PR_SET_TSC applies to the Linux thread; gflux task state is tracked separately. */
 DEFINE_PER_CPU(bool, gflux_host_tsc_disabled);
@@ -146,63 +129,31 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	return 0;
 }
 
-int gflux_init_host_mm(struct mm_struct *mm, bool for_fork)
-{
-	mm_context_t *ctx = &mm->context;
-	int proc_key;
-
-	if (WARN_ON_ONCE(ctx->proc_key))
-		return -EINVAL;
-
-	proc_key = gflux_host_mm_copy_mm(for_fork);
-	if (proc_key < 0) {
-		pr_warn_ratelimited("create proc failed: err=%d\n", proc_key);
-		return proc_key;
-	}
-
-	ctx->proc_key = proc_key;
-	dbg_create(proc_key);
-	return 0;
-}
-
-void gflux_release_host_mm(struct mm_struct *mm)
-{
-	mm_context_t *ctx = &mm->context;
-
-	if (!ctx->proc_key)
-		return;
-
-	dbg_exit(ctx->proc_key);
-	gflux_host_mm_release_mm(ctx->proc_key);
-	ctx->proc_key = 0;
-}
-
 int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 {
-	mm_context_t *ctx = &mm->context;
-	int ret;
+	long id;
 
 	mm->task_size = TASK_SIZE;
-	WARN_ON(mm == &init_mm);
-	ctx->proc_key = 0;
-	atomic64_set(&ctx->pte_epoch, 0);
-	if (!test_tsk_thread_flag(tsk, TIF_USER))
+	mm->context.aspace_id = 0;
+	atomic64_set(&mm->context.pte_epoch, 0);
+	/* Kernel bootstrap mms do not execute applications. The app exec below
+	 * and forks from a published application mm allocate real roots.
+	 */
+	if (!test_tsk_thread_flag(tsk, TIF_USER) ||
+	    (tsk != current && !current->mm->context.aspace_id))
 		return 0;
-
-	/* Fork copies its host mm later, inside dup_mmap's gflux write locks. */
-	if (tsk == current) {
-		ret = gflux_init_host_mm(mm, false);
-		if (ret)
-			return ret;
-	}
+	id = gflux_host_dev_call_mm(GFLUX_DEV_IO_ASPACE_CREATE, 0);
+	if (id < 0)
+		return id;
+	mm->context.aspace_id = id;
 	return 0;
 }
 
 void destroy_context(struct mm_struct *mm)
 {
-	mm_context_t *ctx = &mm->context;
-
-	gflux_release_host_mm(mm);
+	if (mm->context.aspace_id)
+		BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_ASPACE_DESTROY,
+					     mm->context.aspace_id));
 }
 
 int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
@@ -222,6 +173,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	frame->bp = encode_frame_pointer(regs);
 	frame->ret_addr = (unsigned long)ret_from_fork_asm;
 	p->thread.sp = (unsigned long)fork_frame;
+	p->thread.host_uaccess = false;
 	p->thread.publish.count = 0;
 	p->thread.nr_publish_retries = 0;
 
@@ -280,57 +232,20 @@ void start_thread(struct pt_regs *regs, unsigned long new_ip,
 	regs->orig_ax = -1;
 }
 
-/* exec_mmap publishes the new guest mm with interrupts disabled. */
-void activate_mm(struct mm_struct *prev, struct mm_struct *next)
+/* A CPU retains only the current guest application's shadow root. */
+static void bind_aspace(struct mm_struct *mm)
 {
-	int from = current_proc_key();
-	int to = next->context.proc_key;
+	u32 id = mm ? mm->context.aspace_id : 0;
 
-	if (from == to)
+	if (id == raw_cpu_read(tls_pcpu.aspace_id))
 		return;
-	BUG_ON(gflux_host_mm_switch_mm(to, from));
-	raw_cpu_write(tls_pcpu.current_proc_key, to);
+	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_ASPACE_BIND, id));
+	raw_cpu_write(tls_pcpu.aspace_id, id);
 }
 
-void __switch_mm(struct task_struct *prev, struct task_struct *next)
+void activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
-	int prev_proc_key = current_proc_key();
-	int next_proc_key = task_proc_key(next);
-	int err;
-
-	if (likely(prev_proc_key == next_proc_key))
-		return;
-
-	/*
-	 * Switch address space: -> user (kernel threads are shared in gflux Kernel).
-	 * We don't use task_proc_key(prev_p) because we may switch from a kernel
-	 * thread whose proc_key is the same as the next thread but in a different
-	 * host mm. We only switch back to proc 0 when the previous task is exiting;
-	 * release_mm() may already have been issued, but the host keeps the old
-	 * proc visible until this final switch drops its last active user.
-	 */
-	if (test_tsk_thread_flag(next, TIF_USER)) {
-		if (next_proc_key != prev_proc_key)
-			goto do_switch;
-	} else if (prev_proc_key != 0 &&
-		   (READ_ONCE(prev->exit_state) & (EXIT_DEAD | EXIT_ZOMBIE))) {
-		/* Kernel threads should run on default proc 0. */
-		next_proc_key = 0;
-		goto do_switch;
-	}
-
-	return;
-do_switch:
-	dbg_switch(prev_proc_key, next_proc_key);
-	err = gflux_host_mm_switch_mm(next_proc_key, prev_proc_key);
-	if (unlikely(err)) {
-		pr_warn_ratelimited("switch_mm failed: from=%d to=%d err=%d\n",
-				    prev_proc_key, next_proc_key, err);
-		BUG();
-	} else {
-		/* Update current running process only on success. */
-		raw_cpu_write(tls_pcpu.current_proc_key, next_proc_key);
-	}
+	bind_aspace(next);
 }
 
 __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
@@ -343,7 +258,7 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));
 	raw_cpu_write(tls_pcpu.irq_stack_top, irq_stack_top(next_p));
 
-	__switch_mm(prev_p, next_p);
+	bind_aspace(next_p->mm);
 
 	return prev_p;
 }
@@ -373,21 +288,6 @@ __visible void ret_from_fork(struct task_struct *prev, struct pt_regs *regs,
 	syscall_exit_to_user_mode(regs);
 	syscall_ret_to_user(regs);
 }
-
-void arch_cpu_idle_enter(void)
-{
-	/*
-	 * A synchronous host signal may schedule while kmod has quarantined the
-	 * receiver state until rt_sigreturn. If the signal-side task switches to
-	 * idle, schedule() clears any NEED edge posted before that switch. Recreate
-	 * the edge at the post-schedule, pre-idle boundary so the generic idle
-	 * protocol consumes an already queued CALLFUNC wakeup. This neither drains
-	 * the queue here nor reads or changes hardware IRQ mask.
-	 */
-	if (unlikely(this_cpu_read(tls_pcpu.host_signal_depth)))
-		set_tsk_need_resched(current);
-}
-
 
 SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 {

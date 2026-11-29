@@ -391,6 +391,7 @@ static inline pmd_t pmd_modify(pmd_t pmd, pgprot_t newprot)
 	return __pmd(val);
 }
 
+#ifndef update_mmu_cache_range
 static inline void update_mmu_cache_range(struct vm_fault *vmf,
 					  struct vm_area_struct *vma,
 					  unsigned long address, pte_t *ptep,
@@ -401,6 +402,10 @@ static inline void update_mmu_cache_range(struct vm_fault *vmf,
 #define update_mmu_cache(vma, address, ptep) \
 	do {                                 \
 	} while (0)
+#else
+#define update_mmu_cache(vma, address, ptep) \
+	update_mmu_cache_range(NULL, vma, address, ptep, 1)
+#endif
 
 static inline void update_mmu_cache_pmd(struct vm_area_struct *vma,
 					unsigned long address, pmd_t *pmdp){}

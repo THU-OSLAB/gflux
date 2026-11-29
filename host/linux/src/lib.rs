@@ -3,7 +3,6 @@
 compile_error!("gflux requires x86_64");
 
 mod arch;
-pub mod arena;
 pub mod cpu;
 pub mod device;
 pub mod guest;

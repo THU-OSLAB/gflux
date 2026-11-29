@@ -131,7 +131,7 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 			panic("invalid gflux elastic pool layout");
 #endif
 		if (static_hugetlb == 2) {
-			long features = gflux_host_mm_features();
+			long features = gflux_host_dev_call_mm(GFLUX_DEV_IO_MM_FEATURES, 0);
 
 			if (features < 0 ||
 			    !(features & GFLUX_MM_FEATURE_HUGETLB_PMD_SHARE)) {

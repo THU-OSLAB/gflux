@@ -11,33 +11,12 @@
 
 atomic_t shutdown_cpu = ATOMIC_INIT(-1);
 static bool shutdown_cpu_done[NR_CPUS] = { false };
-static bool shutdown_cpu_host_mm_done[NR_CPUS] = { false };
 extern int is_running;
 
 static __always_inline __noreturn void gflux_thread_longjmp_exit(int cpu)
 {
 	gflux_ops->thread_longjmp(cpu);
 	unreachable();
-}
-
-static void gflux_restore_host_mm(int cpu)
-{
-	int proc_key = current_proc_key();
-	int err;
-
-	if (proc_key) {
-		err = gflux_host_mm_switch_mm(0, proc_key);
-		if (unlikely(err)) {
-			pr_emerg(
-				"gflux: failed to restore host mm on CPU%d: proc=%d err=%d\n",
-				cpu, proc_key, err);
-			BUG();
-		}
-		raw_cpu_write(tls_pcpu.current_proc_key, 0);
-	}
-
-	/* The leader must not close gflux_mm until every CPU is back in proc0. */
-	WRITE_ONCE(shutdown_cpu_host_mm_done[cpu], true);
 }
 
 void gflux_cpu_exit(void)
@@ -52,7 +31,6 @@ void gflux_cpu_exit(void)
 		cpu_relax();
 	}
 
-	gflux_restore_host_mm(cpu);
 	/* just exit and wait the leader */
 	gflux_thread_longjmp_exit(cpu);
 }
@@ -83,11 +61,6 @@ void machine_halt(void)
 
 	/* Release the APs while the shared mm descriptor is still usable. */
 	WRITE_ONCE(is_running, false);
-	gflux_restore_host_mm(cpu);
-
-	for_each_online_cpu(i)
-		while (!READ_ONCE(shutdown_cpu_host_mm_done[i]))
-			cpu_relax();
 
 	gflux_host_mm_exit();
 

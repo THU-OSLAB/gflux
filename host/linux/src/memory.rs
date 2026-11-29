@@ -44,8 +44,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-/// Exclusive ownership of a mapping, with shared physical backing so host mm
-/// fork COW cannot diverge from guest aliases to the same frames.
+/// Exclusive ownership of a mapping in the host process.
 pub struct Mapping {
     address: NonNull<u8>,
     length: usize,
@@ -64,7 +63,7 @@ impl Mapping {
             libc::mmap(
                 std::ptr::null_mut(),
                 length,
-                libc::PROT_READ,
+                libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
                 -1,
                 0,
@@ -73,17 +72,10 @@ impl Mapping {
         if raw == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        // Bootstrap hooks share writable mmap calls. Admit this mapping as
-        // read-only first, then make it writable without changing its COW
-        // ownership; admission metadata must remain private to each host mm.
-        let mapping = Self {
+        Ok(Self {
             address: NonNull::new(raw.cast()).ok_or_else(|| invalid("mapping at zero"))?,
             length,
-        };
-        unsafe {
-            mapping.protect(libc::PROT_READ | libc::PROT_WRITE)?;
-        }
-        Ok(mapping)
+        })
     }
 
     pub fn physical(address: Option<usize>, length: usize, pages: PageSize) -> io::Result<Self> {
@@ -115,7 +107,11 @@ impl Mapping {
         }) {
             return Err(invalid("invalid fixed mapping"));
         }
-        let mut flags = libc::MAP_SHARED | pages.flags();
+        let mut flags = if stack {
+            libc::MAP_PRIVATE
+        } else {
+            libc::MAP_SHARED
+        } | pages.flags();
         if fd.is_none() {
             flags |= libc::MAP_ANONYMOUS;
         }

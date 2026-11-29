@@ -56,10 +56,6 @@
 		pmd_val(*(xp)) = 0; \
 	} while (0)
 
-void mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
-			 unsigned int nr, pte_t pte);
-void munmap_page_for_pte(unsigned long addr, pte_t *xp);
-
 int gflux_vmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end,
 			pgprot_t prot, struct page **pages, int *index);
 #define arch_vmap_pte_range gflux_vmap_pte_range
@@ -105,7 +101,7 @@ void wrprotect_ptes(struct mm_struct *mm, unsigned long addr, pte_t *ptep,
 
 /*
  * Access-flag faults make an existing PTE more permissive. Fault completion
- * publishes its current PTE; a spurious flush would undo the host alias.
+ * publishes its current PTE; a spurious flush would be redundant.
  */
 #define flush_tlb_fix_spurious_fault(vma, address, ptep) \
 	do {                                             \
@@ -149,10 +145,10 @@ static inline pte_t pte_modify(pte_t pte, pgprot_t newprot)
 
 #define HAVE_ARCH_UNMAPPED_AREA
 
-int arch_prepare_mmap(unsigned long addr, unsigned long len, unsigned long flags);
-#define arch_prepare_mmap arch_prepare_mmap
-void arch_complete_mmap(struct vm_area_struct *vma);
-#define arch_complete_mmap arch_complete_mmap
+struct vm_fault;
+void update_mmu_cache_range(struct vm_fault *vmf, struct vm_area_struct *vma,
+			    unsigned long addr, pte_t *ptep, unsigned int nr);
+#define update_mmu_cache_range update_mmu_cache_range
 
 /* x86 hardware PTE flag used when writing host page tables. */
 #ifndef _PAGE_GLOBAL

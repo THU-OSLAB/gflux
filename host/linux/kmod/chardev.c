@@ -18,7 +18,6 @@
 #endif
 
 #include "chardev.h"
-#include "hook.h"
 #include "mm.h"
 #include "mm/aspace.h"
 #include "switcher.h"
@@ -43,12 +42,6 @@ static long gflux_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	switch (cmd) {
 	case GFLUX_DEV_IO_POSSIBLE_CPUS:
 		return arg ? -EINVAL : (long)nr_cpu_ids;
-	case GFLUX_DEV_IO_START_MAP_SHARED:
-		return gflux_mm_hook_install();
-	case GFLUX_DEV_IO_END_MAP_SHARED:
-		return gflux_mm_hook_remove();
-	case GFLUX_DEV_IO_EXECVE:
-		return gflux_execve(arg);
 	default:
 		pr_err("unknown ioctl command: %u\n", cmd);
 		return -EINVAL; // Not a typewriter (invalid command)
@@ -76,19 +69,13 @@ static int gflux_mmap(struct file *filp, struct vm_area_struct *vma)
 	return err;
 }
 
-/* The control mapping always projects the module's fixed shared allocation. */
-bool gflux_control_vma_shared(const struct vm_area_struct *vma)
-{
-	return vma->vm_file && vma->vm_file->f_op->mmap == gflux_mmap;
-}
-
 static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 			  unsigned long arg)
 {
-	struct gflux_mm_ctx *ctx = (struct gflux_mm_ctx *)filp->private_data;
+	struct gflux_mm_ctx *ctx = filp->private_data;
 	long err = 0;
 
-	if (!ctx || !kref_get_unless_zero(&ctx->refcount))
+	if (current->mm != ctx->mm)
 		return -EINVAL;
 
 	switch (cmd) {
@@ -108,38 +95,17 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case GFLUX_DEV_IO_ELASTIC_CREATE:
 		err = gflux_elastic_create(arg);
 		break;
-	case GFLUX_DEV_IO_COPY_MM:
-		err = gflux_copy_mm(ctx, (int __user *)arg, true);
+	case GFLUX_DEV_IO_ASPACE_CREATE:
+		err = arg ? -EINVAL : gflux_aspace_create(ctx);
 		break;
-	case GFLUX_DEV_IO_COPY_EXEC_MM:
-		err = gflux_copy_mm(ctx, (int __user *)arg, false);
+	case GFLUX_DEV_IO_ASPACE_DESTROY:
+		err = gflux_aspace_destroy(ctx, arg);
 		break;
-	case GFLUX_DEV_IO_RELEASE_MM:
-		err = gflux_release_mm(ctx, arg);
+	case GFLUX_DEV_IO_ASPACE_BIND:
+		err = gflux_aspace_bind(ctx, arg);
 		break;
-	case GFLUX_DEV_IO_SWITCH_MM:
-		err = gflux_switch_mm(ctx, arg >> 32, arg);
-		break;
-	case GFLUX_DEV_IO_RESERVE_ALIAS_RANGE:
-		err = gflux_prepare_alias_reservation(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_ALIAS_PAGES:
-		err = gflux_alias_pages(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_UNALIAS_USER_MM:
-		err = gflux_unalias_user_mm(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_UNALIAS_PAGES:
-		err = gflux_unalias_pages(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_UNALIAS_KERNEL_PAGES:
-		err = gflux_unalias_kernel_pages(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_FORK_ALIAS_BEGIN:
-		err = gflux_fork_alias_begin(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_FORK_ALIAS_END:
-		err = gflux_fork_alias_end(ctx, arg);
+	case GFLUX_DEV_IO_MAP_VMALLOC:
+		err = gflux_map_vmalloc(ctx, arg);
 		break;
 	case GFLUX_DEV_IO_THREAD_STATE:
 		err = gflux_thread_register(ctx, arg);
@@ -159,31 +125,7 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 		break;
 	}
 
-	kref_put(&ctx->refcount, gflux_mm_ctx_release);
 	return err;
-}
-
-static int gflux_mm_open(struct inode *inode, struct file *filp)
-{
-	int err;
-
-	pr_info("mm device opened %lx\n", (unsigned long)filp);
-	err = gflux_mm_setup_ctx(filp);
-	if (err)
-		pr_err("failed to setup mm context: %d\n", err);
-
-	return err;
-}
-
-static int gflux_mm_release(struct inode *inode, struct file *filp)
-{
-	struct gflux_mm_ctx *ctx = (struct gflux_mm_ctx *)filp->private_data;
-	if (ctx) {
-		filp->private_data = NULL;
-		kref_put(&ctx->refcount, gflux_mm_ctx_release);
-	}
-	pr_info("mm device released %lx\n", (unsigned long)filp);
-	return 0;
 }
 
 static struct gflux_dev gflux_devs[] = {
@@ -294,15 +236,7 @@ static int __init gflux_init(void)
 	pr_info("number of CPUs: %d\n", nr_cpu_ids);
 	pr_info("shared memory allocated at %llx\n", (u64)gflux_shm);
 
-	err = gflux_mm_hook_init();
-	if (err) {
-		pr_err("failed to initialize mm hooks: %d\n", err);
-		goto fail_filter;
-	}
-
 	return 0;
-fail_filter:
-	free_pages((unsigned long)gflux_shm, order);
 fail_shm:
 fail_dev_init:
 	for (i = 0; i < GFLUX_NR_DEVS; i++)
@@ -319,7 +253,6 @@ static void __exit gflux_exit(void)
 	int i;
 	unsigned int order = get_order(sizeof(struct gflux_shm));
 
-	gflux_mm_hook_exit();
 	gflux_switcher_exit();
 
 	free_pages((unsigned long)gflux_shm, order);

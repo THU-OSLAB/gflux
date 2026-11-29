@@ -1,13 +1,7 @@
-use gflux_abi::{boot::LinuxBoot, linux::abi as wire};
-use gflux_host_linux::{device, kernel::Kernel};
-use std::ffi::{CString, OsStr};
+use gflux_abi::boot::LinuxBoot;
+use gflux_host_linux::kernel::Kernel;
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-
-#[global_allocator]
-static ALLOCATOR: gflux_host_linux::arena::SharedAllocator =
-    gflux_host_linux::arena::SharedAllocator;
 
 fn main() {
     match command() {
@@ -28,11 +22,6 @@ fn command() -> io::Result<i32> {
             Ok(0)
         }
         [command, option, path] if command == "run" && option == "--config" => {
-            // The manager owns this file until the host process exits.
-            let _ = load(Path::new(path))?;
-            reexec(path)
-        }
-        [command, path] if command == "__boot" => {
             let boot = load(Path::new(path))?;
             if let Some(score) = boot.oom_score_adj {
                 std::fs::write("/proc/self/oom_score_adj", score.to_string())?;
@@ -60,34 +49,4 @@ fn load(path: &Path) -> io::Result<LinuxBoot> {
         return Err(io::Error::other("boot description exceeds 1 MiB"));
     }
     serde_json::from_slice(&bytes).map_err(io::Error::other)
-}
-
-fn reexec(config: &OsStr) -> io::Result<i32> {
-    let executable = std::env::current_exe()?;
-    let strings = [
-        CString::new(executable.as_os_str().as_bytes())?,
-        CString::new("__boot")?,
-        CString::new(config.as_bytes())?,
-    ];
-    let mut arguments: Vec<_> = strings.iter().map(|value| value.as_ptr()).collect();
-    arguments.push(std::ptr::null());
-    let environment: Vec<_> = std::env::vars_os()
-        .map(|(key, value)| {
-            let mut entry = key.into_encoded_bytes();
-            entry.push(b'=');
-            entry.extend_from_slice(value.as_bytes());
-            CString::new(entry).map_err(io::Error::other)
-        })
-        .collect::<Result<_, _>>()?;
-    let mut envp: Vec<_> = environment.iter().map(|value| value.as_ptr()).collect();
-    envp.push(std::ptr::null());
-    let request = wire::ExecveArgs {
-        filename: strings[0].as_ptr(),
-        argv: arguments.as_ptr(),
-        envp: envp.as_ptr(),
-    };
-    let control = device::open(wire::DEVICE_PATH)?;
-    device::command(&control, wire::START_SHARED, 0)?;
-    device::command(&control, wire::EXECVE, &request as *const _ as usize)?;
-    Err(io::Error::other("module exec unexpectedly returned"))
 }

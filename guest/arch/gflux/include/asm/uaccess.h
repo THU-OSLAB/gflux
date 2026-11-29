@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Guest user accesses use guest address ranges and exception handling, not upstream SMAP. */
 #ifndef _ASM_GFLUX_UACCESS_H
 #define _ASM_GFLUX_UACCESS_H
 
@@ -11,6 +10,9 @@
 #include <linux/kasan-checks.h>
 #include <asm/cpufeatures.h>
 #include <asm/asm.h>
+#include <asm/host_uaccess.h>
+
+#ifndef raw_copy_from_user
 
 /*
  * Copy To/From Userspace
@@ -76,7 +78,7 @@ raw_copy_to_user(void __user *dst, const void *src, unsigned long size)
 	return copy_user_generic((__force void *)dst, src, size);
 }
 
-#include <asm/host_uaccess.h>
+#endif /* raw_copy_from_user */
 
 #define __access_ok gflux_access_ok
 static __always_inline int gflux_access_ok(const void __user *ptr,
@@ -95,7 +97,11 @@ static __always_inline int __get_user_fn(size_t size, const void __user *from,
 {
 	BUILD_BUG_ON(!__builtin_constant_p(size));
 
-	return raw_copy_from_user(to, from, size) ? -EFAULT : 0;
+	if (raw_copy_from_user(to, from, size)) {
+		__builtin_memset(to, 0, size);
+		return -EFAULT;
+	}
+	return 0;
 }
 #define __get_user_fn(sz, u, k) __get_user_fn(sz, u, k)
 

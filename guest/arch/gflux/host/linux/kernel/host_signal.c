@@ -18,7 +18,6 @@
 #include <linux/kstrtox.h>
 #include <linux/uaccess.h>
 #include <asm/extable.h>
-#include <asm/fault.h>
 #include "../mm.h"
 #include <asm/host_ops.h>
 #include <asm/mmu.h>
@@ -39,25 +38,6 @@ DEFINE_PER_CPU(struct gflux_sig_list, gflux_sig_lists);
 static bool gflux_sig_initialized = false;
 static struct pid *gflux_init_pid;
 static struct pid *gflux_sig_get_init_pid(void);
-
-static bool gflux_host_signal_enter(void)
-{
-	unsigned int depth = this_cpu_read(tls_pcpu.host_signal_depth);
-
-	if (unlikely(depth == (unsigned int)-1))
-		return false;
-	this_cpu_write(tls_pcpu.host_signal_depth, depth + 1);
-	return true;
-}
-
-static void gflux_host_signal_exit(void)
-{
-	unsigned int depth = this_cpu_read(tls_pcpu.host_signal_depth);
-
-	if (WARN_ON_ONCE(!depth))
-		return;
-	this_cpu_write(tls_pcpu.host_signal_depth, depth - 1);
-}
 
 static __init int gflux_sig_init(void)
 {
@@ -128,9 +108,9 @@ static bool gflux_sig_try_fixup_fault(int sig, const siginfo_t *si,
 	fault_addr = sc->cr2 ?: (unsigned long)si->si_addr;
 
 	/*
-	 * Host faults raised by gflux uaccess helpers have to be fixed up
+	 * Host faults on kernel or bootstrap pointers have to be fixed up
 	 * against the exact register image at the faulting instruction. In
-	 * particular, rep movsb/stosb uses cx/di/si as live in/out operands and
+	 * particular, rep movsb uses cx/di/si as live in/out operands and
 	 * returns the remaining byte count after the exception-table fixup.
 	 */
 	regs.r15 = sc->r15;
@@ -287,89 +267,6 @@ void gflux_signal_unregister_init_task(struct task_struct *task)
 		put_pid(old);
 }
 
-static unsigned int gflux_x86_fault_flags(unsigned long error)
-{
-	unsigned int flags = FAULT_FLAG_DEFAULT;
-
-	if (error & 0x2)
-		flags |= FAULT_FLAG_WRITE;
-	if (error & 0x10)
-		flags |= FAULT_FLAG_INSTRUCTION;
-	return flags;
-}
-
-static bool gflux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
-				       bool interrupted_in_atomic)
-{
-	struct ucontext *uc = ucontext;
-	struct sigcontext *sc;
-	int sig = *sigp;
-
-	if ((sig != SIGSEGV && sig != SIGBUS) || !uc || !si)
-		return false;
-	/*
-	 * Only host page faults belong to the SKAS MM fault bridge.  Other x86
-	 * exceptions, such as the #GP raised when PR_SET_TSC disables RDTSC,
-	 * also arrive as SIGSEGV but carry SI_KERNEL (or another non-page-fault
-	 * code).  Treating their stale CR2 value as a page fault can consume the
-	 * signal and retry the instruction after the kernel-side handler has
-	 * temporarily re-enabled TSC.
-	 */
-	if (sig == SIGSEGV && si->si_code != SEGV_MAPERR &&
-	    si->si_code != SEGV_ACCERR)
-		return false;
-
-	/* Atomic uaccess must go through the exception-table fixup. */
-	if (interrupted_in_atomic || !current->mm)
-		return false;
-	sc = &uc->uc_mcontext;
-	return gflux_resolve_user_fault(sigp, si,
-				       sc->cr2 ?: (unsigned long)si->si_addr,
-				       gflux_x86_fault_flags(sc->err));
-}
-
-static bool gflux_try_handle_kernel_vmalloc_fault(int sig, const siginfo_t *si,
-						 void *ucontext)
-{
-	struct ucontext *uc = ucontext;
-	struct sigcontext *sc;
-	unsigned long addr;
-	bool was_in_kernel;
-	int ret;
-
-	if ((sig != SIGSEGV && sig != SIGBUS) || !si || !uc)
-		return false;
-	/*
-	 * vmalloc alias repair only handles host page faults.  Other x86
-	 * exceptions can also arrive as SIGSEGV with SI_KERNEL and carry a stale
-	 * CR2 value.  In particular, the #GP raised for a disabled RDTSC may leave
-	 * CR2 inside VMALLOC_START..VMALLOC_END; consuming it here would silently
-	 * retry RDTSC after the signal entry path has re-enabled host TSC access.
-	 */
-	if (sig == SIGSEGV && si->si_code != SEGV_MAPERR &&
-	    si->si_code != SEGV_ACCERR)
-		return false;
-	sc = &uc->uc_mcontext;
-	addr = sc->cr2 ?: (unsigned long)si->si_addr;
-	if (addr < VMALLOC_START || addr >= VMALLOC_END)
-		return false;
-
-	was_in_kernel = this_cpu_read(tls_pcpu.in_kernel);
-	migrate_disable();
-	this_cpu_write(tls_pcpu.in_kernel, true);
-	ret = gflux_ensure_kernel_vmalloc_alias(addr, sc->err & 0x2);
-	this_cpu_write(tls_pcpu.in_kernel, was_in_kernel);
-	migrate_enable();
-
-	/*
-	 * A signal frame cannot wait behind the global alias transaction. If its
-	 * NOWAIT request loses that race, return through libc rt_sigreturn so the
-	 * original instruction retries. Only a permanent mismatch is unhandled.
-	 * The queued signal is drained at the next IRQ boundary.
-	 */
-	return !ret || ret == -EAGAIN;
-}
-
 static void gflux_host_signal_unpin_no_resched(void)
 {
 	/*
@@ -408,7 +305,6 @@ static void gflux_fpu_take_sigframe(void *ucontext)
 
 int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 {
-	bool interrupted_in_atomic;
 	bool restore_tsc;
 	int handled = 0;
 	struct gflux_sig_list *list;
@@ -416,29 +312,11 @@ int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 	struct task_struct *target;
 	siginfo_t *si = info;
 
-	/* Keep the per-CPU ownership below paired across sleepable fault work. */
-	/*
-	 * Snapshot the interrupted state before this handler adds its own migration
-	 * pin.  A nested host signal sees the outer pin and therefore remains
-	 * guarded from sleeping MM work.
-	 */
-	interrupted_in_atomic = in_atomic() || pagefault_disabled();
 	migrate_disable();
 	gflux_fpu_take_sigframe(ucontext);
-	if (unlikely(!gflux_host_signal_enter())) {
-		gflux_host_signal_unpin_no_resched();
-		return 0;
-	}
 	restore_tsc = gflux_tsc_enter_kernel_mode();
 
 	if (!valid_signal(sig))
-		goto out_restore_tsc;
-
-	if (gflux_try_handle_kernel_vmalloc_fault(sig, si, ucontext))
-		goto out_restore_tsc;
-
-	/* Repair sleepable uaccess before trying the exception-table fixup. */
-	if (gflux_try_handle_user_fault(&sig, si, ucontext, interrupted_in_atomic))
 		goto out_restore_tsc;
 
 	if (gflux_sig_try_fixup_fault(sig, si, ucontext))
@@ -492,9 +370,8 @@ int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 
 	/*
 	 * Control signals parsed above are container/runtime requests and pick
-	 * their own target, normally init.  Ordinary host-delivered signals are
-	 * different: in multiproc mode they may be the host representation of a
-	 * gflux task signal, so deliver them to the gflux task that was running
+	 * their own target, normally init.  Ordinary host-delivered signals
+	 * target the gflux task that was running
 	 * on the interrupted gflux CPU instead of collapsing them onto init.
 	 */
 	entry->sig_pid = gflux_sig_get_current_task_pid(gflux_cpu);
@@ -510,7 +387,6 @@ out_queue:
 
 out_restore_tsc:
 	gflux_tsc_restore_user_mode(restore_tsc);
-	gflux_host_signal_exit();
 	gflux_host_signal_unpin_no_resched();
 	return handled;
 }

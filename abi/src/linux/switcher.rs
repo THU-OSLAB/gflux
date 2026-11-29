@@ -10,7 +10,7 @@ pub const RUN_PUBLISH_MAX_PAGES: u32 = 16;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RunPublish {
     pub epoch: u64,
-    pub proc_key: u32,
+    pub aspace_id: u32,
     pub count: u32,
     pub retry: u32,
     pub pad: u32,

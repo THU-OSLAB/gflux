@@ -24,7 +24,8 @@ extern pgd_t *pgd_alloc(struct mm_struct *mm);
 	} while (0)
 
 /* P4D is folded; PUD, PMD and PTE are real allocated levels. */
-#define __pud_free_tlb(tlb, pud, address) pud_free((tlb)->mm, pud)
+#define __pud_free_tlb(tlb, pud, address) \
+	tlb_remove_ptdesc((tlb), virt_to_ptdesc(pud))
 
 #define __pmd_free_tlb(tlb, pmd, address)                           \
 	do {                                                        \

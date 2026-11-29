@@ -273,7 +273,7 @@ static enum hrtimer_restart gflux_thread_timer(struct hrtimer *timer)
 
 int gflux_thread_register(struct gflux_mm_ctx *ctx, unsigned long state)
 {
-	struct gflux_host_thread_mm *host_thread = gflux_host_thread_mm(ctx, 0);
+	struct gflux_host_thread *host_thread = gflux_host_thread_register(ctx);
 	struct gflux_thread *thread;
 	struct page *page;
 	int err;
@@ -394,7 +394,7 @@ void noinstr gflux_switcher_publish(u32 count)
 
 struct gflux_thread *gflux_current_thread(struct gflux_mm_ctx *ctx)
 {
-	struct gflux_host_thread_mm *host_thread =
+	struct gflux_host_thread *host_thread =
 		xa_load(&ctx->host_threads, (unsigned long)task_pid(current));
 
 	return host_thread ? host_thread->thread : NULL;

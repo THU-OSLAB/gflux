@@ -130,10 +130,10 @@ asmlinkage void syscall_entry_env(struct pt_regs *regs, int nr)
 	nr = syscall_enter_from_user_mode_work(regs, nr);
 	instrumentation_begin();
 
-	this_cpu_inc(tls_pcpu.env_syscall_depth);
+	current->thread.host_uaccess = true;
 	if (!do_syscall_func(regs, nr) && nr != -1)
 		regs->ax = sys_ni_syscall();
-	this_cpu_dec(tls_pcpu.env_syscall_depth);
+	current->thread.host_uaccess = false;
 
 	dbg_sys(nr, regs->si, regs->dx, regs->cx, regs->r8, regs->r9,
 		*(u64 *)regs->sp, regs->ax);

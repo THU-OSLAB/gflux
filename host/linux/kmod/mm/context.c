@@ -1,364 +1,114 @@
-/* Context registry and gflux process-slot lifetime. */
+// SPDX-License-Identifier: GPL-2.0
+#include <linux/file.h>
+#include <linux/fs.h>
+#include <linux/pid.h>
+#include <linux/sched/mm.h>
+#include <linux/slab.h>
 
-#define pr_fmt(fmt) "gflux_mm: " fmt
-
-#include "lifecycle.h"
+#include "../mm.h"
+#include "../switcher.h"
 #include "aspace.h"
 
-LIST_HEAD(gflux_mm_ctx_registry);
-DEFINE_MUTEX(gflux_mm_ctx_registry_lock);
-
-static struct gflux_mm_ctx *gflux_mm_ctx_find_locked(pid_t tgid)
+int gflux_mm_open(struct inode *inode, struct file *file)
 {
-	struct gflux_mm_ctx *ctx;
+	struct gflux_mm_ctx *ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
 
-	list_for_each_entry(ctx, &gflux_mm_ctx_registry, registry_node) {
-		if (ctx->owner_tgid == tgid)
-			return ctx;
-	}
-
-	return NULL;
+	if (!ctx)
+		return -ENOMEM;
+	/* The file may outlive the VMAs; it does not keep them alive. */
+	ctx->mm = current->mm;
+	mmgrab(ctx->mm);
+	mutex_init(&ctx->lock);
+	INIT_LIST_HEAD(&ctx->ram_slots);
+	xa_init_flags(&ctx->aspaces, XA_FLAGS_ALLOC);
+	xa_init(&ctx->host_threads);
+	xa_init(&ctx->guest_cpus);
+	file->private_data = ctx;
+	return 0;
 }
 
-static int gflux_mm_ctx_register(struct gflux_mm_ctx *ctx)
+void gflux_ram_slots_clear(struct gflux_mm_ctx *ctx)
 {
-	int err = 0;
+	struct gflux_ram_slot *slot, *next;
 
-	mutex_lock(&gflux_mm_ctx_registry_lock);
-	if (gflux_mm_ctx_find_locked(ctx->owner_tgid)) {
-		err = -EEXIST;
-	} else {
-		list_add_tail(&ctx->registry_node, &gflux_mm_ctx_registry);
-	}
-	mutex_unlock(&gflux_mm_ctx_registry_lock);
-
-	return err;
-}
-
-static void gflux_mm_ctx_unregister(struct gflux_mm_ctx *ctx)
-{
-	mutex_lock(&gflux_mm_ctx_registry_lock);
-	list_del_init(&ctx->registry_node);
-	mutex_unlock(&gflux_mm_ctx_registry_lock);
-}
-
-/**
- * gflux_mm_ctx_get_current() - get current's registered gflux MM context
- *
- * Return: a referenced context for the current thread group, or %NULL when no
- * context is registered.  The caller must release a successful result with
- * gflux_mm_ctx_put().
- */
-struct gflux_mm_ctx *gflux_mm_ctx_get_current(void)
-{
-	struct gflux_mm_ctx *ctx = NULL;
-	struct pid *leader_pid;
-
-	leader_pid = get_task_pid(current->group_leader, PIDTYPE_PID);
-	if (!leader_pid)
-		return NULL;
-
-	mutex_lock(&gflux_mm_ctx_registry_lock);
-	ctx = gflux_mm_ctx_find_locked(task_tgid_nr(current));
-	if (ctx && !kref_get_unless_zero(&ctx->refcount))
-		ctx = NULL;
-	mutex_unlock(&gflux_mm_ctx_registry_lock);
-	put_pid(leader_pid);
-
-	return ctx;
-}
-
-/**
- * gflux_mm_ctx_put() - release a gflux MM context reference
- * @ctx: context returned by gflux_mm_ctx_get_current(), or %NULL
- */
-void gflux_mm_ctx_put(struct gflux_mm_ctx *ctx)
-{
-	if (ctx)
-		kref_put(&ctx->refcount, gflux_mm_ctx_release);
-}
-
-void gflux_mm_ctx_reset_ranges(struct gflux_mm_ctx *ctx)
-{
-	gflux_mm_ranges_clear(&ctx->base_maps);
-	if (ctx->exec_mm) {
-		gflux_alias_release_mm(ctx, ctx->exec_mm);
-		mmput(ctx->exec_mm);
-		ctx->exec_mm = NULL;
+	list_for_each_entry_safe(slot, next, &ctx->ram_slots, node) {
+		list_del(&slot->node);
+		fput(slot->file);
+		kfree(slot);
 	}
 }
-static void gflux_proc_reset_stats(struct gflux_proc *proc)
+
+int gflux_mm_release(struct inode *inode, struct file *file)
 {
-	proc->min_flt = 0;
-	proc->maj_flt = 0;
-	proc->nvcsw = 0;
-	proc->nivcsw = 0;
-}
+	struct gflux_mm_ctx *ctx = file->private_data;
+	struct gflux_host_thread *host_thread;
+	struct gflux_aspace *aspace;
+	unsigned long index;
 
-void gflux_proc_save_stats(struct gflux_proc *proc,
-			  const struct task_struct *task)
-{
-	proc->min_flt = task->min_flt;
-	proc->maj_flt = task->maj_flt;
-	proc->nvcsw = task->nvcsw;
-	proc->nivcsw = task->nivcsw;
-}
-
-void gflux_proc_restore_stats(const struct gflux_proc *proc,
-			     struct task_struct *task)
-{
-	task->min_flt = proc->min_flt;
-	task->maj_flt = proc->maj_flt;
-	task->nvcsw = proc->nvcsw;
-	task->nivcsw = proc->nivcsw;
-}
-
-/**
- * gflux_proc_init() - initialize a gflux process slot
- * @proc: zeroed process slot to initialize
- * @count: initial ownership and active-reference count
- * @mm: host address space owned by the slot, or %NULL while being built
- */
-void gflux_proc_init(struct gflux_proc *proc, int count, struct mm_struct *mm)
-{
-	proc->key = 0;
-	refcount_set(&proc->refs, count);
-	proc->released = false;
-	proc->for_fork = false;
-	proc->fork_parent = NULL;
-	proc->mm = mm;
-	atomic_set(&proc->alias_state, GFLUX_ALIAS_STATE_NONE);
-	proc->alias_gate_mm = NULL;
-	gflux_proc_reset_stats(proc);
-}
-
-/*
- * Tear down a proc whose last reference is gone and which is no longer
- * reachable through the xarray.  The alias gate and mmput paths sleep,
- * so this must run without holding xa_lock.
- */
-static void gflux_proc_free_rcu(struct rcu_head *rcu)
-{
-	struct gflux_proc *proc = container_of(rcu, struct gflux_proc, rcu);
-
-	gflux_proc_free(proc);
-}
-
-/**
- * gflux_proc_release() - destroy an unreachable process slot
- * @ctx: MM context which owned the slot
- * @proc_key: nonzero xarray key of the slot
- * @proc: slot whose reference count reached zero
- *
- * The caller must remove @proc from @ctx before this function is invoked.
- * This function may sleep while releasing the alias gate or host mm.  The
- * slab object itself is freed after an RCU grace period.
- */
-void gflux_proc_release(struct gflux_mm_ctx *ctx, int proc_key,
-		       struct gflux_proc *proc)
-{
-	struct mm_struct *gate_mm;
-	int alias_state;
-
-	if (WARN_ON_ONCE(proc_key == 0))
-		return;
-	alias_state = atomic_xchg(&proc->alias_state, GFLUX_ALIAS_STATE_NONE);
-	gate_mm = xchg(&proc->alias_gate_mm, NULL);
-	if (gate_mm)
-		gflux_alias_gate_release(ctx, gate_mm);
-	else
-		WARN_ON_ONCE(alias_state != GFLUX_ALIAS_STATE_NONE);
-	if (proc->mm) {
-		bool saved;
-
-		gflux_alias_release_mm(ctx, proc->mm);
-		saved = gflux_fork_mm_put(ctx, proc);
-		if (!saved)
-			mmput(proc->mm);
-	}
-	gflux_aspace_put(proc->aspace);
-	pr_debug("released aspace: key=%d\n", proc_key);
-	if (proc->fork_parent)
-		mmdrop(proc->fork_parent);
-	proc->mm = NULL;
-	call_rcu(&proc->rcu, gflux_proc_free_rcu);
-}
-
-/**
- * gflux_proc_put() - release a process-slot reference
- * @ctx: MM context containing @proc
- * @proc_key: xarray key used to locate @proc
- * @proc: referenced process slot
- *
- * The last put removes the slot from the xarray and may sleep while releasing
- * its alias gate and host mm.  Callers must not invoke this from atomic
- * context.
- */
-void gflux_proc_put(struct gflux_mm_ctx *ctx, int proc_key,
-		   struct gflux_proc *proc)
-{
-	if (!refcount_dec_and_test(&proc->refs))
-		return;
-
-	xa_erase(&ctx->procs, proc_key);
-	gflux_proc_release(ctx, proc_key, proc);
-}
-
-static void gflux_mm_clear_host_threads(struct gflux_mm_ctx *ctx)
-{
-	struct gflux_host_thread_mm *host_thread;
-	unsigned long key;
-
-	xa_for_each(&ctx->host_threads, key, host_thread) {
+	/* Unload any switcher roots before dropping their binding references. */
+	xa_for_each(&ctx->host_threads, index, host_thread) {
 		if (host_thread->thread)
 			gflux_thread_release(host_thread->thread);
 		if (host_thread->active)
-			gflux_proc_put(ctx, host_thread->active->key, host_thread->active);
+			gflux_aspace_put(host_thread->active);
 		put_pid(host_thread->owner);
 		kfree(host_thread);
 	}
 	xa_destroy(&ctx->host_threads);
 	xa_destroy(&ctx->guest_cpus);
-}
-
-static struct gflux_proc *__gflux_proc_get_by_key(struct gflux_mm_ctx *ctx,
-						int proc_key)
-{
-	struct gflux_proc *proc;
-
-	rcu_read_lock();
-	proc = xa_load(&ctx->procs, proc_key);
-	if (proc && !refcount_inc_not_zero(&proc->refs))
-		proc = NULL;
-	rcu_read_unlock();
-	if (proc && READ_ONCE(proc->released)) {
-		gflux_proc_put(ctx, proc_key, proc);
-		proc = NULL;
-	}
-
-	return proc;
-}
-
-/**
- * gflux_proc_get_by_key() - look up a live process slot
- * @ctx: MM context containing the process registry
- * @proc_key: xarray key of the requested process slot
- *
- * The lookup is RCU protected and acquires a reference with
- * refcount_inc_not_zero().  Released slots are not returned.
- *
- * Return: a referenced process slot, or %NULL.  A successful lookup must be
- * paired with gflux_proc_put().
- */
-struct gflux_proc *gflux_proc_get_by_key(struct gflux_mm_ctx *ctx, int proc_key)
-{
-	return __gflux_proc_get_by_key(ctx, proc_key);
-}
-
-static struct gflux_mm_ctx *gflux_mm_ctx_alloc(void)
-{
-	struct gflux_mm_ctx *ctx;
-	struct mm_struct *mm = current->mm;
-	int err;
-
-	if (unlikely(!mm))
-		return NULL;
-
-	ctx = kzalloc(sizeof(struct gflux_mm_ctx), GFP_KERNEL);
-	if (unlikely(!ctx))
-		return NULL;
-
-	/*
-	 * proc0 persists after the host task switches away from the original mm,
-	 * so it needs its own lifetime ref just like duplicated mms do.
-	 */
-	mmget(mm);
-
-	xa_init_flags(&ctx->procs, XA_FLAGS_ALLOC);
-	ctx->next_proc_key = 1;
-	gflux_proc_init(&ctx->proc0, 1, mm);
-	err = xa_insert(&ctx->procs, 0, &ctx->proc0, GFP_KERNEL);
-	if (err)
-		goto fail;
-	xa_init(&ctx->host_threads);
-	xa_init(&ctx->guest_cpus);
-
-	kref_init(&ctx->refcount);
-	mutex_init(&ctx->lock);
-	spin_lock_init(&ctx->fork_cache_lock);
-	ctx->owner_tgid = task_tgid_nr(current);
-	INIT_LIST_HEAD(&ctx->base_maps);
-	for (unsigned int bucket = 0; bucket < GFLUX_ALIAS_LOCK_COUNT; bucket++)
-		INIT_LIST_HEAD(&ctx->alias_mms[bucket]);
-	xa_init(&ctx->alias_sources);
-	INIT_LIST_HEAD(&ctx->registry_node);
-
-	err = gflux_mm_ctx_register(ctx);
-	if (unlikely(err))
-		goto fail;
-	return ctx;
-fail:
-	xa_destroy(&ctx->procs);
-	mmput(mm);
+	xa_for_each(&ctx->aspaces, index, aspace)
+		gflux_aspace_put(aspace);
+	xa_destroy(&ctx->aspaces);
+	gflux_ram_slots_clear(ctx);
+	mmdrop(ctx->mm);
 	kfree(ctx);
-	return NULL;
+	return 0;
 }
 
-/**
- * gflux_mm_ctx_release() - kref release callback for a gflux MM context
- * @ref: final reference embedded in struct gflux_mm_ctx
- *
- * Removes the context from all registries, drops process ownership
- * references, and tears down its cached mappings.
- */
-void gflux_mm_ctx_release(struct kref *ref)
+/* Key by the referenced pid object, not a recyclable numeric TID. */
+struct gflux_host_thread *gflux_host_thread_register(struct gflux_mm_ctx *ctx)
 {
-	struct gflux_mm_ctx *ctx =
-		container_of(ref, struct gflux_mm_ctx, refcount);
-	struct gflux_proc *proc;
-	unsigned long proc_key;
+	struct pid *pid = task_pid(current);
+	unsigned long key = (unsigned long)pid;
+	struct gflux_host_thread *host_thread = xa_load(&ctx->host_threads, key);
+	int ret;
 
-	gflux_fork_mm_drain(ctx);
-	gflux_mm_clear_host_threads(ctx);
-
-	xa_for_each_start(&ctx->procs, proc_key, proc, 1) {
-		xa_erase(&ctx->procs, proc_key);
-		gflux_proc_put(ctx, proc_key, proc);
+	if (host_thread)
+		return host_thread;
+	host_thread = kzalloc(sizeof(*host_thread), GFP_KERNEL);
+	if (!host_thread)
+		return ERR_PTR(-ENOMEM);
+	host_thread->owner = get_pid(pid);
+	ret = xa_insert(&ctx->host_threads, key, host_thread, GFP_KERNEL);
+	if (ret) {
+		put_pid(host_thread->owner);
+		kfree(host_thread);
+		return ERR_PTR(ret);
 	}
-
-	gflux_mm_ctx_unregister(ctx);
-	mutex_lock(&ctx->lock);
-	gflux_mm_ctx_reset_ranges(ctx);
-	mutex_unlock(&ctx->lock);
-
-	if (ctx->proc0.mm) {
-		gflux_alias_release_mm(ctx, ctx->proc0.mm);
-		mmput(ctx->proc0.mm);
-	}
-
-	WARN_ON_ONCE(!xa_empty(&ctx->alias_sources));
-	xa_destroy(&ctx->alias_sources);
-	kfree(ctx);
+	return host_thread;
 }
 
-/**
- * gflux_mm_setup_ctx() - allocate an MM context for a device file
- * @filp: newly opened gflux MM device file
- *
- * Return: 0 on success, or a negative errno.  On success @filp owns the
- * initial context reference through filp->private_data.
- */
-int gflux_mm_setup_ctx(struct file *filp)
+int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id)
 {
-	struct gflux_mm_ctx *ctx;
+	struct gflux_host_thread *host_thread;
+	struct gflux_aspace *old, *aspace = NULL;
 
-	if (filp->private_data)
+	if (id > U32_MAX)
 		return -EINVAL;
-
-	ctx = gflux_mm_ctx_alloc();
-	if (!ctx)
-		return -ENOMEM;
-
-	filp->private_data = ctx;
+	host_thread = xa_load(&ctx->host_threads, (unsigned long)task_pid(current));
+	if (!host_thread || !host_thread->thread)
+		return -ENOENT;
+	if (id) {
+		aspace = gflux_aspace_get(ctx, id);
+		if (!aspace)
+			return -ENOENT;
+	}
+	if (aspace)
+		gflux_publish_reserve_fill(&host_thread->thread->reserve);
+	old = host_thread->active;
+	host_thread->active = aspace;
+	gflux_thread_set_aspace(host_thread->thread, aspace);
+	if (old)
+		gflux_aspace_put(old);
 	return 0;
 }

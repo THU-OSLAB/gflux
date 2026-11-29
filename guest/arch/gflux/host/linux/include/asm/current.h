@@ -21,14 +21,11 @@ struct tls_pcpu {
 			unsigned long irq_stack_top;
 			int preempt_count;
 			int cpu_number;
-			int current_proc_key;
+			u32 aspace_id;
 			int host_tid;
 			unsigned long host_fsbase;
 			u8 __reserved0;
 			bool in_kernel;
-			unsigned int env_syscall_depth;
-			/* Live host signal frames belong to the CPU pthread. */
-			unsigned int host_signal_depth;
 		};
 		u8 pad0[64];
 	};
@@ -53,10 +50,6 @@ static __always_inline struct task_struct *get_current(void)
 
 #define current get_current()
 
-static __always_inline int current_proc_key(void)
-{
-	return this_cpu_read(tls_pcpu.current_proc_key);
-}
 
 #endif /* __ASSEMBLY__ */
 

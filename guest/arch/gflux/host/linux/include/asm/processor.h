@@ -96,6 +96,7 @@ struct thread_struct {
 	unsigned long gsbase;
 	struct pt_regs *regs;
 	unsigned int iopl_emul;
+	bool host_uaccess; /* Host input pointers in the bootstrap call. */
 	/* Positive PTE updates follow the task until it returns to user mode. */
 	struct gflux_run_publish publish;
 	/* Failed RUN entries survive events and migration until the next fault. */
@@ -164,7 +165,9 @@ static inline u64 rdfsbase(void)
 
 struct mm_struct;
 
-#define TASK_SIZE 			0x800000000000
+#include <gflux/linux/layout.h>
+
+#define TASK_SIZE 			GFLUX_PHYS_BASE
 #define TASK_UNMAPPED_BASE 	0x2ff000000000
 #define STACK_TOP 			0x400000000000
 #define STACK_TOP_MAX 		STACK_TOP

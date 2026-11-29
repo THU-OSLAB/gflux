@@ -201,7 +201,6 @@ retry:
 	}
 	if (fault & VM_FAULT_SIGSEGV)
 		goto signal;
-	gflux_ensure_alias(mm, address);
 	return;
 signal:
 	force_sig_fault(SIGSEGV, code, (void __user *)address);
@@ -344,7 +343,7 @@ __noreturn void syscall_ret_to_user(struct pt_regs *regs)
 	state->kernel_sp = this_cpu_read(tls_pcpu.stack_top) - sizeof(struct pt_regs);
 	state->publish.retry = 0;
 	if (run->count) {
-		state->publish.proc_key = run->proc_key;
+		state->publish.aspace_id = run->aspace_id;
 		state->publish.epoch = run->epoch;
 		memcpy(state->publish.entries, run->entries, run->count * sizeof(run->entries[0]));
 	}

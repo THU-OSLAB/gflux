@@ -24,8 +24,6 @@ config GFLUX_HOST_LINUX
 	select GENERIC_IRQ_SHOW
 	select GENERIC_PENDING_IRQ		if SMP
 	select GENERIC_SMP_IDLE_THREAD
-	select GENERIC_STRNCPY_FROM_USER
-	select GENERIC_STRNLEN_USER
 	select GENERIC_GETTIMEOFDAY if X86_64
 	select HAS_DMA
 	select HAVE_ARCH_KASAN
@@ -38,12 +36,15 @@ config GFLUX_HOST_LINUX
 	select HAVE_GENERIC_VDSO if X86_64
 	select GENERIC_VDSO_TIME_NS if GFLUX_LINUX_FULL && X86_64
 	select GENERIC_TIME_VSYSCALL if X86_64
+	select ARCH_HAS_STRNCPY_FROM_USER
+	select ARCH_HAS_STRNLEN_USER
 	select HAVE_RSEQ
 	select HAVE_ARCH_USERFAULTFD_WP if USERFAULTFD
 	select HAVE_ARCH_USERFAULTFD_MINOR if USERFAULTFD
 	select HAVE_SETUP_PER_CPU_AREA
 	select HAVE_UID16 if GFLUX_LINUX_FULL
 	select HIGH_RES_TIMERS
+	select MMU_GATHER_RCU_TABLE_FREE if MMU
 	select MMU_GATHER_MERGE_VMAS 	if MMU
 	select ARCH_SUPPORTS_HUGETLBFS	if MMU
 	select ARCH_WANT_GENERAL_HUGETLB	if MMU
@@ -416,15 +417,6 @@ menu "gflux Debug Options"
 		help
 		  If this option is enabled then the console input thread
 		  will log when input bytes are read from the host.
-
-		  If unsure, say N.
-
-	config DEBUG_PROC_SWITCH
-		bool "Debug process switch"
-		default n
-		help
-		  If this option is enabled then the process switch will log
-		  the process key being switched from and to.
 
 		  If unsure, say N.
 

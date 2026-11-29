@@ -289,7 +289,6 @@ static int main_entry_wrapper(void *unused)
 int init(void *unused)
 {
 	struct thread_info *ti = current_thread_info();
-	struct rlimit rlim;
 	struct task_struct *tsk = current;
 	pid_t pid;
 	int ret = 0;
@@ -313,17 +312,12 @@ int init(void *unused)
 	set_binfmt(&gflux_run_init_binfmt);
 	BUG_ON(main_mm != current->mm);
 	task_exec_state_set_dumpable(TASK_DUMPABLE_OWNER);
-	/* Host-mm projections do not support the scheduler MM-CID cache. */
-	static_assert(!IS_ENABLED(CONFIG_SCHED_MM_CID));
 
 	/* set flag for interrupt handler */
 	set_ti_thread_flag(ti, TIF_USER);
 
-#define GFLUX_KTHREAD_MAX_FDS 1048575
-	/* set max fds (kthread cannot inherit rlimit from kthreadd) */
-	rlim.rlim_cur = GFLUX_KTHREAD_MAX_FDS;
-	rlim.rlim_max = GFLUX_KTHREAD_MAX_FDS;
-	sys_setrlimit(RLIMIT_NOFILE, &rlim);
+	/* Publish the initial limit before creating any of the guest tasks. */
+	tsk->signal->rlim[RLIMIT_NOFILE] = (struct rlimit) { 1048575, 1048575 };
 
 	/* we should set following threads back to normal affinity */
 	set_cpus_allowed_ptr(current, cpu_possible_mask);
@@ -436,16 +430,13 @@ static int gflux_run_init(struct linux_binprm *bprm)
 /* skip mounting the "real" rootfs. ramfs is good enough. */
 static int __init fs_setup(void)
 {
-	int fd;
+	struct file *file;
 	int ret;
 
-	// Pad '/init' to make sure it's 8 bytes, otherwise KASan would
-	// emit an error. The kernel's strncpy implementation attempts to read
-	// 8 bytes at once and, thus, triggers KASan violation for the 6-byte
-	// string.
-	fd = sys_open("/init\0\0", O_CREAT, 0700);
-	WARN_ON(fd < 0);
-	sys_close(fd);
+	file = filp_open("/init", O_CREAT, 0700);
+	if (IS_ERR(file))
+		return PTR_ERR(file);
+	filp_close(file, NULL);
 
 	ret = devtmpfs_mount();
 	if (ret && ret != -EINVAL)

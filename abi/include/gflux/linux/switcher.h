@@ -36,7 +36,7 @@
 /* Guest input until RUN; the host clears count and marks failed entries. */
 struct gflux_run_publish {
 	__u64 epoch;
-	__u32 proc_key;
+	__u32 aspace_id;
 	__u32 count;
 	__u32 retry;
 	__u32 pad;

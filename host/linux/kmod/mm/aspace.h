@@ -36,7 +36,9 @@ struct gflux_aspace {
 	bool sealed;
 };
 
-struct gflux_aspace *gflux_aspace_alloc(void);
+int gflux_aspace_create(struct gflux_mm_ctx *ctx);
+int gflux_aspace_destroy(struct gflux_mm_ctx *ctx, unsigned long id);
+struct gflux_aspace *gflux_aspace_get(struct gflux_mm_ctx *ctx, u32 id);
 void gflux_aspace_put(struct gflux_aspace *aspace);
 int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size);
 int gflux_pte_publish(struct gflux_mm_ctx *ctx, unsigned long arg);

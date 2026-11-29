@@ -4,15 +4,6 @@
 
 #include <linux/mm.h>
 #include <asm/tlbflush.h>
-/*
- * These PTEs are a software authority, not hardware-walked page tables.
- * Each gather revokes its changed host aliases before freeing its pages;
- * the host kernel completes the corresponding hardware TLB invalidation.
- * Promoting concurrent gathers to fullmm would discard unrelated aliases
- * and make parallel madvise users repeatedly fault on each other's pages.
- * Genuine fullmm teardown and explicit need_flush_all remain unchanged.
- */
-#define arch_tlb_should_force_fullmm(tlb) false
 #include <asm-generic/tlb.h>
 
 #endif /* _ASM_GFLUX_TLB_H */

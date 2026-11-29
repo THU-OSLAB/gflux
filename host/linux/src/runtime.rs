@@ -2,7 +2,6 @@
 //! contexts are established before entry and retired before resource teardown.
 use crate::{
     arch::x86 as arch,
-    arena,
     bootstrap::Program,
     cpu,
     device::Module,
@@ -89,8 +88,7 @@ fn kernel_command_line(config: &LinuxBoot) -> io::Result<CString> {
 }
 
 /// # Safety
-/// The kernel library is trusted code, and this isolated process has
-/// completed the kmod exec bootstrap. Call at most once, before other threads
+/// The kernel library is trusted code. Call at most once, before other threads
 /// or host signal registrations are created.
 pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     if config.version != 1
@@ -115,11 +113,6 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
         .join(",");
     let placement = cpu::Placement::parse(&cpu_list, kernel.description().max_cpus as usize)?;
     placement.validate_allowed()?;
-    // Forked host views must observe one runtime state, not ELF/private-heap COW.
-    unsafe {
-        crate::kernel::share_runtime_globals()?;
-    }
-    arena::initialize(kernel.description().physical_base as usize)?;
     let kernel = Box::new(kernel);
     let config = Box::new(config.clone());
     let module = Box::new(Module::open(config.cpus.len())?);
@@ -400,11 +393,6 @@ unsafe fn instance() -> &'static State<'static> {
 unsafe extern "C" fn main_task(_argument: *mut c_void) {
     let state = unsafe { instance() };
     state.signals.mark_ready();
-    if state.module.finish_shared_setup().is_err() {
-        unsafe {
-            libc::_exit(1);
-        }
-    }
     let _ = unsafe { state.program.execute(state.kernel) };
     unsafe {
         state.kernel.syscall(libc::SYS_sync, [0; 6]);

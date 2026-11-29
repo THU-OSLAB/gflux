@@ -228,8 +228,9 @@ static ssize_t gflux_cons_file_read(struct file *file, char __user *buf,
 {
 	struct gflux_cons_file_ctx *file_ctx = file->private_data;
 	struct gflux_cons_input_buf *input;
+	char data[512];
 	size_t copied;
-	int ret;
+	long ret;
 
 	if (!file_ctx || file_ctx->host_fd < 0)
 		return -EBADF;
@@ -252,18 +253,38 @@ static ssize_t gflux_cons_file_read(struct file *file, char __user *buf,
 		return -EFAULT;
 	}
 
-	return host_syscall(__NR_read, file_ctx->host_fd, buf, len);
+	ret = host_syscall(__NR_read, file_ctx->host_fd, data, min(len, sizeof(data)));
+	if (ret <= 0)
+		return ret;
+	copied = ret - copy_to_user(buf, data, ret);
+	return copied ? (ssize_t)copied : -EFAULT;
 }
 
 static ssize_t gflux_cons_file_write(struct file *file, const char __user *buf,
 				    size_t len, loff_t *ppos)
 {
 	struct gflux_cons_file_ctx *file_ctx = file->private_data;
+	char data[512];
+	size_t done = 0;
 
 	if (!file_ctx || file_ctx->host_fd < 0)
 		return -EBADF;
 
-	return host_syscall(__NR_write, file_ctx->host_fd, buf, len);
+	while (done < len) {
+		size_t n = min(len - done, sizeof(data));
+		size_t missing = copy_from_user(data, buf + done, n);
+		long ret;
+
+		if (n == missing)
+			return done ? (ssize_t)done : -EFAULT;
+		ret = host_syscall(__NR_write, file_ctx->host_fd, data, n - missing);
+		if (ret <= 0)
+			return done ? (ssize_t)done : ret;
+		done += ret;
+		if (ret != n)
+			break;
+	}
+	return done;
 }
 
 static void gflux_cons_write_host(long host_fd, const char *buf, size_t len)
@@ -816,11 +837,51 @@ static long gflux_cons_file_ioctl(struct file *file, unsigned int cmd,
 				 unsigned long arg)
 {
 	struct gflux_cons_file_ctx *file_ctx = file->private_data;
+	void __user *user = (void __user *)arg;
+	union {
+		int available;
+		struct termios settings;
+		struct winsize size;
+	} value = {};
+	bool input = false;
+	size_t bytes;
+	long ret;
 
 	if (!file_ctx || file_ctx->host_fd < 0)
 		return -EBADF;
 
-	return host_syscall(__NR_ioctl, file_ctx->host_fd, cmd, arg);
+	/* These legacy commands do not encode the layout in the command number.
+	 * Only forward arguments with a known host-compatible wire type.
+	 */
+	switch (cmd) {
+	case FIONREAD:
+		bytes = sizeof(value.available);
+		break;
+	case TCSETS:
+	case TCSETSW:
+	case TCSETSF:
+		input = true;
+		fallthrough;
+	case TCGETS:
+		bytes = sizeof(value.settings);
+		break;
+	case TIOCSWINSZ:
+		input = true;
+		fallthrough;
+	case TIOCGWINSZ:
+		bytes = sizeof(value.size);
+		break;
+	default:
+		return -ENOTTY;
+	}
+	if (input && copy_from_user(&value, user, bytes))
+		return -EFAULT;
+	ret = host_syscall(__NR_ioctl, file_ctx->host_fd, cmd, &value);
+	if (ret < 0)
+		return ret;
+	if (!input && copy_to_user(user, &value, bytes))
+		return -EFAULT;
+	return ret;
 }
 
 static __poll_t gflux_cons_file_poll(struct file *file,

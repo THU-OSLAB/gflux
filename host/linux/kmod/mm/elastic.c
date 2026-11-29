@@ -2,6 +2,10 @@
 /* Explicit, revocable backing for the optional gflux extent allocator. */
 #include <linux/anon_inodes.h>
 #include <linux/file.h>
+#include <linux/mm.h>
+#include <linux/module.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
 #include <linux/page_ref.h>
 #include <linux/pagemap.h>
 #include <linux/swap.h>
@@ -10,7 +14,7 @@
 
 #include <gflux/linux/abi.h>
 
-#include "lifecycle.h"
+#include "../mm.h"
 
 #define EXTENT_PAGES (GFLUX_ELASTIC_EXTENT_SIZE / PAGE_SIZE)
 #define ELASTIC_FAULT_BATCH_MAX 64U
@@ -84,7 +88,7 @@ static int gflux_backing_commit(struct gflux_backing_domain *domain,
 		return -ENOMEM;
 	/* The bulk helper may make partial progress; keep already-filled slots. */
 	while (populated < EXTENT_PAGES) {
-		next = gflux_compat_alloc_pages_bulk(GFP_KERNEL | __GFP_ZERO,
+		next = alloc_pages_bulk_array(GFP_KERNEL | __GFP_ZERO,
 						    EXTENT_PAGES, extent->pages);
 		if (next <= populated) {
 			gflux_backing_free_pages(extent);
@@ -114,8 +118,7 @@ static int gflux_backing_decommit(struct file *file, unsigned int index)
 		return -EALREADY;
 	/*
 	 * The caller holds extent->lock. New fault installations must wait.
-	 * First remove *all* file mappings, including inactive gflux mms and
-	 * copies inherited by host fork. No user VMA/PTE may reacquire a page
+	 * First remove *all* file mappings, including kernel vmalloc views. No user VMA/PTE may reacquire a page
 	 * while we test references. The private inode makes this domain-local.
 	 */
 	extent->available = false;
@@ -210,12 +213,6 @@ out:
 static const struct vm_operations_struct gflux_backing_vm_ops = {
 	.fault = gflux_backing_fault,
 };
-
-/* Revoke updates every VMA through this file's address_space. */
-bool gflux_backing_vma_shared(const struct vm_area_struct *vma)
-{
-	return vma->vm_ops == &gflux_backing_vm_ops;
-}
 
 static int gflux_backing_mmap(struct file *file, struct vm_area_struct *vma)
 {

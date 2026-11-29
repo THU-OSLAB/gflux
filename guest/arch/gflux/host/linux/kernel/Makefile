@@ -9,7 +9,6 @@ obj-y = setup.o \
 	reboot.o \
 	proc_maps.o
 
-obj-y += fault.o
 
 obj-y += stacktrace.o
 
