@@ -1,5 +1,8 @@
 //! OCI lifecycle CLI for the Linux guest-kernel backend.
 #[cfg(target_os = "linux")]
+#[path = "gflux-runtime/globals.rs"]
+mod globals;
+#[cfg(target_os = "linux")]
 mod linux {
     use gflux_manager_host::platform::process::ProcessIdentity;
     use serde::{Deserialize, Serialize};
@@ -47,6 +50,11 @@ mod linux {
                 return Err(io::Error::other(reason));
             }
             if !p.owner.alive()? {
+                if let Some(dir) = control.parent()
+                    && let Ok(reason) = fs::read_to_string(dir.join("supervisor-error"))
+                {
+                    return Err(io::Error::other(reason));
+                }
                 return Err(error("container exited during lifecycle transition"));
             }
             if Instant::now() >= until {
@@ -155,18 +163,37 @@ mod linux {
         if args.peek().is_some_and(|s| s == "__supervise") {
             args.next();
             let control = args.next().ok_or_else(|| error("missing control path"))?;
-            return gflux_manager::native::supervise(args.collect(), Some(Path::new(&control)));
+            let control = Path::new(&control);
+            let result = gflux_manager::native::supervise(args.collect(), Some(control));
+            if let (Err(reason), Some(dir)) = (&result, control.parent()) {
+                let _ = fs::write(dir.join("supervisor-error"), reason.to_string());
+            }
+            return result;
         }
-        let root = if args.peek().is_some_and(|s| s == "--root") {
-            args.next();
-            PathBuf::from(args.next().ok_or_else(|| error("missing --root path"))?)
-        } else {
-            PathBuf::from("/run/gflux")
-        };
+        let mut global = super::globals::Options::parse(&mut args)?;
+        let result = execute(&global.root, args);
+        if let Err(reason) = &result {
+            global.report(reason)?;
+        }
+        result
+    }
+
+    fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8> {
         let command = args
             .next()
             .ok_or_else(|| error("expected create, start, state, kill or delete"))?;
         let mut rest: Vec<_> = args.collect();
+        if command == "features" && rest.is_empty() {
+            println!(
+                "{}",
+                json!({"ociVersionMin":"1.0.0","ociVersionMax":"1.2.0","hooks":[]})
+            );
+            return Ok(0);
+        }
+        if command == "--version" && rest.is_empty() {
+            println!("gflux-runtime {}", env!("CARGO_PKG_VERSION"));
+            return Ok(0);
+        }
         let (id, signal) = if command == "kill" {
             if !(1..=2).contains(&rest.len()) {
                 return Err(error("kill requires an id and optional signal"));
