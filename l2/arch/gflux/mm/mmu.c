@@ -244,7 +244,7 @@ static pte_t prepare_pte(struct mm_struct *mm, unsigned long addr,
 	else
 		value &= ~_PAGE_NX;
 	BUG_ON(app && (value & _PAGE_RW) && !(value & _PAGE_NX));
-	/* R3 itself executes at CPL3: kernel tables also require U/S=1.
+	/* L2 itself executes at CPL3: kernel tables also require U/S=1.
 	 * PKRU, not the U/S bit, separates Flux/App/Shared domains.
 	 */
 	if (value & _PAGE_PRESENT)

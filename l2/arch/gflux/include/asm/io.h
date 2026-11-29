@@ -4,7 +4,7 @@
 
 #include <linux/types.h>
 
-/* R0 grants page-isolated device registers. MSI-X and mixed native control
+/* L1 grants page-isolated device registers. MSI-X and mixed native control
  * views use unmapped low-MMIO cookies; tables require DWORD accesses.
  */
 #define ioremap ioremap

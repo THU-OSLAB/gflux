@@ -69,7 +69,7 @@ static DEFINE_PER_CPU(struct clock_event_device, gflux_clock_event) = {
 static int gflux_timer_starting_cpu(unsigned int cpu)
 {
 	struct clock_event_device *ce = per_cpu_ptr(&gflux_clock_event, cpu);
-	/* R0 resolves this CPU from the current worker binding; no timer handle. */
+	/* L1 resolves this CPU from the current worker binding; no timer handle. */
 	if (WARN_ON(cpu != smp_processor_id()))
 		return -EINVAL;
 	if (WARN_ON(gflux_abi_syscall1(GFLUX_R0_SYSCALL_TIMER_REGISTER,

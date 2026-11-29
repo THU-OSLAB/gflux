@@ -18,7 +18,7 @@ struct irq_desc;
 extern struct irq_desc *gflux_timer_desc;
 
 
-/* R0 notification entry, implemented by the architecture assembly. */
+/* L1 notification entry, implemented by the architecture assembly. */
 void gflux_irq_entry(void);
 
 #ifdef CONFIG_GFLUX_MPK

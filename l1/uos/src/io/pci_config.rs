@@ -19,7 +19,7 @@ pub const MAX_DEVICES: usize = crate::abi::limits::MAX_PCI_DEVICES;
 pub const CONFIG_BYTES: usize = 256;
 pub const EINVAL: i64 = -22;
 pub const EPERM: i64 = -1;
-// The R0 direct map ends here. BARs above it have no cached R0 alias; R3 may
+// The L1 direct map ends here. BARs above it have no cached L1 alias; L2 may
 // map admitted register pages UC through its vmalloc-only ioremap path.
 pub const HIGH_MMIO_START: u64 = crate::mm::layout::DIRECT_SIZE;
 pub const HIGH_MMIO_END: u64 = 1 << crate::abi::GFLUX_MAX_PHYS_BITS;
@@ -110,8 +110,8 @@ impl Device {
             masks,
             probing: 0,
         };
-        // MSI-X table accesses use R0's UC low direct map. They must never
-        // resolve to a high BAR, even if R3 can safely map that BAR UC.
+        // MSI-X table accesses use L1's UC low direct map. They must never
+        // resolve to a high BAR, even if L2 can safely map that BAR UC.
         device.msix_layout()?;
         Ok(device)
     }
@@ -334,7 +334,7 @@ impl Device {
             return Ok(false);
         }
         if offset == 4 && width == 2 {
-            // Memory decode, bus mastering, INTx disable only. R3 remains the
+            // Memory decode, bus mastering, INTx disable only. L2 remains the
             // trusted DMA producer; this is not an IOMMU isolation guarantee.
             if value & !0x406 != 0 {
                 return Err(EPERM);
@@ -557,7 +557,7 @@ mod tests {
             assert!(Device::new(0x18, config, masks).is_err());
         }
         config[9] = 0x380;
-        config[0x64 / 4] = 4; // an R0 MSI-X table on high BAR4 is forbidden
+        config[0x64 / 4] = 4; // an L1 MSI-X table on high BAR4 is forbidden
         assert_eq!(Device::new(0x18, config, masks).err(), Some(EPERM));
     }
 

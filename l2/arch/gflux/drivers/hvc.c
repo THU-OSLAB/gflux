@@ -45,7 +45,7 @@ static int __init gflux_hvc_init(void)
 {
 	struct hvc_struct *hp;
 	struct winsize ws = { .ws_row = 24, .ws_col = 80 };
-	/* Generic hvc's R3-local polling worker owns input readiness. */
+	/* Generic hvc's L2-local polling worker owns input readiness. */
 
 	hp = hvc_alloc(0, 0, &gflux_hvc_ops, 256);
 	if (IS_ERR(hp))

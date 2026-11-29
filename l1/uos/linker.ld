@@ -67,8 +67,8 @@ SECTIONS
     .user_bss ALIGN(2M) (NOLOAD) : AT(PROBE_PHYSICAL_START + 2M) {
         __user_bss_start = .;
         *(.user_bss)
-        /* The first MiB becomes R0's MM registry after the probes retire.
-         * Boot descriptors must survive that reuse until every R3 CPU has
+        /* The first MiB becomes L1's MM registry after the probes retire.
+         * Boot descriptors must survive that reuse until every L2 CPU has
          * entered Linux. Keep them in a separately bounded final MiB.
          */
         ASSERT(. <= __user_bss_start + 1M, "probe state overlaps boot descriptors")

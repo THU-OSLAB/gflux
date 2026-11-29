@@ -1,4 +1,4 @@
-//! Complete suspended R3 context. CPU-owned state never has a partial frame.
+//! Complete suspended L2 context. CPU-owned state never has a partial frame.
 use crate::{entry::frame::InterruptFrame, sched};
 use core::arch::asm;
 

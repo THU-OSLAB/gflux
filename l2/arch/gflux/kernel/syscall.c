@@ -301,7 +301,7 @@ asmlinkage void syscall_entry_slow(struct pt_regs *regs, long nr)
 	syscall_dispatch_work(regs, syscall_get_nr(current, regs));
 }
 
-/* Direct R0 and deferred XOL entries completed irqentry_enter() and saved SIMD. */
+/* Direct L1 and deferred XOL entries completed irqentry_enter() and saved SIMD. */
 void __noreturn gflux_direct_syscall(struct pt_regs *interrupted)
 {
 	struct pt_regs *regs = task_sys_regs(current);

@@ -41,7 +41,7 @@ static unsigned long __init bootmem_node_chunk(unsigned long size,
 	return (unsigned long)chunk_units * unit;
 }
 
-/* R0 has already allocated and mapped this RAM; Linux only registers its own
+/* L1 has already allocated and mapped this RAM; Linux only registers its own
  * allocator's ranges. There is no host page-allocation callback or mmap.
  */
 static void __init bootmem_add_region(unsigned long *base, unsigned long size,
@@ -58,7 +58,7 @@ static void __init bootmem_add_region(unsigned long *base, unsigned long size,
 		if (!chunk)
 			continue;
 		if (memblock_add_node(*base, chunk, nid, 0))
-			panic("cannot register R0 RAM with memblock");
+			panic("cannot register L1 RAM with memblock");
 		*base += chunk;
 	}
 }
@@ -72,11 +72,11 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 	if (dma_mem_size < dma_sz || normal_mem_size < mem_sz ||
 	    dma_mem_size > gflux_memory_size ||
 	    normal_mem_size > gflux_memory_size - dma_mem_size)
-		panic("boot memory exceeds R0 RAM allocation");
+		panic("boot memory exceeds L1 RAM allocation");
 	mem_size = dma_mem_size + normal_mem_size;
 	memory_start = gflux_memory_start;
 	if (!mem_size || memory_start > ULONG_MAX - mem_size)
-		panic("invalid R0 RAM allocation");
+		panic("invalid L1 RAM allocation");
 	memory_end = memory_start + mem_size;
 
 	base_addr = memory_start;

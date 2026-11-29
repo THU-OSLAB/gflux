@@ -199,7 +199,7 @@ _start:
     jne .Linstall_direct_directories
 
     /* Above the 4-GiB PCI aperture, one-GiB supervisor-only leaves avoid
-     * embedding dozens of 4-KiB directory pages in the R0 image.
+     * embedding dozens of 4-KiB directory pages in the L1 image.
      */
     movl $DIRECT_PD_COUNT, %ecx
 .Linstall_high_direct:
@@ -217,7 +217,7 @@ _start:
     movl $(direct_pdpt - KERNEL_BASE + SUPERVISOR_TABLE_FLAGS), %eax
     movl %eax, pml4_table - KERNEL_BASE + DIRECT_PML4_SLOT * PAGE_TABLE_ENTRY_SIZE
 
-    /* Map the entire R0 image/stack/per-CPU window with supervisor leaves.
+    /* Map the entire L1 image/stack/per-CPU window with supervisor leaves.
      * The separate executable high alias is not a user-accessible mapping.
      */
     movl $(kernel_pd - KERNEL_BASE), %edi

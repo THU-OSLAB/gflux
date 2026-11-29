@@ -1,4 +1,4 @@
-//! Small x86 R0 synchronization building blocks, without a scheduler layer.
+//! Small x86 L1 synchronization building blocks, without a scheduler layer.
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;

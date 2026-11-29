@@ -93,7 +93,7 @@ static bool gflux_retry_kernel_pkey_fault(const struct pt_regs *regs,
 	    !gflux_kernel_data_accessible(root, exception->address))
 		return false;
 
-	/* R0 captured kernel PKRU zero and reasserted that same value on entry.
+	/* L1 captured kernel PKRU zero and reasserted that same value on entry.
 	 * Real hardware faults have been observed despite fully allowed memory;
 	 * reasserting zero alone restored execution in an isolated control. The
 	 * platform cause is unresolved. Preserve the instruction and permissions,
@@ -349,7 +349,7 @@ static void gflux_handle_exception_slow(struct pt_regs *regs,
 
 	if (exception.vector == GFLUX_TRAP_SYSCALL) {
 		if (!user_mode(regs))
-			panic("R0 forwarded a kernel syscall as an application syscall");
+			panic("L1 forwarded a kernel syscall as an application syscall");
 		gflux_direct_syscall(regs);
 	}
 
@@ -586,7 +586,7 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	if (fast_candidate && !(regs.flags & GFLUX_REGS_EXIT_WORK) &&
 	    sequence == this_cpu_read(gflux_async_sequence) && voluntary == current->nvcsw &&
 	    involuntary == current->nivcsw) {
-		/* RF only suppresses instruction breakpoints. R0 certified none can
+		/* RF only suppresses instruction breakpoints. L1 certified none can
 		 * become active under this CPU policy; TF/XOL/ptrace and changed
 		 * contexts were excluded. Do not alter the original entry snapshot.
 		 * The existing committed local return still owns notification races.

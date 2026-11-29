@@ -10,7 +10,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-// One native vCPU serves R0's sidecar; at least one more runs Linux.
+// One native vCPU serves L1's sidecar; at least one more runs Linux.
 const MIN_APPLICATION_CPUS: usize = 2;
 const DEFAULT_OCI_IMAGE: &str = "build/gflux-oci.iso";
 struct QemuConfig {

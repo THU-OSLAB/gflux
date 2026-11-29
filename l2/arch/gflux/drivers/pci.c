@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Firmware-assigned, R0-authorized endpoints; no raw port I/O in R3. */
+/* Firmware-assigned, L1-authorized endpoints; no raw port I/O in L2. */
 #include <linux/init.h>
 #include <linux/pci.h>
 #include <asm/r0_call.h>
@@ -42,9 +42,9 @@ static struct resource gflux_pci_mem = {
 	.flags = IORESOURCE_MEM,
 };
 
-/* R0 admits only fixed, firmware-assigned 64-bit BARs above its 64-GiB
+/* L1 admits only fixed, firmware-assigned 64-bit BARs above its 64-GiB
  * direct-map ceiling. These resources never alias leased Linux RAM; ioremap
- * still requires an exact R0 grant for each device register page.
+ * still requires an exact L1 grant for each device register page.
  */
 static struct resource gflux_pci_high_mem = {
 	.name = "gflux PCI high MMIO",
@@ -73,7 +73,7 @@ static int __init gflux_pci_init(void)
 	pci_add_resource(&bridge->windows, &gflux_pci_mem);
 	pci_add_resource(&bridge->windows, &gflux_pci_high_mem);
 	pci_add_resource(&bridge->windows, &gflux_pci_busn);
-	/* R0 already froze the firmware allocation: no reassignment/hotplug. */
+	/* L1 already froze the firmware allocation: no reassignment/hotplug. */
 	ret = pci_scan_root_bus_bridge(bridge);
 	if (ret) {
 		pci_free_host_bridge(bridge);

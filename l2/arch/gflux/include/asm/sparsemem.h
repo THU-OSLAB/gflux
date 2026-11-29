@@ -18,9 +18,9 @@
  */
 
 /* Keep 256-MiB sections for the supported MAX_ORDER=16 allocations.
- * With SPARSEMEM_EXTREME, size the root directory for the existing R0
+ * With SPARSEMEM_EXTREME, size the root directory for the existing L1
  * admission ceiling instead of the inherited 57-bit address space, which
- * otherwise costs 16 MiB per R3 regardless of its online RAM size.
+ * otherwise costs 16 MiB per L2 regardless of its online RAM size.
  * No Linux subsystem, allocation order or application interface is removed.
  */
 #define SECTION_SIZE_BITS 28

@@ -1,4 +1,4 @@
-//! R3 ownership and immutable deployment registry, independent of a VMM.
+//! L2 ownership and immutable deployment registry, independent of a VMM.
 pub(crate) mod cpu;
 pub(crate) mod image;
 pub(crate) mod memory;
@@ -233,8 +233,8 @@ pub fn start_all() {
     );
 }
 
-// One admitted R3 Linux instance owns the r0cpu assignment. Keep its MPK policy
-// in R0, not in writable R3 TLS. The unconfigured state filters by default.
+// One admitted L2 Linux instance owns the r0cpu assignment. Keep its MPK policy
+// in L1, not in writable L2 TLS. The unconfigured state filters by default.
 #[repr(u8)]
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum MpkMode {

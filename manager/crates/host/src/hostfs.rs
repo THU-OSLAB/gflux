@@ -1,4 +1,4 @@
-//! Host control plane, owned by env, never compiled into Linux/R0.
+//! Host control plane, owned by env, never compiled into Linux/L1.
 //! Explicit exports only. virtiofsd remains the sole host file-service backend.
 use crate::platform::process::{self as supervisor, OwnedChild};
 use serde::Deserialize;

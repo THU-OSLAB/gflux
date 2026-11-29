@@ -438,7 +438,7 @@ static __always_inline int restore_xstate(struct xregs_state *xstate)
 		return -1;
 
 	/*
-	 * XRSTOR raises #GP for malformed MXCSR or component data. R0 delegates
+	 * XRSTOR raises #GP for malformed MXCSR or component data. L1 delegates
 	 * that fault to the native exception path. Keep the instruction in the
 	 * exception table so callers receive an error instead of retrying it.
 	 */

@@ -10,7 +10,7 @@
 #define GFLUX_R0_SYSCALL_GATE btsq $63, %rax; syscall
 #else
 
-/* R3/R0 transport only. Typed callers still own operation-specific validation.
+/* L2/L1 transport only. Typed callers still own operation-specific validation.
  * Keep the arities separate so a hot syscall does not materialize unused
  * argument registers. RAX carries the result; SYSCALL clobbers RCX/R11.
  */
@@ -64,7 +64,7 @@ static __always_inline long gflux_abi_syscall4(enum gflux_abi_syscall_op operati
 
 /* Typed notification operations share the same authorization and dispatcher.
  * Poll may enter a notification handler before returning to this continuation.
- * R0 selects a checked full-frame return for that transfer; callers still use
+ * L1 selects a checked full-frame return for that transfer; callers still use
  * the ordinary SYSCALL register-clobber contract.
  */
 static __always_inline long gflux_abi_notify_send(unsigned long cpu,

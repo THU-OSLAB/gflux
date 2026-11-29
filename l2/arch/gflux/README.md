@@ -73,7 +73,7 @@ generator on the build host, using the objects actually linked into vmlinux,
 copies generated headers/sources to `build/r3-index/`, and rebases source,
 working-directory and include paths into the current checkout.
 
-The outer `compile_commands.json` is usable by clangd for R3 C/assembly
+The outer `compile_commands.json` is usable by clangd for L2 C/assembly
 browsing. `.clangd` removes GCC-only flags from clangd's interpretation;
 the database retains the actual compiler arguments. Rust code continues to
 use rust-analyzer and the Cargo workspace, not a C compilation database.
@@ -85,7 +85,7 @@ ignored artifacts; `build/r3-index/index-source.json` records their provenance.
 
 ### Rust IDE checks
 
-The Cargo workspace contains a host program and a bare-metal kernel. R0's
+The Cargo workspace contains a host program and a bare-metal kernel. L1's
 binary has its own entry and panic handler, so its Cargo target disables the
 standard test/bench harness. Library unit tests remain enabled.
 
@@ -99,7 +99,7 @@ python3 scripts/check-editor-rust.py
 
 Set `rust-analyzer.linkedProjects` to this checkout's `Cargo.toml` and
 `rust-analyzer.server.path` to the executable printed above. Keep build-script
-and proc-macro support enabled so the generated R0 ABI modules and serde
+and proc-macro support enabled so the generated L1 ABI modules and serde
 derives are available. Use this on-save check command:
 
 ```json
@@ -113,7 +113,7 @@ derives are available. Use this on-save check command:
 ```
 
 The override streams Cargo JSON diagnostics for the host workspace (including
-library tests), then checks the R0 binary for `x86_64-unknown-none`. Do not set
+library tests), then checks the L1 binary for `x86_64-unknown-none`. Do not set
 the entire workspace's Cargo target to the bare-metal triple: gflux-manager needs
 the host platform and standard library. When opening the parent workspace,
 use `gflux-proj/Cargo.toml` as the linked-project path. See the

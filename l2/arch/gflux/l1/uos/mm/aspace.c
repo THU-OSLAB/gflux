@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Linux owns native hardware PTEs/COW; R0 binds roots and fences TLBs. */
+/* Linux owns native hardware PTEs/COW; L1 binds roots and fences TLBs. */
 #include <linux/mm.h>
 #include <linux/rmap.h>
 #include <asm/gflux-rmap-api.h>
@@ -101,7 +101,7 @@ int gflux_aspace_init(struct mm_struct *mm)
 	result = gflux_abi_syscall3(GFLUX_R0_SYSCALL_MM_CREATE, __pa(mm->pgd),
 				   mm == &init_mm, 0);
 	if (result == -ENOMEM && mm != &init_mm) {
-		/* The bounded R0 capability table can fill before the PT reserve.
+		/* The bounded L1 capability table can fill before the PT reserve.
 		 * Retired task tails still own mm_count until RCU and their deferred
 		 * cleanup finish. Do not reclaim a live root or increase the limit.
 		 * mm_init has not published this new mm or taken its return_mutex.
@@ -159,7 +159,7 @@ void gflux_aspace_release(struct mm_struct *mm)
 		return;
 	/* pgd_free unregisters before Linux can recycle the native PGD. Borrowed
 	 * roots hold Linux mm_count and are switched out before their last drop;
-	 * R0 must not retain an active reference beyond that Linux lifetime.
+	 * L1 must not retain an active reference beyond that Linux lifetime.
 	 */
 	local_irq_save(flags);
 	if (this_cpu_read(gflux_active_mm_handle) == handle)
@@ -237,7 +237,7 @@ static int rewrite_change(struct mm_struct *mm, unsigned long address,
 		state.check = false;
 		BUG_ON(walk_page_range(mm, address, address + length, &rekey_ops, &state));
 		/* Pkey changes also need a fence before other CPUs can use the
-		 * range. No R0 rewrite operation or shadow state exists.
+		 * range. No L1 rewrite operation or shadow state exists.
 		 */
 		BUG_ON(gflux_aspace_invalidate(mm, address, address + length));
 	}

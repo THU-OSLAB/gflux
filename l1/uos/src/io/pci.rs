@@ -1,4 +1,4 @@
-//! PCI configuration mechanism #1 stays in R0. R3 sees only admitted endpoints.
+//! PCI configuration mechanism #1 stays in L1. L2 sees only admitted endpoints.
 use crate::io::pci_config::{Device, EINVAL, MAX_DEVICES, access_mask, transport_id};
 use crate::sync::SpinLock;
 use core::arch::asm;

@@ -160,7 +160,7 @@ impl VmConfig {
             args.extend(["-bios".into(), bios.display().to_string()]);
         }
         if !self.vfio.is_empty() {
-            // R0 currently protects MSI-X through its low MMIO register gates.
+            // L1 currently protects MSI-X through its low MMIO register gates.
             // Place VF BARs below 4 GiB on the firmware-assigned root bus.
             args.extend([
                 "-fw_cfg".into(),

@@ -1,4 +1,4 @@
-//! R0 instance identities. Zero belongs to bootstrap execution, not an R3.
+//! L1 instance identities. Zero belongs to bootstrap execution, not an L2.
 use core::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

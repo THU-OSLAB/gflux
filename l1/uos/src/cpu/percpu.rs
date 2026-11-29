@@ -77,7 +77,7 @@ pub struct Local<T>(RefCell<T>);
 
 // SAFETY: construction requires a per-CPU linker template. Safe access always
 // selects the current CPU, masks IRQs and checks Rust's exclusive borrowing.
-// R0 has no scheduler migration; NMI handlers never access these objects.
+// L1 has no scheduler migration; NMI handlers never access these objects.
 unsafe impl<T: Send> Sync for Local<T> {}
 
 impl<T: Send + 'static> Local<T> {
@@ -334,7 +334,7 @@ fn areas_end() -> usize {
     core::ptr::addr_of!(__percpu_areas_end) as usize
 }
 
-/// Storage whose ownership follows one pinned R0 worker, rather than linker
+/// Storage whose ownership follows one pinned L1 worker, rather than linker
 /// template placement. Only the selected resident may expose a local guard.
 pub(crate) struct Affine<T>(RefCell<T>);
 // SAFETY: access is unsafe and requires this worker's CPU-affinity capability.
@@ -346,7 +346,7 @@ impl<T> Affine<T> {
     }
 
     /// # Safety
-    /// Caller runs on the owning R0 worker. No selection/migration may span
+    /// Caller runs on the owning L1 worker. No selection/migration may span
     /// the returned guard; its closures must preserve the local IRQ mask.
     pub(crate) unsafe fn access(&'static self) -> LocalGuard<'static, T> {
         LocalGuard {

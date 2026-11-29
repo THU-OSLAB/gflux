@@ -9,7 +9,7 @@ include!(concat!(env!("OUT_DIR"), "/platform_constants.rs"));
 pub const NOTIFY_ENABLED: u64 = 1 << 0;
 pub const NOTIFY_IN_HANDLER: u64 = 1 << 1;
 
-/// Hardware notification plus R0 bootstrap diagnostic vectors. Native R3 calls use SYSCALL.
+/// Hardware notification plus L1 bootstrap diagnostic vectors. Native L2 calls use SYSCALL.
 pub const NOTIFY_VECTOR: u8 = 0xf1;
 pub const NOTIFY_RETURN_VECTOR: u8 = 0xf2;
 pub const FAULT_RETURN_VECTOR: u8 = 0xf3;
@@ -109,7 +109,7 @@ impl Default for LinuxBootInfo {
 }
 
 /// Software image of the four words created by x86 UINTR hardware. The layout
-/// retains the UINTR field order; native R3 restores it through its software return.
+/// retains the UINTR field order; native L2 restores it through its software return.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SyntheticUintrFrame {

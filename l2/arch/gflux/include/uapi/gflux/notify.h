@@ -5,7 +5,7 @@
 /* Bit indices in the shared pending word, NOT x86 IDT vectors.
  * 0 is unassigned to Linux; 2 is the retired signal doorbell. Bootstrap
  * probes may use those bits before Linux admission. 40..63 are unassigned.
- * Keep these literal definitions: R0 generates its constants from this file.
+ * Keep these literal definitions: L1 generates its constants from this file.
  */
 #define GFLUX_NOTIFY_TIMER 1
 #define GFLUX_NOTIFY_IPI_BASE 3

@@ -2,7 +2,7 @@
 // Resource budget, not a PCI table-size limit. Table entries may outnumber
 // routes; generic Linux may fall back to a shared virtqueue interrupt.
 pub const SLOTS: usize = crate::abi::NOTIFY_DEVICE_COUNT;
-// R0-only IDT range, below the timer/notification gates at 0xef..0xf8.
+// L1-only IDT range, below the timer/notification gates at 0xef..0xf8.
 pub const HARD_VECTOR: u8 = 0xb0;
 pub const ENTRY_BYTES: u64 = 16;
 pub const REGISTER_BYTES: u64 = 4;

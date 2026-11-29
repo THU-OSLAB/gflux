@@ -1,4 +1,4 @@
-//! Shared virtual-memory layout and range validation. R0 does not decode Linux PTEs.
+//! Shared virtual-memory layout and range validation. L1 does not decode Linux PTEs.
 
 pub const PAGE_SIZE: u64 = 4096;
 pub const PAGE_SHIFT: u32 = 12;

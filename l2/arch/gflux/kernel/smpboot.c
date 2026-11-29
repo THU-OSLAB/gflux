@@ -9,7 +9,7 @@
 #include <asm/platform.h>
 
 DEFINE_PER_CPU_SHARED_ALIGNED(struct completion, cpu_running);
-/* R0 launches each leased CPU at gflux_entry. An AP touches no Linux stack
+/* L1 launches each leased CPU at gflux_entry. An AP touches no Linux stack
  * or per-CPU data until __cpu_up publishes this idle-stack pointer. */
 /* Keep the wait words resident even if maxcpus leaves an AP unstarted. */
 unsigned long gflux_secondary_stack[NR_CPUS] __read_mostly;

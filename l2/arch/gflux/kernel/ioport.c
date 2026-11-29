@@ -47,7 +47,7 @@ SYSCALL_DEFINE3(gflux_ioperm, unsigned long, from, unsigned long, num, int,
 
 
 #ifdef CONFIG_GFLUX_MPK
-/* Recognize and reject port I/O until R0 exposes a scoped native capability. */
+/* Recognize and reject port I/O until L1 exposes a scoped native capability. */
 static bool io_prefix(const struct insn *insn, u8 prefix)
 {
 	unsigned int i;

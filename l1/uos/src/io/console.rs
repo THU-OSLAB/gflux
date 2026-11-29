@@ -2,7 +2,7 @@
 //! execution domain before dispatching here; hardware UART I/O is in serial.
 use crate::abi::{GATE_INVALID_ARGUMENT, Syscall};
 
-// Each R3 uses the generic HVC polling worker, driven by its Linux timers.
+// Each L2 uses the generic HVC polling worker, driven by its Linux timers.
 // Console input requires no sidecar poll loop or global wakeup destination.
 pub fn syscall(operation: Syscall, address: u64, length: u64, _cpu: u8) -> i64 {
     match operation {

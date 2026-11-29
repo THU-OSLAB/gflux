@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Linux owns the hardware tables. These hooks fence translations through R0
+ * Linux owns the hardware tables. These hooks fence translations through L1
  * before page/table reuse; no host projection or alias-repair path exists.
  */
 #ifndef _ASM_GFLUX_TLBFLUSH_H

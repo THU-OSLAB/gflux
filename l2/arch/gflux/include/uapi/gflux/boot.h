@@ -13,7 +13,7 @@ struct gflux_reserved_range {
 	__u64 end;
 };
 /* Page-aligned shared ranges: immutable image pages and the Seed control
- * page. offset is relative to the R3 direct-map base; physical is a VM-owned
+ * page. offset is relative to the L2 direct-map base; physical is a VM-owned
  * Seed GPA. Permissions remain in the hardware PTEs.
  */
 struct gflux_shared_segment {

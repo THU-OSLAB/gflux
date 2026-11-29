@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* R3 image address translation, independent of platform I/O and boot entry. */
+/* L2 image address translation, independent of platform I/O and boot entry. */
 #include <linux/export.h>
 #include <linux/errno.h>
 #include <linux/init.h>

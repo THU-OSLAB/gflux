@@ -6,7 +6,7 @@
 #include <asm/x86/processor-flags.h>
 #include <flux/host_abi.h>
 
-/* Called only after gr3 verifies that the task owns an idle IRQ stack.
+/* Called only after L2 verifies that the task owns an idle IRQ stack.
  * Linux consumes uc once. The continuation retains only the task-owned copy.
  */
 void flux_stage_posix_user_irq(struct ucontext *uc, unsigned long top,

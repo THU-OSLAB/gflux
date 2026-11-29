@@ -1,7 +1,7 @@
 .section .text, "ax"
 .code64
 
-/* SYSCALL leaves CPL3 RSP untouched. Switch to the R0-owned per-CPU stack
+/* SYSCALL leaves CPL3 RSP untouched. Switch to the L1-owned per-CPU stack
  * before any push or Rust call. IA32_FMASK has cleared IF/DF/TF/AC.
  */
 .global gflux_syscall_entry
@@ -18,7 +18,7 @@ gflux_syscall_entry:
     pushq %rcx
     btq $63, %rax
     jnc .Lraw
-    /* A negative or arbitrary high-bit App syscall number is not an R0
+    /* A negative or arbitrary high-bit App syscall number is not an L1
      * operation. Only the bounded tagged operation namespace is reserved.
      */
     pushq %rax

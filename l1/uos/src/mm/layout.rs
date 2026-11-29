@@ -15,8 +15,8 @@ pub const DIRECT_PML4_SLOT: usize = (DIRECT_BASE >> 39) as usize & 511;
 pub const PROBE_PHYSICAL_START: u64 = KERNEL_WINDOW;
 pub const PROBE_START: u64 = 196 * 1024 * 1024;
 pub const PROBE_END: u64 = PROBE_START + 4 * 1024 * 1024;
-// R3 remains CPL3: use the upper part of the *lower canonical half*,
-// disjoint from application PGD slots. The upper canonical half is R0-only.
+// L2 remains CPL3: use the upper part of the *lower canonical half*,
+// disjoint from application PGD slots. The upper canonical half is L1-only.
 pub const R3_DIRECT_BASE: u64 = crate::mm::elf::LINUX_DIRECT_BASE;
 pub const LINUX_SHARED_START: u64 = R3_DIRECT_BASE + crate::mm::elf::LINUX_IMAGE_START;
 pub const LINUX_RAM_START: u64 = crate::mm::elf::LINUX_IMAGE_END;

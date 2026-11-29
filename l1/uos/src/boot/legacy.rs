@@ -228,7 +228,7 @@ struct IdentityMapper {
 }
 
 impl IdentityMapper {
-    // Construct the distinct R3 mapping without creating a low identity alias
+    // Construct the distinct L2 mapping without creating a low identity alias
     // of its image/RAM. Only the pre-Linux boot probes use map_page_to below.
     unsafe fn map_r3_range(&mut self, start: u64, end: u64, flags: u64) {
         let mut physical = start;
@@ -358,10 +358,10 @@ pub unsafe fn load_single(info_address: u32) -> Option<u64> {
         "insufficient low RAM for Linux image arena"
     );
     let (pool_start, pool_end) = if let Some(requested) =
-        requested_l2_memory(&info).expect("invalid gFlux R3 memory request")
+        requested_l2_memory(&info).expect("invalid gFlux L2 memory request")
     {
         select_high_ram(info_address, info.flags, requested)
-            .expect("requested gFlux R3 memory is not backed by contiguous high RAM")
+            .expect("requested gFlux L2 memory is not backed by contiguous high RAM")
     } else {
         (
             LINUX_RAM_START,
@@ -459,8 +459,8 @@ pub unsafe fn load_single(info_address: u32) -> Option<u64> {
     Some(image.entry())
 }
 
-// Clone only the R3 half of the template into its typed reserve. The R0
-// supervisor half remains borrowed and never gets a writable R3 table view.
+// Clone only the L2 half of the template into its typed reserve. The L1
+// supervisor half remains borrowed and never gets a writable L2 table view.
 unsafe fn clone_r3_table(source: u64, level: u32, next: &mut u64, end: u64) -> u64 {
     assert!(*next + PAGE_SIZE <= end, "bootstrap PT reserve exhausted");
     let table = *next;

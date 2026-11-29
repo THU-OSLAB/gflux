@@ -106,7 +106,7 @@ fn generate_syscalls() {
     .expect("write syscall enum");
 }
 
-// Shared software-notification allocation, distinct from R0 hardware vectors.
+// Shared software-notification allocation, distinct from L1 hardware vectors.
 fn generate_notify_constants() {
     use std::fmt::Write;
     let path = "../../l2/arch/gflux/include/uapi/gflux/notify.h";

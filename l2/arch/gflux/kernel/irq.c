@@ -218,9 +218,9 @@ static void gflux_irq_dispatch_vector(struct pt_regs *regs, u64 vector)
 }
 /*
  * Finish generic exit work, including a pending schedule, with task-owned
- * state. R0 has released its receiver claim; mark the captured frame for
+ * state. L1 has released its receiver claim; mark the captured frame for
  * software-IRQ exit work. The final architecture tail restores this task's
- * context locally; it does not acknowledge or consume an R0 return token.
+ * context locally; it does not acknowledge or consume an L1 return token.
  */
 static __noreturn void irq_exit_to_user(struct pt_regs *regs,
 				       struct pt_regs *old_regs)
@@ -273,7 +273,7 @@ static __noreturn void irq_handle_user(struct pt_regs *regs,
 /*
  * Kernel/runtime state belongs to this interruption frame. Keep one preempt
  * reference across IRQ exit so FSBASE, SIMD and a partial user-return
- * transition are restored before any kernel-boundary rescheduling. No R0
+ * transition are restored before any kernel-boundary rescheduling. No L1
  * return slot remains live while this handler runs.
  */
 static __noreturn void irq_handle_kernel(struct pt_regs *regs,

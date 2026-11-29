@@ -1,4 +1,4 @@
-//! Runtime page translation and authenticated R3 buffers.
+//! Runtime page translation and authenticated L2 buffers.
 use crate::instance::memory::layout::PAGE as PAGE_SIZE;
 use crate::mm::layout::{kernel_physical, physical_pointer};
 use crate::mm::paging::{ADDRESS_MASK, HUGE, NO_EXECUTE as NX, PRESENT, USER, WRITABLE};
@@ -26,7 +26,7 @@ pub fn adopt_kernel_root(root: u64) -> bool {
     crate::instance::current().is_some_and(|i| i.memory().adopt(root))
 }
 
-/// The image and allocated memory pool use the biased R3 direct map. Validate
+/// The image and allocated memory pool use the biased L2 direct map. Validate
 /// every leaf, not merely the arena bounds, before r0 touches a CPL3 buffer.
 pub fn user_range(address: u64, length: u64, writable: bool, executable: bool) -> bool {
     let Some(end) = address.checked_add(length) else {
@@ -106,12 +106,12 @@ fn physical_shared_range(address: u64, end: u64) -> bool {
     crate::instance::current().is_some_and(|i| i.memory().physical_span(address, end))
 }
 
-/// Copy an authenticated Flux-domain buffer. R3 and R0 are the same TCB.
+/// Copy an authenticated Flux-domain buffer. L2 and L1 are the same TCB.
 ///
 /// # Safety
 /// The caller must authenticate the Flux domain (or use a previously registered
-/// kernel-owned object). R3 must keep the whole buffer mapped, readable and
-/// stable until the operation finishes; App pointers require R3 uaccess first.
+/// kernel-owned object). L2 must keep the whole buffer mapped, readable and
+/// stable until the operation finishes; App pointers require L2 uaccess first.
 /// The destination must not overlap the source. Diagnostic builds retain the
 /// software walk; it is not a substitute for this lifetime contract.
 pub unsafe fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
@@ -218,7 +218,7 @@ fn checked_copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
         {
             return false;
         }
-        // R0's task-owned exception context is a long aligned snapshot.
+        // L1's task-owned exception context is a long aligned snapshot.
         // Keep volatile stores to the checked physical backing, but publish
         // aligned runs a word at a time instead of one byte at a time.
         if physical.is_multiple_of(8) && count.is_multiple_of(8) {

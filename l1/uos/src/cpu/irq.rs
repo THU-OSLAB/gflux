@@ -1,4 +1,4 @@
-//! Local interrupt-state primitives for the x86 R0 kernel.
+//! Local interrupt-state primitives for the x86 L1 kernel.
 
 use core::arch::asm;
 use core::marker::PhantomData;

@@ -50,10 +50,10 @@ crate::cpu::percpu::def_percpu! {
     static LOCAL_PF_RF_SAFE: bool = false;
 }
 
-/// Current R0 has no runtime DR-register writer or hardware-breakpoint API.
+/// Current L1 has no runtime DR-register writer or hardware-breakpoint API.
 /// Capture that invariant once, not with a potentially intercepted MOV DR
-/// on every PF. R3 can also query it once for subsequent signal returns.
-/// A future debug-register owner must revoke both this permission and R3's
+/// on every PF. L2 can also query it once for subsequent signal returns.
+/// A future debug-register owner must revoke both this permission and L2's
 /// cached return permission before enabling a breakpoint. External changes to
 /// guest debug registers after initialization are not supported. TF/XOL/ptrace
 /// remain slow cases.
@@ -111,7 +111,7 @@ pub fn enable() {
     assert_eq!(observed & XSTATE_PKRU, 0);
     assert!(
         core::arch::x86_64::__cpuid_count(CPUID_XSTATE, 0).ebx <= 4096,
-        "resident XSTATE exceeds its R0 reserve"
+        "resident XSTATE exceeds its L1 reserve"
     );
     XSTATE_MASK
         .current()

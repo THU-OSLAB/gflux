@@ -15,7 +15,7 @@ pub struct AddressSpaceHandle {
 
 impl AddressSpaceHandle {
     /// Zero names the kernel-only template; real handles occupy 48 bits and
-    /// therefore cannot be mistaken for a negative errno at the R0 syscall gate.
+    /// therefore cannot be mistaken for a negative errno at the L1 syscall gate.
     pub fn to_raw(self) -> u64 {
         (u64::from(self.generation) << 16) | (u64::from(self.slot) + 1)
     }
@@ -361,7 +361,7 @@ fn r0cpu_bit(r0cpu: u8) -> Result<u64, AddressSpaceError> {
 #[cfg(test)]
 mod tests {
 
-    // Helpers for the host model tests, absent from the R0 runtime API.
+    // Helpers for the host model tests, absent from the L1 runtime API.
     impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         /// Create a distinct address-space object for a fork child. Page-table COW
         /// construction happens before this call and supplies the new root frame.

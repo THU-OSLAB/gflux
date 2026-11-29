@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Fixed-device MMIO grants. No raw physical direct map is exposed to R3. */
+/* Fixed-device MMIO grants. No raw physical direct map is exposed to L2. */
 #include <linux/io.h>
 #include <linux/ioremap.h>
 #include <linux/mm.h>
@@ -101,7 +101,7 @@ void __iomem *ioremap(phys_addr_t physical, size_t size)
 	if (!size || check_add_overflow(physical, size, &end) ||
 	    check_add_overflow(size, offset + PAGE_SIZE - 1, &size))
 		return NULL;
-	/* R0 classifies exact MSI-X bytes or authorizes every rounded MMIO
+	/* L1 classifies exact MSI-X bytes or authorizes every rounded MMIO
 	 * page. Native control views overlapping table pages also use cookies.
 	 * A cookie creates neither a PTE nor a DMA grant.
 	 */

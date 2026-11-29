@@ -17,7 +17,7 @@ pub struct CpuAssignment {
 }
 
 /// Parse an explicit list of r0cpu IDs (for example `1,3-5`). Physical placement is
-/// supplied by the deployment; VM host CPU pinning stays outside R0.
+/// supplied by the deployment; VM host CPU pinning stays outside L1.
 pub fn r0cpu_mask(value: &str) -> Result<u64, R0CpuAllocError> {
     if value.is_empty() {
         return Err(R0CpuAllocError::InvalidAssignment);
@@ -244,7 +244,7 @@ impl<const CPUS: usize> Default for R0CpuAllocator<CPUS> {
 #[cfg(test)]
 mod tests {
 
-    // Helpers for the host model tests, absent from the R0 runtime API.
+    // Helpers for the host model tests, absent from the L1 runtime API.
     impl<const CPUS: usize> R0CpuAllocator<CPUS> {
         pub fn release(&self, assignment: CpuAssignment) -> Result<(), R0CpuAllocError> {
             if assignment.r0cpu_mask == 0

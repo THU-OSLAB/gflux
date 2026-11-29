@@ -164,8 +164,8 @@ pub fn synchronize_tlb(mask: u64, scope: crate::mm::tlb::Invalidation) {
     // Publish every generation before sending any IPI. A receiver may also
     // assist by polling; acknowledgements still follow actual invalidation.
     lapic.send_ipi_mask(online & !(1_u64 << current), VECTOR);
-    // Overlap the sender's invalidation with remote delivery. Only R0-owned
-    // storage is touched before this point; no affected R3 mapping is used.
+    // Overlap the sender's invalidation with remote delivery. Only L1-owned
+    // storage is touched before this point; no affected L2 mapping is used.
     // Local completion still precedes the return and every reclaim decision.
     if online & (1_u64 << current) != 0 {
         scope.apply();

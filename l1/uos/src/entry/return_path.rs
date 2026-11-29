@@ -1,4 +1,4 @@
-//! Complete committed R3 returns before exposing another notification handler.
+//! Complete committed L2 returns before exposing another notification handler.
 use crate::abi::return_path::{Registration, ReturnContext};
 use crate::entry::frame::InterruptFrame;
 use core::arch::asm;
@@ -33,7 +33,7 @@ fn read<T: Default>(address: u64) -> Option<T> {
         core::slice::from_raw_parts_mut(core::ptr::from_mut(&mut value).cast(), size_of::<T>())
     };
     // Registration comes from the authenticated syscall; subsequent reads
-    // use its permanent per-CPU record/current-task fields, with R3 stopped.
+    // use its permanent per-CPU record/current-task fields, with L2 stopped.
     unsafe { crate::mm::image::copy_from_kernel_buffer(address, bytes) }.then_some(value)
 }
 
@@ -112,7 +112,7 @@ fn assist_committed(frame: &mut InterruptFrame, config: Registration) -> bool {
 pub fn resume(frame: &mut InterruptFrame) -> Result<(), i64> {
     let config = registration().with(|slots| *slots).ok_or(-22_i64)?;
     let target = read::<ReturnContext>(config.record).ok_or(-22_i64)?;
-    // This entry is an authenticated R3 syscall, not an App jump into a
+    // This entry is an authenticated L2 syscall, not an App jump into a
     // committed-return window. The trusted caller owns this ready record.
     #[cfg(any(debug_assertions, feature = "trusted-checks"))]
     if !target.valid(

@@ -31,7 +31,7 @@ void activate_mm(struct mm_struct *prev, struct mm_struct *next);
 
 static inline void enter_lazy_tlb(struct mm_struct *mm, struct task_struct *tsk)
 {
-	/* Linux retains the borrowed software reference with mm_count. R0
+	/* Linux retains the borrowed software reference with mm_count. L1
 	 * switches CR3 to the permanent kernel root before dropping residency:
 	 * this CPU can no longer use any cached App translation of that mm.
 	 * Private invalidations therefore accumulate in the mm generation while

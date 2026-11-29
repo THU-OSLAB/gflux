@@ -156,7 +156,7 @@ void *gflux_pt_alloc_reclaim(struct mm_struct *mm, unsigned int level)
 	void *table;
 
 	/* Only for normal, sleepable GFP_PGTABLE_{USER,KERNEL} allocation sites.
-	 * R0's TLB IPIs do not wait for R3 software IRQ-off page-table walkers,
+	 * L1's TLB IPIs do not wait for L2 software IRQ-off page-table walkers,
 	 * so MMU_GATHER_RCU_TABLE_FREE must remain enabled. Its unlinked tables
 	 * can fill this bounded reserve before their callbacks run. Wait for
 	 * those callbacks, not just a grace period, then retry once. The pool

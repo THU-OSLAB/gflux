@@ -1,4 +1,4 @@
-//! Validate R3 exception registration and place task-owned exception snapshots.
+//! Validate L2 exception registration and place task-owned exception snapshots.
 use crate::abi::context::{ExceptionRegistration, GuestContext};
 
 pub fn validate_registration(config: &ExceptionRegistration) -> Result<(), i64> {
@@ -24,7 +24,7 @@ pub fn validate_registration(config: &ExceptionRegistration) -> Result<(), i64> 
 pub fn read_stack_state(config: &ExceptionRegistration) -> Option<(u64, bool)> {
     let mut top = [0_u8; size_of::<u64>()];
     let mut mode = [0_u8; 1];
-    // Registered permanent per-CPU fields; their owning R3 CPU is stopped.
+    // Registered permanent per-CPU fields; their owning L2 CPU is stopped.
     if !unsafe { crate::mm::image::copy_from_kernel_buffer(config.stack_top_pointer, &mut top) }
         || !unsafe {
             crate::mm::image::copy_from_kernel_buffer(config.in_kernel_pointer, &mut mode)

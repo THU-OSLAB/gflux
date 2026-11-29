@@ -61,8 +61,8 @@ DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 };
 EXPORT_PER_CPU_SYMBOL(tls_pcpu);
 
-/* R3 and App share CPL3; CR4.TSD cannot isolate only the App domain.
- * Until R0 has an explicit task-domain implementation, do not claim success.
+/* L2 and App share CPL3; CR4.TSD cannot isolate only the App domain.
+ * Until L1 has an explicit task-domain implementation, do not claim success.
  */
 int get_tsc_mode(unsigned long adr)
 {
@@ -98,7 +98,7 @@ void arch_release_task_struct(struct task_struct *tsk)
 void exit_thread(struct task_struct *task)
 {
 	/* do_exit has dropped mm_users and cannot return to App. Retire only
-	 * this task's App return operands now, rather than pinning the R0 root
+	 * this task's App return operands now, rather than pinning the L1 root
 	 * until task_struct's RCU callback. Kernel IRQ/fault returns use the
 	 * permanent per-CPU record, not this alias. Failed-fork children also
 	 * reach this hook before ever becoming runnable.
@@ -212,7 +212,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	}
 
 	frame->bx = 0;
-	/* TLS is App input, unlike the prepared return record consumed by R0.
+	/* TLS is App input, unlike the prepared return record consumed by L1.
 	 * Match ARCH_SET_FS before publishing it to the scheduler/WRFSBASE.
 	 */
 	if ((clone_flags & CLONE_SETTLS) && tls >= TASK_SIZE)

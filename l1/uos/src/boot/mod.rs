@@ -1,4 +1,4 @@
-//! BSP construction and publication of the R3 deployment.
+//! BSP construction and publication of the L2 deployment.
 mod arena;
 pub(crate) mod cpu_assignment;
 pub(crate) mod cpus;

@@ -36,7 +36,7 @@ struct gflux_runtime_operands {
 	u8 bytes[offsetof(struct gflux_return_context, ip)];
 } __attribute__((__aligned__(64)));
 
-/* Application-readable call gates, populated by R3 in the Shared domain. */
+/* Application-readable call gates, populated by L2 in the Shared domain. */
 struct gflux_rodata {
 	void *syscall_fast;
 	void *syscall;

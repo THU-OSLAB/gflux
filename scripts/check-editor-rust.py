@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stream Cargo diagnostics for host code and the bare-metal R0 binary."""
+"""Stream Cargo diagnostics for host code and the bare-metal L1 binary."""
 from pathlib import Path
 import subprocess
 

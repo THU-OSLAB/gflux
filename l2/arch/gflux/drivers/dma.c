@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Coherent x86 guest RAM, identity GPA DMA, one fixed R3-owned extent.
+ * Coherent x86 guest RAM, identity GPA DMA, one fixed L2-owned extent.
  * This is lifetime enforcement for trusted Linux drivers, not an IOMMU.
- * No per-page R0 registration, bounce buffer, or extra protection key.
+ * No per-page L1 registration, bounce buffer, or extra protection key.
  * Drivers retain slab objects and call unmap only after completion/reset;
  * page references alone cannot prevent reuse of an individual slab object.
  */
@@ -193,7 +193,7 @@ const struct dma_map_ops gflux_dma_ops = {
 #ifdef CONFIG_VIRTIO_ANCHOR
 static bool gflux_virtio_dma(const struct virtio_device *vdev)
 {
-	/* PCI enumeration contains only R0-authorized endpoints. */
+	/* PCI enumeration contains only L1-authorized endpoints. */
 	return dev_is_pci(vdev->dev.parent) && vdev->id.device == VIRTIO_ID_FS;
 }
 #endif

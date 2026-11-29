@@ -1,4 +1,4 @@
-//! Authorized native Linux hardware roots. R3 publishes PTEs; R0 never projects them.
+//! Authorized native Linux hardware roots. L2 publishes PTEs; L1 never projects them.
 pub(crate) mod address_space;
 pub(crate) use gflux_abi::elf;
 pub(crate) mod layout;
@@ -18,7 +18,7 @@ use core::ops::{Deref, DerefMut};
 #[cfg(any(debug_assertions, feature = "trusted-checks"))]
 use core::ptr::read_volatile;
 
-// A process tree can have thousands of live mm objects. Keep their fixed R0
+// A process tree can have thousands of live mm objects. Keep their fixed L1
 // metadata bounded while allowing ordinary fork-heavy workloads to run.
 const MAX_SPACES: usize = 4096;
 const EINVAL: i64 = -22;
@@ -34,9 +34,9 @@ const _: () = assert!(size_of::<SlotLock>() == 64);
 const _: () = assert!(align_of::<SlotLock>() == 64);
 
 // The retired startup probes occupied physical 6..8 MiB. Reuse only 6..7 MiB
-// for bounded R0-only metadata: linker.ld retains the live boot descriptors
-// at 7 MiB until every R3 CPU enters Linux. The supervisor direct map owns
-// the registry's writable alias; R3 roots cannot map these metadata pages.
+// for bounded L1-only metadata: linker.ld retains the live boot descriptors
+// at 7 MiB until every L2 CPU enters Linux. The supervisor direct map owns
+// the registry's writable alias; L2 roots cannot map these metadata pages.
 const REGISTRY_START: u64 = 6 * 1024 * 1024;
 const REGISTRY_END: u64 = 7 * 1024 * 1024;
 const LOCKS_START: u64 = REGISTRY_START + size_of::<AddressSpaceTable<MAX_SPACES>>() as u64;
@@ -74,7 +74,7 @@ fn locks() -> &'static [SlotLock; MAX_SPACES] {
 }
 
 // The global lock spans duplicate-root admission and slot lifetime changes.
-// Its payload lives in the reclaimed module pages to keep the R0 image below
+// Its payload lives in the reclaimed module pages to keep the L1 image below
 // the 2-MiB user payload boundary.
 
 struct RootsGuard<'a> {
@@ -171,7 +171,7 @@ pub fn create(owner: u64, root: u64, kernel: u64) -> i64 {
     if roots.contains(&root) {
         return EBUSY;
     }
-    // R3 is part of the TCB and owns page-table construction/publication.
+    // L2 is part of the TCB and owns page-table construction/publication.
     // Rescanning its freshly initialized PGD is a diagnostic, not protection
     // against App (which cannot enter this gate or write the PT reserve).
     #[cfg(any(debug_assertions, feature = "trusted-checks"))]
@@ -291,7 +291,7 @@ pub fn destroy(owner: u64, raw: u64) -> i64 {
         }
         spaces().destroy(handle).map_err(|_| EBUSY)?;
         roots[usize::from(handle.slot)] = 0;
-        // R3 owns/reclaims the root after this return, not a second R0 tree.
+        // L2 owns/reclaims the root after this return, not a second L1 tree.
         Ok(())
     })())
 }

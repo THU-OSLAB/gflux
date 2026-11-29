@@ -1,4 +1,4 @@
-//! Notification entry, R3 CPU handoff and context return dispatch.
+//! Notification entry, L2 CPU handoff and context return dispatch.
 use crate::MAX_CPUS;
 use crate::abi::context::{self};
 use crate::abi::{
@@ -44,7 +44,7 @@ pub(crate) fn has_boot_entry(slot: usize) -> bool {
     crate::sched::get(slot).state.boot_pending()
 }
 
-/// Start a resident kernel once. Incoming R0 execution is on supervisor
+/// Start a resident kernel once. Incoming L1 execution is on supervisor
 /// mappings shared by both roots; the private boot frame is entered by IRET.
 pub(crate) fn begin_linux(frame: &mut InterruptFrame) -> bool {
     let local = local_state();
@@ -92,7 +92,7 @@ pub(crate) fn begin_linux(frame: &mut InterruptFrame) -> bool {
 
 pub fn start_linux(owner: u64, entry: u64, info: u64, cpu_mask: u64) {
     assert!(cpu_mask != 0);
-    // The BSP starts an explicit instance before it has a current R3 context.
+    // The BSP starts an explicit instance before it has a current L2 context.
     // Entry validation must use that instance's root for both input formats.
     let root = crate::instance::root_for(owner).expect("instance not published");
     let (flags, _) =
@@ -140,7 +140,7 @@ impl SyscallState {
         {
             return GATE_INVALID_ARGUMENT;
         }
-        // R3 registers permanent per-CPU kernel storage. Rebinding may repeat
+        // L2 registers permanent per-CPU kernel storage. Rebinding may repeat
         // the same address, but must never retire storage under the sidecar.
         let pointer = crate::mm::image::permanent_pointer(address).expect("timer backing missing")
             as *mut DeadlineTimer;
@@ -160,7 +160,7 @@ pub(crate) fn syscall_state() -> SyscallState {
     SyscallState(local_state())
 }
 
-/// Permanently halt the calling R3 CPU; the instance assignment and memory stay reserved.
+/// Permanently halt the calling L2 CPU; the instance assignment and memory stay reserved.
 pub(crate) fn stop_current_cpu(code: u64) -> ! {
     stop_cpu(local_state(), code)
 }
@@ -175,7 +175,7 @@ pub(crate) fn registered_guest_gs() -> u64 {
 
 /// A suspended endpoint can accumulate timer/IPI/device work without another
 /// edge after it resumes. Drain its existing pending state before returning;
-/// its original software IRQ mask still controls R3 handler entry.
+/// its original software IRQ mask still controls L2 handler entry.
 pub(crate) fn resume_resident_pending(frame: &mut InterruptFrame, pkru: u32) {
     if !dispatch_pending(local_state(), frame, pkru) {
         assert!(crate::cpu::pkru::restore_domain(pkru));
@@ -261,7 +261,7 @@ pub fn local_pending() -> bool {
     local_state().notify().pending() != 0
 }
 
-/// Complete an explicit R3 context return while still on the R0 stack.
+/// Complete an explicit L2 context return while still on the L1 stack.
 pub fn resume_notifications(frame: &mut InterruptFrame, pkru: u32, enabled: bool) {
     let local = local_state();
     if enabled {
@@ -328,7 +328,7 @@ pub(crate) fn notification_target(logical: u64) -> Option<u8> {
 }
 
 pub(crate) fn restore_linux_gs() {
-    // Entry has SWAPGS'd to R0. Repair the inactive CPL3 base before R3
+    // Entry has SWAPGS'd to L1. Repair the inactive CPL3 base before L2
     // uses GS, including after an application's segment-selector write.
     let registered = local_registration().with(|state| state.gs_base);
     unsafe {
@@ -432,7 +432,7 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame, interrupted_pk
     false
 }
 
-/// Every valid post sends an IPI. Software masking only defers R3 handling,
+/// Every valid post sends an IPI. Software masking only defers L2 handling,
 /// never hardware notification; the receiver's local enable drains pending.
 pub(crate) fn send_soft_notification(lapic: &LocalApic, target: u8, vector: u8) -> bool {
     let target_index = usize::from(target);

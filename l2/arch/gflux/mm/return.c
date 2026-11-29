@@ -26,7 +26,7 @@ struct gflux_return_state {
 	struct work_struct free_work;
 };
 
-/* A task tail pins its mm (and R0 root capability) past the last mmput.
+/* A task tail pins its mm (and L1 root capability) past the last mmput.
  * Keep its deferred destruction in a flushable, reclaim-safe domain, rather
  * than making an address-space allocation wait for unrelated system work.
  */
@@ -236,7 +236,7 @@ void gflux_return_free_tables(struct mm_struct *mm)
 {
 	unsigned long address, *root = (void *)mm->pgd;
 
-	/* Called only after R0 has destroyed the root capability. Each live
+	/* Called only after L1 has destroyed the root capability. Each live
 	 * task tail holds mm_count, so all leaves and their fences are gone.
 	 */
 	for (address = GFLUX_RETURN_BASE; address < GFLUX_RETURN_END; address += PGDIR_SIZE) {

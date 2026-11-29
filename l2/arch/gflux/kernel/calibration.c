@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Publication is shared only by trusted R3 kernels using one exact Seed.
+/* Publication is shared only by trusted L2 kernels using one exact Seed.
  * The page has the kernel protection key; applications cannot access it.
  */
 #include <linux/delay.h>

@@ -910,7 +910,7 @@ pub fn r3cpu_of(r0cpu: usize) -> u64 {
     u64::from(remote_state(r0cpu).logical_id())
 }
 
-/// Discard probe routes once, before any R3 Linux has started. This is boot
+/// Discard probe routes once, before any L2 Linux has started. This is boot
 /// placement, not an elasticity operation: logical IDs are stable thereafter.
 pub fn install_instance_routes(
     mask: u64,

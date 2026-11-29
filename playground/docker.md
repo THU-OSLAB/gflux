@@ -33,9 +33,9 @@ The bundle records `config.json`, the original Docker image metadata and
 `launch.json` with the argument array, working directory and core accounting.
 Displayed launch paths are relative to the playground directory.
 
-The default has three R3 workers plus one R0 sidecar on physical CPUs
+The default has three L2 workers plus one L1 sidecar on physical CPUs
 `2,4,6,8`; backend CPU 0 is additional: five physical cores total. VM RAM is
-5 GiB, sufficient for the prepared image's 1-GiB contiguous high-RAM R3 lease.
+5 GiB, sufficient for the prepared image's 1-GiB contiguous high-RAM L2 lease.
 `--host-cpus`, `--l1-cpu` and `--memory` can override the VM profile.
 Host-local launches use the same driver through `sudo`:
 

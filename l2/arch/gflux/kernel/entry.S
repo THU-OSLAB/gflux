@@ -21,7 +21,7 @@
 
 #ifdef CONFIG_GFLUX_MPK
 
-/* Each admitted WRPKRU is followed immediately by its value check. The R3
+/* Each admitted WRPKRU is followed immediately by its value check. The L2
  * image audit rejects every WRPKRU byte sequence outside this explicit list.
  */
 .pushsection .rodata.gflux_mpk_gates, "a"
@@ -297,7 +297,7 @@ SYM_CODE_END(syscall_ret_to_user)
 .endm
 
 .macro IRQ_SAVE_ENTRY
-	/* CPU-local scratch: no remote writer, no scheduling, and R0 masked
+	/* CPU-local scratch: no remote writer, no scheduling, and L1 masked
 	 * notification delivery before entry. One instruction is atomic against
 	 * interruptions on this CPU; a locked inter-CPU RMW is unnecessary.
 	 */
@@ -472,7 +472,7 @@ SYM_FUNC_START(gflux_syscall_fast)
 
 	/*
 	 * syscall_prepare_regs advanced the saved SP past the CALL return
-	 * address. Restore it for RET. R0's notification entry preserves the
+	 * address. Restore it for RET. L1's notification entry preserves the
 	 * interrupted App red zone while this transition completes.
 	 */
 	subq $0x8, %rsp
@@ -557,7 +557,7 @@ SYM_CODE_START(gflux_irq_entry)
 	 * gFlux stack page.  Do not push even one word there.  Atomically reserve
 	 * the per-CPU scratch without clobbering any interrupted register,
 	 * then save the three scratch GPRs and the hardware-frame pointer there.
-	 * R0 delegation enters with software IRQ delivery masked, so the
+	 * L1 delegation enters with software IRQ delivery masked, so the
 	 * scratch is released before any later handler work can admit nesting.
 	 */
 .Luintr_save_entry:
@@ -610,7 +610,7 @@ SYM_CODE_START(gflux_irq_entry)
 	movq %gs:UENTRY_fsbase(%r10), %r11
 	movq %r11, REG_orig_ax(%rsp)
 
-	/* Copy R0's notification frame into task-owned pt_regs. */
+	/* Copy L1's notification frame into task-owned pt_regs. */
 	movq %gs:UENTRY_hw_rsp(%r10), %r11
 	movq 0x00(%r11), %r11
 	movq %r11, REG_uirrv(%rsp)
@@ -641,7 +641,7 @@ SYM_CODE_START(gflux_irq_entry)
 #else
 	movq %rsp, %rsi
 #endif
-	/* R0 cleared TF/RF on delegation; C string operations also require DF clear. */
+	/* L1 cleared TF/RF on delegation; C string operations also require DF clear. */
 	cld
 	call gflux_irq_handler
 	NORET
@@ -651,7 +651,7 @@ SYM_CODE_END(gflux_irq_entry)
 
 /*
  * Software UIRET: publish ENABLED in a known return window, then restore and
- * jump locally. Any R0 interrupt in the committed range completes the saved
+ * jump locally. Any L1 interrupt in the committed range completes the saved
  * target context FIRST; it never delegates the half-restored trampoline.
  * RDI=POP operands, ESI=PKRU, RDX=FSBASE, RCX=notify or NULL,
  * R8=App CPU-tail index (cpu*GFLUX_RETURN_VARIANTS + injection variant).
@@ -687,7 +687,7 @@ __gflux_return_committed:
 .Lreturn_pending:
 	movq $GFLUX_R0_SYSCALL_RETURN_POLL, %rax
 	GFLUX_R0_SYSCALL_GATE
-	ud2 /* R0 completes the committed target; this continuation is abandoned. */
+	ud2 /* L1 completes the committed target; this continuation is abandoned. */
 
 .macro RETURN_PROBE phase, probe
 	.if \phase == \probe
@@ -763,7 +763,7 @@ __gflux_return_end:
 SYM_CODE_END(gflux_return_local)
 .popsection
 
-/* R0 enters the user-space Linux runtime through this sole boot entry. */
+/* L1 enters the user-space Linux runtime through this sole boot entry. */
 .pushsection .text, "ax"
 SYM_CODE_START(gflux_entry)
 	cld

@@ -195,8 +195,8 @@ pub unsafe fn activate_root(owner: u64, handle: u64, root: u64, generation: u64)
     unsafe { bind_root(owner, handle, root, generation) };
 }
 
-/// R0 dispatch restores a resident without a new R3 MM operation. Keep those
-/// binds in CPU residency statistics rather than the R3 MM path counters.
+/// L1 dispatch restores a resident without a new L2 MM operation. Keep those
+/// binds in CPU residency statistics rather than the L2 MM path counters.
 pub(crate) unsafe fn resume_root(owner: u64, handle: u64, root: u64, generation: u64) {
     unsafe { bind_root(owner, handle, root, generation) };
 }
@@ -219,11 +219,11 @@ unsafe fn bind_root(owner: u64, handle: u64, root: u64, generation: u64) {
     unsafe { asm!("mov cr3, {}", in(reg) value, options(nostack, preserves_flags)) };
 }
 
-/// Shared R3 kernel mappings require every tag in its namespace to be revoked.
-/// Native R3 leaves exclude GLOBAL; R0-owned mapping changes revoke all tags.
+/// Shared L2 kernel mappings require every tag in its namespace to be revoked.
+/// Native L2 leaves exclude GLOBAL; L1-owned mapping changes revoke all tags.
 /// Inactive private roots need no IPI: their generation forces a flush on bind.
 fn flush_all_for(owner: u64) {
-    // R3 kernel mappings are shared only within that instance. Revoke its
+    // L2 kernel mappings are shared only within that instance. Revoke its
     // complete PCID namespace without evicting unrelated residents' roots.
     if owner != 0 && LOCAL_TLB.access().with(|local| local.pcid && local.invpcid) {
         with_cache(owner, |cache, base| {

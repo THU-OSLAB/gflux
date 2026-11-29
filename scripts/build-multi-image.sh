@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One ELF module per Seed; manifest records admit any number of R3 instances.
+# One ELF module per Seed; manifest records admit any number of L2 instances.
 set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root"

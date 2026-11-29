@@ -49,7 +49,7 @@ pub struct ElfImage<'a> {
 }
 
 impl<'a> ElfImage<'a> {
-    /// Ordinary segments use the R3 direct-map bias over a physical arena. Linux's
+    /// Ordinary segments use the L2 direct-map bias over a physical arena. Linux's
     /// zero-VMA per-CPU template is copied to its nonzero physical load address;
     /// the GS bias selects it, without creating a user mapping at address zero.
     pub fn parse(bytes: &'a [u8], arena_start: u64, arena_end: u64) -> Result<Self, ElfError> {

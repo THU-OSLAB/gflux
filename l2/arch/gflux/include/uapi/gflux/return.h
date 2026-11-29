@@ -6,14 +6,14 @@
 #define GFLUX_RETURN_TAIL_STRIDE 128
 #define GFLUX_RETURN_HEADER_OFFSET 64
 #define GFLUX_RETURN_TARGET_STRIDE 64
-/* R0 certifies that hardware instruction breakpoints remain disabled. */
+/* L1 certifies that hardware instruction breakpoints remain disabled. */
 #define GFLUX_RETURN_POLICY_RF_SAFE (1ULL << 0)
 
 #ifndef __ASSEMBLY__
 #include <linux/types.h>
 
 /* The first 17 words are consumed by POPs; RIP is an indirect JMP target.
- * Protected R3 storage is immutable from publication through the final JMP.
+ * Protected L2 storage is immutable from publication through the final JMP.
  */
 struct gflux_return_context {
 	__u64 gprs[15];

@@ -13,7 +13,7 @@ pub struct BootArena {
 impl BootArena {
     /// # Safety
     /// The BSP must exclusively own this backed range, which stays pinned
-    /// for the entire R0 lifetime. Published allocations are never reclaimed.
+    /// for the entire L1 lifetime. Published allocations are never reclaimed.
     pub unsafe fn new(start: u64, end: u64) -> Self {
         assert!(start < end);
         Self {

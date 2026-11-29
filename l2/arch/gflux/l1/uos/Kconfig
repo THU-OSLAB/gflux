@@ -77,24 +77,24 @@ choice
 	prompt "Application SYSCALL dispatch"
 	default GFLUX_ZPOLINE_SYSCALLS
 	help
-	  Select how native application SYSCALL instructions reach R3 Linux.
+	  Select how native application SYSCALL instructions reach L2 Linux.
 	  MPK execution admission is independent of this dispatch choice.
 
 config GFLUX_NATIVE_SYSCALLS
-	bool "A: R0 delegates native application SYSCALL to R3"
+	bool "A: L1 delegates native application SYSCALL to L2"
 	help
 	  Keep application syscall and red-zone bytes unchanged, including JIT.
-	  R0 delegates native App syscalls to R3's Linux dispatcher. MPK scans
+	  L1 delegates native App syscalls to L2's Linux dispatcher. MPK scans
 	  still cover every newly admitted executable snapshot; decode/patch
 	  only snapshots containing sensitive bytes. Private snapshots and
 	  permission publication remain: this alone does not remove anonymous
 	  fork PTE copying. Re-admit new code after writes or backing changes.
 
 config GFLUX_ZPOLINE_SYSCALLS
-	bool "B: zpoline rewrites application SYSCALL into R3 calls"
+	bool "B: zpoline rewrites application SYSCALL into L2 calls"
 	help
 	  Rewrite SYSCALL and affected red-zone references to use the existing
-	  R3 call gates. R0 native-syscall delegation remains as the fallback
+	  L2 call gates. L1 native-syscall delegation remains as the fallback
 	  for instructions not reached through admitted rewritten mappings.
 
 endchoice
@@ -146,9 +146,9 @@ config GFLUX_MPK
 	default y
 	depends on X86_64
 	help
-	  Put the gFlux R3 kernel in a protection-key domain and switch PKRU at
+	  Put the gFlux L2 kernel in a protection-key domain and switch PKRU at
 	  its application entry gates. The loader rejects unsafe key-changing
-	  instructions, while R0 checks the captured PKRU before privileged R0
+	  instructions, while L1 checks the captured PKRU before privileged L1
 	  calls. This option requires CPU PKU support and is independent of the
 	  clockevent implementation. Disable it only for measurements that
 	  intentionally omit MPK isolation.
@@ -261,7 +261,7 @@ config GFLUX_MAX_CPUS
 	range 1 1 if !SMP
 	default 1
 	help
-	  Match R0's GFLUX_MAX_R0CPUS admission limit. The mm-private runtime
+	  Match L1's GFLUX_MAX_R0CPUS admission limit. The mm-private runtime
 	  header has one cacheline-isolated local-return target per CPU.
 
 if SMP

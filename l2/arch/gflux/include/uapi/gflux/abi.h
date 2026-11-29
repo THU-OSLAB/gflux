@@ -9,7 +9,7 @@
 #endif
 
 #define GFLUX_MAX_R0CPUS 16U
-/* Existing R0 physical-address admission ceiling, including high PCI BARs. */
+/* Existing L1 physical-address admission ceiling, including high PCI BARs. */
 #define GFLUX_MAX_PHYS_BITS 46U
 
 #define GFLUX_NOTIFY_ENABLED (1ULL << 0)
@@ -30,7 +30,7 @@
 	(GFLUX_CACHE_LINE_SIZE - GFLUX_NOTIFY_ATOMIC_BYTES)
 
 /*
- * One cache line shared by R0 and a pinned r3cpu. Atomic accesses
+ * One cache line shared by L1 and a pinned r3cpu. Atomic accesses
  * must use the ordering documented by l1/uos/src/cpu/notify.rs; plain loads and
  * stores are not ABI compliant.
  */
@@ -41,7 +41,7 @@ struct gflux_notify_state {
 	__u8 reserved[GFLUX_NOTIFY_RESERVED_BYTES];
 } __attribute__((aligned(GFLUX_CACHE_LINE_SIZE)));
 
-/* UINTR-compatible field order; native R3 uses a software return, not UIRET. */
+/* UINTR-compatible field order; native L2 uses a software return, not UIRET. */
 struct gflux_synthetic_uintr_frame {
 	__u64 uirrv;
 	__u64 rip;

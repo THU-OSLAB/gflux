@@ -142,7 +142,7 @@ extern void fill_cpuinfo(struct cpuinfo_x86 *c);
 /* write gs base */
 static __always_inline void wrgsbase(u64 val)
 {
-	/* Route this GS update through R0 instead of a CPL3 WRGSBASE. */
+	/* Route this GS update through L1 instead of a CPL3 WRGSBASE. */
 	if (gflux_abi_syscall1(GFLUX_R0_SYSCALL_SET_GSBASE, val))
 		__builtin_trap();
 }
@@ -180,8 +180,8 @@ struct mm_struct;
  *
  * 0x0000_0000_0000 .. 0x6000_0000_0000: application (PGD slots 0..191)
  * 0x6800_0000_0000 .. 0x7000_0000_0000: vmalloc/modules
- * 0x7000_0000_0000 + physical: R3 image and allocated RAM
- * The upper canonical half is reserved for supervisor-only R0 mappings.
+ * 0x7000_0000_0000 + physical: L2 image and allocated RAM
+ * The upper canonical half is reserved for supervisor-only L1 mappings.
  */
 
 #define TASK_SIZE 			0x600000000000

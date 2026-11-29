@@ -8,7 +8,7 @@
 #define ARCH_PFN_OFFSET (memory_start >> PAGE_SHIFT)
 
 /*
- * R3's image and RAM use a biased direct map above TASK_SIZE, still in the
+ * L2's image and RAM use a biased direct map above TASK_SIZE, still in the
  * lower canonical half for CPL3. PTE PFNs and memblock ranges are physical;
  * kernel pointers must never be used as page-table frame addresses.
  */

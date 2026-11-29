@@ -158,7 +158,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux monitor backend
  		return 0;
  
 +#ifdef CONFIG_GFLUX
-+	/* R3 owns only its RAM interval, not the surrounding sparse section.
++	/* L2 owns only its RAM interval, not the surrounding sparse section.
 +	 * Do not materialize struct pages for another instance's PFNs.
 +	 */
 +	if (!gflux_pfn_in_ram(pfn))

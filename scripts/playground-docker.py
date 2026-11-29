@@ -40,7 +40,7 @@ def main():
     parser.add_argument("--print-command", action="store_true", help="Print the prepared launch command")
     parser.add_argument("--details", action="store_true", help="Print the OCI configuration before launching")
     parser.add_argument("--quiet", action="store_true", help="Save backend diagnostics to a file")
-    parser.add_argument("--host-cpus", default="2,4,6,8", help="R0 sidecar followed by R3 CPUs")
+    parser.add_argument("--host-cpus", default="2,4,6,8", help="L1 sidecar followed by L2 CPUs")
     parser.add_argument("--l1-cpu", type=int, default=0)
     parser.add_argument("--memory", default="5G")
     parser.add_argument("image", nargs="?", default="ubuntu:22.04")
@@ -126,7 +126,7 @@ def main():
         print(json.dumps(config, indent=2), flush=True)
     print("\nActual gFlux launch command (from the playground directory):", flush=True)
     print("$ " + shlex.join(command), flush=True)
-    print(f"Cores: {len(cpus)-1} R3 CPUs + 1 R0 sidecar + 1 backend; total {len(cpus)+1}.", flush=True)
+    print(f"Cores: {len(cpus)-1} L2 CPUs + 1 L1 sidecar + 1 backend; total {len(cpus)+1}.", flush=True)
     if args.prepare or args.print_command:
         return
     assert os.isatty(0) and os.isatty(1), "Interactive OCI run needs a terminal"

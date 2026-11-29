@@ -379,7 +379,7 @@ fn install_seccomp(program: &[u64]) -> io::Result<()> {
         filter: program.as_ptr().cast::<libc::sock_filter>().cast_mut(),
     };
     // SAFETY: the aligned program slice and filter descriptor remain live until
-    // the gr3 kernel copies and verifies the entire classic BPF program.
+    // the L2 kernel copies and verifies the entire classic BPF program.
     sys::check(
         unsafe { libc::syscall(libc::SYS_seccomp, 1u32, 0u32, &filter) },
         "install seccomp filter",
@@ -401,7 +401,7 @@ fn child_exec(
     let descriptors = if let Some(tty) = tty {
         [tty; 3]
     } else if config.flags & TERMINAL != 0 {
-        // Linux installed the gr3 terminal files at bootstrap. Keep their
+        // Linux installed the L2 terminal files at bootstrap. Keep their
         // distinct read and write modes when handing them to the workload.
         [0, 1, 2]
     } else {

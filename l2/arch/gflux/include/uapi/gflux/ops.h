@@ -3,7 +3,7 @@
 
 /**
  * gflux_syscall - entry point for syscalls from user space. This function
- * enters the native R3 Linux syscall dispatcher. Arguments use Linux x86_64
+ * enters the native L2 Linux syscall dispatcher. Arguments use Linux x86_64
  * syscall calling convention:
  *
  * rax: syscall number;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* R0 platform syscalls for the user-space Linux runtime. */
+/* L1 platform syscalls for the user-space Linux runtime. */
 #include <linux/console.h>
 #include <linux/kernel.h>
 #include <linux/math64.h>
@@ -94,7 +94,7 @@ void gflux_wall_clock_read(struct timespec64 *ts)
 		return;
 	}
 	/* Boot RTC resolution is one second. Subsequent reads use the same
-	 * invariant guest TSC as the monotonic clock, never CMOS I/O or R0 calls.
+	 * invariant guest TSC as the monotonic clock, never CMOS I/O or L1 calls.
 	 * The native platform has no suspend/resume implementation; adding one
 	 * must rebase this sample if its TSC stops across suspend.
 	 */

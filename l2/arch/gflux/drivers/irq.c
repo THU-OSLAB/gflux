@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* MSI-X arch glue. Linux owns IRQ descriptors and MSI-X programming; R0 owns
+/* MSI-X arch glue. Linux owns IRQ descriptors and MSI-X programming; L1 owns
  * the physical delivery destination and translates to existing notifications.
  * Affinity resolves an instance-local worker to its fixed home guest CPU.
  */
@@ -141,7 +141,7 @@ void gflux_handle_device_irq(unsigned int slot)
 
 	rcu_read_lock();
 	route = rcu_dereference(routes[slot]);
-	/* R0 keeps the instance identity and forwards stale destinations. A
+	/* L1 keeps the instance identity and forwards stale destinations. A
 	 * retarget may race this lookup; the EQ is shared inside this instance.
 	 */
 	if (route)

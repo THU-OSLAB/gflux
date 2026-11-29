@@ -42,7 +42,7 @@ struct pt_regs {
 	u64 ax;
 	u64 orig_ax; /* syscall */
 	u64 uirrv; /* software notification vector */
-	/* UINTR-shaped frame; native R3 returns in software. */
+	/* UINTR-shaped frame; native L2 returns in software. */
 	u64 ip;
 	union {
 		u64 flags;

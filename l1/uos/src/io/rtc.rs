@@ -1,4 +1,4 @@
-//! Read the Q35 MC146818 RTC once during R0 boot. No App I/O permission is added.
+//! Read the Q35 MC146818 RTC once during L1 boot. No App I/O permission is added.
 //! See Linux drivers/rtc/rtc-mc146818-lib.c for the seconds/UIP read protocol.
 use crate::io::rtc_calendar::Calendar;
 use core::arch::asm;

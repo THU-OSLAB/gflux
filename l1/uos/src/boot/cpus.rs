@@ -16,7 +16,7 @@ const BRINGUP_GFLUX_ID: u32 = 1;
 pub fn initialize_r0cpu_pool(online: u64, sidecar: u8) -> CpuAssignment {
     CPUS.allocator
         .initialize(online, sidecar)
-        .expect("invalid boot R0 CPU topology");
+        .expect("invalid boot L1 CPU topology");
     let worker_count = online.count_ones() as u8 - 1;
     if worker_count == 0 {
         return CpuAssignment {
@@ -26,7 +26,7 @@ pub fn initialize_r0cpu_pool(online: u64, sidecar: u8) -> CpuAssignment {
     }
     CPUS.allocator
         .allocate(BRINGUP_GFLUX_ID, worker_count)
-        .expect("failed to assign bring-up R3 CPUs")
+        .expect("failed to assign bring-up L2 CPUs")
 }
 
 pub fn submit_cpu_ready(r0cpu: u8, instance: u32) -> bool {

@@ -1,4 +1,4 @@
-//! Shared R3-CPU / local APIC one-shot deadline ABI.
+//! Shared L2-CPU / local APIC one-shot deadline ABI.
 use core::sync::atomic::{AtomicU64, Ordering};
 
 const DELIVERY_PENDING: u64 = 1 << 63;
@@ -29,7 +29,7 @@ impl DeadlineTimer {
         true
     }
 
-    /// Claim an expired deadline for exactly one notification. R0's software
+    /// Claim an expired deadline for exactly one notification. L1's software
     /// pending bit retains delivery across disabled IRQs and handler returns,
     /// so later LAPIC ticks do not resend an unclaimed timer.
     pub fn poll(&self, now: u64) -> bool {
@@ -57,7 +57,7 @@ impl Default for DeadlineTimer {
 #[cfg(test)]
 mod tests {
 
-    // Helpers for the host model tests, absent from the R0 runtime API.
+    // Helpers for the host model tests, absent from the L1 runtime API.
     impl DeadlineTimer {
         pub fn claim(&self) -> bool {
             self.0

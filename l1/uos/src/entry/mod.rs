@@ -1,4 +1,4 @@
-//! Authenticated R0 syscall, exception and return entry paths.
+//! Authenticated L1 syscall, exception and return entry paths.
 pub(crate) mod exception;
 pub(crate) mod registration;
 pub(crate) mod return_path;

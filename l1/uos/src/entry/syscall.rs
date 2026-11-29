@@ -1,5 +1,5 @@
-//! Native CPL3 SYSCALL entry. R0-owned per-CPU stack and saved PKRU determine
-//! authority; R3's writable task flags do not authorize an R0 operation.
+//! Native CPL3 SYSCALL entry. L1-owned per-CPU stack and saved PKRU determine
+//! authority; L2's writable task flags do not authorize an L1 operation.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -17,7 +17,7 @@ const RFLAGS_NT: u64 = 1 << 14;
 const RFLAGS_AC: u64 = 1 << 18;
 
 // The GS base is a bias from the high-half per-CPU template. Entry assembly
-// uses these slots immediately after SWAPGS, before touching an R3 stack.
+// uses these slots immediately after SWAPGS, before touching an L2 stack.
 crate::cpu::percpu::def_percpu! {
     #[unsafe(no_mangle)]
     shared static GFLUX_SYSCALL_STACK_TOP: AtomicU64 = AtomicU64::new(0);
@@ -254,7 +254,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
             ) as u64
         }
         Syscall::SetGsBase => {
-            // The R0 entry has swapped GS: update the inactive CPL3 base, never
+            // The L1 entry has swapped GS: update the inactive CPL3 base, never
             // this monitor's active per-CPU base. Authorization above must
             // precede the MSR write, including for canonical but hostile input.
             if frame.rdi >= context::USER_LIMIT {

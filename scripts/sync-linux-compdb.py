@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Import an existing remote Kbuild compilation database for local browsing.
 
-Never compiles. Use one completed R3 configuration; do not mix MPK/UP outputs.
+Never compiles. Use one completed L2 configuration; do not mix MPK/UP outputs.
 The upstream generator reads real .cmd files on the build host. Generated
 headers/sources are mirrored separately, and paths are rebased to this checkout.
 """
@@ -51,7 +51,7 @@ def main():
     parser.add_argument("--host", default="oslab-xeon-5418")
     parser.add_argument("--remote-root", required=True)
     parser.add_argument("--remote-build", required=True,
-                        help="absolute, completed R3 O= directory on the build host")
+                        help="absolute, completed L2 O= directory on the build host")
     parser.add_argument("--local-build", type=Path, default=root / "build/r3-index")
     parser.add_argument("--output", type=Path, default=root / "compile_commands.json")
     args = parser.parse_args()

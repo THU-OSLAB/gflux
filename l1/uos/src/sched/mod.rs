@@ -1,4 +1,4 @@
-//! Pinned R0 workers and their instance dispatch policy.
+//! Pinned L1 workers and their instance dispatch policy.
 pub(crate) mod context;
 mod core;
 mod policy;

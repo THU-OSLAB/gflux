@@ -4,7 +4,7 @@
 
 #include <asm/processor-flags.h>
 
-/* RF only suppresses a hardware instruction breakpoint. The R0 certificate
+/* RF only suppresses a hardware instruction breakpoint. The L1 certificate
  * applies to this CPU's immutable debug-register policy; tracing, TF and XOL
  * still require exact restoration. The caller retains all target validation.
  */

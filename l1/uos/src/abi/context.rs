@@ -1,4 +1,4 @@
-//! R3 task exception snapshots and the architectural CPL3 resume contract.
+//! L2 task exception snapshots and the architectural CPL3 resume contract.
 //! Neither a guest selector nor a guest CR3 value is part of this interface.
 
 use crate::cpu::mpk::GFLUX_KERNEL_PKRU;
@@ -103,7 +103,7 @@ impl ExceptionRegistration {
                 .is_multiple_of(size_of::<u64>() as u64)
     }
 
-    /// Layout was validated when R0 stored the registration. Dynamic stack
+    /// Layout was validated when L1 stored the registration. Dynamic stack
     /// bounds remain checked: interrupted_rsp can originate in untrusted App,
     /// and a trusted kernel can exhaust its stack through nested exceptions.
     pub fn stack_placement_registered(
@@ -197,7 +197,7 @@ mod tests {
     use crate::cpu::mpk::valid_gflux_pkru;
     const SOFT_FLAGS_MASK: u64 = SOFT_IRQ_ENABLED | IN_KERNEL | LOCAL_PF_RF_SAFE;
 
-    // Helpers for the host model tests, absent from the R0 runtime API.
+    // Helpers for the host model tests, absent from the L1 runtime API.
     impl ExceptionRegistration {
         /// Place the snapshot below the interrupted kernel stack/red zone, or
         /// below the reserved syscall-register slot when arriving from user RSP.
@@ -215,7 +215,7 @@ mod tests {
         }
     }
 
-    // Helpers for the host model tests, absent from the R0 runtime API.
+    // Helpers for the host model tests, absent from the L1 runtime API.
     impl GuestContext {
         pub fn valid_resume(&self, pku: bool) -> bool {
             self.version == CONTEXT_VERSION

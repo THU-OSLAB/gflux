@@ -17,7 +17,7 @@
 
 /*
  * Only the final, non-scheduling return sequence owns this CPU slot. A new
- * task invalidates it at switch time. R0 also checks the current task/root and
+ * task invalidates it at switch time. L1 also checks the current task/root and
  * never upgrades an App-domain interruption to a kernel-domain continuation.
  */
 DEFINE_PER_CPU_ALIGNED(struct gflux_return_context, gflux_return_record);
@@ -80,7 +80,7 @@ void __noreturn gflux_return_regs(const struct pt_regs *regs,
 	barrier();
 
 	/* POPF cannot reproduce RF, and setting TF here would single-step the
-	 * return trampoline. Keep exact debug/invalid-target semantics in R0.
+	 * return trampoline. Keep exact debug/invalid-target semantics in L1.
 	 */
 	if ((record->flags & (X86_EFLAGS_TF | X86_EFLAGS_RF)) ||
 		((long)(record->ip << 16) >> 16) != (long)record->ip ||

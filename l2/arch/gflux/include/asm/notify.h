@@ -16,7 +16,7 @@ static inline long gflux_notify_send(unsigned long cpu, unsigned long vector)
 }
 
 /*
- * R3 publishes software IRQ enable and checks pending. R0 alone claims
+ * L2 publishes software IRQ enable and checks pending. L1 alone claims
  * pending bits and constructs the UINTR frame, for both IPI and poll entry.
  * GCC atomic builtins keep this header usable by Linux and ABI model tests.
  */

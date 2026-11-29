@@ -5,8 +5,8 @@
 
 #define GFLUX_TIMER_PENDING (1ULL << 63)
 
-/* A dedicated cache line in R3 kernel-key memory, registered once per CPU.
- * R3 owns arm/cancel/claim; R0 sidecar CASes an expired deadline to pending.
+/* A dedicated cache line in L2 kernel-key memory, registered once per CPU.
+ * L2 owns arm/cancel/claim; L1 sidecar CASes an expired deadline to pending.
  * Deadlines are absolute guest TSC ticks, with bit 63 reserved.
  */
 struct gflux_timer_state {
