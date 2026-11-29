@@ -29,7 +29,6 @@
 #include <linux/uaccess.h>
 
 #include <asm/extable.h>
-#include <asm/ioport.h>
 #include <asm/mmu.h>
 #include <asm/ptrace.h>
 #include <asm/syscalls.h>

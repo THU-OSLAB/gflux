@@ -11,7 +11,7 @@
 #include <asm/x86/cpuid.h>
 #include <asm/x86/tsc.h>
 #include <asm/x86/fpu.h>
-#include <asm/x86/uintr.h>
+#include <asm/x86/irq.h>
 #include <asm/boot.h>
 #include <asm/flux_ops.h>
 
@@ -275,18 +275,8 @@ DECLARE_EARLY_PER_CPU(bool, init_done);
 
 void __init flux_arch_setup_secondary(int cpu)
 {
-	flux_arch_init_ipi(cpu);
 	while (!smp_load_acquire(&early_per_cpu(init_done, 0)))
 		cpu_relax();
 }
 #endif
 
-void flux_arch_init_ipi(int cpu)
-{
-	while (!flux_ops)
-		cpu_relax();
-	flux_ops->uintr_register_ipi(cpu, FLUX_IPI_RESCHED);
-	flux_ops->uintr_register_ipi(cpu, FLUX_IPI_CALLFUNC);
-	flux_ops->uintr_register_ipi(cpu, FLUX_IPI_TICKBC);
-	flux_ops->uintr_register_ipi(cpu, FLUX_IPI_SHUTDOWN);
-}

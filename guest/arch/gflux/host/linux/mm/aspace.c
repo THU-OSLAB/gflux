@@ -47,11 +47,6 @@ int flux_host_mm_alias_kernel_page_checked(unsigned long va, unsigned long src,
 						       pte_addr, pte, mask);
 }
 
-int flux_host_mm_rekey_aliases(unsigned long va, unsigned long nr, int pkey)
-{
-	return flux_host_dev_rekey_aliases(va, nr, pkey);
-}
-
 int flux_host_mm_unalias_user_mm(int proc_key)
 {
 	return flux_host_dev_unalias_user_mm(proc_key);
@@ -82,23 +77,13 @@ int flux_host_mm_fork_alias_end(int proc_key)
 	return flux_host_dev_fork_alias_end(proc_key);
 }
 
-int flux_host_mm_enable_mpk(void)
-{
-	return flux_host_dev_enable_mpk();
-}
-
-int flux_host_mm_query_app_range(unsigned long start, unsigned long len)
-{
-	return flux_host_dev_query_app_range(start, len);
-}
-
-int flux_host_mm_get_base_maps(struct flux_mpk_base_map *maps,
+int flux_host_mm_get_base_maps(struct flux_base_map *maps,
 			       unsigned int capacity, unsigned int *nr)
 {
 	return flux_host_dev_get_base_maps(maps, capacity, nr);
 }
 
-int flux_host_mm_get_app_maps(int proc_key, struct flux_mpk_base_map *maps,
+int flux_host_mm_get_app_maps(int proc_key, struct flux_base_map *maps,
 			      unsigned int capacity, unsigned int *nr)
 {
 	return flux_host_dev_get_app_maps(proc_key, maps, capacity, nr);

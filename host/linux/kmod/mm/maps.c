@@ -123,8 +123,8 @@ out:
 
 int flux_mm_get_base_maps(struct flux_mm_ctx *ctx, unsigned long arg)
 {
-	struct flux_mpk_base_maps req;
-	struct flux_mpk_base_map *maps = NULL;
+	struct flux_base_maps req;
+	struct flux_base_map *maps = NULL;
 	struct flux_mm_range *range;
 	unsigned int nr = 0, i = 0;
 	int err = 0;
@@ -176,7 +176,7 @@ out_copy_req:
 int flux_mm_get_app_maps(struct flux_mm_ctx *ctx, unsigned long arg)
 {
 	struct flux_mm_app_maps req;
-	struct flux_mpk_base_map *maps = NULL;
+	struct flux_base_map *maps = NULL;
 	struct vm_area_struct *vma;
 	struct flux_proc *proc;
 	struct mm_struct *mm;
@@ -220,7 +220,7 @@ int flux_mm_get_app_maps(struct flux_mm_ctx *ctx, unsigned long arg)
 		goto out_free;
 	}
 	mutex_lock(&ctx->lock);
-	if (!READ_ONCE(ctx->mpk_enabled) && list_empty(&ctx->base_maps)) {
+	if (list_empty(&ctx->base_maps)) {
 		err = -ENOENT;
 		goto out_unlock;
 	}
@@ -229,11 +229,8 @@ int flux_mm_get_app_maps(struct flux_mm_ctx *ctx, unsigned long arg)
 	for_each_vma(vmi, vma) {
 		bool app_vma;
 
-		if (READ_ONCE(ctx->mpk_enabled))
-			app_vma = vma_pkey(vma) == FLUX_MPK_APP_PKEY;
-		else
-			app_vma = !flux_mm_range_list_overlaps(
-				&ctx->base_maps, vma->vm_start, vma->vm_end);
+		app_vma = !flux_mm_range_list_overlaps(
+			&ctx->base_maps, vma->vm_start, vma->vm_end);
 		if (!app_vma)
 			continue;
 
@@ -278,8 +275,7 @@ int flux_mm_get_app_smaps(struct flux_mm_ctx *ctx, unsigned long arg)
 	proc_key = req.proc_key;
 	if (proc_key < 0)
 		return -EINVAL;
-	if (!READ_ONCE(ctx->mpk_enabled) || !flux_walk_page_vma ||
-	    !flux_smaps_walk_ops.pmd_entry)
+	if (!flux_walk_page_vma || !flux_smaps_walk_ops.pmd_entry)
 		return -EOPNOTSUPP;
 
 	proc = flux_proc_get_by_key(ctx, proc_key);
@@ -305,7 +301,8 @@ int flux_mm_get_app_smaps(struct flux_mm_ctx *ctx, unsigned long arg)
 
 	vma_iter_init(&vmi, mm, 0);
 	for_each_vma(vmi, vma) {
-		if (vma_pkey(vma) != FLUX_MPK_APP_PKEY)
+		if (flux_mm_range_list_overlaps(&ctx->base_maps,
+						vma->vm_start, vma->vm_end))
 			continue;
 		if (is_vm_hugetlb_page(vma)) {
 			err = -EOPNOTSUPP;

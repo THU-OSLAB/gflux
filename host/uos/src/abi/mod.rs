@@ -160,4 +160,4 @@ pub mod context;
 pub mod instance;
 pub mod return_path;
 
-pub(crate) use gflux_abi::limits;
+pub(crate) use gflux_abi::platform;

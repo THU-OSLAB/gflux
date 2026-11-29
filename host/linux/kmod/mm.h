@@ -86,7 +86,6 @@ struct flux_mm_ctx {
 	/* Weak index of independently held source pages, keyed by host PFN. */
 	struct xarray alias_sources;
 	struct list_head registry_node;
-	bool mpk_enabled;
 	spinlock_t fork_cache_lock;
 	struct flux_fork_mm_entry *fork_cache[FLUX_FORK_MM_CACHE_SIZE];
 	bool fork_cache_stopping;
@@ -107,7 +106,6 @@ extern void flux_mm_ctx_release(struct kref *ref);
 extern struct flux_mm_ctx *flux_mm_ctx_get_current(void);
 extern struct flux_mm_ctx *flux_mm_ctx_get_current_rcu(void);
 extern void flux_mm_ctx_put(struct flux_mm_ctx *ctx);
-extern bool flux_mm_mpk_enabled_current_rcu(void);
 extern void flux_proc_put(struct flux_mm_ctx *ctx, int proc_key,
 			  struct flux_proc *proc);
 
@@ -140,9 +138,6 @@ static inline struct mutex *flux_alias_mm_lock(struct mm_struct *mm)
 extern int flux_alias_pages(struct flux_mm_ctx *ctx, unsigned long arg);
 extern int flux_prepare_alias_reservation(struct flux_mm_ctx *ctx,
 					  unsigned long arg);
-extern bool flux_alias_range_has_pkey(struct vm_area_struct *vma,
-				      unsigned long start, unsigned long end,
-				      int pkey);
 extern int flux_unalias_pages(struct flux_mm_ctx *ctx, unsigned long arg);
 extern int flux_unalias_user_mm(struct flux_mm_ctx *ctx, int proc_key);
 extern int flux_flush_user_mm(struct flux_mm_ctx *ctx, int proc_key);
@@ -152,7 +147,6 @@ extern int flux_alias_munmap_range(struct flux_mm_ctx *ctx, unsigned long start,
 				   size_t len);
 extern void flux_alias_release_mm(struct flux_mm_ctx *ctx,
 				  struct mm_struct *mm);
-extern int flux_rekey_aliases(unsigned long arg);
 
 /* Optional fault projections. */
 extern int flux_projection_hook_init(void);

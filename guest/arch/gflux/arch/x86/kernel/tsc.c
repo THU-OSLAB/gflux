@@ -464,7 +464,7 @@ void __init time_init(void)
 
 	clocksource_register_khz(&clocksource_tsc, tsc_khz);
 
-	uintr_timer_init();
+	flux_timer_irq_init();
 
 	return;
 }

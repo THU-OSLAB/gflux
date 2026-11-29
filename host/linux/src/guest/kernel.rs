@@ -9,7 +9,7 @@ type Start = unsafe extern "C" fn(*const Host, *const c_char) -> c_int;
 type Secondary = unsafe extern "C" fn(c_int);
 type Syscall = unsafe extern "C" fn(c_int, i64, i64, i64, i64, i64, i64) -> i64;
 type Exec = unsafe extern "C" fn(*const c_char, *mut *mut c_char, *mut *mut c_char) -> i64;
-type Signal = unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, u32, c_int, c_int) -> c_int;
+type Signal = unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, c_int) -> c_int;
 type Empty = unsafe extern "C" fn();
 
 pub struct Kernel {
@@ -19,18 +19,11 @@ pub struct Kernel {
     syscall: Syscall,
     exec: Exec,
     signal: Signal,
-    uaccess: Option<unsafe extern "C" fn() -> c_int>,
-    #[cfg(target_arch = "x86_64")]
-    lock_rewrite: Empty,
-    #[cfg(target_arch = "x86_64")]
-    unlock_rewrite: Empty,
     pub(crate) syscall_fast: *const c_void,
     pub(crate) syscall_entry: *const c_void,
     pub(crate) syscall_dispatch: *const c_void,
     pub(crate) sigreturn_entry: *const c_void,
     pub(crate) interrupt_entry: *const c_void,
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) synthetic_entry: *const c_void,
     _library: Library,
 }
 
@@ -58,11 +51,6 @@ impl Kernel {
         } else {
             None
         };
-        let uaccess = if description.features & native::MPK != 0 {
-            Some(unsafe { symbol(&library, c"flux_mpk_uaccess_init")? })
-        } else {
-            None
-        };
         let kernel = Self {
             description,
             start: unsafe { symbol(&library, c"gflux_native_start")? },
@@ -70,11 +58,6 @@ impl Kernel {
             syscall: unsafe { symbol(&library, c"flux_syscall_env")? },
             exec: unsafe { symbol(&library, c"flux_kernel_exec")? },
             signal: unsafe { symbol(&library, c"flux_signal_handler")? },
-            uaccess,
-            #[cfg(target_arch = "x86_64")]
-            lock_rewrite: unsafe { symbol(&library, c"flux_rewrite_state_lock")? },
-            #[cfg(target_arch = "x86_64")]
-            unlock_rewrite: unsafe { symbol(&library, c"flux_rewrite_state_unlock")? },
             syscall_fast: unsafe { symbol::<Empty>(&library, c"flux_syscall_fast")? }
                 as *const c_void,
             syscall_entry: unsafe { symbol::<Empty>(&library, c"flux_syscall")? } as *const c_void,
@@ -83,10 +66,7 @@ impl Kernel {
             sigreturn_entry: unsafe {
                 symbol::<Empty>(&library, c"flux_syscall_sigreturn_nostack")?
             } as *const c_void,
-            interrupt_entry: unsafe { symbol::<Empty>(&library, c"flux_uintr_handler")? }
-                as *const c_void,
-            #[cfg(target_arch = "x86_64")]
-            synthetic_entry: unsafe { symbol::<Empty>(&library, c"flux_uintr_signal_stack")? }
+            interrupt_entry: unsafe { symbol::<Empty>(&library, c"flux_irq_entry")? }
                 as *const c_void,
             _library: library,
         };
@@ -150,45 +130,11 @@ impl Kernel {
         signal: i32,
         info: *mut c_void,
         frame: *mut c_void,
-        rights: u32,
         cpu: i32,
-        enabled: i32,
     ) -> i32 {
-        unsafe { (self.signal)(signal, info, frame, rights, cpu, enabled) }
+        unsafe { (self.signal)(signal, info, frame, cpu) }
     }
 
-    /// # Safety
-    /// Called once from the initialized init task with kernel rights open.
-    pub unsafe fn initialize_uaccess(&self) -> io::Result<()> {
-        if let Some(initialize) = self.uaccess
-            && unsafe { initialize() } < 0
-        {
-            return Err(invalid("guest rejected protection-domain uaccess setup"));
-        }
-        Ok(())
-    }
-
-    /// # Safety
-    /// Native host TLS must be active. The caller must not hold this lock or
-    /// leave the frame through a non-local kernel exit while the guard lives.
-    #[cfg(target_arch = "x86_64")]
-    pub unsafe fn rewrite_guard(&self) -> RewriteGuard<'_> {
-        unsafe {
-            (self.lock_rewrite)();
-        }
-        RewriteGuard(self)
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-pub struct RewriteGuard<'a>(&'a Kernel);
-#[cfg(target_arch = "x86_64")]
-impl Drop for RewriteGuard<'_> {
-    fn drop(&mut self) {
-        unsafe {
-            (self.0.unlock_rewrite)();
-        }
-    }
 }
 
 unsafe fn symbol<T: Copy>(library: &Library, name: &CStr) -> io::Result<T> {
@@ -199,25 +145,14 @@ unsafe fn symbol<T: Copy>(library: &Library, name: &CStr) -> io::Result<T> {
 
 fn validate(description: &Description) -> io::Result<()> {
     let architecture = native::X86;
-    // Older hosts interpret host.uipi as UITT rows. Version the fd-table
-    // layout so they reject a signal image before binding its resources.
-    let signal_ipi = description.features & native::SIGNAL_IPI != 0;
-    let (version, uipi_bytes) = if signal_ipi {
-        (
-            native::SIGNAL_VERSION,
-            std::mem::size_of::<std::ffi::c_int>(),
-        )
-    } else {
-        (native::VERSION, std::mem::size_of::<native::X86Uipi>())
-    };
     if description.magic != native::MAGIC
-        || description.version != version
+        || description.version != native::VERSION
         || description.arch != architecture
         || description.reserved != 0
         || description.bytes as usize != std::mem::size_of::<Description>()
         || description.host_bytes as usize != std::mem::size_of::<Host>()
         || description.ops_bytes as usize != std::mem::size_of::<Operations>()
-        || description.uipi_bytes as usize != uipi_bytes
+        || description.irq_bytes as usize != std::mem::size_of::<std::ffi::c_int>()
         || description.max_cpus == 0
         || description.max_cpus > 1024
         || description.rodata_address & 4095 != 0

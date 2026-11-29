@@ -52,32 +52,6 @@ static void flux_mm_ctx_unregister(struct flux_mm_ctx *ctx)
 }
 
 /**
- * flux_mm_mpk_enabled_current_rcu() - query MPK state for current's group
- *
- * Walk the context registry under RCU without taking a context reference.
- * This helper is suitable for hook paths which cannot acquire the registry
- * mutex; the returned value is only a snapshot.
- *
- * Return: %true when the current thread group's Flux context has MPK enabled.
- */
-bool notrace flux_mm_mpk_enabled_current_rcu(void)
-{
-	struct flux_mm_ctx *ctx;
-	pid_t tgid = task_tgid_nr(current);
-	bool enabled = false;
-
-	rcu_read_lock();
-	list_for_each_entry_rcu(ctx, &flux_mm_ctx_registry, registry_node) {
-		if (READ_ONCE(ctx->owner_tgid) == tgid) {
-			enabled = READ_ONCE(ctx->mpk_enabled);
-			break;
-		}
-	}
-	rcu_read_unlock();
-	return enabled;
-}
-
-/**
  * flux_mm_ctx_get_current() - get current's registered Flux MM context
  *
  * Return: a referenced context for the current thread group, or %NULL when no
@@ -378,7 +352,6 @@ void flux_mm_ctx_release(struct kref *ref)
 	unsigned long proc_key;
 
 	flux_fork_mm_drain(ctx);
-	flux_mpk_ctx_release(ctx);
 	flux_mm_clear_workers(ctx);
 
 	xa_for_each_start(&ctx->procs, proc_key, proc, 1) {

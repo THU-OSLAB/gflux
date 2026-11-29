@@ -67,9 +67,9 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	 * and corrupt the interrupted stack.  Fall through to the exception-table
 	 * fixup; a later sleepable/user fault will install the missing alias.
 	 *
-	 * A hardware UINTR frame-store fault in interrupted application state is
-	 * different: it happens before common UINTR entry and returning through
-	 * rt_sigreturn would restore UIF and retry the same stores forever.  Let
+	 * A hardware IRQ frame-store fault in interrupted application state is
+	 * different: it happens before common IRQ entry and returning through
+	 * rt_sigreturn would restore IRQ mask and retry the same stores forever.  Let
 	 * only that exact application-frame fault reach the synchronous MM path;
 	 * kernel, syscall-return and ordinary atomic faults retain the guard.
 	 */
@@ -91,7 +91,7 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	if (pte_was_present && si &&
 	    (si->si_code == SEGV_MAPERR ||
 	     si->si_code == SEGV_ACCERR || si->si_code == SEGV_PKUERR)) {
-		if (deferred && !IS_ENABLED(CONFIG_GFLUX_UINTR)) {
+		if (deferred && !IS_ENABLED(CONFIG_GFLUX_IRQ)) {
 			if (flux_repair_present_user_alias_blocking(mm, addr, flags))
 				return true;
 		} else if (flux_repair_present_user_alias_atomic(mm, addr, flags)) {
@@ -112,12 +112,12 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	this_cpu_write(tls_pcpu.in_kernel, true);
 
 	/*
-	 * A host POSIX signal frame is live here and kmod has cleared UIF.  If a
+	 * A host POSIX signal frame is live here and kmod has cleared IRQ mask.  If a
 	 * Flux-user fault sleeps behind another CPU's mmap or page lock, its
-	 * wakeup remains a pending UINTR that cannot be consumed before this frame
+	 * wakeup remains a pending IRQ that cannot be consumed before this frame
 	 * returns.  Avoid that circular wait: on contention, return through the
 	 * libc restorer and retry the original instruction after rt_sigreturn has
-	 * restored the interrupted UIF.
+	 * restored the interrupted IRQ mask.
 	 *
 	 * Grow-down expansion and kernel uaccess retain the existing blocking path
 	 * for now.  The protected syscall-return window is kernel-origin too: its
@@ -129,8 +129,8 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	 * Every other common user-VMA path retains the nonblocking mmap acquisition
 	 * and asks the MM fault core not to wait on page locks.
 	 *
-	 * A missing hardware-UINTR frame page cannot be deferred this way.
-	 * rt_sigreturn restores the interrupted UIF before the common UINTR
+	 * A missing hardware-IRQ frame page cannot be deferred this way.
+	 * rt_sigreturn restores the interrupted IRQ mask before the common IRQ
 	 * handler has run, so hardware immediately retries the same frame stores.
 	 * Complete that one fault synchronously; otherwise delivery can loop
 	 * forever without consuming the notification which would make progress.
@@ -221,7 +221,7 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	 * finish that transaction synchronously with the non-destructive present-PTE
 	 * repair before reporting the host fault complete.
 	 *
-	 * Present-PTE COW and hardware-UINTR frame faults retain their existing
+	 * Present-PTE COW and hardware-IRQ frame faults retain their existing
 	 * explicit repairs.  The kmod fast path leaves an already matching alias in
 	 * place, so this completion does not create a transient PROT_NONE hole.
 	 */
@@ -273,9 +273,9 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 		/*
 		 * Native fault return consumes a fatal signal at its user-exit
 		 * boundary.  This handler instead returns through the host
-		 * rt_sigreturn, so post a real self UINTR while UIF is still clear.
+		 * rt_sigreturn, so post a real self IRQ while IRQ mask is still clear.
 		 *
-		 * Hardware admits it after rt_sigreturn only if interrupted UIF was
+		 * Hardware admits it after rt_sigreturn only if interrupted IRQ mask was
 		 * set; otherwise it remains pending until a genuine later STUI.
 		 */
 		if (fatal_signal_pending(current))

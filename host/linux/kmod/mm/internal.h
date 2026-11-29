@@ -25,14 +25,12 @@
 #include <linux/uaccess.h>
 
 #include <asm/mmu_context.h>
-#include <linux/pkeys.h>
 #include <asm/syscall.h>
 
 #include "../compat/mm.h"
 #include "../dev.h"
 #include "hook.h"
 #include "../mm.h"
-#include "mpk.h"
 #include "arch_mm.h"
 
 /* VMA snapshots and smaps accounting. */

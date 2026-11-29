@@ -7,7 +7,6 @@
 #include <linux/build_bug.h>
 #include <gflux/native.h>
 #include <asm/host_ops.h>
-#include <asm/mpk.h>
 #include <uapi/asm/flux_ops.h>
 #include <flux/signal_abi_common.h>
 
@@ -27,35 +26,25 @@ const struct gflux_native_description *gflux_native_describe(void)
 {
 	static const struct gflux_native_description description = {
 		.magic = GFLUX_NATIVE_MAGIC,
-		.version = IS_ENABLED(CONFIG_GFLUX_UINTR) ? GFLUX_NATIVE_VERSION :
-			   GFLUX_NATIVE_SIGNAL_VERSION,
+		.version = GFLUX_NATIVE_VERSION,
 		.bytes = sizeof(struct gflux_native_description),
 		.arch = GFLUX_NATIVE_X86,
-		.return_address = FLUX_MPK_RETURN_ADDR,
-		.return_bytes = FLUX_MPK_RETURN_AREA_SIZE,
-		.kernel_key = 0,
-		.application_key = 1,
-		.shared_key = 2,
-		.features = GFLUX_NATIVE_TIMER_FRAME |
-			(IS_ENABLED(CONFIG_GFLUX_UINTR) ? GFLUX_NATIVE_UINTR :
-			 GFLUX_NATIVE_SIGNAL_IPI | GFLUX_NATIVE_POSIX_USER_RETURN) |
-			(IS_ENABLED(CONFIG_GFLUX_MPK) ? GFLUX_NATIVE_MPK : 0) |
+		.return_address = FLUX_RETURN_ADDR,
+		.return_bytes = FLUX_RETURN_AREA_SIZE,
+		.features = GFLUX_NATIVE_POSIX_USER_RETURN |
 			(IS_ENABLED(CONFIG_SMP) ? GFLUX_NATIVE_SMP : 0) |
-			(IS_ENABLED(CONFIG_GFLUX_DIRECT_LIBC) ? GFLUX_NATIVE_DIRECT_LIBC : 0) |
-			(IS_ENABLED(CONFIG_GFLUX_RUNC) ? GFLUX_NATIVE_EXEC_CONTROL : 0),
+			(IS_ENABLED(CONFIG_GFLUX_DIRECT_LIBC) ? GFLUX_NATIVE_DIRECT_LIBC : 0),
 		.max_cpus = NR_CPUS,
 		.host_bytes = sizeof(struct gflux_native_host),
 		.ops_bytes = sizeof(struct flux_host_operations),
-		.uipi_bytes = IS_ENABLED(CONFIG_GFLUX_UINTR) ? sizeof(struct flux_uipi_pcpu) :
-			      sizeof(int),
+		.irq_bytes = sizeof(int),
 		.physical_base = FLUX_PHYS_BASE,
 		.rodata_address = FLUX_RODATA_ADDR,
-		.application_rights = (IS_ENABLED(CONFIG_GFLUX_MPK)) ? FLUX_MPK_APP_PKRU : 0,
 		.signal_slots = FLUX_SIGNAL_STACK_SLOTS,
 	};
 
-	BUILD_BUG_ON(sizeof(struct gflux_native_description) != 88);
-	BUILD_BUG_ON(FLUX_SYSCALL_FLAGS_STACK_ADDR - FLUX_MPK_RETURN_ADDR != 8192);
+	BUILD_BUG_ON(sizeof(struct gflux_native_description) != 72);
+	BUILD_BUG_ON(FLUX_SYSCALL_FLAGS_STACK_ADDR - FLUX_RETURN_ADDR != 8192);
 	BUILD_BUG_ON(FLUX_SYSCALL_FLAGS_STACK_SIZE != 8192);
 	BUILD_BUG_ON(sizeof(struct gflux_native_host) != 80);
 	return &description;
@@ -65,7 +54,8 @@ int __init gflux_native_start(const struct gflux_native_host *host, const char *
 {
 	static struct flux_host_info binding;
 
-	if (!host || !command_line || !host->operations || !host->main || !host->uipi ||
+	if (!host || !command_line || !host->operations || !host->main ||
+	    !host->irq_endpoints ||
 	    host->cpus < 1 || host->cpus > NR_CPUS || !host->fsbases || !host->wait_status)
 		return -EINVAL;
 
@@ -73,7 +63,7 @@ int __init gflux_native_start(const struct gflux_native_host *host, const char *
 	binding.hwcap = host->hwcap;
 	binding.hwcap2 = host->hwcap2;
 	binding.ops = (struct flux_host_operations *)host->operations;
-	binding.uipi = host->uipi;
+	binding.irq_endpoints = host->irq_endpoints;
 	native_main = host->main;
 	binding.main = native_main_task;
 	binding.fsbases = host->fsbases;

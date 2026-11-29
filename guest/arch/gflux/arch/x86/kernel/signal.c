@@ -18,7 +18,6 @@
 #include <linux/entry-common.h>
 #include <linux/syscalls.h>
 #include <asm/processor.h>
-#include <asm/mpk_uaccess.h>
 #include <asm/ucontext.h>
 #include <uapi/asm/signal.h>
 #include <asm/signal.h>
@@ -102,7 +101,7 @@ void __user *get_sigframe(struct ksignal *ksig, struct pt_regs *regs,
 
 	/*
 	 * Keep the task image authoritative across user copies that may fault or
-	 * schedule. UINTR/raw-syscall entry already saved it; a C-call syscall may
+	 * schedule. IRQ/raw-syscall entry already saved it; a C-call syscall may
 	 * still have live state. Never restore registers just to save them again.
 	 */
 	if (!test_thread_flag(TIF_NEED_FPU_LOAD)) {

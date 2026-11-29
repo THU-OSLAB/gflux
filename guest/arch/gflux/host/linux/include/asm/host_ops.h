@@ -82,7 +82,6 @@ FLUX_HOST_CALLx(1, flux_ops, timer_alloc, void *, struct flux_timer_args *,
 		args);
 FLUX_HOST_CALLx(2, flux_ops, timer_set_oneshot, int, void *, timer,
 		unsigned long, delta);
-FLUX_HOST_CALLx(2, flux_ops, uintr_register_ipi, int, int, cpu, int, vector);
 FLUX_HOST_CALLx(3, flux_ops, handle_mpk_fault, int, int, sig, void *, ucontext,
 		struct flux_mpk_cmp64 *, cmp);
 FLUX_HOST_CALLx(2, flux_ops, rewrite_exec, int, void *, addr, unsigned long,

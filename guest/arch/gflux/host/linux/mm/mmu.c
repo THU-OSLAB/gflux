@@ -14,7 +14,6 @@
 #include <asm/processor.h>
 #include <asm/smp.h>
 #include <asm/tlbflush.h>
-#include <asm/xol.h>
 
 pgd_t swapper_pg_dir[PTRS_PER_PGD];
 
@@ -41,8 +40,6 @@ pgprot_t vm_get_page_prot(unsigned long flags)
 	pgprot_t prot = protection_map[flags &
 		(VM_READ | VM_WRITE | VM_EXEC | VM_SHARED)];
 
-	if (flux_xol_required(flags))
-		prot = __pgprot(pgprot_val(prot) | _PAGE_XOL);
 	return prot;
 }
 EXPORT_SYMBOL(vm_get_page_prot);
@@ -112,8 +109,6 @@ static int flux_app_prot(struct mm_struct *mm, struct vm_area_struct *vma,
 		return 0;
 	if (pte_exec(pte) && (vma->vm_flags & VM_EXEC))
 		return FLUX_ALIAS_PROT_APP_READ | FLUX_ALIAS_PROT_APP_EXEC;
-	if (flux_rewrite_range_busy(mm, addr, end))
-		return 0;
 	if (pte_write(pte) && pte_dirty(pte) && (vma->vm_flags & VM_WRITE))
 		return FLUX_ALIAS_PROT_APP_READ | FLUX_ALIAS_PROT_APP_WRITE;
 	return FLUX_ALIAS_PROT_APP_READ;
@@ -139,7 +134,7 @@ static bool flux_read_user_alias_state(struct mm_struct *mm,
 	state->addr = addr;
 	state->nr = 1;
 	state->prot = PROT_READ;
-	if (pte_exec(pte) && !(pte_val(pte) & _PAGE_XOL))
+	if (pte_exec(pte))
 		state->prot |= PROT_EXEC;
 	if (pte_write(pte) && pte_dirty(pte))
 		state->prot |= PROT_WRITE;
@@ -249,7 +244,7 @@ static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 	 */
 	bool nowait = this_cpu_read(tls_pcpu.host_signal_depth) != 0;
 
-	if (pte_exec(pte) && !(pte_val(pte) & _PAGE_XOL))
+	if (pte_exec(pte))
 		prot |= PROT_EXEC;
 	if (pte_flags(pte) & _PAGE_RW)
 		prot |= PROT_WRITE;

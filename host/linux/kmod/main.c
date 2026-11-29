@@ -20,10 +20,6 @@
 #include "dev.h"
 #include "hook.h"
 #include "mm.h"
-#include "mpk.h"
-
-/* per-cpu data to coordinate context switching and signal delivery */
-DEFINE_PER_CPU(struct flux_percpu, flux_percpu);
 
 /* shared memory region between kernel and user space */
 __read_mostly struct flux_shm *flux_shm;
@@ -55,8 +51,6 @@ static long flux_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case FLUX_DEV_IO_DUMP_VMAS:
 		/* Retired diagnostic ioctl; use native /proc/<pid>/maps. */
 		return 0;
-	case FLUX_DEV_IO_REKEY_ALIASES:
-		return flux_rekey_aliases(arg);
 	default:
 		pr_err("unknown ioctl command: %u\n", cmd);
 		return -EINVAL; // Not a typewriter (invalid command)
@@ -68,8 +62,7 @@ static int flux_mmap(struct file *filp, struct vm_area_struct *vma)
 {
 	int err;
 	unsigned long pfn;
-	size_t shm_size = sizeof(struct flux_shm) +
-			  nr_cpu_ids * sizeof(struct flux_shm_percpu);
+	size_t shm_size = sizeof(struct flux_shm);
 
 	if (vma->vm_end - vma->vm_start < shm_size)
 		return -EINVAL;
@@ -91,32 +84,6 @@ bool flux_control_vma_shared(const struct vm_area_struct *vma)
 	return vma->vm_file && vma->vm_file->f_op->mmap == flux_mmap;
 }
 
-static long flux_uintr_ioctl(struct file *filp, unsigned int cmd,
-			     unsigned long arg)
-{
-	switch (cmd) {
-	case FLUX_DEV_IO_UINTR_SETUP:
-		return uintr_setup_percpu(filp, arg);
-	default:
-		pr_err("unknown uintr ioctl command: %u\n", cmd);
-		return -EINVAL;
-	}
-	return 0;
-}
-
-static int flux_uintr_open(struct inode *inode, struct file *filp)
-{
-	pr_info("uintr device opened %lx\n", (unsigned long)filp);
-	return 0;
-}
-
-static int flux_uintr_release(struct inode *inode, struct file *filp)
-{
-	pr_info("uintr device released %lx\n", (unsigned long)filp);
-	uintr_file_release(filp);
-	return 0;
-}
-
 static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 			  unsigned long arg)
 {
@@ -135,14 +102,9 @@ static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case FLUX_DEV_IO_UPF_TABLE:
 		err = -EOPNOTSUPP;
 		break;
-	case FLUX_DEV_IO_TAKE_FRAME_UINTR:
-		err = uintr_take_frame_fault(arg);
-		break;
 	case FLUX_DEV_IO_MM_FEATURES:
 		err = IS_ENABLED(CONFIG_HUGETLB_PMD_PAGE_TABLE_SHARING) ?
 			FLUX_MM_FEATURE_HUGETLB_PMD_SHARE : 0;
-		if (flux_has_uintr())
-			err |= FLUX_MM_FEATURE_UINTR;
 		break;
 	case FLUX_DEV_IO_PREPARE_FORK_FAULTS:
 		/* The old bounded snapshot was optional; old guests fall back. */
@@ -186,9 +148,6 @@ static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case FLUX_DEV_IO_UNALIAS_KERNEL_PAGES:
 		err = flux_unalias_kernel_pages(ctx, arg);
 		break;
-	case FLUX_DEV_IO_REKEY_ALIASES:
-		err = flux_rekey_aliases(arg);
-		break;
 	case FLUX_DEV_IO_FORK_ALIAS_BEGIN:
 		err = flux_fork_alias_begin(ctx, arg);
 		break;
@@ -203,12 +162,6 @@ static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 		break;
 	case FLUX_DEV_IO_GET_APP_SMAPS:
 		err = flux_mm_get_app_smaps(ctx, arg);
-		break;
-	case FLUX_DEV_IO_ENABLE_MPK:
-		err = flux_mpk_enable(ctx);
-		break;
-	case FLUX_DEV_IO_VALIDATE_APP_RANGE:
-		err = flux_mpk_validate_app_range(ctx, arg);
 		break;
 	default:
 		pr_err("unknown mm ioctl command: %u\n", cmd);
@@ -252,16 +205,6 @@ static struct flux_dev flux_devs[] = {
 			.unlocked_ioctl = flux_ioctl,
 			.mmap = flux_mmap,
 		}
-	},
-	[FLUX_UINTR_DEV] = {
-		.minor = FLUX_UINTR_DEV,
-		.name = FLUX_UINTR_DEV_NAME,
-		.fops = {
-			.owner = THIS_MODULE,
-			.unlocked_ioctl = flux_uintr_ioctl,
-			.open = flux_uintr_open,
-			.release = flux_uintr_release,
-		},
 	},
 	[FLUX_MM_DEV] = {
 		.minor = FLUX_MM_DEV,
@@ -337,8 +280,7 @@ static int __init flux_init(void)
 		}
 	}
 
-	size = sizeof(struct flux_shm) +
-	       nr_cpu_ids * sizeof(struct flux_shm_percpu);
+	size = sizeof(struct flux_shm);
 	if (size > 2 * 1024 * 1024) {
 		pr_err("shared memory size %zu exceeds 2MB\n", size);
 		err = -ENOMEM;
@@ -359,31 +301,14 @@ static int __init flux_init(void)
 	pr_info("number of CPUs: %d\n", nr_cpu_ids);
 	pr_info("shared memory allocated at %llx\n", (u64)flux_shm);
 
-	err = uintr_init();
-	if (err) {
-		pr_err("failed to initialize UINTR: %d\n", err);
-		goto fail_uintr;
-	}
-
 	err = flux_mm_hook_init();
 	if (err) {
 		pr_err("failed to initialize mm hooks: %d\n", err);
 		goto fail_filter;
 	}
 
-	err = flux_has_uintr() ? flux_uintr_signal_hook_init() : 0;
-	if (err) {
-		pr_err("failed to initialize UINTR signal hooks: %d\n", err);
-		goto fail_signal_hook;
-	}
-
 	return 0;
-fail_signal_hook:
-	flux_uintr_signal_hook_exit();
-	flux_mm_hook_exit();
 fail_filter:
-	uintr_exit();
-fail_uintr:
 	free_pages((unsigned long)flux_shm, order);
 fail_shm:
 fail_dev_init:
@@ -399,15 +324,9 @@ fail_dev_init:
 static void __exit flux_exit(void)
 {
 	int i;
-	unsigned int order =
-		get_order(sizeof(struct flux_shm) +
-			  nr_cpu_ids * sizeof(struct flux_shm_percpu));
+	unsigned int order = get_order(sizeof(struct flux_shm));
 
-	flux_mpk_hook_exit();
-	flux_uintr_signal_hook_exit();
 	flux_mm_hook_exit();
-
-	uintr_exit();
 
 	free_pages((unsigned long)flux_shm, order);
 

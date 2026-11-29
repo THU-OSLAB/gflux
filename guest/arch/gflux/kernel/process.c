@@ -31,7 +31,6 @@
 #include <asm/cpuid.h>
 #include <asm/processor.h>
 #include <asm/syscall.h>
-#include <asm/ioport.h>
 
 #include <uapi/asm/prctl.h>
 #include <uapi/asm/unistd_64.h>

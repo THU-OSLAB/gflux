@@ -3,7 +3,6 @@
 
 #include "syscall.h"
 #include <flux/host_abi.h>
-#include <asm/mpk.h>
 #include <asm/unistd.h>
 
 extern int flux_host_dev_fd;
@@ -32,11 +31,7 @@ static inline int flux_host_dev_copy_mm(bool for_fork)
 {
 	int proc_key, err;
 
-#ifdef CONFIG_GFLUX_UINTR
-	unsigned int command = for_fork ? FLUX_DEV_IO_COPY_MM : FLUX_DEV_IO_COPY_EXEC_MM;
-#else
 	unsigned int command = for_fork ? FLUX_DEV_IO_COPY_PAIRED_MM : FLUX_DEV_IO_COPY_PAIRED_EXEC_MM;
-#endif
 
 	err = flux_host_dev_call_mm(command, &proc_key);
 	if (err < 0)
@@ -67,11 +62,6 @@ __flux_host_dev_alias_pages(unsigned long user_va, unsigned long src_va,
 		.src_va = src_va,
 		.nr = nr,
 		.prot = (u32)prot,
-#if defined(CONFIG_GFLUX_MPK)
-		.pkey = FLUX_MPK_APP_PKEY,
-#else
-		.pkey = 0,
-#endif
 		.flags = (shared ? FLUX_ALIAS_F_SHARED : 0) |
 			 (nowait ? FLUX_ALIAS_F_NOWAIT : 0) |
 			 (expected_pte_addr ? FLUX_ALIAS_F_CHECK_PTE : 0) |
@@ -114,19 +104,6 @@ flux_host_dev_alias_kernel_page_checked(unsigned long user_va,
 	return __flux_host_dev_alias_pages(user_va, src_va, 1, prot, false,
 					   nowait, expected_pte_addr,
 					   expected_pte, expected_pte_mask, false);
-}
-
-static inline int flux_host_dev_rekey_aliases(unsigned long user_va,
-					       unsigned long nr, int pkey)
-{
-	struct flux_rekey_alias_args a = {
-		.user_va = user_va,
-		.nr = nr,
-		.pkey = (u32)pkey,
-	};
-
-	return flux_host_dev_call_mm(FLUX_DEV_IO_REKEY_ALIASES,
-				     (unsigned long)&a);
 }
 
 static inline int flux_host_dev_unalias_user_mm(int proc_key)
@@ -176,36 +153,11 @@ static inline int flux_host_dev_fork_alias_end(int proc_key)
 }
 
 
-static inline int flux_host_dev_enable_mpk(void)
-{
-	return flux_host_dev_call_mm(FLUX_DEV_IO_ENABLE_MPK, 0);
-}
-
 static inline int
-flux_host_dev_query_app_range(unsigned long start, unsigned long len)
-{
-	struct flux_mpk_range range = {
-		.start = start,
-		.len = len,
-	};
-
-	return flux_host_dev_call_mm(FLUX_DEV_IO_VALIDATE_APP_RANGE, &range);
-}
-
-static inline int
-flux_host_dev_validate_app_range(unsigned long start, unsigned long len)
-{
-	int ret = flux_host_dev_query_app_range(start, len);
-
-	/* Preserve the original validate-only contract for existing callers. */
-	return ret < 0 ? ret : 0;
-}
-
-static inline int
-flux_host_dev_get_base_maps(struct flux_mpk_base_map *maps,
+flux_host_dev_get_base_maps(struct flux_base_map *maps,
 			    unsigned int capacity, unsigned int *nr)
 {
-	struct flux_mpk_base_maps req = {
+	struct flux_base_maps req = {
 		.maps = (unsigned long)maps,
 		.capacity = capacity,
 	};
@@ -217,7 +169,7 @@ flux_host_dev_get_base_maps(struct flux_mpk_base_map *maps,
 }
 
 static inline int
-flux_host_dev_get_app_maps(int proc_key, struct flux_mpk_base_map *maps,
+flux_host_dev_get_app_maps(int proc_key, struct flux_base_map *maps,
 			   unsigned int capacity, unsigned int *nr)
 {
 	struct flux_mm_app_maps req = {

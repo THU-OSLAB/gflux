@@ -8,9 +8,6 @@
 #endif
 
 struct mm_struct;
-#ifdef CONFIG_GFLUX_MPK
-#define ARCH_EXEC_ENV "LD_BIND_NOW=1"
-#endif
 
 
 /*

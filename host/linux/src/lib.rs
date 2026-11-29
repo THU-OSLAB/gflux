@@ -8,10 +8,9 @@ pub mod cpu;
 pub mod device;
 pub mod guest;
 pub mod memory;
-pub mod protection;
 pub mod runtime;
 pub mod signal;
 pub mod timer;
-pub mod uipi;
+pub mod irq;
 
-pub use guest::{bootstrap, exec, kernel};
+pub use guest::{bootstrap, kernel};

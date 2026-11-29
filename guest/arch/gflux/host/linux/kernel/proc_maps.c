@@ -8,8 +8,6 @@
 #include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/seq_file.h>
-#include <uapi/asm/mpk.h>
-#include <uapi/asm/rewrite.h>
 #include <linux/uaccess.h>
 
 #include <asm/proc_maps.h>

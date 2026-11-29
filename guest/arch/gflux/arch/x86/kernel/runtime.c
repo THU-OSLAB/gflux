@@ -27,8 +27,8 @@ int flux_map_runtime(struct mm_struct *mm)
 	ret = PTR_ERR_OR_ZERO(vma);
 	if (ret)
 		goto out;
-	vma = _install_special_mapping(mm, FLUX_MPK_RETURN_ADDR,
-		FLUX_MPK_RETURN_AREA_SIZE, flags | VM_WRITE | VM_MAYWRITE,
+	vma = _install_special_mapping(mm, FLUX_RETURN_ADDR,
+		FLUX_RETURN_AREA_SIZE, flags | VM_WRITE | VM_MAYWRITE,
 		&flux_runtime_mapping);
 	ret = PTR_ERR_OR_ZERO(vma);
 out:

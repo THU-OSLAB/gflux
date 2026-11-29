@@ -382,7 +382,7 @@ flux_fork_kernel_reservation_matches(struct mm_struct *parent,
 	if (!fork_mm_kernel_reservations || start < FLUX_VMALLOC_START ||
 	    end > FLUX_VMALLOC_END ||
 	    (target->vm_ops && target->vm_ops != flux_vma_dummy_vm_ops) ||
-	    (target->vm_flags & VM_SHARED) || vma_pkey(target) ||
+	    (target->vm_flags & VM_SHARED) ||
 	    vma_pages(target) > FLUX_FORK_RESERVATION_PAGES ||
 	    !flux_alias_reservation_vma(target) ||
 	    !flux_fork_reservation_empty(target))
@@ -539,7 +539,7 @@ struct mm_struct *flux_fork_mm_get(struct flux_mm_ctx *ctx,
 		flux_fork_stats_note(FLUX_FORK_STAT_GET_DISABLED);
 		return NULL;
 	}
-	if (ctx->mpk_enabled || !flux_do_munmap) {
+	if (!flux_do_munmap) {
 		flux_fork_stats_note(FLUX_FORK_STAT_GET_INELIGIBLE);
 		return NULL;
 	}
@@ -608,7 +608,7 @@ bool flux_fork_mm_put(struct flux_mm_ctx *ctx, struct flux_proc *proc)
 
 	if (!fork_mm_cache)
 		return flux_fork_mm_reject(FLUX_FORK_STAT_PUT_DISABLED);
-	if (ctx->mpk_enabled || !flux_do_munmap ||
+	if (!flux_do_munmap ||
 	    !proc->fork_parent || READ_ONCE(ctx->fork_cache_stopping) ||
 	    atomic_read(&mm->mm_users) != 1 || mm->map_count > 256 ||
 	    mm_pgtables_bytes(mm) > SZ_2M)

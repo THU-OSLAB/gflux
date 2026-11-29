@@ -3,15 +3,8 @@
 
 #include <flux/host_abi.h>
 
-#include "uintr.h"
-
 struct flux_mm_ctx;
 struct flux_proc;
-
-struct flux_percpu {
-	struct uintr_percpu uintr;
-};
-DECLARE_PER_CPU(struct flux_percpu, flux_percpu);
 
 extern __read_mostly struct flux_shm *flux_shm;
 

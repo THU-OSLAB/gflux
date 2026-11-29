@@ -14,11 +14,6 @@
 #define PFN_PTE_SHIFT PAGE_SHIFT
 #endif
 
-struct mm_struct;
-bool flux_rewrite_range_busy(struct mm_struct *mm, unsigned long start,
-			     unsigned long end);
-#define arch_preserve_user_mapping flux_rewrite_range_busy
-
 int arch_prepare_mmap(unsigned long addr, unsigned long len,
 		      unsigned long flags);
 #define arch_prepare_mmap arch_prepare_mmap

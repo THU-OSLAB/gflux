@@ -10,9 +10,8 @@
 
 #define FLUX_MM_FEATURE_HUGETLB_PMD_SHARE 1UL
 #define FLUX_MM_FEATURE_UPF_DOMAIN 2UL
-#define FLUX_MM_FEATURE_UINTR 4UL
 
-struct flux_mpk_base_map {
+struct flux_base_map {
 	unsigned long start;
 	unsigned long end;
 };

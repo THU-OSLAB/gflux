@@ -1,4 +1,4 @@
-use gflux_abi::{bootstrap::LinuxBoot, linux as wire};
+use gflux_abi::{boot::LinuxBoot, linux as wire};
 use gflux_host_linux::{device, kernel::Kernel};
 use std::ffi::{CString, OsStr};
 use std::io::{self, Read};

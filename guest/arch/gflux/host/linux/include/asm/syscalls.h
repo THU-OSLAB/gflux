@@ -20,11 +20,6 @@ asmlinkage long sys_host_iopl(unsigned int level);
 asmlinkage long sys_host_ioperm(unsigned long from, unsigned long num,
 				int turn_on);
 asmlinkage long sys_flux_madvise(unsigned long start, size_t len_in, int behavior);
-asmlinkage long sys_flux_pkey_mprotect(unsigned long start, size_t len,
-				       unsigned long prot, int pkey);
-asmlinkage long sys_flux_pkey_alloc(unsigned long flags,
-				    unsigned long init_val);
-asmlinkage long sys_flux_pkey_free(int pkey);
 asmlinkage long sys_flux_mprotect(unsigned long start, size_t len,
 				 unsigned long prot);
 asmlinkage long sys_flux_munmap(unsigned long addr, size_t len);

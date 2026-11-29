@@ -86,9 +86,7 @@ impl<'a> Actions<'a> {
             libc::SIGUSR2,
             gflux_abi::linux::SIGNAL_DOORBELL,
         ];
-        if guard.target.features & native::SIGNAL_IPI != 0 {
-            signals.push(gflux_abi::linux::WORKER_IRQ_SIGNAL);
-        }
+        signals.push(gflux_abi::linux::WORKER_IRQ_SIGNAL);
         for signal in extra {
             if *signal <= 0 || *signal >= 65 || [libc::SIGKILL, libc::SIGSTOP].contains(signal) {
                 return Err(io::Error::new(
@@ -127,7 +125,7 @@ impl<'a> Actions<'a> {
         guard.mask_ready = true;
         for signal in signals {
             let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-            action.sa_sigaction = entry_address(guard.target.features);
+            action.sa_sigaction = entry_address();
             action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
             if signal == libc::SIGSEGV || signal == libc::SIGBUS {
                 action.sa_flags |= libc::SA_NODEFER;
@@ -138,10 +136,8 @@ impl<'a> Actions<'a> {
                 // An guest timer or IPI callback can touch a lazily projected
                 // kernel mapping. Linux must be able to deliver that fault
                 // while the asynchronous IRQ signal frame is still live.
-                if guard.target.features & native::SIGNAL_IPI != 0 {
-                    libc::sigdelset(&mut action.sa_mask, libc::SIGSEGV);
-                    libc::sigdelset(&mut action.sa_mask, libc::SIGBUS);
-                }
+                libc::sigdelset(&mut action.sa_mask, libc::SIGSEGV);
+                libc::sigdelset(&mut action.sa_mask, libc::SIGBUS);
             }
             let mut saved = unsafe { std::mem::zeroed() };
             if unsafe { libc::sigaction(signal, &action, &mut saved) } != 0 {
@@ -315,18 +311,10 @@ fn mask(operation: i32, set: &libc::sigset_t, old: *mut libc::sigset_t) -> io::R
 }
 
 unsafe extern "C" {
-    fn gflux_signal_protected();
-    fn gflux_signal_trusted();
     fn gflux_signal_posix();
 }
-fn entry_address(features: u32) -> usize {
-    if features & native::MPK != 0 {
-        gflux_signal_protected as *const () as usize
-    } else if features & native::UINTR != 0 {
-        gflux_signal_trusted as *const () as usize
-    } else {
-        gflux_signal_posix as *const () as usize
-    }
+fn entry_address() -> usize {
+    gflux_signal_posix as *const () as usize
 }
 
 #[repr(C)]
@@ -369,7 +357,7 @@ unsafe extern "C" fn gflux_dispatch_posix_signal(
     if enabled {
         cookie |= native::SIGNAL_COOKIE_ENABLED;
     }
-    unsafe { gflux_dispatch_host_signal(signal, info, frame, 0, cookie, 0) };
+    unsafe { gflux_dispatch_host_signal(signal, info, frame, cookie, 0) };
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -378,7 +366,6 @@ unsafe extern "C" fn gflux_dispatch_host_signal(
     signal: i32,
     info: *mut c_void,
     frame: *mut c_void,
-    rights: u32,
     cookie: u64,
     _host_tls: usize,
 ) {
@@ -397,7 +384,7 @@ unsafe extern "C" fn gflux_dispatch_host_signal(
     let logical = (cookie & native::SIGNAL_COOKIE_CPU) as usize;
     let valid = cookie & native::SIGNAL_COOKIE_VALID != 0 && logical < target.cpus;
     let mut event = signal;
-    if signal == gflux_abi::linux::WORKER_IRQ_SIGNAL && target.features & native::SIGNAL_IPI != 0 {
+    if signal == gflux_abi::linux::WORKER_IRQ_SIGNAL {
         if !valid {
             unsafe { libc::_exit(128 + signal) }
         }
@@ -409,19 +396,14 @@ unsafe extern "C" fn gflux_dispatch_host_signal(
             if !valid || unsafe { si.si_value().sival_ptr as usize } != logical {
                 return;
             }
-            let hardware_post = target.features & native::TIMER_FRAME == 0;
-            if !hardware_post && cookie & native::SIGNAL_COOKIE_ENABLED == 0 {
-                return;
-            }
-            if !crate::runtime::timer_expired(logical, hardware_post) || hardware_post {
+            if !crate::runtime::timer_expired(logical) {
                 return;
             }
             event = native::EVENT_TIMER;
         }
     }
     let cpu = if valid { logical as i32 } else { -1 };
-    let enabled = i32::from(valid && cookie & native::SIGNAL_COOKIE_ENABLED != 0);
-    let result = unsafe { (*target.kernel).signal(event, info, frame, rights, cpu, enabled) };
+    let result = unsafe { (*target.kernel).signal(event, info, frame, cpu) };
     if result < 0 {
         unsafe {
             libc::_exit(128 + signal);

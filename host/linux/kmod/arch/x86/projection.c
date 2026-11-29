@@ -144,7 +144,7 @@ int flux_bind_fork_projection(struct flux_mm_ctx *ctx, unsigned long arg)
 	unsigned int i;
 	int ret = -EINVAL;
 
-	if (!fork_fault_repair || READ_ONCE(ctx->mpk_enabled))
+	if (!fork_fault_repair)
 		return 0;
 	if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
 		return -EFAULT;
@@ -467,7 +467,7 @@ static void (*original_bad_area)(struct pt_regs *, unsigned long, unsigned long,
 				 u32, int);
 
 static void flux_bad_area(struct pt_regs *regs, unsigned long error,
-			  unsigned long address, u32 pkey, int code)
+			  unsigned long address, u32 key, int code)
 {
 	struct flux_mm_ctx *ctx = NULL;
 	bool repaired = false;
@@ -480,7 +480,7 @@ static void flux_bad_area(struct pt_regs *regs, unsigned long error,
 		ctx = flux_mm_ctx_get_current_rcu();
 	if (ctx) {
 		local_irq_enable();
-		if (!READ_ONCE(ctx->mpk_enabled))
+		return;
 			repaired = flux_projection_fault(ctx, address);
 		flux_mm_ctx_put(ctx);
 		if (repaired)
@@ -489,7 +489,7 @@ static void flux_bad_area(struct pt_regs *regs, unsigned long error,
 			atomic_long_inc(&fault_fallback);
 	}
 	if (!repaired)
-		original_bad_area(regs, error, address, pkey, code);
+		original_bad_area(regs, error, address, key, code);
 	atomic_dec(&fault_hook_calls);
 }
 

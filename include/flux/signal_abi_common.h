@@ -21,26 +21,6 @@
 
 #define FLUX_SIGNAL_STACK_SLOTS 64
 
-struct flux_uintr_setup {
-	FLUX_ABI_U64 handler;
-	FLUX_ABI_U64 host_fsbase;
-	FLUX_ABI_U64 signal_stack;
-	FLUX_ABI_U64 signal_stack_slot_size;
-	FLUX_ABI_S32 logical_cpu;
-	FLUX_ABI_U32 reserved;
-	FLUX_ABI_U64 synthetic_handler;
-};
-
-_Static_assert(sizeof(struct flux_uintr_setup) == 48, "flux_uintr_setup size");
-_Static_assert(__builtin_offsetof(struct flux_uintr_setup, handler) == 0, "flux_uintr_setup handler offset");
-_Static_assert(__builtin_offsetof(struct flux_uintr_setup, host_fsbase) == 8, "flux_uintr_setup host_fsbase offset");
-_Static_assert(__builtin_offsetof(struct flux_uintr_setup, signal_stack) == 16, "flux_uintr_setup signal_stack offset");
-_Static_assert(__builtin_offsetof(struct flux_uintr_setup, signal_stack_slot_size) == 24, "flux_uintr_setup signal_stack_slot_size offset");
-_Static_assert(__builtin_offsetof(struct flux_uintr_setup, logical_cpu) == 32, "flux_uintr_setup logical_cpu offset");
-_Static_assert(__builtin_offsetof(struct flux_uintr_setup, reserved) == 36, "flux_uintr_setup reserved offset");
-
-_Static_assert(__builtin_offsetof(struct flux_uintr_setup, synthetic_handler) == 40, "flux_uintr_setup synthetic_handler offset");
-
 #undef FLUX_ABI_U64
 #undef FLUX_ABI_S32
 #undef FLUX_ABI_U32

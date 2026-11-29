@@ -299,12 +299,6 @@ static const struct kernel_param_ops flux_alias_gate_count_ops = {
 };
 module_param_cb(fork_alias_gate_active, &flux_alias_gate_count_ops, NULL, 0444);
 
-static pgprot_t flux_alias_pgprot(pgprot_t prot, unsigned int pkey)
-{
-	return __pgprot((pgprot_val(prot) & ~_PAGE_PKEY_MASK) |
-			((u64)pkey << FLUX_ARCH_PKEY_SHIFT));
-}
-
 /*
  * Validate every alias before releasing the exact mmap/alias lock domain which
  * installed it.  NOWAIT compares against the original request so a transient
@@ -316,7 +310,7 @@ static int
 flux_alias_verify_postcondition_locked(struct vm_area_struct *vma,
 				       unsigned long uva, unsigned long pfn,
 				       bool requested_writable,
-				       bool executable, unsigned int pkey)
+				       bool executable)
 {
 	struct flux_follow_pfnmap_args follow = {
 		.vma = vma,
@@ -333,8 +327,7 @@ flux_alias_verify_postcondition_locked(struct vm_area_struct *vma,
 	ret = pte_present(host_pte) && pte_special(host_pte) &&
 	      pte_pfn(host_pte) == pfn &&
 	      !!pte_write(host_pte) == requested_writable &&
-	      !!pte_exec(host_pte) == executable &&
-	      pte_flags_pkey(pte_val(host_pte)) == pkey ? 0 : -EAGAIN;
+	      !!pte_exec(host_pte) == executable ? 0 : -EAGAIN;
 	flux_follow_pfnmap_end(&follow);
 	return ret;
 }
@@ -367,7 +360,7 @@ static bool flux_alias_app_readable(const struct flux_alias_args *a)
 {
 	const unsigned int required = PROT_READ | FLUX_ALIAS_PROT_APP_READ;
 
-	return !a->pkey && (a->prot & required) == required;
+	return (a->prot & required) == required;
 }
 
 /*
@@ -408,7 +401,6 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 	if (WARN_ON_ONCE(!alias_mm))
 		return -EFAULT;
 	prot = flux_arch_alias_prot(writable, executable);
-	prot = flux_alias_pgprot(prot, a->pkey);
 
 	/* The fork gate and the guest may revoke access independently. */
 	if (!flux_alias_app_readable(a))
@@ -424,8 +416,7 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 		alias_matches = follow.pfn == pfn &&
 			follow.writable == writable &&
 			!!pte_exec(__pte(pgprot_val(follow.pgprot))) ==
-				executable &&
-			pte_flags_pkey(pgprot_val(follow.pgprot)) == a->pkey;
+				executable;
 		flux_follow_pfnmap_end(&follow);
 	}
 	/* Only replacement needs revocation. Empty PFNMAP slots, including
@@ -446,7 +437,7 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 	}
 	/* Both identical and newly installed PTEs have the same contract. */
 	ret = flux_alias_verify_postcondition_locked(
-		vma, uva, pfn, required_writable, executable, a->pkey);
+		vma, uva, pfn, required_writable, executable);
 	if (!ret)
 		ret = flux_alias_verify_pte_locked(mm, a);
 	if (ret) {
@@ -533,7 +524,7 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 	repeat = a.flags & FLUX_ALIAS_F_REPEAT_SOURCE;
 	if (!a.nr || a.nr > (1UL << 20) ||
 	    a.user_va > ULONG_MAX - a.nr * PAGE_SIZE ||
-	    a.src_va > ULONG_MAX - (repeat ? 1 : a.nr) * PAGE_SIZE || a.pkey > FLUX_ARCH_PKEY_MAX ||
+	    a.src_va > ULONG_MAX - (repeat ? 1 : a.nr) * PAGE_SIZE ||
 	    (a.flags & ~(FLUX_ALIAS_F_SHARED | FLUX_ALIAS_F_NOWAIT |
 			 FLUX_ALIAS_F_CHECK_PTE | FLUX_ALIAS_F_REPEAT_SOURCE)) || a.pad)
 		return -EINVAL;
@@ -758,149 +749,6 @@ int flux_alias_pages(struct flux_mm_ctx *ctx, unsigned long arg)
 	int ret = flux_alias_pages_impl(ctx, arg);
 
 	flux_fork_stats_end(FLUX_FORK_STAT_ALIAS_INSTALL, start);
-	return ret;
-}
-
-/**
- * flux_alias_range_has_pkey() - validate the effective pkey of an SKAS alias
- * @vma: PFNMAP reservation covering the range
- * @start: first address to validate
- * @end: exclusive end address
- * @pkey: required protection key
- *
- * SKAS aliases keep a PROT_NONE, pkey-0 reservation VMA and install special
- * PTEs with the Flux mapping's actual permissions and pkey.  Consequently,
- * vma_pkey() does not describe the effective key.  Empty reservation pages
- * are safe: they expose no mapping and will be populated with an explicit
- * pkey on the next Flux fault.
- *
- * The caller must hold @vma->vm_mm's mmap lock.
- *
- * Return: %true when @vma is a user SKAS alias and every installed PTE in the
- * range uses @pkey.
- */
-bool flux_alias_range_has_pkey(struct vm_area_struct *vma,
-			       unsigned long start, unsigned long end, int pkey)
-{
-	unsigned long addr;
-	const vm_flags_t alias_flags = VM_PFNMAP | VM_DONTEXPAND |
-				       VM_DONTDUMP;
-
-	if (!vma || start < vma->vm_start || end > vma->vm_end || start >= end ||
-	    flux_kernel_alias(start) ||
-	    (vma->vm_flags & alias_flags) != alias_flags)
-		return false;
-
-	for (addr = start & PAGE_MASK; addr < end; addr += PAGE_SIZE) {
-		struct flux_follow_pfnmap_args follow = {
-			.vma = vma,
-			.address = addr,
-		};
-		pte_t pte;
-
-		if (flux_follow_pfnmap_start(&follow))
-			continue;
-		pte = ptep_get(follow.ptep);
-		if (!pte_special(pte) || pte_flags_pkey(pte_val(pte)) != pkey) {
-			flux_follow_pfnmap_end(&follow);
-			return false;
-		}
-		flux_follow_pfnmap_end(&follow);
-	}
-
-	return true;
-}
-
-/**
- * flux_rekey_aliases() - atomically move an existing alias range to a pkey
- * @arg: userspace pointer to struct flux_rekey_alias_args
- *
- * Return: 0 on success, or a negative errno.
- */
-int flux_rekey_aliases(unsigned long arg)
-{
-	struct flux_rekey_alias_args a;
-	struct mm_struct *mm = current->mm;
-	struct vm_area_struct *vma;
-	unsigned long addr;
-	unsigned long end;
-	int ret = 0;
-
-	if (!mm)
-		return -EINVAL;
-	if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
-		return -EFAULT;
-	if (!a.nr || a.nr > (1UL << 20) || a.pkey > FLUX_ARCH_PKEY_MAX ||
-	    a.pad ||
-	    a.user_va > ULONG_MAX - a.nr * PAGE_SIZE)
-		return -EINVAL;
-	end = a.user_va + a.nr * PAGE_SIZE;
-	if (unlikely(!flux_flush_tlb_mm_range)) {
-		flux_flush_tlb_mm_range =
-			flux_arch_tlb_flush_resolve();
-		if (!flux_flush_tlb_mm_range)
-			return -ENOENT;
-	}
-
-	mutex_lock(flux_alias_mm_lock(mm));
-	mmap_write_lock(mm);
-	for (addr = a.user_va; addr < end; addr += PAGE_SIZE) {
-		struct flux_follow_pfnmap_args follow = {
-			.address = addr,
-		};
-
-		vma = find_vma(mm, addr);
-		if (!vma || addr < vma->vm_start || !(vma->vm_flags & VM_PFNMAP)) {
-			ret = -EFAULT;
-			break;
-		}
-		follow.vma = vma;
-		if (flux_follow_pfnmap_start(&follow)) {
-			ret = -EFAULT;
-			break;
-		}
-		if (unlikely(!pte_special(ptep_get(follow.ptep))))
-			ret = -EFAULT;
-		flux_follow_pfnmap_end(&follow);
-		if (ret)
-			break;
-	}
-	if (ret)
-		goto out_unlock;
-	flux_app_revoke_locked(mm, a.user_va, end);
-
-	for (addr = a.user_va; addr < end; addr += PAGE_SIZE) {
-		struct flux_follow_pfnmap_args follow = {
-			.address = addr,
-		};
-		pte_t pte;
-
-		vma = find_vma(mm, addr);
-		follow.vma = vma;
-		if (WARN_ON_ONCE(flux_follow_pfnmap_start(&follow))) {
-			ret = -EFAULT;
-			break;
-		}
-		pte = ptep_get(follow.ptep);
-		/*
-		 * Linux owns access permissions, including the fork COW gate.
-		 * Rekeying must never promote a write-protected projection.
-		 */
-		pte = pte_clear_flags(pte, _PAGE_PKEY_MASK);
-		pte = pte_set_flags(pte, (unsigned long)a.pkey << FLUX_ARCH_PKEY_SHIFT);
-		set_pte_at(mm, addr, follow.ptep, pte);
-		flux_follow_pfnmap_end(&follow);
-	}
-	if (unlikely(ret)) {
-		/* Validation above and the alias mutex make this unreachable. */
-		pr_err("partial alias rekey at %#lx: %d\n", addr, ret);
-		BUG();
-	}
-	flux_flush_tlb_mm_range(mm, a.user_va, end, PAGE_SHIFT, false);
-
-out_unlock:
-	mmap_write_unlock(mm);
-	mutex_unlock(flux_alias_mm_lock(mm));
 	return ret;
 }
 
@@ -1185,7 +1033,7 @@ int flux_alias_gate_release(struct flux_mm_ctx *ctx, struct mm_struct *mm)
 		mutex_unlock(flux_alias_mm_lock(mm));
 		return -EINVAL;
 	}
-	/* Install honors the gate; rekey preserves permissions. No second walk. */
+	/* The install honors the gate; no second walk is needed. */
 	atomic_dec(&flux_alias_gate_active);
 	put_mm = !--alias_mm->gate_refs;
 	if (put_mm && alias_mm->released)

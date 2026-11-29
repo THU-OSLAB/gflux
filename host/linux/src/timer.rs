@@ -51,7 +51,7 @@ impl Timer {
         Ok(0)
     }
 
-    pub fn deliver(&self, now: u64, mut notify: impl FnMut(usize)) -> bool {
+    pub fn deliver(&self, now: u64) -> bool {
         let deadline = self.deadline.load(Ordering::Acquire);
         if deadline == 0 || deadline & !PENDING > now {
             return false;
@@ -74,7 +74,6 @@ impl Timer {
         {
             return false;
         }
-        notify(self.index);
         true
     }
 }
@@ -169,13 +168,13 @@ mod tests {
     fn stale_delivery_never_consumes_a_rearmed_timer() {
         let timer = Timer::new(7);
         timer.arm(100, 10).unwrap();
-        assert!(!timer.deliver(109, |_| panic!("early notification")));
-        assert!(timer.deliver(110, |index| assert_eq!(index, 7)));
+        assert!(!timer.deliver(109));
+        assert!(timer.deliver(110));
         assert_eq!(timer.arm(111, u64::MAX).unwrap(), 1);
         timer.arm(200, 20).unwrap();
         assert_eq!(timer.arm(201, u64::MAX).unwrap(), 0);
-        assert!(!timer.deliver(219, |_| panic!("stale notification")));
-        assert!(timer.deliver(220, |_| {}));
+        assert!(!timer.deliver(219));
+        assert!(timer.deliver(220));
         timer.arm(220, 0).unwrap();
         assert_eq!(timer.arm(221, u64::MAX).unwrap(), 0);
     }
@@ -184,10 +183,10 @@ mod tests {
     fn expired_deliveries_retry_until_acknowledged() {
         let timer = Timer::new(1);
         timer.arm(1, 1).unwrap();
-        assert!(timer.deliver(2, |_| {}));
-        assert!(!timer.deliver(RETRY_NS + 1, |_| panic!("early retry")));
-        assert!(timer.deliver(RETRY_NS + 2, |_| {}));
+        assert!(timer.deliver(2));
+        assert!(!timer.deliver(RETRY_NS + 1));
+        assert!(timer.deliver(RETRY_NS + 2));
         assert_eq!(timer.arm(RETRY_NS + 3, u64::MAX).unwrap(), 1);
-        assert!(!timer.deliver(RETRY_NS * 3, |_| panic!("already consumed")));
+        assert!(!timer.deliver(RETRY_NS * 3));
     }
 }

@@ -49,7 +49,6 @@ long flux_host_irq_claim(int fd)
 	return host_syscall(__NR_ioctl, fd, FLUX_WORKER_IRQ_CLAIM, 0);
 }
 
-#ifndef CONFIG_GFLUX_UINTR
 static int irq_signal_fd __ro_after_init;
 
 void __init flux_host_idle_init(void)
@@ -76,4 +75,3 @@ void arch_cpu_idle(void)
 	if (ret != -EINTR && (ret != 1 || !(wait.revents & POLLIN)))
 		panic("worker IRQ wait failed: %ld events %#x", ret, wait.revents);
 }
-#endif

@@ -3,10 +3,8 @@
 
 #ifdef __KERNEL__
 #include <linux/types.h>
-#include <asm/mpk.h>
 #else
 #include <stdbool.h>
-#include <kernel/asm/mpk.h>
 #endif
 
 #include <flux/layout.h>
@@ -18,7 +16,7 @@ struct flux_host_info {
 	const char *elf_interpreter;
 	unsigned long hwcap, hwcap2;
 	struct flux_host_operations *ops;
-	struct flux_uipi_pcpu *uipi;
+	int *irq_endpoints;
 	void (*main)(void *);
 	unsigned long *fsbases;
 	int max_cpus;

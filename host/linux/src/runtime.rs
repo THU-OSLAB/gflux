@@ -5,16 +5,14 @@ use crate::{
     arena,
     bootstrap::Program,
     cpu,
-    device::{Module, Registration},
-    exec::Engine,
+    device::Module,
+    irq::Routes,
     kernel::Kernel,
     memory::{Mapping, PageSize},
-    protection::{Gates, Protection},
     signal::{Actions, SignalStack},
     timer::{self, Timer},
-    uipi::Routes,
 };
-use gflux_abi::{bootstrap::LinuxBoot, native};
+use gflux_abi::{boot::LinuxBoot, native};
 use std::cell::UnsafeCell;
 use std::ffi::{CString, c_void};
 use std::io;
@@ -47,8 +45,6 @@ unsafe impl Sync for Worker {}
 
 struct State<'a> {
     kernel: &'a Kernel,
-    protection: &'a Protection,
-    engine: &'a Engine<'a>,
     module: &'a Module,
     signals: &'a Actions<'a>,
     routes: &'a Routes,
@@ -126,26 +122,14 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     arena::initialize(kernel.description().physical_base as usize)?;
     let kernel = Box::new(kernel);
     let config = Box::new(config.clone());
-    let signal_ipi = kernel.description().features & native::SIGNAL_IPI != 0;
-    let module = Box::new(if signal_ipi {
-        Module::open_for_signals(config.cpus.len())?
-    } else {
-        Module::open(config.cpus.len())?
-    });
-    let protection = Box::new(Protection::acquire(kernel.description())?);
-    let _gates = Gates::publish(&kernel, &protection)?;
-    let routes = Box::new(if signal_ipi {
-        Routes::signals(placement.cpus().len())
-    } else {
-        Routes::new(&module, placement.cpus())?
-    });
+    let module = Box::new(Module::open(config.cpus.len())?);
+    let routes = Box::new(Routes::new(placement.cpus().len()));
     let signals =
         Box::new(unsafe { Actions::install(&kernel, placement.cpus().len(), &[timer::SIGNAL])? });
-    let engine = Box::new(Engine::new(&kernel, &protection)?);
     let timers: Box<[Timer]> = placement
         .cpus()
         .iter()
-        .map(|physical| Timer::new(native::VECTOR_TIMER * module.possible_cpus() + physical))
+        .map(|physical| Timer::new(*physical))
         .collect();
     let mut workers = Vec::new();
     for (logical, physical) in placement.cpus().iter().copied().enumerate() {
@@ -162,8 +146,6 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     }
     let state = Box::new(State {
         kernel: &kernel,
-        protection: &protection,
-        engine: &engine,
         module: &module,
         signals: &signals,
         routes: &routes,
@@ -256,13 +238,8 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
 }
 
 fn preflight(description: &native::Description) -> io::Result<()> {
-    if description.features & native::SIGNAL_IPI != 0 {
-        if description.features & native::POSIX_USER_RETURN == 0 {
-            return Err(invalid("signal IRQ image lacks POSIX user return support"));
-        }
-        if description.features & (native::UINTR | native::MPK) != 0 {
-            return Err(invalid("inconsistent software IRQ image features"));
-        }
+    if description.features & native::POSIX_USER_RETURN == 0 {
+        return Err(invalid("guest image lacks POSIX user return support"));
     }
     #[cfg(target_arch = "x86_64")]
     {
@@ -273,22 +250,10 @@ fn preflight(description: &native::Description) -> io::Result<()> {
             .and_then(|line| line.split_once(':'))
             .map(|(_, flags)| flags)
             .unwrap_or("");
-        if description.features & native::UINTR != 0
-            && core::arch::x86_64::__cpuid_count(7, 0).edx & (1 << 5) == 0
-        {
-            return Err(invalid("x86 Linux requires UINTR hardware"));
-        }
-        // The module owns UINTR enablement; upstream Linux may omit that
-        // feature from /proc/cpuinfo even when CPUID advertises the hardware.
         for feature in ["fsgsbase"] {
             if !flags.split_whitespace().any(|flag| flag == feature) {
                 return Err(invalid("x86 Linux needs FSGSBASE for worker TLS"));
             }
-        }
-        if description.features & native::MPK != 0
-            && !flags.split_whitespace().any(|flag| flag == "pku")
-        {
-            return Err(invalid("guest protection build requires host PKU"));
         }
     }
     Ok(())
@@ -362,25 +327,13 @@ unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
     cpu::bind_current(worker.physical)?;
     disable_host_rseq()?;
     let stack = SignalStack::install()?;
-    let _signal_worker = if state.kernel.description().features & (native::UINTR | native::MPK) == 0
-    {
-        Some(state.signals.bind_worker(worker.logical)?)
-    } else {
-        None
-    };
-    let signal_ipi = state.kernel.description().features & native::SIGNAL_IPI != 0;
-    let registration = if signal_ipi {
-        state.routes.bind(state.module, worker.logical)?;
-        None
-    } else {
-        Some(Registration::bind(state.kernel, worker.logical, &stack)?)
-    };
+    let _signal_worker = state.signals.bind_worker(worker.logical)?;
+    state.routes.bind(state.module, worker.logical)?;
     unsafe {
         (*worker.context.get()).host_tls = arch::tls();
         *state.fsbases[worker.logical].get() = arch::tls() as u64;
     }
     let timer_binding = state.timers[worker.logical].bind(worker.logical)?;
-    let rights = state.protection.enter_current_cpu();
     state.signals.unblock_current()?;
     state.bound.fetch_add(1, Ordering::AcqRel);
     while state.bound.load(Ordering::Acquire) != state.workers.len() {
@@ -390,9 +343,6 @@ unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
         std::thread::yield_now();
     }
     unsafe {
-        if !signal_ipi {
-            arch::enable_notifications();
-        }
         arch::gflux_enter_kernel(
             worker.context.get(),
             enter,
@@ -414,15 +364,8 @@ unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
         }
         std::thread::yield_now();
     }
-    unsafe {
-        if !signal_ipi {
-            arch::disable_notifications();
-        }
-    }
     state.signals.block_current()?;
     drop(timer_binding);
-    drop(registration);
-    drop(rights);
     drop(stack);
     Ok(())
 }
@@ -436,7 +379,7 @@ unsafe extern "C" fn enter(argument: *mut c_void) {
             hwcap: unsafe { libc::getauxval(libc::AT_HWCAP) },
             hwcap2: unsafe { libc::getauxval(libc::AT_HWCAP2) },
             operations: &state.operations,
-            uipi: state.routes.address(),
+            irq_endpoints: state.routes.address(),
             main: Some(main_task),
             fsbases: state.fsbases.as_ptr() as *mut u64,
             possible_cpus: state.module.possible_cpus() as i32,
@@ -498,9 +441,6 @@ fn operations() -> native::Operations {
         timer: Some(timer_alloc),
         arm_timer: Some(timer_arm),
         register_ipi: Some(register_ipi),
-        protection_fault: Some(protection_fault),
-        admit_exec: Some(admit_exec),
-        invalidate_exec: Some(invalidate_exec),
     }
 }
 unsafe extern "C" fn print(message: *const libc::c_char, length: i32) {
@@ -595,17 +535,6 @@ unsafe extern "C" fn pages(
     if !static_huge && actual != PageSize::Base && region.lock().is_err() {
         return ptr::null_mut();
     }
-    if unsafe {
-        state.protection.kernel(
-            region.address(),
-            region.len(),
-            libc::PROT_READ | libc::PROT_WRITE,
-        )
-    }
-    .is_err()
-    {
-        return ptr::null_mut();
-    }
     region.into_raw().0.as_ptr().cast()
 }
 unsafe extern "C" fn timer_alloc(arguments: *mut native::TimerArgs) -> *mut c_void {
@@ -630,30 +559,6 @@ unsafe extern "C" fn timer_arm(timer: *mut c_void, delta: u64) -> i32 {
 unsafe extern "C" fn register_ipi(cpu: i32, vector: i32) -> i32 {
     unsafe { instance() }.routes.validate_ipi(cpu, vector)
 }
-unsafe extern "C" fn protection_fault(
-    signal: i32,
-    context: *mut c_void,
-    comparison: *mut native::Compare64,
-) -> i32 {
-    unsafe { instance().engine.fault(signal, context, comparison) }
-}
-unsafe extern "C" fn admit_exec(address: *mut c_void, bytes: u64) -> i32 {
-    match unsafe { instance().engine.admit(address as usize, bytes as usize) } {
-        Ok(()) => 0,
-        Err(_) => -libc::ENOEXEC,
-    }
-}
-unsafe extern "C" fn invalidate_exec(address: *mut c_void, bytes: u64, restore: bool) -> i32 {
-    match unsafe {
-        instance()
-            .engine
-            .invalidate(address as usize, bytes as usize, restore)
-    } {
-        Ok(()) => 0,
-        Err(_) => -libc::EINVAL,
-    }
-}
-
 fn disable_host_rseq() -> io::Result<()> {
     unsafe extern "C" {
         static __rseq_size: u32;
@@ -677,12 +582,8 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-/// Reserve a due timer notification. Older guest images need a hardware post.
-pub(crate) fn timer_expired(logical: usize, hardware_post: bool) -> bool {
+/// Reserve a due timer notification for the worker endpoint of `logical`.
+pub(crate) fn timer_expired(logical: usize) -> bool {
     let state = unsafe { instance() };
-    state.timers[logical].deliver(timer::now_ns(), |index| {
-        if hardware_post {
-            unsafe { arch::notify(index) };
-        }
-    })
+    state.timers[logical].deliver(timer::now_ns())
 }

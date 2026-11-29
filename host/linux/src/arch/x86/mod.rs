@@ -1,5 +1,3 @@
-pub(crate) mod rewrite;
-
 use core::arch::{asm, global_asm};
 use core::ffi::c_void;
 
@@ -35,50 +33,6 @@ pub fn tls() -> usize {
         asm!("rdfsbase {}", out(reg) value, options(nostack, preserves_flags));
     }
     value
-}
-
-/// # Safety
-/// PKU must be supported and enabled by the host.
-pub unsafe fn read_rights() -> u32 {
-    let rights;
-    unsafe {
-        asm!("rdpkru", in("ecx") 0u32, out("eax") rights, out("edx") _,
-             options(nostack, preserves_flags));
-    }
-    rights
-}
-
-/// # Safety
-/// PKU must be enabled; the new rights must allow the active stack and data.
-pub unsafe fn write_rights(rights: u32) {
-    unsafe {
-        asm!("wrpkru", "lfence", in("eax") rights, in("ecx") 0u32, in("edx") 0u32,
-             options(nostack, preserves_flags));
-    }
-}
-
-/// # Safety
-/// Native UINTR ownership and CPU capability must have been established.
-pub unsafe fn enable_notifications() {
-    unsafe {
-        asm!("stui", options(nostack));
-    }
-}
-
-/// # Safety
-/// The current CPU must have native UINTR enabled by its host module.
-pub unsafe fn disable_notifications() {
-    unsafe {
-        asm!("clui", options(nostack));
-    }
-}
-
-/// # Safety
-/// The index names a live entry in the current thread's native UITT table.
-pub unsafe fn notify(index: usize) {
-    unsafe {
-        asm!("senduipi {}", in(reg) index, options(nostack));
-    }
 }
 
 const _: () = assert!(core::mem::offset_of!(ExitContext, stack) == 48);

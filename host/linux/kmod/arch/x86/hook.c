@@ -43,9 +43,6 @@ static void notrace flux_ftrace_thunk(unsigned long ip,
 		return;
 
 	if (!within_module(parent_ip, THIS_MODULE)) {
-		if (hook->mpk_context_only &&
-		    !flux_mm_mpk_enabled_current_rcu())
-			return;
 		if (hook->active_calls)
 			atomic_inc(hook->active_calls);
 		regs_ptr->ip = (unsigned long)hook->func;

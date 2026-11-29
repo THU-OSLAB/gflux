@@ -1,6 +1,6 @@
 //! Typed program/resource preparation inside the initialized guest context.
 use crate::kernel::Kernel;
-use gflux_abi::bootstrap::LinuxBoot;
+use gflux_abi::boot::LinuxBoot;
 use std::ffi::{CString, c_char};
 use std::io;
 
@@ -116,7 +116,6 @@ impl Program {
             checked(result)?;
         }
         unsafe {
-            kernel.initialize_uaccess()?;
         }
         let result = unsafe {
             kernel.exec(

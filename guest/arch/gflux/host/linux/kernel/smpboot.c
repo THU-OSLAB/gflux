@@ -38,7 +38,7 @@ int __cpu_up(unsigned int cpu, struct task_struct *idle)
 	/* set current task for AP */
 	per_cpu(tls_pcpu.current_task, cpu) = idle;
 	per_cpu(tls_pcpu.stack_top, cpu) = task_stack_top(idle);
-	per_cpu(tls_pcpu.uintr_stack_top, cpu) = uintr_stack_top(idle);
+	per_cpu(tls_pcpu.irq_stack_top, cpu) = irq_stack_top(idle);
 
 	/* wake up AP pthreads */
 	smp_store_release(&early_per_cpu(boot_flag, cpu), true);

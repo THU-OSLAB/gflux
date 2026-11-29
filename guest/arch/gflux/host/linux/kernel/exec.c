@@ -65,7 +65,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	}
 }
 
-/* Bootstrap enters once from runtime setup, with the initial UIF still clear. */
+/* Bootstrap enters once from runtime setup, with the initial IRQ mask still clear. */
 long flux_kernel_exec(const char *path, char **argv, char **envp)
 {
 	long ret;

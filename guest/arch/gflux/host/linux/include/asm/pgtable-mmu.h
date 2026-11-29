@@ -20,7 +20,6 @@
 #define _PAGE_ACCESSED 0x080
 #define _PAGE_DIRTY 0x100
 #define _PAGE_UFFD_WP 0x200 /* userfaultfd write-protected present entry */
-#define _PAGE_XOL 0x004 /* logical execution through a task instruction slot */
 #define _PAGE_EXEC 0x800 /* executable present PTE; swap uses it as offset */
 /* If _PAGE_PRESENT is clear, we use these: */
 #define _PAGE_PROTNONE \

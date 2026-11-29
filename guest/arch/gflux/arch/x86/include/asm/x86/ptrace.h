@@ -35,7 +35,7 @@ struct pt_regs {
 		u64 flags;
 		struct {
 			u32 eflags;
-			u32 : 1; /* RFLAGS bit 32 is not hardware UIF. */
+			u32 : 1; /* RFLAGS bit 32 is not hardware IRQ mask. */
 			u32 umode : 1;
 		};
 	};
@@ -95,9 +95,9 @@ static inline void user_stack_pointer_set(struct pt_regs *regs,
 static __always_inline bool regs_irqs_disabled(struct pt_regs *regs)
 {
 	/*
-	 * This describes the interrupted state, not the live UIF.  Real UINTR
-	 * and synthetic signal injection enter only for captured prior UIF=1;
-	 * captured UIF=0 leaves the work pending instead.
+	 * This describes the interrupted state, not the live IRQ mask.  Real IRQ
+	 * and synthetic signal injection enter only for captured prior IRQ mask=1;
+	 * captured IRQ mask=0 leaves the work pending instead.
 	 */
 	(void)regs;
 	return false;

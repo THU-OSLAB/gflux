@@ -4,8 +4,6 @@
 #include <linux/mm.h>
 #include <linux/mman.h>
 
-#define FLUX_ARCH_PKEY_SHIFT _PAGE_BIT_PKEY_BIT0
-#define FLUX_ARCH_PKEY_MAX 15
 #define FLUX_SWITCH_MM_SYMBOL "switch_mm_irqs_off"
 #define FLUX_BRK_SYMBOL "__x64_sys_brk"
 #define flux_reg_arg0(regs) ((regs)->di)
@@ -40,11 +38,6 @@ static inline bool flux_arch_mm_context_equal(struct mm_struct *a,
 #ifdef CONFIG_ADDRESS_MASKING
 	if (a->context.lam_cr3_mask || b->context.lam_cr3_mask ||
 	    a->context.untag_mask != b->context.untag_mask)
-		return false;
-#endif
-#ifdef CONFIG_X86_INTEL_MEMORY_PROTECTION_KEYS
-	if (a->context.pkey_allocation_map != b->context.pkey_allocation_map ||
-	    a->context.execute_only_pkey != b->context.execute_only_pkey)
 		return false;
 #endif
 	return true;

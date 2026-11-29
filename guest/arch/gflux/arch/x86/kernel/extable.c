@@ -53,12 +53,6 @@ int fixup_exception(struct pt_regs *regs, int trapnr, unsigned long error_code,
 	case EX_TYPE_FAULT_MCE_SAFE:
 		return ex_handler_fault(e, regs, trapnr);
 
-	case EX_TYPE_FLUX_IOPORT:
-		regs->r8 = fault_addr;
-		regs->r9 = error_code;
-		regs->r10 = trapnr | (1UL << 63);
-		return ex_handler_default(e, regs);
-
 	case EX_TYPE_FLUX_MPK_READ:
 		regs->ax = 0;
 		regs->dx = fault_addr;
