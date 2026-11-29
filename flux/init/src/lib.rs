@@ -164,7 +164,23 @@ pub fn run(mode: Transport) -> io::Result<u8> {
             "hostname",
         )?;
     }
-    let mut handshake = pipe()?;
+    let mut handshake = if config.flags & launch::WAIT_FOR_START != 0 {
+        let mut pair = [-1; 2];
+        sys::check(
+            unsafe {
+                libc::socketpair(
+                    libc::AF_UNIX,
+                    libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                    0,
+                    pair.as_mut_ptr(),
+                )
+            } as _,
+            "start handshake",
+        )?;
+        pair
+    } else {
+        pipe()?
+    };
     let mut pipes = Pipes([[-1; 2]; 3]);
     let terminal = config.flags & TERMINAL != 0;
     let ports = if mode == Transport::Monitor {
@@ -247,6 +263,9 @@ pub fn run(mode: Transport) -> io::Result<u8> {
         transport::close(&mut pipes.0[1][1]);
         transport::close(&mut pipes.0[2][1]);
     }
+    if config.flags & launch::WAIT_FOR_START != 0 {
+        await_start(handshake[0])?;
+    }
     let mut byte = 0u8;
     let got = loop {
         let got = unsafe { libc::read(handshake[0], (&mut byte as *mut u8).cast(), 1) };
@@ -279,6 +298,50 @@ pub fn run(mode: Transport) -> io::Result<u8> {
     }
     publish("result", &format!("exit {status}\n"))?;
     Ok(status)
+}
+
+fn gate_byte(fd: i32, byte: u8, send: bool) -> io::Result<()> {
+    let mut value = byte;
+    loop {
+        let n = unsafe {
+            if send {
+                libc::send(fd, (&value as *const u8).cast(), 1, libc::MSG_NOSIGNAL)
+            } else {
+                libc::read(fd, (&mut value as *mut u8).cast(), 1)
+            }
+        };
+        if n == 1 && value == byte {
+            return Ok(());
+        }
+        if n >= 0 {
+            return Err(io::Error::other("incomplete application start handshake"));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// The workload's socket remains close-on-exec. EOF after release acknowledges exec.
+fn await_start(fd: i32) -> io::Result<()> {
+    gate_byte(fd, b'R', false)?;
+    publish("created", "created\n")?;
+    let mut wait = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    while !std::path::Path::new("/gflux-control/start").try_exists()? {
+        let n = unsafe { libc::poll(&mut wait, 1, 20) };
+        if n > 0 {
+            return Err(io::Error::other("created process exited before start"));
+        }
+        if n < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    gate_byte(fd, b'S', true)
 }
 
 fn child_exec(
@@ -410,6 +473,10 @@ fn child_exec(
     environment.push(std::ptr::null_mut());
     unsafe extern "C" {
         static mut environ: *mut *mut libc::c_char;
+    }
+    if config.flags & launch::WAIT_FOR_START != 0 {
+        gate_byte(handshake, b'R', true)?;
+        gate_byte(handshake, b'S', false)?;
     }
     unsafe {
         environ = environment.as_mut_ptr();

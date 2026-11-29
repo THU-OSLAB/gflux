@@ -225,6 +225,11 @@ impl Drop for Terminal {
 }
 
 pub fn run_bundle(args: Vec<String>) -> io::Result<u8> {
+    supervise(args, None)
+}
+
+/// Run the Linux backend under a supervisor that waits for OCI start.
+pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let options = Options::parse(args)?;
     let executable = fs::canonicalize(&options.executable)?;
     let output = Command::new(&executable)
@@ -239,7 +244,10 @@ pub fn run_bundle(args: Vec<String>) -> io::Result<u8> {
     }
     let description: Description =
         serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
-    let prepared = oci::prepare_linux(&options.bundle)?;
+    let prepared = match control {
+        Some(directory) => oci::prepare_linux_created(&options.bundle, directory)?,
+        None => oci::prepare_linux(&options.bundle)?,
+    };
     let config = boot(&options, &prepared, &description)?;
     let config_path = prepared.directory.join("boot.json");
     let mut file = fs::OpenOptions::new()
@@ -254,8 +262,25 @@ pub fn run_bundle(args: Vec<String>) -> io::Result<u8> {
     let _terminal = Terminal::acquire(prepared.terminal)?;
     let mut command = Command::new(executable);
     command.arg("run").arg("--config").arg(&config_path);
-    let mut child = OwnedChild::spawn(&mut command, true)?;
-    let started = Instant::now();
+    let mut child = if control.is_some() {
+        OwnedChild::spawn_container(&mut command)?
+    } else {
+        OwnedChild::spawn(&mut command, true)?
+    };
+    if let Some(control) = control {
+        let backend = supervisor::ProcessIdentity::capture(child.id() as i32)?;
+        let path = control
+            .parent()
+            .ok_or_else(|| invalid("missing container directory"))?
+            .join("backend.json");
+        let fd = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        serde_json::to_writer(fd, &backend)?;
+    }
+    let mut bootstrap = Instant::now();
     let mut signal_deadline = None;
     loop {
         if let Some(signal) = supervisor::take_signal() {
@@ -295,8 +320,14 @@ pub fn run_bundle(args: Vec<String>) -> io::Result<u8> {
                 ))),
             };
         }
+        if control.is_some()
+            && prepared.directory.join("created").exists()
+            && !prepared.directory.join("start").exists()
+        {
+            bootstrap = Instant::now();
+        }
         if !prepared.directory.join("started").exists()
-            && started.elapsed() > Duration::from_secs(30)
+            && bootstrap.elapsed() > Duration::from_secs(30)
         {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,

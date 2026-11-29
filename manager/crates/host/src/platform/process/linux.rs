@@ -55,12 +55,12 @@ pub fn take_resize() -> bool {
 /// Backends and bridged OCI terminal VMs get private process groups. Raw
 /// bring-up VMs may retain the foreground group for direct stdio. Both get a
 /// parent-death signal and a post-prctl check.
-fn own(command: &mut Command, process_group: bool) {
+fn own(command: &mut Command, process_group: bool, parent_death_signal: i32) {
     let parent = std::process::id() as libc::pid_t;
     unsafe {
         command.pre_exec(move || {
             if (process_group && libc::setpgid(0, 0) != 0)
-                || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0
+                || libc::prctl(libc::PR_SET_PDEATHSIG, parent_death_signal, 0, 0, 0) != 0
             {
                 return Err(io::Error::last_os_error());
             }
@@ -80,7 +80,21 @@ pub struct OwnedChild {
 
 impl OwnedChild {
     pub fn spawn(command: &mut Command, process_group: bool) -> io::Result<Self> {
-        own(command, process_group);
+        Self::spawn_with_parent_signal(command, process_group, libc::SIGTERM)
+    }
+
+    /// A detached OCI supervisor can be killed directly by the container shim.
+    /// Tie the entire backend process to its lifetime, even if SIGTERM is masked.
+    pub fn spawn_container(command: &mut Command) -> io::Result<Self> {
+        Self::spawn_with_parent_signal(command, true, libc::SIGKILL)
+    }
+
+    fn spawn_with_parent_signal(
+        command: &mut Command,
+        process_group: bool,
+        signal: i32,
+    ) -> io::Result<Self> {
+        own(command, process_group, signal);
         Ok(Self {
             child: command.spawn()?,
             status: None,

@@ -484,17 +484,22 @@ fn normalize_mount(
 }
 
 pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared> {
-    prepare_resources(bundle, backend_cpu, true)
+    prepare_resources(bundle, backend_cpu, true, None)
 }
 
 pub fn prepare_linux(bundle: &Path) -> io::Result<Prepared> {
-    prepare_resources(bundle, None, false)
+    prepare_resources(bundle, None, false, None)
+}
+
+pub(crate) fn prepare_linux_created(bundle: &Path, directory: &Path) -> io::Result<Prepared> {
+    prepare_resources(bundle, None, false, Some(directory))
 }
 
 fn prepare_resources(
     bundle: &Path,
     backend_cpu: Option<usize>,
     monitor: bool,
+    control: Option<&Path>,
 ) -> io::Result<Prepared> {
     let base = fs::canonicalize(bundle)?;
     let mut json = Vec::new();
@@ -625,7 +630,12 @@ fn prepare_resources(
         height: 24,
     });
     let bytes = Launch {
-        flags,
+        flags: flags
+            | if control.is_some() {
+                launch::WAIT_FOR_START
+            } else {
+                0
+            },
         namespaces,
         uid: process.user.uid,
         gid: process.user.gid,
@@ -656,12 +666,16 @@ fn prepare_resources(
     .encode()
     .map_err(|error| invalid(error.to_string()))?;
     // Other annotations remain metadata, never host command execution/hooks.
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let directory =
-        std::env::temp_dir().join(format!("gflux-oci-{}-{nonce:x}", std::process::id()));
+    let directory = match control {
+        Some(path) => path.to_owned(),
+        None => {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            std::env::temp_dir().join(format!("gflux-oci-{}-{nonce:x}", std::process::id()))
+        }
+    };
     // This private control export is writable only for PID-1's atomic result
     // publication. It never grants access to a caller's parent directory.
     exports.push(Export {
@@ -683,6 +697,17 @@ fn prepare_resources(
     })?;
     crate::hostfs::validate_cache_aliases(&manifest.exports)?;
     fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    if let Some(control) = control {
+        let state = control
+            .parent()
+            .ok_or_else(|| invalid("missing runtime state directory"))?;
+        let mut metadata = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o400)
+            .open(state.join("annotations.json"))?;
+        serde_json::to_writer(&mut metadata, &config.annotations)?;
+    }
     let mut launch = OpenOptions::new()
         .write(true)
         .create_new(true)
