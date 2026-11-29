@@ -25,7 +25,7 @@ export srctree
 
 include $(srctree)/tools/scripts/Makefile.include
 include scripts/flux-paths.mk
-include scripts/linux-$(FLUX_ARCH).mk
+include scripts/linux-x86.mk
 include scripts/linux-host.mk
 NO_CONFIG_GOALS := clean mrproper clean-conf compile-commands
 
@@ -84,7 +84,7 @@ endef
 
 RUST_TARGET := x86_64-unknown-linux-gnu
 RUST_SOURCES := $(shell find l1/linux/src abi/src -type f) l1/linux/Cargo.toml abi/Cargo.toml Cargo.lock
-TARGETS := $(EXEC_DIR)/gflux-backend-linux $(EXEC_DIR)/libgflux-linux.so
+TARGETS := $(EXEC_DIR)/gflux-l1-linux $(EXEC_DIR)/libgflux-linux.so
 
 .PHONY: all kernel-library
 all: $(TARGETS)
@@ -95,9 +95,9 @@ $(EXEC_DIR)/libgflux-linux.so: FORCE $(KERNEL_FLUX_O) scripts/linux-library.lds 
 	$(CC) -shared -Wl,-Bsymbolic -Wl,-z,noexecstack -Wl,-z,notext \
 		-Wl,-T,scripts/linux-library.lds -Wl,--no-undefined -o $@ $(KERNEL_FLUX_O)
 
-$(EXEC_DIR)/gflux-backend-linux: $(RUST_SOURCES) | $(EXEC_DIR)
-	+cargo build --release -p gflux-backend-linux --target $(RUST_TARGET)
-	install -m 0755 target/$(RUST_TARGET)/release/gflux-backend-linux $@
+$(EXEC_DIR)/gflux-l1-linux: $(RUST_SOURCES) | $(EXEC_DIR)
+	+cargo build --release -p gflux-l1-linux --target $(RUST_TARGET)
+	install -m 0755 target/$(RUST_TARGET)/release/gflux-l1-linux $@
 
 all compile-commands:
 	python3 scripts/gen_compile_commands.py --build-dir "$(BUILD_DIR)" --output "$(BUILD_DIR)/compile_commands.json"

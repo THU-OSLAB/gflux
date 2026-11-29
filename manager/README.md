@@ -92,10 +92,10 @@ On Windows:
 ~~~powershell
 gflux-manager.exe doctor
 gflux-manager.exe qemu-command --qemu 'C:\Program Files\qemu\qemu-system-x86_64.exe' --image '.\images\backends/monitor.iso' --accel whpx
-gflux-manager.exe run-monitor --qemu 'C:\Program Files\qemu\qemu-system-x86_64.exe' --image '.\images\backends/monitor.iso' --accel whpx --cpus 2 --memory 512M
+gflux-manager.exe run-uos --qemu 'C:\Program Files\qemu\qemu-system-x86_64.exe' --image '.\images\backends/monitor.iso' --accel whpx --cpus 2 --memory 512M
 ~~~
 
-run-monitor launches the supplied ISO, including an embedded R3 if present.
+run-uos launches the supplied ISO, including an embedded R3 if present.
 Guest images still determine R3 memory leases, MPK configuration and boot ABI.
 Do not use run-bundle on Windows until its storage and console providers
 are connected. The CLI returns an explicit error for that path.
@@ -145,7 +145,7 @@ Detailed sources, vendor documentation and investigation boundaries:
 
 A freshly built MPK-off R0 + R3 initramfs image now boots with mandatory WHPX,
 `--cpu-model max --cpus 2 --memory 512M --host-cpus 0,2`. The existing
-`run-monitor` command executes the ISO's embedded R3, not just the R0 boot tests.
+`run-uos` command executes the ISO's embedded R3, not just the R0 boot tests.
 The 5 stock artifact LMbench cases passed three repetitions each; the
 unchanged test ELFs use the matching Flux glibc. No Windows hostfs or OCI
 provider was required because inputs were embedded and /tmp used guest tmpfs.

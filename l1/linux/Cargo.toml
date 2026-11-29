@@ -1,11 +1,11 @@
 [package]
-name = "gflux-backend-linux"
+name = "gflux-l1-linux"
 version = "0.1.0"
 edition = "2024"
 publish = false
 
 [[bin]]
-name = "gflux-backend-linux"
+name = "gflux-l1-linux"
 path = "src/main.rs"
 
 [dependencies]

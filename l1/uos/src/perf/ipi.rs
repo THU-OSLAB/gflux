@@ -32,7 +32,7 @@ unsafe extern "C" {
 
 fn skip() {
     unsafe { gflux_ipi_bench_arm.store(2, Ordering::Release) };
-    crate::println!("[gflux-monitor] IPI benchmark skipped: needs two CPUs");
+    crate::println!("[gflux-l1] IPI benchmark skipped: needs two CPUs");
 }
 
 pub(crate) fn run(cpu_mask: u64) {
@@ -67,7 +67,7 @@ pub(crate) fn run(cpu_mask: u64) {
 
     let (empty_min, empty_med, empty_p95, empty_max) = summarize_empty();
     crate::println!(
-        "[gflux-monitor] IPI: stage=empty-send-gate samples={} min={} median={} p95={} max={} tsc_ticks",
+        "[gflux-l1] IPI: stage=empty-send-gate samples={} min={} median={} p95={} max={} tsc_ticks",
         SAMPLES,
         empty_min,
         empty_med,
@@ -111,7 +111,7 @@ pub(crate) fn run(cpu_mask: u64) {
         print_delta("send-to-observed", &gflux_ipi_bench_t0, &gflux_ipi_bench_t4);
     }
     crate::println!(
-        "[gflux-monitor] IPI benchmark passed: sender={} receiver={} warmup={} samples={} vector=6 tsc_hz={}",
+        "[gflux-l1] IPI benchmark passed: sender={} receiver={} warmup={} samples={} vector=6 tsc_hz={}",
         sender_logical,
         receiver_logical,
         WARMUP,
@@ -172,7 +172,7 @@ fn print_delta(label: &str, start: &[AtomicU64; ROUNDS], end: &[AtomicU64; ROUND
     }
     let (minimum, median, p95, maximum) = summarize(&values);
     crate::println!(
-        "[gflux-monitor] IPI: stage={} samples={} min={} median={} p95={} max={} tsc_ticks",
+        "[gflux-l1] IPI: stage={} samples={} min={} median={} p95={} max={} tsc_ticks",
         label,
         SAMPLES,
         minimum,
@@ -194,7 +194,7 @@ fn print_signed_delta(label: &str, start: &[AtomicU64; ROUNDS], end: &[AtomicU64
     }
     let (minimum, median, p95, maximum) = summarize(&values);
     crate::println!(
-        "[gflux-monitor] IPI: stage={} samples={} min={} median={} p95={} max={} tsc_ticks",
+        "[gflux-l1] IPI: stage={} samples={} min={} median={} p95={} max={} tsc_ticks",
         label,
         SAMPLES,
         minimum,

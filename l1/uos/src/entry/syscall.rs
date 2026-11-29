@@ -61,7 +61,7 @@ pub fn install() {
 
 #[unsafe(no_mangle)]
 extern "C" fn gflux_syscall_bad_return() -> ! {
-    crate::println!("[gflux-monitor] rejected noncanonical SYSCALL return RIP");
+    crate::println!("[gflux-l1] rejected noncanonical SYSCALL return RIP");
     crate::halt()
 }
 

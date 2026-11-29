@@ -199,7 +199,7 @@ pub fn retire_boot_identity() {
     assert_eq!(unsafe { read_volatile(core::ptr::addr_of!(pd_table)) }, 0);
     assert_eq!(crate::mm::tlb::current_root(), crate::mm::image::r0_root());
     crate::println!(
-        "[gflux-monitor] high-half ready: ip={:#x} sp={:#x} cr3={:#x} low_boot_unmapped=true",
+        "[gflux-l1] high-half ready: ip={:#x} sp={:#x} cr3={:#x} low_boot_unmapped=true",
         ip,
         sp,
         crate::mm::image::r0_root(),
@@ -375,7 +375,7 @@ pub unsafe fn load_single(info_address: u32) -> Option<u64> {
         pool_end,
     });
     crate::println!(
-        "[gflux-monitor] Linux RAM allocation: start={:#x} end={:#x} bytes={} boot_low_end={:#x}",
+        "[gflux-l1] Linux RAM allocation: start={:#x} end={:#x} bytes={} boot_low_end={:#x}",
         pool_start,
         pool_end,
         pool_end - pool_start,
@@ -456,7 +456,7 @@ pub unsafe fn load_single(info_address: u32) -> Option<u64> {
         0
     );
     crate::println!(
-        "[gflux-monitor] Linux ELF loaded: entry={:#x} segments={} copy_and_bss_verified=true",
+        "[gflux-l1] Linux ELF loaded: entry={:#x} segments={} copy_and_bss_verified=true",
         image.entry(),
         segments
     );
@@ -581,11 +581,11 @@ pub unsafe fn prepare_runtime(entry: u64, cpu_mask: u64) -> u64 {
         info.rtc_seconds = seconds;
         info.rtc_tsc = tsc;
         crate::println!(
-            "[gflux-monitor] boot RTC: unix_seconds={} resolution=1s",
+            "[gflux-l1] boot RTC: unix_seconds={} resolution=1s",
             seconds
         );
     } else {
-        crate::println!("[gflux-monitor] boot RTC unavailable; realtime starts at epoch");
+        crate::println!("[gflux-l1] boot RTC unavailable; realtime starts at epoch");
     }
     crate::io::serial::buffer_runtime_output();
     let pointer = unsafe { core::ptr::addr_of_mut!(BOOT_PAGE.0).cast::<LinuxBootInfo>() };

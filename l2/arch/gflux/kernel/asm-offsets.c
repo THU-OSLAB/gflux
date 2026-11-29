@@ -1,5 +1,5 @@
 #define COMPILE_OFFSETS
-#ifdef CONFIG_GFLUX_HOST
+#ifdef CONFIG_GFLUX_L1_LINUX
 #include "../backends/linux/kernel/asm-offsets.c"
 #else
 /* Dummy asm-offsets.c file. Required by kbuild and ready to be used - hint! */
@@ -53,4 +53,4 @@ void asm_offsets(void)
 	OFFSET(REG_rip, pt_regs, ip);
 }
 
-#endif /* CONFIG_GFLUX_HOST */
+#endif /* CONFIG_GFLUX_L1_LINUX */

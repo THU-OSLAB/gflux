@@ -655,7 +655,7 @@ void flush_tlb_mm(struct mm_struct *mm)
 	 */
 	if (!atomic_read(&mm->mm_users))
 		return;
-#ifdef CONFIG_GFLUX_HOST_FAULT_REPAIR
+#ifdef CONFIG_GFLUX_L1_LINUX_FAULT_REPAIR
 	/* A full flush must fence host walkers even after the last VMA vanished. */
 	if (mm->context.proc_key > 0) {
 		int ret = flux_host_mm_flush_user_mm(mm->context.proc_key);

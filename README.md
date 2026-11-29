@@ -144,7 +144,7 @@ git submodule update --init third-party/glibc
 make doctor
 make check
 make build-glibc
-GFLUX_R3_MEMORY=1G make build-oci-image
+GFLUX_L2_MEMORY=1G make build-oci-image
 ```
 
 | Output | Purpose |
@@ -159,13 +159,13 @@ applications.
 
 ### Memory, libc and image contracts
 
-`GFLUX_R3_MEMORY` writes the R3 RAM allocation into the ISO's Multiboot command line.
+`GFLUX_L2_MEMORY` writes the R3 RAM allocation into the ISO's Multiboot command line.
 QEMU must provide enough contiguous high RAM above the PCI aperture. The
 prepared 1-GiB allocation uses a 5-GiB VM; a 16-GiB allocation typically uses a 32-GiB VM.
 R0 rejects an allocation that cannot be backed. Record the actual `Linux RAM allocation`
 and R3 `MemTotal` when comparing deployments.
 
-`GFLUX_R3_MEMORY` declares the R3 GPA RAM capacity; it does not pre-populate
+`GFLUX_L2_MEMORY` declares the R3 GPA RAM capacity; it does not pre-populate
 that many host pages. R0 initializes the live bootstrap tables and ELF state,
 and Linux initializes ordinary pages when needed. There is no separate
 initial-RAM parameter. A minimum 32-MiB region is supported for small boot

@@ -127,7 +127,7 @@ pub fn initialize() {
     };
     assert!(REGISTRY.storage.publish(storage).is_ok());
     crate::println!(
-        "[gflux-monitor] address-space registry ready: slots={}",
+        "[gflux-l1] address-space registry ready: slots={}",
         MAX_SPACES
     );
 }

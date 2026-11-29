@@ -32,7 +32,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "gflux-backend-linux"
+name = "gflux-init"
+version = "0.1.0"
+dependencies = [
+ "gflux-abi",
+ "libc",
+]
+
+[[package]]
+name = "gflux-l1-linux"
 version = "0.1.0"
 dependencies = [
  "gflux-abi",
@@ -43,18 +51,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "gflux-backend-monitor"
+name = "gflux-l1-uos"
 version = "0.1.0"
 dependencies = [
  "gflux-abi",
-]
-
-[[package]]
-name = "gflux-init"
-version = "0.1.0"
-dependencies = [
- "gflux-abi",
- "libc",
 ]
 
 [[package]]

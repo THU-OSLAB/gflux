@@ -39,7 +39,7 @@ obj-$(CONFIG_GFLUX_MPK) += xol.o xol-insn.o xol-inat.o
 quiet_cmd_flux_xol_core = GEN     $@
       cmd_flux_xol_core = $(PYTHON3) $(srctree)/arch/gflux/arch/x86/kernel/gen-xol-core.py $(srctree)/arch/x86/kernel/uprobes.c $@
 
-$(obj)/xol-core.inc: $(wildcard $(srctree)/arch/x86/lib/insn-eval.c) $(GFLUX_ROOT)/l2/arch/gflux/versions/$(KERNEL_VERSION)/xol.py $(srctree)/arch/x86/kernel/uprobes.c $(srctree)/arch/gflux/arch/x86/kernel/gen-xol-core.py FORCE
+$(obj)/xol-core.inc: $(wildcard $(srctree)/arch/x86/lib/insn-eval.c) $(GFLUX_ROOT)/l2/arch/gflux/xol.py $(srctree)/arch/x86/kernel/uprobes.c $(srctree)/arch/gflux/arch/x86/kernel/gen-xol-core.py FORCE
 	$(call if_changed,flux_xol_core)
 $(obj)/xol.o: $(obj)/xol-core.inc
 

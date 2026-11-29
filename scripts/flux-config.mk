@@ -82,7 +82,7 @@ define flux_apply_build_config
         $(if $(strip $(CONFIG_GFLUX_RUNC)),,$(call flux_set_config_var,RUNC,y)))
     $(if $(filter $(flux_input_origins),$(MPK_ORIGIN)),$(if $(call flux_flag_enabled,$(MPK)),$(call flux_set_config_var,MPK,y),$(call flux_set_config_var,MPK,n)),\
         $(if $(strip $(CONFIG_GFLUX_MPK)),,$(call flux_set_config_var,MPK,n)))
-    $(if $(and $(filter x86,$(FLUX_ARCH)),$(filter y,$(CONFIG_GFLUX_DIRECT_LIBC)),$(filter y,$(CONFIG_GFLUX_MPK))),\
+    $(if $(and $(filter y,$(CONFIG_GFLUX_DIRECT_LIBC)),$(filter y,$(CONFIG_GFLUX_MPK))),\
         $(error DIRECT_LIBC=1 requires MPK=0))
 	$(call flux_arch_configure)
     $(eval EXEC_FMT := $(shell echo $(LD_FMT) | cut -d "-" -f1))

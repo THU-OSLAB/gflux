@@ -2,27 +2,25 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source "$repo_root/scripts/kernel-paths.sh"
-profile=${GFLUX_PROFILE:-release}
-image=${GFLUX_IMAGE:-"$repo_root/build/$KERNEL_VERSION/gflux-monitor.iso"}
+image=${GFLUX_IMAGE:-"$repo_root/build/uos/gflux-uos.iso"}
 accel=${GFLUX_ACCEL:-kvm}
 cpus=${GFLUX_CPUS:-1}
 memory=${GFLUX_MEMORY:-256M}
 host_cpus=${GFLUX_HOST_CPUS:-}
-guest_name=${GFLUX_GUEST_NAME:-gflux}
+name=${GFLUX_NAME:-gflux}
 
 if [[ ! -f "$image" ]]; then
-    "$repo_root/scripts/build-monitor.sh" >/dev/null
+    "$repo_root/scripts/build-uos.sh" >/dev/null
 fi
 
 if [[ -n "$host_cpus" ]]; then
-    env_bin="$repo_root/target/release/gflux-manager"
-    if [[ ! -x "$env_bin" ]]; then
+    manager="$repo_root/target/release/gflux-manager"
+    if [[ ! -x "$manager" ]]; then
         (cd "$repo_root" && cargo build --release -p gflux-manager)
     fi
     runner=(
-        "$env_bin" run-monitor
-        --name "$guest_name"
+        "$manager" run-uos
+        --name "$name"
         --image "$image"
         --cpus "$cpus"
         --memory "$memory"

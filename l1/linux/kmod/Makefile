@@ -1,13 +1,12 @@
 module := flux
 flux-kmod-dir := $(dir $(lastword $(MAKEFILE_LIST)))
-include $(flux-kmod-dir)../../../scripts/flux-arch.mk
 
 KDIR ?= /lib/modules/$(shell uname -r)/build
 DEBUG ?=
 DEVICE_MODE ?= 666
 
 ccflags-y += -I$(src)/../../../include
-ccflags-y += -I$(src) -I$(src)/arch/$(FLUX_ARCH)
+ccflags-y += -I$(src) -I$(src)/arch/x86
 # The ftrace bypass identifies original calls by their module return address.
 ccflags-y += -fno-optimize-sibling-calls
 
@@ -21,7 +20,7 @@ $(module)-y := main.o worker_irq.o compat/symbols.o \
 	mm/context.o mm/app_view.o mm/fork.o mm/fork_stats.o mm/maps.o mm/hooks.o mm/symbols.o \
 	mm/reservation.o mm/alias.o mm/core.o mm/elastic.o
 
-include $(flux-kmod-dir)arch/$(FLUX_ARCH)/Build
+include $(flux-kmod-dir)arch/x86/Build
 
 all:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) PAHOLE=true modules

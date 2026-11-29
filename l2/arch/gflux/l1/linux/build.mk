@@ -1,20 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0
-include $(GFLUX_ROOT)/scripts/flux-arch.mk
-include $(GFLUX_ROOT)/scripts/flux-host.mk
-ifneq ($(FLUX_HOST),linux)
-$(error The Linux execution backend requires FLUX_HOST=linux)
-endif
-FLUX_ARCH_DIR := arch/gflux/arch/$(FLUX_ARCH)
+include $(GFLUX_ROOT)/scripts/linux-host.mk
+FLUX_ARCH_DIR := arch/gflux/arch/x86
 include $(srctree)/$(FLUX_ARCH_DIR)/Makefile
 # Kernel asm headers must precede UAPI headers with the same basename.
 LINUXINCLUDE := -I$(srctree)/$(FLUX_ARCH_DIR)/include \
 	-I$(srctree)/$(FLUX_ARCH_DIR)/include/uapi \
-	-I$(srctree)/arch/gflux/backends/linux/include $(FLUX_NATIVE_INCLUDES) \
+	-I$(srctree)/arch/gflux/l1/linux/include $(FLUX_NATIVE_INCLUDES) \
 	$(subst -I$(srctree)/arch/gflux/include/uapi,\
-		-I$(srctree)/arch/gflux/backends/linux/include/uapi \
+		-I$(srctree)/arch/gflux/l1/linux/include/uapi \
 		-I$(srctree)/arch/gflux/include/uapi,$(LINUXINCLUDE))
 
-# Public Flux ABI headers are shared with the runtime and host module.
+# Public gFlux ABI headers are shared with the runtime and host module.
 KBUILD_CPPFLAGS += -I$(GFLUX_ROOT)/include -I$(GFLUX_ROOT)/abi/include
 KBUILD_CFLAGS += -fno-builtin
 
@@ -28,7 +24,7 @@ prefix=_
 KBUILD_CFLAGS += -fno-leading-underscore
 endif
 # Keep the arch-specific system headers reachable when building with O=.
-LINUXINCLUDE := -isystem $(srctree)/arch/gflux/backends/linux/include/system $(LINUXINCLUDE)
+LINUXINCLUDE := -isystem $(srctree)/arch/gflux/l1/linux/include/system $(LINUXINCLUDE)
 # workaround for https://gcc.gnu.org/bugzilla/show_bug.cgi?id=52991
 KBUILD_CFLAGS += -mno-ms-bitfields -D__DISABLE_EXPORTS
 else ifneq (,$(CONFIG_OUTPUT_FORMAT))
@@ -50,16 +46,16 @@ FLUX_INSTALL_JOBS = $(strip $(if $(FLUX_INSTALL_JOB_FLAG),\
 	1))
 
 LDFLAGS_vmlinux += -r
-FLUX_ENTRY_POINTS := $(shell cat $(srctree)/arch/gflux/backends/linux/export.syms)
+FLUX_ENTRY_POINTS := $(shell cat $(srctree)/arch/gflux/l1/linux/export.syms)
 
 KBUILD_DEFCONFIG := x86_host_defconfig
 
 core-y += arch/gflux/kernel/
-core-y += arch/gflux/backends/linux/kernel/
-core-y += arch/gflux/backends/linux/host/$(FLUX_HOST)/
+core-y += arch/gflux/l1/linux/kernel/
+core-y += arch/gflux/l1/linux/host/linux/
 core-y += $(FLUX_ARCH_DIR)/kernel/
-core-y += arch/gflux/backends/linux/mm/
-core-y += arch/gflux/backends/linux/drivers/
+core-y += arch/gflux/l1/linux/mm/
+core-y += arch/gflux/l1/linux/drivers/
 
 all: gflux.o arch/gflux/include/generated/uapi/asm/syscall_defs.h
 
@@ -84,7 +80,7 @@ install: scripts_unifdef
 		echo "  INSTALL	$(INSTALL_PATH)/lib/flux.o"; \
 		cp gflux.o $(INSTALL_PATH)/lib/flux.o; \
 	fi
-	@$(srctree)/arch/gflux/backends/linux/scripts/headers_install.py \
+	@$(srctree)/arch/gflux/l1/linux/scripts/headers_install.py \
 		-j$(FLUX_INSTALL_JOBS) \
 		$(INSTALL_PATH)/include
 

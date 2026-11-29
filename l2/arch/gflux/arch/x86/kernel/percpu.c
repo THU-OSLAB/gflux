@@ -18,7 +18,7 @@ DEFINE_PER_CPU_READ_MOSTLY(unsigned long, this_cpu_off) = BOOT_PERCPU_OFFSET;
 EXPORT_PER_CPU_SYMBOL(this_cpu_off);
 
 /*
- * Under CONFIG_NUMA the NUMA-aware allocator in arch/gflux/backends/linux/mm/numa.c owns
+ * Under CONFIG_NUMA the NUMA-aware allocator in arch/gflux/l1/linux/mm/numa.c owns
  * __per_cpu_offset and setup_per_cpu_areas (it does the flux percpu
  * finalization too), so compile these out here to avoid duplicate symbols.
  */

@@ -6,8 +6,8 @@ The workspace has separate manager, platform, VM, init, ABI and guest-kernel cra
 | --- | --- |
 | `manager/` (`gflux-manager`) | OCI input, authorized host resources, instance lifecycle and backend process ownership |
 | `init/` (`gflux-init`) | Workload launch validation and initialization inside the LibOS, followed by application exec |
-| `l1/linux/host/` (`gflux-backend-linux`) | Linux host CPU workers, memory, signals and kmod integration |
-| `l1/uos/` (`gflux-backend-monitor`) | Privileged monitor boot, page tables, interrupts and timers |
+| `l1/linux/host/` (`gflux-l1-linux`) | Linux host CPU workers, memory, signals and kmod integration |
+| `l1/uos/` (`gflux-l1-uos`) | Privileged monitor boot, page tables, interrupts and timers |
 | `abi/` (`gflux-abi`) | Runtime-independent boot/image and bounded launch contracts |
 | `kernel/` | Shared `arch/gflux`, Linux 6.6/7.2 source trees, and versioned generic patches |
 | `l1/linux/kmod/` | Kernel-side interface used by the Linux backend |

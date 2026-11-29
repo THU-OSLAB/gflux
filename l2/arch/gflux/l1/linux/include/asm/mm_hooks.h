@@ -10,7 +10,7 @@
 int flux_init_host_mm(struct mm_struct *mm, bool for_fork);
 void flux_release_host_mm(struct mm_struct *mm);
 
-#ifdef CONFIG_GFLUX_HOST_FAULT_REPAIR
+#ifdef CONFIG_GFLUX_L1_LINUX_FAULT_REPAIR
 void flux_prepare_fork_projection(struct mm_struct *mm);
 #else
 static inline void flux_prepare_fork_projection(struct mm_struct *mm)
@@ -106,7 +106,7 @@ static inline void arch_exit_mmap(struct mm_struct *mm)
 static inline void arch_unmap(struct mm_struct *mm, unsigned long start,
 			      unsigned long end)
 {
-#ifdef CONFIG_GFLUX_HOST_FAULT_REPAIR
+#ifdef CONFIG_GFLUX_L1_LINUX_FAULT_REPAIR
 	/* Retire admission even when the removed VMA has no present PTEs. */
 	flux_flush_tlb_gather(mm, start, end);
 #endif

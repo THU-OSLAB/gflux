@@ -112,7 +112,7 @@ pub(crate) fn begin_linux(frame: &mut InterruptFrame) -> bool {
     };
     *frame = InterruptFrame::boot(entry, stack, boot.info);
     crate::println!(
-        "[gflux-monitor] Linux CPU handoff: r0cpu={} instance={} entry={:#x}",
+        "[gflux-l1] Linux CPU handoff: r0cpu={} instance={} entry={:#x}",
         local.id(),
         syscall_state().owner(),
         entry
@@ -235,7 +235,7 @@ pub(crate) fn stop_resident(code: u64) {
         0
     );
     crate::println!(
-        "[gflux-monitor] resident stopped: r0cpu={} instance={} code={}",
+        "[gflux-l1] resident stopped: r0cpu={} instance={} code={}",
         local.id(),
         syscall_state().owner(),
         code
@@ -248,7 +248,7 @@ pub(crate) fn stop_cpu(local: &Endpoint, code: u64) -> ! {
     assert_eq!(crate::mm::switch(local.owner(), local.id() as u8, 0), 0);
     retire_stopped_cpu();
     crate::println!(
-        "[gflux-monitor] Linux CPU stopped: r0cpu={} code={} online={:#x}",
+        "[gflux-l1] Linux CPU stopped: r0cpu={} code={} online={:#x}",
         local.id(),
         code,
         online_mask()
@@ -409,7 +409,7 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame, interrupted_pk
                 ..
             }) = registered_handlers()
             else {
-                crate::println!("[gflux-monitor] cpu{} has no notification handler", id);
+                crate::println!("[gflux-l1] cpu{} has no notification handler", id);
                 crate::halt();
             };
             let tail = SyntheticUintrFrame {
@@ -512,7 +512,7 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
     };
     let Some(interrupted_pkru) = interrupted_pkru else {
         crate::println!(
-            "[gflux-monitor] invalid ring3 interrupt return on cpu{}",
+            "[gflux-l1] invalid ring3 interrupt return on cpu{}",
             id
         );
         crate::halt();
@@ -529,7 +529,7 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
     };
     if !entered_handler && !crate::cpu::pkru::restore_domain(interrupted_pkru) {
         crate::println!(
-            "[gflux-monitor] rejected notification return PKRU on cpu{}",
+            "[gflux-l1] rejected notification return PKRU on cpu{}",
             id
         );
         crate::halt();

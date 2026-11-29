@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0
-config GFLUX_HOST
+config GFLUX_L1_LINUX
 	def_bool y
 	depends on !COMPAT && !USER_RETURN_NOTIFIER
 	select ARCH_SUPPORTS_ATOMIC_RMW
@@ -82,7 +82,7 @@ config GFLUX_STATIC_HUGETLB_SHARE
 	  failure aborts boot; there is no silent base-page fallback. Elastic
 	  memory retains its separate reclaimable base-page backing.
 
-config GFLUX_HOST_FAULT_REPAIR
+config GFLUX_L1_LINUX_FAULT_REPAIR
 	bool "Resolve fork-child read faults in the host with fault-around"
 	default n
 	help
@@ -122,7 +122,7 @@ config GFLUX_NATIVE_FULL
 	  capabilities used by native_full_defconfig. The smaller legacy
 	  profile remains available for constrained configurations.
 
-source "arch/gflux/arch/$(GFLUX_ARCH)/Kconfig"
+source "arch/gflux/arch/x86/Kconfig"
 
 config OUTPUT_FORMAT
        string "Output format"

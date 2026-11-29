@@ -80,7 +80,7 @@ impl IpiPathProbe {
             }
             let (_, total_med, total_p95, _) = summarize(&totals);
             crate::println!(
-                "[gflux-monitor] ipi path probe: cpu={} vector={} samples={} pre_median={} pre_p95={} dispatch_median={} dispatch_p95={} eoi_median={} eoi_p95={} total_median={} total_p95={} tsc_ticks",
+                "[gflux-l1] ipi path probe: cpu={} vector={} samples={} pre_median={} pre_p95={} dispatch_median={} dispatch_p95={} eoi_median={} eoi_p95={} total_median={} total_p95={} tsc_ticks",
                 cpu,
                 RESCHEDULE_VECTOR,
                 SAMPLES,

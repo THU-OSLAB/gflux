@@ -246,7 +246,7 @@ fn main() {
         .expect("failed to launch the x86-64 C compiler for the CPL3 IRQ probe");
     assert!(status.success(), "failed to compile the CPL3 IRQ probe");
     println!(
-        "cargo:rustc-link-arg-bin=gflux-backend-monitor={}",
+        "cargo:rustc-link-arg-bin=gflux-l1-uos={}",
         output.display()
     );
 
@@ -266,7 +266,7 @@ fn main() {
         "failed to compile the direct IPI benchmark"
     );
     println!(
-        "cargo:rustc-link-arg-bin=gflux-backend-monitor={}",
+        "cargo:rustc-link-arg-bin=gflux-l1-uos={}",
         direct_output.display()
     );
 }

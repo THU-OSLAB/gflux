@@ -9,7 +9,7 @@ The executable is built by Cargo. The LibOS is linked separately as
 `libgflux-linux.so` and admitted through the versioned `gflux-abi` interface.
 Only register transitions and signal entry use architecture assembly.
 
-`gflux-backend-linux run --config BOOT_JSON` consumes the manager's typed boot
+`gflux-l1-linux run --config BOOT_JSON` consumes the manager's typed boot
 resources. It does not parse OCI or apply container policy. The common Rust
 `gflux-init` applies that policy after the backend enters Linux.
 

@@ -8,7 +8,7 @@ def main():
     root = Path(__file__).resolve().parent.parent
     commands = [
         ["cargo", "check", "--workspace", "--all-targets", "--message-format=json"],
-        ["cargo", "check", "-p", "gflux-backend-monitor", "--bin", "gflux-backend-monitor",
+        ["cargo", "check", "-p", "gflux-l1-uos", "--bin", "gflux-l1-uos",
          "--target", "x86_64-unknown-none", "--message-format=json"],
     ]
     failed = False

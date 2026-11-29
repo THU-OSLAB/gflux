@@ -5,7 +5,7 @@ uapi := arch/$(SRCARCH)/include/generated/uapi/asm
 # Create output directory if not already present
 $(shell mkdir -p $(out) $(uapi))
 
-syscall64 := $(GFLUX_MONITOR_SYSCALL_TABLE)
+syscall64 := $(GFLUX_UOS_SYSCALL_TABLE)
 
 syshdr := $(srctree)/scripts/syscallhdr.sh
 systbl := $(srctree)/arch/$(SRCARCH)/scripts/syscalltbl.sh

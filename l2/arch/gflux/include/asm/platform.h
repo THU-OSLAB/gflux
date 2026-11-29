@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_GFLUX_PLATFORM_H
-#define _ASM_GFLUX_PLATFORM_H
+#ifndef _ASM_GFLUX_L1_H
+#define _ASM_GFLUX_L1_H
 #include <uapi/gflux/boot.h>
 
 extern unsigned long gflux_memory_start;

@@ -73,7 +73,7 @@ pub fn print_command(args: Vec<String>) -> ExitCode {
             }
             if config.hostfs.is_some() {
                 eprintln!(
-                    "gflux-manager: hostfs requires run-monitor to supervise backends; no standalone QEMU command"
+                    "gflux-manager: hostfs requires run-uos to supervise backends; no standalone QEMU command"
                 );
                 return ExitCode::from(2);
             }

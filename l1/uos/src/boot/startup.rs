@@ -8,12 +8,12 @@ const MULTIBOOT_BOOTLOADER_MAGIC: u32 = 0x2badb002;
 pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     crate::boot::profile::mark("r0.entry");
     crate::io::serial::init();
-    println!("[gflux-monitor] boot");
+    println!("[gflux-l1] boot");
     println!("  multiboot.magic={:#010x}", boot_magic);
     println!("  multiboot.info={:#010x}", boot_info);
 
     if boot_magic != MULTIBOOT_BOOTLOADER_MAGIC {
-        println!("[gflux-monitor] fatal: invalid Multiboot bootloader magic");
+        println!("[gflux-l1] fatal: invalid Multiboot bootloader magic");
         crate::halt();
     }
 
@@ -26,7 +26,7 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
         features.apic, features.x2apic, features.vmx, features.pku
     );
     println!(
-        "[gflux-monitor] mpk {}",
+        "[gflux-l1] mpk {}",
         if mpk_enabled {
             "enabled"
         } else {
@@ -45,7 +45,7 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     let (online, bsp_id) = crate::cpu::smp::bring_up_aps();
     crate::boot::profile::mark("aps.end");
     println!(
-        "[gflux-monitor] smp ready: bsp={} online={}",
+        "[gflux-l1] smp ready: bsp={} online={}",
         bsp_id, online
     );
     let cpu_mask = crate::boot::initialize_r0cpu_pool(bsp_id);
@@ -54,7 +54,7 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     crate::boot::profile::mark("cpu_probes.end");
     let ready_mask = crate::boot::cpus::verify_cpu_mailbox(cpu_mask);
     println!(
-        "[gflux-monitor] boot CPU mailbox ready: r3_cpu_mask={:#x}",
+        "[gflux-l1] boot CPU mailbox ready: r3_cpu_mask={:#x}",
         ready_mask
     );
     crate::boot::retire_boot_identity();
@@ -66,10 +66,10 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     crate::boot::profile::mark("image.end");
     let timer_ticks = crate::cpu::timer::initialize();
     println!(
-        "[gflux-monitor] sidecar ready: cpu={} r3_cpu_mask={:#x} timer_ticks={}",
+        "[gflux-l1] sidecar ready: cpu={} r3_cpu_mask={:#x} timer_ticks={}",
         bsp_id, cpu_mask, timer_ticks
     );
-    println!("[gflux-monitor] boot complete");
+    println!("[gflux-l1] boot complete");
     if let Some(entry) = linux_entry {
         crate::boot::start_linux(entry, cpu_mask);
     }
@@ -79,6 +79,6 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
 #[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
-    println!("[gflux-monitor] panic: {}", info);
+    println!("[gflux-l1] panic: {}", info);
     crate::halt()
 }

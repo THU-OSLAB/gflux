@@ -380,7 +380,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux monitor backend
  
  unsigned long kallsyms_sym_address(int idx)
  {
-+#ifdef CONFIG_GFLUX_GUEST
++#ifdef CONFIG_GFLUX_L1_UOS
 +	int offset = kallsyms_offsets[idx];
 +
 +	if (offset >= 0)
@@ -401,7 +401,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux monitor backend
  #include <linux/types.h>
  
  extern const int kallsyms_offsets[];
-+#ifdef CONFIG_GFLUX_GUEST
++#ifdef CONFIG_GFLUX_L1_UOS
 +extern const unsigned long kallsyms_relative_base;
 +#endif
  extern const u8 kallsyms_names[];
@@ -945,7 +945,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux monitor backend
  		kallsymopt="${kallsymopt} --all-symbols"
 +	fi
 +
-+	if is_enabled CONFIG_GFLUX_GUEST; then
++	if is_enabled CONFIG_GFLUX_L1_UOS; then
 +		kallsymopt="${kallsymopt} --absolute-percpu"
  	fi
  

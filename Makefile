@@ -1,34 +1,27 @@
-# One source tree, with privileged operations selected by backend.
+# One source tree, with the L1 implementation selected by GFLUX_L1.
 .DEFAULT_GOAL := all
 include scripts/kernel-paths.mk
-include scripts/backends.mk
+include scripts/l1.mk
 
-.PHONY: help backend-info check-backends
+.PHONY: help info check-workspace
 help:
-	@echo 'gFlux: make [build|check|run|kmod] GFLUX_ARCH=x86 GFLUX_BACKEND=linux|monitor [GFLUX_MM=kmod]'
-	@echo 'Backends: monitor (x86, no UINTR), linux (x86, kmod)'
-	@echo 'Native output: build/<arch>-<backend>; override BUILD_DIR if needed.'
+	@echo 'gFlux: make [build|check|run|kmod] GFLUX_L1=linux|uos'
+	@echo 'L1: linux (LibOS process plus host module), uos (privileged L2 kernel)'
+	@echo 'Native output: build/$(GFLUX_L1); override BUILD_DIR if needed.'
 	@echo 'Run: make run ... RUN_ARGS="run --config BOOT_JSON"'
-	@echo 'Guest run arguments use the existing GFLUX_* environment and gflux-manager CLI.'
 
-backend-info:
-	@echo 'GFLUX_ARCH=$(FLUX_ARCH) GFLUX_BACKEND=$(GFLUX_BACKEND)'
-	@echo 'KERNEL_VERSION=$(KERNEL_VERSION)'
-	@echo 'GFLUX_MM=$(GFLUX_MM)'
-	@echo 'Linux source: $(GFLUX_LINUX_SOURCE)'
-	@echo 'Linux port: gflux'
-	@echo 'Backend implementation: $(GFLUX_PLATFORM)'
+info:
+	@echo 'GFLUX_L1=$(GFLUX_L1)'
 	@echo 'Build directory: $(BUILD_DIR)'
-	@echo 'UPF_MM=$(UPF_MM)'
+	@echo 'Linux source: $(GFLUX_LINUX_SOURCE)'
+	@echo 'L1 implementation: $(GFLUX_L1)'
 
-check-backends:
+check-workspace:
 	python3 tests/unit/test-workspace.py
-	python3 tests/unit/test-backends.py
-	python3 tests/unit/test-kernel-port.py
 
-ifeq ($(GFLUX_BACKEND),monitor)
-include scripts/monitor.mk
-check: check-backends
+ifeq ($(GFLUX_L1),uos)
+include scripts/uos.mk
+check: check-workspace
 else
 include scripts/linux.mk
 endif

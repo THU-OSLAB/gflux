@@ -4,8 +4,8 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo_root/scripts/kernel-paths.sh"
 prefix=${GFLUX_GLIBC_PREFIX:-"$repo_root/build/glibc-install"}
-rootfs=${GFLUX_OCI_INITRAMFS:-"$repo_root/build/$KERNEL_VERSION/oci-initramfs"}
-output=${GFLUX_R3_IMAGE_OUTPUT:-"$repo_root/build/$KERNEL_VERSION/oci-image"}
+rootfs=${GFLUX_OCI_INITRAMFS:-"$repo_root/build/uos/oci-initramfs"}
+output=${GFLUX_L2_IMAGE_OUTPUT:-"$repo_root/build/uos/oci-image"}
 
 if [[ ! -s "$prefix/lib/ld-linux-x86-64.so.2" || ! -s "$prefix/lib/libc.so.6" ]]; then
     echo "Build the fixed Flux glibc first: make build-glibc" >&2
@@ -27,10 +27,10 @@ mkdir -p "$rootfs/gflux-runtime"
 for library in "$prefix"/lib/*.so.*; do
     install -m 0755 "$library" "$rootfs/gflux-runtime/$(basename "$library")"
 done
-GFLUX_R3_IMAGE_OUTPUT="$output" GFLUX_INITRAMFS_SOURCE="$rootfs" \
+GFLUX_L2_IMAGE_OUTPUT="$output" GFLUX_INITRAMFS_SOURCE="$rootfs" \
     "$repo_root/scripts/build-libos-image.sh"
-GFLUX_R3_ELF="$output/gflux.elf" "$repo_root/scripts/build-monitor.sh"
+GFLUX_L2_ELF="$output/gflux.elf" "$repo_root/scripts/build-uos.sh"
 # The launcher and image share a versioned launch-description format.
 cargo build --release --manifest-path "$repo_root/Cargo.toml" -p gflux-manager
-install -m 0644 "$repo_root/build/$KERNEL_VERSION/gflux-monitor-linux.iso" "$repo_root/build/$KERNEL_VERSION/gflux-oci.iso"
-echo "OCI bootstrap image: $repo_root/build/$KERNEL_VERSION/gflux-oci.iso"
+install -m 0644 "$repo_root/build/uos/gflux-uos-l2.iso" "$repo_root/build/uos/gflux-oci.iso"
+echo "OCI bootstrap image: $repo_root/build/uos/gflux-oci.iso"

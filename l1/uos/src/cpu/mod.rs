@@ -132,7 +132,7 @@ pub fn enable() {
         ));
         assert_eq!(pkru, crate::cpu::mpk::GFLUX_APP_PKRU);
         crate::println!(
-            "[gflux-monitor] Linux xstate isolation passed: pkru_disabled=1 xrstor_preserves_pkru=1"
+            "[gflux-l1] Linux xstate isolation passed: pkru_disabled=1 xrstor_preserves_pkru=1"
         );
     }
 }

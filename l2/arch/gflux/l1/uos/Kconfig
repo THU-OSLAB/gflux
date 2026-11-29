@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0
-config GFLUX_GUEST
+config GFLUX_L1_UOS
 	def_bool y
 	depends on !COMPAT && !USER_RETURN_NOTIFIER
 	select ARCH_SUPPORTS_ATOMIC_RMW

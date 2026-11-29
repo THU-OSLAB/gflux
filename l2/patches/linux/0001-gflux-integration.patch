@@ -73,21 +73,10 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	if (limit <= ptr_size)
  		return -E2BIG;
  	limit -= ptr_size;
-@@ -877,6 +882,17 @@
+@@ -877,6 +882,6 @@
  	membarrier_exec_mmap(mm);
  
  	local_irq_disable();
-+#ifdef CONFIG_GFLUX_UPF_MM
-+	ret = flux_upf_prepare_exec_mm(mm);
-+	if (ret) {
-+		local_irq_enable();
-+		task_unlock(tsk);
-+		if (old_mm)
-+			mmap_read_unlock(old_mm);
-+		up_write(&tsk->signal->exec_update_lock);
-+		return ret;
-+	}
-+#endif
  	active_mm = tsk->active_mm;
  	tsk->active_mm = mm;
  	tsk->mm = mm;
@@ -133,7 +122,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	REG("smaps",      S_IRUGO, proc_pid_smaps_operations),
  	REG("smaps_rollup", S_IRUGO, proc_pid_smaps_rollup_operations),
  	REG("pagemap",    S_IRUSR, proc_pagemap_operations),
-+#elif defined(CONFIG_GFLUX_HOST)
++#elif defined(CONFIG_GFLUX_L1_LINUX)
 +	REG("smaps",      0444, proc_pid_smaps_operations),
  #endif
  #ifdef CONFIG_SECURITY
@@ -142,7 +131,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	REG("smaps",     S_IRUGO, proc_pid_smaps_operations),
  	REG("smaps_rollup", S_IRUGO, proc_pid_smaps_rollup_operations),
  	REG("pagemap",    S_IRUSR, proc_pagemap_operations),
-+#elif defined(CONFIG_GFLUX_HOST)
++#elif defined(CONFIG_GFLUX_L1_LINUX)
 +	REG("smaps",     0444, proc_pid_smaps_operations),
  #endif
  #ifdef CONFIG_SECURITY
@@ -187,7 +176,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  #include <linux/seq_file.h>
  #include <linux/sched/mm.h>
 +
-+#ifdef CONFIG_GFLUX_HOST
++#ifdef CONFIG_GFLUX_L1_LINUX
 +#include <asm/unistd.h>
 +#include <asm/host_dev.h>
 +#include <asm/syscalls.h>
@@ -199,7 +188,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	.release	= map_release,
  };
  
-+#ifdef CONFIG_GFLUX_HOST
++#ifdef CONFIG_GFLUX_L1_LINUX
 +
 +/* Proxy host accounting while exposing only the active guest application's VMAs. */
 +#define FLUX_SMAPS_LINE_SIZE (PATH_MAX + 512)
@@ -419,7 +408,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +	.release	= single_release,
 +};
 +
-+#endif /* CONFIG_GFLUX_HOST */
++#endif /* CONFIG_GFLUX_L1_LINUX */
 --- a/fs/read_write.c
 +++ b/fs/read_write.c
 @@ -687,6 +687,7 @@
@@ -697,7 +686,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  
  unsigned long kallsyms_sym_address(int idx)
  {
-+#ifdef CONFIG_GFLUX_GUEST
++#ifdef CONFIG_GFLUX_L1_UOS
 +	int offset = kallsyms_offsets[idx];
 +
 +	if (offset >= 0)
@@ -718,7 +707,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  #include <linux/types.h>
  
  extern const int kallsyms_offsets[];
-+#ifdef CONFIG_GFLUX_GUEST
++#ifdef CONFIG_GFLUX_L1_UOS
 +extern const unsigned long kallsyms_relative_base;
 +#endif
  extern const u8 kallsyms_names[];
@@ -953,14 +942,10 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  
 --- a/mm/memory.c
 +++ b/mm/memory.c
-@@ -1516,6 +1516,10 @@
+@@ -1516,6 +1516,6 @@
  	bool is_cow;
  	int ret;
  
-+#ifdef CONFIG_GFLUX_UPF_MM
-+	if (flux_upf_runtime_vma(src_vma))
-+		return 0;
-+#endif
  	if (!vma_needs_copy(dst_vma, src_vma))
  		return 0;
  
@@ -991,7 +976,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	unsigned long hole_pfn = 0;
  	int i, j, zone_id = 0, nid;
  
-+#if defined(CONFIG_GFLUX_HOST) && defined(CONFIG_SPARSEMEM)
++#if defined(CONFIG_GFLUX_L1_LINUX) && defined(CONFIG_SPARSEMEM)
 +	/* Flux's physical window starts at a high userspace address. There
 +	 * are no memory sections below it; walking that leading hole one
 +	 * pageblock at a time can dwarf initialization of actual memory.
@@ -1364,7 +1349,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  
 +# The gFlux Linux backend is linked again as a shared library. Its ET_REL
 +# relocations still refer to .modinfo and must survive this intermediate step.
-+ifeq ($(CONFIG_GFLUX_HOST),y)
++ifeq ($(CONFIG_GFLUX_L1_LINUX),y)
 +quiet_cmd_strip_relocs = COPY    $@
 +      cmd_strip_relocs = cp $< $@
 +endif
@@ -1471,7 +1456,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  		kallsymopt="${kallsymopt} --all-symbols"
 +	fi
 +
-+	if is_enabled CONFIG_GFLUX_GUEST; then
++	if is_enabled CONFIG_GFLUX_L1_UOS; then
 +		kallsymopt="${kallsymopt} --absolute-percpu"
  	fi
  

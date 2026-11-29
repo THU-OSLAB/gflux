@@ -261,7 +261,7 @@ pub(crate) fn configure_linux_mpk(enabled: u64) -> i64 {
     match result {
         Ok(_) => {
             crate::println!(
-                "[gflux-monitor] Linux instance MPK filter: {}",
+                "[gflux-l1] Linux instance MPK filter: {}",
                 if requested == MpkMode::On {
                     "on"
                 } else {

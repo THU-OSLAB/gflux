@@ -3,12 +3,13 @@ set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo_root/scripts/kernel-paths.sh"
-output=${GFLUX_R3_IMAGE_OUTPUT:-"$repo_root/build/$KERNEL_VERSION/libos-image"}
+l1=${GFLUX_L1:-uos}
+output=${GFLUX_L2_IMAGE_OUTPUT:-"$repo_root/build/$l1/libos-image"}
 mkdir -p "$output"
 output=$(cd "$output" && pwd)
 
-# R3 boots on R0 with no host launcher. Embed either
-# the caller's initramfs source or a small real ELF for end-to-end bring-up.
+# L2 boots on L1 with no host launcher. Embed either the caller's initramfs
+# source or a small real ELF for end-to-end bring-up.
 initramfs=${GFLUX_INITRAMFS_SOURCE:-"$output/guest-rootfs"}
 if [[ -z ${GFLUX_INITRAMFS_SOURCE:-} ]]; then
     mkdir -p "$initramfs"
@@ -32,6 +33,6 @@ fi
 "$GFLUX_LINUX_SOURCE/scripts/config" --file "$output/.config" \
     -e BLK_DEV_INITRD --set-str INITRAMFS_SOURCE "$initramfs_source"
 make -C "$GFLUX_LINUX_SOURCE" O="$output" ARCH=gflux olddefconfig
-GFLUX_R3_OUTPUT="$output" "$repo_root/scripts/build-linux.sh"
-cargo run --quiet --manifest-path "$repo_root/Cargo.toml" -p gflux-manager -- inspect-linux "$output/gflux.elf"
-echo "Guest ELF: $output/gflux.elf (run the application regression smoke to verify execution)"
+GFLUX_L2_OUTPUT="$output" "$repo_root/scripts/build-linux.sh"
+cargo run --quiet --manifest-path "$repo_root/Cargo.toml" -p gflux-manager -- inspect-l2 "$output/gflux.elf"
+echo "L2 ELF: $output/gflux.elf (run the application regression smoke to verify execution)"

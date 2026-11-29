@@ -53,8 +53,8 @@ KBUILD_CFLAGS += -mno-sse -mno-mmx -mno-sse2 -mno-3dnow -mno-avx
 
 core-y += arch/gflux/kernel/
 core-y += arch/gflux/mm/
-core-y += arch/gflux/backends/monitor/kernel/
-core-y += arch/gflux/backends/monitor/mm/
+core-y += arch/gflux/l1/uos/kernel/
+core-y += arch/gflux/l1/uos/mm/
 core-y += arch/gflux/drivers/
 core-y += arch/gflux/lib/
 core-y += arch/gflux/crypto/

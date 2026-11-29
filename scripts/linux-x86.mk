@@ -1,3 +1,4 @@
+# x86 is the only supported ISA, so no ISA selection exists.
 KCONFIG ?= native_full_defconfig
 UINTR ?= 1
 

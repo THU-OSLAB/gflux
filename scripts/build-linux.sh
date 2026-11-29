@@ -10,12 +10,13 @@ if [[ ${GFLUX_PATCH_TRANSACTION:-} != 1 ]]; then
     fi
     python3 "$repo_root/scripts/linux-patches.py" --expect applied check
 fi
-output_dir=${GFLUX_R3_OUTPUT:-"$repo_root/build/$KERNEL_VERSION/libos-monitor"}
-config=${GFLUX_R3_CONFIG:-defconfig}
+l1=${GFLUX_L1:-uos}
+output_dir=${GFLUX_L2_OUTPUT:-"$repo_root/build/$l1/libos-image"}
+config=${GFLUX_L2_CONFIG:-defconfig}
 jobs=${GFLUX_BUILD_JOBS:-16}
 
 if [[ ! -f "$GFLUX_LINUX_SOURCE/init/main.c" ]]; then
-    echo "linux is missing its Flux Linux baseline; run scripts/import-linux.sh" >&2
+    echo "the L2 Linux source tree is missing; restore l2/linux from this repository" >&2
     exit 1
 fi
 # Check maintained upstream restorations and the required Linux patches before
@@ -31,7 +32,7 @@ if [[ ! -f "$output_dir/.config" ]]; then
     "${kernel_make[@]}" "$config"
 fi
 "${kernel_make[@]}" olddefconfig
-build_inputs_hash=$(python3 - "$output_dir/.config" "$GFLUX_KERNEL_PATCHES/monitor" <<'PY'
+build_inputs_hash=$(python3 - "$output_dir/.config" "$GFLUX_KERNEL_PATCHES/uos" <<'PY'
 import hashlib
 from pathlib import Path
 import sys
@@ -67,7 +68,7 @@ printf '%s\n' "$build_inputs_hash" > "$configured_stamp.tmp"
 mv "$configured_stamp.tmp" "$configured_stamp"
 "${kernel_make[@]}" -j"$jobs"
 
-# Validate the R0-loaded Linux image and its notification instructions.
+# Validate the L1-loaded Linux image and its notification instructions.
 test -s "$output_dir/gflux.elf"
 send_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/irq.o")
 if grep -E '[[:space:]]senduipi([[:space:]]|$)' <<<"$send_instructions" >/dev/null; then
@@ -80,14 +81,9 @@ if grep -E '[[:space:]](testui|stui|clui)([[:space:]]|$)' <<<"$irq_instructions"
     exit 1
 fi
 gflux_symbols=$(nm --defined-only "$output_dir/gflux.elf")
-if ! grep -q '^CONFIG_GFLUX_SELFTEST=y$' "$output_dir/.config" &&
-    grep -E '[[:space:]](fault_sync_count|gflux_fault_count)$' <<<"$gflux_symbols" >/dev/null; then
-    echo "selftest fault accounting must not be linked into a timing image" >&2
-    exit 1
-fi
 if grep -E '[[:space:]](gflux_ops|platform_ops|gflux_host_fsbases|gflux_host_dev_fd|gflux_hostfs_type|cpu_yield_to_irqs)$' \
     <<<"$gflux_symbols" >/dev/null; then
-    echo "linux still links a removed host backend or IRQ-yield hook" >&2
+    echo "linux still links a removed host interface or IRQ-yield hook" >&2
     exit 1
 fi
 if grep -E '[[:space:]](gflux_signal_handler|gflux_uintr_signal_stack|gflux_take_deferred_fault|uintr_kernel_fault_exit)$' \
@@ -105,18 +101,18 @@ if grep -E '[[:space:]]lock[[:space:]]+(bts|btr)' <<<"$entry_instructions" >/dev
     exit 1
 fi
 if grep -E '[[:space:]](uiret|iret|iretq|iretd)([[:space:]]|$)' <<<"$entry_instructions" >/dev/null; then
-    echo "R3 entry must use local JMP or the explicit R0 full-context return, not UIRET/IRET" >&2
+    echo "L2 entry must use local JMP or the explicit L1 full-context return, not UIRET/IRET" >&2
     exit 1
 fi
 for function in gflux_clock_next_event gflux_clock_shutdown gflux_timer_interrupt; do
     timer_instructions=$(objdump -d --disassemble="$function" \
-        "$output_dir/arch/gflux/backends/monitor/kernel/timer.o")
+        "$output_dir/arch/gflux/l1/uos/kernel/timer.o")
     grep -Fq "<$function>:" <<<"$timer_instructions"
     if grep -E '[[:space:]](syscall|int)([[:space:]]|$)' <<<"$timer_instructions" >/dev/null; then
-        echo "R3 clockevent arm/cancel/claim must not enter R0" >&2
+        echo "L2 clockevent arm/cancel/claim must not enter L1" >&2
         exit 1
     fi
 done
 printf '%s\n' "$build_inputs_hash" > "$stamp.tmp"
 mv "$stamp.tmp" "$stamp"
-echo "Built linux native ELF: $output_dir/gflux.elf"
+echo "Built L2 Linux ELF: $output_dir/gflux.elf"

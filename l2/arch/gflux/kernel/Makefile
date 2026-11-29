@@ -1,4 +1,4 @@
-ifeq ($(CONFIG_GFLUX_HOST),y)
+ifeq ($(CONFIG_GFLUX_L1_LINUX),y)
 extra-y := vmlinux.lds
 else
 extra-y := vmlinux.lds
@@ -62,7 +62,7 @@ obj-y += rewrite.o
 quiet_cmd_gflux_xol_core = GEN     $@
       cmd_gflux_xol_core = $(PYTHON3) $(srctree)/arch/gflux/kernel/gen-xol-core.py $(srctree)/arch/x86/kernel/uprobes.c $@
 
-$(obj)/xol-core.inc: $(wildcard $(srctree)/arch/x86/lib/insn-eval.c) $(GFLUX_ROOT)/l2/arch/gflux/versions/$(KERNEL_VERSION)/xol.py $(srctree)/arch/x86/kernel/uprobes.c $(srctree)/arch/gflux/kernel/gen-xol-core.py FORCE
+$(obj)/xol-core.inc: $(wildcard $(srctree)/arch/x86/lib/insn-eval.c) $(GFLUX_ROOT)/l2/arch/gflux/xol.py $(srctree)/arch/x86/kernel/uprobes.c $(srctree)/arch/gflux/kernel/gen-xol-core.py FORCE
 	$(call if_changed,gflux_xol_core)
 $(obj)/xol.o: $(obj)/xol-core.inc
 

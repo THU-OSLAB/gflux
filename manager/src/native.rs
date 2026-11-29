@@ -92,7 +92,7 @@ impl Options {
         let executable = options
             .get("--linux-backend")
             .map(PathBuf::from)
-            .unwrap_or_else(|| kernel.with_file_name("gflux-backend-linux"));
+            .unwrap_or_else(|| kernel.with_file_name("gflux-l1-linux"));
         Ok(Self {
             bundle: required("--bundle")?.into(),
             executable,

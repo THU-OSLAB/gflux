@@ -62,7 +62,7 @@ impl ExceptionProbe {
             }
             let total = summarize(&totals);
             crate::println!(
-                "[gflux-monitor] exception path probe: cpu={} vector=14 samples={} read_median={} admit_median={} snapshot_median={} copy_median={} finish_median={} total_median={} total_p95={} tsc_ticks",
+                "[gflux-l1] exception path probe: cpu={} vector=14 samples={} read_median={} admit_median={} snapshot_median={} copy_median={} finish_median={} total_median={} total_p95={} tsc_ticks",
                 cpu,
                 SAMPLES,
                 read.1,

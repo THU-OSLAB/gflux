@@ -22,7 +22,7 @@
 	set_pmd(pmd, __pmd(_PAGE_TABLE + ((unsigned long long)page_to_pfn(pte) \
 					  << (unsigned long long)PAGE_SHIFT)))
 
-/* Provided by arch/gflux/backends/linux/mm/mmu.c. */
+/* Provided by arch/gflux/l1/linux/mm/mmu.c. */
 extern pgd_t *pgd_alloc(struct mm_struct *mm);
 
 #define __pte_free_tlb(tlb, pte, address)                          \

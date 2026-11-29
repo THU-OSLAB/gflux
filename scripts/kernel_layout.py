@@ -1,39 +1,33 @@
 #!/usr/bin/env python3
-"""Resolve one LibOS kernel without changing either source tree."""
+"""Resolve the single L2 source tree and its L1 patch directories."""
 import argparse
-import os
 from pathlib import Path
 import re
 import shlex
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSIONS = ("7.2",)
 
 
 class Layout:
-    def __init__(self, root=ROOT, version=None):
+    def __init__(self, root=ROOT):
         self.root = Path(root)
-        self.version = version or os.environ.get("KERNEL_VERSION", "7.2")
-        if self.version not in VERSIONS:
-            raise ValueError("KERNEL_VERSION must be 7.2")
         self.source = self.root / "l2/linux"
         self.arch = self.root / "l2/arch/gflux"
         self.patches = self.root / "l2/patches"
-        self.build = self.root / "build" / self.version
 
-    def patch_dir(self, backend):
-        if backend not in ("monitor", "linux"):
-            raise ValueError("patch backend must be monitor or linux")
-        return self.patches / backend
+    def patch_dir(self, l1):
+        if l1 not in ("linux", "uos"):
+            raise ValueError("patch directory must be linux or uos")
+        return self.patches / l1
 
     def validate_source(self):
         text = (self.source / "Makefile").read_text()
         major = re.search(r"^VERSION\s*=\s*(\d+)\s*$", text, re.M)
         minor = re.search(r"^PATCHLEVEL\s*=\s*(\d+)\s*$", text, re.M)
-        if not major or not minor or f"{major[1]}.{minor[1]}" != self.version:
-            raise ValueError("kernel source directory and upstream version disagree")
+        if not major or not minor or (major[1], minor[1]) != ("7", "2"):
+            raise ValueError("l2/linux is not the pinned Linux 7.2 source tree")
         if (self.source / "arch/gflux").resolve() != self.arch.resolve():
-            raise ValueError("kernel must use the shared arch/gflux")
+            raise ValueError("l2/linux must use the shared arch/gflux")
 
 
 def main():
@@ -41,7 +35,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--source", action="store_true")
     mode.add_argument("--arch", action="store_true")
-    mode.add_argument("--patch-dir", choices=("monitor", "linux"))
+    mode.add_argument("--patch-dir", choices=("linux", "uos"))
     mode.add_argument("--shell", action="store_true")
     args = parser.parse_args()
     try:
@@ -50,8 +44,7 @@ def main():
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if args.shell:
-        values = {"KERNEL_VERSION": layout.version, "GFLUX_KERNEL_SERIES": layout.version,
-                  "GFLUX_ROOT": layout.root, "GFLUX_LINUX_SOURCE": layout.source,
+        values = {"GFLUX_ROOT": layout.root, "GFLUX_LINUX_SOURCE": layout.source,
                   "GFLUX_ARCH_SOURCE": layout.arch, "GFLUX_KERNEL_PATCHES": layout.patches}
         for name, value in values.items():
             print(f"export {name}={shlex.quote(str(value))}")

@@ -76,7 +76,7 @@ pub fn initialize() {
             Ok(device) => device,
             Err(error) => {
                 crate::println!(
-                    "[gflux-monitor] PCI endpoint rejected: devfn={:#x} error={} BARs={:x?} masks={:x?}",
+                    "[gflux-l1] PCI endpoint rejected: devfn={:#x} error={} BARs={:x?} masks={:x?}",
                     devfn,
                     error,
                     &config[4..10],
@@ -86,21 +86,21 @@ pub fn initialize() {
             }
         };
         if inventory.count == MAX_DEVICES {
-            crate::println!("[gflux-monitor] PCI endpoint rejected: inventory full");
+            crate::println!("[gflux-l1] PCI endpoint rejected: inventory full");
             continue;
         }
         let index = inventory.count;
         inventory.devices[index] = device;
         inventory.count += 1;
         crate::println!(
-            "[gflux-monitor] PCI endpoint admitted: 00:{:02x}.{} BARs={:x?}",
+            "[gflux-l1] PCI endpoint admitted: 00:{:02x}.{} BARs={:x?}",
             devfn >> 3,
             devfn & 7,
             &config[4..10]
         );
     }
     crate::println!(
-        "[gflux-monitor] PCI inventory ready: endpoints={}",
+        "[gflux-l1] PCI inventory ready: endpoints={}",
         inventory.count
     );
 }

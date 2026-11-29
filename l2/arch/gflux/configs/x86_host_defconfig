@@ -161,7 +161,7 @@ CONFIG_TRACEPOINTS=y
 # end of Kexec and crash features
 # end of General setup
 
-CONFIG_GFLUX_HOST=y
+CONFIG_GFLUX_L1_LINUX=y
 
 #
 # Flux configuration

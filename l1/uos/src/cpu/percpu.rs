@@ -192,7 +192,7 @@ pub fn init_in_place() -> Result<usize, InitError> {
         && self_symbol_vma() == template_start();
     if !valid {
         crate::println!(
-            "[gflux-monitor] invalid percpu layout: template={:#x}..{:#x} size={} stride={} areas={:#x}..{:#x} count={} self={:#x}",
+            "[gflux-l1] invalid percpu layout: template={:#x}..{:#x} size={} stride={} areas={:#x}..{:#x} count={} self={:#x}",
             template_start(),
             template_end(),
             area_size(),

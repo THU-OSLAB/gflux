@@ -21,7 +21,7 @@ impl VmConfig {
     pub fn new(host: &dyn HostPlatform) -> Self {
         Self {
             name: "gflux".into(),
-            image: "build/gflux-monitor.iso".into(),
+            image: "build/gflux-uos.iso".into(),
             bios: None,
             cpus: 1,
             memory: "256M".into(),

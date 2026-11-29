@@ -8,7 +8,7 @@
 
 #include <asm/vdso.h>
 
-#ifdef CONFIG_GFLUX_HOST
+#ifdef CONFIG_GFLUX_L1_LINUX
 #include <asm/host_mm.h>
 #include <asm/host_ops.h>
 #define gflux_vdso_start flux_vdso_start
@@ -26,7 +26,7 @@ extern const char gflux_vdso_end[];
 static void *vdso_code;
 static unsigned long vdso_size;
 
-#ifndef CONFIG_GFLUX_HOST
+#ifndef CONFIG_GFLUX_L1_LINUX
 bool gflux_vdso_exec_page(const struct page *page)
 {
 	unsigned long address = (unsigned long)page_address(page);
@@ -78,7 +78,7 @@ void __init gflux_vdso_init(void)
 	if (!vdso_code)
 		panic("cannot allocate gFlux vDSO pages");
 	memcpy(vdso_code, gflux_vdso_start, vdso_size);
-#ifdef CONFIG_GFLUX_HOST
+#ifdef CONFIG_GFLUX_L1_LINUX
 	error = flux_ops_rewrite_exec(vdso_code, vdso_size);
 #else
 	error = gflux_rewrite_exec(vdso_code, vdso_size, NULL);
@@ -117,7 +117,7 @@ int gflux_map_vdso(struct mm_struct *mm)
 	ret = (long)base;
 	if (IS_ERR_VALUE(base))
 		goto out;
-#ifdef CONFIG_GFLUX_HOST
+#ifdef CONFIG_GFLUX_L1_LINUX
 	ret = flux_host_mm_reserve_alias_range(base, vvar_size + vdso_size, false);
 	if (ret)
 		goto out;

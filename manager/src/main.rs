@@ -21,7 +21,7 @@ fn main() -> ExitCode {
     match args.next().as_deref() {
         Some("doctor") => doctor(),
         Some("qemu-command") => runner::print_command(args.collect()),
-        Some("run-monitor") => runner::run(args.collect()),
+        Some("run-uos") => runner::run(args.collect()),
         Some("run-bundle") => runner::run_bundle(args.collect()),
         Some("inspect-linux") => inspect_r3(args.collect()),
         Some("help") | Some("--help") | Some("-h") | None => {
@@ -42,10 +42,10 @@ fn usage() {
          Usage:\n  gflux-manager doctor\n  \
          gflux-manager inspect-linux ELF_PATH\n  \
          gflux-manager qemu-command [OPTIONS]\n  \
-         gflux-manager run-monitor [--name NAME] [--image PATH] [--bios PATH] [--cpus N] [--memory SIZE] \
+         gflux-manager run-uos [--name NAME] [--image PATH] [--bios PATH] [--cpus N] [--memory SIZE] \
          [--accel kvm|whpx|tcg] [--qemu PATH] [--cpu-model MODEL] [--host-cpus LIST] [--vfio BDF] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
          gflux-manager run-bundle [--backend monitor] --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
-         [--backend-cpu CPU] [--console-log NEW_PATH] [run-monitor options, except --hostfs]\n\n\
+         [--backend-cpu CPU] [--console-log NEW_PATH] [run-uos options, except --hostfs]\n\n\
          Linux: run-bundle --backend linux --bundle DIRECTORY --kernel LIBOS_SO --init INIT --runtime LIBC_DIRECTORY --host-cpus LIST [--counter-hz HZ] [--memory BYTES] [--linux-backend EXECUTABLE] [--console-log NEW_PATH]"
     );
 }

@@ -165,7 +165,7 @@ unsafe extern "C" {
 pub fn bring_up_aps() -> (u8, u8) {
     let lapic = LocalApic::enable();
     crate::println!(
-        "[gflux-monitor] local APIC mode: {}",
+        "[gflux-l1] local APIC mode: {}",
         if lapic.is_x2apic() { "x2apic" } else { "xapic" }
     );
     let bsp_id = lapic.id();
@@ -188,7 +188,7 @@ pub fn bring_up_aps() -> (u8, u8) {
     unsafe { crate::cpu::gdt::init_cpu(usize::from(bsp_id), stack_top(bsp_id)) };
     crate::entry::syscall::install();
     crate::println!(
-        "[gflux-monitor] percpu ready: register=gsbase stride={} cpus={}",
+        "[gflux-l1] percpu ready: register=gsbase stride={} cpus={}",
         crate::cpu::percpu::area_stride(),
         area_count
     );
@@ -240,7 +240,7 @@ pub fn bring_up_aps() -> (u8, u8) {
         if ONLINE_MASK.load(Ordering::Acquire) & bit != 0 {
             online += 1;
         } else {
-            crate::println!("[gflux-monitor] AP {} startup timed out", apic_id);
+            crate::println!("[gflux-l1] AP {} startup timed out", apic_id);
         }
     }
 
@@ -276,7 +276,7 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
     let actual_id = lapic.id();
     if u32::from(actual_id) != expected_id {
         crate::println!(
-            "[gflux-monitor] AP id mismatch: expected={} actual={}",
+            "[gflux-l1] AP id mismatch: expected={} actual={}",
             expected_id,
             actual_id
         );
@@ -287,7 +287,7 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
     crate::cpu::user_gs::initialize();
     crate::mm::tlb::init_cpu();
     if local_state().id() != usize::from(actual_id) {
-        crate::println!("[gflux-monitor] cpu{} GS per-CPU mismatch", actual_id);
+        crate::println!("[gflux-l1] cpu{} GS per-CPU mismatch", actual_id);
         crate::halt();
     }
 
@@ -309,7 +309,7 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
         .store(unsafe { handler_stack_top(actual_id) }, Ordering::Release);
     ONLINE_MASK.fetch_or(1_u64 << actual_id, Ordering::Release);
     crate::println!(
-        "[gflux-monitor] cpu{} online (GS per-CPU, pinned ring3 idle)",
+        "[gflux-l1] cpu{} online (GS per-CPU, pinned ring3 idle)",
         actual_id
     );
     unsafe {
@@ -330,7 +330,7 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
         Ok(pkru) => pkru,
         Err(()) => {
             crate::println!(
-                "[gflux-monitor] rejected page fault with invalid PKRU on cpu{}",
+                "[gflux-l1] rejected page fault with invalid PKRU on cpu{}",
                 id
             );
             crate::halt();
@@ -347,7 +347,7 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
             .with_mut(|state| state.fault_return.save(address, frame, interrupted_pkru));
     if !valid {
         crate::println!(
-            "[gflux-monitor] fatal page fault: cpu={} address={:#x} error={:#x} rip={:#x}",
+            "[gflux-l1] fatal page fault: cpu={} address={:#x} error={:#x} rip={:#x}",
             id,
             address,
             frame.error,
@@ -362,7 +362,7 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
         ..
     }) = registered_handlers()
     else {
-        crate::println!("[gflux-monitor] cpu{} has no fault handler", id);
+        crate::println!("[gflux-l1] cpu{} has no fault handler", id);
         crate::halt();
     };
     let fault_index = fault_index.expect("validated fault index missing");
@@ -399,7 +399,7 @@ pub fn handle_exception(vector: u64, address: u64, frame: *mut PageFaultFrame) {
             return;
         }
         crate::println!(
-            "[gflux-monitor] rejected Linux exception context: vector={} ip={:#x} sp={:#x}",
+            "[gflux-l1] rejected Linux exception context: vector={} ip={:#x} sp={:#x}",
             vector,
             frame.rip,
             frame.rsp
@@ -410,7 +410,7 @@ pub fn handle_exception(vector: u64, address: u64, frame: *mut PageFaultFrame) {
         handle_page_fault(address, frame);
     } else {
         crate::println!(
-            "[gflux-monitor] fatal exception: cpu={} vector={} error={:#x} ip={:#x}",
+            "[gflux-l1] fatal exception: cpu={} vector={} error={:#x} ip={:#x}",
             local.id(),
             vector,
             frame.error,
@@ -653,7 +653,7 @@ pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
     };
     if id >= MAX_CPUS || frame.cs & 3 != 3 || actual != expected {
         crate::println!(
-            "[gflux-monitor] rejected app MPK ready: cpu={} actual={:#x} expected={:#x}",
+            "[gflux-l1] rejected app MPK ready: cpu={} actual={:#x} expected={:#x}",
             id,
             actual,
             expected
@@ -707,7 +707,7 @@ pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
         && pkru == GFLUX_KERNEL_PKRU
         && crate::boot::cpus::submit_cpu_ready(id as u8, frame.rsi as u32);
     if !valid {
-        crate::println!("[gflux-monitor] rejected sidecar request on cpu{}", id);
+        crate::println!("[gflux-l1] rejected sidecar request on cpu{}", id);
         crate::halt();
     }
 }
@@ -725,7 +725,7 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
         .flatten()
     else {
         crate::println!(
-            "[gflux-monitor] invalid delegated fault return on cpu{}",
+            "[gflux-l1] invalid delegated fault return on cpu{}",
             id
         );
         crate::halt();
@@ -735,20 +735,20 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
     if error & PF_ERROR_CLASS_MASK != PF_USER_READ_NOT_PRESENT || fault_index(id, address).is_none()
     {
         crate::println!(
-            "[gflux-monitor] rejected delegated fault commit on cpu{}",
+            "[gflux-l1] rejected delegated fault commit on cpu{}",
             id
         );
         crate::halt();
     }
     if !validate_and_revoke_lent_pt(id, address) {
         crate::println!(
-            "[gflux-monitor] rejected lent page-table update on cpu{}",
+            "[gflux-l1] rejected lent page-table update on cpu{}",
             id
         );
         crate::halt();
     }
     if !crate::cpu::pkru::restore_domain(interrupted_pkru) {
-        crate::println!("[gflux-monitor] rejected fault return PKRU on cpu{}", id);
+        crate::println!("[gflux-l1] rejected fault return PKRU on cpu{}", id);
         crate::halt();
     }
 }
@@ -762,7 +762,7 @@ pub fn handle_fault_success(frame: *mut InterruptFrame) {
         return;
     }
     if id >= MAX_CPUS || frame.cs & 3 != 3 {
-        crate::println!("[gflux-monitor] invalid fault-success gate on cpu{}", id);
+        crate::println!("[gflux-l1] invalid fault-success gate on cpu{}", id);
         crate::halt();
     }
     tests::fault_completed();
@@ -797,7 +797,7 @@ fn validate_and_revoke_lent_pt(id: usize, fault_address: u64) -> bool {
             };
             if actual != expected {
                 crate::println!(
-                    "[gflux-monitor] lent PT mismatch: cpu={} index={} actual={:#x} expected={:#x}",
+                    "[gflux-l1] lent PT mismatch: cpu={} index={} actual={:#x} expected={:#x}",
                     id,
                     entry_index,
                     actual,

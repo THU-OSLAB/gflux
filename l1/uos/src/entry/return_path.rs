@@ -23,7 +23,7 @@ pub fn record_probe(phase: u64) {
     let bit = 1 << (phase - 1);
     let old = OBSERVED_PROBES.fetch_or(bit, Ordering::Relaxed);
     if old != 31 && old | bit == 31 {
-        crate::println!("[gflux-monitor] local return windows passed: phases=5 complete_context=1");
+        crate::println!("[gflux-l1] local return windows passed: phases=5 complete_context=1");
     }
 }
 

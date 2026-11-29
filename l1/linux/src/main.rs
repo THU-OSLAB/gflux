@@ -1,19 +1,19 @@
 use gflux_abi::{bootstrap::LinuxBoot, linux as wire};
-use gflux_backend_linux::{device, kernel::Kernel};
+use gflux_l1_linux::{device, kernel::Kernel};
 use std::ffi::{CString, OsStr};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 #[global_allocator]
-static ALLOCATOR: gflux_backend_linux::arena::SharedAllocator =
-    gflux_backend_linux::arena::SharedAllocator;
+static ALLOCATOR: gflux_l1_linux::arena::SharedAllocator =
+    gflux_l1_linux::arena::SharedAllocator;
 
 fn main() {
     match command() {
         Ok(status) => std::process::exit(status),
         Err(error) => {
-            eprintln!("gflux-backend-linux: {error}");
+            eprintln!("gflux-l1-linux: {error}");
             std::process::exit(1);
         }
     }
@@ -37,11 +37,11 @@ fn command() -> io::Result<i32> {
             if let Some(score) = boot.oom_score_adj {
                 std::fs::write("/proc/self/oom_score_adj", score.to_string())?;
             }
-            unsafe { gflux_backend_linux::runtime::run(&boot) }
+            unsafe { gflux_l1_linux::runtime::run(&boot) }
         }
         [] => {
             println!(
-                "gflux-backend-linux describe --kernel LIBRARY\ngflux-backend-linux run --config BOOT_JSON"
+                "gflux-l1-linux describe --kernel LIBRARY\ngflux-l1-linux run --config BOOT_JSON"
             );
             Ok(0)
         }

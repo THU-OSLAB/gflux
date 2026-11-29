@@ -19,6 +19,6 @@ if [[ ! -f "$output/.config" ]]; then
 fi
 "$GFLUX_LINUX_SOURCE/scripts/config" --file "$output/.config" \
     -e MLX5_CORE -e MLX5_CORE_EN -e NET_DEV_FNET -e DEVTMPFS -e BLK_DEV_INITRD
-GFLUX_R3_IMAGE_OUTPUT="$output" GFLUX_INITRAMFS_SOURCE="$rootfs" scripts/build-libos-image.sh
-GFLUX_R3_ELF="$output/gflux.elf" GFLUX_R3_MEMORY=1G scripts/build-monitor.sh
+GFLUX_L2_IMAGE_OUTPUT="$output" GFLUX_INITRAMFS_SOURCE="$rootfs" scripts/build-libos-image.sh
+GFLUX_L2_ELF="$output/gflux.elf" GFLUX_L2_MEMORY=1G scripts/build-uos.sh
 cargo build --release -p gflux-manager

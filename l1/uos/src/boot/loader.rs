@@ -240,7 +240,7 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
         mark("instance.info.end");
         super::profile::instance(item.id().raw(), "prepare.end");
         crate::println!(
-            "[gflux-monitor] instance {} ready: r0cpu_mask={:#x} seed_ro_bytes={} bias={:#x} root={:#x} RAM={:#x}+{:#x}",
+            "[gflux-l1] instance {} ready: r0cpu_mask={:#x} seed_ro_bytes={} bias={:#x} root={:#x} RAM={:#x}+{:#x}",
             index + 1,
             assignment.r0cpu_mask,
             seed.readonly_bytes,

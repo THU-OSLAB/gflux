@@ -48,10 +48,10 @@ pub(crate) fn run_early() {
     let claimed = notify.try_claim();
     let pending = notify.complete(false);
     assert!(posted && requested && claimed == Some(5) && !pending);
-    crate::println!("[gflux-monitor] software-UINTR state machine ready");
+    crate::println!("[gflux-l1] software-UINTR state machine ready");
     let caps = check_address_spaces();
     crate::println!(
-        "[gflux-monitor] address-space switch passed: pcid={} invpcid={}",
+        "[gflux-l1] address-space switch passed: pcid={} invpcid={}",
         caps.pcid,
         caps.invpcid
     );
@@ -237,7 +237,7 @@ pub(crate) fn fault_completed() {
 
 fn check_page_faults(online: u8, bsp_id: u8) {
     if online <= 1 {
-        crate::println!("[gflux-monitor] page-fault delegation skipped (single r0cpu)");
+        crate::println!("[gflux-l1] page-fault delegation skipped (single r0cpu)");
         return;
     }
 
@@ -265,12 +265,12 @@ fn check_page_faults(online: u8, bsp_id: u8) {
         samples += FAULTS_PER_CPU;
     }
     crate::println!(
-        "[gflux-monitor] page-fault delegation passed: aps={} faults_per_ap={}",
+        "[gflux-l1] page-fault delegation passed: aps={} faults_per_ap={}",
         online - 1,
         FAULTS_PER_CPU
     );
     crate::println!(
-        "[gflux-monitor] page-fault latency: samples={} min={} mean={} max={} cycles",
+        "[gflux-l1] page-fault latency: samples={} min={} mean={} max={} cycles",
         samples,
         minimum,
         total / samples,
@@ -280,7 +280,7 @@ fn check_page_faults(online: u8, bsp_id: u8) {
 
 fn check_mpk_return(online: u8, bsp_id: u8) {
     if online <= 1 {
-        crate::println!("[gflux-monitor] MPK return skipped (single r0cpu)");
+        crate::println!("[gflux-l1] MPK return skipped (single r0cpu)");
         return;
     }
     for id in 0..MAX_CPUS as u8 {
@@ -293,7 +293,7 @@ fn check_mpk_return(online: u8, bsp_id: u8) {
         }
     }
     crate::println!(
-        "[gflux-monitor] MPK return policy passed: app_domain={}",
+        "[gflux-l1] MPK return policy passed: app_domain={}",
         crate::cpu::pkru::supported()
     );
 }
@@ -324,7 +324,7 @@ fn check_cooperative_tlb(online_count: u8, bsp_id: u8) {
         }
     }
     crate::println!(
-        "[gflux-monitor] cooperative TLB shootdown passed: cli_waiters={}",
+        "[gflux-l1] cooperative TLB shootdown passed: cli_waiters={}",
         targets.count_ones()
     );
 }
@@ -369,12 +369,12 @@ fn check_local_tlb_fence() {
         }
     }
     spaces.destroy(handle).unwrap();
-    crate::println!("[gflux-monitor] local TLB fence passed: coordinator_held=1 no_publication=1");
+    crate::println!("[gflux-l1] local TLB fence passed: coordinator_held=1 no_publication=1");
 }
 
 fn check_tlb_shootdown(online_count: u8, bsp_id: u8) {
     if online_count <= 1 {
-        crate::println!("[gflux-monitor] TLB shootdown skipped (single r0cpu)");
+        crate::println!("[gflux-l1] TLB shootdown skipped (single r0cpu)");
         return;
     }
 
@@ -415,7 +415,7 @@ fn check_tlb_shootdown(online_count: u8, bsp_id: u8) {
     }
     spaces.destroy(handle).unwrap();
     crate::println!(
-        "[gflux-monitor] TLB shootdown passed: generation={} targets={:#x}",
+        "[gflux-l1] TLB shootdown passed: generation={} targets={:#x}",
         shootdown.generation,
         shootdown.targets
     );
@@ -423,7 +423,7 @@ fn check_tlb_shootdown(online_count: u8, bsp_id: u8) {
 
 fn check_ipi(online: u8, bsp_id: u8) {
     if online <= 1 {
-        crate::println!("[gflux-monitor] ipi self-test skipped (single r0cpu)");
+        crate::println!("[gflux-l1] ipi self-test skipped (single r0cpu)");
         return;
     }
 
@@ -440,7 +440,7 @@ fn check_ipi(online: u8, bsp_id: u8) {
         BENCHMARK_SOFT_VECTOR
     ));
     wait_for_count(target_index, before + 1);
-    crate::println!("[gflux-monitor] ipi self-test passed: target={}", target);
+    crate::println!("[gflux-l1] ipi self-test passed: target={}", target);
 }
 
 /// Deterministically posts work while CPL3 is inside a notification handler.
@@ -502,7 +502,7 @@ fn check_pending_notifications(online: u8, bsp_id: u8) {
     assert_eq!(remote.notify().pending(), 0);
     assert_eq!(remote.notify().state(), crate::abi::NOTIFY_ENABLED);
     crate::println!(
-        "[gflux-monitor] pending notification passed: target={} handlers=3 reliable_ipi=1 tlb_generation={}",
+        "[gflux-l1] pending notification passed: target={} handlers=3 reliable_ipi=1 tlb_generation={}",
         target,
         generation
     );
@@ -540,7 +540,7 @@ fn check_irq_enable(online: u8, bsp_id: u8) {
         );
     }
     crate::println!(
-        "[gflux-monitor] software IRQ enable passed: aps={} masked_arrivals=1",
+        "[gflux-l1] software IRQ enable passed: aps={} masked_arrivals=1",
         online - 1
     );
 }
@@ -574,7 +574,7 @@ fn check_notification_send(cpu_mask: u64) {
         );
     }
     crate::println!(
-        "[gflux-monitor] notification send gate passed: cpus={} timer_vector=1",
+        "[gflux-l1] notification send gate passed: cpus={} timer_vector=1",
         count
     );
 }

@@ -218,7 +218,7 @@ pub unsafe fn stage(info: u32) {
     );
     assert!(private_start + count as u64 * stride <= end);
     crate::println!(
-        "[gflux-monitor] seed registry ready: seeds={} instances={} pool={:#x}+{:#x}",
+        "[gflux-l1] seed registry ready: seeds={} instances={} pool={:#x}+{:#x}",
         seeds,
         count,
         base,

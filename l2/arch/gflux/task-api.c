@@ -6,7 +6,7 @@
 #include <linux/sched/coredump.h>
 #include <asm/gflux-task-api.h>
 
-#ifdef CONFIG_GFLUX_HOST
+#ifdef CONFIG_GFLUX_L1_LINUX
 void gflux_init_dumpable(struct mm_struct *mm)
 {
 	BUG_ON(mm != current->mm);
