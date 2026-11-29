@@ -1,4 +1,4 @@
-#define pr_fmt(fmt) "flux_irq: " fmt
+#define pr_fmt(fmt) "flux_uintr: " fmt
 
 #include <asm/apic.h>
 #include <asm/cpufeature.h>
@@ -32,7 +32,7 @@
 
 #include "dev.h"
 #include "mpk.h"
-#include "irq.h"
+#include "uintr.h"
 #include "compat.h"
 #include "posted_irq.h"
 
@@ -46,39 +46,39 @@
 #define XSAVES ".byte " REX_PREFIX "0x0f,0xc7,0x2f"
 #define XRSTORS ".byte " REX_PREFIX "0x0f,0xc7,0x1f"
 
-static __ro_after_init struct irq_xstate irq_null_state;
+static __ro_after_init struct uintr_xstate uintr_null_state;
 static __ro_after_init struct tracepoint *sched_switch_tp;
 static __ro_after_init struct tracepoint *signal_deliver_tp;
-static struct irq_signal_record *irq_signal_records;
-static struct flux_posted_irq irq_posted_irq;
-static int irq_cpuhp_state = -1;
-static bool __ro_after_init irq_enabled;
+static struct uintr_signal_record *uintr_signal_records;
+static struct flux_posted_irq uintr_posted_irq;
+static int uintr_cpuhp_state = -1;
+static bool __ro_after_init uintr_enabled;
 
-bool flux_has_irq(void)
+bool flux_has_uintr(void)
 {
-	return irq_enabled;
+	return uintr_enabled;
 }
-static inline struct irq_percpu *get_irq_pcpu(int cpu)
+static inline struct uintr_percpu *get_uintr_pcpu(int cpu)
 {
-	return &per_cpu_ptr(&flux_percpu, cpu)->irq;
-}
-
-static inline struct irq_percpu *get_irq_this_cpu(void)
-{
-	return &this_cpu_ptr(&flux_percpu)->irq;
+	return &per_cpu_ptr(&flux_percpu, cpu)->uintr;
 }
 
-static void irq_xrstors(struct irq_xstate *xs);
-static void irq_xsaves(struct irq_xstate *xs);
-static bool irq_return_from_kernel(struct irq_percpu *p,
+static inline struct uintr_percpu *get_uintr_this_cpu(void)
+{
+	return &this_cpu_ptr(&flux_percpu)->uintr;
+}
+
+static void uintr_xrstors(struct uintr_xstate *xs);
+static void uintr_xsaves(struct uintr_xstate *xs);
+static bool uintr_return_from_kernel(struct uintr_percpu *p,
 				     bool notify_pending);
 
-static void __irq_load_signal_state(struct irq_percpu *p)
+static void __uintr_load_signal_state(struct uintr_percpu *p)
 {
-	u8 uinv = p->cur_xstate.irq.misc.uinv;
-	bool uif = p->cur_xstate.irq.misc.uif;
-	u64 upid_addr = p->cur_xstate.irq.upid_addr;
-	u64 uirr = p->cur_xstate.irq.uirr;
+	u8 uinv = p->cur_xstate.uintr.misc.uinv;
+	bool uif = p->cur_xstate.uintr.misc.uif;
+	u64 upid_addr = p->cur_xstate.uintr.upid_addr;
+	u64 uirr = p->cur_xstate.uintr.uirr;
 
 	/*
 	 * Keep the sender half of the interrupted state live so synchronous
@@ -90,18 +90,18 @@ static void __irq_load_signal_state(struct irq_percpu *p)
 	 * interrupted image together with receiver_loaded=false.
 	 */
 	p->receiver_loaded = false;
-	p->cur_xstate.irq.misc.uinv = 0;
-	p->cur_xstate.irq.misc.uif = false;
-	p->cur_xstate.irq.upid_addr = 0;
-	p->cur_xstate.irq.uirr = 0;
-	irq_xrstors(&p->cur_xstate);
-	p->cur_xstate.irq.misc.uinv = uinv;
-	p->cur_xstate.irq.misc.uif = uif;
-	p->cur_xstate.irq.upid_addr = upid_addr;
-	p->cur_xstate.irq.uirr = uirr;
+	p->cur_xstate.uintr.misc.uinv = 0;
+	p->cur_xstate.uintr.misc.uif = false;
+	p->cur_xstate.uintr.upid_addr = 0;
+	p->cur_xstate.uintr.uirr = 0;
+	uintr_xrstors(&p->cur_xstate);
+	p->cur_xstate.uintr.misc.uinv = uinv;
+	p->cur_xstate.uintr.misc.uif = uif;
+	p->cur_xstate.uintr.upid_addr = upid_addr;
+	p->cur_xstate.uintr.uirr = uirr;
 }
 
-static void irq_load_signal_state(struct irq_percpu *p)
+static void uintr_load_signal_state(struct uintr_percpu *p)
 {
 	unsigned long flags;
 
@@ -111,13 +111,13 @@ static void irq_load_signal_state(struct irq_percpu *p)
 	 * cur_xstate while its receiver is quarantined.
 	 */
 	local_irq_save(flags);
-	__irq_load_signal_state(p);
+	__uintr_load_signal_state(p);
 	local_irq_restore(flags);
 }
 
-void irq_reclear_signal_uif(void)
+void uintr_reclear_signal_uif(void)
 {
-	struct irq_percpu *p;
+	struct uintr_percpu *p;
 
 	/*
 	 * Signal setup can reload Linux's supervisor FPU image after signal entry
@@ -125,14 +125,14 @@ void irq_reclear_signal_uif(void)
 	 * without modifying the saved interrupted receiver or its sender UITT.
 	 */
 	preempt_disable();
-	p = get_irq_this_cpu();
+	p = get_uintr_this_cpu();
 	if (p->assigned_task == current && !p->is_admin_ctx &&
 	    p->sig_uif_depth && !p->receiver_loaded)
-		irq_load_signal_state(p);
+		uintr_load_signal_state(p);
 	preempt_enable();
 }
 
-static void irq_signal_state_reset(struct irq_percpu *p)
+static void uintr_signal_state_reset(struct uintr_percpu *p)
 {
 	memset(p->sig_records, 0,
 	       sizeof(*p->sig_records) * FLUX_SIGNAL_STACK_SLOTS);
@@ -141,7 +141,7 @@ static void irq_signal_state_reset(struct irq_percpu *p)
 	p->sig_uif_depth = 0;
 }
 
-static void irq_clear_signal_record(struct irq_percpu *p,
+static void uintr_clear_signal_record(struct uintr_percpu *p,
 				      unsigned int slot)
 {
 	if (WARN_ON_ONCE(slot >= FLUX_SIGNAL_STACK_SLOTS ||
@@ -153,9 +153,9 @@ static void irq_clear_signal_record(struct irq_percpu *p,
 	p->sig_uif_depth--;
 }
 
-static void irq_push_signal_uif(struct irq_percpu *p, bool uif)
+static void uintr_push_signal_uif(struct uintr_percpu *p, bool uif)
 {
-	struct irq_signal_record *record;
+	struct uintr_signal_record *record;
 	unsigned int slot;
 
 	if (WARN_ON_ONCE(p->sig_uif_depth >= FLUX_SIGNAL_STACK_SLOTS)) {
@@ -184,11 +184,11 @@ static void irq_push_signal_uif(struct irq_percpu *p, bool uif)
 	p->sig_building_slot = slot;
 }
 
-bool irq_complete_signal_frame(unsigned long frame, bool *captured_uif,
+bool uintr_complete_signal_frame(unsigned long frame, bool *captured_uif,
 				 int *logical_cpu,
 				 unsigned long *host_fsbase)
 {
-	struct irq_percpu *p = get_irq_this_cpu();
+	struct uintr_percpu *p = get_uintr_this_cpu();
 	unsigned int slot = p->sig_building_slot;
 	bool uif;
 
@@ -211,14 +211,14 @@ bool irq_complete_signal_frame(unsigned long frame, bool *captured_uif,
 	uif = !!p->sig_records[slot].uif;
 
 	if (!frame) {
-		irq_clear_signal_record(p, slot);
+		uintr_clear_signal_record(p, slot);
 		if (p->sig_uif_depth) {
 			/* The outer POSIX frame still owns receiver quarantine. */
-			irq_load_signal_state(p);
+			uintr_load_signal_state(p);
 		} else {
 			/* No handler will run, so restore the interrupted state. */
-			p->cur_xstate.irq.misc.uif = uif;
-			irq_return_from_kernel(p, uif);
+			p->cur_xstate.uintr.misc.uif = uif;
+			uintr_return_from_kernel(p, uif);
 		}
 		return true;
 	}
@@ -240,7 +240,7 @@ bool irq_complete_signal_frame(unsigned long frame, bool *captured_uif,
 	return true;
 }
 
-static void irq_xrstors(struct irq_xstate *xs)
+static void uintr_xrstors(struct uintr_xstate *xs)
 {
 	int err;
 	u64 misc;
@@ -255,14 +255,14 @@ static void irq_xrstors(struct irq_xstate *xs)
 	if (unlikely(err)) {
 		pr_warn_ratelimited(
 			"XRSTORS failed err=%d handler=%llx stack=%llx misc=%08x:%02x:%u upid=%llx uirr=%llx uitt=%llx\n",
-			err, xs->irq.handler, xs->irq.stack_adjust,
-			xs->irq.misc.uitt_size, xs->irq.misc.uinv,
-			xs->irq.misc.uif, xs->irq.upid_addr, xs->irq.uirr,
-			xs->irq.uitt_addr);
+			err, xs->uintr.handler, xs->uintr.stack_adjust,
+			xs->uintr.misc.uitt_size, xs->uintr.misc.uinv,
+			xs->uintr.misc.uif, xs->uintr.upid_addr, xs->uintr.uirr,
+			xs->uintr.uitt_addr);
 	}
 }
 
-static void irq_xsaves(struct irq_xstate *xs)
+static void uintr_xsaves(struct uintr_xstate *xs)
 {
 	int err;
 
@@ -271,15 +271,15 @@ static void irq_xsaves(struct irq_xstate *xs)
 	WARN_ON_ONCE(err);
 }
 
-static void irq_clear_posted(int cpu)
+static void uintr_clear_posted(int cpu)
 {
-	struct irq_upid *upid = &flux_shm->pcpu[cpu].upid;
+	struct uintr_upid *upid = &flux_shm->pcpu[cpu].upid;
 
 	WRITE_ONCE(upid->puir, 0);
 	clear_bit(UINTR_UPID_STATUS_ON, &upid->word_val);
 }
 
-static u64 irq_take_posted(struct irq_upid *upid)
+static u64 uintr_take_posted(struct uintr_upid *upid)
 {
 	u64 pending = 0;
 
@@ -297,32 +297,32 @@ static u64 irq_take_posted(struct irq_upid *upid)
 	return pending;
 }
 
-static u64 irq_fold_posted(struct irq_percpu *p)
+static u64 uintr_fold_posted(struct uintr_percpu *p)
 {
-	struct irq_upid *upid =
+	struct uintr_upid *upid =
 		&flux_shm->pcpu[smp_processor_id()].upid;
-	u64 pending = irq_take_posted(upid);
+	u64 pending = uintr_take_posted(upid);
 
-	p->cur_xstate.irq.uirr |= pending;
+	p->cur_xstate.uintr.uirr |= pending;
 	return pending;
 }
 
-static void irq_detach_hw_state(struct irq_percpu *p, int cpu)
+static void uintr_detach_hw_state(struct uintr_percpu *p, int cpu)
 {
 	set_bit(UINTR_UPID_STATUS_SN, &flux_shm->pcpu[cpu].upid.word_val);
 	flux_wrmsr(MSR_IA32_UINTR_MISC, 0);
-	irq_xrstors(&irq_null_state);
-	irq_clear_posted(cpu);
+	uintr_xrstors(&uintr_null_state);
+	uintr_clear_posted(cpu);
 	p->receiver_loaded = false;
-	irq_signal_state_reset(p);
+	uintr_signal_state_reset(p);
 }
 
-static inline bool irq_pending(struct irq_percpu *p)
+static inline bool uintr_pending(struct uintr_percpu *p)
 {
 	int cpu = smp_processor_id();
 
 	/* check if an interrupt has been recognized */
-	if (p->cur_xstate.irq.uirr)
+	if (p->cur_xstate.uintr.uirr)
 		return true;
 
 	/* check if software has posted an interrupt */
@@ -336,13 +336,13 @@ static inline bool irq_pending(struct irq_percpu *p)
 	return false;
 }
 
-static void irq_switch_to_kernel(struct irq_percpu *p)
+static void uintr_switch_to_kernel(struct uintr_percpu *p)
 {
 	/* save UINTR state, forces (U)IPIs to land in kernel IPI handler */
-	irq_xsaves(&p->cur_xstate);
+	uintr_xsaves(&p->cur_xstate);
 
 	/* detect a UIPI that arrived while we were in the kernel (before xsave) */
-	if (irq_pending(p)) {
+	if (uintr_pending(p)) {
 		struct task_struct *tsk = p->assigned_task;
 
 		if (tsk)
@@ -351,16 +351,16 @@ static void irq_switch_to_kernel(struct irq_percpu *p)
 }
 
 /* returns true if an interrupt is pending */
-static bool irq_return_from_kernel(struct irq_percpu *p,
+static bool uintr_return_from_kernel(struct uintr_percpu *p,
 				      bool notify_pending)
 {
 	unsigned long flags;
 	bool pending;
 
 	local_irq_save(flags);
-	irq_xrstors(&p->cur_xstate);
+	uintr_xrstors(&p->cur_xstate);
 	p->receiver_loaded = true;
-	pending = notify_pending && irq_pending(p);
+	pending = notify_pending && uintr_pending(p);
 	local_irq_restore(flags);
 
 	/*
@@ -372,12 +372,12 @@ static bool irq_return_from_kernel(struct irq_percpu *p,
 	 * runtime delivery gate.
 	 */
 	if (pending)
-		irq_signal_self();
+		uintr_signal_self();
 
 	return pending;
 }
 
-void irq_deliver_ipi(struct irq_percpu *p)
+void uintr_deliver_ipi(struct uintr_percpu *p)
 {
 	struct task_struct *tsk;
 	bool live;
@@ -396,39 +396,39 @@ void irq_deliver_ipi(struct irq_percpu *p)
 	 */
 	live = p->receiver_loaded && current == tsk;
 	if (live)
-		irq_xsaves(&p->cur_xstate);
+		uintr_xsaves(&p->cur_xstate);
 
-	irq_fold_posted(p);
+	uintr_fold_posted(p);
 
 	if (live)
-		irq_xrstors(&p->cur_xstate);
+		uintr_xrstors(&p->cur_xstate);
 
 	set_tsk_thread_flag(tsk, FLUX_TIF_NOTIFY_SIGNAL);
 	wake_up_process(tsk);
 }
 
-static void irq_ipi(void)
+static void uintr_ipi(void)
 {
-	irq_deliver_ipi(get_irq_this_cpu());
-	flux_posted_irq_forward(&irq_posted_irq);
+	uintr_deliver_ipi(get_uintr_this_cpu());
+	flux_posted_irq_forward(&uintr_posted_irq);
 }
 
-static void irq_ctx_release(struct kref *ref)
+static void uintr_ctx_release(struct kref *ref)
 {
-	struct irq_ctx *ctx = container_of(ref, struct irq_ctx, refcount);
+	struct uintr_ctx *ctx = container_of(ref, struct uintr_ctx, refcount);
 	kfree(ctx);
 }
 
-void irq_cleanup_core(struct irq_percpu *p, int cpu)
+void uintr_cleanup_core(struct uintr_percpu *p, int cpu)
 {
-	struct irq_ctx *ctx = p->assigned_ctx;
+	struct uintr_ctx *ctx = p->assigned_ctx;
 	int vec;
 
 	p->assigned_task = NULL;
 	smp_wmb();
 
 	if (!ctx) {
-		irq_detach_hw_state(p, cpu);
+		uintr_detach_hw_state(p, cpu);
 		return;
 	}
 
@@ -436,25 +436,25 @@ void irq_cleanup_core(struct irq_percpu *p, int cpu)
 	for (vec = 0; vec < MAX_NR_USER_VEC; vec++)
 		ctx->uitt[vec][cpu].valid = 0;
 
-	irq_detach_hw_state(p, cpu);
+	uintr_detach_hw_state(p, cpu);
 
 	/* release ref */
-	kref_put(&ctx->refcount, irq_ctx_release);
+	kref_put(&ctx->refcount, uintr_ctx_release);
 
 	p->assigned_ctx = NULL;
 }
 
-void irq_assign_core(struct irq_ctx *ctx, u64 stack)
+void uintr_assign_core(struct uintr_ctx *ctx, u64 stack)
 {
 	int cpu;
-	struct irq_percpu *p;
+	struct uintr_percpu *p;
 
 	cpu = get_cpu();
 
-	/* setup new context for irq */
-	p = get_irq_this_cpu();
+	/* setup new context for uintr */
+	p = get_uintr_this_cpu();
 	if (p->assigned_ctx)
-		irq_cleanup_core(p, cpu);
+		uintr_cleanup_core(p, cpu);
 
 	/*
 	 * A retiring iokd/client can race with thread teardown and post one last
@@ -462,24 +462,24 @@ void irq_assign_core(struct irq_ctx *ctx, u64 stack)
 	 * PUIR/ON state survive into the next Flux process on this host CPU.
 	 */
 	set_bit(UINTR_UPID_STATUS_SN, &flux_shm->pcpu[cpu].upid.word_val);
-	irq_clear_posted(cpu);
+	uintr_clear_posted(cpu);
 
-	p->cur_xstate.irq.handler = ctx->handler;
-	p->cur_xstate.irq.stack_adjust = stack;
+	p->cur_xstate.uintr.handler = ctx->handler;
+	p->cur_xstate.uintr.stack_adjust = stack;
 	/*
 	 * IA32_UINTR_MISC.UITTSZ is encoded as the highest valid UITT index,
 	 * not as the number of entries.  Programming the entry count can make
 	 * XRSTORS #GP when restoring the supervisor UINTR state.
 	 */
-	p->cur_xstate.irq.misc.uitt_size = nr_cpu_ids * MAX_NR_USER_VEC - 1;
-	p->cur_xstate.irq.misc.uinv = UIPI_APIC_VECTOR;
+	p->cur_xstate.uintr.misc.uitt_size = nr_cpu_ids * MAX_NR_USER_VEC - 1;
+	p->cur_xstate.uintr.misc.uinv = UIPI_APIC_VECTOR;
 	/* flux_percpu_entry() enables delivery once after this initial restore. */
-	p->cur_xstate.irq.misc.uif = 0;
-	p->cur_xstate.irq.upid_addr = (u64)&flux_shm->pcpu[cpu].upid;
-	p->cur_xstate.irq.uirr = 0;
-	p->cur_xstate.irq.uitt_addr = (u64)ctx->uitt[0] | 1UL;
+	p->cur_xstate.uintr.misc.uif = 0;
+	p->cur_xstate.uintr.upid_addr = (u64)&flux_shm->pcpu[cpu].upid;
+	p->cur_xstate.uintr.uirr = 0;
+	p->cur_xstate.uintr.uitt_addr = (u64)ctx->uitt[0] | 1UL;
 
-	irq_xrstors(&p->cur_xstate);
+	uintr_xrstors(&p->cur_xstate);
 
 	/* allow notifications */
 	clear_bit(UINTR_UPID_STATUS_SN, &flux_shm->pcpu[cpu].upid.word_val);
@@ -490,14 +490,14 @@ void irq_assign_core(struct irq_ctx *ctx, u64 stack)
 	p->assigned_task = current;
 	p->receiver_loaded = true;
 	p->is_admin_ctx = ctx->is_admin;
-	irq_signal_state_reset(p);
+	uintr_signal_state_reset(p);
 
 	put_cpu();
 }
 
-void irq_begin_rt_sigreturn(unsigned long frame)
+void uintr_begin_rt_sigreturn(unsigned long frame)
 {
-	struct irq_percpu *p = get_irq_this_cpu();
+	struct uintr_percpu *p = get_uintr_this_cpu();
 	unsigned int slot;
 
 	if (p->assigned_task != current || p->is_admin_ctx)
@@ -523,14 +523,14 @@ void irq_begin_rt_sigreturn(unsigned long frame)
 	p->rt_sigreturn_slot = slot;
 }
 
-void irq_complete_rt_sigreturn(unsigned long return_ip)
+void uintr_complete_rt_sigreturn(unsigned long return_ip)
 {
-	struct irq_percpu *p;
+	struct uintr_percpu *p;
 	unsigned int slot;
 	bool synthetic;
 	bool uif;
 
-	p = get_irq_this_cpu();
+	p = get_uintr_this_cpu();
 	if (p->assigned_task != current || p->is_admin_ctx ||
 	    p->rt_sigreturn_slot == UINTR_SIGNAL_SLOT_NONE)
 		return;
@@ -546,7 +546,7 @@ void irq_complete_rt_sigreturn(unsigned long return_ip)
 		    (return_ip == READ_ONCE(p->assigned_ctx->handler) ||
 		     return_ip == READ_ONCE(p->assigned_ctx->synthetic_handler));
 	p->rt_sigreturn_slot = UINTR_SIGNAL_SLOT_NONE;
-	irq_clear_signal_record(p, slot);
+	uintr_clear_signal_record(p, slot);
 
 	if (p->sig_uif_depth) {
 		/*
@@ -554,7 +554,7 @@ void irq_complete_rt_sigreturn(unsigned long return_ip)
 		 * nested frame.  The suspended outer POSIX frame still owns the
 		 * signal interval, so keep the hardware receiver quarantined.
 		 */
-		irq_load_signal_state(p);
+		uintr_load_signal_state(p);
 		return;
 	}
 
@@ -563,8 +563,8 @@ void irq_complete_rt_sigreturn(unsigned long return_ip)
 	 * handler RIP denotes the future synthetic route and must enter CPL3 with
 	 * UIF still clear. Every normal return restores the captured UIF.
 	 */
-	p->cur_xstate.irq.misc.uif = synthetic ? false : uif;
-	irq_return_from_kernel(p, !synthetic && uif);
+	p->cur_xstate.uintr.misc.uif = synthetic ? false : uif;
+	uintr_return_from_kernel(p, !synthetic && uif);
 }
 
 /*
@@ -574,10 +574,10 @@ void irq_complete_rt_sigreturn(unsigned long return_ip)
  * the original instruction afterwards. A coincident real store fault is
  * therefore raised again with this pending bit consumed.
  */
-long irq_take_frame_fault(unsigned long frame)
+long uintr_take_frame_fault(unsigned long frame)
 {
-	struct irq_percpu *p;
-	struct irq_signal_record *record;
+	struct uintr_percpu *p;
+	struct uintr_signal_record *record;
 	unsigned long flags;
 	u64 pending;
 	long ret = -ENOENT;
@@ -585,7 +585,7 @@ long irq_take_frame_fault(unsigned long frame)
 
 	preempt_disable();
 	local_irq_save(flags);
-	p = get_irq_this_cpu();
+	p = get_uintr_this_cpu();
 	if (p->assigned_task != current || p->is_admin_ctx ||
 	    p->receiver_loaded || p->sig_uif_depth != 1)
 		goto out;
@@ -595,11 +595,11 @@ long irq_take_frame_fault(unsigned long frame)
 		    record->frame != frame || !record->uif ||
 		    (record->task && record->task != current))
 			continue;
-		pending = record->frame_fault_uirr & p->cur_xstate.irq.uirr;
+		pending = record->frame_fault_uirr & p->cur_xstate.uintr.uirr;
 		if (!pending)
 			break;
 		ret = __fls(pending);
-		p->cur_xstate.irq.uirr &= ~BIT_ULL(ret);
+		p->cur_xstate.uintr.uirr &= ~BIT_ULL(ret);
 		record->frame_fault_uirr = 0;
 		/* Return vector + 1, reserving zero for no claim. */
 		ret++;
@@ -615,7 +615,7 @@ static void trace_signal_deliver(void *data, int sig,
 				 struct kernel_siginfo *info,
 				 struct k_sigaction *ka)
 {
-	struct irq_percpu *p;
+	struct uintr_percpu *p;
 	bool uif;
 	unsigned long flags;
 
@@ -629,7 +629,7 @@ static void trace_signal_deliver(void *data, int sig,
 	 * this tracepoint returns, so this is the complete atomic entry window.
 	 */
 	preempt_disable();
-	p = get_irq_this_cpu();
+	p = get_uintr_this_cpu();
 	if (p->assigned_task != current || p->is_admin_ctx)
 		goto out_preempt;
 
@@ -642,14 +642,14 @@ static void trace_signal_deliver(void *data, int sig,
 	 * image; sender UITT state remains live for synchronous repair.
 	 */
 	if (p->receiver_loaded) {
-		irq_xsaves(&p->cur_xstate);
-		uif = !p->sig_uif_depth && !!p->cur_xstate.irq.misc.uif;
+		uintr_xsaves(&p->cur_xstate);
+		uif = !p->sig_uif_depth && !!p->cur_xstate.uintr.misc.uif;
 	} else {
 		/* A nested signal interrupted the quarantined receiver: UIF=0. */
 		uif = false;
 	}
 
-	irq_push_signal_uif(p, uif);
+	uintr_push_signal_uif(p, uif);
 	if (uif && p->sig_building_slot < FLUX_SIGNAL_STACK_SLOTS &&
 	    sig == SIGSEGV && info &&
 	    (info->si_code == SEGV_MAPERR || info->si_code == SEGV_ACCERR ||
@@ -663,11 +663,11 @@ static void trace_signal_deliver(void *data, int sig,
 		if (regs->sp >= UINTR_STACK_ADJUST + 32 &&
 		    addr >= top - 32 && addr < top)
 			p->sig_records[p->sig_building_slot].frame_fault_uirr =
-				p->cur_xstate.irq.uirr &
+				p->cur_xstate.uintr.uirr &
 				GENMASK_ULL(MAX_NR_USER_VEC - 1, 0);
 	}
 	if (p->receiver_loaded)
-		__irq_load_signal_state(p);
+		__uintr_load_signal_state(p);
 	local_irq_restore(flags);
 
 out_preempt:
@@ -684,10 +684,10 @@ static void trace_sched_switch(void *data, bool preempt,
 			       struct task_struct *prev,
 			       struct task_struct *next)
 {
-	struct irq_percpu *p;
+	struct uintr_percpu *p;
 	int cpu;
 
-	p = get_irq_this_cpu();
+	p = get_uintr_this_cpu();
 	cpu = smp_processor_id();
 
 	/* check if this core is currently using UIPI */
@@ -701,30 +701,30 @@ static void trace_sched_switch(void *data, bool preempt,
 	if (prev == p->assigned_task &&
 	    (READ_ONCE(prev->flags) & PF_EXITING ||
 	     READ_ONCE(prev->exit_state))) {
-		irq_cleanup_core(p, cpu);
+		uintr_cleanup_core(p, cpu);
 		return;
 	}
 
 	if (prev == p->assigned_task) {
 		/* A quarantined receiver still has live sender state to detach. */
 		if (p->receiver_loaded)
-			irq_switch_to_kernel(p);
-		irq_xrstors(&irq_null_state);
+			uintr_switch_to_kernel(p);
+		uintr_xrstors(&uintr_null_state);
 		p->receiver_loaded = false;
 	} else if (next == p->assigned_task) {
 		/* Resume sender-only state until the native signal frame is gone. */
 		if (p->sig_uif_depth)
-			irq_load_signal_state(p);
+			uintr_load_signal_state(p);
 		else
-			irq_return_from_kernel(p, true);
+			uintr_return_from_kernel(p, true);
 	}
 }
 
-static struct irq_ctx *alloc_irq_ctx(void)
+static struct uintr_ctx *alloc_uintr_ctx(void)
 {
-	struct irq_ctx *ctx;
-	struct irq_uitt_entry *uitt;
-	struct irq_uitt_entry *uitt_base;
+	struct uintr_ctx *ctx;
+	struct uintr_uitt_entry *uitt;
+	struct uintr_uitt_entry *uitt_base;
 	size_t uitt_bytes;
 	int cpu, vec;
 
@@ -754,25 +754,25 @@ static struct irq_ctx *alloc_irq_ctx(void)
 	return ctx;
 }
 
-struct irq_release_match {
-	struct irq_ctx *ctx;
+struct uintr_release_match {
+	struct uintr_ctx *ctx;
 };
 
-static void irq_cleanup_if_match(void *data)
+static void uintr_cleanup_if_match(void *data)
 {
-	struct irq_release_match *match = data;
-	struct irq_percpu *p = get_irq_this_cpu();
+	struct uintr_release_match *match = data;
+	struct uintr_percpu *p = get_uintr_this_cpu();
 
 	if (p->assigned_ctx != match->ctx)
 		return;
 
-	irq_cleanup_core(p, smp_processor_id());
+	uintr_cleanup_core(p, smp_processor_id());
 }
 
-void irq_file_release(struct file *filp)
+void uintr_file_release(struct file *filp)
 {
-	struct irq_ctx *ctx = to_irq_ctx(filp);
-	struct irq_release_match match;
+	struct uintr_ctx *ctx = to_uintr_ctx(filp);
+	struct uintr_release_match match;
 	int cpu;
 
 	if (!ctx)
@@ -781,31 +781,31 @@ void irq_file_release(struct file *filp)
 	match.ctx = ctx;
 	for_each_online_cpu(cpu) {
 		if (cpu == smp_processor_id())
-			irq_cleanup_if_match(&match);
+			uintr_cleanup_if_match(&match);
 		else
-			smp_call_function_single(cpu, irq_cleanup_if_match,
+			smp_call_function_single(cpu, uintr_cleanup_if_match,
 						 &match, 1);
 	}
 
 	filp->private_data = NULL;
-	kref_put(&ctx->refcount, irq_ctx_release);
+	kref_put(&ctx->refcount, uintr_ctx_release);
 }
 
-long irq_setup_percpu(struct file *filp, unsigned long arg)
+long uintr_setup_percpu(struct file *filp, unsigned long arg)
 {
-	struct irq_ctx *ctx;
-	struct flux_irq_setup setup;
+	struct uintr_ctx *ctx;
+	struct flux_uintr_setup setup;
 	struct sighand_struct *sighand;
 	unsigned long signal_handler;
 	size_t arena_size;
 	unsigned long flags;
 
-	if (!irq_enabled)
+	if (!uintr_enabled)
 		return -EOPNOTSUPP;
 	if (filp->private_data)
 		return -EINVAL;
 
-	ctx = alloc_irq_ctx();
+	ctx = alloc_uintr_ctx();
 	if (!ctx)
 		return -ENOMEM;
 
@@ -813,7 +813,7 @@ long irq_setup_percpu(struct file *filp, unsigned long arg)
 		ctx->is_admin = true;
 	} else {
 		if (copy_from_user(&setup, (void __user *)arg, sizeof(setup))) {
-			kref_put(&ctx->refcount, irq_ctx_release);
+			kref_put(&ctx->refcount, uintr_ctx_release);
 			return -EFAULT;
 		}
 		if (!setup.handler || !setup.synthetic_handler ||
@@ -827,7 +827,7 @@ long irq_setup_percpu(struct file *filp, unsigned long arg)
 		    (unsigned int)setup.logical_cpu >
 			    (unsigned int)FLUX_SIGNAL_ENTRY_COOKIE_CPU_MASK ||
 		    setup.reserved) {
-			kref_put(&ctx->refcount, irq_ctx_release);
+			kref_put(&ctx->refcount, uintr_ctx_release);
 			return -EINVAL;
 		}
 
@@ -851,7 +851,7 @@ long irq_setup_percpu(struct file *filp, unsigned long arg)
 					     FLUX_MPK_KERNEL_PKEY, VM_WRITE) ||
 		    !flux_mpk_range_has_pkey(signal_handler, 1,
 					     FLUX_MPK_KERNEL_PKEY, VM_EXEC)) {
-			kref_put(&ctx->refcount, irq_ctx_release);
+			kref_put(&ctx->refcount, uintr_ctx_release);
 			return -EINVAL;
 		}
 		ctx->handler = setup.handler;
@@ -868,19 +868,19 @@ long irq_setup_percpu(struct file *filp, unsigned long arg)
 	 * immediately above the hardware frame.  The Flux MPK entry uses that
 	 * area for WRPKRU operands without pushing below the delivered frame.
 	 */
-	irq_assign_core(ctx, UINTR_STACK_ADJUST);
+	uintr_assign_core(ctx, UINTR_STACK_ADJUST);
 
 	filp->private_data = ctx;
 	return 0;
 }
 
-struct irq_trace_hook {
+struct uintr_trace_hook {
 	const char *name;
 	struct tracepoint **tp;
 	void *probe;
 };
 
-static struct irq_trace_hook irq_trace_hooks[] = {
+static struct uintr_trace_hook uintr_trace_hooks[] = {
 	{
 		.name = "sched_switch",
 		.tp = &sched_switch_tp,
@@ -897,16 +897,16 @@ static void __init trace_hooks_reset(void)
 {
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(irq_trace_hooks); i++)
-		*irq_trace_hooks[i].tp = NULL;
+	for (i = 0; i < ARRAY_SIZE(uintr_trace_hooks); i++)
+		*uintr_trace_hooks[i].tp = NULL;
 }
 
-static void __cold irq_scheduler_unhijack(void)
+static void __cold uintr_scheduler_unhijack(void)
 {
 	int i;
 
-	for (i = ARRAY_SIZE(irq_trace_hooks) - 1; i >= 0; i--) {
-		struct irq_trace_hook *hook = &irq_trace_hooks[i];
+	for (i = ARRAY_SIZE(uintr_trace_hooks) - 1; i >= 0; i--) {
+		struct uintr_trace_hook *hook = &uintr_trace_hooks[i];
 
 		if (*hook->tp)
 			tracepoint_probe_unregister(*hook->tp, hook->probe,
@@ -915,7 +915,7 @@ static void __cold irq_scheduler_unhijack(void)
 	tracepoint_synchronize_unregister();
 }
 
-static int irq_save_host(struct irq_percpu *p)
+static int uintr_save_host(struct uintr_percpu *p)
 {
 	u64 xss;
 	unsigned int eax, ebx, ecx, edx;
@@ -939,9 +939,9 @@ static int irq_save_host(struct irq_percpu *p)
 	return 0;
 }
 
-static void irq_teardown(void *info)
+static void uintr_teardown(void *info)
 {
-	struct irq_percpu *p = get_irq_this_cpu();
+	struct uintr_percpu *p = get_uintr_this_cpu();
 	u64 xss;
 
 	if (!p->host.saved)
@@ -965,27 +965,27 @@ static void irq_teardown(void *info)
 	p->host.saved = false;
 }
 
-static void init_compact_xstate(struct irq_xstate *xs)
+static void init_compact_xstate(struct uintr_xstate *xs)
 {
 	xs->xregs.header.xfeatures = XFEATURE_MASK_UINTR;
 	xs->xregs.header.xcomp_bv = XCOMP_BV_COMPACTED_FORMAT |
 				    XFEATURE_MASK_UINTR;
 }
 
-static int irq_cpu_online(unsigned int cpu)
+static int uintr_cpu_online(unsigned int cpu)
 {
-	struct irq_upid *upid;
-	struct irq_percpu *p;
+	struct uintr_upid *upid;
+	struct uintr_percpu *p;
 	int apicid;
 	u64 xss;
 
 	upid = &flux_shm->pcpu[cpu].upid;
-	p = get_irq_this_cpu();
-	p->sig_records = irq_signal_records + cpu * FLUX_SIGNAL_STACK_SLOTS;
+	p = get_uintr_this_cpu();
+	p->sig_records = uintr_signal_records + cpu * FLUX_SIGNAL_STACK_SLOTS;
 
 	/* suppress notifications */
 	set_bit(UINTR_UPID_STATUS_SN, &upid->word_val);
-	irq_clear_posted(cpu);
+	uintr_clear_posted(cpu);
 
 	/* set normal interrupt vector to use */
 	upid->nc.nv = UIPI_APIC_VECTOR;
@@ -999,7 +999,7 @@ static int irq_cpu_online(unsigned int cpu)
 
 	upid->nc.ndst = apicid;
 
-	if (irq_save_host(p)) {
+	if (uintr_save_host(p)) {
 		pr_err("CPU %d has unsupported or already owned UINTR state\n",
 		       cpu);
 		return -EBUSY;
@@ -1009,7 +1009,7 @@ static int irq_cpu_online(unsigned int cpu)
 	flux_cr4_set_bits(X86_CR4_UINTR);
 
 	init_compact_xstate(&p->cur_xstate);
-	irq_signal_state_reset(p);
+	uintr_signal_state_reset(p);
 
 	/* enable xsave component */
 	flux_rdmsr(MSR_IA32_XSS, xss);
@@ -1018,13 +1018,13 @@ static int irq_cpu_online(unsigned int cpu)
 	return 0;
 }
 
-static int irq_cpu_offline(unsigned int cpu)
+static int uintr_cpu_offline(unsigned int cpu)
 {
-	struct irq_percpu *p = get_irq_pcpu(cpu);
+	struct uintr_percpu *p = get_uintr_pcpu(cpu);
 
 	if (p->assigned_ctx)
-		irq_cleanup_core(p, cpu);
-	irq_teardown(NULL);
+		uintr_cleanup_core(p, cpu);
+	uintr_teardown(NULL);
 	return 0;
 }
 
@@ -1032,28 +1032,28 @@ static void __init tracepoint_finder(struct tracepoint *tp, void *priv)
 {
 	int i;
 
-	for (i = 0; i < ARRAY_SIZE(irq_trace_hooks); i++) {
-		if (!strcmp(tp->name, irq_trace_hooks[i].name)) {
-			*irq_trace_hooks[i].tp = tp;
+	for (i = 0; i < ARRAY_SIZE(uintr_trace_hooks); i++) {
+		if (!strcmp(tp->name, uintr_trace_hooks[i].name)) {
+			*uintr_trace_hooks[i].tp = tp;
 			return;
 		}
 	}
 }
 
-static int __init irq_scheduler_hijack(void)
+static int __init uintr_scheduler_hijack(void)
 {
 	int i, ret;
 
 	trace_hooks_reset();
 	for_each_kernel_tracepoint(tracepoint_finder, NULL);
 
-	for (i = 0; i < ARRAY_SIZE(irq_trace_hooks); i++) {
-		if (!*irq_trace_hooks[i].tp)
+	for (i = 0; i < ARRAY_SIZE(uintr_trace_hooks); i++) {
+		if (!*uintr_trace_hooks[i].tp)
 			return -ENOENT;
 	}
 
-	for (i = 0; i < ARRAY_SIZE(irq_trace_hooks); i++) {
-		struct irq_trace_hook *hook = &irq_trace_hooks[i];
+	for (i = 0; i < ARRAY_SIZE(uintr_trace_hooks); i++) {
+		struct uintr_trace_hook *hook = &uintr_trace_hooks[i];
 
 		ret = tracepoint_probe_register(*hook->tp, hook->probe, NULL);
 		if (ret) {
@@ -1067,7 +1067,7 @@ static int __init irq_scheduler_hijack(void)
 
 out_unwind:
 	while (--i >= 0) {
-		struct irq_trace_hook *hook = &irq_trace_hooks[i];
+		struct uintr_trace_hook *hook = &uintr_trace_hooks[i];
 
 		tracepoint_probe_unregister(*hook->tp, hook->probe, NULL);
 	}
@@ -1076,7 +1076,7 @@ out_unwind:
 	return ret;
 }
 
-int __init irq_init(void)
+int __init uintr_init(void)
 {
 	unsigned int eax, ebx, ecx, edx;
 	int ret;
@@ -1091,61 +1091,61 @@ int __init irq_init(void)
 	if (ret)
 		return ret;
 
-	irq_signal_records = kvcalloc(nr_cpu_ids,
-					sizeof(*irq_signal_records) *
+	uintr_signal_records = kvcalloc(nr_cpu_ids,
+					sizeof(*uintr_signal_records) *
 						FLUX_SIGNAL_STACK_SLOTS,
 					GFP_KERNEL);
-	if (!irq_signal_records)
+	if (!uintr_signal_records)
 		return -ENOMEM;
-	ret = irq_scheduler_hijack();
+	ret = uintr_scheduler_hijack();
 	if (ret)
 		goto out_free_records;
 
-	ret = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "flux/irq:online",
-				irq_cpu_online, irq_cpu_offline);
+	ret = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "flux/uintr:online",
+				uintr_cpu_online, uintr_cpu_offline);
 	if (ret < 0) {
-		irq_scheduler_unhijack();
+		uintr_scheduler_unhijack();
 		goto out_free_records;
 	}
-	irq_cpuhp_state = ret;
+	uintr_cpuhp_state = ret;
 
-	init_compact_xstate(&irq_null_state);
+	init_compact_xstate(&uintr_null_state);
 
 	/* setup callback for the UINTR interrupt vector (borrowed from KVM) */
-	ret = flux_posted_irq_claim(&irq_posted_irq, irq_ipi);
+	ret = flux_posted_irq_claim(&uintr_posted_irq, uintr_ipi);
 	if (ret) {
-		irq_scheduler_unhijack();
-		cpuhp_remove_state(irq_cpuhp_state);
-		irq_cpuhp_state = -1;
+		uintr_scheduler_unhijack();
+		cpuhp_remove_state(uintr_cpuhp_state);
+		uintr_cpuhp_state = -1;
 		goto out_free_records;
 	}
 
-	irq_enabled = true;
+	uintr_enabled = true;
 	pr_info("enabled");
 
 	return 0;
 
 out_free_records:
-	kvfree(irq_signal_records);
-	irq_signal_records = NULL;
+	kvfree(uintr_signal_records);
+	uintr_signal_records = NULL;
 	return ret;
 }
 
-void irq_exit(void)
+void uintr_exit(void)
 {
-	if (!irq_enabled)
+	if (!uintr_enabled)
 		return;
-	irq_scheduler_unhijack();
+	uintr_scheduler_unhijack();
 
-	flux_posted_irq_release(&irq_posted_irq);
+	flux_posted_irq_release(&uintr_posted_irq);
 
-	if (irq_cpuhp_state >= 0) {
-		cpuhp_remove_state(irq_cpuhp_state);
-		irq_cpuhp_state = -1;
+	if (uintr_cpuhp_state >= 0) {
+		cpuhp_remove_state(uintr_cpuhp_state);
+		uintr_cpuhp_state = -1;
 	}
 
-	kvfree(irq_signal_records);
-	irq_signal_records = NULL;
+	kvfree(uintr_signal_records);
+	uintr_signal_records = NULL;
 
 	pr_info("disabled\n");
 }
