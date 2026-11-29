@@ -289,6 +289,7 @@ struct Mount {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Linux {
+    seccomp: Option<crate::seccomp::Policy>,
     cgroups_path: Option<PathBuf>,
     #[serde(default)]
     resources: Resources,
@@ -744,6 +745,13 @@ fn prepare_resources(
             },
         namespaces,
         oom_score_adj: process.oom_score_adj,
+        seccomp: config
+            .linux
+            .seccomp
+            .as_ref()
+            .map(|policy| policy.compile())
+            .transpose()?
+            .unwrap_or_default(),
         devices: config
             .linux
             .resources

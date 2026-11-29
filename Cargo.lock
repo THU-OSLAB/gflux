@@ -49,6 +49,7 @@ dependencies = [
  "gflux-manager-host",
  "gflux-manager-vm",
  "libc",
+ "libloading",
  "serde",
  "serde_json",
 ]

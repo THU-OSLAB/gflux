@@ -363,6 +363,24 @@ fn await_start(fd: i32) -> io::Result<()> {
     gate_byte(fd, b'S', true)
 }
 
+/// Install the manager-compiled program on the application child only.
+fn install_seccomp(program: &[u64]) -> io::Result<()> {
+    if program.is_empty() {
+        return Ok(());
+    }
+    let filter = libc::sock_fprog {
+        len: program.len().try_into().map_err(io::Error::other)?,
+        filter: program.as_ptr().cast::<libc::sock_filter>().cast_mut(),
+    };
+    // SAFETY: the aligned program slice and filter descriptor remain live until
+    // the gr3 kernel copies and verifies the entire classic BPF program.
+    sys::check(
+        unsafe { libc::syscall(libc::SYS_seccomp, 1u32, 0u32, &filter) },
+        "install seccomp filter",
+    )?;
+    Ok(())
+}
+
 fn child_exec(
     config: &Launch,
     mode: Transport,
@@ -437,6 +455,9 @@ fn child_exec(
     )?;
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+    if config.flags & NO_NEW_PRIVILEGES == 0 {
+        install_seccomp(&config.seccomp)?;
     }
     capabilities::prepare(&config.capabilities, config.uid)?;
     sys::check(
@@ -514,6 +535,9 @@ fn child_exec(
     if config.flags & launch::WAIT_FOR_START != 0 {
         gate_byte(handshake, b'R', true)?;
         gate_byte(handshake, b'S', false)?;
+    }
+    if config.flags & NO_NEW_PRIVILEGES != 0 {
+        install_seccomp(&config.seccomp)?;
     }
     unsafe {
         environ = environment.as_mut_ptr();

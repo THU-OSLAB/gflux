@@ -20,6 +20,8 @@ pub const WAIT_FOR_START: u32 = 16;
 const WIRE_OOM_SCORE_ADJ: u32 = 32;
 const WIRE_PORT_START: u32 = 64;
 const WIRE_PING_GROUP_RANGE: u32 = 128;
+const WIRE_SECCOMP: u32 = 512;
+pub const MAX_SECCOMP_INSNS: usize = 4096;
 const WIRE_DEVICES: u32 = 256;
 pub const MAX_DEVICE_RULES: usize = 256;
 const ALL_FLAGS: u32 =
@@ -114,6 +116,8 @@ pub struct Launch {
     pub port_start: Option<u16>,
     pub ping_group_range: Option<(u32, u32)>,
     pub devices: Vec<DeviceRule>,
+    /// Little-endian classic BPF sock_filter records.
+    pub seccomp: Vec<u64>,
     pub oom_score_adj: Option<i32>,
     pub uid: u32,
     pub gid: u32,
@@ -139,6 +143,7 @@ impl Launch {
             .is_some_and(|score| !(-1000..=1000).contains(&score))
             || ((self.port_start.is_some() || self.ping_group_range.is_some())
                 && self.namespaces & NEWNET == 0)
+            || self.seccomp.len() > MAX_SECCOMP_INSNS
             || self.devices.len() > MAX_DEVICE_RULES
             || self.devices.iter().any(|d| {
                 d.kind > 2
@@ -214,6 +219,9 @@ impl Launch {
         self.validate()?;
         let mut writer = Writer(MAGIC.to_vec());
         let mut wire_flags = self.flags;
+        if !self.seccomp.is_empty() {
+            wire_flags |= WIRE_SECCOMP;
+        }
         if !self.devices.is_empty() {
             wire_flags |= WIRE_DEVICES;
         }
@@ -290,6 +298,12 @@ impl Launch {
                 writer.word(rule.access);
             }
         }
+        if !self.seccomp.is_empty() {
+            writer.word(self.seccomp.len() as u32);
+            for insn in &self.seccomp {
+                writer.wide(*insn);
+            }
+        }
         if writer.0.len() > MAX_BYTES {
             return Err(Error::Bounds);
         }
@@ -307,7 +321,11 @@ impl Launch {
         let flags = reader.word()?;
         let mut launch = Self {
             flags: flags
-                & !(WIRE_OOM_SCORE_ADJ | WIRE_PORT_START | WIRE_PING_GROUP_RANGE | WIRE_DEVICES),
+                & !(WIRE_OOM_SCORE_ADJ
+                    | WIRE_PORT_START
+                    | WIRE_PING_GROUP_RANGE
+                    | WIRE_DEVICES
+                    | WIRE_SECCOMP),
             namespaces: reader.word()?,
             uid: reader.word()?,
             gid: reader.word()?,
@@ -390,6 +408,15 @@ impl Launch {
                     minor: (minor != u32::MAX).then_some(minor),
                     access: reader.word()?,
                 });
+            }
+        }
+        if flags & WIRE_SECCOMP != 0 {
+            let count = reader.count(MAX_SECCOMP_INSNS)?;
+            if count == 0 {
+                return Err(Error::Policy);
+            }
+            for _ in 0..count {
+                launch.seccomp.push(reader.wide()?);
             }
         }
         if !reader.0.is_empty() {

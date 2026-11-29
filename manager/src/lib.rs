@@ -10,3 +10,6 @@ pub mod oci;
 
 #[cfg(target_os = "linux")]
 pub mod native;
+
+#[cfg(target_os = "linux")]
+mod seccomp;
