@@ -291,8 +291,8 @@ static int drain_extent(unsigned int index)
 		migration_failures++;
 	putback_movable_pages(&pages);
 	/* Normal rmap migration replaces PTEs and synchronously revokes their
-	 * host aliases through gflux TLB hooks before source pages become free.
-	 * The host decommit also checks outstanding pins; no override exists.
+	 * shadow leaves before the source pages become free. The host decommit
+	 * refuses pages that still have outside references.
 	 */
 	ret = change_extent(index, false);
 	WRITE_ONCE(e->draining, false);

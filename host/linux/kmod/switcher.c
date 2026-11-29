@@ -204,6 +204,8 @@ static void gflux_thread_free(struct work_struct *work)
 {
 	struct gflux_thread *thread = container_of(work, struct gflux_thread, free);
 
+	/* irq_work touches its flags after the callback dropped a reference. */
+	irq_work_sync(&thread->dead);
 	put_task_struct(thread->task);
 	gflux_publish_reserve_free(&thread->reserve);
 	unpin_user_page(thread->page);
@@ -229,10 +231,10 @@ static void gflux_thread_sched_in(struct preempt_notifier *notifier, int cpu)
 	struct gflux_thread *thread = container_of(notifier, struct gflux_thread, notifier);
 	unsigned long flags;
 
-	if (READ_ONCE(thread->released))
-		return;
+	/* Release IPIs every CPU after setting released; see gflux_thread_release(). */
 	local_irq_save(flags);
-	gflux_switcher_load(thread);
+	if (!READ_ONCE(thread->released))
+		gflux_switcher_load(thread);
 	local_irq_restore(flags);
 }
 
@@ -329,11 +331,6 @@ static void gflux_thread_unload(void *state)
 		gflux_switcher_unload();
 }
 
-static bool gflux_thread_loaded(int cpu, void *state)
-{
-	return READ_ONCE(per_cpu(gflux_switcher_cpu, cpu).state) == state;
-}
-
 /*
  * The context drops its reference before it releases the guest processes.
  * The host thread stops using the switcher at once wherever it runs; its
@@ -344,7 +341,11 @@ void gflux_thread_release(struct gflux_thread *thread)
 {
 	WRITE_ONCE(thread->released, true);
 	hrtimer_cancel(&thread->timer);
-	on_each_cpu_cond(gflux_thread_loaded, gflux_thread_unload, thread->state, true);
+	/*
+	 * A CPU in sched_in either saw released before loading, or loaded with
+	 * interrupts off and takes this IPI afterwards.
+	 */
+	on_each_cpu(gflux_thread_unload, thread->state, true);
 	if (thread->task == current) {
 		preempt_disable();
 		preempt_notifier_unregister(&thread->notifier);

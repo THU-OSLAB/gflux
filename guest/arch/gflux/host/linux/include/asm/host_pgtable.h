@@ -65,11 +65,9 @@ void gflux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end);
 void set_pmd_at(struct mm_struct *mm, unsigned long addr, pmd_t *pmdp, pmd_t pmd);
 
 /* Clear the gflux entry without issuing a host operation. */
-static inline pte_t gflux_pte_clear_raw(pte_t *xp)
+static inline void gflux_pte_clear_raw(pte_t *xp)
 {
-	pte_t old = READ_ONCE(*xp);
 	WRITE_ONCE(*xp, __pte(0));
-	return old;
 }
 
 void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep);
@@ -149,10 +147,5 @@ struct vm_fault;
 void update_mmu_cache_range(struct vm_fault *vmf, struct vm_area_struct *vma,
 			    unsigned long addr, pte_t *ptep, unsigned int nr);
 #define update_mmu_cache_range update_mmu_cache_range
-
-/* x86 hardware PTE flag used when writing host page tables. */
-#ifndef _PAGE_GLOBAL
-#define _PAGE_GLOBAL 0x800
-#endif
 
 #endif /* _ASM_GFLUX_HOST_PGTABLE_H */

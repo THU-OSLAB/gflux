@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #define pr_fmt(fmt) "gflux_mm: " fmt
 
+#include <linux/mem_encrypt.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
 #include <linux/file.h>
@@ -13,6 +14,13 @@
 #include "../symbols.h"
 #include <gflux/linux/layout.h>
 
+/*
+ * A leaf maps a page that GUP returned for the host process itself, with
+ * FOLL_WRITE for writable leaves: the application page table never grants
+ * more than the host process already has. Which of its pages the
+ * application sees is the guest's decision, within the registered RAM
+ * window.
+ */
 #define GFLUX_ASPACE_CHUNK 32
 
 struct gflux_aspace_leaf {
@@ -129,53 +137,17 @@ static struct gflux_aspace *aspace_alloc(void)
 	return aspace;
 }
 
-/* The RAM slots stay immutable once ram_end is published. They identify
- * the file and offset consumed by the lockless RUN path, not host runtime VMAs.
+/*
+ * The guest RAM window starts at GFLUX_PHYS_BASE; registration records its
+ * end once. Publications must point into it.
  */
 int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size)
 {
-	struct mm_struct *mm = ctx->mm;
-	unsigned long addr = GFLUX_PHYS_BASE, end;
-	const vm_flags_t required = VM_READ | VM_WRITE | VM_SHARED;
-	int ret = 0;
-
-	if (!size || !PAGE_ALIGNED(size) || size > TASK_SIZE - addr)
+	if (!size || !PAGE_ALIGNED(size) || size > TASK_SIZE - GFLUX_PHYS_BASE)
 		return -EINVAL;
-	end = addr + size;
-	mutex_lock(&ctx->lock);
-	if (ctx->ram_end) {
-		ret = -EBUSY;
-		goto out;
-	}
-	mmap_read_lock(mm);
-	while (addr < end) {
-		struct vm_area_struct *vma = vma_lookup(mm, addr);
-		struct gflux_ram_slot *slot;
-
-		if (!vma || !vma->vm_file || (vma->vm_flags & required) != required) {
-			ret = -EINVAL;
-			break;
-		}
-		slot = kmalloc(sizeof(*slot), GFP_KERNEL);
-		if (!slot) {
-			ret = -ENOMEM;
-			break;
-		}
-		slot->start = addr;
-		slot->end = min(vma->vm_end, end);
-		slot->pgoff = vma->vm_pgoff + ((addr - vma->vm_start) >> PAGE_SHIFT);
-		slot->file = get_file(vma->vm_file);
-		list_add_tail(&slot->node, &ctx->ram_slots);
-		addr = slot->end;
-	}
-	mmap_read_unlock(mm);
-	if (!ret)
-		smp_store_release(&ctx->ram_end, end);
-	else
-		gflux_ram_slots_clear(ctx);
-out:
-	mutex_unlock(&ctx->lock);
-	return ret;
+	if (cmpxchg_release(&ctx->ram_end, 0, GFLUX_PHYS_BASE + size))
+		return -EBUSY;
+	return 0;
 }
 
 int gflux_aspace_create(struct gflux_mm_ctx *ctx)
@@ -252,9 +224,10 @@ static int aspace_install_leaf(struct gflux_aspace *aspace,
 	rb_insert_color(&leaf->node, &aspace->leaves);
 	*prepared = NULL;
 install:
-	pte = pfn_pte(page_to_pfn(leaf->page),
+	/* RAM is mapped encrypted, like any user page, when SME is active. */
+	pte = pfn_pte(page_to_pfn(leaf->page), __pgprot(__sme_set(pgprot_val(
 		      (prot & PROT_WRITE) ? PAGE_SHARED :
-		     ((prot & PROT_EXEC) ? PAGE_READONLY_EXEC : PAGE_READONLY));
+		      ((prot & PROT_EXEC) ? PAGE_READONLY_EXEC : PAGE_READONLY)))));
 	/* Hardware can only retain the old, more restrictive permissions for
 	 * an upgrade. x86 invalidates the faulting translation on #PF.
 	 */
@@ -417,34 +390,16 @@ static bool aspace_publish_fast(struct gflux_mm_ctx *ctx, struct gflux_aspace *a
 {
 	struct gflux_aspace_leaf *leaves[GFLUX_RUN_PUBLISH_MAX_PAGES];
 	struct page *pages[GFLUX_RUN_PUBLISH_MAX_PAGES];
-	struct gflux_ram_slot *slot;
-	struct address_space *mapping = NULL;
 	unsigned int i;
-	pgoff_t index;
 	int got, ret = -EAGAIN;
 
 	if (e->nr > reserve->nr)
-		return false;
-	list_for_each_entry(slot, &ctx->ram_slots, node) {
-		if (e->hva >= slot->start && e->hva < slot->end &&
-		    e->nr <= (slot->end - e->hva) >> PAGE_SHIFT) {
-			mapping = slot->file->f_mapping;
-			index = slot->pgoff + ((e->hva - slot->start) >> PAGE_SHIFT);
-			break;
-		}
-	}
-	if (!mapping)
 		return false;
 	got = get_user_pages_fast_only(e->hva, e->nr,
 				      (e->prot & PROT_WRITE) ? FOLL_WRITE : 0, pages);
 	if (got != e->nr)
 		goto out_pages;
 	for (i = 0; i < e->nr; i++) {
-		struct folio *folio = page_folio(pages[i]);
-
-		if (folio_mapping(folio) != mapping ||
-		    folio->index + folio_page_idx(folio, pages[i]) != index + i)
-			goto out_pages;
 		leaves[i] = reserve->leaves[reserve->nr - e->nr + i];
 		*leaves[i] = (struct gflux_aspace_leaf) {
 			.page = pages[i],

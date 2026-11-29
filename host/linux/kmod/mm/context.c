@@ -19,23 +19,11 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 	ctx->mm = current->mm;
 	mmgrab(ctx->mm);
 	mutex_init(&ctx->lock);
-	INIT_LIST_HEAD(&ctx->ram_slots);
 	xa_init_flags(&ctx->aspaces, XA_FLAGS_ALLOC);
 	xa_init(&ctx->host_threads);
 	xa_init(&ctx->guest_cpus);
 	file->private_data = ctx;
 	return 0;
-}
-
-void gflux_ram_slots_clear(struct gflux_mm_ctx *ctx)
-{
-	struct gflux_ram_slot *slot, *next;
-
-	list_for_each_entry_safe(slot, next, &ctx->ram_slots, node) {
-		list_del(&slot->node);
-		fput(slot->file);
-		kfree(slot);
-	}
 }
 
 int gflux_mm_release(struct inode *inode, struct file *file)
@@ -59,7 +47,6 @@ int gflux_mm_release(struct inode *inode, struct file *file)
 	xa_for_each(&ctx->aspaces, index, aspace)
 		gflux_aspace_put(aspace);
 	xa_destroy(&ctx->aspaces);
-	gflux_ram_slots_clear(ctx);
 	mmdrop(ctx->mm);
 	kfree(ctx);
 	return 0;
