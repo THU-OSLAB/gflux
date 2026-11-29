@@ -14,19 +14,3 @@ config X86_UMIP
 	  Flux user instructions execute on the x86 host. Enable this only when
 	  the host kernel enforces User-Mode Instruction Prevention so userspace
 	  and capability probes observe the effective execution environment.
-
-config GFLUX_UINTR
-	bool "Deliver Linux worker interrupts with hardware UINTR"
-	default y
-	depends on X86_64
-
-config GFLUX_MPK
-	bool "Isolate the Flux kernel from applications with MPK"
-	default n
-	depends on X86_64 && GFLUX_UINTR
-	help
-	  Put the Flux kernel and host runtime in a protection-key domain and
-	  switch PKRU at the Flux syscall gates. The loader rejects application
-	  code containing WRPKRU or XRSTOR and the host module enforces W^X. This
-	  option is independent of the Linux 6.6 compatibility profile. Enable it
-	  only with a host module and runtime built for MPK isolation.

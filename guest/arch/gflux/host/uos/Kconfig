@@ -78,25 +78,20 @@ choice
 	default GFLUX_ZPOLINE_SYSCALLS
 	help
 	  Select how native application SYSCALL instructions reach the guest Linux kernel.
-	  MPK execution admission is independent of this dispatch choice.
 
 config GFLUX_NATIVE_SYSCALLS
 	bool "A: host delegates native application SYSCALL to guest"
 	help
 	  Keep application syscall and red-zone bytes unchanged, including JIT.
 	  The host delegates native application syscalls to the guest's Linux
-	  dispatcher. MPK scans
-	  still cover every newly admitted executable snapshot; decode/patch
-	  only snapshots containing sensitive bytes. Private snapshots and
-	  permission publication remain: this alone does not remove anonymous
-	  fork PTE copying. Re-admit new code after writes or backing changes.
+	  dispatcher.
 
 config GFLUX_ZPOLINE_SYSCALLS
-	bool "B: zpoline rewrites application SYSCALL into guest calls"
+	bool "B: host delegates application SYSCALL through the guest gates"
 	help
-	  Rewrite SYSCALL and affected red-zone references to use the existing
-	  guest call gates. Host native-syscall delegation remains as the fallback
-	  for instructions not reached through admitted rewritten mappings.
+	  Application SYSCALL instructions reach the guest through the existing
+	  call gates; the host keeps native-syscall delegation for instructions
+	  that do not use a gate.
 
 endchoice
 
@@ -107,25 +102,10 @@ config GFLUX_COMPACT_CODE
 	  Use small PIC for the bounded native ELF image. SMP retains GOT accesses
 	  to zero-based per-CPU symbols through Linux's weak-percpu definitions;
 	  UP uses ordinary image-relative data symbols.
-	  Does not move the image or change MPK domains. Modules retain large
+	  Does not move the image. Modules retain large
 	  non-PIC code. The linker rejects images exceeding 2 GiB of relative
 	  reach. Disable this option to compare the previous large PIC model.
 
-config GFLUX_EXEC_IMAGE
-	bool "Experimental immutable execution images"
-	depends on GFLUX_MPK && MEMFD_CREATE && SHMEM
-	default n
-	help
-	  Build and rewrite sealed-file or explicitly registered immutable-export
-	  RX requests in private
-	  kernel storage before publishing immutable shmem pages. Do not create
-	  anonymous executable source pages first. Fork shares the backing and
-	  may lazily rebuild PTEs. Fixed replacements and VMA subranges are supported.
-	  The image is visible in /proc/maps; mutable files, populated mappings,
-	  existing UFFD registrations and special VMAs fall back. OCI may register
-	  a read-only virtiofs root under an explicit immutable host publication
-	  contract; its ELF, loader and libraries can then share execution backing.
-	  This is an opt-in prototype, not a transparent general ELF replacement.
 
 config 64BIT
 	def_bool y
@@ -142,17 +122,6 @@ config X86_UMIP
 	  the host kernel enforces User-Mode Instruction Prevention so userspace
 	  and capability probes observe the effective execution environment.
 
-config GFLUX_MPK
-	bool "Isolate the gFlux kernel from applications with MPK"
-	default y
-	depends on X86_64
-	help
-	  Put the gFlux guest kernel in a protection-key domain and switch PKRU at
-	  its application entry gates. The loader rejects unsafe key-changing
-	  instructions, while the host checks the captured PKRU before privileged host
-	  calls. This option requires CPU PKU support and is independent of the
-	  clockevent implementation. Disable it only for measurements that
-	  intentionally omit MPK isolation.
 
 config ARCH_DMA_ADDR_T_64BIT
 	def_bool 64BIT

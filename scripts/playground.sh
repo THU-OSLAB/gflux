@@ -6,7 +6,7 @@ source "$repo_root/scripts/kernel-paths.sh"
 host=${GFLUX_PLAYGROUND_HOST:-oslab-xeon-5418}
 play_root=${GFLUX_PLAYGROUND_DIR:-/home/tiankaifu/gflux-playground}
 glibc=${GFLUX_GLIBC_PREFIX:-/home/tiankaifu/flux-sosp26-ae/flux/third-party/install}
-virtiofsd=${GFLUX_VIRTIOFSD:-/tmp/gflux-native-mpk.C16Ag1zd/virtiofsd}
+virtiofsd=${GFLUX_VIRTIOFSD:-/tmp/gflux-native/virtiofsd}
 on_host=0 prepare=0 rebuild=0 no_build=0
 for option in "$@"; do
     case "$option" in
@@ -173,14 +173,14 @@ if (( needs_build )); then
             make -C "$GFLUX_LINUX_SOURCE" O="$output" ARCH=gflux defconfig || exit
         fi
         "$GFLUX_LINUX_SOURCE/scripts/config" --file "$output/.config" \
-            -e MMU -e SMP --set-val NR_CPUS 4 -e GFLUX_MPK \
+            -e MMU -e SMP --set-val NR_CPUS 4 \
             -e PCI -e PCI_MSI -e VIRTIO_MENU -e VIRTIO_PCI -d VIRTIO_PCI_LEGACY \
             -e FUSE_FS -e VIRTIO_FS \
             -e VIRTIO_CONSOLE -e TMPFS -e PROC_FS -e DEVTMPFS -e BINFMT_ELF \
             -e NAMESPACES -e PID_NS -e TTY -e VT -d VGA_CONSOLE \
             || exit
         make -C "$GFLUX_LINUX_SOURCE" O="$output" ARCH=gflux olddefconfig || exit
-        for required in GFLUX_MPK PCI_MSI VIRTIO_PCI VIRTIO_FS VIRTIO_CONSOLE GFLUX_CONSOLE_TTY; do
+        for required in PCI_MSI VIRTIO_PCI VIRTIO_FS VIRTIO_CONSOLE GFLUX_CONSOLE_TTY; do
             grep -qx "CONFIG_$required=y" "$output/.config" || die "missing required Kconfig: $required"
         done
         config_id=$(sha256sum "$output/.config" | cut -d ' ' -f 1)

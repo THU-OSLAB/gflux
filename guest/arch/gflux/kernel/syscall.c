@@ -116,7 +116,7 @@ static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
 	return_ip = *(u64 *)regs->sp;
 	/* save regs pointer */
 	current->thread.regs = regs;
-	/* syscall must come from user mode; UIF remains live across the CALL. */
+	/* syscall must come from user mode; the IRQ mask is unchanged by CALL. */
 	regs->umode = 1;
 	/* Keep the number separate from the default result. Entry work may
 	 * skip dispatch with nr == -1 and optionally supply a traced result.
@@ -285,7 +285,7 @@ asmlinkage void syscall_entry_slow(struct pt_regs *regs, long nr)
 	syscall_dispatch_work(regs, syscall_get_nr(current, regs));
 }
 
-/* Direct host and deferred XOL entries completed irqentry_enter() and saved SIMD. */
+/* Direct host entries completed irqentry_enter() and saved SIMD. */
 void __noreturn gflux_direct_syscall(struct pt_regs *interrupted)
 {
 	struct pt_regs *regs = task_sys_regs(current);

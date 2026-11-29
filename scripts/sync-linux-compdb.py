@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Import an existing remote Kbuild compilation database for local browsing.
 
-Never compiles. Use one completed guest configuration; do not mix MPK/UP outputs.
+Never compiles. Use one completed guest configuration; do not mix outputs.
 The upstream generator reads real .cmd files on the build host. Generated
 headers/sources are mirrored separately, and paths are rebased to this checkout.
 """

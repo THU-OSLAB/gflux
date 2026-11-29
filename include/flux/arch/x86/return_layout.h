@@ -3,17 +3,14 @@
 #define _UAPI_ASM_GFLUX_RETURN_LAYOUT_H
 
 /*
- * Per-CPU UIRET and ordinary syscall-return frames live in separate pages of
- * one shared-pkey area. The application PKRU can read the area but cannot
- * write it; the kernel PKRU populates each 64-byte slot.
+ * Per-CPU IRQ-entry and ordinary syscall-return frames live in separate pages
+ * of one shared area. The application can read the return pages.
  *
  * Ordinary returns also need POPFQ without writing the application stack.
  * Each CPU gets a page pair after the slots: an application-writable IRQ
- * landing page followed by a shared-pkey page containing the flags word.
- * RSP points at the first word of the latter page. Hardware IRQ delivery
- * and entry scratch then stay entirely in the preceding writable page,
- * while POPFQ reads an application-read-only word. The final MOV/JMP return
- * preserves IRQ mask and never writes below the application's saved RSP.
+ * landing page followed by an application-read-only page containing the
+ * flags word. RSP points at the first word of the latter page. The final
+ * MOV/JMP return never writes below the application's saved RSP.
  */
 #define FLUX_RETURN_ADDR 0x101000
 #define FLUX_RETURN_PAGE_SIZE 4096

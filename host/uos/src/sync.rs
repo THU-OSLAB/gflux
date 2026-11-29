@@ -13,7 +13,7 @@ enum Publication {
 }
 
 /// Publish an immutable result once. Only the publication word is atomic;
-/// readers never observe a partial payload or race with a later rewrite.
+/// readers never observe a partial payload or race with a later update.
 pub struct OnceValue<T> {
     state: AtomicU8,
     value: UnsafeCell<MaybeUninit<T>>,

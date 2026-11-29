@@ -123,7 +123,6 @@ enum xfeature {
 	XFEATURE_ZMM_Hi256,
 	XFEATURE_Hi16_ZMM,
 	XFEATURE_PT_UNIMPLEMENTED_SO_FAR,
-	XFEATURE_PKRU,
 	XFEATURE_PASID,
 	XFEATURE_CET_USER,
 	XFEATURE_CET_KERNEL_UNUSED,
@@ -146,7 +145,6 @@ enum xfeature {
 #define XFEATURE_MASK_ZMM_Hi256 (1 << XFEATURE_ZMM_Hi256)
 #define XFEATURE_MASK_Hi16_ZMM (1 << XFEATURE_Hi16_ZMM)
 #define XFEATURE_MASK_PT (1 << XFEATURE_PT_UNIMPLEMENTED_SO_FAR)
-#define XFEATURE_MASK_PKRU (1 << XFEATURE_PKRU)
 #define XFEATURE_MASK_PASID (1 << XFEATURE_PASID)
 #define XFEATURE_MASK_CET_USER (1 << XFEATURE_CET_USER)
 #define XFEATURE_MASK_CET_KERNEL (1 << XFEATURE_CET_KERNEL_UNUSED)
@@ -256,11 +254,6 @@ struct avx_512_zmm_uppers_state {
 struct avx_512_hi16_state {
 	struct reg_512_bit hi16_zmm[16];
 } __packed;
-
-/*
- * State component 9: 32-bit PKRU register.  The state is
- * 8 bytes long but only 4 bytes is used currently.
- */
 
 /*
  * State component 11 is Control-flow Enforcement user states

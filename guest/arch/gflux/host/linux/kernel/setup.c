@@ -275,7 +275,7 @@ static int main_entry_wrapper(void *unused)
 	current->flags &= ~PF_KTHREAD;
 
 	/*
-	 * host->main runs Flux Env code with the userspace ABI but kernel PKRU.
+	 * host->main runs the env entry code with the userspace ABI.
 	 * Keep IRQ disabled through runtime setup. flux_kernel_exec() enters
 	 * Linux exec and completes the transition through the arch return path.
 	 */

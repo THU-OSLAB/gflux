@@ -44,9 +44,7 @@
       "profile": "native_full_defconfig",
       "features": [
         "host kmod",
-        "physical UINTR",
-        "SMP=4",
-        "MPK"
+        "SMP=4"
       ],
       "memory": "2G",
       "kernel_sha256": "4c74c168feaf720bd60ef382b7aca403b9ebc0cc885e7362ad22f2017e45cb7a"
@@ -55,9 +53,7 @@
       "host": "ar200ca-225h",
       "host_kernel": "6.17.13-flux",
       "features": [
-        "no hardware UINTR",
-        "SMP=4",
-        "MPK"
+        "SMP=4"
       ],
       "vm_cpus": 5,
       "vm_memory": "6G",

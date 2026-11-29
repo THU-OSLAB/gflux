@@ -26,8 +26,6 @@ extern void flux_start_kernel_secondary(int cpu);
 
 
 /* Runtime record updates contain no application-memory accesses. */
-extern void flux_rewrite_state_lock(void);
-extern void flux_rewrite_state_unlock(void);
 
 /**
  * flux_syscall - entry point for syscalls from user space. This function

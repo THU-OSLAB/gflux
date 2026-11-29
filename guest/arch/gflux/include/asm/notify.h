@@ -6,7 +6,7 @@
 
 #include <uapi/gflux/abi.h>
 
-/* Destination is a Linux-instance-local CPU number, not an APIC ID or UITT
+/* Destination is a Linux-instance-local CPU number, not an APIC ID or
  * index. r0 resolves it through the sender's protected pinned-core lease.
  * Success means the pending bit was posted, even when delivery is disabled.
  */
@@ -18,7 +18,7 @@ static inline long gflux_notify_send(unsigned long cpu, unsigned long vector)
 /*
  * The guest publishes software IRQ enable and checks pending. The host alone
  * claims
- * pending bits and constructs the UINTR frame, for both IPI and poll entry.
+ * pending bits and constructs the IRQ entry frame, for both IPI and poll entry.
  * GCC atomic builtins keep this header usable by Linux and ABI model tests.
  */
 static inline _Bool

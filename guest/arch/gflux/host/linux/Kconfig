@@ -62,18 +62,16 @@ config GFLUX_LOCAL_TIMER
 
 config GFLUX_DIRECT_LIBC
 	bool "Use patched libc syscall gates without executable rewriting"
-	depends on !GFLUX_MPK
 	default n
 	help
 	  Run controlled applications with the Flux-patched libc and loader.
 	  On x86, application syscalls must use the direct gates, including the
 	  no-stack signal-return gate; native syscall instructions are not
-	  intercepted. This option
-	  omits the executable decoder and rewrite state.
+	  intercepted.
 
 config GFLUX_STATIC_HUGETLB_SHARE
 	bool "Use shared hugetlb PMDs for static Flux memory"
-	depends on !NUMA && !GFLUX_MPK
+	depends on !NUMA
 	default n
 	help
 	  Experimental native host hugetlb page-table sharing. Static memory
@@ -226,9 +224,8 @@ config GFLUX_MAX_CPUS
 	range 1 1 if !SMP
 	default 1
 	help
-	  The shared MPK return area provides 64 independent slots for each
-	  return class. Keep this limit synchronized with
-	  FLUX_MPK_RETURN_SLOT_CAPACITY.
+	  The shared return area provides 64 independent slots for each return
+	  class. Keep this limit synchronized with FLUX_RETURN_SLOT_CAPACITY.
 
 if SMP
 config NR_CPUS
@@ -384,7 +381,7 @@ config GFLUX_CONSOLE_READ_PATH
 
 config GFLUX_ELASTIC_MEMORY
 	bool "Experimental extent-backed movable page pool"
-	depends on PROC_FS && !NUMA && !GFLUX_MPK && !DEBUG_PAGEALLOC && !KASAN
+	depends on PROC_FS && !NUMA && !DEBUG_PAGEALLOC && !KASAN
 	depends on !PAGE_POISONING
 	default n
 	help

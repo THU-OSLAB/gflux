@@ -23,7 +23,6 @@
 #define FLUX_PAGE_ALLOC_IS_DMA(flags) ((flags) & FLUX_PAGE_ALLOC_DMA)
 
 /* Opaque objects are owned by the selected host backend. */
-struct flux_mpk_cmp64;
 struct flux_timer_args {
 	int cpu;
 	int oneshot;
@@ -36,9 +35,8 @@ enum flux_prot {
 };
 
 /*
- * Calls that still require the selected runtime's allocator, nonlocal exit or
- * executable-byte rewriter. ISA timers and host syscalls use static backends.
- * The two timer callbacks serve the x86 external I/O kernel only.
+ * Calls that still require the selected runtime's allocator or nonlocal exit.
+ * ISA timers and host syscalls use static backends.
  */
 struct flux_host_operations {
 	void (*print)(const char *str, int len);
@@ -53,14 +51,6 @@ struct flux_host_operations {
 
 	void *(*timer_alloc)(struct flux_timer_args *args);
 	int (*timer_set_oneshot)(void *timer, unsigned long delta);
-
-	int (*uintr_register_ipi)(int cpu, int vector);
-
-	/* Caller holds the owning mm's host_rewrite_state_mutex. */
-	int (*handle_mpk_fault)(int sig, void *ucontext,
-				struct flux_mpk_cmp64 *cmp);
-	int (*rewrite_exec)(void *addr, unsigned long len);
-	int (*invalidate_exec)(void *addr, unsigned long len, bool restore);
 };
 
 #endif /* _FLUX_HOST_OPS_H */

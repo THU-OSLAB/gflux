@@ -256,7 +256,7 @@ SYM_CODE_END(syscall_ret_to_env)
 
 /*
  * Select the entry before either path changes the syscall ABI or switches
- * PKRU.  These syscalls need the complete pt_regs frame built by the slow
+ * the IRQ mask.  These syscalls need the complete pt_regs frame built by the slow
  * path; all other calls use the same fast helper as the Flux libc gate.
  *
  * rax: syscall number
@@ -274,7 +274,7 @@ SYM_FUNC_START(flux_syscall_dispatch)
 	je flux_syscall
 	cmpq $__NR_clone3, %rax
 	je flux_syscall
-	jmp flux_syscall_rewrite_fast
+	jmp flux_syscall_raw
 SYM_FUNC_END(flux_syscall_dispatch)
 .popsection
 
@@ -310,13 +310,12 @@ SYM_FUNC_END(flux_syscall)
 .popsection
 
 /*
- * Entry for a rewritten rt_sigreturn restorer that tail-jumps here without a
- * CALL.  A host signal restorer reaches this entry with kernel PKRU and its
- * Linux frame still live on the pkey-0 host signal stack.  Preserve that RSP
+ * Entry for an rt_sigreturn restorer that tail-jumps here without a CALL.  A host signal restorer reaches this entry with its Linux frame
+ * still live on the host signal stack.  Preserve that RSP
  * and invoke the real host rt_sigreturn so Linux consumes its frame and the
  * kmod hook completes the captured-IRQ mask transition.
  *
- * A Flux signal restorer reaches this entry with application PKRU.  Its RSP
+ * A guest signal restorer reaches this entry with its own frame.  Its RSP
  * is eight bytes above the Flux struct rt_sigframe because the handler's RET
  * has consumed pretcode.  Save RSP-8 as the logical Flux stack pointer
  * expected by syscall_prepare_regs(), reconstructing the normal CALL layout
@@ -427,14 +426,14 @@ SYM_FUNC_END(flux_syscall_fast)
 .popsection
 
 /*
- * Fast entry for a rewritten syscall.  Unlike flux_syscall_fast, this accepts
- * the Linux syscall ABI and restores every register that SYSCALL preserves.
+ * Linux-ABI entry for a syscall that needs the complete frame.  Unlike
+ * flux_syscall_fast, it restores every register that SYSCALL preserves.
  *
  * rax: syscall number
  * rdi, rsi, rdx, r10, r8, r9: args 1~6
  */
 .pushsection .text, "ax"
-SYM_FUNC_START(flux_syscall_rewrite_fast)
+SYM_FUNC_START(flux_syscall_raw)
 	/* retrieve the kernel stack */
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
 
@@ -472,9 +471,9 @@ SYM_FUNC_START(flux_syscall_rewrite_fast)
 	btrq $63, (%rsp)
 
 	ret
-	.globl __flux_syscall_rewrite_fast_end
-__flux_syscall_rewrite_fast_end:
-SYM_FUNC_END(flux_syscall_rewrite_fast)
+	.globl __flux_syscall_raw_end
+__flux_syscall_raw_end:
+SYM_FUNC_END(flux_syscall_raw)
 .popsection
 
 
@@ -483,7 +482,7 @@ SYM_FUNC_END(flux_syscall_rewrite_fast)
 /*
  * Host rt_sigreturn has restored the application context with IRQ mask clear.
  * signal.c has saved the four scratch GPRs above a synthetic tail on the
- * protected task IRQ stack, followed by the interrupted PKRU. Open PKRU
+ * protected task IRQ stack.
  * before touching that stack, then
  * join the normal entry with every interrupted register preserved.
  */
@@ -595,13 +594,12 @@ SYM_CODE_END(__ret_from_irq)
 .popsection
 
 /*
- * Complete the hardware IRQ before generic user-exit work can schedule.
- * The one UIRET enables IRQ mask into a continuation which still has kernel
- * PKRU and a protected stack.  Generic exit work may
- * then schedule safely, and syscall_ret_to_user restores the interrupted
- * context without reading or changing IRQ mask.  A pending nested IRQ at the
- * continuation boundary therefore also sees kernel PKRU and a writable
- * protected entry stack.
+ * Complete the IRQ before generic user-exit work can schedule. The return
+ * enables the IRQ mask into a continuation which still has a protected
+ * kernel stack. Generic exit work may then schedule safely, and
+ * syscall_ret_to_user restores the interrupted context without reading or
+ * changing the IRQ mask. A pending nested IRQ at the continuation boundary
+ * therefore also sees a writable protected entry stack.
  *
  * rdi: protected user-exit context with the register and fault snapshots
  */
@@ -614,10 +612,9 @@ SYM_CODE_START(__ret_from_user_irq_exit)
 	movq $0, (%rax)
 
 	/*
-	 * Build a private UIRET frame without overwriting the saved context.
-	 * Enter C with DF/TF clear. Bit 1 also enables IRQ mask on flexible-UIRET
-	 * CPUs; older CPUs enable IRQ mask unconditionally. The original application
-	 * flags remain in pt_regs for the final application return.
+	 * Build a private return frame without overwriting the saved context.
+	 * Enter C with DF/TF clear and the IRQ mask enabled. The original
+	 * application flags remain in pt_regs for the final application return.
 	 */
 	subq $0x18, %rsp
 	leaq flux_user_irq_exit(%rip), %rcx
@@ -629,7 +626,7 @@ SYM_CODE_END(__ret_from_user_irq_exit)
 .popsection
 
 /*
- * Complete one synthetic IRQ into the sleepable kernel-fault continuation.
+ * Complete one IRQ into the sleepable kernel-fault continuation.
  * RDI points to its context in the caller's still-live protected stack frame.
  */
 .pushsection .text, "ax"
@@ -647,10 +644,10 @@ SYM_CODE_END(__ret_from_kernel_irq_fault)
 /*
  * Resume the interrupted kernel instruction with all GPRs, RFLAGS and RSP.
  * The three words occupy the reserved return area below the SysV red zone.
- * Hardware delivery and MPK entry scratch both stay below that area, even
- * when interrupted after RSP has been restored but before the final JMP.
+ * The entry frame stays below that area, even when interrupted after RSP
+ * has been restored but before the final JMP.
  * No per-CPU slot is shared.
- * PKRU remains kernel; the one UIRET already restored IRQ mask.
+ * The entry frame is consumed; the IRQ mask is already restored.
  */
 SYM_CODE_START(__ret_from_kernel_fault)
 	movq REG_rsp(%rdi), %rax

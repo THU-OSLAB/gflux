@@ -440,7 +440,6 @@ fn operations() -> native::Operations {
         pages: Some(pages),
         timer: Some(timer_alloc),
         arm_timer: Some(timer_arm),
-        register_ipi: Some(register_ipi),
     }
 }
 unsafe extern "C" fn print(message: *const libc::c_char, length: i32) {
@@ -555,9 +554,6 @@ unsafe extern "C" fn timer_arm(timer: *mut c_void, delta: u64) -> i32 {
     unsafe { &*(timer as *const Timer) }
         .program(delta)
         .unwrap_or_else(|error| -error.raw_os_error().unwrap_or(libc::EINVAL))
-}
-unsafe extern "C" fn register_ipi(cpu: i32, vector: i32) -> i32 {
-    unsafe { instance() }.routes.validate_ipi(cpu, vector)
 }
 fn disable_host_rseq() -> io::Result<()> {
     unsafe extern "C" {

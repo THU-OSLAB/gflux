@@ -18,6 +18,5 @@ obj-$(CONFIG_GFLUX_RUNC) += execd.o
 
 obj-$(CONFIG_SMP) += smpboot.o
 
-obj-$(CONFIG_GFLUX_MPK) += uaccess.o
 
 obj-y += native_api.o timer.o

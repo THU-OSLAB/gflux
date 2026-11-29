@@ -18,7 +18,6 @@
 	OFFSET(UENTRY_hw_rsp, flux_irq_entry_scratch, hw_rsp);
 	OFFSET(UENTRY_fsbase, flux_irq_entry_scratch, fsbase);
 	OFFSET(UENTRY_rsi, flux_irq_entry_scratch, rsi);
-	OFFSET(UENTRY_pkru, flux_irq_entry_scratch, pkru);
 
 	OFFSET(REG_r11, pt_regs, r11);
 	OFFSET(REG_r10, pt_regs, r10);

@@ -8,7 +8,7 @@
 #include <uapi/asm/ptrace.h>
 
 /* Software-only state: hardware RFLAGS and signal frames use bits 0..31.
- * Bit 32 is reserved (retired UIF); bit 33 is the umode field below.
+ * Bit 32 is reserved; bit 33 is the umode field below.
  * Bits 34..37 are internal flags, not sequential operation numbers.
  */
 #define GFLUX_REGS_IRQ_DISABLED (1ULL << 34)
@@ -42,13 +42,13 @@ struct pt_regs {
 	u64 ax;
 	u64 orig_ax; /* syscall */
 	u64 irq_vector; /* software notification vector */
-	/* UINTR-shaped frame; native guest returns in software. */
+	/* IRQ entry frame; the guest returns through its own return path. */
 	u64 ip;
 	union {
 		u64 flags;
 		struct {
 			u32 eflags;
-			u32 : 1; /* RFLAGS bit 32 is not hardware UIF. */
+			u32 : 1; /* RFLAGS bit 32 is not an interrupt mask. */
 			u32 umode : 1;
 		};
 	};
@@ -107,7 +107,7 @@ static inline void user_stack_pointer_set(struct pt_regs *regs,
 
 static __always_inline bool regs_irqs_disabled(struct pt_regs *regs)
 {
-	/* UINTR frames always arrived enabled; direct exceptions can arrive in
+	/* IRQ entry frames always arrived enabled; direct exceptions can arrive in
 	 * either software IRQ state, independently of hardware RFLAGS.IF.
 	 */
 	return !!(regs->flags & GFLUX_REGS_IRQ_DISABLED);

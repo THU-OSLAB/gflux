@@ -397,7 +397,7 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame) -> bool {
             };
             frame.rip = notify_handler;
             frame.rsp = tail_address;
-            // The interrupted flags belong to the UINTR tail, not to the
+            // The interrupted flags belong to the IRQ tail, not to the
             // handler's execution. In particular TF must not single-step
             // its first instruction, and C entry requires DF clear.
             frame.rflags = context::RFLAGS_FIXED | context::RFLAGS_IF;

@@ -158,8 +158,6 @@ class Installer:
 
     def install_headers(self):
         self.find_headers("arch/gflux/host/linux/include/uapi/asm/syscalls.h")
-        self.find_headers(self.resolve_include("asm/mpk.h"))
-        self.headers.add("arch/gflux/host/linux/include/uapi/asm/rewrite.h")
         self.headers.add("arch/gflux/host/linux/include/uapi/asm/host_ops.h")
         self.headers.add("arch/gflux/host/linux/include/uapi/asm/flux_ops.h")
         self.headers.add("arch/gflux/host/linux/include/uapi/asm/flux_oci.h")

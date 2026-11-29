@@ -37,12 +37,10 @@ insmod: rmmod
 	fi; \
 	sudo mknod /dev/$(module) c $$major 0; \
 	sudo chmod $(DEVICE_MODE) /dev/$(module); \
-	sudo mknod /dev/$(module)_uintr c $$major 1; \
-	sudo chmod $(DEVICE_MODE) /dev/$(module)_uintr; \
 	sudo mknod /dev/$(module)_mm c $$major 2; \
 	sudo chmod $(DEVICE_MODE) /dev/$(module)_mm
 
 
 rmmod:
-	sudo rm -f /dev/$(module) /dev/$(module)_uintr /dev/$(module)_mm
+	sudo rm -f /dev/$(module) /dev/$(module)_mm
 	@if [ -d /sys/module/$(module) ]; then sudo rmmod $(module); fi

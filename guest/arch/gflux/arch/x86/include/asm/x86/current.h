@@ -18,9 +18,8 @@ struct flux_irq_entry_scratch {
 	unsigned long r11;
 	unsigned long hw_rsp;
 	unsigned long fsbase;
-	unsigned long __reserved;
+	unsigned long __reserved[2];
 	unsigned long rsi;
-	unsigned long pkru;
 };
 static_assert(sizeof(struct flux_irq_entry_scratch) == 64);
 

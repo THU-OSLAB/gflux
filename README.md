@@ -21,9 +21,10 @@ architecture at `guest/arch/gflux`, which the source tree reaches through the
 and one `guest/arch/gflux/host/<implementation>` directory per host
 implementation.
 
-The guest does not depend on UINTR, MPK or binary rewriting for isolation:
-applications are separated from the guest by page tables, and application entry
-(syscall, fault, interrupt) goes through the host switcher.
+The guest does not depend on user interrupts, protection keys or binary
+rewriting for isolation: applications are separated from the guest by page
+tables, and application entry (syscall, fault, interrupt) goes through the host
+switcher.
 
 ## Source layout
 
@@ -53,7 +54,7 @@ The `linux` host implementation builds the guest image as
 `libgflux-linux.so`, the host runtime and the kernel module:
 
 ```sh
-make -j24 build GFLUX_HOST=linux KCONFIG=native_full_defconfig SMP=1 MAX_CPUS=4 MPK=1
+make -j24 build GFLUX_HOST=linux KCONFIG=native_full_defconfig SMP=1 MAX_CPUS=4
 make kmod GFLUX_HOST=linux                   # against the running kernel
 ```
 

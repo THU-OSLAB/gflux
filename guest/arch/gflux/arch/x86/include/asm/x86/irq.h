@@ -6,7 +6,7 @@
 #define FLUX_IRQ_FRAME_BYTES (FLUX_IRQ_FRAME_QWORDS * 8)
 #define FLUX_IRQ_SYSV_REDZONE 128
 #define FLUX_IRQ_ENTRY_SCRATCH 32
-/* Protected synthetic entry also saves PKRU; keep the frame 16-byte aligned. */
+/* The staged entry frame stays 16-byte aligned. */
 #define FLUX_IRQ_SIGNAL_FRAME_BYTES \
 	(FLUX_IRQ_FRAME_BYTES + FLUX_IRQ_ENTRY_SCRATCH + 16)
 /* Ordinary kernel-fault return words remain live with IRQ mask enabled. */

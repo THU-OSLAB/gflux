@@ -27,7 +27,6 @@ _Static_assert(sizeof(struct flux_bind_fork_projection) == 40,
 #define FLUX_PROJECTION_PT_HUGE 0x008ULL
 #define FLUX_PROJECTION_PT_NONE 0x010ULL
 #define FLUX_PROJECTION_PT_USER 0x040ULL
-#define FLUX_PROJECTION_PT_XOL 0x004ULL
 #define FLUX_PROJECTION_PT_EXEC 0x800ULL
 
 #endif

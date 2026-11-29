@@ -48,7 +48,7 @@ pub(crate) fn run_early() {
     let claimed = notify.try_claim();
     let pending = notify.complete(false);
     assert!(posted && requested && claimed == Some(5) && !pending);
-    crate::println!("[gflux-uos] software-UINTR state machine ready");
+    crate::println!("[gflux-uos] notification state machine ready");
     let caps = check_address_spaces();
     crate::println!(
         "[gflux-uos] address-space switch passed: pcid={} invpcid={}",

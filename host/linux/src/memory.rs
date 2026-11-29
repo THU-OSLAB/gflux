@@ -75,7 +75,7 @@ impl Mapping {
         }
         // Bootstrap hooks share writable mmap calls. Admit this mapping as
         // read-only first, then make it writable without changing its COW
-        // ownership; rewrite metadata must remain private to each host mm.
+        // ownership; admission metadata must remain private to each host mm.
         let mapping = Self {
             address: NonNull::new(raw.cast()).ok_or_else(|| invalid("mapping at zero"))?,
             length,

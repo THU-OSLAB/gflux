@@ -1,6 +1,5 @@
 SMP_ORIGIN := $(origin SMP)
 RUNC_ORIGIN := $(origin RUNC)
-MPK_ORIGIN := $(origin MPK)
 DIRECT_LIBC_ORIGIN := $(origin DIRECT_LIBC)
 MAX_CPUS_ORIGIN := $(origin MAX_CPUS)
 flux_input_origins := command line environment environment override
@@ -73,17 +72,13 @@ define flux_apply_build_config
     $(if $(filter $(flux_input_origins),$(RUNC_ORIGIN)),\
         $(if $(call flux_flag_enabled,$(RUNC)),$(call flux_set_config_var,RUNC,y),$(call flux_set_config_var,RUNC,n)),\
         $(if $(strip $(CONFIG_GFLUX_RUNC)),,$(call flux_set_config_var,RUNC,y)))
-    $(if $(filter $(flux_input_origins),$(MPK_ORIGIN)),$(if $(call flux_flag_enabled,$(MPK)),$(call flux_set_config_var,MPK,y),$(call flux_set_config_var,MPK,n)),\
-        $(if $(strip $(CONFIG_GFLUX_MPK)),,$(call flux_set_config_var,MPK,n)))
-    $(if $(and $(filter y,$(CONFIG_GFLUX_DIRECT_LIBC)),$(filter y,$(CONFIG_GFLUX_MPK))),\
-        $(error DIRECT_LIBC=1 requires MPK=0))
 	$(call flux_arch_configure)
     $(eval EXEC_FMT := $(shell echo $(LD_FMT) | cut -d "-" -f1))
 
     $(call flux_host_configure)
 endef
 
-CONFIG_EXPORTS := LOCAL_TIMER UINTR MAX_CPUS SMP RUNC MPK POSIX JSMN DIRECT_LIBC
+CONFIG_EXPORTS := LOCAL_TIMER MAX_CPUS SMP RUNC POSIX JSMN DIRECT_LIBC
 
 define flux_reset_exported_config
 $(foreach name,$(CONFIG_EXPORTS),$(eval undefine CONFIG_GFLUX_$(name)))

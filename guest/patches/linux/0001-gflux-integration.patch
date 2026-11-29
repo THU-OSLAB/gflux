@@ -131,16 +131,16 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	DIR("attr",      S_IRUGO|S_IXUGO, proc_attr_dir_inode_operations, proc_attr_dir_operations),
 --- a/fs/proc/task_mmu.c
 +++ b/fs/proc/task_mmu.c
-@@ -19,6 +19,9 @@
- #include <linux/page_idle.h>
- #include <linux/shmem_fs.h>
- #include <linux/uaccess.h>
+@@ -16,6 +16,9 @@
+ #include <linux/sched/mm.h>
+ #include <linux/leafops.h>
+ #include <linux/mmu_notifier.h>
 +#ifdef CONFIG_ARCH_HAS_PROC_MAPS
 +#include <asm/proc_maps.h>
 +#endif
- #include <linux/pkeys.h>
- #include <linux/minmax.h>
- #include <linux/overflow.h>
+ #include <linux/page_idle.h>
+ #include <linux/shmem_fs.h>
+ #include <linux/uaccess.h>
 @@ -856,7 +859,11 @@
  		/* priv->lock_ctx.mm is set during file open operation */
  		return do_procmap_query(priv->lock_ctx.mm, (void __user *)arg);
@@ -186,7 +186,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +/* Proxy host accounting while exposing only the active guest application's VMAs. */
 +#define FLUX_SMAPS_LINE_SIZE (PATH_MAX + 512)
 +
-+static bool flux_smaps_range_is_app(const struct flux_mpk_base_map *maps,
++static bool flux_smaps_range_is_app(const struct flux_base_map *maps,
 +				    unsigned int nr, unsigned long start,
 +				    unsigned long end)
 +{
@@ -202,7 +202,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +}
 +
 +static void flux_smaps_process_line(struct seq_file *m, char *line, size_t len,
-+				    const struct flux_mpk_base_map *maps,
++				    const struct flux_base_map *maps,
 +				    unsigned int nr, bool *emit)
 +{
 +	unsigned long start, end;
@@ -217,10 +217,10 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +}
 +
 +static int flux_smaps_get_app_maps(int proc_key,
-+				   struct flux_mpk_base_map **maps_out,
++				   struct flux_base_map **maps_out,
 +				   unsigned int *nr_out)
 +{
-+	struct flux_mpk_base_map *maps;
++	struct flux_base_map *maps;
 +	unsigned int nr = 0, fetched = 0;
 +	int ret;
 +
@@ -246,7 +246,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +static int flux_smaps_show_proxy(struct seq_file *m)
 +{
 +	static const char host_path[] = "/proc/thread-self/smaps";
-+	struct flux_mpk_base_map *maps = NULL;
++	struct flux_base_map *maps = NULL;
 +	char *read_buf = NULL, *line = NULL;
 +	unsigned int nr = 0;
 +	long host_fd, nread;

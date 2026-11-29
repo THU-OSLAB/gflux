@@ -182,7 +182,7 @@ SYM_CODE_END(syscall_ret_to_user)
 	 */
 	btsq $0, PCPU_MEM(tls_pcpu+PCPU_irq_entry_busy)
 	jnc .Lirq_entry_reserved
-	ud2 /* Entry overlap with live UIF clear violates the entry invariant. */
+	ud2 /* Entry overlap violates the entry invariant. */
 .Lirq_entry_reserved:
 	movq %rax, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_rax)
 	movq %r10, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_r10)
@@ -197,7 +197,7 @@ SYM_CODE_END(syscall_ret_to_user)
 
 /*
  * Select the entry before either path changes the syscall ABI or switches
- * PKRU.  These syscalls need the complete pt_regs frame built by the slow
+ * the IRQ mask.  These syscalls need the complete pt_regs frame built by the slow
  * path; all other calls use the same fast helper as the gFlux libc gate.
  *
  * rax: syscall number
@@ -344,8 +344,8 @@ SYM_FUNC_END(gflux_syscall_fast)
 .popsection
 
 /*
- * Fast entry for a rewritten syscall.  Unlike gflux_syscall_fast, this accepts
- * the Linux syscall ABI and restores every register that SYSCALL preserves.
+ * Linux-ABI entry for a syscall that needs the complete frame.  Unlike
+ * gflux_syscall_fast, it restores every register that SYSCALL preserves.
  *
  * rax: syscall number
  * rdi, rsi, rdx, r10, r8, r9: args 1~6
@@ -408,7 +408,7 @@ SYM_CODE_START(gflux_irq_entry)
 	 * The host delegation enters with software IRQ delivery masked, so the
 	 * scratch is released before any later handler work can admit nesting.
 	 */
-.Luintr_save_entry:
+.Lirq_save_entry:
 	IRQ_SAVE_ENTRY
 
 	/*
@@ -433,12 +433,12 @@ SYM_CODE_START(gflux_irq_entry)
 	subq $(THREAD_SIZE - PAGE_SIZE), %rax
 	addq $(REGS_SIZE + PAGE_SIZE + 63 + 8 + GFLUX_IRQ_ENTRY_HEADROOM), %rax
 	cmpq %rax, %r11
-	jae .Luintr_stack_available
+	jae .Lirq_stack_available
 	ud2
-.Luintr_stack_available:
+.Lirq_stack_available:
 	movq %r11, %rsp
 
-.Luintr_have_stack:
+.Lirq_have_stack:
 	subq $0x28, %rsp /* orig_ax + copied irq_vector/ip/flags/sp */
 	PUSH_ALL
 
@@ -487,10 +487,10 @@ SYM_CODE_END(gflux_irq_entry)
 .popsection
 
 /*
- * Software UIRET: publish ENABLED in a known return window, then restore and
+ * Return to the target: publish ENABLED in a known window, then restore and
  * jump locally. Any host interrupt in the committed range completes the saved
  * target context FIRST; it never delegates the half-restored trampoline.
- * RDI=POP operands, ESI=PKRU, RDX=FSBASE, RCX=notify or NULL,
+ * RDI=POP operands, ESI=entry flags, RDX=FSBASE, RCX=notify or NULL,
  * R8=App CPU-tail index (cpu*GFLUX_RETURN_VARIANTS + injection variant).
  * Kernel returns share one GS-relative tail and do not use this index.
  */
@@ -560,7 +560,7 @@ __gflux_return_committed:
 .endm
 
 /* GS selects the protected kernel target without a live scratch register.
- * Only App tails need CPU-specific addresses: App PKRU cannot read per-CPU
+ * Only App tails need CPU-specific addresses: App code cannot read per-CPU
  * kernel data, so their targets remain in the mm-private read-only mapping.
  */
 .balign GFLUX_RETURN_TAIL_STRIDE

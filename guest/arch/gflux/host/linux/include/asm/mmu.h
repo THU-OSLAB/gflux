@@ -4,8 +4,6 @@
 
 #ifndef __ASSEMBLY__
 #include <linux/errno.h>
-#include <linux/mutex.h>
-#include <linux/seqlock.h>
 
 struct mm_struct;
 
@@ -15,24 +13,9 @@ typedef struct {
 	u64 fork_copy_start;
 #endif
 	unsigned long vdso;
-	/* Serializes executable-byte transactions across Linux MM calls. */
-	struct mutex host_rewrite_mutex;
-	/* Guards record storage, never application memory accesses. */
-	struct mutex host_rewrite_state_mutex;
-	/* Published only while an executable-byte transaction needs its PTEs. */
-	seqlock_t host_rewrite_range_lock;
-	unsigned long host_rewrite_start;
-	unsigned long host_rewrite_end;
 } mm_context_t;
 
-#define INIT_MM_CONTEXT(name)                                               \
-	.context.proc_key = 0,                                              \
-	.context.host_rewrite_mutex =                                       \
-		__MUTEX_INITIALIZER(name.context.host_rewrite_mutex),       \
-	.context.host_rewrite_state_mutex =                                 \
-		__MUTEX_INITIALIZER(name.context.host_rewrite_state_mutex), \
-	.context.host_rewrite_range_lock =                                  \
-		__SEQLOCK_UNLOCKED(name.context.host_rewrite_range_lock),
+#define INIT_MM_CONTEXT(name) .context.proc_key = 0
 
 bool flux_user_alias_addr_valid(unsigned long addr);
 bool flux_user_pte_present(struct mm_struct *mm, unsigned long addr);

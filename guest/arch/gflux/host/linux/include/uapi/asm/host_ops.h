@@ -27,10 +27,11 @@ struct flux_host_info {
 	unsigned long counter_hz;
 };
 
+/* Slots match struct gflux_rodata in asm/runtime.h. */
 struct flux_rodata {
 	void *syscall_fast;
 	void *syscall;
-	void *syscall_rewrite;
+	void *syscall_gate;
 	void *syscall_sigreturn_nostack;
 } __attribute__((__aligned__(4096)));
 

@@ -89,7 +89,7 @@ impl NotifyState {
         }
     }
 
-    /// Finish a synthetic UINTR handler. Returns true if re-enabling exposes
+    /// Finish one IRQ handler. Returns true if re-enabling exposes
     /// another pending vector and r0 should immediately claim it.
     pub fn complete(&self, reenable: bool) -> bool {
         self.state

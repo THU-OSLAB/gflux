@@ -290,7 +290,7 @@ static __noreturn void irq_handle_kernel(struct pt_regs *regs,
 }
 
 /*
- * Assembly captures GPRs, FSBASE and PKRU with software IRQs disabled. Classify the context
+ * Assembly captures GPRs and FSBASE with IRQs disabled. Classify the context
  * using only integer state; each path saves SIMD to its owner before calling
  * any IRQ code.
  */

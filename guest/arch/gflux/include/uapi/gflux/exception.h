@@ -17,7 +17,7 @@
 #define GFLUX_TRAP_MF 16U
 #define GFLUX_TRAP_AC 17U
 #define GFLUX_TRAP_XM 19U
-/* Host software dispatch of an unrewritten native application SYSCALL. */
+/* Host dispatch of an application SYSCALL that did not use a gate. */
 #define GFLUX_TRAP_SYSCALL 0x100U
 
 #define GFLUX_PF_PRESENT (1UL << 0)

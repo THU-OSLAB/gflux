@@ -41,7 +41,7 @@ struct gflux_notify_state {
 	__u8 reserved[GFLUX_NOTIFY_RESERVED_BYTES];
 } __attribute__((aligned(GFLUX_CACHE_LINE_SIZE)));
 
-/* UINTR-compatible field order; native guest uses a software return, not UIRET. */
+/* Frame field order shared by the notification tail and the task context. */
 struct gflux_synthetic_irq_frame {
 	__u64 irq_vector;
 	__u64 rip;
@@ -56,7 +56,7 @@ _Static_assert(sizeof(struct gflux_notify_state) == GFLUX_CACHE_LINE_SIZE,
 _Static_assert(__alignof__(struct gflux_notify_state) == GFLUX_CACHE_LINE_SIZE,
 	       "gflux notification ABI must be cache-line aligned");
 _Static_assert(sizeof(struct gflux_synthetic_irq_frame) == 4U * sizeof(__u64),
-	       "gflux synthetic UINTR frame layout changed");
+	       "gflux synthetic IRQ frame layout changed");
 _Static_assert(__builtin_offsetof(struct gflux_synthetic_irq_frame, irq_vector) ==
 	       GFLUX_IRQ_VECTOR_OFFSET,
 	       "irq vector offset changed");

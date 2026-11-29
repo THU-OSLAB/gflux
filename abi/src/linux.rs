@@ -1,7 +1,6 @@
 //! Existing Linux-side wire ABI. Requests intentionally retain the historical
 //! Flux ioctl type value rather than truncating it to an eight-bit type.
 pub const DEVICE_BASE: u64 = 0x1000 << 8;
-pub const UINTR_SETUP: u64 = DEVICE_BASE | 1;
 pub const START_SHARED: u64 = DEVICE_BASE | 2;
 pub const END_SHARED: u64 = DEVICE_BASE | 3;
 pub const EXECVE: u64 = DEVICE_BASE | 4;

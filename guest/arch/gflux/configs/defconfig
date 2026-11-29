@@ -1,6 +1,6 @@
 # Native gFlux default with Flux AE LTP feature coverage.
 # Derived from flux-sosp26-ae 4d7a5a7e flux_configs/ltp.config via
-# gFlux Kconfig, preserving architecture-specific options and MPK.
+# gFlux Kconfig, preserving architecture-specific options.
 # CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_SYSVIPC=y
 CONFIG_POSIX_MQUEUE=y
@@ -35,7 +35,6 @@ CONFIG_KALLSYMS_ALL=y
 CONFIG_KALLSYMS_USE_DATA_SECTION=y
 CONFIG_PERF_EVENTS=y
 CONFIG_GFLUX_COMPACT_CODE=y
-CONFIG_GFLUX_EXEC_IMAGE=y
 CONFIG_X86_UMIP=y
 CONFIG_PCI=y
 CONFIG_GFLUX_SMP=y
@@ -252,4 +251,3 @@ CONFIG_DEBUG_FS=y
 CONFIG_SCHEDSTATS=y
 # CONFIG_RCU_TRACE is not set
 # CONFIG_RUNTIME_TESTING_MENU is not set
-CONFIG_GFLUX_MPK=y

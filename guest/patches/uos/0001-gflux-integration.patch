@@ -68,16 +68,16 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  
 --- a/fs/proc/task_mmu.c
 +++ b/fs/proc/task_mmu.c
-@@ -19,6 +19,9 @@
- #include <linux/page_idle.h>
- #include <linux/shmem_fs.h>
- #include <linux/uaccess.h>
+@@ -16,6 +16,9 @@
+ #include <linux/sched/mm.h>
+ #include <linux/leafops.h>
+ #include <linux/mmu_notifier.h>
 +#ifdef CONFIG_ARCH_HAS_PROC_MAPS
 +#include <asm/proc_maps.h>
 +#endif
- #include <linux/pkeys.h>
- #include <linux/minmax.h>
- #include <linux/overflow.h>
+ #include <linux/page_idle.h>
+ #include <linux/shmem_fs.h>
+ #include <linux/uaccess.h>
 @@ -856,7 +859,11 @@
  		/* priv->lock_ctx.mm is set during file open operation */
  		return do_procmap_query(priv->lock_ctx.mm, (void __user *)arg);

@@ -341,8 +341,8 @@ static bool flux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
 	 * code).  Treating their stale CR2 value as a page fault can consume the
 	 * signal and retry the instruction after the kernel-side handler has
 	 * temporarily re-enabled TSC.  SEGV_PKUERR is a page fault too: an SKAS
-	 * alias can retain a stale pkey while its Flux PTE already permits the
-	 * access, and that narrow case is repaired below.
+	 * alias can retain stale permission state while its Flux PTE already
+	 * permits the access, and that narrow case is repaired below.
 	 */
 	if (sig == SIGSEGV && si->si_code != SEGV_MAPERR &&
 	    si->si_code != SEGV_ACCERR && si->si_code != SEGV_PKUERR)

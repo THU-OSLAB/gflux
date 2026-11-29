@@ -29,7 +29,7 @@ native_first := $(firstword $(native_goals))
 ifneq ($(native_first),)
 $(native_first):
 	+./scripts/flux-kernel-patches.sh run -- $(MAKE) GFLUX_PATCH_TRANSACTION=1 \
-		$(if $(MPK),MPK=$(MPK)) $(native_goals)
+		$(native_goals)
 $(filter-out $(native_first),$(native_goals)): $(native_first)
 	@:
 endif

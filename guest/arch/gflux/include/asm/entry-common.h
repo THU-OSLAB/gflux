@@ -24,7 +24,7 @@ static inline void local_irq_enable_exit_to_user(unsigned long ti_work)
 	(void)ti_work;
 	/* Direct r0 entries disabled software IRQs; their task-owned frames can
 	 * enable delivery during exit work, including a sleeping signal handler.
-	 * CALL-based syscall frames retain their original preserve-UIF protocol.
+	 * CALL-based syscall frames retain their original IRQ-mask protocol.
 	 */
 	if (current->thread.regs->flags & GFLUX_REGS_R0_ENTRY)
 		local_irq_enable();

@@ -19,7 +19,7 @@ fi
 # OCI uses modern PCI virtqueues and MSI-X. A plain architecture defconfig
 # must work too, not only a previously hand-configured regression output.
 "$GFLUX_LINUX_SOURCE/scripts/config" --file "$output/.config" \
-    -e GFLUX_MPK -e PCI -e PCI_MSI -e VIRTIO_MENU -e VIRTIO_PCI \
+    -e PCI -e PCI_MSI -e VIRTIO_MENU -e VIRTIO_PCI \
     -d VIRTIO_PCI_LEGACY -e FUSE_FS -e VIRTIO_FS -e VIRTIO_CONSOLE \
     -e TTY -e GFLUX_CONSOLE_TTY -d VGA_CONSOLE
 GFLUX_INIT_OUTPUT="$rootfs" "$repo_root/scripts/build-init.sh"

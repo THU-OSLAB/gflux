@@ -44,12 +44,4 @@ impl Routes {
     pub fn cpus(&self) -> usize {
         self.endpoints.len()
     }
-
-    pub fn validate_ipi(&self, cpu: i32, vector: i32) -> i32 {
-        if cpu < 0 || cpu as usize >= self.cpus() || vector < 0 {
-            -libc::EINVAL
-        } else {
-            0
-        }
-    }
 }

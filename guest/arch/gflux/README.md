@@ -16,15 +16,12 @@ selected Linux instruction-decoder implementations.
 | `kernel/setup.c`, `platform.c` | Linux boot integration and host platform binding |
 | `kernel/cpu.c` | CPUID capabilities, CPU identity and driver feature matching |
 | `kernel/proc_cpuinfo.c` | `/proc/cpuinfo` formatting, only with `CONFIG_PROC_FS` |
-| `kernel/uaccess.c`, `include/asm/uaccess_guard.h` | Exact-range admission, SRCU copy lifetime and fault retry in MPK-on/off builds |
 | `kernel/fpu.c` | Initial xstate, feature sizing and task/kernel FPU lifecycle |
 | `kernel/entry.S`, `syscall.c` | Register entry/return assembly and syscall dispatch |
 | `kernel/irq.c`, `exception.c`, `return.c` | Delegation, fault handling and committed returns |
-| `kernel/process.c`, `exec.c`, `signal.c` | Task switches/fork, exec admission and signal frames |
-| `kernel/rewrite.c`, `xol.c` | Instruction rewriting and out-of-line instruction execution |
-| `kernel/ioport.c` | Explicit unsupported port permissions and denied-I/O fault decoding |
+| `kernel/process.c`, `exec.c`, `signal.c` | Task switches/fork, exec setup and signal frames |
 | `kernel/syscalls/` | Linux syscall-number table and generated-header rules |
-| `mm/syscall.c` | VMA syscalls, rewrite-range publication and executable-map transactions |
+| `mm/syscall.c` | VMA syscalls and runtime-area protection |
 | `mm/return.c` | Restore-operand mapping allocation and reclamation |
 | `lib/` | memcpy/memmove/memset assembly implementations |
 | `crypto/` | Optional SIMD/CPU-accelerated algorithms |
@@ -55,7 +52,7 @@ blank line:
 Preserve relative order inside each group. Do not move includes across a macro,
 conditional or dependency comment: some Linux headers instantiate definitions
 from preceding context. Generated implementation fragments such as
-`xol-core.inc` and the syscall table remain at their expansion sites.
+the syscall table remains at its expansion site.
 
 ## Local code browsing from a remote build
 
@@ -78,7 +75,7 @@ browsing. `.clangd` removes GCC-only flags from clangd's interpretation;
 the database retains the actual compiler arguments. Rust code continues to
 use rust-analyzer and the Cargo workspace, not a C compilation database.
 
-Use a single completed MPK/SMP configuration at a time. After changing the
+Use a single completed SMP configuration at a time. After changing the
 configuration, source layout or generated headers, finish the remote build and
 run the synchronization again. The database and index mirror are generated,
 ignored artifacts; `build/r3-index/index-source.json` records their provenance.

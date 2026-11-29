@@ -34,16 +34,16 @@ extern int flux_timer_irq;
 int flux_worker_irq_fds[NR_CPUS] __read_mostly;
 
 extern char __flux_syscall_fast_end[];
-extern char __flux_syscall_rewrite_fast_end[];
-extern void flux_syscall_rewrite_fast(void);
+extern char __flux_syscall_raw_end[];
+extern void flux_syscall_raw(void);
 
 static __always_inline bool flux_on_user_return_path(unsigned long ip)
 {
 	return flux_syscall_on_user_return_path(ip) ||
 	       (ip >= (unsigned long)flux_syscall_fast &&
 		ip < (unsigned long)__flux_syscall_fast_end) ||
-	       (ip >= (unsigned long)flux_syscall_rewrite_fast &&
-		ip < (unsigned long)__flux_syscall_rewrite_fast_end);
+	       (ip >= (unsigned long)flux_syscall_raw &&
+		ip < (unsigned long)__flux_syscall_raw_end);
 }
 
 static irqreturn_t ipi_handler(int irq, void *dev_id)
@@ -545,7 +545,7 @@ static __noreturn void flux_irq_handle_kernel(struct pt_regs *regs,
 }
 
 /*
- * Assembly captures GPRs, FSBASE and PKRU with IRQ mask clear. Classify the context
+ * Assembly captures GPRs and FSBASE with the IRQ mask clear. Classify the context
  * using only integer state; each path saves SIMD to its owner before calling
  * any IRQ or host code.
  */
@@ -567,10 +567,9 @@ asmlinkage __noreturn void flux_irq_dispatch(
 
 	/*
 	 * Both halves of the protected task stack are kernel context. A return
-	 * trampoline can already have cleared in_kernel or loaded APP PKRU while
-	 * still needing to resume its kernel-side transition. Preserve that PKRU
-	 * snapshot on a user stack; a protected stack always resumes with kernel
-	 * PKRU. Host POSIX frames have been consumed before this entry can run.
+	 * trampoline can already have cleared in_kernel while still needing to
+	 * resume its kernel-side transition. A protected stack always resumes in
+	 * kernel context. Host signal frames are consumed before this entry runs.
 	 */
 	from_user = !on_task_stack && !on_user_return_path &&
 		    !this_cpu_read(tls_pcpu.in_kernel);

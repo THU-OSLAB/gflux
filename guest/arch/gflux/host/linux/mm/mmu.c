@@ -59,7 +59,7 @@ static pte_t *flux_walk_user_pte(struct mm_struct *mm, unsigned long addr);
 /*
  * TASK_SIZE includes Flux's kernel direct map and vmalloc window.  Neither is
  * SKAS user memory: the direct map is already present in every host mm with
- * pkey 0, while vmalloc aliases are handled explicitly through init_mm.
+ * while vmalloc aliases are handled explicitly through init_mm.
  */
 bool flux_user_alias_addr_valid(unsigned long addr)
 {
@@ -326,7 +326,7 @@ static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 			/*
 			 * Let the kmod create any missing host reservation and install
 			 * the alias while holding flux_alias_pages_lock. A separate raw
-			 * host mmap here would expose an ordinary pkey-0 PROT_NONE VMA
+			 * host mmap here would expose an ordinary PROT_NONE VMA
 			 * before the alias ioctl can acquire that lock, so a concurrent
 			 * app-range validator could reject the safe transition.
 			 */

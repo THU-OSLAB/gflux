@@ -7,8 +7,8 @@ process on a Linux machine.
 | --- | --- |
 | `src/main.rs` | `gflux-host-linux` CLI: no configuration parsing, only the boot description its caller prepared |
 | `src/lib.rs` | crate root that re-exports the runtime modules |
-| `src/{arena,cpu,device,memory,protection,runtime,signal,timer,uipi}.rs` | Linux worker threads, memory, signals, timers and device control |
-| `src/arch/` | entry and signal assembly, plus x86 executable-rewrite support (removed in a later step) |
+| `src/{arena,cpu,device,irq,memory,runtime,signal,timer}.rs` | Linux worker threads, memory, signals, timers and device control |
+| `src/arch/` | entry and signal assembly |
 | `src/guest/` | guest kernel image admission, exec and bootstrap |
 | `kmod/` | the Linux kernel-side interface used by this runtime |
 
@@ -19,6 +19,6 @@ entry use assembly.
 Build with the root Makefile:
 
 ```sh
-make build GFLUX_HOST=linux KCONFIG=native_full_defconfig SMP=1 MAX_CPUS=4 MPK=1
+make build GFLUX_HOST=linux KCONFIG=native_full_defconfig SMP=1 MAX_CPUS=4
 make kmod GFLUX_HOST=linux
 ```

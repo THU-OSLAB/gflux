@@ -472,7 +472,7 @@ static void flux_bad_area(struct pt_regs *regs, unsigned long error,
 	struct flux_mm_ctx *ctx = NULL;
 	bool repaired = false;
 
-	/* Ordinary CPL3 data reads only: never COW, execute, PKRU or uaccess. */
+	/* Ordinary CPL3 data reads only: never COW, execute or uaccess. */
 	if (READ_ONCE(fork_fault_repair) && user_mode(regs) && (error & 4) &&
 	    !(error & ~0x5UL) && address < FLUX_PHYS_BASE &&
 	    !flux_kernel_alias(address) &&

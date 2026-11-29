@@ -67,6 +67,5 @@
 #define EX_TYPE_ZEROPAD			20 /* longword load with zeropad on fault */
 
 /* CMP residual read: AX := 0, DX := fault address, CX := error | BIT(63). */
-#define EX_TYPE_FLUX_MPK_READ		21
 
 #endif /* _ASM_FLUX_EXTABLE_FIXUP_TYPES_H */

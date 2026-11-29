@@ -68,25 +68,15 @@ printf '%s\n' "$build_inputs_hash" > "$configured_stamp.tmp"
 mv "$configured_stamp.tmp" "$configured_stamp"
 "${kernel_make[@]}" -j"$jobs"
 
-# Validate the host-loaded Linux image and its notification instructions.
+# Validate the host-loaded Linux image and its IRQ entry.
 test -s "$output_dir/gflux.elf"
-send_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/irq.o")
-if grep -E '[[:space:]]senduipi([[:space:]]|$)' <<<"$send_instructions" >/dev/null; then
-    echo "arch/gflux notification send regressed to hardware SENDUIPI" >&2
-    exit 1
-fi
-irq_instructions=$(objdump -d "$output_dir/kernel/softirq.o")
-if grep -E '[[:space:]](testui|stui|clui)([[:space:]]|$)' <<<"$irq_instructions" >/dev/null; then
-    echo "Linux IRQ flags regressed to hardware UINTR controls" >&2
-    exit 1
-fi
 gflux_symbols=$(nm --defined-only "$output_dir/gflux.elf")
 if grep -E '[[:space:]](gflux_ops|platform_ops|gflux_host_fsbases|gflux_host_dev_fd|gflux_hostfs_type|cpu_yield_to_irqs)$' \
     <<<"$gflux_symbols" >/dev/null; then
     echo "linux still links a removed host interface or IRQ-yield hook" >&2
     exit 1
 fi
-if grep -E '[[:space:]](gflux_signal_handler|gflux_uintr_signal_stack|gflux_take_deferred_fault|uintr_kernel_fault_exit)$' \
+if grep -E '[[:space:]](gflux_signal_handler|gflux_take_deferred_fault)$' \
     <<<"$gflux_symbols" >/dev/null; then
     echo "linux still contains a removed host signal receiver" >&2
     exit 1

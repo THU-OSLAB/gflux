@@ -66,14 +66,12 @@ pub struct Operations {
     pub pages: Option<unsafe extern "C" fn(*mut c_void, u64, u64, c_int) -> *mut c_void>,
     pub timer: Option<unsafe extern "C" fn(*mut TimerArgs) -> *mut c_void>,
     pub arm_timer: Option<unsafe extern "C" fn(*mut c_void, u64) -> c_int>,
-    pub register_ipi: Option<unsafe extern "C" fn(c_int, c_int) -> c_int>,
 }
 
 const _: () = assert!(core::mem::size_of::<Description>() == 72);
 const _: () = assert!(core::mem::size_of::<Host>() == 80);
-const _: () = assert!(core::mem::size_of::<Operations>() == 72);
+const _: () = assert!(core::mem::size_of::<Operations>() == 64);
 
-pub const SIGNAL_COOKIE_TAG: u64 = 0x4658_5549_4e54_0000;
 pub const SIGNAL_COOKIE_MASK: u64 = 0xffff_ffff_ffff_0000;
 pub const SIGNAL_COOKIE_VALID: u64 = 1 << 15;
 pub const SIGNAL_COOKIE_ENABLED: u64 = 1 << 14;

@@ -7,7 +7,6 @@ GUEST_UAPI_TEST := target/linux-uapi-test
 GUEST_TIMER_TEST := target/linux-timer-test
 GUEST_TOPOLOGY_TEST := target/linux-topology-test
 GUEST_IRQ_STACK_TEST := target/linux-irq-stack-test
-GUEST_IRQ_STACK_NO_MPK_TEST := target/linux-irq-stack-no-mpk-test
 GUEST_RETURN_FLAGS_TEST := target/linux-return-flags-test
 
 all: build
@@ -54,7 +53,7 @@ check-patched:
 check-linux-abi:
 	python3 scripts/linux-patches.py run -- $(MAKE) check-linux-abi-patched
 
-check-linux-abi-patched: $(GUEST_ABI_TEST) $(HOST_NOTIFY_PROBE_OBJECT) $(GUEST_EXCEPTION_TEST) $(GUEST_UAPI_TEST) $(GUEST_TIMER_TEST) $(GUEST_TOPOLOGY_TEST) $(GUEST_RETURN_FLAGS_TEST) $(GUEST_IRQ_STACK_TEST) $(GUEST_IRQ_STACK_NO_MPK_TEST)
+check-linux-abi-patched: $(GUEST_ABI_TEST) $(HOST_NOTIFY_PROBE_OBJECT) $(GUEST_EXCEPTION_TEST) $(GUEST_UAPI_TEST) $(GUEST_TIMER_TEST) $(GUEST_TOPOLOGY_TEST) $(GUEST_RETURN_FLAGS_TEST) $(GUEST_IRQ_STACK_TEST)
 	./$(GUEST_ABI_TEST)
 	./$(GUEST_EXCEPTION_TEST)
 	./$(GUEST_UAPI_TEST)
@@ -62,7 +61,6 @@ check-linux-abi-patched: $(GUEST_ABI_TEST) $(HOST_NOTIFY_PROBE_OBJECT) $(GUEST_E
 	./$(GUEST_TOPOLOGY_TEST)
 	./$(GUEST_RETURN_FLAGS_TEST)
 	./$(GUEST_IRQ_STACK_TEST)
-	./$(GUEST_IRQ_STACK_NO_MPK_TEST)
 	python3 tests/unit/test-linux-elf.py $(GUEST_UAPI_TEST) $(GUEST_EXCEPTION_TEST)
 	python3 tests/unit/test-wake-hook.py --cc $(CC)
 	python3 tests/unit/test-pte-publication.py --cc $(CC)
@@ -79,7 +77,6 @@ check-linux-abi-patched: $(GUEST_ABI_TEST) $(HOST_NOTIFY_PROBE_OBJECT) $(GUEST_E
 		tests/apps/native-path-bench.c tests/apps/native-fork-path-bench.c \
 		tests/apps/native-smp-bench.c tests/apps/native-mm-lock-bench.c tests/apps/exec-image.c \
 		tests/apps/syscall-dispatch.c tests/apps/native-fault-state.c tests/apps/native-rseq-return.c \
-		tests/apps/native-kernel-pkey.c \
 		tests/apps/mempolicy-query.c tests/apps/ptrace-runtime.c
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -mavx512f -mavx512bw -fsyntax-only \
 		tests/apps/native-call-fenv.c tests/apps/native-call-process.c tests/apps/native-avx-switch.c
@@ -87,10 +84,10 @@ check-linux-abi-patched: $(GUEST_ABI_TEST) $(HOST_NOTIFY_PROBE_OBJECT) $(GUEST_E
 		tests/apps/native-tlb-residency.c tests/apps/native-tlb-groups.c tests/apps/native-tlb-revoke.c
 	test -s $(HOST_NOTIFY_PROBE_OBJECT)
 
-$(GUEST_IRQ_STACK_TEST) $(GUEST_IRQ_STACK_NO_MPK_TEST): tests/abi/irq_stack.c tests/abi/irq_stack.S \
+$(GUEST_IRQ_STACK_TEST): tests/abi/irq_stack.c tests/abi/irq_stack.S \
 		guest/arch/gflux/include/asm/irq_stack.h guest/arch/gflux/include/asm/stack_layout.h
 	mkdir -p target
-	$(CC) -O2 -Wall -Wextra -Werror $(if $(filter $(GUEST_IRQ_STACK_TEST),$@),-DCONFIG_GFLUX_MPK) \
+	$(CC) -O2 -Wall -Wextra -Werror \
 		-Iguest/arch/gflux/include tests/abi/irq_stack.c tests/abi/irq_stack.S -o $@
 
 $(GUEST_TOPOLOGY_TEST): tests/abi/cache-topology.c guest/arch/gflux/include/asm/cache_topology.h

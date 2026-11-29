@@ -270,7 +270,7 @@ static void gflux_handle_exception_slow(struct pt_regs *regs,
 	info.si_code = code;
 	info.si_addr = (void *)exception.address;
 	/* Entry has already detached the CPU-owned frame. Enable delivery before
-	 * a user fault's MM/XOL work can allocate or wait for another task.
+	 * a user fault's MM work can allocate or wait for another task.
 	 */
 	if (user_mode(regs) && !faulthandler_disabled())
 		local_irq_enable();
@@ -316,7 +316,7 @@ void gflux_prepare_exceptions(struct gflux_exception_registration *config)
 static void context_to_regs(const struct gflux_context *context,
 			    struct pt_regs *regs)
 {
-	/* Every word is assigned below; only UINTR metadata has no input word.
+	/* Every word is assigned below; only entry metadata has no input word.
 	 * Keep this assertion so adding a register cannot expose stale stack data.
 	 */
 	BUILD_BUG_ON(sizeof(*regs) != 20 * sizeof(u64));
@@ -408,7 +408,7 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	    sequence == this_cpu_read(gflux_async_sequence) && voluntary == current->nvcsw &&
 	    involuntary == current->nivcsw) {
 		/* RF only suppresses instruction breakpoints. host certified none can
-		 * become active under this CPU policy; TF/XOL/ptrace and changed
+		 * become active under this CPU policy; TF/ptrace and changed
 		 * contexts were excluded. Do not alter the original entry snapshot.
 		 * The existing committed local return still owns notification races.
 		 */

@@ -80,7 +80,7 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	/*
 	 * A present Flux PTE that already permits the access means only the host
 	 * alias is stale.  This includes SEGV_PKUERR: the Flux PTE is the
-	 * authoritative application permission, while the host pkey belongs only
+	 * authoritative application permission, while the host alias belongs only
 	 * to the SKAS alias.  Repair it directly even for the outermost fault.
 	 * If the Flux PTE changes between validation and repair, fall through to
 	 * the normal fault path instead of misreporting the host-alias race as a
@@ -190,7 +190,7 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	if (!(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)) ||
 	    ((flags & FAULT_FLAG_WRITE) && !(vma->vm_flags & VM_WRITE)) ||
 	    ((flags & FAULT_FLAG_INSTRUCTION) && !(vma->vm_flags & VM_EXEC))) {
-		/* Report the Linux VMA decision, not an internal host alias pkey. */
+		/* Report the Linux VMA decision, not internal alias state. */
 		*sigp = si->si_signo = SIGSEGV;
 		si->si_code = SEGV_ACCERR;
 		si->si_addr = (void *)addr;

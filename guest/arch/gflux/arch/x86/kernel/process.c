@@ -186,11 +186,6 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	mm->task_size = TASK_SIZE;
 	WARN_ON(mm == &init_mm);
 	ctx->proc_key = 0;
-	mutex_init(&ctx->host_rewrite_mutex);
-	mutex_init(&ctx->host_rewrite_state_mutex);
-	seqlock_init(&ctx->host_rewrite_range_lock);
-	ctx->host_rewrite_start = 0;
-	ctx->host_rewrite_end = 0;
 	if (!test_tsk_thread_flag(tsk, TIF_USER))
 		return 0;
 
@@ -208,8 +203,6 @@ void destroy_context(struct mm_struct *mm)
 	mm_context_t *ctx = &mm->context;
 
 	flux_release_host_mm(mm);
-	mutex_destroy(&ctx->host_rewrite_state_mutex);
-	mutex_destroy(&ctx->host_rewrite_mutex);
 }
 
 #define FLUX_IRQ_RETURN_PREFAULT_SIZE \
