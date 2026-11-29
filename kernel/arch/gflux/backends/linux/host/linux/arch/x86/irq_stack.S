@@ -2,15 +2,13 @@
 #include <linux/linkage.h>
 
 .text
-/* Called from the worker signal stack. %rbp is callee-saved on both stacks. */
-SYM_FUNC_START(flux_call_posix_kernel_irq)
-	pushq %rbp
-	movq %rsp, %rbp
-	movq %rdx, %rsp
-	andq $-16, %rsp
-	call flux_handle_posix_kernel_irq
-	movq %rbp, %rsp
-	popq %rbp
-	ret
-SYM_FUNC_END(flux_call_posix_kernel_irq)
+/* Linux has consumed the signal frame and restored the interrupted FPU and
+ * FSBASE. Switch to the worker TLS before invoking any LibOS C code.
+ */
+SYM_CODE_START(flux_posix_user_entry)
+	rdfsbase %rax
+	wrfsbase %rsi
+	movq %rax, %rsi
+	jmp flux_resume_posix_user_irq
+SYM_CODE_END(flux_posix_user_entry)
 .section .note.GNU-stack,"",@progbits

@@ -77,10 +77,13 @@ static __always_inline void senduipi(u64 index)
 }
 #ifndef CONFIG_GFLUX_UINTR
 struct sigcontext;
+struct ucontext;
+void flux_stage_posix_user_irq(struct ucontext *uc, unsigned long top,
+			       unsigned long host_tls, u64 vector);
+bool flux_prepare_posix_user_irq(struct ucontext *uc, u64 vector);
+asmlinkage __noreturn void flux_posix_user_entry(void);
+asmlinkage __noreturn void flux_resume_posix_user_irq(struct pt_regs *regs, unsigned long fsbase);
 bool flux_try_posix_kernel_irq(struct sigcontext *sc, u64 vector);
-asmlinkage void flux_handle_posix_kernel_irq(struct sigcontext *sc, u64 vector);
-asmlinkage void flux_call_posix_kernel_irq(struct sigcontext *sc, u64 vector,
-					   unsigned long stack_top);
 #endif
 void flux_uintr_send_ipi(int from, int to, int vector);
 void flux_uintr_send_uvec(int from, int to, int vector);

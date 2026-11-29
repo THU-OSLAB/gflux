@@ -108,6 +108,10 @@ static bool flux_sig_prepare_vector(void *ucontext, unsigned int interrupted_pkr
 	 * flux_uintr_handler will reserve an extra 8-byte orig_ax slot and
 	 * then PUSH_ALL to complete struct pt_regs.
 	 */
+#ifndef CONFIG_GFLUX_UINTR
+	if (flux_prepare_posix_user_irq(uc, vector))
+		return true;
+#endif
 	sc = &uc->uc_mcontext;
 	if (flux_sig_prepare_protected_stack(sc, interrupted_pkru, false, vector))
 		return true;

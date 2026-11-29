@@ -16,6 +16,8 @@
 #include <asm/host_irq.h>
 #ifndef CONFIG_GFLUX_UINTR
 #include <asm/x86/signal_regs.h>
+#include <asm/host_ops.h>
+#include <flux/host_abi.h>
 #endif
 #include <asm/irq_regs.h>
 #include <asm/irqflags.h>
@@ -328,39 +330,85 @@ static void flux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 }
 
 #ifndef CONFIG_GFLUX_UINTR
-/* Called on the interrupted task's IRQ stack. The Linux signal frame stays
- * on the worker's altstack and must be retired by that same worker.
+/* The saved registers live above the continuation's stack. Once sigreturn
+ * consumes the worker-owned frame, any scheduler or fault work belongs
+ * entirely to the interrupted task.
  */
-asmlinkage void flux_handle_posix_kernel_irq(struct sigcontext *sc, u64 vector)
+bool flux_prepare_posix_user_irq(struct ucontext *uc, u64 vector)
+{
+	struct sigcontext *sc = &uc->uc_mcontext;
+	unsigned long base = (unsigned long)task_stack_page(current);
+	unsigned long top = uintr_stack_top(current);
+	if (!current->mm || this_cpu_read(tls_pcpu.in_kernel) ||
+	    this_cpu_read(tls_pcpu.host_signal_depth) != 1 ||
+	    (sc->sp >= base && sc->sp < task_stack_top(current)) ||
+	    flux_uintr_on_user_return_path(sc->ip) ||
+	    (sc->flags & (X86_EFLAGS_TF | X86_EFLAGS_RF)) ||
+	    sigismember(&uc->uc_sigmask, FLUX_WORKER_IRQ_SIGNAL) ||
+	    sigismember(&uc->uc_sigmask, FLUX_WORKER_TIMER_SIGNAL))
+		return false;
+
+	flux_stage_posix_user_irq(uc, top, flux_host_fsbase(), vector);
+	return true;
+}
+
+asmlinkage __noreturn void flux_resume_posix_user_irq(struct pt_regs *regs, unsigned long fsbase)
 {
 	struct pt_regs *old_regs = current->thread.regs;
+	struct xregs_state *xstate = task_xstate(current);
+	struct flux_deferred_fault fault;
+
+	current->thread.fsbase = fsbase;
+	current->thread.regs = regs;
+	memset(&xstate->header, 0, sizeof(xstate->header));
+	save_xstate_full(xstate);
+	set_thread_flag(TIF_NEED_FPU_LOAD);
+	flux_take_deferred_fault(&fault);
+	irqentry_enter(regs);
+	flux_uintr_dispatch_vector(regs, regs->uirrv);
+	regs->uirrv = 0;
+
+	if (fault.signal) {
+		local_irq_enable();
+		flux_complete_user_fault(regs, &fault);
+		local_irq_disable();
+	}
+	irqentry_exit_to_user_mode(regs);
+	current->thread.regs = old_regs;
+	local_irq_enable();
+	syscall_ret_to_user(regs);
+	__builtin_unreachable();
+}
+
+/* Stay on Linux's active signal stack for the complete kernel IRQ. Linux
+ * determines whether to reuse that stack from the live RSP; moving off it
+ * here would let a nested SA_ONSTACK signal overwrite the original frame.
+ * No gr3 task switch may escape while the worker owns this frame.
+ */
+bool flux_try_posix_kernel_irq(struct sigcontext *sc, u64 vector)
+{
+	struct pt_regs *old_regs = current->thread.regs;
+	unsigned long base = (unsigned long)task_stack_page(current);
+	bool in_kernel = this_cpu_read(tls_pcpu.in_kernel);
 	irqentry_state_t state;
 	struct pt_regs regs;
 
+	if (!in_kernel && this_cpu_read(tls_pcpu.host_signal_depth) == 1 &&
+	    !(sc->sp >= base && sc->sp < task_stack_top(current)) &&
+	    !flux_uintr_on_user_return_path(sc->ip))
+		return false;
+
 	flux_regs_from_signal(&regs, sc, false);
 	preempt_disable();
+	this_cpu_write(tls_pcpu.in_kernel, true);
 	current->thread.regs = &regs;
 	state = irqentry_enter(&regs);
 	flux_uintr_dispatch_vector(&regs, vector);
 	irqentry_exit(&regs, state);
 	current->thread.regs = old_regs;
+	this_cpu_write(tls_pcpu.in_kernel, in_kernel);
 	preempt_enable_no_resched();
 	flux_regs_to_signal(sc, &regs);
-}
-
-bool flux_try_posix_kernel_irq(struct sigcontext *sc, u64 vector)
-{
-	unsigned long irq_top = uintr_stack_top(current);
-	unsigned long old = (unsigned long)current->thread.regs;
-
-	if (!this_cpu_read(tls_pcpu.in_kernel) ||
-	    this_cpu_read(tls_pcpu.host_signal_depth) != 1 ||
-	    sc->sp < irq_top + FLUX_UINTR_SYSV_REDZONE || sc->sp >= task_stack_top(current) ||
-	    (old >= (unsigned long)task_stack_page(current) && old < irq_top) ||
-	    flux_uintr_on_user_return_path(sc->ip))
-		return false;
-
-	flux_call_posix_kernel_irq(sc, vector, irq_top);
 	return true;
 }
 #endif
