@@ -246,7 +246,7 @@ static long flux_protect_user_range(unsigned long start, unsigned long len,
 		unsigned long addr;
 
 		for (addr = start; addr < start + rewrite_len; addr += PAGE_SIZE)
-			if (!flux_repair_present_user_alias_blocking(current->mm, addr)) {
+			if (!flux_repair_present_user_alias_blocking(current->mm, addr, 0)) {
 				ret = -EFAULT;
 				goto out_failure_prot;
 			}
@@ -279,7 +279,7 @@ static long flux_protect_user_range(unsigned long start, unsigned long len,
 		 * final guest PTE permissions before returning to the application.
 		 */
 		for (addr = start; addr < start + rewrite_len; addr += PAGE_SIZE)
-			if (!flux_repair_present_user_alias_blocking(current->mm, addr)) {
+			if (!flux_repair_present_user_alias_blocking(current->mm, addr, 0)) {
 				ret = -EFAULT;
 				break;
 			}

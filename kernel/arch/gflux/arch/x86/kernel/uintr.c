@@ -337,7 +337,7 @@ static void flux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
  * consumes the worker-owned frame, any scheduler or fault work belongs
  * entirely to the interrupted task.
  */
-bool flux_prepare_posix_user_irq(struct ucontext *uc, u64 vector)
+bool flux_prepare_posix_user_irq(struct ucontext *uc, u64 vector, bool page_fault)
 {
 	struct sigcontext *sc = &uc->uc_mcontext;
 	unsigned long base = (unsigned long)task_stack_page(current);
@@ -346,7 +346,11 @@ bool flux_prepare_posix_user_irq(struct ucontext *uc, u64 vector)
 	    this_cpu_read(tls_pcpu.host_signal_depth) != 1 ||
 	    (sc->sp >= base && sc->sp < task_stack_top(current)) ||
 	    flux_uintr_on_user_return_path(sc->ip) ||
-	    (sc->flags & (X86_EFLAGS_TF | X86_EFLAGS_RF)) ||
+	    (sc->flags & X86_EFLAGS_TF) ||
+	    /* x86 sets RF in the saved flags of an instruction that faulted.
+	     * Keep traced tasks on the original Linux signal-return path.
+	     */
+	    ((sc->flags & X86_EFLAGS_RF) && (!page_fault || current->ptrace)) ||
 	    sigismember(&uc->uc_sigmask, FLUX_WORKER_IRQ_SIGNAL) ||
 	    sigismember(&uc->uc_sigmask, FLUX_WORKER_TIMER_SIGNAL))
 		return false;

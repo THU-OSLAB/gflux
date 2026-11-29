@@ -80,7 +80,7 @@ struct sigcontext;
 struct ucontext;
 void flux_stage_posix_user_irq(struct ucontext *uc, unsigned long top,
 			       unsigned long host_tls, u64 vector);
-bool flux_prepare_posix_user_irq(struct ucontext *uc, u64 vector);
+bool flux_prepare_posix_user_irq(struct ucontext *uc, u64 vector, bool page_fault);
 asmlinkage __noreturn void flux_posix_user_entry(void);
 asmlinkage __noreturn void flux_resume_posix_user_irq(struct pt_regs *regs, unsigned long fsbase);
 bool flux_try_posix_kernel_irq(struct sigcontext *sc, u64 vector);

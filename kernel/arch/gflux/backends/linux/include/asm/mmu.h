@@ -41,7 +41,7 @@ bool flux_repair_present_user_alias_atomic(struct mm_struct *mm,
 					   unsigned long addr,
 					   unsigned int flags);
 bool flux_repair_present_user_alias_blocking(struct mm_struct *mm,
-					     unsigned long addr);
+					     unsigned long addr, unsigned int flags);
 /* Caller holds mmap_lock or the faulting VMA's read lock. */
 bool flux_repair_present_user_alias_locked(struct mm_struct *mm,
 					   unsigned long addr);

@@ -109,7 +109,7 @@ static bool flux_sig_prepare_vector(void *ucontext, unsigned int interrupted_pkr
 	 * then PUSH_ALL to complete struct pt_regs.
 	 */
 #ifndef CONFIG_GFLUX_UINTR
-	return flux_prepare_posix_user_irq(uc, vector);
+	return flux_prepare_posix_user_irq(uc, vector, false);
 #endif
 	sc = &uc->uc_mcontext;
 	if (flux_sig_prepare_protected_stack(sc, interrupted_pkru, false, vector))
@@ -438,7 +438,7 @@ static bool flux_uintr_frame_fault(const struct sigcontext *sc,
 	 * A delivery fault reports the interrupted RSP in ucontext and the failed
 	 * frame-store address in CR2.
 	 */
-	if (sc->sp < FLUX_UINTR_STACK_ADJUST + frame_size)
+	if (!IS_ENABLED(CONFIG_GFLUX_UINTR) || sc->sp < FLUX_UINTR_STACK_ADJUST + frame_size)
 		return false;
 	frame_top = round_down(sc->sp - FLUX_UINTR_STACK_ADJUST, 16UL);
 	return addr >= frame_top - frame_size && addr < frame_top;
@@ -854,11 +854,20 @@ static bool flux_defer_user_fault(int sig, siginfo_t *si, void *ucontext,
 	    flux_uintr_frame_fault(sc, addr))
 		return false;
 
-	if (flux_repair_present_user_alias_atomic(current->mm, addr,
+	/* An active POSIX frame can repair the trusted alias only. Stage the
+	 * task continuation so its application root receives the same leaf.
+	 */
+	if (IS_ENABLED(CONFIG_GFLUX_UINTR) &&
+	    flux_repair_present_user_alias_atomic(current->mm, addr,
 					  flux_x86_fault_flags(sc->err)))
 		return true;
 
+#ifdef CONFIG_GFLUX_UINTR
 	prepared = flux_sig_prepare_uintr_frame(ucontext, interrupted_pkru);
+#else
+	prepared = sc->trapno == 14 &&
+		   flux_prepare_posix_user_irq(uc, FLUX_UINTR_VECTOR_SIGNAL, true);
+#endif
 	if (!prepared)
 		return false;
 	current->thread.fault_address = addr;

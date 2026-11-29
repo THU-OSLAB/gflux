@@ -93,7 +93,10 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	if (pte_was_present && si &&
 	    (si->si_code == SEGV_MAPERR ||
 	     si->si_code == SEGV_ACCERR || si->si_code == SEGV_PKUERR)) {
-		if (flux_repair_present_user_alias_atomic(mm, addr, flags)) {
+		if (deferred && !IS_ENABLED(CONFIG_GFLUX_UINTR)) {
+			if (flux_repair_present_user_alias_blocking(mm, addr, flags))
+				return true;
+		} else if (flux_repair_present_user_alias_atomic(mm, addr, flags)) {
 			return true;
 		}
 	}

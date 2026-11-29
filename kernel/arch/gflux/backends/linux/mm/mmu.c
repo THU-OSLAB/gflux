@@ -532,14 +532,14 @@ bool flux_repair_present_user_alias_locked(struct mm_struct *mm,
 }
 
 bool flux_repair_present_user_alias_blocking(struct mm_struct *mm,
-					     unsigned long addr)
+					     unsigned long addr, unsigned int flags)
 {
 	bool repaired;
 
 	if (!mm)
 		return false;
 	mmap_read_lock(mm);
-	repaired = flux_repair_present_user_alias_locked(mm, addr);
+	repaired = flux_repair_present_user_alias(mm, addr, false, flags);
 	mmap_read_unlock(mm);
 	return repaired;
 }
