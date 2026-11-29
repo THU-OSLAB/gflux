@@ -290,6 +290,8 @@ struct Mount {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Linux {
     #[serde(default)]
+    resources: Resources,
+    #[serde(default)]
     sysctl: BTreeMap<String, String>,
     #[serde(default)]
     namespaces: Vec<Namespace>,
@@ -297,6 +299,67 @@ struct Linux {
     masked_paths: Vec<String>,
     #[serde(default)]
     readonly_paths: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Resources {
+    #[serde(default)]
+    devices: Vec<DevicePolicy>,
+    #[serde(rename = "blockIO")]
+    _block_io: Option<EmptyResource>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyResource {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DevicePolicy {
+    allow: bool,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    major: Option<i64>,
+    minor: Option<i64>,
+    access: Option<String>,
+}
+
+impl DevicePolicy {
+    fn normalize(self) -> io::Result<launch::DeviceRule> {
+        fn number(input: Option<i64>) -> io::Result<Option<u32>> {
+            match input {
+                None | Some(-1) => Ok(None),
+                Some(n) if (0..i64::from(u32::MAX)).contains(&n) => Ok(Some(n as u32)),
+                _ => Err(invalid("invalid OCI device number")),
+            }
+        }
+        let kind = match self.kind.as_deref().unwrap_or("a") {
+            "a" => 0,
+            "b" => 1,
+            "c" => 2,
+            _ => return Err(invalid("unknown OCI device type")),
+        };
+        let mut access = 0;
+        for c in self.access.as_deref().unwrap_or("rwm").bytes() {
+            access |= match c {
+                b'm' => 1,
+                b'r' => 2,
+                b'w' => 4,
+                _ => return Err(invalid("invalid OCI device access")),
+            };
+        }
+        if access == 0 {
+            return Err(invalid("empty OCI device access"));
+        }
+        Ok(launch::DeviceRule {
+            allow: self.allow,
+            kind,
+            major: number(self.major)?,
+            minor: number(self.minor)?,
+            access,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -676,6 +739,13 @@ fn prepare_resources(
             },
         namespaces,
         oom_score_adj: process.oom_score_adj,
+        devices: config
+            .linux
+            .resources
+            .devices
+            .into_iter()
+            .map(DevicePolicy::normalize)
+            .collect::<io::Result<_>>()?,
         port_start,
         ping_group_range,
         uid: process.user.uid,

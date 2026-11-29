@@ -1,6 +1,7 @@
 //! Container policy executes inside the LibOS. Only manager reads OCI JSON;
 //! both execution backends provide resources for the same launch contract.
 mod capabilities;
+mod devices;
 mod filesystem;
 mod sys;
 mod transport;
@@ -152,8 +153,14 @@ pub fn run(mode: Transport) -> io::Result<u8> {
             "immutable executable roots require the monitor image ABI",
         ));
     }
+    // Root the workload's cgroup namespace at its final membership.
+    let initial_namespaces = if config.devices.is_empty() {
+        config.namespaces
+    } else {
+        config.namespaces & !(libc::CLONE_NEWCGROUP as u32)
+    };
     sys::check(
-        unsafe { libc::unshare(config.namespaces as _) } as _,
+        unsafe { libc::unshare(initial_namespaces as _) } as _,
         "workload namespaces",
     )?;
     if let Some(port) = config.port_start {
@@ -382,7 +389,22 @@ fn child_exec(
         unsafe { libc::unshare(libc::CLONE_NEWNS) } as _,
         "application mount namespace",
     )?;
+    let device_group = if config.devices.is_empty() {
+        None
+    } else {
+        let group = devices::DeviceGroup::join()?;
+        if config.namespaces & libc::CLONE_NEWCGROUP as u32 != 0 {
+            sys::check(
+                unsafe { libc::unshare(libc::CLONE_NEWCGROUP) } as _,
+                "workload cgroup namespace",
+            )?;
+        }
+        Some(group)
+    };
     filesystem::setup(config, mode)?;
+    if let Some(group) = device_group {
+        group.enforce(&config.devices)?;
+    }
     sys::check(unsafe { libc::setsid() } as _, "application session")?;
     if tty.is_some() {
         sys::check(

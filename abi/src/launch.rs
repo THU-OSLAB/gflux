@@ -20,6 +20,8 @@ pub const WAIT_FOR_START: u32 = 16;
 const WIRE_OOM_SCORE_ADJ: u32 = 32;
 const WIRE_PORT_START: u32 = 64;
 const WIRE_PING_GROUP_RANGE: u32 = 128;
+const WIRE_DEVICES: u32 = 256;
+pub const MAX_DEVICE_RULES: usize = 256;
 const ALL_FLAGS: u32 =
     ROOT_READONLY | TERMINAL | NO_NEW_PRIVILEGES | IMMUTABLE_EXEC | WAIT_FOR_START;
 const NEWNET: u32 = 0x4000_0000;
@@ -93,12 +95,25 @@ impl Capabilities {
     }
 }
 
+/// Ordered cgroup-device rule. Type and access bits use the Linux BPF device ABI.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceRule {
+    pub allow: bool,
+    /// Zero matches both block (1) and character (2) devices.
+    pub kind: u32,
+    pub major: Option<u32>,
+    pub minor: Option<u32>,
+    /// Mknod (1), read (2), and write (4).
+    pub access: u32,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Launch {
     pub flags: u32,
     pub namespaces: u32,
     pub port_start: Option<u16>,
     pub ping_group_range: Option<(u32, u32)>,
+    pub devices: Vec<DeviceRule>,
     pub oom_score_adj: Option<i32>,
     pub uid: u32,
     pub gid: u32,
@@ -124,6 +139,13 @@ impl Launch {
             .is_some_and(|score| !(-1000..=1000).contains(&score))
             || ((self.port_start.is_some() || self.ping_group_range.is_some())
                 && self.namespaces & NEWNET == 0)
+            || self.devices.len() > MAX_DEVICE_RULES
+            || self.devices.iter().any(|d| {
+                d.kind > 2
+                    || !(1..=7).contains(&d.access)
+                    || d.major == Some(u32::MAX)
+                    || d.minor == Some(u32::MAX)
+            })
             || self.flags & !ALL_FLAGS != 0
             || self.namespaces & !NAMESPACES != 0
             || self.umask > 0o777
@@ -192,6 +214,9 @@ impl Launch {
         self.validate()?;
         let mut writer = Writer(MAGIC.to_vec());
         let mut wire_flags = self.flags;
+        if !self.devices.is_empty() {
+            wire_flags |= WIRE_DEVICES;
+        }
         if self.oom_score_adj.is_some() {
             wire_flags |= WIRE_OOM_SCORE_ADJ;
         }
@@ -255,6 +280,16 @@ impl Launch {
             writer.word(low);
             writer.word(high);
         }
+        if !self.devices.is_empty() {
+            writer.word(self.devices.len() as u32);
+            for rule in &self.devices {
+                writer.word(u32::from(rule.allow));
+                writer.word(rule.kind);
+                writer.word(rule.major.unwrap_or(u32::MAX));
+                writer.word(rule.minor.unwrap_or(u32::MAX));
+                writer.word(rule.access);
+            }
+        }
         if writer.0.len() > MAX_BYTES {
             return Err(Error::Bounds);
         }
@@ -271,7 +306,8 @@ impl Launch {
         }
         let flags = reader.word()?;
         let mut launch = Self {
-            flags: flags & !(WIRE_OOM_SCORE_ADJ | WIRE_PORT_START | WIRE_PING_GROUP_RANGE),
+            flags: flags
+                & !(WIRE_OOM_SCORE_ADJ | WIRE_PORT_START | WIRE_PING_GROUP_RANGE | WIRE_DEVICES),
             namespaces: reader.word()?,
             uid: reader.word()?,
             gid: reader.word()?,
@@ -332,6 +368,29 @@ impl Launch {
         }
         if flags & WIRE_PING_GROUP_RANGE != 0 {
             launch.ping_group_range = Some((reader.word()?, reader.word()?));
+        }
+        if flags & WIRE_DEVICES != 0 {
+            let count = reader.count(MAX_DEVICE_RULES)?;
+            if count == 0 {
+                return Err(Error::Policy);
+            }
+            for _ in 0..count {
+                let allow = match reader.word()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(Error::Policy),
+                };
+                let kind = reader.word()?;
+                let major = reader.word()?;
+                let minor = reader.word()?;
+                launch.devices.push(DeviceRule {
+                    allow,
+                    kind,
+                    major: (major != u32::MAX).then_some(major),
+                    minor: (minor != u32::MAX).then_some(minor),
+                    access: reader.word()?,
+                });
+            }
         }
         if !reader.0.is_empty() {
             return Err(Error::Trailing);
