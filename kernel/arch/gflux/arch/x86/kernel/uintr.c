@@ -88,6 +88,9 @@ int flux_ipi_init(void)
 
 void init_IRQ(void)
 {
+#ifndef CONFIG_GFLUX_UINTR
+	flux_host_idle_init();
+#endif
 	flux_ipi_irq_chip = dummy_irq_chip;
 	flux_ipi_irq_chip.name = "flux-ipi";
 	flux_ipi_irq_chip.irq_set_affinity = flux_ipi_set_affinity;

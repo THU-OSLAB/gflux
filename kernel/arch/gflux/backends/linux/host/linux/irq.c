@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/cpu.h>
+#include <linux/poll.h>
 #include <linux/signal.h>
 #include <asm/host_irq.h>
 #include <asm/unistd.h>
@@ -46,3 +48,32 @@ long flux_host_irq_claim(int fd)
 {
 	return host_syscall(__NR_ioctl, fd, FLUX_WORKER_IRQ_CLAIM, 0);
 }
+
+#ifndef CONFIG_GFLUX_UINTR
+static int irq_signal_fd __ro_after_init;
+
+void __init flux_host_idle_init(void)
+{
+	long fd = host_syscall(__NR_signalfd4, -1, &irq_mask, sizeof(irq_mask),
+			       O_NONBLOCK | O_CLOEXEC);
+
+	if (fd < 0)
+		panic("cannot create worker IRQ wait fd: %ld", fd);
+	irq_signal_fd = fd;
+}
+
+void arch_cpu_idle(void)
+{
+	struct pollfd wait = { .fd = irq_signal_fd, .events = POLLIN };
+	long ret;
+
+	/*
+	 * The idle loop checked the runqueue with IRQ signals blocked. Poll
+	 * observes the calling worker's pending signals without consuming
+	 * their siginfo; local_irq_enable() in default_idle_call delivers them.
+	 */
+	ret = host_syscall(__NR_poll, &wait, 1, -1);
+	if (ret != -EINTR && (ret != 1 || !(wait.revents & POLLIN)))
+		panic("worker IRQ wait failed: %ld events %#x", ret, wait.revents);
+}
+#endif

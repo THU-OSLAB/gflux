@@ -7,6 +7,10 @@ unsigned long flux_host_irq_flags(void);
 unsigned long flux_host_irq_save(void);
 void flux_host_irq_enable(void);
 
+#ifndef CONFIG_GFLUX_UINTR
+void flux_host_idle_init(void);
+#endif
+
 long flux_host_irq_post(int fd, unsigned int vector);
 long flux_host_irq_claim(int fd);
 
