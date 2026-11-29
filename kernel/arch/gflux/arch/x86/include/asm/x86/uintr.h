@@ -75,6 +75,13 @@ static __always_inline void senduipi(u64 index)
 {
 	asm volatile("senduipi %0" : : "r"(index) : "memory");
 }
+#ifndef CONFIG_GFLUX_UINTR
+struct sigcontext;
+bool flux_try_posix_kernel_irq(struct sigcontext *sc, u64 vector);
+asmlinkage void flux_handle_posix_kernel_irq(struct sigcontext *sc, u64 vector);
+asmlinkage void flux_call_posix_kernel_irq(struct sigcontext *sc, u64 vector,
+					   unsigned long stack_top);
+#endif
 void flux_uintr_send_ipi(int from, int to, int vector);
 void flux_uintr_send_uvec(int from, int to, int vector);
 void flux_uintr_defer_signal_delivery(int cpu);

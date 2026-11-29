@@ -14,7 +14,7 @@
 #include <asm/xol.h>
 #include <asm/ioport.h>
 #include <asm/x86/processor-flags.h>
-#include <uapi/asm-generic/ucontext.h>
+#include <asm/x86/signal_regs.h>
 
 /* Definitions belong to the same in-tree x86 source as the generated core. */
 #include <asm/uprobes.h>
@@ -34,29 +34,6 @@ static bool is_64bit_mm(struct mm_struct *mm) { return true; }
 static bool user_64bit_mode(struct pt_regs *regs) { return true; }
 
 #include "xol-core.inc"
-
-static void flux_xol_load_regs(struct pt_regs *regs, struct sigcontext *sc)
-{
-	memset(regs, 0, sizeof(*regs));
-#define REG(field) regs->field = sc->field
-	REG(r8); REG(r9); REG(r10); REG(r11); REG(r12); REG(r13);
-	REG(r14); REG(r15); REG(ax); REG(bx); REG(cx); REG(dx);
-	REG(si); REG(di); REG(bp); REG(sp); REG(ip); REG(flags);
-#undef REG
-	regs->umode = 1;
-	regs->orig_ax = -1;
-}
-
-static void flux_xol_store_regs(struct sigcontext *sc, struct pt_regs *regs)
-{
-#define REG(field) sc->field = regs->field
-	REG(r8); REG(r9); REG(r10); REG(r11); REG(r12); REG(r13);
-	REG(r14); REG(r15); REG(ax); REG(bx); REG(cx); REG(dx);
-	REG(si); REG(di); REG(bp); REG(sp); REG(ip);
-#undef REG
-	/* Flux's software umode bit is not an architectural RFLAGS bit. */
-	sc->flags = regs->eflags;
-}
 
 static void flux_xol_abort(struct flux_xol_state *state, struct pt_regs *regs)
 {
@@ -139,11 +116,11 @@ bool flux_xol_signal(int *sig, siginfo_t *si, void *context)
 	int ret;
 
 	if (state && state->pending) {
-		flux_xol_load_regs(&regs, sc);
+		flux_regs_from_signal(&regs, sc, true);
 		if (*sig == SIGTRAP && si->si_code == TRAP_TRACE) {
 			bool trace = flux_xol_post(state, &regs);
 
-			flux_xol_store_regs(sc, &regs);
+			flux_regs_to_signal(sc, &regs);
 			if (trace)
 				si->si_addr = (void *)regs.ip;
 			return !trace;
@@ -153,7 +130,7 @@ bool flux_xol_signal(int *sig, siginfo_t *si, void *context)
 			flux_xol_abort(state, &regs);
 		else
 			flux_xol_post(state, &regs);
-		flux_xol_store_regs(sc, &regs);
+		flux_regs_to_signal(sc, &regs);
 		if (*sig == SIGILL || *sig == SIGFPE || *sig == SIGTRAP)
 			si->si_addr = (void *)regs.ip;
 		return false;
@@ -200,7 +177,7 @@ bool flux_xol_signal(int *sig, siginfo_t *si, void *context)
 		limit = vma->vm_end;
 	}
 	mmap_read_unlock(current->mm);
-	flux_xol_load_regs(&regs, sc);
+	flux_regs_from_signal(&regs, sc, true);
 	state->vaddr = regs.ip;
 	if (insn.length == 2 && insn.opcode.nbytes == 2 &&
 	    insn.opcode.bytes[0] == 0x0f && insn.opcode.bytes[1] == 0x05) {
@@ -221,7 +198,7 @@ bool flux_xol_signal(int *sig, siginfo_t *si, void *context)
 		}
 		regs.sp -= bytes;
 		regs.ip += insn.length;
-		flux_xol_store_regs(sc, &regs);
+		flux_regs_to_signal(sc, &regs);
 		return true;
 	}
 	if (flux_io_is_insn(&insn))
@@ -236,7 +213,7 @@ bool flux_xol_signal(int *sig, siginfo_t *si, void *context)
 	      state->auprobe.ops->emulate(&state->auprobe, &regs);
 	pagefault_enable();
 	if (ret) {
-		flux_xol_store_regs(sc, &regs);
+		flux_regs_to_signal(sc, &regs);
 		return true;
 	}
 	memcpy((void *)state->xol_vaddr, state->auprobe.ixol, MAX_UINSN_BYTES);
@@ -249,7 +226,7 @@ bool flux_xol_signal(int *sig, siginfo_t *si, void *context)
 	regs.flags |= X86_EFLAGS_TF;
 	regs.ip = state->xol_vaddr;
 	state->pending = true;
-	flux_xol_store_regs(sc, &regs);
+	flux_regs_to_signal(sc, &regs);
 	return true;
 
 illegal:

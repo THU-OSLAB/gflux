@@ -982,6 +982,14 @@ int flux_signal_handler(int sig, void *info, void *ucontext,
 	restore_tsc = flux_tsc_enter_kernel_mode();
 
 #ifndef CONFIG_GFLUX_UINTR
+	if ((sig == GFLUX_NATIVE_EVENT_TIMER || sig == GFLUX_NATIVE_EVENT_WORKER_IRQ) &&
+	    ucontext && captured_uif && flux_cpu == raw_smp_processor_id() &&
+	    flux_try_posix_kernel_irq(&((struct ucontext *)ucontext)->uc_mcontext,
+				      sig == GFLUX_NATIVE_EVENT_TIMER ?
+				      FLUX_UINTR_VECTOR_TIMER : FLUX_WORKER_IRQ_DRAIN)) {
+		handled = 1;
+		goto out_restore_tsc;
+	}
 	if (sig == GFLUX_NATIVE_EVENT_WORKER_IRQ) {
 		/* Leave the endpoint untouched until the IRQ frame is installed. */
 		if (!captured_uif || flux_cpu != raw_smp_processor_id() ||

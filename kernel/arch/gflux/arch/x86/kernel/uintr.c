@@ -14,6 +14,9 @@
 #include <linux/pid.h>
 #include <asm/irq.h>
 #include <asm/host_irq.h>
+#ifndef CONFIG_GFLUX_UINTR
+#include <asm/x86/signal_regs.h>
+#endif
 #include <asm/irq_regs.h>
 #include <asm/irqflags.h>
 #include <asm/processor.h>
@@ -323,6 +326,44 @@ static void flux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
 #endif
 	flux_dispatch_one(regs, vector);
 }
+
+#ifndef CONFIG_GFLUX_UINTR
+/* Called on the interrupted task's IRQ stack. The Linux signal frame stays
+ * on the worker's altstack and must be retired by that same worker.
+ */
+asmlinkage void flux_handle_posix_kernel_irq(struct sigcontext *sc, u64 vector)
+{
+	struct pt_regs *old_regs = current->thread.regs;
+	irqentry_state_t state;
+	struct pt_regs regs;
+
+	flux_regs_from_signal(&regs, sc, false);
+	preempt_disable();
+	current->thread.regs = &regs;
+	state = irqentry_enter(&regs);
+	flux_uintr_dispatch_vector(&regs, vector);
+	irqentry_exit(&regs, state);
+	current->thread.regs = old_regs;
+	preempt_enable_no_resched();
+	flux_regs_to_signal(sc, &regs);
+}
+
+bool flux_try_posix_kernel_irq(struct sigcontext *sc, u64 vector)
+{
+	unsigned long irq_top = uintr_stack_top(current);
+	unsigned long old = (unsigned long)current->thread.regs;
+
+	if (!this_cpu_read(tls_pcpu.in_kernel) ||
+	    this_cpu_read(tls_pcpu.host_signal_depth) != 1 ||
+	    sc->sp < irq_top + FLUX_UINTR_SYSV_REDZONE || sc->sp >= task_stack_top(current) ||
+	    (old >= (unsigned long)task_stack_page(current) && old < irq_top) ||
+	    flux_uintr_on_user_return_path(sc->ip))
+		return false;
+
+	flux_call_posix_kernel_irq(sc, vector, irq_top);
+	return true;
+}
+#endif
 
 /*
  * UIRET has already completed the receiver entry and restored the interrupted
