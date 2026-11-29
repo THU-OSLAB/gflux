@@ -91,6 +91,7 @@ flux_alias_source_take(struct flux_mm_ctx *ctx,
 		unpin_user_page(page);
 		return ERR_PTR(-ENOMEM);
 	}
+	fresh->written = false;
 	fresh->page = page;
 	fresh->registry = &ctx->alias_sources;
 	refcount_set(&fresh->refs, 1);
@@ -130,7 +131,7 @@ void flux_alias_source_put(struct flux_alias_source *source)
 		__xa_erase(registry, page_to_pfn(source->page));
 	xa_unlock(registry);
 	if (last) {
-		unpin_user_page(source->page);
+		unpin_user_pages_dirty_lock(&source->page, 1, READ_ONCE(source->written));
 		kfree(source);
 	}
 }
@@ -372,7 +373,7 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 					struct vm_area_struct *vma,
 					unsigned long uva, unsigned long pfn,
 					const struct flux_alias_args *a,
-					bool *alias_absent)
+					bool *alias_absent, bool *app_writable)
 {
 	struct flux_follow_pfnmap_args follow = {
 		.vma = vma,
@@ -386,6 +387,8 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 		(shared || !alias_mm || !alias_mm->gate_refs ||
 		 flux_kernel_alias(uva));
 	bool executable = a->prot & PROT_EXEC;
+	bool allow_write = writable && (a->prot & FLUX_ALIAS_PROT_APP_WRITE) &&
+			   !(a->prot & FLUX_ALIAS_PROT_APP_EXEC);
 	bool required_writable = nowait ? !!(a->prot & PROT_WRITE) : writable;
 	bool alias_present = false;
 	bool alias_matches = false;
@@ -400,6 +403,12 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 	prot = flux_arch_alias_prot(writable, executable);
 	prot = flux_alias_pgprot(prot, a->pkey);
 
+	/* The fork gate and the guest may revoke access independently. */
+	if (!(a->prot & PROT_READ) || a->pkey)
+		flux_app_revoke_locked(mm, uva, uva + PAGE_SIZE);
+	else
+		flux_app_limit_locked(mm, uva, a->prot & FLUX_ALIAS_PROT_APP_EXEC,
+				      allow_write);
 	/* Reservation construction owns VMA flags, never the PTE installer. */
 	if (!(vma->vm_flags & VM_PFNMAP))
 		return -EAGAIN;
@@ -453,6 +462,8 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 	if (alias_matches && mm == current->mm)
 		flux_arch_alias_sync(uva);
 	*alias_absent = false;
+	if (app_writable)
+		*app_writable = allow_write;
 	return 0;
 }
 
@@ -465,11 +476,11 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
  */
 static long flux_alias_pin_source_pages(struct mm_struct *mm,
 				       unsigned long addr, unsigned int nr,
-				       bool shared, bool nowait,
+				       bool write_pin, bool nowait,
 				       struct page **pages)
 {
 	unsigned int gup_flags =
-		FOLL_LONGTERM | (shared ? 0 : FOLL_WRITE);
+		FOLL_LONGTERM | (write_pin ? FOLL_WRITE : 0);
 	int locked = 1;
 	long pinned;
 
@@ -498,7 +509,7 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 	struct flux_alias_source *source;
 	struct page *source_pages[FLUX_ALIAS_SOURCE_BATCH];
 	struct flux_alias_source *repeat_source = NULL;
-	bool repeat;
+	bool repeat, write_pin;
 	unsigned int pinned = 0, cursor = 0;
 	unsigned long source_uva = 0;
 	bool source_tracked = false;
@@ -527,6 +538,7 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 		   a.expected_pte_mask) {
 		return -EINVAL;
 	}
+	write_pin = !(a.flags & FLUX_ALIAS_F_SHARED) || (a.prot & FLUX_ALIAS_PROT_APP_WRITE);
 	nowait = a.flags & FLUX_ALIAS_F_NOWAIT;
 	view = nowait || a.pkey || !(a.prot & PROT_READ) ? NULL :
 		flux_app_read_begin(ctx, a.user_va, a.user_va + a.nr * PAGE_SIZE, &seq);
@@ -537,7 +549,7 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 		struct page *page;
 
 		ret = flux_alias_pin_source_pages(mm, a.src_va, 1,
-				 a.flags & FLUX_ALIAS_F_SHARED, false, &page);
+				 write_pin, false, &page);
 		if (ret > 0) {
 			mutex_lock(flux_alias_mm_lock(mm));
 			repeat_source = flux_alias_source_take(ctx, page, GFP_KERNEL);
@@ -568,7 +580,7 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 			pinned = want;
 		} else {
 			ret = flux_alias_pin_source_pages(mm, a.src_va + i * PAGE_SIZE,
-						 want, a.flags & FLUX_ALIAS_F_SHARED,
+						 want, write_pin,
 						 nowait, source_pages);
 			if (ret < 0)
 				return ret;
@@ -589,6 +601,7 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 			unsigned long pfn;
 			struct vm_area_struct *vma;
 			bool reservation_prepared = false;
+			bool app_writable;
 			bool shared = a.flags & FLUX_ALIAS_F_SHARED;
 			long reserve;
 
@@ -670,13 +683,8 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 				ret = -EINVAL;
 				goto out_unlock_alias;
 			}
-			/* A no-read or keyed alias may reuse the same trusted PTE. */
-			if (!(a.prot & PROT_READ) || a.pkey)
-				flux_app_revoke_locked(mm, uva, uva + PAGE_SIZE);
-			else if (!(a.prot & FLUX_ALIAS_PROT_APP_EXEC))
-				flux_app_revoke_exec_locked(mm, uva);
 			ret = flux_alias_install_pfn_locked(ctx, vma, uva, pfn, &a,
-							    &alias_absent);
+							    &alias_absent, &app_writable);
 			if (ret)
 				goto out_unlock_alias;
 			flux_alias_source_put(old_source);
@@ -686,8 +694,10 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 			 * allocation fails. A retry can complete either projection.
 			 */
 			if (a.prot & PROT_READ) {
+				bool exec = a.prot & FLUX_ALIAS_PROT_APP_EXEC;
+
 				ret = flux_app_project(view, seq, vma, uva, source,
-						       a.prot & FLUX_ALIAS_PROT_APP_EXEC);
+						       exec, app_writable);
 				if (ret)
 					goto out_unlock_alias;
 			}
@@ -1098,6 +1108,8 @@ static int flux_alias_writeprotect_ptes_locked(struct flux_alias_mm *alias_mm)
 
 		if (flux_kernel_alias(addr))
 			continue;
+		/* Revoke before acquiring the trusted PTE spinlock. */
+		flux_app_limit_locked(mm, addr, true, false);
 		if (!vma || addr >= vma->vm_end)
 			vma = find_vma(mm, addr);
 		if (!vma || addr < vma->vm_start ||

@@ -432,7 +432,7 @@ static bool flux_projection_fault(struct flux_mm_ctx *ctx,
 			break;
 		ret = flux_alias_install_pfn_locked(ctx, vma, a.user_va,
 						    page_to_pfn(source->page),
-						    &a, &absent);
+						    &a, &absent, NULL);
 		if (ret) {
 			flux_alias_restore_source_locked(ctx, mm, a.user_va,
 							 absent ? NULL : old);

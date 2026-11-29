@@ -109,18 +109,23 @@ static int flux_unalias_user_range(struct mm_struct *mm,
 }
 
 /* XOL can withhold trusted-view execution while the guest authorizes fetch. */
-static int flux_app_exec_prot(struct mm_struct *mm, unsigned long addr,
+static int flux_app_prot(struct mm_struct *mm, unsigned long addr,
 			      unsigned int nr, pte_t pte)
 {
 	struct vm_area_struct *vma;
 
-	if (!pte_exec(pte) || !pte_read(pte))
+	if (!pte_read(pte))
 		return 0;
 	vma = vma_lookup(mm, addr);
-	if (!vma || !(vma->vm_flags & VM_EXEC) ||
-	    nr > (vma->vm_end - addr) >> PAGE_SHIFT)
+	if (!vma || nr > (vma->vm_end - addr) >> PAGE_SHIFT)
 		return 0;
-	return FLUX_ALIAS_PROT_APP_EXEC;
+	if (pte_exec(pte) && (vma->vm_flags & VM_EXEC))
+		return FLUX_ALIAS_PROT_APP_EXEC;
+	/* Preserve the first-write fault and keep rewrite staging pages private. */
+	if (pte_write(pte) && pte_dirty(pte) && (vma->vm_flags & VM_WRITE) &&
+	    !flux_rewrite_range_busy(mm, addr, addr + ((unsigned long)nr << PAGE_SHIFT)))
+		return FLUX_ALIAS_PROT_APP_WRITE;
+	return 0;
 }
 
 static bool flux_read_user_alias_state(struct mm_struct *mm,
@@ -150,7 +155,7 @@ static bool flux_read_user_alias_state(struct mm_struct *mm,
 		state->addr &= PMD_MASK;
 		state->nr = PMD_SIZE / PAGE_SIZE;
 	}
-	state->prot |= flux_app_exec_prot(mm, state->addr, state->nr, pte);
+	state->prot |= flux_app_prot(mm, state->addr, state->nr, pte);
 	state->src = (unsigned long)page_address(pte_page(pte));
 
 	return state->src != 0;
@@ -334,7 +339,7 @@ static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 			 * before the alias ioctl can acquire that lock, so a concurrent
 			 * app-range validator could reject the safe transition.
 			 */
-			prot |= flux_app_exec_prot(mm, va, nr, pte);
+			prot |= flux_app_prot(mm, va, nr, pte);
 			return flux_install_user_alias_stable(mm, va, src, nr,
 							      prot, huge, nowait, false);
 		}
