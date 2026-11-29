@@ -1,216 +1,19 @@
-//! Linux process lifecycle consumes the same prepared OCI resources as the
-//! uos controller. Backend internals are reached only through their CLI.
-use crate::{
-    oci,
-    platform::process::{self as supervisor, OwnedChild},
-};
-use gflux_abi::{
-    bootstrap::{HostMount, LinuxBoot},
-    launch,
-    native::Description,
-};
-use gflux_manager_platform::file_export::FileExport;
+//! Linux backend supervision: terminal handoff, signal forwarding and result.
+use super::boot::boot;
+use super::options::{Options, invalid};
+use crate::exports::FileExport;
+use crate::oci;
+use crate::platform::cgroup;
+use crate::platform::console::pty;
+use crate::platform::process::{self, OwnedChild};
+use gflux_abi::linux;
+use gflux_abi::native::Description;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
-
-struct Options {
-    bundle: PathBuf,
-    executable: PathBuf,
-    kernel: PathBuf,
-    init: PathBuf,
-    runtime: PathBuf,
-    cpus: Vec<u32>,
-    timer_cpu: Option<u32>,
-    memory: u64,
-    counter_hz: u64,
-    console_log: Option<PathBuf>,
-    console_socket: Option<PathBuf>,
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
-}
-fn path(path: &Path) -> io::Result<String> {
-    fs::canonicalize(path)?
-        .into_os_string()
-        .into_string()
-        .map_err(|_| invalid("native resource path is not UTF-8"))
-}
-
-impl Options {
-    fn parse(args: Vec<String>) -> io::Result<Self> {
-        let mut options = std::collections::BTreeMap::new();
-        let mut args = args.into_iter();
-        while let Some(option) = args.next() {
-            if ![
-                "--bundle",
-                "--host-executable",
-                "--kernel",
-                "--init",
-                "--runtime",
-                "--host-cpus",
-                "--timer-cpu",
-                "--memory",
-                "--counter-hz",
-                "--console-log",
-                "--console-socket",
-            ]
-            .contains(&option.as_str())
-            {
-                return Err(invalid(&format!("unknown Linux option {option}")));
-            }
-            let value = args
-                .next()
-                .ok_or_else(|| invalid("missing Linux option value"))?;
-            if options.insert(option, value).is_some() {
-                return Err(invalid("duplicate Linux option"));
-            }
-        }
-        let required = |name| {
-            options
-                .get(name)
-                .cloned()
-                .ok_or_else(|| invalid(&format!("{name} is required for Linux")))
-        };
-        let cpus = crate::qemu::parse_cpu_list(&required("--host-cpus")?)
-            .map_err(|error| invalid(&error))?
-            .into_iter()
-            .map(|cpu| cpu as u32)
-            .collect();
-        let number = |name, default| {
-            options.get(name).map_or(Ok(default), |value| {
-                value
-                    .parse::<u64>()
-                    .map_err(|_| invalid("invalid numeric Linux option"))
-            })
-        };
-        let kernel = PathBuf::from(required("--kernel")?);
-        let executable = options
-            .get("--host-executable")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| kernel.with_file_name("gflux-host-linux"));
-        Ok(Self {
-            bundle: required("--bundle")?.into(),
-            executable,
-            kernel,
-            init: required("--init")?.into(),
-            runtime: required("--runtime")?.into(),
-            cpus,
-            timer_cpu: options
-                .get("--timer-cpu")
-                .map(|value| value.parse().map_err(|_| invalid("invalid timer CPU")))
-                .transpose()?,
-            memory: number("--memory", 512 << 20)?,
-            counter_hz: number("--counter-hz", 0)?,
-            console_log: options.get("--console-log").map(PathBuf::from),
-            console_socket: options.get("--console-socket").map(PathBuf::from),
-        })
-    }
-}
-
-fn boot(
-    options: &Options,
-    prepared: &oci::Prepared,
-    description: &Description,
-) -> io::Result<(LinuxBoot, Vec<FileExport>)> {
-    if options.cpus.is_empty() || options.cpus.len() > description.max_cpus as usize {
-        return Err(invalid("invalid Linux CPU placement"));
-    }
-    let launch = launch::Launch::decode(&fs::read(prepared.directory.join("launch.bin"))?)
-        .map_err(|error| invalid(&error.to_string()))?;
-    if launch.flags & launch::IMMUTABLE_EXEC != 0 {
-        return Err(invalid("immutable execution images require the uos ABI"));
-    }
-    let mut mounts = Vec::new();
-    let mut file_exports = Vec::new();
-    for export in &prepared.manifest.exports {
-        if export.cache == crate::storage::Cache::Mutable {
-            return Err(invalid(
-                "native hostfs needs exclusive or immutable export caching",
-            ));
-        }
-        let source = if launch
-            .mounts
-            .iter()
-            .any(|m| m.source == export.tag && m.kind == launch::FILE_EXPORT)
-        {
-            let stage = prepared.directory.join(format!("file-{}", export.tag));
-            file_exports.push(FileExport::prepare(&export.source, &stage)?);
-            path(&stage)?
-        } else {
-            path(&export.source)?
-        };
-        mounts.push(HostMount {
-            source,
-            target: if export.tag == "gflux-control" {
-                "/gflux-control".into()
-            } else {
-                format!("/gflux-exports/{}", export.tag)
-            },
-            readonly: export.read_only,
-        });
-    }
-    let init = fs::canonicalize(&options.init)?;
-    if !init.is_file() {
-        return Err(invalid("--init must name the built gflux-init executable"));
-    }
-    mounts.push(HostMount {
-        source: path(init.parent().unwrap())?,
-        target: "/gflux-bootstrap".into(),
-        readonly: true,
-    });
-    mounts.push(HostMount {
-        source: path(&options.runtime)?,
-        target: "/gflux-runtime".into(),
-        readonly: true,
-    });
-    let program = format!(
-        "/gflux-bootstrap/{}",
-        init.file_name()
-            .unwrap()
-            .to_str()
-            .ok_or_else(|| invalid("init filename"))?
-    );
-    Ok((
-        LinuxBoot {
-            version: 1,
-            kernel: path(&options.kernel)?,
-            // Init installs the selected libc at the workload's ordinary ELF
-            // paths. A bootstrap-only interpreter override would outlive chroot.
-            interpreter: String::new(),
-            arguments: vec![
-                program.clone(),
-                "--transport".into(),
-                "linux".into(),
-                "--rights".into(),
-                description.application_rights.to_string(),
-            ],
-            program,
-            environment: vec!["PATH=/bin:/usr/bin".into()],
-            cpus: options.cpus.clone(),
-            timer_cpu: options.timer_cpu,
-            memory_bytes: options.memory,
-            oom_score_adj: launch.oom_score_adj,
-            dma_bytes: 0,
-            counter_hz: options.counter_hz,
-            command_line: "console=flux_cons0".into(),
-            diagnostics: Some(
-                options
-                    .console_log
-                    .as_deref()
-                    .unwrap_or(&prepared.directory.join("console.log"))
-                    .display()
-                    .to_string(),
-            ),
-            mounts,
-        },
-        file_exports,
-    ))
-}
 
 struct Terminal(Option<libc::termios>);
 impl Terminal {
@@ -243,11 +46,11 @@ impl Drop for Terminal {
 }
 
 pub fn run_bundle(args: Vec<String>) -> io::Result<u8> {
-    supervise(args, None)
+    run(args, None)
 }
 
 /// Run the Linux backend under a supervisor that waits for OCI start.
-pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
+pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let options = Options::parse(args)?;
     let executable = fs::canonicalize(&options.executable)?;
     let output = Command::new(&executable)
@@ -276,7 +79,7 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     file.write_all(&serde_json::to_vec(&config)?)?;
     file.sync_all()?;
     drop(file);
-    supervisor::install_signals()?;
+    process::install_signals()?;
     let _terminal = Terminal::acquire(prepared.terminal && options.console_socket.is_none())?;
     let mut command = Command::new(executable);
     command.arg("run").arg("--config").arg(&config_path);
@@ -285,20 +88,20 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             return Err(invalid("--console-socket requires process.terminal"));
         }
         let (width, height) = prepared.console_size;
-        gflux_manager_platform::oci_console::attach(&mut command, socket, width, height)?;
+        pty::attach(&mut command, socket, width, height)?;
     }
     FileExport::install(&mut command, file_exports);
     let cgroup_lock = match (
         prepared.cgroup_path.as_ref(),
         control.and_then(Path::parent),
     ) {
-        (Some(_), Some(state)) => Some(gflux_manager_platform::cgroup::lock_state_root(state)?),
+        (Some(_), Some(state)) => Some(cgroup::lock_state_root(state)?),
         _ => None,
     };
     let mut placement = prepared
         .cgroup_path
         .as_deref()
-        .map(gflux_manager_platform::cgroup::Placement::prepare)
+        .map(cgroup::Placement::prepare)
         .transpose()?;
     if let Some(group) = &mut placement {
         if let Some(control) = control {
@@ -319,7 +122,7 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     };
     drop(command);
     if let Some(control) = control {
-        let backend = supervisor::ProcessIdentity::capture(child.id() as i32)?;
+        let backend = process::ProcessIdentity::capture(child.id() as i32)?;
         let path = control
             .parent()
             .ok_or_else(|| invalid("missing container directory"))?
@@ -334,7 +137,7 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let mut bootstrap = Instant::now();
     let mut signal_deadline = None;
     loop {
-        if let Some(signal) = supervisor::take_signal() {
+        if let Some(signal) = process::take_signal() {
             if signal_deadline.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
@@ -343,9 +146,9 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             }
             unsafe {
                 let value = libc::sigval {
-                    sival_ptr: gflux_abi::linux::kill_signal(signal) as usize as *mut libc::c_void,
+                    sival_ptr: linux::kill_signal(signal) as usize as *mut libc::c_void,
                 };
-                if libc::sigqueue(child.id() as _, gflux_abi::linux::SIGNAL_DOORBELL, value) != 0 {
+                if libc::sigqueue(child.id() as _, linux::SIGNAL_DOORBELL, value) != 0 {
                     return Err(io::Error::last_os_error());
                 }
             }
@@ -399,6 +202,7 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static NEXT: AtomicUsize = AtomicUsize::new(0);

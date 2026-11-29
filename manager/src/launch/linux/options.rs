@@ -1,0 +1,99 @@
+//! Options accepted by the Linux native backend.
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub(super) struct Options {
+    pub(super) bundle: PathBuf,
+    pub(super) executable: PathBuf,
+    pub(super) kernel: PathBuf,
+    pub(super) init: PathBuf,
+    pub(super) runtime: PathBuf,
+    pub(super) cpus: Vec<u32>,
+    pub(super) timer_cpu: Option<u32>,
+    pub(super) memory: u64,
+    pub(super) counter_hz: u64,
+    pub(super) console_log: Option<PathBuf>,
+    pub(super) console_socket: Option<PathBuf>,
+}
+
+pub(super) fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+pub(super) fn path(path: &Path) -> io::Result<String> {
+    fs::canonicalize(path)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| invalid("native resource path is not UTF-8"))
+}
+
+impl Options {
+    pub(super) fn parse(args: Vec<String>) -> io::Result<Self> {
+        let mut options = std::collections::BTreeMap::new();
+        let mut args = args.into_iter();
+        while let Some(option) = args.next() {
+            if ![
+                "--bundle",
+                "--host-executable",
+                "--kernel",
+                "--init",
+                "--runtime",
+                "--host-cpus",
+                "--timer-cpu",
+                "--memory",
+                "--counter-hz",
+                "--console-log",
+                "--console-socket",
+            ]
+            .contains(&option.as_str())
+            {
+                return Err(invalid(&format!("unknown Linux option {option}")));
+            }
+            let value = args
+                .next()
+                .ok_or_else(|| invalid("missing Linux option value"))?;
+            if options.insert(option, value).is_some() {
+                return Err(invalid("duplicate Linux option"));
+            }
+        }
+        let required = |name| {
+            options
+                .get(name)
+                .cloned()
+                .ok_or_else(|| invalid(&format!("{name} is required for Linux")))
+        };
+        let cpus = crate::qemu::parse_cpu_list(&required("--host-cpus")?)
+            .map_err(|error| invalid(&error))?
+            .into_iter()
+            .map(|cpu| cpu as u32)
+            .collect();
+        let number = |name, default| {
+            options.get(name).map_or(Ok(default), |value| {
+                value
+                    .parse::<u64>()
+                    .map_err(|_| invalid("invalid numeric Linux option"))
+            })
+        };
+        let kernel = PathBuf::from(required("--kernel")?);
+        let executable = options
+            .get("--host-executable")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| kernel.with_file_name("gflux-host-linux"));
+        Ok(Self {
+            bundle: required("--bundle")?.into(),
+            executable,
+            kernel,
+            init: required("--init")?.into(),
+            runtime: required("--runtime")?.into(),
+            cpus,
+            timer_cpu: options
+                .get("--timer-cpu")
+                .map(|value| value.parse().map_err(|_| invalid("invalid timer CPU")))
+                .transpose()?,
+            memory: number("--memory", 512 << 20)?,
+            counter_hz: number("--counter-hz", 0)?,
+            console_log: options.get("--console-log").map(PathBuf::from),
+            console_socket: options.get("--console-socket").map(PathBuf::from),
+        })
+    }
+}

@@ -1,81 +1,16 @@
-//! OCI create/start/state/kill/delete for the host Linux implementation.
+//! Container lifecycle commands: create, start, state, kill and delete.
+use super::options::Options;
+use super::state::{Process, await_marker, error, lock, status};
 use gflux_manager_platform::process::ProcessIdentity;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
-
-use super::options::Options;
-
-#[derive(Serialize, Deserialize)]
-struct Process {
-    bundle: PathBuf,
-    #[serde(flatten)]
-    owner: ProcessIdentity,
-}
-
-fn error(s: &str) -> io::Error {
-    io::Error::other(s)
-}
-
-fn status(control: &Path, p: &Process) -> io::Result<&'static str> {
-    if !p.owner.alive()? {
-        Ok("stopped")
-    } else if control.join("started").try_exists()? {
-        Ok("running")
-    } else if control.join("created").try_exists()? {
-        Ok("created")
-    } else {
-        Ok("creating")
-    }
-}
-
-fn await_marker(control: &Path, name: &str, p: &Process) -> io::Result<()> {
-    let until = Instant::now() + Duration::from_secs(35);
-    loop {
-        if control.join(name).try_exists()? {
-            return Ok(());
-        }
-        if let Ok(reason) = fs::read_to_string(control.join("failed")) {
-            return Err(io::Error::other(reason));
-        }
-        if !p.owner.alive()? {
-            if let Some(dir) = control.parent()
-                && let Ok(reason) = fs::read_to_string(dir.join("supervisor-error"))
-            {
-                return Err(io::Error::other(reason));
-            }
-            return Err(error("container exited during lifecycle transition"));
-        }
-        if Instant::now() >= until {
-            return Err(error("container lifecycle transition timed out"));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn lock(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(path)?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let a = file.metadata()?;
-    let b = fs::symlink_metadata(path)?;
-    if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
-        return Err(error("container directory was replaced"));
-    }
-    Ok(file)
-}
+use std::time::Duration;
 
 fn create(dir: &Path, args: &[String]) -> io::Result<()> {
     let mut bundle = env::current_dir()?;
@@ -165,7 +100,7 @@ fn create(dir: &Path, args: &[String]) -> io::Result<()> {
             let backend: ProcessIdentity = serde_json::from_reader(fd)?;
             backend.wait_for_exit(Duration::from_secs(5))?;
         }
-        gflux_manager_platform::cgroup::cleanup(dir)?;
+        crate::platform::cgroup::cleanup(dir)?;
         fs::remove_dir_all(dir)?;
     }
     result
@@ -178,7 +113,7 @@ pub fn run() -> io::Result<u8> {
         args.next();
         let control = args.next().ok_or_else(|| error("missing control path"))?;
         let control = Path::new(&control);
-        let result = crate::native::supervise(args.collect(), Some(control));
+        let result = crate::launch::linux::supervise(args.collect(), Some(control));
         if let (Err(reason), Some(dir)) = (&result, control.parent()) {
             let _ = fs::write(dir.join("supervisor-error"), reason.to_string());
         }
@@ -299,7 +234,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
             let backend: ProcessIdentity =
                 serde_json::from_reader(File::open(dir.join("backend.json"))?)?;
             backend.wait_for_exit(Duration::from_secs(5))?;
-            gflux_manager_platform::cgroup::cleanup(&dir)?;
+            crate::platform::cgroup::cleanup(&dir)?;
             fs::remove_dir_all(dir)?;
         }
         _ => return Err(error("unsupported command or arguments")),

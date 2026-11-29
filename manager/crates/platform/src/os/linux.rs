@@ -1,5 +1,58 @@
-//! Process ownership shared by the VM and its storage backends.
+use super::*;
+
+pub(super) struct Linux;
+pub(super) static BACKEND: Linux = Linux;
+impl Platform for Linux {
+    fn os(&self) -> Os {
+        Os::Linux
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            accelerators: &[Accelerator::Kvm, Accelerator::Tcg],
+            default_accelerator: Accelerator::Kvm,
+            exact_cpu_affinity: true,
+            oci: true,
+            virtiofs: true,
+            bridged_terminal: true,
+        }
+    }
+    fn storage_backend(&self) -> Option<&dyn crate::exports::StorageBackend> {
+        Some(&crate::exports::VirtioFs)
+    }
+    fn console_backend(&self) -> Option<&dyn crate::console::ConsoleBackend> {
+        Some(&crate::console::LinuxConsole)
+    }
+    fn check_vm_support(&self, _: Accelerator) -> io::Result<()> {
+        Ok(())
+    }
+    fn qemu_binary(&self) -> &'static str {
+        "qemu-system-x86_64"
+    }
+    fn spawn(
+        &self,
+        command: &mut Command,
+        private_group: bool,
+    ) -> io::Result<Box<dyn ManagedProcess>> {
+        Ok(Box::new(OwnedChild::spawn(command, private_group)?))
+    }
+    fn pin_thread(&self, tid: u32, cpu: usize) -> io::Result<()> {
+        if cpu >= libc::CPU_SETSIZE as usize || tid > i32::MAX as u32 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CPU or thread ID exceeds Linux affinity capacity",
+            ));
+        }
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        unsafe { libc::CPU_SET(cpu, &mut set) };
+        if unsafe { libc::sched_setaffinity(tid as i32, size_of::<libc::cpu_set_t>(), &set) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
 use std::io;
+use std::mem::size_of;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -176,5 +229,85 @@ mod tests {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(1));
         }
+    }
+}
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+#[derive(Deserialize, Serialize)]
+pub struct ProcessIdentity {
+    pub pid: i32,
+    start_ticks: u64,
+}
+
+fn stat(pid: i32) -> io::Result<(bool, u64)> {
+    let data = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let mut fields = data
+        .rsplit_once(')')
+        .ok_or_else(|| io::Error::other("invalid process stat"))?
+        .1
+        .split_whitespace();
+    let alive = !matches!(fields.next(), Some("Z" | "X") | None);
+    let ticks = fields
+        .nth(18)
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| io::Error::other("missing process start time"))?;
+    Ok((alive, ticks))
+}
+
+impl ProcessIdentity {
+    /// Capture a PID while its original process is still owned by the caller.
+    pub fn capture(pid: i32) -> io::Result<Self> {
+        Ok(Self {
+            pid,
+            start_ticks: stat(pid)?.1,
+        })
+    }
+
+    pub fn wait_for_exit(&self, timeout: Duration) -> io::Result<()> {
+        let until = Instant::now() + timeout;
+        while self.alive()? {
+            if Instant::now() >= until {
+                return Err(io::Error::other("process did not stop"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    /// True while the original process is live and has not become a zombie.
+    pub fn alive(&self) -> io::Result<bool> {
+        match stat(self.pid) {
+            Ok((up, n)) => Ok(up && n == self.start_ticks),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+    /// Send to the captured process after verifying the pidfd identity.
+    pub fn signal(&self, signal: i32) -> io::Result<()> {
+        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid, 0) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: pidfd_open returned a new descriptor for this process.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw as i32) };
+        if !self.alive()? {
+            return Err(io::Error::other("container process has exited"));
+        }
+        if unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                fd.as_raw_fd(),
+                signal,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }

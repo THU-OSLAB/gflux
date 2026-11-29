@@ -33,7 +33,7 @@ impl Drop for Runtime {
         let _ = fs::remove_dir(&self.0);
     }
 }
-pub fn run_config(config: &VmConfig, backend: &dyn platform::Platform) -> io::Result<u8> {
+pub fn boot(config: &VmConfig, backend: &dyn platform::Platform) -> io::Result<u8> {
     config
         .validate(backend)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;

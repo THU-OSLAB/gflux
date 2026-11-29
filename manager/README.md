@@ -9,19 +9,19 @@ implementation is linked in.
 | Path | Crate | Owns |
 | --- | --- | --- |
 | `src/` | `gflux-manager` | CLI, OCI preparation, instance supervision, OCI runtime lifecycle |
-| `crates/platform/` | `gflux-manager-platform` | platform adaptation: process, console, storage, cgroup, file export |
-| `crates/vm/` | `gflux-manager-vm` | QEMU lifecycle, QMP client and VM configuration |
+| `crates/platform/` | `gflux-manager-platform` | platform adaptation: OS contract, process, console, exports, cgroup, VFIO |
+| `crates/vm/` | `gflux-manager-vm` | QEMU boot, QMP client and VM configuration |
 
 ## Modules
 
 | Module | Responsibility |
 | --- | --- |
+| `cli` | Every command implementation and host diagnostics |
 | `oci` | Parse OCI configuration once, authorize exports and emit the launch contract |
-| `native` | Supervise the host Linux runtime process and its workload result |
+| `launch/qemu` | `run-bundle`, `run-uos` and QEMU assembly for the uos backend |
+| `launch/linux` | Supervise the host Linux runtime process and its workload result |
 | `runtime` | OCI runtime commands (`create`, `start`, `state`, `kill`, `delete`) used by the container shim |
-| `runner` | `run-bundle`, `run-uos` and QEMU command assembly |
-| `supervisor` | signal ownership and child reaping |
-| `crates/platform/src/` | platform process, console and storage providers |
+| `crates/platform/src/` | `os` contract, `process`, `console`, `exports`, `cgroup` and `vfio` providers |
 
 `src/bin/gflux-runtime.rs` is a thin entry point: the lifecycle implementation
 lives in `src/runtime/`, and the container directory under `--root` is the only

@@ -1,7 +1,9 @@
-use crate::{hostfs, supervisor};
-use gflux_manager::oci;
+//! QEMU orchestration for the uos VM launch path.
+use crate::exports;
+use crate::oci;
+use crate::platform::process;
 #[cfg(test)]
-use gflux_manager::qemu::parse_cpu_list;
+use crate::qemu::parse_cpu_list;
 use std::fs;
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -14,14 +16,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MIN_APPLICATION_CPUS: usize = 2;
 const DEFAULT_OCI_IMAGE: &str = "build/gflux-oci.iso";
 struct QemuConfig {
-    vm: gflux_manager::qemu::VmConfig,
-    hostfs: Option<hostfs::Manifest>,
+    vm: crate::qemu::VmConfig,
+    hostfs: Option<exports::Manifest>,
     virtiofsd: PathBuf,
 }
 impl QemuConfig {
     fn parse(args: Vec<String>) -> Result<Self, String> {
         let mut config = Self {
-            vm: gflux_manager::qemu::VmConfig::new(gflux_manager::platform::current()),
+            vm: crate::qemu::VmConfig::new(crate::platform::current()),
             hostfs: None,
             virtiofsd: "virtiofsd".into(),
         };
@@ -35,14 +37,19 @@ impl QemuConfig {
             }
             match option.as_str() {
                 "--hostfs" => {
-                    config.hostfs =
-                        Some(hostfs::Manifest::load(Path::new(&value)).map_err(|e| e.to_string())?)
+                    let mut manifest =
+                        exports::Manifest::load(Path::new(&value)).map_err(|e| e.to_string())?;
+                    for export in &mut manifest.exports {
+                        export.source = oci::admission::authorized_source(&export.source)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    config.hostfs = Some(manifest);
                 }
                 "--virtiofsd" => config.virtiofsd = value.into(),
                 _ => return Err(format!("unknown option {option:?}")),
             }
         }
-        config.vm.validate(gflux_manager::platform::current())?;
+        config.vm.validate(crate::platform::current())?;
         if let Some(manifest) = &config.hostfs {
             manifest
                 .check_cpus(config.vm.host_cpus.as_deref())
@@ -79,7 +86,7 @@ pub fn print_command(args: Vec<String>) -> ExitCode {
             }
             let mut argv = vec![config.vm.qemu.display().to_string()];
             argv.extend(config.qemu_args(None, None, None));
-            println!("{}", gflux_manager::cli::display_command(&argv));
+            println!("{}", crate::platform::display_command(&argv));
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -106,7 +113,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
     }
 
     match if config.hostfs.is_none() {
-        gflux_manager::lifecycle::run_config(&config.vm, gflux_manager::platform::current())
+        crate::boot::boot(&config.vm, crate::platform::current())
     } else {
         run_qemu(&config, None)
     } {
@@ -130,7 +137,7 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
         match backend.as_str() {
             "linux" => {
                 args.drain(index..index + 2);
-                return match gflux_manager::native::run_bundle(args) {
+                return match crate::launch::linux::run_bundle(args) {
                     Ok(code) => ExitCode::from(code),
                     Err(error) => {
                         eprintln!("gflux-manager: {error}");
@@ -220,8 +227,8 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
 }
 
 fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u8> {
-    gflux_manager::vfio::preflight(&config.vm.vfio)?;
-    supervisor::install_signals()?;
+    crate::platform::vfio::preflight(&config.vm.vfio)?;
+    process::install_signals()?;
     let pipe_stdio = bundle.is_some_and(|bundle| !bundle.terminal);
     if !pipe_stdio && config.vm.console_log.is_some() {
         return Err(io::Error::new(
@@ -234,7 +241,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
         .hostfs
         .as_ref()
         .map(|manifest| {
-            gflux_manager::platform::current()
+            crate::platform::current()
                 .storage_backend()
                 .ok_or_else(|| {
                     io::Error::new(
@@ -242,7 +249,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                         "host storage backend unavailable",
                     )
                 })?
-                .start(gflux_manager::storage::StorageRequest {
+                .start(crate::exports::StorageRequest {
                     exports: &manifest.exports,
                     host_cpu: manifest.host_cpu,
                     executable: &config.virtiofsd,
@@ -267,7 +274,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     }
     let mut bridge = if pipe_stdio {
         Some(
-            gflux_manager::platform::current()
+            crate::platform::current()
                 .console_backend()
                 .ok_or_else(|| {
                     io::Error::new(
@@ -282,7 +289,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     };
     let mut terminal = if bundle.is_some_and(|bundle| bundle.terminal) {
         Some(
-            gflux_manager::platform::current()
+            crate::platform::current()
                 .console_backend()
                 .ok_or_else(|| {
                     io::Error::new(
@@ -336,7 +343,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
 
     // OCI terminal ownership stays in the supervisor. A host PTY hangup
     // must reach guest Linux before QEMU is stopped and its result is lost.
-    let mut child = supervisor::OwnedChild::spawn(&mut command, terminal.is_some())?;
+    let mut child = process::OwnedChild::spawn(&mut command, terminal.is_some())?;
     let setup = (|| -> io::Result<()> {
         if let Some(bridge) = &mut bridge {
             bridge.connect(&mut child)?;
@@ -345,11 +352,11 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
             terminal.connect(&mut child)?;
         }
         if let (Some(host_cpus), Some(monitor)) = (&config.vm.host_cpus, &monitor) {
-            let endpoint = gflux_manager::qmp::Endpoint::Unix(monitor.clone());
-            let mut qmp = gflux_manager::qmp::Client::connect(&endpoint)?;
+            let endpoint = crate::qmp::Endpoint::Unix(monitor.clone());
+            let mut qmp = crate::qmp::Client::connect(&endpoint)?;
             let threads = qmp.cpu_threads(config.vm.cpus)?;
             for (vcpu, host_cpu) in host_cpus.iter().copied().enumerate() {
-                gflux_manager::platform::current().pin_thread(threads[&vcpu], host_cpu)?;
+                crate::platform::current().pin_thread(threads[&vcpu], host_cpu)?;
                 if !pipe_stdio {
                     eprintln!(
                         "gflux-manager: pinned vcpu{vcpu} tid={} to host cpu{host_cpu}",
@@ -384,7 +391,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     let result = (|| -> io::Result<u8> {
         loop {
             if bridge.is_some() || terminal.is_some() {
-                if let Some(signal) = supervisor::take_signal()
+                if let Some(signal) = process::take_signal()
                     && !(signal == libc::SIGHUP
                         && terminal.as_ref().is_some_and(|terminal| terminal.hung_up()))
                 {
@@ -409,10 +416,10 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                     ));
                 }
             } else {
-                supervisor::interrupted()?;
+                process::interrupted()?;
             }
             if let Some(terminal) = &mut terminal {
-                if supervisor::take_resize() {
+                if process::take_resize() {
                     terminal.resize()?;
                 }
                 terminal.pump()?;
@@ -491,7 +498,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
 fn set_affinity(tid: i32, cpu: usize) -> io::Result<()> {
     let tid = u32::try_from(tid)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "negative thread ID"))?;
-    gflux_manager::platform::current().pin_thread(tid, cpu)
+    crate::platform::current().pin_thread(tid, cpu)
 }
 
 fn monitor_path() -> PathBuf {

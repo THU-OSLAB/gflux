@@ -1,0 +1,53 @@
+//! Device access rules as named by the OCI runtime configuration.
+use super::invalid;
+use gflux_abi::launch;
+use serde::Deserialize;
+use std::io;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DevicePolicy {
+    pub(super) allow: bool,
+    #[serde(rename = "type")]
+    pub(super) kind: Option<String>,
+    pub(super) major: Option<i64>,
+    pub(super) minor: Option<i64>,
+    pub(super) access: Option<String>,
+}
+
+impl DevicePolicy {
+    pub(super) fn normalize(self) -> io::Result<launch::DeviceRule> {
+        fn number(input: Option<i64>) -> io::Result<Option<u32>> {
+            match input {
+                None | Some(-1) => Ok(None),
+                Some(n) if (0..i64::from(u32::MAX)).contains(&n) => Ok(Some(n as u32)),
+                _ => Err(invalid("invalid OCI device number")),
+            }
+        }
+        let kind = match self.kind.as_deref().unwrap_or("a") {
+            "a" => 0,
+            "b" => 1,
+            "c" => 2,
+            _ => return Err(invalid("unknown OCI device type")),
+        };
+        let mut access = 0;
+        for c in self.access.as_deref().unwrap_or("rwm").bytes() {
+            access |= match c {
+                b'm' => 1,
+                b'r' => 2,
+                b'w' => 4,
+                _ => return Err(invalid("invalid OCI device access")),
+            };
+        }
+        if access == 0 {
+            return Err(invalid("empty OCI device access"));
+        }
+        Ok(launch::DeviceRule {
+            allow: self.allow,
+            kind,
+            major: number(self.major)?,
+            minor: number(self.minor)?,
+            access,
+        })
+    }
+}

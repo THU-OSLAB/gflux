@@ -1,5 +1,11 @@
-//! Guest I/O protocols; byte pumping and host terminal state belong to providers.
-use crate::ManagedProcess;
+//! Guest console protocols; byte pumping and host terminal state belong to providers.
+use crate::process::ManagedProcess;
+#[cfg(target_os = "linux")]
+pub mod pty;
+#[cfg(target_os = "linux")]
+mod stdio;
+#[cfg(target_os = "linux")]
+mod terminal;
 use std::io;
 use std::path::Path;
 
@@ -30,14 +36,14 @@ pub struct LinuxConsole;
 #[cfg(target_os = "linux")]
 impl ConsoleBackend for LinuxConsole {
     fn stdio(&self, runtime: &Path) -> io::Result<Box<dyn StdioSession>> {
-        Ok(Box::new(crate::stdio_bridge::Bridge::new(runtime)?))
+        Ok(Box::new(stdio::Bridge::new(runtime)?))
     }
     fn terminal(&self, runtime: &Path) -> io::Result<Box<dyn TerminalSession>> {
-        Ok(Box::new(crate::terminal_bridge::Bridge::new(runtime)?))
+        Ok(Box::new(terminal::Bridge::new(runtime)?))
     }
 }
 #[cfg(target_os = "linux")]
-impl StdioSession for crate::stdio_bridge::Bridge {
+impl StdioSession for stdio::Bridge {
     fn qemu_args(&self) -> Vec<String> {
         self.qemu_args()
     }
@@ -55,7 +61,7 @@ impl StdioSession for crate::stdio_bridge::Bridge {
     }
 }
 #[cfg(target_os = "linux")]
-impl TerminalSession for crate::terminal_bridge::Bridge {
+impl TerminalSession for terminal::Bridge {
     fn serial_chardev(&self) -> String {
         format!(
             "socket,id=gflux-stdio,path={}",

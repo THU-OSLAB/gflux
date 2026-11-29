@@ -1,0 +1,362 @@
+//! OCI preparation and authority admission. The guest init consumes a bounded,
+//! versioned launch description and uses normal Linux syscalls.
+pub mod admission;
+mod capabilities;
+mod config;
+mod devices;
+mod limits;
+mod mounts;
+
+use crate::exports::{Cache, Export, Manifest};
+use config::{Config, ConsoleSize};
+use gflux_abi::launch::{self, Launch};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_STRINGS: usize = 1024;
+pub(super) const MAX_MOUNTS: usize = 64;
+const FLAG_ROOT_RO: u32 = 1;
+const FLAG_TERMINAL: u32 = 2;
+const FLAG_NO_NEW_PRIVS: u32 = 4;
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+/// Resources prepared for one launch; the control directory holds the wire
+/// description and the guest results.
+pub struct Prepared {
+    pub cgroup_path: Option<PathBuf>,
+    pub manifest: Manifest,
+    pub directory: PathBuf,
+    pub terminal: bool,
+    pub(crate) console_size: (u16, u16),
+}
+
+pub fn prepare(bundle: &Path, host_cpu: Option<usize>) -> io::Result<Prepared> {
+    prepare_resources(bundle, host_cpu, true, None)
+}
+
+pub fn prepare_linux(bundle: &Path) -> io::Result<Prepared> {
+    prepare_resources(bundle, None, false, None)
+}
+
+pub(crate) fn prepare_linux_created(bundle: &Path, directory: &Path) -> io::Result<Prepared> {
+    prepare_resources(bundle, None, false, Some(directory))
+}
+
+fn prepare_resources(
+    bundle: &Path,
+    host_cpu: Option<usize>,
+    uos: bool,
+    control: Option<&Path>,
+) -> io::Result<Prepared> {
+    let base = fs::canonicalize(bundle)?;
+    let config = Config::load(&base)?;
+    if uos && config.linux.cgroups_path.is_some() {
+        return Err(invalid("cgroupsPath is available on the Linux backend"));
+    }
+    let mut process = config.process;
+    let rlimits = limits::normalize_rlimits(&process.rlimits)?;
+    let (cap_present, cap_masks) =
+        capabilities::normalize_capabilities(process.capabilities.as_ref())?;
+    if process.args.is_empty()
+        || process.args[0].is_empty()
+        || process.args.len() > MAX_STRINGS
+        || process.env.len() > MAX_STRINGS
+        || process.user.additional_gids.len() > MAX_STRINGS
+        || config.mounts.len() > MAX_MOUNTS
+    {
+        return Err(invalid(
+            "OCI argument/environment/group/mount limits exceeded",
+        ));
+    }
+    admission::container_path(&process.cwd)?;
+    for value in process.args.iter().chain(&process.env) {
+        admission::valid_string(value)?;
+    }
+    for value in &process.env {
+        if !value
+            .split_once('=')
+            .is_some_and(|(name, _)| !name.is_empty())
+        {
+            return Err(invalid("OCI environment entries must be NAME=value"));
+        }
+    }
+    // Match Flux's configured runtime fallback only when OCI did not supply
+    // LD_LIBRARY_PATH. The image's Flux DSOs replace these files by guest bind
+    // mounts; no bundle file is overwritten and no host environment leaks in.
+    if !process
+        .env
+        .iter()
+        .any(|value| value.starts_with("LD_LIBRARY_PATH="))
+    {
+        if process.env.len() == MAX_STRINGS {
+            return Err(invalid("no room for runtime library path"));
+        }
+        #[cfg(target_arch="x86_64")]
+        process.env.push("LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/lib64:/usr/lib64:/lib:/usr/lib".into());
+    }
+    let mut namespaces: u32 = libc::CLONE_NEWNS as u32;
+    let mut seen = std::collections::BTreeSet::new();
+    for namespace in config.linux.namespaces {
+        if namespace.path.is_some() || !seen.insert(namespace.kind.clone()) {
+            return Err(invalid(
+                "namespace joining and duplicate namespace entries are unsupported",
+            ));
+        }
+        namespaces |= match namespace.kind.as_str() {
+            "mount" => libc::CLONE_NEWNS,
+            "pid" => libc::CLONE_NEWPID,
+            "uts" => libc::CLONE_NEWUTS,
+            "ipc" => libc::CLONE_NEWIPC,
+            "network" => libc::CLONE_NEWNET,
+            "cgroup" => libc::CLONE_NEWCGROUP,
+            "time" => libc::CLONE_NEWTIME,
+            _ => return Err(invalid(format!("unsupported namespace {}", namespace.kind))),
+        } as u32;
+    }
+    let mut port_start = None;
+    let mut ping_group_range = None;
+    for (key, value) in config.linux.sysctl {
+        if namespaces & libc::CLONE_NEWNET as u32 == 0 {
+            return Err(invalid(format!(
+                "sysctl {key} requires a private network namespace"
+            )));
+        }
+        match key.as_str() {
+            "net.ipv4.ip_unprivileged_port_start" => {
+                port_start = Some(
+                    value
+                        .trim()
+                        .parse::<u16>()
+                        .map_err(|_| invalid(format!("invalid {key}")))?,
+                );
+            }
+            "net.ipv4.ping_group_range" => {
+                let mut parts = value.split_ascii_whitespace();
+                let mut gid = || {
+                    parts
+                        .next()
+                        .and_then(|p| p.parse::<u32>().ok())
+                        .ok_or_else(|| invalid(format!("invalid {key}")))
+                };
+                ping_group_range = Some((gid()?, gid()?));
+                if parts.next().is_some() {
+                    return Err(invalid(format!("invalid {key}")));
+                }
+            }
+            _ => return Err(invalid(format!("unsupported sysctl {key}"))),
+        }
+    }
+    admission::validate_policy_paths(&config.linux.masked_paths)?;
+    admission::validate_policy_paths(&config.linux.readonly_paths)?;
+    if !config.hostname.is_empty() && namespaces & libc::CLONE_NEWUTS as u32 == 0 {
+        return Err(invalid("hostname requires a UTS namespace"));
+    }
+    if process.console_size.is_some() && !process.terminal {
+        return Err(invalid("consoleSize requires terminal=true"));
+    }
+    let umask = process.user.umask.unwrap_or(0o022);
+    if umask > 0o777 {
+        return Err(invalid("invalid process user umask"));
+    }
+    let cache = admission::root_cache(&config.annotations, config.root.readonly)?;
+    let root = admission::authorized_source(&base.join(config.root.path))?;
+    let mut exports = vec![Export {
+        tag: "gflux-root".into(),
+        source: root,
+        read_only: config.root.readonly,
+        cache,
+        epoch: 1,
+    }];
+    let mut caches = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
+    let mut mounts = Vec::new();
+    for mount in config.mounts {
+        let cache = caches.remove(&mount.destination).unwrap_or(if uos {
+            Cache::Mutable
+        } else {
+            Cache::Exclusive
+        });
+        mounts.push(mounts::normalize_mount(
+            mount,
+            &base,
+            &mut exports,
+            cache,
+            uos,
+        )?);
+    }
+    crate::exports::validate_cache_aliases(&exports)?;
+    if uos
+        && exports.len() + 1 + usize::from(!process.terminal) > gflux_abi::platform::MAX_PCI_DEVICES
+    {
+        return Err(invalid("too many OCI host exports"));
+    }
+    let flags = if config.root.readonly {
+        FLAG_ROOT_RO
+    } else {
+        0
+    } | if process.terminal { FLAG_TERMINAL } else { 0 }
+        | if process.no_new_privileges {
+            FLAG_NO_NEW_PRIVS
+        } else {
+            0
+        };
+    let size = process.console_size.unwrap_or(ConsoleSize {
+        width: 80,
+        height: 24,
+    });
+    let bytes = Launch {
+        flags: flags
+            | if control.is_some() {
+                launch::WAIT_FOR_START
+            } else {
+                0
+            },
+        namespaces,
+        oom_score_adj: process.oom_score_adj,
+        seccomp: config
+            .linux
+            .seccomp
+            .as_ref()
+            .map(|policy| policy.compile())
+            .transpose()?
+            .unwrap_or_default(),
+        devices: config
+            .linux
+            .resources
+            .devices
+            .into_iter()
+            .map(devices::DevicePolicy::normalize)
+            .collect::<io::Result<_>>()?,
+        port_start,
+        ping_group_range,
+        uid: process.user.uid,
+        gid: process.user.gid,
+        umask,
+        width: size.width as u32,
+        height: size.height as u32,
+        cwd: process.cwd,
+        hostname: config.hostname,
+        argv: process.args,
+        env: process.env,
+        groups: process.user.additional_gids,
+        mounts,
+        limits: rlimits
+            .into_iter()
+            .map(|(resource, soft, hard)| launch::ResourceLimit {
+                resource,
+                soft,
+                hard,
+            })
+            .collect(),
+        capabilities: launch::Capabilities {
+            present: cap_present,
+            masks: cap_masks,
+        },
+        masked_paths: config.linux.masked_paths,
+        readonly_paths: config.linux.readonly_paths,
+    }
+    .encode()
+    .map_err(|error| invalid(error.to_string()))?;
+    // Other annotations remain metadata, never host command execution/hooks.
+    let directory = match control {
+        Some(path) => path.to_owned(),
+        None => {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            std::env::temp_dir().join(format!("gflux-oci-{}-{nonce:x}", std::process::id()))
+        }
+    };
+    // This private control export is writable only for PID-1's atomic result
+    // publication. It never grants access to a caller's parent directory.
+    exports.push(Export {
+        tag: "gflux-control".into(),
+        source: directory.clone(),
+        read_only: false,
+        cache: Cache::Exclusive,
+        epoch: 1,
+    });
+    let manifest = Manifest {
+        version: 1,
+        exports,
+        host_cpu,
+    };
+    manifest.validate_resources(if uos {
+        gflux_abi::platform::MAX_PCI_DEVICES
+    } else {
+        MAX_MOUNTS + 2
+    })?;
+    crate::exports::validate_cache_aliases(&manifest.exports)?;
+    fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    if let Some(control) = control {
+        let state = control
+            .parent()
+            .ok_or_else(|| invalid("missing runtime state directory"))?;
+        let mut metadata = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o400)
+            .open(state.join("annotations.json"))?;
+        serde_json::to_writer(&mut metadata, &config.annotations)?;
+    }
+    let mut launch = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(directory.join("launch.bin"))?;
+    launch.write_all(&bytes)?;
+    launch.sync_all()?;
+    Ok(Prepared {
+        cgroup_path: config.linux.cgroups_path,
+        manifest,
+        directory,
+        terminal: process.terminal,
+        console_size: (size.width, size.height),
+    })
+}
+
+impl Prepared {
+    fn read_control(&self, name: &str, maximum: u64) -> io::Result<Option<String>> {
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.directory.join(name))
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.len() > maximum {
+            return Err(invalid("init control records must be small regular files"));
+        }
+        let mut value = String::new();
+        file.take(maximum + 1).read_to_string(&mut value)?;
+        if value.len() as u64 > maximum {
+            return Err(invalid("init control record grew beyond its bound"));
+        }
+        Ok(Some(value))
+    }
+
+    pub fn failure(&self) -> io::Result<Option<String>> {
+        self.read_control("failed", 4096)
+    }
+
+    pub fn result(&self) -> io::Result<Option<u8>> {
+        self.read_control("result", 64)?
+            .map(|result| {
+                result
+                    .strip_prefix("exit ")
+                    .and_then(|value| value.strip_suffix('\n'))
+                    .and_then(|value| value.parse::<u8>().ok())
+                    .ok_or_else(|| invalid("malformed workload exit result"))
+            })
+            .transpose()
+    }
+}

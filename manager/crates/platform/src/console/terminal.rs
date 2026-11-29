@@ -161,7 +161,7 @@ impl Bridge {
         ]
     }
 
-    pub fn connect(&mut self, child: &mut dyn crate::ManagedProcess) -> io::Result<()> {
+    pub fn connect(&mut self, child: &mut dyn crate::process::ManagedProcess) -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         for listener in &self.listeners {
             loop {

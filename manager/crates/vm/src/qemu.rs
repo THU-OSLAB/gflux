@@ -135,7 +135,11 @@ impl VmConfig {
             "-machine".into(),
             format!("q35,accel={}", self.accelerator.name()),
         ];
-        if let Some(cpu) = self.cpu_model.as_deref().or(self.accelerator.cpu_model()) {
+        if let Some(cpu) = self
+            .cpu_model
+            .as_deref()
+            .or_else(|| cpu_model(self.accelerator))
+        {
             args.extend(["-cpu".into(), cpu.into()]);
         }
         args.extend([
@@ -182,6 +186,15 @@ impl VmConfig {
         args
     }
 }
+/// QEMU CPU model implied by an accelerator when the caller names none.
+fn cpu_model(accelerator: Accelerator) -> Option<&'static str> {
+    match accelerator {
+        Accelerator::Kvm => Some("host"),
+        Accelerator::Tcg => Some("max"),
+        Accelerator::Whpx => None,
+    }
+}
+
 /// Parse before building QEMU's comma-delimited device property string.
 fn parse_bdf(value: &str) -> Result<String, String> {
     let bytes = value.as_bytes();

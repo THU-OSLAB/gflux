@@ -1,5 +1,19 @@
 //! Authorized export policy shared by storage providers.
 //! A session owns backend processes and must outlive its VM.
+#[cfg(target_os = "linux")]
+mod file;
+#[cfg(target_os = "linux")]
+mod manifest;
+#[cfg(target_os = "linux")]
+mod virtiofsd;
+
+#[cfg(target_os = "linux")]
+pub use file::FileExport;
+#[cfg(target_os = "linux")]
+pub use manifest::{Manifest, validate_cache_aliases};
+#[cfg(target_os = "linux")]
+pub use virtiofsd::VirtioFs;
+
 use serde::Deserialize;
 use std::io;
 use std::path::{Path, PathBuf};

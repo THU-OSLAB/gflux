@@ -3,7 +3,8 @@
 //! The containerd runc-v2 shim invokes the binary once per lifecycle command,
 //! so every operation reloads the container description from the runtime root
 //! and holds the per-container directory lock while it runs.
-mod lifecycle;
+mod commands;
 mod options;
+mod state;
 
-pub use lifecycle::run;
+pub use commands::run;
