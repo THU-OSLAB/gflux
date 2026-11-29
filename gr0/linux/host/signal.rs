@@ -135,6 +135,13 @@ impl<'a> Actions<'a> {
             unsafe {
                 libc::sigfillset(&mut action.sa_mask);
                 libc::sigdelset(&mut action.sa_mask, signal);
+                // A gr3 timer or IPI callback can touch a lazily projected
+                // kernel mapping. Linux must be able to deliver that fault
+                // while the asynchronous IRQ signal frame is still live.
+                if guard.target.features & native::SIGNAL_IPI != 0 {
+                    libc::sigdelset(&mut action.sa_mask, libc::SIGSEGV);
+                    libc::sigdelset(&mut action.sa_mask, libc::SIGBUS);
+                }
             }
             let mut saved = unsafe { std::mem::zeroed() };
             if unsafe { libc::sigaction(signal, &action, &mut saved) } != 0 {

@@ -109,8 +109,7 @@ static bool flux_sig_prepare_vector(void *ucontext, unsigned int interrupted_pkr
 	 * then PUSH_ALL to complete struct pt_regs.
 	 */
 #ifndef CONFIG_GFLUX_UINTR
-	if (flux_prepare_posix_user_irq(uc, vector))
-		return true;
+	return flux_prepare_posix_user_irq(uc, vector);
 #endif
 	sc = &uc->uc_mcontext;
 	if (flux_sig_prepare_protected_stack(sc, interrupted_pkru, false, vector))
@@ -1065,7 +1064,7 @@ int flux_signal_handler(int sig, void *info, void *ucontext,
 	}
 #endif
 
-	if (!interrupted_in_atomic &&
+	if (IS_ENABLED(CONFIG_GFLUX_UINTR) && !interrupted_in_atomic &&
 	    flux_redirect_uintr_frame_fault(sig, si, ucontext, interrupted_pkru,
 					    captured_uif))
 		goto out_restore_tsc;

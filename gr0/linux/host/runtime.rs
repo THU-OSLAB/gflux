@@ -252,12 +252,12 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
 
 fn preflight(description: &native::Description) -> io::Result<()> {
     if description.features & native::SIGNAL_IPI != 0 {
+        if description.features & native::POSIX_USER_RETURN == 0 {
+            return Err(invalid("signal IRQ image lacks POSIX user return support"));
+        }
         if description.features & (native::UINTR | native::MPK) != 0 {
             return Err(invalid("inconsistent software IRQ image features"));
         }
-        return Err(invalid(
-            "software IRQ image still requires a POSIX context return",
-        ));
     }
     if description.features & (native::FNET | native::SPDK) != 0 {
         return Err(invalid(
@@ -273,16 +273,16 @@ fn preflight(description: &native::Description) -> io::Result<()> {
             .and_then(|line| line.split_once(':'))
             .map(|(_, flags)| flags)
             .unwrap_or("");
-        if core::arch::x86_64::__cpuid_count(7, 0).edx & (1 << 5) == 0 {
+        if description.features & native::UINTR != 0
+            && core::arch::x86_64::__cpuid_count(7, 0).edx & (1 << 5) == 0
+        {
             return Err(invalid("x86 Linux requires UINTR hardware"));
         }
         // The module owns UINTR enablement; upstream Linux may omit that
         // feature from /proc/cpuinfo even when CPUID advertises the hardware.
         for feature in ["fsgsbase"] {
             if !flags.split_whitespace().any(|flag| flag == feature) {
-                return Err(invalid(
-                    "x86 Linux requires native UINTR and FSGSBASE; select monitor on this host",
-                ));
+                return Err(invalid("x86 Linux needs FSGSBASE for worker TLS"));
             }
         }
         if description.features & native::MPK != 0

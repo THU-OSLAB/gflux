@@ -17,6 +17,7 @@
 #define GFLUX_NATIVE_EXEC_CONTROL 128U
 /* host.uipi points to one worker endpoint fd per logical CPU. */
 #define GFLUX_NATIVE_SIGNAL_IPI 512U
+#define GFLUX_NATIVE_POSIX_USER_RETURN 1024U
 #define GFLUX_NATIVE_TIMER_FRAME 256U
 /* Signal zero denotes a validated worker timer event at the native entry. */
 #define GFLUX_NATIVE_EVENT_TIMER 0

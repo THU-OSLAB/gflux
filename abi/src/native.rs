@@ -14,6 +14,7 @@ pub const SPDK: u32 = 32;
 pub const DIRECT_LIBC: u32 = 64;
 pub const EXEC_CONTROL: u32 = 128;
 pub const SIGNAL_IPI: u32 = 512;
+pub const POSIX_USER_RETURN: u32 = 1024;
 pub const TIMER_FRAME: u32 = 256;
 pub const EVENT_WORKER_IRQ: c_int = -1;
 pub const EVENT_TIMER: c_int = 0;
