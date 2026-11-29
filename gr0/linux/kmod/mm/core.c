@@ -42,6 +42,7 @@ int flux_execve(unsigned long arg)
  * @ctx: MM context which will own the new slot
  * @proc_key_ptr: userspace destination for the allocated process key
  * @for_fork: true for Flux fork, false for Flux exec construction
+ * @paired: also allocate a fresh guest Linux mm for the application
  *
  * Fork acquires the caller's alias gate before LibOS COW, but defers host
  * duplication until flux_fork_alias_begin(), after LibOS dup_mmap succeeds.
@@ -51,7 +52,7 @@ int flux_execve(unsigned long arg)
  * Return: 0 on success, or a negative errno.
  */
 int flux_copy_mm(struct flux_mm_ctx *ctx, int __user *proc_key_ptr,
-		 bool for_fork)
+		 bool for_fork, bool paired)
 {
 	struct mm_struct *oldmm = current->mm;
 	struct mm_struct *mm;
@@ -66,6 +67,24 @@ int flux_copy_mm(struct flux_mm_ctx *ctx, int __user *proc_key_ptr,
 		return -ENOMEM;
 	flux_proc_init(proc, 1, NULL);
 	proc->for_fork = for_fork;
+
+	if (paired) {
+		if (!flux_alloc_app_mm) {
+			err = -EOPNOTSUPP;
+			goto out;
+		}
+		proc->app_mm = flux_alloc_app_mm();
+		if (!proc->app_mm) {
+			err = -ENOMEM;
+			goto out;
+		}
+		/* The root is still unpublished and has a single owner. */
+		if (WARN_ON_ONCE(proc->app_mm->map_count ||
+				 proc->app_mm->pgd == oldmm->pgd)) {
+			err = -EINVAL;
+			goto out;
+		}
+	}
 
 	if (for_fork) {
 		/* Linux owns COW; gate only the projections involved in that fork. */
@@ -110,12 +129,15 @@ int flux_copy_mm(struct flux_mm_ctx *ctx, int __user *proc_key_ptr,
 	if (err)
 		goto out_key;
 
-	/* Fork owns only its gate until LibOS accepts the new address space. */
+	if (paired)
+		pr_debug("paired app root: key=%u fork=%d initial_vmas=0\n", proc_key, for_fork);
 	return 0;
 
 out_key:
 	xa_erase(&ctx->procs, proc_key);
 out:
+	if (proc->app_mm)
+		mmput(proc->app_mm);
 	if (proc->mm) {
 		flux_alias_release_mm(ctx, proc->mm);
 		mmput(proc->mm);

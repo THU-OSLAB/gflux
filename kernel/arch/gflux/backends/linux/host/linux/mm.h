@@ -32,8 +32,13 @@ static inline int flux_host_dev_copy_mm(bool for_fork)
 {
 	int proc_key, err;
 
-	err = flux_host_dev_call_mm(for_fork ? FLUX_DEV_IO_COPY_MM :
-				   FLUX_DEV_IO_COPY_EXEC_MM, &proc_key);
+#ifdef CONFIG_GFLUX_UINTR
+	unsigned int command = for_fork ? FLUX_DEV_IO_COPY_MM : FLUX_DEV_IO_COPY_EXEC_MM;
+#else
+	unsigned int command = for_fork ? FLUX_DEV_IO_COPY_PAIRED_MM : FLUX_DEV_IO_COPY_PAIRED_EXEC_MM;
+#endif
+
+	err = flux_host_dev_call_mm(command, &proc_key);
 	if (err < 0)
 		return err;
 

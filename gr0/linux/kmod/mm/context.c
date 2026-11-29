@@ -235,6 +235,10 @@ void flux_proc_release(struct flux_mm_ctx *ctx, int proc_key,
 			flux_fork_stats_end(FLUX_FORK_STAT_HOST_MMPUT, start);
 		}
 	}
+	if (proc->app_mm) {
+		mmput(proc->app_mm);
+		pr_debug("released app root: key=%d\n", proc_key);
+	}
 	if (proc->fork_parent)
 		mmdrop(proc->fork_parent);
 	proc->mm = NULL;

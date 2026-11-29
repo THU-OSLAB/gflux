@@ -48,6 +48,8 @@ struct flux_proc {
 
 	/* Host mm_struct bound to this Flux process slot. */
 	struct mm_struct *mm;
+	/* Application-only root, never created by copying trusted mappings. */
+	struct mm_struct *app_mm;
 
 	/* Fault and swap accounting for the bound host mm. */
 	unsigned long min_flt;
@@ -108,7 +110,7 @@ extern void flux_proc_put(struct flux_mm_ctx *ctx, int proc_key,
 
 /* Execution-MM lifecycle. */
 extern int flux_copy_mm(struct flux_mm_ctx *ctx, int __user *proc_key_ptr,
-			bool for_fork);
+			bool for_fork, bool paired);
 extern int flux_release_mm(struct flux_mm_ctx *ctx, int proc_key);
 extern int flux_switch_mm(struct flux_mm_ctx *ctx, int proc_key_to,
 			  int proc_key_from);

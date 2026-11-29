@@ -10,6 +10,7 @@ const struct vm_special_mapping *flux_vclock_mapping;
 const struct vm_operations_struct *flux_vma_dummy_vm_ops;
 flux_host_munmap_fn flux_do_munmap;
 long (*flux_sys_execve)(struct pt_regs *);
+struct mm_struct *(*flux_alloc_app_mm)(void);
 struct mm_struct *(*flux_dup_mm)(struct task_struct *,
 				 struct mm_struct *);
 void (*flux_switch_mm_irqs_off)(struct mm_struct *, struct mm_struct *,
@@ -76,6 +77,7 @@ int flux_mm_resolve_symbols(void)
 	flux_vma_dummy_vm_ops = (void *)flux_lookup_symbol("vma_dummy_vm_ops");
 	flux_vdso_mapping = (void *)flux_lookup_symbol("vdso_mapping");
 	flux_do_munmap = (void *)flux_lookup_symbol("do_munmap");
+	flux_alloc_app_mm = (void *)flux_lookup_symbol("mm_alloc");
 	flux_dup_mm = flux_resolve_dup_mm_symbol();
 	if (!flux_dup_mm)
 		return -ENOENT;

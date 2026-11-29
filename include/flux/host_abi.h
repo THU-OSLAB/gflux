@@ -68,6 +68,11 @@ enum {
 #define FLUX_DEV_IO_BIND_WORKER_IRQ _IO(FLUX_DEV_IO_BASE, 0x40)
 #define FLUX_WORKER_IRQ_POST        _IO(FLUX_DEV_IO_BASE, 0x41)
 #define FLUX_WORKER_IRQ_CLAIM       _IO(FLUX_DEV_IO_BASE, 0x42)
+/* Allocate an empty application page table alongside the trusted execution
+ * view. These constructors publish both lifetimes under the same process key.
+ */
+#define FLUX_DEV_IO_COPY_PAIRED_MM       _IO(FLUX_DEV_IO_BASE, 0x44)
+#define FLUX_DEV_IO_COPY_PAIRED_EXEC_MM  _IO(FLUX_DEV_IO_BASE, 0x45)
 #define FLUX_DEV_IO_POSSIBLE_CPUS   _IO(FLUX_DEV_IO_BASE, 0x43)
 #define FLUX_WORKER_IRQ_SIGNAL      62
 #define FLUX_WORKER_TIMER_SIGNAL    63

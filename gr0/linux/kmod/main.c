@@ -157,11 +157,13 @@ static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case FLUX_DEV_IO_ELASTIC_CREATE:
 		err = flux_elastic_create(arg);
 		break;
+	case FLUX_DEV_IO_COPY_PAIRED_MM:
 	case FLUX_DEV_IO_COPY_MM:
-		err = flux_copy_mm(ctx, (int __user *)arg, true);
+		err = flux_copy_mm(ctx, (int __user *)arg, true, cmd == FLUX_DEV_IO_COPY_PAIRED_MM);
 		break;
+	case FLUX_DEV_IO_COPY_PAIRED_EXEC_MM:
 	case FLUX_DEV_IO_COPY_EXEC_MM:
-		err = flux_copy_mm(ctx, (int __user *)arg, false);
+		err = flux_copy_mm(ctx, (int __user *)arg, false, cmd == FLUX_DEV_IO_COPY_PAIRED_EXEC_MM);
 		break;
 	case FLUX_DEV_IO_RELEASE_MM:
 		err = flux_release_mm(ctx, arg);
