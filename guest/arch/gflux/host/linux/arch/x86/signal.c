@@ -99,7 +99,7 @@ static bool flux_sig_prepare_vector(void *ucontext, unsigned int interrupted_pkr
 
 	/*
 	 * Build the synthetic UINTR tail frame expected by flux_uintr_handler:
-	 *   [0] pt_regs.uirrv
+	 *   [0] pt_regs.irq_vector
 	 *   [1] pt_regs.ip
 	 *   [2] pt_regs.flags (rflags)
 	 *   [3] pt_regs.sp

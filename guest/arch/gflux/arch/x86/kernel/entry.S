@@ -392,12 +392,12 @@ SYM_CODE_END(syscall_ret_to_user)
 
 /*
  * Flux Env enters through a regular function call on the kernel stack.
- * regs->uirrv carries the host FS base captured at flux_syscall_env entry.
+ * regs->irq_vector carries the host FS base captured at flux_syscall_env entry.
  */
 SYM_CODE_START(syscall_ret_to_env)
 	movq %rdi, %rsp
 	POP_ALL
-	movq 0x8(%rsp), %r11 /* saved host fsbase in regs->uirrv */
+	movq 0x8(%rsp), %r11 /* saved host fsbase in regs->irq_vector */
 	wrfsbase %r11
 	movq 0x10(%rsp), %r11 /* saved user ip */
 	movq 0x20(%rsp), %rsp /* saved user sp, already past call return addr */
@@ -410,7 +410,7 @@ SYM_CODE_END(syscall_ret_to_env)
 .macro SYSCALL_PUSH_REGS
 	pushq %rsp
 	pushfq /* save rflags */
-	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
+	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
 	PUSH_ALL
 .endm
 
@@ -497,7 +497,7 @@ SYM_FUNC_START(flux_syscall)
 
 	/* user rsp already saved */
 	pushfq /* save rflags */
-	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
+	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
 	PUSH_ALL
 
 	movq %rax, %rsi
@@ -566,7 +566,7 @@ SYM_FUNC_START(flux_syscall_env)
 	movq %rdi, %rax /* save again for syscall_get_nr */
 	SYSCALL_PUSH_REGS
 	rdfsbase %r10
-	movq %r10, 0x80(%rsp) /* stash host fsbase in regs->uirrv */
+	movq %r10, 0x80(%rsp) /* stash host fsbase in regs->irq_vector */
 	movq %rdi, %rsi
 	movq %rsp, %rdi
 	andq $-16, %rsp
@@ -608,7 +608,7 @@ SYM_FUNC_START(flux_syscall_fast)
 
 	/* user rsp already saved */
 	pushfq /* save rflags */
-	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
+	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
 	PUSH_ALL
 
 	/*
@@ -688,7 +688,7 @@ SYM_FUNC_START(flux_syscall_rewrite_fast)
 	addq $0x10, %rsp
 	movq %rax, REG_rax(%rsp)
 	POP_ALL
-	addq $0x20, %rsp /* skip orig_ax, uirrv, ip and flags */
+	addq $0x20, %rsp /* skip orig_ax, irq_vector, ip and flags */
 	movq (%rsp), %rsp
 	subq $0x8, %rsp
 	btrq $63, (%rsp)
@@ -773,7 +773,7 @@ SYM_CODE_START(flux_uintr_handler)
 	jmp .Luintr_have_stack
 
 .Luintr_have_stack:
-	subq $0x28, %rsp /* orig_ax + copied uirrv/ip/flags/sp */
+	subq $0x28, %rsp /* orig_ax + copied irq_vector/ip/flags/sp */
 	PUSH_ALL
 
 	/* Restore the registers we used before PUSH_ALL. */
@@ -791,7 +791,7 @@ SYM_CODE_START(flux_uintr_handler)
 	/* Copy the hardware UINTR return frame into the synthetic pt_regs. */
 	movq %gs:UENTRY_hw_rsp(%r10), %r11
 	movq 0x00(%r11), %r11
-	movq %r11, REG_uirrv(%rsp)
+	movq %r11, REG_irq_vector(%rsp)
 	movq %gs:UENTRY_hw_rsp(%r10), %r11
 	movq 0x08(%r11), %r11
 	movq %r11, REG_ip(%rsp)
@@ -848,7 +848,7 @@ SYM_CODE_START(__ret_from_uintr)
 #endif
 	movq %rdi, %rsp
 	POP_ALL
-	add $0x10, %rsp /* skip orig_ax and uirrv */
+	add $0x10, %rsp /* skip orig_ax and irq_vector */
 	uiret
 SYM_CODE_END(__ret_from_uintr)
 .popsection

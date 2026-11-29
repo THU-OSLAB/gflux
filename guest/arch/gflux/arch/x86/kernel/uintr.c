@@ -150,8 +150,8 @@ void flux_shutdown(int cpu)
 
 static void handle_ipi(struct pt_regs *regs)
 {
-	unsigned long uirrv = regs->uirrv;
-	unsigned long vec = uirrv - FLUX_UINTR_VECTOR_IPI;
+	unsigned long irq_vector = regs->irq_vector;
+	unsigned long vec = irq_vector - FLUX_UINTR_VECTOR_IPI;
 
 	switch (vec) {
 	case FLUX_IPI_RESCHED:
@@ -298,9 +298,9 @@ void flux_uintr_defer_signal_delivery(int cpu)
 
 static void flux_dispatch_one(struct pt_regs *regs, u64 vector)
 {
-	u64 saved_uirrv = regs->uirrv;
+	u64 saved_irq_vector = regs->irq_vector;
 
-	regs->uirrv = vector;
+	regs->irq_vector = vector;
 
 	if (UINTR_IS(TIMER, vector)) {
 		do_irq(regs, uintr_timer_irq);
@@ -313,7 +313,7 @@ static void flux_dispatch_one(struct pt_regs *regs, u64 vector)
 		pr_err("unknown UINTR vector: %llu\n",
 		       (unsigned long long)vector);
 	}
-	regs->uirrv = saved_uirrv;
+	regs->irq_vector = saved_irq_vector;
 }
 
 static void flux_uintr_dispatch_vector(struct pt_regs *regs, u64 vector)
@@ -372,8 +372,8 @@ asmlinkage __noreturn void flux_resume_posix_user_irq(struct pt_regs *regs, unsi
 	set_thread_flag(TIF_NEED_FPU_LOAD);
 	flux_take_deferred_fault(&fault);
 	irqentry_enter(regs);
-	flux_uintr_dispatch_vector(regs, regs->uirrv);
-	regs->uirrv = 0;
+	flux_uintr_dispatch_vector(regs, regs->irq_vector);
+	regs->irq_vector = 0;
 
 	if (fault.signal) {
 		local_irq_enable();
@@ -437,7 +437,7 @@ asmlinkage __noreturn void uintr_user_exit(struct flux_user_fault_exit *context)
 	struct flux_user_fault_exit saved = *context;
 	struct pt_regs *regs = saved.regs;
 
-	regs->uirrv = 0;
+	regs->irq_vector = 0;
 	flux_complete_user_fault(regs, &saved.fault);
 	irqentry_exit_to_user_mode(regs);
 	current->thread.regs = saved.old_regs;
@@ -468,7 +468,7 @@ static __noreturn void uintr_handle_user(struct pt_regs *regs,
 	flux_tsc_enter_kernel_mode();
 
 	irqentry_enter(regs);
-	flux_uintr_dispatch_vector(regs, regs->uirrv & ~FLUX_UINTR_SYNTHETIC_FLAG);
+	flux_uintr_dispatch_vector(regs, regs->irq_vector & ~FLUX_UINTR_SYNTHETIC_FLAG);
 
 	if (fault->signal || (read_thread_flags() & EXIT_TO_USER_MODE_WORK)) {
 		struct flux_user_fault_exit context = {
@@ -545,7 +545,7 @@ static __noreturn void uintr_handle_kernel(struct pt_regs *regs,
 	current->thread.regs = regs;
 	preempt_disable();
 	irq_state = irqentry_enter(regs);
-	flux_uintr_dispatch_vector(regs, regs->uirrv & ~FLUX_UINTR_SYNTHETIC_FLAG);
+	flux_uintr_dispatch_vector(regs, regs->irq_vector & ~FLUX_UINTR_SYNTHETIC_FLAG);
 	irqentry_exit(regs, irq_state);
 	preempt_enable_no_resched();
 	if (fault->signal) {

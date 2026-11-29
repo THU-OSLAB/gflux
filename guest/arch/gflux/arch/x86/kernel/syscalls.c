@@ -410,12 +410,12 @@ static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
 	regs->orig_ax = regs->ax = nr;
 	/* return address has been pushed on the stack */
 	if (rewritten)
-		regs->uirrv = !!(return_ip & FLUX_REWRITTEN_SYSCALL_TAG);
+		regs->irq_vector = !!(return_ip & FLUX_REWRITTEN_SYSCALL_TAG);
 	regs->ip = rewritten ? return_ip & ~FLUX_REWRITTEN_SYSCALL_TAG : return_ip;
 	regs->sp += sizeof(u64);
 
 	/* Raw Linux syscalls preserve SIMD on both fast and slow entry. */
-	if (rewritten && regs->uirrv) {
+	if (rewritten && regs->irq_vector) {
 		save_xstate_full(task_xstate(current));
 		set_thread_flag(TIF_NEED_FPU_LOAD);
 	}
@@ -560,7 +560,7 @@ void __noreturn flux_xol_syscall(struct pt_regs *interrupted)
 	memcpy(regs, interrupted, sizeof(*regs));
 	current->thread.regs = regs;
 	regs->orig_ax = nr;
-	regs->uirrv = 1; /* Native two-byte syscall restart semantics. */
+	regs->irq_vector = 1; /* Native two-byte syscall restart semantics. */
 	regs->ip += 2;
 	regs->cx = regs->ip;
 	regs->r11 = regs->eflags;

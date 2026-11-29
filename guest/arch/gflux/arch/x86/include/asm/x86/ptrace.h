@@ -28,7 +28,7 @@ struct pt_regs {
 	u64 di;
 	u64 ax;
 	u64 orig_ax; /* syscall */
-	u64 uirrv; /* saved on a User-Interrupt Delivery */
+	u64 irq_vector; /* saved on a User-Interrupt Delivery */
 	/* Return frame for uiret */
 	u64 ip;
 	union {

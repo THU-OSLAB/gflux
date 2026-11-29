@@ -17,7 +17,7 @@ void flux_stage_posix_user_irq(struct ucontext *uc, unsigned long top,
 	unsigned long sp = round_down((unsigned long)regs, 16UL) - sizeof(unsigned long);
 
 	flux_regs_from_signal(regs, sc, true);
-	regs->uirrv = vector;
+	regs->irq_vector = vector;
 	*(unsigned long *)sp = 0;
 	sc->sp = sp;
 	sc->ip = (unsigned long)flux_posix_user_entry;
