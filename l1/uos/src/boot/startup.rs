@@ -6,7 +6,6 @@ const MULTIBOOT_BOOTLOADER_MAGIC: u32 = 0x2badb002;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
-    crate::boot::profile::mark("r0.entry");
     crate::io::serial::init();
     println!("[gflux-l1] boot");
     println!("  multiboot.magic={:#010x}", boot_magic);
@@ -33,37 +32,25 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
             "unavailable"
         }
     );
-    crate::boot::profile::mark("stage.begin");
     unsafe {
         crate::boot::stage(boot_info);
     }
-    crate::boot::profile::mark("stage.end");
-    crate::boot::profile::mark("early_probes.begin");
     crate::boot::tests::run_early();
-    crate::boot::profile::mark("early_probes.end");
-    crate::boot::profile::mark("aps.begin");
     let (online, bsp_id) = crate::cpu::smp::bring_up_aps();
-    crate::boot::profile::mark("aps.end");
     println!(
         "[gflux-l1] smp ready: bsp={} online={}",
         bsp_id, online
     );
     let cpu_mask = crate::boot::initialize_r0cpu_pool(bsp_id);
-    crate::boot::profile::mark("cpu_probes.begin");
     crate::boot::tests::run_cpus(online, bsp_id, cpu_mask);
-    crate::boot::profile::mark("cpu_probes.end");
     let ready_mask = crate::boot::cpus::verify_cpu_mailbox(cpu_mask);
     println!(
         "[gflux-l1] boot CPU mailbox ready: r3_cpu_mask={:#x}",
         ready_mask
     );
     crate::boot::retire_boot_identity();
-    crate::boot::profile::mark("devices.begin");
     crate::io::pci::initialize();
-    crate::boot::profile::mark("devices.end");
-    crate::boot::profile::mark("image.begin");
     let linux_entry = crate::boot::load_linux_image(boot_info);
-    crate::boot::profile::mark("image.end");
     let timer_ticks = crate::cpu::timer::initialize();
     println!(
         "[gflux-l1] sidecar ready: cpu={} r3_cpu_mask={:#x} timer_ticks={}",

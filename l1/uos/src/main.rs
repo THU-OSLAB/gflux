@@ -15,7 +15,6 @@ mod entry;
 mod instance;
 mod io;
 mod mm;
-mod perf;
 mod sched;
 mod sidecar;
 mod sync;

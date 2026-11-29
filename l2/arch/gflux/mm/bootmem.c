@@ -10,7 +10,6 @@
 #include <asm/numa.h>
 #include <asm/platform.h>
 #include <asm/ptpool.h>
-#include <asm/boot_profile.h>
 
 unsigned long memory_start, memory_end;
 
@@ -110,13 +109,9 @@ void __init misc_mem_init(void)
 {
 	early_memtest(min_low_pfn << PAGE_SHIFT, max_low_pfn << PAGE_SHIFT);
 	arch_numa_init();
-	gflux_boot_mark("sparse.begin");
 	gflux_sparse_init();
-	gflux_boot_mark("sparse.end");
 	gflux_zone_init();
-	gflux_boot_mark("zones.end");
 	gflux_pt_init();
-	gflux_boot_mark("ptpool.end");
 	memblock_dump_all();
 }
 

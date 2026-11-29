@@ -4,7 +4,7 @@ use crate::{
     MAX_CPUS,
     cpu::{
         lapic::LocalApic,
-        smp::{count_owner_path, local_state, online_mask},
+        smp::{local_state, online_mask},
     },
 };
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
@@ -71,7 +71,6 @@ pub fn poll_tlb_request() {
     } else {
         unsafe { pointer.read() }
     };
-    count_owner_path(scope.owner(), crate::abi::PathCounter::TlbIpis);
     scope.apply();
     local.ack.fetch_max(generation, Ordering::Release);
 }

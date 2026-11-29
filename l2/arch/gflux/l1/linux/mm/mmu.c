@@ -7,7 +7,6 @@
 #include <flux/host_abi.h>
 #include <flux/layout.h>
 
-#include <asm/fault_stats.h>
 #include <asm/host_mm.h>
 #include <asm/host_ops.h>
 #include <asm/mmu.h>

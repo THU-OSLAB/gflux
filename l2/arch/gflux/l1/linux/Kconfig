@@ -94,16 +94,6 @@ config GFLUX_L1_LINUX_FAULT_REPAIR
 	  shared mappings, and failed registration retain the normal fault path.
 	  The module must enable fork_fault_repair separately.
 
-config GFLUX_FAULT_STATS
-	bool "Collect Flux fault bridge diagnostics"
-	depends on PROC_FS
-	default n
-	help
-	  Expose cumulative fault-entry, alias-repair attempt and MM-resolution
-	  counters in /proc/flux_fault_stats. Counting is disabled at boot and
-	  can be enabled by an administrator with "enable 1". This diagnostic
-	  option adds overhead when enabled; leave it off for timing runs.
-
 config GFLUX_FORK_STATS
 	bool "Collect Flux fork phase elapsed-time diagnostics"
 	depends on PROC_FS

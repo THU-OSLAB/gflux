@@ -18,7 +18,6 @@
 
 #include <asm/exception.h>
 #include <asm/exec_image.h>
-#include <asm/mm_probe.h>
 #include <asm/rewrite.h>
 #include <asm/insn.h>
 #include <asm/insn_compat.h>
@@ -1067,9 +1066,6 @@ static int native_exec_policy(const u8 *code, size_t length,
 		xol = NULL;
 	}
 	policy->xol = xol;
-	if (IS_ENABLED(CONFIG_GFLUX_SELFTEST))
-		pr_info_ratelimited("gflux native execution fallback: pages=%zu xol_pages=%u\n",
-			pages, xol ? bitmap_weight(xol, pages) : 0);
 	return 0;
 }
 
@@ -1336,13 +1332,11 @@ static int copy_rewrite_state(struct gflux_rewrite_state *old,
 
 int gflux_rewrite_clone(struct mm_struct *oldmm, struct mm_struct *mm)
 {
-	u64 stamp = gflux_mm_probe_begin();
 	int error;
 
 	lockdep_assert_held(&oldmm->context.rewrite_mutex);
 	mmap_assert_write_locked(oldmm);
 	error = copy_rewrite_state(oldmm->context.rewrite_state, &mm->context.rewrite_state);
-	gflux_mm_probe_end(GFLUX_MM_FORK_REWRITE, stamp);
 	return error;
 }
 
@@ -1354,7 +1348,3 @@ void gflux_rewrite_destroy(struct mm_struct *mm)
 	free_rewrite_state(state);
 }
 
-#ifdef CONFIG_GFLUX_SELFTEST
-#include "tests/libos/rewrite.c"
-
-#endif

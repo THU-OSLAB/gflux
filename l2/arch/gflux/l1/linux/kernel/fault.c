@@ -6,7 +6,6 @@
 #include <linux/signal.h>
 #include <asm/current.h>
 #include <asm/fault.h>
-#include <asm/fault_stats.h>
 #include <asm/mmu.h>
 #include <asm/smp.h>
 

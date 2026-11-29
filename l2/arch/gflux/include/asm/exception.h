@@ -11,9 +11,6 @@ struct xregs_state;
 #ifdef __KERNEL__
 struct gflux_exception_registration;
 void gflux_prepare_exceptions(struct gflux_exception_registration *config);
-#ifdef CONFIG_GFLUX_SELFTEST
-u64 gflux_fault_count(void);
-#endif
 void __noreturn gflux_exception_entry(struct gflux_context *context,
 				    struct xregs_state *xstate);
 #endif

@@ -19,7 +19,6 @@ use crate::boot::tests::{self, FAULTS_PER_CPU, USER_CONTROLS, USER_NOTIFICATIONS
 
 use crate::MAX_CPUS;
 use crate::cpu::lapic::LocalApic;
-use crate::perf::clock::rdtsc_begin;
 
 const AP_TRAMPOLINE_PA: usize = 0x8000;
 const AP_STARTUP_VECTOR: u8 = (AP_TRAMPOLINE_PA >> 12) as u8;
@@ -89,26 +88,6 @@ pub(crate) fn local_state() -> &'static Endpoint {
     crate::sched::current().map_or(crate::sched::boot_endpoint(), |r| &r.state)
 }
 
-pub(crate) fn count_owner_path(owner: u64, counter: crate::abi::PathCounter) {
-    if owner == 0 || owner == current_owner() {
-        count_path(counter);
-    } else if let Some(resident) = crate::instance::cpu(owner, local_state().id()) {
-        // SAFETY: TLB work runs on the same pinned worker. Its suspended
-        // resident has no concurrent local writer; producers touch atomics.
-        resident.local().with_mut(|state| {
-            let value = &mut state.paths[counter as usize];
-            *value = value.wrapping_add(1);
-        });
-    }
-}
-
-pub fn count_path(counter: crate::abi::PathCounter) {
-    let index = counter as usize;
-    local_registration().with_mut(|state| {
-        state.paths[index] = state.paths[index].wrapping_add(1);
-    });
-}
-
 pub(crate) fn return_slot_active() -> bool {
     local_registration().with(|state| !matches!(state.user_return, UserReturn::Empty))
 }
@@ -126,10 +105,6 @@ pub(crate) fn publish_handlers(notify_handler: u64, fault_handler: u64, handler_
         });
     });
     local_state().set_ready(true);
-}
-
-pub(crate) fn path_snapshot() -> [u64; crate::abi::PathCounter::COUNT] {
-    local_registration().with(|state| state.paths)
 }
 
 /// Remote per-CPU references are restricted to cross-CPU producer and
@@ -427,8 +402,6 @@ fn deliver_linux_exception(
     frame: &mut PageFaultFrame,
     pkru: u32,
 ) -> bool {
-    #[cfg(feature = "exception-probe")]
-    let probe_start = rdtsc_begin();
     let Some(config) = local_registration().with(|state| state.exceptions) else {
         return false;
     };
@@ -438,8 +411,6 @@ fn deliver_linux_exception(
     let Some(placement) = config.stack_placement_registered(stack_top, frame.rsp, pkru) else {
         return false;
     };
-    #[cfg(feature = "exception-probe")]
-    let probe_read = rdtsc_begin();
     #[cfg(any(debug_assertions, feature = "trusted-checks"))]
     let stack_bottom = placement.call_stack - context::ENTRY_HEADROOM;
     #[cfg(any(debug_assertions, feature = "trusted-checks"))]
@@ -454,8 +425,6 @@ fn deliver_linux_exception(
         return false;
     }
 
-    #[cfg(feature = "exception-probe")]
-    let probe_admit = rdtsc_begin();
     let interrupted_state = local.notify().disable_snapshot();
     let fsbase: u64;
     unsafe { asm!("rdfsbase {}", out(reg) fsbase, options(nomem, nostack, preserves_flags)) };
@@ -485,8 +454,6 @@ fn deliver_linux_exception(
             },
         ..GuestContext::empty()
     };
-    #[cfg(feature = "exception-probe")]
-    let probe_snapshot = rdtsc_begin();
     if !crate::entry::exception::write_context(placement.context, &context)
         || !unsafe {
             crate::mm::image::copy_to_kernel_buffer(placement.call_stack, &0_u64.to_le_bytes())
@@ -495,8 +462,6 @@ fn deliver_linux_exception(
         return false;
     }
 
-    #[cfg(feature = "exception-probe")]
-    let probe_copy = rdtsc_begin();
     frame.rdi = placement.context;
     frame.rsi = placement.xstate;
     frame.rip = config.handler;
@@ -505,24 +470,9 @@ fn deliver_linux_exception(
     frame.ss = crate::cpu::gdt::USER_DATA_SELECTOR;
     frame.rflags = context::RFLAGS_FIXED | context::RFLAGS_IF;
     crate::entry::notify::restore_linux_gs();
-    count_path(crate::abi::PathCounter::Exceptions);
     if vector == 14 {
-        count_path(crate::abi::PathCounter::PageFaults);
     }
 
-    #[cfg(feature = "exception-probe")]
-    crate::perf::exception::record(
-        local.id(),
-        vector,
-        [
-            probe_start,
-            probe_read,
-            probe_admit,
-            probe_snapshot,
-            probe_copy,
-            crate::perf::clock::rdtsc_end(),
-        ],
-    );
     // Successful delegation is a normal runtime event. Path counters and
     // optional probes observe it without serial I/O in the fault-return path.
     true

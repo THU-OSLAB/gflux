@@ -7,9 +7,7 @@
 #include <linux/swapops.h>
 #include <asm/gflux-migration-api.h>
 
-#include <asm/fault_stats.h>
 #include <asm/mmu.h>
-#include <asm/mm_probe.h>
 #include <asm/exec_image.h>
 #include <asm/page.h>
 #include <asm/processor.h>
@@ -121,17 +119,10 @@ static bool fork_pte_admitted(struct mm_struct *mm, unsigned long addr,
 void gflux_copy_pte(struct mm_struct *mm, struct mm_struct *source,
 		    unsigned long addr, pte_t *destination, pte_t *parent, pte_t pte)
 {
-	u64 stamp = 0;
-
-	gflux_mm_probe_copy_pte();
-#ifdef CONFIG_GFLUX_MM_PROBE_PTE
-	stamp = gflux_mm_probe_begin();
-#endif
 	if (source && source == fork_source(mm, addr, READ_ONCE(*destination))) {
 		if (fork_pte_matches(READ_ONCE(*parent), pte)) {
 			gflux_pt_check_mapping(mm, addr, destination, 1);
 			__set_pte(destination, pte);
-			gflux_mm_probe_end(GFLUX_MM_FORK_PTE, stamp);
 			return;
 		}
 	}
@@ -264,15 +255,8 @@ static pte_t prepare_pte(struct mm_struct *mm, unsigned long addr,
 pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr,
 			pte_t old, pte_t pte)
 {
-	u64 stamp = 0;
-
-#ifdef CONFIG_GFLUX_MM_PROBE_PTE
-	if (mm && READ_ONCE(mm->context.exec_fork_source))
-		stamp = gflux_mm_probe_begin();
-#endif
 	if (!fork_pte_admitted(mm, addr, old, pte))
 		pte = prepare_pte(mm, addr, old, pte, false);
-	gflux_mm_probe_end(GFLUX_MM_FORK_PTE, stamp);
 	return pte;
 }
 

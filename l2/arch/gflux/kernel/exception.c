@@ -9,7 +9,6 @@
 #include <linux/sched/task_stack.h>
 
 #include <asm/exception.h>
-#include <asm/mm_probe.h>
 #include <asm/r0_call.h>
 #include <asm/return.h>
 #include <asm/entry.h>
@@ -33,7 +32,6 @@
 #include <linux/uaccess.h>
 
 #include <asm/extable.h>
-#include <asm/fault_stats.h>
 #include <asm/ioport.h>
 #include <asm/mmu.h>
 #include <asm/ptrace.h>
@@ -182,11 +180,8 @@ static bool gflux_vma_access_error(unsigned long error,
 static __always_inline vm_fault_t resolve_fault(struct vm_area_struct *vma, unsigned long address,
 		unsigned int flags, struct pt_regs *regs, unsigned long error)
 {
-	u64 stamp = gflux_mm_probe_cow_selected(user_mode(regs), error) ?
-		gflux_mm_probe_parent_begin() : 0;
 	vm_fault_t fault = handle_mm_fault(vma, address, flags, regs);
 
-	gflux_mm_probe_end(GFLUX_MM_PARENT_WP_RESOLVE, stamp);
 	return fault;
 }
 
@@ -341,10 +336,8 @@ done:
 static __always_inline void gflux_dispatch_page_fault(struct pt_regs *regs,
 					const struct gflux_exception *exception)
 {
-	u64 stamp = gflux_mm_probe_begin();
 
 	gflux_page_fault(regs, exception);
-	gflux_mm_probe_fault_end(stamp, user_mode(regs), exception->error);
 }
 
 static void gflux_handle_exception_slow(struct pt_regs *regs,
@@ -443,15 +436,6 @@ void gflux_handle_exception(struct pt_regs *regs,
 	gflux_handle_exception_slow(regs, input);
 }
 
-#ifdef CONFIG_GFLUX_SELFTEST
-/* Production path observations already live in R0's per-CPU counters. */
-static atomic64_t fault_sync_count = ATOMIC64_INIT(0);
-
-u64 gflux_fault_count(void)
-{
-	return atomic64_read(&fault_sync_count);
-}
-#endif
 
 void gflux_prepare_exceptions(struct gflux_exception_registration *config)
 {
@@ -498,8 +482,6 @@ DEFINE_PER_CPU(unsigned long, gflux_async_sequence);
 asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 						    struct xregs_state *xstate)
 {
-	u64 stamp = gflux_mm_probe_parent_begin();
-	bool trace_cow;
 	struct pt_regs regs, *old_regs = current->thread.regs;
 	struct gflux_exception exception = {
 		.vector = context->vector, .address = context->address, .error = context->error,
@@ -520,10 +502,6 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	/* Classify with integer state while software IRQs remain disabled, just
 	 * like IRQ entry. No SIMD instructions are emitted by the C compiler.
 	 */
-#ifdef CONFIG_GFLUX_SELFTEST
-	if (exception.vector == GFLUX_TRAP_PF)
-		atomic64_inc(&fault_sync_count);
-#endif
 	wrfsbase(0);
 	context_to_regs(context, &regs);
 	from_user = gflux_entry_from_user(&regs, pkru,
@@ -593,12 +571,8 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	irq_state = irqentry_enter(&regs);
 	if (!from_user && irq_enabled)
 		local_irq_enable();
-	trace_cow = exception.vector == GFLUX_TRAP_PF &&
-		gflux_mm_probe_cow_selected(from_user, exception.error);
-	gflux_mm_probe_end(GFLUX_MM_PARENT_WP_ENTRY, trace_cow ? stamp : 0);
 	if (!retry_pkey)
 		gflux_handle_exception(&regs, &exception);
-	stamp = trace_cow ? gflux_mm_probe_parent_begin() : 0;
 	local_irq_disable();
 	irqentry_exit(&regs, irq_state);
 	current->thread.regs = old_regs;
@@ -609,18 +583,9 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 			this_cpu_write(tls_pcpu.in_kernel, false);
 		BUG_ON(restore_xstate(xstate));
 	}
-	gflux_mm_probe_end(GFLUX_MM_PARENT_WP_EXIT, stamp);
 	if (fast_candidate && !(regs.flags & GFLUX_REGS_EXIT_WORK) &&
 	    sequence == this_cpu_read(gflux_async_sequence) && voluntary == current->nvcsw &&
 	    involuntary == current->nivcsw) {
-#ifdef CONFIG_GFLUX_SELFTEST
-		struct pt_regs original;
-
-		context_to_regs(context, &original);
-		original.umode = true;
-		BUG_ON(memcmp(&original, &regs, sizeof(regs)) || fsbase != context->fsbase);
-		pr_info_once("gflux PF local return passed: unchanged_regs=1 rf_policy=1 task_owned=1\n");
-#endif
 		/* RF only suppresses instruction breakpoints. R0 certified none can
 		 * become active under this CPU policy; TF/XOL/ptrace and changed
 		 * contexts were excluded. Do not alter the original entry snapshot.
@@ -628,11 +593,6 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 		 */
 		regs.flags &= ~X86_EFLAGS_RF;
 	}
-	if (trace_cow)
-		gflux_mm_probe_return_arm(&regs);
 	gflux_return_regs(&regs, fsbase, pkru, from_user || irq_enabled);
 }
 
-#if defined(CONFIG_GFLUX_SELFTEST) && defined(CONFIG_GFLUX_MPK)
-#include "tests/libos/pkey.c"
-#endif

@@ -8,30 +8,19 @@ use crate::boot::tests::{self, USER_CONTROLS};
 use crate::cpu::deadline::DeadlineTimer;
 use crate::cpu::lapic::LocalApic;
 use crate::cpu::smp::{
-    count_path, endpoint, local_registration, local_state, online_mask, owner_of, path_snapshot,
+    endpoint, local_registration, local_state, online_mask, owner_of,
     registered_handlers, remote_state, retire_stopped_cpu, return_slot_active, user_stack_top,
 };
 use crate::entry::frame::InterruptFrame;
 use crate::instance::cpu::{BootContext, Endpoint};
 use crate::instance::registration::RegisteredHandlers;
-#[cfg(any(feature = "ipi-bench", feature = "ipi-path-probe"))]
-use crate::perf::clock::rdtsc_begin;
 use core::arch::asm;
 use core::sync::atomic::Ordering;
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
-    #[cfg(feature = "ipi-bench")]
-    let direct_entry_tsc = rdtsc_begin();
-    #[cfg(feature = "ipi-path-probe")]
-    let entry_tsc = rdtsc_begin();
     let lapic = LocalApic::current();
-    #[cfg(any(feature = "ipi-bench", feature = "ipi-path-probe"))]
-    let local = local_state();
-    count_path(crate::abi::PathCounter::NotifyIpis);
     let frame = unsafe { &mut *frame };
     let interrupted_pkru =
         crate::cpu::pkru::enter_r0_domain().expect("invalid PKRU at notification entry");
-    #[cfg(feature = "ipi-bench")]
-    crate::perf::ipi::mark_r0_entry(local.id(), direct_entry_tsc);
     if crate::instance::shared_image() && syscall_state().owner() == 0 {
         lapic.eoi();
         retire_stopped_cpu();
@@ -42,32 +31,13 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
         return;
     }
     let interrupted_pkru = crate::sched::preempt_for_pending(frame, interrupted_pkru);
-    #[cfg(feature = "ipi-path-probe")]
-    let before_dispatch = rdtsc_begin();
     let entered_handler = dispatch_pending(local_state(), frame, interrupted_pkru);
-    #[cfg(feature = "ipi-path-probe")]
-    let after_dispatch = rdtsc_begin();
     if !entered_handler {
         assert!(crate::cpu::pkru::restore_domain(interrupted_pkru));
     }
     // A return-gate continuation has no hardware interrupt to acknowledge.
     // Only the actual LAPIC entry issues EOI, once, after draining r0 work.
     lapic.eoi();
-    #[cfg(feature = "ipi-path-probe")]
-    crate::perf::ipi_path::record(
-        local.id(),
-        entered_handler,
-        entry_tsc,
-        before_dispatch,
-        after_dispatch,
-        crate::perf::clock::rdtsc_end(),
-    );
-}
-
-#[cfg(feature = "ipi-bench")]
-pub fn mark_ipi_bench_r0_exit() {
-    let local = local_state();
-    crate::perf::ipi::mark_r0_exit(local.id(), crate::perf::clock::rdtsc_end());
 }
 
 pub(crate) fn has_boot_entry(slot: usize) -> bool {
@@ -121,7 +91,6 @@ pub(crate) fn begin_linux(frame: &mut InterruptFrame) -> bool {
 }
 
 pub fn start_linux(owner: u64, entry: u64, info: u64, cpu_mask: u64) {
-    crate::boot::profile::instance(owner, "start.request");
     assert!(cpu_mask != 0);
     // The BSP starts an explicit instance before it has a current R3 context.
     // Entry validation must use that instance's root for both input formats.
@@ -185,13 +154,6 @@ impl SyscallState {
         }
     }
 
-    pub(crate) fn count(&self, counter: crate::abi::PathCounter) {
-        count_path(counter);
-    }
-
-    pub(crate) fn path_snapshot(&self) -> [u64; crate::abi::PathCounter::COUNT] {
-        path_snapshot()
-    }
 }
 
 pub(crate) fn syscall_state() -> SyscallState {
@@ -318,7 +280,6 @@ pub fn resume_notifications(frame: &mut InterruptFrame, pkru: u32, enabled: bool
 /// Delivery core: the caller owns authorization, PKRU and the return transport.
 /// A true result transfers the saved frame to the handler; it must use IRET.
 pub(crate) fn poll_notifications(frame: &mut InterruptFrame, pkru: u32) -> bool {
-    count_path(crate::abi::PathCounter::NotifyPolls);
     if registered_handlers().is_none() {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return false;
@@ -401,8 +362,6 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame, interrupted_pk
                 || local_registration()
                     .with_mut(|state| state.user_return.save(frame, interrupted_pkru)))
         {
-            #[cfg(feature = "ipi-path-probe")]
-            crate::perf::ipi_path::mark_vector(vector);
             let Some(RegisteredHandlers {
                 notify_handler,
                 handler_stack,
@@ -440,7 +399,6 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame, interrupted_pk
                 // clear until Linux has copied GPR/FP state to its task stack.
                 // Re-enabling can then admit nesting or schedule another task.
                 local.notify().complete(false);
-                count_path(crate::abi::PathCounter::Notifications);
                 restore_linux_gs();
                 address
             } else {
@@ -498,7 +456,6 @@ fn send_soft_notification_to(lapic: &LocalApic, target: u8, remote: &Endpoint, v
 
 pub fn handle_fast_return(frame: *mut InterruptFrame) {
     let local = local_state();
-    count_path(crate::abi::PathCounter::NotifyReturns);
     let id = local.id();
     let frame = unsafe { &mut *frame };
     if local.active() {

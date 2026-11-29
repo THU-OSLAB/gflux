@@ -12,10 +12,8 @@
 #include <linux/syscalls.h>
 
 #include <asm/aspace.h>
-#include <asm/boot_profile.h>
 #include <asm/exec_image.h>
 #include <asm/mmu.h>
-#include <asm/mm_probe.h>
 #include <asm/uaccess_guard.h>
 #include <asm/processor.h>
 #include <asm/return.h>
@@ -277,9 +275,7 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 	else
 		gflux_rewrite_range_publish(start, start + rewrite_len);
 	range_published = true;
-	gflux_boot_mark("exec.write.begin");
 	ret = sys_mprotect(start, rewrite_len, rewrite_prot);
-	gflux_boot_mark("exec.write.end");
 	if (ret)
 		goto out_restore_personality;
 #ifdef CONFIG_GFLUX_MPK
@@ -287,7 +283,6 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 #else
 	ret = gflux_populate_rewrite_range(start, rewrite_len);
 #endif
-	gflux_boot_mark("exec.populate.end");
 	if (ret)
 		goto out_failure_prot;
 #ifdef CONFIG_GFLUX_MPK
@@ -303,7 +298,6 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 		ret = gflux_rewrite_exec((void *)start, rewrite_len, &policy);
 	else
 		ret = gflux_invalidate_exec_range(start, rewrite_len, true);
-	gflux_boot_mark("exec.rewrite.end");
 	if (ret)
 		goto out_failure_prot;
 	/* Only this checked publication may install fresh directly executable
@@ -311,7 +305,6 @@ static long gflux_protect_user_range(unsigned long start, unsigned long len,
 	 */
 	smp_store_release(&current->mm->context.exec_publish, &policy);
 	ret = sys_mprotect(start, rewrite_len, final_prot);
-	gflux_boot_mark("exec.publish.end");
 	smp_store_release(&current->mm->context.exec_publish, NULL);
 	if (!ret)
 		goto out_release_protection;
@@ -456,20 +449,13 @@ static long gflux_mprotect_range(unsigned long start, size_t len,
 				 unsigned long prot, bool initial_exec)
 {
 	long ret;
-	u64 total, waiting, held;
 
 	if (gflux_rewrite_reserved_range(start, len))
 		return start < PAGE_SIZE ?
 			(offset_in_page(start) ? -EINVAL : -ENOMEM) : -EPERM;
-	total = gflux_mm_probe_begin();
-	waiting = gflux_mm_probe_begin();
 	mutex_lock(&current->mm->context.rewrite_mutex);
-	held = gflux_mm_probe_begin();
-	gflux_mm_probe_end(GFLUX_MM_REWRITE_WAIT, waiting);
 	ret = gflux_protect_mapping(start, len, prot, initial_exec);
-	gflux_mm_probe_end(GFLUX_MM_REWRITE_HELD, held);
 	mutex_unlock(&current->mm->context.rewrite_mutex);
-	gflux_mm_probe_end(GFLUX_MM_PROTECT, total);
 	return ret;
 }
 

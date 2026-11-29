@@ -6,7 +6,6 @@
 #include <linux/time64.h>
 
 #include <asm/platform.h>
-#include <asm/boot_profile.h>
 #include <asm/seed.h>
 #include <asm/image.h>
 #include <asm/irq.h>
@@ -37,7 +36,6 @@ static unsigned char landing_stack[NR_CPUS][GFLUX_LANDING_STACK_BYTES] __aligned
 
 void gflux_console_write(const char *text, unsigned int len)
 {
-	u64 start = gflux_boot_cycles();
 	unsigned int total = len;
 	while (len > 0) {
 		unsigned int bytes = min(len, 4096U);
@@ -47,7 +45,6 @@ void gflux_console_write(const char *text, unsigned int len)
 		text += bytes;
 		len -= bytes;
 	}
-	gflux_boot_console(start, total);
 }
 
 void __noreturn gflux_cpu_stop(unsigned long code)
@@ -107,10 +104,6 @@ void gflux_wall_clock_read(struct timespec64 *ts)
 	ts->tv_nsec = mul_u64_u64_div_u64(remainder, NSEC_PER_SEC, gflux_tsc_hz);
 }
 
-#ifdef CONFIG_GFLUX_SELFTEST
-#include "tests/libos/registration.c"
-#include "tests/libos/seed.c"
-#endif
 
 void gflux_rebind_notify(void)
 {
@@ -127,9 +120,6 @@ void gflux_rebind_notify(void)
 
 	gflux_prepare_exceptions(&config.exception);
 	gflux_prepare_return(&config.return_path);
-#ifdef CONFIG_GFLUX_SELFTEST
-	gflux_test_cpu_registration(&config);
-#endif
 	policy = gflux_abi_register_cpu((unsigned long)&config);
 	if (policy < 0) {
 		platform_debug("[linux] CPU registration failed: %ld\n", policy);
@@ -151,7 +141,6 @@ static struct console platform_console = {
 void __noreturn gflux_start(const struct gflux_boot_info *boot)
 {
 	u32 low, high;
-	gflux_boot_mark("r3.entry");
 	if (boot->magic != GFLUX_BOOT_MAGIC || boot->version != GFLUX_BOOT_VERSION ||
 	    boot->size != sizeof(*boot) || boot->cpu_id != 0 ||
 	    !boot->cpu_count || boot->cpu_count > NR_CPUS) {
@@ -162,9 +151,6 @@ void __noreturn gflux_start(const struct gflux_boot_info *boot)
 	}
 	if (gflux_image_init(boot))
 		platform_panic();
-#ifdef CONFIG_GFLUX_SELFTEST
-	gflux_test_seed_addresses(boot);
-#endif
 	gflux_seed_init(boot->seed_state);
 	gflux_instance_id = boot->instance_id;
 	platform_debug("[linux] instance=%lu physical_bias=%lx\n", gflux_instance_id, gflux_physical_bias);

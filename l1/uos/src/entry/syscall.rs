@@ -115,7 +115,6 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         assert!(crate::cpu::pkru::restore_domain(original_pkru));
         return GateReturn::Sysret;
     }
-    local.count(crate::abi::PathCounter::Syscalls);
     let operation = match Syscall::try_from(frame.rax) {
         Ok(operation) => operation,
         Err(()) => {
@@ -168,7 +167,6 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         Syscall::ReturnPoll => frame.rax = GATE_PERMISSION_DENIED as u64,
         Syscall::ContextResume => match crate::entry::return_path::resume(frame) {
             Ok(()) => {
-                local.count(crate::abi::PathCounter::ContextResume);
                 return GateReturn::Iret;
             }
             Err(error) => frame.rax = error as u64,
@@ -197,7 +195,6 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
             }
         }
         Syscall::NotifySend => {
-            local.count(crate::abi::PathCounter::NotifySends);
             frame.rax = crate::entry::notify::send_notification(frame.rdi, frame.rsi) as u64;
         }
         Syscall::MsixRead | Syscall::MsixWrite | Syscall::IrqBind | Syscall::IrqUnbind => {
@@ -221,20 +218,6 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
                 crate::io::console::syscall(operation, frame.rdi, frame.rsi, local.id() as u8)
                     as u64;
         }
-        Syscall::PathCounters => {
-            let counters = local.path_snapshot();
-            let bytes = unsafe {
-                core::slice::from_raw_parts(counters.as_ptr().cast(), size_of_val(&counters))
-            };
-            let length = frame.rsi as usize;
-            frame.rax = if length == bytes.len()
-                && unsafe { crate::mm::image::copy_to_kernel_buffer(frame.rdi, &bytes[..length]) }
-            {
-                0
-            } else {
-                GATE_INVALID_ARGUMENT as u64
-            };
-        }
         Syscall::ConsoleWrite => {
             frame.rax = crate::io::console::write(frame.rdi, frame.rsi, frame.rdx) as u64
         }
@@ -249,7 +232,6 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
             crate::entry::notify::stop_current_cpu(frame.rdi);
         }
         Syscall::TimerRegister => {
-            local.count(crate::abi::PathCounter::TimerSyscalls);
             frame.rax = local.register_timer(frame.rdi) as u64;
         }
         Syscall::MmCreate => {
@@ -257,14 +239,12 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         }
         Syscall::MmDestroy => frame.rax = crate::mm::destroy(local.owner(), frame.rdi) as u64,
         Syscall::MmSwitch => {
-            local.count(crate::abi::PathCounter::MmSwitches);
             frame.rax = crate::mm::switch(local.owner(), local.id() as u8, frame.rdi) as u64;
         }
         Syscall::MmRoot => {
             frame.rax = crate::mm::current_root(local.owner(), local.id() as u8, frame.rdi) as u64
         }
         Syscall::MmInvalidate => {
-            local.count(crate::abi::PathCounter::MmFences);
             frame.rax = crate::mm::invalidate(
                 local.owner(),
                 local.id() as u8,

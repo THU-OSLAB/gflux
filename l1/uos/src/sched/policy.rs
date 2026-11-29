@@ -18,7 +18,7 @@ pub fn preempt_for_pending(frame: &mut InterruptFrame, pkru: u32) -> u32 {
     if !crate::instance::elastic_enabled() || frame.cs & 3 != 3 {
         return pkru;
     }
-    let now = crate::perf::clock::rdtsc_begin();
+    let now = crate::cpu::tsc::rdtsc_begin();
     // Bound handoff rate while allowing a ready resident to make progress.
     if super::stats()
         .with(|s| now.wrapping_sub(s.last_switch) < crate::cpu::tsc_hz() / SWITCHES_PER_SECOND)
@@ -106,7 +106,7 @@ fn restore(slot: usize, frame: &mut InterruptFrame) -> u32 {
     let old = super::slot();
     super::stats().with_mut(|s| {
         s.handoffs += u64::from(old != slot);
-        s.last_switch = crate::perf::clock::rdtsc_begin();
+        s.last_switch = crate::cpu::tsc::rdtsc_begin();
     });
     context::restore(slot, frame)
 }

@@ -178,7 +178,7 @@ if (( needs_build )); then
             -e FUSE_FS -e VIRTIO_FS \
             -e VIRTIO_CONSOLE -e TMPFS -e PROC_FS -e DEVTMPFS -e BINFMT_ELF \
             -e NAMESPACES -e PID_NS -e TTY -e VT -d VGA_CONSOLE \
-            -d GFLUX_SELFTEST -d GFLUX_IPI_BENCH || exit
+            || exit
         make -C "$GFLUX_LINUX_SOURCE" O="$output" ARCH=gflux olddefconfig || exit
         for required in GFLUX_MPK PCI_MSI VIRTIO_PCI VIRTIO_FS VIRTIO_CONSOLE GFLUX_CONSOLE_TTY; do
             grep -qx "CONFIG_$required=y" "$output/.config" || die "missing required Kconfig: $required"

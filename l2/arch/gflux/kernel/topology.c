@@ -84,6 +84,3 @@ void __init gflux_topology_init(void)
 	gflux_topology_cpu_init(smp_processor_id());
 }
 
-#ifdef CONFIG_GFLUX_SELFTEST
-#include "tests/libos/topology.c"
-#endif

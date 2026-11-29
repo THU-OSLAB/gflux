@@ -88,11 +88,9 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
     crate::sched::install(&mut arena, instances);
     crate::cpu::smp::install_instance_routes(r0cpu_mask, assignments, instances);
     for (index, item) in instances.iter().enumerate() {
-        super::profile::instance(item.id().raw(), "prepare.begin");
         // Record sub-stages for the first instance without more serial I/O.
         let mark = |phase| {
             if index == 0 {
-                super::profile::mark(phase);
             }
         };
         mark("instance.prepare.begin");
@@ -238,7 +236,6 @@ pub unsafe fn load(r0cpu_mask: u64) -> Option<u64> {
             }
         }
         mark("instance.info.end");
-        super::profile::instance(item.id().raw(), "prepare.end");
         crate::println!(
             "[gflux-l1] instance {} ready: r0cpu_mask={:#x} seed_ro_bytes={} bias={:#x} root={:#x} RAM={:#x}+{:#x}",
             index + 1,

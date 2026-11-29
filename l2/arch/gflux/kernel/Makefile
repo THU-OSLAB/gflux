@@ -19,10 +19,6 @@ obj-y += image.o calibration.o
 obj-y += platform.o runtime.o return.o irq.o fpu.o idle.o
 CFLAGS_idle.o += -I$(srctree)/kernel/sched
 obj-$(CONFIG_PROC_FS) += instance.o
-obj-$(CONFIG_GFLUX_BOOT_PROFILE) += boot_profile.o
-obj-$(CONFIG_GFLUX_CPU_STATS) += cpu_stats.o
-obj-$(CONFIG_GFLUX_COPY_BENCH) += copy_bench.o copy_bench_asm.o
-obj-$(CONFIG_GFLUX_PATH_STATS) += path_stats.o
 
 obj-$(CONFIG_MODULES) += module.o
 
@@ -80,8 +76,5 @@ CFLAGS_xol-inat.o += -I$(obj) -I$(srctree)
 obj-y += ioport.o
 
 
-ifeq ($(CONFIG_GFLUX_SELFTEST),y)
-include $(GFLUX_ROOT)/tests/libos/Makefile
-endif
 
 endif

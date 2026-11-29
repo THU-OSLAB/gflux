@@ -216,8 +216,6 @@ pub fn boot_stack(cpu: usize) -> u64 {
 }
 
 pub fn start_all() {
-    crate::boot::profile::mark("instances.ready");
-    crate::boot::profile::dump();
     let mut assigned = 0;
     for item in all() {
         assigned |= item.cpu_mask();

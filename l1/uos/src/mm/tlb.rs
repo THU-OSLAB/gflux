@@ -192,21 +192,18 @@ pub fn current_root() -> u64 {
 /// live address space at its observed generation. Reuse always clears bit 63.
 /// The caller holds the mm lock through hardware activation and publication.
 pub unsafe fn activate_root(owner: u64, handle: u64, root: u64, generation: u64) {
-    unsafe { bind_root(owner, handle, root, generation, true) };
+    unsafe { bind_root(owner, handle, root, generation) };
 }
 
 /// R0 dispatch restores a resident without a new R3 MM operation. Keep those
 /// binds in CPU residency statistics rather than the R3 MM path counters.
 pub(crate) unsafe fn resume_root(owner: u64, handle: u64, root: u64, generation: u64) {
-    unsafe { bind_root(owner, handle, root, generation, false) };
+    unsafe { bind_root(owner, handle, root, generation) };
 }
 
-unsafe fn bind_root(owner: u64, handle: u64, root: u64, generation: u64, observe: bool) {
+unsafe fn bind_root(owner: u64, handle: u64, root: u64, generation: u64) {
     if !LOCAL_TLB.access().with(|local| local.pcid) {
         unsafe { load_cr3(root, ORIGINAL_PCID) };
-        if observe {
-            crate::cpu::smp::count_path(crate::abi::PathCounter::Cr3Flushes);
-        }
         return;
     }
     let (activation, base) = with_cache(owner, |cache, base| {
@@ -220,13 +217,6 @@ unsafe fn bind_root(owner: u64, handle: u64, root: u64, generation: u64, observe
     let value =
         root | u64::from(activation.pcid + base) | if activation.retain { CR3_NO_FLUSH } else { 0 };
     unsafe { asm!("mov cr3, {}", in(reg) value, options(nostack, preserves_flags)) };
-    if observe {
-        crate::cpu::smp::count_path(if activation.retain {
-            crate::abi::PathCounter::PcidHits
-        } else {
-            crate::abi::PathCounter::Cr3Flushes
-        });
-    }
 }
 
 /// Shared R3 kernel mappings require every tag in its namespace to be revoked.
@@ -239,7 +229,6 @@ fn flush_all_for(owner: u64) {
         with_cache(owner, |cache, base| {
             cache.invalidate_namespace(|tag| invalidate_pcid(tag + base))
         });
-        crate::cpu::smp::count_owner_path(owner, crate::abi::PathCounter::TlbAllFlushes);
         return;
     }
     let local = LOCAL_TLB.access();
@@ -263,7 +252,6 @@ fn flush_all_for(owner: u64) {
     for &resident in crate::sched::local_entries() {
         resident.pcid().with_mut(|cache| cache.invalidate_all());
     }
-    crate::cpu::smp::count_owner_path(owner, crate::abi::PathCounter::TlbAllFlushes);
 }
 
 pub(crate) unsafe fn load_cr3(root: u64, pcid: u16) {

@@ -10,7 +10,6 @@
 #include <asm/check.h>
 #include <asm/ptpool.h>
 #include <asm/return.h>
-#include <asm/mm_probe.h>
 
 #include <uapi/gflux/boot.h>
 
@@ -119,7 +118,6 @@ void __init gflux_pt_init(void)
 
 void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 {
-	u64 stamp = gflux_mm_probe_parent_begin();
 	unsigned long flags, index;
 	void *table;
 	bool clean;
@@ -129,7 +127,6 @@ void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 	index = find_first_zero_bit(allocated, pool_pages);
 	if (index == pool_pages) {
 		raw_spin_unlock_irqrestore(&pool_lock, flags);
-		gflux_mm_probe_end(GFLUX_MM_PARENT_PT_ALLOC, stamp);
 		return NULL;
 	}
 	__set_bit(index, allocated);
@@ -145,14 +142,12 @@ void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 	table = __va(pool_start + index * PAGE_SIZE);
 	if (!clean)
 		clear_page(table);
-	if (IS_ENABLED(CONFIG_GFLUX_SELFTEST) || IS_ENABLED(CONFIG_DEBUG_VM)) {
+	if (IS_ENABLED(CONFIG_DEBUG_VM)) {
 		unsigned long i;
 
 		for (i = 0; i < PTRS_PER_PTE; i++)
 			BUG_ON(READ_ONCE(((unsigned long *)table)[i]));
 	}
-	gflux_mm_probe_table_alloc(level);
-	gflux_mm_probe_end(GFLUX_MM_PARENT_PT_ALLOC, stamp);
 	return table;
 }
 
@@ -190,7 +185,7 @@ void gflux_pt_free(void *table)
 	/* A root may retain immutable borrowed kernel slots, never private
 	 * child-table links. Lower directories must have been unlinked first.
 	 */
-	if (IS_ENABLED(CONFIG_GFLUX_SELFTEST) || IS_ENABLED(CONFIG_DEBUG_VM))
+	if (IS_ENABLED(CONFIG_DEBUG_VM))
 		for (i = 0; i < (slot->level == 4 ? USER_PTRS_PER_PGD : PTRS_PER_PTE); i++)
 			BUG_ON(READ_ONCE(((unsigned long *)table)[i]));
 	/* Generic unmap and private-return retirement clear every owned leaf
@@ -213,13 +208,11 @@ static void relocate_table(unsigned long physical, unsigned int level,
 {
 	struct pt_slot *slot = table_slot(__va(physical));
 	unsigned long i, *table = __va(physical);
-	u64 stamp;
 
 	GFLUX_BUG_ON(slot->owner != owner || slot->level != level);
 	slot->address = address;
 	if (level == 1 || !slot->children)
 		return;
-	stamp = gflux_mm_probe_parent_begin();
 	for (i = 0; i < PTRS_PER_PTE; i++) {
 		unsigned long entry = READ_ONCE(table[i]);
 
@@ -227,7 +220,6 @@ static void relocate_table(unsigned long physical, unsigned int level,
 			relocate_table(entry & GFLUX_PFN_MASK, level - 1,
 				address + (i << (PAGE_SHIFT + 9 * (level - 1))), owner);
 	}
-	gflux_mm_probe_end(GFLUX_MM_PARENT_PT_RELOCATE, stamp);
 }
 
 /* Directory publication owns the only links to private tables. Kernel
@@ -236,7 +228,6 @@ static void relocate_table(unsigned long physical, unsigned int level,
  */
 unsigned long gflux_pt_link(void *pointer, unsigned long entry, unsigned int level)
 {
-	u64 stamp = gflux_mm_probe_parent_begin();
 	struct pt_slot *parent = table_slot(pointer), *child;
 	unsigned long flags, old, address;
 	unsigned long *slot = pointer;
@@ -271,7 +262,6 @@ unsigned long gflux_pt_link(void *pointer, unsigned long entry, unsigned int lev
 		BUG_ON(child->links);
 		child->links++;
 		parent->children++;
-		gflux_mm_probe_table_link(level - 1, address);
 		relocate_table(entry & GFLUX_PFN_MASK, level - 1, address, parent->owner);
 	}
 	/* x86 aligned stores publish an initialized child after earlier writes. */
@@ -297,7 +287,6 @@ unsigned long gflux_pt_link(void *pointer, unsigned long entry, unsigned int lev
 	GFLUX_BUG_ON(parent->children > PTRS_PER_PTE);
 out:
 	raw_spin_unlock_irqrestore(&pool_lock, flags);
-	gflux_mm_probe_end(GFLUX_MM_PARENT_PT_LINK, stamp);
 	return old;
 }
 
@@ -309,7 +298,7 @@ unsigned long gflux_pt_exchange(void *slot, unsigned long entry)
 	return xchg((unsigned long *)slot, entry);
 }
 
-#if defined(CONFIG_GFLUX_SELFTEST) || defined(CONFIG_DEBUG_VM)
+#ifdef CONFIG_DEBUG_VM
 void gflux_pt_check_mapping(struct mm_struct *mm, unsigned long addr,
 			    void *ptep, unsigned int nr)
 {
@@ -335,7 +324,3 @@ void gflux_pt_assert_reclaimed(struct mm_struct *mm)
 	raw_spin_unlock_irqrestore(&pool_lock, flags);
 }
 
-#ifdef CONFIG_GFLUX_SELFTEST
-#include "tests/libos/ptpool.c"
-
-#endif

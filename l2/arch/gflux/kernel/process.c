@@ -20,13 +20,11 @@
 #include <asm/syscalls.h>
 #include <asm/exec_image.h>
 #include <asm/aspace.h>
-#include <asm/boot_profile.h>
 #include <asm/return.h>
 #include <asm/rewrite.h>
 #include <asm/uaccess_guard.h>
 #include <asm/current.h>
 #include <asm/mmu.h>
-#include <asm/mm_probe.h>
 #include <asm/smp.h>
 #include <asm/ptrace.h>
 #include <asm/switch_to.h>
@@ -125,7 +123,6 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 {
 	mm_context_t *ctx = &mm->context;
 	int ret;
-	u64 stamp;
 
 	mm->task_size = TASK_SIZE;
 	WARN_ON(mm == &init_mm);
@@ -149,9 +146,7 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	 */
 	ctx->rewrite_quarantined = false;
 	ctx->uaccess_srcu = NULL;
-	stamp = gflux_mm_probe_begin();
 	ret = gflux_uaccess_init(mm);
-	gflux_mm_probe_end(GFLUX_MM_FORK_UACCESS, stamp);
 	if (ret)
 		return ret;
 	ctx->return_slots = kmalloc(sizeof(*ctx->return_slots), GFP_KERNEL);
@@ -160,9 +155,7 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 		return -ENOMEM;
 	}
 	ida_init(ctx->return_slots);
-	stamp = gflux_mm_probe_begin();
 	ret = gflux_aspace_init(mm);
-	gflux_mm_probe_end(GFLUX_MM_FORK_REGISTER, stamp);
 	if (ret) {
 		kfree(ctx->return_slots);
 		ctx->return_slots = NULL;

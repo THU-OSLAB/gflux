@@ -21,7 +21,7 @@ use crate::mm::shootdown::{
 use crate::mm::tlb::{
     TlbCapabilities, capabilities, current_root, enable_pcid, invalidate_pcid, load_cr3,
 };
-use crate::perf::clock::rdtsc_end;
+use crate::cpu::tsc::rdtsc_end;
 use crate::sync::{CacheAligned, OnceValue};
 use core::ptr::copy_nonoverlapping;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,7 +33,7 @@ pub(crate) const FAULTS_PER_CPU: u64 = 32;
 #[cfg(not(test))]
 global_asm!(include_str!("../../../../tests/monitor/bootstrap/user.S"),
     cpu_register = const crate::abi::Syscall::CpuRegister as u64,
-    ipi_bench = const cfg!(feature = "ipi-bench") as u8,
+    ipi_bench = const 0u8,
     options(att_syntax));
 #[cfg(not(test))]
 global_asm!(
@@ -65,8 +65,6 @@ pub(crate) fn run_cpus(online: u8, bsp: u8, cpu_mask: u64) {
     check_page_faults(online, bsp);
     check_irq_enable(online, bsp);
     check_notification_send(cpu_mask);
-    #[cfg(feature = "ipi-bench")]
-    crate::perf::ipi::run(cpu_mask);
     check_cooperative_tlb(online, bsp);
     check_mpk_return(online, bsp);
     check_ipi(online, bsp);
@@ -596,26 +594,6 @@ fn wait_until(mut ready: impl FnMut() -> bool) {
     assert!(ready(), "boot handshake timed out");
 }
 
-#[cfg(feature = "ipi-bench")]
-pub(crate) fn direct_ipi_peers(cpu_mask: u64) -> Option<(u64, u64, usize)> {
-    if cpu_mask.count_ones() < 2 {
-        return None;
-    }
-    let sender = cpu_mask.trailing_zeros() as usize;
-    let receiver = (cpu_mask & !(1_u64 << sender)).trailing_zeros() as usize;
-    assert_ne!(sender, receiver, "direct IPI benchmark must cross r0cpus");
-    let sender_logical = USER_CONTROLS[sender].r3cpu.load(Ordering::Acquire);
-    let receiver_logical = USER_CONTROLS[receiver].r3cpu.load(Ordering::Acquire);
-    assert!(sender_logical < MAX_CPUS as u64 && receiver_logical < MAX_CPUS as u64);
-    assert_eq!(
-        remote_state(sender).target(receiver_logical as usize),
-        receiver as u8
-    );
-    USER_CONTROLS[sender]
-        .send_target
-        .store(receiver_logical, Ordering::Release);
-    Some((sender_logical, receiver_logical, receiver))
-}
 
 const PAGE_TABLE_ENTRIES: usize = 512;
 const ALTERNATE_PCID: u16 = 1;

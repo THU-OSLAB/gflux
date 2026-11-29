@@ -17,7 +17,6 @@
 #include <linux/memblock.h>
 
 #include <asm/platform.h>
-#include <asm/boot_profile.h>
 #include <asm/unistd.h>
 #include <asm/setup.h>
 #include <asm/syscalls.h>
@@ -68,7 +67,6 @@ void __init setup_arch(char **cl)
 {
 	int i;
 
-	gflux_boot_mark("setup_arch.begin");
 	*cl = cmd_line;
 
 	panic_blink = gflux_panic_blink;
@@ -81,12 +79,9 @@ void __init setup_arch(char **cl)
 	for (i = 0; i < gflux_nr_cpus; i++)
 		set_cpu_possible(i, true);
 
-	gflux_boot_mark("bootmem.begin");
 	bootmem_init(mem_size, dma_size);
-	gflux_boot_mark("bootmem.end");
 	gflux_vdso_init();
 	misc_mem_init();
-	gflux_boot_mark("setup_arch.end");
 }
 
 #ifdef CONFIG_SMP
@@ -126,7 +121,6 @@ void __init __noreturn gflux_start_kernel(const struct gflux_boot_info *boot)
 	tls_pcpu.cpu_number = 0;
 #endif
 	gflux_rebind_notify();
-	gflux_boot_mark("start_kernel.begin");
 	start_kernel();
 }
 

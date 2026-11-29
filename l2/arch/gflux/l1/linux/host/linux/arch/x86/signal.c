@@ -22,7 +22,6 @@
 #include "../../mm.h"
 #include <asm/host_ops.h>
 #include <asm/mmu.h>
-#include <asm/fault_stats.h>
 #include <asm/xol.h>
 #include <asm/ioport.h>
 #include <asm/mpk_uaccess.h>
@@ -937,35 +936,6 @@ static void flux_host_signal_unpin_no_resched(void)
 	preempt_enable_no_resched();
 }
 
-#ifdef CONFIG_GFLUX_FAULT_STATS
-static void flux_count_host_fault(int sig, siginfo_t *si, void *ucontext)
-{
-	struct ucontext *uc = ucontext;
-	struct sigcontext *sc;
-	unsigned long addr;
-
-	if (!READ_ONCE(flux_fault_stats_enabled) || !si || !uc)
-		return;
-	if (!((sig == SIGSEGV && (si->si_code == SEGV_MAPERR ||
-		 si->si_code == SEGV_ACCERR || si->si_code == SEGV_PKUERR)) ||
-	      (sig == SIGBUS && (si->si_code == BUS_ADRERR ||
-		 si->si_code == BUS_OBJERR))))
-		return;
-	sc = &uc->uc_mcontext;
-	addr = sc->cr2 ?: (unsigned long)si->si_addr;
-	if (flux_user_alias_addr_valid(addr))
-		flux_fault_note(sc->err & 0x10 ? FLUX_FAULT_HOST_USER_EXEC :
-				sc->err & 0x2 ? FLUX_FAULT_HOST_USER_WRITE :
-				FLUX_FAULT_HOST_USER_READ);
-	else if (addr >= VMALLOC_START && addr < VMALLOC_END)
-		flux_fault_note(FLUX_FAULT_HOST_VMALLOC);
-	else
-		flux_fault_note(FLUX_FAULT_HOST_OTHER_ADDRESS);
-	if (this_cpu_read(tls_pcpu.host_signal_depth) > 1)
-		flux_fault_note(FLUX_FAULT_HOST_NESTED);
-}
-#endif
-
 int flux_signal_handler(int sig, void *info, void *ucontext,
 			 unsigned int interrupted_pkru, int flux_cpu,
 			 int captured_uif)
@@ -1021,9 +991,6 @@ int flux_signal_handler(int sig, void *info, void *ucontext,
 	}
 	if (!valid_signal(sig))
 		goto out_restore_tsc;
-#ifdef CONFIG_GFLUX_FAULT_STATS
-	flux_count_host_fault(sig, si, ucontext);
-#endif
 #ifdef CONFIG_GFLUX_MPK
 	if (sig == SIGSEGV && current->mm && ucontext && si &&
 	    ((struct ucontext *)ucontext)->uc_mcontext.trapno == 13 &&

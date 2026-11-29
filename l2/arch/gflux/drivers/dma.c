@@ -198,9 +198,6 @@ static bool gflux_virtio_dma(const struct virtio_device *vdev)
 }
 #endif
 
-#ifdef CONFIG_GFLUX_SELFTEST
-#include "tests/libos/dma.c"
-#endif
 
 static int __init gflux_dma_init(void)
 {
@@ -208,9 +205,6 @@ static int __init gflux_dma_init(void)
 			    sizeof(*page_pins), GFP_KERNEL);
 	if (!page_pins)
 		panic("gflux: cannot allocate DMA lifetime ledger");
-#ifdef CONFIG_GFLUX_SELFTEST
-	gflux_dma_selftest();
-#endif
 #ifdef CONFIG_VIRTIO_ANCHOR
 	virtio_set_dma_api_cb(gflux_virtio_dma);
 #endif

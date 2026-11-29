@@ -232,10 +232,6 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
             .cast::<crate::entry::frame::InterruptFrame>()
             .cast_mut(),
     );
-    #[cfg(feature = "ipi-bench")]
-    if vector as u8 == NOTIFY_VECTOR {
-        crate::entry::notify::mark_ipi_bench_r0_exit();
-    }
 }
 
 #[unsafe(no_mangle)]

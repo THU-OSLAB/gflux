@@ -53,29 +53,6 @@ pub fn start_linux(entry: u64, cpu_mask: u64) {
         crate::instance::start_all();
         return;
     }
-    profile::mark("runtime.begin");
     let info = unsafe { prepare_single(entry, cpu_mask) };
-    profile::mark("runtime.end");
-    profile::dump();
     crate::entry::notify::start_linux(1, entry, info, cpu_mask);
-}
-
-#[cfg(feature = "boot-profile")]
-pub(crate) mod profile;
-#[cfg(not(feature = "boot-profile"))]
-pub(crate) mod profile {
-    #[inline(always)]
-    pub fn mark(_name: &'static str) {}
-
-    #[inline(always)]
-    pub fn instance(_owner: u64, _phase: &'static str) {}
-
-    #[inline(always)]
-    pub fn dump() {}
-}
-
-pub(crate) fn initialize_r0cpu_pool(bsp_id: u8) -> u64 {
-    let assignment = cpus::initialize_r0cpu_pool(crate::cpu::smp::online_mask(), bsp_id);
-    crate::cpu::smp::bind_notification_assignment(assignment);
-    assignment.r0cpu_mask
 }

@@ -50,37 +50,6 @@ static __noreturn void irq_return(struct pt_regs *regs
 DEFINE_PER_CPU_SHARED_ALIGNED(struct gflux_notify_state, gflux_irq_state);
 EXPORT_PER_CPU_SYMBOL(gflux_irq_state);
 
-#if defined(CONFIG_GFLUX_SELFTEST) && defined(CONFIG_SMP)
-/* A call-function queue can also be drained by Linux's idle task. Arm a
- * callback for the real reschedule IRQ rather than treating that queue's
- * invocation context as hardware-interrupt evidence.
- */
-static DEFINE_PER_CPU(void (*)(void *), gflux_test_irq_fn);
-static DEFINE_PER_CPU(void *, gflux_test_irq_argument);
-
-void gflux_test_resched_callback(void (*fn)(void *), void *argument)
-{
-	BUG_ON(!irqs_disabled() || this_cpu_read(gflux_test_irq_fn));
-	this_cpu_write(gflux_test_irq_argument, argument);
-	this_cpu_write(gflux_test_irq_fn, fn);
-	BUG_ON(gflux_notify_send(raw_smp_processor_id(),
-	          GFLUX_NOTIFY_IPI_BASE + GFLUX_IPI_RESCHED));
-	local_irq_enable();
-	local_irq_disable();
-	BUG_ON(this_cpu_read(gflux_test_irq_fn));
-}
-
-static void gflux_run_test_irq_callback(void)
-{
-	void (*fn)(void *) = this_cpu_read(gflux_test_irq_fn);
-	void *argument = this_cpu_read(gflux_test_irq_argument);
-
-	if (fn) {
-	    this_cpu_write(gflux_test_irq_fn, NULL);
-	    fn(argument);
-	}
-}
-#endif
 
 #ifdef CONFIG_SMP
 static void handle_ipi(struct pt_regs *regs);
@@ -180,9 +149,6 @@ static void handle_ipi(struct pt_regs *regs)
 
 	switch (vec) {
 	case GFLUX_IPI_RESCHED:
-#ifdef CONFIG_GFLUX_SELFTEST
-		gflux_run_test_irq_callback();
-#endif
 		scheduler_ipi();
 		break;
 	case GFLUX_IPI_CALLFUNC:

@@ -73,73 +73,6 @@ config GFLUX_CONSOLE_TTY
 	  Use Linux hvc and N_TTY through the arch/gflux console transport.
 	  Application input, termios and terminal signals remain Linux-owned.
 
-config GFLUX_SELFTEST
-	bool "Exercise R3 exception and interrupt paths at boot"
-	depends on SHMEM
-	default y
-	help
-	  Use native fault, notification, page-table/TLB and IRQ-off uaccess
-	  tests in arch/gflux/tests to verify task-owned
-	  exception contexts. This does not indicate successful application startup.
-
-
-config GFLUX_BOOT_PROFILE
-	bool "Collect buffered R3 boot stage and initcall timings"
-	depends on PROC_FS
-	default n
-	help
-	  Record invariant-TSC timestamps before the Linux clock is initialized,
-	  initcall intervals, and synchronous console costs. Read the root-only
-	  /proc/gflux_boot_profile after init. No boot-path logging is added.
-	  Leave this diagnostic option off for production performance runs.
-
-config GFLUX_IPI_BENCH
-	bool "Measure cross-core R3 IPI handler and local return"
-	depends on GFLUX_SELFTEST && SMP
-	default n
-	help
-	  Run a one-outstanding cross-core call-function IPI benchmark at boot.
-	  Timestamp the callback and the interrupted receiver after it resumes.
-	  This does not use pthread_kill, signals or a test-only return gate.
-
-config GFLUX_FAULT_STATS
-	bool "Collect gFlux native fault diagnostics"
-	depends on PROC_FS
-	default n
-	help
-	  Expose cumulative native fault rejection and resolver counters in
-	  /proc/gflux_fault_stats. Counting is disabled at boot and
-	  can be enabled by an administrator with "enable 1". This diagnostic
-	  option adds overhead when enabled; leave it off for timing runs.
-
-config GFLUX_COPY_BENCH
-	bool "Enable scratch-buffer copy experiments"
-	depends on PROC_FS && SMP
-	default n
-	help
-	  Expose a root-only ioctl comparing scalar/REP/SSE/AVX copies with
-	  the real R3 kernel FPU guard, in App and kernel-thread contexts.
-	  This is diagnostic code and does not select production copy routines.
-
-config GFLUX_CPU_STATS
-	bool "Expose R0 CPU elasticity counters"
-	depends on PROC_FS
-	default n
-	help
-	  Provide read-only /proc/gflux_cpu_stats snapshots of R0 CPU
-	  identities and existing handoff/preemption/HLT counters. Reads send
-	  instance-local IPIs and enter R0; collect them outside timed intervals.
-	  Instance startup and idle handling do not depend on this interface.
-
-config GFLUX_PATH_STATS
-	bool "Expose native R0 path counter snapshots"
-	depends on PROC_FS
-	default n
-	help
-	  Provide a read-only /proc/gflux_path_stats ioctl for the current
-	  Linux CPU's existing R0 counters. A snapshot adds one counted R0
-	  syscall; applications must account for it outside measured intervals.
-
 choice
 	prompt "Application SYSCALL dispatch"
 	default GFLUX_ZPOLINE_SYSCALLS
@@ -176,24 +109,6 @@ config GFLUX_COMPACT_CODE
 	  Does not move the image or change MPK domains. Modules retain large
 	  non-PIC code. The linker rejects images exceeding 2 GiB of relative
 	  reach. Disable this option to compare the previous large PIC model.
-
-config GFLUX_MM_PROBE
-	bool "Measure R3 mprotect, rewrite-lock wait and R0 fence round trips"
-	depends on PROC_FS
-	default n
-	help
-	  Expose opt-in cumulative per-CPU phase timings through /proc/gflux_mm_probe.
-	  Disabled at boot. Adds instrumentation overhead when enabled; leave this
-	  option off in performance comparison images. Does not change the R0 ABI.
-
-config GFLUX_MM_PROBE_PTE
-	bool "Measure individual fork PTE admissions"
-	depends on GFLUX_MM_PROBE
-	default n
-	help
-	  Time each inherited PTE separately. These nested samples substantially
-	  perturb the enclosing fork-mmap span; leave this off for coarse phase
-	  attribution and disable both probe options for final performance runs.
 
 config GFLUX_EXEC_IMAGE
 	bool "Experimental immutable execution images"

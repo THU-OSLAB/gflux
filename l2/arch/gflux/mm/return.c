@@ -16,7 +16,6 @@
 #include <asm/aspace.h>
 #include <asm/return.h>
 #include <asm/ptpool.h>
-#include <asm/mm_probe.h>
 #include <asm/gflux-workqueue-api.h>
 
 struct gflux_return_state {
@@ -24,9 +23,6 @@ struct gflux_return_state {
 	struct page *page;
 	unsigned long address;
 	unsigned int slot, offset;
-#ifdef CONFIG_GFLUX_SELFTEST
-	bool probe_pending;
-#endif
 	struct work_struct free_work;
 };
 
@@ -145,9 +141,6 @@ static int alloc_return(struct task_struct *task)
 			   _PAGE_NX | _PAGE_SHARED_KEY);
 	}
 	state->mm = mm;
-#ifdef CONFIG_GFLUX_SELFTEST
-	state->probe_pending = true;
-#endif
 	mmgrab(mm);
 	task->thread.return_state = state;
 	mutex_unlock(&mm->context.return_mutex);
@@ -162,10 +155,8 @@ unlock:
 
 int gflux_return_alloc(struct task_struct *task)
 {
-	u64 stamp = gflux_mm_probe_begin();
 	int error = alloc_return(task);
 
-	gflux_mm_probe_end(GFLUX_MM_FORK_RETURN, stamp);
 	return error;
 }
 
@@ -271,13 +262,5 @@ unsigned long gflux_return_operands(const struct gflux_return_context *record,
 	       offsetof(struct gflux_return_context, ip));
 	gflux_runtime_return_target(cpu, record->ip);
 	*variant = cpu * GFLUX_RETURN_VARIANTS;
-#ifdef CONFIG_GFLUX_SELFTEST
-	if (state->probe_pending) {
-		static atomic_t next_probe = ATOMIC_INIT(0);
-
-		state->probe_pending = false;
-		*variant += 1 + (unsigned int)atomic_inc_return(&next_probe) % 5;
-	}
-#endif
 	return state->address;
 }

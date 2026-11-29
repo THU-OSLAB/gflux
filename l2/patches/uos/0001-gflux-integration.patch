@@ -233,47 +233,6 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux monitor backend
  	virtio_check_mem_acc_cb = func;
 --- a/init/main.c
 +++ b/init/main.c
-@@ -26,6 +26,14 @@
- #include <linux/delay.h>
- #include <linux/ioport.h>
- #include <linux/init.h>
-+#ifdef CONFIG_GFLUX_BOOT_PROFILE
-+#include <asm/boot_profile.h>
-+#else
-+#define gflux_boot_mark(name) do { } while (0)
-+#define gflux_boot_cycles() 0ULL
-+#define gflux_boot_initcall(fn, start, end, ret) do { (void)(start); } while (0)
-+#define gflux_boot_exec_complete() do { } while (0)
-+#endif
- #include <linux/initrd.h>
- #include <linux/memblock.h>
- #include <linux/acpi.h>
-@@ -974,6 +982,7 @@
- 	char *command_line;
- 	char *after_dashes;
- 
-+	gflux_boot_mark("start_kernel.core");
- 	set_task_stack_end_magic(&init_task);
- 	smp_setup_processor_id();
- 	debug_objects_early_init();
-@@ -1075,7 +1084,9 @@
- 
- 	context_tracking_init();
- 	/* init some links before init_ISA_irqs() */
-+	gflux_boot_mark("irq.begin");
- 	early_irq_init();
-+	gflux_boot_mark("irq.descs.end");
- 	init_IRQ();
- 	tick_init();
- 	rcu_init_nohz();
-@@ -1110,6 +1121,7 @@
- 	 * this. But we do want output early, in case something goes wrong.
- 	 */
- 	console_init();
-+	gflux_boot_mark("console_init.end");
- 	if (panic_later)
- 		panic("Too many boot %s vars at `%s'", panic_later,
- 		      panic_param);
 @@ -1336,6 +1348,7 @@
  
  int __init_or_module do_one_initcall(initcall_t fn)
@@ -282,17 +241,6 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux monitor backend
  	int count = preempt_count();
  	char msgbuf[64];
  	int ret;
-@@ -1344,7 +1357,10 @@
- 		return -EPERM;
- 
- 	do_trace_initcall_start(fn);
-+	gflux_call_start = gflux_boot_cycles();
- 	ret = fn();
-+	gflux_boot_initcall((unsigned long)fn, gflux_call_start,
-+			    gflux_boot_cycles(), ret);
- 	do_trace_initcall_finish(fn, ret);
- 
- 	msgbuf[0] = 0;
 @@ -1456,6 +1472,7 @@
  
  static int run_init_process(const char *init_filename)
@@ -301,48 +249,6 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux monitor backend
  	const char *const *p;
  
  	argv_init[0] = init_filename;
-@@ -1466,7 +1483,11 @@
- 	pr_debug("  with environment:\n");
- 	for (p = envp_init; *p; p++)
- 		pr_debug("    %s\n", *p);
--	return kernel_execve(init_filename, argv_init, envp_init);
-+	gflux_boot_mark("exec.begin");
-+	ret = kernel_execve(init_filename, argv_init, envp_init);
-+	if (!ret)
-+		gflux_boot_exec_complete();
-+	return ret;
- }
- 
- static int try_to_run_init_process(const char *init_filename)
-@@ -1545,9 +1566,12 @@
- 	 */
- 	wait_for_completion(&kthreadd_done);
- 
-+	gflux_boot_mark("kernel_init.begin");
- 	kernel_init_freeable();
-+	gflux_boot_mark("kernel_init_freeable.end");
- 	/* need to finish all async __init code before freeing the memory */
- 	async_synchronize_full();
-+	gflux_boot_mark("async.end");
- 
- 	system_state = SYSTEM_FREEING_INITMEM;
- 	kprobe_free_init_mem();
-@@ -1655,11 +1679,15 @@
- 	padata_init();
- 	page_alloc_init_late();
- 
-+	gflux_boot_mark("basic_setup.begin");
- 	do_basic_setup();
-+	gflux_boot_mark("basic_setup.end");
- 
- 	kunit_run_all_tests();
- 
-+	gflux_boot_mark("wait_initramfs.begin");
- 	wait_for_initramfs();
-+	gflux_boot_mark("wait_initramfs.end");
- 	console_on_rootfs();
- 
- 	/*
 --- a/kernel/bpf/fixups.c
 +++ b/kernel/bpf/fixups.c
 @@ -2101,7 +2101,7 @@

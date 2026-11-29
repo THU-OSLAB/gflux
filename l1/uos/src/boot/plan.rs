@@ -136,10 +136,8 @@ pub unsafe fn stage(info: u32) {
         let seed = if let Some(earlier) = duplicate {
             unsafe { *seed_index.add(earlier) }
         } else {
-            crate::boot::profile::mark("seed.build.begin");
             let value = ImageSeed::build(&mut pool, bytes);
             let seed = pool.value(value);
-            crate::boot::profile::mark("seed.build.end");
             seed
         };
         unsafe { seed_index.add(index).write(seed) };

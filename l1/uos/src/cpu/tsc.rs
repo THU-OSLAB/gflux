@@ -1,4 +1,4 @@
-//! Serialized timestamps in invariant TSC ticks.
+//! Serialized timestamps in invariant TSC ticks for scheduling.
 use core::arch::asm;
 
 pub(crate) fn rdtsc_begin() -> u64 {

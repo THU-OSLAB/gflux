@@ -23,8 +23,6 @@ const _: () = assert!(NOTIFY_DEVICE_BASE as usize + NOTIFY_DEVICE_COUNT <= NOTIF
 const _: () = assert!(NOTIFY_BITS == u64::BITS as usize);
 const _: () = assert!(NOTIFY_TIMER < NOTIFY_IPI_BASE);
 const _: () = assert!(NOTIFY_IPI_BASE < NOTIFY_CONSOLE && NOTIFY_CONSOLE < NOTIFY_DEVICE_BASE);
-// Per-CPU counters; the public C enum is the single source of wire indices.
-include!(concat!(env!("OUT_DIR"), "/path_counters.rs"));
 pub const CONSOLE_WRITE_RAW: u64 = 0;
 pub const CONSOLE_WRITE_TEXT: u64 = 1;
 pub const GATE_SUCCESS: i64 = 0;
@@ -145,33 +143,6 @@ const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, rsp) == UINTR_R
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn path_counter_wire_indices_are_stable() {
-        use PathCounter::*;
-        let expected = [
-            Syscalls,
-            ContextResume,
-            Exceptions,
-            Notifications,
-            MmFences,
-            MmSwitches,
-            TlbIpis,
-            NotifyIpis,
-            NotifyPolls,
-            PageFaults,
-            TimerSyscalls,
-            PcidHits,
-            Cr3Flushes,
-            TlbAllFlushes,
-            NotifySends,
-            NotifyReturns,
-        ];
-        assert_eq!(PathCounter::COUNT, 16);
-        assert_eq!(PathCounter::ALL, expected);
-        for (index, counter) in expected.into_iter().enumerate() {
-            assert_eq!(counter as usize, index);
-        }
-    }
 
     #[test]
     fn operation_registry_roundtrips_and_rejects_holes() {

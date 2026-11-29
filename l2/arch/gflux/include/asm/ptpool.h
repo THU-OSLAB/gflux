@@ -17,7 +17,7 @@ bool gflux_pt_frame(unsigned long physical);
 bool gflux_pt_overlaps(unsigned long physical, unsigned long size);
 unsigned long gflux_pt_link(void *slot, unsigned long entry, unsigned int level);
 unsigned long gflux_pt_exchange(void *slot, unsigned long entry);
-#if defined(CONFIG_GFLUX_SELFTEST) || defined(CONFIG_DEBUG_VM)
+#ifdef CONFIG_DEBUG_VM
 void gflux_pt_check_mapping(struct mm_struct *mm, unsigned long addr,
 			    void *ptep, unsigned int nr);
 #else

@@ -8,7 +8,6 @@
 
 #include <asm/rewrite.h>
 #include <asm/runtime.h>
-#include <asm/mm_probe.h>
 
 #include <uapi/gflux/ops.h>
 
@@ -54,9 +53,6 @@ static const struct vm_special_mapping header_mapping = {
 	.name = "[l1/linux]", .fault = header_fault,
 };
 
-#ifdef CONFIG_GFLUX_SELFTEST
-#include "tests/libos/runtime.c"
-#endif
 
 /* Only the freshly allocated, mm-owned header reaches this helper. Keep the
  * same PTE-lock/refcount/RSS/file-rmap publication as Linux insert_page(),
@@ -95,17 +91,11 @@ static int runtime_populate(struct mm_struct *mm, struct vm_area_struct *vma)
 	struct gflux_rodata *header;
 	struct page *page;
 	int result;
-	u64 stamp;
 
 	mmap_assert_write_locked(mm);
 	BUG_ON(mm->context.runtime_header || vma->anon_vma ||
 	       (vma->vm_flags & (VM_MIXEDMAP | VM_PFNMAP | VM_WRITE | VM_MAYWRITE)));
-#ifdef CONFIG_GFLUX_SELFTEST
-	BUG_ON(gflux_user_pte_present(mm, GFLUX_RUNTIME_HEADER_ADDR));
-#endif
-	stamp = gflux_mm_probe_parent_begin();
 	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-	gflux_mm_probe_end(GFLUX_MM_RUNTIME_PAGE, stamp);
 	if (!page)
 		return -ENOMEM;
 	header = page_address(page);
@@ -117,18 +107,8 @@ static int runtime_populate(struct mm_struct *mm, struct vm_area_struct *vma)
 	/* Backing and VMA are already known; do not redispatch a generic fault
 	 * or account this internal construction as a parent minor fault.
 	 */
-	stamp = gflux_mm_probe_parent_begin();
 	result = runtime_install_page(vma, page);
-	gflux_mm_probe_end(GFLUX_MM_RUNTIME_PTE, stamp);
 	if (!result) {
-#ifdef CONFIG_GFLUX_SELFTEST
-		runtime_assert_resident(mm, page);
-#endif
-		if (IS_ENABLED(CONFIG_GFLUX_SELFTEST) && current->mm && mm != current->mm &&
-		    current->mm->context.runtime_header) {
-			BUG_ON(mm->context.runtime_header == current->mm->context.runtime_header);
-			pr_info_once("gflux runtime header isolation passed: fork_private=1 per_cpu_cacheline=1\n");
-		}
 	} else {
 		/* The new mm cannot be published on this failure path. */
 		BUG_ON(do_munmap(mm, GFLUX_RUNTIME_HEADER_ADDR, PAGE_SIZE, NULL));
@@ -141,7 +121,6 @@ static int runtime_populate(struct mm_struct *mm, struct vm_area_struct *vma)
 int gflux_runtime_fork(struct mm_struct *oldmm, struct mm_struct *mm)
 {
 	struct vm_area_struct *vma;
-	u64 stamp;
 	int result;
 
 	mmap_assert_write_locked(mm);
@@ -152,9 +131,7 @@ int gflux_runtime_fork(struct mm_struct *oldmm, struct mm_struct *mm)
 	    vma->vm_end != GFLUX_RUNTIME_HEADER_ADDR + PAGE_SIZE ||
 	    !vma_is_special_mapping(vma, &header_mapping))
 		return -EINVAL;
-	stamp = gflux_mm_probe_parent_begin();
 	result = runtime_populate(mm, vma);
-	gflux_mm_probe_end(GFLUX_MM_FORK_RUNTIME, stamp);
 	return result;
 }
 

@@ -172,10 +172,6 @@ out:
 	return addr;
 }
 
-#ifdef CONFIG_GFLUX_SELFTEST
-#include "tests/libos/mmap.c"
-
-#endif
 
 /* Raw physical access must never expose PAGE_TABLE reserve pages. */
 int valid_phys_addr_range(phys_addr_t addr, size_t size)

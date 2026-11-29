@@ -13,11 +13,7 @@ test = true
 bench = false
 
 [features]
-boot-profile = []
 trusted-checks = []
-ipi-path-probe = []
-exception-probe = []
-ipi-bench = []
 
 [dependencies]
 gflux-abi = { path = "../../abi" }

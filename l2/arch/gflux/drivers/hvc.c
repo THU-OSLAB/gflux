@@ -3,7 +3,6 @@
 #include <linux/console.h>
 #include <linux/init.h>
 #include <asm/platform.h>
-#include <asm/boot_profile.h>
 #include <asm/r0_call.h>
 #include <uapi/gflux/syscall.h>
 #include <uapi/gflux/boot.h>
@@ -18,10 +17,8 @@ static GFLUX_HVC_RESULT gflux_hvc_get(GFLUX_HVC_READ_ARGS)
 
 static GFLUX_HVC_RESULT gflux_hvc_put(GFLUX_HVC_WRITE_ARGS)
 {
-	u64 start = gflux_boot_cycles();
 	int ret = gflux_abi_syscall3(GFLUX_R0_SYSCALL_CONSOLE_WRITE, (unsigned long)buffer,
 		min_t(size_t, count, 256), GFLUX_CONSOLE_WRITE_RAW);
-	gflux_boot_console(start, ret > 0 ? ret : 0);
 	return ret;
 }
 

@@ -98,7 +98,6 @@ pub(crate) struct LocalState {
     pub(crate) gs_base: u64,
     pub(crate) exceptions: Option<context::ExceptionRegistration>,
     pub(crate) handlers: Option<RegisteredHandlers>,
-    pub(crate) paths: [u64; crate::abi::PathCounter::COUNT],
     pub(crate) user_return: UserReturn,
     pub(crate) fault_return: FaultReturn,
 }
@@ -109,7 +108,6 @@ impl LocalState {
             gs_base: 0,
             exceptions: None,
             handlers: None,
-            paths: [0; crate::abi::PathCounter::COUNT],
             user_return: UserReturn::Empty,
             fault_return: FaultReturn::new(),
         }

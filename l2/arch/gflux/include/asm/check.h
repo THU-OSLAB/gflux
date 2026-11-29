@@ -9,7 +9,7 @@
  * decisions, allocation failures, or synchronization/lifetime transitions.
  * The disabled form intentionally does not evaluate diagnostic operands.
  */
-#if defined(CONFIG_GFLUX_SELFTEST) || defined(CONFIG_DEBUG_VM)
+#ifdef CONFIG_DEBUG_VM
 #define GFLUX_BUG_ON(condition) BUG_ON(condition)
 #else
 #define GFLUX_BUG_ON(condition) do { } while (0)

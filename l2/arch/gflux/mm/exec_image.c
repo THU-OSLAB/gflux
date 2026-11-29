@@ -388,8 +388,6 @@ static int prepare_image(unsigned long start, unsigned long length, bool initial
 	if (!error)
 		error = security_mmap_file(image, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED);
 	if (!error) {
-		if (IS_ENABLED(CONFIG_GFLUX_SELFTEST))
-			pr_info_once("gflux execution image prepared: source_anon=0 private_builder=1 frozen_backing=1\n");
 		result = do_mmap(image, start, length, PROT_READ | PROT_EXEC,
 			MAP_PRIVATE | MAP_FIXED, 0, offset, &populate, &uf);
 		error = IS_ERR_VALUE(result) ? (long)result : 0;

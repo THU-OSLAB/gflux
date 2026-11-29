@@ -11,6 +11,7 @@ pub(crate) mod percpu;
 pub(crate) mod pkru;
 pub(crate) mod smp;
 pub(crate) mod timer;
+pub(crate) mod tsc;
 pub(crate) mod user_gs;
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
