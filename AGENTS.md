@@ -27,6 +27,7 @@ third-party code keeps its upstream conventions.
 - Validate only at trust boundaries: application input entering the guest kernel, guest requests entering the host, and external input (OCI JSON, CLI, files). Inside one component, rely on its invariants. Do not add repeated range checks, redundant `validate_*` helpers, defensive re-checks of values the caller already guaranteed, or "impossible" error paths. Use `debug_assert!`/`BUG_ON` for real internal invariants.
 - Prefer asm-generic headers: an arch header that is equivalent to `asm-generic` is replaced by `generic-y` in Kbuild. The guest/host ABI has one header and one matching Rust module.
 - Name files and modules by responsibility: the name says what the file owns. Do not use filler words such as `-api`, `native`, `sys`, `common`, `utils`, `misc`, `helper`, `software`, or names that describe history or a mechanism that was replaced. C files use underscores, following Linux.
+- Do not keep empty functions, stubs that only return 0 or a constant, empty `#ifdef` blocks or one-line forwarding wrappers. Delete them and update the callers. For a hook Linux expects from an architecture, use the kernel's generic or default implementation unless gflux needs different behavior.
 - When code is removed, remove it completely: its callers, ABI fields, constants, Kconfig entries, build rules, docs and tests. Do not leave stubs that return `EOPNOTSUPP` for removed features.
 
 ## Formatting and module boundaries
