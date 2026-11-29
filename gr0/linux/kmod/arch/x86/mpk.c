@@ -462,6 +462,10 @@ int flux_mpk_enable(struct flux_mm_ctx *ctx)
 {
 	int ret = 0;
 
+	/* The legacy MPK signal hooks require a UINTR signal-record pool. */
+	if (!flux_has_uintr())
+		return -EOPNOTSUPP;
+
 	mutex_lock(&flux_mpk_hook_lock);
 	if (ctx->mpk_enabled)
 		goto out;
