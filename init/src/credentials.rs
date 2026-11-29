@@ -79,17 +79,21 @@ pub fn prepare(policy: &Capabilities, uid: u32) -> io::Result<()> {
 }
 
 /// Switch to the workload identity after capabilities were prepared.
-pub fn set_identity(uid: u32, gid: u32, groups: &[u32], mask: u32) -> io::Result<()> {
+pub fn set_identity(uid: u32, gid: u32, groups: &[u32]) -> io::Result<()> {
     check(
         unsafe { libc::setgroups(groups.len(), groups.as_ptr()) } as _,
         "supplementary groups",
     )?;
     check(unsafe { libc::setgid(gid) } as _, "application gid")?;
     check(unsafe { libc::setuid(uid) } as _, "application uid")?;
+    Ok(())
+}
+
+/// Apply the workload umask after its capability sets are final.
+pub fn set_umask(mask: u32) {
     unsafe {
         libc::umask(mask);
     }
-    Ok(())
 }
 
 pub fn apply(policy: &Capabilities, uid: u32) -> io::Result<()> {

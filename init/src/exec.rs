@@ -59,12 +59,8 @@ pub fn exec(config: &Launch, mode: Host, console: &Console, diagnostic: i32) -> 
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    if config.flags & launch::NO_NEW_PRIVILEGES == 0 {
-        seccomp::install(&config.seccomp)?;
-    }
-    credentials::prepare(&config.capabilities, config.uid)?;
-    credentials::set_identity(config.uid, config.gid, &config.groups, config.umask)?;
-    credentials::apply(&config.capabilities, config.uid)?;
+    // Resource ceilings precede any OCI seccomp program on both paths, so the
+    // external policy cannot block the limits the manager admitted.
     for limit in &config.limits {
         let value = libc::rlimit {
             rlim_cur: limit.soft,
@@ -75,6 +71,13 @@ pub fn exec(config: &Launch, mode: Host, console: &Console, diagnostic: i32) -> 
             "resource ceiling",
         )?;
     }
+    if config.flags & launch::NO_NEW_PRIVILEGES == 0 {
+        seccomp::install(&config.seccomp)?;
+    }
+    credentials::prepare(&config.capabilities, config.uid)?;
+    credentials::set_identity(config.uid, config.gid, &config.groups)?;
+    credentials::apply(&config.capabilities, config.uid)?;
+    credentials::set_umask(config.umask);
     if config.flags & launch::NO_NEW_PRIVILEGES != 0 {
         check(
             unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1u64, 0u64, 0u64, 0u64) } as _,

@@ -71,7 +71,7 @@ pub fn setup(config: &Launch, host: Host) -> io::Result<()> {
         None,
     )?;
     mount::mkdir(ROOT, 0o700)?;
-    host.mount_export(
+    host.mount_export_node(
         "gflux-root",
         c"/gflux-root",
         libc::MS_NODEV
@@ -81,6 +81,7 @@ pub fn setup(config: &Launch, host: Host) -> io::Result<()> {
             } else {
                 0
             },
+        false,
     )?;
     let root = open_root()?;
     mounts::apply(&root, config, host)?;

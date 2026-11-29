@@ -19,7 +19,7 @@ use gflux_abi::launch;
 use std::io;
 use std::os::fd::AsRawFd;
 
-pub use control::{decode_launch, publish};
+pub use control::publish;
 pub use host::Host;
 
 /// Run one prepared guest instance and return the application exit status.
@@ -35,10 +35,11 @@ pub fn run(mode: Host) -> io::Result<u8> {
     )?;
     mount::mkdir(CONTROL, 0o700)?;
     if mode == Host::Uos {
-        mode.mount_export(
+        mode.mount_export_node(
             "gflux-control",
             c"/gflux-control",
             libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC,
+            false,
         )?;
     }
     let config =
@@ -69,9 +70,9 @@ pub fn run(mode: Host) -> io::Result<u8> {
     if config.flags & launch::WAIT_FOR_START != 0 {
         control::await_start(console.handshake()[0])?;
     }
-    let mut handshake = console.handshake();
-    control::await_exec(handshake[0])?;
-    syscall::close(&mut handshake[0]);
+    let handshake = console.take_handshake_read();
+    control::await_exec(&handshake)?;
+    drop(handshake);
     publish("started", "started\n")?;
     let status = match mode {
         Host::Linux if console.terminal() => reaper::reap(child)?,

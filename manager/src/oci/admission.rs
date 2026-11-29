@@ -1,6 +1,7 @@
 //! Authority admission for host paths and export caching policies.
 use super::invalid;
 use crate::exports::Cache;
+use gflux_abi::launch::MAX_DEVICE_RULES;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -43,6 +44,22 @@ pub(super) fn root_cache(
     Ok(policy)
 }
 
+/// Reject process policy outside the launch contract before the manager writes
+/// any control artifact or host state.
+pub(super) fn validate_process_bounds(config: &super::config::Config) -> io::Result<()> {
+    if config
+        .process
+        .oom_score_adj
+        .is_some_and(|score| !(-1000..=1000).contains(&score))
+    {
+        return Err(invalid("process.oomScoreAdj must be within -1000..=1000"));
+    }
+    if config.linux.resources.devices.len() > MAX_DEVICE_RULES {
+        return Err(invalid("OCI device rules exceed the launch limit"));
+    }
+    Ok(())
+}
+
 pub(super) fn valid_string(value: &str) -> io::Result<()> {
     if value.len() > 4095 || value.as_bytes().contains(&0) {
         return Err(invalid("OCI string exceeds 4095 bytes or contains NUL"));
@@ -77,6 +94,24 @@ pub(super) fn validate_policy_paths(paths: &[String]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_ambient_host_roots() {
+        for root in ["/", "/proc", "/sys", "/dev"] {
+            assert!(authorized_source(Path::new(root)).is_err());
+        }
+    }
+
+    #[test]
+    fn checks_container_paths() {
+        assert!(container_path("/work").is_ok());
+        assert!(container_path("/work/../outside").is_err());
+        assert!(container_path("relative").is_err());
+        assert!(container_path("/nul\0tail").is_err());
+        assert!(validate_policy_paths(&["/proc/sys".into(), "/missing".into()]).is_ok());
+        assert!(validate_policy_paths(&["../outside".into()]).is_err());
+        assert!(validate_policy_paths(&vec!["/same".into(); MAX_STRINGS + 1]).is_err());
+    }
 
     #[test]
     fn root_cache_defaults_to_exclusive_and_requires_readonly() {

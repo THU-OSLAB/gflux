@@ -3,14 +3,10 @@
 use crate::syscall::check;
 use gflux_abi::launch::{self, Launch};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 
 pub const CONTROL: &str = "/gflux-control";
-
-pub fn decode_launch(bytes: &[u8]) -> Result<Launch, gflux_abi::launch::Error> {
-    Launch::decode(bytes)
-}
 
 /// Read and decode the bounded launch description published by the manager.
 pub fn load() -> io::Result<Launch> {
@@ -34,7 +30,7 @@ pub fn load() -> io::Result<Launch> {
     file.take(launch::MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| io::Error::other(format!("read: {error}")))?;
-    decode_launch(&bytes).map_err(|error| io::Error::other(error.to_string()))
+    Launch::decode(&bytes).map_err(|error| io::Error::other(error.to_string()))
 }
 
 pub fn publish(name: &str, contents: &str) -> io::Result<()> {
@@ -102,10 +98,10 @@ pub fn child_start(fd: i32) -> io::Result<()> {
 }
 
 /// Wait for the child's EOF acknowledgement of a successful exec.
-pub fn await_exec(fd: i32) -> io::Result<()> {
+pub fn await_exec(fd: &OwnedFd) -> io::Result<()> {
     let mut byte = 0u8;
     let got = loop {
-        let got = unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) };
+        let got = unsafe { libc::read(fd.as_raw_fd(), (&mut byte as *mut u8).cast(), 1) };
         if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
             continue;
         }

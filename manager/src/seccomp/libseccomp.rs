@@ -70,20 +70,29 @@ impl Compiler {
     }
 
     /// Create a filter whose unmatched syscalls receive `default`.
+    ///
+    /// Every symbol is resolved before `seccomp_init` allocates a context, so a
+    /// missing symbol cannot leak that context.
     pub(super) fn create(&self, default: u32) -> io::Result<Filter<'_>> {
         unsafe {
             let init: unsafe extern "C" fn(u32) -> Ctx = symbol(&self.lib, c"seccomp_init")?;
+            let release = self
+                .lib
+                .get(b"seccomp_release\0")
+                .map_err(io::Error::other)?;
+            let add_arch = symbol(&self.lib, c"seccomp_arch_add")?;
+            let resolve = symbol(&self.lib, c"seccomp_syscall_resolve_name")?;
+            let add_rule = symbol(&self.lib, c"seccomp_rule_add_array")?;
+            let export = symbol(&self.lib, c"seccomp_export_bpf")?;
+            let ptr = NonNull::new(init(default))
+                .ok_or_else(|| io::Error::other("seccomp_init rejected the default action"))?;
             Ok(Filter {
-                ptr: NonNull::new(init(default))
-                    .ok_or_else(|| io::Error::other("seccomp_init rejected the default action"))?,
-                release: self
-                    .lib
-                    .get(b"seccomp_release\0")
-                    .map_err(io::Error::other)?,
-                add_arch: symbol(&self.lib, c"seccomp_arch_add")?,
-                resolve: symbol(&self.lib, c"seccomp_syscall_resolve_name")?,
-                add_rule: symbol(&self.lib, c"seccomp_rule_add_array")?,
-                export: symbol(&self.lib, c"seccomp_export_bpf")?,
+                ptr,
+                release,
+                add_arch,
+                resolve,
+                add_rule,
+                export,
             })
         }
     }

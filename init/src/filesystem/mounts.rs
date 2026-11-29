@@ -85,7 +85,7 @@ fn mount_at(root: &OwnedFd, entry: &Mount, transport: Host) -> io::Result<()> {
     mkdir_tree(root, &entry.target)?;
     let target = super::in_root(root, &entry.target, libc::O_PATH | libc::O_DIRECTORY)?;
     if entry.kind == gflux_abi::launch::EXPORT_FILESYSTEM || entry.kind == "virtiofs" {
-        transport.mount_export(&entry.source, &super::fd_path(&target), entry.flags)?;
+        transport.mount_export_node(&entry.source, &super::fd_path(&target), entry.flags, false)?;
     } else {
         let (source, kind, data) = (
             string(&entry.source)?,

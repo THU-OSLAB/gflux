@@ -56,6 +56,7 @@ fn prepare_resources(
 ) -> io::Result<Prepared> {
     let base = fs::canonicalize(bundle)?;
     let config = Config::load(&base)?;
+    admission::validate_process_bounds(&config)?;
     if uos && config.linux.cgroups_path.is_some() {
         return Err(invalid("cgroupsPath is available on the Linux backend"));
     }

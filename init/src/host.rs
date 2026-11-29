@@ -10,10 +10,6 @@ pub enum Host {
 }
 
 impl Host {
-    pub fn mount_export(self, tag: &str, target: &CStr, flags: u64) -> io::Result<()> {
-        self.mount_export_node(tag, target, flags, false)
-    }
-
     /// Mount a directory export, or the single file export the Linux transport
     /// publishes under `<tag>/file`.
     pub fn mount_export_node(

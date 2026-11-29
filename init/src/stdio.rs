@@ -4,7 +4,7 @@ use crate::syscall::{self, check};
 use crate::transport;
 use gflux_abi::launch::{self, Launch};
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{FromRawFd, OwnedFd};
 
 pub struct Pipes([[i32; 2]; 3]);
 
@@ -152,6 +152,14 @@ impl Console {
 
     pub fn handshake(&self) -> [i32; 2] {
         self.handshake
+    }
+
+    /// Take the gate's read end so dropping the owner closes it on every path.
+    pub fn take_handshake_read(&mut self) -> OwnedFd {
+        let fd = std::mem::replace(&mut self.handshake[0], -1);
+        // SAFETY: the read end is owned by this Console and is transferred out
+        // exactly once; the slot is invalidated above.
+        unsafe { OwnedFd::from_raw_fd(fd) }
     }
 
     /// Descriptors the application receives as stdin, stdout and stderr.
