@@ -293,7 +293,6 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 {
 	bool shared_call_fp;
 
-	gflux_boot_switch(prev_p, next_p);
 	WARN_ON(current != prev_p);
 	shared_call_fp = switch_fpu_prepare(prev_p, next_p);
 	switch_fpu_finish(prev_p, next_p, shared_call_fp);

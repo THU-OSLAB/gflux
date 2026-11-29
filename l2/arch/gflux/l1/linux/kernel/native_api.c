@@ -57,7 +57,7 @@ const struct gflux_native_description *gflux_native_describe(void)
 	BUILD_BUG_ON(sizeof(struct gflux_native_description) != 88);
 	BUILD_BUG_ON(FLUX_SYSCALL_FLAGS_STACK_ADDR - FLUX_MPK_RETURN_ADDR != 8192);
 	BUILD_BUG_ON(FLUX_SYSCALL_FLAGS_STACK_SIZE != 8192);
-	BUILD_BUG_ON(sizeof(struct gflux_native_host) != 88);
+	BUILD_BUG_ON(sizeof(struct gflux_native_host) != 80);
 	return &description;
 }
 

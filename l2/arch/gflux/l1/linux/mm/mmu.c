@@ -478,15 +478,6 @@ bool flux_user_pte_uffd_wp(struct mm_struct *mm, unsigned long addr)
  * Revalidate source and permissions after installation before retrying the
  * faulting instruction.
  */
-static bool flux_alias_repair_result(bool nowait, enum flux_fault_event event)
-{
-	bool repaired = event == FLUX_FAULT_ATOMIC_REPAIRED;
-
-	flux_fault_note(nowait ? event : repaired ?
-			FLUX_FAULT_BLOCKING_REPAIRED : FLUX_FAULT_BLOCKING_FAILED);
-	return repaired;
-}
-
 static bool flux_repair_present_user_alias(struct mm_struct *mm,
 					   unsigned long addr, bool nowait,
 					   unsigned int fault_flags)
@@ -497,21 +488,21 @@ static bool flux_repair_present_user_alias(struct mm_struct *mm,
 	if (!mm || mm != current->mm ||
 	    !flux_user_alias_addr_valid(addr) ||
 	    !flux_read_user_alias_state(mm, addr, &before))
-		return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_NO_STATE);
+		return false;
 	if (((fault_flags & FAULT_FLAG_WRITE) && !(before.prot & PROT_WRITE)) ||
 	    ((fault_flags & FAULT_FLAG_INSTRUCTION) && !(before.prot & PROT_EXEC)))
-		return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_ACCESS_BLOCKED);
+		return false;
 	ret = flux_install_user_alias_stable(mm, before.addr, before.src,
 					    before.nr, before.prot, before.nr > 1,
 					    nowait, false, before.shared);
 	if (ret)
-		return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_INSTALL_FAILED);
+		return false;
 	if (!flux_read_user_alias_state(mm, addr, &after) ||
 	    before.addr != after.addr || before.src != after.src ||
 	    before.nr != after.nr || before.prot != after.prot ||
 	    before.shared != after.shared)
-		return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_STATE_CHANGED);
-	return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_REPAIRED);
+		return false;
+	return true;
 }
 
 bool flux_repair_present_user_alias_atomic(struct mm_struct *mm,
@@ -521,7 +512,7 @@ bool flux_repair_present_user_alias_atomic(struct mm_struct *mm,
 
 	/* A signal must defer on contention, including an interrupted MM writer. */
 	if (!mm || !mmap_read_trylock(mm))
-		return flux_alias_repair_result(true, FLUX_FAULT_ATOMIC_GUARD);
+		return false;
 	repaired = flux_repair_present_user_alias(mm, addr, true, flags);
 	mmap_read_unlock(mm);
 	return repaired;

@@ -601,7 +601,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  config SCHED_MM_CID
  	def_bool y
 -	depends on SMP && RSEQ
-+	depends on SMP && RSEQ && !GFLUX_HOST
++	depends on SMP && RSEQ && !GFLUX
  
  config UCLAMP_TASK_GROUP
  	bool "Utilization clamping per group of tasks"

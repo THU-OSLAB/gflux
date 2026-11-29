@@ -75,7 +75,6 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	 */
 	if (interrupted_in_atomic &&
 	    (was_in_kernel || on_user_return_path || !entry_frame_fault)) {
-		flux_fault_note(FLUX_FAULT_ATOMIC_GUARD);
 		return false;
 	}
 	/*
@@ -175,7 +174,6 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 		mmap_lock_held = !!vma;
 	}
 	if (!vma) {
-		flux_fault_note(FLUX_FAULT_VMA_MISSING);
 		*sigp = si->si_signo = SIGSEGV;
 		si->si_code = SEGV_MAPERR;
 		si->si_addr = (void *)addr;
@@ -192,7 +190,6 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	if (!(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)) ||
 	    ((flags & FAULT_FLAG_WRITE) && !(vma->vm_flags & VM_WRITE)) ||
 	    ((flags & FAULT_FLAG_INSTRUCTION) && !(vma->vm_flags & VM_EXEC))) {
-		flux_fault_note(FLUX_FAULT_VMA_DENIED);
 		/* Report the Linux VMA decision, not an internal host alias pkey. */
 		*sigp = si->si_signo = SIGSEGV;
 		si->si_code = SEGV_ACCERR;
@@ -228,13 +225,6 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 	 * explicit repairs.  The kmod fast path leaves an already matching alias in
 	 * place, so this completion does not create a transient PROT_NONE hole.
 	 */
-	if (!pte_was_present)
-		flux_fault_note(flags & FAULT_FLAG_INSTRUCTION ? FLUX_FAULT_MM_MISSING_EXEC :
-				flags & FAULT_FLAG_WRITE ? FLUX_FAULT_MM_MISSING_WRITE :
-				FLUX_FAULT_MM_MISSING_READ);
-	else
-		flux_fault_note(flags & FAULT_FLAG_WRITE ? FLUX_FAULT_MM_PRESENT_WRITE :
-				FLUX_FAULT_MM_PRESENT_OTHER);
 	fault = handle_mm_fault(vma, addr, flags, NULL);
 	if (!(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED |
 		       VM_FAULT_ERROR | VM_FAULT_SIGSEGV | VM_FAULT_SIGBUS)) &&
@@ -292,10 +282,6 @@ bool flux_resolve_user_fault(int *sigp, siginfo_t *si,
 			flux_arch_defer_fault_signal();
 	}
 	out:
-	if (fault & VM_FAULT_RETRY)
-		flux_fault_note(FLUX_FAULT_RESOLVER_RETRY);
-	if (fault & (VM_FAULT_ERROR | VM_FAULT_SIGSEGV))
-		flux_fault_note(FLUX_FAULT_RESOLVER_ERROR);
 	this_cpu_write(tls_pcpu.in_kernel, entered_in_kernel);
 	migrate_enable();
 

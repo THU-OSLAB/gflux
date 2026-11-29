@@ -71,10 +71,6 @@ pub(crate) fn current_slot() -> usize {
     crate::sched::slot()
 }
 
-pub(crate) fn current_owner() -> u64 {
-    local_state().owner()
-}
-
 pub(crate) fn local_registration() -> crate::cpu::percpu::LocalGuard<'static, LocalState> {
     if let Some(resident) = crate::sched::current() {
         // SAFETY: selected context is permanently pinned to this worker.

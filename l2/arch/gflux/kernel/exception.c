@@ -199,7 +199,6 @@ static void gflux_page_fault(struct pt_regs *regs,
 		panic("reserved-bit violation in gFlux page table at %lx", address);
 	if (faulthandler_disabled() || (!user_mode(regs) && irqs_disabled()) ||
 	    !mm || !gflux_user_alias_addr_valid(address)) {
-		gflux_fault_note(GFLUX_FAULT_ATOMIC_GUARD);
 		gflux_fault_signal(regs, exception, SIGSEGV, SEGV_MAPERR);
 		return;
 	}
@@ -227,7 +226,6 @@ static void gflux_page_fault(struct pt_regs *regs,
 
 				vma_end_read(vma);
 				if (direct) {
-					gflux_fault_note(GFLUX_FAULT_VMA_DENIED);
 					gflux_fault_signal(regs, exception, SIGSEGV, SEGV_ACCERR);
 					return;
 				}
@@ -249,7 +247,6 @@ static void gflux_page_fault(struct pt_regs *regs,
 retry:
 	vma = lock_mm_and_find_vma(mm, address, regs);
 	if (!vma) {
-		gflux_fault_note(GFLUX_FAULT_VMA_MISSING);
 		gflux_fault_signal(regs, exception, SIGSEGV, SEGV_MAPERR);
 		return;
 	}
@@ -276,7 +273,6 @@ retry:
 		u32 pkey = vma_pkey(vma);
 
 		mmap_read_unlock(mm);
-		gflux_fault_note(GFLUX_FAULT_VMA_DENIED);
 		if (user_mode(regs) && (error & GFLUX_PF_PKEY)) {
 			gflux_record_exception(exception);
 			force_sig_pkuerr((void __user *)address, pkey);
@@ -298,7 +294,6 @@ retry:
 		return;
 	}
 	if (fault & VM_FAULT_RETRY) {
-		gflux_fault_note(GFLUX_FAULT_RESOLVER_RETRY);
 		flags |= FAULT_FLAG_TRIED;
 		goto retry;
 	}
@@ -308,7 +303,6 @@ done:
 		return;
 	}
 
-	gflux_fault_note(GFLUX_FAULT_RESOLVER_ERROR);
 	if (fault & VM_FAULT_OOM) {
 		if (user_mode(regs))
 			pagefault_out_of_memory();

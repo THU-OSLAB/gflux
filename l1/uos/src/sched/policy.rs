@@ -60,19 +60,6 @@ pub fn idle(frame: &mut InterruptFrame, pkru: u32) -> u32 {
     }
 }
 
-pub fn stats_snapshot() -> [u64; 5] {
-    let local = crate::entry::notify::syscall_state();
-    super::stats().with(|s| {
-        [
-            local.id() as u64,
-            local.owner(),
-            s.handoffs,
-            s.preemptions,
-            s.halts,
-        ]
-    })
-}
-
 pub fn stop(frame: &mut InterruptFrame) -> u32 {
     let current = crate::cpu::smp::current_slot();
     super::get(current)
