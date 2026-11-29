@@ -52,6 +52,12 @@ static __ro_after_init struct tracepoint *signal_deliver_tp;
 static struct uintr_signal_record *uintr_signal_records;
 static struct flux_posted_irq uintr_posted_irq;
 static int uintr_cpuhp_state = -1;
+static bool __ro_after_init uintr_enabled;
+
+bool flux_has_uintr(void)
+{
+	return uintr_enabled;
+}
 static inline struct uintr_percpu *get_uintr_pcpu(int cpu)
 {
 	return &per_cpu_ptr(&flux_percpu, cpu)->uintr;
@@ -794,6 +800,8 @@ long uintr_setup_percpu(struct file *filp, unsigned long arg)
 	size_t arena_size;
 	unsigned long flags;
 
+	if (!uintr_enabled)
+		return -EOPNOTSUPP;
 	if (filp->private_data)
 		return -EINVAL;
 
@@ -1070,7 +1078,14 @@ out_unwind:
 
 int __init uintr_init(void)
 {
+	unsigned int eax, ebx, ecx, edx;
 	int ret;
+
+	cpuid_count(7, 0, &eax, &ebx, &ecx, &edx);
+	if (!(edx & BIT(5))) {
+		pr_info("UINTR unavailable; initializing Linux MM services only\n");
+		return 0;
+	}
 
 	ret = flux_x86_compat_init();
 	if (ret)
@@ -1105,6 +1120,7 @@ int __init uintr_init(void)
 		goto out_free_records;
 	}
 
+	uintr_enabled = true;
 	pr_info("enabled");
 
 	return 0;
@@ -1117,6 +1133,8 @@ out_free_records:
 
 void uintr_exit(void)
 {
+	if (!uintr_enabled)
+		return;
 	uintr_scheduler_unhijack();
 
 	flux_posted_irq_release(&uintr_posted_irq);

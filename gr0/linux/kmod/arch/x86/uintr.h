@@ -139,6 +139,7 @@ extern void uintr_assign_core(struct uintr_ctx *ctx, u64 stack);
 
 extern void uintr_deliver_ipi(struct uintr_percpu *p);
 
+bool flux_has_uintr(void);
 extern int uintr_init(void);
 extern void uintr_exit(void);
 extern long uintr_setup_percpu(struct file *filp, unsigned long arg);

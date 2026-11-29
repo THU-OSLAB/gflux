@@ -137,6 +137,8 @@ static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case FLUX_DEV_IO_MM_FEATURES:
 		err = IS_ENABLED(CONFIG_HUGETLB_PMD_PAGE_TABLE_SHARING) ?
 			FLUX_MM_FEATURE_HUGETLB_PMD_SHARE : 0;
+		if (flux_has_uintr())
+			err |= FLUX_MM_FEATURE_UINTR;
 		break;
 	case FLUX_DEV_IO_PREPARE_FORK_FAULTS:
 		/* The old bounded snapshot was optional; old guests fall back. */
@@ -363,7 +365,7 @@ static int __init flux_init(void)
 		goto fail_filter;
 	}
 
-	err = flux_uintr_signal_hook_init();
+	err = flux_has_uintr() ? flux_uintr_signal_hook_init() : 0;
 	if (err) {
 		pr_err("failed to initialize UINTR signal hooks: %d\n", err);
 		goto fail_signal_hook;
