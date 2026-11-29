@@ -7,7 +7,7 @@ import re
 import shlex
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSIONS = ("6.6", "7.2")
+VERSIONS = ("7.2",)
 
 
 class Layout:
@@ -15,10 +15,10 @@ class Layout:
         self.root = Path(root)
         self.version = version or os.environ.get("KERNEL_VERSION", "7.2")
         if self.version not in VERSIONS:
-            raise ValueError("KERNEL_VERSION must be 6.6 or 7.2")
-        self.source = self.root / "kernel" / ("linux-" + self.version)
-        self.arch = self.root / "kernel/arch/gflux"
-        self.patches = self.root / "kernel/patches" / self.version
+            raise ValueError("KERNEL_VERSION must be 7.2")
+        self.source = self.root / "l2/linux"
+        self.arch = self.root / "l2/arch/gflux"
+        self.patches = self.root / "l2/patches"
         self.build = self.root / "build" / self.version
 
     def patch_dir(self, backend):

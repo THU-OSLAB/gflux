@@ -109,7 +109,7 @@ mounts, file descriptors and terminal state inside their providers.
 If a provider needs additional resource or transport semantics, extend that
 specific contract instead of adding OS branches to the guest or application code.
 
-Keep Rust style aligned with gr0/uos: narrow ownership, direct names,
+Keep Rust style aligned with l1/uos: narrow ownership, direct names,
 typed state and small functions. Format and lint both host targets.
 Protocol tests exercise asynchronous QMP events, response IDs and command errors;
 7 native Windows tests pass, including Job ownership and mandatory-WHPX policy.

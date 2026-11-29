@@ -5,12 +5,12 @@ The workspace has separate manager, platform, VM, init, ABI and guest-kernel cra
 | Component | Ownership |
 | --- | --- |
 | `manager/` (`gflux-manager`) | OCI input, authorized host resources, instance lifecycle and backend process ownership |
-| `flux/init/` (`gflux-init`) | Workload launch validation and initialization inside the LibOS, followed by application exec |
-| `gr0/linux/host/` (`gflux-backend-linux`) | Linux host CPU workers, memory, signals and kmod integration |
-| `gr0/uos/` (`gflux-backend-monitor`) | Privileged monitor boot, page tables, interrupts and timers |
+| `init/` (`gflux-init`) | Workload launch validation and initialization inside the LibOS, followed by application exec |
+| `l1/linux/host/` (`gflux-backend-linux`) | Linux host CPU workers, memory, signals and kmod integration |
+| `l1/uos/` (`gflux-backend-monitor`) | Privileged monitor boot, page tables, interrupts and timers |
 | `abi/` (`gflux-abi`) | Runtime-independent boot/image and bounded launch contracts |
 | `kernel/` | Shared `arch/gflux`, Linux 6.6/7.2 source trees, and versioned generic patches |
-| `gr0/linux/kmod/` | Kernel-side interface used by the Linux backend |
+| `l1/linux/kmod/` | Kernel-side interface used by the Linux backend |
 
 The manager depends on `gflux-abi`, not on either execution implementation.
 Both backends and init also depend on the contracts. The monitor builds without
@@ -29,14 +29,14 @@ Linux task scheduler.
 Linux 7.2 is the default LibOS. The Linux backend uses x86/kmod. The monitor also supports x86 without UINTR. The legacy backend names are `guest` and `kmod`. `FLUX_ARCH` and `FLUX_BACKEND` are also accepted while existing scripts
 are migrated. `make backend-info` prints the canonical selection.
 
-`kernel/arch/gflux/` is the sole architecture implementation. Both
-`kernel/linux-6.6/arch/gflux` and `kernel/linux-7.2/arch/gflux` link to it.
+`l2/arch/gflux/` is the sole architecture implementation. Both
+`l2/linux/arch/gflux` and `l2/linux/arch/gflux` link to it.
 ISA and backend code stay in `arch/x86` and `backends/{linux,monitor}`.
 Linux API differences live in `versions/{6.6,7.2}` and are selected from the
 upstream source version. No kernel-version Kconfig choice is introduced.
 
 Select the LibOS with `KERNEL_VERSION=6.6|7.2`. Each build uses its own
-`kernel/linux-<version>`, `kernel/patches/<version>/<backend>` and
+`kernel/linux-<version>`, `l2/patches/<version>/<backend>` and
 `build/<version>/` output. Patches are locked per source tree, so independent
 versions can build concurrently. The Linux and monitor profiles for one source
 share its lock. Kmod's `KDIR` continues to identify the host kernel, separately
@@ -58,8 +58,8 @@ OCI JSON or contains a second OCI lifecycle implementation.
 ## Linux 7.2 port
 
 Both versions have maintained Linux and monitor patch profiles. Shared code
-stays in `kernel/arch/gflux`; `versions/<version>` adapts Linux APIs without
-creating another architecture. `kernel/patches/7.2/port.json` records the upstream
+stays in `l2/arch/gflux`; `versions/<version>` adapts Linux APIs without
+creating another architecture. `l2/patches/7.2/port.json` records the upstream
 pin and validation evidence.
 
 The manifests in `tests/ltp/` retain original LTP 20260130 commands. Run them

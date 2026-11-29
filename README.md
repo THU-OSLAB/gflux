@@ -6,16 +6,16 @@
 
 gFlux runs one Linux LibOS on two execution backends: a Linux host adapter
 and a privileged Rust monitor. OCI preparation and lifecycle ownership live in
-`manager/`; workload initialization runs inside the LibOS in `flux/init/`.
+`manager/`; workload initialization runs inside the LibOS in `init/`.
 
 ```text
 manager/              OCI preparation, resource admission and lifecycle
-gr0/linux/host/       Rust Linux execution backend
-gr0/uos/     Privileged Rust monitor
+l1/linux/host/       Rust Linux execution backend
+l1/uos/     Privileged Rust monitor
 kernel/               Shared arch/gflux, Linux 6.6/7.2 and versioned patches
-flux/init/                 Common workload initialization and exec
+init/                 Common workload initialization and exec
 abi/                  Shared boot/image and launch contracts
-gr0/linux/kmod/                 Linux kernel-side interface
+l1/linux/kmod/                 Linux kernel-side interface
 ```
 
 Select `GFLUX_BACKEND=linux|monitor`, `GFLUX_ARCH=x86`, and, for Linux,
@@ -25,7 +25,7 @@ See [component ownership and backend contracts](BACKENDS.md).
 Linux 7.2 is the default. Use `KERNEL_VERSION=6.6|7.2` to select a source tree and isolated build output.
 Linux 6.6 and 7.2 have matching selected LTP results on x86/kmod and the
 UINTR-free monitor with four LibOS CPUs and MPK. See the
-[validation record](kernel/patches/7.2/port.json) for tested scope and TCONF limits.
+[validation record](l2/patches/7.2/port.json) for tested scope and TCONF limits.
 
 The monitor runs inside the VM at CPL0. The shared Linux instance and
 applications run at CPL3, with MPK separating their memory domains. The Linux
@@ -117,12 +117,12 @@ fences through acknowledgement.
 ```text
 abi/                 Shared boot, image and workload launch contracts
 manager/             OCI preparation and backend lifecycle (Rust)
-flux/init/                Container initialization, stdio/tty and exec (Rust)
-gr0/linux/host/      Linux host execution backend (Rust and entry assembly)
-gr0/uos/    Privileged monitor backend (Rust and entry assembly)
+init/                Container initialization, stdio/tty and exec (Rust)
+l1/linux/host/      Linux host execution backend (Rust and entry assembly)
+l1/uos/    Privileged monitor backend (Rust and entry assembly)
 kernel/              Shared arch/gflux plus linux-6.6 and linux-7.2 trees
 include/             Shared Linux/kmod ABI
-gr0/linux/kmod/                x86 host module
+l1/linux/kmod/                x86 host module
 scripts/             Build and image preparation entry points
 tests/               ABI, unit, monitor, LibOS and application regressions
 playground/          Interactive examples
@@ -193,7 +193,7 @@ Selftests and path probes should be disabled in timing images.
 
 | Topic | Guide |
 | --- | --- |
-| Implementation ownership | [R3 source layout](kernel/arch/gflux/README.md) |
+| Implementation ownership | [R3 source layout](l2/arch/gflux/README.md) |
 | Entry and timers | [Native entry protocol](../docs/architecture/native-entry.md) |
 | R0 operations | [Call inventory](../docs/architecture/r0-syscall-inventory.md) |
 | Executable pages | [Admission and fallback](../docs/architecture/execution-images.md) |

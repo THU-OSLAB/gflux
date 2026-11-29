@@ -65,7 +65,7 @@ def main():
     output = args.output.resolve()
     local_build.mkdir(parents=True, exist_ok=True)
     output.parent.mkdir(parents=True, exist_ok=True)
-    generator = remote_root + "/kernel/linux-" + args.kernel_version + "/scripts/clang-tools/gen_compile_commands.py"
+    generator = remote_root + "/l2/linux/scripts/clang-tools/gen_compile_commands.py"
     remote_database = remote_build + "/compile_commands.json"
     # Refuse an unbuilt configuration instead of publishing an empty database.
     remote_command = (

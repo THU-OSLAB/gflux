@@ -8,7 +8,7 @@ rootfs="$repo_root/build/$KERNEL_VERSION/network-rootfs"
 output="$repo_root/build/$KERNEL_VERSION/network-image"
 mkdir -p "$rootfs"/{dev,proc,sys} "$output"
 "${CC:-cc}" -c -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-pie \
-    -Wall -Wextra -Werror -Ikernel/arch/gflux/include/uapi \
+    -Wall -Wextra -Werror -Il2/arch/gflux/include/uapi \
     -DGFLUX_TEST_NETWORK_IPV4="${GFLUX_TEST_NETWORK_IPV4:-0xc0a83c47U}" \
     tests/apps/native-network.c -o build/native-network.o
 "${CC:-cc}" -c tests/apps/native-network.S -o build/native-network-start.o

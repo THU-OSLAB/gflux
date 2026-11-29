@@ -52,7 +52,7 @@ check-patched:
 	cargo test -p gflux-backend-linux
 	python3 tests/unit/test-linux-compdb.py
 	python3 tests/unit/test-linux-patches.py
-	while read -r patch; do git apply --reverse --check --directory=kernel/linux-$(KERNEL_VERSION) "$(GFLUX_KERNEL_PATCHES)/monitor/$$patch" || exit; done < $(GFLUX_KERNEL_PATCHES)/monitor/series
+	while read -r patch; do git apply --reverse --check --directory=l2/linux-$(KERNEL_VERSION) "$(GFLUX_KERNEL_PATCHES)/monitor/$$patch" || exit; done < $(GFLUX_KERNEL_PATCHES)/monitor/series
 	python3 scripts/check-linux-restorations.py
 	cargo fmt --all -- --check
 	cargo clippy -p gflux-manager --all-targets -- -D warnings
@@ -96,49 +96,49 @@ check-linux-abi-patched: $(R3_ABI_TEST) $(R0_NOTIFY_PROBE_OBJECT) $(R3_EXCEPTION
 		tests/apps/mempolicy-query.c tests/apps/ptrace-runtime.c
 	$(CC) -O2 -Wall -Wextra -Werror -pthread -mavx512f -mavx512bw -fsyntax-only \
 		tests/apps/native-call-fenv.c tests/apps/native-call-process.c tests/apps/native-avx-switch.c
-	$(CC) -O2 -Wall -Wextra -Werror -pthread -Ikernel/arch/gflux/include/uapi -fsyntax-only \
+	$(CC) -O2 -Wall -Wextra -Werror -pthread -Il2/arch/gflux/include/uapi -fsyntax-only \
 		tests/apps/native-tlb-residency.c tests/apps/native-tlb-groups.c tests/apps/native-tlb-revoke.c
 	test -s $(R0_NOTIFY_PROBE_OBJECT)
 
 $(R3_IRQ_STACK_TEST) $(R3_IRQ_STACK_NO_MPK_TEST): tests/abi/irq_stack.c tests/abi/irq_stack.S \
-		kernel/arch/gflux/include/asm/irq_stack.h kernel/arch/gflux/include/asm/stack_layout.h
+		l2/arch/gflux/include/asm/irq_stack.h l2/arch/gflux/include/asm/stack_layout.h
 	mkdir -p target
 	$(CC) -O2 -Wall -Wextra -Werror $(if $(filter $(R3_IRQ_STACK_TEST),$@),-DCONFIG_GFLUX_MPK) \
-		-Ikernel/arch/gflux/include tests/abi/irq_stack.c tests/abi/irq_stack.S -o $@
+		-Il2/arch/gflux/include tests/abi/irq_stack.c tests/abi/irq_stack.S -o $@
 
-$(R3_TOPOLOGY_TEST): tests/abi/cache-topology.c kernel/arch/gflux/include/asm/cache_topology.h
+$(R3_TOPOLOGY_TEST): tests/abi/cache-topology.c l2/arch/gflux/include/asm/cache_topology.h
 	mkdir -p target
-	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ikernel/arch/gflux/include $< -o $@
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Il2/arch/gflux/include $< -o $@
 
-$(R3_RETURN_FLAGS_TEST): tests/abi/return_flags.c kernel/arch/gflux/include/asm/return_flags.h
+$(R3_RETURN_FLAGS_TEST): tests/abi/return_flags.c l2/arch/gflux/include/asm/return_flags.h
 	mkdir -p target
-	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ikernel/arch/gflux/include $< -o $@
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Il2/arch/gflux/include $< -o $@
 
-$(R3_TIMER_TEST): tests/abi/timer.c kernel/arch/gflux/include/uapi/gflux/timer.h
+$(R3_TIMER_TEST): tests/abi/timer.c l2/arch/gflux/include/uapi/gflux/timer.h
 	mkdir -p target
-	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ikernel/arch/gflux/include $< -o $@
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Il2/arch/gflux/include $< -o $@
 
-$(R3_UAPI_TEST): tests/abi/uapi.c $(wildcard kernel/arch/gflux/include/uapi/gflux/*.h)
+$(R3_UAPI_TEST): tests/abi/uapi.c $(wildcard l2/arch/gflux/include/uapi/gflux/*.h)
 	mkdir -p target
-	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ikernel/arch/gflux/include $< -o $@
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Il2/arch/gflux/include $< -o $@
 
-$(R3_EXCEPTION_TEST): tests/abi/exception_policy.c kernel/arch/gflux/include/asm/exception.h \
-		kernel/arch/gflux/include/uapi/gflux/exception.h
+$(R3_EXCEPTION_TEST): tests/abi/exception_policy.c l2/arch/gflux/include/asm/exception.h \
+		l2/arch/gflux/include/uapi/gflux/exception.h
 	mkdir -p target
-	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ikernel/arch/gflux/include $< -o $@
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Il2/arch/gflux/include $< -o $@
 
 $(R3_ABI_TEST): tests/abi/notify_abi.c \
 		tests/abi/notify_frame.h \
-		kernel/arch/gflux/include/asm/notify.h \
-		kernel/arch/gflux/include/asm/r0_call.h \
-		kernel/arch/gflux/include/uapi/gflux/boot.h \
-		kernel/arch/gflux/include/uapi/gflux/context.h \
-		kernel/arch/gflux/include/uapi/gflux/syscall.h \
-		kernel/arch/gflux/include/uapi/gflux/syscall_defs.h \
-		kernel/arch/gflux/include/uapi/gflux/abi.h
+		l2/arch/gflux/include/asm/notify.h \
+		l2/arch/gflux/include/asm/r0_call.h \
+		l2/arch/gflux/include/uapi/gflux/boot.h \
+		l2/arch/gflux/include/uapi/gflux/context.h \
+		l2/arch/gflux/include/uapi/gflux/syscall.h \
+		l2/arch/gflux/include/uapi/gflux/syscall_defs.h \
+		l2/arch/gflux/include/uapi/gflux/abi.h
 	mkdir -p target
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -pthread \
-		-Ikernel/arch/gflux/include $< -o $@
+		-Il2/arch/gflux/include $< -o $@
 
 $(R0_NOTIFY_PROBE_OBJECT): tests/monitor/bootstrap/notification.S
 	mkdir -p target

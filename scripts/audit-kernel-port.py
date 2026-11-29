@@ -131,7 +131,7 @@ def main():
     parser.add_argument("--old-ref", default="v6.6")
     parser.add_argument("--gflux-ref", help="gFlux commit containing the old Linux baseline")
     parser.add_argument("--new-source", type=Path, required=True)
-    parser.add_argument("--patches", type=Path, default=ROOT / "kernel/patches/6.6")
+    parser.add_argument("--patches", type=Path, default=ROOT / "l2/patches/6.6")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     for name in ("old_upstream", "new_source", "patches"):

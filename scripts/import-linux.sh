@@ -4,17 +4,17 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 version=${KERNEL_VERSION:-7.2}
 if [[ $version != 7.2 ]]; then
-    echo 'The maintained 6.6 baseline is stored in Git; restore kernel/linux-6.6 from this repository.' >&2
+    echo 'The maintained 6.6 baseline is stored in Git; restore l2/linux from this repository.' >&2
     exit 2
 fi
 source_repo=${1:?Usage: KERNEL_VERSION=7.2 scripts/import-linux.sh UPSTREAM_GIT [REF]}
 reference=${2:-v7.2}
-destination="$repo_root/kernel/linux-$version"
+destination="$repo_root/l2/linux"
 if [[ -e $destination ]]; then
     echo "Kernel source already exists: $destination" >&2
     exit 1
 fi
-stage=$(mktemp -d "$repo_root/kernel/.linux-import.XXXXXX")
+stage=$(mktemp -d "$repo_root/l2/.linux-import.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 git -C "$source_repo" archive "$reference" | tar -xf - -C "$stage"
 python3 - "$stage/Makefile" "$version" <<'PY'
@@ -34,4 +34,4 @@ fi
 ln -s ../../arch/gflux "$stage/arch/gflux"
 mv "$stage" "$destination"
 trap - EXIT
-echo "Installed $reference at $destination using kernel/arch/gflux"
+echo "Installed $reference at $destination using l2/arch/gflux"
