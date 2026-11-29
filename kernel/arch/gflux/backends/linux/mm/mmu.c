@@ -5,6 +5,7 @@
 #include <linux/pgtable.h>
 
 #include <flux/host_abi.h>
+#include <flux/layout.h>
 
 #include <asm/fault_stats.h>
 #include <asm/host_mm.h>
@@ -108,24 +109,32 @@ static int flux_unalias_user_range(struct mm_struct *mm,
 	return -EINVAL;
 }
 
-/* XOL can withhold trusted-view execution while the guest authorizes fetch. */
+/* Guest PTE and VMA permissions authorize the secondary root independently
+ * of the temporary aliases needed by the trusted worker.
+ */
 static int flux_app_prot(struct mm_struct *mm, unsigned long addr,
-			      unsigned int nr, pte_t pte)
+			 unsigned int nr, pte_t pte)
 {
 	struct vm_area_struct *vma;
+	unsigned long end;
 
-	if (!pte_read(pte))
+	if (!pte_present(pte) || !pte_read(pte) || !nr || addr < PAGE_SIZE ||
+	    addr >= TASK_SIZE || nr > (TASK_SIZE - addr) >> PAGE_SHIFT)
+		return 0;
+	end = addr + ((unsigned long)nr << PAGE_SHIFT);
+	if (addr < FLUX_RUNTIME_END && end > FLUX_RODATA_ADDR)
 		return 0;
 	vma = vma_lookup(mm, addr);
-	if (!vma || nr > (vma->vm_end - addr) >> PAGE_SHIFT)
+	if (!vma || end > vma->vm_end ||
+	    !(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)))
 		return 0;
 	if (pte_exec(pte) && (vma->vm_flags & VM_EXEC))
-		return FLUX_ALIAS_PROT_APP_EXEC;
-	/* Preserve the first-write fault and keep rewrite staging pages private. */
-	if (pte_write(pte) && pte_dirty(pte) && (vma->vm_flags & VM_WRITE) &&
-	    !flux_rewrite_range_busy(mm, addr, addr + ((unsigned long)nr << PAGE_SHIFT)))
-		return FLUX_ALIAS_PROT_APP_WRITE;
-	return 0;
+		return FLUX_ALIAS_PROT_APP_READ | FLUX_ALIAS_PROT_APP_EXEC;
+	if (flux_rewrite_range_busy(mm, addr, end))
+		return 0;
+	if (pte_write(pte) && pte_dirty(pte) && (vma->vm_flags & VM_WRITE))
+		return FLUX_ALIAS_PROT_APP_READ | FLUX_ALIAS_PROT_APP_WRITE;
+	return FLUX_ALIAS_PROT_APP_READ;
 }
 
 static bool flux_read_user_alias_state(struct mm_struct *mm,

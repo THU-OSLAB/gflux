@@ -363,6 +363,13 @@ flux_alias_verify_pte_locked(struct mm_struct *mm,
 		-EAGAIN : 0;
 }
 
+static bool flux_alias_app_readable(const struct flux_alias_args *a)
+{
+	const unsigned int required = PROT_READ | FLUX_ALIAS_PROT_APP_READ;
+
+	return !a->pkey && (a->prot & required) == required;
+}
+
 /*
  * Install/verify one host projection with source ownership already held by
  * the caller.  No reservation, GUP or source bookkeeping belongs here.
@@ -404,7 +411,7 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 	prot = flux_alias_pgprot(prot, a->pkey);
 
 	/* The fork gate and the guest may revoke access independently. */
-	if (!(a->prot & PROT_READ) || a->pkey)
+	if (!flux_alias_app_readable(a))
 		flux_app_revoke_locked(mm, uva, uva + PAGE_SIZE);
 	else
 		flux_app_limit_locked(mm, uva, a->prot & FLUX_ALIAS_PROT_APP_EXEC,
@@ -540,8 +547,9 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 	}
 	write_pin = !(a.flags & FLUX_ALIAS_F_SHARED) || (a.prot & FLUX_ALIAS_PROT_APP_WRITE);
 	nowait = a.flags & FLUX_ALIAS_F_NOWAIT;
-	view = nowait || a.pkey || !(a.prot & PROT_READ) ? NULL :
-		flux_app_read_begin(ctx, a.user_va, a.user_va + a.nr * PAGE_SIZE, &seq);
+	view = NULL;
+	if (!nowait && flux_alias_app_readable(&a))
+		view = flux_app_read_begin(ctx, a.user_va, a.user_va + a.nr * PAGE_SIZE, &seq);
 	/* Repeated-source preparation is normal-context only. */
 	if (repeat && nowait)
 		return -EOPNOTSUPP;
@@ -693,7 +701,7 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 			/* The trusted leaf now owns its pin even if the secondary
 			 * allocation fails. A retry can complete either projection.
 			 */
-			if (a.prot & PROT_READ) {
+			if (view) {
 				bool exec = a.prot & FLUX_ALIAS_PROT_APP_EXEC;
 
 				ret = flux_app_project(view, seq, vma, uva, source,

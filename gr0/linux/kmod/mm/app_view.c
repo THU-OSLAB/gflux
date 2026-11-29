@@ -3,6 +3,7 @@
  * invalidation must revoke secondary PTEs before a source pin can be retired.
  */
 #include <linux/mmu_notifier.h>
+#include <flux/layout.h>
 #include "alias-internal.h"
 
 struct flux_app_view {
@@ -220,7 +221,8 @@ int flux_app_project(struct flux_app_view *view, unsigned long seq,
 	unsigned long index = addr >> PAGE_SHIFT;
 	int err = 0;
 
-	if (!view || addr < PMD_SIZE || addr >= FLUX_PHYS_BASE ||
+	if (!view || addr < PAGE_SIZE || addr >= FLUX_PHYS_BASE ||
+	    (addr >= FLUX_RODATA_ADDR && addr < FLUX_RUNTIME_END) ||
 	    flux_kernel_alias(addr) || !flux_alias_reservation_vma(trusted))
 		return 0;
 
@@ -238,7 +240,10 @@ int flux_app_project(struct flux_app_view *view, unsigned long seq,
 	mmap_write_lock_nested(view->root, SINGLE_DEPTH_NESTING);
 	vma = vma_lookup(view->root, addr);
 	if (!vma) {
-		vma = install_mapping(view->root, addr & PMD_MASK, PMD_SIZE,
+		/* The first PMD also contains the fixed runtime return area. */
+		unsigned long size = addr < PMD_SIZE ? PAGE_SIZE : PMD_SIZE;
+
+		vma = install_mapping(view->root, round_down(addr, size), size,
 				      VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP, &app_mapping);
 		if (IS_ERR(vma)) {
 			err = PTR_ERR(vma);

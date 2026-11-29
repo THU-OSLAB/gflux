@@ -119,6 +119,8 @@ struct flux_alias_args {
 /* Independent application root only. The trusted alias uses PROT_EXEC. */
 #define FLUX_ALIAS_PROT_APP_EXEC (1U << 16)
 #define FLUX_ALIAS_PROT_APP_WRITE (1U << 17)
+/* Set only for a readable application leaf covered by a guest user VMA. */
+#define FLUX_ALIAS_PROT_APP_READ (1U << 18)
 
 struct flux_rekey_alias_args {
 	__u64 user_va;

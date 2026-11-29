@@ -82,7 +82,7 @@ static __always_inline bool flux_rewrite_reserved_range(unsigned long start,
 		return false;
 	if (start < PAGE_SIZE)
 		return true;
-	if (start >= FLUX_MPK_RETURN_ADDR + FLUX_MPK_RETURN_AREA_SIZE)
+	if (start >= FLUX_RUNTIME_END)
 		return false;
 
 	return start >= FLUX_RODATA_ADDR || len > FLUX_RODATA_ADDR - start;
@@ -847,8 +847,16 @@ long flux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
 		return -EPERM;
 	if ((prot & PROT_EXEC) &&
 	    !(IS_ENABLED(CONFIG_GFLUX_MPK) &&
-	      ((flags & MAP_SHARED) || flux_wx_prot(prot))))
-		map_prot = (prot | PROT_READ | PROT_WRITE) & ~PROT_EXEC;
+	      ((flags & MAP_SHARED) || flux_wx_prot(prot)))) {
+		/* mmap may populate before it returns the chosen address. The
+		 * paired root must never see writable aliases from that interval.
+		 * flux_protect_mapping grants staging access under the range lock.
+		 */
+		if (!IS_ENABLED(CONFIG_GFLUX_UINTR) && !IS_ENABLED(CONFIG_GFLUX_MPK))
+			map_prot = prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC);
+		else
+			map_prot = (prot | PROT_READ | PROT_WRITE) & ~PROT_EXEC;
+	}
 	mutex_lock(&current->mm->context.host_rewrite_mutex);
 	/* Resolve effective executable permissions against the resulting Linux VMA. */
 	current->personality &= ~READ_IMPLIES_EXEC;
