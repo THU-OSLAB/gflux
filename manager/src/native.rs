@@ -113,16 +113,8 @@ fn boot(
     prepared: &oci::Prepared,
     description: &Description,
 ) -> io::Result<LinuxBoot> {
-    if description.arch == gflux_abi::native::X86 && options.timer_cpu.is_none() {
-        return Err(invalid("x86 Linux needs --timer-cpu outside --host-cpus"));
-    }
-    if options.cpus.is_empty()
-        || options.cpus.len() > description.max_cpus as usize
-        || options
-            .timer_cpu
-            .is_some_and(|cpu| options.cpus.contains(&cpu))
-    {
-        return Err(invalid("invalid or overlapping Linux CPU placement"));
+    if options.cpus.is_empty() || options.cpus.len() > description.max_cpus as usize {
+        return Err(invalid("invalid Linux CPU placement"));
     }
     let launch = launch::Launch::decode(&fs::read(prepared.directory.join("launch.bin"))?)
         .map_err(|error| invalid(&error.to_string()))?;

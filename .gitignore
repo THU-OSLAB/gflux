@@ -17,12 +17,12 @@ __pycache__/
 /linux/GFLUX.md
 
 # Host runtime/module build products and cross-libc staging.
-/kmod/**/*.o
-/kmod/**/*.ko
-/kmod/**/*.mod
-/kmod/**/*.mod.c
-/kmod/**/.*.cmd
-/kmod/**/Module.symvers
-/kmod/**/modules.order
-/kmod/**/.tmp_versions/
+/gr0/linux/kmod/**/*.o
+/gr0/linux/kmod/**/*.ko
+/gr0/linux/kmod/**/*.mod
+/gr0/linux/kmod/**/*.mod.c
+/gr0/linux/kmod/**/.*.cmd
+/gr0/linux/kmod/**/Module.symvers
+/gr0/linux/kmod/**/modules.order
+/gr0/linux/kmod/**/.tmp_versions/
 /third-party/install*/

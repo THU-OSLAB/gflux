@@ -8,7 +8,7 @@ obj-y += lib/
 
 obj-$(CONFIG_SMP) += percpu.o
 
-obj-y += uintr.o timer-uintr.o
+obj-y += uintr.o
 
 obj-$(CONFIG_X86_TSC) += tsc.o
 

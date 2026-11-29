@@ -1,6 +1,6 @@
 [target.x86_64-unknown-none]
 rustflags = [
-  "-C", "link-arg=-Tbackends/monitor/linker.ld",
+  "-C", "link-arg=-Tgr0/uos/linker.ld",
   "-C", "force-frame-pointers=yes",
   "-C", "relocation-model=static",
 ]

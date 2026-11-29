@@ -98,7 +98,6 @@ pub struct X86Uipi {
     pub tables: [*mut c_int; VECTORS],
 }
 
-
 const _: () = assert!(core::mem::size_of::<Description>() == 88);
 const _: () = assert!(core::mem::size_of::<Host>() == 88);
 const _: () = assert!(core::mem::size_of::<Operations>() == 96);
@@ -122,7 +121,5 @@ pub struct UintrSetup {
     pub reserved: u32,
     pub synthetic_handler: u64,
 }
-
-
 
 const _: () = assert!(core::mem::size_of::<UintrSetup>() == 48);

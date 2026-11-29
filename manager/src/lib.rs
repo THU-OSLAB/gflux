@@ -1,21 +1,9 @@
-//! Reusable QEMU lifecycle runtime, independent of the guest and CLI.
+//! Platform-side gFlux manager.
 pub mod cli;
-pub mod lifecycle;
-pub mod platform;
-pub mod qemu;
-pub mod qmp;
-pub mod storage;
-
-pub mod console;
+pub use gflux_manager_host::{console, platform, storage};
 #[cfg(target_os = "linux")]
-pub mod hostfs;
-#[cfg(target_os = "linux")]
-pub mod stdio_bridge;
-#[cfg(target_os = "linux")]
-pub mod terminal_bridge;
-
-#[cfg(target_os = "linux")]
-pub mod vfio;
+pub use gflux_manager_host::{hostfs, stdio_bridge, terminal_bridge, vfio};
+pub use gflux_manager_vm::{lifecycle, qemu, qmp};
 
 #[cfg(target_os = "linux")]
 pub mod oci;

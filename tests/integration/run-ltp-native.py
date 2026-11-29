@@ -46,8 +46,6 @@ def main():
     for name in required:
         if getattr(args, name) is None:
             parser.error(f"--{name.replace('_', '-')} is required for {args.backend}")
-    if args.backend == "linux" and args.timer_cpu is None:
-        parser.error("--timer-cpu is required for Linux")
     if args.backend == "linux" and args.disk_tmp and args.disk_cache != "exclusive":
         parser.error("Linux writable hostfs requires --disk-cache exclusive")
     if args.disk_cache is not None and not args.disk_tmp:
@@ -207,7 +205,7 @@ def main():
                            "--bundle", str(bundle), "--kernel", str(args.kernel),
                            "--linux-backend", str(args.linux_backend), "--init", str(args.init),
                            "--runtime", str(args.runtime), "--host-cpus", args.host_cpus,
-                           "--timer-cpu", str(args.timer_cpu), "--memory", str(memory_bytes),
+                           "--memory", str(memory_bytes),
                            "--console-log", str(boot_log)]
             started = time.monotonic()
             with log.open("w") as stream:

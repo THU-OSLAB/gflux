@@ -110,7 +110,7 @@ if grep -E '[[:space:]](uiret|iret|iretq|iretd)([[:space:]]|$)' <<<"$entry_instr
 fi
 for function in gflux_clock_next_event gflux_clock_shutdown gflux_timer_interrupt; do
     timer_instructions=$(objdump -d --disassemble="$function" \
-        "$output_dir/arch/gflux/kernel/timer.o")
+        "$output_dir/arch/gflux/backends/monitor/kernel/timer.o")
     grep -Fq "<$function>:" <<<"$timer_instructions"
     if grep -E '[[:space:]](syscall|int)([[:space:]]|$)' <<<"$timer_instructions" >/dev/null; then
         echo "R3 clockevent arm/cancel/claim must not enter R0" >&2

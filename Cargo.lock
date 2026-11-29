@@ -46,10 +46,30 @@ name = "gflux-manager"
 version = "0.1.0"
 dependencies = [
  "gflux-abi",
+ "gflux-manager-host",
+ "gflux-manager-vm",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gflux-manager-host"
+version = "0.1.0"
+dependencies = [
+ "gflux-abi",
  "libc",
  "serde",
  "serde_json",
  "windows-sys",
+]
+
+[[package]]
+name = "gflux-manager-vm"
+version = "0.1.0"
+dependencies = [
+ "gflux-manager-host",
+ "serde_json",
 ]
 
 [[package]]

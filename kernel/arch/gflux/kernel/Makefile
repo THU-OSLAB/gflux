@@ -16,7 +16,7 @@ obj-y = setup.o \
 	vdso/
 
 obj-y += image.o calibration.o
-obj-y += platform.o runtime.o return.o irq.o fpu.o timer.o idle.o
+obj-y += platform.o runtime.o return.o irq.o fpu.o idle.o
 CFLAGS_idle.o += -I$(srctree)/kernel/sched
 obj-$(CONFIG_PROC_FS) += instance.o
 obj-$(CONFIG_GFLUX_BOOT_PROFILE) += boot_profile.o

@@ -31,7 +31,7 @@
 
 /*
  * One cache line shared by R0 and a pinned r3cpu. Atomic accesses
- * must use the ordering documented by backends/monitor/src/lib/notify.rs; plain loads and
+ * must use the ordering documented by gr0/uos/src/cpu/notify.rs; plain loads and
  * stores are not ABI compliant.
  */
 #ifndef __ASSEMBLY__

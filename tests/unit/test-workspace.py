@@ -17,9 +17,11 @@ class Workspace(unittest.TestCase):
         expected = {
             "gflux-abi": "abi",
             "gflux-manager": "manager",
+            "gflux-manager-host": "manager/crates/host",
+            "gflux-manager-vm": "manager/crates/vm",
             "gflux-init": "flux/init",
-            "gflux-backend-linux": "flux",
-            "gflux-backend-monitor": "backends/monitor",
+            "gflux-backend-linux": "gr0/linux",
+            "gflux-backend-monitor": "gr0/uos",
         }
         self.assertEqual(set(packages), set(expected))
         for name, relative in expected.items():
@@ -28,12 +30,17 @@ class Workspace(unittest.TestCase):
                 self.assertEqual(Path(package["manifest_path"]), ROOT / relative / "Cargo.toml")
                 internal = {dependency["name"] for dependency in package["dependencies"]
                             if dependency.get("path") and dependency["kind"] != "dev"}
-                self.assertEqual(internal, set() if name == "gflux-abi" else {"gflux-abi"})
+                contracts = {
+                    "gflux-abi": set(),
+                    "gflux-manager": {"gflux-abi", "gflux-manager-host", "gflux-manager-vm"},
+                    "gflux-manager-vm": {"gflux-manager-host"},
+                }
+                self.assertEqual(internal, contracts.get(name, {"gflux-abi"}))
 
     def test_source_layout_has_shared_arch_and_parallel_backends(self):
         for old in ("gflux-env", "gflux-r0", "gflux-r3", "gflux-runtime"):
             self.assertFalse((ROOT / old).exists(), old)
-        self.assertEqual({path.name for path in (ROOT / "backends").iterdir()}, {"monitor"})
+        self.assertEqual({path.name for path in (ROOT / "gr0").iterdir()}, {"linux", "uos"})
         self.assertTrue((ROOT / "kernel/arch/gflux/Kconfig").is_file())
         for version in ("6.6", "7.2"):
             arch = ROOT / "kernel" / ("linux-" + version) / "arch/gflux"
@@ -43,7 +50,7 @@ class Workspace(unittest.TestCase):
         self.assertFalse((ROOT / "kernel/linux-6.6/arch/flux").exists())
         self.assertFalse((ROOT / "flux/host/uos").exists())
         self.assertFalse((ROOT / "flux/legacy").exists())
-        for component in ("flux/host/linux", "flux/init"):
+        for component in ("gr0/linux/host", "flux/init"):
             self.assertFalse(list((ROOT / component).rglob("*.c")), component)
         self.assertTrue((ROOT / "flux/init/src/main.rs").is_file())
         self.assertFalse((ROOT / "include/flux/host/uos.h").exists())

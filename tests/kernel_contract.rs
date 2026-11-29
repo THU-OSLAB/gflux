@@ -40,7 +40,7 @@ void change_marker(void) { shared_marker=37; }
 int read_marker(void) { return shared_marker; }
 "#;
     fs::write(path.join("fixture.c"), source).unwrap();
-    let include = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../abi/include");
+    let include = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../abi/include");
     let output = Command::new("cc")
         .arg("-shared")
         .arg("-fPIC")

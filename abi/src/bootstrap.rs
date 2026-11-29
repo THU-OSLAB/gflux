@@ -20,6 +20,7 @@ pub struct LinuxBoot {
     pub arguments: Vec<String>,
     pub environment: Vec<String>,
     pub cpus: Vec<u32>,
+    /// Legacy boot field. Clock events are delivered to the owning worker.
     pub timer_cpu: Option<u32>,
     pub memory_bytes: u64,
     #[serde(default)]

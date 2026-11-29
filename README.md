@@ -10,12 +10,12 @@ and a privileged Rust monitor. OCI preparation and lifecycle ownership live in
 
 ```text
 manager/              OCI preparation, resource admission and lifecycle
-flux/host/linux/       Rust Linux execution backend
-backends/monitor/     Privileged Rust monitor
+gr0/linux/host/       Rust Linux execution backend
+gr0/uos/     Privileged Rust monitor
 kernel/               Shared arch/gflux, Linux 6.6/7.2 and versioned patches
 flux/init/                 Common workload initialization and exec
 abi/                  Shared boot/image and launch contracts
-kmod/                 Linux kernel-side interface
+gr0/linux/kmod/                 Linux kernel-side interface
 ```
 
 Select `GFLUX_BACKEND=linux|monitor`, `GFLUX_ARCH=x86`, and, for Linux,
@@ -118,11 +118,11 @@ fences through acknowledgement.
 abi/                 Shared boot, image and workload launch contracts
 manager/             OCI preparation and backend lifecycle (Rust)
 flux/init/                Container initialization, stdio/tty and exec (Rust)
-flux/host/linux/      Linux host execution backend (Rust and entry assembly)
-backends/monitor/    Privileged monitor backend (Rust and entry assembly)
+gr0/linux/host/      Linux host execution backend (Rust and entry assembly)
+gr0/uos/    Privileged monitor backend (Rust and entry assembly)
 kernel/              Shared arch/gflux plus linux-6.6 and linux-7.2 trees
 include/             Shared Linux/kmod ABI
-kmod/                x86 host module
+gr0/linux/kmod/                x86 host module
 scripts/             Build and image preparation entry points
 tests/               ABI, unit, monitor, LibOS and application regressions
 playground/          Interactive examples

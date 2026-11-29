@@ -15,7 +15,7 @@ The host runtime prepares the launch description consumed by the guest init.
 `scripts/build-init.sh` links Rust init with the fixed Flux glibc.
 `scripts/build-oci-image.sh` embeds it in the monitor image.
 For Linux, `run-bundle --backend linux --bundle BUNDLE --kernel LIBOS_SO
---init INIT --runtime LIBC_DIRECTORY --host-cpus LIST --timer-cpu CPU` owns
+--init INIT --runtime LIBC_DIRECTORY --host-cpus LIST` owns
 the native backend process.
 Linux `--memory` is a byte count; monitor retains QEMU size syntax.
 
@@ -109,7 +109,7 @@ mounts, file descriptors and terminal state inside their providers.
 If a provider needs additional resource or transport semantics, extend that
 specific contract instead of adding OS branches to the guest or application code.
 
-Keep Rust style aligned with backends/monitor: narrow ownership, direct names,
+Keep Rust style aligned with gr0/uos: narrow ownership, direct names,
 typed state and small functions. Format and lint both host targets.
 Protocol tests exercise asynchronous QMP events, response IDs and command errors;
 7 native Windows tests pass, including Job ownership and mandatory-WHPX policy.

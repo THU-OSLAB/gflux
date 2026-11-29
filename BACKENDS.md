@@ -1,20 +1,20 @@
 # gFlux components and execution backends
 
-The workspace has five Rust crates and one shared architecture over versioned Linux source trees.
+The workspace has separate manager, platform, VM, init, ABI and guest-kernel crates and one shared architecture over versioned Linux source trees.
 
 | Component | Ownership |
 | --- | --- |
 | `manager/` (`gflux-manager`) | OCI input, authorized host resources, instance lifecycle and backend process ownership |
 | `flux/init/` (`gflux-init`) | Workload launch validation and initialization inside the LibOS, followed by application exec |
-| `flux/host/linux/` (`gflux-backend-linux`) | Linux host CPU workers, memory, signals and kmod integration |
-| `backends/monitor/` (`gflux-backend-monitor`) | Privileged monitor boot, page tables, interrupts and timers |
+| `gr0/linux/host/` (`gflux-backend-linux`) | Linux host CPU workers, memory, signals and kmod integration |
+| `gr0/uos/` (`gflux-backend-monitor`) | Privileged monitor boot, page tables, interrupts and timers |
 | `abi/` (`gflux-abi`) | Runtime-independent boot/image and bounded launch contracts |
 | `kernel/` | Shared `arch/gflux`, Linux 6.6/7.2 source trees, and versioned generic patches |
-| `kmod/` | Kernel-side interface used by the Linux backend |
+| `gr0/linux/kmod/` | Kernel-side interface used by the Linux backend |
 
 The manager depends on `gflux-abi`, not on either execution implementation.
 Both backends and init also depend on the contracts. The monitor builds without
-`std`; launch allocations are an opt-in ABI feature. The manager's `platform/`
+`std`; launch allocations are an opt-in ABI feature. The manager's `crates/host/src/platform/`
 module adapts the host OS, while its lifecycle code owns VM/backend processes.
 
 OCI JSON is parsed once by the manager. It emits the versioned launch contract;

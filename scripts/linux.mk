@@ -5,7 +5,7 @@ run:
 	$(BUILD_DIR)/gflux-backend-linux $(RUN_ARGS)
 
 kmod:
-	$(MAKE) -C kmod FLUX_ARCH=$(FLUX_ARCH)
+	$(MAKE) -C gr0/linux/kmod FLUX_ARCH=$(FLUX_ARCH)
 
 build-glibc:
 	./scripts/build-glibc.sh
