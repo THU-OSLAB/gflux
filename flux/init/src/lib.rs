@@ -156,6 +156,18 @@ pub fn run(mode: Transport) -> io::Result<u8> {
         unsafe { libc::unshare(config.namespaces as _) } as _,
         "workload namespaces",
     )?;
+    if let Some(port) = config.port_start {
+        std::fs::write(
+            "/proc/sys/net/ipv4/ip_unprivileged_port_start",
+            port.to_string(),
+        )?;
+    }
+    if let Some((low, high)) = config.ping_group_range {
+        std::fs::write(
+            "/proc/sys/net/ipv4/ping_group_range",
+            format!("{low} {high}"),
+        )?;
+    }
     sys::mount(None, c"/", None, libc::MS_REC | libc::MS_PRIVATE, None)?;
     if !config.hostname.is_empty() {
         sys::check(

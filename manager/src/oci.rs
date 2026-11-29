@@ -290,6 +290,8 @@ struct Mount {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Linux {
     #[serde(default)]
+    sysctl: BTreeMap<String, String>,
+    #[serde(default)]
     namespaces: Vec<Namespace>,
     #[serde(default)]
     masked_paths: Vec<String>,
@@ -574,8 +576,43 @@ fn prepare_resources(
             "uts" => libc::CLONE_NEWUTS,
             "ipc" => libc::CLONE_NEWIPC,
             "network" => libc::CLONE_NEWNET,
+            "cgroup" => libc::CLONE_NEWCGROUP,
+            "time" => libc::CLONE_NEWTIME,
             _ => return Err(invalid(format!("unsupported namespace {}", namespace.kind))),
         } as u32;
+    }
+    let mut port_start = None;
+    let mut ping_group_range = None;
+    for (key, value) in config.linux.sysctl {
+        if namespaces & libc::CLONE_NEWNET as u32 == 0 {
+            return Err(invalid(format!(
+                "sysctl {key} requires a private network namespace"
+            )));
+        }
+        match key.as_str() {
+            "net.ipv4.ip_unprivileged_port_start" => {
+                port_start = Some(
+                    value
+                        .trim()
+                        .parse::<u16>()
+                        .map_err(|_| invalid(format!("invalid {key}")))?,
+                );
+            }
+            "net.ipv4.ping_group_range" => {
+                let mut parts = value.split_ascii_whitespace();
+                let mut gid = || {
+                    parts
+                        .next()
+                        .and_then(|p| p.parse::<u32>().ok())
+                        .ok_or_else(|| invalid(format!("invalid {key}")))
+                };
+                ping_group_range = Some((gid()?, gid()?));
+                if parts.next().is_some() {
+                    return Err(invalid(format!("invalid {key}")));
+                }
+            }
+            _ => return Err(invalid(format!("unsupported sysctl {key}"))),
+        }
     }
     validate_policy_paths(&config.linux.masked_paths)?;
     validate_policy_paths(&config.linux.readonly_paths)?;
@@ -639,6 +676,8 @@ fn prepare_resources(
             },
         namespaces,
         oom_score_adj: process.oom_score_adj,
+        port_start,
+        ping_group_range,
         uid: process.user.uid,
         gid: process.user.gid,
         umask,

@@ -18,9 +18,13 @@ pub const NO_NEW_PRIVILEGES: u32 = 4;
 pub const IMMUTABLE_EXEC: u32 = 8;
 pub const WAIT_FOR_START: u32 = 16;
 const WIRE_OOM_SCORE_ADJ: u32 = 32;
+const WIRE_PORT_START: u32 = 64;
+const WIRE_PING_GROUP_RANGE: u32 = 128;
 const ALL_FLAGS: u32 =
     ROOT_READONLY | TERMINAL | NO_NEW_PRIVILEGES | IMMUTABLE_EXEC | WAIT_FOR_START;
-const NAMESPACES: u32 = 0x0002_0000 | 0x0400_0000 | 0x0800_0000 | 0x2000_0000 | 0x4000_0000;
+const NEWNET: u32 = 0x4000_0000;
+const NAMESPACES: u32 =
+    0x80 | 0x0200_0000 | 0x0002_0000 | 0x0400_0000 | 0x0800_0000 | 0x2000_0000 | 0x4000_0000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -93,6 +97,8 @@ impl Capabilities {
 pub struct Launch {
     pub flags: u32,
     pub namespaces: u32,
+    pub port_start: Option<u16>,
+    pub ping_group_range: Option<(u32, u32)>,
     pub oom_score_adj: Option<i32>,
     pub uid: u32,
     pub gid: u32,
@@ -116,6 +122,8 @@ impl Launch {
         if self
             .oom_score_adj
             .is_some_and(|score| !(-1000..=1000).contains(&score))
+            || ((self.port_start.is_some() || self.ping_group_range.is_some())
+                && self.namespaces & NEWNET == 0)
             || self.flags & !ALL_FLAGS != 0
             || self.namespaces & !NAMESPACES != 0
             || self.umask > 0o777
@@ -183,13 +191,18 @@ impl Launch {
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         self.validate()?;
         let mut writer = Writer(MAGIC.to_vec());
+        let mut wire_flags = self.flags;
+        if self.oom_score_adj.is_some() {
+            wire_flags |= WIRE_OOM_SCORE_ADJ;
+        }
+        if self.port_start.is_some() {
+            wire_flags |= WIRE_PORT_START;
+        }
+        if self.ping_group_range.is_some() {
+            wire_flags |= WIRE_PING_GROUP_RANGE;
+        }
         for word in [
-            self.flags
-                | if self.oom_score_adj.is_some() {
-                    WIRE_OOM_SCORE_ADJ
-                } else {
-                    0
-                },
+            wire_flags,
             self.namespaces,
             self.uid,
             self.gid,
@@ -235,6 +248,13 @@ impl Launch {
         if let Some(score) = self.oom_score_adj {
             writer.word(score as u32);
         }
+        if let Some(port) = self.port_start {
+            writer.word(u32::from(port));
+        }
+        if let Some((low, high)) = self.ping_group_range {
+            writer.word(low);
+            writer.word(high);
+        }
         if writer.0.len() > MAX_BYTES {
             return Err(Error::Bounds);
         }
@@ -251,7 +271,7 @@ impl Launch {
         }
         let flags = reader.word()?;
         let mut launch = Self {
-            flags: flags & !WIRE_OOM_SCORE_ADJ,
+            flags: flags & !(WIRE_OOM_SCORE_ADJ | WIRE_PORT_START | WIRE_PING_GROUP_RANGE),
             namespaces: reader.word()?,
             uid: reader.word()?,
             gid: reader.word()?,
@@ -306,6 +326,12 @@ impl Launch {
         }
         if flags & WIRE_OOM_SCORE_ADJ != 0 {
             launch.oom_score_adj = Some(reader.word()? as i32);
+        }
+        if flags & WIRE_PORT_START != 0 {
+            launch.port_start = Some(reader.word()?.try_into().map_err(|_| Error::Policy)?);
+        }
+        if flags & WIRE_PING_GROUP_RANGE != 0 {
+            launch.ping_group_range = Some((reader.word()?, reader.word()?));
         }
         if !reader.0.is_empty() {
             return Err(Error::Trailing);
