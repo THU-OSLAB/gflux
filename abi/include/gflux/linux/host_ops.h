@@ -60,14 +60,5 @@ struct gflux_host_info {
 	unsigned long counter_hz;
 };
 
-/* Slots match struct gflux_rodata in asm/runtime.h. */
-struct gflux_linux_rodata {
-	void *syscall_fast;
-	void *syscall;
-	void *syscall_gate;
-	void *syscall_sigreturn_nostack;
-} __attribute__((__aligned__(4096)));
-
-#define GFLUX_RODATA_HEADER_SIZE 4096
 
 #endif /* _GFLUX_HOST_OPS_H */

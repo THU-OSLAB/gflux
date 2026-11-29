@@ -56,11 +56,6 @@ pub(super) fn boot(
         target: "/gflux-bootstrap".into(),
         readonly: true,
     });
-    mounts.push(HostMount {
-        source: path(&options.runtime)?,
-        target: "/gflux-runtime".into(),
-        readonly: true,
-    });
     let program = format!(
         "/gflux-bootstrap/{}",
         init.file_name()
@@ -72,8 +67,6 @@ pub(super) fn boot(
         LinuxBoot {
             version: 1,
             kernel: path(&options.kernel)?,
-            // Init installs the selected libc at the workload's ordinary ELF
-            // paths. A bootstrap-only interpreter override would outlive chroot.
             interpreter: String::new(),
             arguments: vec![program.clone(), "--transport".into(), "linux".into()],
             program,

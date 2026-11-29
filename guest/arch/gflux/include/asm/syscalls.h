@@ -30,10 +30,9 @@ asmlinkage long sys_gflux_perf_event_open(
 asmlinkage long sys_gflux_iopl(unsigned int level);
 asmlinkage long sys_gflux_ioperm(unsigned long from, unsigned long num,
 				int turn_on);
-asmlinkage long sys_gflux_madvise(unsigned long start, size_t len_in, int behavior);
-asmlinkage long sys_gflux_mprotect(unsigned long start, size_t len,
-				 unsigned long prot);
-asmlinkage long sys_gflux_munmap(unsigned long addr, size_t len);
+asmlinkage long sys_mmap(unsigned long addr, unsigned long len,
+			 unsigned long prot, unsigned long flags,
+			 unsigned long fd, unsigned long off);
 extern const char *gflux_elf_interpreter;
 #else
 asmlinkage long sys_gflux_iopl(unsigned int level);

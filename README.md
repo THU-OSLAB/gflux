@@ -46,7 +46,6 @@ guest/linux/        Linux 7.2 source tree
 guest/patches/      downstream patch series: linux/ and uos/
 scripts/            build, patch and image entry points
 playground/         Docker/OCI playground notes and assets
-third-party/glibc/  pinned guest libc
 ```
 
 ## Build
@@ -60,6 +59,7 @@ The `linux` host implementation builds the guest image as
 ```sh
 make -j24 build GFLUX_HOST=linux KCONFIG=linux_full_defconfig SMP=1 MAX_CPUS=4
 make kmod GFLUX_HOST=linux                   # against the running kernel
+./scripts/build-init.sh                     # statically linked OCI init
 ```
 
 The `uos` host implementation builds the guest image and the uos Multiboot
@@ -68,7 +68,6 @@ kernel, and packages them into an ISO:
 ```sh
 make build-guest-image GFLUX_HOST=uos        # guest: build/uos/guest-image/gflux.elf
 make build-uos GFLUX_HOST=uos                # uos: build/uos/gflux-uos.iso
-make build-oci-image GFLUX_HOST=uos          # OCI initramfs image
 ```
 
 `build-guest-image` embeds an initramfs only when `GFLUX_INITRAMFS_SOURCE`
@@ -80,7 +79,6 @@ names one.
 | `build/linux/libgflux-linux.so` | guest image loaded by the host Linux runtime |
 | `build/uos/gflux-uos.iso` | uos kernel image |
 | `build/uos/gflux-uos-guest.iso` | uos kernel with a guest module |
-| `build/uos/gflux-oci.iso` | OCI bootstrap image |
 | `target/release/gflux-manager` | lifecycle CLI |
 
 `make info` prints the selected host implementation, build directory and guest
@@ -90,15 +88,15 @@ source. Build output defaults to `build/<host>`; `BUILD_DIR` overrides it.
 
 ```sh
 gflux-manager run-bundle --host linux --bundle DIR --kernel GUEST_SO --init INIT \
-    --runtime LIBC_DIRECTORY --host-cpus LIST
+    --host-cpus LIST
 gflux-manager run-uos --image build/uos/gflux-uos.iso --cpus N --memory SIZE
 gflux-manager doctor
 ```
 
-`--host linux|uos` selects the host implementation; `run-bundle` prepares the
-OCI resources for either one. A container's OCI runtime lifecycle (`create`,
-`start`, `state`, `kill`, `delete`) is served by `gflux-runtime`, whose
-implementation lives in the manager library (`manager/src/runtime/`).
+OCI bundles run on `--host linux`; applications use the image's own libc.
+Running OCI bundles on `uos` requires the uos switcher. A container's OCI
+lifecycle (`create`, `start`, `state`, `kill`, `delete`) is served by
+`gflux-runtime`, implemented in `manager/src/runtime/`.
 
 ## Patch series
 

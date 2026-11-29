@@ -1,14 +1,11 @@
-# Only host Linux builds mutate the guest tree. Running an existing binary,
-# building a host module against its own KDIR, and building libc do not.
-.PHONY: run kmod build-glibc
+# Only host Linux builds mutate the guest tree. Running an existing binary
+# and building a host module against its own KDIR do not.
+.PHONY: run kmod
 run:
 	$(BUILD_DIR)/gflux-host-linux $(RUN_ARGS)
 
 kmod:
 	$(MAKE) -C host/linux/kmod
-
-build-glibc:
-	./scripts/build-glibc.sh
 
 # Keep the whole Linux build inside one patch transaction, including failed
 # builds and multiple goals.
@@ -22,7 +19,7 @@ check:
 	$(MAKE) conf-kernel
 
 else
-delegated_goals := $(filter-out help info run kmod build-glibc,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),all))
+delegated_goals := $(filter-out help info run kmod,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),all))
 first_goal := $(firstword $(delegated_goals))
 .PHONY: $(delegated_goals)
 ifneq ($(first_goal),)

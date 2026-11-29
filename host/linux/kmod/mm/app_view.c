@@ -220,7 +220,6 @@ int gflux_app_project(struct gflux_app_view *view, unsigned long seq,
 	int err = 0;
 
 	if (!view || addr < PAGE_SIZE || addr >= GFLUX_PHYS_BASE ||
-	    (addr >= GFLUX_RODATA_ADDR && addr < GFLUX_RUNTIME_END) ||
 	    gflux_kernel_alias(addr) || !gflux_alias_reservation_vma(trusted))
 		return 0;
 
@@ -242,11 +241,9 @@ int gflux_app_project(struct gflux_app_view *view, unsigned long seq,
 	mmap_write_lock_nested(view->root, SINGLE_DEPTH_NESTING);
 	vma = vma_lookup(view->root, addr);
 	if (!vma) {
-		/* The first PMD also contains the fixed runtime return area. */
-		unsigned long size = addr < PMD_SIZE ? PAGE_SIZE : PMD_SIZE;
-
-		vma = gflux_install_special_mapping(view->root, round_down(addr, size), size,
-				      VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP, &app_mapping);
+		vma = gflux_install_special_mapping(view->root,
+				round_down(addr, PMD_SIZE), PMD_SIZE,
+				VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP, &app_mapping);
 		if (IS_ERR(vma)) {
 			err = PTR_ERR(vma);
 			goto out_mmap;

@@ -31,7 +31,7 @@ CFLAGS_console.o += -I$(srctree)
 CFLAGS_elastic.o += -I$(srctree)
 
 obj-y += entry.o process.o cpu_match.o cpu_setup.o syscall.o signal.o extable.o
-obj-y += runtime.o cpuinfo.o atomic_linkage.o elf.o ../vdso/
+obj-y += cpuinfo.o atomic_linkage.o elf.o ../vdso/
 obj-$(CONFIG_MODULES) += module.o
 
 obj-y += ../../../crypto/

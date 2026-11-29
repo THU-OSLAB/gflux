@@ -2,9 +2,6 @@
 #ifndef _ASM_GFLUX_PAGE_H
 #define _ASM_GFLUX_PAGE_H
 
-/* Match x86 Linux: data is NX unless the task requests READ_IMPLIES_EXEC. */
-#define VM_DATA_DEFAULT_FLAGS VM_DATA_FLAGS_TSK_EXEC
-
 #define ARCH_PFN_OFFSET (memory_start >> PAGE_SHIFT)
 
 /*
@@ -29,6 +26,9 @@
 #endif
 
 #ifdef CONFIG_GFLUX_HOST_LINUX
+/* Match x86 Linux: data is NX unless the task requests READ_IMPLIES_EXEC. */
+#define VMA_DATA_DEFAULT_FLAGS VMA_DATA_FLAGS_TSK_EXEC
+
 #ifndef __ASSEMBLY__
 
 #include <linux/pfn.h>

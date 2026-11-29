@@ -1,12 +1,7 @@
 gflux_start_kernel
 gflux_start_kernel_secondary
-gflux_syscall
-gflux_syscall_dispatch
-gflux_syscall_sigreturn_nostack
-gflux_syscall_fast
 gflux_syscall_env
 gflux_signal_handler
-gflux_sys_mmap
 gflux_kmalloc
 gflux_kfree
 gflux_is_kernel_memory

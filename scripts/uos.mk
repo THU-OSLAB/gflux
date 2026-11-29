@@ -1,4 +1,4 @@
-.PHONY: all build build-uos build-linux build-guest-image build-oci-image build-glibc build-libc-init build-manager check run clean doctor
+.PHONY: all build build-uos build-linux build-guest-image build-manager check run clean doctor
 
 all: build
 
@@ -12,15 +12,6 @@ build-linux:
 
 build-guest-image:
 	./scripts/build-guest-image.sh
-
-build-oci-image:
-	./scripts/build-oci-image.sh
-
-build-glibc:
-	./scripts/build-glibc.sh
-
-build-libc-init: build-glibc
-	./scripts/build-libc-init.sh
 
 build-manager:
 	cargo build --release -p gflux-manager

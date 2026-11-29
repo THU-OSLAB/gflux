@@ -3,7 +3,6 @@
 mod dev;
 mod mounts;
 mod policy;
-mod runtime;
 
 use crate::host::Host;
 use crate::mount;
@@ -13,7 +12,6 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 
 pub const ROOT: &str = "/gflux-root";
-pub const RUNTIME: &str = "/gflux-runtime";
 
 #[repr(C)]
 struct OpenHow {
@@ -85,7 +83,6 @@ pub fn setup(config: &Launch, host: Host) -> io::Result<()> {
     )?;
     let root = open_root()?;
     mounts::apply(&root, config, host)?;
-    runtime::install(&root)?;
     if !config.masked_paths.is_empty() {
         let _ = std::fs::OpenOptions::new()
             .read(true)

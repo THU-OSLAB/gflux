@@ -141,8 +141,6 @@ fn validate(description: &Description) -> io::Result<()> {
         || description.irq_bytes as usize != std::mem::size_of::<std::ffi::c_int>()
         || description.max_cpus == 0
         || description.max_cpus > 1024
-        || description.rodata_address & 4095 != 0
-        || description.rodata_address == 0
         || description.physical_base & 4095 != 0
         || description.physical_base == 0
         || description.signal_slots == 0

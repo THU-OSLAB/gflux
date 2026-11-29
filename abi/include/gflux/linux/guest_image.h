@@ -6,7 +6,7 @@
 #include <gflux/linux/switcher.h>
 
 #define GFLUX_GUEST_IMAGE_MAGIC 0x47464e31U
-#define GFLUX_GUEST_IMAGE_VERSION 1
+#define GFLUX_GUEST_IMAGE_VERSION 2
 #define GFLUX_GUEST_IMAGE_X86 1
 #define GFLUX_GUEST_IMAGE_SMP 8U
 #define GFLUX_GUEST_IMAGE_POSIX_USER_RETURN 256U
@@ -22,9 +22,6 @@ struct gflux_guest_image_description {
 	__u32 ops_bytes;
 	__u32 irq_bytes;
 	__u64 physical_base;
-	__u64 rodata_address;
-	__u64 return_address;
-	__u64 return_bytes;
 	__u32 signal_slots;
 	__u32 reserved;
 };
@@ -72,34 +69,6 @@ extern void gflux_start_kernel_secondary(int cpu);
 
 
 /**
- * gflux_syscall - entry point for syscalls from user space. This function
- * includes the shim layer that distinguishes between gflux-handled and
- * host-handled syscalls. Argument is passed in the standard Linux x86_64
- * syscall calling convention:
- *
- * rax: syscall number;
- * rdi, rsi, rdx, r10, r8, r9: args 1~6.
- *
- * Return: syscall return value.
- */
-extern long gflux_syscall(void);
-
-/**
- * gflux_syscall_dispatch - select the fast or full-context syscall entry
- *
- * Arguments use the standard Linux x86_64 syscall calling convention.
- */
-extern long gflux_syscall_dispatch(void);
-
-/**
- * gflux_syscall_sigreturn_nostack - rt_sigreturn entry for a restorer that
- * cannot push a synthetic return address onto a read-only signal stack
- *
- * Arguments use the standard Linux x86-64 syscall calling convention.
- */
-extern long gflux_syscall_sigreturn_nostack(void);
-
-/**
  * gflux_syscall_env - entry point for syscalls from user space already on kernel
  * stack without stack switch. This function is mainly intended for gflux initialization.
  * Argument is passed in the standard Linux x86_64 function calling convention:
@@ -111,19 +80,6 @@ extern long gflux_syscall_sigreturn_nostack(void);
  */
 extern long gflux_syscall_env(int nr, long arg1, long arg2, long arg3, long arg4,
 			     long arg5, long arg6);
-
-/**
- * gflux_syscall_fast - entry point for syscalls from user space without restoring
- * registers. This function is mainly intended for fast syscall paths. Argument is
- * passed in the standard Linux x86_64 function callingconvention:
- *
- * rdi: syscall number;
- * rsi, rdx, rcx, r8, r9, 0x8(rsp): args 1~6;
- *
- * Return: syscall return value.
- */
-extern long gflux_syscall_fast(long nr, long arg1, long arg2, long arg3,
-			      long arg4, long arg5, long arg6);
 
 /**
  * gflux_signal_handler - delivers host signal to gflux
@@ -138,22 +94,6 @@ extern int gflux_signal_handler(int sig, void *info, void *ucontext,
 				int gflux_cpu);
 
 extern long gflux_kernel_exec(const char *path, char **argv, char **envp);
-
-/**
- * gflux_sys_mmap - map through guest Linux MM and executable-byte policy
- *
- * @addr: memory address
- * @len: memory length
- * @prot: protection flags
- * @flags: flags
- * @fd: file descriptor
- * @off: offset
- *
- * Return: mmap return value.
- */
-extern long gflux_sys_mmap(unsigned long addr, unsigned long len,
-			  unsigned long prot, unsigned long flags,
-			  unsigned long fd, unsigned long off);
 
 /**
  * gflux_kmalloc - allocate kernel memory

@@ -35,13 +35,13 @@ gflux-manager inspect-linux ELF_PATH
 gflux-manager qemu-command [OPTIONS]
 gflux-manager run-uos [--name NAME] [--image PATH] [--cpus N] [--memory SIZE] \
     [--accel kvm|whpx|tcg] [--host-cpus LIST] [--host-cpu CPU]
-gflux-manager run-bundle --host linux|uos --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO ...
+gflux-manager run-bundle --host linux --bundle DIRECTORY --kernel GUEST_SO --init INIT --host-cpus LIST
 ```
 
-`run-bundle --host linux` needs `--kernel GUEST_SO --init INIT --runtime
-LIBC_DIRECTORY --host-cpus LIST`; `--host-cpu` pins the host sidecar.
-`--host uos` boots the supplied ISO. The guest `--memory` is a byte count; the
-QEMU size syntax applies only to the VM allocation.
+`--init` points to the statically linked bootstrap executable. Applications use
+any loader and libc supplied by their own image. The guest `--memory` is a byte
+count; the QEMU size syntax applies only to the VM allocation. OCI bundles on
+`uos` require its switcher.
 
 ## Build
 

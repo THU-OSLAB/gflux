@@ -28,8 +28,6 @@ const struct gflux_guest_image_description *gflux_guest_image_describe(void)
 		.version = GFLUX_GUEST_IMAGE_VERSION,
 		.bytes = sizeof(struct gflux_guest_image_description),
 		.arch = GFLUX_GUEST_IMAGE_X86,
-		.return_address = GFLUX_RETURN_ADDR,
-		.return_bytes = GFLUX_RETURN_AREA_SIZE,
 		.features = GFLUX_GUEST_IMAGE_POSIX_USER_RETURN |
 			(IS_ENABLED(CONFIG_SMP) ? GFLUX_GUEST_IMAGE_SMP : 0),
 		.max_cpus = NR_CPUS,
@@ -37,13 +35,10 @@ const struct gflux_guest_image_description *gflux_guest_image_describe(void)
 		.ops_bytes = sizeof(struct gflux_host_operations),
 		.irq_bytes = sizeof(int),
 		.physical_base = GFLUX_PHYS_BASE,
-		.rodata_address = GFLUX_RODATA_ADDR,
 		.signal_slots = GFLUX_SIGNAL_STACK_SLOTS,
 	};
 
-	BUILD_BUG_ON(sizeof(struct gflux_guest_image_description) != 72);
-	BUILD_BUG_ON(GFLUX_SYSCALL_FLAGS_STACK_ADDR - GFLUX_RETURN_ADDR != 8192);
-	BUILD_BUG_ON(GFLUX_SYSCALL_FLAGS_STACK_SIZE != 8192);
+	BUILD_BUG_ON(sizeof(struct gflux_guest_image_description) != 48);
 	BUILD_BUG_ON(sizeof(struct gflux_guest_image_host) != 80);
 	return &description;
 }

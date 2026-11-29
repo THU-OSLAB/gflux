@@ -216,9 +216,7 @@ mod tests {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             fs::create_dir(&root).unwrap();
-            for name in ["rootfs", "runtime"] {
-                fs::create_dir(root.join(name)).unwrap();
-            }
+            fs::create_dir(root.join("rootfs")).unwrap();
             fs::write(root.join("init"), b"fixture").unwrap();
             fs::write(root.join("kernel"), b"fixture").unwrap();
             fs::write(root.join("config.json"),r#"{"ociVersion":"1.2.0","root":{"path":"rootfs"},"process":{"args":["/bin/true"],"env":["PATH=/bin"],"cwd":"/","terminal":false,"user":{"uid":0,"gid":0}},"linux":{"namespaces":[{"type":"mount"}]}}"#).unwrap();
@@ -239,7 +237,7 @@ mod tests {
         let executable = root.join("host-process");
         let description = Description {
             magic: guest_image::MAGIC,
-            version: 1,
+            version: guest_image::VERSION,
             arch: guest_image::X86,
             max_cpus: 4,
             ..Description::default()
@@ -286,8 +284,6 @@ else:
             root.join("kernel").display().to_string(),
             "--init".into(),
             root.join("init").display().to_string(),
-            "--runtime".into(),
-            root.join("runtime").display().to_string(),
             "--host-cpus".into(),
             "1,2".into(),
             "--timer-cpu".into(),
@@ -307,7 +303,7 @@ else:
         let executable = root.join("host-process");
         let description = Description {
             magic: guest_image::MAGIC,
-            version: 1,
+            version: guest_image::VERSION,
             arch: guest_image::X86,
             max_cpus: 4,
             ..Description::default()
@@ -342,8 +338,6 @@ else:
             root.join("kernel").display().to_string(),
             "--init".into(),
             root.join("init").display().to_string(),
-            "--runtime".into(),
-            root.join("runtime").display().to_string(),
             "--host-cpus".into(),
             "1,2".into(),
             "--timer-cpu".into(),

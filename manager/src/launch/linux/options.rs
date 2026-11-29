@@ -8,7 +8,6 @@ pub(super) struct Options {
     pub(super) executable: PathBuf,
     pub(super) kernel: PathBuf,
     pub(super) init: PathBuf,
-    pub(super) runtime: PathBuf,
     pub(super) cpus: Vec<u32>,
     pub(super) timer_cpu: Option<u32>,
     pub(super) memory: u64,
@@ -37,7 +36,6 @@ impl Options {
                 "--host-executable",
                 "--kernel",
                 "--init",
-                "--runtime",
                 "--host-cpus",
                 "--timer-cpu",
                 "--memory",
@@ -84,7 +82,6 @@ impl Options {
             executable,
             kernel,
             init: required("--init")?.into(),
-            runtime: required("--runtime")?.into(),
             cpus,
             timer_cpu: options
                 .get("--timer-cpu")

@@ -64,7 +64,6 @@ fn create(dir: &Path, options: &CreateOptions) -> io::Result<()> {
     for (key, option, required) in [
         ("GFLUX_KERNEL", "--kernel", true),
         ("GFLUX_INIT", "--init", true),
-        ("GFLUX_RUNTIME", "--runtime", true),
         ("GFLUX_HOST_CPUS", "--host-cpus", true),
         ("GFLUX_HOST_EXECUTABLE", "--host-executable", false),
         ("GFLUX_COUNTER_HZ", "--counter-hz", false),

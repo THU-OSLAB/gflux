@@ -235,7 +235,7 @@ mod tests {
             Err(ElfError::Permissions)
         ));
         data = fixture();
-        put64(&mut data, 88, 0x100000);
+        put64(&mut data, 88, BASE - 4096);
         assert!(matches!(
             ElfImage::parse(&data, BASE, LIMIT),
             Err(ElfError::MemoryRange)

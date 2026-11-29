@@ -12,11 +12,9 @@
 #include <linux/security.h>
 #include <linux/syscalls.h>
 #include <linux/nospec.h>
-#include <linux/mman.h>
 #include <linux/mutex.h>
 #include <linux/err.h>
 #include <linux/string.h>
-#include <linux/overflow.h>
 
 #include <linux/perf_event.h>
 #include <asm/mmu.h>
@@ -27,29 +25,10 @@
 #include <asm/syscall.h>
 #include <asm/processor.h>
 #include <asm/processor-flags.h>
-#include <gflux/linux/guest_image.h>
 
 typedef long (*syscall_ptr_t)(long a1, ...);
 
 #define GFLUX_IOPORT_COUNT 65536UL
-
-#define GFLUX_MAP_FIXED_FLAGS (MAP_FIXED | MAP_FIXED_NOREPLACE)
-
-/* The runtime header, call gates and return targets are guest-owned. Linux
- * mm syscalls must never split, remap or protect that interval.
- */
-static __always_inline bool gflux_runtime_reserved_range(unsigned long start,
-						       unsigned long len)
-{
-	if (!len)
-		return false;
-	if (start < PAGE_SIZE)
-		return true;
-	if (start >= GFLUX_RUNTIME_END)
-		return false;
-
-	return start >= GFLUX_RODATA_ADDR || len > GFLUX_RODATA_ADDR - start;
-}
 
 SYSCALL_DEFINE5(gflux_perf_event_open,
 		struct perf_event_attr __user *, attr_uptr,
@@ -58,14 +37,6 @@ SYSCALL_DEFINE5(gflux_perf_event_open,
 	return -ENODEV;
 }
 
-asmlinkage long sys_gflux_mmap(unsigned long addr, unsigned long len,
-			     unsigned long prot, unsigned long flags,
-			     unsigned long fd, unsigned long off);
-asmlinkage long sys_gflux_mprotect(unsigned long start, size_t len,
-				 unsigned long prot);
-asmlinkage long sys_gflux_mremap(unsigned long addr, unsigned long old_len,
-			       unsigned long new_len, unsigned long flags,
-			       unsigned long new_addr);
 #define __SYSCALL(nr, sym) [nr] = sym,
 asmlinkage const void *syscall_table[] __read_mostly = {
 #include <asm/syscalls_64.h>
@@ -220,66 +191,11 @@ SYSCALL_DEFINE3(gflux_ioperm, unsigned long, from, unsigned long, num, int,
 	return gflux_host_ioperm(from, num, turn_on);
 }
 
-SYSCALL_DEFINE3(gflux_mprotect, unsigned long, start, size_t, len,
-		unsigned long, prot)
-{
-	if (offset_in_page(start))
-		return -EINVAL;
-	if (gflux_runtime_reserved_range(start, len))
-		return start < PAGE_SIZE ? -ENOMEM : -EPERM;
-	return sys_mprotect(start, len, prot);
-}
-
-SYSCALL_DEFINE2(gflux_munmap, unsigned long, addr, size_t, len)
-{
-	if (gflux_runtime_reserved_range(addr, len))
-		return -EPERM;
-	return vm_munmap(addr, len);
-}
-
-SYSCALL_DEFINE5(gflux_mremap, unsigned long, addr, unsigned long, old_len,
-		unsigned long, new_len, unsigned long, flags,
-		unsigned long, new_addr)
-{
-	if (!PAGE_ALIGNED(addr))
-		return -EINVAL;
-	if (gflux_runtime_reserved_range(addr, old_len) ||
-	    ((flags & MREMAP_FIXED) &&
-	     gflux_runtime_reserved_range(new_addr, new_len)))
-		return -EPERM;
-	return sys_mremap(addr, old_len, new_len, flags, new_addr);
-}
-
-SYSCALL_DEFINE3(gflux_madvise, unsigned long, start, size_t, len, int, behavior)
-{
-	if (!PAGE_ALIGNED(start))
-		return -EINVAL;
-	if (gflux_runtime_reserved_range(start, len))
-		return -EPERM;
-	return sys_madvise(start, len, behavior);
-}
-
-long gflux_sys_mmap(unsigned long addr, unsigned long len, unsigned long prot,
-		   unsigned long flags, unsigned long fd, unsigned long off)
-{
-	unsigned int read_implies_exec = current->personality & READ_IMPLIES_EXEC;
-	long ret;
-
-	if (offset_in_page(off))
-		return -EINVAL;
-	if ((flags & GFLUX_MAP_FIXED_FLAGS) &&
-	    gflux_runtime_reserved_range(addr, len))
-		return -EPERM;
-	/* Resolve effective executable permissions against the resulting VMA. */
-	current->personality &= ~READ_IMPLIES_EXEC;
-	ret = ksys_mmap_pgoff(addr, len, prot, flags, fd, off >> PAGE_SHIFT);
-	current->personality |= read_implies_exec;
-	return ret;
-}
-
-SYSCALL_DEFINE6(gflux_mmap, unsigned long, addr, unsigned long, len,
+SYSCALL_DEFINE6(mmap, unsigned long, addr, unsigned long, len,
 		unsigned long, prot, unsigned long, flags,
 		unsigned long, fd, unsigned long, off)
 {
-	return gflux_sys_mmap(addr, len, prot, flags, fd, off);
+	if (offset_in_page(off))
+		return -EINVAL;
+	return ksys_mmap_pgoff(addr, len, prot, flags, fd, off >> PAGE_SHIFT);
 }

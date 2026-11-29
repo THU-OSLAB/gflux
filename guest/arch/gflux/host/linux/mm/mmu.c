@@ -102,8 +102,6 @@ static int gflux_app_prot(struct mm_struct *mm, struct vm_area_struct *vma,
 	    addr >= TASK_SIZE || nr > (TASK_SIZE - addr) >> PAGE_SHIFT)
 		return 0;
 	end = addr + ((unsigned long)nr << PAGE_SHIFT);
-	if (addr < GFLUX_RUNTIME_END && end > GFLUX_RODATA_ADDR)
-		return 0;
 	if (addr < vma->vm_start || end > vma->vm_end ||
 	    !(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)))
 		return 0;
