@@ -421,6 +421,7 @@ pub struct Prepared {
     pub manifest: Manifest,
     pub directory: PathBuf,
     pub terminal: bool,
+    pub(crate) console_size: (u16, u16),
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -864,6 +865,7 @@ fn prepare_resources(
         manifest,
         directory,
         terminal: process.terminal,
+        console_size: (size.width, size.height),
     })
 }
 

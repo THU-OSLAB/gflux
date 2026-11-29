@@ -83,6 +83,7 @@ mod linux {
     fn create(dir: &Path, args: &[String]) -> io::Result<()> {
         let mut bundle = env::current_dir()?;
         let mut pidfile = None;
+        let mut console_socket = None;
         let mut iter = args.iter();
         while let Some(opt) = iter.next() {
             let val = iter
@@ -90,6 +91,7 @@ mod linux {
                 .ok_or_else(|| error("missing create option value"))?;
             match &**opt {
                 "--bundle" | "-b" => bundle = val.into(),
+                "--console-socket" if console_socket.is_none() => console_socket = Some(val),
                 "--pid-file" => pidfile = Some(PathBuf::from(val)),
                 _ => return Err(error("unsupported create option")),
             }
@@ -101,6 +103,15 @@ mod linux {
             .arg(&control)
             .arg("--bundle")
             .arg(&bundle);
+        if let Some(socket) = console_socket {
+            // The shim waits for the create command's diagnostic pipe to close.
+            // The backend receives its own PTY when the supervisor starts it.
+            cmd.arg("--console-socket")
+                .arg(socket)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
         for (key, option, required) in [
             ("GFLUX_KERNEL", "--kernel", true),
             ("GFLUX_INIT", "--init", true),

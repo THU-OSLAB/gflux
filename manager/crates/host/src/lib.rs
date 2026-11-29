@@ -6,6 +6,8 @@ pub mod console;
 pub mod file_export;
 #[cfg(target_os = "linux")]
 pub mod hostfs;
+#[cfg(target_os = "linux")]
+pub mod oci_console;
 pub mod platform;
 #[cfg(target_os = "linux")]
 pub mod stdio_bridge;

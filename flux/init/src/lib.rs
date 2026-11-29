@@ -233,7 +233,7 @@ pub fn run(mode: Transport) -> io::Result<u8> {
             "bootstrap byte streams",
         )?;
     }
-    let tty = if terminal {
+    let tty = if terminal && mode == Transport::Monitor {
         Some(transport::terminal_device()?)
     } else {
         None
@@ -400,6 +400,10 @@ fn child_exec(
     }
     let descriptors = if let Some(tty) = tty {
         [tty; 3]
+    } else if config.flags & TERMINAL != 0 {
+        // Linux installed the gr3 terminal files at bootstrap. Keep their
+        // distinct read and write modes when handing them to the workload.
+        [0, 1, 2]
     } else {
         [pipes[0][0], pipes[1][1], pipes[2][1]]
     };
@@ -430,7 +434,7 @@ fn child_exec(
         group.enforce(&config.devices)?;
     }
     sys::check(unsafe { libc::setsid() } as _, "application session")?;
-    if tty.is_some() {
+    if config.flags & TERMINAL != 0 {
         sys::check(
             unsafe { libc::ioctl(0, libc::TIOCSCTTY, 1) } as _,
             "controlling tty",

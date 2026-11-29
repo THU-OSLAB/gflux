@@ -28,6 +28,7 @@ struct Options {
     memory: u64,
     counter_hz: u64,
     console_log: Option<PathBuf>,
+    console_socket: Option<PathBuf>,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -56,6 +57,7 @@ impl Options {
                 "--memory",
                 "--counter-hz",
                 "--console-log",
+                "--console-socket",
             ]
             .contains(&option.as_str())
             {
@@ -105,6 +107,7 @@ impl Options {
             memory: number("--memory", 512 << 20)?,
             counter_hz: number("--counter-hz", 0)?,
             console_log: options.get("--console-log").map(PathBuf::from),
+            console_socket: options.get("--console-socket").map(PathBuf::from),
         })
     }
 }
@@ -276,9 +279,16 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     file.sync_all()?;
     drop(file);
     supervisor::install_signals()?;
-    let _terminal = Terminal::acquire(prepared.terminal)?;
+    let _terminal = Terminal::acquire(prepared.terminal && options.console_socket.is_none())?;
     let mut command = Command::new(executable);
     command.arg("run").arg("--config").arg(&config_path);
+    if let Some(socket) = &options.console_socket {
+        if !prepared.terminal {
+            return Err(invalid("--console-socket requires process.terminal"));
+        }
+        let (width, height) = prepared.console_size;
+        gflux_manager_host::oci_console::attach(&mut command, socket, width, height)?;
+    }
     FileExport::install(&mut command, file_exports);
     let cgroup_lock = match (
         prepared.cgroup_path.as_ref(),
@@ -309,6 +319,7 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     } else {
         OwnedChild::spawn(&mut command, true)?
     };
+    drop(command);
     if let Some(control) = control {
         let backend = supervisor::ProcessIdentity::capture(child.id() as i32)?;
         let path = control
