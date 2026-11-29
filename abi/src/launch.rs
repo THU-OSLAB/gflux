@@ -3,6 +3,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+pub const FILE_EXPORT: &str = "gflux-file-export";
 pub const EXPORT_FILESYSTEM: &str = "gflux-export";
 pub const IMMUTABLE_ROOT_REQUEST: u64 = 0x4746_0001;
 

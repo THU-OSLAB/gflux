@@ -143,7 +143,7 @@ mod linux {
                     .create_new(true)
                     .mode(0o600)
                     .open(&file)?;
-                if let Err(e) = writeln!(fd, "{pid}") {
+                if let Err(e) = write!(fd, "{pid}") {
                     let _ = fs::remove_file(file);
                     return Err(e);
                 }

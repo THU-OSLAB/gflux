@@ -3,6 +3,8 @@
 pub mod cgroup;
 pub mod console;
 #[cfg(target_os = "linux")]
+pub mod file_export;
+#[cfg(target_os = "linux")]
 pub mod hostfs;
 pub mod platform;
 #[cfg(target_os = "linux")]

@@ -25,6 +25,10 @@ pub enum Transport {
 
 impl Transport {
     fn mount_export(self, tag: &str, target: &CStr, flags: u64) -> io::Result<()> {
+        self.mount_export_node(tag, target, flags, false)
+    }
+
+    fn mount_export_node(self, tag: &str, target: &CStr, flags: u64, file: bool) -> io::Result<()> {
         if tag.is_empty()
             || !tag
                 .bytes()
@@ -33,6 +37,7 @@ impl Transport {
             return Err(io::Error::other("invalid export identifier"));
         }
         match self {
+            Self::Monitor if file => Err(io::Error::other("file export requires Linux transport")),
             Self::Monitor => sys::mount(
                 Some(&sys::string(tag)?),
                 target,
@@ -41,7 +46,8 @@ impl Transport {
                 None,
             ),
             Self::Linux => {
-                let source = sys::string(&format!("/gflux-exports/{tag}"))?;
+                let suffix = if file { "/file" } else { "" };
+                let source = sys::string(&format!("/gflux-exports/{tag}{suffix}"))?;
                 sys::bind_mount(&source, target, flags)
             }
         }

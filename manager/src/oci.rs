@@ -399,7 +399,7 @@ fn bind_cache_policies(
             .filter(|m| Path::new(&m.destination) == Path::new(&entry.destination));
         let target = targets
             .next()
-            .filter(|m| m.options.iter().any(|o| o == "bind"));
+            .filter(|m| m.options.iter().any(|o| o == "bind" || o == "rbind"));
         let Some(target) = target else {
             return Err(invalid("cache policy must name an OCI bind destination"));
         };
@@ -463,6 +463,7 @@ fn normalize_mount(
     base: &Path,
     exports: &mut Vec<Export>,
     cache: Cache,
+    monitor: bool,
 ) -> io::Result<LaunchMount> {
     container_path(&mount.destination)?;
     if mount.destination == "/" {
@@ -470,12 +471,16 @@ fn normalize_mount(
     }
     let mut flags = 0;
     let mut data = Vec::new();
-    let mut bind = false;
+    let mut bind = mount.kind == "bind";
+    let mut recursive = false;
     for option in mount.options {
         valid_string(&option)?;
         match option.as_str() {
             "bind" => bind = true,
-            "rbind" => return Err(invalid("recursive host bind exports are not implemented")),
+            "rbind" => {
+                bind = true;
+                recursive = true;
+            }
             "ro" => flags |= libc::MS_RDONLY,
             "rw" => flags &= !libc::MS_RDONLY,
             "nodev" => flags |= libc::MS_NODEV,
@@ -511,13 +516,21 @@ fn normalize_mount(
         if cache == Cache::Immutable && flags & libc::MS_RDONLY == 0 {
             return Err(invalid("immutable bind exports require ro"));
         }
-        let source = authorized_source(
-            &base.join(
-                mount
-                    .source
-                    .ok_or_else(|| invalid("bind mount requires source"))?,
-            ),
-        )?;
+        let requested = base.join(
+            mount
+                .source
+                .ok_or_else(|| invalid("bind mount requires source"))?,
+        );
+        let canonical = fs::canonicalize(requested)?;
+        let file = !monitor && canonical.is_file();
+        if recursive && !file {
+            return Err(invalid("recursive directory exports are unsupported"));
+        }
+        let source = if file {
+            canonical
+        } else {
+            authorized_source(&canonical)?
+        };
         let tag = format!("gflux-bind-{}", exports.len());
         exports.push(Export {
             tag: tag.clone(),
@@ -527,21 +540,28 @@ fn normalize_mount(
             epoch: 1,
         });
         flags |= libc::MS_NODEV | libc::MS_NOSUID;
-        (tag, launch::EXPORT_FILESYSTEM.into())
+        (
+            tag,
+            if file {
+                launch::FILE_EXPORT
+            } else {
+                launch::EXPORT_FILESYSTEM
+            }
+            .into(),
+        )
     } else {
-        match mount.kind.as_str() {
+        let kind = if !monitor && mount.kind == "cgroup" {
+            "cgroup2".to_owned()
+        } else {
+            mount.kind
+        };
+        match kind.as_str() {
             "proc" | "sysfs" | "tmpfs" | "devpts" | "mqueue" | "cgroup2" => (),
             _ => {
-                return Err(invalid(format!(
-                    "unsupported guest filesystem {:?}",
-                    mount.kind
-                )));
+                return Err(invalid(format!("unsupported guest filesystem {:?}", kind)));
             }
         }
-        (
-            mount.source.unwrap_or_else(|| mount.kind.clone()),
-            mount.kind,
-        )
+        (mount.source.unwrap_or_else(|| kind.clone()), kind)
     };
     Ok(LaunchMount {
         target: mount.destination,
@@ -713,7 +733,7 @@ fn prepare_resources(
         } else {
             Cache::Exclusive
         });
-        mounts.push(normalize_mount(mount, &base, &mut exports, cache)?);
+        mounts.push(normalize_mount(mount, &base, &mut exports, cache, monitor)?);
     }
     crate::hostfs::validate_cache_aliases(&exports)?;
     if monitor
@@ -947,6 +967,7 @@ mod tests {
             Path::new("/"),
             &mut exports,
             policies["/scratch"],
+            false,
         )
         .unwrap();
         assert_eq!(guest.kind, launch::EXPORT_FILESYSTEM);
@@ -958,13 +979,14 @@ mod tests {
                 cache_mounts().remove(0),
                 Path::new("/"),
                 &mut Vec::new(),
-                Cache::Immutable
+                Cache::Immutable,
+                false
             )
             .is_err()
         );
         let mut ro = cache_mounts().remove(0);
         ro.options.push("ro".into());
-        normalize_mount(ro, Path::new("/"), &mut exports, Cache::Immutable).unwrap();
+        normalize_mount(ro, Path::new("/"), &mut exports, Cache::Immutable, false).unwrap();
         assert!(exports[1].read_only);
     }
 

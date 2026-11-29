@@ -9,6 +9,7 @@ use gflux_abi::{
     launch,
     native::Description,
 };
+use gflux_manager_host::file_export::FileExport;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -112,7 +113,7 @@ fn boot(
     options: &Options,
     prepared: &oci::Prepared,
     description: &Description,
-) -> io::Result<LinuxBoot> {
+) -> io::Result<(LinuxBoot, Vec<FileExport>)> {
     if options.cpus.is_empty() || options.cpus.len() > description.max_cpus as usize {
         return Err(invalid("invalid Linux CPU placement"));
     }
@@ -124,14 +125,26 @@ fn boot(
         ));
     }
     let mut mounts = Vec::new();
+    let mut file_exports = Vec::new();
     for export in &prepared.manifest.exports {
         if export.cache == crate::storage::Cache::Mutable {
             return Err(invalid(
                 "native hostfs needs exclusive or immutable export caching",
             ));
         }
+        let source = if launch
+            .mounts
+            .iter()
+            .any(|m| m.source == export.tag && m.kind == launch::FILE_EXPORT)
+        {
+            let stage = prepared.directory.join(format!("file-{}", export.tag));
+            file_exports.push(FileExport::prepare(&export.source, &stage)?);
+            path(&stage)?
+        } else {
+            path(&export.source)?
+        };
         mounts.push(HostMount {
-            source: path(&export.source)?,
+            source,
             target: if export.tag == "gflux-control" {
                 "/gflux-control".into()
             } else {
@@ -161,38 +174,41 @@ fn boot(
             .to_str()
             .ok_or_else(|| invalid("init filename"))?
     );
-    Ok(LinuxBoot {
-        version: 1,
-        kernel: path(&options.kernel)?,
-        // Init installs the selected libc at the workload's ordinary ELF
-        // paths. A bootstrap-only interpreter override would outlive chroot.
-        interpreter: String::new(),
-        arguments: vec![
-            program.clone(),
-            "--transport".into(),
-            "linux".into(),
-            "--rights".into(),
-            description.application_rights.to_string(),
-        ],
-        program,
-        environment: vec!["PATH=/bin:/usr/bin".into()],
-        cpus: options.cpus.clone(),
-        timer_cpu: options.timer_cpu,
-        memory_bytes: options.memory,
-        oom_score_adj: launch.oom_score_adj,
-        dma_bytes: 0,
-        counter_hz: options.counter_hz,
-        command_line: "console=flux_cons0".into(),
-        diagnostics: Some(
-            options
-                .console_log
-                .as_deref()
-                .unwrap_or(&prepared.directory.join("console.log"))
-                .display()
-                .to_string(),
-        ),
-        mounts,
-    })
+    Ok((
+        LinuxBoot {
+            version: 1,
+            kernel: path(&options.kernel)?,
+            // Init installs the selected libc at the workload's ordinary ELF
+            // paths. A bootstrap-only interpreter override would outlive chroot.
+            interpreter: String::new(),
+            arguments: vec![
+                program.clone(),
+                "--transport".into(),
+                "linux".into(),
+                "--rights".into(),
+                description.application_rights.to_string(),
+            ],
+            program,
+            environment: vec!["PATH=/bin:/usr/bin".into()],
+            cpus: options.cpus.clone(),
+            timer_cpu: options.timer_cpu,
+            memory_bytes: options.memory,
+            oom_score_adj: launch.oom_score_adj,
+            dma_bytes: 0,
+            counter_hz: options.counter_hz,
+            command_line: "console=flux_cons0".into(),
+            diagnostics: Some(
+                options
+                    .console_log
+                    .as_deref()
+                    .unwrap_or(&prepared.directory.join("console.log"))
+                    .display()
+                    .to_string(),
+            ),
+            mounts,
+        },
+        file_exports,
+    ))
 }
 
 struct Terminal(Option<libc::termios>);
@@ -249,7 +265,7 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         Some(directory) => oci::prepare_linux_created(&options.bundle, directory)?,
         None => oci::prepare_linux(&options.bundle)?,
     };
-    let config = boot(&options, &prepared, &description)?;
+    let (config, file_exports) = boot(&options, &prepared, &description)?;
     let config_path = prepared.directory.join("boot.json");
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -263,6 +279,7 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let _terminal = Terminal::acquire(prepared.terminal)?;
     let mut command = Command::new(executable);
     command.arg("run").arg("--config").arg(&config_path);
+    FileExport::install(&mut command, file_exports);
     let cgroup_lock = match (
         prepared.cgroup_path.as_ref(),
         control.and_then(Path::parent),
