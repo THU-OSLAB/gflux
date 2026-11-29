@@ -60,6 +60,17 @@ enum {
 #define FLUX_DEV_IO_UPF_SWITCH _IO(FLUX_DEV_IO_BASE, 0x34)
 #define FLUX_DEV_IO_UPF_TABLE _IO(FLUX_DEV_IO_BASE, 0x35)
 
+/* Bind the caller as receiver. The returned fd belongs to this thread group.
+ * POST takes a vector number. A signal marks the empty-to-pending transition.
+ * The receiver drains CLAIM until zero, including on interrupt re-enable.
+ * Positive claims return vector + 1, highest pending vector first.
+ */
+#define FLUX_DEV_IO_BIND_WORKER_IRQ _IO(FLUX_DEV_IO_BASE, 0x40)
+#define FLUX_WORKER_IRQ_POST        _IO(FLUX_DEV_IO_BASE, 0x41)
+#define FLUX_WORKER_IRQ_CLAIM       _IO(FLUX_DEV_IO_BASE, 0x42)
+#define FLUX_WORKER_IRQ_SIGNAL      62
+#define FLUX_WORKER_IRQ_VECTORS     8
+
 struct flux_mpk_range {
 	unsigned long start;
 	unsigned long len;

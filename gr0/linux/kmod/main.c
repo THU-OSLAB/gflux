@@ -42,6 +42,8 @@ static int flux_dev_region_init;
 static long flux_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	switch (cmd) {
+	case FLUX_DEV_IO_BIND_WORKER_IRQ:
+		return arg ? -EINVAL : flux_worker_irq_bind();
 	case FLUX_DEV_IO_START_MAP_SHARED:
 		return flux_mm_hook_install();
 	case FLUX_DEV_IO_END_MAP_SHARED:

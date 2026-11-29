@@ -18,4 +18,6 @@ DECLARE_PER_CPU(struct flux_percpu, flux_percpu);
 
 extern __read_mostly struct flux_shm *flux_shm;
 
+int flux_worker_irq_bind(void);
+
 #endif /* _FLUX_KMOD_DEV_H */
