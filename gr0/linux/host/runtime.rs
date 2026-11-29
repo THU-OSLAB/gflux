@@ -350,6 +350,12 @@ unsafe fn run_cpu(worker: &Worker, state: &State<'_>) -> io::Result<()> {
     cpu::bind_current(worker.physical)?;
     disable_host_rseq()?;
     let stack = SignalStack::install()?;
+    let _signal_worker = if state.kernel.description().features & (native::UINTR | native::MPK) == 0
+    {
+        Some(state.signals.bind_worker(worker.logical)?)
+    } else {
+        None
+    };
     let registration = Registration::bind(state.kernel, worker.logical, &stack)?;
     unsafe {
         (*worker.context.get()).host_tls = arch::tls();

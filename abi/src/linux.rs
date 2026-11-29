@@ -8,6 +8,7 @@ pub const EXECVE: u64 = DEVICE_BASE | 4;
 
 // Dedicated queued control signal, shared with the LibOS flux_oci UAPI.
 // Ordinary host signals retain their interrupted-task semantics.
+pub const WORKER_IRQ_SIGNAL: i32 = 62;
 pub const SIGNAL_DOORBELL: i32 = 64;
 pub const fn kill_signal(signal: i32) -> u32 {
     1 | ((signal as u32 & 0xff) << 8)
