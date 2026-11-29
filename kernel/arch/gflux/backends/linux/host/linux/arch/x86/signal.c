@@ -1,5 +1,6 @@
 #define pr_fmt(fmt) "signal: " fmt
 
+#include <gflux/native.h>
 #include <linux/smp.h>
 #include <linux/entry-common.h>
 #include <linux/sched.h>
@@ -54,7 +55,7 @@ static struct pid *flux_sig_get_init_pid(void);
  */
 static bool flux_sig_prepare_protected_stack(struct sigcontext *sc,
 					    unsigned int interrupted_pkru,
-					    bool uintr_frame_fault)
+					    bool uintr_frame_fault, unsigned int vector)
 {
 	u64 *frame;
 
@@ -71,7 +72,7 @@ static bool flux_sig_prepare_protected_stack(struct sigcontext *sc,
 #endif
 	frame = (u64 *)(uintr_stack_top(current) -
 		       FLUX_UINTR_SIGNAL_FRAME_BYTES);
-	frame[0] = FLUX_UINTR_VECTOR_SIGNAL | FLUX_UINTR_SYNTHETIC_FLAG;
+	frame[0] = vector | FLUX_UINTR_SYNTHETIC_FLAG;
 	frame[1] = sc->ip;
 	frame[2] = sc->flags;
 	frame[3] = sc->sp;
@@ -85,8 +86,8 @@ static bool flux_sig_prepare_protected_stack(struct sigcontext *sc,
 	return true;
 }
 
-static inline bool flux_sig_prepare_uintr_frame(void *ucontext,
-					 unsigned int interrupted_pkru)
+static bool flux_sig_prepare_vector(void *ucontext, unsigned int interrupted_pkru,
+				    unsigned int vector)
 {
 	struct ucontext *uc = ucontext;
 	struct sigcontext *sc;
@@ -108,7 +109,7 @@ static inline bool flux_sig_prepare_uintr_frame(void *ucontext,
 	 * then PUSH_ALL to complete struct pt_regs.
 	 */
 	sc = &uc->uc_mcontext;
-	if (flux_sig_prepare_protected_stack(sc, interrupted_pkru, false))
+	if (flux_sig_prepare_protected_stack(sc, interrupted_pkru, false, vector))
 		return true;
 	orig_sp = sc->sp;
 	/* Use the same red-zone, scratch and alignment as hardware delivery. */
@@ -127,8 +128,7 @@ static inline bool flux_sig_prepare_uintr_frame(void *ucontext,
 	    interrupted_pkru != FLUX_MPK_KERNEL_PKRU)
 		return false;
 #endif
-	frame[0] = FLUX_UINTR_VECTOR_SIGNAL |
-		   FLUX_UINTR_SYNTHETIC_FLAG;
+	frame[0] = vector | FLUX_UINTR_SYNTHETIC_FLAG;
 	frame[1] = sc->ip;
 	frame[2] = sc->flags;
 	frame[3] = orig_sp;
@@ -155,6 +155,11 @@ prepared:
 	sc->sp = frame_sp;
 	sc->ip = (unsigned long)flux_uintr_handler;
 	return true;
+}
+
+static bool flux_sig_prepare_uintr_frame(void *ucontext, unsigned int interrupted_pkru)
+{
+	return flux_sig_prepare_vector(ucontext, interrupted_pkru, FLUX_UINTR_VECTOR_SIGNAL);
 }
 
 /*
@@ -462,7 +467,8 @@ static bool flux_redirect_uintr_frame_fault(int sig, siginfo_t *si,
 		return false;
 	old_ip = sc->ip;
 	old_sp = sc->sp;
-	if (!flux_sig_prepare_protected_stack(sc, interrupted_pkru, true))
+	if (!flux_sig_prepare_protected_stack(sc, interrupted_pkru, true,
+					      FLUX_UINTR_VECTOR_SIGNAL))
 		return false;
 
 	/* x86-64 rt_sigframe places its ucontext after the restorer word. */
@@ -975,6 +981,13 @@ int flux_signal_handler(int sig, void *info, void *ucontext,
 	}
 	restore_tsc = flux_tsc_enter_kernel_mode();
 
+	if (sig == GFLUX_NATIVE_EVENT_TIMER) {
+		/* An unavailable frame leaves the POSIX timer armed for retry. */
+		if (captured_uif && flux_cpu == raw_smp_processor_id())
+			handled = flux_sig_prepare_vector(ucontext, interrupted_pkru,
+							  FLUX_UINTR_VECTOR_TIMER);
+		goto out_restore_tsc;
+	}
 	if (!valid_signal(sig))
 		goto out_restore_tsc;
 #ifdef CONFIG_GFLUX_FAULT_STATS

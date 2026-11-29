@@ -14,6 +14,9 @@
 #define GFLUX_NATIVE_SPDK 32U
 #define GFLUX_NATIVE_DIRECT_LIBC 64U
 #define GFLUX_NATIVE_EXEC_CONTROL 128U
+#define GFLUX_NATIVE_TIMER_FRAME 256U
+/* Signal zero denotes a validated worker timer event at the native entry. */
+#define GFLUX_NATIVE_EVENT_TIMER 0
 
 struct gflux_native_description {
 	__u32 magic;

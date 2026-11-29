@@ -650,9 +650,12 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-/// Accept a timer signal only on its registered worker. The Linux backend still
-/// uses its existing IRQ entry to respect gr3 interrupt masking and resumption.
-pub(crate) fn timer_expired(logical: usize) {
+/// Reserve a due timer notification. Older LibOS images need a hardware post.
+pub(crate) fn timer_expired(logical: usize, hardware_post: bool) -> bool {
     let state = unsafe { instance() };
-    state.timers[logical].deliver(timer::now_ns(), |index| unsafe { arch::notify(index) });
+    state.timers[logical].deliver(timer::now_ns(), |index| {
+        if hardware_post {
+            unsafe { arch::notify(index) };
+        }
+    })
 }

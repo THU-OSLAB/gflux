@@ -279,18 +279,26 @@ unsafe extern "C" fn gflux_dispatch_host_signal(
     }
     let logical = (cookie & native::SIGNAL_COOKIE_CPU) as usize;
     let valid = cookie & native::SIGNAL_COOKIE_VALID != 0 && logical < target.cpus;
+    let mut event = signal;
     if signal == crate::timer::SIGNAL && !info.is_null() {
         let si = unsafe { &*info.cast::<libc::siginfo_t>() };
         if si.si_code == libc::SI_TIMER {
-            if valid && unsafe { si.si_value().sival_ptr as usize } == logical {
-                crate::runtime::timer_expired(logical);
+            if !valid || unsafe { si.si_value().sival_ptr as usize } != logical {
+                return;
             }
-            return;
+            let hardware_post = target.features & native::TIMER_FRAME == 0;
+            if !hardware_post && cookie & native::SIGNAL_COOKIE_ENABLED == 0 {
+                return;
+            }
+            if !crate::runtime::timer_expired(logical, hardware_post) || hardware_post {
+                return;
+            }
+            event = native::EVENT_TIMER;
         }
     }
     let cpu = if valid { logical as i32 } else { -1 };
     let enabled = i32::from(valid && cookie & native::SIGNAL_COOKIE_ENABLED != 0);
-    let result = unsafe { (*target.kernel).signal(signal, info, frame, rights, cpu, enabled) };
+    let result = unsafe { (*target.kernel).signal(event, info, frame, rights, cpu, enabled) };
     if result < 0 {
         unsafe {
             libc::_exit(128 + signal);

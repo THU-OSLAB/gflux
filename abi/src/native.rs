@@ -12,6 +12,8 @@ pub const FNET: u32 = 16;
 pub const SPDK: u32 = 32;
 pub const DIRECT_LIBC: u32 = 64;
 pub const EXEC_CONTROL: u32 = 128;
+pub const TIMER_FRAME: u32 = 256;
+pub const EVENT_TIMER: c_int = 0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
