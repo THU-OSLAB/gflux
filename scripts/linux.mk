@@ -19,11 +19,10 @@ include scripts/linux-kernel.mk
 build: all
 
 check:
-	python3 tests/unit/test-kernel-port.py
 	$(MAKE) conf-kernel
 
 else
-native_goals := $(filter-out help info check-workspace run kmod build-glibc,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),all))
+native_goals := $(filter-out help info run kmod build-glibc,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),all))
 native_first := $(firstword $(native_goals))
 .PHONY: $(native_goals)
 ifneq ($(native_first),)

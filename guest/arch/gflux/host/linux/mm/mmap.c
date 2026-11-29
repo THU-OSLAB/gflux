@@ -1,4 +1,4 @@
-#include <asm/gflux-mmap-api.h>
+#include "mm/internal.h"
 #include <linux/mm.h>
 #include <linux/fs.h>
 #include <linux/sched/mm.h>
@@ -23,7 +23,9 @@ int valid_mmap_phys_addr_range(unsigned long pfn, size_t size)
 	return valid_phys_addr_range((phys_addr_t)pfn << PAGE_SHIFT, size);
 }
 
-unsigned long arch_get_unmapped_area(GFLUX_UNMAPPED_AREA_ARGS(filp))
+unsigned long arch_get_unmapped_area(struct file *filp, unsigned long addr,
+		unsigned long len, unsigned long pgoff, unsigned long flags,
+		vm_flags_t gflux_vm_flags)
 {
 	struct mm_struct *mm = current->mm;
 	struct vm_area_struct *vma;
@@ -69,5 +71,5 @@ void arch_complete_mmap(struct vm_area_struct *vma)
 {
 	/* First-touch signal handling uses the existing per-VMA fault path. */
 	if (vma_is_anonymous(vma))
-		(void)gflux_anon_vma_prepare(vma);
+		(void)anon_vma_prepare(vma);
 }

@@ -9,8 +9,8 @@
 #include <linux/pid.h>
 #include <linux/sched/signal.h>
 #include <linux/slab.h>
-#include <flux/host_abi.h>
-#include "dev.h"
+#include <gflux/linux/abi.h>
+#include "chardev.h"
 
 struct flux_worker_irq {
 	struct pid *receiver;

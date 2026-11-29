@@ -60,15 +60,6 @@ menu "gFlux Linux host configuration"
 config GFLUX_LOCAL_TIMER
 	def_bool n
 
-config GFLUX_DIRECT_LIBC
-	bool "Use patched libc syscall gates without executable rewriting"
-	default n
-	help
-	  Run controlled applications with the Flux-patched libc and loader.
-	  On x86, application syscalls must use the direct gates, including the
-	  no-stack signal-return gate; native syscall instructions are not
-	  intercepted.
-
 config GFLUX_STATIC_HUGETLB_SHARE
 	bool "Use shared hugetlb PMDs for static Flux memory"
 	depends on !NUMA
@@ -92,25 +83,29 @@ config GFLUX_HOST_LINUX_FAULT_REPAIR
 	  shared mappings, and failed registration retain the normal fault path.
 	  The module must enable fork_fault_repair separately.
 
-config GFLUX_FORK_STATS
-	bool "Collect Flux fork phase elapsed-time diagnostics"
-	depends on PROC_FS
-	default n
-	help
-	  Expose cumulative count and nanoseconds per fork phase through
-	  /proc/flux_fork_stats. Disabled at boot; an administrator can enable
-	  observations with "enable 1". These are inclusive elapsed times,
-	  not exclusive CPU costs. Build without this option for a baseline.
-
 config GFLUX_NATIVE_FULL
 	bool "Enable the full Linux native profile"
 	default n
 	help
 	  Enable the complete process, security, tracing and namespace
-	  capabilities used by native_full_defconfig. The smaller legacy
+	  capabilities used by linux_full_defconfig. The smaller legacy
 	  profile remains available for constrained configurations.
 
-source "arch/gflux/arch/x86/Kconfig"
+config 64BIT
+	bool "64-bit kernel"
+	default y
+
+config X86_64
+	def_bool y
+	depends on 64BIT
+
+config X86_UMIP
+	bool "Expose host x86 UMIP capability"
+	depends on X86_64 && GFLUX_NATIVE_FULL
+	help
+	  Flux user instructions execute on the x86 host. Enable this only when
+	  the host kernel enforces User-Mode Instruction Prevention so userspace
+	  and capability probes observe the effective execution environment.
 
 config OUTPUT_FORMAT
        string "Output format"
@@ -310,7 +305,6 @@ config AS_AVX512
 	help
 	  Supported by binutils >= 2.25 and LLVM integrated assembler
 
-source "arch/gflux/arch/x86/kernel/crypto/Kconfig"
 
 endif
 

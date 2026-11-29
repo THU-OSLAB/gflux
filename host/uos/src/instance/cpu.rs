@@ -1,18 +1,18 @@
 //! Instance CPU resources and the endpoints accessible to remote producers.
 use crate::MAX_CPUS;
-use crate::abi::return_path::Registration;
-use crate::boot::cpu_assignment::{CpuAssignment, UNASSIGNED_R0_CPU};
-use crate::boot::tests::USER_NOTIFICATIONS;
+use crate::boot::cpu_assignment::{CpuAssignment, UNASSIGNED_HOST_CPU};
+use crate::boot::handoff::USER_NOTIFICATIONS;
 use crate::mm::layout::direct_address;
-use crate::sync::OnceValue;
+use crate::sync::once::OnceValue;
 use crate::{
     boot::BootArena,
     cpu::percpu::{Affine, LocalGuard},
     cpu::smp,
 };
-use crate::{cpu::deadline::DeadlineTimer, cpu::notify::NotifyState, sync::CacheAligned};
+use crate::{cpu::deadline::DeadlineTimer, cpu::notify::NotifyState, sync::lock::CacheAligned};
 use core::alloc::Layout;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use gflux_abi::uos::return_path::Registration;
 /// Boot configuration is published once; only endpoint lifecycle and actual
 /// cross-CPU notification/timer state remain atomic.
 struct Placement {
@@ -106,13 +106,13 @@ impl Endpoint {
     pub(crate) fn logical_id(&self) -> u8 {
         self.placement
             .get()
-            .map_or(UNASSIGNED_R0_CPU, |p| p.logical)
+            .map_or(UNASSIGNED_HOST_CPU, |p| p.logical)
     }
 
     pub(crate) fn target(&self, logical: usize) -> u8 {
         self.placement
             .get()
-            .map_or(UNASSIGNED_R0_CPU, |p| p.targets[logical])
+            .map_or(UNASSIGNED_HOST_CPU, |p| p.targets[logical])
     }
 
     pub(crate) fn prepare_boot(&self, boot: BootContext) {
@@ -173,7 +173,10 @@ impl Endpoint {
         }
         let ptr = self.timer.deadline.load(Ordering::Acquire);
         if unsafe { ptr.as_ref() }.is_some_and(|t| t.poll(now)) {
-            assert!(self.notify().notify(1_u64 << crate::abi::NOTIFY_TIMER));
+            assert!(
+                self.notify()
+                    .notify(1_u64 << gflux_abi::uos::notify::NOTIFY_TIMER)
+            );
             true
         } else {
             false
@@ -226,7 +229,7 @@ impl InstanceCpu {
         state.bind(
             CpuAssignment {
                 owner: instance.id().raw() as u32,
-                r0cpu_mask: instance.cpu_mask(),
+                host_cpu_mask: instance.cpu_mask(),
             },
             logical,
         );

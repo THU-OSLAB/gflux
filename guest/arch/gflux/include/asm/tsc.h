@@ -1,3 +1,4 @@
+/* Adapted from Linux v6.6 x86. The guest owns TSC calibration against host-provided time. */
 #ifndef _ASM_X86_TSC_H
 #define _ASM_X86_TSC_H
 

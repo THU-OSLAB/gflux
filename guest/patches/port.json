@@ -41,7 +41,7 @@
     "linux": {
       "host": "x14sbi-6710e",
       "host_kernel": "6.8.0-147-generic",
-      "profile": "native_full_defconfig",
+      "profile": "linux_full_defconfig",
       "features": [
         "host kmod",
         "SMP=4"

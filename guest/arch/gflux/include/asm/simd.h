@@ -1,3 +1,4 @@
+/* Adapted from Linux v6.6 x86. The selected host determines when guest kernel code can use SIMD. */
 #ifndef _ASM_X86_SIMD_H
 #define _ASM_X86_SIMD_H
 

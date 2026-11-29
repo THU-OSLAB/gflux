@@ -1,5 +1,5 @@
 use crate::cpu::irq::IrqSave;
-use crate::sync::{CacheAligned, SpinLock};
+use crate::sync::lock::{CacheAligned, SpinLock};
 use core::arch::asm;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};

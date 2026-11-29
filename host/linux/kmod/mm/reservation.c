@@ -5,7 +5,7 @@
 #include <linux/cred.h>
 #include <linux/mman.h>
 
-#include "internal.h"
+#include "lifecycle.h"
 
 /*
  * A stateless, independent file identifies a prepared reservation. It owns no

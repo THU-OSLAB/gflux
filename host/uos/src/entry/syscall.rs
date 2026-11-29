@@ -4,8 +4,9 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::abi::context;
-use crate::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, R0_SYSCALL_TAG, Syscall};
+use gflux_abi::uos::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, R0_SYSCALL_TAG};
+use gflux_abi::uos::context;
+use gflux_abi::uos::syscall::Syscall;
 
 use crate::entry::frame::InterruptFrame;
 
@@ -81,11 +82,9 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
     // registered window + protected task/root-bound record, never this opcode
     // alone. Recovery also restores the RCX/R11 clobbered by SYSCALL.
     if frame.rax == R0_SYSCALL_TAG | Syscall::ReturnPoll as u64 {
-        let phase = frame.rdi;
         if crate::entry::return_path::assist(frame) {
-            crate::entry::return_path::record_probe(phase);
             crate::entry::notify::poll_return_notifications(frame);
-            crate::cpu::smp::validate_interrupt_return(frame);
+            crate::entry::fault::validate_interrupt_return(frame);
             return GateReturn::Iret;
         }
         frame.rax = GATE_PERMISSION_DENIED as u64;
@@ -96,8 +95,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         return GateReturn::Sysret;
     }
     frame.rax &= !R0_SYSCALL_TAG;
-    // Bootstrap CPL3 probes own notification assignments before a Linux image is
-    // admitted. All calls still share this entry and return path.
+    // Before Linux starts, the parked context has only notification operations.
     if !local.is_linux()
         && frame.rax != Syscall::NotifySend as u64
         && frame.rax != Syscall::NotifyPoll as u64
@@ -137,7 +135,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
                 frame.rax = 0;
                 crate::sched::idle(frame);
                 crate::entry::notify::resume_resident_pending(frame);
-                crate::cpu::smp::validate_interrupt_return(frame);
+                crate::entry::fault::validate_interrupt_return(frame);
                 return GateReturn::Iret;
             }
         }
@@ -152,9 +150,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
             frame.rax = if local.is_linux() {
                 crate::entry::registration::register(frame.rdi)
             } else {
-                crate::cpu::smp::register_bootstrap_handlers(
-                    frame.rdi, frame.rsi, frame.rdx, frame.r10,
-                )
+                crate::cpu::smp::register_parked_handler(frame.rdi, frame.rsi)
             } as u64;
         }
         Syscall::NotifyPoll => {
@@ -166,7 +162,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
                 // changes RIP/RSP/RFLAGS and requires the checked IRET path.
                 frame.rax = 0;
                 if crate::entry::notify::poll_notifications(frame) {
-                    crate::cpu::smp::validate_interrupt_return(frame);
+                    crate::entry::fault::validate_interrupt_return(frame);
                     return GateReturn::Iret;
                 }
             }
@@ -203,7 +199,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
                 crate::entry::notify::stop_resident(frame.rdi);
                 crate::sched::stop(frame);
                 crate::entry::notify::resume_resident_pending(frame);
-                crate::cpu::smp::validate_interrupt_return(frame);
+                crate::entry::fault::validate_interrupt_return(frame);
                 return GateReturn::Iret;
             }
             crate::entry::notify::stop_current_cpu(frame.rdi);
@@ -212,17 +208,21 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
             frame.rax = local.register_timer(frame.rdi) as u64;
         }
         Syscall::MmCreate => {
-            frame.rax = crate::mm::create(local.owner(), frame.rdi, frame.rsi) as u64
+            frame.rax = crate::mm::syscall::create(local.owner(), frame.rdi, frame.rsi) as u64
         }
-        Syscall::MmDestroy => frame.rax = crate::mm::destroy(local.owner(), frame.rdi) as u64,
+        Syscall::MmDestroy => {
+            frame.rax = crate::mm::syscall::destroy(local.owner(), frame.rdi) as u64
+        }
         Syscall::MmSwitch => {
-            frame.rax = crate::mm::switch(local.owner(), local.id() as u8, frame.rdi) as u64;
+            frame.rax =
+                crate::mm::syscall::switch(local.owner(), local.id() as u8, frame.rdi) as u64;
         }
         Syscall::MmRoot => {
-            frame.rax = crate::mm::current_root(local.owner(), local.id() as u8, frame.rdi) as u64
+            frame.rax =
+                crate::mm::syscall::current_root(local.owner(), local.id() as u8, frame.rdi) as u64
         }
         Syscall::MmInvalidate => {
-            frame.rax = crate::mm::invalidate(
+            frame.rax = crate::mm::syscall::invalidate(
                 local.owner(),
                 local.id() as u8,
                 frame.rdi,

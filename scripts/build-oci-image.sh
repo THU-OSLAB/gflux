@@ -14,7 +14,7 @@ fi
 mkdir -p "$output"
 output=$(cd "$output" && pwd)
 if [[ ! -f "$output/.config" ]]; then
-    make -C "$GFLUX_LINUX_SOURCE" O="$output" ARCH=gflux defconfig
+    make -C "$GFLUX_LINUX_SOURCE" O="$output" ARCH=gflux GFLUX_HOST=uos uos_defconfig
 fi
 # OCI uses modern PCI virtqueues and MSI-X. A plain architecture defconfig
 # must work too, not only a previously hand-configured regression output.

@@ -1,4 +1,4 @@
-use gflux_abi::{boot::LinuxBoot, linux as wire};
+use gflux_abi::{boot::LinuxBoot, linux::abi as wire};
 use gflux_host_linux::{device, kernel::Kernel};
 use std::ffi::{CString, OsStr};
 use std::io::{self, Read};
@@ -81,18 +81,12 @@ fn reexec(config: &OsStr) -> io::Result<i32> {
         .collect::<Result<_, _>>()?;
     let mut envp: Vec<_> = environment.iter().map(|value| value.as_ptr()).collect();
     envp.push(std::ptr::null());
-    #[repr(C)]
-    struct Exec {
-        filename: *const libc::c_char,
-        argv: *const *const libc::c_char,
-        envp: *const *const libc::c_char,
-    }
-    let request = Exec {
+    let request = wire::ExecveArgs {
         filename: strings[0].as_ptr(),
         argv: arguments.as_ptr(),
         envp: envp.as_ptr(),
     };
-    let control = device::open("/dev/flux")?;
+    let control = device::open(wire::DEVICE_PATH)?;
     device::command(&control, wire::START_SHARED, 0)?;
     device::command(&control, wire::EXECVE, &request as *const _ as usize)?;
     Err(io::Error::other("module exec unexpectedly returned"))

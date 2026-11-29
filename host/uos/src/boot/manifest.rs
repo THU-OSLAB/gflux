@@ -1,6 +1,6 @@
 //! Deployment descriptions are independent of the number of ELF seed modules.
 //! The BSP validates the complete manifest before publishing any instance.
-use crate::boot::cpu_assignment::{CpuAssignment, r0cpu_mask};
+use crate::boot::cpu_assignment::{CpuAssignment, host_cpu_mask};
 
 pub const MAGIC: &str = "GFLUX_INSTANCES_V1\n";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,7 +58,7 @@ fn parse(line: &str, seeds: usize) -> Result<InstanceSpec, ManifestError> {
             if cpus.is_some() {
                 return Err(ManifestError::Field);
             }
-            cpus = Some(r0cpu_mask(value).map_err(|_| ManifestError::Cpus)?);
+            cpus = Some(host_cpu_mask(value).map_err(|_| ManifestError::Cpus)?);
         } else if let Some(value) = part.strip_prefix("mode=") {
             if shared.is_some() {
                 return Err(ManifestError::Field);
@@ -104,7 +104,7 @@ impl InstanceSpec {
     pub fn cpu_allocation(self, index: usize) -> CpuAssignment {
         CpuAssignment {
             owner: u32::try_from(index + 1).expect("instance identity overflow"),
-            r0cpu_mask: self.cpus,
+            host_cpu_mask: self.cpus,
         }
     }
 }

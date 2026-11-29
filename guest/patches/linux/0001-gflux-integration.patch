@@ -24,32 +24,32 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  # All the preparing..
 --- a/arch/Kconfig
 +++ b/arch/Kconfig
-@@ -1134,6 +1134,12 @@
+@@ -1133,6 +1133,12 @@
+ 	help
  	  Modules only use ELF REL relocations.  Modules with ELF RELA
  	  relocations will give an error.
- 
++
 +config HAVE_UNDERSCORE_SYMBOL_PREFIX
 +	bool
 +	help
 +	  Some architectures generate an _ in front of C symbols; things like
 +	  module loading and assembly files need to know about this.
-+
+ 
  config ARCH_WANTS_MODULES_DATA_IN_VMALLOC
  	bool
- 	help
 --- a/fs/binfmt_elf.c
 +++ b/fs/binfmt_elf.c
-@@ -67,6 +67,10 @@
+@@ -65,6 +65,10 @@
+ /* That's for binfmt_elf_fdpic to deal with */
+ #ifndef elf_check_fdpic
  #define elf_check_fdpic(ex) false
- #endif
- 
-+#ifndef arch_elf_interpreter
-+#define arch_elf_interpreter(path) (path)
 +#endif
 +
- static int load_elf_binary(struct linux_binprm *bprm);
++#ifndef arch_elf_interpreter
++#define arch_elf_interpreter(path) (path)
+ #endif
  
- /*
+ static int load_elf_binary(struct linux_binprm *bprm);
 @@ -904,7 +908,7 @@
  		if (elf_interpreter[elf_ppnt->p_filesz - 1] != '\0')
  			goto out_free_interp;
@@ -73,7 +73,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	if (limit <= ptr_size)
  		return -E2BIG;
  	limit -= ptr_size;
-@@ -1849,9 +1865,17 @@
+@@ -1849,9 +1854,17 @@
  		return retval;
  	bprm->exec = bprm->p;
  
@@ -91,7 +91,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  
  	retval = copy_strings(bprm->argc, argv, bprm);
  	if (retval < 0)
-@@ -1911,9 +1935,17 @@
+@@ -1911,9 +1924,17 @@
  		return retval;
  	bprm->exec = bprm->p;
  
@@ -177,10 +177,12 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  
  #include "internal.h"
  
-@@ -294,3 +303,224 @@
+@@ -292,5 +301,226 @@
+ 	.read		= seq_read,
+ 	.llseek		= seq_lseek,
  	.release	= map_release,
- };
- 
++};
++
 +#ifdef CONFIG_GFLUX_HOST_LINUX
 +
 +/* Proxy host accounting while exposing only the active guest application's VMAs. */
@@ -399,8 +401,8 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +	.read		= seq_read,
 +	.llseek		= seq_lseek,
 +	.release	= single_release,
-+};
-+
+ };
+ 
 +#endif /* CONFIG_GFLUX_HOST_LINUX */
 --- a/fs/read_write.c
 +++ b/fs/read_write.c
@@ -446,18 +448,18 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  #if CONFIG_PGTABLE_LEVELS > 2
 --- a/include/asm-generic/tlb.h
 +++ b/include/asm-generic/tlb.h
-@@ -265,6 +265,11 @@
- 
+@@ -266,6 +266,11 @@
  #endif /* CONFIG_MMU_GATHER_RCU_TABLE_FREE */
  
-+
+ 
 +/* Architectures with software projections can retain exact revoke ranges. */
 +#ifndef arch_tlb_should_force_fullmm
 +#define arch_tlb_should_force_fullmm(tlb) true
 +#endif
- 
++
  #ifndef CONFIG_MMU_GATHER_NO_GATHER
  /*
+  * If we can't allocate a page to make a big batch of page pointers
 --- a/include/linux/compiler_attributes.h
 +++ b/include/linux/compiler_attributes.h
 @@ -155,7 +155,11 @@
@@ -496,7 +498,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	exit_to_user_mode();
 --- a/include/linux/irq-entry-common.h
 +++ b/include/linux/irq-entry-common.h
-@@ -12,6 +12,22 @@
+@@ -12,7 +12,23 @@
  #include <linux/unwind_deferred.h>
  
  #include <asm/entry-common.h>
@@ -515,10 +517,11 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +	local_irq_disable();
 +}
 +#endif
-+
  
++
  /*
   * Define dummy _TIF work flags if not defined by the architecture or for
+  * disabled functionality.
 --- a/include/linux/kasan.h
 +++ b/include/linux/kasan.h
 @@ -687,7 +687,7 @@
@@ -552,10 +555,13 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
   * __pcpu_scope_* dummy variable is used to enforce scope.  It
 --- a/include/linux/pgtable.h
 +++ b/include/linux/pgtable.h
-@@ -1443,6 +1443,16 @@
- }
- #endif
- 
+@@ -1440,6 +1440,16 @@
+ 				pte_advance_pfn(pte, i),
+ 				pte_advance_pfn(oldpte, i));
+ 	}
++}
++#endif
++
 +/* Checked under the page-table lock before a background PTE replacement. */
 +#ifndef arch_preserve_user_mapping
 +static inline bool arch_preserve_user_mapping(struct mm_struct *mm,
@@ -563,22 +569,21 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +					     unsigned long end)
 +{
 +	return false;
-+}
-+#endif
-+
- #ifndef __HAVE_ARCH_UNMAP_ONE
- /*
-  * Some architectures support metadata associated with a page. When a
---- a/include/linux/syscalls.h
-+++ b/include/linux/syscalls.h
-@@ -214,9 +214,14 @@
  }
  #endif
  
-+#ifndef __SYSCALL_DEFINE_ARCH
-+#define __SYSCALL_DEFINE_ARCH(x, sname, ...)
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -212,11 +212,16 @@
+ {
+ 	return 0;
+ }
 +#endif
 +
++#ifndef __SYSCALL_DEFINE_ARCH
++#define __SYSCALL_DEFINE_ARCH(x, sname, ...)
+ #endif
+ 
  #ifndef SYSCALL_DEFINE0
  #define SYSCALL_DEFINE0(sname)					\
  	SYSCALL_METADATA(_##sname, 0);				\
@@ -719,10 +724,11 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  #define PRINTK_PREFIX_MAX	32
 --- a/kernel/printk/printk.c
 +++ b/kernel/printk/printk.c
-@@ -1372,6 +1372,15 @@
+@@ -1371,6 +1371,15 @@
+ }
  #else
  #define print_caller(id, buf) 0
- #endif
++#endif
 +#ifdef CONFIG_PRINTK_PROCESS
 +static size_t print_process(const struct printk_info *info, char *buf)
 +{
@@ -731,10 +737,9 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +}
 +#else
 +#define print_process(info, buf) 0
-+#endif
+ #endif
  
  static size_t info_print_prefix(const struct printk_info  *info, bool syslog,
- 				bool time, char *buf)
 @@ -1384,6 +1393,7 @@
  	if (time)
  		len += print_time(info->ts_nsec, buf + len);
@@ -825,11 +830,10 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  		 */
 --- a/lib/Kconfig.debug
 +++ b/lib/Kconfig.debug
-@@ -17,6 +17,23 @@
- 
+@@ -18,6 +18,23 @@
  	  The behavior is also controlled by the kernel command line
  	  parameter printk.time=1. See Documentation/admin-guide/kernel-parameters.rst
-+
+ 
 +config PRINTK_PROCESS
 +	bool "Show process information on printks"
 +	depends on PRINTK && !PRINTK_CALLER
@@ -846,9 +850,10 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +	  This option can not use with PRINK_CALLER. Because prefix is too long
 +	  and has duplicate information (processor id and thread id).
 +
- 
++
  config PRINTK_CALLER
  	bool "Show caller information on printks"
+ 	depends on PRINTK
 --- a/lib/raid/xor/Makefile
 +++ b/lib/raid/xor/Makefile
 @@ -28,8 +28,10 @@
@@ -890,17 +895,17 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  {
 --- a/mm/ksm.c
 +++ b/mm/ksm.c
-@@ -1307,6 +1307,10 @@
+@@ -1305,6 +1305,10 @@
+ 	 * map pages: give up just like the next folio_walk would.
+ 	 */
  	if (unlikely(!pte_present(entry)))
- 		goto out_unlock;
- 
-+	if (arch_preserve_user_mapping(mm, pvmw.address,
-+				      pvmw.address + PAGE_SIZE))
 +		goto out_unlock;
 +
++	if (arch_preserve_user_mapping(mm, pvmw.address,
++				      pvmw.address + PAGE_SIZE))
+ 		goto out_unlock;
+ 
  	anon_exclusive = PageAnonExclusive(&folio->page);
- 	if (pte_write(entry) || pte_dirty(entry) ||
- 	    anon_exclusive || mm_tlb_flush_pending(mm)) {
 @@ -1410,7 +1414,8 @@
  	ptep = pte_offset_map_lock(mm, pmd, addr, &ptl);
  	if (!ptep)
@@ -913,29 +918,29 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	}
 --- a/mm/madvise.c
 +++ b/mm/madvise.c
-@@ -383,6 +383,9 @@
+@@ -382,6 +382,9 @@
+ 		ptl = pmd_trans_huge_lock(pmd, vma);
  		if (!ptl)
  			return 0;
- 
++
 +		if (arch_preserve_user_mapping(mm, addr, next))
 +			goto huge_unlock;
-+
+ 
  		orig_pmd = *pmd;
  		if (is_huge_zero_pmd(orig_pmd))
- 			goto huge_unlock;
-@@ -454,6 +457,9 @@
- 	flush_tlb_batched_pending(mm);
+@@ -455,6 +458,9 @@
  	lazy_mmu_mode_enable();
  	for (; addr < end; pte += nr, addr += nr * PAGE_SIZE) {
-+		nr = 1;
+ 		nr = 1;
 +		if (arch_preserve_user_mapping(mm, addr, addr + PAGE_SIZE))
 +			continue;
- 		nr = 1;
++		nr = 1;
  		ptent = ptep_get(pte);
  
+ 		if (++batch_count == SWAP_CLUSTER_MAX) {
 --- a/mm/memory.c
 +++ b/mm/memory.c
-@@ -6680,10 +6684,16 @@
+@@ -6680,10 +6680,16 @@
  
  	lru_gen_enter_fault(vma);
  
@@ -958,10 +963,11 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	 * Warning: It is no longer safe to dereference vma-> after this point,
 --- a/mm/mm_init.c
 +++ b/mm/mm_init.c
-@@ -971,6 +971,16 @@
+@@ -970,6 +970,16 @@
+ 	unsigned long start_pfn, end_pfn;
  	unsigned long hole_pfn = 0;
  	int i, j, zone_id = 0, nid;
- 
++
 +#if defined(CONFIG_GFLUX_HOST_LINUX) && defined(CONFIG_SPARSEMEM)
 +	/* Flux's physical window starts at a high userspace address. There
 +	 * are no memory sections below it; walking that leading hole one
@@ -971,10 +977,9 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
 +	 */
 +	hole_pfn = round_down(ARCH_PFN_OFFSET, PAGES_PER_SECTION);
 +#endif
-+
+ 
  	for_each_mem_pfn_range(i, MAX_NUMNODES, &start_pfn, &end_pfn, &nid) {
  		struct pglist_data *node = NODE_DATA(nid);
- 		enum migratetype mt =
 --- a/mm/mmap.c
 +++ b/mm/mmap.c
 @@ -1736,14 +1736,28 @@
@@ -1050,20 +1055,21 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	err = prep_move_vma(vrm);
  	if (err)
  		return err;
-@@ -1528,6 +1533,13 @@
+@@ -1528,7 +1533,14 @@
  	struct mm_struct *mm = current->mm;
  	struct vm_area_struct *vma = vrm->vma;
  	VMA_ITERATOR(vmi, mm, vma->vm_end);
 +#ifdef arch_prepare_mmap
 +	int error;
-+
+ 
 +	error = arch_prepare_mmap(vma->vm_end, vrm->delta, vma->vm_flags);
 +	if (error)
 +		return error;
 +#endif
- 
++
  	if (!vrm_calc_charge(vrm))
  		return -ENOMEM;
+ 
 --- a/mm/percpu.c
 +++ b/mm/percpu.c
 @@ -90,6 +90,11 @@
@@ -1223,17 +1229,18 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	anon_vma_lock_write(vma->anon_vma);
 --- a/mm/vmalloc.c
 +++ b/mm/vmalloc.c
-@@ -394,6 +394,10 @@
+@@ -394,7 +394,11 @@
  
  	pte = pte_offset_kernel(pmd, addr);
  	lazy_mmu_mode_enable();
 +#ifdef arch_vunmap_pte_range
 +	arch_vunmap_pte_range(pte, addr, end);
 +#else
-+
  
++
  	do {
  #ifdef CONFIG_HUGETLB_PAGE
+ 		size = arch_vmap_pte_range_unmap_size(addr, pte);
 @@ -412,6 +416,7 @@
  		WARN_ON(!pte_none(ptent) && !pte_present(ptent));
  	} while (pte += (size >> PAGE_SHIFT), addr += size, addr != end);
@@ -1242,17 +1249,18 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	lazy_mmu_mode_disable();
  	*mask |= PGTBL_PTE_MODIFIED;
  }
-@@ -561,6 +566,10 @@
+@@ -561,7 +566,11 @@
  		return -ENOMEM;
  
  	lazy_mmu_mode_enable();
 +#ifdef arch_vmap_pte_range
 +	err = arch_vmap_pte_range(pte, addr, end, prot, pages, nr);
 +#else
-+
  
++
  	do {
  		struct page *page = pages[*nr];
+ 
 @@ -582,6 +591,7 @@
  		(*nr)++;
  	} while (pte++, addr += PAGE_SIZE, addr != end);
@@ -1263,16 +1271,18 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  
 --- a/net/netfilter/Makefile
 +++ b/net/netfilter/Makefile
-@@ -95,7 +95,9 @@
+@@ -95,9 +95,11 @@
  
  ifdef CONFIG_X86_64
  ifndef CONFIG_UML
 +ifndef CONFIG_GFLUX
  nf_tables-objs += nft_set_pipapo_avx2.o
+ endif
+ endif
 +endif
- endif
- endif
  
+ ifdef CONFIG_NFT_CT
+ ifdef CONFIG_MITIGATION_RETPOLINE
 --- a/net/netfilter/nf_tables_api.c
 +++ b/net/netfilter/nf_tables_api.c
 @@ -4649,7 +4649,7 @@
@@ -1315,6 +1325,19 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  const struct nft_set_type nft_set_pipapo_avx2_type = {
  	.features	= NFT_SET_INTERVAL | NFT_SET_MAP | NFT_SET_OBJECT |
  			  NFT_SET_TIMEOUT,
+--- a/scripts/Makefile.asm-headers
++++ b/scripts/Makefile.asm-headers
+@@ -39,8 +39,8 @@
+ $(if $(redundant),\
+ 	$(warning redundant generic-y found in $(src)/Kbuild: $(redundant)))
+ 
+-# If arch does not implement mandatory headers, fallback to asm-generic ones.
+-mandatory-y := $(filter-out $(generated-y), $(mandatory-y))
++# Generate the remaining mandatory headers after source and fallback headers.
++mandatory-y := $(filter-out $(generated-y) $(fallback-y), $(mandatory-y))
+ generic-y   += $(foreach f, $(mandatory-y), $(if $(wildcard $(src)/$(f)),,$(f)))
+ 
+ generic-y   := $(addprefix $(obj)/, $(generic-y))
 --- a/scripts/Makefile.modpost
 +++ b/scripts/Makefile.modpost
 @@ -146,7 +146,9 @@
@@ -1430,20 +1453,23 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  
 --- a/scripts/link-vmlinux.sh
 +++ b/scripts/link-vmlinux.sh
-@@ -111,8 +111,16 @@
+@@ -110,11 +110,19 @@
+ kallsyms()
  {
  	local kallsymopt;
- 
++
 +	if is_enabled CONFIG_KALLSYMS_USE_DATA_SECTION; then
 +		kallsymopt="${kallsymopt} --use-data-section"
 +	fi
-+
+ 
  	if is_enabled CONFIG_KALLSYMS_ALL; then
  		kallsymopt="${kallsymopt} --all-symbols"
-+	fi
-+
-+	if is_enabled CONFIG_GFLUX_HOST_UOS; then
-+		kallsymopt="${kallsymopt} --absolute-percpu"
  	fi
  
++	if is_enabled CONFIG_GFLUX_HOST_UOS; then
++		kallsymopt="${kallsymopt} --absolute-percpu"
++	fi
++
  	if is_enabled CONFIG_64BIT || is_enabled CONFIG_RELOCATABLE; then
+ 		kallsymopt="${kallsymopt} --pc-relative"
+ 	fi

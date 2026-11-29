@@ -2,8 +2,7 @@
 
 #define pr_fmt(fmt) "flux_mm: " fmt
 
-#include "fork_stats.h"
-#include "internal.h"
+#include "lifecycle.h"
 
 LIST_HEAD(flux_mm_ctx_registry);
 DEFINE_MUTEX(flux_mm_ctx_registry_lock);
@@ -198,18 +197,12 @@ void flux_proc_release(struct flux_mm_ctx *ctx, int proc_key,
 	else
 		WARN_ON_ONCE(alias_state != FLUX_ALIAS_STATE_NONE);
 	if (proc->mm) {
-		u64 start;
 		bool saved;
 
 		flux_alias_release_mm(ctx, proc->mm);
-		start = flux_fork_stats_start();
 		saved = flux_fork_mm_put(ctx, proc);
-		flux_fork_stats_end(FLUX_FORK_STAT_CACHE_PUT, start);
-		if (!saved) {
-			start = flux_fork_stats_start();
+		if (!saved)
 			mmput(proc->mm);
-			flux_fork_stats_end(FLUX_FORK_STAT_HOST_MMPUT, start);
-		}
 	}
 	if (proc->app_mm) {
 		mmput(proc->app_mm);

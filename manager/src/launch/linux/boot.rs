@@ -4,7 +4,7 @@ use crate::exports::{Cache, FileExport};
 use crate::oci;
 use gflux_abi::boot::{HostMount, LinuxBoot};
 use gflux_abi::launch;
-use gflux_abi::native::Description;
+use gflux_abi::linux::guest_image::Description;
 use std::fs;
 use std::io;
 

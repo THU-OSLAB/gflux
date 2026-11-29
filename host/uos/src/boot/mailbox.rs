@@ -1,6 +1,6 @@
 //! Fixed-capacity sidecar control mailbox with serialized multi-producer access.
 
-use crate::sync::SpinLock;
+use crate::sync::lock::SpinLock;
 
 pub const CONTROL_CPU_READY: u32 = 1;
 
@@ -9,7 +9,7 @@ pub const CONTROL_CPU_READY: u32 = 1;
 pub struct ControlRequest {
     pub opcode: u32,
     pub instance: u32,
-    pub r0cpu: u32,
+    pub host_cpu: u32,
     pub reserved: u32,
 }
 
@@ -41,7 +41,7 @@ impl<const SLOTS: usize> ControlMailbox<SLOTS> {
                 slots: [ControlRequest {
                     opcode: 0,
                     instance: 0,
-                    r0cpu: 0,
+                    host_cpu: 0,
                     reserved: 0,
                 }; SLOTS],
             }),
@@ -87,11 +87,11 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
 
-    fn request(r0cpu: u32) -> ControlRequest {
+    fn request(host_cpu: u32) -> ControlRequest {
         ControlRequest {
             opcode: CONTROL_CPU_READY,
             instance: 1,
-            r0cpu,
+            host_cpu,
             reserved: 0,
         }
     }
@@ -114,10 +114,10 @@ mod tests {
         const PRODUCERS: usize = 8;
         let mailbox = Arc::new(ControlMailbox::<PRODUCERS>::new());
         let mut threads = std::vec::Vec::new();
-        for r0cpu in 0..PRODUCERS {
+        for host_cpu in 0..PRODUCERS {
             let mailbox = Arc::clone(&mailbox);
             threads.push(thread::spawn(move || {
-                mailbox.push(request(r0cpu as u32)).unwrap();
+                mailbox.push(request(host_cpu as u32)).unwrap();
             }));
         }
         for thread in threads {
@@ -125,7 +125,7 @@ mod tests {
         }
         let mut seen = 0_u64;
         while let Ok(request) = mailbox.pop() {
-            seen |= 1_u64 << request.r0cpu;
+            seen |= 1_u64 << request.host_cpu;
         }
         assert_eq!(seen, (1_u64 << PRODUCERS) - 1);
     }

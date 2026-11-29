@@ -55,7 +55,7 @@ pub(crate) fn restore(slot: usize, frame: &mut InterruptFrame) {
     let cpu = sched::get(slot);
     // No CPU-local borrow crosses MM locks, TLB waits or callbacks.
     assert_eq!(
-        crate::mm::resume_resident(cpu.owner(), cpu.state.id() as u8),
+        crate::mm::syscall::resume_resident(cpu.owner(), cpu.state.id() as u8),
         0
     );
     let context = cpu.context().with_mut(|state| {

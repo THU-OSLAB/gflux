@@ -2,7 +2,7 @@
 #ifndef _ASM_FLUX_HOST_MM_H
 #define _ASM_FLUX_HOST_MM_H
 
-#include <flux/mm.h>
+#include <gflux/linux/mmap.h>
 
 /*
  * Implemented by host/$(FLUX_HOST), selected at link time.

@@ -2,8 +2,7 @@
 
 #define pr_fmt(fmt) "flux_mm: " fmt
 
-#include "alias-internal.h"
-#include "fork_stats.h"
+#include "alias.h"
 
 /*
  * Alias VMAs use SPECIAL PFNMAP PTEs that reference the Flux page
@@ -263,12 +262,9 @@ static void flux_alias_mm_release_locked(struct flux_mm_ctx *ctx,
 
 void flux_alias_release_mm(struct flux_mm_ctx *ctx, struct mm_struct *mm)
 {
-	u64 start = flux_fork_stats_start();
-
 	mutex_lock(flux_alias_mm_lock(mm));
 	flux_alias_mm_release_locked(ctx, mm);
 	mutex_unlock(flux_alias_mm_lock(mm));
-	flux_fork_stats_end(FLUX_FORK_STAT_ALIAS_RELEASE, start);
 }
 
 int flux_alias_munmap_range(struct flux_mm_ctx *ctx, unsigned long start,
@@ -450,15 +446,6 @@ int flux_alias_install_pfn_locked(struct flux_mm_ctx *ctx,
 		xa_set_mark(&alias_mm->aliases, uva >> PAGE_SHIFT, XA_MARK_0);
 	else
 		xa_clear_mark(&alias_mm->aliases, uva >> PAGE_SHIFT, XA_MARK_0);
-	/*
-	 * A fault can have used an older cached translation on this CPU even
-	 * when another CPU already repaired the PTE. Matching aliases bypass
-	 * vmf_insert_pfn_prot() and its update_mmu_cache(), so complete the local
-	 * fault repair explicitly. The PROT_NONE reservation cannot let the
-	 * native fault handler perform its ordinary spurious-fault repair.
-	 */
-	if (alias_matches && mm == current->mm)
-		flux_arch_alias_sync(uva);
 	*alias_absent = false;
 	if (app_writable)
 		*app_writable = allow_write;
@@ -745,11 +732,7 @@ out_unlock_alias:
  */
 int flux_alias_pages(struct flux_mm_ctx *ctx, unsigned long arg)
 {
-	u64 start = flux_fork_stats_start();
-	int ret = flux_alias_pages_impl(ctx, arg);
-
-	flux_fork_stats_end(FLUX_FORK_STAT_ALIAS_INSTALL, start);
-	return ret;
+	return flux_alias_pages_impl(ctx, arg);
 }
 
 static void flux_alias_zap_range_locked(struct flux_mm_ctx *ctx,
@@ -844,14 +827,12 @@ static int flux_retire_user_mm(struct flux_mm_ctx *ctx, int proc_key, bool exiti
 	struct flux_proc *proc;
 	struct mm_struct *mm;
 	int ret = 0;
-	u64 start;
 
 	if (proc_key <= 0)
 		return -EINVAL;
 	proc = flux_proc_get_by_key(ctx, proc_key);
 	if (!proc)
 		return -ENOENT;
-	start = flux_fork_stats_start();
 	mm = READ_ONCE(proc->mm);
 	if (!mm) {
 		ret = -ENOENT;
@@ -869,7 +850,6 @@ static int flux_retire_user_mm(struct flux_mm_ctx *ctx, int proc_key, bool exiti
 	mutex_unlock(flux_alias_mm_lock(mm));
 out_put:
 	flux_proc_put(ctx, proc_key, proc);
-	flux_fork_stats_end(FLUX_FORK_STAT_ALIAS_UNALIAS_USER, start);
 	return ret;
 }
 
@@ -948,14 +928,6 @@ static int flux_alias_writeprotect_ptes_locked(struct flux_alias_mm *alias_mm)
 	lockdep_assert_held(flux_alias_mm_lock(mm));
 	if (!xa_marked(&alias_mm->aliases, XA_MARK_0))
 		return 0;
-	if (unlikely(!flux_flush_tlb_mm_range)) {
-		flux_flush_tlb_mm_range =
-			flux_arch_tlb_flush_resolve();
-		if (!flux_flush_tlb_mm_range) {
-			pr_err("failed to resolve flush_tlb_mm_range symbol\n");
-			return -ENOENT;
-		}
-	}
 	mmap_write_lock(mm);
 	/* Only projections installed writable since the last gate need a walk. */
 	xa_for_each_marked(&alias_mm->aliases, index, source, XA_MARK_0) {
@@ -998,7 +970,6 @@ int flux_alias_gate_acquire_mm(struct flux_mm_ctx *ctx, struct mm_struct *mm)
 	struct flux_alias_mm *alias_mm;
 	bool put_mm = false;
 	int ret;
-	u64 start = flux_fork_stats_start();
 
 	mutex_lock(flux_alias_mm_lock(mm));
 	alias_mm = flux_alias_mm_get_locked(ctx, mm, GFP_KERNEL);
@@ -1018,7 +989,6 @@ out_unlock:
 	mutex_unlock(flux_alias_mm_lock(mm));
 	if (put_mm)
 		mmput(mm);
-	flux_fork_stats_end(FLUX_FORK_STAT_ALIAS_GATE, start);
 	return ret;
 }
 
@@ -1062,7 +1032,6 @@ int flux_fork_alias_begin(struct flux_mm_ctx *ctx, int proc_key)
 	struct mm_struct *oldmm = NULL, *mm;
 	struct flux_proc *proc;
 	int ret = -EINVAL;
-	u64 start;
 
 	if (proc_key <= 0)
 		return -EINVAL;
@@ -1083,14 +1052,9 @@ int flux_fork_alias_begin(struct flux_mm_ctx *ctx, int proc_key)
 	if (!oldmm)
 		goto out_put;
 
-	start = flux_fork_stats_start();
 	mm = flux_fork_mm_get(ctx, oldmm);
-	flux_fork_stats_end(FLUX_FORK_STAT_CACHE_GET, start);
-	if (!mm) {
-		start = flux_fork_stats_start();
+	if (!mm)
 		mm = flux_dup_mm(current, oldmm);
-		flux_fork_stats_end(FLUX_FORK_STAT_HOST_DUP_MM, start);
-	}
 	if (mm) {
 		mmgrab(oldmm);
 		proc->fork_parent = oldmm;

@@ -5,14 +5,33 @@ GFLUX_ROOT ?= $(abspath $(srctree)/../..)
 include $(GFLUX_ROOT)/scripts/kernel-paths.mk
 include $(GFLUX_ROOT)/scripts/host.mk
 
-core-y += arch/gflux/
+core-y += arch/gflux/mm/ arch/gflux/vdso/ arch/gflux/host/$(GFLUX_HOST)/
 
 GFLUX_VDSO_CLOCK_SOURCE := $(srctree)/arch/x86/entry/vdso/common/vclock_gettime.c
-GFLUX_VDSO_LDS := $(srctree)/arch/gflux/vdso.lds
-GFLUX_NATIVE_SYSCALL_TABLE := $(GFLUX_ROOT)/guest/arch/gflux/native-syscalls.tbl
-GFLUX_UOS_SYSCALL_TABLE := $(GFLUX_ROOT)/guest/arch/gflux/uos-syscalls.tbl
+GFLUX_VDSO_LDS := $(srctree)/arch/gflux/vdso/vdso.lds
 export GFLUX_VDSO_CLOCK_SOURCE GFLUX_VDSO_LDS
-export GFLUX_NATIVE_SYSCALL_TABLE GFLUX_UOS_SYSCALL_TABLE
+
+# Prefer the selected host's extensions, then gflux's architecture headers.
+# Generated gflux headers take precedence over the x86 defaults as well.
+GFLUX_HOST_INCLUDE := $(srctree)/arch/gflux/host/$(GFLUX_HOST)/include
+LINUXINCLUDE := -I$(GFLUX_HOST_INCLUDE) \
+	-I$(srctree)/arch/gflux/include \
+	-I$(objtree)/arch/gflux/include/generated \
+	-I$(GFLUX_HOST_INCLUDE)/uapi \
+	-I$(srctree)/arch/gflux/include/uapi \
+	-I$(objtree)/arch/gflux/include/generated/uapi \
+	-I$(srctree)/arch/x86/include \
+	-I$(srctree)/arch/x86/include/uapi \
+	$(filter-out -I$(srctree)/arch/gflux/include \
+		-I$(objtree)/arch/gflux/include/generated \
+		-I$(srctree)/arch/gflux/include/uapi \
+		-I$(objtree)/arch/gflux/include/generated/uapi,$(LINUXINCLUDE))
+
+# Kbuild's default linker script path is for a single implementation per arch.
+override KBUILD_LDS := arch/gflux/host/$(GFLUX_HOST)/kernel/vmlinux.lds
+
+archheaders:
+	$(Q)$(MAKE) $(build)=arch/gflux/syscalls all
 
 export GFLUX_HOST
 include $(srctree)/arch/gflux/host/$(GFLUX_HOST)/build.mk

@@ -19,6 +19,6 @@ entry use assembly.
 Build with the root Makefile:
 
 ```sh
-make build GFLUX_HOST=linux KCONFIG=native_full_defconfig SMP=1 MAX_CPUS=4
+make build GFLUX_HOST=linux KCONFIG=linux_full_defconfig SMP=1 MAX_CPUS=4
 make kmod GFLUX_HOST=linux
 ```

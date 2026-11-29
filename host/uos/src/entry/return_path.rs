@@ -1,29 +1,13 @@
 //! Complete committed guest returns before exposing another notification handler.
-use crate::abi::return_path::{Registration, ReturnContext};
 use crate::entry::frame::InterruptFrame;
 use core::arch::asm;
-use core::sync::atomic::{AtomicU8, Ordering};
+use gflux_abi::uos::return_path::{Registration, ReturnContext};
 
 fn registration() -> crate::cpu::percpu::LocalGuard<'static, Option<Registration>> {
     if let Some(resident) = crate::sched::current() {
         resident.returns()
     } else {
         crate::sched::boot_returns()
-    }
-}
-
-// Cross-CPU boot-test evidence only; this never authorizes a return or changes
-// the recovery path. The assembly injects each phase through the ordinary gate.
-static OBSERVED_PROBES: AtomicU8 = AtomicU8::new(0);
-
-pub fn record_probe(phase: u64) {
-    if !(1..=5).contains(&phase) {
-        return;
-    }
-    let bit = 1 << (phase - 1);
-    let old = OBSERVED_PROBES.fetch_or(bit, Ordering::Relaxed);
-    if old != 31 && old | bit == 31 {
-        crate::println!("[gflux-uos] local return windows passed: phases=5 complete_context=1");
     }
 }
 
@@ -34,7 +18,7 @@ fn read<T: Default>(address: u64) -> Option<T> {
     };
     // Registration comes from the authenticated syscall; subsequent reads
     // use its permanent per-CPU record/current-task fields, with guest stopped.
-    unsafe { crate::mm::image::copy_from_kernel_buffer(address, bytes) }.then_some(value)
+    unsafe { crate::mm::translation::copy_from_kernel_buffer(address, bytes) }.then_some(value)
 }
 
 pub fn validate_registration(config: &Registration) -> i64 {
@@ -43,14 +27,14 @@ pub fn validate_registration(config: &Registration) -> i64 {
     }
 
     #[cfg(any(debug_assertions, feature = "trusted-checks"))]
-    if !crate::mm::image::user_range(config.start, config.end - config.start, false, true)
-        || !crate::mm::image::user_range(
+    if !crate::mm::translation::user_range(config.start, config.end - config.start, false, true)
+        || !crate::mm::translation::user_range(
             config.record,
             size_of::<ReturnContext>() as u64,
             true,
             false,
         )
-        || !crate::mm::image::user_range(config.current_task, 8, false, false)
+        || !crate::mm::translation::user_range(config.current_task, 8, false, false)
     {
         return -22;
     }
@@ -88,9 +72,6 @@ fn assist_committed(frame: &mut InterruptFrame, config: Registration) -> bool {
         .filter(|target| target.can_assist(crate::mm::tlb::current_root(), task.unwrap_or(0)));
     if let Some(target) = target {
         restore(frame, &target);
-        // This is an interrupt-return path, not a logging context. Even a
-        // once-per-CPU serial message adds port-I/O exits and holds IF clear.
-        // Deterministic window probes report separately after their checks.
         true
     } else {
         false
@@ -112,6 +93,6 @@ pub fn resume(frame: &mut InterruptFrame) -> Result<(), i64> {
     }
     restore(frame, &target);
     crate::entry::notify::resume_notifications(frame, target.enabled != 0);
-    crate::cpu::smp::validate_interrupt_return(frame);
+    crate::entry::fault::validate_interrupt_return(frame);
     Ok(())
 }

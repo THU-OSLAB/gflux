@@ -83,7 +83,7 @@ fi
 endef
 
 RUST_TARGET := x86_64-unknown-linux-gnu
-RUST_SOURCES := $(shell find host/linux/src abi/src -type f) host/linux/Cargo.toml abi/Cargo.toml Cargo.lock
+RUST_SOURCES := $(shell find host/linux/src abi/src abi/include -type f) host/linux/Cargo.toml abi/Cargo.toml abi/build.rs Cargo.lock
 TARGETS := $(EXEC_DIR)/gflux-host-linux $(EXEC_DIR)/libgflux-linux.so
 
 .PHONY: all kernel-library

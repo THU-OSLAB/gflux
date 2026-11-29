@@ -1,12 +1,12 @@
 //! Private image backing. The GPA of an exported page never changes.
 use crate::instance::InstanceMemory;
-use crate::mm::elf::{LoadSegment, PF_EXECUTE, PF_WRITE};
 use crate::mm::layout::{R3_DIRECT_BASE, physical_pointer};
 use crate::mm::paging::{ADDRESS_MASK, HUGE, PRESENT, USER, WRITABLE};
-use crate::sync::SpinLock;
+use crate::sync::lock::SpinLock;
 use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, read_volatile, write_bytes};
 use core::sync::atomic::{AtomicU64, Ordering};
+use gflux_abi::elf::{LoadSegment, PF_EXECUTE, PF_WRITE};
 
 pub(crate) const COW: u64 = 1 << 52;
 const PAGE: u64 = 4096;

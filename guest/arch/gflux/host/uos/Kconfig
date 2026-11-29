@@ -231,7 +231,7 @@ config GFLUX_MAX_CPUS
 	range 1 1 if !SMP
 	default 1
 	help
-	  Match the host's GFLUX_MAX_R0CPUS admission limit. The mm-private runtime
+	  Match the host's GFLUX_MAX_HOST_CPUS admission limit. The mm-private runtime
 	  header has one cacheline-isolated local-return target per CPU.
 
 if SMP

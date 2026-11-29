@@ -10,7 +10,7 @@ import tempfile
 
 HEADER_INCLUDE_RE = re.compile(r'#include <([^>]+)>')
 HEADER_REL_DIR_RE = re.compile(
-    r"(arch/gflux/include/uapi/|arch/gflux/include/generated/uapi/|include/uapi/|include/generated/uapi/|include/generated)(.*)"
+    r"(arch/gflux/include/uapi/|arch/gflux/host/(?:linux|uos)/include/uapi/|arch/gflux/include/generated/uapi/|arch/x86/include/uapi/|include/uapi/|include/generated/uapi/|include/generated)(.*)"
 )
 COMMENT_RE = re.compile(r"(\/\*(\*(?!\/)|[^*])*\*\/)", re.S | re.M)
 PREPROCESSOR_RE = re.compile(r"\s*#")
@@ -20,8 +20,22 @@ class Installer:
     def __init__(self, install_path):
         self.srctree = os.environ["srctree"]
         self.objtree = os.environ["objtree"]
-        self.header_paths = [ "include/uapi/", "arch/gflux/include/uapi/",
-                              "arch/gflux/include/generated/uapi/", "include/generated/" ]
+        self.project = os.environ["GFLUX_ROOT"]
+        self.linux = os.environ["GFLUX_HOST"] == "linux"
+        self.prefix = "flux" if self.linux else "gflux"
+        self.additional_headers = self.prefix.upper() + "_INSTALL_ADDITIONAL_HEADERS"
+        self.header_paths = [
+            f"arch/gflux/host/{os.environ['GFLUX_HOST']}/include/uapi/",
+            "arch/gflux/include/uapi/",
+            "arch/gflux/include/generated/uapi/",
+            "arch/x86/include/uapi/",
+            "include/uapi/",
+            "include/generated/",
+        ]
+        with open(os.path.join(self.objtree, "include/generated/autoconf.h")) as config:
+            self.gflux_config = dict(re.findall(
+                r"^#define (CONFIG_GFLUX_\w+) (.+)$", config.read(), re.MULTILINE
+            ))
         self.headers = set()
         self.includes = set()
         self.defines = set()
@@ -29,7 +43,7 @@ class Installer:
         self.unions = set()
         self.install_path = install_path
         os.makedirs(self.install_path, exist_ok=True)
-        self.stage_dir = tempfile.mkdtemp(prefix=".gflux-headers.", dir=install_path)
+        self.stage_dir = tempfile.mkdtemp(prefix=f".{self.prefix}-headers.", dir=install_path)
         self.final_headers = {}
         self.abspath_cache = {}
         self.include_cache = {}
@@ -38,7 +52,9 @@ class Installer:
 
     def relpath2abspath(self, relpath):
         if relpath not in self.abspath_cache:
-            if "generated" in relpath:
+            if relpath.startswith("abi/include/"):
+                self.abspath_cache[relpath] = os.path.join(self.project, relpath)
+            elif "generated" in relpath:
                 self.abspath_cache[relpath] = self.objtree + "/" + relpath
             else:
                 self.abspath_cache[relpath] = self.srctree + "/" + relpath
@@ -86,10 +102,8 @@ class Installer:
                     self.includes.add(include)
                     pending.append(resolved)
 
-    def has_gflux_prefix(self, w):
-        return w.startswith("gflux") or w.startswith("_gflux") or \
-            w.startswith("__gflux")  or w.startswith("GFLUX") or \
-            w.startswith("_GFLUX") or w.startswith("__GFLUX") or \
+    def has_flux_prefix(self, w):
+        return w.lstrip("_").startswith((self.prefix, self.prefix.upper())) or \
             w.startswith("__attribute")
 
     def find_symbols(self, regexp, store):
@@ -100,7 +114,7 @@ class Installer:
                     continue
                 for e in reversed(m.groups()):
                     if e:
-                        if not self.has_gflux_prefix(e):
+                        if not self.has_flux_prefix(e):
                             store.add(e)
                         break
 
@@ -109,7 +123,7 @@ class Installer:
             for i in regexp.finditer(self.read_content(h)):
                 for j in reversed(i.groups()):
                     if j:
-                        if not self.has_gflux_prefix(j):
+                        if not self.has_flux_prefix(j):
                             store.add(j)
                         break
 
@@ -121,11 +135,11 @@ class Installer:
                         for k in symbol_regexp.finditer(j):
                             for l in k.groups():
                                 if l:
-                                    if not self.has_gflux_prefix(l):
+                                    if not self.has_flux_prefix(l):
                                         store.add(l)
                                     break
 
-    def gflux_prefix(self, w):
+    def flux_prefix(self, w):
         r = ""
 
         if w.startswith("__"):
@@ -134,9 +148,9 @@ class Installer:
             r = "_"
 
         if w.isupper():
-            r += "GFLUX"
+            r += self.prefix.upper()
         else:
-            r += "gflux"
+            r += self.prefix
 
         if not w.startswith("_"):
             r += "_"
@@ -146,20 +160,18 @@ class Installer:
         return r
 
     def install_headers(self):
-        # Export the complete private ABI namespace, including sibling
-        # includes and the C/assembly syscall registry.
-        private_uapi = "arch/gflux/include/uapi/gflux"
-        for name in sorted(os.listdir(self.relpath2abspath(private_uapi))):
-            if name.endswith(".h"):
-                self.find_headers(private_uapi + "/" + name)
+        if self.linux:
+            guest_syscalls = "abi/include/gflux/linux/guest_syscalls.h"
+            self.find_headers(guest_syscalls)
+            self.headers.remove(guest_syscalls)
         self.find_headers("include/uapi/linux/android/binder.h")
         self.find_headers("include/uapi/linux/uhid.h")
         self.find_headers("include/uapi/linux/mman.h")
         self.find_headers("include/uapi/linux/landlock.h")
         self.find_headers("include/uapi/linux/input-event-codes.h")
 
-        if 'GFLUX_INSTALL_ADDITIONAL_HEADERS' in os.environ:
-            with open(os.environ['GFLUX_INSTALL_ADDITIONAL_HEADERS'], 'rU') as f:
+        if self.additional_headers in os.environ:
+            with open(os.environ[self.additional_headers]) as f:
                 for line in f.readlines():
                     line = line.split('#', 1)[0].strip()
                     if line != '':
@@ -183,6 +195,21 @@ class Installer:
             src_header = self.relpath2abspath(h)
             stage_header = os.path.join(stage_dir, os.path.basename(h))
             final_header = os.path.join(out_dir, os.path.basename(h))
+            # The exported host structures must match this kernel's layout.
+            # Resolve port-specific conditionals before the UAPI leak check.
+            if self.linux and h.startswith("arch/gflux/"):
+                guards = sorted(set(re.findall(r"\bCONFIG_GFLUX_\w+", self.read_content(src_header))))
+                if guards:
+                    switches = [f"-D{name}={self.gflux_config[name]}" if name in self.gflux_config
+                                else f"-U{name}" for name in guards]
+                    configured = stage_header + ".configured"
+                    with open(configured, "wb") as output:
+                        rc = subprocess.run([os.path.join(self.objtree, "scripts/unifdef"),
+                                             *switches, src_header], stdout=output).returncode
+                    # unifdef returns 1 when it removed a conditional.
+                    if rc not in (0, 1):
+                        raise RuntimeError(f"cannot configure {src_header} (unifdef exited {rc})")
+                    src_header = configured
             subprocess.run(
                 [os.path.join(self.srctree, "scripts/headers_install.sh"), src_header, stage_header],
                 check=True,
@@ -232,7 +259,7 @@ class Installer:
         tmp = ""
         for w in re.split(r"(\W+)", content):
             if w in self.defines:
-                w = self.gflux_prefix(w)
+                w = self.flux_prefix(w)
             tmp += w
         content = tmp
         for s in self.structs:
@@ -240,11 +267,11 @@ class Installer:
             if s == 'TAG':
                 continue
             search_str = r"(\W?struct\s+)" + s + r"(\W)"
-            replace_str = "\\1" + self.gflux_prefix(s) + "\\2"
+            replace_str = "\\1" + self.flux_prefix(s) + "\\2"
             content = re.sub(search_str, replace_str, content, flags = re.MULTILINE)
         for s in self.unions:
             search_str = r"(\W?union\s+)" + s + r"(\W)"
-            replace_str = "\\1" + self.gflux_prefix(s) + "\\2"
+            replace_str = "\\1" + self.flux_prefix(s) + "\\2"
             content = re.sub(search_str, replace_str, content, flags = re.MULTILINE)
         return content
 

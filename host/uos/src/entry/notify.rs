@@ -1,21 +1,20 @@
 //! Notification entry, guest CPU handoff and context return dispatch.
 use crate::MAX_CPUS;
-use crate::abi::context::{self};
-use crate::abi::{
-    GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS, NOTIFY_VECTOR, SyntheticIrqFrame,
-};
-use crate::boot::tests::{self, USER_CONTROLS};
 use crate::cpu::deadline::DeadlineTimer;
 use crate::cpu::lapic::LocalApic;
 use crate::cpu::smp::{
     endpoint, local_registration, local_state, online_mask, owner_of, registered_handlers,
     remote_state, retire_stopped_cpu, return_slot_active, user_stack_top,
 };
+use crate::entry::NOTIFY_VECTOR;
 use crate::entry::frame::InterruptFrame;
 use crate::instance::cpu::{BootContext, Endpoint};
 use crate::instance::registration::RegisteredHandlers;
 use core::arch::asm;
-use core::sync::atomic::Ordering;
+use gflux_abi::uos::abi::{
+    GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS, SyntheticIrqFrame,
+};
+use gflux_abi::uos::context::{self};
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     let lapic = LocalApic::current();
     let frame = unsafe { &mut *frame };
@@ -77,7 +76,7 @@ pub(crate) fn begin_linux(frame: &mut InterruptFrame) -> bool {
     };
     *frame = InterruptFrame::boot(entry, stack, boot.info);
     crate::println!(
-        "[gflux-uos] Linux CPU handoff: r0cpu={} instance={} entry={:#x}",
+        "[gflux-uos] Linux CPU handoff: host_cpu={} instance={} entry={:#x}",
         local.id(),
         syscall_state().owner(),
         entry
@@ -91,24 +90,24 @@ pub fn start_linux(owner: u64, entry: u64, info: u64, cpu_mask: u64) {
     // Entry validation must use that instance's root for both input formats.
     let root = crate::instance::root_for(owner).expect("instance not published");
     let (flags, _) =
-        crate::mm::image::translate_root(root, entry).expect("instance entry unmapped");
+        crate::mm::translation::translate_root(root, entry).expect("instance entry unmapped");
     assert_eq!(flags & crate::mm::paging::NO_EXECUTE, 0);
-    for (logical, r0cpu) in (0..MAX_CPUS)
-        .filter(|r0cpu| cpu_mask & (1 << r0cpu) != 0)
+    for (logical, host_cpu) in (0..MAX_CPUS)
+        .filter(|host_cpu| cpu_mask & (1 << host_cpu) != 0)
         .enumerate()
     {
-        let remote = endpoint(r0cpu, owner);
+        let remote = endpoint(host_cpu, owner);
         remote.prepare_boot(BootContext {
             entry,
-            info: info + (logical * size_of::<crate::abi::LinuxBootInfo>()) as u64,
+            info: info + (logical * size_of::<gflux_abi::uos::boot::BootInfo>()) as u64,
         });
-        if owner_of(r0cpu) == owner {
-            LocalApic::current().send_ipi(r0cpu as u8, NOTIFY_VECTOR);
+        if owner_of(host_cpu) == owner {
+            LocalApic::current().send_ipi(host_cpu as u8, NOTIFY_VECTOR);
         }
     }
 }
 
-/// Borrowed access to published r0cpu metadata, with no duplicate state.
+/// Borrowed access to published host_cpu metadata, with no duplicate state.
 pub(crate) struct SyscallState(&'static Endpoint);
 
 impl SyscallState {
@@ -126,7 +125,7 @@ impl SyscallState {
 
     pub(crate) fn register_timer(&self, address: u64) -> i64 {
         if !address.is_multiple_of(align_of::<DeadlineTimer>() as u64)
-            || !crate::mm::image::user_range(
+            || !crate::mm::translation::user_range(
                 address,
                 size_of::<DeadlineTimer>() as u64,
                 true,
@@ -137,8 +136,8 @@ impl SyscallState {
         }
         // The guest registers permanent per-CPU kernel storage. Rebinding may repeat
         // the same address, but must never retire storage under the sidecar.
-        let pointer = crate::mm::image::permanent_pointer(address).expect("timer backing missing")
-            as *mut DeadlineTimer;
+        let pointer = crate::mm::translation::permanent_pointer(address)
+            .expect("timer backing missing") as *mut DeadlineTimer;
         match self.0.register_timer(pointer) {
             Ok(_) => {
                 crate::cpu::timer::start_local();
@@ -185,11 +184,11 @@ pub(crate) fn stop_resident(code: u64) {
     local.set_active(false);
     local.disarm_timer(crate::cpu::tsc());
     assert_eq!(
-        crate::mm::switch(syscall_state().owner(), local.id() as u8, 0),
+        crate::mm::syscall::switch(syscall_state().owner(), local.id() as u8, 0),
         0
     );
     crate::println!(
-        "[gflux-uos] resident stopped: r0cpu={} instance={} code={}",
+        "[gflux-uos] resident stopped: host_cpu={} instance={} code={}",
         local.id(),
         syscall_state().owner(),
         code
@@ -199,10 +198,13 @@ pub(crate) fn stop_resident(code: u64) {
 pub(crate) fn stop_cpu(local: &Endpoint, code: u64) -> ! {
     local.set_active(false);
     local.disarm_timer(crate::cpu::tsc());
-    assert_eq!(crate::mm::switch(local.owner(), local.id() as u8, 0), 0);
+    assert_eq!(
+        crate::mm::syscall::switch(local.owner(), local.id() as u8, 0),
+        0
+    );
     retire_stopped_cpu();
     crate::println!(
-        "[gflux-uos] Linux CPU stopped: r0cpu={} code={} online={:#x}",
+        "[gflux-uos] Linux CPU stopped: host_cpu={} code={} online={:#x}",
         local.id(),
         code,
         online_mask()
@@ -288,7 +290,7 @@ pub(crate) fn poll_return_notifications(frame: &mut InterruptFrame) {
 }
 
 /// Called after the common syscall entry has authorized the caller.
-/// The r0cpu assignment, registration and pending state own notification delivery.
+/// The host_cpu assignment, registration and pending state own notification delivery.
 pub(crate) fn send_guest_notification(target_logical: u64, vector: u64) -> i64 {
     if target_logical >= MAX_CPUS as u64 || vector >= u64::BITS as u64 {
         return GATE_INVALID_ARGUMENT;
@@ -339,7 +341,7 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame) -> bool {
     if linux && frame.cs & 3 != 3 {
         return false;
     }
-    // The bootstrap probes retain their protected return-slot protocol.
+    // The parked context keeps its protected return slot while a handler runs.
     if return_slot_active() {
         return false;
     }
@@ -363,8 +365,9 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame) -> bool {
                 rsp: frame.rsp,
             };
             let tail_address = if linux {
-                let address = handler_stack - size_of::<crate::abi::IrqNotificationFrame>() as u64;
-                let extended = crate::abi::IrqNotificationFrame { frame: tail };
+                let address =
+                    handler_stack - size_of::<gflux_abi::uos::abi::IrqNotificationFrame>() as u64;
+                let extended = gflux_abi::uos::abi::IrqNotificationFrame { frame: tail };
                 let bytes = unsafe {
                     core::slice::from_raw_parts(
                         core::ptr::addr_of!(extended).cast(),
@@ -372,7 +375,7 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame) -> bool {
                     )
                 };
                 // Permanent registered IRQ stack, owned by this stopped CPU.
-                if !unsafe { crate::mm::image::copy_to_kernel_buffer(address, bytes) } {
+                if !unsafe { crate::mm::translation::copy_to_kernel_buffer(address, bytes) } {
                     stop_cpu(local, 1);
                 }
                 // No saved r0 frame survives the transfer. ENABLED stays
@@ -382,17 +385,10 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame) -> bool {
                 restore_linux_gs();
                 address
             } else {
-                // The freestanding probe can be interrupted inside a C helper
-                // that uses RBX for its own locals. Pass its control pointer
-                // explicitly after the four-word synthetic return frame.
-                let address = handler_stack - size_of::<SyntheticIrqFrame>() as u64 - 8;
+                // The parked handler returns through the notification gate and
+                // reads the same synthetic tail as the Linux frame.
+                let address = handler_stack - size_of::<SyntheticIrqFrame>() as u64;
                 unsafe { core::ptr::write_volatile(address as *mut SyntheticIrqFrame, tail) };
-                unsafe {
-                    core::ptr::write_volatile(
-                        (address + size_of::<SyntheticIrqFrame>() as u64) as *mut u64,
-                        core::ptr::addr_of!(USER_CONTROLS[id]) as u64,
-                    )
-                };
                 address
             };
             frame.rip = notify_handler;
@@ -402,24 +398,11 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame) -> bool {
             // its first instruction, and C entry requires DF clear.
             frame.rflags = context::RFLAGS_FIXED | context::RFLAGS_IF;
             return true;
-        } else {
-            tests::local().ipi_count.fetch_add(1, Ordering::Release);
-            if !local.notify().complete(true) {
-                return false;
-            }
+        } else if !local.notify().complete(true) {
+            return false;
         }
     }
     false
-}
-
-/// Every valid post sends an IPI. Software masking only defers guest handling,
-/// never hardware notification; the receiver's local enable drains pending.
-pub(crate) fn send_notification(lapic: &LocalApic, target: u8, vector: u8) -> bool {
-    let target_index = usize::from(target);
-    if target_index >= MAX_CPUS {
-        return false;
-    }
-    send_notification_to(lapic, target, remote_state(target_index), vector)
 }
 
 #[inline(always)]
@@ -457,5 +440,4 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
     if local.notify().complete(true) {
         dispatch_pending(local, frame);
     }
-    tests::local().ipi_count.fetch_add(1, Ordering::Release);
 }

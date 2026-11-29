@@ -1,8 +1,7 @@
 //! Admission for firmware-assigned virtio transports and native mlx5 VFs.
 //! This is not a PCI bus emulator: ungranted functions and writes fail closed.
 
-pub const MMIO_DIRECT: i64 = 1;
-pub const MMIO_MSIX: i64 = 2;
+use gflux_abi::uos::syscall::{MMIO_DIRECT, MMIO_MSIX};
 
 pub const HOSTFS_ID: u32 = 0x105a_1af4;
 pub const CONSOLE_ID: u32 = 0x1043_1af4;
@@ -15,14 +14,14 @@ pub const fn transport_id(id: u32) -> bool {
     id == HOSTFS_ID || id == CONSOLE_ID || native_network_id(id)
 }
 
-pub const MAX_DEVICES: usize = crate::abi::limits::MAX_PCI_DEVICES;
+pub const MAX_DEVICES: usize = gflux_abi::platform::MAX_PCI_DEVICES;
 pub const CONFIG_BYTES: usize = 256;
 pub const EINVAL: i64 = -22;
 pub const EPERM: i64 = -1;
 // The host direct map ends here. BARs above it have no cached host alias; guest may
 // map admitted register pages UC through its vmalloc-only ioremap path.
 pub const HIGH_MMIO_START: u64 = crate::mm::layout::DIRECT_SIZE;
-pub const HIGH_MMIO_END: u64 = 1 << crate::abi::GFLUX_MAX_PHYS_BITS;
+pub const HIGH_MMIO_END: u64 = 1 << gflux_abi::uos::abi::MAX_PHYS_BITS;
 const LOW_MMIO_START: u64 = 0xc000_0000;
 const LOW_MMIO_END: u64 = 0xfec0_0000;
 

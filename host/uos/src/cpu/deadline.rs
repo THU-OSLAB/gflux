@@ -1,7 +1,7 @@
 //! Shared guest-CPU / local APIC one-shot deadline ABI.
 use core::sync::atomic::{AtomicU64, Ordering};
 
-const DELIVERY_PENDING: u64 = 1 << 63;
+use gflux_abi::uos::timer::TIMER_PENDING;
 
 #[repr(C, align(64))]
 pub struct DeadlineTimer(AtomicU64);
@@ -20,7 +20,7 @@ impl DeadlineTimer {
             let Some(deadline) = now.checked_add(delta) else {
                 return false;
             };
-            if deadline >= DELIVERY_PENDING {
+            if deadline >= TIMER_PENDING {
                 return false;
             }
             deadline
@@ -34,13 +34,13 @@ impl DeadlineTimer {
     /// so later LAPIC ticks do not resend an unclaimed timer.
     pub fn poll(&self, now: u64) -> bool {
         let old = self.0.load(Ordering::Acquire);
-        if old == 0 || old & DELIVERY_PENDING != 0 || old > now {
+        if old == 0 || old & TIMER_PENDING != 0 || old > now {
             return false;
         }
         self.0
             .compare_exchange(
                 old,
-                old | DELIVERY_PENDING,
+                old | TIMER_PENDING,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
@@ -61,8 +61,8 @@ mod tests {
     impl DeadlineTimer {
         pub fn claim(&self) -> bool {
             self.0
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-                    (old & DELIVERY_PENDING != 0).then_some(0)
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                    (old & TIMER_PENDING != 0).then_some(0)
                 })
                 .is_ok()
         }
@@ -97,7 +97,7 @@ mod tests {
     fn cancellation_and_overflow_preserve_protocol() {
         let timer = DeadlineTimer::new();
         assert!(timer.arm(1, 2));
-        assert!(!timer.arm(DELIVERY_PENDING - 1, 2));
+        assert!(!timer.arm(TIMER_PENDING - 1, 2));
         assert!(timer.poll(3));
         assert!(timer.arm(4, 0));
         assert!(!timer.claim());

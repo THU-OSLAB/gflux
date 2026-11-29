@@ -1,6 +1,6 @@
 //! PCI configuration mechanism #1 stays in host. guest sees only admitted endpoints.
 use crate::io::pci_config::{Device, EINVAL, MAX_DEVICES, access_mask, transport_id};
-use crate::sync::SpinLock;
+use crate::sync::lock::SpinLock;
 use core::arch::asm;
 
 struct Inventory {

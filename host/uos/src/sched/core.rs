@@ -1,5 +1,5 @@
 //! One pinned worker owns its admitted CPUs and current selection.
-use crate::sync::OnceValue;
+use crate::sync::once::OnceValue;
 use crate::{MAX_CPUS, boot::BootArena, instance::cpu::InstanceCpu};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -106,7 +106,7 @@ struct BootCpu {
     endpoint: crate::instance::cpu::Endpoint,
     local: crate::cpu::percpu::Affine<crate::instance::registration::LocalState>,
     active: crate::cpu::percpu::Affine<u64>,
-    returns: crate::cpu::percpu::Affine<Option<crate::abi::return_path::Registration>>,
+    returns: crate::cpu::percpu::Affine<Option<gflux_abi::uos::return_path::Registration>>,
 }
 
 impl BootCpu {
@@ -160,7 +160,7 @@ pub(crate) fn boot_active() -> crate::cpu::percpu::LocalGuard<'static, u64> {
 }
 
 pub(crate) fn boot_returns()
--> crate::cpu::percpu::LocalGuard<'static, Option<crate::abi::return_path::Registration>> {
+-> crate::cpu::percpu::LocalGuard<'static, Option<gflux_abi::uos::return_path::Registration>> {
     unsafe { CORE.current().boot.returns.access() }
 }
 

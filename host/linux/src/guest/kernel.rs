@@ -1,5 +1,8 @@
 //! One borrowed guest ABI, retained for the complete worker lifetime.
-use gflux_abi::native::{self, Description, Host, Operations};
+use gflux_abi::linux::{
+    guest_image::{self, Description, Host},
+    host_ops::Operations,
+};
 use libloading::Library;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io;
@@ -46,7 +49,7 @@ impl Kernel {
         }
         let description = unsafe { pointer.read() };
         validate(&description)?;
-        let secondary = if description.features & native::SMP != 0 {
+        let secondary = if description.features & guest_image::SMP != 0 {
             Some(unsafe { symbol(&library, c"flux_start_kernel_secondary")? })
         } else {
             None
@@ -134,7 +137,6 @@ impl Kernel {
     ) -> i32 {
         unsafe { (self.signal)(signal, info, frame, cpu) }
     }
-
 }
 
 unsafe fn symbol<T: Copy>(library: &Library, name: &CStr) -> io::Result<T> {
@@ -144,9 +146,9 @@ unsafe fn symbol<T: Copy>(library: &Library, name: &CStr) -> io::Result<T> {
 }
 
 fn validate(description: &Description) -> io::Result<()> {
-    let architecture = native::X86;
-    if description.magic != native::MAGIC
-        || description.version != native::VERSION
+    let architecture = guest_image::X86;
+    if description.magic != guest_image::MAGIC
+        || description.version != guest_image::VERSION
         || description.arch != architecture
         || description.reserved != 0
         || description.bytes as usize != std::mem::size_of::<Description>()
@@ -164,7 +166,7 @@ fn validate(description: &Description) -> io::Result<()> {
     {
         return Err(invalid("incompatible native guest ABI"));
     }
-    if description.features & native::SMP == 0 && description.max_cpus != 1 {
+    if description.features & guest_image::SMP == 0 && description.max_cpus != 1 {
         return Err(invalid("single-CPU guest advertises multiple CPUs"));
     }
     Ok(())

@@ -24,19 +24,19 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  # All the preparing..
 --- a/arch/Kconfig
 +++ b/arch/Kconfig
-@@ -1134,6 +1134,12 @@
+@@ -1133,6 +1133,12 @@
+ 	help
  	  Modules only use ELF REL relocations.  Modules with ELF RELA
  	  relocations will give an error.
- 
++
 +config HAVE_UNDERSCORE_SYMBOL_PREFIX
 +	bool
 +	help
 +	  Some architectures generate an _ in front of C symbols; things like
 +	  module loading and assembly files need to know about this.
-+
+ 
  config ARCH_WANTS_MODULES_DATA_IN_VMALLOC
  	bool
- 	help
 --- a/drivers/virtio/virtio_anchor.c
 +++ b/drivers/virtio/virtio_anchor.c
 @@ -16,3 +16,6 @@
@@ -117,7 +117,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  	exit_to_user_mode();
 --- a/include/linux/irq-entry-common.h
 +++ b/include/linux/irq-entry-common.h
-@@ -12,6 +12,22 @@
+@@ -12,7 +12,23 @@
  #include <linux/unwind_deferred.h>
  
  #include <asm/entry-common.h>
@@ -136,10 +136,11 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
 +	local_irq_disable();
 +}
 +#endif
-+
  
++
  /*
   * Define dummy _TIF work flags if not defined by the architecture or for
+  * disabled functionality.
 --- a/include/linux/kasan.h
 +++ b/include/linux/kasan.h
 @@ -687,7 +687,7 @@
@@ -189,14 +190,16 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
   * __pcpu_scope_* dummy variable is used to enforce scope.  It
 --- a/include/linux/syscalls.h
 +++ b/include/linux/syscalls.h
-@@ -214,9 +214,14 @@
+@@ -212,11 +212,16 @@
+ {
+ 	return 0;
  }
- #endif
- 
-+#ifndef __SYSCALL_DEFINE_ARCH
-+#define __SYSCALL_DEFINE_ARCH(x, sname, ...)
 +#endif
 +
++#ifndef __SYSCALL_DEFINE_ARCH
++#define __SYSCALL_DEFINE_ARCH(x, sname, ...)
+ #endif
+ 
  #ifndef SYSCALL_DEFINE0
  #define SYSCALL_DEFINE0(sname)					\
  	SYSCALL_METADATA(_##sname, 0);				\
@@ -233,7 +236,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  	virtio_check_mem_acc_cb = func;
 --- a/init/main.c
 +++ b/init/main.c
-@@ -1336,6 +1348,7 @@
+@@ -1336,6 +1336,7 @@
  
  int __init_or_module do_one_initcall(initcall_t fn)
  {
@@ -241,7 +244,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  	int count = preempt_count();
  	char msgbuf[64];
  	int ret;
-@@ -1456,6 +1472,7 @@
+@@ -1456,6 +1457,7 @@
  
  static int run_init_process(const char *init_filename)
  {
@@ -326,10 +329,11 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  #define PRINTK_PREFIX_MAX	32
 --- a/kernel/printk/printk.c
 +++ b/kernel/printk/printk.c
-@@ -1372,6 +1372,15 @@
+@@ -1371,6 +1371,15 @@
+ }
  #else
  #define print_caller(id, buf) 0
- #endif
++#endif
 +#ifdef CONFIG_PRINTK_PROCESS
 +static size_t print_process(const struct printk_info *info, char *buf)
 +{
@@ -338,10 +342,9 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
 +}
 +#else
 +#define print_process(info, buf) 0
-+#endif
+ #endif
  
  static size_t info_print_prefix(const struct printk_info  *info, bool syslog,
- 				bool time, char *buf)
 @@ -1384,6 +1393,7 @@
  	if (time)
  		len += print_time(info->ts_nsec, buf + len);
@@ -451,11 +454,10 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  		 */
 --- a/lib/Kconfig.debug
 +++ b/lib/Kconfig.debug
-@@ -17,6 +17,23 @@
- 
+@@ -18,6 +18,23 @@
  	  The behavior is also controlled by the kernel command line
  	  parameter printk.time=1. See Documentation/admin-guide/kernel-parameters.rst
-+
+ 
 +config PRINTK_PROCESS
 +	bool "Show process information on printks"
 +	depends on PRINTK && !PRINTK_CALLER
@@ -472,9 +474,10 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
 +	  This option can not use with PRINK_CALLER. Because prefix is too long
 +	  and has duplicate information (processor id and thread id).
 +
- 
++
  config PRINTK_CALLER
  	bool "Show caller information on printks"
+ 	depends on PRINTK
 --- a/lib/raid/xor/Makefile
 +++ b/lib/raid/xor/Makefile
 @@ -28,8 +28,10 @@
@@ -531,6 +534,35 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  }
  
  /*
+--- a/mm/mempolicy.c
++++ b/mm/mempolicy.c
+@@ -117,6 +117,10 @@
+ #include <asm/tlb.h>
+ #include <linux/uaccess.h>
+ #include <linux/memory.h>
++
++#ifdef CONFIG_GFLUX_HOST_UOS
++#include <asm/aspace.h>
++#endif
+ 
+ #include "internal.h"
+ 
+@@ -1984,6 +1988,15 @@
+ 		unsigned long __user *, nmask, unsigned long, maxnode,
+ 		unsigned long, addr, unsigned long, flags)
+ {
++#ifdef CONFIG_GFLUX_HOST_UOS
++	/* Runtime-owned VMAs cannot be queried as application memory. Keep
++	 * invalid nodemasks and flags subject to the normal syscall checks.
++	 */
++	if ((!nmask || maxnode >= nr_node_ids) && (flags & MPOL_F_ADDR) &&
++	    !(flags & ~(unsigned long)(MPOL_F_NODE | MPOL_F_ADDR)) &&
++	    !gflux_data_range_valid(untagged_addr(addr), 1))
++		return -EFAULT;
++#endif
+ 	return kernel_get_mempolicy(policy, nmask, maxnode, addr, flags);
+ }
+ 
 --- a/mm/mmap.c
 +++ b/mm/mmap.c
 @@ -860,6 +860,11 @@
@@ -624,7 +656,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  	/* we're ready, commit */
 --- a/mm/vma.c
 +++ b/mm/vma.c
-@@ -3132,6 +3136,11 @@
+@@ -3132,6 +3132,11 @@
  	if (address >= (TASK_SIZE & PAGE_MASK))
  		return -ENOMEM;
  	address += PAGE_SIZE;
@@ -636,7 +668,7 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  
  	/* Enforce stack_guard_gap */
  	gap_addr = address + stack_guard_gap;
-@@ -3215,6 +3224,11 @@
+@@ -3215,6 +3220,11 @@
  	address &= PAGE_MASK;
  	if (address < mmap_min_addr || address < FIRST_USER_ADDRESS)
  		return -EPERM;
@@ -650,16 +682,18 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  	prev = vma_prev(&vmi);
 --- a/net/netfilter/Makefile
 +++ b/net/netfilter/Makefile
-@@ -95,7 +95,9 @@
+@@ -95,9 +95,11 @@
  
  ifdef CONFIG_X86_64
  ifndef CONFIG_UML
 +ifndef CONFIG_GFLUX
  nf_tables-objs += nft_set_pipapo_avx2.o
+ endif
+ endif
 +endif
- endif
- endif
  
+ ifdef CONFIG_NFT_CT
+ ifdef CONFIG_MITIGATION_RETPOLINE
 --- a/net/netfilter/nf_tables_api.c
 +++ b/net/netfilter/nf_tables_api.c
 @@ -4649,7 +4649,7 @@
@@ -702,6 +736,19 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  const struct nft_set_type nft_set_pipapo_avx2_type = {
  	.features	= NFT_SET_INTERVAL | NFT_SET_MAP | NFT_SET_OBJECT |
  			  NFT_SET_TIMEOUT,
+--- a/scripts/Makefile.asm-headers
++++ b/scripts/Makefile.asm-headers
+@@ -39,8 +39,8 @@
+ $(if $(redundant),\
+ 	$(warning redundant generic-y found in $(src)/Kbuild: $(redundant)))
+ 
+-# If arch does not implement mandatory headers, fallback to asm-generic ones.
+-mandatory-y := $(filter-out $(generated-y), $(mandatory-y))
++# Generate the remaining mandatory headers after source and fallback headers.
++mandatory-y := $(filter-out $(generated-y) $(fallback-y), $(mandatory-y))
+ generic-y   += $(foreach f, $(mandatory-y), $(if $(wildcard $(src)/$(f)),,$(f)))
+ 
+ generic-y   := $(addprefix $(obj)/, $(generic-y))
 --- a/scripts/Makefile.modpost
 +++ b/scripts/Makefile.modpost
 @@ -146,7 +146,9 @@
@@ -801,20 +848,23 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  
 --- a/scripts/link-vmlinux.sh
 +++ b/scripts/link-vmlinux.sh
-@@ -111,8 +111,16 @@
+@@ -110,11 +110,19 @@
+ kallsyms()
  {
  	local kallsymopt;
- 
++
 +	if is_enabled CONFIG_KALLSYMS_USE_DATA_SECTION; then
 +		kallsymopt="${kallsymopt} --use-data-section"
 +	fi
-+
+ 
  	if is_enabled CONFIG_KALLSYMS_ALL; then
  		kallsymopt="${kallsymopt} --all-symbols"
-+	fi
-+
-+	if is_enabled CONFIG_GFLUX_HOST_UOS; then
-+		kallsymopt="${kallsymopt} --absolute-percpu"
  	fi
  
++	if is_enabled CONFIG_GFLUX_HOST_UOS; then
++		kallsymopt="${kallsymopt} --absolute-percpu"
++	fi
++
  	if is_enabled CONFIG_64BIT || is_enabled CONFIG_RELOCATABLE; then
+ 		kallsymopt="${kallsymopt} --pc-relative"
+ 	fi

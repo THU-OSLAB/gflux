@@ -9,5 +9,5 @@ pub mod elf;
 #[cfg(feature = "alloc")]
 pub mod launch;
 pub mod linux;
-pub mod native;
 pub mod platform;
+pub mod uos;

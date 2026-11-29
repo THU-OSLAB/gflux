@@ -8,9 +8,9 @@
 
 #include <asm/pgtable.h>
 
-#include <flux/host_abi.h>
+#include <gflux/linux/abi.h>
 
-#include "internal.h"
+#include "lifecycle.h"
 
 #define EXTENT_PAGES (FLUX_ELASTIC_EXTENT_SIZE / PAGE_SIZE)
 #define ELASTIC_FAULT_BATCH_MAX 64U

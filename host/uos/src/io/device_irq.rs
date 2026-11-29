@@ -2,14 +2,14 @@
 //! Slots keep a fixed (BDF, table entry) identity until VM teardown. Unbinding
 //! never recycles a hardware vector for a different device: a delayed MSI is
 //! only a spurious hint to drain the same device, not a new owner's interrupt.
-use crate::abi::*;
 use crate::io::irq_routes::{
     CONTROL_OFFSET, ENTRY_BYTES, HARD_VECTOR, MASKED, REGISTER_BYTES, SLOTS, message, write_allowed,
 };
 use crate::io::pci_config::{EINVAL, EPERM};
-use crate::sync::SpinLock;
+use crate::sync::lock::SpinLock;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU8, Ordering};
+use gflux_abi::uos::{notify::NOTIFY_DEVICE_BASE, syscall::Syscall};
 
 const NONE: u8 = u8::MAX;
 #[derive(Clone, Copy)]
@@ -79,7 +79,7 @@ pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, logical:
         Syscall::IrqBind => {
             // Validate before hardware or route state changes, even in a
             // trusted build. A failed copy must never consume a route slot.
-            if !crate::mm::image::user_range(value, 12, true, false) {
+            if !crate::mm::translation::user_range(value, 12, true, false) {
                 return EINVAL;
             }
             let Some(layout) = crate::io::pci::msix_layout(first) else {
@@ -104,7 +104,7 @@ pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, logical:
             let msg = message(cpu, slot);
             let bytes =
                 unsafe { core::slice::from_raw_parts(msg.as_ptr().cast(), size_of_val(&msg)) };
-            if !unsafe { crate::mm::image::copy_to_kernel_buffer(value, bytes) } {
+            if !unsafe { crate::mm::translation::copy_to_kernel_buffer(value, bytes) } {
                 return EINVAL;
             }
             let table = layout.table + second * ENTRY_BYTES;

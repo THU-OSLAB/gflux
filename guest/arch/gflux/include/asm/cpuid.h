@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+/* Adapted from Linux v6.6 x86. The guest reads CPUID without linking the upstream x86 CPU layer. */
 /*
  * CPUID-related helpers/definitions
  */

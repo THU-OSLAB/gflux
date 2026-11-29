@@ -1,5 +1,5 @@
 //! TLB publication, target reservation and completion, owned by MM.
-use crate::sync::CacheAligned;
+use crate::sync::lock::CacheAligned;
 use crate::{
     MAX_CPUS,
     cpu::{
@@ -75,25 +75,16 @@ pub fn poll_tlb_request() {
     local.ack.fetch_max(generation, Ordering::Release);
 }
 
-pub(crate) fn request_tlb_flush(lapic: &LocalApic, target: u8, generation: u64) {
-    let request = &tlb_mailbox(usize::from(target)).request;
-    request
-        .scope
-        .store(core::ptr::null_mut(), Ordering::Relaxed);
-    request.generation.store(generation, Ordering::Release);
-    lapic.send_ipi(target, VECTOR);
-}
-
 /// The loader reuses physical probe frames for Linux. Revoke the probe's
 /// user aliases and wait for every CPU's TLB before writing those frames.
 pub fn synchronize_loader_mappings() {
     synchronize_mappings(online_mask());
 }
 
-pub(crate) static COORDINATOR: CacheAligned<crate::sync::TargetLock> =
-    CacheAligned::new(crate::sync::TargetLock::new());
+pub(crate) static COORDINATOR: CacheAligned<crate::sync::lock::TargetLock> =
+    CacheAligned::new(crate::sync::lock::TargetLock::new());
 
-/// A permanently halted r0cpu cannot acknowledge future IPIs. Finish any
+/// A permanently halted host_cpu cannot acknowledge future IPIs. Finish any
 /// earlier request and remove it from target snapshots under the same lock
 /// used by publishers. Its core assignment and Linux memory remain reserved.
 pub fn synchronize_mappings(mask: u64) {
@@ -130,7 +121,7 @@ pub fn synchronize_tlb(mask: u64, scope: crate::mm::tlb::Invalidation) {
         mask
     };
     let _coordinator = COORDINATOR.lock_mask_with(reservation, poll_tlb_request);
-    // A r0cpu may have retired while this sender waited for its mailboxes.
+    // A host_cpu may have retired while this sender waited for its mailboxes.
     let online = online_mask() & mask;
     if online & !(1_u64 << current) == 0 {
         if online & (1_u64 << current) != 0 {

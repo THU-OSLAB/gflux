@@ -1,16 +1,16 @@
 //! Published geometry is immutable. Only adoption of the kernel root changes.
 use crate::instance::image::ImageSeed;
-use crate::mm::elf::LINUX_IMAGE_END;
-#[cfg(any(debug_assertions, feature = "trusted-checks"))]
-use crate::mm::elf::LINUX_IMAGE_START;
 use crate::mm::layout::{LINUX_SHARED_START, R3_DIRECT_BASE};
 use core::sync::atomic::{AtomicBool, Ordering};
+use gflux_abi::elf::LINUX_IMAGE_END;
+#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+use gflux_abi::elf::LINUX_IMAGE_START;
 
 // Offsets are ABI layout, not allocation policy. Keep the complete private
 // bootstrap layout beside the object that validates its address ranges.
 pub(crate) mod layout {
-    pub const PAGE: u64 = crate::mm::PAGE_SIZE;
-    pub const HUGE: u64 = crate::mm::PMD_SIZE;
+    pub const PAGE: u64 = crate::mm::layout::PAGE_SIZE;
+    pub const HUGE: u64 = crate::mm::layout::PMD_SIZE;
     pub const SECTION: u64 = 256 * 1024 * 1024;
     pub const INFO_OFFSET: u64 = 60 * 1024 * 1024;
     pub const STACK_OFFSET: u64 = 62 * 1024 * 1024;
@@ -53,7 +53,7 @@ impl InstanceMemory {
         }
     }
 
-    pub(crate) fn private(entry: u64, info: &crate::abi::LinuxBootInfo) -> Self {
+    pub(crate) fn private(entry: u64, info: &gflux_abi::uos::boot::BootInfo) -> Self {
         Self {
             bias: 0,
             size: LINUX_IMAGE_END,
@@ -63,7 +63,7 @@ impl InstanceMemory {
             ram_end: info.memory_start + info.memory_size,
             pt_start: info.pt_start,
             pt_size: info.pt_size,
-            bootstrap_root: crate::mm::image::r0_root(),
+            bootstrap_root: crate::mm::translation::r0_root(),
             adopted: AtomicBool::new(false),
             image_pages: super::image::pages::ImagePages::new(),
         }

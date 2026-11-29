@@ -14,8 +14,8 @@
 #include <linux/tick.h>
 #include <asm/host_ops.h>
 #include <asm/ptrace.h>
-#include <asm/x86/irq.h>
-#include <asm/x86/irqflags.h>
+#include <asm/irq.h>
+#include <asm/irqflags.h>
 
 int flux_timer_irq;
 

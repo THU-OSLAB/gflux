@@ -5,7 +5,7 @@ KDIR ?= /lib/modules/$(shell uname -r)/build
 DEBUG ?=
 DEVICE_MODE ?= 666
 
-ccflags-y += -I$(src)/../../../include
+ccflags-y += -I$(src)/../../../abi/include
 ccflags-y += -I$(src) -I$(src)/arch/x86
 # The ftrace bypass identifies original calls by their module return address.
 ccflags-y += -fno-optimize-sibling-calls
@@ -16,9 +16,9 @@ endif
 
 obj-m := $(module).o
 
-$(module)-y := main.o worker_irq.o compat/symbols.o \
-	mm/context.o mm/app_view.o mm/fork.o mm/fork_stats.o mm/maps.o mm/hooks.o mm/symbols.o \
-	mm/reservation.o mm/alias.o mm/core.o mm/elastic.o
+$(module)-y := chardev.o hook.o worker_irq.o symbols.o \
+	mm/context.o mm/app_view.o mm/fork.o mm/maps.o mm/hooks.o mm/projection.o \
+	mm/reservation.o mm/alias.o mm/lifecycle.o mm/elastic.o
 
 include $(flux-kmod-dir)arch/x86/Build
 

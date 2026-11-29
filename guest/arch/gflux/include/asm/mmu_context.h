@@ -3,7 +3,9 @@
 #define _ASM_GFLUX_MMU_CONTEXT_H
 
 #include <asm/mmu.h>
+#ifndef CONFIG_GFLUX_HOST_LINUX
 #include <asm/aspace.h>
+#endif
 
 struct mm_struct;
 struct task_struct;
@@ -16,6 +18,12 @@ extern void destroy_context(struct mm_struct *mm);
 
 #include <asm/mm_hooks.h>
 
+#ifdef CONFIG_GFLUX_HOST_LINUX
+static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
+			     struct task_struct *tsk)
+{
+}
+#else
 static inline void switch_mm(struct mm_struct *prev,
 			     struct mm_struct *next,
 			     struct task_struct *tsk)
@@ -25,10 +33,11 @@ static inline void switch_mm(struct mm_struct *prev,
 		return;
 	BUG_ON(gflux_aspace_switch(next));
 }
-
+#endif
 void activate_mm(struct mm_struct *prev, struct mm_struct *next);
 #define activate_mm activate_mm
 
+#ifndef CONFIG_GFLUX_HOST_LINUX
 static inline void enter_lazy_tlb(struct mm_struct *mm, struct task_struct *tsk)
 {
 	/* Linux retains the borrowed software reference with mm_count. host
@@ -43,7 +52,7 @@ static inline void enter_lazy_tlb(struct mm_struct *mm, struct task_struct *tsk)
 	BUG_ON(gflux_aspace_switch(NULL));
 }
 #define enter_lazy_tlb enter_lazy_tlb
-
+#endif
 #include <asm-generic/mmu_context.h>
 
 #endif /* _ASM_GFLUX_MMU_CONTEXT_H */

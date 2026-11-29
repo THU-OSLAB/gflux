@@ -1,6 +1,6 @@
-//! Registration and saved IRQ/fault returns owned by one pinned instance CPU.
-use crate::abi::context;
-use crate::entry::frame::{InterruptFrame, PageFaultFrame};
+//! Registration and saved notification returns owned by one pinned instance CPU.
+use crate::entry::frame::InterruptFrame;
+use gflux_abi::uos::context;
 #[derive(Clone, Copy)]
 pub(crate) struct SavedReturn {
     pub(crate) rip: u64,
@@ -19,45 +19,7 @@ pub(crate) enum UserReturn {
 #[derive(Clone, Copy)]
 pub(crate) struct RegisteredHandlers {
     pub(crate) notify_handler: u64,
-    pub(crate) fault_handler: u64,
     pub(crate) handler_stack: u64,
-}
-
-pub(crate) struct FaultReturn {
-    pub(crate) frame: UserReturn,
-    pub(crate) address: u64,
-    pub(crate) error: u64,
-}
-
-impl FaultReturn {
-    pub(crate) const fn new() -> Self {
-        Self {
-            frame: UserReturn::Empty,
-            address: 0,
-            error: 0,
-        }
-    }
-
-    pub(crate) fn save(&mut self, address: u64, source: &PageFaultFrame) -> bool {
-        if !matches!(self.frame, UserReturn::Empty) {
-            return false;
-        }
-        self.frame = UserReturn::Saved(SavedReturn {
-            rip: source.rip,
-            cs: source.cs,
-            rflags: source.rflags,
-            rsp: source.rsp,
-            ss: source.ss,
-        });
-        self.address = address;
-        self.error = source.error;
-        true
-    }
-
-    pub(crate) fn restore(&mut self, target: &mut InterruptFrame) -> Option<(u64, u64)> {
-        self.frame.restore(target)?;
-        Some((self.address, self.error))
-    }
 }
 
 impl UserReturn {
@@ -96,7 +58,6 @@ pub(crate) struct LocalState {
     pub(crate) exceptions: Option<context::ExceptionRegistration>,
     pub(crate) handlers: Option<RegisteredHandlers>,
     pub(crate) user_return: UserReturn,
-    pub(crate) fault_return: FaultReturn,
 }
 
 impl LocalState {
@@ -106,7 +67,6 @@ impl LocalState {
             exceptions: None,
             handlers: None,
             user_return: UserReturn::Empty,
-            fault_return: FaultReturn::new(),
         }
     }
 }

@@ -4,8 +4,8 @@
 #include <linux/mman.h>
 #include <linux/pgtable.h>
 
-#include <flux/host_abi.h>
-#include <flux/layout.h>
+#include <gflux/linux/abi.h>
+#include <gflux/linux/layout.h>
 
 #include <asm/host_mm.h>
 #include <asm/host_ops.h>

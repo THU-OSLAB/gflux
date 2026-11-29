@@ -1,2 +1,1 @@
-$(module)-y += arch/x86/hook.o arch/x86/compat.o
-$(module)-y += arch/x86/projection.o
+$(module)-y += arch/x86/cr4.o

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/mm.h>
-#include <asm/gflux-memory-api.h>
 #include <linux/memblock.h>
 #include <linux/memory.h>
 #include <linux/sizes.h>
@@ -211,10 +210,9 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 
 	max_pfn = max_low_pfn;
 	high_memory = (void *)(max_low_pfn << PAGE_SHIFT);
-	gflux_seed_mapnr(max_low_pfn - ARCH_PFN_OFFSET);
 }
 
-void __init gflux_zone_limits_init(unsigned long *zones_max_pfn)
+void __init arch_zone_limits_init(unsigned long *zones_max_pfn)
 {
 
 #ifdef CONFIG_ZONE_DMA
@@ -228,8 +226,6 @@ void __init misc_mem_init(void)
 {
 	early_memtest(min_low_pfn << PAGE_SHIFT, max_low_pfn << PAGE_SHIFT);
 	arch_numa_init();
-	gflux_sparse_init();
-	gflux_zone_init();
 	memblock_dump_all();
 }
 

@@ -1,9 +1,9 @@
-//! r0-owned address spaces independent from pinned r0cpu execution contexts.
+//! r0-owned address spaces independent from pinned host_cpu execution contexts.
 
-use crate::sync::{CacheAligned, SpinLock, SpinLockGuard};
+use crate::sync::lock::{CacheAligned, SpinLock, SpinLockGuard};
 
 const PAGE_SIZE: u64 = 4096;
-const MAX_R0CPUS: u8 = u64::BITS as u8;
+const MAX_HOST_CPUS: u8 = u64::BITS as u8;
 const SLOT_FREE: u8 = 0;
 const SLOT_LIVE: u8 = 1;
 
@@ -69,16 +69,16 @@ impl AuthorizedAddressSpace<'_> {
 
     /// Publish residency and snapshot the root/generation under the same
     /// authorization transaction. The outer lifetime lock spans CR3 use.
-    pub fn activate(&mut self, r0cpu: u8) -> Result<(u64, u64), AddressSpaceError> {
-        self.data.active_r0cpus |= r0cpu_bit(r0cpu)?;
+    pub fn activate(&mut self, host_cpu: u8) -> Result<(u64, u64), AddressSpaceError> {
+        self.data.active_host_cpus |= host_cpu_bit(host_cpu)?;
         Ok((self.data.root_frame, self.data.tlb_generation))
     }
 
     pub fn page_table_changed(
         &mut self,
-        origin_r0cpu: u8,
+        origin_host_cpu: u8,
     ) -> Result<TlbShootdown, AddressSpaceError> {
-        self.data.page_table_changed(origin_r0cpu)
+        self.data.page_table_changed(origin_host_cpu)
     }
 }
 
@@ -126,7 +126,7 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
             };
             data.owner = owner;
             data.root_frame = root_frame;
-            data.active_r0cpus = 0;
+            data.active_host_cpus = 0;
             data.tlb_generation = 1;
             data.shootdown_pending = 0;
             data.state = SLOT_LIVE;
@@ -138,39 +138,23 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         Err(AddressSpaceError::Full)
     }
 
-    /// Bind a handle to a pinned r0cpu and return the r0-authorized CR3 frame.
-    pub fn activate(
-        &self,
-        handle: AddressSpaceHandle,
-        r0cpu: u8,
-    ) -> Result<u64, AddressSpaceError> {
-        let bit = r0cpu_bit(r0cpu)?;
-        let slot = self.slot(handle)?;
-        let mut data = slot.lock();
-        validate_locked(&data, handle)?;
-        // The slot lock already serializes writers. A locked RMW here adds
-        // a full cache-coherence round trip without protecting new state.
-        data.active_r0cpus |= bit;
-        Ok(data.root_frame)
-    }
-
     pub fn deactivate(
         &self,
         handle: AddressSpaceHandle,
-        r0cpu: u8,
+        host_cpu: u8,
     ) -> Result<(), AddressSpaceError> {
-        let bit = r0cpu_bit(r0cpu)?;
+        let bit = host_cpu_bit(host_cpu)?;
         let slot = self.slot(handle)?;
         let mut data = slot.lock();
         validate_locked(&data, handle)?;
-        let active = data.active_r0cpus;
+        let active = data.active_host_cpus;
         if active & bit == 0 {
             return Err(AddressSpaceError::NotActive);
         }
         if data.shootdown_pending & bit != 0 {
             return Err(AddressSpaceError::ShootdownInProgress);
         }
-        data.active_r0cpus = active & !bit;
+        data.active_host_cpus = active & !bit;
         Ok(())
     }
 
@@ -178,7 +162,7 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         let slot = self.slot(handle)?;
         let mut data = slot.lock();
         validate_locked(&data, handle)?;
-        if data.active_r0cpus != 0 || data.shootdown_pending != 0 {
+        if data.active_host_cpus != 0 || data.shootdown_pending != 0 {
             return Err(AddressSpaceError::Busy);
         }
 
@@ -216,28 +200,15 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         Ok(data.root_frame)
     }
 
-    /// Publish a page-table mutation and return the currently active remote
-    /// r0cpus that must observe the new generation before stale entries are safe.
-    pub fn page_table_changed(
-        &self,
-        handle: AddressSpaceHandle,
-        origin_r0cpu: u8,
-    ) -> Result<TlbShootdown, AddressSpaceError> {
-        let slot = self.slot(handle)?;
-        let mut data = slot.lock();
-        validate_locked(&data, handle)?;
-        data.page_table_changed(origin_r0cpu)
-    }
-
-    /// Acknowledge that one target r0cpu has invalidated this exact generation.
+    /// Acknowledge that one target host_cpu has invalidated this exact generation.
     /// Returns true only after every target in the snapshot has acknowledged.
     pub fn acknowledge_tlb(
         &self,
         handle: AddressSpaceHandle,
-        r0cpu: u8,
+        host_cpu: u8,
         generation: u64,
     ) -> Result<bool, AddressSpaceError> {
-        let bit = r0cpu_bit(r0cpu)?;
+        let bit = host_cpu_bit(host_cpu)?;
         let slot = self.slot(handle)?;
         let mut data = slot.lock();
         validate_locked(&data, handle)?;
@@ -248,13 +219,6 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
         let remaining = pending & !bit;
         data.shootdown_pending = remaining;
         Ok(remaining == 0)
-    }
-
-    pub fn shootdown_pending(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
-        let slot = self.slot(handle)?;
-        let data = slot.lock();
-        validate_locked(&data, handle)?;
-        Ok(data.shootdown_pending)
     }
 
     fn slot(&self, handle: AddressSpaceHandle) -> Result<&AddressSpaceSlot, AddressSpaceError> {
@@ -282,19 +246,22 @@ struct SlotData {
     generation: u32,
     owner: u64,
     root_frame: u64,
-    active_r0cpus: u64,
+    active_host_cpus: u64,
     tlb_generation: u64,
     shootdown_pending: u64,
 }
 
 impl SlotData {
-    fn page_table_changed(&mut self, origin_r0cpu: u8) -> Result<TlbShootdown, AddressSpaceError> {
-        let origin = r0cpu_bit(origin_r0cpu)?;
+    fn page_table_changed(
+        &mut self,
+        origin_host_cpu: u8,
+    ) -> Result<TlbShootdown, AddressSpaceError> {
+        let origin = host_cpu_bit(origin_host_cpu)?;
         if self.shootdown_pending != 0 {
             return Err(AddressSpaceError::ShootdownInProgress);
         }
         let generation = next_tlb_generation(&mut self.tlb_generation);
-        let active = self.active_r0cpus;
+        let active = self.active_host_cpus;
         let targets = active & !origin;
         self.shootdown_pending = targets;
         Ok(TlbShootdown {
@@ -315,7 +282,7 @@ impl AddressSpaceSlot {
             generation: 0,
             owner: 0,
             root_frame: 0,
-            active_r0cpus: 0,
+            active_host_cpus: 0,
             tlb_generation: 0,
             shootdown_pending: 0,
         })))
@@ -350,11 +317,11 @@ fn next_tlb_generation(generation: &mut u64) -> u64 {
     next
 }
 
-fn r0cpu_bit(r0cpu: u8) -> Result<u64, AddressSpaceError> {
-    if r0cpu >= MAX_R0CPUS {
+fn host_cpu_bit(host_cpu: u8) -> Result<u64, AddressSpaceError> {
+    if host_cpu >= MAX_HOST_CPUS {
         Err(AddressSpaceError::InvalidCpu)
     } else {
-        Ok(1_u64 << r0cpu)
+        Ok(1_u64 << host_cpu)
     }
 }
 
@@ -363,6 +330,45 @@ mod tests {
 
     // Helpers for the host model tests, absent from the host runtime API.
     impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
+        /// Bind a handle to a pinned host_cpu and return the r0-authorized CR3 frame.
+        pub fn activate(
+            &self,
+            handle: AddressSpaceHandle,
+            host_cpu: u8,
+        ) -> Result<u64, AddressSpaceError> {
+            let bit = host_cpu_bit(host_cpu)?;
+            let slot = self.slot(handle)?;
+            let mut data = slot.lock();
+            validate_locked(&data, handle)?;
+            // The slot lock already serializes writers. A locked RMW here adds
+            // a full cache-coherence round trip without protecting new state.
+            data.active_host_cpus |= bit;
+            Ok(data.root_frame)
+        }
+
+        /// Publish a page-table mutation and return the currently active remote
+        /// host_cpus that must observe the new generation before stale entries are safe.
+        pub fn page_table_changed(
+            &self,
+            handle: AddressSpaceHandle,
+            origin_host_cpu: u8,
+        ) -> Result<TlbShootdown, AddressSpaceError> {
+            let slot = self.slot(handle)?;
+            let mut data = slot.lock();
+            validate_locked(&data, handle)?;
+            data.page_table_changed(origin_host_cpu)
+        }
+
+        pub fn shootdown_pending(
+            &self,
+            handle: AddressSpaceHandle,
+        ) -> Result<u64, AddressSpaceError> {
+            let slot = self.slot(handle)?;
+            let data = slot.lock();
+            validate_locked(&data, handle)?;
+            Ok(data.shootdown_pending)
+        }
+
         /// Create a distinct address-space object for a fork child. Page-table COW
         /// construction happens before this call and supplies the new root frame.
         pub fn clone_for_fork(
@@ -375,11 +381,14 @@ mod tests {
             self.create(child_owner, child_root_frame)
         }
 
-        pub fn active_r0cpus(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
+        pub fn active_host_cpus(
+            &self,
+            handle: AddressSpaceHandle,
+        ) -> Result<u64, AddressSpaceError> {
             let slot = self.slot(handle)?;
             let data = slot.lock();
             validate_locked(&data, handle)?;
-            Ok(data.active_r0cpus)
+            Ok(data.active_host_cpus)
         }
 
         pub fn tlb_generation(&self, handle: AddressSpaceHandle) -> Result<u64, AddressSpaceError> {
@@ -424,14 +433,14 @@ mod tests {
     }
 
     #[test]
-    fn active_r0cpus_are_independent_from_address_space_identity() {
+    fn active_host_cpus_are_independent_from_address_space_identity() {
         let table = AddressSpaceTable::<2>::new();
         let handle = table.create(OWNER, ROOT).unwrap();
         assert_eq!(table.activate(handle, 2).unwrap(), ROOT);
         assert_eq!(table.activate(handle, 5).unwrap(), ROOT);
-        assert_eq!(table.active_r0cpus(handle).unwrap(), (1 << 2) | (1 << 5));
+        assert_eq!(table.active_host_cpus(handle).unwrap(), (1 << 2) | (1 << 5));
         table.deactivate(handle, 2).unwrap();
-        assert_eq!(table.active_r0cpus(handle).unwrap(), 1 << 5);
+        assert_eq!(table.active_host_cpus(handle).unwrap(), 1 << 5);
     }
 
     #[test]
@@ -446,13 +455,13 @@ mod tests {
             let mut authority = table.authorize(handle, OWNER).unwrap();
             assert_eq!(authority.activate(64), Err(AddressSpaceError::InvalidCpu));
         }
-        assert_eq!(table.active_r0cpus(handle).unwrap(), 0);
+        assert_eq!(table.active_host_cpus(handle).unwrap(), 0);
         let generation = table.page_table_changed(handle, 0).unwrap().generation;
         {
             let mut authority = table.authorize(handle, OWNER).unwrap();
             assert_eq!(authority.activate(2), Ok((ROOT, generation)));
         }
-        assert_eq!(table.active_r0cpus(handle).unwrap(), 1 << 2);
+        assert_eq!(table.active_host_cpus(handle).unwrap(), 1 << 2);
         table.deactivate(handle, 2).unwrap();
         table.destroy(handle).unwrap();
         let replacement = table.create(OWNER, ROOT + PAGE_SIZE).unwrap();
@@ -460,7 +469,7 @@ mod tests {
             table.authorize(handle, OWNER),
             Err(AddressSpaceError::StaleHandle)
         ));
-        assert_eq!(table.active_r0cpus(replacement).unwrap(), 0);
+        assert_eq!(table.active_host_cpus(replacement).unwrap(), 0);
     }
 
     #[test]
@@ -500,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_root_alignment_and_r0cpu_range() {
+    fn validates_root_alignment_and_host_cpu_range() {
         let table = AddressSpaceTable::<1>::new();
         assert_eq!(
             table.create(OWNER, ROOT + 1),
@@ -508,13 +517,13 @@ mod tests {
         );
         let handle = table.create(OWNER, ROOT).unwrap();
         assert_eq!(
-            table.activate(handle, MAX_R0CPUS),
+            table.activate(handle, MAX_HOST_CPUS),
             Err(AddressSpaceError::InvalidCpu)
         );
     }
 
     #[test]
-    fn concurrent_activations_block_destroy_until_all_r0cpus_leave() {
+    fn concurrent_activations_block_destroy_until_all_host_cpus_leave() {
         const CPU_COUNT: usize = 8;
         let table = Arc::new(AddressSpaceTable::<1>::new());
         let handle = table.create(OWNER, ROOT).unwrap();
@@ -522,15 +531,15 @@ mod tests {
         let may_leave = Arc::new(Barrier::new(CPU_COUNT + 1));
 
         let mut threads = std::vec::Vec::new();
-        for r0cpu in 0..CPU_COUNT {
+        for host_cpu in 0..CPU_COUNT {
             let table = Arc::clone(&table);
             let all_active = Arc::clone(&all_active);
             let may_leave = Arc::clone(&may_leave);
             threads.push(thread::spawn(move || {
-                table.activate(handle, r0cpu as u8).unwrap();
+                table.activate(handle, host_cpu as u8).unwrap();
                 all_active.wait();
                 may_leave.wait();
-                table.deactivate(handle, r0cpu as u8).unwrap();
+                table.deactivate(handle, host_cpu as u8).unwrap();
             }));
         }
 
@@ -544,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn page_table_change_targets_other_active_r0cpus() {
+    fn page_table_change_targets_other_active_host_cpus() {
         let table = AddressSpaceTable::<1>::new();
         let handle = table.create(OWNER, ROOT).unwrap();
         table.activate(handle, 1).unwrap();
@@ -636,7 +645,7 @@ mod tests {
         {
             let mut space = table.authorize(handle, OWNER).unwrap();
             assert_eq!(
-                space.page_table_changed(MAX_R0CPUS),
+                space.page_table_changed(MAX_HOST_CPUS),
                 Err(AddressSpaceError::InvalidCpu)
             );
         }

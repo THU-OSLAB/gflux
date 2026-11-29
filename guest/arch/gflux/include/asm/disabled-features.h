@@ -1,3 +1,4 @@
+/* Adapted from Linux v6.6 x86. Feature indices match the guest CPUID decoder. */
 #ifndef _ASM_X86_DISABLED_FEATURES_H
 #define _ASM_X86_DISABLED_FEATURES_H
 

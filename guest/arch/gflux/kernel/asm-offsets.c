@@ -1,16 +1,23 @@
 #define COMPILE_OFFSETS
 #ifdef CONFIG_GFLUX_HOST_LINUX
-#include "../host/linux/kernel/asm-offsets.c"
-#else
-/* Dummy asm-offsets.c file. Required by kbuild and ready to be used - hint! */
+#include <linux/kbuild.h>
+#include <linux/sched.h>
+#include <asm/ptrace.h>
 
+void asm_offsets(void);
+
+void asm_offsets(void)
+{
+#include <asm/offsets.inc>
+}
+#else
 #include <linux/kbuild.h>
 #include <linux/sched.h>
 
 #include <asm/ptrace.h>
 
-#include <uapi/gflux/boot.h>
-#include <uapi/gflux/return.h>
+#include <gflux/uos/boot.h>
+#include <gflux/uos/return.h>
 
 void asm_offsets(void);
 

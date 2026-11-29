@@ -17,8 +17,7 @@
 #include <linux/sizes.h>
 #include <linux/userfaultfd_k.h>
 
-#include "fork_stats.h"
-#include "internal.h"
+#include "lifecycle.h"
 
 #define FLUX_FORK_MM_RETRY_INTERVAL 32
 #define FLUX_FORK_RESERVATION_PAGES 512
@@ -104,12 +103,6 @@ struct flux_fork_mm_entry {
 	unsigned long pgtables, private_pages, reservation_pages;
 	unsigned int vmas;
 };
-
-static bool flux_fork_mm_reject(enum flux_fork_stat reason)
-{
-	flux_fork_stats_note(reason);
-	return false;
-}
 
 /* Called under the cache lock, before publishing or displacing any entry. */
 static bool flux_fork_mm_budget(struct flux_mm_ctx *ctx,
@@ -206,7 +199,7 @@ static bool flux_fork_pte_equal(struct vm_area_struct *a,
 
 	if (!flux_fork_pte_slot(a->vm_mm, addr, &xp, &xl) ||
 	    !flux_fork_pte_slot(b->vm_mm, addr, &yp, &yl))
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_PTE_WALK);
+		return false;
 	/* No other two-MM operation can involve the inactive MM. */
 	if (xl)
 		spin_lock(xl);
@@ -219,25 +212,20 @@ static bool flux_fork_pte_equal(struct vm_area_struct *a,
 		goto out;
 	}
 	if (!pte_present(x) || !pte_present(y)) {
-		flux_fork_stats_note(FLUX_FORK_STAT_REJECT_PTE_PRESENT);
 		goto out;
 	}
 	if (pte_write(x) || pte_write(y)) {
-		flux_fork_stats_note(FLUX_FORK_STAT_REJECT_PTE_WRITE);
 		goto out;
 	}
 	if (pte_pfn(x) != pte_pfn(y)) {
-		flux_fork_stats_note(FLUX_FORK_STAT_REJECT_PTE_PFN);
 		goto out;
 	}
 	if (pgprot_val(pte_pgprot(pte_mkold(pte_mkclean(x)))) !=
 	    pgprot_val(pte_pgprot(pte_mkold(pte_mkclean(y))))) {
-		flux_fork_stats_note(FLUX_FORK_STAT_REJECT_PTE_PROT);
 		goto out;
 	}
 	if (a->anon_vma && (pte_special(x) || pte_special(y) ||
 			    folio_maybe_dma_pinned(page_folio(pte_page(x))))) {
-		flux_fork_stats_note(FLUX_FORK_STAT_REJECT_PTE_SPECIAL);
 		goto out;
 	}
 	equal = true;
@@ -276,13 +264,13 @@ static bool flux_fork_private_equal(struct vm_area_struct *a,
 	    !(flux_vdso_mapping && a->vm_private_data == flux_vdso_mapping) &&
 	    !(flux_vvar_mapping && a->vm_private_data == flux_vvar_mapping) &&
 	    !(flux_vclock_mapping && a->vm_private_data == flux_vclock_mapping))
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_PRIVATE_HANDLER);
+		return false;
 	if (!!a->anon_vma != !!b->anon_vma ||
 	    (a->anon_vma && a->anon_vma->root != b->anon_vma->root))
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_ANON_ROOT);
+		return false;
 	/* Bound the private-PTE validation work as well as the MM count. */
 	if (a->vm_end - a->vm_start > 64 * PAGE_SIZE)
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_PRIVATE_SIZE);
+		return false;
 	for (addr = a->vm_start; addr < a->vm_end; addr += PAGE_SIZE)
 		if (!flux_fork_pte_equal(a, b, addr))
 			return false;
@@ -296,35 +284,35 @@ static bool flux_fork_vma_equal(struct vm_area_struct *a,
 	vm_flags_t flags = a->vm_flags & ~(VM_LOCKED | VM_LOCKONFAULT);
 
 	if (a->vm_start != b->vm_start || a->vm_end != b->vm_end)
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_VMA_RANGE);
+		return false;
 	if (flags != b->vm_flags)
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_VMA_FLAGS);
+		return false;
 	if (a->vm_file != b->vm_file || a->vm_pgoff != b->vm_pgoff)
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_VMA_FILE);
+		return false;
 	if (a->vm_ops != b->vm_ops)
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_VMA_OPS);
+		return false;
 	if (a->vm_private_data != b->vm_private_data && !is_vm_hugetlb_page(a))
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_VMA_PRIVATE);
+		return false;
 	if (pgprot_val(a->vm_page_prot) != pgprot_val(b->vm_page_prot))
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_VMA_PROT);
+		return false;
 	if (userfaultfd_armed(a) || userfaultfd_armed(b) || (flags & VM_WIPEONFORK))
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_VMA_SPECIAL);
+		return false;
 #ifdef CONFIG_NUMA
 	if (a->vm_policy || b->vm_policy)
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_VMA_POLICY);
+		return false;
 #endif
 	if (is_vm_hugetlb_page(a)) {
 		if ((flags & VM_SHARED) && a->vm_file &&
 		    a->vm_start >= FLUX_PHYS_BASE && !a->anon_vma &&
 		    !b->anon_vma && huge_page_size(hstate_vma(a)) == SZ_2M)
 			return true;
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_HUGETLB);
+		return false;
 	}
 	if (flags & VM_SHARED) {
 		if (flux_fork_file_mapping(a) || flux_control_vma_shared(a) ||
 		    flux_backing_vma_shared(a))
 			return true;
-		return flux_fork_mm_reject(FLUX_FORK_STAT_REJECT_SHARED);
+		return false;
 	}
 	return flux_fork_private_equal(a, b);
 }
@@ -411,7 +399,6 @@ static bool flux_fork_mm_equal(struct mm_struct *parent, struct mm_struct *mm)
 	/* The cached MM is unreachable and has no task or gate references. */
 	mmap_write_lock_nested(mm, SINGLE_DEPTH_NESTING);
 	if (!flux_fork_layout_equal(parent, mm)) {
-		flux_fork_stats_note(FLUX_FORK_STAT_REJECT_LAYOUT);
 		goto out;
 	}
 	a = vma_next(&src);
@@ -442,7 +429,6 @@ static bool flux_fork_mm_equal(struct mm_struct *parent, struct mm_struct *mm)
 					atomic_long_inc(flux_kernel_alias(start) ?
 						&fork_mm_prune_kernel_rejects :
 						&fork_mm_prune_user_rejects);
-					flux_fork_stats_note(FLUX_FORK_STAT_REJECT_PRUNE);
 					goto out;
 				}
 				pruned++;
@@ -456,7 +442,6 @@ static bool flux_fork_mm_equal(struct mm_struct *parent, struct mm_struct *mm)
 			continue;
 		}
 		if (!a || !b) {
-			flux_fork_stats_note(FLUX_FORK_STAT_REJECT_VMA_COUNT);
 			goto out;
 		}
 		vma_start_write(a);
@@ -536,18 +521,15 @@ struct mm_struct *flux_fork_mm_get(struct flux_mm_ctx *ctx,
 	int i;
 
 	if (!fork_mm_cache) {
-		flux_fork_stats_note(FLUX_FORK_STAT_GET_DISABLED);
 		return NULL;
 	}
 	if (!flux_do_munmap) {
-		flux_fork_stats_note(FLUX_FORK_STAT_GET_INELIGIBLE);
 		return NULL;
 	}
 	spin_lock(&ctx->fork_cache_lock);
 	if (flux_fork_skip_locked(ctx, parent, true)) {
 		spin_unlock(&ctx->fork_cache_lock);
 		atomic_long_inc(&fork_mm_bypasses);
-		flux_fork_stats_note(FLUX_FORK_STAT_GET_BACKOFF);
 		return NULL;
 	}
 	for (i = 0; i < FLUX_FORK_MM_CACHE_SIZE; i++) {
@@ -561,7 +543,6 @@ struct mm_struct *flux_fork_mm_get(struct flux_mm_ctx *ctx,
 	}
 	spin_unlock(&ctx->fork_cache_lock);
 	if (!entry) {
-		flux_fork_stats_note(FLUX_FORK_STAT_GET_EMPTY);
 		return NULL;
 	}
 	mm = entry->mm;
@@ -569,11 +550,9 @@ struct mm_struct *flux_fork_mm_get(struct flux_mm_ctx *ctx,
 	kfree(entry);
 	if (flux_fork_mm_equal(parent, mm)) {
 		atomic_long_inc(&fork_mm_hits);
-		flux_fork_stats_note(FLUX_FORK_STAT_GET_HIT);
 		return mm;
 	}
 	atomic_long_inc(&fork_mm_misses);
-	flux_fork_stats_note(FLUX_FORK_STAT_GET_REJECT);
 	flux_fork_retry_later(ctx, parent);
 	mmput(mm);
 	return NULL;
@@ -607,20 +586,20 @@ bool flux_fork_mm_put(struct flux_mm_ctx *ctx, struct flux_proc *proc)
 	}
 
 	if (!fork_mm_cache)
-		return flux_fork_mm_reject(FLUX_FORK_STAT_PUT_DISABLED);
+		return false;
 	if (!flux_do_munmap ||
 	    !proc->fork_parent || READ_ONCE(ctx->fork_cache_stopping) ||
 	    atomic_read(&mm->mm_users) != 1 || mm->map_count > 256 ||
 	    mm_pgtables_bytes(mm) > SZ_2M)
-		return flux_fork_mm_reject(FLUX_FORK_STAT_PUT_INELIGIBLE);
+		return false;
 	spin_lock(&ctx->fork_cache_lock);
 	skip = flux_fork_skip_locked(ctx, proc->fork_parent, false);
 	spin_unlock(&ctx->fork_cache_lock);
 	if (skip)
-		return flux_fork_mm_reject(FLUX_FORK_STAT_PUT_BACKOFF);
+		return false;
 	entry = kmalloc(sizeof(*entry), GFP_KERNEL);
 	if (!entry)
-		return flux_fork_mm_reject(FLUX_FORK_STAT_PUT_ALLOC);
+		return false;
 	mmap_write_lock(mm);
 	while ((vma = find_vma(mm, addr))) {
 		unsigned long start = vma->vm_start, end = vma->vm_end;
@@ -629,7 +608,6 @@ bool flux_fork_mm_put(struct flux_mm_ctx *ctx, struct flux_proc *proc)
 		if (!(vma->vm_flags & VM_SHARED) && vma->anon_vma) {
 			private_pages += vma_pages(vma);
 			if (private_pages > 64) {
-				flux_fork_stats_note(FLUX_FORK_STAT_PUT_PRIVATE_SIZE);
 				ret = -E2BIG;
 				break;
 			}
@@ -647,7 +625,6 @@ bool flux_fork_mm_put(struct flux_mm_ctx *ctx, struct flux_proc *proc)
 			ret = flux_compat_prune_vma(flux_do_munmap, mm, start,
 						    end - start);
 			if (ret) {
-				flux_fork_stats_note(FLUX_FORK_STAT_PUT_PRUNE);
 				break;
 			}
 		}
@@ -678,7 +655,6 @@ bool flux_fork_mm_put(struct flux_mm_ctx *ctx, struct flux_proc *proc)
 		}
 		if (!flux_fork_mm_budget(ctx, entry, slot)) {
 			atomic_long_inc(&fork_mm_budget_rejects);
-			flux_fork_stats_note(FLUX_FORK_STAT_PUT_BUDGET);
 			goto unlock;
 		}
 		victim = ctx->fork_cache[slot];
@@ -688,8 +664,6 @@ bool flux_fork_mm_put(struct flux_mm_ctx *ctx, struct flux_proc *proc)
 		ctx->fork_cache_next = (slot + 1) % FLUX_FORK_MM_CACHE_SIZE;
 		proc->fork_parent = NULL;
 		saved = true;
-	} else {
-		flux_fork_stats_note(FLUX_FORK_STAT_PUT_STOPPING);
 	}
 unlock:
 	spin_unlock(&ctx->fork_cache_lock);
@@ -701,10 +675,8 @@ unlock:
 out:
 	if (!saved)
 		kfree(entry);
-	else {
+	else
 		atomic_long_inc(&fork_mm_saved);
-		flux_fork_stats_note(FLUX_FORK_STAT_PUT_SAVED);
-	}
 	return saved;
 }
 

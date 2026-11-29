@@ -1,4 +1,5 @@
-use crate::entry::frame::{InterruptFrame, PageFaultFrame};
+//! Bootstrap and per-CPU state for the online host CPUs.
+use crate::entry::frame::InterruptFrame;
 use crate::instance::cpu::Endpoint;
 use crate::instance::registration::{LocalState, RegisteredHandlers, UserReturn};
 use crate::mm::shootdown::poll_tlb_request;
@@ -6,19 +7,16 @@ use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, write_volatile};
 use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
 
-use crate::abi::NOTIFY_VECTOR;
-use crate::abi::context::{self, GuestContext};
-use crate::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS};
-use crate::boot::cpu_assignment::{CpuAssignment, UNASSIGNED_R0_CPU};
+use crate::boot::cpu_assignment::{CpuAssignment, UNASSIGNED_HOST_CPU};
 use crate::boot::mailbox::CONTROL_CPU_READY;
 use crate::cpu::notify::NotifyState;
-use crate::mm::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
+use crate::entry::NOTIFY_VECTOR;
+use gflux_abi::uos::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS};
 
-use crate::boot::tests::{self, FAULTS_PER_CPU, USER_CONTROLS, USER_NOTIFICATIONS};
+use crate::boot::handoff::{USER_CONTROLS, USER_NOTIFICATIONS};
 
 use crate::MAX_CPUS;
 use crate::cpu::lapic::LocalApic;
-use crate::cpu::tsc::rdtsc_begin;
 
 const AP_TRAMPOLINE_PA: usize = 0x8000;
 const AP_STARTUP_VECTOR: u8 = (AP_TRAMPOLINE_PA >> 12) as u8;
@@ -26,26 +24,8 @@ const AP_STACK_SIZE: usize = 32 * 1024;
 const USER_STACK_SIZE: usize = 16 * 1024;
 const AP_STARTUP_RETRY_US: u64 = 20;
 const AP_ONLINE_TIMEOUT_SECONDS: u64 = 5;
-const HUGE_PAGE_SHIFT: u32 = 21;
 const PAGE_SHIFT: u32 = 12;
 const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
-const PAGE_TABLE_ENTRY_SIZE: u64 = size_of::<u64>() as u64;
-const DELEGATED_FAULT_BASE: u64 = 8 * 1024 * 1024;
-const SHARED_PT_ALIAS_BASE: u64 = 6 * 1024 * 1024;
-const DELEGATED_DATA_FRAME_BASE: u64 = 64 * 1024 * 1024;
-const DELEGATED_DATA_FRAME_STRIDE: u64 = 1 << HUGE_PAGE_SHIFT;
-const PAGE_PRESENT: u64 = 1 << 0;
-const PAGE_WRITABLE: u64 = 1 << 1;
-const PAGE_USER: u64 = 1 << 2;
-const PAGE_NO_EXECUTE: u64 = 1 << 63;
-const DELEGATED_PAGE_FLAGS: u64 = PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NO_EXECUTE;
-const PF_ERROR_PRESENT: u64 = 1 << 0;
-const PF_ERROR_WRITE: u64 = 1 << 1;
-const PF_ERROR_USER: u64 = 1 << 2;
-const PF_ERROR_CLASS_MASK: u64 = PF_ERROR_PRESENT | PF_ERROR_WRITE | PF_ERROR_USER;
-const PF_USER_READ_NOT_PRESENT: u64 = PF_ERROR_USER;
-const CONTROL_TLB_POLL_TEST: u64 = 2;
-const RFLAGS_INTERRUPT_ENABLE: u64 = 1 << 9;
 const CPUID_TOPOLOGY_LEAF: u32 = 0x0b;
 const CPUID_LEVEL_TYPE_SHIFT: u32 = 8;
 const CPUID_LEVEL_TYPE_MASK: u32 = 0xff;
@@ -92,11 +72,10 @@ pub(crate) fn registered_handlers() -> Option<RegisteredHandlers> {
     local_registration().with(|state| state.handlers)
 }
 
-pub(crate) fn publish_handlers(notify_handler: u64, fault_handler: u64, handler_stack: u64) {
+fn publish_handlers(notify_handler: u64, handler_stack: u64) {
     local_registration().with_mut(|state| {
         state.handlers = Some(RegisteredHandlers {
             notify_handler,
-            fault_handler,
             handler_stack,
         });
     });
@@ -127,8 +106,6 @@ unsafe extern "C" {
     static ap_boot_id: u8;
     fn gflux_enter_user(entry: u64, stack: u64, argument: u64) -> !;
     fn gflux_user_idle();
-    static delegated_pt_pages: u8;
-    static shared_pt_alias_table: u64;
     static __user_text_start: u8;
     static __user_text_end: u8;
 }
@@ -143,12 +120,12 @@ pub fn bring_up_aps() -> (u8, u8) {
     let area_count = crate::cpu::percpu::init_in_place().expect("invalid per-CPU linker layout");
     for id in 0..MAX_CPUS {
         crate::entry::syscall::set_stack_top(id, unsafe { stack_top(id as u8) });
-        let probe_notify = core::ptr::from_ref(&USER_NOTIFICATIONS[id]).cast_mut();
+        let notify = core::ptr::from_ref(&USER_NOTIFICATIONS[id]).cast_mut();
         let state = crate::sched::remote_boot_endpoint(id);
         state.set_worker(id);
         USER_CONTROLS[id]
             .notify_state
-            .store(probe_notify as u64, Ordering::Relaxed);
+            .store(notify as u64, Ordering::Relaxed);
     }
     crate::cpu::percpu::init_percpu_reg(usize::from(bsp_id));
     crate::cpu::user_gs::initialize();
@@ -223,20 +200,20 @@ pub fn online_mask() -> u64 {
 }
 
 pub fn bind_notification_assignment(assignment: CpuAssignment) {
-    if assignment.r0cpu_mask == 0 {
+    if assignment.host_cpu_mask == 0 {
         return;
     }
     let targets = assignment
         .notification_targets::<MAX_CPUS>()
         .expect("invalid notification assignment");
-    for (logical, &r0cpu) in targets.iter().enumerate() {
-        if r0cpu == UNASSIGNED_R0_CPU {
+    for (logical, &host_cpu) in targets.iter().enumerate() {
+        if host_cpu == UNASSIGNED_HOST_CPU {
             break;
         }
-        let local = endpoint(usize::from(r0cpu), u64::from(assignment.owner));
+        let local = endpoint(usize::from(host_cpu), u64::from(assignment.owner));
         local.bind(assignment, logical as u8);
-        USER_CONTROLS[usize::from(r0cpu)]
-            .r3cpu
+        USER_CONTROLS[usize::from(host_cpu)]
+            .guest_cpu
             .store(logical as u64, Ordering::Release);
     }
 }
@@ -269,9 +246,6 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
     let local = local_state();
     let _ = local.notify().enable();
     USER_CONTROLS[usize::from(actual_id)]
-        .cpu_id
-        .store(u64::from(actual_id), Ordering::Release);
-    USER_CONTROLS[usize::from(actual_id)]
         .handler_stack
         .store(unsafe { handler_stack_top(actual_id) }, Ordering::Release);
     ONLINE_MASK.fetch_or(1_u64 << actual_id, Ordering::Release);
@@ -288,268 +262,36 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
     }
 }
 
-pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
-    let local = local_state();
-    let id = local.id();
-    let entered_at = rdtsc_begin();
-    let frame = unsafe { &mut *frame };
-    let fault_index = fault_index(id, address);
-    // Only the per-r0cpu test capability may be resolved. A real linux
-    // registration will replace this fixed range with address-space metadata.
-    let valid = id < MAX_CPUS
-        && frame.cs & 3 == 3
-        && frame.error & PF_ERROR_CLASS_MASK == PF_USER_READ_NOT_PRESENT
-        && fault_index.is_some()
-        && local_registration().with_mut(|state| state.fault_return.save(address, frame));
-    if !valid {
-        crate::println!(
-            "[gflux-uos] fatal page fault: cpu={} address={:#x} error={:#x} rip={:#x}",
-            id,
-            address,
-            frame.error,
-            frame.rip
-        );
-        crate::halt();
-    }
-
-    let Some(RegisteredHandlers {
-        fault_handler,
-        handler_stack,
-        ..
-    }) = registered_handlers()
-    else {
-        crate::println!("[gflux-uos] cpu{} has no fault handler", id);
-        crate::halt();
-    };
-    let fault_index = fault_index.expect("validated fault index missing");
-    lend_page_table(id);
-
-    tests::fault_started(entered_at);
-    frame.rdi = address;
-    frame.rsi = frame.error;
-    frame.rdx = shared_pt_alias(id) + fault_index * PAGE_TABLE_ENTRY_SIZE;
-    frame.rcx = delegated_pte(id, fault_index as usize);
-    frame.rip = fault_handler;
-    frame.rsp = handler_stack;
-}
-
-/// Hardware exceptions from Linux are already copied onto the current task's
-/// stack before CPL3 is entered. No r0 fault-return slot must survive a sleep.
-pub fn handle_exception(vector: u64, address: u64, frame: *mut PageFaultFrame) {
-    let local = local_state();
-    let frame = unsafe { &mut *frame };
-    if vector == super::idt::PAGE_FAULT_VECTOR as u64
-        && local.active()
-        && crate::instance::image::pages::resolve_fault(address, frame.error)
-    {
-        return;
-    }
-    if local.active() && frame.cs & 3 == 3 {
-        if deliver_linux_exception(local, vector, address, frame) {
-            return;
-        }
-        crate::println!(
-            "[gflux-uos] rejected Linux exception context: vector={} ip={:#x} sp={:#x}",
-            vector,
-            frame.rip,
-            frame.rsp
-        );
-        crate::entry::notify::stop_cpu(local, 1);
-    }
-    if vector == super::idt::PAGE_FAULT_VECTOR as u64 {
-        handle_page_fault(address, frame);
-    } else {
-        crate::println!(
-            "[gflux-uos] fatal exception: cpu={} vector={} error={:#x} ip={:#x}",
-            local.id(),
-            vector,
-            frame.error,
-            frame.rip
-        );
-        crate::halt();
-    }
-}
-
-fn deliver_linux_exception(
-    local: &Endpoint,
-    vector: u64,
-    address: u64,
-    frame: &mut PageFaultFrame,
-) -> bool {
-    let Some(config) = local_registration().with(|state| state.exceptions) else {
-        return false;
-    };
-    let Some((stack_top, in_kernel)) = crate::entry::exception::read_stack_state(&config) else {
-        return false;
-    };
-    let Some(placement) = config.stack_placement_registered(stack_top, frame.rsp) else {
-        return false;
-    };
-    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
-    let stack_bottom = placement.call_stack - context::ENTRY_HEADROOM;
-    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
-    if !crate::mm::image::user_range(config.handler, 1, false, true)
-        || !crate::mm::image::user_range(
-            stack_bottom,
-            placement.context + size_of::<GuestContext>() as u64 - stack_bottom,
-            true,
-            false,
-        )
-    {
-        return false;
-    }
-
-    let interrupted_state = local.notify().disable_snapshot();
-    let fsbase: u64;
-    unsafe { asm!("rdfsbase {}", out(reg) fsbase, options(nomem, nostack, preserves_flags)) };
-    let context = GuestContext {
-        gprs: [
-            frame.r15, frame.r14, frame.r13, frame.r12, frame.r11, frame.r10, frame.r9, frame.r8,
-            frame.rdi, frame.rsi, frame.rbp, frame.rbx, frame.rdx, frame.rcx, frame.rax,
-        ],
-        rip: frame.rip,
-        rflags: frame.rflags,
-        rsp: frame.rsp,
-        fsbase,
-        vector,
-        address,
-        error: frame.error,
-        software_flags: if in_kernel { context::IN_KERNEL } else { 0 }
-            | if interrupted_state & crate::abi::NOTIFY_ENABLED != 0 {
-                context::SOFT_IRQ_ENABLED
-            } else {
-                0
-            }
-            | if vector == 14 && crate::cpu::local_pf_rf_safe() {
-                context::LOCAL_PF_RF_SAFE
-            } else {
-                0
-            },
-        ..GuestContext::empty()
-    };
-    if !crate::entry::exception::write_context(placement.context, &context)
-        || !unsafe {
-            crate::mm::image::copy_to_kernel_buffer(placement.call_stack, &0_u64.to_le_bytes())
-        }
-    {
-        return false;
-    }
-
-    frame.rdi = placement.context;
-    frame.rsi = placement.xstate;
-    frame.rip = config.handler;
-    frame.rsp = placement.call_stack;
-    frame.cs = crate::cpu::gdt::USER_CODE_SELECTOR;
-    frame.ss = crate::cpu::gdt::USER_DATA_SELECTOR;
-    frame.rflags = context::RFLAGS_FIXED | context::RFLAGS_IF;
-    crate::entry::notify::restore_linux_gs();
-    if vector == 14 {}
-
-    // Successful delegation is a normal runtime event. Path counters and
-    // optional probes observe it without serial I/O in the fault-return path.
-    true
-}
-
-/// Do not let an invalid user RSP/NT flag turn the common IRET into a CPL0
-/// #SS/#GP. Deliver that return failure as a Linux #GP on its protected stack.
-pub fn validate_interrupt_return(frame: *mut InterruptFrame) {
-    let frame = unsafe { &mut *frame };
-    let local = local_state();
-    if frame.cs & 3 != 3
-        || !local.active()
-        || (context::canonical(frame.rip)
-            && context::canonical(frame.rsp)
-            && frame.rflags & !context::USER_RFLAGS_MASK == 0)
-    {
-        return;
-    }
-    let mut fault = PageFaultFrame {
-        r15: frame.r15,
-        r14: frame.r14,
-        r13: frame.r13,
-        r12: frame.r12,
-        r11: frame.r11,
-        r10: frame.r10,
-        r9: frame.r9,
-        r8: frame.r8,
-        rdi: frame.rdi,
-        rsi: frame.rsi,
-        rbp: frame.rbp,
-        rbx: frame.rbx,
-        rdx: frame.rdx,
-        rcx: frame.rcx,
-        rax: frame.rax,
-        error: 0,
-        rip: frame.rip,
-        cs: frame.cs,
-        rflags: frame.rflags & context::USER_RFLAGS_MASK,
-        rsp: frame.rsp,
-        ss: frame.ss,
-    };
-    if deliver_linux_exception(
-        local,
-        super::idt::GENERAL_PROTECTION_VECTOR as u64,
-        0,
-        &mut fault,
-    ) {
-        frame.rdi = fault.rdi;
-        frame.rsi = fault.rsi;
-        frame.rip = fault.rip;
-        frame.rsp = fault.rsp;
-        frame.rflags = fault.rflags;
-        frame.cs = fault.cs;
-        frame.ss = fault.ss;
-        return;
-    }
-    crate::entry::notify::stop_cpu(local, 1);
-}
-
-const _: () = assert!(
-    core::mem::offset_of!(InterruptFrame, rip) == context::GENERAL_REGISTERS * size_of::<u64>()
-);
-const _: () = assert!(
-    core::mem::offset_of!(PageFaultFrame, error) == context::GENERAL_REGISTERS * size_of::<u64>()
-);
-
-/// Called with CPL3 authority already checked by syscall.rs.
-/// Notification state owns mapping validation and registration lifetime.
-pub(crate) fn register_bootstrap_handlers(
-    notify_handler: u64,
-    fault_handler: u64,
-    handler_stack: u64,
-    notify: u64,
-) -> i64 {
+pub(crate) fn register_parked_handler(notify_handler: u64, handler_stack: u64) -> i64 {
     let id = local_state().id();
     if id >= MAX_CPUS
         || !user_text_address(notify_handler)
-        || !user_text_address(fault_handler)
         || handler_stack != unsafe { handler_stack_top(id as u8) }
         || !handler_stack.is_multiple_of(USER_STACK_ALIGNMENT)
-        || notify != 0
     {
         return GATE_INVALID_ARGUMENT;
     }
-    publish_handlers(notify_handler, fault_handler, handler_stack);
+    publish_handlers(notify_handler, handler_stack);
     GATE_SUCCESS
 }
 
 pub(crate) fn validate_linux_handlers(handler: u64, stack: u64, notify: u64) -> bool {
     let stack_start = stack.checked_sub(USER_STACK_SIZE as u64);
-    crate::mm::image::user_range(handler, 1, false, true)
+    crate::mm::translation::user_range(handler, 1, false, true)
         && stack.is_multiple_of(USER_STACK_ALIGNMENT)
         && stack_start.is_some_and(|start| {
-            crate::mm::image::user_range(start, USER_STACK_SIZE as u64, true, false)
+            crate::mm::translation::user_range(start, USER_STACK_SIZE as u64, true, false)
         })
         && notify.is_multiple_of(align_of::<NotifyState>() as u64)
-        && crate::mm::image::user_range(notify, size_of::<NotifyState>() as u64, true, false)
+        && crate::mm::translation::user_range(notify, size_of::<NotifyState>() as u64, true, false)
 }
 
 pub(crate) fn install_linux_handlers(handler: u64, stack: u64, notify: u64) {
     local_state().set_notify(
-        crate::mm::image::permanent_pointer(notify).expect("notification backing missing")
+        crate::mm::translation::permanent_pointer(notify).expect("notification backing missing")
             as *mut NotifyState,
     );
-    publish_handlers(handler, 0, stack);
+    publish_handlers(handler, stack);
 }
 
 pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
@@ -558,29 +300,6 @@ pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
     let frame = unsafe { &mut *frame };
     if local.active() {
         frame.rax = GATE_PERMISSION_DENIED as u64;
-        return;
-    }
-    // Startup-only probe of the exact wait-loop used by MM syscalls. Its
-    // private once flag is consumed before Linux admission; the shared arm
-    // coordinates the test but is not treated as long-lived authority.
-    if frame.rdi == CONTROL_TLB_POLL_TEST
-        && frame.cs & 3 == 3
-        && user_text_address(frame.rip)
-        && !local.active()
-        && USER_CONTROLS[id].tlb_probe_arm.load(Ordering::Acquire) != 0
-        && !tests::local().tlb_probe_entered.load(Ordering::Relaxed)
-    {
-        // Single owner, IRQs masked: publish the once-only entry without CAS.
-        tests::local()
-            .tlb_probe_entered
-            .store(true, Ordering::Release);
-        let flags: u64;
-        unsafe { asm!("pushfq; pop {}", out(reg) flags, options(nomem, preserves_flags)) };
-        assert_eq!(flags & RFLAGS_INTERRUPT_ENABLE, 0);
-        while !tests::local().tlb_probe_release.load(Ordering::Acquire) {
-            poll_tlb_request();
-            core::hint::spin_loop();
-        }
         return;
     }
     let valid = id < MAX_CPUS
@@ -592,145 +311,6 @@ pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
         crate::println!("[gflux-uos] rejected sidecar request on cpu{}", id);
         crate::halt();
     }
-}
-
-pub fn handle_fault_return(frame: *mut InterruptFrame) {
-    let local = local_state();
-    let id = local.id();
-    let frame = unsafe { &mut *frame };
-    if local.active() {
-        frame.rax = GATE_PERMISSION_DENIED as u64;
-        return;
-    }
-    let Some((address, error)) = (id < MAX_CPUS)
-        .then(|| local_registration().with_mut(|state| state.fault_return.restore(frame)))
-        .flatten()
-    else {
-        crate::println!("[gflux-uos] invalid delegated fault return on cpu{}", id);
-        crate::halt();
-    };
-
-    // Revalidate r0-owned metadata; never trust gate registers supplied by CPL3.
-    if error & PF_ERROR_CLASS_MASK != PF_USER_READ_NOT_PRESENT || fault_index(id, address).is_none()
-    {
-        crate::println!("[gflux-uos] rejected delegated fault commit on cpu{}", id);
-        crate::halt();
-    }
-    if !validate_and_revoke_lent_pt(id, address) {
-        crate::println!("[gflux-uos] rejected lent page-table update on cpu{}", id);
-        crate::halt();
-    }
-}
-
-pub fn handle_fault_success(frame: *mut InterruptFrame) {
-    let local = local_state();
-    let id = local.id();
-    let frame = unsafe { &mut *frame };
-    if local.active() {
-        frame.rax = GATE_PERMISSION_DENIED as u64;
-        return;
-    }
-    if id >= MAX_CPUS || frame.cs & 3 != 3 {
-        crate::println!("[gflux-uos] invalid fault-success gate on cpu{}", id);
-        crate::halt();
-    }
-    tests::fault_completed();
-}
-
-fn validate_and_revoke_lent_pt(id: usize, fault_address: u64) -> bool {
-    let Some(index) = fault_index(id, fault_address) else {
-        return false;
-    };
-    let page = unsafe {
-        core::ptr::addr_of!(delegated_pt_pages)
-            .add(id * PAGE_SIZE)
-            .cast::<u64>()
-    };
-    let pte_flags = DELEGATED_PAGE_FLAGS;
-
-    // Ring 3 is quiescent in the commit gate, so the page cannot change while
-    // this read-only validation snapshot is examined.
-    let entries = unsafe { &*page.cast::<[u64; PAGE_TABLE_ENTRIES]>() };
-    if !validate_lent_page_table_prefix(
-        entries,
-        index as usize + 1,
-        first_data_frame(id),
-        PAGE_SIZE as u64,
-        pte_flags,
-    ) {
-        for (entry_index, actual) in entries.iter().copied().enumerate() {
-            let expected = if entry_index <= index as usize {
-                delegated_pte(id, entry_index)
-            } else {
-                0
-            };
-            if actual != expected {
-                crate::println!(
-                    "[gflux-uos] lent PT mismatch: cpu={} index={} actual={:#x} expected={:#x}",
-                    id,
-                    entry_index,
-                    actual,
-                    expected
-                );
-                break;
-            }
-        }
-        return false;
-    }
-
-    // Revoke the user alias before the new leaf becomes usable. The page table
-    // remains reachable by the MMU and through its supervisor identity map.
-    let alias_entry = unsafe {
-        core::ptr::addr_of!(shared_pt_alias_table)
-            .add(id)
-            .cast_mut()
-    };
-    unsafe { core::ptr::write_volatile(alias_entry, 0) };
-    let alias = shared_pt_alias(id);
-    unsafe {
-        asm!("invlpg [{}]", in(reg) alias, options(nostack, preserves_flags));
-        asm!("invlpg [{}]", in(reg) fault_address, options(nostack, preserves_flags));
-    }
-    true
-}
-
-fn lend_page_table(id: usize) {
-    let page = crate::mm::layout::kernel_physical(unsafe {
-        core::ptr::addr_of!(delegated_pt_pages).add(id * PAGE_SIZE) as u64
-    });
-    let alias_entry = unsafe {
-        core::ptr::addr_of!(shared_pt_alias_table)
-            .add(id)
-            .cast_mut()
-    };
-    unsafe { core::ptr::write_volatile(alias_entry, page | DELEGATED_PAGE_FLAGS) };
-    let alias = shared_pt_alias(id);
-    unsafe { asm!("invlpg [{}]", in(reg) alias, options(nostack, preserves_flags)) };
-}
-
-fn fault_address(id: usize) -> u64 {
-    DELEGATED_FAULT_BASE + ((id as u64) << HUGE_PAGE_SHIFT)
-}
-
-fn fault_index(id: usize, address: u64) -> Option<u64> {
-    let offset = address.checked_sub(fault_address(id))?;
-    if !offset.is_multiple_of(PAGE_SIZE as u64) {
-        return None;
-    }
-    let index = offset >> PAGE_SHIFT;
-    (index < FAULTS_PER_CPU).then_some(index)
-}
-
-fn shared_pt_alias(id: usize) -> u64 {
-    SHARED_PT_ALIAS_BASE + (id * PAGE_SIZE) as u64
-}
-
-fn first_data_frame(id: usize) -> u64 {
-    DELEGATED_DATA_FRAME_BASE + id as u64 * DELEGATED_DATA_FRAME_STRIDE
-}
-
-fn delegated_pte(id: usize, index: usize) -> u64 {
-    (first_data_frame(id) + (index * PAGE_SIZE) as u64) | DELEGATED_PAGE_FLAGS
 }
 
 fn user_text_address(address: u64) -> bool {
@@ -813,12 +393,12 @@ unsafe fn handler_stack_top(apic_id: u8) -> u64 {
     (base + (usize::from(apic_id) + 1) * USER_STACK_SIZE) as u64
 }
 
-pub fn owner_of(r0cpu: usize) -> u64 {
-    remote_state(r0cpu).owner()
+pub fn owner_of(host_cpu: usize) -> u64 {
+    remote_state(host_cpu).owner()
 }
 
-pub fn r3cpu_of(r0cpu: usize) -> u64 {
-    u64::from(remote_state(r0cpu).logical_id())
+pub fn guest_cpu_of(host_cpu: usize) -> u64 {
+    u64::from(remote_state(host_cpu).logical_id())
 }
 
 /// Discard probe routes once, before any guest Linux has started. This is boot
@@ -832,20 +412,22 @@ pub fn install_instance_routes(
     while remaining != 0 {
         let cpu = remaining.trailing_zeros() as usize;
         remaining &= remaining - 1;
-        USER_CONTROLS[cpu].r3cpu.store(u64::MAX, Ordering::Release);
+        USER_CONTROLS[cpu]
+            .guest_cpu
+            .store(u64::MAX, Ordering::Release);
         crate::sched::remote_boot_endpoint(cpu).retire_probe();
     }
     for (&assignment, instance) in assignments.iter().zip(instances) {
         let targets = assignment.notification_targets::<MAX_CPUS>().unwrap();
         for (logical, &worker) in targets.iter().enumerate() {
-            if worker == UNASSIGNED_R0_CPU {
+            if worker == UNASSIGNED_HOST_CPU {
                 break;
             }
             let local = &instance.cpu(worker as usize).unwrap().state;
             assert_eq!(local.owner(), assignment.owner as u64);
             assert_eq!(local.logical_id(), logical as u8);
             USER_CONTROLS[worker as usize]
-                .r3cpu
+                .guest_cpu
                 .store(logical as u64, Ordering::Release);
         }
     }

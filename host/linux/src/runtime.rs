@@ -12,7 +12,10 @@ use crate::{
     signal::{Actions, SignalStack},
     timer::{self, Timer},
 };
-use gflux_abi::{boot::LinuxBoot, native};
+use gflux_abi::{
+    boot::LinuxBoot,
+    linux::{guest_image, host_ops},
+};
 use std::cell::UnsafeCell;
 use std::ffi::{CString, c_void};
 use std::io;
@@ -57,8 +60,8 @@ struct State<'a> {
     retired: AtomicUsize,
     fsbases: Box<[UnsafeCell<u64>]>,
     wait_status: UnsafeCell<i32>,
-    host: UnsafeCell<native::Host>,
-    operations: native::Operations,
+    host: UnsafeCell<guest_image::Host>,
+    operations: host_ops::Operations,
     command_line: CString,
     interpreter: CString,
     counter_hz: u64,
@@ -168,7 +171,7 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
         retired: AtomicUsize::new(0),
         fsbases: (0..config.cpus.len()).map(|_| UnsafeCell::new(0)).collect(),
         wait_status: UnsafeCell::new(-1),
-        host: UnsafeCell::new(native::Host::default()),
+        host: UnsafeCell::new(guest_image::Host::default()),
         operations: operations(),
         counter_hz: config.counter_hz,
         interpreter: CString::new(config.interpreter.as_str()).map_err(io::Error::other)?,
@@ -237,8 +240,8 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     })
 }
 
-fn preflight(description: &native::Description) -> io::Result<()> {
-    if description.features & native::POSIX_USER_RETURN == 0 {
+fn preflight(description: &guest_image::Description) -> io::Result<()> {
+    if description.features & guest_image::POSIX_USER_RETURN == 0 {
         return Err(invalid("guest image lacks POSIX user return support"));
     }
     #[cfg(target_arch = "x86_64")]
@@ -374,7 +377,7 @@ unsafe extern "C" fn enter(argument: *mut c_void) {
     let worker = unsafe { &*(argument as *const Worker) };
     let state = unsafe { instance() };
     if worker.logical == 0 {
-        let host = native::Host {
+        let host = guest_image::Host {
             interpreter: state.interpreter.as_ptr(),
             hwcap: unsafe { libc::getauxval(libc::AT_HWCAP) },
             hwcap2: unsafe { libc::getauxval(libc::AT_HWCAP2) },
@@ -430,8 +433,8 @@ unsafe extern "C" fn main_task(_argument: *mut c_void) {
     }
 }
 
-fn operations() -> native::Operations {
-    native::Operations {
+fn operations() -> host_ops::Operations {
+    host_ops::Operations {
         print: Some(print),
         panic: Some(fatal),
         leave: Some(leave),
@@ -494,7 +497,7 @@ unsafe extern "C" fn pages(
     alignment: u64,
     flags: i32,
 ) -> *mut c_void {
-    let state = unsafe { instance() };
+    unsafe { instance() };
     if flags & 0xffff != 0 {
         return ptr::null_mut();
     }
@@ -536,7 +539,7 @@ unsafe extern "C" fn pages(
     }
     region.into_raw().0.as_ptr().cast()
 }
-unsafe extern "C" fn timer_alloc(arguments: *mut native::TimerArgs) -> *mut c_void {
+unsafe extern "C" fn timer_alloc(arguments: *mut host_ops::TimerArgs) -> *mut c_void {
     if arguments.is_null() {
         return ptr::null_mut();
     }

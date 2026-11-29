@@ -1,5 +1,5 @@
 //! Validate guest exception registration and place task-owned exception snapshots.
-use crate::abi::context::{ExceptionRegistration, GuestContext};
+use gflux_abi::uos::context::{ExceptionRegistration, GuestContext};
 
 pub fn validate_registration(config: &ExceptionRegistration) -> Result<(), i64> {
     if !config.valid_layout() {
@@ -7,14 +7,14 @@ pub fn validate_registration(config: &ExceptionRegistration) -> Result<(), i64> 
     }
 
     #[cfg(any(debug_assertions, feature = "trusted-checks"))]
-    if !crate::mm::image::user_range(config.handler, 1, false, true)
-        || !crate::mm::image::user_range(
+    if !crate::mm::translation::user_range(config.handler, 1, false, true)
+        || !crate::mm::translation::user_range(
             config.stack_top_pointer,
             size_of::<u64>() as u64,
             false,
             false,
         )
-        || !crate::mm::image::user_range(config.in_kernel_pointer, 1, false, false)
+        || !crate::mm::translation::user_range(config.in_kernel_pointer, 1, false, false)
     {
         return Err(-22);
     }
@@ -25,11 +25,11 @@ pub fn read_stack_state(config: &ExceptionRegistration) -> Option<(u64, bool)> {
     let mut top = [0_u8; size_of::<u64>()];
     let mut mode = [0_u8; 1];
     // Registered permanent per-CPU fields; their owning guest CPU is stopped.
-    if !unsafe { crate::mm::image::copy_from_kernel_buffer(config.stack_top_pointer, &mut top) }
-        || !unsafe {
-            crate::mm::image::copy_from_kernel_buffer(config.in_kernel_pointer, &mut mode)
-        }
-    {
+    if !unsafe {
+        crate::mm::translation::copy_from_kernel_buffer(config.stack_top_pointer, &mut top)
+    } || !unsafe {
+        crate::mm::translation::copy_from_kernel_buffer(config.in_kernel_pointer, &mut mode)
+    } {
         return None;
     }
     debug_assert!(mode[0] <= 1);
@@ -44,5 +44,5 @@ pub fn write_context(address: u64, context: &GuestContext) -> bool {
         )
     };
     // The interrupted task owns and pins the destination kernel stack.
-    unsafe { crate::mm::image::copy_to_kernel_buffer(address, bytes) }
+    unsafe { crate::mm::translation::copy_to_kernel_buffer(address, bytes) }
 }

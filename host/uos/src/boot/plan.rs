@@ -1,14 +1,14 @@
 //! Decode deployment input and stage Seeds before probe pages are reused.
 use super::BootArena;
-use crate::abi::instance::InstanceId;
-use crate::boot::cpu_assignment::{CpuAssignment, r0cpu_mask};
+use crate::boot::cpu_assignment::{CpuAssignment, host_cpu_mask};
+use crate::instance::id::InstanceId;
 use crate::instance::image::ImageSeed;
 use crate::instance::memory::layout::*;
 use crate::instance::{Instance, InstanceMemory};
-use crate::mm::elf::{LINUX_IMAGE_END, LINUX_IMAGE_START};
 use crate::mm::layout::physical_pointer;
-use crate::sync::SpinLock;
+use crate::sync::lock::SpinLock;
 use core::ptr::{read_unaligned, read_volatile};
+use gflux_abi::elf::{LINUX_IMAGE_END, LINUX_IMAGE_START};
 pub(super) struct BootBuilder {
     pub(super) arena: BootArena,
     pub(super) instances: &'static [Instance],
@@ -54,7 +54,7 @@ fn module_bytes(m: Module) -> &'static [u8] {
     }
 }
 
-/// Build every Seed before boot probes may reuse low module pages. Manifest
+/// Build every Seed before the parked context reuses low module pages. Manifest
 /// records refer to Seed modules; many instances can refer to a single ELF.
 pub unsafe fn stage(info: u32) {
     assert!(info < 1024 * 1024 - 52);
@@ -119,7 +119,7 @@ pub unsafe fn stage(info: u32) {
                 .expect("instance capacity overflow"),
         )
         .expect("boot budget overflow");
-    let (base, end) = super::select_high_memory(info, flags, total)
+    let (base, end) = super::linux_image::select_high_ram(info, flags, total)
         .expect("deployment exceeds VM backed GPA capacity");
     let private_start =
         ((base + pool_bytes + LINUX_IMAGE_END + SECTION - 1) & !(SECTION - 1)) - LINUX_IMAGE_END;
@@ -137,8 +137,7 @@ pub unsafe fn stage(info: u32) {
             unsafe { *seed_index.add(earlier) }
         } else {
             let value = ImageSeed::build(&mut pool, bytes);
-            let seed = pool.value(value);
-            seed
+            pool.value(value)
         };
         unsafe { seed_index.add(index).write(seed) };
     }
@@ -161,7 +160,7 @@ pub unsafe fn stage(info: u32) {
             }
             (
                 spec.seed,
-                spec.cpu_allocation(index).r0cpu_mask,
+                spec.cpu_allocation(index).host_cpu_mask,
                 spec.shared,
             )
         } else {
@@ -189,7 +188,7 @@ pub unsafe fn stage(info: u32) {
                     );
                 }
             }
-            (index, r0cpu_mask(cpus).expect("CPU placement"), shared)
+            (index, host_cpu_mask(cpus).expect("CPU placement"), shared)
         };
         assert!(
             mode.is_none_or(|old| old == shared),

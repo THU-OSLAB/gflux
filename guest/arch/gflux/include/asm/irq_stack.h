@@ -3,7 +3,7 @@
 #define _ASM_GFLUX_IRQ_STACK_H
 
 #include <asm/stack_layout.h>
-#include <uapi/gflux/context.h>
+#include <gflux/uos/context.h>
 
 /* Shared with the host assembly regression; no C call before saving SIMD.
  * Output: ceiling. Clobbers: saved_rsp, flags. task_top is read-only storage.

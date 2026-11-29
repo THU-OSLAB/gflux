@@ -7,10 +7,10 @@ pub mod arena;
 pub mod cpu;
 pub mod device;
 pub mod guest;
+pub mod irq;
 pub mod memory;
 pub mod runtime;
 pub mod signal;
 pub mod timer;
-pub mod irq;
 
 pub use guest::{bootstrap, kernel};

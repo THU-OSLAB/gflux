@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+/* Adapted from Linux v6.6 x86. Preemption state is stored in the guest GS template. */
 #ifndef _ASM_X86_PREEMPT_H
 #define _ASM_X86_PREEMPT_H
 

@@ -11,10 +11,15 @@ generic-y += qspinlock.h
 generic-y += qrwlock.h
 
 generated-y += syscalls_64.h
-generated-y += syscalls_noshim_64.h
 
 generic-y += qrwlock_types.h
 
 generic-y += ring_buffer.h
 
 generic-y += text-patching.h
+
+generic-y += asm-offsets.h
+generic-y += spinlock_types.h
+
+# The shared include order supplies these mandatory headers from x86.
+fallback-y += atomic.h bitops.h

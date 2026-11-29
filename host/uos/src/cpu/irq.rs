@@ -44,11 +44,6 @@ pub fn enable() {
 }
 
 #[inline]
-pub fn disable() {
-    unsafe { asm!("cli") };
-}
-
-#[inline]
 pub fn enable_and_halt() {
     unsafe { asm!("sti; hlt") };
 }

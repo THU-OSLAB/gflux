@@ -4,7 +4,7 @@
 #include <linux/slab.h>
 
 #include <asm/host_mm.h>
-#include <flux/projection.h>
+#include <gflux/linux/projection.h>
 #include <asm/mm_hooks.h>
 #include <asm/page.h>
 #include <asm/pgtable.h>

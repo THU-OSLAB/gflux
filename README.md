@@ -21,27 +21,31 @@ architecture at `guest/arch/gflux`, which the source tree reaches through the
 and one `guest/arch/gflux/host/<implementation>` directory per host
 implementation.
 
-The guest does not depend on user interrupts, protection keys or binary
-rewriting for isolation: applications are separated from the guest by page
-tables, and application entry (syscall, fault, interrupt) goes through the host
-switcher.
+gFlux does not use user interrupts, protection keys or binary rewriting for
+isolation. Application isolation is provided by the host switcher: each
+application runs on its own page tables and every application entry (syscall,
+fault, interrupt) goes through the switcher. The switcher is being implemented
+for `host/linux` first and for `host/uos` afterwards. Until it lands, `uos` is
+only a trusted bring-up target and does not isolate an application from the
+guest kernel: the application page table copies the guest kernel half and
+those kernel PTEs remain user-accessible.
 
 ## Source layout
 
 ```text
 abi/                shared boot, image and launch contracts
+  include/gflux/      C ABI headers for the linux and uos hosts
 init/               container initialization, stdio/tty and exec
 manager/            OCI preparation and instance lifecycle
   crates/platform/    platform adaptation (process, console, storage)
   crates/vm/          QEMU lifecycle and QMP
-host/linux/         host Linux: src/ (worker process and guest loader) and kmod/
+host/linux/         host Linux: src/ (host process and guest loader) and kmod/
 host/uos/           host uos: privileged kernel
-guest/arch/gflux/   guest architecture: Kconfig, arch/x86, host/{linux,uos}, include/
+guest/arch/gflux/   guest architecture: Kconfig, host/{linux,uos}, include/
 guest/linux/        Linux 7.2 source tree
 guest/patches/      downstream patch series: linux/ and uos/
-include/            shared gFlux ABI headers used by the host and the kernel module
 scripts/            build, patch and image entry points
-playground/         interactive examples
+playground/         Docker/OCI playground notes and assets
 third-party/glibc/  pinned guest libc
 ```
 
@@ -54,7 +58,7 @@ The `linux` host implementation builds the guest image as
 `libgflux-linux.so`, the host runtime and the kernel module:
 
 ```sh
-make -j24 build GFLUX_HOST=linux KCONFIG=native_full_defconfig SMP=1 MAX_CPUS=4
+make -j24 build GFLUX_HOST=linux KCONFIG=linux_full_defconfig SMP=1 MAX_CPUS=4
 make kmod GFLUX_HOST=linux                   # against the running kernel
 ```
 
@@ -66,6 +70,9 @@ make build-guest-image GFLUX_HOST=uos        # guest: build/uos/guest-image/gflu
 make build-uos GFLUX_HOST=uos                # uos: build/uos/gflux-uos.iso
 make build-oci-image GFLUX_HOST=uos          # OCI initramfs image
 ```
+
+`build-guest-image` embeds an initramfs only when `GFLUX_INITRAMFS_SOURCE`
+names one.
 
 | Output | Purpose |
 | --- | --- |
@@ -102,9 +109,8 @@ transaction automatically and restore the base tree afterwards.
 
 ## Tests
 
-Rust unit tests live beside their code (`cargo test`). ABI, VM, OCI, LTP and
-benchmark tests live outside this repository, together with the documents that
-describe them.
+All tests except inline Rust unit tests live in the separate repository
+`~/gflux-project/tests` on oslab.
 
 ## Reference
 
@@ -112,4 +118,4 @@ describe them.
 - `host/linux/README.md`: host Linux runtime.
 - `host/linux/kmod/README.md`: host Linux kernel module.
 - `manager/README.md`: manager and OCI lifecycle.
-- `playground/README.md`: interactive Docker/OCI playground.
+- `playground/docker.md`: Docker/OCI bash playground.

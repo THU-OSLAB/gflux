@@ -23,7 +23,7 @@
 #include <asm/processor.h>
 #include <uapi/linux/mman.h>
 #include <uapi/asm/mman.h>
-#include <uapi/asm/flux_oci.h>
+#include <gflux/linux/control.h>
 
 #ifdef CONFIG_GFLUX_RUNC
 

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+/* Adapted from Linux v6.6 x86. The guest uses its selected CPU features, not host kernel static keys. */
 /*
  * This file is part of the Linux kernel.
  *

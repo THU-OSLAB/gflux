@@ -8,9 +8,13 @@
 
 #include <linux/mm.h>
 
+#ifdef CONFIG_GFLUX_HOST_LINUX
+void flux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,
+			   unsigned long end);
+#else
 void gflux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,
 			   unsigned long end);
-
+#endif
 extern void flush_tlb_all(void);
 extern void flush_tlb_mm(struct mm_struct *mm);
 extern void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+/* Adapted from Linux v6.6 x86. The guest owns its GS layout and zero-based per-CPU template. */
 #ifndef _ASM_X86_PERCPU_H
 #define _ASM_X86_PERCPU_H
 
@@ -14,7 +15,7 @@
 #define ARCH_NEEDS_WEAK_PER_CPU
 #endif
 
-#include <asm/gflux-percpu-api.h>
+#define ARCH_PERCPU_INIT_SOURCE __per_cpu_load
 #include <linux/kernel.h>
 #include <linux/stringify.h>
 

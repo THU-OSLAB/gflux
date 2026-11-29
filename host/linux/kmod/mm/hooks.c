@@ -4,7 +4,7 @@
 
 #include <linux/shmem_fs.h>
 
-#include "internal.h"
+#include "lifecycle.h"
 
 static struct flux_hook_group execve_hook_group;
 
@@ -88,9 +88,6 @@ static unsigned long hook_vm_mmap_pgoff(struct file *file, unsigned long addr,
 	struct file *copy = NULL;
 	unsigned long ret;
 
-	/* Driver-owned reservations retain their own mmap contract. */
-	if (flux_arch_private_stack(flags))
-		return orig_vm_mmap_pgoff(file, addr, len, prot, flags, pgoff);
 	if (!test_thread_flag(TIF_HOOK_ACTIVE) ||
 	    (file && file->f_op->owner == THIS_MODULE) ||
 	    (flags & MAP_TYPE) != MAP_PRIVATE ||
@@ -217,11 +214,6 @@ int __init flux_mm_hook_init(void)
 					    SLAB_HWCACHE_ALIGN, NULL);
 	if (!flux_proc_cache)
 		return -ENOMEM;
-
-
-	err = flux_mm_resolve_symbols();
-	if (err)
-		goto out_cache;
 
 	err = flux_hook_group_install(&mmap_hook_group);
 	if (err) {

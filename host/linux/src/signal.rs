@@ -4,7 +4,11 @@ use crate::{
     kernel::Kernel,
     memory::{Mapping, PAGE_SIZE},
 };
-use gflux_abi::native;
+use gflux_abi::linux::signal;
+
+const COOKIE_VALID: u64 = 1 << 15;
+const COOKIE_ENABLED: u64 = 1 << 14;
+const COOKIE_CPU: u64 = (1 << 14) - 1;
 use std::ffi::c_void;
 use std::io;
 use std::ptr;
@@ -58,7 +62,7 @@ impl<'a> Actions<'a> {
     /// every registered CPU, callback and timer sender, all of which must join
     /// before this guard is dropped.
     pub unsafe fn install(kernel: &'a Kernel, cpus: usize, extra: &[i32]) -> io::Result<Self> {
-        if cpus == 0 || cpus > native::SIGNAL_COOKIE_CPU as usize + 1 {
+        if cpus == 0 || cpus > COOKIE_CPU as usize + 1 {
             return Err(io::Error::other("worker count exceeds signal ABI"));
         }
         let target = Box::new(Dispatch {
@@ -84,9 +88,9 @@ impl<'a> Actions<'a> {
             libc::SIGTRAP,
             libc::SIGSYS,
             libc::SIGUSR2,
-            gflux_abi::linux::SIGNAL_DOORBELL,
+            signal::SIGNAL_DOORBELL,
         ];
-        signals.push(gflux_abi::linux::WORKER_IRQ_SIGNAL);
+        signals.push(signal::WORKER_IRQ_SIGNAL);
         for signal in extra {
             if *signal <= 0 || *signal >= 65 || [libc::SIGKILL, libc::SIGSTOP].contains(signal) {
                 return Err(io::Error::new(
@@ -241,7 +245,7 @@ impl SignalStack {
             .map(|size| size & !(PAGE_SIZE - 1))
             .ok_or_else(|| io::Error::other("signal stack size overflow"))?;
         let arena_bytes = slot_bytes
-            .checked_mul(native::SIGNAL_SLOTS + 1)
+            .checked_mul(signal::STACK_SLOTS + 1)
             .ok_or_else(|| io::Error::other("signal arena size overflow"))?;
         let mapping = Mapping::stack(
             arena_bytes
@@ -286,7 +290,7 @@ impl SignalStack {
     pub fn arena(&self) -> (usize, usize) {
         (
             self.mapping.address() + PAGE_SIZE,
-            self.slot_bytes * (native::SIGNAL_SLOTS + 1),
+            self.slot_bytes * (signal::STACK_SLOTS + 1),
         )
     }
 }
@@ -350,12 +354,12 @@ unsafe extern "C" fn gflux_dispatch_posix_signal(
     // SAFETY: Linux supplies the interrupted mask in the SA_SIGINFO ucontext.
     let interrupted = unsafe { &(*frame.cast::<libc::ucontext_t>()).uc_sigmask };
     let enabled = unsafe {
-        libc::sigismember(interrupted, gflux_abi::linux::WORKER_IRQ_SIGNAL) == 0
+        libc::sigismember(interrupted, signal::WORKER_IRQ_SIGNAL) == 0
             && libc::sigismember(interrupted, crate::timer::SIGNAL) == 0
     };
-    let mut cookie = native::SIGNAL_COOKIE_VALID | logical as u64;
+    let mut cookie = COOKIE_VALID | logical as u64;
     if enabled {
-        cookie |= native::SIGNAL_COOKIE_ENABLED;
+        cookie |= COOKIE_ENABLED;
     }
     unsafe { gflux_dispatch_host_signal(signal, info, frame, cookie, 0) };
 }
@@ -374,21 +378,21 @@ unsafe extern "C" fn gflux_dispatch_host_signal(
             libc::_exit(128 + signal);
         }
     };
-    if signal == gflux_abi::linux::SIGNAL_DOORBELL && !target.ready.load(Ordering::Acquire) {
+    if signal == signal::SIGNAL_DOORBELL && !target.ready.load(Ordering::Acquire) {
         // A stop request during bootstrap aborts the isolated process before
         // a kernel task exists to receive it.
         unsafe {
             libc::_exit(128 + signal);
         }
     }
-    let logical = (cookie & native::SIGNAL_COOKIE_CPU) as usize;
-    let valid = cookie & native::SIGNAL_COOKIE_VALID != 0 && logical < target.cpus;
+    let logical = (cookie & COOKIE_CPU) as usize;
+    let valid = cookie & COOKIE_VALID != 0 && logical < target.cpus;
     let mut event = signal;
-    if signal == gflux_abi::linux::WORKER_IRQ_SIGNAL {
+    if signal == signal::WORKER_IRQ_SIGNAL {
         if !valid {
             unsafe { libc::_exit(128 + signal) }
         }
-        event = native::EVENT_WORKER_IRQ;
+        event = signal::EVENT_WORKER_IRQ;
     }
     if signal == crate::timer::SIGNAL && !info.is_null() {
         let si = unsafe { &*info.cast::<libc::siginfo_t>() };
@@ -399,7 +403,7 @@ unsafe extern "C" fn gflux_dispatch_host_signal(
             if !crate::runtime::timer_expired(logical) {
                 return;
             }
-            event = native::EVENT_TIMER;
+            event = signal::EVENT_TIMER;
         }
     }
     let cpu = if valid { logical as i32 } else { -1 };

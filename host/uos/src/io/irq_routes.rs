@@ -1,7 +1,7 @@
 //! MSI-X message policy for the fixed single-VM inventory.
 // Resource budget, not a PCI table-size limit. Table entries may outnumber
 // routes; generic Linux may fall back to a shared virtqueue interrupt.
-pub const SLOTS: usize = crate::abi::NOTIFY_DEVICE_COUNT;
+pub const SLOTS: usize = gflux_abi::uos::notify::NOTIFY_DEVICE_COUNT;
 // host-only IDT range, below the timer/notification gates at 0xef..0xf8.
 pub const HARD_VECTOR: u8 = 0xb0;
 pub const ENTRY_BYTES: u64 = 16;
@@ -12,7 +12,7 @@ pub const MASKED: u32 = 1;
 const MSI_ADDRESS_BASE: u32 = 0xfee0_0000;
 const MSI_DESTINATION_SHIFT: u32 = 12;
 const _: () = assert!(HARD_VECTOR as usize + SLOTS <= 0xef);
-const _: () = assert!(crate::abi::NOTIFY_DEVICE_BASE as usize + SLOTS <= 64);
+const _: () = assert!(gflux_abi::uos::notify::NOTIFY_DEVICE_BASE as usize + SLOTS <= 64);
 
 /// xAPIC physical destination, fixed delivery, edge triggered (Intel SDM
 /// vol. 3, Message Signaled Interrupts). No caller-selected destination/vector.

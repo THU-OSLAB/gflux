@@ -1,5 +1,5 @@
 //! One atomic per-CPU registration for Linux's notification/exception/return state.
-use crate::abi::context::{CPU_REGISTRATION_VERSION, CpuRegistration};
+use gflux_abi::uos::context::{CPU_REGISTRATION_VERSION, CpuRegistration};
 
 pub fn register(address: u64) -> i64 {
     let mut config = CpuRegistration::empty();
@@ -9,7 +9,7 @@ pub fn register(address: u64) -> i64 {
             size_of::<CpuRegistration>(),
         )
     };
-    if !unsafe { crate::mm::image::copy_from_kernel_buffer(address, bytes) }
+    if !unsafe { crate::mm::translation::copy_from_kernel_buffer(address, bytes) }
         || config.version != CPU_REGISTRATION_VERSION
         || config.size != size_of::<CpuRegistration>() as u64
         || !crate::cpu::smp::validate_linux_handlers(
@@ -30,5 +30,5 @@ pub fn register(address: u64) -> i64 {
         config.notify_stack,
         config.notify_state,
     );
-    (u64::from(crate::cpu::local_pf_rf_safe()) * crate::abi::return_path::POLICY_RF_SAFE) as i64
+    (u64::from(crate::cpu::local_pf_rf_safe()) * gflux_abi::uos::return_path::POLICY_RF_SAFE) as i64
 }

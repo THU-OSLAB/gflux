@@ -2,7 +2,7 @@
 #define _FLUX_LINUX_MM_H
 
 #include "syscall.h"
-#include <flux/host_abi.h>
+#include <gflux/linux/abi.h>
 #include <asm/unistd.h>
 
 extern int flux_host_dev_fd;

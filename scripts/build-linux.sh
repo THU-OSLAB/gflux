@@ -10,9 +10,10 @@ if [[ ${GFLUX_PATCH_TRANSACTION:-} != 1 ]]; then
     fi
     python3 "$repo_root/scripts/linux-patches.py" --expect applied check
 fi
-host=${GFLUX_HOST:-uos}
+# host.mk is the single definition of the default host implementation.
+host=${GFLUX_HOST:-$(sed -n 's/^GFLUX_HOST ?= //p' "$repo_root/scripts/host.mk")}
 output_dir=${GFLUX_GUEST_OUTPUT:-"$repo_root/build/$host/guest-image"}
-config=${GFLUX_GUEST_CONFIG:-defconfig}
+config=${GFLUX_GUEST_CONFIG:-uos_defconfig}
 jobs=${GFLUX_BUILD_JOBS:-16}
 
 if [[ ! -f "$GFLUX_LINUX_SOURCE/init/main.c" ]]; then
@@ -27,7 +28,7 @@ fi
 )
 mkdir -p "$output_dir"
 output_dir=$(cd "$output_dir" && pwd)
-kernel_make=(make -C "$GFLUX_LINUX_SOURCE" O="$output_dir" ARCH=gflux)
+kernel_make=(make -C "$GFLUX_LINUX_SOURCE" O="$output_dir" ARCH=gflux "GFLUX_HOST=$host")
 if [[ ! -f "$output_dir/.config" ]]; then
     "${kernel_make[@]}" "$config"
 fi
@@ -85,7 +86,7 @@ if ! grep -E '[[:space:]]gflux_handle_exception$' <<<"$gflux_symbols" >/dev/null
     echo "linux is missing its direct exception entry" >&2
     exit 1
 fi
-entry_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/entry.o")
+entry_instructions=$(objdump -d "$output_dir/arch/gflux/host/uos/kernel/entry.o")
 if grep -E '[[:space:]]lock[[:space:]]+(bts|btr)' <<<"$entry_instructions" >/dev/null; then
     echo "CPU-owned entry scratch must not use locked inter-CPU bit operations" >&2
     exit 1

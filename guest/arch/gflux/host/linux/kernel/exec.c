@@ -49,7 +49,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		vma = find_vma(mm, cursor);
 		if (!vma) {
 			mmap_read_unlock(mm);
-			ret = flux_map_vdso(mm);
+			ret = gflux_map_vdso(mm);
 			return ret ? ret : flux_map_runtime(mm);
 		}
 		start = vma->vm_start;
@@ -57,7 +57,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		prot = vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC);
 		mmap_read_unlock(mm);
 		if (prot & PROT_EXEC) {
-			ret = sys_flux_mprotect(start, end - start, prot);
+			ret = sys_gflux_mprotect(start, end - start, prot);
 			if (ret)
 				return ret;
 		}

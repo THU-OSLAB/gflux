@@ -5,10 +5,9 @@
 #include <asm/signal.h>
 #include <linux/threads.h>
 #include <linux/build_bug.h>
-#include <gflux/native.h>
+#include <gflux/linux/guest_image.h>
 #include <asm/host_ops.h>
-#include <uapi/asm/flux_ops.h>
-#include <flux/signal_abi_common.h>
+#include <gflux/linux/signal.h>
 
 extern void gflux_host_start_kernel(struct flux_host_info *host, const char *format, ...)
 	__asm__("flux_start_kernel");
@@ -32,8 +31,7 @@ const struct gflux_native_description *gflux_native_describe(void)
 		.return_address = FLUX_RETURN_ADDR,
 		.return_bytes = FLUX_RETURN_AREA_SIZE,
 		.features = GFLUX_NATIVE_POSIX_USER_RETURN |
-			(IS_ENABLED(CONFIG_SMP) ? GFLUX_NATIVE_SMP : 0) |
-			(IS_ENABLED(CONFIG_GFLUX_DIRECT_LIBC) ? GFLUX_NATIVE_DIRECT_LIBC : 0),
+			(IS_ENABLED(CONFIG_SMP) ? GFLUX_NATIVE_SMP : 0),
 		.max_cpus = NR_CPUS,
 		.host_bytes = sizeof(struct gflux_native_host),
 		.ops_bytes = sizeof(struct flux_host_operations),

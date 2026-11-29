@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0
 
+KBUILD_CPPFLAGS += -I$(GFLUX_ROOT)/abi/include
 KBUILD_CFLAGS += -fno-builtin
 # This is a statically linked kernel, not an interposable shared library.
 # Keep PIC for the image/per-CPU layout, but allow same-unit function folding
@@ -51,13 +52,8 @@ GFLUX_INSTALL_JOBS = $(strip $(if $(GFLUX_INSTALL_JOB_FLAG),\
 KBUILD_CFLAGS += -mno-sse -mno-mmx -mno-sse2 -mno-3dnow -mno-avx
 
 
-core-y += arch/gflux/kernel/
-core-y += arch/gflux/mm/
-core-y += arch/gflux/host/uos/kernel/
-core-y += arch/gflux/host/uos/mm/
-core-y += arch/gflux/drivers/
-core-y += arch/gflux/lib/
-core-y += arch/gflux/crypto/
+
+KBUILD_DEFCONFIG := uos_defconfig
 
 all: gflux.elf
 
@@ -70,10 +66,6 @@ gflux.elf: vmlinux FORCE
 	$(call cmd,gflux_elf)
 
 targets += gflux.elf
-
-# Syscall table generation
-archheaders:
-	$(Q)$(MAKE) $(build)=arch/gflux/kernel/syscalls all
 
 install: gflux.elf scripts_unifdef
 	@mkdir -p $(INSTALL_PATH)/boot/

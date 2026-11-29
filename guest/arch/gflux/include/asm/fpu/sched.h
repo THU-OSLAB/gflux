@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+/* Guest task switches save guest-owned state under the selected host contract. */
 #ifndef _ASM_GFLUX_FPU_SCHED_H
 #define _ASM_GFLUX_FPU_SCHED_H
 

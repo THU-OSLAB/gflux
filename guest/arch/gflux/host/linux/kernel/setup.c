@@ -1,4 +1,3 @@
-#include <asm/gflux-task-api.h>
 #include <linux/memory.h>
 #include <linux/kernel.h>
 #include <linux/binfmts.h>
@@ -24,7 +23,7 @@
 #include <asm/syscalls.h>
 #include <asm/smp.h>
 #include <asm/kasan.h>
-#include <asm/flux_ops.h>
+#include <gflux/linux/guest_image.h>
 #include <asm/host_mm.h>
 #include <asm/signal.h>
 #include <asm/vdso.h>
@@ -98,7 +97,7 @@ void __init setup_arch(char **cl)
 		set_cpu_possible(i, true);
 
 	bootmem_init(mem_size, dma_size);
-	flux_vdso_init();
+	gflux_vdso_init();
 	misc_mem_init();
 }
 
@@ -316,8 +315,10 @@ int init(void *unused)
 	tsk->mm = main_mm;
 	tsk->active_mm = main_mm;
 	set_binfmt(&flux_run_init_binfmt);
-	gflux_init_dumpable(main_mm);
-	gflux_init_mm_cid(tsk);
+	BUG_ON(main_mm != current->mm);
+	task_exec_state_set_dumpable(TASK_DUMPABLE_OWNER);
+	/* Host-mm projections do not support the scheduler MM-CID cache. */
+	static_assert(!IS_ENABLED(CONFIG_SCHED_MM_CID));
 
 	/* set flag for interrupt handler */
 	set_ti_thread_flag(ti, TIF_USER);

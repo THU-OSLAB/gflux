@@ -3,8 +3,8 @@
  * invalidation must revoke secondary PTEs before a source pin can be retired.
  */
 #include <linux/mmu_notifier.h>
-#include <flux/layout.h>
-#include "alias-internal.h"
+#include <gflux/linux/layout.h>
+#include "alias.h"
 
 struct flux_app_view {
 	struct mmu_interval_notifier notifier;
@@ -19,14 +19,6 @@ struct flux_app_view {
 
 /* Direct kmod PTE edits are serialized by the trusted mm's alias lock. */
 static DEFINE_XARRAY(app_views);
-
-static struct vm_area_struct *(*install_mapping)(struct mm_struct *,
-	unsigned long, unsigned long, vm_flags_t, const struct vm_special_mapping *);
-
-void flux_app_resolve_symbols(void)
-{
-	install_mapping = (void *)flux_lookup_symbol("_install_special_mapping");
-}
 
 static vm_fault_t app_missing(const struct vm_special_mapping *sm,
 			     struct vm_area_struct *vma, struct vm_fault *vmf)
@@ -125,7 +117,7 @@ int flux_app_bind(struct flux_proc *proc)
 		return 0;
 	if (!proc->mm)
 		return -ENOENT;
-	if (!install_mapping)
+	if (!flux_install_special_mapping)
 		return -EOPNOTSUPP;
 	mutex_lock(&proc->app_lock);
 	if (proc->app_view)
@@ -247,7 +239,7 @@ int flux_app_project(struct flux_app_view *view, unsigned long seq,
 		/* The first PMD also contains the fixed runtime return area. */
 		unsigned long size = addr < PMD_SIZE ? PAGE_SIZE : PMD_SIZE;
 
-		vma = install_mapping(view->root, round_down(addr, size), size,
+		vma = flux_install_special_mapping(view->root, round_down(addr, size), size,
 				      VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP, &app_mapping);
 		if (IS_ERR(vma)) {
 			err = PTR_ERR(vma);

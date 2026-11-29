@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+/* System calls use the guest register frame and the selected host entry path. */
 /*
  * Access to user system call parameters and results
  *
@@ -13,7 +14,9 @@
 
 #include <linux/sched.h>
 #include <linux/err.h>
-
+#ifdef CONFIG_GFLUX_HOST_LINUX
+#include <asm/host_ops.h>
+#endif
 #include <asm/thread_info.h> /* for TS_COMPAT */
 #include <asm/unistd.h>
 #include <asm/processor.h>
@@ -51,6 +54,19 @@ static inline void syscall_set_nr(struct task_struct *task,
 	regs->orig_ax = nr;
 }
 
+#ifdef CONFIG_GFLUX_HOST_LINUX
+static inline void syscall_set_arguments(struct task_struct *task,
+					struct pt_regs *regs,
+					const unsigned long *args)
+{
+	regs->di = args[0];
+	regs->si = args[1];
+	regs->dx = args[2];
+	regs->r10 = args[3];
+	regs->r8 = args[4];
+	regs->r9 = args[5];
+}
+#else
 static inline void syscall_set_arguments(struct task_struct *task,
 					struct pt_regs *regs,
 					const unsigned long *args)
@@ -71,7 +87,7 @@ static inline void syscall_set_arguments(struct task_struct *task,
 	regs->r8 = args[4];
 	regs->r9 = args[5];
 }
-
+#endif
 static inline long syscall_get_error(struct task_struct *task,
 				     struct pt_regs *regs)
 {
@@ -92,6 +108,37 @@ static inline void syscall_set_return_value(struct task_struct *task,
 	regs->ax = (long)error ?: val;
 }
 
+#ifdef CONFIG_GFLUX_HOST_LINUX
+static inline void syscall_get_arguments(struct task_struct *task,
+					 struct pt_regs *regs,
+					 unsigned long *args)
+{
+	{
+		*args++ = regs->di;
+		*args++ = regs->si;
+		*args++ = regs->dx;
+		*args++ = regs->r10;
+		*args++ = regs->r8;
+		*args = regs->r9;
+	}
+}
+
+void syscall_ret_to_user(struct pt_regs *regs);
+extern char __flux_syscall_ret_to_user_end[];
+
+static __always_inline bool
+flux_syscall_on_user_return_path(unsigned long ip)
+{
+	return ip >= (unsigned long)syscall_ret_to_user &&
+	       ip < (unsigned long)__flux_syscall_ret_to_user_end;
+}
+
+void syscall_ret_to_env(struct pt_regs *regs);
+
+long flux_fork(unsigned long clone_flags, unsigned long newsp,
+	       void __user *parent_tidptr, void __user *child_tidptr,
+	       unsigned long tls);
+#else
 static inline void syscall_get_arguments(struct task_struct *task,
 					 struct pt_regs *regs,
 					 unsigned long *args)
@@ -127,7 +174,11 @@ gflux_syscall_on_user_return_path(unsigned long ip)
 long gflux_fork(unsigned long clone_flags, unsigned long newsp,
 	       void __user *parent_tidptr, void __user *child_tidptr,
 	       unsigned long tls);
-
-#include <asm/gflux-syscall-api.h>
+#endif
+/* gFlux signal restorers are supplied by libc; its vDSO has no restorer. */
+static inline bool arch_syscall_is_vdso_sigreturn(struct pt_regs *regs)
+{
+	return false;
+}
 
 #endif /* _ASM_GFLUX_SYSCALL_H */

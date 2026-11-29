@@ -66,7 +66,11 @@
 
 #define EX_TYPE_ZEROPAD			20 /* longword load with zeropad on fault */
 
+#ifdef CONFIG_GFLUX_HOST_LINUX
+/* CMP residual read: AX := 0, DX := fault address, CX := error | BIT(63). */
+#else
 /* I/O transfer: R8 := fault address, R9 := error, R10 := trap | BIT(63). */
 #define EX_TYPE_GFLUX_IOPORT		22
+#endif
 
 #endif /* _ASM_GFLUX_EXTABLE_FIXUP_TYPES_H */

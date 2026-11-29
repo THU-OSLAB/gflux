@@ -6,8 +6,8 @@ use crate::oci;
 use crate::platform::cgroup;
 use crate::platform::console::pty;
 use crate::platform::process::{self, OwnedChild};
-use gflux_abi::linux;
-use gflux_abi::native::Description;
+use gflux_abi::linux::{guest_image, signal};
+use guest_image::Description;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -146,9 +146,9 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             }
             unsafe {
                 let value = libc::sigval {
-                    sival_ptr: linux::kill_signal(signal) as usize as *mut libc::c_void,
+                    sival_ptr: signal::kill_signal(signal) as usize as *mut libc::c_void,
                 };
-                if libc::sigqueue(child.id() as _, linux::SIGNAL_DOORBELL, value) != 0 {
+                if libc::sigqueue(child.id() as _, signal::SIGNAL_DOORBELL, value) != 0 {
                     return Err(io::Error::last_os_error());
                 }
             }
@@ -238,9 +238,9 @@ mod tests {
         let root = &fixture.0;
         let executable = root.join("backend");
         let description = Description {
-            magic: gflux_abi::native::MAGIC,
+            magic: guest_image::MAGIC,
             version: 1,
-            arch: gflux_abi::native::X86,
+            arch: guest_image::X86,
             max_cpus: 4,
             ..Description::default()
         };
@@ -306,9 +306,9 @@ else:
         let root = &fixture.0;
         let executable = root.join("backend");
         let description = Description {
-            magic: gflux_abi::native::MAGIC,
+            magic: guest_image::MAGIC,
             version: 1,
-            arch: gflux_abi::native::X86,
+            arch: guest_image::X86,
             max_cpus: 4,
             ..Description::default()
         };

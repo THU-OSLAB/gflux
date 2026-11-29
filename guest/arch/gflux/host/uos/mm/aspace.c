@@ -2,7 +2,6 @@
 /* Linux owns native hardware PTEs/COW; host binds roots and fences TLBs. */
 #include <linux/mm.h>
 #include <linux/rmap.h>
-#include <asm/gflux-rmap-api.h>
 #include <linux/irqflags.h>
 #include <linux/overflow.h>
 #include <linux/percpu.h>
@@ -15,7 +14,7 @@
 #include <asm/return.h>
 #include <asm/r0_call.h>
 
-#include <uapi/gflux/boot.h>
+#include <gflux/uos/boot.h>
 
 static DEFINE_PER_CPU(u64, gflux_active_mm_handle);
 static DEFINE_PER_CPU(unsigned long, gflux_active_root);

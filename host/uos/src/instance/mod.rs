@@ -3,10 +3,10 @@ pub(crate) mod cpu;
 pub(crate) mod image;
 pub(crate) mod memory;
 pub(crate) mod registration;
-use crate::abi::instance::InstanceId;
 use crate::boot::ArenaBacking;
+use crate::instance::id::InstanceId;
 use crate::io::console::Output;
-use crate::sync::OnceValue;
+use crate::sync::once::OnceValue;
 use cpu::InstanceCpu;
 pub(crate) use memory::InstanceMemory;
 
@@ -191,14 +191,14 @@ pub fn root_for(owner: u64) -> Option<u64> {
 }
 
 pub fn kernel_root() -> u64 {
-    current().map_or_else(crate::mm::image::r0_root, |i| i.memory.root())
+    current().map_or_else(crate::mm::translation::r0_root, |i| i.memory.root())
 }
 
 pub fn boot_stack(cpu: usize) -> u64 {
     assert!(lookup(crate::cpu::smp::owner_of(cpu)).is_some());
     crate::mm::layout::R3_DIRECT_BASE
         + memory::layout::STACK_OFFSET
-        + (crate::cpu::smp::r3cpu_of(cpu) + 1) * memory::layout::STACK_SIZE
+        + (crate::cpu::smp::guest_cpu_of(cpu) + 1) * memory::layout::STACK_SIZE
 }
 
 pub fn start_all() {
@@ -218,3 +218,5 @@ pub fn start_all() {
             & !(1 << crate::cpu::lapic::LocalApic::current().id()),
     );
 }
+
+pub(crate) mod id;

@@ -42,7 +42,7 @@ impl InterruptFrame {
         self.rip
     }
 
-    pub(crate) fn restore_context(&mut self, target: &crate::abi::return_path::ReturnContext) {
+    pub(crate) fn restore_context(&mut self, target: &gflux_abi::uos::return_path::ReturnContext) {
         // Both representations start with the same 15 GPRs.
         unsafe {
             core::ptr::copy_nonoverlapping(

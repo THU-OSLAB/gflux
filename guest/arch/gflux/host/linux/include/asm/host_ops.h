@@ -1,7 +1,7 @@
 #ifndef _ASM_FLUX_HOST_OPS_H
 #define _ASM_FLUX_HOST_OPS_H
 
-#include <uapi/asm/host_ops.h>
+#include <gflux/linux/host_ops.h>
 #include <linux/thread_info.h>
 
 extern struct flux_host_operations *flux_ops;

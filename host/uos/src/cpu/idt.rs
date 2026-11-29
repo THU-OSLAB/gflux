@@ -1,8 +1,5 @@
 //! IDT construction and x86 interrupt/exception dispatch.
-use crate::abi::{
-    FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR,
-    SIDECAR_REQUEST_VECTOR,
-};
+use crate::entry::{NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR, SIDECAR_REQUEST_VECTOR};
 use crate::{cpu::smp, entry::return_path, io::device_irq};
 use core::arch::asm;
 const IDT_ENTRIES: usize = 256;
@@ -95,8 +92,6 @@ unsafe extern "C" {
     fn gflux_tlb_shootdown_entry();
     fn gflux_notify_vector_entry();
     fn gflux_fast_return_entry();
-    fn gflux_fault_return_entry();
-    fn gflux_fault_success_entry();
     fn gflux_sidecar_request_entry();
     fn gflux_spurious_vector_entry();
 }
@@ -150,10 +145,6 @@ pub fn init_idt() {
             IdtEntry::interrupt(gflux_notify_vector_entry as *const () as usize);
         IDT[usize::from(NOTIFY_RETURN_VECTOR)] =
             IdtEntry::user_interrupt(gflux_fast_return_entry as *const () as usize);
-        IDT[usize::from(FAULT_RETURN_VECTOR)] =
-            IdtEntry::user_interrupt(gflux_fault_return_entry as *const () as usize);
-        IDT[usize::from(FAULT_SUCCESS_VECTOR)] =
-            IdtEntry::user_interrupt(gflux_fault_success_entry as *const () as usize);
         IDT[usize::from(SIDECAR_REQUEST_VECTOR)] =
             IdtEntry::user_interrupt(gflux_sidecar_request_entry as *const () as usize);
         IDT[usize::from(SPURIOUS_VECTOR)] =
@@ -196,16 +187,6 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
                 .cast::<crate::entry::frame::InterruptFrame>()
                 .cast_mut(),
         ),
-        FAULT_RETURN_VECTOR => smp::handle_fault_return(
-            _frame
-                .cast::<crate::entry::frame::InterruptFrame>()
-                .cast_mut(),
-        ),
-        FAULT_SUCCESS_VECTOR => smp::handle_fault_success(
-            _frame
-                .cast::<crate::entry::frame::InterruptFrame>()
-                .cast_mut(),
-        ),
         SIDECAR_REQUEST_VECTOR => smp::handle_sidecar_request(
             _frame
                 .cast::<crate::entry::frame::InterruptFrame>()
@@ -219,18 +200,9 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
         }),
         _ => crate::halt(),
     }
-    smp::validate_interrupt_return(
+    crate::entry::fault::validate_interrupt_return(
         _frame
             .cast::<crate::entry::frame::InterruptFrame>()
             .cast_mut(),
     );
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn gflux_exception(
-    vector: u64,
-    address: u64,
-    frame: *mut crate::entry::frame::PageFaultFrame,
-) {
-    smp::handle_exception(vector, address, frame);
 }

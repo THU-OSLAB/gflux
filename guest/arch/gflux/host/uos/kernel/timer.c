@@ -15,13 +15,13 @@
 #include <linux/irqdesc.h>
 #include <linux/tick.h>
 
-#include <asm/platform.h>
+#include <asm/host.h>
 #include <asm/ptrace.h>
 #include <asm/irq.h>
 #include <asm/irqflags.h>
 #include <asm/r0_call.h>
 
-#include <uapi/gflux/timer.h>
+#include <gflux/uos/timer.h>
 
 int gflux_timer_irq;
 struct irq_desc *gflux_timer_desc;

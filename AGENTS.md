@@ -8,9 +8,9 @@ third-party code keeps its upstream conventions.
 - gflux is a secure container comparable to gVisor. It runs on a Linux machine directly or inside a VM. The target is x86-64 only. Do not add RISC-V, Arm or other ISA code.
 - Layer names (use exactly these in code, build variables, Kconfig, logs and docs):
   - **guest** (`guest/`): the gflux Linux kernel (Linux 7.2) that runs deprivileged and serves application syscalls, faults and interrupts. There is no second Linux version tree. It is not called a LibOS.
-  - **host** (`host/`): the privileged layer the guest delegates to, which owns the switcher, application page tables and CPU lending. Two implementations: `host/linux` (a Linux kernel module plus its worker process, on bare metal or inside a VM) and `host/uos` (the custom Rust kernel). `GFLUX_HOST=linux|uos` selects it.
+  - **host** (`host/`): the privileged layer the guest delegates to, which owns the switcher, application page tables and CPU lending. Two implementations: `host/linux` (a Linux kernel module plus the host process that runs the guest kernel, on bare metal or inside a VM) and `host/uos` (the custom Rust kernel). `GFLUX_HOST=linux|uos` selects it.
   - **manager** (`manager/`): OCI runtime and lifecycle control outside the sandbox. When gflux runs inside a VM, the outer side is called the VMM and the hypervisor; do not call it host.
-- Do not use `gr0`, `gr3`, `R0`, `R3`, `L0`/`L1`/`L2`, `monitor`, `backend` or `LibOS` as layer names. "Host worker thread" means a thread of the host/linux worker process; "vCPU" means a VM CPU; "guest task" means a task scheduled by the guest kernel.
+- Do not use `gr0`, `gr3`, `R0`, `R3`, `L0`/`L1`/`L2`, `monitor`, `backend` or `LibOS` as layer names. Under host/linux the guest kernel runs inside the "host process"; each guest CPU is one "host thread" of that process, which calls the RUN ioctl, and the address space of the host process is the "host mm". A CPU of the VM that gflux itself runs in is a "VM CPU". A "guest task" is a task scheduled by the guest kernel. Do not use "worker" or "vCPU" for these.
 - gflux does not depend on UINTR, MPK/PKU or binary rewriting. Applications run on their own page tables; every entry from an application into the guest kernel (syscall, fault, interrupt) goes through the host switcher. Do not reintroduce instruction scanning, XOL, PKRU handling or UINTR paths.
 - The host/linux switcher is part of the loadable kernel module. Do not patch the host Linux kernel. Like the module form of PVM and lguest, the switcher swaps MSR_LSTAR and IDTR when it enters or leaves the sandbox; application syscalls and faults switch directly to the guest kernel inside the switcher, and a hypercall switches directly back. The host Linux kernel runs with KPTI off (`pti=off`).
 - Applications use their own unmodified libc. There is no gflux libc and no call gate page.
@@ -20,10 +20,10 @@ third-party code keeps its upstream conventions.
 
 - Rust code follows the layout style of ArceOS: one crate per responsibility a caller can name, a small public interface in the crate root, private implementation modules.
 - Use the standard Cargo layout. A crate keeps sources in `src/`. A binary is either `src/main.rs`, `src/bin/<name>.rs` (single file) or `src/bin/<name>/main.rs` with its private modules beside it. Do not mix a `src/bin/<name>.rs` with a `src/bin/<name>/` directory. Do not use `#[path]` to pull sources from another directory or crate.
-- Keep the top level small: `abi/`, `init/`, `manager/`, `host/`, `guest/`, `include/`, `scripts/`, `playground/`, `third-party/`.
+- Keep the top level small: `abi/`, `init/`, `manager/`, `host/`, `guest/`, `scripts/`, `playground/`, `third-party/`.
 - Avoid macros. Prefer functions, constants, `const fn`, traits and generics. Use `macro_rules!` only when no ordinary language construct can express the code; in C, use `static inline` functions and enums instead of function-like macros.
 - Keep conditional compilation minimal. A feature that is always on for the supported configuration is not a Kconfig option and has no `#ifdef`/`cfg`. Do not keep compatibility switches, legacy aliases, or fallback paths for removed features.
-- Trust model: the page-table switcher is the isolation boundary between an application and the guest kernel. The guest kernel and the host/linux worker process are one trust domain. Do not add defenses that only made sense when the application and the guest kernel shared an address space: no classification of interrupted contexts, return-window/red-zone checks, protected return areas, executable-page admission, per-entry domain re-checks, root generation checks on every switch, or "impossible caller" branches. The guest kernel has one syscall entry and one return path; do not add fast/slow/direct variants of the same path.
+- Trust model: the page-table switcher is the isolation boundary between an application and the guest kernel. The guest kernel and the host/linux host process are one trust domain. Do not add defenses that only made sense when the application and the guest kernel shared an address space: no classification of interrupted contexts, return-window/red-zone checks, protected return areas, executable-page admission, per-entry domain re-checks, root generation checks on every switch, or "impossible caller" branches. The guest kernel has one syscall entry and one return path; do not add fast/slow/direct variants of the same path.
 - Validate only at trust boundaries: application input entering the guest kernel, guest requests entering the host, and external input (OCI JSON, CLI, files). Inside one component, rely on its invariants. Do not add repeated range checks, redundant `validate_*` helpers, defensive re-checks of values the caller already guaranteed, or "impossible" error paths. Use `debug_assert!`/`BUG_ON` for real internal invariants.
 - Prefer asm-generic headers: an arch header that is equivalent to `asm-generic` is replaced by `generic-y` in Kbuild. The guest/host ABI has one header and one matching Rust module.
 - Name files and modules by responsibility: the name says what the file owns. Do not use filler words such as `-api`, `native`, `sys`, `common`, `utils`, `misc`, `helper`, `software`, or names that describe history or a mechanism that was replaced. C files use underscores, following Linux.
@@ -33,7 +33,7 @@ third-party code keeps its upstream conventions.
 ## Formatting and module boundaries
 
 - Use rustfmt. Format touched crates with `cargo fmt -p <package>`; the workspace check is `cargo fmt --all -- --check`.
-- Choose names that identify the owner of state, for example separate names for a host worker thread, a vCPU and a guest task when all three appear in one operation.
+- Choose names that identify the owner of state, for example separate names for a host thread, a VM CPU and a guest task when all three appear in one operation.
 
 ## Rustdoc and comments
 
@@ -54,4 +54,5 @@ third-party code keeps its upstream conventions.
 - Do only what the task asks. Do not add unrequested features or redesigns. Reuse existing code when it already does the job.
 - Do not run repeated test rounds or re-verify unchanged results. Run the smallest check that decides the next step; when it fails, read the error and fix it.
 - Refactor aggressively when it simplifies the project; do not preserve old names or compatibility layers.
-- Commit at meaningful milestones with a message that states the change. Do not push to other remotes unless asked.
+- Do not commit a change before it is finished: the code is complete, comments describe the new behavior, all builds pass and the change has passed review. Keep work in progress uncommitted and build it through `devsync.sh`. Do not commit mechanical intermediate states. Do not push to other remotes unless asked.
+- Removing a mechanism such as UINTR or MPK changes the architecture. Rewrite the affected code and its comments for the new design; do not just delete fields and replace words in comments.

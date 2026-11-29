@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+/* Both hosts expose guest FPU ownership without the upstream kernel XSAVE management. */
 /* Minimal FPU API exposed to generic x86 users of gFlux's FPU support. */
 #ifndef _ASM_GFLUX_FPU_API_H
 #define _ASM_GFLUX_FPU_API_H

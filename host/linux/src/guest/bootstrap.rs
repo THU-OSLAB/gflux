@@ -115,8 +115,6 @@ impl Program {
             };
             checked(result)?;
         }
-        unsafe {
-        }
         let result = unsafe {
             kernel.exec(
                 &self.path,

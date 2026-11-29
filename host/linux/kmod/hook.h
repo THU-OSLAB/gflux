@@ -5,7 +5,6 @@
 #include <linux/atomic.h>
 #include <linux/ftrace.h>
 
-#include "compat/symbols.h"
 
 #define FLUX_HOOK(_name, _func, _orig) \
 	{                                 \
@@ -59,7 +58,6 @@ struct flux_hook_group {
 	size_t nr_hooks;
 };
 
-extern int flux_hook_init(void);
 extern int flux_hook_group_install(struct flux_hook_group *group);
 extern int flux_hook_group_remove(struct flux_hook_group *group);
 extern bool flux_hook_group_active(struct flux_hook_group *group);

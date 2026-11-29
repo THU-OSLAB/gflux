@@ -1,7 +1,7 @@
 //! The control device, its shared control page and the per-worker IRQ
 //! endpoints are RAII objects owned by one guest instance.
 use crate::memory::Mapping;
-use gflux_abi::linux as wire;
+use gflux_abi::linux::abi as wire;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -14,9 +14,10 @@ pub struct Module {
 }
 impl Module {
     pub fn open(cpus: usize) -> io::Result<Self> {
-        let control = open("/dev/flux")?;
+        let control = open(wire::DEVICE_PATH)?;
         let shared = Mapping::device(control.as_fd(), 2 << 20)?;
-        let possible = unsafe { (shared.address() as *const i32).read_volatile() };
+        let counts = shared.address() as *mut wire::SharedCpuCounts;
+        let possible = unsafe { (&raw const (*counts).nr_cpus).read_volatile() };
         if possible <= 0 || possible > 16384 || cpus == 0 || cpus > possible as usize {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -24,11 +25,11 @@ impl Module {
             ));
         }
         unsafe {
-            ((shared.address() + 4) as *mut i32).write_volatile(cpus as i32);
+            (&raw mut (*counts).used_cpus).write_volatile(cpus as i32);
         }
         Ok(Self {
             control,
-            shared: shared,
+            shared,
             possible_cpus: possible as usize,
         })
     }
@@ -48,7 +49,6 @@ impl Module {
     pub fn finish_shared_setup(&self) -> io::Result<()> {
         command(&self.control, wire::END_SHARED, 0)
     }
-
 }
 
 pub fn open(path: &str) -> io::Result<File> {

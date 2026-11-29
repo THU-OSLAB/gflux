@@ -2,7 +2,7 @@
 
 #define pr_fmt(fmt) "flux_mm: " fmt
 
-#include "internal.h"
+#include "lifecycle.h"
 
 int (*flux_walk_page_vma)(struct vm_area_struct *,
 			 const struct mm_walk_ops *, void *);
