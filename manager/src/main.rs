@@ -23,7 +23,7 @@ fn main() -> ExitCode {
         Some("qemu-command") => runner::print_command(args.collect()),
         Some("run-uos") => runner::run(args.collect()),
         Some("run-bundle") => runner::run_bundle(args.collect()),
-        Some("inspect-linux") => inspect_l2(args.collect()),
+        Some("inspect-linux") => inspect_linux(args.collect()),
         Some("help") | Some("--help") | Some("-h") | None => {
             usage();
             ExitCode::SUCCESS
@@ -44,13 +44,13 @@ fn usage() {
          gflux-manager qemu-command [OPTIONS]\n  \
          gflux-manager run-uos [--name NAME] [--image PATH] [--bios PATH] [--cpus N] [--memory SIZE] \
          [--accel kvm|whpx|tcg] [--qemu PATH] [--cpu-model MODEL] [--host-cpus LIST] [--vfio BDF] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
-         gflux-manager run-bundle [--l1 uos] --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
-         [--l1-cpu CPU] [--console-log NEW_PATH] [run-uos options, except --hostfs]\n\n\
-         Linux: run-bundle --l1 linux --bundle DIRECTORY --kernel LIBOS_SO --init INIT --runtime LIBC_DIRECTORY --host-cpus LIST [--counter-hz HZ] [--memory BYTES] [--l1-executable EXECUTABLE] [--console-log NEW_PATH]"
+         gflux-manager run-bundle [--host uos] --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
+         [--host-cpu CPU] [--console-log NEW_PATH] [run-uos options, except --hostfs]\n\n\
+         Linux: run-bundle --host linux --bundle DIRECTORY --kernel GUEST_SO --init INIT --runtime LIBC_DIRECTORY --host-cpus LIST [--counter-hz HZ] [--memory BYTES] [--host-executable EXECUTABLE] [--console-log NEW_PATH]"
     );
 }
 
-fn inspect_l2(args: Vec<String>) -> ExitCode {
+fn inspect_linux(args: Vec<String>) -> ExitCode {
     use gflux_abi::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START};
     if args.len() != 1 {
         eprintln!("usage: gflux-manager inspect-linux ELF_PATH");

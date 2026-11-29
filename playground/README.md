@@ -61,7 +61,7 @@ builds/sessions and refuses to launch alongside an existing QEMU.
 
 Overrides: `GFLUX_PLAYGROUND_HOST`, `GFLUX_PLAYGROUND_DIR` (a named playground
 directory under `/home/USER`), `GFLUX_HOST_CPUS` (four CPUs),
-`GFLUX_L1_CPU`, `GFLUX_GLIBC_PREFIX`, `GFLUX_VIRTIOFSD`.
+`GFLUX_HOST_CPU`, `GFLUX_GLIBC_PREFIX`, `GFLUX_VIRTIOFSD`.
 Initial tool inputs default to the existing fixed Flux libc install and the
 verified virtiofsd from earlier 5418 experiments; only read/copy access is used.
 After the first preparation the daemon no longer depends on its old `/tmp`

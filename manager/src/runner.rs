@@ -10,7 +10,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-// One native vCPU serves L1's sidecar; at least one more runs Linux.
+// One native vCPU serves host's sidecar; at least one more runs Linux.
 const MIN_APPLICATION_CPUS: usize = 2;
 const DEFAULT_OCI_IMAGE: &str = "build/gflux-oci.iso";
 struct QemuConfig {
@@ -121,10 +121,10 @@ pub fn run(args: Vec<String>) -> ExitCode {
 pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
     if let Some(index) = (0..args.len())
         .step_by(2)
-        .find(|index| args[*index] == "--l1")
+        .find(|index| args[*index] == "--host")
     {
         let Some(backend) = args.get(index + 1) else {
-            eprintln!("gflux-manager: missing --l1 value");
+            eprintln!("gflux-manager: missing --host value");
             return ExitCode::from(2);
         };
         match backend.as_str() {
@@ -142,7 +142,7 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
                 args.drain(index..index + 2);
             }
             _ => {
-                eprintln!("gflux-manager: --l1 expects linux or uos");
+                eprintln!("gflux-manager: --host expects linux or uos");
                 return ExitCode::from(2);
             }
         }
@@ -150,7 +150,7 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
     let result = (|| -> io::Result<u8> {
         let mut common = Vec::new();
         let mut bundle = None;
-        let mut l1_cpu = None;
+        let mut host_cpu = None;
         let mut args = args.into_iter();
         while let Some(option) = args.next() {
             let value = args.next().ok_or_else(|| {
@@ -161,8 +161,8 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
             })?;
             match option.as_str() {
                 "--bundle" => bundle = Some(PathBuf::from(value)),
-                "--l1-cpu" => {
-                    l1_cpu = Some(value.parse::<usize>().map_err(|_| {
+                "--host-cpu" => {
+                    host_cpu = Some(value.parse::<usize>().map_err(|_| {
                         io::Error::new(io::ErrorKind::InvalidInput, "invalid backend CPU")
                     })?)
                 }
@@ -197,7 +197,7 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
                 "OCI bootstrap image not found",
             ));
         }
-        let prepared = oci::prepare(&bundle, l1_cpu)?;
+        let prepared = oci::prepare(&bundle, host_cpu)?;
         prepared
             .manifest
             .check_cpus(config.vm.host_cpus.as_deref())?;
@@ -244,7 +244,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                 })?
                 .start(gflux_manager::storage::StorageRequest {
                     exports: &manifest.exports,
-                    l1_cpu: manifest.l1_cpu,
+                    host_cpu: manifest.host_cpu,
                     executable: &config.virtiofsd,
                     quiet: pipe_stdio,
                 })
@@ -322,7 +322,11 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
             backends.as_ref().unwrap().runtime().join("qemu.log"),
         )?);
     }
-    if let Some(cpu) = config.hostfs.as_ref().and_then(|manifest| manifest.l1_cpu) {
+    if let Some(cpu) = config
+        .hostfs
+        .as_ref()
+        .and_then(|manifest| manifest.host_cpu)
+    {
         // QEMU emulator/I/O threads remain off measured vCPU CPUs. Paused
         // vCPU threads are repinned individually before the first instruction.
         unsafe {
@@ -438,7 +442,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
             if let Some(bundle) = bundle {
                 if let Some(error) = bundle.failure()? {
                     return Err(io::Error::other(format!(
-                        "LibOS init failed: {}",
+                        "guest init failed: {}",
                         error.trim_end()
                     )));
                 }

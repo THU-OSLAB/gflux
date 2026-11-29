@@ -4,7 +4,7 @@ set -euo pipefail
 compiler=${GFLUX_INIT_CC:-gcc}
 prefix=$GFLUX_GLIBC_PREFIX
 # Keep the target's CRT and libc together; host startup objects may require
-# glibc entry points absent from the LibOS runtime build.
+# glibc entry points absent from the guest runtime build.
 exec "$compiler" -nostdlib -static -no-pie -L"$prefix/lib" \
     "$prefix/lib/crt1.o" "$prefix/lib/crti.o" \
     "$("$compiler" -print-file-name=crtbeginT.o)" \

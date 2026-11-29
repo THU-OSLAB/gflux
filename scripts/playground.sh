@@ -81,7 +81,7 @@ REMOTE
         "GFLUX_PLAYGROUND_DIR=$play_root" "GFLUX_GLIBC_PREFIX=$glibc" \
         "GFLUX_VIRTIOFSD=$virtiofsd" \
         "GFLUX_HOST_CPUS=${GFLUX_HOST_CPUS:-20,4,5,6}" \
-        "GFLUX_L1_CPU=${GFLUX_L1_CPU:-0}" \
+        "GFLUX_HOST_CPU=${GFLUX_HOST_CPU:-0}" \
         "$play_root/repo/scripts/playground.sh" "${forwarded[@]}"
     rm -f -- "$manifest"
     trap - EXIT
@@ -210,4 +210,4 @@ mkdir -p "$play_root/run"
 sudo -n env TMPDIR="$play_root/run" "$state/gflux-manager" run-bundle --name gflux-playground \
     --bundle "$bundle" --image "$state/gflux-oci.iso" --virtiofsd "$state/virtiofsd" \
     --accel kvm --cpus 4 --memory 2G \
-    --host-cpus "${GFLUX_HOST_CPUS:-20,4,5,6}" --l1-cpu "${GFLUX_L1_CPU:-0}"
+    --host-cpus "${GFLUX_HOST_CPUS:-20,4,5,6}" --host-cpu "${GFLUX_HOST_CPU:-0}"

@@ -1,5 +1,5 @@
 //! uos ports carry only bytes/control. Linux supplies ordinary inherited
-//! streams; tty, sessions and job control always belong to the LibOS Linux.
+//! streams; tty, sessions and job control always belong to the guest Linux.
 use crate::sys::{self, check};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -483,7 +483,7 @@ pub fn close(fd: &mut i32) {
     }
 }
 
-/// Relay native bootstrap streams while the payload owns real LibOS pipes.
+/// Relay native bootstrap streams while the payload owns real guest pipes.
 /// This preserves terminal=false even when manager was launched from a tty.
 pub fn raw_wait(child: i32, streams: [i32; 3], pipes: &mut [[i32; 2]; 3]) -> io::Result<i32> {
     let pidfd = sys::fd(

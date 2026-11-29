@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stream Cargo diagnostics for host code and the bare-metal L1 binary."""
+"""Stream Cargo diagnostics for host code and the bare-metal host binary."""
 from pathlib import Path
 import subprocess
 
@@ -8,7 +8,7 @@ def main():
     root = Path(__file__).resolve().parent.parent
     commands = [
         ["cargo", "check", "--workspace", "--all-targets", "--message-format=json"],
-        ["cargo", "check", "-p", "gflux-l1-uos", "--bin", "gflux-l1-uos",
+        ["cargo", "check", "-p", "gflux-host-uos", "--bin", "gflux-host-uos",
          "--target", "x86_64-unknown-none", "--message-format=json"],
     ]
     failed = False

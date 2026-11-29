@@ -10,13 +10,13 @@ if [[ ${GFLUX_PATCH_TRANSACTION:-} != 1 ]]; then
     fi
     python3 "$repo_root/scripts/linux-patches.py" --expect applied check
 fi
-l1=${GFLUX_L1:-uos}
-output_dir=${GFLUX_L2_OUTPUT:-"$repo_root/build/$l1/libos-image"}
-config=${GFLUX_L2_CONFIG:-defconfig}
+host=${GFLUX_HOST:-uos}
+output_dir=${GFLUX_GUEST_OUTPUT:-"$repo_root/build/$host/guest-image"}
+config=${GFLUX_GUEST_CONFIG:-defconfig}
 jobs=${GFLUX_BUILD_JOBS:-16}
 
 if [[ ! -f "$GFLUX_LINUX_SOURCE/init/main.c" ]]; then
-    echo "the L2 Linux source tree is missing; restore l2/linux from this repository" >&2
+    echo "the guest Linux source tree is missing; restore guest/linux from this repository" >&2
     exit 1
 fi
 # Check maintained upstream restorations and the required Linux patches before
@@ -68,7 +68,7 @@ printf '%s\n' "$build_inputs_hash" > "$configured_stamp.tmp"
 mv "$configured_stamp.tmp" "$configured_stamp"
 "${kernel_make[@]}" -j"$jobs"
 
-# Validate the L1-loaded Linux image and its notification instructions.
+# Validate the host-loaded Linux image and its notification instructions.
 test -s "$output_dir/gflux.elf"
 send_instructions=$(objdump -d "$output_dir/arch/gflux/kernel/irq.o")
 if grep -E '[[:space:]]senduipi([[:space:]]|$)' <<<"$send_instructions" >/dev/null; then
@@ -101,18 +101,18 @@ if grep -E '[[:space:]]lock[[:space:]]+(bts|btr)' <<<"$entry_instructions" >/dev
     exit 1
 fi
 if grep -E '[[:space:]](uiret|iret|iretq|iretd)([[:space:]]|$)' <<<"$entry_instructions" >/dev/null; then
-    echo "L2 entry must use local JMP or the explicit L1 full-context return, not UIRET/IRET" >&2
+    echo "guest entry must use local JMP or the explicit host full-context return, not UIRET/IRET" >&2
     exit 1
 fi
 for function in gflux_clock_next_event gflux_clock_shutdown gflux_timer_interrupt; do
     timer_instructions=$(objdump -d --disassemble="$function" \
-        "$output_dir/arch/gflux/l1/uos/kernel/timer.o")
+        "$output_dir/arch/gflux/host/uos/kernel/timer.o")
     grep -Fq "<$function>:" <<<"$timer_instructions"
     if grep -E '[[:space:]](syscall|int)([[:space:]]|$)' <<<"$timer_instructions" >/dev/null; then
-        echo "L2 clockevent arm/cancel/claim must not enter L1" >&2
+        echo "guest clockevent arm/cancel/claim must not enter host" >&2
         exit 1
     fi
 done
 printf '%s\n' "$build_inputs_hash" > "$stamp.tmp"
 mv "$stamp.tmp" "$stamp"
-echo "Built L2 Linux ELF: $output_dir/gflux.elf"
+echo "Built guest Linux ELF: $output_dir/gflux.elf"

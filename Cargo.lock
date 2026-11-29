@@ -32,15 +32,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gflux-init"
-version = "0.1.0"
-dependencies = [
- "gflux-abi",
- "libc",
-]
-
-[[package]]
-name = "gflux-l1-linux"
+name = "gflux-host-linux"
 version = "0.1.0"
 dependencies = [
  "gflux-abi",
@@ -51,10 +43,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "gflux-l1-uos"
+name = "gflux-host-uos"
 version = "0.1.0"
 dependencies = [
  "gflux-abi",
+]
+
+[[package]]
+name = "gflux-init"
+version = "0.1.0"
+dependencies = [
+ "gflux-abi",
+ "libc",
 ]
 
 [[package]]
@@ -62,7 +62,7 @@ name = "gflux-manager"
 version = "0.1.0"
 dependencies = [
  "gflux-abi",
- "gflux-manager-host",
+ "gflux-manager-platform",
  "gflux-manager-vm",
  "libc",
  "libloading",
@@ -71,7 +71,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gflux-manager-host"
+name = "gflux-manager-platform"
 version = "0.1.0"
 dependencies = [
  "gflux-abi",
@@ -86,7 +86,7 @@ dependencies = [
 name = "gflux-manager-vm"
 version = "0.1.0"
 dependencies = [
- "gflux-manager-host",
+ "gflux-manager-platform",
  "serde_json",
 ]
 

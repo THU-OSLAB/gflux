@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One ELF module per Seed; manifest records admit any number of L2 instances.
+# One ELF module per Seed; manifest records admit any number of guest instances.
 set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root"
@@ -14,17 +14,17 @@ for seed in "$@"; do test -s "$seed"; done
 memory=${GFLUX_INSTANCE_MEMORY:-512M}
 [[ $memory =~ ^[1-9][0-9]*[GM]$ ]] || { echo 'invalid instance memory size' >&2; exit 2; }
 feature_flag=()
-if [[ -n ${GFLUX_L1_FEATURES:-} ]]; then
-    feature_flag=(--features "$GFLUX_L1_FEATURES")
+if [[ -n ${GFLUX_HOST_FEATURES:-} ]]; then
+    feature_flag=(--features "$GFLUX_HOST_FEATURES")
 fi
-cargo build --release -p gflux-l1-uos --target x86_64-unknown-none "${feature_flag[@]}"
-kernel="$repo_root/target/x86_64-unknown-none/release/gflux-l1-uos"
+cargo build --release -p gflux-host-uos --target x86_64-unknown-none "${feature_flag[@]}"
+kernel="$repo_root/target/x86_64-unknown-none/release/gflux-host-uos"
 grub-file --is-x86-multiboot "$kernel"
 out="$repo_root/build/iso-root-multi"
 mkdir -p "$out/boot/grub"
 # Remove only generated seed modules, including those from a larger previous run.
 rm -f "$out"/boot/seed-*.elf
-install -m 0644 "$kernel" "$out/boot/gflux-l1-uos"
+install -m 0644 "$kernel" "$out/boot/gflux-host-uos"
 install -m 0644 "$manifest" "$out/boot/instances.txt"
 config="$out/boot/grub/grub.cfg"
 cat >"$config" <<GRUB
@@ -34,7 +34,7 @@ serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1
 terminal_input serial
 terminal_output serial
 menuentry "gFlux instances" {
-    multiboot /boot/gflux-l1-uos gflux.l2_mem=$memory
+    multiboot /boot/gflux-host-uos gflux.guest_mem=$memory
 GRUB
 index=0
 for seed in "$@"; do

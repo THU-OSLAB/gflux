@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Package two independently backed L2 images into one uos guest.
+# Package two independently backed guest images into one uos guest.
 set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo_root/scripts/kernel-paths.sh"
 cd "$repo_root"
-lc=${GFLUX_INSTANCE_LC_ELF:-$repo_root/build/uos/libos-image/gflux.elf}
+lc=${GFLUX_INSTANCE_LC_ELF:-$repo_root/build/uos/guest-image/gflux.elf}
 be=${GFLUX_INSTANCE_BE_ELF:-$lc}
 memory=${GFLUX_INSTANCE_MEMORY:-512M}
 case ${GFLUX_INSTANCE_MODE:-fixed} in
@@ -25,15 +25,15 @@ done
 test -s "$lc"
 test -s "$be"
 feature_flag=()
-if [[ -n ${GFLUX_L1_FEATURES:-} ]]; then
-    feature_flag=(--features "$GFLUX_L1_FEATURES")
+if [[ -n ${GFLUX_HOST_FEATURES:-} ]]; then
+    feature_flag=(--features "$GFLUX_HOST_FEATURES")
 fi
-cargo build --release -p gflux-l1-uos --target x86_64-unknown-none "${feature_flag[@]}"
-kernel="$repo_root/target/x86_64-unknown-none/release/gflux-l1-uos"
+cargo build --release -p gflux-host-uos --target x86_64-unknown-none "${feature_flag[@]}"
+kernel="$repo_root/target/x86_64-unknown-none/release/gflux-host-uos"
 grub-file --is-x86-multiboot "$kernel"
 out="$repo_root/build/uos/iso-root-instance"
 mkdir -p "$out/boot/grub"
-install -m 0644 "$kernel" "$out/boot/gflux-l1-uos"
+install -m 0644 "$kernel" "$out/boot/gflux-host-uos"
 install -m 0644 "$lc" "$out/boot/lc.elf"
 install -m 0644 "$be" "$out/boot/be.elf"
 cat >"$out/boot/grub/grub.cfg" <<EOF
@@ -43,7 +43,7 @@ serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1
 terminal_input serial
 terminal_output serial
 menuentry "gFlux instances" {
-    multiboot /boot/gflux-l1-uos gflux.l2_mem=$memory
+    multiboot /boot/gflux-host-uos gflux.guest_mem=$memory
     module /boot/lc.elf gflux.cpus=$lc_cpus $elastic gflux.pci=${GFLUX_INSTANCE_LC_PCI:-}
     module /boot/be.elf gflux.cpus=$be_cpus $elastic gflux.pci=${GFLUX_INSTANCE_BE_PCI:-}
     boot

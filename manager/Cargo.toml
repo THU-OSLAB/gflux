@@ -10,7 +10,7 @@ gflux-abi = { path = "../abi", features = ["alloc", "serde"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-gflux-manager-host = { path = "crates/host" }
+gflux-manager-platform = { path = "crates/platform" }
 gflux-manager-vm = { path = "crates/vm" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

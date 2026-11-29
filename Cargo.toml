@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["abi", "init", "manager", "manager/crates/host", "manager/crates/vm", "l1/uos", "l1/linux"]
+members = ["abi", "init", "manager", "manager/crates/platform", "manager/crates/vm", "host/uos", "host/linux"]
 
 [profile.dev]
 panic = "abort"

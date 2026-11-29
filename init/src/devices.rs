@@ -1,4 +1,4 @@
-//! Install the OCI device access policy on a private L2 cgroup v2 ancestor.
+//! Install the OCI device access policy on a private guest cgroup v2 ancestor.
 use crate::sys;
 use gflux_abi::launch::DeviceRule;
 use std::fs::{self, File};
@@ -108,7 +108,7 @@ const JNE_IMM: u8 = 0x56;
 const JEQ_REG: u8 = 0x1e;
 const EXIT: u8 = 0x95;
 
-/// L1 accumulates permissions in input order. R2–R5 retain device type,
+/// The host accumulates permissions in input order. R2–R5 retain device type,
 /// requested permissions, major and minor from bpf_cgroup_dev_ctx.
 fn compile(rules: &[DeviceRule]) -> Vec<Insn> {
     let i = Insn::new;

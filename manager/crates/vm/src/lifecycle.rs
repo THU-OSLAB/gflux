@@ -1,6 +1,6 @@
 //! VM process ownership and QMP bring-up, shared by host backends.
 use crate::{qemu::VmConfig, qmp};
-use gflux_manager_host::platform;
+use gflux_manager_platform as platform;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -33,13 +33,13 @@ impl Drop for Runtime {
         let _ = fs::remove_dir(&self.0);
     }
 }
-pub fn run_config(config: &VmConfig, backend: &dyn platform::HostPlatform) -> io::Result<u8> {
+pub fn run_config(config: &VmConfig, backend: &dyn platform::Platform) -> io::Result<u8> {
     config
         .validate(backend)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     backend.check_vm_support(config.accelerator)?;
     #[cfg(target_os = "linux")]
-    gflux_manager_host::vfio::preflight(&config.vfio)?;
+    gflux_manager_platform::vfio::preflight(&config.vfio)?;
     if !config.image.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,

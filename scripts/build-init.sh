@@ -12,4 +12,4 @@ RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static -C link-arg=
     cargo build --manifest-path "$repo_root/Cargo.toml" --release -p gflux-init --target "$target"
 mkdir -p "$output"
 install -m 0755 "$repo_root/target/$target/release/gflux-init" "$output/init"
-echo "Built Rust LibOS init: $output/init"
+echo "Built Rust guest init: $output/init"

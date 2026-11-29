@@ -16,7 +16,7 @@ fn main() {
             (Transport::Linux, Some(number.as_str()))
         }
         _ => {
-            eprintln!("gflux-init runs inside a prepared LibOS instance");
+            eprintln!("gflux-init runs inside a prepared guest instance");
             std::process::exit(2);
         }
     };

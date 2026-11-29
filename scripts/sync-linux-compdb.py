@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Import an existing remote Kbuild compilation database for local browsing.
 
-Never compiles. Use one completed L2 configuration; do not mix MPK/UP outputs.
+Never compiles. Use one completed guest configuration; do not mix MPK/UP outputs.
 The upstream generator reads real .cmd files on the build host. Generated
 headers/sources are mirrored separately, and paths are rebased to this checkout.
 """
@@ -51,7 +51,7 @@ def main():
     parser.add_argument("--host", default="oslab-xeon-5418")
     parser.add_argument("--remote-root", required=True)
     parser.add_argument("--remote-build", required=True,
-                        help="absolute, completed L2 O= directory on the build host")
+                        help="absolute, completed guest O= directory on the build host")
     parser.add_argument("--local-build", type=Path, default=root / "build/r3-index")
     parser.add_argument("--output", type=Path, default=root / "compile_commands.json")
     args = parser.parse_args()
@@ -64,7 +64,7 @@ def main():
     output = args.output.resolve()
     local_build.mkdir(parents=True, exist_ok=True)
     output.parent.mkdir(parents=True, exist_ok=True)
-    generator = remote_root + "/l2/linux/scripts/clang-tools/gen_compile_commands.py"
+    generator = remote_root + "/guest/linux/scripts/clang-tools/gen_compile_commands.py"
     remote_database = remote_build + "/compile_commands.json"
     # Refuse an unbuilt configuration instead of publishing an empty database.
     remote_command = (

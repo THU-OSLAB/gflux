@@ -1,0 +1,85 @@
+{
+  "upstream_tag": "v7.2",
+  "source_url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.tar.xz",
+  "sha256": "f9fef3d14c0df53819026f4be74459835c2a0b0dcbf5b5bbd9ea19f0829402b3",
+  "branch": "port/linux-7.2",
+  "status": "validated-x86-ltp-parity",
+  "validation": {
+    "date": "2026-11-06",
+    "ltp": "20260130",
+    "unique_original_commands_per_lane": 100,
+    "executions_per_lane": 111,
+    "versions": [
+      "7.2"
+    ],
+    "backends": [
+      "linux",
+      "uos"
+    ],
+    "verdicts_per_lane": {
+      "PASS": 105,
+      "SKIP": 3,
+      "PASS_WITH_SKIPS": 3
+    },
+    "new_regressions": 0,
+    "kernel_warnings": 0,
+    "all_cases_passed": false,
+    "required_full_pass": [
+      "brk01",
+      "clone08",
+      "execve01",
+      "mprotect01",
+      "mremap04",
+      "futex_cmp_requeue01",
+      "rename01",
+      "seccomp01",
+      "timerfd04",
+      "rt_sigtimedwait01",
+      "shmctl01",
+      "clock_gettime01"
+    ],
+    "linux": {
+      "host": "x14sbi-6710e",
+      "host_kernel": "6.8.0-147-generic",
+      "profile": "native_full_defconfig",
+      "features": [
+        "host kmod",
+        "physical UINTR",
+        "SMP=4",
+        "MPK"
+      ],
+      "memory": "2G",
+      "kernel_sha256": "4c74c168feaf720bd60ef382b7aca403b9ebc0cc885e7362ad22f2017e45cb7a"
+    },
+    "uos": {
+      "host": "ar200ca-225h",
+      "host_kernel": "6.17.13-flux",
+      "features": [
+        "no hardware UINTR",
+        "SMP=4",
+        "MPK"
+      ],
+      "vm_cpus": 5,
+      "vm_memory": "6G",
+      "libos_memory": "2G",
+      "image_sha256": "ad5028d8a30ee80dd8bb2701ded8da4bc4e8a368a9d783b0ba99d14dd2974e50"
+    },
+    "limits": {
+      "fork05": "Intel 32-bit only; x86-64 build",
+      "fcntl32": "The tmpfs core lane cannot provide the required lease configuration",
+      "madvise06": "Requires 800 MiB swap; no swap configured",
+      "madvise02": "Assertions pass; KSM/swap-dependent subcases TCONF",
+      "prctl02": "Assertions pass; unsupported speculation control query TCONF",
+      "clock_nanosleep01": "Assertions pass; libc wrapper pointer-dereference negative subcases TCONF"
+    },
+    "source_manifest_sha256": "11d3a6366c0319c372c4eb93ca20df6414104e8c083a797891adf3adc45cd025",
+    "evidence": "build/ltp-parity/final/summary.json",
+    "original_commands": "tests/ltp/*-20260130.tsv",
+    "checks": [
+      "make check GFLUX_HOST=linux",
+      "git diff --check",
+      "all four version/backend patch profiles restored to base"
+    ],
+    "scope": "Measured x86 profiles and selected LTP commands; skips/partial TCONF are not full PASS. RV64 Linux 7.2 is not validated."
+  }
+}

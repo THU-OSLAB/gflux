@@ -30,11 +30,11 @@ fi
 
 cd "$repo_root"
 feature_flag=()
-if [[ -n ${GFLUX_L1_FEATURES:-} ]]; then
-    feature_flag=(--features "$GFLUX_L1_FEATURES")
+if [[ -n ${GFLUX_HOST_FEATURES:-} ]]; then
+    feature_flag=(--features "$GFLUX_HOST_FEATURES")
 fi
-cargo build -p gflux-l1-uos --target x86_64-unknown-none "${profile_flag[@]}" "${feature_flag[@]}"
-kernel="$repo_root/target/x86_64-unknown-none/$profile/gflux-l1-uos"
+cargo build -p gflux-host-uos --target x86_64-unknown-none "${profile_flag[@]}" "${feature_flag[@]}"
+kernel="$repo_root/target/x86_64-unknown-none/$profile/gflux-host-uos"
 
 if ! grub-file --is-x86-multiboot "$kernel"; then
     echo "invalid Multiboot kernel: $kernel" >&2
@@ -44,27 +44,27 @@ fi
 iso_root="$repo_root/build/uos/iso-root"
 iso_image="$repo_root/build/uos/gflux-uos.iso"
 grub_config="$repo_root/scripts/grub.cfg"
-if [[ -n ${GFLUX_L2_ELF:-} ]]; then
-    test -f "$GFLUX_L2_ELF"
-    iso_root="$repo_root/build/uos/iso-root-l2"
-    iso_image="$repo_root/build/uos/gflux-uos-l2.iso"
-    grub_config="$repo_root/scripts/grub-l2.cfg"
+if [[ -n ${GFLUX_GUEST_ELF:-} ]]; then
+    test -f "$GFLUX_GUEST_ELF"
+    iso_root="$repo_root/build/uos/iso-root-guest"
+    iso_image="$repo_root/build/uos/gflux-uos-guest.iso"
+    grub_config="$repo_root/scripts/grub-guest.cfg"
 fi
 mkdir -p "$iso_root/boot/grub"
-install -m 0644 "$kernel" "$iso_root/boot/gflux-l1-uos"
-if [[ -n ${GFLUX_L2_MEMORY:-} ]]; then
-    if [[ ! "$GFLUX_L2_MEMORY" =~ ^[1-9][0-9]*[GM]$ ]]; then
-        echo 'GFLUX_L2_MEMORY must be a positive integer with G or M suffix' >&2
+install -m 0644 "$kernel" "$iso_root/boot/gflux-host-uos"
+if [[ -n ${GFLUX_GUEST_MEMORY:-} ]]; then
+    if [[ ! "$GFLUX_GUEST_MEMORY" =~ ^[1-9][0-9]*[GM]$ ]]; then
+        echo 'GFLUX_GUEST_MEMORY must be a positive integer with G or M suffix' >&2
         exit 2
     fi
-    [[ -n ${GFLUX_L2_ELF:-} ]] || { echo 'GFLUX_L2_MEMORY requires an L2 image' >&2; exit 2; }
-    sed "s|multiboot /boot/gflux-l1-uos|multiboot /boot/gflux-l1-uos gflux.l2_mem=$GFLUX_L2_MEMORY|" \
+    [[ -n ${GFLUX_GUEST_ELF:-} ]] || { echo 'GFLUX_GUEST_MEMORY requires a guest image' >&2; exit 2; }
+    sed "s|multiboot /boot/gflux-host-uos|multiboot /boot/gflux-host-uos gflux.guest_mem=$GFLUX_GUEST_MEMORY|" \
         "$grub_config" > "$iso_root/boot/grub/grub.cfg"
 else
     install -m 0644 "$grub_config" "$iso_root/boot/grub/grub.cfg"
 fi
-if [[ -n ${GFLUX_L2_ELF:-} ]]; then
-    install -m 0644 "$GFLUX_L2_ELF" "$iso_root/boot/gflux.elf"
+if [[ -n ${GFLUX_GUEST_ELF:-} ]]; then
+    install -m 0644 "$GFLUX_GUEST_ELF" "$iso_root/boot/gflux.elf"
 fi
 grub-mkrescue -o "$iso_image" "$iso_root" >/dev/null 2>&1
 

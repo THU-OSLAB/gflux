@@ -1,11 +1,11 @@
-# Only L1 Linux builds mutate the LibOS tree. Running an existing binary,
+# Only host Linux builds mutate the guest tree. Running an existing binary,
 # building a host module against its own KDIR, and building libc do not.
 .PHONY: run kmod build-glibc
 run:
-	$(BUILD_DIR)/gflux-l1-linux $(RUN_ARGS)
+	$(BUILD_DIR)/gflux-host-linux $(RUN_ARGS)
 
 kmod:
-	$(MAKE) -C l1/linux/kmod
+	$(MAKE) -C host/linux/kmod
 
 build-glibc:
 	./scripts/build-glibc.sh

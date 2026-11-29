@@ -1,0 +1,71 @@
+//! One-time CPU bring-up and deployment binding, BSP setup and probe readiness.
+use crate::MAX_CPUS;
+use crate::boot::cpu_assignment::{CpuAssignment, R0CpuAllocator};
+use crate::boot::mailbox::{CONTROL_CPU_READY, ControlMailbox, ControlRequest};
+
+struct BootCpus {
+    allocator: R0CpuAllocator<MAX_CPUS>,
+    mailbox: ControlMailbox<MAX_CPUS>,
+}
+static CPUS: BootCpus = BootCpus {
+    allocator: R0CpuAllocator::new(),
+    mailbox: ControlMailbox::new(),
+};
+const BRINGUP_GFLUX_ID: u32 = 1;
+
+pub fn initialize_r0cpu_pool(online: u64, sidecar: u8) -> CpuAssignment {
+    CPUS.allocator
+        .initialize(online, sidecar)
+        .expect("invalid boot host CPU topology");
+    let worker_count = online.count_ones() as u8 - 1;
+    if worker_count == 0 {
+        return CpuAssignment {
+            owner: BRINGUP_GFLUX_ID,
+            r0cpu_mask: 0,
+        };
+    }
+    CPUS.allocator
+        .allocate(BRINGUP_GFLUX_ID, worker_count)
+        .expect("failed to assign bring-up guest CPUs")
+}
+
+pub fn submit_cpu_ready(r0cpu: u8, instance: u32) -> bool {
+    CPUS.mailbox
+        .push(ControlRequest {
+            opcode: CONTROL_CPU_READY,
+            instance,
+            r0cpu: u32::from(r0cpu),
+            reserved: 0,
+        })
+        .is_ok()
+}
+
+pub fn verify_cpu_mailbox(cpu_mask: u64) -> u64 {
+    let mut ready = 0_u64;
+    while let Ok(request) = CPUS.mailbox.pop() {
+        if request.opcode != CONTROL_CPU_READY
+            || request.instance != BRINGUP_GFLUX_ID
+            || request.r0cpu >= u64::BITS
+        {
+            panic!("invalid boot control request");
+        }
+        let bit = 1_u64 << request.r0cpu;
+        if cpu_mask & bit == 0 || ready & bit != 0 {
+            panic!("cpu-ready request violates active assignment");
+        }
+        ready |= bit;
+    }
+    assert_eq!(ready, cpu_mask);
+    ready
+}
+
+/// All workers have finished their probes and are still in boot idle.
+pub fn install_instances(mask: u64, assignments: &[CpuAssignment], shared: bool) {
+    let probe = CpuAssignment {
+        owner: BRINGUP_GFLUX_ID,
+        r0cpu_mask: mask,
+    };
+    CPUS.allocator
+        .install_slice(probe, assignments, shared)
+        .expect("invalid instance CPU placement");
+}

@@ -1,4 +1,4 @@
-//! Versioned in-process contract between the Rust Linux backend and the LibOS.
+//! Versioned in-process contract between the host Linux runtime and the guest.
 //! Kernel-module wire structures remain in their own stable Linux UAPI.
 use core::ffi::{c_char, c_int, c_void};
 

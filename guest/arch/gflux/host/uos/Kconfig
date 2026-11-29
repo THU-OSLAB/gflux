@@ -1,0 +1,449 @@
+# SPDX-License-Identifier: GPL-2.0
+config GFLUX_HOST_UOS
+	def_bool y
+	depends on !COMPAT && !USER_RETURN_NOTIFIER
+	select ARCH_SUPPORTS_ATOMIC_RMW
+	select ARCH_SUPPORTS_PER_VMA_LOCK
+	select ARCH_USE_QUEUED_RWLOCKS
+	select ARCH_USE_QUEUED_SPINLOCKS
+	select ARCH_WANTS_NO_INSTR
+	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT if MMU
+	select ARCH_WANT_FRAME_POINTERS
+	select ARCH_WANT_IRQS_OFF_ACTIVATE_MM
+	select BUG
+	select BUILDTIME_TABLE_SORT
+	select SRCU
+	select DEVTMPFS
+	select FLAT_NODE_MEM_MAP
+	select LOCK_MM_AND_FIND_VMA 	if MMU
+	select MODULES_USE_ELF_RELA if MODULES
+	select GENERIC_CLOCKEVENTS
+	select GENERIC_CLOCKEVENTS_BROADCAST
+	select GENERIC_CPU_DEVICES 		if !SMP
+	select GENERIC_ENTRY
+	select GENERIC_IRQ_SHOW
+	select SPARSE_IRQ
+	select PCI_MSI_ARCH_FALLBACKS if PCI_MSI
+	select GENERIC_PENDING_IRQ		if SMP
+	select GENERIC_SMP_IDLE_THREAD
+	select GENERIC_STRNCPY_FROM_USER
+	select GENERIC_STRNLEN_USER
+	select GENERIC_GETTIMEOFDAY
+	select HAS_DMA
+	select DMA_OPS if PCI
+	select HAVE_ARCH_KASAN
+	select HAVE_ARCH_MMAP_RND_BITS	if MMU
+	select HAVE_ARCH_SECCOMP_FILTER
+	select HAVE_ARCH_TRACEHOOK
+	select HAVE_EXIT_THREAD
+	select HAVE_MEMBLOCK
+	select HAVE_REGS_AND_STACK_ACCESS_API
+	select HAVE_PERF_EVENTS
+	select HAVE_ARCH_TRANSPARENT_HUGEPAGE if MMU
+	select HAVE_GENERIC_VDSO
+	select GENERIC_VDSO_TIME_NS
+	select GENERIC_TIME_VSYSCALL
+	select HAVE_RSEQ
+	select HAVE_ARCH_USERFAULTFD_WP if USERFAULTFD
+	select HAVE_ARCH_USERFAULTFD_MINOR if USERFAULTFD
+	select HAVE_SETUP_PER_CPU_AREA
+	select HAVE_UID16
+	select HIGH_RES_TIMERS
+	select MMU_GATHER_MERGE_VMAS 	if MMU
+	select MMU_GATHER_RCU_TABLE_FREE if MMU
+	select ARCH_SUPPORTS_HUGETLBFS	if MMU
+	select ARCH_WANT_GENERAL_HUGETLB	if MMU
+	select ARCH_SUPPORTS_MEMORY_FAILURE if MMU
+	select NEED_PER_CPU_EMBED_FIRST_CHUNK
+	select THREAD_INFO_IN_TASK
+	select TRACING
+
+config ARCH_HAS_PROC_MAPS
+	def_bool y
+
+menu "gFlux configuration"
+
+config GFLUX_CONSOLE_TTY
+	bool "Native gFlux TTY console"
+	depends on TTY
+	default y
+	select HVC_DRIVER
+	select HVC_IRQ
+	help
+	  Use Linux hvc and N_TTY through the arch/gflux console transport.
+	  Application input, termios and terminal signals remain Linux-owned.
+
+choice
+	prompt "Application SYSCALL dispatch"
+	default GFLUX_ZPOLINE_SYSCALLS
+	help
+	  Select how native application SYSCALL instructions reach the guest Linux kernel.
+	  MPK execution admission is independent of this dispatch choice.
+
+config GFLUX_NATIVE_SYSCALLS
+	bool "A: host delegates native application SYSCALL to guest"
+	help
+	  Keep application syscall and red-zone bytes unchanged, including JIT.
+	  The host delegates native application syscalls to the guest's Linux
+	  dispatcher. MPK scans
+	  still cover every newly admitted executable snapshot; decode/patch
+	  only snapshots containing sensitive bytes. Private snapshots and
+	  permission publication remain: this alone does not remove anonymous
+	  fork PTE copying. Re-admit new code after writes or backing changes.
+
+config GFLUX_ZPOLINE_SYSCALLS
+	bool "B: zpoline rewrites application SYSCALL into guest calls"
+	help
+	  Rewrite SYSCALL and affected red-zone references to use the existing
+	  guest call gates. Host native-syscall delegation remains as the fallback
+	  for instructions not reached through admitted rewritten mappings.
+
+endchoice
+
+config GFLUX_COMPACT_CODE
+	bool "Compact position-independent kernel code"
+	default y
+	help
+	  Use small PIC for the bounded native ELF image. SMP retains GOT accesses
+	  to zero-based per-CPU symbols through Linux's weak-percpu definitions;
+	  UP uses ordinary image-relative data symbols.
+	  Does not move the image or change MPK domains. Modules retain large
+	  non-PIC code. The linker rejects images exceeding 2 GiB of relative
+	  reach. Disable this option to compare the previous large PIC model.
+
+config GFLUX_EXEC_IMAGE
+	bool "Experimental immutable execution images"
+	depends on GFLUX_MPK && MEMFD_CREATE && SHMEM
+	default n
+	help
+	  Build and rewrite sealed-file or explicitly registered immutable-export
+	  RX requests in private
+	  kernel storage before publishing immutable shmem pages. Do not create
+	  anonymous executable source pages first. Fork shares the backing and
+	  may lazily rebuild PTEs. Fixed replacements and VMA subranges are supported.
+	  The image is visible in /proc/maps; mutable files, populated mappings,
+	  existing UFFD registrations and special VMAs fall back. OCI may register
+	  a read-only virtiofs root under an explicit immutable host publication
+	  contract; its ELF, loader and libraries can then share execution backing.
+	  This is an opt-in prototype, not a transparent general ELF replacement.
+
+config 64BIT
+	def_bool y
+
+config X86_64
+	def_bool y
+	depends on 64BIT
+
+config X86_UMIP
+	bool "Expose host x86 UMIP capability"
+	depends on X86_64
+	help
+	  gFlux user instructions execute on the x86 host. Enable this only when
+	  the host kernel enforces User-Mode Instruction Prevention so userspace
+	  and capability probes observe the effective execution environment.
+
+config GFLUX_MPK
+	bool "Isolate the gFlux kernel from applications with MPK"
+	default y
+	depends on X86_64
+	help
+	  Put the gFlux guest kernel in a protection-key domain and switch PKRU at
+	  its application entry gates. The loader rejects unsafe key-changing
+	  instructions, while the host checks the captured PKRU before privileged host
+	  calls. This option requires CPU PKU support and is independent of the
+	  clockevent implementation. Disable it only for measurements that
+	  intentionally omit MPK isolation.
+
+config ARCH_DMA_ADDR_T_64BIT
+	def_bool 64BIT
+
+config ARCH_SPARSEMEM_ENABLE
+	def_bool y
+	select SPARSEMEM
+
+config PHYS_ADDR_T_64BIT
+	def_bool 64BIT
+
+config MMU
+	def_bool 64BIT
+
+config ARCH_MMAP_RND_BITS_MIN
+	depends on MMU
+	default 22
+
+config ARCH_MMAP_RND_BITS_MAX
+	depends on MMU
+	default 22
+
+config ARCH_MMAP_RND_BITS_DEFAULT
+	depends on MMU
+	default 22
+
+config PGTABLE_LEVELS
+	int
+	depends on MMU
+	default 4
+
+config COREDUMP
+	def_bool y
+
+config BIG_ENDIAN
+	def_bool n
+
+config CPU_BIG_ENDIAN
+	def_bool BIG_ENDIAN
+
+config GENERIC_CSUM
+	def_bool y
+
+config NO_IOPORT_MAP
+	def_bool y
+
+config CONSOLE_LOGLEVEL_QUIET
+	int "quiet console loglevel (1-15)"
+	range 1 15
+	default "4"
+	help
+	  loglevel to use when "quiet" is passed on the kernel commandline.
+
+	  When "quiet" is passed on the kernel commandline this loglevel
+	  will be used as the loglevel. IOW passing "quiet" will be the
+	  equivalent of passing "loglevel=<CONSOLE_LOGLEVEL_QUIET>"
+
+config PCI
+	bool "PCI support"
+	select GENERIC_PCI_IOMAP
+	default n
+
+config STACKTRACE_SUPPORT
+       def_bool y
+
+if KASAN
+config KASAN_SHADOW_OFFSET
+	hex "KASAN shadow offset"
+	default "0"
+
+config KASAN_SHADOW_SIZE
+       hex "KASAN shadow size"
+       default "0"
+endif
+
+config BUILTIN_CMDLINE
+	string "Built-in kernel command string"
+	default ""
+	help
+	  Enter arguments here that should be compiled into the kernel
+	  image and used at boot time. The command line provided to
+	  gflux_start_kernel is appended to this string to form the full
+	  command line.
+
+config GFLUX_SMP
+	bool "Build gFlux with SMP support"
+	default n
+	select GENERIC_SMP_IDLE_THREAD
+	help
+	  This enables support for systems with more than one CPU. If you have
+	  a system with only one CPU, say N. If you have a system with more
+	  than one CPU, say Y.
+
+	  If you say N here, the kernel will run on uni- and multiprocessor
+	  machines, but will use only one CPU of a multiprocessor machine. If
+	  you say Y here, the kernel will run on many, but not all,
+	  uniprocessor machines. On a uniprocessor machine, the kernel
+	  will run faster if you say N here.
+
+config SMP
+	bool
+	default GFLUX_SMP
+
+config GFLUX_MAX_CPUS
+	int "Maximum number of CPUs supported by gFlux"
+	range 1 16 if SMP
+	range 1 1 if !SMP
+	default 1
+	help
+	  Match the host's GFLUX_MAX_R0CPUS admission limit. The mm-private runtime
+	  header has one cacheline-isolated local-return target per CPU.
+
+if SMP
+config NR_CPUS
+	int
+	default GFLUX_MAX_CPUS
+	help
+	  This allows you to specify the maximum number of CPUs which this
+	  kernel will support.
+
+	  This option is available only if SMP is enabled.
+endif
+
+config ARCH_FORCE_MAX_ORDER
+	int "Maximum order of the buddy allocator"
+	default 16
+
+choice
+	prompt "Default scheduler policy for gFlux user tasks"
+	default GFLUX_SCHED_NORMAL
+	help
+	  Select the scheduler policy assigned to the initial gFlux user task.
+	  Child tasks inherit this policy unless changed later.
+
+config GFLUX_SCHED_NORMAL
+	bool "SCHED_NORMAL"
+	help
+	  Run gFlux user tasks in the fair scheduling class.
+
+config GFLUX_SCHED_FIFO
+	bool "SCHED_FIFO"
+	help
+	  Run gFlux user tasks in the real-time FIFO scheduling class.
+
+config GFLUX_SCHED_RR
+	bool "SCHED_RR"
+	help
+	  Run gFlux user tasks in the real-time round-robin scheduling class.
+
+endchoice
+
+config NUMA
+	bool "NUMA Memory Allocation and Scheduler Support"
+	depends on SMP
+	depends on X86_64
+	select HAVE_SETUP_PER_CPU_AREA
+	select MMU
+	select NEED_PER_CPU_EMBED_FIRST_CHUNK
+	select NEED_PER_CPU_PAGE_FIRST_CHUNK
+	select USE_PERCPU_NUMA_NODE_ID
+	select GENERIC_ARCH_TOPOLOGY
+	help
+	  Enable NUMA (Non-Uniform Memory Access) support.
+
+	  The kernel will try to allocate memory used by a CPU on the
+	  local memory controller of the CPU and add some more
+	  NUMA awareness to the kernel.
+
+config NODES_SHIFT
+	int "Maximum NUMA nodes (as a power of 2)"
+	default 4
+	depends on NUMA
+	help
+	  This option specifies the maximum number of NUMA nodes
+	  supported by the kernel.
+
+config GFLUX_NUMA_EMULATION
+	bool "Expose a two-node virtual NUMA topology"
+	depends on NUMA
+	default n
+	help
+	  Split the gFlux memory map into two virtual NUMA nodes when no
+	  explicit numa= topology was supplied and the boot command line contains
+	  gflux_numa_emulation=on. Linux's generic memory-policy implementation
+	  remains authoritative; this option does not fabricate syscall return
+	  values. Leave the boot option unset when host-backed NUMA locality is
+	  required.
+
+if X86_64
+
+config AS_AVX512
+	def_bool $(as-instr,vpmovm2b %k1$(comma)%zmm5)
+	help
+	  Supported by binutils >= 2.25 and LLVM integrated assembler
+
+source "arch/gflux/crypto/Kconfig"
+
+endif
+
+choice
+	prompt "Timer frequency"
+	default HZ_100
+
+config HZ_100
+	bool "100 Hz"
+
+config HZ_200
+	bool "200 Hz"
+
+config HZ_250
+	bool "250 Hz"
+
+config HZ_300
+	bool "300 Hz"
+
+config HZ_500
+	bool "500 Hz"
+
+config HZ_1000
+	bool "1000 Hz"
+
+config HZ_10000
+	bool "10000 Hz"
+
+endchoice
+
+config HZ
+	int
+	default 100 if HZ_100
+	default 200 if HZ_200
+	default 250 if HZ_250
+	default 300 if HZ_300
+	default 500 if HZ_500
+	default 1000 if HZ_1000
+	default 10000 if HZ_10000
+	default 1000
+
+
+config X86_TSC
+	depends on X86_64
+	bool "Use the Time Stamp Counter (TSC) as the system clock"
+	default n
+
+config GENERIC_CALIBRATE_DELAY
+	depends on X86_TSC
+	def_bool y
+
+
+menu "gFlux Debug Options"
+	depends on DEBUG_KERNEL
+
+	config X86_DEBUG_FPU
+		bool "Debug the x86 FPU code"
+		default n
+		help
+		  If this option is enabled then there will be extra sanity
+		  checks and (boot time) debug printouts added to the kernel.
+		  This debugging adds some small amount of runtime overhead
+		  to the kernel.
+
+		  If unsure, say N.
+
+	config X86_DEBUG_SYSCALL
+		bool "Debug x86 syscall handling"
+		default n
+		help
+		  If this option is enabled then there will be extra sanity
+		  checks and debug printouts added to the syscall handling
+		  code. This debugging adds some small amount of runtime
+		  overhead to the kernel.
+
+		  If unsure, say N.
+
+	config DEBUG_CONS_INPUT
+		bool "Debug console input path"
+		default n
+		help
+		  If this option is enabled then the console input thread
+		  will log when input bytes are read from the host.
+
+		  If unsure, say N.
+
+	config DEBUG_PROC_SWITCH
+		bool "Debug process switch"
+		default n
+		help
+		  If this option is enabled then the process switch will log
+		  the process key being switched from and to.
+
+		  If unsure, say N.
+
+endmenu
+
+endmenu

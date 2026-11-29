@@ -63,7 +63,7 @@ def ignored_rename(name, before, after):
 def compare(args, profile, old, inherited):
     directory = args.patches / profile
     series = PATCHES.Series(directory)
-    current = git_tree(ROOT, args.gflux_ref + ":l2/linux")
+    current = git_tree(ROOT, args.gflux_ref + ":guest/linux")
     snapshot = {name: (git_blob(ROOT, args.gflux_ref, "linux/" + name),
                        int(current[name][0], 8), 0, 0) for name in series.paths}
     state, alternative = series.state(snapshot)
@@ -131,7 +131,7 @@ def main():
     parser.add_argument("--old-ref", default="v7.2")
     parser.add_argument("--gflux-ref", help="gFlux commit containing the old Linux baseline")
     parser.add_argument("--new-source", type=Path, required=True)
-    parser.add_argument("--patches", type=Path, default=ROOT / "l2/patches")
+    parser.add_argument("--patches", type=Path, default=ROOT / "guest/patches")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     for name in ("old_upstream", "new_source", "patches"):
@@ -143,7 +143,7 @@ def main():
         args.gflux_ref = json.loads((args.patches / "baseline.json").read_text())["gflux_commit"]
     old = git_tree(args.old_upstream, args.old_ref)
     inherited = []
-    for name, (mode, oid) in git_tree(ROOT, args.gflux_ref + ":l2/linux").items():
+    for name, (mode, oid) in git_tree(ROOT, args.gflux_ref + ":guest/linux").items():
         if not name.startswith("arch/gflux/") and old.get(name) != (mode, oid):
             inherited.append(name)
     for profile in ("uos", "linux"):

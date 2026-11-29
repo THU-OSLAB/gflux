@@ -117,7 +117,7 @@ fn read_message(reader: &mut impl Read, deadline: Instant) -> io::Result<Value> 
                 "QMP message deadline exceeded",
             ));
         }
-        gflux_manager_host::platform::process::interrupted()?;
+        gflux_manager_platform::process::interrupted()?;
         match reader.read_exact(&mut byte) {
             Ok(()) => {}
             Err(error)
@@ -153,7 +153,7 @@ impl Client {
     pub fn connect(endpoint: &Endpoint) -> io::Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let stream = loop {
-            gflux_manager_host::platform::process::interrupted()?;
+            gflux_manager_platform::process::interrupted()?;
             match endpoint.connect() {
                 Ok(stream) => break stream,
                 Err(_) if Instant::now() < deadline => {
@@ -185,7 +185,7 @@ impl Client {
         writeln!(self.stream, "{request}")?;
         self.stream.flush()?;
         loop {
-            gflux_manager_host::platform::process::interrupted()?;
+            gflux_manager_platform::process::interrupted()?;
             let response = read_message(&mut self.stream, deadline)?;
             if response.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;

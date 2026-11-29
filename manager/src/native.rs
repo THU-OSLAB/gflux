@@ -9,7 +9,7 @@ use gflux_abi::{
     launch,
     native::Description,
 };
-use gflux_manager_host::file_export::FileExport;
+use gflux_manager_platform::file_export::FileExport;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -48,7 +48,7 @@ impl Options {
         while let Some(option) = args.next() {
             if ![
                 "--bundle",
-                "--l1-executable",
+                "--host-executable",
                 "--kernel",
                 "--init",
                 "--runtime",
@@ -90,9 +90,9 @@ impl Options {
         };
         let kernel = PathBuf::from(required("--kernel")?);
         let executable = options
-            .get("--l1-executable")
+            .get("--host-executable")
             .map(PathBuf::from)
-            .unwrap_or_else(|| kernel.with_file_name("gflux-l1-linux"));
+            .unwrap_or_else(|| kernel.with_file_name("gflux-host-linux"));
         Ok(Self {
             bundle: required("--bundle")?.into(),
             executable,
@@ -285,20 +285,20 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             return Err(invalid("--console-socket requires process.terminal"));
         }
         let (width, height) = prepared.console_size;
-        gflux_manager_host::oci_console::attach(&mut command, socket, width, height)?;
+        gflux_manager_platform::oci_console::attach(&mut command, socket, width, height)?;
     }
     FileExport::install(&mut command, file_exports);
     let cgroup_lock = match (
         prepared.cgroup_path.as_ref(),
         control.and_then(Path::parent),
     ) {
-        (Some(_), Some(state)) => Some(gflux_manager_host::cgroup::lock_state_root(state)?),
+        (Some(_), Some(state)) => Some(gflux_manager_platform::cgroup::lock_state_root(state)?),
         _ => None,
     };
     let mut placement = prepared
         .cgroup_path
         .as_deref()
-        .map(gflux_manager_host::cgroup::Placement::prepare)
+        .map(gflux_manager_platform::cgroup::Placement::prepare)
         .transpose()?;
     if let Some(group) = &mut placement {
         if let Some(control) = control {
@@ -387,7 +387,7 @@ pub fn supervise(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         }
         if let Some(error) = prepared.failure()? {
             return Err(io::Error::other(format!(
-                "LibOS init failed: {}",
+                "guest init failed: {}",
                 error.trim_end()
             )));
         }
@@ -476,7 +476,7 @@ else:
         let args = vec![
             "--bundle".into(),
             root.display().to_string(),
-            "--l1-executable".into(),
+            "--host-executable".into(),
             executable.display().to_string(),
             "--kernel".into(),
             root.join("kernel").display().to_string(),
@@ -532,7 +532,7 @@ else:
         let args = vec![
             "--bundle".into(),
             root.display().to_string(),
-            "--l1-executable".into(),
+            "--host-executable".into(),
             executable.display().to_string(),
             "--kernel".into(),
             root.join("kernel").display().to_string(),

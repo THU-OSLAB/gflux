@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve the single L2 source tree and its L1 patch directories."""
+"""Resolve the single guest source tree and its host patch directories."""
 import argparse
 from pathlib import Path
 import re
@@ -11,23 +11,23 @@ ROOT = Path(__file__).resolve().parent.parent
 class Layout:
     def __init__(self, root=ROOT):
         self.root = Path(root)
-        self.source = self.root / "l2/linux"
-        self.arch = self.root / "l2/arch/gflux"
-        self.patches = self.root / "l2/patches"
+        self.source = self.root / "guest/linux"
+        self.arch = self.root / "guest/arch/gflux"
+        self.patches = self.root / "guest/patches"
 
-    def patch_dir(self, l1):
-        if l1 not in ("linux", "uos"):
+    def patch_dir(self, host):
+        if host not in ("linux", "uos"):
             raise ValueError("patch directory must be linux or uos")
-        return self.patches / l1
+        return self.patches / host
 
     def validate_source(self):
         text = (self.source / "Makefile").read_text()
         major = re.search(r"^VERSION\s*=\s*(\d+)\s*$", text, re.M)
         minor = re.search(r"^PATCHLEVEL\s*=\s*(\d+)\s*$", text, re.M)
         if not major or not minor or (major[1], minor[1]) != ("7", "2"):
-            raise ValueError("l2/linux is not the pinned Linux 7.2 source tree")
+            raise ValueError("guest/linux is not the pinned Linux 7.2 source tree")
         if (self.source / "arch/gflux").resolve() != self.arch.resolve():
-            raise ValueError("l2/linux must use the shared arch/gflux")
+            raise ValueError("guest/linux must use the shared arch/gflux")
 
 
 def main():

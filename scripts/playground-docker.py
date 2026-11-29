@@ -40,8 +40,8 @@ def main():
     parser.add_argument("--print-command", action="store_true", help="Print the prepared launch command")
     parser.add_argument("--details", action="store_true", help="Print the OCI configuration before launching")
     parser.add_argument("--quiet", action="store_true", help="Save backend diagnostics to a file")
-    parser.add_argument("--host-cpus", default="2,4,6,8", help="L1 sidecar followed by L2 CPUs")
-    parser.add_argument("--l1-cpu", type=int, default=0)
+    parser.add_argument("--host-cpus", default="2,4,6,8", help="host sidecar followed by guest CPUs")
+    parser.add_argument("--host-cpu", type=int, default=0)
     parser.add_argument("--memory", default="5G")
     parser.add_argument("image", nargs="?", default="ubuntu:22.04")
     parser.add_argument("program", nargs=argparse.REMAINDER, help="Command after --; default interactive bash")
@@ -112,21 +112,21 @@ def main():
         "linux": {"namespaces": [{"type": "mount"}, {"type": "pid"}]}}
     (bundle / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     cpus = [int(cpu) for cpu in args.host_cpus.split(",")]
-    assert len(set(cpus)) == len(cpus) and args.l1_cpu not in cpus
+    assert len(set(cpus)) == len(cpus) and args.host_cpu not in cpus
     command = [str(env_bin.relative_to(state)), "run-bundle", "--name", "gflux-docker-playground",
                "--bundle", str(bundle.relative_to(state)), "--image", str(image.relative_to(state)),
                "--virtiofsd", str(daemon.relative_to(state)),
                "--accel", "kvm", "--cpus", str(len(cpus)), "--memory", args.memory,
-               "--host-cpus", args.host_cpus, "--l1-cpu", str(args.l1_cpu)]
+               "--host-cpus", args.host_cpus, "--host-cpu", str(args.host_cpu)]
     (bundle / "launch.json").write_text(json.dumps({"docker_image": args.image, "image_id": image_id,
-        "command": command, "physical_cores": len(cpus) + 1, "r0_sidecars": 1,
-        "r3_cpus": len(cpus) - 1, "working_directory": str(state)}, indent=2) + "\n")
+        "command": command, "physical_cores": len(cpus) + 1, "host_sidecars": 1,
+        "guest_cpus": len(cpus) - 1, "working_directory": str(state)}, indent=2) + "\n")
     print("\nOCI bundle: " + str(bundle.relative_to(state)), flush=True)
     if args.details:
         print(json.dumps(config, indent=2), flush=True)
     print("\nActual gFlux launch command (from the playground directory):", flush=True)
     print("$ " + shlex.join(command), flush=True)
-    print(f"Cores: {len(cpus)-1} L2 CPUs + 1 L1 sidecar + 1 backend; total {len(cpus)+1}.", flush=True)
+    print(f"Cores: {len(cpus)-1} guest CPUs + 1 host sidecar + 1 backend; total {len(cpus)+1}.", flush=True)
     if args.prepare or args.print_command:
         return
     assert os.isatty(0) and os.isatty(1), "Interactive OCI run needs a terminal"

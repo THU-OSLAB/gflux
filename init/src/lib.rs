@@ -1,4 +1,4 @@
-//! Container policy executes inside the LibOS. Only manager reads OCI JSON;
+//! Container policy executes inside the guest. Only manager reads OCI JSON;
 //! both execution backends provide resources for the same launch contract.
 mod capabilities;
 mod devices;
@@ -123,8 +123,8 @@ extern "C" fn forward(signal: i32) {
     }
 }
 
-/// Must run as a single-threaded program in the LibOS bootstrap mount view.
-/// Linux L1 requires the resources mounted by the native backend; uos mode
+/// Must run as a single-threaded program in the guest bootstrap mount view.
+/// Linux host requires the resources mounted by the native backend; uos mode
 /// starts as PID 1 and acquires its resources from named device exports.
 pub fn run(mode: Transport) -> io::Result<u8> {
     if mode == Transport::Uos && unsafe { libc::getpid() } != 1 {
@@ -379,7 +379,7 @@ fn install_seccomp(program: &[u64]) -> io::Result<()> {
         filter: program.as_ptr().cast::<libc::sock_filter>().cast_mut(),
     };
     // SAFETY: the aligned program slice and filter descriptor remain live until
-    // the L2 kernel copies and verifies the entire classic BPF program.
+    // the guest kernel copies and verifies the entire classic BPF program.
     sys::check(
         unsafe { libc::syscall(libc::SYS_seccomp, 1u32, 0u32, &filter) },
         "install seccomp filter",
@@ -401,7 +401,7 @@ fn child_exec(
     let descriptors = if let Some(tty) = tty {
         [tty; 3]
     } else if config.flags & TERMINAL != 0 {
-        // Linux installed the L2 terminal files at bootstrap. Keep their
+        // Linux installed the guest terminal files at bootstrap. Keep their
         // distinct read and write modes when handing them to the workload.
         [0, 1, 2]
     } else {

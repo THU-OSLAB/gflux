@@ -1,5 +1,5 @@
 //! Host-neutral QEMU arguments. Subprocess launch never uses a shell.
-use gflux_manager_host::platform::{Accelerator, HostOs, HostPlatform};
+use gflux_manager_platform::{Accelerator, Os, Platform};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 #[derive(Clone, Debug)]
@@ -18,7 +18,7 @@ pub struct VmConfig {
     pub vfio: Vec<String>,
 }
 impl VmConfig {
-    pub fn new(host: &dyn HostPlatform) -> Self {
+    pub fn new(host: &dyn Platform) -> Self {
         Self {
             name: "gflux".into(),
             image: "build/gflux-uos.iso".into(),
@@ -51,7 +51,7 @@ impl VmConfig {
         }
         Ok(true)
     }
-    pub fn parse(host: &dyn HostPlatform, args: Vec<String>) -> Result<Self, String> {
+    pub fn parse(host: &dyn Platform, args: Vec<String>) -> Result<Self, String> {
         let mut config = Self::new(host);
         let mut iter = args.into_iter();
         while let Some(option) = iter.next() {
@@ -65,9 +65,9 @@ impl VmConfig {
         config.validate(host)?;
         Ok(config)
     }
-    pub fn validate(&self, host: &dyn HostPlatform) -> Result<(), String> {
+    pub fn validate(&self, host: &dyn Platform) -> Result<(), String> {
         if !self.vfio.is_empty() {
-            if host.os() != HostOs::Linux || self.accelerator != Accelerator::Kvm {
+            if host.os() != Os::Linux || self.accelerator != Accelerator::Kvm {
                 return Err("VFIO requires Linux with the KVM accelerator".into());
             }
             if self.vfio.len() > 8 {
@@ -160,7 +160,7 @@ impl VmConfig {
             args.extend(["-bios".into(), bios.display().to_string()]);
         }
         if !self.vfio.is_empty() {
-            // L1 currently protects MSI-X through its low MMIO register gates.
+            // host currently protects MSI-X through its low MMIO register gates.
             // Place VF BARs below 4 GiB on the firmware-assigned root bus.
             args.extend([
                 "-fw_cfg".into(),
@@ -246,25 +246,17 @@ mod tests {
         ] {
             assert!(parse_bdf(bdf).is_err());
         }
-        let mut config = VmConfig::new(gflux_manager_host::platform::current());
+        let mut config = VmConfig::new(gflux_manager_platform::current());
         config.vfio = vec!["0000:69:00.2".into()];
         let args = config.args(None, None);
         assert!(args.iter().any(
             |a| a == "vfio-pci,host=0000:69:00.2,id=gflux-vfio0,bus=pcie.0,addr=0x10,rombar=0"
         ));
         config.vfio.push(config.vfio[0].clone());
-        assert!(
-            config
-                .validate(gflux_manager_host::platform::current())
-                .is_err()
-        );
+        assert!(config.validate(gflux_manager_platform::current()).is_err());
         config.vfio.pop();
         config.accelerator = Accelerator::Tcg;
-        assert!(
-            config
-                .validate(gflux_manager_host::platform::current())
-                .is_err()
-        );
+        assert!(config.validate(gflux_manager_platform::current()).is_err());
     }
 
     #[test]
@@ -272,7 +264,7 @@ mod tests {
         for memory in ["", "0", "256M,id=x", "256MM", "-1G"] {
             assert!(
                 VmConfig::parse(
-                    gflux_manager_host::platform::current(),
+                    gflux_manager_platform::current(),
                     vec!["--memory".into(), memory.into()]
                 )
                 .is_err()
@@ -285,7 +277,7 @@ mod tests {
     }
     #[test]
     fn preserves_paths_in_argv() {
-        let mut config = VmConfig::new(gflux_manager_host::platform::current());
+        let mut config = VmConfig::new(gflux_manager_platform::current());
         config.image = "path with spaces/guest.iso".into();
         assert_eq!(
             config.args(None, None).last().unwrap(),

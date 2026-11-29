@@ -1,5 +1,5 @@
-//! OCI create/start/state/kill/delete for the L1 Linux implementation.
-use gflux_manager_host::platform::process::ProcessIdentity;
+//! OCI create/start/state/kill/delete for the host Linux implementation.
+use gflux_manager_platform::process::ProcessIdentity;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::env;
@@ -102,7 +102,7 @@ fn create(dir: &Path, args: &[String]) -> io::Result<()> {
         .arg(&bundle);
     if let Some(socket) = console_socket {
         // The shim waits for the create command's diagnostic pipe to close.
-        // The L1 Linux backend receives its own PTY when the supervisor starts it.
+        // The host Linux backend receives its own PTY when the supervisor starts it.
         cmd.arg("--console-socket")
             .arg(socket)
             .stdin(std::process::Stdio::null())
@@ -114,7 +114,7 @@ fn create(dir: &Path, args: &[String]) -> io::Result<()> {
         ("GFLUX_INIT", "--init", true),
         ("GFLUX_RUNTIME", "--runtime", true),
         ("GFLUX_HOST_CPUS", "--host-cpus", true),
-        ("GFLUX_L1_EXECUTABLE", "--l1-executable", false),
+        ("GFLUX_HOST_EXECUTABLE", "--host-executable", false),
         ("GFLUX_COUNTER_HZ", "--counter-hz", false),
         ("GFLUX_MEMORY_BYTES", "--memory", false),
     ] {
@@ -165,7 +165,7 @@ fn create(dir: &Path, args: &[String]) -> io::Result<()> {
             let backend: ProcessIdentity = serde_json::from_reader(fd)?;
             backend.wait_for_exit(Duration::from_secs(5))?;
         }
-        gflux_manager_host::cgroup::cleanup(dir)?;
+        gflux_manager_platform::cgroup::cleanup(dir)?;
         fs::remove_dir_all(dir)?;
     }
     result
@@ -299,7 +299,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
             let backend: ProcessIdentity =
                 serde_json::from_reader(File::open(dir.join("backend.json"))?)?;
             backend.wait_for_exit(Duration::from_secs(5))?;
-            gflux_manager_host::cgroup::cleanup(&dir)?;
+            gflux_manager_platform::cgroup::cleanup(&dir)?;
             fs::remove_dir_all(dir)?;
         }
         _ => return Err(error("unsupported command or arguments")),

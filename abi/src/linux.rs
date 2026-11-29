@@ -6,7 +6,7 @@ pub const START_SHARED: u64 = DEVICE_BASE | 2;
 pub const END_SHARED: u64 = DEVICE_BASE | 3;
 pub const EXECVE: u64 = DEVICE_BASE | 4;
 
-// Dedicated queued control signal, shared with the LibOS flux_oci UAPI.
+// Dedicated queued control signal, shared with the guest flux_oci UAPI.
 // Ordinary host signals retain their interrupted-task semantics.
 pub const POSSIBLE_CPUS: u64 = DEVICE_BASE | 0x43;
 pub const BIND_WORKER_IRQ: u64 = DEVICE_BASE | 0x40;

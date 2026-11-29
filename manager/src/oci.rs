@@ -1,4 +1,4 @@
-//! OCI preparation and authority admission. The LibOS init consumes
+//! OCI preparation and authority admission. The guest init consumes
 //! a bounded, versioned launch description and uses normal Linux syscalls.
 use crate::hostfs::{Cache, Export, Manifest, authorized_source};
 use gflux_abi::launch::{self, Launch, Mount as LaunchMount};
@@ -573,8 +573,8 @@ fn normalize_mount(
     })
 }
 
-pub fn prepare(bundle: &Path, l1_cpu: Option<usize>) -> io::Result<Prepared> {
-    prepare_resources(bundle, l1_cpu, true, None)
+pub fn prepare(bundle: &Path, host_cpu: Option<usize>) -> io::Result<Prepared> {
+    prepare_resources(bundle, host_cpu, true, None)
 }
 
 pub fn prepare_linux(bundle: &Path) -> io::Result<Prepared> {
@@ -587,7 +587,7 @@ pub(crate) fn prepare_linux_created(bundle: &Path, directory: &Path) -> io::Resu
 
 fn prepare_resources(
     bundle: &Path,
-    l1_cpu: Option<usize>,
+    host_cpu: Option<usize>,
     uos: bool,
     control: Option<&Path>,
 ) -> io::Result<Prepared> {
@@ -833,7 +833,7 @@ fn prepare_resources(
     let manifest = Manifest {
         version: 1,
         exports,
-        l1_cpu,
+        host_cpu,
     };
     manifest.validate_resources(if uos {
         gflux_abi::limits::MAX_PCI_DEVICES

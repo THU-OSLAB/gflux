@@ -41,7 +41,7 @@ if [[ "$kind" == flux ]]; then
 fi
 mkdir -p "$output"
 "$compiler" -static -O2 -pthread -fno-pie -no-pie -Wall -Wextra -Werror \
-    -iquote "$repo_root/l2/arch/gflux/include/uapi" \
+    -iquote "$repo_root/guest/arch/gflux/include/uapi" \
     "-DGFLUX_EXPECTED_APP_PKRU=$expected_pkru" \
     "${link_flags[@]}" "${start_files[@]}" \
     "$source" \

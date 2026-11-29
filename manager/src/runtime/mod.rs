@@ -1,4 +1,4 @@
-//! OCI runtime lifecycle for the L1 Linux implementation.
+//! OCI runtime lifecycle for the host Linux implementation.
 //!
 //! The containerd runc-v2 shim invokes the binary once per lifecycle command,
 //! so every operation reloads the container description from the runtime root
