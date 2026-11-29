@@ -272,6 +272,18 @@ static long flux_protect_user_range(unsigned long start, unsigned long len,
 	kernel_pkey = false;
 #endif
 	ret = sys_mprotect(start, rewrite_len, final_prot);
+	if (!ret && (final_prot & PROT_EXEC) && !IS_ENABLED(CONFIG_GFLUX_UINTR)) {
+		unsigned long addr;
+
+		/* The rewrite populated this range with NX aliases. Publish the
+		 * final guest PTE permissions before returning to the application.
+		 */
+		for (addr = start; addr < start + rewrite_len; addr += PAGE_SIZE)
+			if (!flux_repair_present_user_alias_blocking(current->mm, addr)) {
+				ret = -EFAULT;
+				break;
+			}
+	}
 	if (!ret)
 		goto out_restore_personality;
 

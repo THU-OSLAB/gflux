@@ -12,6 +12,7 @@ struct flux_app_view {
 	struct xarray pins;
 	unsigned long published;
 	unsigned long revoked;
+	unsigned long executable_publications;
 };
 
 /* Direct kmod PTE edits are serialized by the trusted mm's alias lock. */
@@ -52,6 +53,8 @@ static void revoke_locked(struct flux_app_view *view, unsigned long start,
 
 		if (vma)
 			flux_compat_zap_vma_ptes(vma, addr, PAGE_SIZE);
+		pr_debug("app leaf revoked: va=%#lx exec=%u\n", addr,
+			 xa_get_mark(&view->pins, index, XA_MARK_0));
 		xa_erase(&view->pins, index);
 		flux_alias_source_put(pin);
 		view->revoked++;
@@ -95,6 +98,17 @@ void flux_app_revoke_locked(struct mm_struct *mm, unsigned long start, unsigned 
 	mutex_lock(&view->lock);
 	revoke_locked(view, start, end);
 	mutex_unlock(&view->lock);
+}
+
+/* A change in guest execute permission need not change the trusted XOL PTE. */
+void flux_app_revoke_exec_locked(struct mm_struct *mm, unsigned long addr)
+{
+	struct flux_app_view *view;
+
+	lockdep_assert_held(flux_alias_mm_lock(mm));
+	view = xa_load(&app_views, (unsigned long)mm);
+	if (view && xa_get_mark(&view->pins, addr >> PAGE_SHIFT, XA_MARK_0))
+		flux_app_revoke_locked(mm, addr, addr + PAGE_SIZE);
 }
 
 int flux_app_bind(struct flux_proc *proc)
@@ -152,8 +166,9 @@ void flux_app_unbind(struct flux_proc *proc)
 	invalidated = view->revoked;
 	revoke_locked(view, 0, ULONG_MAX);
 	mutex_unlock(&view->lock);
-	pr_debug("app projection: key=%d published=%lu invalidated=%lu teardown=%lu\n",
-		 proc->key, view->published, invalidated, view->revoked - invalidated);
+	pr_debug("app projection: key=%d published=%lu invalidated=%lu teardown=%lu rx=%lu\n",
+		 proc->key, view->published, invalidated, view->revoked - invalidated,
+		 view->executable_publications);
 	xa_destroy(&view->pins);
 	kfree(view);
 }
@@ -177,7 +192,8 @@ struct flux_app_view *flux_app_read_begin(struct flux_mm_ctx *ctx, unsigned long
 	return view;
 }
 
-static bool app_leaf_matches(struct vm_area_struct *vma, unsigned long addr, unsigned long pfn)
+static bool app_leaf_matches(struct vm_area_struct *vma, unsigned long addr,
+			     unsigned long pfn, bool executable)
 {
 	struct flux_follow_pfnmap_args leaf = { .vma = vma, .address = addr };
 	bool matches;
@@ -185,14 +201,14 @@ static bool app_leaf_matches(struct vm_area_struct *vma, unsigned long addr, uns
 	if (flux_follow_pfnmap_start(&leaf))
 		return false;
 	matches = leaf.pfn == pfn && !leaf.writable &&
-		  !pte_exec(__pte(pgprot_val(leaf.pgprot)));
+		  !!pte_exec(__pte(pgprot_val(leaf.pgprot))) == executable;
 	flux_follow_pfnmap_end(&leaf);
 	return matches;
 }
 
 int flux_app_project(struct flux_app_view *view, unsigned long seq,
 		     struct vm_area_struct *trusted, unsigned long addr,
-		     struct flux_alias_source *source)
+		     struct flux_alias_source *source, bool executable)
 {
 	struct vm_area_struct *vma;
 	struct flux_alias_source *old;
@@ -207,7 +223,8 @@ int flux_app_project(struct flux_app_view *view, unsigned long seq,
 	if (mmu_interval_read_retry(&view->notifier, seq))
 		goto out;
 	old = xa_load(&view->pins, index);
-	if (old == source)
+	/* XA_MARK_0 records the verified execute bit of this pinned leaf. */
+	if (old == source && xa_get_mark(&view->pins, index, XA_MARK_0) == executable)
 		goto out;
 	if (old)
 		revoke_locked(view, addr, addr + PAGE_SIZE);
@@ -227,14 +244,19 @@ int flux_app_project(struct flux_app_view *view, unsigned long seq,
 		goto out_mmap;
 	refcount_inc(&source->refs);
 	if (vmf_insert_pfn_prot(vma, addr, page_to_pfn(source->page),
-				 flux_arch_alias_prot(false, false)) & VM_FAULT_ERROR ||
-	    !app_leaf_matches(vma, addr, page_to_pfn(source->page))) {
+				 flux_arch_alias_prot(false, executable)) & VM_FAULT_ERROR ||
+	    !app_leaf_matches(vma, addr, page_to_pfn(source->page), executable)) {
 		flux_compat_zap_vma_ptes(vma, addr, PAGE_SIZE);
 		xa_erase(&view->pins, index);
 		flux_alias_source_put(source);
 		err = -EFAULT;
 	} else {
+		if (executable) {
+			xa_set_mark(&view->pins, index, XA_MARK_0);
+			view->executable_publications++;
+		}
 		view->published++;
+		pr_debug("app leaf published: va=%#lx exec=%u\n", addr, executable);
 	}
 out_mmap:
 	mmap_write_unlock(view->root);

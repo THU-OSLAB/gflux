@@ -673,6 +673,8 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 			/* A no-read or keyed alias may reuse the same trusted PTE. */
 			if (!(a.prot & PROT_READ) || a.pkey)
 				flux_app_revoke_locked(mm, uva, uva + PAGE_SIZE);
+			else if (!(a.prot & FLUX_ALIAS_PROT_APP_EXEC))
+				flux_app_revoke_exec_locked(mm, uva);
 			ret = flux_alias_install_pfn_locked(ctx, vma, uva, pfn, &a,
 							    &alias_absent);
 			if (ret)
@@ -684,7 +686,8 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 			 * allocation fails. A retry can complete either projection.
 			 */
 			if (a.prot & PROT_READ) {
-				ret = flux_app_project(view, seq, vma, uva, source);
+				ret = flux_app_project(view, seq, vma, uva, source,
+						       a.prot & FLUX_ALIAS_PROT_APP_EXEC);
 				if (ret)
 					goto out_unlock_alias;
 			}

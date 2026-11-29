@@ -102,7 +102,7 @@ struct flux_alias_args {
 	__u64 user_va;
 	__u64 src_va;
 	__u64 nr;
-	__u32 prot; /* PROT_READ/WRITE/EXEC */
+	__u32 prot; /* PROT_READ/WRITE/EXEC and FLUX_ALIAS_PROT_APP_EXEC */
 	__u32 pkey;
 	__u32 flags;
 	__u32 pad;
@@ -116,6 +116,8 @@ struct flux_alias_args {
 #define FLUX_ALIAS_F_CHECK_PTE 0x4
 /* All target pages share src_va, resolved once per normal request. */
 #define FLUX_ALIAS_F_REPEAT_SOURCE 0x8
+/* Independent application root only. The trusted alias uses PROT_EXEC. */
+#define FLUX_ALIAS_PROT_APP_EXEC (1U << 16)
 
 struct flux_rekey_alias_args {
 	__u64 user_va;

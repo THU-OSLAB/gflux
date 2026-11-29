@@ -4,6 +4,8 @@
 #include <linux/mman.h>
 #include <linux/pgtable.h>
 
+#include <flux/host_abi.h>
+
 #include <asm/fault_stats.h>
 #include <asm/host_mm.h>
 #include <asm/host_ops.h>
@@ -106,6 +108,21 @@ static int flux_unalias_user_range(struct mm_struct *mm,
 	return -EINVAL;
 }
 
+/* XOL can withhold trusted-view execution while the guest authorizes fetch. */
+static int flux_app_exec_prot(struct mm_struct *mm, unsigned long addr,
+			      unsigned int nr, pte_t pte)
+{
+	struct vm_area_struct *vma;
+
+	if (!pte_exec(pte) || !pte_read(pte))
+		return 0;
+	vma = vma_lookup(mm, addr);
+	if (!vma || !(vma->vm_flags & VM_EXEC) ||
+	    nr > (vma->vm_end - addr) >> PAGE_SHIFT)
+		return 0;
+	return FLUX_ALIAS_PROT_APP_EXEC;
+}
+
 static bool flux_read_user_alias_state(struct mm_struct *mm,
 				       unsigned long addr,
 				       struct flux_user_alias_state *state)
@@ -133,6 +150,7 @@ static bool flux_read_user_alias_state(struct mm_struct *mm,
 		state->addr &= PMD_MASK;
 		state->nr = PMD_SIZE / PAGE_SIZE;
 	}
+	state->prot |= flux_app_exec_prot(mm, state->addr, state->nr, pte);
 	state->src = (unsigned long)page_address(pte_page(pte));
 
 	return state->src != 0;
@@ -316,6 +334,7 @@ static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 			 * before the alias ioctl can acquire that lock, so a concurrent
 			 * app-range validator could reject the safe transition.
 			 */
+			prot |= flux_app_exec_prot(mm, va, nr, pte);
 			return flux_install_user_alias_stable(mm, va, src, nr,
 							      prot, huge, nowait, false);
 		}
