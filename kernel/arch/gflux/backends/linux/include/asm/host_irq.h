@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _GFLUX_LINUX_HOST_IRQ_H
+#define _GFLUX_LINUX_HOST_IRQ_H
+
+/* Bit zero is the gr3 interrupt-enable flag for this Linux worker. */
+unsigned long flux_host_irq_flags(void);
+unsigned long flux_host_irq_save(void);
+void flux_host_irq_enable(void);
+
+#endif

@@ -69,6 +69,7 @@ enum {
 #define FLUX_WORKER_IRQ_POST        _IO(FLUX_DEV_IO_BASE, 0x41)
 #define FLUX_WORKER_IRQ_CLAIM       _IO(FLUX_DEV_IO_BASE, 0x42)
 #define FLUX_WORKER_IRQ_SIGNAL      62
+#define FLUX_WORKER_TIMER_SIGNAL    63
 #define FLUX_WORKER_IRQ_VECTORS     8
 
 struct flux_mpk_range {

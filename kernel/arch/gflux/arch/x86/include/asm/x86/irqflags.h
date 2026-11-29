@@ -6,7 +6,7 @@
 
 #ifndef __ASSEMBLY__
 
-
+#ifdef CONFIG_GFLUX_UINTR
 static __always_inline unsigned long native_save_flags(void)
 {
 	/*
@@ -31,6 +31,25 @@ static __always_inline void native_irq_disable(void)
 {
 	asm volatile("clui" : : : "memory");
 }
+
+#else
+#include <asm/host_irq.h>
+
+static __always_inline unsigned long native_save_flags(void)
+{
+	return flux_host_irq_flags();
+}
+
+static __always_inline void native_irq_enable(void)
+{
+	flux_host_irq_enable();
+}
+
+static __always_inline void native_irq_disable(void)
+{
+	flux_host_irq_save();
+}
+#endif
 
 static __always_inline unsigned long arch_local_save_flags(void)
 {
@@ -61,12 +80,16 @@ static __always_inline int arch_irqs_disabled(void)
 
 static __always_inline unsigned long arch_local_irq_save(void)
 {
+#ifdef CONFIG_GFLUX_UINTR
 	unsigned long flags;
 
 	flags = arch_local_save_flags();
 	arch_local_irq_disable();
 
 	return flags;
+#else
+	return flux_host_irq_save();
+#endif
 }
 
 static __always_inline void arch_local_irq_restore(unsigned long flags)
