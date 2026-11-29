@@ -2,12 +2,7 @@
 # Install an upstream release without importing or rewriting architecture code.
 set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-version=${KERNEL_VERSION:-7.2}
-if [[ $version != 7.2 ]]; then
-    echo 'The maintained 6.6 baseline is stored in Git; restore l2/linux from this repository.' >&2
-    exit 2
-fi
-source_repo=${1:?Usage: KERNEL_VERSION=7.2 scripts/import-linux.sh UPSTREAM_GIT [REF]}
+source_repo=${1:?Usage: scripts/import-linux.sh UPSTREAM_GIT [REF]}
 reference=${2:-v7.2}
 destination="$repo_root/l2/linux"
 if [[ -e $destination ]]; then
@@ -17,15 +12,15 @@ fi
 stage=$(mktemp -d "$repo_root/l2/.linux-import.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 git -C "$source_repo" archive "$reference" | tar -xf - -C "$stage"
-python3 - "$stage/Makefile" "$version" <<'PY'
+python3 - "$stage/Makefile" <<'PY'
 from pathlib import Path
 import re
 import sys
 text = Path(sys.argv[1]).read_text()
 major = re.search(r'^VERSION\s*=\s*(\d+)\s*$', text, re.M)[1]
 minor = re.search(r'^PATCHLEVEL\s*=\s*(\d+)\s*$', text, re.M)[1]
-if major + '.' + minor != sys.argv[2]:
-    raise SystemExit('upstream reference does not match KERNEL_VERSION')
+if major + '.' + minor != '7.2':
+    raise SystemExit('upstream reference is not Linux 7.2')
 PY
 if [[ -e $stage/arch/gflux ]]; then
     echo 'Upstream archive unexpectedly contains arch/gflux; refusing to replace shared architecture ownership.' >&2

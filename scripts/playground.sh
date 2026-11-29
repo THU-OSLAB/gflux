@@ -153,10 +153,6 @@ fi
 
 stamp="$state/build-complete"
 needs_build=$rebuild
-cached_kernel=$(cat "$state/kernel-version" 2>/dev/null || printf '6.6')
-if [[ ! -f $cached_kernel ]]; then
-    needs_build=1
-fi
 if [[ ! -s $state/gflux-oci.iso || ! -x $state/gflux-manager || ! -f $stamp ]]; then
     needs_build=1
 elif [[ -n $(find "$repo_root" \( -name build -o -name target -o -name __pycache__ -o -name .git \) -prune -o \
@@ -165,12 +161,11 @@ elif [[ -n $(find "$repo_root" \( -name build -o -name target -o -name __pycache
 fi
 if (( no_build )); then
     [[ -s $state/gflux-oci.iso && -x $state/gflux-manager ]] || die 'no completed image; run --prepare first'
-    [[ -f $cached_kernel ]] || die 'completed image is missing; rebuild first'
     needs_build=0
 fi
 if (( needs_build )); then
     [[ -s $glibc/lib/libc.a ]] || die "missing fixed Flux libc: $glibc"
-    output="$repo_root/build/$KERNEL_VERSION/oci-image"
+    output="$repo_root/build/uos/oci-image"
     mkdir -p "$output"
     echo "playground: building on 5418 (16 jobs); log: $state/build.log"
     if ! (
@@ -202,10 +197,9 @@ if (( needs_build )); then
         tail -60 "$state/build.log" >&2
         die 'build failed; previous completed playground image is preserved'
     fi
-    install -m 0644 "build/$KERNEL_VERSION/gflux-oci.iso" "$state/gflux-oci.iso"
+    install -m 0644 "build/uos/gflux-oci.iso" "$state/gflux-oci.iso"
     install -m 0755 target/release/gflux-manager "$state/gflux-manager"
     sha256sum "$output/.config" | cut -d ' ' -f 1 > "$state/kernel-config-id"
-    printf '%s\n' "$KERNEL_VERSION" > "$state/kernel-version"
     touch "$stamp"
 fi
 echo "playground: ready; guest /work = $bundle/rootfs/work"

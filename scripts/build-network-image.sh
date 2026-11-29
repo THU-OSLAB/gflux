@@ -4,8 +4,8 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo_root/scripts/kernel-paths.sh"
 cd "$repo_root"
-rootfs="$repo_root/build/$KERNEL_VERSION/network-rootfs"
-output="$repo_root/build/$KERNEL_VERSION/network-image"
+rootfs="$repo_root/build/uos/network-rootfs"
+output="$repo_root/build/uos/network-image"
 mkdir -p "$rootfs"/{dev,proc,sys} "$output"
 "${CC:-cc}" -c -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-pie \
     -Wall -Wextra -Werror -Il2/arch/gflux/include/uapi \

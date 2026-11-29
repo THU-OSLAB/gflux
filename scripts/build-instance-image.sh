@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Package two independently backed R3 images into one R0 guest.
+# Package two independently backed L2 images into one uos guest.
 set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo_root/scripts/kernel-paths.sh"
 cd "$repo_root"
-lc=${GFLUX_INSTANCE_LC_ELF:-$repo_root/build/$KERNEL_VERSION/libos-image/gflux.elf}
+lc=${GFLUX_INSTANCE_LC_ELF:-$repo_root/build/uos/libos-image/gflux.elf}
 be=${GFLUX_INSTANCE_BE_ELF:-$lc}
 memory=${GFLUX_INSTANCE_MEMORY:-512M}
 case ${GFLUX_INSTANCE_MODE:-fixed} in
@@ -31,7 +31,7 @@ fi
 cargo build --release -p gflux-l1-uos --target x86_64-unknown-none "${feature_flag[@]}"
 kernel="$repo_root/target/x86_64-unknown-none/release/gflux-l1-uos"
 grub-file --is-x86-multiboot "$kernel"
-out="$repo_root/build/$KERNEL_VERSION/iso-root-instance"
+out="$repo_root/build/uos/iso-root-instance"
 mkdir -p "$out/boot/grub"
 install -m 0644 "$kernel" "$out/boot/gflux-l1-uos"
 install -m 0644 "$lc" "$out/boot/lc.elf"
@@ -49,5 +49,5 @@ menuentry "gFlux instances" {
     boot
 }
 EOF
-grub-mkrescue -o "$repo_root/build/$KERNEL_VERSION/gflux-instance.iso" "$out" >/dev/null 2>&1
-echo "$repo_root/build/$KERNEL_VERSION/gflux-instance.iso"
+grub-mkrescue -o "$repo_root/build/uos/gflux-instance.iso" "$out" >/dev/null 2>&1
+echo "$repo_root/build/uos/gflux-instance.iso"
