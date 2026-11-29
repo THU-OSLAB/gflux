@@ -11,7 +11,7 @@ unsigned long gflux_lookup_symbol(const char *name);
 
 /* Host kernel symbols resolved during module initialization. */
 extern long (*gflux_sys_execve)(struct pt_regs *regs);
-extern struct mm_struct *(*gflux_alloc_mm)(void);
+extern pgd_t *gflux_kernel_pgd;
 extern struct mm_struct *(*gflux_dup_mm)(struct task_struct *task,
 					struct mm_struct *oldmm);
 extern void (*gflux_switch_mm_irqs_off)(struct mm_struct *prev,
@@ -31,8 +31,6 @@ extern const struct vm_special_mapping *gflux_vdso_mapping;
 extern const struct vm_special_mapping *gflux_vvar_mapping;
 extern const struct vm_special_mapping *gflux_vclock_mapping;
 extern const struct vm_operations_struct *gflux_vma_dummy_vm_ops;
-extern struct vm_area_struct *(*gflux_install_special_mapping)(struct mm_struct *,
-	unsigned long, unsigned long, vm_flags_t, const struct vm_special_mapping *);
 extern gflux_host_munmap_fn gflux_do_munmap;
 
 

@@ -5,6 +5,7 @@
 #ifndef __ASSEMBLY__
 
 #include <asm/cpufeatures.h>
+#include <gflux/linux/switcher.h>
 
 /* CPU identification and capability flags. */
 struct cpuinfo_x86 {
@@ -95,6 +96,11 @@ struct thread_struct {
 	unsigned long gsbase;
 	struct pt_regs *regs;
 	unsigned int iopl_emul;
+	/* Positive PTE updates follow the task until it returns to user mode. */
+	struct gflux_run_publish publish;
+	/* Failed RUN entries survive events and migration until the next fault. */
+	struct gflux_pte_revoke_entry publish_retries[GFLUX_PTE_MAX_ENTRIES];
+	unsigned int nr_publish_retries;
 };
 
 #define GET_TSC_CTL(adr) get_tsc_mode((adr))

@@ -3,13 +3,7 @@
 #define pr_fmt(fmt) "gflux_mm: " fmt
 
 #include "lifecycle.h"
-
-struct gflux_alias_source {
-	struct page *page;
-	struct xarray *registry;
-	refcount_t refs;
-	bool written;
-};
+#include "../switcher.h"
 
 /*
  * Alias VMAs use SPECIAL PFNMAP PTEs that reference the gflux page
@@ -130,7 +124,7 @@ gflux_alias_source_take(struct gflux_mm_ctx *ctx,
 	return ret ? ERR_PTR(ret) : source;
 }
 
-static void gflux_alias_source_put(struct gflux_alias_source *source)
+void gflux_alias_source_put(struct gflux_alias_source *source)
 {
 	struct xarray *registry;
 	bool last;
@@ -520,6 +514,12 @@ static int gflux_alias_pages_impl(struct gflux_mm_ctx *ctx, unsigned long arg)
 	}
 	write_pin = !(a.flags & GFLUX_ALIAS_F_SHARED) || (a.prot & PROT_WRITE);
 	nowait = a.flags & GFLUX_ALIAS_F_NOWAIT;
+	if (!nowait && a.src_va >= GFLUX_PHYS_BASE && a.src_va < READ_ONCE(ctx->ram_end)) {
+		struct gflux_thread *thread = gflux_current_thread(ctx);
+
+		if (thread && thread->aspace)
+			gflux_publish_reserve_fill(&thread->reserve);
+	}
 	/* Repeated-source preparation is normal-context only. */
 	if (repeat && nowait)
 		return -EOPNOTSUPP;

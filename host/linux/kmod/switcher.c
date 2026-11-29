@@ -14,6 +14,7 @@
  */
 #define pr_fmt(fmt) "gflux: " fmt
 
+#include <linux/context_tracking.h>
 #include <linux/hrtimer.h>
 #include <linux/mem_encrypt.h>
 #include <linux/mm.h>
@@ -56,6 +57,8 @@ static_assert(offsetof(struct gflux_thread_state, kernel_entry) == ST_KERNEL_ENT
 static_assert(offsetof(struct gflux_thread_state, kernel_sp) == ST_KERNEL_SP);
 static_assert(offsetof(struct gflux_thread_state, kernel_fsbase) == ST_KERNEL_FSBASE);
 static_assert(offsetof(struct gflux_thread_state, kernel_gsbase) == ST_KERNEL_GSBASE);
+static_assert(offsetof(struct gflux_thread_state, publish.count) == ST_PUBLISH_COUNT);
+static_assert(sizeof(struct gflux_thread_state) <= PAGE_SIZE);
 static_assert(GFLUX_EXIT_SYSCALL == SW_EXIT_SYSCALL);
 static_assert(GFLUX_EXIT_EXCEPTION == SW_EXIT_EXCEPTION);
 static_assert(GFLUX_EXIT_EVENT == SW_EXIT_EVENT);
@@ -170,7 +173,7 @@ static void gflux_switcher_set_user(struct gflux_thread *thread)
 	struct gflux_switcher_cpu *sw = this_cpu_ptr(&gflux_switcher_cpu);
 
 	sw->user_cr3 = thread->user_cr3;
-	sw->user_mm = thread->user_mm;
+	sw->aspace = thread->aspace;
 	/* PCID 0 may hold translations of another application page table. */
 	sw->flush = 1;
 }
@@ -179,6 +182,7 @@ static void gflux_switcher_set_user(struct gflux_thread *thread)
 static void gflux_switcher_load(struct gflux_thread *thread)
 {
 	this_cpu_write(gflux_switcher_cpu.state, thread->state);
+	this_cpu_write(gflux_switcher_cpu.thread, thread);
 	gflux_switcher_set_user(thread);
 	wrmsrl(MSR_LSTAR, (unsigned long)gflux_switcher_syscall);
 	asm volatile("lidt %0" : : "m"(gflux_switcher_idt_desc));
@@ -192,7 +196,8 @@ static void gflux_switcher_unload(void)
 	wrmsrl(MSR_LSTAR, gflux_host_lstar);
 	sw->state = NULL;
 	sw->user_cr3 = 0;
-	sw->user_mm = NULL;
+	sw->aspace = NULL;
+	sw->thread = NULL;
 }
 
 static void gflux_thread_free(struct work_struct *work)
@@ -200,6 +205,7 @@ static void gflux_thread_free(struct work_struct *work)
 	struct gflux_thread *thread = container_of(work, struct gflux_thread, free);
 
 	put_task_struct(thread->task);
+	gflux_publish_reserve_free(&thread->reserve);
 	unpin_user_page(thread->page);
 	kfree(thread);
 	/* Module exit waits for this work item before the text goes away. */
@@ -293,6 +299,7 @@ int gflux_thread_register(struct gflux_mm_ctx *ctx, unsigned long state)
 	thread->page = page;
 	thread->state = page_address(page);
 	thread->task = get_task_struct(current);
+	thread->ctx = ctx;
 	hrtimer_init(&thread->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL_PINNED_HARD);
 	thread->timer.function = gflux_thread_timer;
 	init_irq_work(&thread->dead, gflux_thread_dead);
@@ -349,22 +356,43 @@ void gflux_thread_release(struct gflux_thread *thread)
 
 /*
  * Called by the host thread when it switches guest processes: the next entry
- * runs the application on user_mm, which the caller keeps alive until the
+ * runs the application on aspace, which the caller keeps alive until the
  * next switch.
  */
-void gflux_thread_set_user_mm(struct gflux_thread *thread, struct mm_struct *user_mm)
+void gflux_thread_set_aspace(struct gflux_thread *thread, struct gflux_aspace *aspace)
 {
 	unsigned long flags;
 
-	thread->user_mm = user_mm;
-	thread->user_cr3 = user_mm ? __sme_pa(user_mm->pgd) : 0;
+	thread->aspace = aspace;
+	thread->user_cr3 = aspace ? __sme_pa(aspace->root) : 0;
 	local_irq_save(flags);
 	if (this_cpu_read(gflux_switcher_cpu.state) == thread->state)
 		gflux_switcher_set_user(thread);
 	local_irq_restore(flags);
 }
 
-static struct gflux_thread *gflux_current_thread(struct gflux_mm_ctx *ctx)
+/* SYSCALL left hardware IRQs disabled, but host entry bookkeeping still
+ * describes userspace. Only the publication itself runs with RCU watching.
+ */
+void noinstr gflux_switcher_publish(u32 count)
+{
+	struct gflux_switcher_cpu *sw = raw_cpu_ptr(&gflux_switcher_cpu);
+	struct gflux_thread *thread = sw->thread;
+
+	lockdep_hardirqs_off(_RET_IP_);
+	user_exit_irqoff();
+	instrumentation_begin();
+	trace_hardirqs_off_finish();
+	gflux_pte_publish_run(thread->ctx, sw->aspace, &thread->reserve,
+			      &sw->state->publish, count);
+	trace_hardirqs_on_prepare();
+	lockdep_hardirqs_on_prepare();
+	instrumentation_end();
+	user_enter_irqoff();
+	lockdep_hardirqs_on(_RET_IP_);
+}
+
+struct gflux_thread *gflux_current_thread(struct gflux_mm_ctx *ctx)
 {
 	struct gflux_host_thread_mm *host_thread =
 		xa_load(&ctx->host_threads, (unsigned long)task_pid(current));
@@ -416,9 +444,9 @@ long gflux_thread_timer_set(struct gflux_mm_ctx *ctx, unsigned long ns)
 	return 0;
 }
 
-static bool gflux_switcher_uses(int cpu, void *user_mm)
+static bool gflux_switcher_uses(int cpu, void *aspace)
 {
-	return READ_ONCE(per_cpu(gflux_switcher_cpu, cpu).user_mm) == user_mm;
+	return READ_ONCE(per_cpu(gflux_switcher_cpu, cpu).aspace) == aspace;
 }
 
 static void gflux_switcher_flush_local(void *unused)
@@ -428,11 +456,11 @@ static void gflux_switcher_flush_local(void *unused)
 
 /*
  * Host TLB shootdowns follow the host's loaded mm, which an application page
- * table never is. After changing user_mm, interrupt every CPU that may run
+ * table never is. After revoking shadow PTEs, interrupt every CPU that may run
  * it and wait: the interrupt stops the application, and the next entry
  * flushes its PCID.
  */
-void gflux_switcher_flush(struct mm_struct *user_mm)
+void gflux_switcher_flush(struct gflux_aspace *aspace)
 {
-	on_each_cpu_cond(gflux_switcher_uses, gflux_switcher_flush_local, user_mm, true);
+	on_each_cpu_cond(gflux_switcher_uses, gflux_switcher_flush_local, aspace, true);
 }

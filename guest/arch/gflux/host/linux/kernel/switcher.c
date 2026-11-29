@@ -159,7 +159,7 @@ static bool gflux_bad_area(struct vm_area_struct *vma, unsigned long error)
 }
 
 static void gflux_user_page_fault(struct pt_regs *regs, unsigned long address,
-				  unsigned long error)
+				  unsigned long error, bool publish_slow)
 {
 	struct mm_struct *mm = current->mm;
 	unsigned int flags = FAULT_FLAG_DEFAULT | FAULT_FLAG_USER;
@@ -189,7 +189,7 @@ retry:
 		goto retry;
 	}
 	if (!(fault & VM_FAULT_ERROR))
-		gflux_publish_fault(vma, address);
+		gflux_publish_fault(vma, address, publish_slow);
 	mmap_read_unlock(mm);
 	if (fault & VM_FAULT_OOM) {
 		pagefault_out_of_memory();
@@ -243,6 +243,41 @@ static void gflux_user_trap(struct pt_regs *regs, unsigned long vector,
 	}
 }
 
+/* Save this CPU's acknowledgement before guest interrupts can migrate the task. */
+static void gflux_record_publish_retries(const struct gflux_run_publish *run)
+{
+	struct thread_struct *thread = &current->thread;
+	unsigned int i, nr = 0;
+
+	if (!run->retry)
+		return;
+	for (i = 0; i < ARRAY_SIZE(run->entries); i++) {
+		if (run->retry & BIT(i))
+			thread->publish_retries[nr++] = (struct gflux_pte_revoke_entry) {
+				.va = run->entries[i].va,
+				.nr = run->entries[i].nr,
+			};
+	}
+	thread->nr_publish_retries = nr;
+}
+
+/* Retry by resampling the current PTE, not by replaying the batch. */
+static bool gflux_publish_retry(unsigned long address)
+{
+	struct thread_struct *thread = &current->thread;
+	unsigned int i;
+
+	for (i = 0; i < thread->nr_publish_retries; i++) {
+		struct gflux_pte_revoke_entry *e = &thread->publish_retries[i];
+
+		if (address >= e->va && ((address - e->va) >> PAGE_SHIFT) < e->nr) {
+			*e = thread->publish_retries[--thread->nr_publish_retries];
+			return true;
+		}
+	}
+	return false;
+}
+
 /*
  * Entered from gflux_kernel_entry on the task's kernel stack with regs at its
  * top. Handle why the application stopped, then return to it.
@@ -263,22 +298,28 @@ asmlinkage __noreturn void gflux_user_exit(struct pt_regs *regs)
 	 * stores it when guest code needs them.
 	 */
 	clear_thread_flag(TIF_NEED_FPU_LOAD);
+	gflux_record_publish_retries(&state->publish);
 
 	switch (state->exit) {
 	case GFLUX_EXIT_SYSCALL:
 		regs->orig_ax = regs->ax;
 		gflux_user_syscall(regs);
 		break;
-	case GFLUX_EXIT_EXCEPTION:
+	case GFLUX_EXIT_EXCEPTION: {
+		unsigned long address = state->address;
+		bool publish_slow = state->vector == X86_TRAP_PF &&
+			gflux_publish_retry(address);
+
 		irqentry_enter_from_user_mode(regs);
 		local_irq_enable();
 		if (state->vector == X86_TRAP_PF)
-			gflux_user_page_fault(regs, state->address, state->error_code);
+			gflux_user_page_fault(regs, address, state->error_code, publish_slow);
 		else
 			gflux_user_trap(regs, state->vector, state->error_code);
 		local_irq_disable();
 		irqentry_exit_to_user_mode(regs);
 		break;
+	}
 	case GFLUX_EXIT_EVENT:
 		irqentry_enter_from_user_mode(regs);
 		gflux_take_events(regs);
@@ -292,6 +333,7 @@ asmlinkage __noreturn void gflux_user_exit(struct pt_regs *regs)
 __noreturn void syscall_ret_to_user(struct pt_regs *regs)
 {
 	struct gflux_thread_state *state = this_cpu_read(tls_pcpu.thread_state);
+	struct gflux_run_publish *run = &current->thread.publish;
 
 	/* Interrupts stay off until the application traps back. */
 	this_cpu_write(tls_pcpu.irq_enabled, 0);
@@ -300,5 +342,13 @@ __noreturn void syscall_ret_to_user(struct pt_regs *regs)
 	state->frame.fsbase = current->thread.fsbase;
 	state->frame.gsbase = current->thread.gsbase;
 	state->kernel_sp = this_cpu_read(tls_pcpu.stack_top) - sizeof(struct pt_regs);
+	state->publish.retry = 0;
+	if (run->count) {
+		state->publish.proc_key = run->proc_key;
+		state->publish.epoch = run->epoch;
+		memcpy(state->publish.entries, run->entries, run->count * sizeof(run->entries[0]));
+	}
+	state->publish.count = run->count;
+	run->count = 0;
 	gflux_run_user(state);
 }

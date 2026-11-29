@@ -30,6 +30,7 @@
 #define ST_KERNEL_SP	232
 #define ST_KERNEL_FSBASE 240
 #define ST_KERNEL_GSBASE 248
+#define ST_PUBLISH_COUNT 268
 
 /* Values of enum gflux_exit used by switcher_entry.S. */
 #define SW_EXIT_SYSCALL		1
@@ -47,6 +48,7 @@
 #include <linux/workqueue.h>
 #include <asm/desc_defs.h>
 #include <gflux/linux/switcher.h>
+#include "mm/aspace.h"
 
 struct gflux_mm_ctx;
 
@@ -69,7 +71,8 @@ struct gflux_switcher_cpu {
 	/* IRET frame staged on the way to the application or guest kernel. */
 	unsigned long iret[5];
 	/* Application page table of the loaded host thread. */
-	struct mm_struct *user_mm;
+	struct gflux_aspace *aspace;
+	struct gflux_thread *thread;
 };
 
 /*
@@ -83,7 +86,9 @@ struct gflux_thread {
 	struct page *page;
 	struct gflux_thread_state *state;
 	unsigned long user_cr3;
-	struct mm_struct *user_mm;
+	struct gflux_aspace *aspace;
+	struct gflux_mm_ctx *ctx;
+	struct gflux_publish_reserve reserve;
 	struct hrtimer timer;
 	struct preempt_notifier notifier;
 	struct irq_work dead;
@@ -94,11 +99,13 @@ int gflux_switcher_init(void);
 void gflux_switcher_exit(void);
 int gflux_thread_register(struct gflux_mm_ctx *ctx, unsigned long state);
 void gflux_thread_release(struct gflux_thread *thread);
-void gflux_thread_set_user_mm(struct gflux_thread *thread, struct mm_struct *user_mm);
+void gflux_thread_set_aspace(struct gflux_thread *thread, struct gflux_aspace *aspace);
+struct gflux_thread *gflux_current_thread(struct gflux_mm_ctx *ctx);
+void gflux_switcher_publish(u32 count);
 long gflux_thread_halt(struct gflux_mm_ctx *ctx);
 long gflux_thread_post(struct gflux_mm_ctx *ctx, unsigned long arg);
 long gflux_thread_timer_set(struct gflux_mm_ctx *ctx, unsigned long ns);
-void gflux_switcher_flush(struct mm_struct *user_mm);
+void gflux_switcher_flush(struct gflux_aspace *aspace);
 #endif
 
 #endif

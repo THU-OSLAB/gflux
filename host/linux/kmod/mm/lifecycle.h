@@ -84,6 +84,16 @@ extern void gflux_proc_restore_stats(const struct gflux_proc *proc,
 extern struct gflux_proc *gflux_proc_get_by_key(struct gflux_mm_ctx *ctx,
 					      int proc_key);
 
+/* Each source owns a long-term GUP pin, shared by aliases and shadow leaves. */
+struct gflux_alias_source {
+	struct page *page;
+	struct xarray *registry;
+	refcount_t refs;
+	bool written;
+};
+
+void gflux_alias_source_put(struct gflux_alias_source *source);
+
 /* Alias reservations and fork serialization. */
 extern void gflux_alias_locks_init(void);
 extern bool gflux_alias_reservation_vma(const struct vm_area_struct *vma);

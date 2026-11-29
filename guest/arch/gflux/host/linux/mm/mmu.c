@@ -151,8 +151,9 @@ void gflux_revoke_aspace(struct mm_struct *mm)
 }
 
 static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,
-			      unsigned int nr, pte_t pte, u64 epoch)
+			      unsigned int nr, pte_t pte, u64 epoch, bool slow)
 {
+	struct gflux_run_publish *run = &current->thread.publish;
 	struct gflux_pte_publish_entry entry = { .va = addr, .nr = nr };
 	struct gflux_pte_batch batch = {
 		.entries = (unsigned long)&entry,
@@ -174,9 +175,29 @@ static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,
 	if (entry.hva < memory_start || entry.hva >= memory_end)
 		return;
 
-	/* A concurrent revoke may invalidate this snapshot; a missing leaf
-	 * faults again and is then published from a fresh PTE and epoch.
-	 */
+	if (!slow && nr <= GFLUX_RUN_PUBLISH_MAX_PAGES) {
+		unsigned int i;
+
+		if (!run->count) {
+			run->proc_key = batch.proc_key;
+			run->epoch = epoch;
+		}
+		if (run->epoch == epoch && run->proc_key == batch.proc_key) {
+			for (i = 0; i < run->count; i++) {
+				const struct gflux_pte_publish_entry *old = &run->entries[i];
+
+				if (old->va == addr && old->hva == entry.hva &&
+				    old->nr == nr && old->prot == entry.prot)
+					return;
+			}
+			if (run->count < ARRAY_SIZE(run->entries)) {
+				run->entries[run->count++] = entry;
+				return;
+			}
+		}
+	}
+
+	/* A revoke can invalidate either snapshot; faults resnapshot the PTE. */
 	gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_PUBLISH, &batch);
 }
 
@@ -530,7 +551,7 @@ void mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 	}
 	vma = vma_lookup(mm, va);
 	if (vma)
-		gflux_publish_pte(vma, va, nr, pte, atomic64_read(&mm->context.pte_epoch));
+		gflux_publish_pte(vma, va, nr, pte, atomic64_read(&mm->context.pte_epoch), false);
 }
 
 /*
@@ -617,7 +638,7 @@ static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr)
 /* Fault completion may see an already present guest PTE (e.g. after fork).
  * Snapshot the PTE and epoch under its PTL, but do not hold it during GUP.
  */
-void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr)
+void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr, bool slow)
 {
 	struct mm_struct *mm = vma->vm_mm;
 	pmd_t *pmdp;
@@ -641,7 +662,7 @@ void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr)
 		}
 		hugetlb_vma_unlock_read(vma);
 		if (ptep)
-			gflux_publish_pte(vma, addr, size >> PAGE_SHIFT, pte, epoch);
+			gflux_publish_pte(vma, addr, size >> PAGE_SHIFT, pte, epoch, slow);
 		return;
 	}
 
@@ -655,7 +676,7 @@ void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr)
 		epoch = atomic64_read(&mm->context.pte_epoch);
 		spin_unlock(ptl);
 		if (pte_huge(pte))
-			gflux_publish_pte(vma, addr & PMD_MASK, PTRS_PER_PTE, pte, epoch);
+			gflux_publish_pte(vma, addr & PMD_MASK, PTRS_PER_PTE, pte, epoch, slow);
 		return;
 	}
 	ptep = pte_offset_map_lock(mm, pmdp, addr, &ptl);
@@ -664,7 +685,7 @@ void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr)
 	pte = READ_ONCE(*ptep);
 	epoch = atomic64_read(&mm->context.pte_epoch);
 	pte_unmap_unlock(ptep, ptl);
-	gflux_publish_pte(vma, addr, nr, pte, epoch);
+	gflux_publish_pte(vma, addr, nr, pte, epoch, slow);
 }
 
 /* Is the application pte for addr already present (before handle_mm_fault)? */

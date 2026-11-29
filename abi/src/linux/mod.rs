@@ -6,3 +6,4 @@ pub mod host_ops;
 pub mod layout;
 pub mod mmap;
 pub mod signal;
+pub mod switcher;

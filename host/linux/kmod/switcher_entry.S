@@ -24,6 +24,7 @@
  */
 #include <linux/linkage.h>
 #include <linux/errno.h>
+#include <asm/asm-offsets.h>
 #include <asm/percpu.h>
 #include <asm/segment.h>
 #include <asm/processor-flags.h>
@@ -146,6 +147,21 @@ SYM_CODE_START(gflux_switcher_syscall)
 	jz .Lno_app
 	/* The guest kernel resumes at kernel_entry; its registers need not survive. */
 	movq SW(SW_STATE), %rbx
+	movl ST_PUBLISH_COUNT(%rbx), %edi
+	testl %edi, %edi
+	jz .Lrun_pending
+	/* SYSCALL did not change RSP. The host task's kernel stack is idle. */
+	movq PER_CPU_VAR(pcpu_hot + X86_top_of_stack), %rsp
+	UNWIND_HINT_END_OF_STACK
+	call gflux_switcher_publish
+	/* Do not expose the C ABI's scratch registers on a guest exit. */
+	xorl %edi, %edi
+	xorl %esi, %esi
+	xorl %r8d, %r8d
+	xorl %r9d, %r9d
+	xorl %r10d, %r10d
+.Lrun_pending:
+	UNWIND_HINT_UNDEFINED
 	/* An event posted since the guest last looked stops the application at once. */
 	cmpq $0, ST_PENDING(%rbx)
 	jne .Lpending

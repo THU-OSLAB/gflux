@@ -29,6 +29,21 @@
 #ifndef __ASSEMBLY__
 #include <linux/ioctl.h>
 #include <linux/types.h>
+#include <gflux/linux/mmap.h>
+
+#define GFLUX_RUN_PUBLISH_MAX_PAGES 16
+
+/* Guest input until RUN; the host clears count and marks failed entries. */
+struct gflux_run_publish {
+	__u64 epoch;
+	__u32 proc_key;
+	__u32 count;
+	__u32 retry;
+	__u32 pad;
+	struct gflux_pte_publish_entry entries[GFLUX_PTE_MAX_ENTRIES];
+};
+
+_Static_assert(sizeof(struct gflux_run_publish) == 408, "gflux_run_publish size");
 
 /* Register layout of struct pt_regs in the guest, followed by the TLS bases. */
 struct gflux_user_frame {
@@ -89,7 +104,11 @@ struct gflux_thread_state {
 	__u64 kernel_sp;
 	__u64 kernel_fsbase;
 	__u64 kernel_gsbase;
+	struct gflux_run_publish publish;
 };
+
+_Static_assert(__builtin_offsetof(struct gflux_thread_state, publish) == 256, "publish offset");
+_Static_assert(sizeof(struct gflux_thread_state) == 664, "gflux_thread_state size");
 
 
 #define GFLUX_DEV_IO_THREAD_STATE _IO(0x1000, 0x50)

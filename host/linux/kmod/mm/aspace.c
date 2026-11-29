@@ -2,6 +2,7 @@
 #define pr_fmt(fmt) "gflux_mm: " fmt
 
 #include <linux/mman.h>
+#include <linux/nospec.h>
 #include "aspace.h"
 #include "lifecycle.h"
 
@@ -11,49 +12,111 @@ struct gflux_aspace_leaf {
 	struct rb_node node;
 	struct list_head retired;
 	struct page *page;
+	struct gflux_alias_source *source;
 	pte_t *ptep;
 	unsigned long va;
 	unsigned int prot;
 };
 
-static vm_fault_t aspace_missing(const struct vm_special_mapping *sm,
-				 struct vm_area_struct *vma, struct vm_fault *vmf)
+/* One level per physical table; four-level paging folds P4D. */
+static unsigned int shadow_levels(void)
 {
-	return VM_FAULT_SIGBUS;
+	return pgtable_l5_enabled() ? 4 : 3;
 }
 
-static const struct vm_special_mapping aspace_mapping = {
-	.name = "[gflux-application]",
-	.fault = aspace_missing,
-};
+static unsigned long *shadow_child(unsigned long entry)
+{
+	return __va(__sme_clr(entry & PTE_PFN_MASK));
+}
+
+static pte_t *shadow_ptep(struct gflux_aspace *aspace, unsigned long va,
+			  struct gflux_shadow_reserve *reserve)
+{
+	unsigned long *table = (unsigned long *)aspace->root;
+	unsigned int level = shadow_levels();
+
+	while (level) {
+		unsigned int shift = PAGE_SHIFT + level * 9;
+		unsigned long *slot = &table[(va >> shift) & (PTRS_PER_PTE - 1)];
+		unsigned long entry = READ_ONCE(*slot);
+
+		if (!entry) {
+			if (!reserve->nr)
+				return NULL;
+			table = reserve->pages[--reserve->nr];
+			smp_store_release(slot, __pa(table) | _PAGE_TABLE);
+		} else {
+			table = shadow_child(entry);
+		}
+		level--;
+	}
+	return (pte_t *)&table[pte_index(va)];
+}
+
+static void shadow_free(unsigned long *table, unsigned int level, unsigned int nr)
+{
+	unsigned int i;
+
+	if (level) {
+		for (i = 0; i < nr; i++) {
+			if (table[i])
+				shadow_free(shadow_child(table[i]), level - 1, PTRS_PER_PTE);
+		}
+	}
+	free_page((unsigned long)table);
+}
+
+static void shadow_reserve_fill(struct gflux_shadow_reserve *reserve, unsigned int nr)
+{
+	while (reserve->nr < nr) {
+		unsigned long page = get_zeroed_page(GFP_KERNEL);
+
+		if (!page)
+			break;
+		reserve->pages[reserve->nr++] = (void *)page;
+	}
+}
+
+void gflux_publish_reserve_fill(struct gflux_publish_reserve *reserve)
+{
+	shadow_reserve_fill(&reserve->shadow, ARRAY_SIZE(reserve->shadow.pages));
+	while (reserve->nr < ARRAY_SIZE(reserve->leaves)) {
+		struct gflux_aspace_leaf *leaf = kmalloc(sizeof(*leaf), GFP_KERNEL);
+
+		if (!leaf)
+			break;
+		reserve->leaves[reserve->nr++] = leaf;
+	}
+}
+
+void gflux_publish_reserve_free(struct gflux_publish_reserve *reserve)
+{
+	while (reserve->shadow.nr)
+		free_page((unsigned long)reserve->shadow.pages[--reserve->shadow.nr]);
+	while (reserve->nr)
+		kfree(reserve->leaves[--reserve->nr]);
+}
 
 struct gflux_aspace *gflux_aspace_alloc(void)
 {
 	struct gflux_aspace *aspace;
-	struct vm_area_struct *vma;
 
 	aspace = kzalloc(sizeof(*aspace), GFP_KERNEL);
 	if (!aspace)
 		return ERR_PTR(-ENOMEM);
-	aspace->root = gflux_alloc_mm();
+	aspace->root = (pgd_t *)get_zeroed_page(GFP_KERNEL);
 	if (!aspace->root) {
 		kfree(aspace);
 		return ERR_PTR(-ENOMEM);
 	}
 
-	/* The root is never a host task's mm. Its one VMA and all allocated
-	 * page tables stay in place until the last proc or ioctl reference drops.
+	/* Like pgd_alloc(), share the host kernel's tables. The x86-64 kernel
+	 * preallocates the vmalloc top-level slots at boot; changes below them
+	 * are visible through both roots. Host memory hot-add into an unused
+	 * kernel PGD slot is outside the supported host configuration.
 	 */
-	mmap_write_lock(aspace->root);
-	vma = gflux_install_special_mapping(aspace->root, 0, GFLUX_PHYS_BASE,
-					   VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP,
-					   &aspace_mapping);
-	mmap_write_unlock(aspace->root);
-	if (IS_ERR(vma)) {
-		mmput(aspace->root);
-		kfree(aspace);
-		return ERR_CAST(vma);
-	}
+	clone_pgd_range(aspace->root + PTRS_PER_PGD / 2,
+			gflux_kernel_pgd + PTRS_PER_PGD / 2, PTRS_PER_PGD / 2);
 	kref_init(&aspace->refs);
 	spin_lock_init(&aspace->lock);
 	aspace->leaves = RB_ROOT;
@@ -116,18 +179,8 @@ static bool aspace_stale(const struct gflux_aspace *aspace, u64 epoch)
 	return aspace->sealed || epoch < aspace->watermark;
 }
 
-static int aspace_record_ptep(pte_t *ptep, unsigned long va, void *data)
-{
-	struct gflux_aspace_leaf **leaves = data;
-	struct gflux_aspace_leaf *leaf = leaves[(va - leaves[0]->va) >> PAGE_SHIFT];
-
-	/* On x86-64 the PTE pointer is stable until root teardown. */
-	leaf->ptep = ptep;
-	return 0;
-}
-
 static int aspace_install_leaf(struct gflux_aspace *aspace,
-			       struct gflux_aspace_leaf **prepared, u32 key)
+			       struct gflux_aspace_leaf **prepared)
 {
 	struct gflux_aspace_leaf *leaf = *prepared;
 	struct rb_node **link = &aspace->leaves.rb_node, *parent = NULL;
@@ -158,29 +211,62 @@ static int aspace_install_leaf(struct gflux_aspace *aspace,
 	rb_link_node(&leaf->node, parent, link);
 	rb_insert_color(&leaf->node, &aspace->leaves);
 	*prepared = NULL;
+	if (leaf->source)
+		refcount_inc(&leaf->source->refs);
 install:
-	pte = pte_mkspecial(pfn_pte(page_to_pfn(leaf->page),
-			gflux_arch_alias_prot(prot & PROT_WRITE, prot & PROT_EXEC)));
+	if (leaf->source && (prot & PROT_WRITE))
+		WRITE_ONCE(leaf->source->written, true);
+	pte = pfn_pte(page_to_pfn(leaf->page),
+		      gflux_arch_alias_prot(prot & PROT_WRITE, prot & PROT_EXEC));
 	/* Hardware can only retain the old, more restrictive permissions for
 	 * an upgrade. x86 invalidates the faulting translation on #PF.
 	 */
-	set_pte_at(aspace->root, leaf->va, leaf->ptep, pte);
+	native_set_pte(leaf->ptep, pte);
 	pr_debug("aspace publish: va=%#lx exec=%u write=%u key=%u\n", leaf->va,
-		 !!(prot & PROT_EXEC), !!(prot & PROT_WRITE), key);
+		 !!(prot & PROT_EXEC), !!(prot & PROT_WRITE), aspace->key);
 	return 0;
+}
+
+static int aspace_commit(struct gflux_aspace *aspace, unsigned long va,
+			 struct gflux_aspace_leaf **leaves, unsigned int nr,
+			 struct gflux_shadow_reserve *reserve, u64 epoch)
+{
+	unsigned int i;
+	int ret = 0;
+
+	lockdep_assert_held(&aspace->lock);
+	if (aspace_stale(aspace, epoch)) {
+		pr_debug("aspace publish retry: va=%#lx key=%u\n", va, aspace->key);
+		return -EAGAIN;
+	}
+
+	/* Link zeroed tables first. A shortage can leave empty tables linked,
+	 * but cannot publish any part of the entry.
+	 */
+	for (i = 0; i < nr; i++) {
+		leaves[i]->ptep = shadow_ptep(aspace, leaves[i]->va, reserve);
+		if (!leaves[i]->ptep)
+			return -ENOMEM;
+	}
+	for (i = 0; i < nr && !ret; i++)
+		ret = aspace_install_leaf(aspace, &leaves[i]);
+	return ret;
 }
 
 static int aspace_publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 				unsigned long va, unsigned long hva, unsigned int nr,
-				unsigned int prot, u64 epoch, u32 key)
+				unsigned int prot, u64 epoch, struct gflux_shadow_reserve *reserve)
 {
 	struct gflux_aspace_leaf *leaves[GFLUX_ASPACE_CHUNK] = {};
 	struct page *pages[GFLUX_ASPACE_CHUNK];
 	struct mm_struct *ram_mm = ctx->proc0.mm;
-	unsigned int i;
+	unsigned int i, tables = shadow_levels();
 	long pinned;
 	int locked = 1, ret = 0;
 
+	if (pmd_index(va) != pmd_index(va + (nr - 1) * PAGE_SIZE))
+		tables *= 2;
+	shadow_reserve_fill(reserve, tables);
 	mmap_read_lock(ram_mm);
 	pinned = pin_user_pages_remote(ram_mm, hva, nr, FOLL_LONGTERM |
 				       ((prot & PROT_WRITE) ? FOLL_WRITE : 0), pages, &locked);
@@ -197,23 +283,15 @@ static int aspace_publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *a
 			ret = -ENOMEM;
 			goto out;
 		}
-		leaves[i]->page = pages[i];
-		leaves[i]->va = va + i * PAGE_SIZE;
-		leaves[i]->prot = prot;
+		*leaves[i] = (struct gflux_aspace_leaf) {
+			.page = pages[i],
+			.va = va + i * PAGE_SIZE,
+			.prot = prot,
+		};
 	}
-	ret = apply_to_page_range(aspace->root, va, nr * PAGE_SIZE,
-				  aspace_record_ptep, leaves);
-	if (ret)
-		goto out;
 
 	spin_lock(&aspace->lock);
-	if (aspace_stale(aspace, epoch)) {
-		pr_debug("aspace publish retry: va=%#lx key=%u\n", va, key);
-		ret = -EAGAIN;
-	} else {
-		for (i = 0; i < nr && !ret; i++)
-			ret = aspace_install_leaf(aspace, &leaves[i], key);
-	}
+	ret = aspace_commit(aspace, va, leaves, nr, reserve, epoch);
 	spin_unlock(&aspace->lock);
 	for (i = 0; i < nr; i++) {
 		if (leaves[i]) {
@@ -222,7 +300,7 @@ static int aspace_publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *a
 		}
 	}
 	return ret;
-out:
+ out:
 	for (i = 0; i < nr; i++)
 		kfree(leaves[i]);
 	unpin_user_pages(pages, nr);
@@ -235,10 +313,28 @@ static bool aspace_range_valid(unsigned long va, unsigned long nr)
 	       nr && nr <= (GFLUX_PHYS_BASE - va) >> PAGE_SHIFT;
 }
 
+static bool aspace_publish_valid(struct gflux_mm_ctx *ctx,
+				 const struct gflux_pte_publish_entry *e,
+				 unsigned long ram_end)
+{
+	unsigned long end;
+
+	if (!aspace_range_valid(e->va, e->nr) || e->nr > PTRS_PER_PTE ||
+	    (e->prot != PROT_READ && e->prot != (PROT_READ | PROT_WRITE) &&
+	     e->prot != (PROT_READ | PROT_EXEC)) ||
+	    e->hva < GFLUX_PHYS_BASE || e->hva >= ram_end ||
+	    !PAGE_ALIGNED(e->hva) || e->nr > (ram_end - e->hva) >> PAGE_SHIFT)
+		return false;
+	end = e->va + ((unsigned long)e->nr << PAGE_SHIFT);
+	return !(e->va < GFLUX_VMALLOC_END && end > GFLUX_VMALLOC_START) &&
+	       !gflux_mm_range_list_overlaps(&ctx->base_maps, e->va, end);
+}
+
 int gflux_pte_publish(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
 	struct gflux_pte_publish_entry entries[GFLUX_PTE_MAX_ENTRIES];
 	unsigned long ram_end = smp_load_acquire(&ctx->ram_end);
+	struct gflux_shadow_reserve reserve = {};
 	struct gflux_pte_batch batch;
 	struct gflux_aspace *aspace;
 	unsigned int i;
@@ -253,18 +349,7 @@ int gflux_pte_publish(struct gflux_mm_ctx *ctx, unsigned long arg)
 			   batch.count * sizeof(entries[0])))
 		return -EFAULT;
 	for (i = 0; i < batch.count; i++) {
-		const struct gflux_pte_publish_entry *e = &entries[i];
-		unsigned long end;
-
-		if (!aspace_range_valid(e->va, e->nr) || e->nr > PTRS_PER_PTE ||
-		    (e->prot != PROT_READ && e->prot != (PROT_READ | PROT_WRITE) &&
-		     e->prot != (PROT_READ | PROT_EXEC)) ||
-		    e->hva < GFLUX_PHYS_BASE || e->hva >= ram_end ||
-		    !PAGE_ALIGNED(e->hva) || e->nr > (ram_end - e->hva) >> PAGE_SHIFT)
-			return -EINVAL;
-		end = e->va + ((unsigned long)e->nr << PAGE_SHIFT);
-		if ((e->va < GFLUX_VMALLOC_END && end > GFLUX_VMALLOC_START) ||
-		    gflux_mm_range_list_overlaps(&ctx->base_maps, e->va, end))
+		if (!aspace_publish_valid(ctx, &entries[i], ram_end))
 			return -EINVAL;
 	}
 	aspace = aspace_lookup(ctx, batch.proc_key);
@@ -280,12 +365,118 @@ int gflux_pte_publish(struct gflux_mm_ctx *ctx, unsigned long arg)
 
 			ret = aspace_publish_chunk(ctx, aspace, e->va + offset,
 						  e->hva + offset, nr, e->prot,
-						  batch.epoch, batch.proc_key);
+						  batch.epoch, &reserve);
 			skip += nr;
 		}
 	}
+	while (reserve.nr)
+		free_page((unsigned long)reserve.pages[--reserve.nr]);
 	gflux_aspace_put(aspace);
 	return ret;
+}
+
+/* Fast GUP returns ordinary references on this kernel. Retain an existing
+ * long-term alias pin instead of trying to start a new pin with IRQs off.
+ * The immutable bootstrap mapping plus the file index prove these references
+ * belong to the registered RAM, not just to the same HVA in another host mm.
+ */
+static bool aspace_publish_fast(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
+				struct gflux_publish_reserve *reserve,
+				const struct gflux_pte_publish_entry *e, u64 epoch)
+{
+	struct gflux_aspace_leaf *leaves[GFLUX_RUN_PUBLISH_MAX_PAGES];
+	struct page *pages[GFLUX_RUN_PUBLISH_MAX_PAGES];
+	struct gflux_mm_range *range;
+	struct address_space *mapping = NULL;
+	unsigned int i;
+	pgoff_t index;
+	int got, ret = -EAGAIN;
+
+	if (e->nr > reserve->nr)
+		return false;
+	list_for_each_entry(range, &ctx->base_maps, list) {
+		if (e->hva >= range->start && e->hva < range->end &&
+		    e->nr <= (range->end - e->hva) >> PAGE_SHIFT && range->file) {
+			mapping = range->file->f_mapping;
+			index = range->pgoff + ((e->hva - range->start) >> PAGE_SHIFT);
+			break;
+		}
+	}
+	if (!mapping)
+		return false;
+	got = get_user_pages_fast_only(e->hva, e->nr,
+				      (e->prot & PROT_WRITE) ? FOLL_WRITE : 0, pages);
+	if (got != e->nr)
+		goto out_pages;
+	for (i = 0; i < e->nr; i++) {
+		struct folio *folio = page_folio(pages[i]);
+
+		if (folio_mapping(folio) != mapping ||
+		    folio->index + folio_page_idx(folio, pages[i]) != index + i)
+			goto out_pages;
+	}
+
+	/* No allocation, blocking lock, or final pin release is allowed here.
+	 * Holding the registry lock makes a source live through leaf insertion.
+	 */
+	if (!spin_trylock(&ctx->alias_sources.xa_lock))
+		goto out_pages;
+	for (i = 0; i < e->nr; i++) {
+		struct gflux_alias_source *source;
+
+		source = xa_load(&ctx->alias_sources, page_to_pfn(pages[i]));
+		if (!source)
+			goto out_sources;
+		leaves[i] = reserve->leaves[reserve->nr - e->nr + i];
+		*leaves[i] = (struct gflux_aspace_leaf) {
+			.page = pages[i],
+			.source = source,
+			.va = e->va + i * PAGE_SIZE,
+			.prot = e->prot,
+		};
+	}
+	if (!spin_trylock(&aspace->lock))
+		goto out_sources;
+	ret = aspace_commit(aspace, e->va, leaves, e->nr, &reserve->shadow, epoch);
+	spin_unlock(&aspace->lock);
+	reserve->nr -= e->nr;
+	for (i = 0; i < e->nr; i++) {
+		if (leaves[i])
+			reserve->leaves[reserve->nr++] = leaves[i];
+	}
+ out_sources:
+	spin_unlock(&ctx->alias_sources.xa_lock);
+ out_pages:
+	while (got > 0)
+		put_page(pages[--got]);
+	return !ret;
+}
+
+void gflux_pte_publish_run(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
+			   struct gflux_publish_reserve *reserve,
+			   struct gflux_run_publish *shared, u32 count)
+{
+	struct gflux_pte_publish_entry entries[GFLUX_PTE_MAX_ENTRIES];
+	unsigned long ram_end = smp_load_acquire(&ctx->ram_end);
+	u32 key = READ_ONCE(shared->proc_key), retry = 0;
+	u64 epoch = READ_ONCE(shared->epoch);
+	unsigned int i;
+
+	if (count > ARRAY_SIZE(entries) || key != aspace->key || !ram_end ||
+	    !smp_load_acquire(&ctx->base_maps_ready)) {
+		retry = U32_MAX;
+		goto ack;
+	}
+	count = array_index_nospec(count - 1, ARRAY_SIZE(entries)) + 1;
+	memcpy(entries, shared->entries, count * sizeof(entries[0]));
+	for (i = 0; i < count; i++) {
+		if (!aspace_publish_valid(ctx, &entries[i], ram_end) ||
+		    !aspace_publish_fast(ctx, aspace, reserve, &entries[i], epoch))
+			retry |= BIT(i);
+	}
+ ack:
+	WRITE_ONCE(shared->retry, retry);
+	WRITE_ONCE(shared->count, 0);
 }
 
 static struct rb_node *aspace_first(const struct gflux_aspace *aspace, unsigned long va)
@@ -305,7 +496,7 @@ static struct rb_node *aspace_first(const struct gflux_aspace *aspace, unsigned 
 
 static void aspace_revoke(struct gflux_aspace *aspace,
 			  const struct gflux_pte_revoke_entry *entries,
-			  unsigned int count, u64 epoch, u32 key)
+			  unsigned int count, u64 epoch)
 {
 	struct gflux_aspace_leaf *leaf, *next;
 	unsigned int i;
@@ -335,13 +526,13 @@ static void aspace_revoke(struct gflux_aspace *aspace,
 				node = rb_next(node);
 				if (list_empty(&retired))
 					aspace->retirements++;
-				ptep_get_and_clear(aspace->root, leaf->va, leaf->ptep);
+				native_ptep_get_and_clear(leaf->ptep);
 				rb_erase(&leaf->node, &aspace->leaves);
 				list_add_tail(&leaf->retired, &retired);
 				start = leaf->va + PAGE_SIZE;
 				pr_debug("aspace revoke: va=%#lx exec=%u write=%u key=%u\n",
 					 leaf->va, !!(leaf->prot & PROT_EXEC),
-					 !!(leaf->prot & PROT_WRITE), key);
+					 !!(leaf->prot & PROT_WRITE), aspace->key);
 			}
 			if (!node || rb_entry(node, struct gflux_aspace_leaf, node)->va >= end)
 				start = end;
@@ -356,14 +547,17 @@ static void aspace_revoke(struct gflux_aspace *aspace,
 	flush = aspace->retirements != 0;
 	spin_unlock(&aspace->lock);
 	if (flush)
-		gflux_switcher_flush(aspace->root);
+		gflux_switcher_flush(aspace);
 	if (!list_empty(&retired)) {
 		spin_lock(&aspace->lock);
 		aspace->retirements--;
 		spin_unlock(&aspace->lock);
 	}
 	list_for_each_entry_safe(leaf, next, &retired, retired) {
-		unpin_user_pages_dirty_lock(&leaf->page, 1, leaf->prot & PROT_WRITE);
+		if (leaf->source)
+			gflux_alias_source_put(leaf->source);
+		else
+			unpin_user_pages_dirty_lock(&leaf->page, 1, leaf->prot & PROT_WRITE);
 		kfree(leaf);
 	}
 }
@@ -389,7 +583,7 @@ int gflux_pte_revoke(struct gflux_mm_ctx *ctx, unsigned long arg)
 	aspace = aspace_lookup(ctx, batch.proc_key);
 	if (IS_ERR(aspace))
 		return PTR_ERR(aspace);
-	aspace_revoke(aspace, entries, batch.count, batch.epoch, batch.proc_key);
+	aspace_revoke(aspace, entries, batch.count, batch.epoch);
 	gflux_aspace_put(aspace);
 	return 0;
 }
@@ -398,8 +592,8 @@ static void aspace_release(struct kref *ref)
 {
 	struct gflux_aspace *aspace = container_of(ref, struct gflux_aspace, refs);
 
-	aspace_revoke(aspace, NULL, 0, 0, 0);
-	mmput(aspace->root);
+	aspace_revoke(aspace, NULL, 0, 0);
+	shadow_free((unsigned long *)aspace->root, shadow_levels(), PTRS_PER_PGD / 2);
 	kfree(aspace);
 }
 

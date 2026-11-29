@@ -107,6 +107,7 @@ int gflux_copy_mm(struct gflux_mm_ctx *ctx, int __user *proc_key_ptr,
 	if (err < 0)
 		goto out;
 	proc->key = proc_key;
+	proc->aspace->key = proc_key;
 	if (copy_to_user(proc_key_ptr, &proc_key, sizeof(proc_key))) {
 		err = -EFAULT;
 		goto out_key;
@@ -286,8 +287,7 @@ int gflux_switch_mm_proc(struct gflux_mm_ctx *ctx, int proc_key_from,
 	/* Transfer the target lookup reference to this host thread. */
 	host_thread->active = proc_to;
 	if (host_thread->thread)
-		gflux_thread_set_user_mm(host_thread->thread,
-					 proc_to->aspace ? proc_to->aspace->root : NULL);
+		gflux_thread_set_aspace(host_thread->thread, proc_to->aspace);
 	preempt_enable();
 	/* Drop the task MM ref first; proc_from still owns the address space. */
 	mmput(mm_from);

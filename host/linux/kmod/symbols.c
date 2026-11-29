@@ -26,11 +26,9 @@ const struct vm_special_mapping *gflux_vdso_mapping;
 const struct vm_special_mapping *gflux_vvar_mapping;
 const struct vm_special_mapping *gflux_vclock_mapping;
 const struct vm_operations_struct *gflux_vma_dummy_vm_ops;
-struct vm_area_struct *(*gflux_install_special_mapping)(struct mm_struct *,
-	unsigned long, unsigned long, vm_flags_t, const struct vm_special_mapping *);
 gflux_host_munmap_fn gflux_do_munmap;
 long (*gflux_sys_execve)(struct pt_regs *);
-struct mm_struct *(*gflux_alloc_mm)(void);
+pgd_t *gflux_kernel_pgd;
 struct mm_struct *(*gflux_dup_mm)(struct task_struct *,
 				 struct mm_struct *);
 void (*gflux_switch_mm_irqs_off)(struct mm_struct *, struct mm_struct *,
@@ -76,6 +74,7 @@ static void *gflux_resolve_dup_mm_symbol(void)
 
 int __init gflux_symbols_init(void)
 {
+	struct mm_struct *kernel_mm;
 	void **sys_call_table;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
 	struct kprobe kp = { .symbol_name = "kallsyms_lookup_name" };
@@ -107,11 +106,10 @@ int __init gflux_symbols_init(void)
 	gflux_vma_dummy_vm_ops = (void *)gflux_lookup_symbol("vma_dummy_vm_ops");
 	gflux_vdso_mapping = (void *)gflux_lookup_symbol("vdso_mapping");
 	gflux_do_munmap = (void *)gflux_lookup_symbol("do_munmap");
-	gflux_install_special_mapping =
-		(void *)gflux_lookup_symbol("_install_special_mapping");
-	gflux_alloc_mm = (void *)gflux_lookup_symbol("mm_alloc");
-	if (!gflux_alloc_mm || !gflux_install_special_mapping)
+	kernel_mm = (void *)gflux_lookup_symbol("init_mm");
+	if (!kernel_mm)
 		return -ENOENT;
+	gflux_kernel_pgd = kernel_mm->pgd;
 	gflux_dup_mm = gflux_resolve_dup_mm_symbol();
 	if (!gflux_dup_mm)
 		return -ENOENT;
