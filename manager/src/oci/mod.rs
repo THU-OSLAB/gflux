@@ -36,34 +36,33 @@ pub struct Prepared {
     pub(crate) console_size: (u16, u16),
 }
 
-pub fn prepare(bundle: &Path, host_cpu: Option<usize>) -> io::Result<Prepared> {
-    prepare_resources(bundle, host_cpu, true, None)
+struct Admitted {
+    rlimits: Vec<(u32, u64, u64)>,
+    capabilities: (u32, [u64; launch::CAP_SETS]),
+    namespaces: u32,
+    port_start: Option<u16>,
+    ping_group_range: Option<(u32, u32)>,
+    umask: u32,
+    cache: Cache,
 }
 
-pub fn prepare_linux(bundle: &Path) -> io::Result<Prepared> {
-    prepare_resources(bundle, None, false, None)
-}
-
-pub(crate) fn prepare_linux_created(bundle: &Path, directory: &Path) -> io::Result<Prepared> {
-    prepare_resources(bundle, None, false, Some(directory))
-}
-
-fn prepare_resources(
-    bundle: &Path,
-    host_cpu: Option<usize>,
-    uos: bool,
-    control: Option<&Path>,
-) -> io::Result<Prepared> {
+/// Validate a bundle's OCI document without creating any runtime state. The
+/// runtime shim calls this before it creates the runtime root or container dir.
+pub(crate) fn validate(bundle: &Path, uos: bool) -> io::Result<()> {
     let base = fs::canonicalize(bundle)?;
     let config = Config::load(&base)?;
-    admission::validate_process_bounds(&config)?;
+    admit(&config, uos).map(|_| ())
+}
+
+/// Every check and derived value that depends only on the OCI document.
+fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
+    admission::validate_process_bounds(config)?;
     if uos && config.linux.cgroups_path.is_some() {
         return Err(invalid("cgroupsPath is available on the Linux backend"));
     }
-    let mut process = config.process;
+    let process = &config.process;
     let rlimits = limits::normalize_rlimits(&process.rlimits)?;
-    let (cap_present, cap_masks) =
-        capabilities::normalize_capabilities(process.capabilities.as_ref())?;
+    let capabilities = capabilities::normalize_capabilities(process.capabilities.as_ref())?;
     if process.args.is_empty()
         || process.args[0].is_empty()
         || process.args.len() > MAX_STRINGS
@@ -87,23 +86,44 @@ fn prepare_resources(
             return Err(invalid("OCI environment entries must be NAME=value"));
         }
     }
-    // Match Flux's configured runtime fallback only when OCI did not supply
-    // LD_LIBRARY_PATH. The image's Flux DSOs replace these files by guest bind
-    // mounts; no bundle file is overwritten and no host environment leaks in.
-    if !process
+    let has_library_path = process
         .env
         .iter()
-        .any(|value| value.starts_with("LD_LIBRARY_PATH="))
-    {
-        if process.env.len() == MAX_STRINGS {
-            return Err(invalid("no room for runtime library path"));
-        }
-        #[cfg(target_arch="x86_64")]
-        process.env.push("LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/lib64:/usr/lib64:/lib:/usr/lib".into());
+        .any(|value| value.starts_with("LD_LIBRARY_PATH="));
+    if !has_library_path && process.env.len() == MAX_STRINGS {
+        return Err(invalid("no room for runtime library path"));
     }
+    let namespaces = namespaces(&config.linux.namespaces)?;
+    let (port_start, ping_group_range) = sysctls(&config.linux.sysctl, namespaces)?;
+    admission::validate_policy_paths(&config.linux.masked_paths)?;
+    admission::validate_policy_paths(&config.linux.readonly_paths)?;
+    if !config.hostname.is_empty() && namespaces & libc::CLONE_NEWUTS as u32 == 0 {
+        return Err(invalid("hostname requires a UTS namespace"));
+    }
+    if process.console_size.is_some() && !process.terminal {
+        return Err(invalid("consoleSize requires terminal=true"));
+    }
+    let umask = process.user.umask.unwrap_or(0o022);
+    if umask > 0o777 {
+        return Err(invalid("invalid process user umask"));
+    }
+    let cache = admission::root_cache(&config.annotations, config.root.readonly)?;
+    let _ = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
+    Ok(Admitted {
+        rlimits,
+        capabilities,
+        namespaces,
+        port_start,
+        ping_group_range,
+        umask,
+        cache,
+    })
+}
+
+fn namespaces(entries: &[config::Namespace]) -> io::Result<u32> {
     let mut namespaces: u32 = libc::CLONE_NEWNS as u32;
     let mut seen = std::collections::BTreeSet::new();
-    for namespace in config.linux.namespaces {
+    for namespace in entries {
         if namespace.path.is_some() || !seen.insert(namespace.kind.clone()) {
             return Err(invalid(
                 "namespace joining and duplicate namespace entries are unsupported",
@@ -120,9 +140,19 @@ fn prepare_resources(
             _ => return Err(invalid(format!("unsupported namespace {}", namespace.kind))),
         } as u32;
     }
+    Ok(namespaces)
+}
+
+/// Network sysctls derived from the OCI document.
+type SysctlPolicy = (Option<u16>, Option<(u32, u32)>);
+
+fn sysctls(
+    sysctl: &std::collections::BTreeMap<String, String>,
+    namespaces: u32,
+) -> io::Result<SysctlPolicy> {
     let mut port_start = None;
     let mut ping_group_range = None;
-    for (key, value) in config.linux.sysctl {
+    for (key, value) in sysctl {
         if namespaces & libc::CLONE_NEWNET as u32 == 0 {
             return Err(invalid(format!(
                 "sysctl {key} requires a private network namespace"
@@ -153,19 +183,45 @@ fn prepare_resources(
             _ => return Err(invalid(format!("unsupported sysctl {key}"))),
         }
     }
-    admission::validate_policy_paths(&config.linux.masked_paths)?;
-    admission::validate_policy_paths(&config.linux.readonly_paths)?;
-    if !config.hostname.is_empty() && namespaces & libc::CLONE_NEWUTS as u32 == 0 {
-        return Err(invalid("hostname requires a UTS namespace"));
+    Ok((port_start, ping_group_range))
+}
+
+pub fn prepare(bundle: &Path, host_cpu: Option<usize>) -> io::Result<Prepared> {
+    prepare_resources(bundle, host_cpu, true, None)
+}
+
+pub fn prepare_linux(bundle: &Path) -> io::Result<Prepared> {
+    prepare_resources(bundle, None, false, None)
+}
+
+pub(crate) fn prepare_linux_created(bundle: &Path, directory: &Path) -> io::Result<Prepared> {
+    prepare_resources(bundle, None, false, Some(directory))
+}
+
+fn prepare_resources(
+    bundle: &Path,
+    host_cpu: Option<usize>,
+    uos: bool,
+    control: Option<&Path>,
+) -> io::Result<Prepared> {
+    let base = fs::canonicalize(bundle)?;
+    let config = Config::load(&base)?;
+    let admitted = admit(&config, uos)?;
+    let mut process = config.process;
+    // Match Flux's configured runtime fallback only when OCI did not supply
+    // LD_LIBRARY_PATH. The image's Flux DSOs replace these files by guest bind
+    // mounts; no bundle file is overwritten and no host environment leaks in.
+    if !process
+        .env
+        .iter()
+        .any(|value| value.starts_with("LD_LIBRARY_PATH="))
+    {
+        #[cfg(target_arch = "x86_64")]
+        process.env.push("LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/lib64:/usr/lib64:/lib:/usr/lib".into());
     }
-    if process.console_size.is_some() && !process.terminal {
-        return Err(invalid("consoleSize requires terminal=true"));
-    }
-    let umask = process.user.umask.unwrap_or(0o022);
-    if umask > 0o777 {
-        return Err(invalid("invalid process user umask"));
-    }
-    let cache = admission::root_cache(&config.annotations, config.root.readonly)?;
+    let namespaces = admitted.namespaces;
+    let umask = admitted.umask;
+    let cache = admitted.cache;
     let root = admission::authorized_source(&base.join(config.root.path))?;
     let mut exports = vec![Export {
         tag: "gflux-root".into(),
@@ -233,8 +289,8 @@ fn prepare_resources(
             .into_iter()
             .map(devices::DevicePolicy::normalize)
             .collect::<io::Result<_>>()?,
-        port_start,
-        ping_group_range,
+        port_start: admitted.port_start,
+        ping_group_range: admitted.ping_group_range,
         uid: process.user.uid,
         gid: process.user.gid,
         umask,
@@ -246,7 +302,8 @@ fn prepare_resources(
         env: process.env,
         groups: process.user.additional_gids,
         mounts,
-        limits: rlimits
+        limits: admitted
+            .rlimits
             .into_iter()
             .map(|(resource, soft, hard)| launch::ResourceLimit {
                 resource,
@@ -255,8 +312,8 @@ fn prepare_resources(
             })
             .collect(),
         capabilities: launch::Capabilities {
-            present: cap_present,
-            masks: cap_masks,
+            present: admitted.capabilities.0,
+            masks: admitted.capabilities.1,
         },
         masked_paths: config.linux.masked_paths,
         readonly_paths: config.linux.readonly_paths,

@@ -57,7 +57,9 @@ pub fn run(mode: Host) -> io::Result<u8> {
                     message.as_ptr().cast(),
                     message.len(),
                 );
-                libc::write(console.handshake()[1], b"E".as_ptr().cast(), 1);
+                if let Some(handshake) = console.handshake_write() {
+                    libc::write(handshake, b"E".as_ptr().cast(), 1);
+                }
                 libc::_exit(126);
             }
         }
@@ -67,12 +69,11 @@ pub fn run(mode: Host) -> io::Result<u8> {
     }
     reaper::install(child, mode)?;
     console.close_child_ends();
+    let handshake = console.take_handshake_read()?;
     if config.flags & launch::WAIT_FOR_START != 0 {
-        control::await_start(console.handshake()[0])?;
+        control::await_start(handshake.as_raw_fd())?;
     }
-    let handshake = console.take_handshake_read();
     control::await_exec(&handshake)?;
-    drop(handshake);
     publish("started", "started\n")?;
     let status = match mode {
         Host::Linux if console.terminal() => reaper::reap(child)?,

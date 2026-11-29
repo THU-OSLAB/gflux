@@ -77,14 +77,18 @@ pub fn exec(config: &Launch, mode: Host, console: &Console, diagnostic: i32) -> 
     credentials::prepare(&config.capabilities, config.uid)?;
     credentials::set_identity(config.uid, config.gid, &config.groups)?;
     credentials::apply(&config.capabilities, config.uid)?;
-    credentials::set_umask(config.umask);
+    unsafe {
+        libc::umask(config.umask);
+    }
     if config.flags & launch::NO_NEW_PRIVILEGES != 0 {
         check(
             unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1u64, 0u64, 0u64, 0u64) } as _,
             "no new privileges",
         )?;
     }
-    let handshake = console.handshake()[1];
+    let handshake = console
+        .handshake_write()
+        .ok_or_else(|| io::Error::other("handshake write end is missing"))?;
     if diagnostic < 3 || diagnostic >= handshake {
         return Err(io::Error::other("bootstrap descriptor order"));
     }

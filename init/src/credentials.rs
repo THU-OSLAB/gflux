@@ -89,13 +89,6 @@ pub fn set_identity(uid: u32, gid: u32, groups: &[u32]) -> io::Result<()> {
     Ok(())
 }
 
-/// Apply the workload umask after its capability sets are final.
-pub fn set_umask(mask: u32) {
-    unsafe {
-        libc::umask(mask);
-    }
-}
-
 pub fn apply(policy: &Capabilities, uid: u32) -> io::Result<()> {
     if policy.present == 0 {
         return Ok(());

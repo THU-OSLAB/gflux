@@ -4,7 +4,7 @@ use crate::syscall::{self, check};
 use crate::transport;
 use gflux_abi::launch::{self, Launch};
 use std::io;
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 pub struct Pipes([[i32; 2]; 3]);
 
@@ -45,25 +45,35 @@ fn pipe() -> io::Result<[i32; 2]> {
     Ok(pair)
 }
 
-fn socketpair() -> io::Result<[i32; 2]> {
+/// Create the gate pair as owned descriptors so every early return closes it.
+fn handshake_pair(wait: bool) -> io::Result<[OwnedFd; 2]> {
     let mut pair = [-1; 2];
-    check(
-        unsafe {
-            libc::socketpair(
-                libc::AF_UNIX,
-                libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
-                0,
-                pair.as_mut_ptr(),
-            )
-        } as _,
-        "start handshake",
-    )?;
-    Ok(pair)
+    let (result, operation) = if wait {
+        (
+            unsafe {
+                libc::socketpair(
+                    libc::AF_UNIX,
+                    libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                    0,
+                    pair.as_mut_ptr(),
+                )
+            },
+            "start handshake",
+        )
+    } else {
+        (
+            unsafe { libc::pipe2(pair.as_mut_ptr(), libc::O_CLOEXEC) },
+            "pipe",
+        )
+    };
+    check(result as _, operation)?;
+    // SAFETY: both descriptors were just created and are owned by the Console.
+    Ok(pair.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }))
 }
 
 /// Everything the trusted init holds for the application's stdio and start gate.
 pub struct Console {
-    handshake: [i32; 2],
+    handshake: [Option<OwnedFd>; 2],
     pipes: Pipes,
     terminal: bool,
     tty: Option<OwnedFd>,
@@ -72,11 +82,7 @@ pub struct Console {
 
 impl Console {
     pub fn prepare(config: &Launch, mode: Host) -> io::Result<Self> {
-        let handshake = if config.flags & launch::WAIT_FOR_START != 0 {
-            socketpair()?
-        } else {
-            pipe()?
-        };
+        let handshake = handshake_pair(config.flags & launch::WAIT_FOR_START != 0)?.map(Some);
         let terminal = config.flags & launch::TERMINAL != 0;
         let ports = if mode == Host::Uos {
             if terminal {
@@ -127,10 +133,7 @@ impl Console {
     }
 
     pub fn tty(&self) -> Option<i32> {
-        self.tty.as_ref().map(|fd| {
-            use std::os::fd::AsRawFd;
-            fd.as_raw_fd()
-        })
+        self.tty.as_ref().map(AsRawFd::as_raw_fd)
     }
 
     pub fn ports(&self) -> &[OwnedFd] {
@@ -150,16 +153,16 @@ impl Console {
         (&self.ports, &mut self.pipes.0)
     }
 
-    pub fn handshake(&self) -> [i32; 2] {
-        self.handshake
+    /// Descriptor the child writes to acknowledge setup.
+    pub fn handshake_write(&self) -> Option<i32> {
+        self.handshake[1].as_ref().map(AsRawFd::as_raw_fd)
     }
 
     /// Take the gate's read end so dropping the owner closes it on every path.
-    pub fn take_handshake_read(&mut self) -> OwnedFd {
-        let fd = std::mem::replace(&mut self.handshake[0], -1);
-        // SAFETY: the read end is owned by this Console and is transferred out
-        // exactly once; the slot is invalidated above.
-        unsafe { OwnedFd::from_raw_fd(fd) }
+    pub fn take_handshake_read(&mut self) -> io::Result<OwnedFd> {
+        self.handshake[0]
+            .take()
+            .ok_or_else(|| io::Error::other("handshake read end was already released"))
     }
 
     /// Descriptors the application receives as stdin, stdout and stderr.
@@ -181,12 +184,12 @@ impl Console {
 
     /// Drop the gate's read end in the child; it only acknowledges exec.
     pub fn close_child_read_end(&mut self) {
-        syscall::close(&mut self.handshake[0]);
+        self.handshake[0] = None;
     }
 
     /// Drop the gate's write end and the child's pipe ends in the parent.
     pub fn close_child_ends(&mut self) {
-        syscall::close(&mut self.handshake[1]);
+        self.handshake[1] = None;
         if !self.terminal {
             for (stream, end) in [(0, 0), (1, 1), (2, 1)] {
                 syscall::close(&mut self.pipes.0[stream][end]);

@@ -12,30 +12,47 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-fn create(dir: &Path, args: &[String]) -> io::Result<()> {
-    let mut bundle = env::current_dir()?;
-    let mut pidfile = None;
-    let mut console_socket = None;
-    let mut iter = args.iter();
-    while let Some(opt) = iter.next() {
-        let val = iter
-            .next()
-            .ok_or_else(|| error("missing create option value"))?;
-        match &**opt {
-            "--bundle" | "-b" => bundle = val.into(),
-            "--console-socket" if console_socket.is_none() => console_socket = Some(val),
-            "--pid-file" => pidfile = Some(PathBuf::from(val)),
-            _ => return Err(error("unsupported create option")),
+struct CreateOptions {
+    bundle: PathBuf,
+    pidfile: Option<PathBuf>,
+    console_socket: Option<PathBuf>,
+}
+
+impl CreateOptions {
+    fn parse(args: &[String]) -> io::Result<Self> {
+        let mut bundle = None;
+        let mut pidfile = None;
+        let mut console_socket = None;
+        let mut iter = args.iter();
+        while let Some(opt) = iter.next() {
+            let val = iter
+                .next()
+                .ok_or_else(|| error("missing create option value"))?;
+            match &**opt {
+                "--bundle" | "-b" => bundle = Some(PathBuf::from(val)),
+                "--console-socket" if console_socket.is_none() => {
+                    console_socket = Some(PathBuf::from(val));
+                }
+                "--pid-file" => pidfile = Some(PathBuf::from(val)),
+                _ => return Err(error("unsupported create option")),
+            }
         }
+        Ok(Self {
+            bundle: fs::canonicalize(bundle.unwrap_or(env::current_dir()?))?,
+            pidfile,
+            console_socket,
+        })
     }
-    let bundle = fs::canonicalize(bundle)?;
+}
+
+fn create(dir: &Path, options: &CreateOptions) -> io::Result<()> {
     let control = dir.join("control");
     let mut cmd = Command::new(env::current_exe()?);
     cmd.arg("__supervise")
         .arg(&control)
         .arg("--bundle")
-        .arg(&bundle);
-    if let Some(socket) = console_socket {
+        .arg(&options.bundle);
+    if let Some(socket) = &options.console_socket {
         // The shim waits for the create command's diagnostic pipe to close.
         // The host Linux backend receives its own PTY when the supervisor starts it.
         cmd.arg("--console-socket")
@@ -73,19 +90,19 @@ fn create(dir: &Path, args: &[String]) -> io::Result<()> {
     let result = (|| {
         let pid = child.id() as i32;
         let p = Process {
-            bundle,
+            bundle: options.bundle.clone(),
             owner: ProcessIdentity::capture(pid)?,
         };
         let tmp = dir.join("process.tmp");
         fs::write(&tmp, serde_json::to_vec(&p)?)?;
         fs::rename(tmp, dir.join("process.json"))?;
         await_marker(&control, "created", &p)?;
-        if let Some(file) = pidfile {
+        if let Some(file) = &options.pidfile {
             let mut fd = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
-                .open(&file)?;
+                .open(file)?;
             if let Err(e) = write!(fd, "{pid}") {
                 let _ = fs::remove_file(file);
                 return Err(e);
@@ -164,6 +181,14 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
     {
         return Err(error("invalid container id"));
     }
+    let creating = (command == "create")
+        .then(|| CreateOptions::parse(&rest))
+        .transpose()?;
+    if let Some(options) = &creating {
+        // Admission of the OCI document happens before any runtime directory,
+        // lock or supervisor process is created.
+        crate::oci::validate(&options.bundle, false)?;
+    }
     if command == "create" {
         fs::DirBuilder::new()
             .recursive(true)
@@ -179,8 +204,8 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
     }
     let dir = root.join(&id);
     let control = dir.join("control");
-    if command == "create" {
-        create(&dir, &rest)?;
+    if let Some(options) = &creating {
+        create(&dir, options)?;
         return Ok(0);
     }
     let _guard = lock(&dir)?;
