@@ -8,9 +8,9 @@
  * write it; the kernel PKRU populates each 64-byte slot.
  *
  * Ordinary returns also need POPFQ without writing the application stack.
- * Each CPU gets a page pair after the slots: an application-writable IRQ
+ * Each CPU gets a page pair after the slots: an application-writable UINTR
  * landing page followed by a shared-pkey page containing the flags word.
- * RSP points at the first word of the latter page. Hardware IRQ delivery
+ * RSP points at the first word of the latter page. Hardware UINTR delivery
  * and entry scratch then stay entirely in the preceding writable page,
  * while POPFQ reads an application-read-only word. The final MOV/JMP return
  * preserves UIF and never writes below the application's saved RSP.

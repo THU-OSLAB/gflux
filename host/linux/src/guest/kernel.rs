@@ -83,10 +83,10 @@ impl Kernel {
             sigreturn_entry: unsafe {
                 symbol::<Empty>(&library, c"flux_syscall_sigreturn_nostack")?
             } as *const c_void,
-            interrupt_entry: unsafe { symbol::<Empty>(&library, c"flux_irq_entry")? }
+            interrupt_entry: unsafe { symbol::<Empty>(&library, c"flux_uintr_handler")? }
                 as *const c_void,
             #[cfg(target_arch = "x86_64")]
-            synthetic_entry: unsafe { symbol::<Empty>(&library, c"flux_irq_stack")? }
+            synthetic_entry: unsafe { symbol::<Empty>(&library, c"flux_uintr_signal_stack")? }
                 as *const c_void,
             _library: library,
         };

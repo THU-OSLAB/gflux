@@ -28,7 +28,7 @@ struct pt_regs {
 	u64 di;
 	u64 ax;
 	u64 orig_ax; /* syscall */
-	u64 irq_vector; /* saved on a User-Interrupt Delivery */
+	u64 uirrv; /* saved on a User-Interrupt Delivery */
 	/* Return frame for uiret */
 	u64 ip;
 	union {
@@ -95,7 +95,7 @@ static inline void user_stack_pointer_set(struct pt_regs *regs,
 static __always_inline bool regs_irqs_disabled(struct pt_regs *regs)
 {
 	/*
-	 * This describes the interrupted state, not the live UIF.  Real IRQ
+	 * This describes the interrupted state, not the live UIF.  Real UINTR
 	 * and synthetic signal injection enter only for captured prior UIF=1;
 	 * captured UIF=0 leaves the work pending instead.
 	 */

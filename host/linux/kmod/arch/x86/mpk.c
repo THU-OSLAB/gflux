@@ -581,9 +581,9 @@ int flux_mpk_validate_app_range(struct flux_mm_ctx *ctx, unsigned long arg)
 	 * validate-only zero result, and non-app mappings remain errors.
 	 */
 	if (!ret && alias_only && cursor == end)
-		ret = FLUX_MPK_APP_RANGE_ALIAS;
+		ret = FLUX_APP_RANGE_ALIAS;
 	else if (!ret && shadow_only && saw_shadow)
-		ret = FLUX_MPK_APP_RANGE_SHADOW;
+		ret = FLUX_APP_RANGE_SHADOW;
 	mmap_read_unlock(current->mm);
 	mutex_unlock(flux_alias_mm_lock(current->mm));
 

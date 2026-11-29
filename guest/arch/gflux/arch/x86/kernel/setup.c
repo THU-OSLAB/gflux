@@ -11,7 +11,7 @@
 #include <asm/x86/cpuid.h>
 #include <asm/x86/tsc.h>
 #include <asm/x86/fpu.h>
-#include <asm/x86/irq.h>
+#include <asm/x86/uintr.h>
 #include <asm/boot.h>
 #include <asm/flux_ops.h>
 
@@ -285,8 +285,8 @@ void flux_arch_init_ipi(int cpu)
 {
 	while (!flux_ops)
 		cpu_relax();
-	flux_ops->irq_register_ipi(cpu, FLUX_IPI_RESCHED);
-	flux_ops->irq_register_ipi(cpu, FLUX_IPI_CALLFUNC);
-	flux_ops->irq_register_ipi(cpu, FLUX_IPI_TICKBC);
-	flux_ops->irq_register_ipi(cpu, FLUX_IPI_SHUTDOWN);
+	flux_ops->uintr_register_ipi(cpu, FLUX_IPI_RESCHED);
+	flux_ops->uintr_register_ipi(cpu, FLUX_IPI_CALLFUNC);
+	flux_ops->uintr_register_ipi(cpu, FLUX_IPI_TICKBC);
+	flux_ops->uintr_register_ipi(cpu, FLUX_IPI_SHUTDOWN);
 }

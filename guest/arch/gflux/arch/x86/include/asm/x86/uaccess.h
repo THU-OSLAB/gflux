@@ -67,12 +67,20 @@ copy_user_generic(void *to, const void *from, unsigned long len)
 static __always_inline __must_check unsigned long
 raw_copy_from_user(void *dst, const void __user *src, unsigned long size)
 {
+#ifdef CONFIG_GFLUX_MPK
+	if (unlikely(!flux_mpk_uaccess_ok(src, size)))
+		return size;
+#endif
 	return copy_user_generic(dst, (__force void *)src, size);
 }
 
 static __always_inline __must_check unsigned long
 raw_copy_to_user(void __user *dst, const void *src, unsigned long size)
 {
+#ifdef CONFIG_GFLUX_MPK
+	if (unlikely(!flux_mpk_uaccess_ok(dst, size)))
+		return size;
+#endif
 	return copy_user_generic((__force void *)dst, src, size);
 }
 
@@ -83,6 +91,10 @@ raw_copy_to_user(void __user *dst, const void *src, unsigned long size)
 static __always_inline __must_check unsigned long
 __clear_user(void __user *addr, unsigned long size)
 {
+#ifdef CONFIG_GFLUX_MPK
+	if (unlikely(!flux_mpk_uaccess_ok(addr, size)))
+		return size;
+#endif
 	/*
 	 * No memory constraint because it doesn't change any memory gcc
 	 * knows about.

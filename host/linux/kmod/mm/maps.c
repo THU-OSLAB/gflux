@@ -123,8 +123,8 @@ out:
 
 int flux_mm_get_base_maps(struct flux_mm_ctx *ctx, unsigned long arg)
 {
-	struct flux_mpk_base_maps req;
-	struct flux_mpk_base_map *maps = NULL;
+	struct flux_base_maps req;
+	struct flux_base_map *maps = NULL;
 	struct flux_mm_range *range;
 	unsigned int nr = 0, i = 0;
 	int err = 0;
@@ -176,7 +176,7 @@ out_copy_req:
 int flux_mm_get_app_maps(struct flux_mm_ctx *ctx, unsigned long arg)
 {
 	struct flux_mm_app_maps req;
-	struct flux_mpk_base_map *maps = NULL;
+	struct flux_base_map *maps = NULL;
 	struct vm_area_struct *vma;
 	struct flux_proc *proc;
 	struct mm_struct *mm;

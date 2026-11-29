@@ -32,7 +32,11 @@ static inline int flux_host_dev_copy_mm(bool for_fork)
 {
 	int proc_key, err;
 
+#ifdef CONFIG_GFLUX_UINTR
+	unsigned int command = for_fork ? FLUX_DEV_IO_COPY_MM : FLUX_DEV_IO_COPY_EXEC_MM;
+#else
 	unsigned int command = for_fork ? FLUX_DEV_IO_COPY_PAIRED_MM : FLUX_DEV_IO_COPY_PAIRED_EXEC_MM;
+#endif
 
 	err = flux_host_dev_call_mm(command, &proc_key);
 	if (err < 0)
@@ -63,7 +67,11 @@ __flux_host_dev_alias_pages(unsigned long user_va, unsigned long src_va,
 		.src_va = src_va,
 		.nr = nr,
 		.prot = (u32)prot,
+#if defined(CONFIG_GFLUX_MPK)
+		.pkey = FLUX_MPK_APP_PKEY,
+#else
 		.pkey = 0,
+#endif
 		.flags = (shared ? FLUX_ALIAS_F_SHARED : 0) |
 			 (nowait ? FLUX_ALIAS_F_NOWAIT : 0) |
 			 (expected_pte_addr ? FLUX_ALIAS_F_CHECK_PTE : 0) |

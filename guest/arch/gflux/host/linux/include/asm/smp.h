@@ -71,7 +71,7 @@ void flux_cpu_clock_init(int cpu);
 
 extern void flux_may_change_sched_class(struct task_struct *p);
 
-extern int irq_timer_init(void);
+extern int uintr_timer_init(void);
 
 #endif /* !__ASSEMBLY__ */
 

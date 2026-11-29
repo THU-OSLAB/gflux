@@ -24,7 +24,7 @@
 #include <asm/x86/ptrace.h>
 #include <asm/x86/switch_to.h>
 #include <asm/x86/fpu.h>
-#include <asm/x86/irq.h>
+#include <asm/x86/uintr.h>
 #include <asm/x86/cpuid.h>
 #include <asm/x86/processor.h>
 #include <asm/x86/syscall.h>
@@ -46,7 +46,7 @@
 DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 	.current_task = &init_task,
 	.stack_top = (unsigned long)init_stack + THREAD_SIZE,
-	.flux_irq_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
+	.uintr_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
 	.preempt_count = INIT_PREEMPT_COUNT,
 	.current_proc_key = 0,
 	.host_tid = -1,
@@ -142,12 +142,21 @@ int copy_fpstate(struct task_struct *p)
 int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	memcpy(dst, src, arch_task_struct_size);
+#ifdef CONFIG_GFLUX_MPK
+	dst->thread.xol = NULL;
+	if (unlikely(src->thread.io_bitmap))
+		flux_io_bitmap_share(dst);
+#endif
 	return 0;
 }
 
 void arch_release_task_struct(struct task_struct *tsk)
 {
 	flux_xol_release(tsk);
+#ifdef CONFIG_GFLUX_MPK
+	if (unlikely(tsk->thread.io_bitmap))
+		flux_io_bitmap_exit(tsk);
+#endif
 }
 
 int flux_init_host_mm(struct mm_struct *mm, bool for_fork)
@@ -215,7 +224,7 @@ void destroy_context(struct mm_struct *mm)
 	mutex_destroy(&ctx->host_rewrite_mutex);
 }
 
-#define FLUX_IRQ_RETURN_PREFAULT_SIZE \
+#define FLUX_UINTR_RETURN_PREFAULT_SIZE \
 	(128 + sizeof(unsigned long) + 160 + \
 	 4 * sizeof(unsigned long) + 15)
 
@@ -228,6 +237,9 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	struct fork_frame *fork_frame;
 	struct inactive_task_frame *frame;
 
+#ifdef CONFIG_GFLUX_MPK
+	p->thread.mpk_uaccess_depth = 0;
+#endif
 
 	p->thread.fault_signal = 0;
 
@@ -277,10 +289,10 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	 */
 	sp = regs->sp;
 	if ((clone_flags & CLONE_VM) &&
-	    sp >= FLUX_IRQ_RETURN_PREFAULT_SIZE)
+	    sp >= FLUX_UINTR_RETURN_PREFAULT_SIZE)
 		(void)fault_in_safe_writeable(
-			(char __user *)(sp - FLUX_IRQ_RETURN_PREFAULT_SIZE),
-			FLUX_IRQ_RETURN_PREFAULT_SIZE);
+			(char __user *)(sp - FLUX_UINTR_RETURN_PREFAULT_SIZE),
+			FLUX_UINTR_RETURN_PREFAULT_SIZE);
 
 
 	if (clone_flags & CLONE_SETTLS)
@@ -372,7 +384,7 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 
 	raw_cpu_write(tls_pcpu.current_task, next_p);
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));
-	raw_cpu_write(tls_pcpu.flux_irq_stack_top, flux_irq_stack_top(next_p));
+	raw_cpu_write(tls_pcpu.uintr_stack_top, uintr_stack_top(next_p));
 
 	__switch_mm(prev_p, next_p);
 

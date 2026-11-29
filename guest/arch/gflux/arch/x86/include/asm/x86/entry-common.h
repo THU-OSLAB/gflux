@@ -10,7 +10,7 @@
  * Flux syscall entry is a normal CALL and does not change UIF.  Likewise, its
  * return is a JMP rather than UIRET, so the generic exit loop must preserve the
  * interrupted hardware state instead of applying the native-kernel IRQ
- * enable/disable protocol.  Real IRQ entry and local_irq_* retain their
+ * enable/disable protocol.  Real UINTR entry and local_irq_* retain their
  * hardware TESTUI/STUI/CLUI semantics.
  */
 static inline void local_irq_enable_exit_to_user(unsigned long ti_work)

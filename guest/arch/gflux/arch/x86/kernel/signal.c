@@ -239,7 +239,7 @@ fault:
 static inline unsigned long restart_syscall_instruction_size(
 	const struct pt_regs *regs)
 {
-	return regs->irq_vector ? 2 : RESTART_SYSCALL_INSTRUCTION_SIZE;
+	return regs->uirrv ? 2 : RESTART_SYSCALL_INSTRUCTION_SIZE;
 }
 
 static bool handle_signal(struct ksignal *ksig, struct pt_regs *regs)

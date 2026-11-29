@@ -96,6 +96,11 @@ struct thread_struct {
 	int fault_signal;
 	int fault_code;
 	unsigned int iopl_emul;
+#ifdef CONFIG_GFLUX_MPK
+	unsigned int mpk_uaccess_depth;
+	struct flux_xol_state *xol;
+	struct io_bitmap *io_bitmap;
+#endif
 };
 
 #define GET_TSC_CTL(adr) get_tsc_mode((adr))
@@ -130,15 +135,15 @@ extern void fill_cpuinfo(struct cpuinfo_x86 *c);
  *   +----------------------------------+ THREAD_SIZE / 2 bytes
  *   | syscall stack             		|
  *   | ...                              |
- *   +----------------------------------+ <- IRQ stack top
+ *   +----------------------------------+ <- uintr stack top
  *   | ...                              |
- *   | IRQ stack                      | THREAD_SIZE / 2 bytes
+ *   | uintr stack                      | THREAD_SIZE / 2 bytes
  *   | ...                              |
  *   +----------------------------------+ <- task stack base
  */
 #define task_xstate(p) (task_stack_page(p) + THREAD_SIZE - PAGE_SIZE)
 #define task_stack_top(p) ((unsigned long)(task_xstate(p)))
-#define flux_irq_stack_top(p) \
+#define uintr_stack_top(p) \
 	((unsigned long)(task_stack_page(p) + (THREAD_SIZE / 2)))
 #define task_sys_regs(p) ((void *)task_stack_top(p) - sizeof(struct pt_regs))
 #define task_pt_regs(p) (p->thread.regs)

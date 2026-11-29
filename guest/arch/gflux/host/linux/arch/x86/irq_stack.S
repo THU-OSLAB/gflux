@@ -9,6 +9,6 @@ SYM_CODE_START(flux_posix_user_entry)
 	rdfsbase %rax
 	wrfsbase %rsi
 	movq %rax, %rsi
-	jmp flux_resume_user_irq
+	jmp flux_resume_posix_user_irq
 SYM_CODE_END(flux_posix_user_entry)
 .section .note.GNU-stack,"",@progbits

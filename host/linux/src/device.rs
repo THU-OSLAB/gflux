@@ -98,7 +98,7 @@ pub struct Registration<'a> {
 impl<'a> Registration<'a> {
     pub fn bind(kernel: &Kernel, cpu: usize, stack: &'a SignalStack) -> io::Result<Self> {
         let mut owner = Self {
-            interrupt: open("/dev/flux_irq")?,
+            interrupt: open("/dev/flux_uintr")?,
             registered: false,
             _stack: stack,
         };

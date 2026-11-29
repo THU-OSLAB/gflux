@@ -18,7 +18,7 @@
 
 enum {
 	FLUX_DEV = 0,
-	FLUX_IRQ_DEV,
+	FLUX_UINTR_DEV,
 	FLUX_MM_DEV,
 	FLUX_LAST_DEV,
 	FLUX_NR_DEVS = FLUX_LAST_DEV,
@@ -156,10 +156,10 @@ struct flux_mm_app_maps {
 };
 
 #define FLUX_DEV_NAME "flux"
-#define FLUX_IRQ_DEV_NAME FLUX_DEV_NAME "_uintr"
+#define FLUX_UINTR_DEV_NAME FLUX_DEV_NAME "_uintr"
 #define FLUX_MM_DEV_NAME FLUX_DEV_NAME "_mm"
 #define FLUX_DEV_PATH "/dev/" FLUX_DEV_NAME
-#define FLUX_IRQ_DEV_PATH "/dev/" FLUX_IRQ_DEV_NAME
+#define FLUX_UINTR_DEV_PATH "/dev/" FLUX_UINTR_DEV_NAME
 #define FLUX_MM_DEV_PATH "/dev/" FLUX_MM_DEV_NAME
 
 struct uintr_upid {

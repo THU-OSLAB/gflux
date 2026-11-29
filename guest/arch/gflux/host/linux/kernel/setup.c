@@ -31,7 +31,11 @@
 
 #include <asm/boot.h>
 
+#ifdef CONFIG_GFLUX_UINTR
+extern struct flux_uipi_pcpu flux_uipi[NR_CPUS];
+#else
 extern int flux_worker_irq_fds[NR_CPUS];
+#endif
 
 int is_running;
 
@@ -176,6 +180,10 @@ void __init __noreturn flux_start_kernel(struct flux_host_info *host,
 
 	flux_host_mm_init();
 
+#if defined(CONFIG_GFLUX_MPK)
+	if (flux_host_mm_enable_mpk())
+		panic("failed to enable host MPK policy");
+#endif
 
 	/* init command line */
 	cmd_line_append("%s ", CONFIG_BUILTIN_CMDLINE);
@@ -189,7 +197,7 @@ void __init __noreturn flux_start_kernel(struct flux_host_info *host,
 	tls_pcpu.host_tid = flux_host_gettid();
 #endif
 
-	/* init irq ipi */
+	/* init uintr ipi */
 	flux_arch_init_ipi(0);
 
 #ifdef CONFIG_SMP
@@ -203,7 +211,12 @@ void __init __noreturn flux_start_kernel(struct flux_host_info *host,
 #endif
 
 	/* All worker endpoint descriptors are published before this barrier. */
+#ifdef CONFIG_GFLUX_UINTR
+	memcpy(&flux_uipi, host->uipi,
+	       sizeof(struct flux_uipi_pcpu) * flux_nr_cpus);
+#else
 	memcpy(flux_worker_irq_fds, host->uipi, sizeof(int) * flux_nr_cpus);
+#endif
 
 	flux_arch_start_kernel();
 }
