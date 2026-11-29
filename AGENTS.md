@@ -5,27 +5,29 @@ third-party code keeps its upstream conventions.
 
 ## Project scope
 
-- gflux is a secure container that runs inside one VM, comparable to gVisor in a VM. The target is x86-64 only. Do not add RISC-V, Arm or other ISA code.
-- L2 is the single LibOS Linux kernel (`l2/`, Linux 7.2). There is no second Linux version tree.
-- L1 is the privileged layer that L2 delegates to. It has two implementations: `l1/linux` (guest Linux kernel module plus host process) and `l1/uos` (the custom Rust kernel). `GFLUX_L1=linux|uos` selects it.
-- Use the terms L1 and L2 in code, build variables, Kconfig, logs and docs. Do not introduce or keep `gr0`, `gr3`, `R0`, `R3`, `monitor` or `backend` as names for these layers. "Linux worker thread" means a thread of the L1 Linux process; "vCPU" means a VM CPU; "L2 task" means a task scheduled by L2.
-- gflux does not depend on UINTR, MPK/PKU or binary rewriting. Applications are isolated from L2 by separate page tables; entry into L2 from an application (syscall, fault, interrupt) goes through the L1 switcher. Do not reintroduce instruction scanning, XOL, PKRU handling or UINTR paths.
+- gflux is a secure container comparable to gVisor. It runs on a Linux machine directly or inside a VM. The target is x86-64 only. Do not add RISC-V, Arm or other ISA code.
+- Layer names (use exactly these in code, build variables, Kconfig, logs and docs):
+  - **guest** (`guest/`): the gflux Linux kernel (Linux 7.2) that runs deprivileged and serves application syscalls, faults and interrupts. There is no second Linux version tree. It is not called a LibOS.
+  - **host** (`host/`): the privileged layer the guest delegates to, which owns the switcher, application page tables and CPU lending. Two implementations: `host/linux` (a Linux kernel module plus its worker process, on bare metal or inside a VM) and `host/uos` (the custom Rust kernel). `GFLUX_HOST=linux|uos` selects it.
+  - **manager** (`manager/`): OCI runtime and lifecycle control outside the sandbox. When gflux runs inside a VM, the outer side is called the VMM and the hypervisor; do not call it host.
+- Do not use `gr0`, `gr3`, `R0`, `R3`, `L0`/`L1`/`L2`, `monitor`, `backend` or `LibOS` as layer names. "Host worker thread" means a thread of the host/linux worker process; "vCPU" means a VM CPU; "guest task" means a task scheduled by the guest kernel.
+- gflux does not depend on UINTR, MPK/PKU or binary rewriting. Applications run on their own page tables; every entry from an application into the guest kernel (syscall, fault, interrupt) goes through the host switcher. Do not reintroduce instruction scanning, XOL, PKRU handling or UINTR paths.
 - Do not add SPDK, DPDK, RDMA, kernel-bypass drivers, performance probes, path/fault/CPU statistics counters or selftest hooks to the product code.
 
 ## Code structure
 
 - Rust code follows the layout style of ArceOS: one crate per responsibility a caller can name, a small public interface in the crate root, private implementation modules.
 - Use the standard Cargo layout. A crate keeps sources in `src/`. A binary is either `src/main.rs`, `src/bin/<name>.rs` (single file) or `src/bin/<name>/main.rs` with its private modules beside it. Do not mix a `src/bin/<name>.rs` with a `src/bin/<name>/` directory. Do not use `#[path]` to pull sources from another directory or crate.
-- Keep the top level small: `abi/`, `init/`, `manager/`, `l1/`, `l2/`, `include/`, `scripts/`, `playground/`, `third-party/`.
+- Keep the top level small: `abi/`, `init/`, `manager/`, `host/`, `guest/`, `include/`, `scripts/`, `playground/`, `third-party/`.
 - Avoid macros. Prefer functions, constants, `const fn`, traits and generics. Use `macro_rules!` only when no ordinary language construct can express the code; in C, use `static inline` functions and enums instead of function-like macros.
 - Keep conditional compilation minimal. A feature that is always on for the supported configuration is not a Kconfig option and has no `#ifdef`/`cfg`. Do not keep compatibility switches, legacy aliases, or fallback paths for removed features.
-- Validate only at trust boundaries: application input entering L2, L2 requests entering L1, and external input (OCI JSON, CLI, files). Inside one component, rely on its invariants. Do not add repeated range checks, redundant `validate_*` helpers, defensive re-checks of values the caller already guaranteed, or "impossible" error paths. Use `debug_assert!`/`BUG_ON` for real internal invariants.
+- Validate only at trust boundaries: application input entering the guest kernel, guest requests entering the host, and external input (OCI JSON, CLI, files). Inside one component, rely on its invariants. Do not add repeated range checks, redundant `validate_*` helpers, defensive re-checks of values the caller already guaranteed, or "impossible" error paths. Use `debug_assert!`/`BUG_ON` for real internal invariants.
 - When code is removed, remove it completely: its callers, ABI fields, constants, Kconfig entries, build rules, docs and tests. Do not leave stubs that return `EOPNOTSUPP` for removed features.
 
 ## Formatting and module boundaries
 
 - Use rustfmt. Format touched crates with `cargo fmt -p <package>`; the workspace check is `cargo fmt --all -- --check`.
-- Choose names that identify the owner of state, for example separate names for a Linux worker thread, a vCPU and an L2 task when all three appear in one operation.
+- Choose names that identify the owner of state, for example separate names for a host worker thread, a vCPU and a guest task when all three appear in one operation.
 
 ## Rustdoc and comments
 
