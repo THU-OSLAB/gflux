@@ -51,7 +51,7 @@
       "memory": "2G",
       "kernel_sha256": "4c74c168feaf720bd60ef382b7aca403b9ebc0cc885e7362ad22f2017e45cb7a"
     },
-    "monitor": {
+    "uos": {
       "host": "ar200ca-225h",
       "host_kernel": "6.17.13-flux",
       "features": [

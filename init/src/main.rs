@@ -9,7 +9,7 @@ static mut gflux_libc_entry_pkru: u32 = 0;
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let (mode, rights) = match args.as_slice() {
-        [] if unsafe { libc::getpid() } == 1 => (Transport::Monitor, None),
+        [] if unsafe { libc::getpid() } == 1 => (Transport::Uos, None),
         [option, value, rights, number]
             if option == "--transport" && value == "linux" && rights == "--rights" =>
         {
@@ -28,7 +28,7 @@ fn main() {
                 .unwrap_or("4294967267")
                 .parse::<u32>()
                 .map_err(std::io::Error::other)?;
-            if (mode == Transport::Monitor || expected != 0)
+            if (mode == Transport::Uos || expected != 0)
                 && unsafe { gflux_libc_entry_pkru } != expected
             {
                 return Err(std::io::Error::other(

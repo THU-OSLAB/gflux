@@ -1,4 +1,4 @@
-Subject: [PATCH] Linux 7.2: integrate the gFlux monitor backend
+Subject: [PATCH] Linux 7.2: integrate the gFlux uos L1
 
 --- a/Makefile
 +++ b/Makefile

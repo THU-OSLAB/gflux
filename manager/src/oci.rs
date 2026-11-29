@@ -464,7 +464,7 @@ fn normalize_mount(
     base: &Path,
     exports: &mut Vec<Export>,
     cache: Cache,
-    monitor: bool,
+    uos: bool,
 ) -> io::Result<LaunchMount> {
     container_path(&mount.destination)?;
     if mount.destination == "/" {
@@ -523,7 +523,7 @@ fn normalize_mount(
                 .ok_or_else(|| invalid("bind mount requires source"))?,
         );
         let canonical = fs::canonicalize(requested)?;
-        let file = !monitor && canonical.is_file();
+        let file = !uos && canonical.is_file();
         if recursive && !file {
             return Err(invalid("recursive directory exports are unsupported"));
         }
@@ -551,7 +551,7 @@ fn normalize_mount(
             .into(),
         )
     } else {
-        let kind = if !monitor && mount.kind == "cgroup" {
+        let kind = if !uos && mount.kind == "cgroup" {
             "cgroup2".to_owned()
         } else {
             mount.kind
@@ -588,7 +588,7 @@ pub(crate) fn prepare_linux_created(bundle: &Path, directory: &Path) -> io::Resu
 fn prepare_resources(
     bundle: &Path,
     l1_cpu: Option<usize>,
-    monitor: bool,
+    uos: bool,
     control: Option<&Path>,
 ) -> io::Result<Prepared> {
     let base = fs::canonicalize(bundle)?;
@@ -601,7 +601,7 @@ fn prepare_resources(
     }
     let config: Config =
         serde_json::from_slice(&json).map_err(|error| invalid(format!("OCI JSON: {error}")))?;
-    if monitor && config.linux.cgroups_path.is_some() {
+    if uos && config.linux.cgroups_path.is_some() {
         return Err(invalid("cgroupsPath is available on the Linux backend"));
     }
     let version: Vec<_> = config.oci_version.split('.').collect();
@@ -729,15 +729,15 @@ fn prepare_resources(
     let mut caches = bind_cache_policies(&config.annotations, &config.mounts)?;
     let mut mounts = Vec::new();
     for mount in config.mounts {
-        let cache = caches.remove(&mount.destination).unwrap_or(if monitor {
+        let cache = caches.remove(&mount.destination).unwrap_or(if uos {
             Cache::Mutable
         } else {
             Cache::Exclusive
         });
-        mounts.push(normalize_mount(mount, &base, &mut exports, cache, monitor)?);
+        mounts.push(normalize_mount(mount, &base, &mut exports, cache, uos)?);
     }
     crate::hostfs::validate_cache_aliases(&exports)?;
-    if monitor
+    if uos
         && exports.len() + 1 + usize::from(!process.terminal) > gflux_abi::limits::MAX_PCI_DEVICES
     {
         return Err(invalid("too many OCI host exports"));
@@ -835,7 +835,7 @@ fn prepare_resources(
         exports,
         l1_cpu,
     };
-    manifest.validate_resources(if monitor {
+    manifest.validate_resources(if uos {
         gflux_abi::limits::MAX_PCI_DEVICES
     } else {
         MAX_MOUNTS + 2

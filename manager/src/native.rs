@@ -1,5 +1,5 @@
 //! Linux process lifecycle consumes the same prepared OCI resources as the
-//! monitor controller. Backend internals are reached only through their CLI.
+//! uos controller. Backend internals are reached only through their CLI.
 use crate::{
     oci,
     platform::process::{self as supervisor, OwnedChild},
@@ -124,7 +124,7 @@ fn boot(
         .map_err(|error| invalid(&error.to_string()))?;
     if launch.flags & launch::IMMUTABLE_EXEC != 0 {
         return Err(invalid(
-            "immutable execution images require the monitor ABI",
+            "immutable execution images require the uos ABI",
         ));
     }
     let mut mounts = Vec::new();

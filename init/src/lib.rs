@@ -19,7 +19,7 @@ static CHILD: AtomicI32 = AtomicI32::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Transport {
-    Monitor,
+    Uos,
     Linux,
 }
 
@@ -37,8 +37,8 @@ impl Transport {
             return Err(io::Error::other("invalid export identifier"));
         }
         match self {
-            Self::Monitor if file => Err(io::Error::other("file export requires Linux transport")),
-            Self::Monitor => sys::mount(
+            Self::Uos if file => Err(io::Error::other("file export requires Linux transport")),
+            Self::Uos => sys::mount(
                 Some(&sys::string(tag)?),
                 target,
                 Some(c"virtiofs"),
@@ -124,11 +124,11 @@ extern "C" fn forward(signal: i32) {
 }
 
 /// Must run as a single-threaded program in the LibOS bootstrap mount view.
-/// Linux mode requires the resources mounted by the native backend; monitor
-/// mode starts as PID 1 and acquires its resources from named device exports.
+/// Linux L1 requires the resources mounted by the native backend; uos mode
+/// starts as PID 1 and acquires its resources from named device exports.
 pub fn run(mode: Transport) -> io::Result<u8> {
-    if mode == Transport::Monitor && unsafe { libc::getpid() } != 1 {
-        return Err(io::Error::other("monitor init requires PID 1"));
+    if mode == Transport::Uos && unsafe { libc::getpid() } != 1 {
+        return Err(io::Error::other("uos init requires PID 1"));
     }
     if mode == Transport::Linux
         && !std::fs::read_to_string("/proc/self/mountinfo")?
@@ -146,7 +146,7 @@ pub fn run(mode: Transport) -> io::Result<u8> {
         "diagnostic descriptor",
     )?;
     sys::mkdir(CONTROL, 0o700)?;
-    if mode == Transport::Monitor {
+    if mode == Transport::Uos {
         mode.mount_export(
             "gflux-control",
             c"/gflux-control",
@@ -156,7 +156,7 @@ pub fn run(mode: Transport) -> io::Result<u8> {
     let config = load().map_err(|error| io::Error::other(format!("load launch: {error}")))?;
     if mode == Transport::Linux && config.flags & launch::IMMUTABLE_EXEC != 0 {
         return Err(io::Error::other(
-            "immutable executable roots require the monitor image ABI",
+            "immutable executable roots require the uos image ABI",
         ));
     }
     // Root the workload's cgroup namespace at its final membership.
@@ -208,7 +208,7 @@ pub fn run(mode: Transport) -> io::Result<u8> {
     };
     let mut pipes = Pipes([[-1; 2]; 3]);
     let terminal = config.flags & TERMINAL != 0;
-    let ports = if mode == Transport::Monitor {
+    let ports = if mode == Transport::Uos {
         if terminal {
             transport::ports(&["gflux.terminal"], 0xa7)
                 .map_err(|error| io::Error::other(format!("terminal ports: {error}")))?
@@ -233,7 +233,7 @@ pub fn run(mode: Transport) -> io::Result<u8> {
             "bootstrap byte streams",
         )?;
     }
-    let tty = if terminal && mode == Transport::Monitor {
+    let tty = if terminal && mode == Transport::Uos {
         Some(transport::terminal_device()?)
     } else {
         None
@@ -307,10 +307,10 @@ pub fn run(mode: Transport) -> io::Result<u8> {
     let status = match mode {
         Transport::Linux if terminal => transport::reap(child)?,
         Transport::Linux => transport::raw_wait(child, [0, 1, 2], &mut pipes.0)?,
-        Transport::Monitor if terminal => {
+        Transport::Uos if terminal => {
             transport::terminal_wait(child, &ports[0], tty.as_ref().unwrap())?
         }
-        Transport::Monitor => transport::stream_wait(child, &ports, &mut pipes.0)?,
+        Transport::Uos => transport::stream_wait(child, &ports, &mut pipes.0)?,
     };
     CHILD.store(0, Ordering::Relaxed);
     let status = if libc::WIFEXITED(status) {

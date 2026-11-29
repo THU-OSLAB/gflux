@@ -255,7 +255,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         }
         Syscall::SetGsBase => {
             // The L1 entry has swapped GS: update the inactive CPL3 base, never
-            // this monitor's active per-CPU base. Authorization above must
+            // this L1's active per-CPU base. Authorization above must
             // precede the MSR write, including for canonical but hostile input.
             if frame.rdi >= context::USER_LIMIT {
                 frame.rax = GATE_INVALID_ARGUMENT as u64;

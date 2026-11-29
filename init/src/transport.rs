@@ -1,4 +1,4 @@
-//! Monitor ports carry only bytes/control. Linux supplies ordinary inherited
+//! uos ports carry only bytes/control. Linux supplies ordinary inherited
 //! streams; tty, sessions and job control always belong to the LibOS Linux.
 use crate::sys::{self, check};
 use std::io;
