@@ -3,13 +3,14 @@
  * Guest side of the host switcher.
  *
  * The guest kernel runs in the host process; an application runs on its own
- * page table and reaches the guest only through the host module. Returning to
- * the application stores its registers in this CPU's thread state page and
- * issues the RUN ioctl; when RUN returns, the page says why the application
- * stopped (system call, exception, or pending guest events) and holds its
- * registers. Guest events (timer, IPIs, queued host signals) arrive as bits in
- * the same page; the guest takes them when it returns to the application, when
- * it halts, and when it re-enables interrupts.
+ * page table and reaches the guest only through the host module's switcher.
+ * Returning to the application stores its registers in this CPU's thread
+ * state page and executes the RUN hypercall; when the application stops, the
+ * switcher resumes the guest at gflux_kernel_entry with the page saying why
+ * (system call, exception, or an interrupt) and holding its registers. Guest
+ * events (timer, IPIs, queued host signals) arrive as bits in the same page;
+ * the guest takes them when the application stops, when it halts, and when
+ * it re-enables interrupts.
  */
 #include <linux/entry-common.h>
 #include <linux/hardirq.h>
@@ -42,6 +43,7 @@ void gflux_thread_state_init(int cpu)
 	struct gflux_thread_state *state = &gflux_thread_pages[cpu].state;
 
 	state->cpu = cpu;
+	state->kernel_entry = (unsigned long)gflux_kernel_entry;
 	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_THREAD_STATE, state))
 		panic("cannot register the thread state of CPU %d", cpu);
 }
@@ -136,6 +138,15 @@ void arch_cpu_idle(void)
 	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_HALT, 0))
 		panic("guest CPU halt failed");
 	raw_local_irq_enable();
+}
+
+void gflux_fpu_save(struct task_struct *task)
+{
+	if (!test_ti_thread_flag(task_thread_info(task), TIF_NEED_FPU_LOAD) &&
+	    test_ti_thread_flag(task_thread_info(task), TIF_USER)) {
+		save_xstate_full(task_xstate(task));
+		set_ti_thread_flag(task_thread_info(task), TIF_NEED_FPU_LOAD);
+	}
 }
 
 static bool gflux_bad_area(struct vm_area_struct *vma, unsigned long error)
@@ -235,13 +246,12 @@ static void gflux_user_trap(struct pt_regs *regs, unsigned long vector,
 }
 
 /*
- * Entered from gflux_run_user() on the task's kernel stack with regs at its
+ * Entered from gflux_kernel_entry on the task's kernel stack with regs at its
  * top. Handle why the application stopped, then return to it.
  */
 asmlinkage __noreturn void gflux_user_exit(struct pt_regs *regs)
 {
 	struct gflux_thread_state *state = this_cpu_read(tls_pcpu.thread_state);
-	struct xregs_state *xstate = task_xstate(current);
 
 	/* Entering from the application disables interrupts, as a trap gate would. */
 	this_cpu_write(tls_pcpu.irq_enabled, 0);
@@ -250,10 +260,11 @@ asmlinkage __noreturn void gflux_user_exit(struct pt_regs *regs)
 	current->thread.fsbase = state->frame.fsbase;
 	current->thread.gsbase = state->frame.gsbase;
 	current->thread.regs = regs;
-	/* Host calls may use vector registers; keep the application's. */
-	memset(&xstate->header, 0, sizeof(xstate->header));
-	save_xstate_full(xstate);
-	set_thread_flag(TIF_NEED_FPU_LOAD);
+	/*
+	 * The FPU registers hold the application's state; gflux_fpu_save()
+	 * stores it when guest code needs them.
+	 */
+	clear_thread_flag(TIF_NEED_FPU_LOAD);
 
 	switch (state->exit) {
 	case GFLUX_EXIT_SYSCALL:
@@ -290,5 +301,6 @@ __noreturn void syscall_ret_to_user(struct pt_regs *regs)
 	memcpy(&state->frame, regs, sizeof(*regs));
 	state->frame.fsbase = current->thread.fsbase;
 	state->frame.gsbase = current->thread.gsbase;
-	gflux_run_user();
+	state->kernel_sp = this_cpu_read(tls_pcpu.stack_top) - sizeof(struct pt_regs);
+	gflux_run_user(state);
 }

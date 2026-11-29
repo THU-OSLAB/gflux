@@ -257,6 +257,7 @@ int gflux_app_project(struct gflux_app_view *view, unsigned long seq,
 				 gflux_arch_alias_prot(writable, executable)) & VM_FAULT_ERROR ||
 	    !app_leaf_matches(vma, addr, page_to_pfn(source->page), executable, writable)) {
 		gflux_compat_zap_vma_ptes(vma, addr, PAGE_SIZE);
+		gflux_switcher_flush(view->root);
 		xa_erase(&view->pins, index);
 		gflux_alias_source_put(source);
 		err = -EFAULT;

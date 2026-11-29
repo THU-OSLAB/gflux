@@ -5,19 +5,28 @@
 /*
  * Contract between the guest kernel and the host module's switcher.
  *
+ * Each host thread owns one page-aligned struct gflux_thread_state in the host
+ * process, registered once with GFLUX_DEV_IO_THREAD_STATE. To run the
+ * application the guest writes its registers into frame, sets the kernel_*
+ * fields and executes SYSCALL with RAX = GFLUX_HYPERCALL_RUN. The switcher
+ * runs the application on the application page table of the guest process
+ * that the host thread currently executes. When the application traps, the
+ * switcher stores its registers in frame and the reason in exit, vector,
+ * error_code and address, and resumes the guest kernel at kernel_entry with
+ * RSP = kernel_sp and the kernel_* TLS bases; all other registers are
+ * undefined. The hypercall returns only if the host thread runs no guest
+ * process, with RAX = -ENOEXEC.
+ *
  * Guest events (timer, IPIs, queued host signals) are bits in pending. The
  * module never interrupts guest kernel code: the guest takes events when it
- * enables interrupts, returns to the application (RUN returns
- * GFLUX_EXIT_EVENT) or halts (HALT returns).
- *
- * Each host thread owns one page-aligned struct gflux_thread_state in the host
- * process, registered once with GFLUX_DEV_IO_THREAD_STATE. The guest writes the
- * application registers into frame and calls GFLUX_DEV_IO_RUN; the module runs
- * the application on the application page table of the guest process that the
- * host thread currently executes, and returns when the application traps into
- * the guest. The page stays mapped in the host mm, so the guest reads the exit
- * information without another call.
+ * enables interrupts, when the application stops with GFLUX_EXIT_EVENT, and
+ * when HALT returns.
  */
+
+/* Low 32 bits are not a host system call number. */
+#define GFLUX_HYPERCALL_RUN 0x67660000
+
+#ifndef __ASSEMBLY__
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
@@ -66,7 +75,7 @@ enum {
 
 struct gflux_thread_state {
 	struct gflux_user_frame frame;
-	/* Written by the module before RUN returns. */
+	/* Why the application stopped; written by the switcher. */
 	__u64 exit;
 	__u64 vector;
 	__u64 error_code;
@@ -75,14 +84,20 @@ struct gflux_thread_state {
 	__u64 pending;
 	/* Guest CPU served by this host thread; set before registration. */
 	__u64 cpu;
+	/* Where the guest kernel resumes when the application stops. */
+	__u64 kernel_entry;
+	__u64 kernel_sp;
+	__u64 kernel_fsbase;
+	__u64 kernel_gsbase;
 };
 
+
 #define GFLUX_DEV_IO_THREAD_STATE _IO(0x1000, 0x50)
-#define GFLUX_DEV_IO_RUN          _IO(0x1000, 0x51)
 #define GFLUX_DEV_IO_HALT         _IO(0x1000, 0x52)
 /* Post guest vector (arg >> 32) to the host thread of guest CPU (arg & 0xffffffff). */
 #define GFLUX_DEV_IO_POST         _IO(0x1000, 0x53)
 /* Raise the timer vector on the calling host thread after arg ns; 0 cancels. */
 #define GFLUX_DEV_IO_TIMER        _IO(0x1000, 0x54)
+#endif /* __ASSEMBLY__ */
 
 #endif

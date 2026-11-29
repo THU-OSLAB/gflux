@@ -303,6 +303,8 @@ int gflux_switch_mm_proc(struct gflux_mm_ctx *ctx, int proc_key_from,
 	task_unlock(p);
 	/* Transfer the target lookup reference to this host thread. */
 	host_thread->active = proc_to;
+	if (host_thread->thread)
+		gflux_thread_set_user_mm(host_thread->thread, proc_to->app_mm);
 	preempt_enable();
 	/* Drop the task MM ref first; proc_from still owns the address space. */
 	mmput(mm_from);

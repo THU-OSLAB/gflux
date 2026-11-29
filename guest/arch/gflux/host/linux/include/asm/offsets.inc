@@ -12,7 +12,8 @@
 
 
 	DEFINE(REGS_SIZE, sizeof(struct pt_regs));
-	DEFINE(GFLUX_IOCTL_RUN, GFLUX_DEV_IO_RUN);
+	OFFSET(ST_kernel_fsbase, gflux_thread_state, kernel_fsbase);
+	OFFSET(ST_kernel_gsbase, gflux_thread_state, kernel_gsbase);
 	OFFSET(REG_r11, pt_regs, r11);
 	OFFSET(REG_r10, pt_regs, r10);
 	OFFSET(REG_ax, pt_regs, ax);

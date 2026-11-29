@@ -525,6 +525,14 @@ static __always_inline int restore_xstate(struct xregs_state *xstate)
 #endif
 
 
+#ifdef CONFIG_GFLUX_HOST_LINUX
+/*
+ * Store the application FPU state still live in the registers. Needed before
+ * guest code that clobbers them: a task switch and calls into host code.
+ */
+void gflux_fpu_save(struct task_struct *task);
+#endif
+
 extern void kernel_fpu_begin(void);
 extern void kernel_fpu_end(void);
 

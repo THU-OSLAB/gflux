@@ -10,6 +10,7 @@
 #include <uapi/asm/unistd_64.h>
 #include <uapi/asm-generic/errno-base.h>
 #include <gflux/linux/layout.h>
+#include <gflux/linux/switcher.h>
 
 
 /* Save callee-saved registers */
@@ -110,27 +111,29 @@ SYM_CODE_END(ret_from_fork_asm)
 
 .pushsection .text, "ax"
 /*
- * Run the application whose registers syscall_ret_to_user() stored in the
- * thread state page. RUN returns when the application needs the guest; then
- * rebuild pt_regs at the top of the current task's stack and handle the exit.
- * EINTR means a host signal was handled first; the application has not run.
+ * Enter the application of the current task. %rdi: this CPU's thread state
+ * page, with frame and kernel_sp set. The guest kernel TLS bases are the
+ * current ones. Returns only if the host thread runs no guest process.
  */
 SYM_CODE_START(gflux_run_user)
-1:	movl $__NR_ioctl, %eax
-	movslq gflux_host_dev_fd(%rip), %rdi
-	movl $GFLUX_IOCTL_RUN, %esi
-	xorl %edx, %edx
+	rdfsbase %rax
+	movq %rax, ST_kernel_fsbase(%rdi)
+	rdgsbase %rax
+	movq %rax, ST_kernel_gsbase(%rdi)
+	movl $GFLUX_HYPERCALL_RUN, %eax
 	syscall
-	cmpq $-EINTR, %rax
-	je 1b
-	testq %rax, %rax
-	jnz 2f
-	movq %gs:tls_pcpu+PCPU_stack_top(%rip), %rsp
-	subq $REGS_SIZE, %rsp
+	ud2
+SYM_CODE_END(gflux_run_user)
+
+/*
+ * The switcher resumes here when the application stops, with RSP at
+ * kernel_sp: the pt_regs slot at the top of the current task's stack.
+ */
+SYM_CODE_START(gflux_kernel_entry)
 	movq %rsp, %rdi
 	call gflux_user_exit
-2:	ud2
-SYM_CODE_END(gflux_run_user)
+	ud2
+SYM_CODE_END(gflux_kernel_entry)
 
 /* The host process called gflux_syscall_env(); return to its caller. */
 SYM_CODE_START(syscall_ret_to_env)

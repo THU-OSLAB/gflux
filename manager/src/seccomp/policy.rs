@@ -108,13 +108,14 @@ impl Policy {
                 .collect::<io::Result<Vec<_>>>()?;
             for name in &rule.names {
                 let name = CString::new(name.as_str())?;
+                // Like runc, a name this libseccomp does not know falls back to
+                // the default action.
                 let number = filter.resolve(&name);
                 if number == -1 {
-                    return Err(io::Error::other(format!(
-                        "libseccomp does not recognize {name:?}"
-                    )));
+                    eprintln!("gflux-manager: seccomp: libseccomp does not know {name:?}");
+                } else {
+                    filter.add_rule(verdict, number, &comparisons)?;
                 }
-                filter.add_rule(verdict, number, &comparisons)?;
             }
         }
         filter.export()

@@ -7,6 +7,7 @@ DEVICE_MODE ?= 666
 
 ccflags-y += -I$(src)/../../../abi/include
 ccflags-y += -I$(src) -I$(src)/arch/x86
+asflags-y += -I$(src)/../../../abi/include
 # The ftrace bypass identifies original calls by their module return address.
 ccflags-y += -fno-optimize-sibling-calls
 

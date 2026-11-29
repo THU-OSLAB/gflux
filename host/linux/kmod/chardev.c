@@ -166,9 +166,6 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case GFLUX_DEV_IO_THREAD_STATE:
 		err = gflux_thread_register(ctx, arg);
 		break;
-	case GFLUX_DEV_IO_RUN:
-		err = gflux_thread_run(ctx);
-		break;
 	case GFLUX_DEV_IO_HALT:
 		err = gflux_thread_halt(ctx);
 		break;
@@ -345,6 +342,7 @@ static void __exit gflux_exit(void)
 	unsigned int order = get_order(sizeof(struct gflux_shm));
 
 	gflux_mm_hook_exit();
+	gflux_switcher_exit();
 
 	free_pages((unsigned long)gflux_shm, order);
 

@@ -418,6 +418,24 @@ static void gflux_host_signal_unpin_no_resched(void)
 	preempt_enable_no_resched();
 }
 
+/*
+ * The handler runs with fresh FPU registers; the interrupted ones, possibly
+ * the application's live state, are in the host signal frame. Move that state
+ * into the task, since this handler may switch tasks or build a signal frame.
+ */
+static void gflux_fpu_take_sigframe(void *ucontext)
+{
+	struct ucontext *uc = ucontext;
+	struct xregs_state *xstate = task_xstate(current);
+	struct _fpstate_64 *fp = (void *)uc->uc_mcontext.fpstate;
+
+	if (test_thread_flag(TIF_NEED_FPU_LOAD) || !test_thread_flag(TIF_USER))
+		return;
+	memcpy(xstate, fp, min_t(u32, fp->sw_reserved.xstate_size, gflux_xstate_copy_size));
+	xstate->header.xfeatures &= GFLUX_XSAVE_MASK;
+	set_thread_flag(TIF_NEED_FPU_LOAD);
+}
+
 int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 {
 	bool interrupted_in_atomic;
@@ -436,6 +454,7 @@ int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 	 */
 	interrupted_in_atomic = in_atomic() || pagefault_disabled();
 	migrate_disable();
+	gflux_fpu_take_sigframe(ucontext);
 	if (unlikely(!gflux_host_signal_enter())) {
 		gflux_host_signal_unpin_no_resched();
 		return 0;

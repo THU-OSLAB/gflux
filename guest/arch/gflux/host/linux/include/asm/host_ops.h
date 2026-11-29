@@ -15,9 +15,13 @@ extern unsigned long *gflux_host_fsbases;
 #include <asm/processor.h>
 #include <asm/smp.h>
 
-/* Guest interrupts are never delivered while host process code runs. */
+struct task_struct;
+void gflux_fpu_save(struct task_struct *task);
+
+/* Host process code may use the vector registers. */
 static __always_inline void gflux_ops_print(const char *str, int len)
 {
+	gflux_fpu_save(current);
 	gflux_ops->print(str, len);
 }
 
@@ -28,12 +32,14 @@ static __always_inline void gflux_ops_panic(void)
 
 static __always_inline void *gflux_ops_mem_alloc(unsigned long size)
 {
+	gflux_fpu_save(current);
 	return gflux_ops->mem_alloc(size);
 }
 
 static __always_inline void *gflux_ops_page_alloc(void *hint, unsigned long size,
 						  unsigned long align, int flags)
 {
+	gflux_fpu_save(current);
 	return gflux_ops->page_alloc(hint, size, align, flags);
 }
 

@@ -187,10 +187,7 @@ void gflux_dispatch_vector(struct pt_regs *regs, unsigned int vector)
 void kernel_fpu_begin(void)
 {
 	preempt_disable();
-	if (!test_thread_flag(TIF_NEED_FPU_LOAD) && test_thread_flag(TIF_USER)) {
-		save_xstate_full(task_xstate(current));
-		set_thread_flag(TIF_NEED_FPU_LOAD);
-	}
+	gflux_fpu_save(current);
 }
 
 void kernel_fpu_end(void)

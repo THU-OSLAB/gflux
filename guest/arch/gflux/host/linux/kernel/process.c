@@ -341,6 +341,7 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 {
 	WARN_ON(current != prev_p);
 
+	gflux_fpu_save(prev_p);
 	raw_cpu_write(tls_pcpu.current_task, next_p);
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));
 	raw_cpu_write(tls_pcpu.irq_stack_top, irq_stack_top(next_p));

@@ -124,7 +124,9 @@ static inline void syscall_get_arguments(struct task_struct *task,
 }
 
 __noreturn void syscall_ret_to_user(struct pt_regs *regs);
-__noreturn void gflux_run_user(void);
+struct gflux_thread_state;
+__noreturn void gflux_run_user(struct gflux_thread_state *state);
+void gflux_kernel_entry(void);
 
 void syscall_ret_to_env(struct pt_regs *regs);
 
