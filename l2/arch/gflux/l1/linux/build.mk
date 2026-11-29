@@ -55,7 +55,6 @@ core-y += arch/gflux/l1/linux/kernel/
 core-y += arch/gflux/l1/linux/host/linux/
 core-y += $(FLUX_ARCH_DIR)/kernel/
 core-y += arch/gflux/l1/linux/mm/
-core-y += arch/gflux/l1/linux/drivers/
 
 all: gflux.o arch/gflux/include/generated/uapi/asm/syscall_defs.h
 

@@ -18,9 +18,6 @@ struct flux_host_info {
 	const char *elf_interpreter;
 	unsigned long hwcap, hwcap2;
 	struct flux_host_operations *ops;
-#ifdef CONFIG_GFLUX_SPDK
-	struct flux_spdk *spdk;
-#endif
 	struct flux_uipi_pcpu *uipi;
 	void (*main)(void *);
 	unsigned long *fsbases;

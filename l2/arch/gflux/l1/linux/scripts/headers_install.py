@@ -163,8 +163,6 @@ class Installer:
         self.headers.add("arch/gflux/l1/linux/include/uapi/asm/host_ops.h")
         self.headers.add("arch/gflux/l1/linux/include/uapi/asm/flux_ops.h")
         self.headers.add("arch/gflux/l1/linux/include/uapi/asm/flux_oci.h")
-        self.headers.add("arch/gflux/l1/linux/include/uapi/asm/spdk.h")
-        self.headers.add("arch/gflux/l1/linux/include/uapi/asm/fnet.h")
         self.find_headers("include/uapi/linux/android/binder.h")
         self.find_headers("include/uapi/linux/uhid.h")
         self.find_headers("include/uapi/linux/mman.h")

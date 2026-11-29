@@ -90,42 +90,4 @@ FLUX_HOST_CALLx(2, flux_ops, rewrite_exec, int, void *, addr, unsigned long,
 FLUX_HOST_CALLx(3, flux_ops, invalidate_exec, int, void *, addr,
 		unsigned long, len, bool, restore);
 
-#ifdef CONFIG_GFLUX_SPDK
-#include <uapi/asm/spdk.h>
-
-extern struct flux_spdk *flux_spdk;
-extern struct flux_spdk_operations *flux_spdk_ops;
-
-FLUX_HOST_CALLx(1, flux_spdk_ops, cpl_is_error, int,
-		const struct spdk_nvme_cpl *, cpl);
-FLUX_HOST_CALLx(1, flux_spdk_ops, ns_get_size, uint64_t, struct spdk_nvme_ns *,
-		ns);
-FLUX_HOST_CALLx(1, flux_spdk_ops, ns_get_sector_size, uint32_t,
-		struct spdk_nvme_ns *, ns);
-FLUX_HOST_CALLx(8, flux_spdk_ops, ns_cmd_write, int, struct spdk_nvme_ns *, ns,
-		struct spdk_nvme_qpair *, qpair, void *, payload, uint64_t, lba,
-		uint32_t, lba_count, spdk_nvme_cmd_cb, cb_fn, void *, cb_arg,
-		uint32_t, io_flags);
-FLUX_HOST_CALLx(9, flux_spdk_ops, ns_cmd_writev, int, struct spdk_nvme_ns *, ns,
-		struct spdk_nvme_qpair *, qpair, uint64_t, lba, uint32_t,
-		lba_count, spdk_nvme_cmd_cb, cb_fn, void *, cb_arg, uint32_t,
-		io_flags, spdk_nvme_req_reset_sgl_cb, reset_sgl_fn,
-		spdk_nvme_req_next_sge_cb, next_sge_fn);
-FLUX_HOST_CALLx(8, flux_spdk_ops, ns_cmd_read, int, struct spdk_nvme_ns *, ns,
-		struct spdk_nvme_qpair *, qpair, void *, payload, uint64_t, lba,
-		uint32_t, lba_count, spdk_nvme_cmd_cb, cb_fn, void *, cb_arg,
-		uint32_t, io_flags);
-FLUX_HOST_CALLx(9, flux_spdk_ops, ns_cmd_readv, int, struct spdk_nvme_ns *, ns,
-		struct spdk_nvme_qpair *, qpair, uint64_t, lba, uint32_t,
-		lba_count, spdk_nvme_cmd_cb, cb_fn, void *, cb_arg, uint32_t,
-		io_flags, spdk_nvme_req_reset_sgl_cb, reset_sgl_fn,
-		spdk_nvme_req_next_sge_cb, next_sge_fn);
-FLUX_HOST_CALLx(1, flux_spdk_ops, mempool_get, void *, struct spdk_mempool *,
-		mp);
-FLUX_HOST_CALL_VOIDx(2, flux_spdk_ops, mempool_put, struct spdk_mempool *, mp,
-		     void *, buf);
-FLUX_HOST_CALLx(2, flux_spdk_ops, qpair_process_completions, int,
-		struct spdk_nvme_qpair *, qpair, uint32_t, timeout);
-#endif
-
 #endif

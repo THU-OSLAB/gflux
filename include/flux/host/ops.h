@@ -28,8 +28,6 @@ struct flux_timer_args {
 	int cpu;
 	int oneshot;
 };
-struct flux_spdk;
-
 enum flux_prot {
 	FLUX_PROT_NONE = 0,
 	FLUX_PROT_READ = 1,

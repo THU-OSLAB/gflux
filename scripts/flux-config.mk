@@ -1,7 +1,4 @@
 SMP_ORIGIN := $(origin SMP)
-FNET_ORIGIN := $(origin FNET)
-FAST_NET_ORIGIN := $(origin FAST_NET)
-SPDK_ORIGIN := $(origin SPDK)
 RUNC_ORIGIN := $(origin RUNC)
 MPK_ORIGIN := $(origin MPK)
 DIRECT_LIBC_ORIGIN := $(origin DIRECT_LIBC)
@@ -73,10 +70,6 @@ define flux_apply_build_config
             $(if $(call flux_flag_enabled,$(SMP)),$(error SMP=1 requires MAX_CPUS>1),\
                 $(call flux_set_config_var,SMP,n)),\
             $(call flux_set_config_var,SMP,n)))
-    $(if $(filter $(flux_input_origins),$(FNET_ORIGIN)),$(if $(call flux_flag_enabled,$(FNET)),$(call flux_set_config_var,FNET,y),$(call flux_set_config_var,FNET,n)))
-    $(if $(filter $(flux_input_origins),$(FAST_NET_ORIGIN)),$(if $(call flux_flag_enabled,$(FAST_NET)),$(call flux_set_config_var,FNET,y)))
-    $(if $(filter $(flux_input_origins),$(FAST_NET_ORIGIN)),$(if $(call flux_flag_enabled,$(FAST_NET)),$(call flux_set_config_var,FAST_NET,y),$(call flux_set_config_var,FAST_NET,n)))
-    $(if $(filter $(flux_input_origins),$(SPDK_ORIGIN)),$(if $(call flux_flag_enabled,$(SPDK)),$(call flux_set_config_var,SPDK,y),$(call flux_set_config_var,SPDK,n)))
     $(if $(filter $(flux_input_origins),$(RUNC_ORIGIN)),\
         $(if $(call flux_flag_enabled,$(RUNC)),$(call flux_set_config_var,RUNC,y),$(call flux_set_config_var,RUNC,n)),\
         $(if $(strip $(CONFIG_GFLUX_RUNC)),,$(call flux_set_config_var,RUNC,y)))
@@ -90,7 +83,7 @@ define flux_apply_build_config
     $(call flux_host_configure)
 endef
 
-CONFIG_EXPORTS := LOCAL_TIMER UINTR MAX_CPUS SMP FNET FAST_NET SPDK RUNC MPK POSIX JSMN DIRECT_LIBC
+CONFIG_EXPORTS := LOCAL_TIMER UINTR MAX_CPUS SMP RUNC MPK POSIX JSMN DIRECT_LIBC
 
 define flux_reset_exported_config
 $(foreach name,$(CONFIG_EXPORTS),$(eval undefine CONFIG_GFLUX_$(name)))

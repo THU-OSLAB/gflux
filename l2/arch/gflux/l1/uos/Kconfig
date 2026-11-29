@@ -485,60 +485,6 @@ config GENERIC_CALIBRATE_DELAY
 	def_bool y
 
 
-config NET_DEV_FNET
-	bool "Flux FastNet over mlx5 directpath"
-	depends on NET && INET && PCI && MLX5_CORE_EN=y
-	select GFLUX_FAST_NET
-	help
-	  Use Flux's TCP/socket implementation with guest-owned mlx5 CQ/WQ
-	  polling. The guest mlx5 driver creates DMA arenas, memory keys and
-	  hardware queues for a VFIO-passed-through NIC. Non-FastNet traffic
-	  remains on the driver's normal queues and Linux protocol stack.
-
-config GFLUX_FAST_NET
-	bool
-
-menu "FastNet optimization options"
-	depends on GFLUX_FAST_NET
-
-config GFLUX_FAST_NET_EPOLL
-	bool "Poll FastNet before epoll waits"
-	default y
-
-config GFLUX_FAST_NET_LOCAL_CACHE
-	bool "Use per-CPU FastNet mbuf caches"
-	default y
-
-config GFLUX_FAST_NET_WAKEUP
-	bool "Prefer the polling CPU when waking FastNet waiters"
-	default n
-	help
-	  Use the original Flux WF_CURRENT_CPU waitqueue hint. Affinity and
-	  Linux's normal wakeup eligibility checks remain authoritative.
-
-config GFLUX_FNET_IDLE_IRQ
-	bool "Arm directpath RX interrupts when the R3 CPU is idle"
-	default y
-	help
-	  Arm and recheck the RX CQ before blocking its polling thread. Disable
-	  this only for a polling-only latency control; the runnable RX thread
-	  then prevents idle CPU lending and HLT while the interface is active.
-
-config GFLUX_FNET_WAKE_PROFILE
-	bool "Measure directpath IRQ callback to polling latency"
-	default n
-	help
-	  Collect per-R3-CPU wake latency histograms in /proc/gflux_fnet.
-	  This diagnostic reads TSC on IRQ/wakeup and adds polling checks.
-	  Keep it off for production latency measurements.
-
-config GFLUX_FNET_RX_SCHED_IDLE
-	bool "Run directpath RX polling threads with SCHED_IDLE"
-	depends on NET_DEV_FNET
-	default y
-
-endmenu
-
 menu "gFlux Debug Options"
 	depends on DEBUG_KERNEL
 
@@ -552,14 +498,6 @@ menu "gFlux Debug Options"
 		  to the kernel.
 
 		  If unsure, say N.
-
-	config DEBUG_FNET
-		bool "Debug fnet net device"
-		default n
-
-	config STAT_FNET
-		bool "Collect fnet net device statistics"
-		default n
 
 	config X86_DEBUG_SYSCALL
 		bool "Debug x86 syscall handling"

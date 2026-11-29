@@ -73,7 +73,7 @@ config GFLUX_DIRECT_LIBC
 
 config GFLUX_STATIC_HUGETLB_SHARE
 	bool "Use shared hugetlb PMDs for static Flux memory"
-	depends on !NUMA && !GFLUX_MPK && !GFLUX_FNET && !GFLUX_SPDK
+	depends on !NUMA && !GFLUX_MPK
 	default n
 	help
 	  Experimental native host hugetlb page-table sharing. Static memory
@@ -373,66 +373,6 @@ config GFLUX_RUNC
 	  flux-runc binary and OCI bundle parsing/rootfs setup helpers used
 	  by the Flux launcher.
 
-config GFLUX_SPDK
-	bool "SPDK support"
-	select BLOCK
-	default n
-	help
-	  Access block devices via SPDK.
-
-config BLK_DEV_SPDK
-	bool
-	default GFLUX_SPDK
-
-config GFLUX_FNET
-	bool "Fast network support"
-	default n
-	select ZONE_DMA
-	help
-	  Access network devices through external flux_iokd.
-
-config NET_DEV_FNET
-	bool
-	default GFLUX_FNET
-
-config GFLUX_FNET_RX_SCHED_IDLE
-	bool "Run the FNet RX threads with SCHED_IDLE"
-	depends on GFLUX_FNET
-	default y
-	help
-	  Run the per-CPU FNet receive threads using the SCHED_IDLE policy.
-	  Disable this option to retain the default SCHED_NORMAL policy when
-	  measuring the idle-thread scheduling optimization independently. This
-	  changes scheduling priority only; receive processing is unchanged.
-
-config GFLUX_FAST_NET
-	bool "Fast network layer (replace default socket)"
-	depends on GFLUX_FNET
-	default n
-	help
-	  Use fast network layer for better performance. Requires GFLUX_FNET.
-
-menu "FastNet optimization options"
-	depends on GFLUX_FAST_NET
-
-config GFLUX_FAST_NET_EPOLL
-	bool "Poll FastNet before epoll waits"
-	default y
-	help
-	  Drain the current CPU's FastNet receive queue before entering the
-	  generic epoll wait path. Disable this option to measure the epoll
-	  integration overhead and benefit independently.
-
-config GFLUX_FAST_NET_LOCAL_CACHE
-	bool "Use per-CPU FastNet mbuf caches"
-	default y
-	help
-	  Cache recently released RX and TX mbufs on each CPU to avoid slab
-	  allocator traffic in the packet path. Disable this option to retain
-	  zero-copy networking while measuring allocation without local caches.
-
-endmenu
-
 config X86_TSC
 	depends on X86_64
 	bool "Use the Time Stamp Counter (TSC) as the system clock"
@@ -492,14 +432,6 @@ menu "Flux Debug Options"
 		  to the kernel.
 
 		  If unsure, say N.
-
-	config DEBUG_FNET
-		bool "Debug fnet net device"
-		default n
-
-	config STAT_FNET
-		bool "Collect fnet net device statistics"
-		default n
 
 	config X86_DEBUG_SYSCALL
 		bool "Debug x86 syscall handling"

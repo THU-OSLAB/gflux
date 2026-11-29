@@ -41,8 +41,6 @@ const struct gflux_native_description *gflux_native_describe(void)
 			 GFLUX_NATIVE_SIGNAL_IPI | GFLUX_NATIVE_POSIX_USER_RETURN) |
 			(IS_ENABLED(CONFIG_GFLUX_MPK) ? GFLUX_NATIVE_MPK : 0) |
 			(IS_ENABLED(CONFIG_SMP) ? GFLUX_NATIVE_SMP : 0) |
-			(IS_ENABLED(CONFIG_GFLUX_FNET) ? GFLUX_NATIVE_FNET : 0) |
-			(IS_ENABLED(CONFIG_GFLUX_SPDK) ? GFLUX_NATIVE_SPDK : 0) |
 			(IS_ENABLED(CONFIG_GFLUX_DIRECT_LIBC) ? GFLUX_NATIVE_DIRECT_LIBC : 0) |
 			(IS_ENABLED(CONFIG_GFLUX_RUNC) ? GFLUX_NATIVE_EXEC_CONTROL : 0),
 		.max_cpus = NR_CPUS,
@@ -75,9 +73,6 @@ int __init gflux_native_start(const struct gflux_native_host *host, const char *
 	binding.hwcap = host->hwcap;
 	binding.hwcap2 = host->hwcap2;
 	binding.ops = (struct flux_host_operations *)host->operations;
-#ifdef CONFIG_GFLUX_SPDK
-	binding.spdk = host->spdk;
-#endif
 	binding.uipi = host->uipi;
 	native_main = host->main;
 	binding.main = native_main_task;

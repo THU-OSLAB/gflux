@@ -6,7 +6,6 @@
 #include <linux/sizes.h>
 #include <linux/swap.h>
 #include <asm/host_ops.h>
-#include <asm/spdk.h>
 #include <asm/numa.h>
 #ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
 #include <asm/host_mm.h>

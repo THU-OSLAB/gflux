@@ -30,42 +30,4 @@ asmlinkage long sys_flux_mprotect(unsigned long start, size_t len,
 asmlinkage long sys_flux_munmap(unsigned long addr, size_t len);
 extern const char *flux_elf_interpreter;
 
-#ifdef CONFIG_GFLUX_FAST_NET
-
-struct sockaddr;
-struct user_msghdr;
-
-asmlinkage long sys_fast_socket(int family, int type, int protocol);
-asmlinkage long sys_fast_listen(int fd, int backlog);
-asmlinkage long sys_fast_bind(int fd, struct sockaddr __user *umyaddr,
-			      int addrlen);
-asmlinkage long sys_fast_connect(int fd, struct sockaddr __user *uservaddr,
-				 int addrlen);
-asmlinkage long sys_fast_accept4(int fd, struct sockaddr __user *upeer_sockaddr,
-				 int __user *upeer_addrlen, int flags);
-asmlinkage long sys_fast_accept(int fd, struct sockaddr __user *upeer_sockaddr,
-				int __user *upeer_addrlen);
-asmlinkage long sys_fast_shutdown(int fd, int how);
-asmlinkage long sys_fast_sendto(int fd, void __user *buff, size_t len,
-				unsigned int flags,
-				struct sockaddr __user *addr,
-				int __user *addr_len);
-asmlinkage long sys_fast_recvfrom(int fd, void __user *ubuf, size_t size,
-				  unsigned int flags,
-				  struct sockaddr __user *addr,
-				  int __user *addr_len);
-asmlinkage long sys_fast_sendmsg(int fd, struct user_msghdr __user *msg,
-				 unsigned int flags);
-asmlinkage long sys_fast_recvmsg(int fd, struct user_msghdr __user *msg,
-				 unsigned int flags);
-asmlinkage long sys_fast_getsockopt(int fd, int level, int optname,
-				    char __user *optval, int __user *optlen);
-asmlinkage long sys_fast_setsockopt(int fd, int level, int optname,
-				    char __user *user_optval, int optlen);
-asmlinkage long sys_fast_getsockname(int fd, struct sockaddr __user *usockaddr,
-				     int __user *usockaddr_len);
-asmlinkage long sys_fast_getpeername(int fd, struct sockaddr __user *usockaddr,
-				     int __user *uaddrlen);
-#endif
-
 #endif /* _ASM_FLUX_SYSCALLS_H */

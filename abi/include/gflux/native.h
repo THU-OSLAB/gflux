@@ -11,8 +11,6 @@
 #define GFLUX_NATIVE_UINTR 1U
 #define GFLUX_NATIVE_MPK 2U
 #define GFLUX_NATIVE_SMP 8U
-#define GFLUX_NATIVE_FNET 16U
-#define GFLUX_NATIVE_SPDK 32U
 #define GFLUX_NATIVE_DIRECT_LIBC 64U
 #define GFLUX_NATIVE_EXEC_CONTROL 128U
 /* host.uipi points to one worker endpoint fd per logical CPU. */
@@ -51,7 +49,6 @@ struct gflux_native_host {
 	unsigned long hwcap;
 	unsigned long hwcap2;
 	const void *operations;
-	void *spdk;
 	void *uipi;
 	void (*main)(void *);
 	unsigned long *fsbases;

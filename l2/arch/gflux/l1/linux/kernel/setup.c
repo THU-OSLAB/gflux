@@ -24,7 +24,6 @@
 #include <asm/syscalls.h>
 #include <asm/smp.h>
 #include <asm/kasan.h>
-#include <asm/spdk.h>
 #include <asm/flux_ops.h>
 #include <asm/host_mm.h>
 #include <asm/signal.h>
@@ -42,8 +41,6 @@ int is_running;
 
 struct flux_host_operations *flux_ops __read_mostly;
 unsigned long *flux_host_fsbases __read_mostly;
-struct flux_spdk *flux_spdk __read_mostly;
-struct flux_spdk_operations *flux_spdk_ops __read_mostly;
 static void (*flux_main_entry)(void *);
 static int *flux_wait_status;
 const char *flux_elf_interpreter;
@@ -172,10 +169,6 @@ void __init __noreturn flux_start_kernel(struct flux_host_info *host,
 	flux_nr_cpus = host->nr_cpus;
 
 	flux_host_fsbases = host->fsbases;
-#ifdef CONFIG_GFLUX_SPDK
-	flux_spdk = host->spdk;
-	flux_spdk_ops = &flux_spdk->ops;
-#endif
 	flux_main_entry = host->main;
 	flux_wait_status = host->wait_status;
 

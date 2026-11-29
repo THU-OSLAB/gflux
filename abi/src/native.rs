@@ -9,8 +9,6 @@ pub const X86: u16 = 1;
 pub const UINTR: u32 = 1;
 pub const MPK: u32 = 2;
 pub const SMP: u32 = 8;
-pub const FNET: u32 = 16;
-pub const SPDK: u32 = 32;
 pub const DIRECT_LIBC: u32 = 64;
 pub const EXEC_CONTROL: u32 = 128;
 pub const SIGNAL_IPI: u32 = 512;
@@ -51,7 +49,6 @@ pub struct Host {
     pub hwcap: u64,
     pub hwcap2: u64,
     pub operations: *const Operations,
-    pub spdk: *mut c_void,
     pub uipi: *mut c_void,
     pub main: Option<unsafe extern "C" fn(*mut c_void)>,
     pub fsbases: *mut u64,

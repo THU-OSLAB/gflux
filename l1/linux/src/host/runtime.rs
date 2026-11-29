@@ -264,11 +264,6 @@ fn preflight(description: &native::Description) -> io::Result<()> {
             return Err(invalid("inconsistent software IRQ image features"));
         }
     }
-    if description.features & (native::FNET | native::SPDK) != 0 {
-        return Err(invalid(
-            "accelerated IO requires its configured Rust IO service",
-        ));
-    }
     #[cfg(target_arch = "x86_64")]
     {
         let source = std::fs::read_to_string("/proc/cpuinfo")?;
@@ -441,7 +436,6 @@ unsafe extern "C" fn enter(argument: *mut c_void) {
             hwcap: unsafe { libc::getauxval(libc::AT_HWCAP) },
             hwcap2: unsafe { libc::getauxval(libc::AT_HWCAP2) },
             operations: &state.operations,
-            spdk: ptr::null_mut(),
             uipi: state.routes.address(),
             main: Some(main_task),
             fsbases: state.fsbases.as_ptr() as *mut u64,

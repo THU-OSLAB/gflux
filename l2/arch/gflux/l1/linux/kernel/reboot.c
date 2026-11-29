@@ -13,9 +13,6 @@ atomic_t shutdown_cpu = ATOMIC_INIT(-1);
 static bool shutdown_cpu_done[NR_CPUS] = { false };
 static bool shutdown_cpu_host_mm_done[NR_CPUS] = { false };
 extern int is_running;
-#if IS_ENABLED(CONFIG_NET_DEV_FNET)
-extern void fnet_shutdown(void);
-#endif
 
 static __always_inline __noreturn void flux_thread_longjmp_exit(int cpu)
 {
@@ -70,10 +67,6 @@ void machine_halt(void)
 
 	if (atomic_cmpxchg(&shutdown_cpu, -1, cpu) != -1)
 		return;
-
-#if IS_ENABLED(CONFIG_NET_DEV_FNET)
-	fnet_shutdown();
-#endif
 
 	local_irq_disable();
 

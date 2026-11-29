@@ -152,8 +152,6 @@ class Installer:
         for name in sorted(os.listdir(self.relpath2abspath(private_uapi))):
             if name.endswith(".h"):
                 self.find_headers(private_uapi + "/" + name)
-        self.headers.add("arch/gflux/include/uapi/asm/spdk.h")
-        self.headers.add("arch/gflux/include/uapi/asm/fnet.h")
         self.find_headers("include/uapi/linux/android/binder.h")
         self.find_headers("include/uapi/linux/uhid.h")
         self.find_headers("include/uapi/linux/mman.h")
