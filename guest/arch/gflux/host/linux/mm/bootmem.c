@@ -6,6 +6,7 @@
 #include <linux/swap.h>
 #include <asm/host_ops.h>
 #include <asm/numa.h>
+#include "../mm.h"
 #ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
 #include <asm/host_mm.h>
 #endif
@@ -193,6 +194,9 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 			   base_addr, memory_end);
 		gflux_ops_panic();
 	}
+
+	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_REGISTER_RAM, mem_size))
+		panic("cannot register guest RAM");
 
 	for (i = 0; i < nblocks; i++)
 		mem_blocks[i] = memory_start + i * mem_block_size;

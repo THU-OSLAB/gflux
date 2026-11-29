@@ -3,6 +3,7 @@
 #define pr_fmt(fmt) "gflux_mm: " fmt
 
 #include "lifecycle.h"
+#include "aspace.h"
 
 /**
  * gflux_execve() - execute the host execve path for a gflux request
@@ -66,24 +67,15 @@ int gflux_copy_mm(struct gflux_mm_ctx *ctx, int __user *proc_key_ptr,
 	gflux_proc_init(proc, 1, NULL);
 	proc->for_fork = for_fork;
 
-	if (!gflux_alloc_app_mm) {
-		err = -EOPNOTSUPP;
-		goto out;
-	}
-	proc->app_mm = gflux_alloc_app_mm();
-	if (!proc->app_mm) {
-		err = -ENOMEM;
-		goto out;
-	}
-	/* The root is still unpublished and has a single owner. */
-	if (WARN_ON_ONCE(proc->app_mm->map_count ||
-			 proc->app_mm->pgd == oldmm->pgd)) {
-		err = -EINVAL;
-		goto out;
+	proc->aspace = gflux_aspace_alloc();
+	if (IS_ERR(proc->aspace)) {
+		err = PTR_ERR(proc->aspace);
+		gflux_proc_free(proc);
+		return err;
 	}
 
 	if (for_fork) {
-		/* Linux owns COW; gate only the projections involved in that fork. */
+		/* The fork gate only protects the host uaccess aliases. */
 		err = gflux_alias_gate_acquire_mm(ctx, oldmm);
 		if (err)
 			goto out;
@@ -125,14 +117,13 @@ int gflux_copy_mm(struct gflux_mm_ctx *ctx, int __user *proc_key_ptr,
 	if (err)
 		goto out_key;
 
-	pr_debug("paired app root: key=%u fork=%d initial_vmas=0\n", proc_key, for_fork);
+	pr_debug("created aspace: key=%u fork=%d\n", proc_key, for_fork);
 	return 0;
 
 out_key:
 	xa_erase(&ctx->procs, proc_key);
 out:
-	if (proc->app_mm)
-		mmput(proc->app_mm);
+	gflux_aspace_put(proc->aspace);
 	if (proc->mm) {
 		gflux_alias_release_mm(ctx, proc->mm);
 		mmput(proc->mm);
@@ -242,11 +233,6 @@ int gflux_switch_mm_proc(struct gflux_mm_ctx *ctx, int proc_key_from,
 		return -EINVAL;
 	}
 
-	err = gflux_app_bind(proc_to);
-	if (err) {
-		gflux_proc_put(ctx, proc_key_to, proc_to);
-		return err;
-	}
 	host_thread = gflux_host_thread_mm(ctx, proc_key_from);
 	if (IS_ERR(host_thread)) {
 		gflux_proc_put(ctx, proc_key_to, proc_to);
@@ -300,7 +286,8 @@ int gflux_switch_mm_proc(struct gflux_mm_ctx *ctx, int proc_key_from,
 	/* Transfer the target lookup reference to this host thread. */
 	host_thread->active = proc_to;
 	if (host_thread->thread)
-		gflux_thread_set_user_mm(host_thread->thread, proc_to->app_mm);
+		gflux_thread_set_user_mm(host_thread->thread,
+					 proc_to->aspace ? proc_to->aspace->root : NULL);
 	preempt_enable();
 	/* Drop the task MM ref first; proc_from still owns the address space. */
 	mmput(mm_from);

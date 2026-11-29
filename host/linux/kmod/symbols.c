@@ -30,7 +30,7 @@ struct vm_area_struct *(*gflux_install_special_mapping)(struct mm_struct *,
 	unsigned long, unsigned long, vm_flags_t, const struct vm_special_mapping *);
 gflux_host_munmap_fn gflux_do_munmap;
 long (*gflux_sys_execve)(struct pt_regs *);
-struct mm_struct *(*gflux_alloc_app_mm)(void);
+struct mm_struct *(*gflux_alloc_mm)(void);
 struct mm_struct *(*gflux_dup_mm)(struct task_struct *,
 				 struct mm_struct *);
 void (*gflux_switch_mm_irqs_off)(struct mm_struct *, struct mm_struct *,
@@ -109,7 +109,9 @@ int __init gflux_symbols_init(void)
 	gflux_do_munmap = (void *)gflux_lookup_symbol("do_munmap");
 	gflux_install_special_mapping =
 		(void *)gflux_lookup_symbol("_install_special_mapping");
-	gflux_alloc_app_mm = (void *)gflux_lookup_symbol("mm_alloc");
+	gflux_alloc_mm = (void *)gflux_lookup_symbol("mm_alloc");
+	if (!gflux_alloc_mm || !gflux_install_special_mapping)
+		return -ENOENT;
 	gflux_dup_mm = gflux_resolve_dup_mm_symbol();
 	if (!gflux_dup_mm)
 		return -ENOENT;

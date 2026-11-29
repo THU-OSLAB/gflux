@@ -1,4 +1,4 @@
-//! Host alias requests.
+//! Host alias and application page-table requests.
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -39,4 +39,36 @@ pub struct UnaliasArgs {
     pub pad: u32,
 }
 
-const _: () = assert!(size_of::<AliasArgs>() == 64);
+pub const PTE_MAX_ENTRIES: usize = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PteBatch {
+    pub entries: u64,
+    pub epoch: u64,
+    pub count: u32,
+    pub proc_key: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PtePublishEntry {
+    pub va: u64,
+    pub hva: u64,
+    pub nr: u32,
+    pub prot: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PteRevokeEntry {
+    pub va: u64,
+    pub nr: u64,
+}
+
+const _: () = {
+    assert!(size_of::<AliasArgs>() == 64);
+    assert!(size_of::<PteBatch>() == 24);
+    assert!(size_of::<PtePublishEntry>() == 24);
+    assert!(size_of::<PteRevokeEntry>() == 16);
+};

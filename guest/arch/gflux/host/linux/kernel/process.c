@@ -185,6 +185,7 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	mm->task_size = TASK_SIZE;
 	WARN_ON(mm == &init_mm);
 	ctx->proc_key = 0;
+	atomic64_set(&ctx->pte_epoch, 0);
 	if (!test_tsk_thread_flag(tsk, TIF_USER))
 		return 0;
 

@@ -11,7 +11,7 @@ unsigned long gflux_lookup_symbol(const char *name);
 
 /* Host kernel symbols resolved during module initialization. */
 extern long (*gflux_sys_execve)(struct pt_regs *regs);
-extern struct mm_struct *(*gflux_alloc_app_mm)(void);
+extern struct mm_struct *(*gflux_alloc_mm)(void);
 extern struct mm_struct *(*gflux_dup_mm)(struct task_struct *task,
 					struct mm_struct *oldmm);
 extern void (*gflux_switch_mm_irqs_off)(struct mm_struct *prev,

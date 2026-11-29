@@ -2,7 +2,14 @@
 
 #define pr_fmt(fmt) "gflux_mm: " fmt
 
-#include "alias.h"
+#include "lifecycle.h"
+
+struct gflux_alias_source {
+	struct page *page;
+	struct xarray *registry;
+	refcount_t refs;
+	bool written;
+};
 
 /*
  * Alias VMAs use SPECIAL PFNMAP PTEs that reference the gflux page
@@ -123,7 +130,7 @@ gflux_alias_source_take(struct gflux_mm_ctx *ctx,
 	return ret ? ERR_PTR(ret) : source;
 }
 
-void gflux_alias_source_put(struct gflux_alias_source *source)
+static void gflux_alias_source_put(struct gflux_alias_source *source)
 {
 	struct xarray *registry;
 	bool last;
@@ -359,13 +366,6 @@ gflux_alias_verify_pte_locked(struct mm_struct *mm,
 		-EAGAIN : 0;
 }
 
-static bool gflux_alias_app_readable(const struct gflux_alias_args *a)
-{
-	const unsigned int required = PROT_READ | GFLUX_ALIAS_PROT_APP_READ;
-
-	return (a->prot & required) == required;
-}
-
 /*
  * Install/verify one host projection with source ownership already held by
  * the caller.  No reservation, GUP or source bookkeeping belongs here.
@@ -376,7 +376,7 @@ static int gflux_alias_install_pfn_locked(struct gflux_mm_ctx *ctx,
 					struct vm_area_struct *vma,
 					unsigned long uva, unsigned long pfn,
 					const struct gflux_alias_args *a,
-					bool *alias_absent, bool *app_writable)
+					bool *alias_absent)
 {
 	struct gflux_follow_pfnmap_args follow = {
 		.vma = vma,
@@ -390,8 +390,6 @@ static int gflux_alias_install_pfn_locked(struct gflux_mm_ctx *ctx,
 		(shared || !alias_mm || !alias_mm->gate_refs ||
 		 gflux_kernel_alias(uva));
 	bool executable = a->prot & PROT_EXEC;
-	bool allow_write = writable && (a->prot & GFLUX_ALIAS_PROT_APP_WRITE) &&
-			   !(a->prot & GFLUX_ALIAS_PROT_APP_EXEC);
 	bool required_writable = nowait ? !!(a->prot & PROT_WRITE) : writable;
 	bool alias_present = false;
 	bool alias_matches = false;
@@ -405,12 +403,6 @@ static int gflux_alias_install_pfn_locked(struct gflux_mm_ctx *ctx,
 		return -EFAULT;
 	prot = gflux_arch_alias_prot(writable, executable);
 
-	/* The fork gate and the guest may revoke access independently. */
-	if (!gflux_alias_app_readable(a))
-		gflux_app_revoke_locked(mm, uva, uva + PAGE_SIZE);
-	else
-		gflux_app_limit_locked(mm, uva, a->prot & GFLUX_ALIAS_PROT_APP_EXEC,
-				      allow_write);
 	/* Reservation construction owns VMA flags, never the PTE installer. */
 	if (!(vma->vm_flags & VM_PFNMAP))
 		return -EAGAIN;
@@ -454,8 +446,6 @@ static int gflux_alias_install_pfn_locked(struct gflux_mm_ctx *ctx,
 	else
 		xa_clear_mark(&alias_mm->aliases, uva >> PAGE_SHIFT, XA_MARK_0);
 	*alias_absent = false;
-	if (app_writable)
-		*app_writable = allow_write;
 	return 0;
 }
 
@@ -493,8 +483,6 @@ static long gflux_alias_pin_source_pages(struct mm_struct *mm,
 
 static int gflux_alias_pages_impl(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	struct gflux_app_view *view;
-	unsigned long seq = 0;
 	struct gflux_alias_args a;
 	struct mm_struct *mm = current->mm;
 	struct gflux_alias_source *old_source = NULL;
@@ -530,11 +518,8 @@ static int gflux_alias_pages_impl(struct gflux_mm_ctx *ctx, unsigned long arg)
 		   a.expected_pte_mask) {
 		return -EINVAL;
 	}
-	write_pin = !(a.flags & GFLUX_ALIAS_F_SHARED) || (a.prot & GFLUX_ALIAS_PROT_APP_WRITE);
+	write_pin = !(a.flags & GFLUX_ALIAS_F_SHARED) || (a.prot & PROT_WRITE);
 	nowait = a.flags & GFLUX_ALIAS_F_NOWAIT;
-	view = NULL;
-	if (!nowait && gflux_alias_app_readable(&a))
-		view = gflux_app_read_begin(ctx, a.user_va, a.user_va + a.nr * PAGE_SIZE, &seq);
 	/* Repeated-source preparation is normal-context only. */
 	if (repeat && nowait)
 		return -EOPNOTSUPP;
@@ -594,7 +579,6 @@ static int gflux_alias_pages_impl(struct gflux_mm_ctx *ctx, unsigned long arg)
 			unsigned long pfn;
 			struct vm_area_struct *vma;
 			bool reservation_prepared = false;
-			bool app_writable;
 			bool shared = a.flags & GFLUX_ALIAS_F_SHARED;
 			long reserve;
 
@@ -677,23 +661,14 @@ static int gflux_alias_pages_impl(struct gflux_mm_ctx *ctx, unsigned long arg)
 				goto out_unlock_alias;
 			}
 			ret = gflux_alias_install_pfn_locked(ctx, vma, uva, pfn, &a,
-							    &alias_absent, &app_writable);
+							    &alias_absent);
 			if (ret)
 				goto out_unlock_alias;
 			gflux_alias_source_put(old_source);
 			old_source = NULL;
 			source_tracked = false;
-			/* The trusted leaf now owns its pin even if the secondary
-			 * allocation fails. A retry can complete either projection.
-			 */
-			if (view) {
-				bool exec = a.prot & GFLUX_ALIAS_PROT_APP_EXEC;
-
-				ret = gflux_app_project(view, seq, vma, uva, source,
-						       exec, app_writable);
-				if (ret)
-					goto out_unlock_alias;
-			}
+			if (a.prot & PROT_WRITE)
+				WRITE_ONCE(source->written, true);
 		}
 		mmap_write_unlock(mm);
 		mmap_locked = false;
@@ -924,8 +899,6 @@ static int gflux_alias_writeprotect_ptes_locked(struct gflux_alias_mm *alias_mm)
 
 		if (gflux_kernel_alias(addr))
 			continue;
-		/* Revoke before acquiring the trusted PTE spinlock. */
-		gflux_app_limit_locked(mm, addr, true, false);
 		if (!vma || addr >= vma->vm_end)
 			vma = find_vma(mm, addr);
 		if (!vma || addr < vma->vm_start ||

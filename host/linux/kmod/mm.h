@@ -19,6 +19,7 @@ struct file;
 struct mm_struct;
 struct vm_area_struct;
 struct gflux_fork_mm_entry;
+struct gflux_aspace;
 
 #define TIF_HOOK_ACTIVE 30
 
@@ -51,9 +52,7 @@ struct gflux_proc {
 	/* Host mm_struct bound to this gflux process slot. */
 	struct mm_struct *mm;
 	/* Application-only root, never created by copying trusted mappings. */
-	struct mm_struct *app_mm;
-	struct gflux_app_view *app_view;
-	struct mutex app_lock;
+	struct gflux_aspace *aspace;
 
 	/* Fault and swap accounting for the bound host mm. */
 	unsigned long min_flt;
@@ -84,6 +83,7 @@ struct gflux_mm_ctx {
 	pid_t owner_tgid;
 	struct list_head base_maps;
 	bool base_maps_ready;
+	unsigned long ram_end;
 	/* Runtime mappings captured before application image construction. */
 	struct mm_struct *exec_mm;
 	/* Long-term pins that keep raw PFN aliases migration-safe. */

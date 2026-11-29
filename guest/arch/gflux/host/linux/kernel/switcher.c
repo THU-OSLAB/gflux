@@ -152,7 +152,7 @@ void gflux_fpu_save(struct task_struct *task)
 static bool gflux_bad_area(struct vm_area_struct *vma, unsigned long error)
 {
 	if (error & X86_PF_WRITE)
-		return !(vma->vm_flags & VM_WRITE);
+		return !(vma->vm_flags & VM_WRITE) || (vma->vm_flags & VM_EXEC);
 	if (error & X86_PF_INSTR)
 		return !(vma->vm_flags & VM_EXEC);
 	return !(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC));
@@ -188,6 +188,8 @@ retry:
 		flags |= FAULT_FLAG_TRIED;
 		goto retry;
 	}
+	if (!(fault & VM_FAULT_ERROR))
+		gflux_publish_fault(vma, address);
 	mmap_read_unlock(mm);
 	if (fault & VM_FAULT_OOM) {
 		pagefault_out_of_memory();
@@ -199,10 +201,6 @@ retry:
 	}
 	if (fault & VM_FAULT_SIGSEGV)
 		goto signal;
-	/*
-	 * A present guest PTE whose application mapping is missing (for example
-	 * after fork) resolves without a new set_pte; publish it explicitly.
-	 */
 	gflux_ensure_alias(mm, address);
 	return;
 signal:

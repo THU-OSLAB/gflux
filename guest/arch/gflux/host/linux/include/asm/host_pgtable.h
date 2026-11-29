@@ -66,15 +66,7 @@ int gflux_vmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end,
 void gflux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end);
 #define arch_vunmap_pte_range gflux_vunmap_pte_range
 
-static inline void set_pmd_at(struct mm_struct *mm, unsigned long addr,
-			      pmd_t *pmdp, pmd_t pmd)
-{
-	WRITE_ONCE(*pmdp, pmd);
-	if ((pmd_val(pmd) & (_PAGE_PRESENT | _PAGE_PSE)) ==
-	    (_PAGE_PRESENT | _PAGE_PSE))
-		mmap_pages_for_ptes(mm, addr & PMD_MASK, 1,
-				    __pte(pmd_val(pmd)));
-}
+void set_pmd_at(struct mm_struct *mm, unsigned long addr, pmd_t *pmdp, pmd_t pmd);
 
 /* Clear the gflux entry without issuing a host operation. */
 static inline pte_t gflux_pte_clear_raw(pte_t *xp)
@@ -84,14 +76,7 @@ static inline pte_t gflux_pte_clear_raw(pte_t *xp)
 	return old;
 }
 
-static inline void pte_clear(struct mm_struct *mm, unsigned long addr,
-			     pte_t *xp)
-{
-	pte_t old = gflux_pte_clear_raw(xp);
-
-	if (pte_present(old))
-		munmap_page_for_pte(addr, xp);
-}
+void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep);
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 static inline int pmd_trans_huge(pmd_t pmd)
@@ -101,6 +86,8 @@ static inline int pmd_trans_huge(pmd_t pmd)
 }
 #define pmd_trans_huge pmd_trans_huge
 #define pmdp_establish generic_pmdp_establish
+#define __HAVE_ARCH_PMDP_HUGE_GET_AND_CLEAR
+pmd_t pmdp_huge_get_and_clear(struct mm_struct *mm, unsigned long addr, pmd_t *pmdp);
 #endif
 
 static inline void __set_pte(pte_t *pteptr, pte_t pteval)
@@ -108,32 +95,17 @@ static inline void __set_pte(pte_t *pteptr, pte_t pteval)
 	WRITE_ONCE(*pteptr, pteval);
 }
 
-static inline void set_ptes(struct mm_struct *mm, unsigned long addr,
-			      pte_t *ptep, pte_t pte, unsigned int nr)
-{
-	unsigned long first_addr = addr;
-	unsigned int first_nr = nr;
-	pte_t first_pte = pte;
-
-	for (;;) {
-		__set_pte(ptep, pte);
-		if (--nr == 0)
-			break;
-		ptep++;
-		pte = __pte_next_pfn(pte);
-	}
-
-	if (pte_present(first_pte))
-		mmap_pages_for_ptes(mm, first_addr, first_nr, first_pte);
-}
+void set_ptes(struct mm_struct *mm, unsigned long addr,
+	      pte_t *ptep, pte_t pte, unsigned int nr);
 #define set_ptes set_ptes
 
+void wrprotect_ptes(struct mm_struct *mm, unsigned long addr, pte_t *ptep,
+		    unsigned int nr);
+#define wrprotect_ptes wrprotect_ptes
+
 /*
- * Access-flag faults only make an existing PTE more permissive. set_ptes()
- * synchronizes its active host alias; fault completion repairs an absent
- * projection if that installation could not finish. A spurious-fault flush
- * would revoke the synchronized alias and force the same work again.
- * Page replacement and permission downgrades retain normal TLB revocation.
+ * Access-flag faults make an existing PTE more permissive. Fault completion
+ * publishes its current PTE; a spurious flush would undo the host alias.
  */
 #define flush_tlb_fix_spurious_fault(vma, address, ptep) \
 	do {                                             \

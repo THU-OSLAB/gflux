@@ -56,9 +56,6 @@ extern struct list_head gflux_mm_ctx_registry;
 extern struct mutex gflux_mm_ctx_registry_lock;
 extern struct kmem_cache *gflux_proc_cache;
 
-int gflux_app_bind(struct gflux_proc *proc);
-void gflux_app_unbind(struct gflux_proc *proc);
-
 /* Alias address classification. */
 static inline bool gflux_kernel_alias(unsigned long addr)
 {

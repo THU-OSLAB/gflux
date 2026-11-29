@@ -25,7 +25,7 @@ struct gflux_alias_args {
 	__u64 user_va;
 	__u64 src_va;
 	__u64 nr;
-	__u32 prot; /* PROT_READ/WRITE/EXEC and GFLUX_ALIAS_PROT_APP_* */
+	__u32 prot; /* PROT_READ/WRITE/EXEC */
 	__u32 flags;
 	__u32 pad;
 	__u64 expected_pte_addr;
@@ -38,11 +38,6 @@ struct gflux_alias_args {
 #define GFLUX_ALIAS_F_CHECK_PTE 0x4
 /* All target pages share src_va, resolved once per normal request. */
 #define GFLUX_ALIAS_F_REPEAT_SOURCE 0x8
-/* Independent application root only. The trusted alias uses PROT_EXEC. */
-#define GFLUX_ALIAS_PROT_APP_EXEC (1U << 16)
-#define GFLUX_ALIAS_PROT_APP_WRITE (1U << 17)
-/* Set only for a readable application leaf covered by a guest user VMA. */
-#define GFLUX_ALIAS_PROT_APP_READ (1U << 18)
 
 struct gflux_kernel_unalias_args {
 	__u64 user_va;
@@ -57,6 +52,33 @@ struct gflux_unalias_args {
 	__u32 pad;
 };
 
+#define GFLUX_PTE_MAX_ENTRIES 16
+
+/* PTE requests use one epoch for every entry. A zero-entry revoke seals
+ * the address space and invalidates the whole root before returning.
+ */
+struct gflux_pte_batch {
+	__u64 entries;
+	__u64 epoch;
+	__u32 count;
+	__u32 proc_key;
+};
+
+struct gflux_pte_publish_entry {
+	__u64 va;
+	__u64 hva; /* Source in the registered guest direct map. */
+	__u32 nr;
+	__u32 prot;
+};
+
+struct gflux_pte_revoke_entry {
+	__u64 va;
+	__u64 nr;
+};
+
+_Static_assert(sizeof(struct gflux_pte_batch) == 24, "gflux_pte_batch size");
+_Static_assert(sizeof(struct gflux_pte_publish_entry) == 24, "gflux_pte_publish_entry size");
+_Static_assert(sizeof(struct gflux_pte_revoke_entry) == 16, "gflux_pte_revoke_entry size");
 _Static_assert(sizeof(struct gflux_alias_args) == 64, "gflux_alias_args size");
 
 #endif

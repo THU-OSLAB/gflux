@@ -56,9 +56,11 @@ static inline int arch_dup_mmap_finish(struct mm_struct *oldmm,
 
 static inline void arch_exit_mmap(struct mm_struct *mm)
 {
-	/* Revoke before unmap_vmas frees pages; kernel projections stay usable. */
-	if (mm->context.proc_key > 0)
+	/* The exiting mm cannot publish after its application root is sealed. */
+	if (mm->context.proc_key > 0) {
+		gflux_revoke_aspace(mm);
 		BUG_ON(gflux_host_mm_unalias_user_mm(mm->context.proc_key));
+	}
 }
 
 /* gflux overrides the other hooks in asm-generic/mm_hooks.h. */

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/memory.h>
+#include <linux/hugetlb.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
 #include <linux/pgtable.h>
@@ -14,6 +15,7 @@
 #include <asm/processor.h>
 #include <asm/smp.h>
 #include <asm/tlbflush.h>
+#include "../mm.h"
 
 pgd_t swapper_pg_dir[PTRS_PER_PGD];
 
@@ -51,8 +53,8 @@ pgd_t *pgd_alloc(struct mm_struct *mm)
 }
 
 /*
- * Application aliases project the owning Linux PTEs. Kernel vmalloc aliases
- * project init_mm into each host execution mm; the direct map is host-backed.
+ * Host aliases provide guest uaccess. Kernel vmalloc aliases project init_mm
+ * into each host execution mm; the direct map is host-backed.
  */
 static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr);
 
@@ -90,27 +92,191 @@ static int gflux_unalias_user_range(struct mm_struct *mm,
 	return -EINVAL;
 }
 
-/* Guest PTE and VMA permissions authorize the secondary root independently
- * of the temporary aliases needed by the trusted host thread.
+/* The guest owns permissions; present clean pages cannot grant hardware
+ * writes because the application root does not update the guest dirty bit.
  */
-static int gflux_app_prot(struct mm_struct *mm, struct vm_area_struct *vma,
-			 unsigned long addr, unsigned int nr, pte_t pte)
+static unsigned int gflux_pte_prot(pte_t pte)
 {
-	unsigned long end;
-
-	if (!pte_present(pte) || !pte_read(pte) || !nr || addr < PAGE_SIZE ||
-	    addr >= TASK_SIZE || nr > (TASK_SIZE - addr) >> PAGE_SHIFT)
+	if (!pte_present(pte) || !pte_read(pte))
 		return 0;
-	end = addr + ((unsigned long)nr << PAGE_SHIFT);
-	if (addr < vma->vm_start || end > vma->vm_end ||
-	    !(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)))
-		return 0;
-	if (pte_exec(pte) && (vma->vm_flags & VM_EXEC))
-		return GFLUX_ALIAS_PROT_APP_READ | GFLUX_ALIAS_PROT_APP_EXEC;
-	if (pte_write(pte) && pte_dirty(pte) && (vma->vm_flags & VM_WRITE))
-		return GFLUX_ALIAS_PROT_APP_READ | GFLUX_ALIAS_PROT_APP_WRITE;
-	return GFLUX_ALIAS_PROT_APP_READ;
+	if (pte_exec(pte))
+		return PROT_READ | PROT_EXEC;
+	if (pte_write(pte) && pte_dirty(pte))
+		return PROT_READ | PROT_WRITE;
+	return PROT_READ;
 }
+
+static bool gflux_pte_reduces(pte_t old, pte_t new)
+{
+	unsigned int prot = gflux_pte_prot(old);
+
+	return prot && (((pte_val(old) ^ pte_val(new)) & GFLUX_PFN_MASK) ||
+			(prot & ~gflux_pte_prot(new)));
+}
+
+/* A writer advances the epoch under the PTL before making its destructive
+ * change, then revokes before unlocking or releasing any backing page.
+ */
+static u64 gflux_next_pte_epoch(struct mm_struct *mm, unsigned long addr)
+{
+	if (mm->context.proc_key <= 0 || !atomic_read(&mm->mm_users) ||
+	    addr < PAGE_SIZE || addr >= GFLUX_PHYS_BASE ||
+	    (addr >= VMALLOC_START && addr < VMALLOC_END))
+		return 0;
+	return atomic64_inc_return(&mm->context.pte_epoch);
+}
+
+static void gflux_revoke_ptes(struct mm_struct *mm, unsigned long addr,
+			      unsigned int nr, u64 epoch)
+{
+	struct gflux_pte_revoke_entry entry = { .va = addr, .nr = nr };
+	struct gflux_pte_batch batch = {
+		.entries = (unsigned long)&entry,
+		.epoch = epoch,
+		.count = 1,
+		.proc_key = mm->context.proc_key,
+	};
+
+	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_REVOKE, &batch));
+}
+
+void gflux_revoke_aspace(struct mm_struct *mm)
+{
+	struct gflux_pte_batch batch = {
+		.epoch = atomic64_inc_return(&mm->context.pte_epoch),
+		.proc_key = mm->context.proc_key,
+	};
+
+	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_REVOKE, &batch));
+}
+
+static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,
+			      unsigned int nr, pte_t pte, u64 epoch)
+{
+	struct gflux_pte_publish_entry entry = { .va = addr, .nr = nr };
+	struct gflux_pte_batch batch = {
+		.entries = (unsigned long)&entry,
+		.epoch = epoch,
+		.count = 1,
+		.proc_key = vma->vm_mm->context.proc_key,
+	};
+
+	entry.prot = gflux_pte_prot(pte);
+	if (!entry.prot || addr < vma->vm_start ||
+	    ((unsigned long)nr << PAGE_SHIFT) > vma->vm_end - addr ||
+	    !(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)))
+		return;
+	if (!(vma->vm_flags & VM_EXEC))
+		entry.prot &= ~PROT_EXEC;
+	if (!(vma->vm_flags & VM_WRITE))
+		entry.prot &= ~PROT_WRITE;
+	entry.hva = pte_val(pte) & GFLUX_PFN_MASK;
+	if (entry.hva < memory_start || entry.hva >= memory_end)
+		return;
+
+	/* A concurrent revoke may invalidate this snapshot; a missing leaf
+	 * faults again and is then published from a fresh PTE and epoch.
+	 */
+	gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_PUBLISH, &batch);
+}
+
+void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep)
+{
+	pte_t old = READ_ONCE(*ptep);
+	u64 epoch = gflux_pte_prot(old) ? gflux_next_pte_epoch(mm, addr) : 0;
+
+	gflux_pte_clear_raw(ptep);
+	if (epoch) {
+		if (pte_huge(old))
+			gflux_revoke_ptes(mm, addr & PMD_MASK, PTRS_PER_PTE, epoch);
+		else
+			gflux_revoke_ptes(mm, addr & PAGE_MASK, 1, epoch);
+	}
+	if (pte_present(old))
+		munmap_page_for_pte(addr, ptep);
+}
+
+void set_ptes(struct mm_struct *mm, unsigned long addr, pte_t *ptep,
+	      pte_t pte, unsigned int nr)
+{
+	pte_t next = pte;
+	u64 epoch = 0;
+	unsigned int i;
+	bool huge = pte_huge(pte);
+
+	for (i = 0; i < nr; i++, next = __pte_next_pfn(next)) {
+		pte_t old = READ_ONCE(ptep[i]);
+
+		if (gflux_pte_reduces(old, next)) {
+			huge |= pte_huge(old);
+			epoch = gflux_next_pte_epoch(mm, addr);
+			break;
+		}
+	}
+	next = pte;
+	for (i = 0; i < nr; i++, next = __pte_next_pfn(next))
+		__set_pte(ptep + i, next);
+
+	if (epoch) {
+		if (huge)
+			gflux_revoke_ptes(mm, addr & PMD_MASK, PTRS_PER_PTE, epoch);
+		else
+			gflux_revoke_ptes(mm, addr, nr, epoch);
+	}
+	if (pte_present(pte))
+		mmap_pages_for_ptes(mm, addr, nr, pte);
+}
+
+void wrprotect_ptes(struct mm_struct *mm, unsigned long addr, pte_t *ptep,
+		    unsigned int nr)
+{
+	u64 epoch = 0;
+	unsigned int i;
+
+	/* This range belongs to the fork parent. Its host aliases are already
+	 * read-only under the fork gate; the application root is independent.
+	 */
+	for (i = 0; i < nr; i++) {
+		if (gflux_pte_prot(READ_ONCE(ptep[i])) & PROT_WRITE) {
+			epoch = gflux_next_pte_epoch(mm, addr);
+			break;
+		}
+	}
+	for (i = 0; i < nr; i++)
+		__set_pte(ptep + i, pte_wrprotect(READ_ONCE(ptep[i])));
+	if (epoch)
+		gflux_revoke_ptes(mm, addr, nr, epoch);
+}
+
+void set_pmd_at(struct mm_struct *mm, unsigned long addr, pmd_t *pmdp, pmd_t pmd)
+{
+	pte_t old = __pte(pmd_val(READ_ONCE(*pmdp)));
+	pte_t pte = __pte(pmd_val(pmd));
+	u64 epoch = 0;
+
+	addr &= PMD_MASK;
+	if (pte_huge(old) && gflux_pte_reduces(old, pte))
+		epoch = gflux_next_pte_epoch(mm, addr);
+	WRITE_ONCE(*pmdp, pmd);
+	if (epoch)
+		gflux_revoke_ptes(mm, addr, PTRS_PER_PTE, epoch);
+	if (pte_huge(pte) && pte_present(pte))
+		mmap_pages_for_ptes(mm, addr, 1, pte);
+}
+
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+pmd_t pmdp_huge_get_and_clear(struct mm_struct *mm, unsigned long addr, pmd_t *pmdp)
+{
+	pmd_t old = READ_ONCE(*pmdp);
+	u64 epoch = gflux_next_pte_epoch(mm, addr);
+
+	/* Collapse can detach a populated base-page table as well as a huge leaf. */
+	pmd_clear(pmdp);
+	if (epoch)
+		gflux_revoke_ptes(mm, addr & PMD_MASK, PTRS_PER_PTE, epoch);
+	return old;
+}
+#endif
 
 static bool gflux_read_user_alias_state(struct mm_struct *mm,
 				       unsigned long addr,
@@ -144,7 +310,6 @@ static bool gflux_read_user_alias_state(struct mm_struct *mm,
 	if (!vma)
 		return false;
 	state->shared = vma->vm_flags & VM_SHARED;
-	state->prot |= gflux_app_prot(mm, vma, state->addr, state->nr, pte);
 	state->src = (unsigned long)page_address(pte_page(pte));
 
 	return state->src != 0;
@@ -332,7 +497,6 @@ static int __gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 
 			if (!vma)
 				return -EAGAIN;
-			prot |= gflux_app_prot(mm, vma, va, nr, pte);
 			return gflux_install_user_alias_stable(mm, va, src, nr,
 							      prot, huge, nowait, false,
 							      vma->vm_flags & VM_SHARED);
@@ -352,11 +516,21 @@ static int gflux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 void mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 			 unsigned int nr, pte_t pte)
 {
-	/*
-	 * Setters cannot return alias errors. A missing projection faults and is
-	 * rebuilt from the Linux PTE; revocation never depends on a PTE marker.
-	 */
+	struct vm_area_struct *vma;
+
+	/* An absent alias can be repaired by the guest uaccess fault path. */
 	gflux_mmap_pages_for_ptes(mm, va, nr, pte);
+	if (mm != current->mm || mm->context.proc_key <= 0 ||
+	    !gflux_user_alias_addr_valid(va) || !gflux_pte_prot(pte) ||
+	    this_cpu_read(tls_pcpu.host_signal_depth))
+		return;
+	if (pte_huge(pte)) {
+		va &= PMD_MASK;
+		nr = PTRS_PER_PTE;
+	}
+	vma = vma_lookup(mm, va);
+	if (vma)
+		gflux_publish_pte(vma, va, nr, pte, atomic64_read(&mm->context.pte_epoch));
 }
 
 /*
@@ -410,12 +584,11 @@ int gflux_vmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end,
  * resolves in handle_mm_fault without touching set_ptes.  Walk the gflux PTE
  * here and install the missing alias explicitly.
  */
-static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr)
+static pmd_t *gflux_walk_user_pmd(struct mm_struct *mm, unsigned long addr)
 {
 	pgd_t *pgd;
 	p4d_t *p4d;
 	pud_t *pud;
-	pmd_t *pmd;
 
 	pgd = pgd_offset(mm, addr);
 	if (pgd_none(*pgd))
@@ -426,13 +599,72 @@ static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr)
 	pud = pud_offset(p4d, addr);
 	if (pud_none(*pud))
 		return NULL;
-	pmd = pmd_offset(pud, addr);
-	if (pmd_none(*pmd) || !pmd_present(*pmd))
+	return pmd_offset(pud, addr);
+}
+
+static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr)
+{
+	pmd_t *pmd = gflux_walk_user_pmd(mm, addr);
+
+	if (!pmd || pmd_none(*pmd) || !pmd_present(*pmd))
 		return NULL;
 	/* A hugetlb pmd is itself the leaf entry (no pte table below it). */
 	if (pmd_leaf(*pmd))
 		return (pte_t *)pmd;
 	return pte_offset_kernel(pmd, addr);
+}
+
+/* Fault completion may see an already present guest PTE (e.g. after fork).
+ * Snapshot the PTE and epoch under its PTL, but do not hold it during GUP.
+ */
+void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr)
+{
+	struct mm_struct *mm = vma->vm_mm;
+	pmd_t *pmdp;
+	pte_t *ptep, pte;
+	spinlock_t *ptl;
+	u64 epoch;
+	unsigned int nr = 1;
+
+	if (is_vm_hugetlb_page(vma)) {
+		struct hstate *h = hstate_vma(vma);
+		unsigned long size = huge_page_size(h);
+
+		addr &= huge_page_mask(h);
+		hugetlb_vma_lock_read(vma);
+		ptep = hugetlb_walk(vma, addr, size);
+		if (ptep) {
+			ptl = huge_pte_lock(h, mm, ptep);
+			pte = huge_ptep_get(mm, addr, ptep);
+			epoch = atomic64_read(&mm->context.pte_epoch);
+			spin_unlock(ptl);
+		}
+		hugetlb_vma_unlock_read(vma);
+		if (ptep)
+			gflux_publish_pte(vma, addr, size >> PAGE_SHIFT, pte, epoch);
+		return;
+	}
+
+	addr &= PAGE_MASK;
+	pmdp = gflux_walk_user_pmd(mm, addr);
+	if (!pmdp)
+		return;
+	if (pmd_leaf(READ_ONCE(*pmdp))) {
+		ptl = pmd_lock(mm, pmdp);
+		pte = __pte(pmd_val(READ_ONCE(*pmdp)));
+		epoch = atomic64_read(&mm->context.pte_epoch);
+		spin_unlock(ptl);
+		if (pte_huge(pte))
+			gflux_publish_pte(vma, addr & PMD_MASK, PTRS_PER_PTE, pte, epoch);
+		return;
+	}
+	ptep = pte_offset_map_lock(mm, pmdp, addr, &ptl);
+	if (!ptep)
+		return;
+	pte = READ_ONCE(*ptep);
+	epoch = atomic64_read(&mm->context.pte_epoch);
+	pte_unmap_unlock(ptep, ptl);
+	gflux_publish_pte(vma, addr, nr, pte, epoch);
 }
 
 /* Is the application pte for addr already present (before handle_mm_fault)? */
@@ -583,9 +815,8 @@ void flush_tlb_all(void)
 }
 
 /*
- * A Linux TLB flush revokes projections, including holes left by removed PTE
- * tables. Rebuilding belongs to the fault path; never infer invalidation from
- * a second snapshot of the already modified page tables.
+ * Linux TLB flushes retire the guest uaccess aliases. Application leaves
+ * are revoked synchronously by the PTE writers before backing reuse.
  */
 void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 		     unsigned long end)
@@ -642,7 +873,7 @@ void gflux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,
 		if (!pages)
 			break;
 		ret = gflux_host_mm_unalias_pages(mm->context.proc_key, start, pages);
-		/* A failed revoke cannot acknowledge reuse of the physical pages. */
+		/* The guest cannot reuse the page until the host alias is gone. */
 		if (WARN_ON_ONCE(ret))
 			BUG();
 		start += pages << PAGE_SHIFT;

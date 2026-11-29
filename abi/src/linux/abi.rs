@@ -8,6 +8,9 @@ pub const END_SHARED: u64 = DEVICE_BASE | 3;
 pub const EXECVE: u64 = DEVICE_BASE | 4;
 
 pub const POSSIBLE_CPUS: u64 = DEVICE_BASE | 0x43;
+pub const REGISTER_RAM: u64 = DEVICE_BASE | 0x46;
+pub const PTE_PUBLISH: u64 = DEVICE_BASE | 0x47;
+pub const PTE_REVOKE: u64 = DEVICE_BASE | 0x48;
 
 #[repr(C)]
 pub struct ExecveArgs {

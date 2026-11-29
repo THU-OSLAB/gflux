@@ -3,6 +3,7 @@
 #define pr_fmt(fmt) "gflux_mm: " fmt
 
 #include "lifecycle.h"
+#include "aspace.h"
 
 LIST_HEAD(gflux_mm_ctx_registry);
 DEFINE_MUTEX(gflux_mm_ctx_registry_lock);
@@ -126,7 +127,6 @@ void gflux_proc_init(struct gflux_proc *proc, int count, struct mm_struct *mm)
 	proc->for_fork = false;
 	proc->fork_parent = NULL;
 	proc->mm = mm;
-	mutex_init(&proc->app_lock);
 	atomic_set(&proc->alias_state, GFLUX_ALIAS_STATE_NONE);
 	proc->alias_gate_mm = NULL;
 	gflux_proc_reset_stats(proc);
@@ -162,7 +162,6 @@ void gflux_proc_release(struct gflux_mm_ctx *ctx, int proc_key,
 
 	if (WARN_ON_ONCE(proc_key == 0))
 		return;
-	gflux_app_unbind(proc);
 	alias_state = atomic_xchg(&proc->alias_state, GFLUX_ALIAS_STATE_NONE);
 	gate_mm = xchg(&proc->alias_gate_mm, NULL);
 	if (gate_mm)
@@ -177,10 +176,8 @@ void gflux_proc_release(struct gflux_mm_ctx *ctx, int proc_key,
 		if (!saved)
 			mmput(proc->mm);
 	}
-	if (proc->app_mm) {
-		mmput(proc->app_mm);
-		pr_debug("released app root: key=%d\n", proc_key);
-	}
+	gflux_aspace_put(proc->aspace);
+	pr_debug("released aspace: key=%d\n", proc_key);
 	if (proc->fork_parent)
 		mmdrop(proc->fork_parent);
 	proc->mm = NULL;

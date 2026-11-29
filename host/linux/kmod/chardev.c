@@ -20,6 +20,7 @@
 #include "chardev.h"
 #include "hook.h"
 #include "mm.h"
+#include "mm/aspace.h"
 #include "switcher.h"
 #include "symbols.h"
 
@@ -91,6 +92,15 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 		return -EINVAL;
 
 	switch (cmd) {
+	case GFLUX_DEV_IO_REGISTER_RAM:
+		err = gflux_register_ram(ctx, arg);
+		break;
+	case GFLUX_DEV_IO_PTE_PUBLISH:
+		err = gflux_pte_publish(ctx, arg);
+		break;
+	case GFLUX_DEV_IO_PTE_REVOKE:
+		err = gflux_pte_revoke(ctx, arg);
+		break;
 	case GFLUX_DEV_IO_MM_FEATURES:
 		err = IS_ENABLED(CONFIG_HUGETLB_PMD_PAGE_TABLE_SHARING) ?
 			GFLUX_MM_FEATURE_HUGETLB_PMD_SHARE : 0;
