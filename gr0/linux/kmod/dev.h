@@ -10,9 +10,6 @@ struct flux_proc;
 
 struct flux_percpu {
 	struct uintr_percpu uintr;
-	struct flux_mm_ctx *active_mm_ctx;
-	struct flux_proc *active_proc;
-	struct task_struct *active_mm_task;
 };
 DECLARE_PER_CPU(struct flux_percpu, flux_percpu);
 

@@ -57,9 +57,18 @@ struct flux_proc {
 	unsigned long nivcsw;
 };
 
+/* Only the bound Linux task writes active. Its context retains both
+ * references through the last in-flight ioctl.
+ */
+struct flux_worker_mm {
+	struct pid *owner;
+	struct flux_proc *active;
+};
+
 struct flux_mm_ctx {
 	struct mutex lock;
 	struct xarray procs;
+	struct xarray workers;
 	int next_proc_key;
 	struct flux_proc proc0;
 	struct kref refcount;

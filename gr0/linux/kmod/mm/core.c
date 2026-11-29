@@ -178,18 +178,35 @@ int flux_release_mm(struct flux_mm_ctx *ctx, int proc_key)
 	return ret;
 }
 
-/**
- * flux_switch_mm_proc() - switch current to a referenced Flux process slot
- * @ctx: MM context containing both process slots
- * @proc_key_from: key recorded as active on this Flux CPU
- * @proc_to: referenced target from this context; consumed on every return
- *
- * The calling CPU thread must remain bound to its Flux CPU. The source uses the
- * per-CPU active reference; the target lookup reference becomes the new
- * active reference after switch_mm_irqs_off().
- *
- * Return: 0 on success, %-ENOENT for a missing target, or %-EINVAL when the
- * supplied source does not match current's active mm state.
+/* The pid object is the key so that recycling a numeric TID cannot inherit
+ * another worker's address space. New workers enter in the original mm.
+ */
+static struct flux_worker_mm *flux_worker_mm(struct flux_mm_ctx *ctx, int from)
+{
+	struct pid *pid = task_pid(current);
+	unsigned long key = (unsigned long)pid;
+	struct flux_worker_mm *worker = xa_load(&ctx->workers, key);
+	int err;
+
+	if (worker)
+		return worker;
+	if (from || current->mm != ctx->proc0.mm || current->active_mm != current->mm)
+		return ERR_PTR(-EINVAL);
+	worker = kzalloc(sizeof(*worker), GFP_KERNEL);
+	if (!worker)
+		return ERR_PTR(-ENOMEM);
+	worker->owner = get_pid(pid);
+	err = xa_insert(&ctx->workers, key, worker, GFP_KERNEL);
+	if (err) {
+		put_pid(worker->owner);
+		kfree(worker);
+		return ERR_PTR(err);
+	}
+	return worker;
+}
+
+/* Switch the calling worker's mm. The caller transfers its referenced
+ * target on every return; proc0 has a separate context-lifetime reference.
  */
 int flux_switch_mm_proc(struct flux_mm_ctx *ctx, int proc_key_from,
 			struct flux_proc *proc_to)
@@ -197,7 +214,8 @@ int flux_switch_mm_proc(struct flux_mm_ctx *ctx, int proc_key_from,
 	struct flux_proc *proc_from = NULL;
 	struct mm_struct *mm_to = NULL, *mm_from = NULL;
 	struct task_struct *p = current;
-	struct flux_percpu *pcpu;
+	struct flux_worker_mm *worker;
+	bool had_active;
 	int proc_key_to = proc_to->key;
 	int err = 0;
 	u64 started;
@@ -208,22 +226,18 @@ int flux_switch_mm_proc(struct flux_mm_ctx *ctx, int proc_key_from,
 		return -EINVAL;
 	}
 
-	pcpu = get_cpu_ptr(&flux_percpu);
-	if (pcpu->active_mm_ctx == ctx && pcpu->active_mm_task == p) {
-		proc_from = pcpu->active_proc;
-		if (!proc_from || proc_from->key != proc_key_from) {
-			err = -EINVAL;
-			goto out_put;
-		}
-	} else {
-		/* proc0 starts with one active reference for every Flux CPU. */
-		if ((pcpu->active_mm_ctx && pcpu->active_mm_task == p) ||
-		    proc_key_from != 0 || ctx->proc0.mm != p->mm ||
-		    ctx->proc0.mm != p->active_mm) {
-			err = -EINVAL;
-			goto out_put;
-		}
-		proc_from = &ctx->proc0;
+	worker = flux_worker_mm(ctx, proc_key_from);
+	if (IS_ERR(worker)) {
+		flux_proc_put(ctx, proc_key_to, proc_to);
+		return PTR_ERR(worker);
+	}
+
+	preempt_disable();
+	had_active = worker->active != NULL;
+	proc_from = had_active ? worker->active : &ctx->proc0;
+	if (proc_from->key != proc_key_from) {
+		err = -EINVAL;
+		goto out_put;
 	}
 
 	mm_to = proc_to->mm;
@@ -264,20 +278,19 @@ int flux_switch_mm_proc(struct flux_mm_ctx *ctx, int proc_key_from,
 	lru_gen_use_mm(mm_to);
 	local_irq_enable();
 	task_unlock(p);
-	/* The target lookup reference becomes this CPU's active reference. */
-	pcpu->active_mm_ctx = ctx;
-	pcpu->active_proc = proc_to;
-	pcpu->active_mm_task = p;
-	put_cpu_ptr(&flux_percpu);
+	/* Transfer the target lookup reference to this worker. */
+	worker->active = proc_to;
+	preempt_enable();
 	/* Drop the task MM ref first; proc_from still owns the address space. */
 	started = flux_fork_stats_start();
 	mmput(mm_from);
-	flux_proc_put(ctx, proc_key_from, proc_from);
+	if (had_active)
+		flux_proc_put(ctx, proc_key_from, proc_from);
 	flux_fork_stats_end(FLUX_FORK_STAT_SWITCH_PUT, started);
 	return 0;
 
 out_put:
-	put_cpu_ptr(&flux_percpu);
+	preempt_enable();
 	/* The last target reference may release an mm and sleep. */
 	if (proc_to)
 		flux_proc_put(ctx, proc_key_to, proc_to);

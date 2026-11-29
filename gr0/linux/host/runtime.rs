@@ -126,10 +126,15 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     arena::initialize(kernel.description().physical_base as usize)?;
     let kernel = Box::new(kernel);
     let config = Box::new(config.clone());
-    let module = Box::new(Module::open(config.cpus.len())?);
+    let signal_ipi = kernel.description().features & native::SIGNAL_IPI != 0;
+    let module = Box::new(if signal_ipi {
+        Module::open_for_signals(config.cpus.len())?
+    } else {
+        Module::open(config.cpus.len())?
+    });
     let protection = Box::new(Protection::acquire(kernel.description())?);
     let _gates = Gates::publish(&kernel, &protection)?;
-    let routes = Box::new(if kernel.description().features & native::SIGNAL_IPI != 0 {
+    let routes = Box::new(if signal_ipi {
         Routes::signals(placement.cpus().len())
     } else {
         Routes::new(&module, placement.cpus())?

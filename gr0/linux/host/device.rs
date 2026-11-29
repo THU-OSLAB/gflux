@@ -9,7 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 
 pub struct Module {
     control: File,
-    shared: Mapping,
+    shared: Option<Mapping>,
     possible_cpus: usize,
 }
 impl Module {
@@ -28,10 +28,30 @@ impl Module {
         }
         Ok(Self {
             control,
-            shared,
+            shared: Some(shared),
             possible_cpus: possible as usize,
         })
     }
+    /// Open the instance control device without mapping the hardware UINTR page.
+    pub fn open_for_signals(cpus: usize) -> io::Result<Self> {
+        let control = open("/dev/flux")?;
+        let possible = unsafe { libc::ioctl(control.as_raw_fd(), wire::POSSIBLE_CPUS as _, 0) };
+        if possible < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if cpus == 0 || cpus > possible as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid worker count",
+            ));
+        }
+        Ok(Self {
+            control,
+            shared: None,
+            possible_cpus: possible as usize,
+        })
+    }
+
     /// Bind the calling worker and return its close-on-exec software IRQ endpoint.
     pub fn bind_worker_irq(&self) -> io::Result<OwnedFd> {
         let fd = unsafe { libc::ioctl(self.control.as_raw_fd(), wire::BIND_WORKER_IRQ as _, 0) };
@@ -48,8 +68,9 @@ impl Module {
     pub fn finish_shared_setup(&self) -> io::Result<()> {
         command(&self.control, wire::END_SHARED, 0)
     }
+    /// Hardware control-page address. Signal-only instances have no such mapping.
     pub fn shared_address(&self) -> usize {
-        self.shared.address()
+        self.shared.as_ref().map_or(0, Mapping::address)
     }
 }
 

@@ -261,23 +261,18 @@ void flux_proc_put(struct flux_mm_ctx *ctx, int proc_key,
 	flux_proc_release(ctx, proc_key, proc);
 }
 
-static void flux_mm_clear_active_ctx(struct flux_mm_ctx *ctx)
+static void flux_mm_clear_workers(struct flux_mm_ctx *ctx)
 {
-	int cpu;
+	struct flux_worker_mm *worker;
+	unsigned long key;
 
-	for_each_possible_cpu(cpu) {
-		struct flux_percpu *pcpu = per_cpu_ptr(&flux_percpu, cpu);
-		struct flux_proc *proc;
-
-		if (READ_ONCE(pcpu->active_mm_ctx) == ctx) {
-			proc = READ_ONCE(pcpu->active_proc);
-			WRITE_ONCE(pcpu->active_mm_task, NULL);
-			WRITE_ONCE(pcpu->active_proc, NULL);
-			WRITE_ONCE(pcpu->active_mm_ctx, NULL);
-			if (proc && proc->key > 0)
-				flux_proc_put(ctx, proc->key, proc);
-		}
+	xa_for_each(&ctx->workers, key, worker) {
+		if (worker->active)
+			flux_proc_put(ctx, worker->active->key, worker->active);
+		put_pid(worker->owner);
+		kfree(worker);
 	}
+	xa_destroy(&ctx->workers);
 }
 
 static struct flux_proc *__flux_proc_get_by_key(struct flux_mm_ctx *ctx,
@@ -335,8 +330,11 @@ static struct flux_mm_ctx *flux_mm_ctx_alloc(void)
 
 	xa_init_flags(&ctx->procs, XA_FLAGS_ALLOC);
 	ctx->next_proc_key = 1;
-	flux_proc_init(&ctx->proc0, 1 + flux_shm->used_cpus, mm);
-	xa_store(&ctx->procs, 0, &ctx->proc0, GFP_KERNEL);
+	flux_proc_init(&ctx->proc0, 1, mm);
+	err = xa_insert(&ctx->procs, 0, &ctx->proc0, GFP_KERNEL);
+	if (err)
+		goto fail;
+	xa_init(&ctx->workers);
 
 	kref_init(&ctx->refcount);
 	mutex_init(&ctx->lock);
@@ -349,13 +347,14 @@ static struct flux_mm_ctx *flux_mm_ctx_alloc(void)
 	INIT_LIST_HEAD(&ctx->registry_node);
 
 	err = flux_mm_ctx_register(ctx);
-	if (unlikely(err)) {
-		mmput(mm);
-		kfree(ctx);
-		return NULL;
-	}
-
+	if (unlikely(err))
+		goto fail;
 	return ctx;
+fail:
+	xa_destroy(&ctx->procs);
+	mmput(mm);
+	kfree(ctx);
+	return NULL;
 }
 
 /**
@@ -374,7 +373,7 @@ void flux_mm_ctx_release(struct kref *ref)
 
 	flux_fork_mm_drain(ctx);
 	flux_mpk_ctx_release(ctx);
-	flux_mm_clear_active_ctx(ctx);
+	flux_mm_clear_workers(ctx);
 
 	xa_for_each_start(&ctx->procs, proc_key, proc, 1) {
 		xa_erase(&ctx->procs, proc_key);
@@ -406,7 +405,6 @@ void flux_mm_ctx_release(struct kref *ref)
 int flux_mm_setup_ctx(struct file *filp)
 {
 	struct flux_mm_ctx *ctx;
-	struct flux_percpu *pcpu;
 
 	if (filp->private_data)
 		return -EINVAL;
@@ -414,14 +412,6 @@ int flux_mm_setup_ctx(struct file *filp)
 	ctx = flux_mm_ctx_alloc();
 	if (!ctx)
 		return -ENOMEM;
-
-	pcpu = get_cpu_ptr(&flux_percpu);
-	if (!pcpu->active_mm_ctx || pcpu->active_mm_task != current) {
-		pcpu->active_mm_ctx = ctx;
-		pcpu->active_proc = &ctx->proc0;
-		pcpu->active_mm_task = current;
-	}
-	put_cpu_ptr(&flux_percpu);
 
 	filp->private_data = ctx;
 	return 0;
