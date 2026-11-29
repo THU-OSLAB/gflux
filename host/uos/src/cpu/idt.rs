@@ -1,7 +1,7 @@
 //! IDT construction and x86 interrupt/exception dispatch.
 use crate::abi::{
-    FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, MPK_APP_READY_VECTOR, NOTIFY_RETURN_VECTOR,
-    NOTIFY_VECTOR, SIDECAR_REQUEST_VECTOR,
+    FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR,
+    SIDECAR_REQUEST_VECTOR,
 };
 use crate::{cpu::smp, entry::return_path, io::device_irq};
 use core::arch::asm;
@@ -97,7 +97,6 @@ unsafe extern "C" {
     fn gflux_fast_return_entry();
     fn gflux_fault_return_entry();
     fn gflux_fault_success_entry();
-    fn gflux_mpk_app_ready_entry();
     fn gflux_sidecar_request_entry();
     fn gflux_spurious_vector_entry();
 }
@@ -155,8 +154,6 @@ pub fn init_idt() {
             IdtEntry::user_interrupt(gflux_fault_return_entry as *const () as usize);
         IDT[usize::from(FAULT_SUCCESS_VECTOR)] =
             IdtEntry::user_interrupt(gflux_fault_success_entry as *const () as usize);
-        IDT[usize::from(MPK_APP_READY_VECTOR)] =
-            IdtEntry::user_interrupt(gflux_mpk_app_ready_entry as *const () as usize);
         IDT[usize::from(SIDECAR_REQUEST_VECTOR)] =
             IdtEntry::user_interrupt(gflux_sidecar_request_entry as *const () as usize);
         IDT[usize::from(SPURIOUS_VECTOR)] =
@@ -205,11 +202,6 @@ extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
                 .cast_mut(),
         ),
         FAULT_SUCCESS_VECTOR => smp::handle_fault_success(
-            _frame
-                .cast::<crate::entry::frame::InterruptFrame>()
-                .cast_mut(),
-        ),
-        MPK_APP_READY_VECTOR => smp::handle_mpk_app_ready(
             _frame
                 .cast::<crate::entry::frame::InterruptFrame>()
                 .cast_mut(),

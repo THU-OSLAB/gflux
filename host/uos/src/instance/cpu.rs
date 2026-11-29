@@ -10,7 +10,7 @@ use crate::{
     cpu::percpu::{Affine, LocalGuard},
     cpu::smp,
 };
-use crate::{cpu::deadline::DeadlineTimer, cpu::notify::SoftUintr, sync::CacheAligned};
+use crate::{cpu::deadline::DeadlineTimer, cpu::notify::NotifyState, sync::CacheAligned};
 use core::alloc::Layout;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 /// Boot configuration is published once; only endpoint lifecycle and actual
@@ -28,7 +28,7 @@ pub(crate) struct BootContext {
 }
 
 struct NotificationRoute {
-    notify: AtomicPtr<SoftUintr>,
+    notify: AtomicPtr<NotifyState>,
     ready: AtomicBool,
 }
 
@@ -135,7 +135,7 @@ impl Endpoint {
         }
     }
 
-    pub(crate) fn notify(&self) -> &SoftUintr {
+    pub(crate) fn notify(&self) -> &NotifyState {
         let ptr = self.notification.notify.load(Ordering::Relaxed);
         assert!(!ptr.is_null());
         unsafe { &*ptr }
@@ -149,7 +149,7 @@ impl Endpoint {
         self.notification.ready.store(ready, Ordering::Release);
     }
 
-    pub(crate) fn set_notify(&self, ptr: *mut SoftUintr) {
+    pub(crate) fn set_notify(&self, ptr: *mut NotifyState) {
         self.notification.notify.store(ptr, Ordering::Release);
     }
 

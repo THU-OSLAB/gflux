@@ -2,7 +2,7 @@
 use crate::MAX_CPUS;
 use crate::abi::context::{self};
 use crate::abi::{
-    GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS, NOTIFY_VECTOR, SyntheticUintrFrame,
+    GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS, NOTIFY_VECTOR, SyntheticIrqFrame,
 };
 use crate::boot::tests::{self, USER_CONTROLS};
 use crate::cpu::deadline::DeadlineTimer;
@@ -19,8 +19,6 @@ use core::sync::atomic::Ordering;
 pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
     let lapic = LocalApic::current();
     let frame = unsafe { &mut *frame };
-    let interrupted_pkru =
-        crate::cpu::pkru::enter_r0_domain().expect("invalid PKRU at notification entry");
     if crate::instance::shared_image() && syscall_state().owner() == 0 {
         lapic.eoi();
         retire_stopped_cpu();
@@ -30,11 +28,8 @@ pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
         lapic.eoi();
         return;
     }
-    let interrupted_pkru = crate::sched::preempt_for_pending(frame, interrupted_pkru);
-    let entered_handler = dispatch_pending(local_state(), frame, interrupted_pkru);
-    if !entered_handler {
-        assert!(crate::cpu::pkru::restore_domain(interrupted_pkru));
-    }
+    crate::sched::preempt_for_pending(frame);
+    dispatch_pending(local_state(), frame);
     // A return-gate continuation has no hardware interrupt to acknowledge.
     // Only the actual LAPIC entry issues EOI, once, after draining r0 work.
     lapic.eoi();
@@ -175,10 +170,8 @@ pub(crate) fn registered_guest_gs() -> u64 {
 /// A suspended endpoint can accumulate timer/IPI/device work without another
 /// edge after it resumes. Drain its existing pending state before returning;
 /// its original software IRQ mask still controls guest handler entry.
-pub(crate) fn resume_resident_pending(frame: &mut InterruptFrame, pkru: u32) {
-    if !dispatch_pending(local_state(), frame, pkru) {
-        assert!(crate::cpu::pkru::restore_domain(pkru));
-    }
+pub(crate) fn resume_resident_pending(frame: &mut InterruptFrame) {
+    dispatch_pending(local_state(), frame);
 }
 
 pub(crate) fn install_exceptions(config: context::ExceptionRegistration) {
@@ -232,7 +225,7 @@ pub fn post_endpoint_notification(owner: u64, cpu: u8, vector: u8) -> bool {
     if !remote.active() {
         return false;
     }
-    send_soft_notification_to(&LocalApic::current(), cpu, remote, vector)
+    send_notification_to(&LocalApic::current(), cpu, remote, vector)
 }
 
 /// Hardware has already interrupted this queue's worker. Publish and deliver
@@ -243,12 +236,12 @@ pub fn handle_local_device_notification(frame: &mut InterruptFrame, owner: u64, 
     if !local.active() {
         return;
     }
-    let pkru = crate::cpu::pkru::enter_r0_domain().expect("invalid PKRU at device IRQ entry");
     assert!(local.notify().notify(1_u64 << vector));
-    let pkru = crate::sched::preempt_for_pending(frame, pkru);
-    if syscall_state().owner() != owner || !dispatch_pending(local_state(), frame, pkru) {
-        assert!(crate::cpu::pkru::restore_domain(pkru));
+    crate::sched::preempt_for_pending(frame);
+    if syscall_state().owner() != owner {
+        return;
     }
+    dispatch_pending(local_state(), frame);
 }
 
 pub(crate) fn endpoint_pending(slot: usize) -> bool {
@@ -261,24 +254,22 @@ pub fn local_pending() -> bool {
 }
 
 /// Complete an explicit guest context return while still on the host stack.
-pub fn resume_notifications(frame: &mut InterruptFrame, pkru: u32, enabled: bool) {
+pub fn resume_notifications(frame: &mut InterruptFrame, enabled: bool) {
     let local = local_state();
     if enabled {
         let _ = local.notify().enable();
     } else {
         local.notify().disable();
     }
-    if !dispatch_pending(local, frame, pkru) {
-        assert!(crate::cpu::pkru::restore_domain(pkru));
-    }
+    dispatch_pending(local, frame);
 }
 
 /// Synchronous check after r3 enables notifications and observes pending work.
 /// It uses the CPU's registered state, never a caller-supplied state pointer,
 /// and does not acknowledge the LAPIC because the poll is synchronous.
-/// Delivery core: the caller owns authorization, PKRU and the return transport.
+/// Delivery core: the caller owns authorization and the return transport.
 /// A true result transfers the saved frame to the handler; it must use IRET.
-pub(crate) fn poll_notifications(frame: &mut InterruptFrame, pkru: u32) -> bool {
+pub(crate) fn poll_notifications(frame: &mut InterruptFrame) -> bool {
     if registered_handlers().is_none() {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return false;
@@ -287,21 +278,18 @@ pub(crate) fn poll_notifications(frame: &mut InterruptFrame, pkru: u32) -> bool 
     if return_slot_active() {
         return false;
     }
-    dispatch_pending(local_state(), frame, pkru)
+    dispatch_pending(local_state(), frame)
 }
 
-/// ReturnPoll is authorized by a successfully assisted committed return record,
-/// which may describe App PKRU and must preserve all its restored GPRs.
+/// ReturnPoll is authorized by a successfully assisted committed return record
+/// and must preserve all its restored GPRs.
 pub(crate) fn poll_return_notifications(frame: &mut InterruptFrame) {
-    let pkru = crate::cpu::pkru::enter_r0_domain().expect("invalid assisted return PKRU");
-    if !poll_notifications(frame, pkru) {
-        assert!(crate::cpu::pkru::restore_domain(pkru));
-    }
+    poll_notifications(frame);
 }
 
 /// Called after the common syscall entry has authorized the caller.
 /// The r0cpu assignment, registration and pending state own notification delivery.
-pub(crate) fn send_notification(target_logical: u64, vector: u64) -> i64 {
+pub(crate) fn send_guest_notification(target_logical: u64, vector: u64) -> i64 {
     if target_logical >= MAX_CPUS as u64 || vector >= u64::BITS as u64 {
         return GATE_INVALID_ARGUMENT;
     }
@@ -314,7 +302,7 @@ pub(crate) fn send_notification(target_logical: u64, vector: u64) -> i64 {
     if !remote.ready() {
         return GATE_PERMISSION_DENIED;
     }
-    send_soft_notification_to(&LocalApic::current(), target, remote, vector as u8);
+    send_notification_to(&LocalApic::current(), target, remote, vector as u8);
     GATE_SUCCESS
 }
 
@@ -337,13 +325,13 @@ pub(crate) fn restore_linux_gs() {
     };
 }
 
-/// Called with guest interrupts masked and the kernel PKRU domain active.
+/// Called with guest interrupts masked.
 /// Returns true when the frame now enters a CPL3 notification handler.
 ///
 /// A completion can expose more pending bits without a producer sending an
 /// IPI. Drain r0 work here and construct at most one user entry; subsequent
 /// Linux re-enables via the shared protocol after detaching the entry frame.
-fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame, interrupted_pkru: u32) -> bool {
+fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame) -> bool {
     let id = local.id();
     assert!(id < MAX_CPUS);
     let linux = local.active();
@@ -357,9 +345,7 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame, interrupted_pk
     }
     while let Some(vector) = local.notify().try_claim() {
         if frame.cs & 3 == 3
-            && (linux
-                || local_registration()
-                    .with_mut(|state| state.user_return.save(frame, interrupted_pkru)))
+            && (linux || local_registration().with_mut(|state| state.user_return.save(frame)))
         {
             let Some(RegisteredHandlers {
                 notify_handler,
@@ -370,20 +356,15 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame, interrupted_pk
                 crate::println!("[gflux-uos] cpu{} has no notification handler", id);
                 crate::halt();
             };
-            let tail = SyntheticUintrFrame {
+            let tail = SyntheticIrqFrame {
                 uirrv: u64::from(vector),
                 rip: frame.rip,
                 rflags: frame.rflags,
                 rsp: frame.rsp,
             };
             let tail_address = if linux {
-                let address =
-                    handler_stack - size_of::<crate::abi::LinuxNotificationFrame>() as u64;
-                let extended = crate::abi::LinuxNotificationFrame {
-                    frame: tail,
-                    pkru: u64::from(interrupted_pkru),
-                    reserved: 0,
-                };
+                let address = handler_stack - size_of::<crate::abi::IrqNotificationFrame>() as u64;
+                let extended = crate::abi::IrqNotificationFrame { frame: tail };
                 let bytes = unsafe {
                     core::slice::from_raw_parts(
                         core::ptr::addr_of!(extended).cast(),
@@ -404,11 +385,11 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame, interrupted_pk
                 // The freestanding probe can be interrupted inside a C helper
                 // that uses RBX for its own locals. Pass its control pointer
                 // explicitly after the four-word synthetic return frame.
-                let address = handler_stack - size_of::<SyntheticUintrFrame>() as u64 - 8;
-                unsafe { core::ptr::write_volatile(address as *mut SyntheticUintrFrame, tail) };
+                let address = handler_stack - size_of::<SyntheticIrqFrame>() as u64 - 8;
+                unsafe { core::ptr::write_volatile(address as *mut SyntheticIrqFrame, tail) };
                 unsafe {
                     core::ptr::write_volatile(
-                        (address + size_of::<SyntheticUintrFrame>() as u64) as *mut u64,
+                        (address + size_of::<SyntheticIrqFrame>() as u64) as *mut u64,
                         core::ptr::addr_of!(USER_CONTROLS[id]) as u64,
                     )
                 };
@@ -433,16 +414,16 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame, interrupted_pk
 
 /// Every valid post sends an IPI. Software masking only defers guest handling,
 /// never hardware notification; the receiver's local enable drains pending.
-pub(crate) fn send_soft_notification(lapic: &LocalApic, target: u8, vector: u8) -> bool {
+pub(crate) fn send_notification(lapic: &LocalApic, target: u8, vector: u8) -> bool {
     let target_index = usize::from(target);
     if target_index >= MAX_CPUS {
         return false;
     }
-    send_soft_notification_to(lapic, target, remote_state(target_index), vector)
+    send_notification_to(lapic, target, remote_state(target_index), vector)
 }
 
 #[inline(always)]
-fn send_soft_notification_to(lapic: &LocalApic, target: u8, remote: &Endpoint, vector: u8) -> bool {
+fn send_notification_to(lapic: &LocalApic, target: u8, remote: &Endpoint, vector: u8) -> bool {
     let Some(mask) = 1_u64.checked_shl(u32::from(vector)) else {
         return false;
     };
@@ -461,28 +442,20 @@ pub fn handle_fast_return(frame: *mut InterruptFrame) {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
-    let interrupted_pkru = if id < MAX_CPUS && frame.cs & 3 == 3 {
+    let restored = if id < MAX_CPUS && frame.cs & 3 == 3 {
         local_registration().with_mut(|state| state.user_return.restore(frame))
     } else {
         None
     };
-    let Some(interrupted_pkru) = interrupted_pkru else {
+    if restored.is_none() {
         crate::println!("[gflux-uos] invalid ring3 interrupt return on cpu{}", id);
         crate::halt();
-    };
+    }
     // Restore the protected interrupted frame before chaining another entry.
-    // The new slot must save the original context and its PKRU, not the return
-    // gate RIP/stack or the handler's permissive PKRU.
-    let pending = local.notify().complete(true);
-    let entered_handler = if pending {
-        crate::cpu::pkru::enter_r0_domain().expect("invalid PKRU at notification return");
-        dispatch_pending(local, frame, interrupted_pkru)
-    } else {
-        false
-    };
-    if !entered_handler && !crate::cpu::pkru::restore_domain(interrupted_pkru) {
-        crate::println!("[gflux-uos] rejected notification return PKRU on cpu{}", id);
-        crate::halt();
+    // The new slot must save the original context, not the return gate
+    // RIP/stack or the handler's frame.
+    if local.notify().complete(true) {
+        dispatch_pending(local, frame);
     }
     tests::local().ipi_count.fetch_add(1, Ordering::Release);
 }

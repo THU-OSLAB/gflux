@@ -6,7 +6,6 @@ pub(crate) struct CpuContext {
     frame: InterruptFrame,
     fsbase: u64,
     gsbase: u64,
-    pkru: u32,
     notify_state: u64,
 }
 
@@ -27,7 +26,7 @@ impl RunState {
     }
 }
 
-pub(crate) fn capture(frame: &InterruptFrame, pkru: u32, runnable: bool) {
+pub(crate) fn capture(frame: &InterruptFrame, runnable: bool) {
     let cpu = sched::current().expect("dispatch outside instance");
     let mask = crate::cpu::xstate_mask();
     let fsbase: u64;
@@ -39,20 +38,19 @@ pub(crate) fn capture(frame: &InterruptFrame, pkru: u32, runnable: bool) {
         frame: *frame,
         fsbase,
         gsbase: crate::entry::notify::registered_guest_gs(),
-        pkru,
         notify_state: cpu.state.notify().state(),
     };
     cpu.context()
         .with_mut(|state| *state = RunState::Suspended { context, runnable });
 }
 
-pub(crate) fn restore(slot: usize, frame: &mut InterruptFrame) -> u32 {
+pub(crate) fn restore(slot: usize, frame: &mut InterruptFrame) {
     sched::select(slot);
     if crate::entry::notify::begin_linux(frame) {
         sched::get(slot)
             .context()
             .with_mut(|state| *state = RunState::Running);
-        return 0;
+        return;
     }
     let cpu = sched::get(slot);
     // No CPU-local borrow crosses MM locks, TLB waits or callbacks.
@@ -80,5 +78,4 @@ pub(crate) fn restore(slot: usize, frame: &mut InterruptFrame) -> u32 {
         crate::cpu::msr::write(crate::cpu::msr::IA32_KERNEL_GS_BASE, context.gsbase);
         asm!("xrstor64 [{}]", in(reg) cpu.xstate(), in("eax") mask as u32, in("edx") (mask >> 32) as u32, options(nostack));
     }
-    context.pkru
 }

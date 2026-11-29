@@ -8,7 +8,6 @@ pub(crate) struct SavedReturn {
     pub(crate) rflags: u64,
     pub(crate) rsp: u64,
     pub(crate) ss: u64,
-    pub(crate) pkru: u32,
 }
 
 /// IRQ-scoped owner-only state: publishing a partly written frame is impossible.
@@ -39,7 +38,7 @@ impl FaultReturn {
         }
     }
 
-    pub(crate) fn save(&mut self, address: u64, source: &PageFaultFrame, pkru: u32) -> bool {
+    pub(crate) fn save(&mut self, address: u64, source: &PageFaultFrame) -> bool {
         if !matches!(self.frame, UserReturn::Empty) {
             return false;
         }
@@ -49,21 +48,20 @@ impl FaultReturn {
             rflags: source.rflags,
             rsp: source.rsp,
             ss: source.ss,
-            pkru,
         });
         self.address = address;
         self.error = source.error;
         true
     }
 
-    pub(crate) fn restore(&mut self, target: &mut InterruptFrame) -> Option<(u64, u64, u32)> {
-        let pkru = self.frame.restore(target)?;
-        Some((self.address, self.error, pkru))
+    pub(crate) fn restore(&mut self, target: &mut InterruptFrame) -> Option<(u64, u64)> {
+        self.frame.restore(target)?;
+        Some((self.address, self.error))
     }
 }
 
 impl UserReturn {
-    pub(crate) fn save(&mut self, frame: &InterruptFrame, pkru: u32) -> bool {
+    pub(crate) fn save(&mut self, frame: &InterruptFrame) -> bool {
         if !matches!(self, Self::Empty) {
             return false;
         }
@@ -73,12 +71,11 @@ impl UserReturn {
             rflags: frame.rflags,
             rsp: frame.rsp,
             ss: frame.ss,
-            pkru,
         });
         true
     }
 
-    pub(crate) fn restore(&mut self, frame: &mut InterruptFrame) -> Option<u32> {
+    pub(crate) fn restore(&mut self, frame: &mut InterruptFrame) -> Option<()> {
         let Self::Saved(saved) = core::mem::replace(self, Self::Empty) else {
             return None;
         };
@@ -87,7 +84,7 @@ impl UserReturn {
         frame.rflags = saved.rflags;
         frame.rsp = saved.rsp;
         frame.ss = saved.ss;
-        Some(saved.pkru)
+        Some(())
     }
 }
 

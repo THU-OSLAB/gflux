@@ -4,11 +4,9 @@ pub(crate) mod gdt;
 pub(crate) mod idt;
 pub(crate) mod irq;
 pub(crate) mod lapic;
-pub(crate) mod mpk;
 pub(crate) mod msr;
 pub(crate) mod notify;
 pub(crate) mod percpu;
-pub(crate) mod pkru;
 pub(crate) mod smp;
 pub(crate) mod timer;
 pub(crate) mod tsc;
@@ -34,9 +32,6 @@ const XSTATE_X87: u32 = 1;
 const XSTATE_SSE: u32 = 1 << 1;
 const XSTATE_YMM: u32 = 1 << 2;
 const XSTATE_AVX512: u32 = (1 << 5) | (1 << 6) | (1 << 7);
-const XSTATE_PKRU: u32 = 1 << 9;
-const XSAVE_LEGACY_BYTES: usize = 512;
-const XSAVE_HEADER_BYTES: usize = 64;
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
 crate::cpu::percpu::def_percpu! {
     shared static XSTATE_MASK: AtomicU64 = AtomicU64::new(0);
@@ -55,15 +50,11 @@ crate::cpu::percpu::def_percpu! {
 /// on every PF. guest can also query it once for subsequent signal returns.
 /// A future debug-register owner must revoke both this permission and guest's
 /// cached return permission before enabling a breakpoint. External changes to
-/// guest debug registers after initialization are not supported. TF/XOL/ptrace
+/// guest debug registers after initialization are not supported. TF and ptrace
 /// remain slow cases.
 pub fn local_pf_rf_safe() -> bool {
     LOCAL_PF_RF_SAFE.access().with(|safe| *safe)
 }
-
-#[repr(C, align(64))]
-struct EmptyXstate([u8; XSAVE_LEGACY_BYTES + XSAVE_HEADER_BYTES]);
-static EMPTY_XSTATE: EmptyXstate = EmptyXstate([0; XSAVE_LEGACY_BYTES + XSAVE_HEADER_BYTES]);
 
 pub fn enable() {
     let dr7: u64;
@@ -100,15 +91,12 @@ pub fn enable() {
         asm!("xsetbv", in("ecx") 0_u32, in("eax") xcr0, in("edx") 0_u32, options(nostack));
         asm!("fninit", options(nostack));
     }
-    // PKRU is saved explicitly by the r0 entry/return protocol. Never enable
-    // its XSAVE component: CPL3 XRSTOR must not become a second WRPKRU gate.
     let observed: u32;
     unsafe {
         asm!("xgetbv", in("ecx") 0_u32, out("eax") observed, out("edx") _,
              options(nomem, nostack, preserves_flags));
     }
     assert_eq!(observed, xcr0);
-    assert_eq!(observed & XSTATE_PKRU, 0);
     assert!(
         core::arch::x86_64::__cpuid_count(CPUID_XSTATE, 0).ebx <= 4096,
         "resident XSTATE exceeds its host reserve"
@@ -116,26 +104,6 @@ pub fn enable() {
     XSTATE_MASK
         .current()
         .store(u64::from(observed), Ordering::Release);
-    if crate::cpu::pkru::supported() {
-        assert!(crate::cpu::pkru::restore_domain(
-            crate::cpu::mpk::GFLUX_APP_PKRU
-        ));
-        // RFBM = EDX:EAX & XCR0. Requesting only the disabled PKRU component
-        // must leave PKRU unchanged, even with an all-initial-state header.
-        // This probe runs on r0's supervisor stack, not a pkey-0 CPL3 stack.
-        unsafe {
-            asm!("xrstor [{}]", in(reg) core::ptr::addr_of!(EMPTY_XSTATE),
-                 in("eax") XSTATE_PKRU, in("edx") 0_u32, options(nostack));
-        }
-        let pkru = crate::cpu::pkru::read();
-        assert!(crate::cpu::pkru::restore_domain(
-            crate::cpu::mpk::GFLUX_KERNEL_PKRU
-        ));
-        assert_eq!(pkru, crate::cpu::mpk::GFLUX_APP_PKRU);
-        crate::println!(
-            "[gflux-uos] Linux xstate isolation passed: pkru_disabled=1 xrstor_preserves_pkru=1"
-        );
-    }
 }
 
 pub fn tsc_hz() -> u64 {
@@ -215,22 +183,18 @@ unsafe fn outb(port: u16, value: u8) {
 const CPUID_APIC: u32 = 1 << 9;
 const CPUID_VMX: u32 = 1 << 5;
 const CPUID_X2APIC: u32 = 1 << 21;
-const CPUID_PKU: u32 = 1 << 3;
 #[derive(Clone, Copy)]
 pub struct CpuFeatures {
     pub apic: bool,
     pub x2apic: bool,
     pub vmx: bool,
-    pub pku: bool,
 }
 
 pub fn cpu_features() -> CpuFeatures {
     let leaf1 = core::arch::x86_64::__cpuid(1);
-    let leaf7 = core::arch::x86_64::__cpuid_count(7, 0);
     CpuFeatures {
         apic: leaf1.edx & CPUID_APIC != 0,
         x2apic: leaf1.ecx & CPUID_X2APIC != 0,
         vmx: leaf1.ecx & CPUID_VMX != 0,
-        pku: leaf7.ecx & CPUID_PKU != 0,
     }
 }

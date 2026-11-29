@@ -17,20 +17,11 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
     }
 
     crate::cpu::idt::init_idt();
-    let mpk_enabled = crate::cpu::pkru::enable();
 
     let features = crate::cpu::cpu_features();
     println!(
-        "  cpu.apic={} cpu.x2apic={} cpu.vmx={} cpu.pku={}",
-        features.apic, features.x2apic, features.vmx, features.pku
-    );
-    println!(
-        "[gflux-uos] mpk {}",
-        if mpk_enabled {
-            "enabled"
-        } else {
-            "unavailable"
-        }
+        "  cpu.apic={} cpu.x2apic={} cpu.vmx={}",
+        features.apic, features.x2apic, features.vmx
     );
     unsafe {
         crate::boot::stage(boot_info);

@@ -22,12 +22,7 @@ pub fn register(address: u64) -> i64 {
     {
         return -22;
     }
-    // This is the last fallible step. No handlers or mode are changed by a
-    // rejected descriptor; all subsequent installs are local and infallible.
-    let result = crate::instance::configure_linux_mpk(config.mpk);
-    if result != 0 {
-        return result;
-    }
+    // Handler installation is local and infallible after this validation.
     crate::entry::notify::install_exceptions(config.exception);
     crate::entry::return_path::install_registration(config.return_path);
     crate::cpu::smp::install_linux_handlers(

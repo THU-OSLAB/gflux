@@ -1,8 +1,6 @@
 //! guest task exception snapshots and the architectural CPL3 resume contract.
 //! Neither a guest selector nor a guest CR3 value is part of this interface.
 
-use crate::cpu::mpk::GFLUX_KERNEL_PKRU;
-
 pub const CONTEXT_VERSION: u64 = 1;
 pub const GENERAL_REGISTERS: usize = 15;
 pub const SOFT_IRQ_ENABLED: u64 = 1;
@@ -38,7 +36,6 @@ pub struct GuestContext {
     pub rflags: u64,
     pub rsp: u64,
     pub fsbase: u64,
-    pub pkru: u64,
     pub vector: u64,
     pub address: u64,
     pub error: u64,
@@ -55,7 +52,6 @@ impl GuestContext {
             rflags: RFLAGS_FIXED,
             rsp: 0,
             fsbase: 0,
-            pkru: 0,
             vector: 0,
             address: 0,
             error: 0,
@@ -109,8 +105,7 @@ impl ExceptionRegistration {
     pub fn stack_placement_registered(
         &self,
         top: u64,
-        interrupted_rsp: u64,
-        pkru: u32,
+        _interrupted_rsp: u64,
     ) -> Option<StackPlacement> {
         debug_assert!(self.valid_layout());
         if top >= USER_LIMIT {
@@ -119,13 +114,9 @@ impl ExceptionRegistration {
         let base = top
             .checked_add(self.top_gap)?
             .checked_sub(self.stack_bytes)?;
-        // Only the captured kernel domain can own a live execution stack.
-        // App-selected RSP must not choose the destination of this snapshot.
-        let ceiling = if pkru == GFLUX_KERNEL_PKRU && (base..top).contains(&interrupted_rsp) {
-            interrupted_rsp.min(top.checked_sub(self.user_regs_bytes)?)
-        } else {
-            top.checked_sub(self.user_regs_bytes)?
-        };
+        // A guest task never chooses the destination of this snapshot from an
+        // interrupted RSP of its own.
+        let ceiling = top.checked_sub(self.user_regs_bytes)?;
         let context = ceiling.checked_sub(RED_ZONE + size_of::<GuestContext>() as u64)?
             & !(STACK_ALIGNMENT - 1);
         let xstate = context.checked_sub(XSTATE_STACK_GAP)? & !63;
@@ -151,7 +142,7 @@ pub struct StackPlacement {
 const _: () = assert!(size_of::<GuestContext>() == 208);
 const _: () = assert!(core::mem::offset_of!(GuestContext, gprs) == 16);
 const _: () = assert!(core::mem::offset_of!(GuestContext, rip) == 136);
-const _: () = assert!(core::mem::offset_of!(GuestContext, software_flags) == 200);
+const _: () = assert!(core::mem::offset_of!(GuestContext, software_flags) == 192);
 const _: () = assert!(size_of::<ExceptionRegistration>() == 64);
 
 pub const CPU_REGISTRATION_VERSION: u64 = 1;
@@ -164,7 +155,6 @@ pub struct CpuRegistration {
     pub notify_handler: u64,
     pub notify_stack: u64,
     pub notify_state: u64,
-    pub mpk: u64,
     pub exception: ExceptionRegistration,
     pub return_path: crate::abi::return_path::Registration,
 }
@@ -177,7 +167,6 @@ impl CpuRegistration {
             notify_handler: 0,
             notify_stack: 0,
             notify_state: 0,
-            mpk: 0,
             exception: ExceptionRegistration::empty(),
             return_path: crate::abi::return_path::Registration {
                 record: 0,
@@ -188,13 +177,12 @@ impl CpuRegistration {
         }
     }
 }
-const _: () = assert!(size_of::<CpuRegistration>() == 144);
-const _: () = assert!(core::mem::offset_of!(CpuRegistration, exception) == 48);
-const _: () = assert!(core::mem::offset_of!(CpuRegistration, return_path) == 112);
+const _: () = assert!(size_of::<CpuRegistration>() == 136);
+const _: () = assert!(core::mem::offset_of!(CpuRegistration, exception) == 40);
+const _: () = assert!(core::mem::offset_of!(CpuRegistration, return_path) == 104);
 
 #[cfg(test)]
 mod tests {
-    use crate::cpu::mpk::valid_gflux_pkru;
     const SOFT_FLAGS_MASK: u64 = SOFT_IRQ_ENABLED | IN_KERNEL | LOCAL_PF_RF_SAFE;
 
     // Helpers for the host model tests, absent from the host runtime API.
@@ -202,22 +190,17 @@ mod tests {
         /// Place the snapshot below the interrupted kernel stack/red zone, or
         /// below the reserved syscall-register slot when arriving from user RSP.
         /// The caller additionally checks actual destination mappings and rights.
-        pub fn stack_placement(
-            &self,
-            top: u64,
-            interrupted_rsp: u64,
-            pkru: u32,
-        ) -> Option<StackPlacement> {
+        pub fn stack_placement(&self, top: u64, interrupted_rsp: u64) -> Option<StackPlacement> {
             if !self.valid_layout() {
                 return None;
             }
-            self.stack_placement_registered(top, interrupted_rsp, pkru)
+            self.stack_placement_registered(top, interrupted_rsp)
         }
     }
 
     // Helpers for the host model tests, absent from the host runtime API.
     impl GuestContext {
-        pub fn valid_resume(&self, pku: bool) -> bool {
+        pub fn valid_resume(&self) -> bool {
             self.version == CONTEXT_VERSION
                 && self.size == size_of::<Self>() as u64
                 && canonical(self.rip)
@@ -225,9 +208,6 @@ mod tests {
                 && canonical(self.fsbase)
                 && self.rflags & !USER_RFLAGS_MASK == 0
                 && self.software_flags & !SOFT_FLAGS_MASK == 0
-                && self.pkru <= u64::from(u32::MAX)
-                && valid_gflux_pkru(self.pkru as u32)
-                && (pku || self.pkru == u64::from(GFLUX_KERNEL_PKRU))
         }
 
         pub fn hardware_flags(&self) -> u64 {
@@ -237,17 +217,14 @@ mod tests {
     }
 
     use super::*;
-    use crate::cpu::mpk::GFLUX_APP_PKRU;
-
     #[test]
     fn local_pf_permission_does_not_change_saved_hardware_flags() {
         let context = GuestContext {
             rflags: RFLAGS_FIXED | (1 << 16),
             software_flags: LOCAL_PF_RF_SAFE,
-            pkru: u64::from(GFLUX_APP_PKRU),
             ..GuestContext::empty()
         };
-        assert!(context.valid_resume(true));
+        assert!(context.valid_resume());
         assert_ne!(context.hardware_flags() & (1 << 16), 0);
         assert_eq!(context.hardware_flags(), context.rflags | RFLAGS_IF);
     }
@@ -260,7 +237,7 @@ mod tests {
             software_flags: SOFT_IRQ_ENABLED,
             ..GuestContext::empty()
         };
-        assert!(good.valid_resume(false));
+        assert!(good.valid_resume());
         assert_eq!(
             good.hardware_flags() & (RFLAGS_IF | RFLAGS_FIXED),
             RFLAGS_IF | RFLAGS_FIXED
@@ -276,7 +253,7 @@ mod tests {
         ] {
             let mut bad = good;
             bad.rflags |= flag;
-            assert!(!bad.valid_resume(true));
+            assert!(!bad.valid_resume());
         }
         for address in [USER_LIMIT, !(USER_LIMIT - 1) - 1] {
             assert!(
@@ -284,21 +261,21 @@ mod tests {
                     rip: address,
                     ..good
                 }
-                .valid_resume(true)
+                .valid_resume()
             );
             assert!(
                 !GuestContext {
                     rsp: address,
                     ..good
                 }
-                .valid_resume(true)
+                .valid_resume()
             );
             assert!(
                 !GuestContext {
                     fsbase: address,
                     ..good
                 }
-                .valid_resume(true)
+                .valid_resume()
             );
         }
         // Canonical but unmapped/supervisor addresses must fault in CPL3,
@@ -310,29 +287,17 @@ mod tests {
                 fsbase: u64::MAX,
                 ..good
             }
-            .valid_resume(true)
+            .valid_resume()
         );
-        assert!(!GuestContext { version: 0, ..good }.valid_resume(true));
-        assert!(!GuestContext { size: 0, ..good }.valid_resume(true));
+        assert!(!GuestContext { version: 0, ..good }.valid_resume());
+        assert!(!GuestContext { size: 0, ..good }.valid_resume());
         assert!(
             !GuestContext {
                 software_flags: 8,
                 ..good
             }
-            .valid_resume(true)
+            .valid_resume()
         );
-    }
-
-    #[test]
-    fn resume_domains_are_explicit_and_feature_checked() {
-        let mut context = GuestContext::empty();
-        context.pkru = u64::from(GFLUX_APP_PKRU);
-        assert!(context.valid_resume(true));
-        assert!(!context.valid_resume(false));
-        context.pkru |= 1 << 32;
-        assert!(!context.valid_resume(true));
-        context.pkru = 1;
-        assert!(!context.valid_resume(true));
     }
 
     #[test]
@@ -347,29 +312,15 @@ mod tests {
         };
         let base = 0x800_0000;
         let top = base + config.stack_bytes - config.top_gap;
-        let fresh = config
-            .stack_placement(top, 0, crate::cpu::mpk::GFLUX_APP_PKRU)
-            .unwrap();
+        let fresh = config.stack_placement(top, 0).unwrap();
         for rsp in [base, base + 128, top - 4096, top - 8, top, u64::MAX] {
-            assert_eq!(
-                config.stack_placement(top, rsp, crate::cpu::mpk::GFLUX_APP_PKRU),
-                Some(fresh)
-            );
+            assert_eq!(config.stack_placement(top, rsp), Some(fresh));
         }
-        let nested = config
-            .stack_placement(top, top - 4096, GFLUX_KERNEL_PKRU)
-            .unwrap();
+        let nested = config.stack_placement(top, top - 4096).unwrap();
         assert!(nested.context + size_of::<GuestContext>() as u64 + RED_ZONE <= top - 4096);
         assert!(nested.call_stack - ENTRY_HEADROOM >= base);
-        assert_eq!(
-            config.stack_placement(top, top - 8, GFLUX_KERNEL_PKRU),
-            Some(fresh)
-        );
-        assert!(
-            config
-                .stack_placement(top, base + 8192, GFLUX_KERNEL_PKRU)
-                .is_none()
-        );
+        assert_eq!(config.stack_placement(top, top - 8), Some(fresh));
+        assert!(config.stack_placement(top, base + 8192).is_none());
     }
 
     #[test]
@@ -386,13 +337,11 @@ mod tests {
         let top = base + config.stack_bytes - config.top_gap;
         for rsp in [0, base + 128, top - 4096, top, 0x4000_0000, u64::MAX] {
             assert_eq!(
-                config.stack_placement(top, rsp, GFLUX_KERNEL_PKRU),
-                config.stack_placement_registered(top, rsp, GFLUX_KERNEL_PKRU)
+                config.stack_placement(top, rsp),
+                config.stack_placement_registered(top, rsp)
             );
         }
-        let user = config
-            .stack_placement(top, 0x4000_0000, GFLUX_KERNEL_PKRU)
-            .unwrap();
+        let user = config.stack_placement(top, 0x4000_0000).unwrap();
         assert!(
             user.context + size_of::<GuestContext>() as u64 + RED_ZONE <= top - LINUX_REGS_BYTES
         );
@@ -403,27 +352,17 @@ mod tests {
             STACK_ALIGNMENT - CALL_RETURN_BYTES
         );
         let interrupted = top - 4096;
-        let kernel = config
-            .stack_placement(top, interrupted, GFLUX_KERNEL_PKRU)
-            .unwrap();
+        let kernel = config.stack_placement(top, interrupted).unwrap();
         assert!(kernel.context + size_of::<GuestContext>() as u64 + RED_ZONE <= interrupted);
-        assert!(
-            config
-                .stack_placement(top, base + 128, GFLUX_KERNEL_PKRU)
-                .is_none()
-        );
-        assert!(config.stack_placement(0, 0, GFLUX_KERNEL_PKRU).is_none());
-        assert!(
-            config
-                .stack_placement(u64::MAX, 0, GFLUX_KERNEL_PKRU)
-                .is_none()
-        );
+        assert!(config.stack_placement(top, base + 128).is_none());
+        assert!(config.stack_placement(0, 0).is_none());
+        assert!(config.stack_placement(u64::MAX, 0).is_none());
         assert!(
             ExceptionRegistration {
                 stack_bytes: 1,
                 ..config
             }
-            .stack_placement(top, 0, GFLUX_KERNEL_PKRU)
+            .stack_placement(top, 0)
             .is_none()
         );
     }

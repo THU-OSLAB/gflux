@@ -17,14 +17,14 @@
  */
 struct gflux_return_context {
 	__u64 gprs[15];
-	__u64 flags, sp, ip, fsbase, pkru, enabled, root, task;
+	__u64 flags, sp, ip, fsbase, enabled, root, task;
 };
 
 struct gflux_return_registration {
 	__u64 record, current_task, start, end;
 };
 
-_Static_assert(sizeof(struct gflux_return_context) == 184, "return context ABI");
+_Static_assert(sizeof(struct gflux_return_context) == 176, "return context ABI");
 _Static_assert(__builtin_offsetof(struct gflux_return_context, ip) == 136,
 	"return context ABI RIP offset");
 #endif

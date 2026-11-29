@@ -17,13 +17,13 @@ const RESERVED_BYTES: usize = CACHE_LINE_BYTES - ATOMIC_FIELDS_BYTES;
 /// Ring 3 may update `ENABLED` only through the specified protocol. r0 owns
 /// `IN_HANDLER`, consumes `pending`, and validates the registered entry frame.
 #[repr(C, align(64))]
-pub struct SoftUintr {
+pub struct NotifyState {
     state: AtomicU64,
     pending: AtomicU64,
     reserved: [u8; RESERVED_BYTES],
 }
 
-impl SoftUintr {
+impl NotifyState {
     pub const fn new() -> Self {
         Self {
             state: AtomicU64::new(0),
@@ -106,14 +106,14 @@ impl SoftUintr {
     }
 }
 
-impl Default for SoftUintr {
+impl Default for NotifyState {
     fn default() -> Self {
         Self::new()
     }
 }
 
-const _: () = assert!(size_of::<SoftUintr>() == CACHE_LINE_BYTES);
-const _: () = assert!(align_of::<SoftUintr>() == CACHE_LINE_BYTES);
+const _: () = assert!(size_of::<NotifyState>() == CACHE_LINE_BYTES);
+const _: () = assert!(align_of::<NotifyState>() == CACHE_LINE_BYTES);
 
 #[cfg(test)]
 mod tests {
@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn disabled_notification_is_delivered_on_enable() {
-        let notify = SoftUintr::new();
+        let notify = NotifyState::new();
         assert!(notify.notify(1 << 7));
         assert_eq!(notify.pending(), 1 << 7);
         assert!(notify.enable());
@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn vectors_coalesce_and_claim_in_priority_order() {
-        let notify = SoftUintr::new();
+        let notify = NotifyState::new();
         assert!(notify.notify((1 << 9) | (1 << 2)));
         assert!(notify.notify(1 << 2));
         assert!(notify.enable());
@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn every_post_requests_ipi_while_pending_bits_coalesce() {
-        let notify = SoftUintr::new();
+        let notify = NotifyState::new();
         assert!(!notify.enable());
         assert!(notify.notify(1 << 1));
         assert!(notify.notify(1 << 2));
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn disabled_receiver_drains_pending_on_enable() {
-        let notify = SoftUintr::new();
+        let notify = NotifyState::new();
         assert!(!notify.enable());
         assert!(notify.notify(1 << 1));
         notify.disable();
@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn disabled_state_retains_pending_vector() {
-        let notify = SoftUintr::new();
+        let notify = NotifyState::new();
         assert!(!notify.enable());
         notify.disable();
         assert!(notify.notify(1 << 1));
@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn handler_return_drains_masked_arrivals() {
-        let notify = SoftUintr::new();
+        let notify = NotifyState::new();
         assert!(!notify.enable());
         assert!(notify.notify(1));
         assert_eq!(notify.try_claim(), Some(0));

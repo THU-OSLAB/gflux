@@ -162,10 +162,10 @@ pub(crate) fn seed_virtual(physical: u64) -> Option<u64> {
     None
 }
 
-pub(crate) fn resolve_fault(address: u64, error: u64, pkru: u32) -> bool {
-    // Ordinary write protection only. Never absorb MPK, instruction-fetch,
-    // reserved-bit faults, or an App trying to write kernel image state.
-    if !image_write_fault(error, pkru) {
+pub(crate) fn resolve_fault(address: u64, error: u64) -> bool {
+    // Ordinary write protection only. Never absorb instruction-fetch or
+    // reserved-bit faults.
+    if !image_write_fault(error) {
         return false;
     }
     let Some(instance) = crate::instance::current() else {
@@ -191,8 +191,8 @@ fn private_entry(old: u64, target: u64) -> u64 {
     (old & !(ADDRESS_MASK | COW | WRITABLE)) | target
 }
 
-fn image_write_fault(error: u64, pkru: u32) -> bool {
-    pkru == crate::cpu::mpk::GFLUX_KERNEL_PKRU && error & !4 == 3
+fn image_write_fault(error: u64) -> bool {
+    error & !4 == 3
 }
 
 #[cfg(test)]
@@ -215,10 +215,9 @@ mod tests {
     }
 
     #[test]
-    fn image_fault_excludes_app_pkey_fetch_and_reserved_errors() {
+    fn image_fault_excludes_fetch_and_reserved_errors() {
         for error in 0..64 {
-            assert_eq!(image_write_fault(error, 0), matches!(error, 3 | 7));
-            assert!(!image_write_fault(error, crate::cpu::mpk::GFLUX_APP_PKRU));
+            assert_eq!(image_write_fault(error), matches!(error, 3 | 7));
         }
     }
 }

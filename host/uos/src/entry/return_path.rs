@@ -83,27 +83,16 @@ pub fn assist(frame: &mut InterruptFrame) -> bool {
 // Keep snapshot buffers and validation off the ordinary interrupt stack path.
 #[inline(never)]
 fn assist_committed(frame: &mut InterruptFrame, config: Registration) -> bool {
-    let Ok(pkru) = crate::cpu::pkru::enter_r0_domain() else {
-        return false;
-    };
     let task = read::<u64>(config.current_task);
-    let target = read::<ReturnContext>(config.record).filter(|target| {
-        target.can_assist(
-            crate::mm::tlb::current_root(),
-            task.unwrap_or(0),
-            pkru,
-            crate::instance::linux_mpk_filter(),
-        )
-    });
+    let target = read::<ReturnContext>(config.record)
+        .filter(|target| target.can_assist(crate::mm::tlb::current_root(), task.unwrap_or(0)));
     if let Some(target) = target {
         restore(frame, &target);
         // This is an interrupt-return path, not a logging context. Even a
         // once-per-CPU serial message adds port-I/O exits and holds IF clear.
         // Deterministic window probes report separately after their checks.
-        assert!(crate::cpu::pkru::restore_domain(target.pkru as u32));
         true
     } else {
-        assert!(crate::cpu::pkru::restore_domain(pkru));
         false
     }
 }
@@ -122,7 +111,7 @@ pub fn resume(frame: &mut InterruptFrame) -> Result<(), i64> {
         return Err(-22);
     }
     restore(frame, &target);
-    crate::entry::notify::resume_notifications(frame, target.pkru as u32, target.enabled != 0);
+    crate::entry::notify::resume_notifications(frame, target.enabled != 0);
     crate::cpu::smp::validate_interrupt_return(frame);
     Ok(())
 }

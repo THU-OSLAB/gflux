@@ -14,27 +14,27 @@ fn next(current: usize) -> Option<usize> {
         })
 }
 
-pub fn preempt_for_pending(frame: &mut InterruptFrame, pkru: u32) -> u32 {
+pub fn preempt_for_pending(frame: &mut InterruptFrame) {
     if !crate::instance::elastic_enabled() || frame.cs & 3 != 3 {
-        return pkru;
+        return;
     }
     let now = crate::cpu::tsc::rdtsc_begin();
     // Bound handoff rate while allowing a ready resident to make progress.
     if super::stats()
         .with(|s| now.wrapping_sub(s.last_switch) < crate::cpu::tsc_hz() / SWITCHES_PER_SECOND)
     {
-        return pkru;
+        return;
     }
     let current = crate::cpu::smp::current_slot();
     let Some(slot) = next(current) else {
-        return pkru;
+        return;
     };
-    context::capture(frame, pkru, true);
+    context::capture(frame, true);
     super::stats().with_mut(|s| s.preemptions += 1);
     restore(slot, frame)
 }
 
-pub fn idle(frame: &mut InterruptFrame, pkru: u32) -> u32 {
+pub fn idle(frame: &mut InterruptFrame) {
     if !crate::instance::elastic_enabled() {
         while !crate::entry::notify::local_pending() {
             super::stats().with_mut(|s| s.halts += 1);
@@ -42,16 +42,18 @@ pub fn idle(frame: &mut InterruptFrame, pkru: u32) -> u32 {
                 asm!("sti; hlt; cli", options(nostack));
             }
         }
-        return pkru;
+        return;
     }
     let current = crate::cpu::smp::current_slot();
-    context::capture(frame, pkru, false);
+    context::capture(frame, false);
     loop {
         if let Some(slot) = next(current) {
-            return restore(slot, frame);
+            restore(slot, frame);
+            return;
         }
         if crate::entry::notify::endpoint_pending(current) && saved(current) {
-            return restore(current, frame);
+            restore(current, frame);
+            return;
         }
         super::stats().with_mut(|s| s.halts += 1);
         unsafe {
@@ -60,7 +62,7 @@ pub fn idle(frame: &mut InterruptFrame, pkru: u32) -> u32 {
     }
 }
 
-pub fn stop(frame: &mut InterruptFrame) -> u32 {
+pub fn stop(frame: &mut InterruptFrame) {
     let current = crate::cpu::smp::current_slot();
     super::get(current)
         .context()
@@ -70,7 +72,8 @@ pub fn stop(frame: &mut InterruptFrame) -> u32 {
         for offset in 1..n {
             let slot = (current + offset) % n;
             if crate::entry::notify::has_boot_entry(slot) || saved(slot) {
-                return restore(slot, frame);
+                restore(slot, frame);
+                return;
             }
         }
         unsafe {
@@ -89,11 +92,11 @@ fn runnable(slot: usize) -> bool {
     super::get(slot).context().with(context::RunState::runnable)
 }
 
-fn restore(slot: usize, frame: &mut InterruptFrame) -> u32 {
+fn restore(slot: usize, frame: &mut InterruptFrame) {
     let old = super::slot();
     super::stats().with_mut(|s| {
         s.handoffs += u64::from(old != slot);
         s.last_switch = crate::cpu::tsc::rdtsc_begin();
     });
-    context::restore(slot, frame)
+    context::restore(slot, frame);
 }

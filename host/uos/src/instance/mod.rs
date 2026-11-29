@@ -4,11 +4,9 @@ pub(crate) mod image;
 pub(crate) mod memory;
 pub(crate) mod registration;
 use crate::abi::instance::InstanceId;
-use crate::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS};
 use crate::boot::ArenaBacking;
 use crate::io::console::Output;
 use crate::sync::OnceValue;
-use core::sync::atomic::{AtomicU8, Ordering};
 use cpu::InstanceCpu;
 pub(crate) use memory::InstanceMemory;
 
@@ -16,7 +14,6 @@ pub(crate) struct Instance {
     id: InstanceId,
     memory: InstanceMemory,
     cpu_mask: u64,
-    mpk: AtomicU8,
     console: &'static Output,
     cpus: OnceValue<&'static [&'static InstanceCpu]>,
 }
@@ -32,7 +29,6 @@ impl Instance {
             id,
             memory,
             cpu_mask,
-            mpk: AtomicU8::new(0),
             console,
             cpus: OnceValue::new(),
         }
@@ -69,16 +65,6 @@ impl Instance {
 
     pub(crate) fn output(&self) -> &Output {
         self.console
-    }
-
-    pub(crate) fn mpk_filter(&self) -> bool {
-        self.mpk.load(Ordering::Acquire) != 1
-    }
-
-    pub(crate) fn configure_mpk(&self, requested: u8) -> Result<(), u8> {
-        self.mpk
-            .compare_exchange(0, requested, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| ())
     }
 }
 
@@ -231,44 +217,4 @@ pub fn start_all() {
             & !assigned
             & !(1 << crate::cpu::lapic::LocalApic::current().id()),
     );
-}
-
-// One admitted guest Linux instance owns the r0cpu assignment. Keep its MPK policy
-// in host, not in writable guest TLS. The unconfigured state filters by default.
-#[repr(u8)]
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum MpkMode {
-    Off = 1,
-    On,
-}
-
-pub(crate) fn linux_mpk_filter() -> bool {
-    current().is_none_or(Instance::mpk_filter)
-}
-
-pub(crate) fn configure_linux_mpk(enabled: u64) -> i64 {
-    let requested = match enabled {
-        0 => MpkMode::Off,
-        1 if crate::cpu::pkru::supported() => MpkMode::On,
-        _ => return GATE_INVALID_ARGUMENT,
-    };
-    let Some(instance) = current() else {
-        return GATE_PERMISSION_DENIED;
-    };
-    let result = instance.configure_mpk(requested as u8);
-    match result {
-        Ok(_) => {
-            crate::println!(
-                "[gflux-uos] Linux instance MPK filter: {}",
-                if requested == MpkMode::On {
-                    "on"
-                } else {
-                    "off"
-                }
-            );
-            GATE_SUCCESS
-        }
-        Err(existing) if existing == requested as u8 => GATE_SUCCESS,
-        Err(_) => GATE_PERMISSION_DENIED,
-    }
 }

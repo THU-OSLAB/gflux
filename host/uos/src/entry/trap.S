@@ -8,7 +8,6 @@
 .set NOTIFY_RETURN_VECTOR,   {notify_return_vector}
 .set FAULT_RETURN_VECTOR,    {fault_return_vector}
 .set FAULT_SUCCESS_VECTOR,   {fault_success_vector}
-.set MPK_APP_READY_VECTOR,     {mpk_ready_vector}
 .set SIDECAR_REQUEST_VECTOR,   {sidecar_request_vector}
 .set SPURIOUS_VECTOR,        0xff
 /* The device range and its generated entry table share Rust's allocation. */
@@ -166,7 +165,6 @@ GFLUX_INTERRUPT_ENTRY gflux_notify_vector_entry, NOTIFY_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_fast_return_entry, NOTIFY_RETURN_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_fault_return_entry, FAULT_RETURN_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_fault_success_entry, FAULT_SUCCESS_VECTOR
-GFLUX_INTERRUPT_ENTRY gflux_mpk_app_ready_entry, MPK_APP_READY_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_sidecar_request_entry, SIDECAR_REQUEST_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_spurious_vector_entry, SPURIOUS_VECTOR
 

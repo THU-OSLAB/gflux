@@ -11,7 +11,6 @@
 .set NOTIFY_RETURN_VECTOR,      0xf2
 .set FAULT_RETURN_VECTOR,       0xf3
 .set FAULT_SUCCESS_VECTOR,      0xf4
-.set MPK_APP_READY_VECTOR,      0xf6
 .set SIDECAR_REQUEST_VECTOR,    0xf7
 .set CONTROL_CPU_READY,      1
 .set CONTROL_TLB_POLL_TEST,     2
@@ -19,7 +18,6 @@
 .set BRINGUP_GFLUX_ID,          1
 .set CONTROL_START_OFFSET,      0
 .set CONTROL_CPU_ID_OFFSET,     8
-.set CONTROL_MPK_ENABLED_OFFSET, 16
 .set CONTROL_NOTIFY_HOLD_OFFSET, 24
 .set CONTROL_NOTIFY_ENTERED_OFFSET, 32
 .set CONTROL_NOTIFY_STATE_OFFSET, 40
@@ -30,7 +28,6 @@
 .set CONTROL_TLB_PROBE_ARM_OFFSET, 120
 .set GFLUX_REG_UIRRV_OFFSET,     128
 .set GFLUX_PROBE_CONTROL_OFFSET, (GFLUX_REG_UIRRV_OFFSET + 32)
-.set GFLUX_APP_PKRU,         0xffffffe3
 
 /* Only this privilege-changing stub executes at CPL0. Keep it in the r0
  * high-half text rather than exposing privileged entry code in the payload.
@@ -115,22 +112,9 @@ gflux_user_idle:
 .Lrun_tlb_poll_probe:
     movq $CONTROL_TLB_POLL_TEST, %rdi
     int $SIDECAR_REQUEST_VECTOR
-.Lenter_app_mpk_domain:
-    cmpq $0, CONTROL_MPK_ENABLED_OFFSET(%rbx)
-    je .Lreport_app_mpk_ready
-    movl $GFLUX_APP_PKRU, %eax
-    xorl %ecx, %ecx
-    xorl %edx, %edx
-    wrpkru
-    cmpl $GFLUX_APP_PKRU, %eax
-    jne .Linvalid_app_pkru
-.Lreport_app_mpk_ready:
-    int $MPK_APP_READY_VECTOR
 .Luser_idle:
     pause
     jmp .Luser_idle
-.Linvalid_app_pkru:
-    ud2
 .size gflux_user_idle, . - gflux_user_idle
 
 /* Minimal bring-up dispatcher; the real arch/gflux port dispatches Linux IRQs. */

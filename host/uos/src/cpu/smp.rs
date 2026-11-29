@@ -11,8 +11,7 @@ use crate::abi::context::{self, GuestContext};
 use crate::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS};
 use crate::boot::cpu_assignment::{CpuAssignment, UNASSIGNED_R0_CPU};
 use crate::boot::mailbox::CONTROL_CPU_READY;
-use crate::cpu::mpk::{GFLUX_APP_PKEY, GFLUX_APP_PKRU, GFLUX_KERNEL_PKRU, pte_with_key};
-use crate::cpu::notify::SoftUintr;
+use crate::cpu::notify::NotifyState;
 use crate::mm::paging::{PAGE_TABLE_ENTRIES, validate_lent_page_table_prefix};
 
 use crate::boot::tests::{self, FAULTS_PER_CPU, USER_CONTROLS, USER_NOTIFICATIONS};
@@ -266,16 +265,12 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
     let kernel_stack = unsafe { stack_top(actual_id) };
     unsafe { crate::cpu::gdt::init_cpu(usize::from(actual_id), kernel_stack) };
     crate::entry::syscall::install();
-    let mpk_enabled = crate::cpu::pkru::enable();
     crate::cpu::idt::load_idt();
     let local = local_state();
     let _ = local.notify().enable();
     USER_CONTROLS[usize::from(actual_id)]
         .cpu_id
         .store(u64::from(actual_id), Ordering::Release);
-    USER_CONTROLS[usize::from(actual_id)]
-        .mpk_enabled
-        .store(u64::from(mpk_enabled), Ordering::Release);
     USER_CONTROLS[usize::from(actual_id)]
         .handler_stack
         .store(unsafe { handler_stack_top(actual_id) }, Ordering::Release);
@@ -298,16 +293,6 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
     let id = local.id();
     let entered_at = rdtsc_begin();
     let frame = unsafe { &mut *frame };
-    let interrupted_pkru = match crate::cpu::pkru::enter_r0_domain() {
-        Ok(pkru) => pkru,
-        Err(()) => {
-            crate::println!(
-                "[gflux-uos] rejected page fault with invalid PKRU on cpu{}",
-                id
-            );
-            crate::halt();
-        }
-    };
     let fault_index = fault_index(id, address);
     // Only the per-r0cpu test capability may be resolved. A real linux
     // registration will replace this fixed range with address-space metadata.
@@ -315,8 +300,7 @@ pub fn handle_page_fault(address: u64, frame: *mut PageFaultFrame) {
         && frame.cs & 3 == 3
         && frame.error & PF_ERROR_CLASS_MASK == PF_USER_READ_NOT_PRESENT
         && fault_index.is_some()
-        && local_registration()
-            .with_mut(|state| state.fault_return.save(address, frame, interrupted_pkru));
+        && local_registration().with_mut(|state| state.fault_return.save(address, frame));
     if !valid {
         crate::println!(
             "[gflux-uos] fatal page fault: cpu={} address={:#x} error={:#x} rip={:#x}",
@@ -356,18 +340,12 @@ pub fn handle_exception(vector: u64, address: u64, frame: *mut PageFaultFrame) {
     let frame = unsafe { &mut *frame };
     if vector == super::idt::PAGE_FAULT_VECTOR as u64
         && local.active()
-        && let Ok(pkru) = crate::cpu::pkru::enter_r0_domain()
+        && crate::instance::image::pages::resolve_fault(address, frame.error)
     {
-        let resolved = crate::instance::image::pages::resolve_fault(address, frame.error, pkru);
-        assert!(crate::cpu::pkru::restore_domain(pkru));
-        if resolved {
-            return;
-        }
+        return;
     }
     if local.active() && frame.cs & 3 == 3 {
-        if let Ok(pkru) = crate::cpu::pkru::enter_r0_domain()
-            && deliver_linux_exception(local, vector, address, frame, pkru)
-        {
+        if deliver_linux_exception(local, vector, address, frame) {
             return;
         }
         crate::println!(
@@ -397,7 +375,6 @@ fn deliver_linux_exception(
     vector: u64,
     address: u64,
     frame: &mut PageFaultFrame,
-    pkru: u32,
 ) -> bool {
     let Some(config) = local_registration().with(|state| state.exceptions) else {
         return false;
@@ -405,7 +382,7 @@ fn deliver_linux_exception(
     let Some((stack_top, in_kernel)) = crate::entry::exception::read_stack_state(&config) else {
         return false;
     };
-    let Some(placement) = config.stack_placement_registered(stack_top, frame.rsp, pkru) else {
+    let Some(placement) = config.stack_placement_registered(stack_top, frame.rsp) else {
         return false;
     };
     #[cfg(any(debug_assertions, feature = "trusted-checks"))]
@@ -434,7 +411,6 @@ fn deliver_linux_exception(
         rflags: frame.rflags,
         rsp: frame.rsp,
         fsbase,
-        pkru: u64::from(pkru),
         vector,
         address,
         error: frame.error,
@@ -510,15 +486,12 @@ pub fn validate_interrupt_return(frame: *mut InterruptFrame) {
         rsp: frame.rsp,
         ss: frame.ss,
     };
-    if let Ok(pkru) = crate::cpu::pkru::enter_r0_domain()
-        && deliver_linux_exception(
-            local,
-            super::idt::GENERAL_PROTECTION_VECTOR as u64,
-            0,
-            &mut fault,
-            pkru,
-        )
-    {
+    if deliver_linux_exception(
+        local,
+        super::idt::GENERAL_PROTECTION_VECTOR as u64,
+        0,
+        &mut fault,
+    ) {
         frame.rdi = fault.rdi;
         frame.rsi = fault.rsi;
         frame.rip = fault.rip;
@@ -538,7 +511,7 @@ const _: () = assert!(
     core::mem::offset_of!(PageFaultFrame, error) == context::GENERAL_REGISTERS * size_of::<u64>()
 );
 
-/// Called with CPL3 authority checked and kernel PKRU open by syscall.rs.
+/// Called with CPL3 authority already checked by syscall.rs.
 /// Notification state owns mapping validation and registration lifetime.
 pub(crate) fn register_bootstrap_handlers(
     notify_handler: u64,
@@ -567,46 +540,16 @@ pub(crate) fn validate_linux_handlers(handler: u64, stack: u64, notify: u64) -> 
         && stack_start.is_some_and(|start| {
             crate::mm::image::user_range(start, USER_STACK_SIZE as u64, true, false)
         })
-        && notify.is_multiple_of(align_of::<SoftUintr>() as u64)
-        && crate::mm::image::user_range(notify, size_of::<SoftUintr>() as u64, true, false)
+        && notify.is_multiple_of(align_of::<NotifyState>() as u64)
+        && crate::mm::image::user_range(notify, size_of::<NotifyState>() as u64, true, false)
 }
 
 pub(crate) fn install_linux_handlers(handler: u64, stack: u64, notify: u64) {
     local_state().set_notify(
         crate::mm::image::permanent_pointer(notify).expect("notification backing missing")
-            as *mut SoftUintr,
+            as *mut NotifyState,
     );
     publish_handlers(handler, 0, stack);
-}
-
-pub fn handle_mpk_app_ready(frame: *mut InterruptFrame) {
-    let local = local_state();
-    let id = local.id();
-    let frame = unsafe { &mut *frame };
-    if local.active() {
-        frame.rax = GATE_PERMISSION_DENIED as u64;
-        return;
-    }
-    let expected = if crate::cpu::pkru::supported() {
-        GFLUX_APP_PKRU
-    } else {
-        GFLUX_KERNEL_PKRU
-    };
-    let actual = if crate::cpu::pkru::supported() {
-        crate::cpu::pkru::read()
-    } else {
-        GFLUX_KERNEL_PKRU
-    };
-    if id >= MAX_CPUS || frame.cs & 3 != 3 || actual != expected {
-        crate::println!(
-            "[gflux-uos] rejected app MPK ready: cpu={} actual={:#x} expected={:#x}",
-            id,
-            actual,
-            expected
-        );
-        crate::halt();
-    }
-    tests::local().mpk_app_ready.store(true, Ordering::Release);
 }
 
 pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
@@ -617,11 +560,6 @@ pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
-    let pkru = if crate::cpu::pkru::supported() {
-        crate::cpu::pkru::read()
-    } else {
-        GFLUX_KERNEL_PKRU
-    };
     // Startup-only probe of the exact wait-loop used by MM syscalls. Its
     // private once flag is consumed before Linux admission; the shared arm
     // coordinates the test but is not treated as long-lived authority.
@@ -629,7 +567,6 @@ pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
         && frame.cs & 3 == 3
         && user_text_address(frame.rip)
         && !local.active()
-        && pkru == GFLUX_KERNEL_PKRU
         && USER_CONTROLS[id].tlb_probe_arm.load(Ordering::Acquire) != 0
         && !tests::local().tlb_probe_entered.load(Ordering::Relaxed)
     {
@@ -650,7 +587,6 @@ pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
         && frame.cs & 3 == 3
         && frame.rdi == u64::from(CONTROL_CPU_READY)
         && frame.rsi <= u64::from(u32::MAX)
-        && pkru == GFLUX_KERNEL_PKRU
         && crate::boot::cpus::submit_cpu_ready(id as u8, frame.rsi as u32);
     if !valid {
         crate::println!("[gflux-uos] rejected sidecar request on cpu{}", id);
@@ -666,7 +602,7 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
-    let Some((address, error, interrupted_pkru)) = (id < MAX_CPUS)
+    let Some((address, error)) = (id < MAX_CPUS)
         .then(|| local_registration().with_mut(|state| state.fault_return.restore(frame)))
         .flatten()
     else {
@@ -682,10 +618,6 @@ pub fn handle_fault_return(frame: *mut InterruptFrame) {
     }
     if !validate_and_revoke_lent_pt(id, address) {
         crate::println!("[gflux-uos] rejected lent page-table update on cpu{}", id);
-        crate::halt();
-    }
-    if !crate::cpu::pkru::restore_domain(interrupted_pkru) {
-        crate::println!("[gflux-uos] rejected fault return PKRU on cpu{}", id);
         crate::halt();
     }
 }
@@ -714,7 +646,7 @@ fn validate_and_revoke_lent_pt(id: usize, fault_address: u64) -> bool {
             .add(id * PAGE_SIZE)
             .cast::<u64>()
     };
-    let pte_flags = delegated_pte_flags();
+    let pte_flags = DELEGATED_PAGE_FLAGS;
 
     // Ring 3 is quiescent in the commit gate, so the page cannot change while
     // this read-only validation snapshot is examined.
@@ -798,15 +730,7 @@ fn first_data_frame(id: usize) -> u64 {
 }
 
 fn delegated_pte(id: usize, index: usize) -> u64 {
-    (first_data_frame(id) + (index * PAGE_SIZE) as u64) | delegated_pte_flags()
-}
-
-fn delegated_pte_flags() -> u64 {
-    if crate::cpu::pkru::supported() {
-        pte_with_key(DELEGATED_PAGE_FLAGS, GFLUX_APP_PKEY)
-    } else {
-        DELEGATED_PAGE_FLAGS
-    }
+    (first_data_frame(id) + (index * PAGE_SIZE) as u64) | DELEGATED_PAGE_FLAGS
 }
 
 fn user_text_address(address: u64) -> bool {

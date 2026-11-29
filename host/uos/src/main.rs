@@ -2,8 +2,8 @@
 #![cfg_attr(not(test), no_main)]
 #[cfg(not(test))]
 use crate::abi::{
-    FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, MPK_APP_READY_VECTOR, NOTIFY_RETURN_VECTOR,
-    NOTIFY_VECTOR, SIDECAR_REQUEST_VECTOR,
+    FAULT_RETURN_VECTOR, FAULT_SUCCESS_VECTOR, NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR,
+    SIDECAR_REQUEST_VECTOR,
 };
 use core::arch::asm;
 #[cfg(not(test))]
@@ -37,7 +37,6 @@ global_asm!(include_str!("entry/trap.S"),
     notify_return_vector = const NOTIFY_RETURN_VECTOR,
     fault_return_vector = const FAULT_RETURN_VECTOR,
     fault_success_vector = const FAULT_SUCCESS_VECTOR,
-    mpk_ready_vector = const MPK_APP_READY_VECTOR,
     sidecar_request_vector = const SIDECAR_REQUEST_VECTOR,
     device_vector = const crate::io::irq_routes::HARD_VECTOR,
     device_slots = const crate::io::irq_routes::SLOTS,

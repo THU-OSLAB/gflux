@@ -1,11 +1,11 @@
-//! Native CPL3 SYSCALL entry. host-owned per-CPU stack and saved PKRU determine
-//! authority; guest's writable task flags do not authorize a host operation.
+//! Native CPL3 SYSCALL entry. The host-owned per-CPU stack and the registered
+//! return window determine authority; guest's writable task flags do not
+//! authorize a host operation.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::abi::context;
 use crate::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, R0_SYSCALL_TAG, Syscall};
-use crate::cpu::mpk::GFLUX_KERNEL_PKRU;
 
 use crate::entry::frame::InterruptFrame;
 
@@ -77,7 +77,7 @@ enum GateReturn {
 extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
     let local = crate::entry::notify::syscall_state();
     let frame = unsafe { &mut *frame };
-    // The return window may already have lowered PKRU. Authorization is the
+    // Authorization is the
     // registered window + protected task/root-bound record, never this opcode
     // alone. Recovery also restores the RCX/R11 clobbered by SYSCALL.
     if frame.rax == R0_SYSCALL_TAG | Syscall::ReturnPoll as u64 {
@@ -97,7 +97,7 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
     }
     frame.rax &= !R0_SYSCALL_TAG;
     // Bootstrap CPL3 probes own notification assignments before a Linux image is
-    // admitted. All calls still share this entry, PKRU check and return path.
+    // admitted. All calls still share this entry and return path.
     if !local.is_linux()
         && frame.rax != Syscall::NotifySend as u64
         && frame.rax != Syscall::NotifyPoll as u64
@@ -106,20 +106,10 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         frame.rax = GATE_PERMISSION_DENIED as u64;
         return GateReturn::Sysret;
     }
-    let Ok(original_pkru) = crate::cpu::pkru::enter_r0_domain() else {
-        frame.rax = GATE_PERMISSION_DENIED as u64;
-        return GateReturn::Sysret;
-    };
-    if crate::instance::linux_mpk_filter() && original_pkru != GFLUX_KERNEL_PKRU {
-        frame.rax = GATE_PERMISSION_DENIED as u64;
-        assert!(crate::cpu::pkru::restore_domain(original_pkru));
-        return GateReturn::Sysret;
-    }
     let operation = match Syscall::try_from(frame.rax) {
         Ok(operation) => operation,
         Err(()) => {
             frame.rax = GATE_INVALID_ARGUMENT as u64;
-            assert!(crate::cpu::pkru::restore_domain(original_pkru));
             return GateReturn::Sysret;
         }
     };
@@ -145,8 +135,8 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
                 frame.rax = GATE_INVALID_ARGUMENT as u64;
             } else {
                 frame.rax = 0;
-                let pkru = crate::sched::idle(frame, original_pkru);
-                crate::entry::notify::resume_resident_pending(frame, pkru);
+                crate::sched::idle(frame);
+                crate::entry::notify::resume_resident_pending(frame);
                 crate::cpu::smp::validate_interrupt_return(frame);
                 return GateReturn::Iret;
             }
@@ -175,14 +165,14 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
                 // No pending work retains the common SYSRET path; delivery
                 // changes RIP/RSP/RFLAGS and requires the checked IRET path.
                 frame.rax = 0;
-                if crate::entry::notify::poll_notifications(frame, original_pkru) {
+                if crate::entry::notify::poll_notifications(frame) {
                     crate::cpu::smp::validate_interrupt_return(frame);
                     return GateReturn::Iret;
                 }
             }
         }
         Syscall::NotifySend => {
-            frame.rax = crate::entry::notify::send_notification(frame.rdi, frame.rsi) as u64;
+            frame.rax = crate::entry::notify::send_guest_notification(frame.rdi, frame.rsi) as u64;
         }
         Syscall::MsixRead | Syscall::MsixWrite | Syscall::IrqBind | Syscall::IrqUnbind => {
             frame.rax = crate::io::device_irq::syscall(
@@ -211,8 +201,8 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
         Syscall::CpuStop => {
             if crate::instance::elastic_enabled() {
                 crate::entry::notify::stop_resident(frame.rdi);
-                let pkru = crate::sched::stop(frame);
-                crate::entry::notify::resume_resident_pending(frame, pkru);
+                crate::sched::stop(frame);
+                crate::entry::notify::resume_resident_pending(frame);
                 crate::cpu::smp::validate_interrupt_return(frame);
                 return GateReturn::Iret;
             }
@@ -253,6 +243,5 @@ extern "C" fn gflux_syscall_dispatch(frame: *mut InterruptFrame) -> GateReturn {
             }
         }
     }
-    assert!(crate::cpu::pkru::restore_domain(original_pkru));
     GateReturn::Sysret
 }

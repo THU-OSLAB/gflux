@@ -3,9 +3,9 @@
 //! The bootstrap payload is also the initial parked context before Linux handoff;
 //! it cannot simply be compiled out independently of that boot protocol.
 
-use crate::entry::notify::send_soft_notification;
+use crate::entry::notify::send_notification;
 
-use crate::cpu::notify::SoftUintr;
+use crate::cpu::notify::NotifyState;
 #[cfg(not(test))]
 use core::arch::global_asm;
 
@@ -42,7 +42,7 @@ global_asm!(
 );
 
 pub(crate) fn run_early() {
-    let notify = SoftUintr::new();
+    let notify = NotifyState::new();
     let posted = notify.notify(1 << 5);
     let requested = notify.enable();
     let claimed = notify.try_claim();
@@ -66,7 +66,6 @@ pub(crate) fn run_cpus(online: u8, bsp: u8, cpu_mask: u64) {
     check_irq_enable(online, bsp);
     check_notification_send(cpu_mask);
     check_cooperative_tlb(online, bsp);
-    check_mpk_return(online, bsp);
     check_ipi(online, bsp);
     check_pending_notifications(online, bsp);
 }
@@ -80,7 +79,6 @@ pub(crate) struct UserControl {
     // Offsets are part of the temporary ring-3 assembly ABI in user.S.
     pub(crate) start: AtomicU64,
     pub(crate) cpu_id: AtomicU64,
-    pub(crate) mpk_enabled: AtomicU64,
     pub(crate) notify_hold: AtomicU64,
     pub(crate) notify_entered: AtomicU64,
     pub(crate) notify_state: AtomicU64,
@@ -101,7 +99,6 @@ impl UserControl {
         Self {
             start: AtomicU64::new(0),
             cpu_id: AtomicU64::new(0),
-            mpk_enabled: AtomicU64::new(0),
             notify_hold: AtomicU64::new(0),
             notify_entered: AtomicU64::new(0),
             notify_state: AtomicU64::new(0),
@@ -119,19 +116,19 @@ impl UserControl {
     }
 }
 
-const _: () = assert!(core::mem::offset_of!(UserControl, notify_hold) == 24);
-const _: () = assert!(core::mem::offset_of!(UserControl, notify_entered) == 32);
-const _: () = assert!(core::mem::offset_of!(UserControl, notify_state) == 40);
-const _: () = assert!(core::mem::offset_of!(UserControl, irq_ready) == 48);
-const _: () = assert!(core::mem::offset_of!(UserControl, irq_release) == 56);
-const _: () = assert!(core::mem::offset_of!(UserControl, irq_result) == 64);
-const _: () = assert!(core::mem::offset_of!(UserControl, handler_stack) == 72);
-const _: () = assert!(core::mem::offset_of!(UserControl, r3cpu) == 80);
-const _: () = assert!(core::mem::offset_of!(UserControl, send_target) == 88);
-const _: () = assert!(core::mem::offset_of!(UserControl, send_arm) == 96);
-const _: () = assert!(core::mem::offset_of!(UserControl, send_result) == 104);
-const _: () = assert!(core::mem::offset_of!(UserControl, notify_last_vector) == 112);
-const _: () = assert!(core::mem::offset_of!(UserControl, tlb_probe_arm) == 120);
+const _: () = assert!(core::mem::offset_of!(UserControl, notify_hold) == 16);
+const _: () = assert!(core::mem::offset_of!(UserControl, notify_entered) == 24);
+const _: () = assert!(core::mem::offset_of!(UserControl, notify_state) == 32);
+const _: () = assert!(core::mem::offset_of!(UserControl, irq_ready) == 40);
+const _: () = assert!(core::mem::offset_of!(UserControl, irq_release) == 48);
+const _: () = assert!(core::mem::offset_of!(UserControl, irq_result) == 56);
+const _: () = assert!(core::mem::offset_of!(UserControl, handler_stack) == 64);
+const _: () = assert!(core::mem::offset_of!(UserControl, r3cpu) == 72);
+const _: () = assert!(core::mem::offset_of!(UserControl, send_target) == 80);
+const _: () = assert!(core::mem::offset_of!(UserControl, send_arm) == 88);
+const _: () = assert!(core::mem::offset_of!(UserControl, send_result) == 96);
+const _: () = assert!(core::mem::offset_of!(UserControl, notify_last_vector) == 104);
+const _: () = assert!(core::mem::offset_of!(UserControl, tlb_probe_arm) == 112);
 const _: () = assert!(size_of::<UserControl>() == 128);
 const _: () = assert!(align_of::<UserControl>() == 64);
 
@@ -141,8 +138,8 @@ pub(crate) static USER_CONTROLS: [UserControl; MAX_CPUS] = [const { UserControl:
 // the pointer in GS-selected InstanceCpuState, not an ID-indexed hot path. A Linux
 // loader will bind the corresponding r3 per-CPU gflux_irq_state instead.
 #[unsafe(link_section = ".user_bss")]
-pub(crate) static USER_NOTIFICATIONS: [SoftUintr; MAX_CPUS] =
-    [const { SoftUintr::new() }; MAX_CPUS];
+pub(crate) static USER_NOTIFICATIONS: [NotifyState; MAX_CPUS] =
+    [const { NotifyState::new() }; MAX_CPUS];
 
 const BENCHMARK_SOFT_VECTOR: u8 = 0;
 const PENDING_TEST_SOFT_VECTOR: u8 = 2;
@@ -174,7 +171,6 @@ pub(crate) struct BootProbeState {
     pub(crate) ipi_count: CacheAligned<AtomicU64>,
     pub(crate) tlb_probe_entered: AtomicBool,
     pub(crate) tlb_probe_release: AtomicBool,
-    pub(crate) mpk_app_ready: AtomicBool,
     // The CPU publishes once after the entire fault run is complete.
     fault_report: CacheAligned<OnceValue<BootFaultStats>>,
 }
@@ -189,7 +185,6 @@ impl BootProbeState {
             ipi_count: CacheAligned::new(AtomicU64::new(0)),
             tlb_probe_entered: AtomicBool::new(false),
             tlb_probe_release: AtomicBool::new(false),
-            mpk_app_ready: AtomicBool::new(false),
             fault_report: CacheAligned::new(OnceValue::new()),
         }
     }
@@ -273,26 +268,6 @@ fn check_page_faults(online: u8, bsp_id: u8) {
         minimum,
         total / samples,
         maximum
-    );
-}
-
-fn check_mpk_return(online: u8, bsp_id: u8) {
-    if online <= 1 {
-        crate::println!("[gflux-uos] MPK return skipped (single r0cpu)");
-        return;
-    }
-    for id in 0..MAX_CPUS as u8 {
-        if id != bsp_id && online_mask() & (1_u64 << id) != 0 {
-            wait_until(|| {
-                boot_remote(usize::from(id))
-                    .mpk_app_ready
-                    .load(Ordering::Acquire)
-            });
-        }
-    }
-    crate::println!(
-        "[gflux-uos] MPK return policy passed: app_domain={}",
-        crate::cpu::pkru::supported()
     );
 }
 
@@ -432,11 +407,7 @@ fn check_ipi(online: u8, bsp_id: u8) {
 
     let target_index = usize::from(target);
     let before = boot_remote(target_index).ipi_count.load(Ordering::Acquire);
-    assert!(send_soft_notification(
-        &lapic,
-        target,
-        BENCHMARK_SOFT_VECTOR
-    ));
+    assert!(send_notification(&lapic, target, BENCHMARK_SOFT_VECTOR));
     wait_for_count(target_index, before + 1);
     crate::println!("[gflux-uos] ipi self-test passed: target={}", target);
 }
@@ -459,35 +430,19 @@ fn check_pending_notifications(online: u8, bsp_id: u8) {
     let generation = tlb_mailbox(remote.id()).ack.load(Ordering::Acquire) + 1;
 
     control.notify_hold.store(1, Ordering::Release);
-    assert!(send_soft_notification(
-        &lapic,
-        target,
-        BENCHMARK_SOFT_VECTOR
-    ));
+    assert!(send_notification(&lapic, target, BENCHMARK_SOFT_VECTOR));
     wait_for_atomic(&control.notify_entered, entered + 1);
 
     // Reposting the active vector must survive; repeated pending posts must
     // coalesce. Also mix a distinct user vector with an r0-only TLB request.
-    assert!(send_soft_notification(
-        &lapic,
-        target,
-        BENCHMARK_SOFT_VECTOR
-    ));
-    assert!(send_soft_notification(
-        &lapic,
-        target,
-        BENCHMARK_SOFT_VECTOR
-    ));
+    assert!(send_notification(&lapic, target, BENCHMARK_SOFT_VECTOR));
+    assert!(send_notification(&lapic, target, BENCHMARK_SOFT_VECTOR));
     // A privileged TLB kick must complete even while the user handler is
     // held. It must not consume or re-enable the software notification bits.
     request_tlb_flush(&lapic, target, generation);
     wait_for_atomic(&tlb_mailbox(remote.id()).ack, generation);
     assert_eq!(control.notify_entered.load(Ordering::Acquire), entered + 1);
-    assert!(send_soft_notification(
-        &lapic,
-        target,
-        PENDING_TEST_SOFT_VECTOR
-    ));
+    assert!(send_notification(&lapic, target, PENDING_TEST_SOFT_VECTOR));
     assert_eq!(
         boot_remote(remote.id()).ipi_count.load(Ordering::Acquire),
         completed
@@ -528,7 +483,7 @@ fn check_irq_enable(online: u8, bsp_id: u8) {
             boot_remote(remote.id()).ipi_count.load(Ordering::Acquire),
             completed
         );
-        assert!(send_soft_notification(&lapic, id, BENCHMARK_SOFT_VECTOR));
+        assert!(send_notification(&lapic, id, BENCHMARK_SOFT_VECTOR));
         control.irq_release.store(1, Ordering::Release);
         wait_for_atomic(&control.irq_result, 1);
         assert_eq!(control.irq_result.load(Ordering::Acquire), 1);

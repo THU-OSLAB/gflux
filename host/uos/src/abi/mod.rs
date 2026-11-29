@@ -14,7 +14,6 @@ pub const NOTIFY_VECTOR: u8 = 0xf1;
 pub const NOTIFY_RETURN_VECTOR: u8 = 0xf2;
 pub const FAULT_RETURN_VECTOR: u8 = 0xf3;
 pub const FAULT_SUCCESS_VECTOR: u8 = 0xf4;
-pub const MPK_APP_READY_VECTOR: u8 = 0xf6;
 pub const SIDECAR_REQUEST_VECTOR: u8 = 0xf7;
 pub const R0_SYSCALL_TAG: u64 = 1 << 63;
 include!(concat!(env!("OUT_DIR"), "/syscalls.rs"));
@@ -108,37 +107,34 @@ impl Default for LinuxBootInfo {
     }
 }
 
-/// Software image of the four words created by x86 UINTR hardware. The layout
-/// retains the UINTR field order; native guest restores it through its software return.
+/// Four-word notification tail. Native guest restores it through its software
+/// return path.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SyntheticUintrFrame {
+pub struct SyntheticIrqFrame {
     pub uirrv: u64,
     pub rip: u64,
     pub rflags: u64,
     pub rsp: u64,
 }
 
-/// Linux receives the interrupted domain after r0 has opened kernel key 0.
+/// Linux receives the notification tail on its registered IRQ stack.
 #[repr(C)]
-pub struct LinuxNotificationFrame {
-    pub frame: SyntheticUintrFrame,
-    pub pkru: u64,
-    pub reserved: u64,
+pub struct IrqNotificationFrame {
+    pub frame: SyntheticIrqFrame,
 }
-const _: () = assert!(size_of::<LinuxNotificationFrame>() == 48);
-const _: () = assert!(core::mem::offset_of!(LinuxNotificationFrame, pkru) == 32);
+const _: () = assert!(size_of::<IrqNotificationFrame>() == 32);
 
-pub const UINTR_UIRRV_OFFSET: usize = 0;
-pub const UINTR_RIP_OFFSET: usize = size_of::<u64>();
-pub const UINTR_RFLAGS_OFFSET: usize = 2 * size_of::<u64>();
-pub const UINTR_RSP_OFFSET: usize = 3 * size_of::<u64>();
+pub const FRAME_VECTOR_OFFSET: usize = 0;
+pub const FRAME_RIP_OFFSET: usize = size_of::<u64>();
+pub const FRAME_RFLAGS_OFFSET: usize = 2 * size_of::<u64>();
+pub const FRAME_RSP_OFFSET: usize = 3 * size_of::<u64>();
 
-const _: () = assert!(size_of::<SyntheticUintrFrame>() == 4 * size_of::<u64>());
-const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, uirrv) == UINTR_UIRRV_OFFSET);
-const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, rip) == UINTR_RIP_OFFSET);
-const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, rflags) == UINTR_RFLAGS_OFFSET);
-const _: () = assert!(core::mem::offset_of!(SyntheticUintrFrame, rsp) == UINTR_RSP_OFFSET);
+const _: () = assert!(size_of::<SyntheticIrqFrame>() == 4 * size_of::<u64>());
+const _: () = assert!(core::mem::offset_of!(SyntheticIrqFrame, uirrv) == FRAME_VECTOR_OFFSET);
+const _: () = assert!(core::mem::offset_of!(SyntheticIrqFrame, rip) == FRAME_RIP_OFFSET);
+const _: () = assert!(core::mem::offset_of!(SyntheticIrqFrame, rflags) == FRAME_RFLAGS_OFFSET);
+const _: () = assert!(core::mem::offset_of!(SyntheticIrqFrame, rsp) == FRAME_RSP_OFFSET);
 
 #[cfg(test)]
 mod tests {
