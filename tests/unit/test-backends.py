@@ -22,13 +22,13 @@ def environment():
                             "UPF_MM", "UPF_TLB", "MPK", "CROSS_COMPILE")}
 
 
-def committed_linux_file(name):
-    for prefix in ("linux", "gflux-r3"):
-        result = subprocess.run(["git", "show", f"HEAD:{prefix}/{name}"],
-                                cwd=ROOT, capture_output=True)
-        if result.returncode == 0:
-            return result.stdout
-    raise AssertionError(f"Missing Linux import baseline: {name}")
+def linux_66_base_file(name):
+    path = Path("kernel/linux-6.6") / name
+    # A Git worktree may have a temporary profile applied during a build.
+    if (ROOT / ".git").exists():
+        return subprocess.check_output(["git", "show", f"HEAD:{path}"], cwd=ROOT)
+    # Source exports have no Git metadata. The test verifies the base below.
+    return (ROOT / path).read_bytes()
 
 
 class Selection(unittest.TestCase):
@@ -124,7 +124,7 @@ class Profiles(unittest.TestCase):
             for name in paths:
                 file = source / name
                 file.parent.mkdir(parents=True, exist_ok=True)
-                data = committed_linux_file(name)
+                data = linux_66_base_file(name)
                 file.write_bytes(data)
             before = {name: (source / name).read_bytes() for name in paths}
             for index, item in enumerate(series):
