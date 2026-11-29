@@ -23,6 +23,8 @@ pub struct LinuxBoot {
     /// Legacy boot field. Clock events are delivered to the owning worker.
     pub timer_cpu: Option<u32>,
     pub memory_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oom_score_adj: Option<i32>,
     #[serde(default)]
     pub dma_bytes: u64,
     #[serde(default)]

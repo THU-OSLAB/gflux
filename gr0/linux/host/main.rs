@@ -32,9 +32,13 @@ fn command() -> io::Result<i32> {
             let _ = load(Path::new(path))?;
             reexec(path)
         }
-        [command, path] if command == "__boot" => unsafe {
-            gflux_backend_linux::runtime::run(&load(Path::new(path))?)
-        },
+        [command, path] if command == "__boot" => {
+            let boot = load(Path::new(path))?;
+            if let Some(score) = boot.oom_score_adj {
+                std::fs::write("/proc/self/oom_score_adj", score.to_string())?;
+            }
+            unsafe { gflux_backend_linux::runtime::run(&boot) }
+        }
         [] => {
             println!(
                 "gflux-backend-linux describe --kernel LIBRARY\ngflux-backend-linux run --config BOOT_JSON"

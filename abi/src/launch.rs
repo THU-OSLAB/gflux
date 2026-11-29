@@ -17,6 +17,7 @@ pub const TERMINAL: u32 = 2;
 pub const NO_NEW_PRIVILEGES: u32 = 4;
 pub const IMMUTABLE_EXEC: u32 = 8;
 pub const WAIT_FOR_START: u32 = 16;
+const WIRE_OOM_SCORE_ADJ: u32 = 32;
 const ALL_FLAGS: u32 =
     ROOT_READONLY | TERMINAL | NO_NEW_PRIVILEGES | IMMUTABLE_EXEC | WAIT_FOR_START;
 const NAMESPACES: u32 = 0x0002_0000 | 0x0400_0000 | 0x0800_0000 | 0x2000_0000 | 0x4000_0000;
@@ -92,6 +93,7 @@ impl Capabilities {
 pub struct Launch {
     pub flags: u32,
     pub namespaces: u32,
+    pub oom_score_adj: Option<i32>,
     pub uid: u32,
     pub gid: u32,
     pub umask: u32,
@@ -111,7 +113,10 @@ pub struct Launch {
 
 impl Launch {
     pub fn validate(&self) -> Result<(), Error> {
-        if self.flags & !ALL_FLAGS != 0
+        if self
+            .oom_score_adj
+            .is_some_and(|score| !(-1000..=1000).contains(&score))
+            || self.flags & !ALL_FLAGS != 0
             || self.namespaces & !NAMESPACES != 0
             || self.umask > 0o777
             || self.argv.is_empty()
@@ -179,7 +184,12 @@ impl Launch {
         self.validate()?;
         let mut writer = Writer(MAGIC.to_vec());
         for word in [
-            self.flags,
+            self.flags
+                | if self.oom_score_adj.is_some() {
+                    WIRE_OOM_SCORE_ADJ
+                } else {
+                    0
+                },
             self.namespaces,
             self.uid,
             self.gid,
@@ -222,6 +232,9 @@ impl Launch {
         for path in self.masked_paths.iter().chain(&self.readonly_paths) {
             writer.string(path)?;
         }
+        if let Some(score) = self.oom_score_adj {
+            writer.word(score as u32);
+        }
         if writer.0.len() > MAX_BYTES {
             return Err(Error::Bounds);
         }
@@ -236,8 +249,9 @@ impl Launch {
         if reader.take(8)? != MAGIC {
             return Err(Error::Version);
         }
+        let flags = reader.word()?;
         let mut launch = Self {
-            flags: reader.word()?,
+            flags: flags & !WIRE_OOM_SCORE_ADJ,
             namespaces: reader.word()?,
             uid: reader.word()?,
             gid: reader.word()?,
@@ -289,6 +303,9 @@ impl Launch {
         }
         for _ in 0..nreadonly {
             launch.readonly_paths.push(reader.string()?);
+        }
+        if flags & WIRE_OOM_SCORE_ADJ != 0 {
+            launch.oom_score_adj = Some(reader.word()? as i32);
         }
         if !reader.0.is_empty() {
             return Err(Error::Trailing);

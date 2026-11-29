@@ -86,6 +86,7 @@ struct Process {
     terminal: bool,
     #[serde(default)]
     no_new_privileges: bool,
+    oom_score_adj: Option<i32>,
     console_size: Option<ConsoleSize>,
     #[serde(default)]
     rlimits: Vec<ResourceLimit>,
@@ -637,6 +638,7 @@ fn prepare_resources(
                 0
             },
         namespaces,
+        oom_score_adj: process.oom_score_adj,
         uid: process.user.uid,
         gid: process.user.gid,
         umask,

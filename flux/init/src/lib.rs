@@ -352,6 +352,9 @@ fn child_exec(
     diagnostic: i32,
     handshake: i32,
 ) -> io::Result<()> {
+    if let Some(score) = config.oom_score_adj {
+        std::fs::write("/proc/self/oom_score_adj", score.to_string())?;
+    }
     let descriptors = if let Some(tty) = tty {
         [tty; 3]
     } else {

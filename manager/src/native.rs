@@ -179,6 +179,7 @@ fn boot(
         cpus: options.cpus.clone(),
         timer_cpu: options.timer_cpu,
         memory_bytes: options.memory,
+        oom_score_adj: launch.oom_score_adj,
         dma_bytes: 0,
         counter_hz: options.counter_hz,
         command_line: "console=flux_cons0".into(),
