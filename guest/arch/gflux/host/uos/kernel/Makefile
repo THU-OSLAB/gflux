@@ -43,4 +43,4 @@ gflux-x86-includes := -I$(srctree)/arch/x86/include
 CFLAGS_ioport.o += $(gflux-x86-includes)
 obj-y += ioport.o
 
-obj-y += timer.o
+obj-y += timer.o strlen_64.o

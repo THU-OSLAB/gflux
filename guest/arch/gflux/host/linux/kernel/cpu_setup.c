@@ -261,10 +261,6 @@ void __init fill_cpuinfo(struct cpuinfo_x86 *c)
 	get_gflux_xstate_copy_size();
 }
 
-void __init gflux_arch_bootstrap_cpu(void)
-{
-}
-
 void gflux_arch_set_percpu(unsigned long offset)
 {
 	wrgsbase(offset);

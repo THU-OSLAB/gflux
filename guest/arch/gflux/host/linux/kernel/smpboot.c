@@ -86,8 +86,5 @@ void start_secondary(int cpu)
      */
 	local_irq_enable();
 
-	/* init local clock */
-	gflux_cpu_clock_init(cpu);
-
 	cpu_startup_entry(CPUHP_AP_ONLINE_IDLE);
 }

@@ -6,6 +6,9 @@
 
 #include <asm/extable.h>
 
+/* I/O transfer: R8 := fault address, R9 := error, R10 := trap | BIT(63). */
+#define EX_TYPE_GFLUX_IOPORT 22
+
 static inline unsigned long ex_fixup_addr(const struct exception_table_entry *x)
 {
 	return (unsigned long)&x->fixup + x->fixup;

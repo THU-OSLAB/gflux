@@ -5,6 +5,7 @@
 #include <linux/math64.h>
 #include <linux/time64.h>
 
+#include <asm/host_irq.h>
 #include <asm/host.h>
 #include <asm/seed.h>
 #include <asm/image.h>

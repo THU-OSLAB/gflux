@@ -134,7 +134,3 @@ out:
 	gflux_debug("failed to init timer\n");
 	return ret;
 }
-
-void gflux_cpu_clock_init(int cpu)
-{
-}

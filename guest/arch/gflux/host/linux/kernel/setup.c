@@ -26,7 +26,7 @@
 #include <asm/kasan.h>
 #include <gflux/linux/guest_image.h>
 #include <asm/host_mm.h>
-#include <asm/signal.h>
+#include <asm/host_signal.h>
 #include <asm/vdso.h>
 
 #include <asm/boot.h>
@@ -151,7 +151,6 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 	int i;
 	va_list ap;
 
-	gflux_arch_bootstrap_cpu();
 
 	/* init host ops */
 	gflux_ops = host->ops;
@@ -216,7 +215,7 @@ void __init __noreturn gflux_start_kernel_secondary(int cpu)
 }
 #endif
 
-void gflux_may_change_sched_class(struct task_struct *p)
+static void gflux_may_change_sched_class(struct task_struct *p)
 {
 #ifdef CONFIG_GFLUX_SCHED_FIFO
 	{
@@ -337,8 +336,9 @@ int init(void *unused)
 
 	gflux_signal_register_init_task(current);
 
-	/* init execd before main entry */
+#ifdef CONFIG_GFLUX_RUNC
 	gflux_exec_init();
+#endif
 
 	pid = kernel_thread(main_entry_wrapper, NULL, "main",
 			    CLONE_FS | CLONE_FILES | SIGCHLD);
@@ -391,7 +391,6 @@ static int gflux_run_init(struct linux_binprm *bprm)
 	/* run init as a daemon */
 	set_cpus_allowed_ptr(current, cpumask_of(0));
 	snprintf(current->comm, sizeof(current->comm), "gflux_idle/0");
-	gflux_cpu_clock_init(0);
 
 	pid = kernel_thread(init, NULL, "init",
 			    CLONE_FS | CLONE_FILES | SIGCHLD);
@@ -421,7 +420,9 @@ static int gflux_run_init(struct linux_binprm *bprm)
 		machine_halt();
 	}
 
+#ifdef CONFIG_GFLUX_RUNC
 	gflux_exec_record_init_status(stat);
+#endif
 	if (gflux_wait_status)
 		smp_store_release(gflux_wait_status, stat);
 	pr_info("init exited with %d\n", stat);

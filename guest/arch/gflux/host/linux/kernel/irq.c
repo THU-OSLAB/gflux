@@ -111,12 +111,13 @@ static void deliver_signal(struct gflux_sig_entry *entry)
 	kernel_siginfo_t info;
 	int ret;
 
-	if (IS_ENABLED(CONFIG_GFLUX_RUNC) &&
-	    (entry->ctrl_op == GFLUX_SIGNAL_CTRL_EXEC ||
-	     entry->ctrl_op == GFLUX_SIGNAL_CTRL_RESOURCE)) {
+#ifdef CONFIG_GFLUX_RUNC
+	if (entry->ctrl_op == GFLUX_SIGNAL_CTRL_EXEC ||
+	    entry->ctrl_op == GFLUX_SIGNAL_CTRL_RESOURCE) {
 		gflux_exec_wake();
 		return;
 	}
+#endif
 	/* A queued signal keeps its original PID even if that task exits. */
 	target = get_pid_task(entry->sig_pid, PIDTYPE_PID);
 	if (!target)

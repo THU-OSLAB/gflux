@@ -146,10 +146,6 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 	return 0;
 }
 
-void arch_release_task_struct(struct task_struct *tsk)
-{
-}
-
 int gflux_init_host_mm(struct mm_struct *mm, bool for_fork)
 {
 	mm_context_t *ctx = &mm->context;

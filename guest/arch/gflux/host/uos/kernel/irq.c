@@ -14,6 +14,7 @@
 #include <linux/signal.h>
 #include <linux/pid.h>
 
+#include <asm/host_irq.h>
 #include <asm/irq.h>
 #include <asm/irq_regs.h>
 #include <asm/irqflags.h>
@@ -96,14 +97,6 @@ void init_IRQ(void)
 				 handle_percpu_irq);
 
 	pr_info("irqs initialized\n");
-}
-
-/*
- * /proc/interrupts printing for arch specific interrupts
- */
-int arch_show_interrupts(struct seq_file *p, int prec)
-{
-	return 0;
 }
 
 #ifdef CONFIG_SMP
@@ -195,7 +188,9 @@ static void gflux_irq_dispatch_vector(struct pt_regs *regs, u64 vector)
 
 		irq_enter_rcu();
 		old_regs = set_irq_regs(regs);
+#ifdef CONFIG_PCI_MSI
 		gflux_handle_device_irq(vector - GFLUX_NOTIFY_DEVICE_BASE);
+#endif
 		set_irq_regs(old_regs);
 		irq_exit_rcu();
 	} else if (vector >= GFLUX_NOTIFY_IPI_BASE &&

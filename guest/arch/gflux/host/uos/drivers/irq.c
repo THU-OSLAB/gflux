@@ -10,6 +10,7 @@
 #include <linux/pci.h>
 #include <linux/rcupdate.h>
 #include <linux/slab.h>
+#include <asm/host_irq.h>
 #include <asm/host_call.h>
 #include <gflux/uos/syscall.h>
 #include <gflux/uos/boot.h>

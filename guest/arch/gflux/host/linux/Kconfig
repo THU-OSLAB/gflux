@@ -218,9 +218,6 @@ config GFLUX_MAX_CPUS
 	range 1 64 if SMP
 	range 1 1 if !SMP
 	default 1
-	help
-	  The shared return area provides 64 independent slots for each return
-	  class. Keep this limit synchronized with GFLUX_RETURN_SLOT_CAPACITY.
 
 if SMP
 config NR_CPUS

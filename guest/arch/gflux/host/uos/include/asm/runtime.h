@@ -11,6 +11,8 @@
 
 struct page;
 struct mm_struct;
+int gflux_map_runtime(struct mm_struct *mm);
+bool gflux_vdso_shared_page(const struct page *page);
 bool gflux_runtime_exec_page(const struct page *page);
 bool gflux_runtime_shared_page(struct mm_struct *mm, const struct page *page);
 bool gflux_runtime_mapping_allowed(struct mm_struct *mm, const struct page *page, unsigned long addr);

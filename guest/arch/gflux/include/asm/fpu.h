@@ -6,24 +6,12 @@
 #ifndef _ASM_X86_FPU_H
 #define _ASM_X86_FPU_H
 
-#ifdef CONFIG_GFLUX_HOST_LINUX
-#include <linux/kernel.h>
-#endif
 #include <linux/bug.h>
 #include <linux/types.h>
-#ifdef CONFIG_GFLUX_HOST_LINUX
+#include <linux/kernel.h>
 #include <asm/page.h>
 #include <asm/extable.h>
-#endif
 
-#ifndef CONFIG_GFLUX_HOST_LINUX
-struct task_struct;
-struct cpuinfo_x86;
-void gflux_fpu_init_cpu(struct cpuinfo_x86 *cpu);
-int copy_fpstate(struct task_struct *task);
-void gflux_save_task_xstate(struct task_struct *task);
-void gflux_save_call_fp_control(struct task_struct *task);
-#endif
 /*
  * The legacy x87 FPU state format, as saved by FSAVE and
  * restored by the FRSTOR instructions:
@@ -176,13 +164,8 @@ enum xfeature {
 #define XFEATURE_MASK_XTILE (0)
 #endif
 
-#ifdef CONFIG_GFLUX_HOST_LINUX
 #define GFLUX_XSAVE_MASK \
 	(XFEATURE_MASK_FPSSE | XFEATURE_MASK_YMM | XFEATURE_MASK_AVX512)
-#else
-#define GFLUX_XSAVE_MASK \
-	(XFEATURE_MASK_FPSSE | XFEATURE_MASK_YMM | XFEATURE_MASK_AVX512)
-#endif
 #define FIRST_EXTENDED_XFEATURE XFEATURE_YMM
 
 struct reg_128_bit {
@@ -376,13 +359,9 @@ struct fpstate {
 	union fpregs_state regs;
 } __aligned(64);
 
-#ifdef CONFIG_GFLUX_HOST_LINUX
 extern union fpregs_state init_task_xstate;
 extern unsigned int gflux_xstate_copy_size;
-#else
-extern union fpregs_state init_task_xstate;
-extern unsigned int gflux_xstate_copy_size;
-#endif
+
 /* XSAVE/XRSTOR wrapper functions */
 
 #ifdef CONFIG_X86_64
@@ -391,21 +370,20 @@ extern unsigned int gflux_xstate_copy_size;
 #define REX_PREFIX
 #endif
 
-#ifdef CONFIG_GFLUX_HOST_LINUX
 /* These macros all use (%edi)/(%rdi) as the single memory argument. */
 #define XSAVE ".byte " REX_PREFIX "0x0f,0xae,0x27"
 #define XRSTOR ".byte " REX_PREFIX "0x0f,0xae,0x2f"
 
 /*
- * After this @err contains 0 on success or the trap number when the
- * operation raises an exception.
+ * @result contains 0 on success or the trap number on an exception.
+ * The operand label stays fixed regardless of the caller's variable name.
  */
-#define XSTATE_OP(op, st, lmask, hmask, err)                            \
+#define XSTATE_OP(op, st, lmask, hmask, result)                         \
 	asm volatile("1:" op "\n\t"                                     \
 		     "xor %[err], %[err]\n"                             \
 		     "2:\n\t" _ASM_EXTABLE_TYPE(1b, 2b,                 \
 						EX_TYPE_FAULT_MCE_SAFE) \
-		     : [err] "=a"(err)                                  \
+		     : [err] "=a"(result)                               \
 		     : "D"(st), "m"(*st), "a"(lmask), "d"(hmask)        \
 		     : "memory")
 
@@ -448,90 +426,15 @@ static __always_inline int restore_xstate(struct xregs_state *xstate)
 		return -1;
 
 	/*
-	 * XRSTOR raises #GP for malformed MXCSR or component data.  In gflux that
-	 * arrives as a host SIGSEGV with SI_KERNEL, so the raw instruction would
-	 * be mistaken for a gflux page fault and retried forever.  Keep the
-	 * instruction in the exception table just like XSAVE and let the caller
-	 * fall back to the clean initial state.
+	 * XRSTOR raises #GP for malformed MXCSR or component data. The fault
+	 * must be handled by the exception table so callers can fall back to
+	 * the clean initial state.
 	 */
 	XSTATE_OP(XRSTOR, xstate, (u32)mask, (u32)(mask >> 32), err);
 	return err ? -1 : 0;
 }
-#else
-/* These macros all use (%edi)/(%rdi) as the single memory argument. */
-#define XSAVE ".byte " REX_PREFIX "0x0f,0xae,0x27"
-#define XSAVEOPT ".byte " REX_PREFIX "0x0f,0xae,0x37"
-#define XRSTOR ".byte " REX_PREFIX "0x0f,0xae,0x2f"
 
-/*
- * @result contains 0 on success or the trap number on an exception. The asm
- * operand label must not be substituted with the caller's variable name.
- */
-#define XSTATE_OP(op, st, lmask, hmask, result)                         \
-	asm volatile("1:" op "\n\t"                                     \
-		     "xor %[err], %[err]\n"                             \
-		     "2:\n\t" _ASM_EXTABLE_TYPE(1b, 2b,                 \
-						EX_TYPE_FAULT_MCE_SAFE) \
-		     : [err] "=a"(result)                               \
-		     : "D"(st), "m"(*st), "a"(lmask), "d"(hmask)        \
-		     : "memory")
-
-/*
- * Save a self-contained image when there is no guarantee that the destination
- * contains the previous state associated with the live hardware registers.
- */
-static __always_inline void save_xstate_full(struct xregs_state *xstate)
-{
-	int error;
-	u64 mask = GFLUX_XSAVE_MASK;
-
-	XSTATE_OP(XSAVE, xstate, (u32)mask, (u32)(mask >> 32), error);
-	WARN_ON_ONCE(error);
-}
-
-static __always_inline bool xstate_header_valid(const struct xregs_state *xstate)
-{
-	u64 mask = GFLUX_XSAVE_MASK;
-	int i;
-
-	if (xstate->header.xfeatures & ~mask)
-		return false;
-	if (xstate->header.xcomp_bv)
-		return false;
-	for (i = 0; i < ARRAY_SIZE(xstate->header.reserved); i++) {
-		if (xstate->header.reserved[i])
-			return false;
-	}
-
-	return true;
-}
-
-static __always_inline int restore_xstate(struct xregs_state *xstate)
-{
-	int err;
-	u64 mask = GFLUX_XSAVE_MASK;
-
-	if (unlikely(!xstate_header_valid(xstate)))
-		return -1;
-
-	/*
-	 * XRSTOR raises #GP for malformed MXCSR or component data. host delegates
-	 * that fault to the application exception path. Keep the instruction in the
-	 * exception table so callers receive an error instead of retrying it.
-	 */
-	XSTATE_OP(XRSTOR, xstate, (u32)mask, (u32)(mask >> 32), err);
-	return err ? -1 : 0;
-}
-#endif
-
-
-#ifdef CONFIG_GFLUX_HOST_LINUX
-/*
- * Store the application FPU state still live in the registers. Needed before
- * guest code that clobbers them: a task switch and calls into host code.
- */
-void gflux_fpu_save(struct task_struct *task);
-#endif
+#include <asm/host_fpu.h>
 
 extern void kernel_fpu_begin(void);
 extern void kernel_fpu_end(void);

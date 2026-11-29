@@ -2,7 +2,7 @@
 #include <linux/errno.h>
 #include <linux/init.h>
 #include <linux/sched.h>
-#include <asm/signal.h>
+#include <asm/host_signal.h>
 #include <linux/threads.h>
 #include <linux/build_bug.h>
 #include <gflux/linux/guest_image.h>

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Linux binfmt_elf owns the image and hardware mappings. gflux validates
- * executable bytes before Linux enters the application.
- */
+/* Install the vDSO and return mappings during ELF exec. */
 #include <linux/binfmts.h>
 #include <linux/elf.h>
 #include <linux/entry-common.h>
@@ -12,7 +10,7 @@
 
 #include <asm/aspace.h>
 #include <asm/return.h>
-#include <asm/proc_maps.h>
+#include <asm/runtime.h>
 #include <asm/syscalls.h>
 #include <asm/vdso.h>
 #include <asm/syscall.h>

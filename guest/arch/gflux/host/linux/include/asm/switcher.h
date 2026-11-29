@@ -6,6 +6,7 @@
 struct pt_regs;
 #include <gflux/linux/switcher.h>
 #include <asm/page.h>
+#include <asm/host_signal.h>
 
 /* The host module pins one page per guest CPU. */
 union gflux_thread_page {

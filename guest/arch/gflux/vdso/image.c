@@ -8,12 +8,7 @@
 
 #include <asm/vdso.h>
 
-#ifdef CONFIG_GFLUX_HOST_LINUX
-#include <asm/host_mm.h>
-#include <asm/host_ops.h>
-#else
-#include <asm/aspace.h>
-#endif
+#include <asm/host_vdso.h>
 
 extern const char gflux_vdso_start[];
 extern const char gflux_vdso_end[];
@@ -21,7 +16,6 @@ extern const char gflux_vdso_end[];
 static void *vdso_code;
 static unsigned long vdso_size;
 
-#ifndef CONFIG_GFLUX_HOST_LINUX
 bool gflux_vdso_exec_page(const struct page *page)
 {
 	unsigned long address = (unsigned long)page_address(page);
@@ -29,19 +23,6 @@ bool gflux_vdso_exec_page(const struct page *page)
 	return vdso_code && address >= (unsigned long)vdso_code &&
 		address - (unsigned long)vdso_code < vdso_size;
 }
-
-bool gflux_vdso_shared_page(const struct page *page)
-{
-	if (gflux_vdso_exec_page(page))
-		return true;
-	if (page == virt_to_page(vdso_k_time_data))
-		return true;
-	if (IS_ENABLED(CONFIG_VDSO_GETRANDOM) &&
-	    page == virt_to_page(vdso_k_rng_data))
-		return true;
-	return false;
-}
-#endif
 
 static int vdso_mremap(const struct vm_special_mapping *sm,
 		      struct vm_area_struct *vma)
@@ -99,20 +80,9 @@ int gflux_map_vdso(struct mm_struct *mm)
 	if (mmap_write_lock_killable(mm))
 		return -EINTR;
 	mm->context.vdso = 0;
-	base = get_unmapped_area(NULL, 0, vvar_size + vdso_size, 0, 0);
-	ret = (long)base;
-	if (IS_ERR_VALUE(base))
-		goto out;
-#ifdef CONFIG_GFLUX_HOST_LINUX
-	ret = gflux_host_mm_reserve_alias_range(base, vvar_size + vdso_size, false);
+	ret = gflux_vdso_unmapped_area(vvar_size + vdso_size, &base);
 	if (ret)
 		goto out;
-#else
-	if (!gflux_range_valid(base, vvar_size + vdso_size)) {
-		ret = -EINVAL;
-		goto out;
-	}
-#endif
 	vma = vdso_install_vvar_mapping(mm, base);
 	ret = PTR_ERR_OR_ZERO(vma);
 	if (ret)

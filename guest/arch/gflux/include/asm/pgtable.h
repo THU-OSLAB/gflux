@@ -14,21 +14,6 @@
 #define PFN_PTE_SHIFT		PAGE_SHIFT
 #endif
 
-#ifdef CONFIG_GFLUX_HOST_LINUX
-int arch_prepare_mmap(unsigned long addr, unsigned long len,
-		      unsigned long flags);
-#define arch_prepare_mmap arch_prepare_mmap
-struct vm_area_struct;
-void arch_complete_mmap(struct vm_area_struct *vma);
-#define arch_complete_mmap arch_complete_mmap
-
-/* x86 hardware pte flag, only used when writing host page tables. */
-#ifndef _PAGE_GLOBAL
-#define _PAGE_GLOBAL 0x800
-#endif
-#else
-#define _PAGE_GLOBAL 0x100
-#endif
 extern void *empty_zero_page;
 void paging_init(void);
 
@@ -37,13 +22,9 @@ static inline void set_pte(pte_t *pteptr, pte_t pteval)
 	__set_pte(pteptr, pteval);
 }
 
-#ifdef CONFIG_GFLUX_HOST_LINUX
-#define pte_flags(pte) (pte_val(pte) & ~PAGE_MASK)
+#define pte_flags(pte) (pte_val(pte) & ~GFLUX_PFN_MASK)
 #define pte_pgprot(pte) __pgprot(pte_flags(pte))
-#else
-#define pte_flags(pte)		(pte_val(pte) & ~GFLUX_PFN_MASK)
-#define pte_pgprot(pte)		__pgprot(pte_flags(pte))
-#endif
+
 #define arch_supports_memmap_on_memory arch_supports_memmap_on_memory
 static inline bool arch_supports_memmap_on_memory(unsigned long vmemmap_size)
 {

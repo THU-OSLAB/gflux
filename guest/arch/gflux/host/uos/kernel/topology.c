@@ -6,6 +6,7 @@
 #include <linux/sched/topology.h>
 #include <linux/spinlock.h>
 
+#include <asm/host_topology.h>
 #include <asm/cache_topology.h>
 #include <asm/cpuid.h>
 #include <asm/topology.h>

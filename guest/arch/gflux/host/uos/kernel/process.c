@@ -274,10 +274,6 @@ __visible void ret_from_fork(struct task_struct *prev, struct pt_regs *regs,
 	syscall_ret_to_user(regs);
 }
 
-void arch_cpu_idle_enter(void)
-{
-}
-
 SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 {
 	int ret = 0;

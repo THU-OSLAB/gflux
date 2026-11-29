@@ -5,15 +5,10 @@
 
 #include <linux/mm.h>
 
-#ifndef CONFIG_GFLUX_HOST_LINUX
 #include <asm/aspace.h>
 #include <asm/ptpool.h>
 #include <asm/return.h>
-#endif
 
-#ifdef CONFIG_GFLUX_HOST_LINUX
-#include <asm-generic/pgalloc.h>
-#else
 static inline void pgd_free(struct mm_struct *mm, pgd_t *pgd)
 {
 	gflux_aspace_release(mm);
@@ -71,34 +66,9 @@ static inline void pud_free(struct mm_struct *mm, pud_t *pud)
 {
 	gflux_pt_free(pud);
 }
-#endif
 #define p4d_populate(mm, p4d, pud) \
 	set_p4d(p4d, __p4d(_PAGE_TABLE + (unsigned long)__pa(pud)))
 
-#ifdef CONFIG_GFLUX_HOST_LINUX
-#define pmd_populate_kernel(mm, pmd, pte) \
-	set_pmd(pmd, __pmd(_PAGE_TABLE + (unsigned long)__pa(pte)))
-
-#define pmd_populate(mm, pmd, pte)                                             \
-	set_pmd(pmd, __pmd(_PAGE_TABLE + ((unsigned long long)page_to_pfn(pte) \
-					  << (unsigned long long)PAGE_SHIFT)))
-
-/* Provided by arch/gflux/host/linux/mm/mmu.c. */
-extern pgd_t *pgd_alloc(struct mm_struct *mm);
-
-#define __pte_free_tlb(tlb, pte, address)                          \
-	do {                                                       \
-		tlb_remove_ptdesc((tlb), page_ptdesc(pte)); \
-	} while (0)
-
-/* P4D is folded; PUD, PMD and PTE are real allocated levels. */
-#define __pud_free_tlb(tlb, pud, address) pud_free((tlb)->mm, pud)
-
-#define __pmd_free_tlb(tlb, pmd, address)                           \
-	do {                                                        \
-		tlb_remove_ptdesc((tlb), virt_to_ptdesc(pmd)); \
-	} while (0)
-#else
 static inline void gflux_pmd_populate(pmd_t *pmd, unsigned long physical)
 {
 	unsigned long entry = physical | _PAGE_TABLE;
@@ -128,6 +98,5 @@ extern pgd_t *pgd_alloc(struct mm_struct *);
 #define __pud_free_tlb(tlb, pud, address) tlb_remove_table((tlb), pud)
 
 #define __pmd_free_tlb(tlb, pmd, address) tlb_remove_table(tlb, pmd)
-#endif
 
 #endif /* _ASM_GFLUX_PGALLOC_H */

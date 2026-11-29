@@ -14,7 +14,7 @@
 #include <linux/syscalls.h>
 #include <linux/uaccess.h>
 
-#include <asm/signal.h>
+#include <asm/host_signal.h>
 #include <asm/console.h>
 #include <asm/syscalls.h>
 #include <asm/thread_info.h>

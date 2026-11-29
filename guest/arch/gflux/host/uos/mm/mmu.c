@@ -56,10 +56,6 @@ pgd_t *pgd_alloc(struct mm_struct *mm)
 	return root;
 }
 
-static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr);
-
-static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr);
-
 bool gflux_user_alias_addr_valid(unsigned long addr)
 {
 	return addr < TASK_SIZE;
@@ -120,43 +116,6 @@ static pte_t prepare_pte(struct mm_struct *mm, unsigned long addr, pte_t pte)
 pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr, pte_t pte)
 {
 	return prepare_pte(mm, addr, pte);
-}
-
-static pte_t *gflux_walk_user_pte(struct mm_struct *mm, unsigned long addr)
-{
-	pgd_t *pgd;
-	p4d_t *p4d;
-	pud_t *pud;
-	pmd_t *pmd;
-
-	pgd = pgd_offset(mm, addr);
-	if (pgd_none(*pgd))
-		return NULL;
-	p4d = p4d_offset(pgd, addr);
-	if (p4d_none(*p4d))
-		return NULL;
-	pud = pud_offset(p4d, addr);
-	if (pud_none(*pud))
-		return NULL;
-	pmd = pmd_offset(pud, addr);
-	if (pmd_none(*pmd) || !pmd_present(*pmd))
-		return NULL;
-	/* A hugetlb pmd is itself the leaf entry (no pte table below it). */
-	if (pmd_leaf(*pmd))
-		return (pte_t *)pmd;
-	return pte_offset_kernel(pmd, addr);
-}
-
-/* Is the application pte for addr already present (before handle_mm_fault)? */
-bool gflux_user_pte_present(struct mm_struct *mm, unsigned long addr)
-{
-	pte_t *ptep;
-
-	if (!(mm &&
-	      gflux_user_alias_addr_valid(addr)))
-		return false;
-	ptep = gflux_walk_user_pte(mm, addr & PAGE_MASK);
-	return ptep && pte_present(*ptep);
 }
 
 void flush_tlb_all(void)

@@ -4,6 +4,7 @@
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 
+#include <asm/host_topology.h>
 #include <asm/numa.h>
 #include <asm/host.h>
 

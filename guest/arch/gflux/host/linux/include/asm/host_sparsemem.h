@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _ASM_GFLUX_HOST_SPARSEMEM_H
+#define _ASM_GFLUX_HOST_SPARSEMEM_H
+
+#ifdef CONFIG_SPARSEMEM
+#define MAX_PHYSMEM_BITS 57
+#endif /* CONFIG_SPARSEMEM */
+
+#endif /* _ASM_GFLUX_HOST_SPARSEMEM_H */

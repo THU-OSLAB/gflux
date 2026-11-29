@@ -249,30 +249,6 @@ config ARCH_FORCE_MAX_ORDER
 	int "Maximum order of the buddy allocator"
 	default 16
 
-choice
-	prompt "Default scheduler policy for gflux user tasks"
-	default GFLUX_SCHED_NORMAL
-	help
-	  Select the scheduler policy assigned to the initial gflux user task.
-	  Child tasks inherit this policy unless changed later.
-
-config GFLUX_SCHED_NORMAL
-	bool "SCHED_NORMAL"
-	help
-	  Run gflux user tasks in the fair scheduling class.
-
-config GFLUX_SCHED_FIFO
-	bool "SCHED_FIFO"
-	help
-	  Run gflux user tasks in the real-time FIFO scheduling class.
-
-config GFLUX_SCHED_RR
-	bool "SCHED_RR"
-	help
-	  Run gflux user tasks in the real-time round-robin scheduling class.
-
-endchoice
-
 config NUMA
 	bool "NUMA Memory Allocation and Scheduler Support"
 	depends on SMP

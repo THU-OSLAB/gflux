@@ -4,7 +4,6 @@
 
 #include <linux/mm.h>
 #include <asm/tlbflush.h>
-#ifdef CONFIG_GFLUX_HOST_LINUX
 /*
  * These PTEs are a software authority, not hardware-walked page tables.
  * Each gather revokes its changed host aliases before freeing its pages;
@@ -15,17 +14,5 @@
  */
 #define arch_tlb_should_force_fullmm(tlb) false
 #include <asm-generic/tlb.h>
-#else
-#include <asm/ptpool.h>
-
-static inline void __tlb_remove_table(void *table)
-{
-	if (folio_test_pgtable(page_folio(virt_to_page(table))))
-		pagetable_dtor(virt_to_ptdesc(table));
-	gflux_pt_free(table);
-}
-/* The generic flush also handles fullmm forced by concurrent PTE gathers. */
-#include <asm-generic/tlb.h>
-#endif
 
 #endif /* _ASM_GFLUX_TLB_H */

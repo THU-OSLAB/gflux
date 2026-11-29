@@ -123,23 +123,3 @@ void __init __noreturn gflux_start_kernel(const struct gflux_boot_info *boot)
 	gflux_rebind_notify();
 	start_kernel();
 }
-
-void gflux_may_change_sched_class(struct task_struct *p)
-{
-#ifdef CONFIG_GFLUX_SCHED_FIFO
-	{
-		struct sched_param param = { .sched_priority = 1 };
-		sched_setscheduler_nocheck(p, SCHED_FIFO, &param);
-		pr_info("setup: fifo scheduler\n");
-	}
-#elif defined(CONFIG_GFLUX_SCHED_RR)
-	{
-		struct sched_param param = { .sched_priority = 1 };
-		sched_setscheduler_nocheck(p, SCHED_RR, &param);
-		pr_info("setup: round-robin scheduler\n");
-	}
-#else
-	/* no-op */
-	pr_info("setup: normal scheduler\n");
-#endif
-}
