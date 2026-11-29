@@ -1,4 +1,5 @@
 #include <asm/host_task.h>
+#include <asm/switcher.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 #include <linux/mm.h>
@@ -61,6 +62,8 @@ void start_secondary(int cpu)
 	struct mm_struct *mm = &init_mm;
 
 	gflux_arch_set_percpu(per_cpu_offset(cpu));
+	gflux_thread_state_attach(cpu);
+	gflux_thread_state_init(cpu);
 
 	/* Cached physical CPU number. */
 	this_cpu_write(tls_pcpu.host_tid, (int)gflux_host_gettid());

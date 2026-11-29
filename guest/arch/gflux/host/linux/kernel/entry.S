@@ -8,93 +8,9 @@
 #include <asm/irq.h>
 #include <asm/processor-flags.h>
 #include <uapi/asm/unistd_64.h>
+#include <uapi/asm-generic/errno-base.h>
 #include <gflux/linux/layout.h>
 
-
-/*
- * Return from a CALL-based syscall without involving the IRQ mask or writing
- * the application stack. Each CPU has an application-readable flags word at
- * the start of a page. The preceding page is writable to the application
- * domain so an IRQ entry from this temporary RSP has valid stack space.
- * Neither a concurrent mprotect of the signal stack nor an exhausted
- * application stack can prevent POPFQ and the final MOV/JMP return.
- *
- * Slot layout: saved rdx, saved rcx, saved rax, final flags, final rsp,
- * final rip.
- */
-.macro GFLUX_RET_TO_USER_SLOT regs slot
-	movq \regs, %rsp
-	POP_ALL
-	movq $GFLUX_SYSCALL_FLAGS_ADDR + (\slot * GFLUX_SYSCALL_FLAGS_STACK_SIZE), %rsp
-	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_RETURN_SLOT_SIZE) + 0x00, %rdx
-	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_RETURN_SLOT_SIZE) + 0x08, %rcx
-	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_RETURN_SLOT_SIZE) + 0x10, %rax
-	popfq
-	movq GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_RETURN_SLOT_SIZE) + 0x20, %rsp
-	jmp *GFLUX_SYSCALL_RETURN_ADDR + (\slot * GFLUX_RETURN_SLOT_SIZE) + 0x28
-.endm
-
-#define GFLUX_RET_TO_USER_CODE_SLOT_SIZE 128
-#define GFLUX_RET_TO_USER_CODE_SLOT_SHIFT 7
-
-.macro GFLUX_RET_TO_USER regs tmp val
-
-	/*
-	 * The fixed runtime area is populated at startup. Prepare both pages
-	 * before publishing register slots; if resolving a mapping fault moves
-	 * the task, prepare the destination CPU's pages before continuing.
-	 */
-.Lflux_prepare_return_flags\@:
-	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \tmp
-	shlq $GFLUX_SYSCALL_FLAGS_STACK_SHIFT, \tmp
-	addq $GFLUX_SYSCALL_FLAGS_ADDR, \tmp
-	movq REG_flags(\regs), \val
-	movq \val, -(GFLUX_IRQ_STACK_ADJUST + GFLUX_IRQ_FRAME_BYTES)(\tmp)
-	movq \val, 0x00(\tmp)
-	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \val
-	shlq $GFLUX_SYSCALL_FLAGS_STACK_SHIFT, \val
-	addq $GFLUX_SYSCALL_FLAGS_ADDR, \val
-	cmpq \val, \tmp
-	jne .Lflux_prepare_return_flags\@
-
-	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \tmp
-	shlq $6, \tmp
-	addq $GFLUX_SYSCALL_RETURN_ADDR, \tmp
-
-	movq REG_rdx(\regs), \val
-	movq \val, 0x00(\tmp)
-	movq REG_rcx(\regs), \val
-	movq \val, 0x08(\tmp)
-	movq REG_rax(\regs), \val
-	movq \val, 0x10(\tmp)
-	movq REG_flags(\regs), \val
-	movq \val, 0x18(\tmp)
-	movq REG_rsp(\regs), \val
-	movq \val, 0x20(\tmp)
-	movq REG_rip(\regs), \val
-	movq \val, 0x28(\tmp)
-
-	movl %gs:tls_pcpu+PCPU_cpu_number(%rip), %eax
-	cmpl $CONFIG_GFLUX_MAX_CPUS, %eax
-	jae .Lflux_ret_bad_cpu\@
-	shlq $GFLUX_RET_TO_USER_CODE_SLOT_SHIFT, %rax
-	leaq .Lflux_ret_slots\@(%rip), \val
-	addq \val, %rax
-	jmp *%rax
-
-.Lflux_ret_bad_cpu\@:
-	ud2
-
-	.balign GFLUX_RET_TO_USER_CODE_SLOT_SIZE, 0xcc
-.Lflux_ret_slots\@:
-	.set .Lflux_ret_slot_index\@, 0
-	.rept CONFIG_GFLUX_MAX_CPUS
-		.set .Lflux_ret_slot_start\@, .
-		GFLUX_RET_TO_USER_SLOT \regs .Lflux_ret_slot_index\@
-		.org .Lflux_ret_slot_start\@ + GFLUX_RET_TO_USER_CODE_SLOT_SIZE, 0xcc
-		.set .Lflux_ret_slot_index\@, .Lflux_ret_slot_index\@ + 1
-	.endr
-.endm
 
 /* Save callee-saved registers */
 .macro PUSH_CALLEE
@@ -192,28 +108,34 @@ SYM_CODE_START(ret_from_fork_asm)
 SYM_CODE_END(ret_from_fork_asm)
 .popsection
 
-/*
- * Switch from gflux kernel to user after a syscall.
- *
- * rdi: pt_regs
- */
 .pushsection .text, "ax"
-SYM_CODE_START(syscall_ret_to_user)
-	GFLUX_RET_TO_USER %rdi %rax %rcx
-	.globl __gflux_syscall_ret_to_user_end
-__gflux_syscall_ret_to_user_end:
-SYM_CODE_END(syscall_ret_to_user)
-
-
 /*
- * gflux Env enters through a regular function call on the kernel stack.
- * regs->irq_vector carries the host FS base captured at gflux_syscall_env entry.
+ * Run the application whose registers syscall_ret_to_user() stored in the
+ * thread state page. RUN returns when the application needs the guest; then
+ * rebuild pt_regs at the top of the current task's stack and handle the exit.
+ * EINTR means a host signal was handled first; the application has not run.
  */
+SYM_CODE_START(gflux_run_user)
+1:	movl $__NR_ioctl, %eax
+	movslq gflux_host_dev_fd(%rip), %rdi
+	movl $GFLUX_IOCTL_RUN, %esi
+	xorl %edx, %edx
+	syscall
+	cmpq $-EINTR, %rax
+	je 1b
+	testq %rax, %rax
+	jnz 2f
+	movq %gs:tls_pcpu+PCPU_stack_top(%rip), %rsp
+	subq $REGS_SIZE, %rsp
+	movq %rsp, %rdi
+	call gflux_user_exit
+2:	ud2
+SYM_CODE_END(gflux_run_user)
+
+/* The host process called gflux_syscall_env(); return to its caller. */
 SYM_CODE_START(syscall_ret_to_env)
 	movq %rdi, %rsp
 	POP_ALL
-	movq 0x8(%rsp), %r11 /* saved host fsbase in regs->irq_vector */
-	wrfsbase %r11
 	movq 0x10(%rsp), %r11 /* saved user ip */
 	movq 0x20(%rsp), %rsp /* saved user sp, already past call return addr */
 	subq $0x8, %rsp
@@ -229,118 +151,6 @@ SYM_CODE_END(syscall_ret_to_env)
 	PUSH_ALL
 .endm
 
-.macro PER_CPU_VAR base offset reg
-	leaq \base(%rip), \reg
-	movq %gs:\offset(\reg), \reg
-.endm
-
-.macro PER_CPU_DIRECT_LOAD base offset dst
-	movq %gs:\base+\offset(%rip), \dst
-.endm
-
-.macro IRQ_SAVE_ENTRY
-	lock btsq $0, %gs:tls_pcpu+PCPU_irq_entry_busy(%rip)
-	jnc .Lirq_entry_reserved
-	ud2 /* Entry overlap with live IRQ mask clear violates the entry invariant. */
-.Lirq_entry_reserved:
-	movq %rax, %gs:tls_pcpu+PCPU_irq_entry+UENTRY_rax(%rip)
-	movq %r10, %gs:tls_pcpu+PCPU_irq_entry+UENTRY_r10(%rip)
-	movq %r11, %gs:tls_pcpu+PCPU_irq_entry+UENTRY_r11(%rip)
-	movq %rsp, %gs:tls_pcpu+PCPU_irq_entry+UENTRY_hw_rsp(%rip)
-	leaq tls_pcpu+PCPU_irq_entry(%rip), %r10
-.endm
-
-.macro IRQ_RELEASE_ENTRY
-	lock btrq $0, %gs:tls_pcpu+PCPU_irq_entry_busy(%rip)
-.endm
-
-/*
- * Select the entry before either path changes the syscall ABI or switches
- * the IRQ mask.  These syscalls need the complete pt_regs frame built by the slow
- * path; all other calls use the same fast helper as the gflux libc gate.
- *
- * rax: syscall number
- * rdi, rsi, rdx, r10, r8, r9: args 1~6
- */
-.pushsection .text, "ax"
-SYM_FUNC_START(gflux_syscall_dispatch)
-	cmpq $__NR_rt_sigreturn, %rax
-	je gflux_syscall
-	cmpq $__NR_clone, %rax
-	je gflux_syscall
-	cmpq $__NR_fork, %rax
-	je gflux_syscall
-	cmpq $__NR_vfork, %rax
-	je gflux_syscall
-	cmpq $__NR_clone3, %rax
-	je gflux_syscall
-	jmp gflux_syscall_raw
-SYM_FUNC_END(gflux_syscall_dispatch)
-.popsection
-
-/*
- * Entry point for syscall from user.
- *
- * rax: syscall number
- * rdi, rsi, rdx, r10, r8, r9: args 1~6
- */
-.pushsection .text, "ax"
-SYM_FUNC_START(gflux_syscall)
-	/* retrieve the kernel stack */
-	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
-
-	/* save user rsp */
-	subq $0x8, %r11
-	movq %rsp, (%r11)
-
-	/* switch to the kernel stack */
-	movq %r11, %rsp
-
-	/* user rsp already saved */
-	pushfq /* save rflags */
-	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
-	PUSH_ALL
-
-	movq %rax, %rsi
-	movq %rsp, %rdi
-	andq $-16, %rsp
-	call syscall_entry_slow
-	NORET
-SYM_FUNC_END(gflux_syscall)
-.popsection
-
-/*
- * Entry for an rt_sigreturn restorer that tail-jumps here without a CALL.  A host signal restorer reaches this entry with its Linux frame
- * still live on the host signal stack.  Preserve that RSP
- * and invoke the real host rt_sigreturn so Linux consumes its frame and the
- * kmod hook completes the captured-IRQ mask transition.
- *
- * A guest signal restorer reaches this entry with its own frame.  Its RSP
- * is eight bytes above the gflux struct rt_sigframe because the handler's RET
- * has consumed pretcode.  Save RSP-8 as the logical gflux stack pointer
- * expected by syscall_prepare_regs(), reconstructing the normal CALL layout
- * entirely on the protected kernel stack.
- */
-.pushsection .text, "ax"
-SYM_FUNC_START(gflux_syscall_sigreturn_nostack)
-	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
-	subq $0x8, %r11
-	leaq -0x8(%rsp), %rax
-	movq %rax, (%r11)
-	movq %r11, %rsp
-
-	pushfq
-	subq $0x18, %rsp
-	PUSH_ALL
-
-	movq $__NR_rt_sigreturn, %rsi
-	movq %rsp, %rdi
-	andq $-16, %rsp
-	call syscall_entry_slow
-	NORET
-SYM_FUNC_END(gflux_syscall_sigreturn_nostack)
-.popsection
-
 /*
  * Entry point for gflux Env syscalls, already
  * running on a kernel stack.
@@ -352,8 +162,6 @@ SYM_FUNC_END(gflux_syscall_sigreturn_nostack)
 SYM_FUNC_START(gflux_syscall_env)
 	movq %rdi, %rax /* save again for syscall_get_nr */
 	SYSCALL_PUSH_REGS
-	rdfsbase %r10
-	movq %r10, 0x80(%rsp) /* stash host fsbase in regs->irq_vector */
 	movq %rdi, %rsi
 	movq %rsp, %rdi
 	andq $-16, %rsp
@@ -362,306 +170,3 @@ SYM_FUNC_START(gflux_syscall_env)
 SYM_FUNC_END(gflux_syscall_env)
 .popsection
 
-/*
- * Fast path for syscall from user. We don't build pt_regs on
- * the top of the kernel stack. Syscalls building signal context
- * or cloning task context are not supported in this path.
- *
- * rdi: syscall number
- * rsi, rdx, rcx, r8, r9, 0x8(rsp): args 1~6
- */
-.pushsection .text, "ax"
-SYM_FUNC_START(gflux_syscall_fast)
-	/* retrieve the kernel stack */
-	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
-
-	/* save user rsp */
-	subq $0x8, %r11
-	movq %rsp, (%r11)
-
-	/* save arg6 */
-	movq 0x8(%rsp), %r10
-
-	/* switch to the kernel stack */
-	movq %r11, %rsp
-
-	/*
-	 * irq at this point will not be handled until in_kernel
-	 * flag is already set.
-	 */
-
-	/* user rsp already saved */
-	pushfq /* save rflags */
-	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
-	PUSH_ALL
-
-	/*
-	 * We already know that struct pt_regs is 160B, which is
-	 * 16B aligned. So we just align the stack with a constant
-	 * subq $0x8, %rsp
-	 */
-	subq $0x8, %rsp
-	/* push arg6 */
-	pushq %r10
-
-	call syscall_entry_fast
-
-	/* restore user rsp */
-	addq $0x10, %rsp
-	movq REG_rsp(%rsp), %rsp
-
-	/*
-	 * We shift the stack pointer in syscall_prepare_regs. REDZONE
-	 * will be reserved before entering irq handler here, so a
-	 * irq at this point is ok.
-	 */
-	subq $0x8, %rsp
-
-
-	/* just return without pop all registers */
-	ret
-	.globl __gflux_syscall_fast_end
-__gflux_syscall_fast_end:
-SYM_FUNC_END(gflux_syscall_fast)
-.popsection
-
-/*
- * Linux-ABI entry for a syscall that needs the complete frame.  Unlike
- * gflux_syscall_fast, it restores every register that SYSCALL preserves.
- *
- * rax: syscall number
- * rdi, rsi, rdx, r10, r8, r9: args 1~6
- */
-.pushsection .text, "ax"
-SYM_FUNC_START(gflux_syscall_raw)
-	/* retrieve the kernel stack */
-	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
-
-	/* save user rsp */
-	subq $0x8, %r11
-	movq %rsp, (%r11)
-
-	/* switch to the kernel stack and build pt_regs */
-	movq %r11, %rsp
-	pushfq
-	subq $0x18, %rsp
-	PUSH_ALL
-
-	/* Convert the Linux syscall ABI to syscall_entry_fast's C ABI. */
-	movq %r9, %r11
-	movq %r8, %r9
-	movq %r10, %r8
-	movq %rdx, %rcx
-	movq %rsi, %rdx
-	movq %rdi, %rsi
-	movq %rax, %rdi
-
-	/* Keep the 160-byte pt_regs frame 16-byte aligned. */
-	subq $0x8, %rsp
-	pushq %r11
-	call syscall_entry_fast
-
-	/* Restore the raw-syscall register contract with RAX as the result. */
-	addq $0x10, %rsp
-	movq %rax, REG_rax(%rsp)
-	POP_ALL
-	addq $0x20, %rsp /* skip orig_ax, irq_vector, ip and flags */
-	movq (%rsp), %rsp
-	subq $0x8, %rsp
-	btrq $63, (%rsp)
-
-	ret
-	.globl __gflux_syscall_raw_end
-__gflux_syscall_raw_end:
-SYM_FUNC_END(gflux_syscall_raw)
-.popsection
-
-
-
-.pushsection .text, "ax"
-/*
- * Host rt_sigreturn has restored the application context with IRQ mask clear.
- * signal.c has saved the four scratch GPRs above a synthetic tail on the
- * protected task IRQ stack.
- * before touching that stack, then
- * join the normal entry with every interrupted register preserved.
- */
-SYM_CODE_START(gflux_irq_stack)
-	jmp .Lirq_save_entry
-SYM_CODE_END(gflux_irq_stack)
-
-SYM_CODE_START(gflux_irq_entry)
-
-	/*
-	 * The hardware return frame can end exactly at the bottom of a mapped
-	 * gflux stack page.  Do not push even one word there.  Atomically reserve
-	 * the per-CPU scratch without clobbering any interrupted register,
-	 * then save the three scratch GPRs and the hardware-frame pointer there.
-	 * Real and synthetic IRQ entry both start with live IRQ mask clear, so the
-	 * scratch is released before any later handler work can admit nesting.
-	 */
-.Lirq_save_entry:
-	IRQ_SAVE_ENTRY
-
-	/*
-	 * Save the interrupted runtime FSBASE before the C handler can schedule
-	 * or switch gflux tasks.  r10 now addresses this entry's reserved scratch;
-	 * all following scratch accesses use %gs and remain isolated from nesting.
-	 */
-	rdfsbase %rax
-	movq %rax, %gs:UENTRY_fsbase(%r10)
-
-	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_irq_stack_top %r11
-
-.Lirq_select_stack:
-	movq %gs:UENTRY_hw_rsp(%r10), %rax
-	subq $(THREAD_SIZE / 2), %r11
-	cmpq %r11, %rax
-	jb .Lirq_use_stack_top
-	addq $(THREAD_SIZE / 2), %r11
-	cmpq %r11, %rax
-	jb .Lirq_build_regs
-
-.Lirq_use_stack_top:
-	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_irq_stack_top %r11
-	movq %r11, %rsp
-	jmp .Lirq_have_stack
-
-.Lirq_build_regs:
-	movq %rax, %rsp
-	jmp .Lirq_have_stack
-
-.Lirq_have_stack:
-	subq $0x28, %rsp /* orig_ax + copied irq_vector/ip/flags/sp */
-	PUSH_ALL
-
-	/* Restore the registers we used before PUSH_ALL. */
-	movq %gs:UENTRY_r11(%r10), %r11
-	movq %r11, REG_r11(%rsp)
-	movq %gs:UENTRY_r10(%r10), %r11
-	movq %r11, REG_r10(%rsp)
-	movq %gs:UENTRY_rax(%r10), %r11
-	movq %r11, REG_ax(%rsp)
-
-	/* Stash this frame's interrupted FSBASE in pt_regs.orig_ax. */
-	movq %gs:UENTRY_fsbase(%r10), %r11
-	movq %r11, REG_orig_ax(%rsp)
-
-	/* Copy the hardware IRQ return frame into the synthetic pt_regs. */
-	movq %gs:UENTRY_hw_rsp(%r10), %r11
-	movq 0x00(%r11), %r11
-	movq %r11, REG_irq_vector(%rsp)
-	movq %gs:UENTRY_hw_rsp(%r10), %r11
-	movq 0x08(%r11), %r11
-	movq %r11, REG_ip(%rsp)
-	movq %gs:UENTRY_hw_rsp(%r10), %r11
-	movq 0x10(%r11), %r11
-	movq %r11, REG_flags(%rsp)
-	movq %gs:UENTRY_hw_rsp(%r10), %r11
-	movq 0x18(%r11), %r11
-	movq %r11, REG_rsp(%rsp)
-	IRQ_RELEASE_ENTRY
-
-	/*
-	 * Each asynchronous entry owns an aligned, full-size xstate image below
-	 * its pt_regs. Keep it outside the C frame and above the handler stack so
-	 * nested entries and a later task switch cannot reuse a live image.
-	 */
-	movq %rsp, %rdi
-	andq $-64, %rsp
-	subq $PAGE_SIZE, %rsp
-	movq %rsp, %rsi
-	/* IRQ clears TF/RF, but C string operations also require DF clear. */
-	cld
-	call gflux_irq_dispatch
-	NORET
-
-SYM_CODE_END(gflux_irq_entry)
-.popsection
-
-/*
- * IRQ handler switches into this address.
- *
- * rdi: IRQ context
- */
-.pushsection .text, "ax"
-SYM_CODE_START(__ret_from_irq)
-	movq %rdi, %rsp
-	POP_ALL
-	add $0x10, %rsp /* skip orig_ax and irq_vector */
-	uiret
-SYM_CODE_END(__ret_from_irq)
-.popsection
-
-/*
- * Complete the IRQ before generic user-exit work can schedule. The return
- * enables the IRQ mask into a continuation which still has a protected
- * kernel stack. Generic exit work may then schedule safely, and
- * syscall_ret_to_user restores the interrupted context without reading or
- * changing the IRQ mask. A pending nested IRQ at the continuation boundary
- * therefore also sees a writable protected entry stack.
- *
- * rdi: protected user-exit context with the register and fault snapshots
- */
-.pushsection .text, "ax"
-SYM_CODE_START(__ret_from_user_irq_exit)
-	/* Keep the continuation stack below its live context and SysV aligned. */
-	movq %rdi, %rax
-	andq $-16, %rax
-	subq $0x8, %rax
-	movq $0, (%rax)
-
-	/*
-	 * Build a private return frame without overwriting the saved context.
-	 * Enter C with DF/TF clear and the IRQ mask enabled. The original
-	 * application flags remain in pt_regs for the final application return.
-	 */
-	subq $0x18, %rsp
-	leaq gflux_user_irq_exit(%rip), %rcx
-	movq %rcx, 0x00(%rsp)
-	movq $X86_EFLAGS_FIXED, 0x08(%rsp)
-	movq %rax, 0x10(%rsp)
-	uiret
-SYM_CODE_END(__ret_from_user_irq_exit)
-.popsection
-
-/*
- * Complete one IRQ into the sleepable kernel-fault continuation.
- * RDI points to its context in the caller's still-live protected stack frame.
- */
-.pushsection .text, "ax"
-SYM_CODE_START(__ret_from_kernel_irq_fault)
-	leaq -0x10(%rsp), %rax
-	movq $0, (%rax)
-	subq $0x28, %rsp
-	leaq gflux_kernel_irq_fault(%rip), %rcx
-	movq %rcx, 0x00(%rsp)
-	movq $X86_EFLAGS_FIXED, 0x08(%rsp)
-	movq %rax, 0x10(%rsp)
-	uiret
-SYM_CODE_END(__ret_from_kernel_irq_fault)
-
-/*
- * Resume the interrupted kernel instruction with all GPRs, RFLAGS and RSP.
- * The three words occupy the reserved return area below the SysV red zone.
- * The entry frame stays below that area, even when interrupted after RSP
- * has been restored but before the final JMP.
- * No per-CPU slot is shared.
- * The entry frame is consumed; the IRQ mask is already restored.
- */
-SYM_CODE_START(__ret_from_kernel_fault)
-	movq REG_rsp(%rdi), %rax
-	movq REG_flags(%rdi), %rcx
-	movq %rcx, -152(%rax)
-	movq %rax, -144(%rax)
-	movq REG_ip(%rdi), %rcx
-	movq %rcx, -136(%rax)
-	movq %rdi, %rsp
-	POP_ALL
-	movq 0x20(%rsp), %rsp
-	leaq -152(%rsp), %rsp
-	popfq
-	popq %rsp
-	jmp *-136(%rsp)
-SYM_CODE_END(__ret_from_kernel_fault)
-.popsection

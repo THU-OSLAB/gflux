@@ -21,8 +21,8 @@ obj-$(CONFIG_SMP) += smpboot.o
 
 obj-y += guest_image.o timer.o
 
-obj-y += host_dev.o host_irq.o host_time.o task.o io.o host_fs.o console.o
-obj-y += host_syscall.o host_signal.o host_cpu.o irq_stack.o irq_context.o
+obj-y += host_dev.o  host_time.o task.o io.o host_fs.o console.o
+obj-y += host_syscall.o host_signal.o host_cpu.o  
 obj-$(CONFIG_GFLUX_ELASTIC_MEMORY) += elastic.o
 obj-$(CONFIG_GFLUX_ELASTIC_MIGRATION) += elastic_policy.o
 
@@ -40,7 +40,7 @@ obj-y += ../../../lib/
 
 obj-$(CONFIG_SMP) += percpu.o
 
-obj-y += irq.o
+obj-y += irq.o switcher.o
 
 obj-$(CONFIG_X86_TSC) += tsc.o
 

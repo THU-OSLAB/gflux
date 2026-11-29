@@ -13,6 +13,8 @@
 #include <linux/types.h>
 #include <linux/xarray.h>
 
+#include "switcher.h"
+
 struct file;
 struct mm_struct;
 struct vm_area_struct;
@@ -67,12 +69,15 @@ struct gflux_proc {
 struct gflux_host_thread_mm {
 	struct pid *owner;
 	struct gflux_proc *active;
+	struct gflux_thread *thread;
 };
 
 struct gflux_mm_ctx {
 	struct mutex lock;
 	struct xarray procs;
 	struct xarray host_threads;
+	/* Guest CPU number to its host thread, for posting guest vectors. */
+	struct xarray guest_cpus;
 	int next_proc_key;
 	struct gflux_proc proc0;
 	struct kref refcount;
@@ -119,6 +124,7 @@ extern int gflux_switch_mm(struct gflux_mm_ctx *ctx, int proc_key_to,
 extern int gflux_switch_mm_proc(struct gflux_mm_ctx *ctx, int proc_key_from,
 			       struct gflux_proc *proc_to);
 extern int gflux_execve(unsigned long arg);
+extern struct gflux_host_thread_mm *gflux_host_thread_mm(struct gflux_mm_ctx *ctx, int from);
 extern int gflux_fork_alias_begin(struct gflux_mm_ctx *ctx, int proc_key);
 extern int gflux_fork_alias_end(struct gflux_mm_ctx *ctx, int proc_key);
 

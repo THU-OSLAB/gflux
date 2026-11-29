@@ -13,6 +13,7 @@
 #include <linux/irq.h>
 #include <linux/tick.h>
 #include <asm/host_ops.h>
+#include <asm/switcher.h>
 #include <asm/ptrace.h>
 #include <asm/irq.h>
 #include <asm/irqflags.h>
@@ -21,7 +22,6 @@ int gflux_timer_irq;
 
 struct irq_timer {
 	int cpu;
-	void *handle;
 	char name[64];
 	struct clock_event_device *ce;
 };
@@ -29,18 +29,14 @@ struct irq_timer {
 static int irq_clock_next_event(unsigned long delta,
 				  struct clock_event_device *ce)
 {
-	struct irq_timer *timer =
-		container_of((char (*)[64])ce->name, struct irq_timer, name);
-
-	return gflux_ops_timer_set_oneshot(timer->handle, delta);
+	gflux_timer_set(delta);
+	return 0;
 }
 
 static int irq_clock_shutdown(struct clock_event_device *ce)
 {
-	struct irq_timer *timer =
-		container_of((char (*)[64])ce->name, struct irq_timer, name);
-
-	return gflux_ops_timer_set_oneshot(timer->handle, 0);
+	gflux_timer_set(0);
+	return 0;
 }
 
 static void irq_clock_broadcast(const struct cpumask *mask)
@@ -69,20 +65,10 @@ static int irq_timer_starting_cpu(unsigned int cpu)
 {
 	struct clock_event_device *ce = per_cpu_ptr(&irq_clock_event, cpu);
 	struct irq_timer *timer = per_cpu_ptr(&irq_timer, cpu);
-	struct gflux_timer_args args;
 
 	snprintf(timer->name, sizeof(timer->name), "irq_timer%d", cpu);
 	timer->ce = ce;
 	timer->cpu = cpu;
-	args.cpu = cpu;
-	args.oneshot = 1; /* support periodic ? */
-	timer->handle = gflux_ops_timer_alloc(&args);
-	if (!timer->handle) {
-		gflux_debug("failed to allocate timer\n");
-		return -ENODEV;
-	}
-
-	/* hack: ce->name implies the address of irq_timer! */
 	ce->name = timer->name;
 	ce->cpumask = cpumask_of(cpu);
 	ce->irq = gflux_timer_irq;
@@ -103,15 +89,6 @@ static int irq_timer_dying_cpu(unsigned int cpu)
 static irqreturn_t gflux_timer_interrupt(int irq, void *dev_id)
 {
 	struct clock_event_device *dev = this_cpu_ptr(&irq_clock_event);
-	struct irq_timer *timer = this_cpu_ptr(&irq_timer);
-
-	/*
-	 * Claim this delivery before the event handler optionally arms its next
-	 * event.  A stale retry returns zero and must not run the handler or clear
-	 * the newer deadline.  ULONG_MAX is reserved as the claim operation.
-	 */
-	if (gflux_ops_timer_set_oneshot(timer->handle, ~0UL) <= 0)
-		return IRQ_HANDLED;
 
 	dev->event_handler(dev);
 

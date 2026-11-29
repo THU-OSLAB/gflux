@@ -202,7 +202,7 @@ int gflux_release_mm(struct gflux_mm_ctx *ctx, int proc_key)
 /* The pid object is the key so that recycling a numeric TID cannot inherit
  * another host thread's address space. New host threads enter in the original mm.
  */
-static struct gflux_host_thread_mm *gflux_host_thread_mm(struct gflux_mm_ctx *ctx, int from)
+struct gflux_host_thread_mm *gflux_host_thread_mm(struct gflux_mm_ctx *ctx, int from)
 {
 	struct pid *pid = task_pid(current);
 	unsigned long key = (unsigned long)pid;

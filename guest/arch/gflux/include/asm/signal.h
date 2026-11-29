@@ -81,19 +81,6 @@ typedef struct {
 #include <linux/types.h>
 #include <linux/llist.h>
 #ifdef CONFIG_GFLUX_HOST_LINUX
-struct pt_regs;
-struct gflux_deferred_fault {
-	unsigned long address;
-	unsigned long error;
-	int code;
-	int signal;
-};
-
-void gflux_take_deferred_fault(struct gflux_deferred_fault *fault);
-void gflux_complete_user_fault(struct pt_regs *regs,
-			      const struct gflux_deferred_fault *fault);
-void gflux_complete_kernel_fault(struct pt_regs *regs,
-				const struct gflux_deferred_fault *fault);
 
 struct task_struct;
 struct pid;

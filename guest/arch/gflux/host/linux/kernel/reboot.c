@@ -16,7 +16,6 @@ extern int is_running;
 
 static __always_inline __noreturn void gflux_thread_longjmp_exit(int cpu)
 {
-	gflux_host_call_restore_fsbase(gflux_host_fsbase());
 	gflux_ops->thread_longjmp(cpu);
 	unreachable();
 }

@@ -35,7 +35,7 @@ pub struct Host {
     pub hwcap: u64,
     pub hwcap2: u64,
     pub operations: *const Operations,
-    pub irq_endpoints: *mut c_int,
+    pub reserved: usize,
     pub main: Option<unsafe extern "C" fn(*mut c_void)>,
     pub fsbases: *mut u64,
     pub possible_cpus: c_int,

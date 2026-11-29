@@ -15,72 +15,26 @@ extern unsigned long *gflux_host_fsbases;
 #include <asm/processor.h>
 #include <asm/smp.h>
 
-#define __GFLUX_MAP0(m, ...)
-#define __GFLUX_MAP1(m, t, a) m(t, a)
-#define __GFLUX_MAP2(m, t, a, ...) m(t, a), __GFLUX_MAP1(m, __VA_ARGS__)
-#define __GFLUX_MAP3(m, t, a, ...) m(t, a), __GFLUX_MAP2(m, __VA_ARGS__)
-#define __GFLUX_MAP4(m, t, a, ...) m(t, a), __GFLUX_MAP3(m, __VA_ARGS__)
-#define __GFLUX_MAP5(m, t, a, ...) m(t, a), __GFLUX_MAP4(m, __VA_ARGS__)
-#define __GFLUX_MAP6(m, t, a, ...) m(t, a), __GFLUX_MAP5(m, __VA_ARGS__)
-#define __GFLUX_MAP7(m, t, a, ...) m(t, a), __GFLUX_MAP6(m, __VA_ARGS__)
-#define __GFLUX_MAP8(m, t, a, ...) m(t, a), __GFLUX_MAP7(m, __VA_ARGS__)
-#define __GFLUX_MAP9(m, t, a, ...) m(t, a), __GFLUX_MAP8(m, __VA_ARGS__)
-#define __GFLUX_MAP(n, ...) __GFLUX_MAP##n(__VA_ARGS__)
+/* Guest interrupts are never delivered while host process code runs. */
+static __always_inline void gflux_ops_print(const char *str, int len)
+{
+	gflux_ops->print(str, len);
+}
 
-#define __GFLUX_SC_DECL(t, a) t a
-#define __GFLUX_SC_ARGS(t, a) a
+static __always_inline void gflux_ops_panic(void)
+{
+	gflux_ops->panic();
+}
 
-#include <asm/host_tls.h>
+static __always_inline void *gflux_ops_mem_alloc(unsigned long size)
+{
+	return gflux_ops->mem_alloc(size);
+}
 
-#define GFLUX_HOST_CALL_VOID0(__ops, __fn)                          \
-	static __always_inline void __ops##_##__fn(void)           \
-	{                                                          \
-		GFLUX_HOST_CALL_BEGIN(__flags, __fsbase);           \
-		__ops->__fn();                                     \
-		GFLUX_HOST_CALL_END(__flags, __fsbase);             \
-	}
-
-#define GFLUX_HOST_CALL_VOIDx(x, __ops, __fn, ...)                        \
-	static __always_inline void __ops##_##__fn(                      \
-		__GFLUX_MAP(x, __GFLUX_SC_DECL, __VA_ARGS__))              \
-	{                                                                \
-		GFLUX_HOST_CALL_BEGIN(__flags, __fsbase);                 \
-		__ops->__fn(__GFLUX_MAP(x, __GFLUX_SC_ARGS, __VA_ARGS__)); \
-		GFLUX_HOST_CALL_END(__flags, __fsbase);                   \
-	}
-
-#define GFLUX_HOST_CALL0(__ops, __fn, __rettype)                     \
-	static __always_inline __rettype __ops##_##__fn(void)       \
-	{                                                           \
-		__rettype __ret;                                    \
-		GFLUX_HOST_CALL_BEGIN(__flags, __fsbase);            \
-		__ret = __ops->__fn();                              \
-		GFLUX_HOST_CALL_END(__flags, __fsbase);              \
-		return __ret;                                       \
-	}
-
-#define GFLUX_HOST_CALLx(x, __ops, __fn, __rettype, ...)              \
-	static __always_inline __rettype __ops##_##__fn(             \
-		__GFLUX_MAP(x, __GFLUX_SC_DECL, __VA_ARGS__))          \
-	{                                                            \
-		__rettype __ret;                                     \
-		GFLUX_HOST_CALL_BEGIN(__flags, __fsbase);             \
-		__ret = __ops->__fn(                                 \
-			__GFLUX_MAP(x, __GFLUX_SC_ARGS, __VA_ARGS__)); \
-		GFLUX_HOST_CALL_END(__flags, __fsbase);               \
-		return __ret;                                        \
-	}
-
-GFLUX_HOST_CALL_VOIDx(2, gflux_ops, print, const char *, str, int, len);
-GFLUX_HOST_CALL_VOID0(gflux_ops, panic);
-GFLUX_HOST_CALL_VOIDx(1, gflux_ops, thread_longjmp, int, cpu);
-GFLUX_HOST_CALLx(1, gflux_ops, mem_alloc, void *, unsigned long, size);
-GFLUX_HOST_CALL_VOIDx(1, gflux_ops, mem_free, void *, addr);
-GFLUX_HOST_CALLx(4, gflux_ops, page_alloc, void *, void *, hint, unsigned long,
-		size, unsigned long, align, int, flags);
-GFLUX_HOST_CALLx(1, gflux_ops, timer_alloc, void *, struct gflux_timer_args *,
-		args);
-GFLUX_HOST_CALLx(2, gflux_ops, timer_set_oneshot, int, void *, timer,
-		unsigned long, delta);
+static __always_inline void *gflux_ops_page_alloc(void *hint, unsigned long size,
+						  unsigned long align, int flags)
+{
+	return gflux_ops->page_alloc(hint, size, align, flags);
+}
 
 #endif

@@ -10,15 +10,9 @@
 	OFFSET(PCPU_in_kernel, tls_pcpu, in_kernel);
 	OFFSET(PCPU_host_fsbase, tls_pcpu, host_fsbase);
 
-	OFFSET(PCPU_irq_entry_busy, tls_pcpu, irq_entry_busy);
-	OFFSET(PCPU_irq_entry, tls_pcpu, irq_entry);
-	OFFSET(UENTRY_rax, gflux_irq_entry_scratch, rax);
-	OFFSET(UENTRY_r10, gflux_irq_entry_scratch, r10);
-	OFFSET(UENTRY_r11, gflux_irq_entry_scratch, r11);
-	OFFSET(UENTRY_hw_rsp, gflux_irq_entry_scratch, hw_rsp);
-	OFFSET(UENTRY_fsbase, gflux_irq_entry_scratch, fsbase);
-	OFFSET(UENTRY_rsi, gflux_irq_entry_scratch, rsi);
 
+	DEFINE(REGS_SIZE, sizeof(struct pt_regs));
+	DEFINE(GFLUX_IOCTL_RUN, GFLUX_DEV_IO_RUN);
 	OFFSET(REG_r11, pt_regs, r11);
 	OFFSET(REG_r10, pt_regs, r10);
 	OFFSET(REG_ax, pt_regs, ax);

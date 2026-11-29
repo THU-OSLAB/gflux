@@ -73,9 +73,18 @@ static __always_inline void rep_nop(void)
 	asm volatile("rep; nop" ::: "memory");
 }
 
+void gflux_relax_events(void);
+
+/*
+ * The host never interrupts guest kernel code, so busy-wait loops (spinlocks,
+ * synchronous IPIs) take pending events here, where an interrupt would land.
+ */
 static __always_inline void cpu_relax(void)
 {
 	rep_nop();
+#ifndef BUILD_VDSO
+	gflux_relax_events();
+#endif
 }
 
 static inline void prepare_to_copy(struct task_struct *tsk)
@@ -91,12 +100,10 @@ void flush_thread(void);
 
 struct thread_struct {
 	unsigned long sp;
+	/* Application TLS bases, loaded by the switcher while it runs. */
 	unsigned long fsbase;
+	unsigned long gsbase;
 	struct pt_regs *regs;
-	unsigned long fault_address;
-	unsigned long fault_error;
-	int fault_signal;
-	int fault_code;
 	unsigned int iopl_emul;
 };
 

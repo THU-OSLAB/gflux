@@ -20,6 +20,7 @@
 #include "chardev.h"
 #include "hook.h"
 #include "mm.h"
+#include "switcher.h"
 #include "symbols.h"
 
 /* shared memory region between kernel and user space */
@@ -41,8 +42,6 @@ static long gflux_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	switch (cmd) {
 	case GFLUX_DEV_IO_POSSIBLE_CPUS:
 		return arg ? -EINVAL : (long)nr_cpu_ids;
-	case GFLUX_DEV_IO_BIND_THREAD_IRQ:
-		return arg ? -EINVAL : gflux_thread_irq_bind();
 	case GFLUX_DEV_IO_START_MAP_SHARED:
 		return gflux_mm_hook_install();
 	case GFLUX_DEV_IO_END_MAP_SHARED:
@@ -164,6 +163,21 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case GFLUX_DEV_IO_GET_APP_SMAPS:
 		err = gflux_mm_get_app_smaps(ctx, arg);
 		break;
+	case GFLUX_DEV_IO_THREAD_STATE:
+		err = gflux_thread_register(ctx, arg);
+		break;
+	case GFLUX_DEV_IO_RUN:
+		err = gflux_thread_run(ctx);
+		break;
+	case GFLUX_DEV_IO_HALT:
+		err = gflux_thread_halt(ctx);
+		break;
+	case GFLUX_DEV_IO_POST:
+		err = gflux_thread_post(ctx, arg);
+		break;
+	case GFLUX_DEV_IO_TIMER:
+		err = gflux_thread_timer_set(ctx, arg);
+		break;
 	default:
 		pr_err("unknown mm ioctl command: %u\n", cmd);
 		err = -EINVAL;
@@ -264,6 +278,9 @@ static int __init gflux_init(void)
 		pr_err("failed to resolve host symbols: %d\n", err);
 		return err;
 	}
+	err = gflux_switcher_init();
+	if (err)
+		return err;
 
 	err = alloc_chrdev_region(&gflux_dev_base, 0, GFLUX_NR_DEVS,
 				  GFLUX_DEV_NAME);

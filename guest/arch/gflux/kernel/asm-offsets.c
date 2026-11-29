@@ -1,6 +1,7 @@
 #define COMPILE_OFFSETS
 #ifdef CONFIG_GFLUX_HOST_LINUX
 #include <linux/kbuild.h>
+#include <gflux/linux/switcher.h>
 #include <linux/sched.h>
 #include <asm/ptrace.h>
 

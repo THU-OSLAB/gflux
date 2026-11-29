@@ -29,6 +29,7 @@
 #include <asm/current.h>
 #include <asm/syscall.h>
 #include <asm/irq.h>
+#include <asm/switcher.h>
 #include <uapi/asm-generic/ucontext.h>
 #include <gflux/linux/guest_image.h>
 #include <gflux/linux/control.h>
@@ -38,11 +39,6 @@ DEFINE_PER_CPU(struct gflux_sig_list, gflux_sig_lists);
 static bool gflux_sig_initialized = false;
 static struct pid *gflux_init_pid;
 static struct pid *gflux_sig_get_init_pid(void);
-
-static bool gflux_sig_prepare_vector(void *ucontext, unsigned int vector)
-{
-	return gflux_prepare_user_irq(ucontext, vector, false);
-}
 
 static bool gflux_host_signal_enter(void)
 {
@@ -328,7 +324,7 @@ static bool gflux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext
 				       bool interrupted_in_atomic, bool deferred)
 {
 	struct ucontext *uc = ucontext;
-	struct gflux_fault_context context;
+	struct gflux_fault_context context = {};
 	struct sigcontext *sc;
 	int sig = *sigp;
 
@@ -356,180 +352,10 @@ static bool gflux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext
 	context.in_kernel = this_cpu_read(tls_pcpu.in_kernel);
 	context.deferred = deferred;
 	context.interrupted_in_atomic = interrupted_in_atomic;
-	context.on_user_return = gflux_syscall_on_user_return_path(sc->ip);
+	context.on_user_return = false;
 	if (deferred || !context.in_kernel)
 		context.flags |= FAULT_FLAG_USER;
 	return gflux_resolve_user_fault(sigp, si, &context);
-}
-
-/*
- * Entry still has IRQ mask clear. Move this fault out of the task's pending slot
- * before an IRQ handler or UIRET can admit a nested entry. Each continuation
- * owns its snapshot, so a nested interrupt cannot consume the outer fault
- * using the nested interrupt's unrelated register frame.
- */
-void gflux_take_deferred_fault(struct gflux_deferred_fault *fault)
-{
-	struct thread_struct *thread = &current->thread;
-
-	fault->address = thread->fault_address;
-	fault->error = thread->fault_error;
-	fault->code = thread->fault_code;
-	fault->signal = thread->fault_signal;
-	thread->fault_signal = 0;
-}
-
-
-/*
- * Consume a user fault only after UIRET has ended the host-signal interval.
- * RETRY_NOWAIT is not a no-sleep contract for every Linux vm_ops->fault
- * implementation (notably shmem). Let Linux wait normally with a live receiver.
- */
-void gflux_complete_user_fault(struct pt_regs *regs,
-			      const struct gflux_deferred_fault *fault)
-{
-	struct ucontext uc = { };
-	siginfo_t si = { };
-	int sig = fault->signal;
-
-	if (!sig)
-		return;
-	si.si_signo = sig;
-	si.si_code = fault->code;
-	si.si_addr = (void *)fault->address;
-	uc.uc_mcontext.cr2 = fault->address;
-	uc.uc_mcontext.err = fault->error;
-	uc.uc_mcontext.ip = regs->ip;
-	uc.uc_mcontext.sp = regs->sp;
-	uc.uc_mcontext.trapno = 14;
-
-	if (!gflux_try_handle_user_fault(&sig, &si, &uc, false, true))
-		force_sig_fault(sig, si.si_code, si.si_addr);
-}
-
-/*
- * Kernel uaccess needs the interrupted instruction's exception-table fixup,
- * while a fault in the final user-return stack preparation needs user exit.
- * Both run after rt_sigreturn/UIRET, with no host frame holding the receiver.
- */
-void gflux_complete_kernel_fault(struct pt_regs *regs,
-				const struct gflux_deferred_fault *fault)
-{
-	struct ucontext uc = { };
-	siginfo_t si = { };
-	unsigned long addr = fault->address;
-	unsigned long error = fault->error;
-	int sig = fault->signal;
-
-	if (!sig)
-		return;
-	si.si_signo = sig;
-	si.si_code = fault->code;
-	si.si_addr = (void *)addr;
-	uc.uc_mcontext.cr2 = addr;
-	uc.uc_mcontext.err = error;
-	uc.uc_mcontext.ip = regs->ip;
-	uc.uc_mcontext.sp = regs->sp;
-	uc.uc_mcontext.trapno = 14;
-
-	/* Keep kernel fault permissions and exception semantics. */
-	if (gflux_try_handle_user_fault(&sig, &si, &uc, false, false))
-		return;
-	if (fixup_exception(regs, 14, error, addr))
-		return;
-	if (gflux_syscall_on_user_return_path(regs->ip)) {
-		struct pt_regs *user_regs = task_sys_regs(current);
-
-		current->thread.regs = user_regs;
-		force_sig_fault(sig, si.si_code, si.si_addr);
-		irqentry_exit_to_user_mode(user_regs);
-		syscall_ret_to_user(user_regs);
-	}
-	pr_err("unhandled deferred kernel fault at %lx, address %lx\n",
-	       (unsigned long)regs->ip, addr);
-	BUG();
-}
-
-/*
- * Unlike ordinary application faults, kernel uaccess and the final return
- * stack preparation can block in the MM core. Do not let them schedule while
- * the host signal frame quarantines this CPU's receiver.
- */
-static bool gflux_defer_kernel_fault(int sig, siginfo_t *si, void *ucontext)
-{
-	struct ucontext *uc = ucontext;
-	struct sigcontext *sc;
-	unsigned long addr;
-
-	if (!uc || !si || !current->mm ||
-	    !this_cpu_read(tls_pcpu.in_kernel) ||
-	    this_cpu_read(tls_pcpu.host_signal_depth) != 1 ||
-	    current->thread.fault_signal ||
-	    (sig != SIGSEGV && sig != SIGBUS))
-		return false;
-	if (sig == SIGSEGV && si->si_code != SEGV_MAPERR &&
-	    si->si_code != SEGV_ACCERR && si->si_code != SEGV_PKUERR)
-		return false;
-
-	sc = &uc->uc_mcontext;
-	if (sc->sp < (unsigned long)task_stack_page(current) + PAGE_SIZE ||
-	    sc->sp >= task_stack_top(current))
-		return false;
-	addr = sc->cr2 ?: (unsigned long)si->si_addr;
-	if (!gflux_user_alias_addr_valid(addr))
-		return false;
-	if (gflux_repair_present_user_alias_atomic(current->mm, addr,
-					  gflux_x86_fault_flags(sc->err)))
-		return true;
-	if (!gflux_prepare_user_irq(ucontext, GFLUX_IRQ_VECTOR_SIGNAL, true))
-		return false;
-
-	current->thread.fault_address = addr;
-	current->thread.fault_error = sc->err;
-	current->thread.fault_code = si->si_code;
-	current->thread.fault_signal = sig;
-	return true;
-}
-
-/*
- * Reuse the signal IRQ entry. The host frame is consumed by rt_sigreturn
- * before any sleepable page-fault work begins.
- * Present-PTE projection repair keeps its existing atomic fast path.
- */
-static bool gflux_defer_user_fault(int sig, siginfo_t *si, void *ucontext)
-{
-	struct ucontext *uc = ucontext;
-	struct sigcontext *sc;
-	unsigned long addr;
-	bool prepared;
-
-	if (!uc || !si || !current->mm ||
-	    this_cpu_read(tls_pcpu.in_kernel) ||
-	    this_cpu_read(tls_pcpu.host_signal_depth) != 1 ||
-	    current->thread.fault_signal ||
-	    (sig != SIGSEGV && sig != SIGBUS))
-		return false;
-	if (sig == SIGSEGV && si->si_code != SEGV_MAPERR &&
-	    si->si_code != SEGV_ACCERR && si->si_code != SEGV_PKUERR)
-		return false;
-	sc = &uc->uc_mcontext;
-	addr = sc->cr2 ?: (unsigned long)si->si_addr;
-	if (!gflux_user_alias_addr_valid(addr) ||
-	    gflux_syscall_on_user_return_path(sc->ip))
-		return false;
-
-	/* An active POSIX frame can repair the trusted alias only. Stage the
-	 * task continuation so its application root receives the same leaf.
-	 */
-	prepared = sc->trapno == 14 &&
-		   gflux_prepare_user_irq(uc, GFLUX_IRQ_VECTOR_SIGNAL, true);
-	if (!prepared)
-		return false;
-	current->thread.fault_address = addr;
-	current->thread.fault_error = sc->err;
-	current->thread.fault_code = si->si_code;
-	current->thread.fault_signal = sig;
-	return true;
 }
 
 static bool gflux_try_handle_kernel_vmalloc_fault(int sig, const siginfo_t *si,
@@ -594,7 +420,6 @@ static void gflux_host_signal_unpin_no_resched(void)
 
 int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 {
-	bool staged_entry;
 	bool interrupted_in_atomic;
 	bool restore_tsc;
 	int handled = 0;
@@ -617,30 +442,6 @@ int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 	}
 	restore_tsc = gflux_tsc_enter_kernel_mode();
 
-	if ((sig == GFLUX_SIGNAL_EVENT_TIMER || sig == GFLUX_SIGNAL_EVENT_THREAD_IRQ) &&
-	    ucontext && gflux_cpu == raw_smp_processor_id() &&
-	    gflux_try_kernel_irq(&((struct ucontext *)ucontext)->uc_mcontext,
-				      sig == GFLUX_SIGNAL_EVENT_TIMER ?
-				      GFLUX_IRQ_VECTOR_TIMER : GFLUX_THREAD_IRQ_DRAIN)) {
-		handled = 1;
-		goto out_restore_tsc;
-	}
-	if (sig == GFLUX_SIGNAL_EVENT_THREAD_IRQ) {
-		/* Leave the endpoint untouched until the IRQ frame is installed. */
-		if (gflux_cpu != raw_smp_processor_id() ||
-		    !gflux_sig_prepare_vector(ucontext, GFLUX_THREAD_IRQ_DRAIN))
-			handled = -EFAULT;
-		else
-			handled = 1;
-		goto out_restore_tsc;
-	}
-	if (sig == GFLUX_SIGNAL_EVENT_TIMER) {
-		/* An unavailable frame leaves the POSIX timer armed for retry. */
-		if (gflux_cpu == raw_smp_processor_id())
-			handled = gflux_sig_prepare_vector(ucontext,
-							  GFLUX_IRQ_VECTOR_TIMER);
-		goto out_restore_tsc;
-	}
 	if (!valid_signal(sig))
 		goto out_restore_tsc;
 
@@ -655,12 +456,6 @@ int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 	 * resolved by handle_mm_fault. Only if that fails do we fall back to
 	 * the uaccess exception fixup (for genuinely bad user pointers).
 	 */
-	if (!interrupted_in_atomic && gflux_defer_kernel_fault(sig, si, ucontext))
-		goto out_restore_tsc;
-
-	if (!interrupted_in_atomic && gflux_defer_user_fault(sig, si, ucontext))
-		goto out_restore_tsc;
-
 	if (gflux_try_handle_user_fault(&sig, si, ucontext,
 				       interrupted_in_atomic, false))
 		goto out_restore_tsc;
@@ -728,19 +523,9 @@ int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 		entry->sig_pid = get_task_pid(target, PIDTYPE_PID);
 
 out_queue:
-	staged_entry = gflux_sig_prepare_vector(ucontext, GFLUX_IRQ_VECTOR_SIGNAL);
-
 	list = &per_cpu(gflux_sig_lists, gflux_cpu);
 	llist_add(&entry->sig_node, &list->pending);
-
-	/*
-	 * A staged frame resumes at the IRQ entry after the libc restorer
-	 * consumes the Linux signal frame. If the interrupted stack cannot
-	 * accept that frame, post the notification and let the next IRQ
-	 * boundary drain the queued work.
-	 */
-	if (!staged_entry)
-		gflux_defer_signal_delivery(gflux_cpu);
+	gflux_defer_signal_delivery(gflux_cpu);
 
 out_restore_tsc:
 	gflux_tsc_restore_user_mode(restore_tsc);

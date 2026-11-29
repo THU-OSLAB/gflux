@@ -25,11 +25,6 @@
 #define GFLUX_PAGE_ALLOC_NODE(flags) ((flags) & GFLUX_PAGE_ALLOC_NODE_MASK)
 #define GFLUX_PAGE_ALLOC_IS_DMA(flags) ((flags) & GFLUX_PAGE_ALLOC_DMA)
 
-/* Opaque objects are owned by the host process. */
-struct gflux_timer_args {
-	int cpu;
-	int oneshot;
-};
 enum gflux_prot {
 	GFLUX_PROT_NONE = 0,
 	GFLUX_PROT_READ = 1,
@@ -49,15 +44,12 @@ struct gflux_host_operations {
 	void *(*page_alloc)(void *hint, unsigned long size, unsigned long align,
 			    int flags);
 
-	void *(*timer_alloc)(struct gflux_timer_args *args);
-	int (*timer_set_oneshot)(void *timer, unsigned long delta);
 };
 
 struct gflux_host_info {
 	const char *elf_interpreter;
 	unsigned long hwcap, hwcap2;
 	struct gflux_host_operations *ops;
-	int *irq_endpoints;
 	void (*main)(void *);
 	unsigned long *fsbases;
 	int max_cpus;

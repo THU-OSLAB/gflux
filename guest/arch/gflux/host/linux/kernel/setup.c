@@ -1,3 +1,4 @@
+#include <asm/switcher.h>
 #include <linux/memory.h>
 #include <linux/kernel.h>
 #include <linux/binfmts.h>
@@ -30,7 +31,6 @@
 
 #include <asm/boot.h>
 
-extern int gflux_thread_irq_fds[NR_CPUS];
 
 int is_running;
 
@@ -174,6 +174,7 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 		early_debug_buf[i] = (char *)gflux_ops->mem_alloc(4096);
 
 	gflux_host_mm_init();
+	gflux_thread_state_init(0);
 
 	/* init command line */
 	cmd_line_append("%s ", CONFIG_BUILTIN_CMDLINE);
@@ -196,10 +197,6 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 #else
 	smp_store_release(&early_per_cpu(init_done, 0), true);
 #endif
-
-	/* All host thread endpoint descriptors are published before this barrier. */
-	memcpy(gflux_thread_irq_fds, host->irq_endpoints,
-	       sizeof(int) * gflux_nr_cpus);
 
 	gflux_arch_start_kernel();
 }

@@ -1,6 +1,7 @@
 #include <asm/host_cpu.h>
 #define pr_fmt(fmt) "process: " fmt
 
+#include <asm/switcher.h>
 #include <linux/entry-common.h>
 #include <linux/irqflags.h>
 #include <linux/sched.h>
@@ -49,6 +50,8 @@ DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 	.current_proc_key = 0,
 	.host_tid = -1,
 	.in_kernel = true,
+	/* The boot CPU's page; secondary CPUs attach their own when they start. */
+	.thread_state = &gflux_thread_pages[0].state,
 };
 EXPORT_PER_CPU_SYMBOL(tls_pcpu);
 
@@ -219,7 +222,6 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	struct inactive_task_frame *frame;
 
 
-	p->thread.fault_signal = 0;
 
 	regs = p->thread.regs = task_sys_regs(p);
 	fork_frame = container_of(regs, struct fork_frame, regs);
@@ -249,32 +251,12 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	if (sp)
 		regs->sp = sp;
 
-	/*
-	 * A CLONE_VM child can receive its first IRQ before it has touched the
-	 * stack supplied to clone().  Materialize that stack while the parent is
-	 * still in ordinary gflux kernel context, rather than later from a host
-	 * POSIX fault frame whose captured IRQ mask must remain clear until
-	 * rt_sigreturn.
-	 *
-	 * The deepest return boundary starts 128 bytes below the child RSP for
-	 * the SysV red zone, consumes one flags word, then needs the 160-byte
-	 * UISTACKADJUST and the four-qword hardware frame.  The safe helper walks
-	 * the gflux MM directly, so it may sleep here without suspending a host
-	 * signal transaction; the set_ptes hook installs the matching host alias.
-	 *
-	 * Keep this best-effort.  Linux clone does not eagerly reject an invalid
-	 * child stack, and the eventual access must retain that behavior.
-	 */
-	sp = regs->sp;
-	if ((clone_flags & CLONE_VM) &&
-	    sp >= GFLUX_IRQ_RETURN_PREFAULT_SIZE)
-		(void)fault_in_safe_writeable(
-			(char __user *)(sp - GFLUX_IRQ_RETURN_PREFAULT_SIZE),
-			GFLUX_IRQ_RETURN_PREFAULT_SIZE);
-
-
-	if (clone_flags & CLONE_SETTLS)
+	if (clone_flags & CLONE_SETTLS) {
+		/* The switcher loads it into MSR_FS_BASE. */
+		if (tls >= TASK_SIZE_MAX)
+			return -EPERM;
 		p->thread.fsbase = tls;
+	}
 
 	return 0;
 }
@@ -282,7 +264,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 void flush_thread(void)
 {
 	current->thread.fsbase = 0;
-	wrfsbase(gflux_host_fsbase());
+	current->thread.gsbase = 0;
 	memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
 	set_thread_flag(TIF_NEED_FPU_LOAD);
 }
@@ -365,15 +347,6 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 
 	__switch_mm(prev_p, next_p);
 
-	/*
-	 * Resume kernel/Env C code with usable TLS. TIF_USER also marks the Env
-	 * bootstrap; only the application exit hook installs a zero user FSBASE.
-	 */
-	if (next_p->thread.fsbase)
-		wrfsbase(next_p->thread.fsbase);
-	else
-		wrfsbase(gflux_host_fsbase());
-
 	return prev_p;
 }
 
@@ -424,13 +397,10 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 
 	switch (option) {
 	case ARCH_SET_FS:
-		preempt_disable();
-
-		wrfsbase(arg2);
-
+		/* The switcher loads it into MSR_FS_BASE. */
+		if (arg2 >= TASK_SIZE_MAX)
+			return -EPERM;
 		current->thread.fsbase = arg2;
-
-		preempt_enable();
 		break;
 	case ARCH_GET_FS:
 		ret = put_user(current->thread.fsbase,

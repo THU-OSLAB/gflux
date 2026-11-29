@@ -128,140 +128,18 @@ static __always_inline bool do_syscall_func(struct pt_regs *regs, int nr)
 	return false;
 }
 
-static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
-					bool call_entry)
+/* A system call from the application; regs hold its registers. */
+void gflux_user_syscall(struct pt_regs *regs)
 {
-	unsigned long return_ip;
+	int nr = regs->orig_ax;
 
-	if (call_entry)
-		current->thread.fsbase = rdfsbase();
-	return_ip = *(u64 *)regs->sp;
-	/* save regs pointer */
-	current->thread.regs = regs;
-	/* syscall must come from user mode; IRQ mask remains live across the CALL. */
-	regs->umode = 1;
-	/* save original rax */
-	regs->orig_ax = regs->ax = nr;
-	/* return address has been pushed on the stack */
-	regs->irq_vector = 0;
-	regs->ip = return_ip;
-	regs->sp += sizeof(u64);
-}
-
-/**
- * syscall_entry_fast - very fast path for syscalls.
- */
-asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
-				   long a5, long a6)
-{
-	unsigned long unr = nr;
-	syscall_ptr_t sys_fn;
-	long ret;
-	unsigned long ti_work;
-	struct pt_regs *regs = task_sys_regs(current);
-	u64 exec_id = current->self_exec_id;
-
-	syscall_prepare_regs(regs, nr, true);
-	arch_enter_from_user_mode(NULL);
+	nr = syscall_enter_from_user_mode(regs, nr);
 	instrumentation_begin();
-
-#ifdef CONFIG_SECCOMP
-	/*
-	 * gflux's direct-call ABI can reach this entry with the derived syscall
-	 * work bit missing after task creation. The seccomp mode is authoritative;
-	 * restore its work bit before the generic entry code evaluates filters.
-	 */
-	if (unlikely(current->seccomp.mode != SECCOMP_MODE_DISABLED))
-		set_syscall_work(SECCOMP);
-#endif
-	if (unlikely(current_thread_info()->syscall_work & SYSCALL_WORK_ENTER))
-		nr = syscall_enter_from_user_mode_work(regs, nr);
-
-	unr = nr;
-	if (likely(unr < NR_syscalls)) {
-		unr = array_index_nospec(unr, NR_syscalls);
-		sys_fn = (syscall_ptr_t)syscall_table[unr];
-		ret = sys_fn(a1, a2, a3, a4, a5, a6);
-	} else if (nr == -1) {
-		ret = regs->ax;
-	} else {
-		ret = sys_ni_syscall();
-	}
-
-	dbg_sys(unr, a1, a2, a3, a4, a5, a6, ret);
-
-	instrumentation_end();
-	/*
-	 * Signal mask changes and sends can require delivery before returning.
-	 * Use Linux's exit path for these calls, not a second fast signal handler.
-	 * User IRQ handles asynchronous delivery and rescheduling as well.
-	 */
-	switch (nr) {
-	case -1: /* Entry work consumed the syscall, e.g. seccomp SIGSYS. */
-	case __NR_rt_sigprocmask:
-	case __NR_kill:
-	case __NR_tkill:
-	case __NR_tgkill:
-	case __NR_rt_sigqueueinfo:
-	case __NR_rt_tgsigqueueinfo:
-	case __NR_pidfd_send_signal:
-		goto slow_exit;
-	}
-
-	/*
-	 * Interrupted calls must finish signal/restart work before returning,
-	 * including temporary masks left by pselect/ppoll/epoll_pwait on EINTR.
-	 * Locally generated signals (e.g. dnotify), exec and notify-resume
-	 * (e.g. rseq) also require Linux to prepare the return context.
-	 */
-	ti_work = read_thread_flags();
-	if (unlikely(ret == -EINTR ||
-		     (unsigned long)ret + ERESTART_RESTARTBLOCK <=
-		     ERESTART_RESTARTBLOCK - ERESTARTSYS ||
-		     current->self_exec_id != exec_id ||
-		     (ti_work & (_TIF_SIGPENDING | _TIF_NOTIFY_RESUME))))
-		goto slow_exit;
-
-	gflux_restore_user_fpstate(ti_work);
-	/*
-	 * Host calls restore their captured TLS and task switches install this
-	 * task's saved TLS before resuming the C call. No return context changed
-	 * on this path, so a nonzero application FSBASE is already live. A zero
-	 * FSBASE is the exception: __switch_to uses host TLS while C is running.
-	 */
-	if (unlikely(!current->thread.fsbase))
-		wrfsbase(0);
-	arch_exit_to_user_mode();
-	return ret;
-
-slow_exit:
-	regs->ax = ret;
-	syscall_exit_to_user_mode(regs);
-	syscall_ret_to_user(regs);
-	unreachable();
-}
-
-/**
- * syscall_entry_slow - slow path for syscalls with arguments
- * in the same registers as the `syscall` instruction.
- */
-asmlinkage void syscall_entry_slow(struct pt_regs *regs, int nr)
-{
-	syscall_prepare_regs(regs, nr, true);
-	enter_from_user_mode(regs);
-	nr = syscall_enter_from_user_mode_work(regs, nr);
-	instrumentation_begin();
-
 	if (!do_syscall_inst(regs, nr) && nr != -1)
 		regs->ax = sys_ni_syscall();
-	dbg_sys(nr, regs->di, regs->si, regs->dx, regs->r10, regs->r8, regs->r9,
-		regs->ax);
-
 	instrumentation_end();
 	syscall_exit_to_user_mode(regs);
-	syscall_ret_to_user(regs);
 }
-
 
 /**
  * syscall_entry_env - slow path for syscalls called from gflux
@@ -271,7 +149,12 @@ asmlinkage void syscall_entry_env(struct pt_regs *regs, int nr)
 {
 	struct pt_regs *old_regs = current->thread.regs;
 
-	syscall_prepare_regs(regs, nr, false);
+	/* The host called gflux_syscall_env(); its return address is on the stack. */
+	current->thread.regs = regs;
+	regs->umode = 1;
+	regs->orig_ax = regs->ax = nr;
+	regs->ip = *(u64 *)regs->sp;
+	regs->sp += sizeof(u64);
 	enter_from_user_mode(regs);
 	nr = syscall_enter_from_user_mode_work(regs, nr);
 	instrumentation_begin();

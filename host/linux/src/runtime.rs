@@ -6,11 +6,9 @@ use crate::{
     bootstrap::Program,
     cpu,
     device::Module,
-    irq::Routes,
     kernel::Kernel,
     memory::{Mapping, PageSize},
-    signal::{Actions, SignalStack},
-    timer::{self, Timer},
+    signal::Actions,
 };
 use gflux_abi::{
     boot::LinuxBoot,
@@ -24,6 +22,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 static ACTIVE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
@@ -50,8 +49,6 @@ struct State<'a> {
     kernel: &'a Kernel,
     module: &'a Module,
     signals: &'a Actions<'a>,
-    routes: &'a Routes,
-    timers: Box<[Timer]>,
     program: Program,
     diagnostics: Option<std::fs::File>,
     host_threads: Box<[HostThread]>,
@@ -126,14 +123,7 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     let kernel = Box::new(kernel);
     let config = Box::new(config.clone());
     let module = Box::new(Module::open(config.cpus.len())?);
-    let routes = Box::new(Routes::new(placement.cpus().len()));
-    let signals =
-        Box::new(unsafe { Actions::install(&kernel, placement.cpus().len(), &[timer::SIGNAL])? });
-    let timers: Box<[Timer]> = placement
-        .cpus()
-        .iter()
-        .map(|physical| Timer::new(*physical))
-        .collect();
+    let signals = Box::new(unsafe { Actions::install(&kernel)? });
     let mut host_threads = Vec::new();
     for (logical, physical) in placement.cpus().iter().copied().enumerate() {
         host_threads.push(HostThread {
@@ -151,8 +141,6 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
         kernel: &kernel,
         module: &module,
         signals: &signals,
-        routes: &routes,
-        timers,
         program: Program::prepare(&config)?,
         diagnostics: config
             .diagnostics
@@ -210,9 +198,9 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     }
     for (index, thread) in threads.into_iter().enumerate() {
         if index != 0 {
-            let deadline = timer::now_ns() + 20_000_000_000;
+            let deadline = Instant::now() + Duration::from_secs(20);
             while !state.host_threads[index].done.load(Ordering::Acquire) {
-                if timer::now_ns() >= deadline {
+                if Instant::now() >= deadline {
                     unsafe {
                         libc::_exit(1);
                     }
@@ -329,14 +317,11 @@ extern "C" fn thread_entry(argument: *mut c_void) -> *mut c_void {
 unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()> {
     cpu::bind_current(host_thread.physical)?;
     disable_host_rseq()?;
-    let stack = SignalStack::install()?;
-    let _signal_host_thread = state.signals.bind_host_thread(host_thread.logical)?;
-    state.routes.bind(state.module, host_thread.logical)?;
+    let _signal_host_thread = state.signals.bind_host_thread(host_thread.logical);
     unsafe {
         (*host_thread.context.get()).host_tls = arch::tls();
         *state.fsbases[host_thread.logical].get() = arch::tls() as u64;
     }
-    let timer_binding = state.timers[host_thread.logical].bind(host_thread.logical)?;
     state.signals.unblock_current()?;
     state.bound.fetch_add(1, Ordering::AcqRel);
     while state.bound.load(Ordering::Acquire) != state.host_threads.len() {
@@ -358,9 +343,9 @@ unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()>
         }
     }
     state.retired.fetch_add(1, Ordering::AcqRel);
-    let deadline = timer::now_ns() + 5_000_000_000;
+    let deadline = Instant::now() + Duration::from_secs(5);
     while state.retired.load(Ordering::Acquire) != state.host_threads.len() {
-        if timer::now_ns() >= deadline {
+        if Instant::now() >= deadline {
             unsafe {
                 libc::_exit(1);
             }
@@ -368,8 +353,6 @@ unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()>
         std::thread::yield_now();
     }
     state.signals.block_current()?;
-    drop(timer_binding);
-    drop(stack);
     Ok(())
 }
 
@@ -382,7 +365,7 @@ unsafe extern "C" fn enter(argument: *mut c_void) {
             hwcap: unsafe { libc::getauxval(libc::AT_HWCAP) },
             hwcap2: unsafe { libc::getauxval(libc::AT_HWCAP2) },
             operations: &state.operations,
-            irq_endpoints: state.routes.address(),
+            reserved: 0,
             main: Some(main_task),
             fsbases: state.fsbases.as_ptr() as *mut u64,
             possible_cpus: state.module.possible_cpus() as i32,
@@ -441,8 +424,6 @@ fn operations() -> host_ops::Operations {
         allocate: Some(allocate),
         free: Some(free),
         pages: Some(pages),
-        timer: Some(timer_alloc),
-        arm_timer: Some(timer_arm),
     }
 }
 unsafe extern "C" fn print(message: *const libc::c_char, length: i32) {
@@ -497,7 +478,6 @@ unsafe extern "C" fn pages(
     alignment: u64,
     flags: i32,
 ) -> *mut c_void {
-    unsafe { instance() };
     if flags & 0xffff != 0 {
         return ptr::null_mut();
     }
@@ -539,25 +519,6 @@ unsafe extern "C" fn pages(
     }
     region.into_raw().0.as_ptr().cast()
 }
-unsafe extern "C" fn timer_alloc(arguments: *mut host_ops::TimerArgs) -> *mut c_void {
-    if arguments.is_null() {
-        return ptr::null_mut();
-    }
-    let args = unsafe { *arguments };
-    let state = unsafe { instance() };
-    if args.cpu < 0 || args.cpu as usize >= state.timers.len() || args.oneshot == 0 {
-        return ptr::null_mut();
-    }
-    &state.timers[args.cpu as usize] as *const Timer as *mut c_void
-}
-unsafe extern "C" fn timer_arm(timer: *mut c_void, delta: u64) -> i32 {
-    if timer.is_null() {
-        return -libc::EINVAL;
-    }
-    unsafe { &*(timer as *const Timer) }
-        .program(delta)
-        .unwrap_or_else(|error| -error.raw_os_error().unwrap_or(libc::EINVAL))
-}
 fn disable_host_rseq() -> io::Result<()> {
     unsafe extern "C" {
         static __rseq_size: u32;
@@ -579,10 +540,4 @@ fn disable_host_rseq() -> io::Result<()> {
 }
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
-}
-
-/// Reserve a due timer notification for the host thread endpoint of `logical`.
-pub(crate) fn timer_expired(logical: usize) -> bool {
-    let state = unsafe { instance() };
-    state.timers[logical].deliver(timer::now_ns())
 }

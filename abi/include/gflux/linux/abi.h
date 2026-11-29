@@ -52,14 +52,6 @@ enum {
 #define GFLUX_DEV_IO_UPF_SWITCH _IO(GFLUX_DEV_IO_BASE, 0x34)
 #define GFLUX_DEV_IO_UPF_TABLE _IO(GFLUX_DEV_IO_BASE, 0x35)
 
-/* Bind the caller as receiver. The returned fd belongs to this thread group.
- * POST takes a vector number. A signal marks the empty-to-pending transition.
- * The receiver drains CLAIM until zero, including on interrupt re-enable.
- * Positive claims return vector + 1, highest pending vector first.
- */
-#define GFLUX_DEV_IO_BIND_THREAD_IRQ _IO(GFLUX_DEV_IO_BASE, 0x40)
-#define GFLUX_THREAD_IRQ_POST        _IO(GFLUX_DEV_IO_BASE, 0x41)
-#define GFLUX_THREAD_IRQ_CLAIM       _IO(GFLUX_DEV_IO_BASE, 0x42)
 /* Allocate an empty application page table alongside the trusted execution
  * view. These constructors publish both lifetimes under the same process key.
  */

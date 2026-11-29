@@ -3,6 +3,7 @@
 #define _GFLUX_LINUX_GUEST_IMAGE_H
 
 #include <linux/types.h>
+#include <gflux/linux/switcher.h>
 
 #define GFLUX_GUEST_IMAGE_MAGIC 0x47464e31U
 #define GFLUX_GUEST_IMAGE_VERSION 1
@@ -34,7 +35,7 @@ struct gflux_guest_image_host {
 	unsigned long hwcap;
 	unsigned long hwcap2;
 	const void *operations;
-	int *irq_endpoints;
+	void *reserved;
 	void (*main)(void *);
 	unsigned long *fsbases;
 	int possible_cpus;
@@ -189,21 +190,6 @@ typedef enum {
 	GFLUX_IPI_NR = GFLUX_IPI_LAST
 } gflux_ipi_type;
 
-/**
- * gflux_irq_entry - IRQ entry point used by the host thread signal handler.
- */
-extern void gflux_irq_entry(void);
-extern void gflux_irq_stack(void);
-
-enum {
-	GFLUX_IRQ_VECTOR_TIMER = 1,
-	GFLUX_IRQ_VECTOR_SIGNAL = 2,
-	/* must be the last vector! */
-	GFLUX_IRQ_VECTOR_IPI = 3,
-	/* more IPI vectors... */
-};
-
-#define GFLUX_IRQ_VEC_IPI_BASE GFLUX_IRQ_VECTOR_IPI
 
 #define GFLUX_FD_OFFSET (512)
 

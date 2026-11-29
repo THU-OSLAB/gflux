@@ -1,15 +1,15 @@
-//! The control device, its shared control page and the per-host-thread IRQ
-//! endpoints are RAII objects owned by one guest instance.
+//! The control device and its shared control page are RAII objects owned by
+//! one guest instance.
 use crate::memory::Mapping;
 use gflux_abi::linux::abi as wire;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 
 pub struct Module {
     control: File,
-    shared: Mapping,
+    _shared: Mapping,
     possible_cpus: usize,
 }
 impl Module {
@@ -29,20 +29,10 @@ impl Module {
         }
         Ok(Self {
             control,
-            shared,
+            _shared: shared,
             possible_cpus: possible as usize,
         })
     }
-    /// Bind the calling host thread and return its close-on-exec software IRQ endpoint.
-    pub fn bind_host_thread_irq(&self) -> io::Result<OwnedFd> {
-        let fd = unsafe { libc::ioctl(self.control.as_raw_fd(), wire::BIND_THREAD_IRQ as _, 0) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: BIND_THREAD_IRQ transfers a new fd to the caller.
-        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-    }
-
     pub fn possible_cpus(&self) -> usize {
         self.possible_cpus
     }

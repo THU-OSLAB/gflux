@@ -8,7 +8,6 @@ pub const END_SHARED: u64 = DEVICE_BASE | 3;
 pub const EXECVE: u64 = DEVICE_BASE | 4;
 
 pub const POSSIBLE_CPUS: u64 = DEVICE_BASE | 0x43;
-pub const BIND_THREAD_IRQ: u64 = DEVICE_BASE | 0x40;
 
 #[repr(C)]
 pub struct ExecveArgs {

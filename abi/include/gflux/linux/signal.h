@@ -4,14 +4,6 @@
 
 #define GFLUX_SIGNAL_STACK_SLOTS 64
 
-#define GFLUX_THREAD_IRQ_SIGNAL      62
-#define GFLUX_THREAD_TIMER_SIGNAL    63
-#define GFLUX_THREAD_IRQ_VECTORS     8
-
-/* Signal zero denotes a timer event for the guest entry. */
-#define GFLUX_SIGNAL_EVENT_TIMER 0
-#define GFLUX_SIGNAL_EVENT_THREAD_IRQ (-1)
-
 enum gflux_signal_ctrl_op {
 	GFLUX_SIGNAL_CTRL_NONE = 0,
 	GFLUX_SIGNAL_CTRL_KILL = 1,

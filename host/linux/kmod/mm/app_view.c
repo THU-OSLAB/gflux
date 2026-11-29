@@ -4,6 +4,7 @@
  */
 #include <linux/mmu_notifier.h>
 #include <gflux/linux/layout.h>
+#include "../switcher.h"
 #include "alias.h"
 
 struct gflux_app_view {
@@ -50,6 +51,11 @@ static void revoke_locked(struct gflux_app_view *view, unsigned long start,
 		pr_debug("app leaf revoked: va=%#lx exec=%u write=%u key=%d\n", addr,
 			 xa_get_mark(&view->pins, index, XA_MARK_0),
 			 xa_get_mark(&view->pins, index, XA_MARK_1), view->key);
+	}
+	/* The pages may be reused only after no CPU can still translate to them. */
+	gflux_switcher_flush(view->root);
+	index = start >> PAGE_SHIFT;
+	xa_for_each_range(&view->pins, index, pin, index, last) {
 		xa_erase(&view->pins, index);
 		gflux_alias_source_put(pin);
 		view->revoked++;

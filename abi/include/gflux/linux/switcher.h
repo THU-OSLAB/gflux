@@ -1,0 +1,88 @@
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+#ifndef _GFLUX_LINUX_SWITCHER_H
+#define _GFLUX_LINUX_SWITCHER_H
+
+/*
+ * Contract between the guest kernel and the host module's switcher.
+ *
+ * Guest events (timer, IPIs, queued host signals) are bits in pending. The
+ * module never interrupts guest kernel code: the guest takes events when it
+ * enables interrupts, returns to the application (RUN returns
+ * GFLUX_EXIT_EVENT) or halts (HALT returns).
+ *
+ * Each host thread owns one page-aligned struct gflux_thread_state in the host
+ * process, registered once with GFLUX_DEV_IO_THREAD_STATE. The guest writes the
+ * application registers into frame and calls GFLUX_DEV_IO_RUN; the module runs
+ * the application on the application page table of the guest process that the
+ * host thread currently executes, and returns when the application traps into
+ * the guest. The page stays mapped in the host mm, so the guest reads the exit
+ * information without another call.
+ */
+#include <linux/ioctl.h>
+#include <linux/types.h>
+
+/* Register layout of struct pt_regs in the guest, followed by the TLS bases. */
+struct gflux_user_frame {
+	__u64 r15;
+	__u64 r14;
+	__u64 r13;
+	__u64 r12;
+	__u64 bp;
+	__u64 bx;
+	__u64 r11;
+	__u64 r10;
+	__u64 r9;
+	__u64 r8;
+	__u64 cx;
+	__u64 dx;
+	__u64 si;
+	__u64 di;
+	__u64 ax;
+	__u64 orig_ax;
+	__u64 irq_vector;
+	__u64 ip;
+	__u64 flags;
+	__u64 sp;
+	__u64 fsbase;
+	__u64 gsbase;
+};
+
+enum gflux_exit {
+	/* The application executed SYSCALL; frame.ax holds the number. */
+	GFLUX_EXIT_SYSCALL = 1,
+	/* The application raised exception vector with error_code; address is CR2. */
+	GFLUX_EXIT_EXCEPTION = 2,
+	/* Guest events are pending; frame holds the interrupted application. */
+	GFLUX_EXIT_EVENT = 3,
+};
+
+/* Guest vectors; bit n of struct gflux_thread_state.pending is vector n. */
+enum {
+	GFLUX_IRQ_VECTOR_TIMER = 1,
+	GFLUX_IRQ_VECTOR_SIGNAL = 2,
+	/* IPI vectors start here and occupy the rest of the bitmap. */
+	GFLUX_IRQ_VECTOR_IPI = 3,
+};
+
+struct gflux_thread_state {
+	struct gflux_user_frame frame;
+	/* Written by the module before RUN returns. */
+	__u64 exit;
+	__u64 vector;
+	__u64 error_code;
+	__u64 address;
+	/* Bit n set means guest vector n is pending; the guest clears with xchg. */
+	__u64 pending;
+	/* Guest CPU served by this host thread; set before registration. */
+	__u64 cpu;
+};
+
+#define GFLUX_DEV_IO_THREAD_STATE _IO(0x1000, 0x50)
+#define GFLUX_DEV_IO_RUN          _IO(0x1000, 0x51)
+#define GFLUX_DEV_IO_HALT         _IO(0x1000, 0x52)
+/* Post guest vector (arg >> 32) to the host thread of guest CPU (arg & 0xffffffff). */
+#define GFLUX_DEV_IO_POST         _IO(0x1000, 0x53)
+/* Raise the timer vector on the calling host thread after arg ns; 0 cancels. */
+#define GFLUX_DEV_IO_TIMER        _IO(0x1000, 0x54)
+
+#endif

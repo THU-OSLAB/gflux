@@ -16,7 +16,7 @@ endif
 
 obj-m := $(module).o
 
-$(module)-y := chardev.o hook.o thread_irq.o symbols.o \
+$(module)-y := chardev.o hook.o symbols.o switcher.o switcher_entry.o \
 	mm/context.o mm/app_view.o mm/fork.o mm/maps.o mm/hooks.o mm/projection.o \
 	mm/reservation.o mm/alias.o mm/lifecycle.o mm/elastic.o
 
@@ -37,7 +37,7 @@ insmod: rmmod
 	fi; \
 	sudo mknod /dev/$(module) c $$major 0; \
 	sudo chmod $(DEVICE_MODE) /dev/$(module); \
-	sudo mknod /dev/$(module)_mm c $$major 2; \
+	sudo mknod /dev/$(module)_mm c $$major 1; \
 	sudo chmod $(DEVICE_MODE) /dev/$(module)_mm
 
 

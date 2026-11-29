@@ -18,24 +18,6 @@
 #endif
 
 #ifdef CONFIG_GFLUX_HOST_LINUX
-/*
- * gflux syscall entry is a normal CALL and does not change IRQ mask.  Likewise, its
- * return is a JMP rather than UIRET, so the generic exit loop must preserve the
- * interrupted hardware state instead of applying the upstream x86 IRQ
- * enable/disable protocol.  Real IRQ entry and local_irq_* retain their
- * hardware TESTUI/STUI/CLUI semantics.
- */
-static inline void local_irq_enable_exit_to_user(unsigned long ti_work)
-{
-	(void)ti_work;
-}
-#define local_irq_enable_exit_to_user local_irq_enable_exit_to_user
-
-static inline void local_irq_disable_exit_to_user(void)
-{
-}
-#define local_irq_disable_exit_to_user local_irq_disable_exit_to_user
-
 static __always_inline void gflux_restore_user_fpstate(unsigned long ti_work)
 {
 	if (unlikely(ti_work & (1 << TIF_NEED_FPU_LOAD))) {
@@ -51,8 +33,6 @@ static inline void arch_exit_to_user_mode_prepare(struct pt_regs *regs,
 						  unsigned long ti_work)
 {
 	gflux_restore_user_fpstate(ti_work);
-	/* Only application returns use this hook; Env restores its captured TLS. */
-	wrfsbase(current->thread.fsbase);
 }
 #define arch_exit_to_user_mode_prepare arch_exit_to_user_mode_prepare
 

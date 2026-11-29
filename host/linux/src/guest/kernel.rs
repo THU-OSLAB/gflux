@@ -13,7 +13,6 @@ type Secondary = unsafe extern "C" fn(c_int);
 type Syscall = unsafe extern "C" fn(c_int, i64, i64, i64, i64, i64, i64) -> i64;
 type Exec = unsafe extern "C" fn(*const c_char, *mut *mut c_char, *mut *mut c_char) -> i64;
 type Signal = unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, c_int) -> c_int;
-type Empty = unsafe extern "C" fn();
 
 pub struct Kernel {
     description: Description,
@@ -22,11 +21,6 @@ pub struct Kernel {
     syscall: Syscall,
     exec: Exec,
     signal: Signal,
-    pub(crate) syscall_fast: *const c_void,
-    pub(crate) syscall_entry: *const c_void,
-    pub(crate) syscall_dispatch: *const c_void,
-    pub(crate) sigreturn_entry: *const c_void,
-    pub(crate) interrupt_entry: *const c_void,
     _library: Library,
 }
 
@@ -61,16 +55,6 @@ impl Kernel {
             syscall: unsafe { symbol(&library, c"gflux_syscall_env")? },
             exec: unsafe { symbol(&library, c"gflux_kernel_exec")? },
             signal: unsafe { symbol(&library, c"gflux_signal_handler")? },
-            syscall_fast: unsafe { symbol::<Empty>(&library, c"gflux_syscall_fast")? }
-                as *const c_void,
-            syscall_entry: unsafe { symbol::<Empty>(&library, c"gflux_syscall")? } as *const c_void,
-            syscall_dispatch: unsafe { symbol::<Empty>(&library, c"gflux_syscall_dispatch")? }
-                as *const c_void,
-            sigreturn_entry: unsafe {
-                symbol::<Empty>(&library, c"gflux_syscall_sigreturn_nostack")?
-            } as *const c_void,
-            interrupt_entry: unsafe { symbol::<Empty>(&library, c"gflux_irq_entry")? }
-                as *const c_void,
             _library: library,
         };
         unsafe {

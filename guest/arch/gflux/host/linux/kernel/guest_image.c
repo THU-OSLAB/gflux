@@ -53,7 +53,6 @@ int __init gflux_guest_image_start(const struct gflux_guest_image_host *host, co
 	static struct gflux_host_info binding;
 
 	if (!host || !command_line || !host->operations || !host->main ||
-	    !host->irq_endpoints ||
 	    host->cpus < 1 || host->cpus > NR_CPUS || !host->fsbases || !host->wait_status)
 		return -EINVAL;
 
@@ -61,7 +60,6 @@ int __init gflux_guest_image_start(const struct gflux_guest_image_host *host, co
 	binding.hwcap = host->hwcap;
 	binding.hwcap2 = host->hwcap2;
 	binding.ops = (struct gflux_host_operations *)host->operations;
-	binding.irq_endpoints = host->irq_endpoints;
 	host_main = host->main;
 	binding.main = guest_main_task;
 	binding.fsbases = host->fsbases;

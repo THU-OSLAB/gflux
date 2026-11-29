@@ -242,10 +242,13 @@ static void gflux_mm_clear_host_threads(struct gflux_mm_ctx *ctx)
 	xa_for_each(&ctx->host_threads, key, host_thread) {
 		if (host_thread->active)
 			gflux_proc_put(ctx, host_thread->active->key, host_thread->active);
+		if (host_thread->thread)
+			gflux_thread_release(host_thread->thread);
 		put_pid(host_thread->owner);
 		kfree(host_thread);
 	}
 	xa_destroy(&ctx->host_threads);
+	xa_destroy(&ctx->guest_cpus);
 }
 
 static struct gflux_proc *__gflux_proc_get_by_key(struct gflux_mm_ctx *ctx,
@@ -308,6 +311,7 @@ static struct gflux_mm_ctx *gflux_mm_ctx_alloc(void)
 	if (err)
 		goto fail;
 	xa_init(&ctx->host_threads);
+	xa_init(&ctx->guest_cpus);
 
 	kref_init(&ctx->refcount);
 	mutex_init(&ctx->lock);
