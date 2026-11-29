@@ -47,7 +47,7 @@ third-party code keeps its upstream conventions.
 - Tests do not live in this repository. Only inline Rust unit tests (`#[cfg(test)] mod tests`) stay beside the code. Every other test (ABI checks, VM boots, OCI/Docker, LTP, desktop, benchmarks) lives in the separate test repository `~/gflux-project/tests` on oslab, organized by its own README.
 - Design documents and experiment notes do not live in this repository. The repository keeps only `README.md`, this file and short per-component READMEs.
 - `~/gflux-project/state/state.md` is the single record of iteration state. Append one dated section per step: commit, what changed, what was verified (command and result), what remains. Raw logs go to NFS `/mnt/u/tiankaifu/gflux-project/results/` and are only indexed from state.md.
-- Build and run tests on the development machines (100.100.0.45, .47, .51), not on oslab. oslab holds the repositories. Sync a tree with anchored excludes, for example `rsync -a --delete --exclude /target --exclude /build --exclude /.git`; an unanchored `--exclude target` drops directories inside the Linux tree.
+- Build and run tests on the development machines (100.100.0.45, .47, .51), never on oslab; oslab only holds the repositories and runs git. Do not rsync source trees. Run `~/gflux-project/tests/lib/devsync.sh <name>` on oslab: it pushes a snapshot of the working tree (including uncommitted files) to the bare repository `~/gflux-project/gflux.git` on the shared development NFS home and resets the worktree `~/gflux-project/wt/<name>` to it. Only changed objects travel and ignored build outputs stay, so builds are incremental. Use one worktree name per parallel task.
 
 ## Working style
 
