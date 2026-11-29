@@ -299,8 +299,9 @@ extern "C" fn thread_entry(argument: *mut c_void) -> *mut c_void {
         state.failed.store(true, Ordering::Release);
     }
     host_thread.done.store(true, Ordering::Release);
-    // Avoid glibc cleanup machinery after synthetic host-mm switching. The
-    // kernel's CLONE_CHILD_CLEARTID still wakes the matching pthread_join.
+    // The thread ran guest kernel code on guest stacks; leave without
+    // unwinding through glibc's thread cleanup. The kernel's
+    // CLONE_CHILD_CLEARTID still wakes the matching pthread_join.
     unsafe {
         libc::syscall(libc::SYS_exit, 0);
         libc::_exit(1);
