@@ -19,7 +19,7 @@ pub fn requested_memory(info_address: u32) -> Option<u64> {
             info_address,
         )))
     };
-    legacy::requested_r3_memory(&info).expect("invalid instance memory size")
+    legacy::requested_l2_memory(&info).expect("invalid instance memory size")
 }
 
 pub fn select_high_memory(info_address: u32, flags: u32, size: u64) -> Option<(u64, u64)> {

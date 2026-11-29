@@ -114,7 +114,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_ranges_match_monitor_admission() {
+    fn boot_ranges_match_l1_admission() {
         let boot = crate::abi::LinuxBootInfo::new();
         assert_eq!(boot.version, crate::abi::GFLUX_BOOT_VERSION);
         assert_eq!(boot.size, 160);

@@ -2,7 +2,6 @@
   "upstream_tag": "v7.2",
   "source_url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.tar.xz",
   "sha256": "f9fef3d14c0df53819026f4be74459835c2a0b0dcbf5b5bbd9ea19f0829402b3",
-  "baseline_family": "6.6",
   "branch": "port/linux-7.2",
   "status": "validated-x86-ltp-parity",
   "validation": {
@@ -11,12 +10,11 @@
     "unique_original_commands_per_lane": 100,
     "executions_per_lane": 111,
     "versions": [
-      "6.6",
       "7.2"
     ],
     "backends": [
       "linux",
-      "monitor"
+      "uos"
     ],
     "verdicts_per_lane": {
       "PASS": 105,
@@ -78,7 +76,7 @@
     "evidence": "build/ltp-parity/final/summary.json",
     "original_commands": "tests/ltp/*-20260130.tsv",
     "checks": [
-      "make check KERNEL_VERSION=6.6",
+      "make check GFLUX_L1=linux",
       "git diff --check",
       "all four version/backend patch profiles restored to base"
     ],

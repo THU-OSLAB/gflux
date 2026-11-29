@@ -107,7 +107,7 @@ pub fn handle_timer_interrupt() {
     }
 }
 
-/// Start the virtual LAPIC clock on the worker registering its gr3 clock event.
+/// Start the virtual LAPIC clock on the worker registering its L2 clock event.
 pub fn start_local() {
     let period = *TIMER.count.get().expect("LAPIC timer calibration");
     LocalApic::current().configure_periodic_timer(VECTOR, period);

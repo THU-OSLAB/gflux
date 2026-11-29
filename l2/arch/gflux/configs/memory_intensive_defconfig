@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# Common gem5 profile for the full flux-gr3 memory-intensive suite.
+# Common gem5 profile for the full gFlux memory-intensive suite.
 # Use GEM5=1; override SMP/MAX_CPUS for single-core bring-up.
 
 # CONFIG_LOCALVERSION_AUTO is not set

@@ -12,7 +12,7 @@ import os
 import sys
 
 source = pathlib.Path(sys.argv[1]).read_text()
-adapter = pathlib.Path(__file__).resolve().parents[1] / "versions" / os.environ.get("KERNEL_VERSION", "7.2") / "xol.py"
+adapter = pathlib.Path(__file__).resolve().parents[1] / "xol.py"
 spec = importlib.util.spec_from_file_location("gflux_xol_api", adapter)
 api = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(api)

@@ -48,7 +48,6 @@ def run(*args):
 def main():
     root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kernel-version", choices=("6.6", "7.2"), default=os.environ.get("KERNEL_VERSION", "7.2"))
     parser.add_argument("--host", default="oslab-xeon-5418")
     parser.add_argument("--remote-root", required=True)
     parser.add_argument("--remote-build", required=True,

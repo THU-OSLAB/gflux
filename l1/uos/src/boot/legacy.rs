@@ -51,7 +51,7 @@ struct Module {
     reserved: u32,
 }
 
-pub(crate) fn requested_r3_memory(info: &MultibootPrefix) -> Result<Option<u64>, &'static str> {
+pub(crate) fn requested_l2_memory(info: &MultibootPrefix) -> Result<Option<u64>, &'static str> {
     if info.flags & MULTIBOOT_COMMAND_LINE == 0 {
         return Ok(None);
     }
@@ -75,7 +75,7 @@ pub(crate) fn requested_r3_memory(info: &MultibootPrefix) -> Result<Option<u64>,
     let command = core::str::from_utf8(&bytes[..length]).map_err(|_| "non-UTF-8 command line")?;
     let Some(value) = command
         .split_ascii_whitespace()
-        .find_map(|part| part.strip_prefix("gflux.r3_mem="))
+        .find_map(|part| part.strip_prefix("gflux.l2_mem="))
     else {
         return Ok(None);
     };
@@ -88,14 +88,14 @@ pub(crate) fn requested_r3_memory(info: &MultibootPrefix) -> Result<Option<u64>,
     };
     let value = digits
         .parse::<u64>()
-        .map_err(|_| "invalid gflux.r3_mem value")?
+        .map_err(|_| "invalid gflux.l2_mem value")?
         .checked_mul(multiplier)
-        .ok_or("gflux.r3_mem overflow")?;
+        .ok_or("gflux.l2_mem overflow")?;
     if value < 32 * 1024 * 1024
         || !value.is_multiple_of(HUGE_SIZE)
         || value > DIRECT_SIZE - crate::mm::MMIO_END
     {
-        return Err("gflux.r3_mem must be at least 32 MiB and 2-MiB-aligned within the direct map");
+        return Err("gflux.l2_mem must be at least 32 MiB and 2-MiB-aligned within the direct map");
     }
     Ok(Some(value))
 }
@@ -358,7 +358,7 @@ pub unsafe fn load_single(info_address: u32) -> Option<u64> {
         "insufficient low RAM for Linux image arena"
     );
     let (pool_start, pool_end) = if let Some(requested) =
-        requested_r3_memory(&info).expect("invalid gFlux R3 memory request")
+        requested_l2_memory(&info).expect("invalid gFlux R3 memory request")
     {
         select_high_ram(info_address, info.flags, requested)
             .expect("requested gFlux R3 memory is not backed by contiguous high RAM")
