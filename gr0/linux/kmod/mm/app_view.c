@@ -227,8 +227,12 @@ int flux_app_project(struct flux_app_view *view, unsigned long seq,
 		return 0;
 
 	mutex_lock(&view->lock);
-	if (mmu_interval_read_retry(&view->notifier, seq))
+	if (mmu_interval_read_retry(&view->notifier, seq)) {
+		/* The caller must sample a new interval outside the trusted locks. */
+		pr_debug("app leaf retry: va=%#lx key=%d\n", addr, view->key);
+		err = -EAGAIN;
 		goto out;
+	}
 	old = xa_load(&view->pins, index);
 	/* The marks reflect the hardware permissions verified at installation. */
 	if (old == source && xa_get_mark(&view->pins, index, XA_MARK_0) == executable &&

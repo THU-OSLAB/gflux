@@ -71,27 +71,12 @@ bool flux_user_alias_addr_valid(unsigned long addr)
 	       (addr < VMALLOC_START || addr >= VMALLOC_END);
 }
 
-static bool flux_user_alias_get_shared(struct mm_struct *mm,
-				       unsigned long addr, bool *shared)
-{
-	struct vm_area_struct *vma;
-
-	if (!mm || addr >= TASK_SIZE)
-		return false;
-	/* PTE publication may hold a per-VMA fault lock rather than mmap_lock. */
-	vma = vma_lookup(mm, addr);
-	if (!vma)
-		return false;
-
-	*shared = vma->vm_flags & VM_SHARED;
-	return true;
-}
-
 struct flux_user_alias_state {
 	unsigned long addr;
 	unsigned long src;
 	unsigned int nr;
 	int prot;
+	bool shared;
 };
 
 static int flux_unalias_user_range(struct mm_struct *mm,
@@ -112,10 +97,9 @@ static int flux_unalias_user_range(struct mm_struct *mm,
 /* Guest PTE and VMA permissions authorize the secondary root independently
  * of the temporary aliases needed by the trusted worker.
  */
-static int flux_app_prot(struct mm_struct *mm, unsigned long addr,
-			 unsigned int nr, pte_t pte)
+static int flux_app_prot(struct mm_struct *mm, struct vm_area_struct *vma,
+			 unsigned long addr, unsigned int nr, pte_t pte)
 {
-	struct vm_area_struct *vma;
 	unsigned long end;
 
 	if (!pte_present(pte) || !pte_read(pte) || !nr || addr < PAGE_SIZE ||
@@ -124,8 +108,7 @@ static int flux_app_prot(struct mm_struct *mm, unsigned long addr,
 	end = addr + ((unsigned long)nr << PAGE_SHIFT);
 	if (addr < FLUX_RUNTIME_END && end > FLUX_RODATA_ADDR)
 		return 0;
-	vma = vma_lookup(mm, addr);
-	if (!vma || end > vma->vm_end ||
+	if (addr < vma->vm_start || end > vma->vm_end ||
 	    !(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)))
 		return 0;
 	if (pte_exec(pte) && (vma->vm_flags & VM_EXEC))
@@ -141,6 +124,7 @@ static bool flux_read_user_alias_state(struct mm_struct *mm,
 				       unsigned long addr,
 				       struct flux_user_alias_state *state)
 {
+	struct vm_area_struct *vma;
 	pte_t *ptep;
 	pte_t pte;
 
@@ -164,51 +148,51 @@ static bool flux_read_user_alias_state(struct mm_struct *mm,
 		state->addr &= PMD_MASK;
 		state->nr = PMD_SIZE / PAGE_SIZE;
 	}
-	state->prot |= flux_app_prot(mm, state->addr, state->nr, pte);
+	vma = vma_lookup(mm, addr);
+	if (!vma)
+		return false;
+	state->shared = vma->vm_flags & VM_SHARED;
+	state->prot |= flux_app_prot(mm, vma, state->addr, state->nr, pte);
 	state->src = (unsigned long)page_address(pte_page(pte));
 
 	return state->src != 0;
 }
 
-/*
- * The Flux PTE is the authority. After installing a host alias, re-read the
- * PTE and correct the alias if another CPU changed the PFN or permission.
+/* An invalidation may interrupt a batch after a prefix was installed. Resample
+ * each affected guest leaf before retrying, including its sharing mode and its
+ * offset within a huge page. Never wait for another interval in a signal frame.
  */
-static int flux_revalidate_user_alias(struct mm_struct *mm,
-				      unsigned long expected_addr,
-				      unsigned long expected_src,
-				      unsigned int expected_nr,
-				      int expected_prot, bool shared,
-				      bool nowait)
+static int flux_revalidate_user_page(struct mm_struct *mm, unsigned long addr,
+				     unsigned long src, int prot, bool shared,
+				     bool nowait, bool installed)
 {
 	struct flux_user_alias_state state;
 	unsigned int attempt;
 	int ret;
 
 	for (attempt = 0; attempt < 8; attempt++) {
-		smp_rmb();
-		if (!flux_read_user_alias_state(mm, expected_addr, &state))
-			return flux_unalias_user_range(mm, expected_addr,
-						       expected_nr);
+		unsigned long page_src;
 
-		if (state.addr == expected_addr &&
-		    state.src == expected_src &&
-		    state.nr == expected_nr &&
-		    state.prot == expected_prot)
+		smp_rmb();
+		if (!flux_read_user_alias_state(mm, addr, &state))
+			break;
+
+		page_src = state.src + (addr - state.addr);
+		if (installed && page_src == src && state.prot == prot &&
+		    state.shared == shared)
 			return 0;
 
-		ret = flux_host_mm_alias_pages(state.addr, state.src, state.nr,
-						state.prot, shared, nowait);
-		if (ret)
+		src = page_src;
+		prot = state.prot;
+		shared = state.shared;
+		ret = flux_host_mm_alias_pages(addr, src, 1, prot, shared, nowait);
+		if (ret && (ret != -EAGAIN || nowait))
 			return ret;
-
-		expected_addr = state.addr;
-		expected_src = state.src;
-		expected_nr = state.nr;
-		expected_prot = state.prot;
+		installed = !ret;
 	}
 
-	return flux_unalias_user_range(mm, expected_addr, expected_nr);
+	ret = flux_unalias_user_range(mm, addr, 1);
+	return ret ?: -EAGAIN;
 }
 
 static int flux_install_user_alias_stable(struct mm_struct *mm,
@@ -216,38 +200,42 @@ static int flux_install_user_alias_stable(struct mm_struct *mm,
 					  unsigned long src,
 					  unsigned int nr,
 					  int prot, bool huge, bool nowait,
-					  bool repeat_source)
+					  bool repeat_source, bool shared)
 {
-	bool shared;
+	struct flux_user_alias_state state;
+	bool installed, retry = false;
 	unsigned int i;
 	int ret;
-
-	if (!flux_user_alias_get_shared(mm, addr, &shared))
-		return -EAGAIN;
-
 
 	if (repeat_source)
 		ret = flux_host_mm_alias_repeated_pages(addr, src, nr, prot, shared);
 	else
 		ret = flux_host_mm_alias_pages(addr, src, nr, prot, shared, nowait);
-	if (ret)
+	if (ret && (ret != -EAGAIN || nowait))
 		return ret;
+	installed = !ret;
 
-	if (huge)
-		return flux_revalidate_user_alias(mm, addr, src, nr, prot,
-						  shared, nowait);
-
-	for (i = 0; i < nr; i++) {
-		ret = flux_revalidate_user_alias(mm,
-						 addr + (unsigned long)i * PAGE_SIZE,
-						 src + (repeat_source ? 0 :
-							(unsigned long)i * PAGE_SIZE),
-						 1, prot, shared, nowait);
-		if (ret)
-			return ret;
+	if (huge && installed) {
+		smp_rmb();
+		if (flux_read_user_alias_state(mm, addr, &state) &&
+		    state.addr == addr && state.src == src &&
+		    state.nr == nr && state.prot == prot && state.shared == shared)
+			return 0;
 	}
 
-	return 0;
+	for (i = 0; i < nr; i++) {
+		unsigned long offset = (unsigned long)i << PAGE_SHIFT;
+
+		ret = flux_revalidate_user_page(mm, addr + offset,
+						src + (repeat_source ? 0 : offset),
+						prot, shared, nowait, installed);
+		if (ret == -EAGAIN && !nowait)
+			retry = true;
+		else if (ret)
+			return ret;
+	}
+	/* Finish checking the batch even when one leaf disappeared. */
+	return retry ? -EAGAIN : 0;
 }
 
 static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
@@ -348,9 +336,14 @@ static int __flux_mmap_pages_for_ptes(struct mm_struct *mm, unsigned long va,
 			 * before the alias ioctl can acquire that lock, so a concurrent
 			 * app-range validator could reject the safe transition.
 			 */
-			prot |= flux_app_prot(mm, va, nr, pte);
+			struct vm_area_struct *vma = vma_lookup(mm, va);
+
+			if (!vma)
+				return -EAGAIN;
+			prot |= flux_app_prot(mm, vma, va, nr, pte);
 			return flux_install_user_alias_stable(mm, va, src, nr,
-							      prot, huge, nowait, false);
+							      prot, huge, nowait, false,
+							      vma->vm_flags & VM_SHARED);
 		}
 		return -EFAULT;
 	}
@@ -511,12 +504,13 @@ static bool flux_repair_present_user_alias(struct mm_struct *mm,
 		return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_ACCESS_BLOCKED);
 	ret = flux_install_user_alias_stable(mm, before.addr, before.src,
 					    before.nr, before.prot, before.nr > 1,
-					    nowait, false);
+					    nowait, false, before.shared);
 	if (ret)
 		return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_INSTALL_FAILED);
 	if (!flux_read_user_alias_state(mm, addr, &after) ||
 	    before.addr != after.addr || before.src != after.src ||
-	    before.nr != after.nr || before.prot != after.prot)
+	    before.nr != after.nr || before.prot != after.prot ||
+	    before.shared != after.shared)
 		return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_STATE_CHANGED);
 	return flux_alias_repair_result(nowait, FLUX_FAULT_ATOMIC_REPAIRED);
 }
