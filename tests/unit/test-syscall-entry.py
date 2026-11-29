@@ -32,7 +32,7 @@ static const char *const syscall_names[] = { "sys_read", NULL, "sys_close" };
 #define instrumentation_end() ((void)0)
 #define dbg_sys(...) ((void)0)
 struct pt_regs {
-    long ax, orig_ax, uirrv;
+    long ax, orig_ax, irq_vector;
     unsigned long ip, cx, r11, eflags, di, si, dx, r10, r8, r9;
 };
 struct task { struct { struct pt_regs *regs; } thread; } task;
@@ -59,7 +59,7 @@ static __noreturn void syscall_return_work(struct pt_regs *regs)
 {
     assert(regs == &task_regs && current->thread.regs == regs);
     assert(regs->ip == 0x400002 && regs->cx == regs->ip);
-    assert(regs->r11 == 0x202 && regs->uirrv == 1);
+    assert(regs->r11 == 0x202 && regs->irq_vector == 1);
     longjmp(returned, 1);
 }
 '''

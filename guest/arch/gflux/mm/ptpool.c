@@ -247,7 +247,7 @@ unsigned long gflux_pt_link(void *pointer, unsigned long entry, unsigned int lev
 		BUG_ON(physical < memory_start || physical + PMD_SIZE > memory_end ||
 		       gflux_pt_overlaps(physical, PMD_SIZE));
 		entry = pte_val(gflux_prepare_pte(parent->owner, address,
-				__pte(READ_ONCE(*slot)), __pte(entry)));
+				__pte(entry)));
 	}
 
 	raw_spin_lock_irqsave(&pool_lock, flags);

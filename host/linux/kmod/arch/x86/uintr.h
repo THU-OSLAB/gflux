@@ -26,7 +26,7 @@
  * State component 14 is supervisor state used for User Interrupts state.
  * The size of this state is 48 bytes
  */
-struct uintr_state {
+struct flux_irq_state {
 	__u64 handler;
 	__u64 stack_adjust;
 	struct {
@@ -43,7 +43,7 @@ struct uintr_state {
 } __packed;
 
 /* User Interrupt Target Table Entry (UITTE) */
-struct uintr_uitt_entry {
+struct irq_uitt_entry {
 	__u8 valid; /* bit 0: valid, bit 1-7: reserved */
 	__u8 user_vec;
 	__u8 reserved[6];
@@ -63,7 +63,7 @@ struct uintr_uitt_entry {
 #define UINTR_SIGNAL_SLOT_NONE FLUX_SIGNAL_STACK_SLOTS
 #define UINTR_SIGNAL_SLOT_OVERFLOW (FLUX_SIGNAL_STACK_SLOTS + 1)
 
-enum uintr_signal_phase {
+enum irq_signal_phase {
 	UINTR_SIGNAL_FREE,
 	UINTR_SIGNAL_CAPTURED,
 	UINTR_SIGNAL_MPK_BUILDING,
@@ -71,7 +71,7 @@ enum uintr_signal_phase {
 	UINTR_SIGNAL_ACTIVE,
 };
 
-struct uintr_signal_record {
+struct irq_signal_record {
 	struct task_struct *task;
 	unsigned long frame;
 	unsigned long stack_start;
@@ -79,14 +79,14 @@ struct uintr_signal_record {
 	void __user *fpstate;
 	unsigned int fpstate_size;
 	u32 expected_pkru;
-	enum uintr_signal_phase phase;
+	enum irq_signal_phase phase;
 	bool uif;
 	/* Receiver bits captured for a possible hardware frame-store fault. */
 	u64 frame_fault_uirr;
 };
 
 #define MAX_NR_USER_VEC 16
-struct uintr_ctx {
+struct irq_ctx {
 	unsigned long handler;
 	unsigned long synthetic_handler;
 	unsigned long host_fsbase;
@@ -98,64 +98,64 @@ struct uintr_ctx {
 	bool is_admin;
 
 	/* sender UITT table */
-	struct uintr_uitt_entry *uitt[MAX_NR_USER_VEC];
+	struct irq_uitt_entry *uitt[MAX_NR_USER_VEC];
 };
 
-struct uintr_xstate {
+struct irq_xstate {
 	struct xregs_state xregs;
-	struct uintr_state uintr;
+	struct flux_irq_state irq;
 } __packed __aligned(64);
 
-struct uintr_percpu {
+struct irq_percpu {
 	/* Original disabled host state, restored when this CPU is released. */
 	struct {
 		u64 handler, stack_adjust, misc, upid_addr, uirr, uitt_addr;
 		bool saved;
 	} host;
 	struct task_struct *assigned_task;
-	struct uintr_ctx *assigned_ctx;
+	struct irq_ctx *assigned_ctx;
 
 	/* Full receiver image; signal handlers retain only sender state. */
 	bool receiver_loaded;
 	bool is_admin_ctx;
 	u8 rt_sigreturn_slot;
 	u8 sig_building_slot;
-	struct uintr_xstate cur_xstate;
+	struct irq_xstate cur_xstate;
 
-	struct uintr_signal_record *sig_records;
+	struct irq_signal_record *sig_records;
 	u8 sig_uif_depth;
 };
 
-extern void uintr_cleanup_core(struct uintr_percpu *p, int cpu);
-extern bool uintr_complete_signal_frame(unsigned long frame,
+extern void irq_cleanup_core(struct irq_percpu *p, int cpu);
+extern bool irq_complete_signal_frame(unsigned long frame,
 					bool *captured_uif,
 					int *logical_cpu,
 					unsigned long *host_fsbase);
-extern long uintr_take_frame_fault(unsigned long frame);
-extern void uintr_reclear_signal_uif(void);
-extern void uintr_begin_rt_sigreturn(unsigned long frame);
-extern void uintr_complete_rt_sigreturn(unsigned long return_ip);
-extern void uintr_assign_core(struct uintr_ctx *ctx, u64 stack);
+extern long irq_take_frame_fault(unsigned long frame);
+extern void irq_reclear_signal_uif(void);
+extern void irq_begin_rt_sigreturn(unsigned long frame);
+extern void irq_complete_rt_sigreturn(unsigned long return_ip);
+extern void irq_assign_core(struct irq_ctx *ctx, u64 stack);
 
-extern void uintr_deliver_ipi(struct uintr_percpu *p);
+extern void irq_deliver_ipi(struct irq_percpu *p);
 
-bool flux_has_uintr(void);
-extern int uintr_init(void);
-extern void uintr_exit(void);
-extern long uintr_setup_percpu(struct file *filp, unsigned long arg);
-extern void uintr_file_release(struct file *filp);
+bool flux_has_irq(void);
+extern int irq_init(void);
+extern void irq_exit(void);
+extern long irq_setup_percpu(struct file *filp, unsigned long arg);
+extern void irq_file_release(struct file *filp);
 
-static inline struct uintr_ctx *to_uintr_ctx(struct file *filp)
+static inline struct irq_ctx *to_irq_ctx(struct file *filp)
 {
-	return (struct uintr_ctx *)filp->private_data;
+	return (struct irq_ctx *)filp->private_data;
 }
 
-static inline bool uintr_active(struct uintr_percpu *p)
+static inline bool irq_active(struct irq_percpu *p)
 {
 	return p->assigned_ctx != NULL;
 }
 
-static inline void uintr_signal_self(void)
+static inline void irq_signal_self(void)
 {
 	apic->send_IPI_self(UIPI_APIC_VECTOR);
 }

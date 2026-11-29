@@ -357,7 +357,7 @@ fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame) -> bool {
                 crate::halt();
             };
             let tail = SyntheticIrqFrame {
-                uirrv: u64::from(vector),
+                irq_vector: u64::from(vector),
                 rip: frame.rip,
                 rflags: frame.rflags,
                 rsp: frame.rsp,

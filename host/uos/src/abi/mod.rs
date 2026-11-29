@@ -112,7 +112,7 @@ impl Default for LinuxBootInfo {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SyntheticIrqFrame {
-    pub uirrv: u64,
+    pub irq_vector: u64,
     pub rip: u64,
     pub rflags: u64,
     pub rsp: u64,
@@ -131,7 +131,7 @@ pub const FRAME_RFLAGS_OFFSET: usize = 2 * size_of::<u64>();
 pub const FRAME_RSP_OFFSET: usize = 3 * size_of::<u64>();
 
 const _: () = assert!(size_of::<SyntheticIrqFrame>() == 4 * size_of::<u64>());
-const _: () = assert!(core::mem::offset_of!(SyntheticIrqFrame, uirrv) == FRAME_VECTOR_OFFSET);
+const _: () = assert!(core::mem::offset_of!(SyntheticIrqFrame, irq_vector) == FRAME_VECTOR_OFFSET);
 const _: () = assert!(core::mem::offset_of!(SyntheticIrqFrame, rip) == FRAME_RIP_OFFSET);
 const _: () = assert!(core::mem::offset_of!(SyntheticIrqFrame, rflags) == FRAME_RFLAGS_OFFSET);
 const _: () = assert!(core::mem::offset_of!(SyntheticIrqFrame, rsp) == FRAME_RSP_OFFSET);

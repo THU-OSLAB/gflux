@@ -24,7 +24,7 @@
 #include "hook.h"
 #include "mm.h"
 #include "mpk.h"
-#include "uintr.h"
+#include "irq.h"
 
 static long (*orig_x64_sys_call)(const struct pt_regs *regs, unsigned int nr);
 static long (*orig_x64_sys_rt_sigreturn)(const struct pt_regs *regs);
@@ -40,12 +40,12 @@ static atomic_t flux_mpk_active_calls = ATOMIC_INIT(0);
 static DECLARE_WAIT_QUEUE_HEAD(flux_mpk_active_waitq);
 static unsigned int flux_mpk_users;
 static bool flux_mpk_hooks_installed;
-static bool flux_uintr_signal_hooks_installed;
+static bool flux_irq_signal_hooks_installed;
 static bool flux_mpk_disable_pending;
 static bool flux_mpk_module_ref;
 
 static struct flux_hook_group mpk_hook_group;
-static struct flux_hook_group uintr_signal_hook_group;
+static struct flux_hook_group irq_signal_hook_group;
 static int flux_mpk_state_init(void);
 static int flux_mpk_disable_thread(void *unused);
 
@@ -72,19 +72,19 @@ static void flux_mpk_call_done(void)
 		wake_up_all(&flux_mpk_active_waitq);
 }
 
-static struct uintr_percpu *flux_mpk_uintr_this_cpu(void)
+static struct irq_percpu *flux_mpk_irq_this_cpu(void)
 {
-	return &raw_cpu_ptr(&flux_percpu)->uintr;
+	return &raw_cpu_ptr(&flux_percpu)->irq;
 }
 
-static struct uintr_signal_record *
-flux_mpk_signal_state_find_phase(enum uintr_signal_phase phase)
+static struct irq_signal_record *
+flux_mpk_signal_state_find_phase(enum irq_signal_phase phase)
 {
-	struct uintr_percpu *p = flux_mpk_uintr_this_cpu();
+	struct irq_percpu *p = flux_mpk_irq_this_cpu();
 	unsigned int i;
 
 	for (i = 0; i < FLUX_SIGNAL_STACK_SLOTS; i++) {
-		struct uintr_signal_record *state = &p->sig_records[i];
+		struct irq_signal_record *state = &p->sig_records[i];
 
 		if (state->phase == phase && state->task == current)
 			return state;
@@ -92,14 +92,14 @@ flux_mpk_signal_state_find_phase(enum uintr_signal_phase phase)
 	return NULL;
 }
 
-static struct uintr_signal_record *
+static struct irq_signal_record *
 flux_mpk_signal_state_find_sigreturn(const struct pt_regs *regs)
 {
-	struct uintr_percpu *p = flux_mpk_uintr_this_cpu();
+	struct irq_percpu *p = flux_mpk_irq_this_cpu();
 	unsigned int i;
 
 	for (i = 0; i < FLUX_SIGNAL_STACK_SLOTS; i++) {
-		struct uintr_signal_record *state = &p->sig_records[i];
+		struct irq_signal_record *state = &p->sig_records[i];
 
 		if (state->phase == UINTR_SIGNAL_ACTIVE &&
 		    state->task == current &&
@@ -109,11 +109,11 @@ flux_mpk_signal_state_find_sigreturn(const struct pt_regs *regs)
 	return NULL;
 }
 
-static struct uintr_signal_record *flux_mpk_signal_state_begin(int *err)
+static struct irq_signal_record *flux_mpk_signal_state_begin(int *err)
 {
-	struct uintr_percpu *p = flux_mpk_uintr_this_cpu();
+	struct irq_percpu *p = flux_mpk_irq_this_cpu();
 	unsigned int slot = p->sig_building_slot;
-	struct uintr_signal_record *state;
+	struct irq_signal_record *state;
 
 	if (slot == UINTR_SIGNAL_SLOT_OVERFLOW) {
 		*err = -EOVERFLOW;
@@ -133,7 +133,7 @@ static struct uintr_signal_record *flux_mpk_signal_state_begin(int *err)
 
 static bool flux_mpk_worker_current(void)
 {
-	return READ_ONCE(flux_mpk_uintr_this_cpu()->assigned_task) == current;
+	return READ_ONCE(flux_mpk_irq_this_cpu()->assigned_task) == current;
 }
 
 bool flux_mpk_range_has_pkey(unsigned long start, unsigned long len,
@@ -187,7 +187,7 @@ static bool flux_mpk_restricted_current(void)
 }
 
 static bool flux_mpk_prepare_sigreturn(const struct pt_regs *regs,
-				       struct uintr_signal_record *state)
+				       struct irq_signal_record *state)
 {
 	struct xregs_state __user *xsave = state->fpstate;
 	u64 xfeatures, xcomp_bv;
@@ -229,7 +229,7 @@ out:
 
 static long hook_x64_sys_rt_sigreturn(const struct pt_regs *regs)
 {
-	struct uintr_signal_record *state;
+	struct irq_signal_record *state;
 	long ret;
 
 	state = flux_mpk_signal_state_find_sigreturn(regs);
@@ -244,9 +244,9 @@ static long hook_x64_sys_rt_sigreturn(const struct pt_regs *regs)
 		goto out;
 	}
 
-	uintr_begin_rt_sigreturn(regs->sp - sizeof(unsigned long));
+	irq_begin_rt_sigreturn(regs->sp - sizeof(unsigned long));
 	ret = orig_x64_sys_rt_sigreturn(regs);
-	uintr_complete_rt_sigreturn(regs->ip);
+	irq_complete_rt_sigreturn(regs->ip);
 out:
 	flux_mpk_call_done();
 	return ret;
@@ -280,7 +280,7 @@ static bool flux_mpk_patch_signal_pkru(void __user *buf_fx, int size, u32 pkru)
 static bool hook_copy_fpstate_to_sigframe(void __user *buf, void __user *buf_fx,
 					  int size, u32 pkru)
 {
-	struct uintr_signal_record *state =
+	struct irq_signal_record *state =
 		flux_mpk_signal_state_find_phase(UINTR_SIGNAL_MPK_BUILDING);
 	bool ret;
 
@@ -315,8 +315,8 @@ out:
 
 static int hook_x64_setup_rt_frame(struct ksignal *ksig, struct pt_regs *regs)
 {
-	struct uintr_percpu *p = flux_mpk_uintr_this_cpu();
-	struct uintr_signal_record *state;
+	struct irq_percpu *p = flux_mpk_irq_this_cpu();
+	struct irq_signal_record *state;
 	struct rt_sigframe __user *frame;
 	stack_t saved_stack;
 	u64 signal_cookie;
@@ -412,7 +412,7 @@ static int hook_x64_setup_rt_frame(struct ksignal *ksig, struct pt_regs *regs)
 frame_failed:
 	write_pkru(pkru);
 out:
-	flux_frame = uintr_complete_signal_frame(ret ? 0 : regs->sp,
+	flux_frame = irq_complete_signal_frame(ret ? 0 : regs->sp,
 						  &captured_uif, &logical_cpu,
 						  &host_fsbase);
 	if (!ret && flux_frame) {
@@ -441,7 +441,7 @@ out_done:
 
 static void hook_fpu_clear_user_states(struct fpu *fpu)
 {
-	struct uintr_signal_record *state =
+	struct irq_signal_record *state =
 		flux_mpk_signal_state_find_phase(UINTR_SIGNAL_FRAME_READY);
 	bool signal_frame = state && state->task == current &&
 			    state->phase == UINTR_SIGNAL_FRAME_READY;
@@ -452,7 +452,7 @@ static void hook_fpu_clear_user_states(struct fpu *fpu)
 		return;
 	}
 
-	uintr_reclear_signal_uif();
+	irq_reclear_signal_uif();
 	write_pkru(FLUX_MPK_KERNEL_PKRU);
 	state->phase = UINTR_SIGNAL_ACTIVE;
 	flux_mpk_call_done();
@@ -463,7 +463,7 @@ int flux_mpk_enable(struct flux_mm_ctx *ctx)
 	int ret = 0;
 
 	/* The legacy MPK signal hooks require a UINTR signal-record pool. */
-	if (!flux_has_uintr())
+	if (!flux_has_irq())
 		return -EOPNOTSUPP;
 
 	mutex_lock(&flux_mpk_hook_lock);
@@ -606,7 +606,7 @@ static struct flux_hook_group mpk_hook_group = {
 	.nr_hooks = ARRAY_SIZE(mpk_hooks),
 };
 
-static struct flux_ftrace_hook uintr_signal_hooks[] = {
+static struct flux_ftrace_hook irq_signal_hooks[] = {
 	FLUX_GLOBAL_TRACKED_HOOK("__x64_sys_rt_sigreturn",
 				 hook_x64_sys_rt_sigreturn,
 				 &orig_x64_sys_rt_sigreturn,
@@ -617,10 +617,10 @@ static struct flux_ftrace_hook uintr_signal_hooks[] = {
 				 &flux_mpk_active_calls),
 };
 
-static struct flux_hook_group uintr_signal_hook_group = {
-	.name = "uintr_signal",
-	.hooks = uintr_signal_hooks,
-	.nr_hooks = ARRAY_SIZE(uintr_signal_hooks),
+static struct flux_hook_group irq_signal_hook_group = {
+	.name = "irq_signal",
+	.hooks = irq_signal_hooks,
+	.nr_hooks = ARRAY_SIZE(irq_signal_hooks),
 };
 
 static int flux_mpk_disable_thread(void *unused)
@@ -664,30 +664,30 @@ static int flux_mpk_state_init(void)
 	return 0;
 }
 
-int flux_uintr_signal_hook_init(void)
+int flux_irq_signal_hook_init(void)
 {
 	int ret = 0;
 
 	mutex_lock(&flux_mpk_hook_lock);
-	if (flux_uintr_signal_hooks_installed)
+	if (flux_irq_signal_hooks_installed)
 		goto out;
-	ret = flux_hook_group_install(&uintr_signal_hook_group);
+	ret = flux_hook_group_install(&irq_signal_hook_group);
 	if (!ret)
-		flux_uintr_signal_hooks_installed = true;
+		flux_irq_signal_hooks_installed = true;
 out:
 	mutex_unlock(&flux_mpk_hook_lock);
 	return ret;
 }
 
-void flux_uintr_signal_hook_exit(void)
+void flux_irq_signal_hook_exit(void)
 {
 	mutex_lock(&flux_mpk_hook_lock);
-	if (flux_uintr_signal_hooks_installed &&
-	    !flux_hook_group_remove(&uintr_signal_hook_group)) {
+	if (flux_irq_signal_hooks_installed &&
+	    !flux_hook_group_remove(&irq_signal_hook_group)) {
 		wait_event(flux_mpk_active_waitq,
 			   atomic_read(&flux_mpk_active_calls) == 0);
 		synchronize_rcu_tasks();
-		flux_uintr_signal_hooks_installed = false;
+		flux_irq_signal_hooks_installed = false;
 	}
 	mutex_unlock(&flux_mpk_hook_lock);
 }

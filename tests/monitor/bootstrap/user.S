@@ -26,8 +26,8 @@
 .set CONTROL_SEND_PROBE_OFFSET,    80
 .set CONTROL_NOTIFY_LAST_VECTOR_OFFSET, 112
 .set CONTROL_TLB_PROBE_ARM_OFFSET, 120
-.set GFLUX_REG_UIRRV_OFFSET,     128
-.set GFLUX_PROBE_CONTROL_OFFSET, (GFLUX_REG_UIRRV_OFFSET + 32)
+.set GFLUX_REG_IRQ_VECTOR_OFFSET,     128
+.set GFLUX_PROBE_CONTROL_OFFSET, (GFLUX_REG_IRQ_VECTOR_OFFSET + 32)
 
 /* Only this privilege-changing stub executes at CPL0. Keep it in the r0
  * high-half text rather than exposing privileged entry code in the payload.
@@ -125,7 +125,7 @@ gflux_probe_notification_dispatch:
      * Count real CPL3 entries and let the BSP hold the first handler while it
      * posts more work. RDI remains the saved frame for the return trampoline.
      */
-    movq GFLUX_REG_UIRRV_OFFSET(%rdi), %rcx
+    movq GFLUX_REG_IRQ_VECTOR_OFFSET(%rdi), %rcx
     .if {ipi_bench}
     cmpq $DIRECT_BENCH_VECTOR, %rcx
     je .Ldirect_ipi_entry

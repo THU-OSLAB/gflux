@@ -46,7 +46,7 @@
 .endm
 
 /*
- * r0 enters with RSP at UIRRV. Reserve orig_ax and save GPRs in the exact
+ * r0 enters with RSP at IRQ_VECTOR. Reserve orig_ax and save GPRs in the exact
  * order used by gFlux pt_regs, then dispatch without a normal return path.
  */
 .global gflux_probe_notification_entry
@@ -62,7 +62,7 @@ gflux_probe_notification_entry:
 .size gflux_probe_notification_entry, . - gflux_probe_notification_entry
 
 /*
- * Restore the interrupted GPR image, leave RSP pointing at UIRRV, and ask r0
+ * Restore the interrupted GPR image, leave RSP pointing at IRQ_VECTOR, and ask r0
  * to restore its protected hardware-return frame. This replaces UIRET.
  */
 .global gflux_probe_return_from_notification

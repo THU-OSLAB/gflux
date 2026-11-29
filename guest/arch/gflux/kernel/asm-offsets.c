@@ -36,14 +36,13 @@ void asm_offsets(void)
 	OFFSET(UENTRY_hw_rsp, gflux_irq_entry_scratch, hw_rsp);
 	OFFSET(UENTRY_fsbase, gflux_irq_entry_scratch, fsbase);
 	OFFSET(UENTRY_rsi, gflux_irq_entry_scratch, rsi);
-	OFFSET(UENTRY_pkru, gflux_irq_entry_scratch, pkru);
 
 	DEFINE(REGS_SIZE, sizeof(struct pt_regs));
 	OFFSET(REG_r11, pt_regs, r11);
 	OFFSET(REG_r10, pt_regs, r10);
 	OFFSET(REG_ax, pt_regs, ax);
 	OFFSET(REG_orig_ax, pt_regs, orig_ax);
-	OFFSET(REG_uirrv, pt_regs, uirrv);
+	OFFSET(REG_irq_vector, pt_regs, irq_vector);
 	OFFSET(REG_ip, pt_regs, ip);
 	OFFSET(REG_flags, pt_regs, flags);
 	OFFSET(REG_rax, pt_regs, ax);

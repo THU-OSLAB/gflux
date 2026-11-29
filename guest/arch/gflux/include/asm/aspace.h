@@ -7,19 +7,10 @@
 struct mm_struct;
 struct gflux_boot_info;
 struct page;
-struct gflux_rewrite_pages {
-	struct page **pages;
-	unsigned long count;
-};
-int gflux_rewrite_pin(unsigned long address, unsigned long length,
-			    struct gflux_rewrite_pages *hold);
-void gflux_rewrite_unpin(struct gflux_rewrite_pages *hold);
-
 int gflux_layout_init(const struct gflux_boot_info *boot);
 void gflux_layout_selftest(struct mm_struct *mm);
 bool gflux_range_valid(unsigned long address, unsigned long length);
 bool gflux_data_range_valid(unsigned long address, unsigned long length);
-bool gflux_rewrite_conflicts(struct mm_struct *mm, unsigned long start, unsigned long end);
 int gflux_arch_mmap_check(unsigned long address, unsigned long length,
 			  unsigned long flags);
 
@@ -28,8 +19,6 @@ void gflux_aspace_release(struct mm_struct *mm);
 int gflux_aspace_switch(struct mm_struct *mm);
 bool gflux_aspace_is_active(struct mm_struct *mm);
 unsigned long gflux_aspace_root(void);
-int gflux_aspace_rewrite_begin(struct mm_struct *mm, unsigned long address, unsigned long length);
-int gflux_aspace_rewrite_end(struct mm_struct *mm, unsigned long address, unsigned long length);
 int gflux_aspace_invalidate(struct mm_struct *mm, unsigned long start, unsigned long end);
 
 #endif

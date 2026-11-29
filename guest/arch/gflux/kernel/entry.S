@@ -12,133 +12,12 @@
 #include <asm/ptrace.h>
 #include <asm/r0_call.h>
 
-#include <uapi/gflux/mpk.h>
 #include <uapi/asm/unistd_64.h>
 #include <uapi/gflux/boot.h>
 #include <uapi/gflux/context.h>
 #include <uapi/gflux/return.h>
 #include <uapi/gflux/abi.h>
 
-#ifdef CONFIG_GFLUX_MPK
-
-/* Each admitted WRPKRU is followed immediately by its value check. The guest
- * image audit rejects every WRPKRU byte sequence outside this explicit list.
- */
-.pushsection .rodata.gflux_mpk_gates, "a"
-.balign 8
-.globl __gflux_mpk_gates
-__gflux_mpk_gates:
-.popsection
-
-.macro GFLUX_WRPKRU_CHECK value
-.Lmpk_gate\@:
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $\value, %eax
-	jne .Lgflux_mpk_bad_pkru
-.pushsection .rodata.gflux_mpk_gates, "a"
-	.quad .Lmpk_gate\@, \value
-.popsection
-.endm
-
-.macro GFLUX_MPK_ENTER_SYSCALL
-	/*
-	 * A rewritten syscall reaches this entry through call *%rax.  Do not
-	 * push WRPKRU operands on the application stack: the call already uses
-	 * the top eight bytes of the red zone.  RCX and R11 are syscall-clobbered,
-	 * so use them to preserve RAX and pack both halves of RDX while keeping
-	 * EAX, ECX and EDX zero for WRPKRU.
-	 */
-	movq %rax, %r11
-	movq %rdx, %rax
-	movq %rdx, %rcx
-	shlq $32, %rax
-	shrq $32, %rcx
-	shlq $32, %rcx
-	xorl %edx, %edx
-	GFLUX_WRPKRU_CHECK GFLUX_MPK_KERNEL_PKRU
-	shrq $32, %rax
-	movq %rcx, %rdx
-	orq %rax, %rdx
-	movq %r11, %rax
-#ifdef CONFIG_SMP
-	/* WRGSBASE is excluded from application code. A segment-selector load
-	 * can still clear GS; fail closed before touching per-CPU state.
-	 */
-	rdgsbase %rcx
-	testq %rcx, %rcx
-	jz .Lgflux_mpk_bad_pkru
-#endif
-.endm
-
-.macro GFLUX_MPK_ENTER_SYSCALL_FAST
-	movq %rcx, %r10
-	movq %rdx, %r11
-	xorl %eax, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	GFLUX_WRPKRU_CHECK GFLUX_MPK_KERNEL_PKRU
-#ifdef CONFIG_SMP
-	rdgsbase %rax
-	testq %rax, %rax
-	jz .Lgflux_mpk_bad_pkru
-#endif
-	movq %r10, %rcx
-	movq %r11, %rdx
-.endm
-
-
-.macro GFLUX_MPK_EXIT_USER
-	/* Preserve the value at (%rsp); scratch space is below it. */
-	pushq %rax
-	pushq %rcx
-	pushq %rdx
-	movl $GFLUX_MPK_APP_PKRU, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	GFLUX_WRPKRU_CHECK GFLUX_MPK_APP_PKRU
-	popq %rdx
-	popq %rcx
-	popq %rax
-.endm
-
-.macro GFLUX_MPK_EXIT_USER_FAST
-	movq %rax, %r10
-	movl $GFLUX_MPK_APP_PKRU, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	GFLUX_WRPKRU_CHECK GFLUX_MPK_APP_PKRU
-	movq %r10, %rax
-.endm
-
-/*
- * A rewritten syscall follows the Linux syscall ABI, so only RCX and R11
- * may be clobbered on return.  Preserve RAX and RDX without using the
- * application red zone while WRPKRU requires EAX, ECX and EDX as operands.
- */
-.macro GFLUX_MPK_EXIT_REWRITTEN_SYSCALL
-	movq %rax, %r11
-	movq %rdx, %rcx
-	movl $GFLUX_MPK_APP_PKRU, %eax
-	shlq $32, %rdx
-	orq %rdx, %rax
-	shrq $32, %rcx
-	shlq $32, %rcx
-	xorl %edx, %edx
-	GFLUX_WRPKRU_CHECK GFLUX_MPK_APP_PKRU
-	shrq $32, %rax
-	movq %rcx, %rdx
-	orq %rax, %rdx
-	movq %r11, %rax
-.endm
-
-
-.pushsection .text, "ax"
-.globl __gflux_mpk_bad_pkru
-__gflux_mpk_bad_pkru:
-.Lgflux_mpk_bad_pkru:
-	ud2
-.popsection
-#endif
 
 
 /* Save callee-saved registers */
@@ -270,7 +149,7 @@ SYM_CODE_END(syscall_ret_to_user)
 	pushq %rsp
 	pushfq /* save rflags */
 	cld
-	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
+	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
 	PUSH_ALL
 .endm
 
@@ -308,20 +187,8 @@ SYM_CODE_END(syscall_ret_to_user)
 	movq %rax, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_rax)
 	movq %r10, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_r10)
 	movq %r11, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_r11)
-#ifdef CONFIG_GFLUX_MPK
-	/* r0 has opened kernel PKRU; retain the original domain from its tail. */
-	movq %rsi, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_rsi)
-	movq GFLUX_NOTIFY_PKRU_OFFSET(%rsp), %r11
-	movq %r11, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_pkru)
-	movq %rsp, %r11
-	movq %r11, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_hw_rsp)
-#else
 	movq %rsp, PCPU_MEM(tls_pcpu+PCPU_irq_entry+UENTRY_hw_rsp)
-#endif
 	PER_CPU_ADDR tls_pcpu+PCPU_irq_entry, %r10
-#ifdef CONFIG_GFLUX_MPK
-	movq %gs:UENTRY_rsi(%r10), %rsi
-#endif
 .endm
 
 .macro IRQ_RELEASE_ENTRY
@@ -348,7 +215,7 @@ SYM_FUNC_START(gflux_syscall_dispatch)
 	je gflux_syscall
 	cmpq $__NR_clone3, %rax
 	je gflux_syscall
-	jmp gflux_syscall_rewrite_fast
+	jmp gflux_syscall_raw
 SYM_FUNC_END(gflux_syscall_dispatch)
 .popsection
 
@@ -360,9 +227,6 @@ SYM_FUNC_END(gflux_syscall_dispatch)
  */
 .pushsection .text, "ax"
 SYM_FUNC_START(gflux_syscall)
-#ifdef CONFIG_GFLUX_MPK
-	GFLUX_MPK_ENTER_SYSCALL
-#endif
 	/* retrieve the kernel stack */
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
 
@@ -376,7 +240,7 @@ SYM_FUNC_START(gflux_syscall)
 	/* user rsp already saved */
 	pushfq /* save rflags */
 	cld
-	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
+	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
 	PUSH_ALL
 
 	movq %rax, %rsi
@@ -392,9 +256,6 @@ SYM_FUNC_END(gflux_syscall)
  */
 .pushsection .text, "ax"
 SYM_FUNC_START(gflux_syscall_sigreturn_nostack)
-#ifdef CONFIG_GFLUX_MPK
-	GFLUX_MPK_ENTER_SYSCALL
-#endif
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
 	subq $0x8, %r11
 	leaq -0x8(%rsp), %rax
@@ -426,9 +287,6 @@ SYM_FUNC_END(gflux_syscall_sigreturn_nostack)
  */
 .pushsection .text, "ax"
 SYM_FUNC_START(gflux_syscall_fast)
-#ifdef CONFIG_GFLUX_MPK
-	GFLUX_MPK_ENTER_SYSCALL_FAST
-#endif
 	/* retrieve the kernel stack */
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
 
@@ -449,7 +307,7 @@ SYM_FUNC_START(gflux_syscall_fast)
 	/* user rsp already saved */
 	pushfq /* save rflags */
 	cld
-	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
+	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
 	PUSH_ALL
 
 	/*
@@ -477,10 +335,6 @@ SYM_FUNC_START(gflux_syscall_fast)
 	 */
 	subq $0x8, %rsp
 
-#ifdef CONFIG_GFLUX_MPK
-	/* %rsp points at the return address; this macro does not touch it. */
-	GFLUX_MPK_EXIT_USER_FAST
-#endif
 
 	/* just return without pop all registers */
 	ret
@@ -497,10 +351,7 @@ SYM_FUNC_END(gflux_syscall_fast)
  * rdi, rsi, rdx, r10, r8, r9: args 1~6
  */
 .pushsection .text, "ax"
-SYM_FUNC_START(gflux_syscall_rewrite_fast)
-#ifdef CONFIG_GFLUX_MPK
-	GFLUX_MPK_ENTER_SYSCALL
-#endif
+SYM_FUNC_START(gflux_syscall_raw)
 	/* retrieve the kernel stack */
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
 
@@ -534,18 +385,15 @@ SYM_FUNC_START(gflux_syscall_rewrite_fast)
 	movq %rax, REG_rax(%rsp)
 	POP_ALL
 	GFLUX_RESTORE_USER_DF (REG_flags-REG_orig_ax)
-	addq $0x20, %rsp /* skip orig_ax, uirrv, ip and flags */
+	addq $0x20, %rsp /* skip orig_ax, irq_vector, ip and flags */
 	movq (%rsp), %rsp
 	subq $0x8, %rsp
 	btrq $63, (%rsp)
 
-#ifdef CONFIG_GFLUX_MPK
-	GFLUX_MPK_EXIT_REWRITTEN_SYSCALL
-#endif
 	ret
-	.globl __gflux_syscall_rewrite_fast_end
-__gflux_syscall_rewrite_fast_end:
-SYM_FUNC_END(gflux_syscall_rewrite_fast)
+	.globl __gflux_syscall_raw_end
+__gflux_syscall_raw_end:
+SYM_FUNC_END(gflux_syscall_raw)
 .popsection
 
 
@@ -577,11 +425,7 @@ SYM_CODE_START(gflux_irq_entry)
 	 */
 	movq %gs:UENTRY_hw_rsp(%r10), %rax
 	movq 0x18(%rax), %rax
-#ifdef CONFIG_GFLUX_MPK
-	GFLUX_IRQ_STACK_CEILING %rax, %r11, PCPU_MEM(tls_pcpu+PCPU_stack_top), %gs:UENTRY_pkru(%r10)
-#else
 	GFLUX_IRQ_STACK_CEILING %rax, %r11, PCPU_MEM(tls_pcpu+PCPU_stack_top)
-#endif
 	/* Refuse an exhausted stack before writing the register/xstate image.
 	 * Leave at least 8 KiB for IRQ C work, in addition to entry storage.
 	 */
@@ -595,7 +439,7 @@ SYM_CODE_START(gflux_irq_entry)
 	movq %r11, %rsp
 
 .Luintr_have_stack:
-	subq $0x28, %rsp /* orig_ax + copied uirrv/ip/flags/sp */
+	subq $0x28, %rsp /* orig_ax + copied irq_vector/ip/flags/sp */
 	PUSH_ALL
 
 	/* Restore the registers we used before PUSH_ALL. */
@@ -613,7 +457,7 @@ SYM_CODE_START(gflux_irq_entry)
 	/* Copy host's notification frame into task-owned pt_regs. */
 	movq %gs:UENTRY_hw_rsp(%r10), %r11
 	movq 0x00(%r11), %r11
-	movq %r11, REG_uirrv(%rsp)
+	movq %r11, REG_irq_vector(%rsp)
 	movq %gs:UENTRY_hw_rsp(%r10), %r11
 	movq 0x08(%r11), %r11
 	movq %r11, REG_ip(%rsp)
@@ -623,9 +467,6 @@ SYM_CODE_START(gflux_irq_entry)
 	movq %gs:UENTRY_hw_rsp(%r10), %r11
 	movq 0x18(%r11), %r11
 	movq %r11, REG_rsp(%rsp)
-#ifdef CONFIG_GFLUX_MPK
-	movl %gs:UENTRY_pkru(%r10), %esi
-#endif
 	IRQ_RELEASE_ENTRY
 
 	/*
@@ -636,11 +477,7 @@ SYM_CODE_START(gflux_irq_entry)
 	movq %rsp, %rdi
 	andq $-64, %rsp
 	subq $PAGE_SIZE, %rsp
-#ifdef CONFIG_GFLUX_MPK
-	movq %rsp, %rdx
-#else
 	movq %rsp, %rsi
-#endif
 	/* The host cleared TF/RF on delegation; C string operations also require DF clear. */
 	cld
 	call gflux_irq_handler
@@ -672,16 +509,6 @@ __gflux_return_committed:
 	cmpq $0, 8(%rcx)
 	jne .Lreturn_pending
 .Lreturn_select:
-#ifdef CONFIG_GFLUX_MPK
-	testl %esi, %esi
-	jz .Lreturn_kernel
-	cmpl $GFLUX_MPK_APP_PKRU, %esi
-	jne .Lgflux_mpk_bad_pkru
-	shlq $7, %r8
-	leaq .Lreturn_app_tails(%rip), %rax
-	addq %r8, %rax
-	jmp *%rax
-#endif
 .Lreturn_kernel:
 	jmp .Lreturn_kernel_tail
 .Lreturn_pending:
@@ -702,12 +529,6 @@ __gflux_return_committed:
 .Lreturn_tail_start\@:
 	RETURN_PROBE 1, \probe
 	.if \app
-#ifdef CONFIG_GFLUX_MPK
-		movl $GFLUX_MPK_APP_PKRU, %eax
-		xorl %ecx, %ecx
-		xorl %edx, %edx
-		GFLUX_WRPKRU_CHECK GFLUX_MPK_APP_PKRU
-#endif
 	.endif
 	RETURN_PROBE 2, \probe
 	popq %r15
@@ -745,19 +566,6 @@ __gflux_return_committed:
 .balign GFLUX_RETURN_TAIL_STRIDE
 .Lreturn_kernel_tail:
 LOCAL_RETURN_TAIL 0, 0, 0
-#ifdef CONFIG_GFLUX_MPK
-.balign GFLUX_RETURN_TAIL_STRIDE
-.Lreturn_app_tails:
-.set return_cpu, 0
-.rept RETURN_CPUS
-	.set return_probe, 0
-	.rept GFLUX_RETURN_VARIANTS
-		LOCAL_RETURN_TAIL return_cpu, return_probe, 1
-		.set return_probe, return_probe + 1
-	.endr
-	.set return_cpu, return_cpu + 1
-.endr
-#endif
 .globl __gflux_return_end
 __gflux_return_end:
 SYM_CODE_END(gflux_return_local)
@@ -826,9 +634,3 @@ SYM_CODE_END(gflux_entry)
 
 .popsection
 
-#ifdef CONFIG_GFLUX_MPK
-.pushsection .rodata.gflux_mpk_gates, "a"
-.globl __gflux_mpk_gates_end
-__gflux_mpk_gates_end:
-.popsection
-#endif

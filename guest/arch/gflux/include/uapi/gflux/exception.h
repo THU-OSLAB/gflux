@@ -25,7 +25,6 @@
 #define GFLUX_PF_USER (1UL << 2)
 #define GFLUX_PF_RESERVED (1UL << 3)
 #define GFLUX_PF_INSTRUCTION (1UL << 4)
-#define GFLUX_PF_PKEY (1UL << 5)
 
 /* Snapshot from r0, independent of the Linux application signal-frame ABI. */
 struct gflux_exception {

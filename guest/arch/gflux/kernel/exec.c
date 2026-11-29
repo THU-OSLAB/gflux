@@ -11,9 +11,7 @@
 #include <linux/syscalls.h>
 
 #include <asm/aspace.h>
-#include <asm/exec_image.h>
 #include <asm/return.h>
-#include <asm/rewrite.h>
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
 #include <asm/vdso.h>
@@ -23,7 +21,6 @@
 int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 {
 	struct mm_struct *mm = current->mm;
-	unsigned long cursor = 0;
 	int ret;
 
 	/* setup_arg_pages moved the argument PTEs. Check the final stack against
@@ -37,36 +34,12 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		return ret;
 
 	/* No application thread can execute this new mm until exec completes. */
-	for (;;) {
-		struct vm_area_struct *vma;
-		unsigned long start, end, prot;
-
-		mmap_read_lock(mm);
-		vma = find_vma(mm, cursor);
-		if (!vma) {
-			mmap_read_unlock(mm);
-			ret = gflux_map_vdso(mm);
-			if (!ret)
-				ret = gflux_map_runtime(mm);
-			if (!ret)
-				ret = gflux_return_alloc(current);
-			return ret;
-		}
-		start = vma->vm_start;
-		end = vma->vm_end;
-		prot = vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC);
-		mmap_read_unlock(mm);
-		if (prot & PROT_EXEC) {
-			mutex_lock(&mm->context.rewrite_mutex);
-			ret = gflux_exec_image_prepare_exec(start, end - start);
-			mutex_unlock(&mm->context.rewrite_mutex);
-			if (!ret)
-				ret = gflux_exec_mprotect(start, end - start, prot);
-			if (ret < 0)
-				return ret;
-		}
-		cursor = end;
-	}
+	ret = gflux_map_vdso(mm);
+	if (!ret)
+		ret = gflux_map_runtime(mm);
+	if (!ret)
+		ret = gflux_return_alloc(current);
+	return ret;
 }
 
 #ifdef CONFIG_COREDUMP

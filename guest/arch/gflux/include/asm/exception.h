@@ -22,8 +22,6 @@ void __noreturn gflux_exception_entry(struct gflux_context *context,
 static inline _Bool gflux_fault_access_error(unsigned long error,
 					    _Bool read, _Bool write, _Bool execute)
 {
-	if (error & GFLUX_PF_PKEY)
-		return 1;
 	if (error & GFLUX_PF_INSTRUCTION)
 		return !execute;
 	if (error & GFLUX_PF_WRITE)

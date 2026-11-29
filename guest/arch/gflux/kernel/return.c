@@ -10,9 +10,7 @@
 #include <asm/notify.h>
 #include <asm/irq.h>
 #include <asm/current.h>
-#include <asm/xol.h>
 
-#include <uapi/gflux/mpk.h>
 #include <uapi/gflux/context.h>
 
 /*
@@ -45,14 +43,13 @@ void gflux_return_invalidate(void)
 }
 
 void __noreturn gflux_return_regs(const struct pt_regs *regs,
-		unsigned long fsbase, unsigned int pkru, bool enable_irqs)
+		unsigned long fsbase, bool enable_irqs)
 {
 	struct gflux_return_context *record;
 	unsigned long alias, variant;
 
 	local_irq_disable();
 	record = this_cpu_ptr(&gflux_return_record);
-	BUG_ON(pkru != GFLUX_MPK_KERNEL_PKRU && pkru != GFLUX_MPK_APP_PKRU);
 #define COPY_GPR(name, field) record->gprs[GFLUX_GPR_##name] = regs->field
 	COPY_GPR(R15, r15); COPY_GPR(R14, r14); COPY_GPR(R13, r13); COPY_GPR(R12, r12);
 	COPY_GPR(R11, r11); COPY_GPR(R10, r10); COPY_GPR(R9, r9); COPY_GPR(R8, r8);
@@ -64,16 +61,12 @@ void __noreturn gflux_return_regs(const struct pt_regs *regs,
 	if (unlikely(record->flags & X86_EFLAGS_RF)) {
 		bool pending_xol = false;
 
-#ifdef CONFIG_GFLUX_MPK
-		pending_xol = current->thread.xol && gflux_xol_pending();
-#endif
 		record->flags = gflux_return_rf_flags(record->flags, user_mode(regs),
 			this_cpu_read(gflux_return_rf_safe), current->ptrace,
 			pending_xol);
 	}
 	record->sp = regs->sp;
 	record->fsbase = fsbase;
-	record->pkru = pkru;
 	record->enabled = enable_irqs;
 	record->task = (unsigned long)current;
 	record->root = gflux_aspace_root();
@@ -93,17 +86,11 @@ void __noreturn gflux_return_regs(const struct pt_regs *regs,
 
 	alias = (unsigned long)record;
 	variant = 0;
-#ifdef CONFIG_GFLUX_MPK
-	if (pkru == GFLUX_MPK_APP_PKRU)
-		alias = gflux_return_operands(record, &variant);
-#endif
-	gflux_return_local(alias, pkru, fsbase,
+	gflux_return_local(alias, fsbase,
 		enable_irqs ? gflux_current_notify() : NULL, variant);
 }
 
 void __noreturn gflux_syscall_return(struct pt_regs *regs)
 {
-	gflux_return_regs(regs, current->thread.fsbase,
-		IS_ENABLED(CONFIG_GFLUX_MPK) ? GFLUX_MPK_APP_PKRU : GFLUX_MPK_KERNEL_PKRU,
-		true);
+	gflux_return_regs(regs, current->thread.fsbase, true);
 }

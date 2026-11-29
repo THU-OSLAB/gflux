@@ -5,184 +5,11 @@
 #include <asm/percpu.h>
 #include <asm/page.h>
 #include <asm/thread_info.h>
-#include <asm/x86/uintr.h>
+#include <asm/x86/irq.h>
 #include <asm/x86/processor-flags.h>
 #include <uapi/asm/mpk.h>
 #include <uapi/asm/unistd_64.h>
 
-#ifdef CONFIG_GFLUX_MPK
-
-.macro FLUX_MPK_ENTER_SYSCALL
-	/*
-	 * A rewritten syscall reaches this entry through call *%rax.  Do not
-	 * push WRPKRU operands on the application stack: the call already uses
-	 * the top eight bytes of the red zone.  RCX and R11 are syscall-clobbered,
-	 * so use them to preserve RAX and pack both halves of RDX while keeping
-	 * EAX, ECX and EDX zero for WRPKRU.
-	 */
-	movq %rax, %r11
-	movq %rdx, %rax
-	movq %rdx, %rcx
-	shlq $32, %rax
-	shrq $32, %rcx
-	shlq $32, %rcx
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_KERNEL_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
-	shrq $32, %rax
-	movq %rcx, %rdx
-	orq %rax, %rdx
-	movq %r11, %rax
-.endm
-
-.macro FLUX_MPK_ENTER_SYSCALL_FAST
-	movq %rcx, %r10
-	movq %rdx, %r11
-	xorl %eax, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_KERNEL_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
-	movq %r10, %rcx
-	movq %r11, %rdx
-.endm
-
-/*
- * Kmod reserves a 32-byte kernel-return area below the SysV red zone,
- * followed by a separate 32-byte entry area. The hardware frame starts below
- * both areas. Preserve the WRPKRU operands at positive frame offsets,
- * instead of pushing
- * below it.  This neither overwrites the hardware frame nor assumes that the
- * page below it is mapped.
- */
-.macro FLUX_MPK_ENTER_UINTR_SCRATCH
-	movq %rsi, 0x20(%rsp)
-	movq %rax, 0x28(%rsp)
-	movq %rcx, 0x30(%rsp)
-	movq %rdx, 0x38(%rsp)
-	xorl %ecx, %ecx
-	.byte 0x0f, 0x01, 0xee /* rdpkru */
-	movl %eax, %esi
-	xorl %eax, %eax
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	testl %eax, %eax
-	jne .Lflux_mpk_bad_pkru
-	movq 0x38(%rsp), %rdx
-	movq 0x30(%rsp), %rcx
-	movq 0x28(%rsp), %rax
-.endm
-
-.macro FLUX_MPK_EXIT_USER
-	/* Preserve the value at (%rsp); scratch space is below it. */
-	pushq %rax
-	pushq %rcx
-	pushq %rdx
-	movl $FLUX_MPK_APP_PKRU, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_APP_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
-	popq %rdx
-	popq %rcx
-	popq %rax
-.endm
-
-.macro FLUX_MPK_EXIT_USER_FAST
-	movq %rax, %r10
-	movl $FLUX_MPK_APP_PKRU, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_APP_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
-	movq %r10, %rax
-.endm
-
-/*
- * A rewritten syscall follows the Linux syscall ABI, so only RCX and R11
- * may be clobbered on return.  Preserve RAX and RDX without using the
- * application red zone while WRPKRU requires EAX, ECX and EDX as operands.
- */
-.macro FLUX_MPK_EXIT_REWRITTEN_SYSCALL
-	movq %rax, %r11
-	movq %rdx, %rcx
-	movl $FLUX_MPK_APP_PKRU, %eax
-	shlq $32, %rdx
-	orq %rdx, %rax
-	shrq $32, %rcx
-	shlq $32, %rcx
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_APP_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
-	shrq $32, %rax
-	movq %rcx, %rdx
-	orq %rax, %rdx
-	movq %r11, %rax
-.endm
-
-/*
- * Return from a hardware UINTR without touching an application-controlled
- * stack. Entries are admitted only with prior UIF=1; UIRET re-enables it.
- * The saved frame retains the interrupted RIP, RFLAGS and RSP.
- * Shared pkey 2 is writable with the kernel PKRU and read-only with the
- * application PKRU.  Populate this CPU's slot while the kernel PKRU is
- * active, restore every register except the three WRPKRU operands, then
- * switch RSP to the slot before lowering PKRU.  One final UIRET restores the
- * user RIP, RFLAGS and RSP; no intermediate return or UIF transition exists.
- *
- * Slot layout: saved rdx, saved rcx, saved rax, final rip, final flags,
- * final rsp.
- */
-.macro FLUX_MPK_UIRET_TO_USER regs tmp val
-
-	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \tmp
-	shlq $6, \tmp
-	addq $FLUX_MPK_RETURN_ADDR, \tmp
-
-	movq REG_rdx(\regs), \val
-	movq \val, 0x00(\tmp)
-	movq REG_rcx(\regs), \val
-	movq \val, 0x08(\tmp)
-	movq REG_rax(\regs), \val
-	movq \val, 0x10(\tmp)
-	movq REG_rip(\regs), \val
-	movq \val, 0x18(\tmp)
-	movq REG_flags(\regs), \val
-	movq \val, 0x20(\tmp)
-	movq REG_rsp(\regs), \val
-	movq \val, 0x28(\tmp)
-
-	movq \regs, %rsp
-	POP_ALL
-
-	/* Recompute the slot after restoring the user's general registers. */
-	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), %rax
-	shlq $6, %rax
-	addq $FLUX_MPK_RETURN_ADDR, %rax
-	movq %rax, %rsp
-
-	movl $FLUX_MPK_APP_PKRU, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_APP_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
-	popq %rdx
-	popq %rcx
-	popq %rax
-	uiret
-.endm
-
-.pushsection .text, "ax"
-.Lflux_mpk_bad_pkru:
-	ud2
-.popsection
-#endif
 
 /*
  * Return from a CALL-based syscall without involving UIF or writing the
@@ -203,14 +30,6 @@
 	movq \regs, %rsp
 	POP_ALL
 	movq $FLUX_SYSCALL_FLAGS_ADDR + (\slot * FLUX_SYSCALL_FLAGS_STACK_SIZE), %rsp
-#ifdef CONFIG_GFLUX_MPK
-	movl $FLUX_MPK_APP_PKRU, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	cmpl $FLUX_MPK_APP_PKRU, %eax
-	jne .Lflux_mpk_bad_pkru
-#endif
 	movq FLUX_SYSCALL_RETURN_ADDR + (\slot * FLUX_MPK_RETURN_SLOT_SIZE) + 0x00, %rdx
 	movq FLUX_SYSCALL_RETURN_ADDR + (\slot * FLUX_MPK_RETURN_SLOT_SIZE) + 0x08, %rcx
 	movq FLUX_SYSCALL_RETURN_ADDR + (\slot * FLUX_MPK_RETURN_SLOT_SIZE) + 0x10, %rax
@@ -234,7 +53,7 @@
 	shlq $FLUX_SYSCALL_FLAGS_STACK_SHIFT, \tmp
 	addq $FLUX_SYSCALL_FLAGS_ADDR, \tmp
 	movq REG_flags(\regs), \val
-	movq \val, -(FLUX_UINTR_STACK_ADJUST + FLUX_UINTR_FRAME_BYTES)(\tmp)
+	movq \val, -(FLUX_IRQ_STACK_ADJUST + FLUX_IRQ_FRAME_BYTES)(\tmp)
 	movq \val, 0x00(\tmp)
 	movslq %gs:tls_pcpu+PCPU_cpu_number(%rip), \val
 	shlq $FLUX_SYSCALL_FLAGS_STACK_SHIFT, \val
@@ -392,12 +211,12 @@ SYM_CODE_END(syscall_ret_to_user)
 
 /*
  * Flux Env enters through a regular function call on the kernel stack.
- * regs->uirrv carries the host FS base captured at flux_syscall_env entry.
+ * regs->irq_vector carries the host FS base captured at flux_syscall_env entry.
  */
 SYM_CODE_START(syscall_ret_to_env)
 	movq %rdi, %rsp
 	POP_ALL
-	movq 0x8(%rsp), %r11 /* saved host fsbase in regs->uirrv */
+	movq 0x8(%rsp), %r11 /* saved host fsbase in regs->irq_vector */
 	wrfsbase %r11
 	movq 0x10(%rsp), %r11 /* saved user ip */
 	movq 0x20(%rsp), %rsp /* saved user sp, already past call return addr */
@@ -410,7 +229,7 @@ SYM_CODE_END(syscall_ret_to_env)
 .macro SYSCALL_PUSH_REGS
 	pushq %rsp
 	pushfq /* save rflags */
-	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
+	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
 	PUSH_ALL
 .endm
 
@@ -424,30 +243,19 @@ SYM_CODE_END(syscall_ret_to_env)
 .endm
 
 .macro UINTR_SAVE_ENTRY
-	lock btsq $0, %gs:tls_pcpu+PCPU_uintr_entry_busy(%rip)
-	jnc .Luintr_entry_reserved
+	lock btsq $0, %gs:tls_pcpu+PCPU_irq_entry_busy(%rip)
+	jnc .Lirq_entry_reserved
 	ud2 /* Entry overlap with live UIF clear violates the entry invariant. */
-.Luintr_entry_reserved:
-	movq %rax, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_rax(%rip)
-	movq %r10, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_r10(%rip)
-	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_r11(%rip)
-#ifdef CONFIG_GFLUX_MPK
-	movq 0x20(%rsp), %r11
-	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_rsi(%rip)
-	movq %rsi, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_pkru(%rip)
-	movq %rsp, %r11
-	movq %r11, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_hw_rsp(%rip)
-#else
-	movq %rsp, %gs:tls_pcpu+PCPU_uintr_entry+UENTRY_hw_rsp(%rip)
-#endif
-	leaq tls_pcpu+PCPU_uintr_entry(%rip), %r10
-#ifdef CONFIG_GFLUX_MPK
-	movq %gs:UENTRY_rsi(%r10), %rsi
-#endif
+.Lirq_entry_reserved:
+	movq %rax, %gs:tls_pcpu+PCPU_irq_entry+UENTRY_rax(%rip)
+	movq %r10, %gs:tls_pcpu+PCPU_irq_entry+UENTRY_r10(%rip)
+	movq %r11, %gs:tls_pcpu+PCPU_irq_entry+UENTRY_r11(%rip)
+	movq %rsp, %gs:tls_pcpu+PCPU_irq_entry+UENTRY_hw_rsp(%rip)
+	leaq tls_pcpu+PCPU_irq_entry(%rip), %r10
 .endm
 
 .macro UINTR_RELEASE_ENTRY
-	lock btrq $0, %gs:tls_pcpu+PCPU_uintr_entry_busy(%rip)
+	lock btrq $0, %gs:tls_pcpu+PCPU_irq_entry_busy(%rip)
 .endm
 
 /*
@@ -470,7 +278,7 @@ SYM_FUNC_START(flux_syscall_dispatch)
 	je flux_syscall
 	cmpq $__NR_clone3, %rax
 	je flux_syscall
-	jmp flux_syscall_rewrite_fast
+	jmp flux_syscall_gate_fast
 SYM_FUNC_END(flux_syscall_dispatch)
 .popsection
 
@@ -482,9 +290,6 @@ SYM_FUNC_END(flux_syscall_dispatch)
  */
 .pushsection .text, "ax"
 SYM_FUNC_START(flux_syscall)
-#ifdef CONFIG_GFLUX_MPK
-	FLUX_MPK_ENTER_SYSCALL
-#endif
 	/* retrieve the kernel stack */
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
 
@@ -497,7 +302,7 @@ SYM_FUNC_START(flux_syscall)
 
 	/* user rsp already saved */
 	pushfq /* save rflags */
-	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
+	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
 	PUSH_ALL
 
 	movq %rax, %rsi
@@ -523,13 +328,6 @@ SYM_FUNC_END(flux_syscall)
  */
 .pushsection .text, "ax"
 SYM_FUNC_START(flux_syscall_sigreturn_nostack)
-#ifdef CONFIG_GFLUX_MPK
-	xorl %ecx, %ecx
-	.byte 0x0f, 0x01, 0xee /* rdpkru */
-	testl %eax, %eax
-	jz .Lflux_host_rt_sigreturn
-	FLUX_MPK_ENTER_SYSCALL
-#endif
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
 	subq $0x8, %r11
 	leaq -0x8(%rsp), %rax
@@ -545,12 +343,6 @@ SYM_FUNC_START(flux_syscall_sigreturn_nostack)
 	andq $-16, %rsp
 	call syscall_entry_slow
 	NORET
-#ifdef CONFIG_GFLUX_MPK
-.Lflux_host_rt_sigreturn:
-	movl $__NR_rt_sigreturn, %eax
-	syscall
-	ud2
-#endif
 SYM_FUNC_END(flux_syscall_sigreturn_nostack)
 .popsection
 
@@ -566,7 +358,7 @@ SYM_FUNC_START(flux_syscall_env)
 	movq %rdi, %rax /* save again for syscall_get_nr */
 	SYSCALL_PUSH_REGS
 	rdfsbase %r10
-	movq %r10, 0x80(%rsp) /* stash host fsbase in regs->uirrv */
+	movq %r10, 0x80(%rsp) /* stash host fsbase in regs->irq_vector */
 	movq %rdi, %rsi
 	movq %rsp, %rdi
 	andq $-16, %rsp
@@ -585,9 +377,6 @@ SYM_FUNC_END(flux_syscall_env)
  */
 .pushsection .text, "ax"
 SYM_FUNC_START(flux_syscall_fast)
-#ifdef CONFIG_GFLUX_MPK
-	FLUX_MPK_ENTER_SYSCALL_FAST
-#endif
 	/* retrieve the kernel stack */
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
 
@@ -602,13 +391,13 @@ SYM_FUNC_START(flux_syscall_fast)
 	movq %r11, %rsp
 
 	/*
-	 * uintr at this point will not be handled until in_kernel
+	 * irq at this point will not be handled until in_kernel
 	 * flag is already set.
 	 */
 
 	/* user rsp already saved */
 	pushfq /* save rflags */
-	subq $0x18, %rsp /* skip ip, uirrv and orig_ax */
+	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
 	PUSH_ALL
 
 	/*
@@ -628,15 +417,11 @@ SYM_FUNC_START(flux_syscall_fast)
 
 	/*
 	 * We shift the stack pointer in syscall_prepare_regs. REDZONE
-	 * will be reserved before entering uintr handler here, so a
-	 * uintr at this point is ok.
+	 * will be reserved before entering irq handler here, so a
+	 * irq at this point is ok.
 	 */
 	subq $0x8, %rsp
 
-#ifdef CONFIG_GFLUX_MPK
-	/* %rsp points at the return address; this macro does not touch it. */
-	FLUX_MPK_EXIT_USER_FAST
-#endif
 
 	/* just return without pop all registers */
 	ret
@@ -653,10 +438,7 @@ SYM_FUNC_END(flux_syscall_fast)
  * rdi, rsi, rdx, r10, r8, r9: args 1~6
  */
 .pushsection .text, "ax"
-SYM_FUNC_START(flux_syscall_rewrite_fast)
-#ifdef CONFIG_GFLUX_MPK
-	FLUX_MPK_ENTER_SYSCALL
-#endif
+SYM_FUNC_START(flux_syscall_gate_fast)
 	/* retrieve the kernel stack */
 	PER_CPU_VAR tls_pcpu PCPU_stack_top %r11
 
@@ -688,18 +470,15 @@ SYM_FUNC_START(flux_syscall_rewrite_fast)
 	addq $0x10, %rsp
 	movq %rax, REG_rax(%rsp)
 	POP_ALL
-	addq $0x20, %rsp /* skip orig_ax, uirrv, ip and flags */
+	addq $0x20, %rsp /* skip orig_ax, irq_vector, ip and flags */
 	movq (%rsp), %rsp
 	subq $0x8, %rsp
 	btrq $63, (%rsp)
 
-#ifdef CONFIG_GFLUX_MPK
-	FLUX_MPK_EXIT_REWRITTEN_SYSCALL
-#endif
 	ret
-	.globl __flux_syscall_rewrite_fast_end
-__flux_syscall_rewrite_fast_end:
-SYM_FUNC_END(flux_syscall_rewrite_fast)
+	.globl __flux_syscall_gate_fast_end
+__flux_syscall_gate_fast_end:
+SYM_FUNC_END(flux_syscall_gate_fast)
 .popsection
 
 
@@ -712,26 +491,11 @@ SYM_FUNC_END(flux_syscall_rewrite_fast)
  * before touching that stack, then
  * join the normal entry with every interrupted register preserved.
  */
-SYM_CODE_START(flux_uintr_signal_stack)
-#ifdef CONFIG_GFLUX_MPK
-	xorl %eax, %eax
-	xorl %ecx, %ecx
-	xorl %edx, %edx
-	.byte 0x0f, 0x01, 0xef /* wrpkru */
-	testl %eax, %eax
-	jne .Lflux_mpk_bad_pkru
-	movq 0x38(%rsp), %rdx
-	movq 0x30(%rsp), %rcx
-	movq 0x28(%rsp), %rax
-	movl 0x40(%rsp), %esi
-#endif
-	jmp .Luintr_save_entry
-SYM_CODE_END(flux_uintr_signal_stack)
+SYM_CODE_START(flux_irq_stack)
+	jmp .Lirq_save_entry
+SYM_CODE_END(flux_irq_stack)
 
-SYM_CODE_START(flux_uintr_handler)
-#ifdef CONFIG_GFLUX_MPK
-	FLUX_MPK_ENTER_UINTR_SCRATCH
-#endif
+SYM_CODE_START(flux_irq_entry)
 
 	/*
 	 * The hardware return frame can end exactly at the bottom of a mapped
@@ -741,7 +505,7 @@ SYM_CODE_START(flux_uintr_handler)
 	 * Real and synthetic UINTR entry both start with live UIF clear, so the
 	 * scratch is released before any later handler work can admit nesting.
 	 */
-.Luintr_save_entry:
+.Lirq_save_entry:
 	UINTR_SAVE_ENTRY
 
 	/*
@@ -752,28 +516,28 @@ SYM_CODE_START(flux_uintr_handler)
 	rdfsbase %rax
 	movq %rax, %gs:UENTRY_fsbase(%r10)
 
-	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_uintr_stack_top %r11
+	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_flux_irq_stack_top %r11
 
-.Luintr_select_stack:
+.Lirq_select_stack:
 	movq %gs:UENTRY_hw_rsp(%r10), %rax
 	subq $(THREAD_SIZE / 2), %r11
 	cmpq %r11, %rax
-	jb .Luintr_use_stack_top
+	jb .Lirq_use_stack_top
 	addq $(THREAD_SIZE / 2), %r11
 	cmpq %r11, %rax
-	jb .Luintr_build_regs
+	jb .Lirq_build_regs
 
-.Luintr_use_stack_top:
-	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_uintr_stack_top %r11
+.Lirq_use_stack_top:
+	PER_CPU_DIRECT_LOAD tls_pcpu PCPU_flux_irq_stack_top %r11
 	movq %r11, %rsp
-	jmp .Luintr_have_stack
+	jmp .Lirq_have_stack
 
-.Luintr_build_regs:
+.Lirq_build_regs:
 	movq %rax, %rsp
-	jmp .Luintr_have_stack
+	jmp .Lirq_have_stack
 
-.Luintr_have_stack:
-	subq $0x28, %rsp /* orig_ax + copied uirrv/ip/flags/sp */
+.Lirq_have_stack:
+	subq $0x28, %rsp /* orig_ax + copied irq_vector/ip/flags/sp */
 	PUSH_ALL
 
 	/* Restore the registers we used before PUSH_ALL. */
@@ -791,7 +555,7 @@ SYM_CODE_START(flux_uintr_handler)
 	/* Copy the hardware UINTR return frame into the synthetic pt_regs. */
 	movq %gs:UENTRY_hw_rsp(%r10), %r11
 	movq 0x00(%r11), %r11
-	movq %r11, REG_uirrv(%rsp)
+	movq %r11, REG_irq_vector(%rsp)
 	movq %gs:UENTRY_hw_rsp(%r10), %r11
 	movq 0x08(%r11), %r11
 	movq %r11, REG_ip(%rsp)
@@ -801,9 +565,6 @@ SYM_CODE_START(flux_uintr_handler)
 	movq %gs:UENTRY_hw_rsp(%r10), %r11
 	movq 0x18(%r11), %r11
 	movq %r11, REG_rsp(%rsp)
-#ifdef CONFIG_GFLUX_MPK
-	movl %gs:UENTRY_pkru(%r10), %esi
-#endif
 	UINTR_RELEASE_ENTRY
 
 	/*
@@ -814,17 +575,13 @@ SYM_CODE_START(flux_uintr_handler)
 	movq %rsp, %rdi
 	andq $-64, %rsp
 	subq $PAGE_SIZE, %rsp
-#ifdef CONFIG_GFLUX_MPK
-	movq %rsp, %rdx
-#else
 	movq %rsp, %rsi
-#endif
 	/* UINTR clears TF/RF, but C string operations also require DF clear. */
 	cld
-	call uintr_handler
+	call flux_irq_entry
 	NORET
 
-SYM_CODE_END(flux_uintr_handler)
+SYM_CODE_END(flux_irq_entry)
 .popsection
 
 /*
@@ -833,24 +590,12 @@ SYM_CODE_END(flux_uintr_handler)
  * rdi: UINTR context
  */
 .pushsection .text, "ax"
-SYM_CODE_START(__ret_from_uintr)
-#ifdef CONFIG_GFLUX_MPK
-	testl %esi, %esi
-	jz .Luintr_ret_kernel
-	cmpl $FLUX_MPK_APP_PKRU, %esi
-	jne .Lflux_mpk_bad_pkru
-	/*
-	 * The shared-pkey slot lets us restore the WRPKRU operands after lowering
-	 * PKRU and return with one UIRET, without writing the interrupted stack.
-	 */
-	FLUX_MPK_UIRET_TO_USER %rdi %rax %rcx
-.Luintr_ret_kernel:
-#endif
+SYM_CODE_START(__ret_from_irq)
 	movq %rdi, %rsp
 	POP_ALL
-	add $0x10, %rsp /* skip orig_ax and uirrv */
+	add $0x10, %rsp /* skip orig_ax and irq_vector */
 	uiret
-SYM_CODE_END(__ret_from_uintr)
+SYM_CODE_END(__ret_from_irq)
 .popsection
 
 /*
@@ -865,7 +610,7 @@ SYM_CODE_END(__ret_from_uintr)
  * rdi: protected user-exit context with the register and fault snapshots
  */
 .pushsection .text, "ax"
-SYM_CODE_START(__ret_from_uintr_user_exit)
+SYM_CODE_START(__ret_from_user_irq_exit)
 	/* Keep the continuation stack below its live context and SysV aligned. */
 	movq %rdi, %rax
 	andq $-16, %rax
@@ -879,12 +624,12 @@ SYM_CODE_START(__ret_from_uintr_user_exit)
 	 * flags remain in pt_regs for the final application return.
 	 */
 	subq $0x18, %rsp
-	leaq uintr_user_exit(%rip), %rcx
+	leaq flux_user_irq_exit(%rip), %rcx
 	movq %rcx, 0x00(%rsp)
 	movq $X86_EFLAGS_FIXED, 0x08(%rsp)
 	movq %rax, 0x10(%rsp)
 	uiret
-SYM_CODE_END(__ret_from_uintr_user_exit)
+SYM_CODE_END(__ret_from_user_irq_exit)
 .popsection
 
 /*
@@ -892,16 +637,16 @@ SYM_CODE_END(__ret_from_uintr_user_exit)
  * RDI points to its context in the caller's still-live protected stack frame.
  */
 .pushsection .text, "ax"
-SYM_CODE_START(__ret_from_uintr_kernel_fault)
+SYM_CODE_START(__ret_from_kernel_irq_fault)
 	leaq -0x10(%rsp), %rax
 	movq $0, (%rax)
 	subq $0x28, %rsp
-	leaq uintr_kernel_fault_exit(%rip), %rcx
+	leaq flux_kernel_irq_fault(%rip), %rcx
 	movq %rcx, 0x00(%rsp)
 	movq $X86_EFLAGS_FIXED, 0x08(%rsp)
 	movq %rax, 0x10(%rsp)
 	uiret
-SYM_CODE_END(__ret_from_uintr_kernel_fault)
+SYM_CODE_END(__ret_from_kernel_irq_fault)
 
 /*
  * Resume the interrupted kernel instruction with all GPRs, RFLAGS and RSP.

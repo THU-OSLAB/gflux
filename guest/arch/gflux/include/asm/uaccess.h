@@ -2,21 +2,13 @@
 #ifndef _ASM_GFLUX_UACCESS_H
 #define _ASM_GFLUX_UACCESS_H
 
-#include <asm/uaccess_guard.h>
 #include <asm/processor.h>
 
 /*
  * The begin helpers receive a maximum range, not necessarily the bytes that
  * will be touched. strnlen_user(), for example, passes the remainder of the
- * user address space and then probes one word at a time. Applying the MPK map
- * policy to that theoretical maximum rejects valid short strings whenever a
- * protected base mapping exists later in the address space.
- *
- * Keep the coarse begin check to address validity. Every unsafe operation
- * below still reaches __get_user(), __put_user(), or raw_copy_*_user(), which
- * holds a gflux_uaccess_guard for the exact bytes actually accessed. Scalar
- * helpers use that same guarded copy; no earlier unguarded policy check is
- * needed, and it could not protect a later access against publication.
+ * user address space and then probes one word at a time, so the coarse check
+ * only validates the address range.
  */
 #define user_access_begin(ptr, len) __access_ok((ptr), (len))
 #define user_access_end() do { } while (0)
@@ -107,29 +99,13 @@ copy_user_generic(void *to, const void *from, unsigned long len)
 static __always_inline __must_check unsigned long
 raw_copy_from_user(void *dst, const void __user *src, unsigned long size)
 {
-	struct gflux_uaccess_guard guard;
-	unsigned long left;
-
-	if (!gflux_uaccess_begin(src, size, &guard))
-		return size;
-	left = copy_user_generic(dst, (__force void *)src, size);
-	gflux_uaccess_end(&guard);
-	return unlikely(left) ? gflux_uaccess_retry(dst + size - left,
-		(__force void __user *)src + size - left, left, GFLUX_UACCESS_READ) : 0;
+	return copy_user_generic(dst, (__force void *)src, size);
 }
 
 static __always_inline __must_check unsigned long
 raw_copy_to_user(void __user *dst, const void *src, unsigned long size)
 {
-	struct gflux_uaccess_guard guard;
-	unsigned long left;
-
-	if (!gflux_uaccess_begin(dst, size, &guard))
-		return size;
-	left = copy_user_generic((__force void *)dst, src, size);
-	gflux_uaccess_end(&guard);
-	return unlikely(left) ? gflux_uaccess_retry((void *)src + size - left,
-		dst + size - left, left, GFLUX_UACCESS_WRITE) : 0;
+	return copy_user_generic((__force void *)dst, src, size);
 }
 
 /*
@@ -139,7 +115,6 @@ raw_copy_to_user(void __user *dst, const void *src, unsigned long size)
 static __always_inline __must_check unsigned long
 gflux_clear_user_generic(void __user *addr, unsigned long size)
 {
-	/* Keep the faultable memory write inside its admitted reader lifetime. */
 	asm volatile("1:\n\t"
 		     "rep stosb\n\t"
 		     "2:\n\t" _ASM_EXTABLE_UA(1b, 2b)
@@ -151,15 +126,7 @@ gflux_clear_user_generic(void __user *addr, unsigned long size)
 static __always_inline __must_check unsigned long
 __clear_user(void __user *addr, unsigned long size)
 {
-	struct gflux_uaccess_guard guard;
-	unsigned long left;
-
-	if (!gflux_uaccess_begin(addr, size, &guard))
-		return size;
-	left = gflux_clear_user_generic(addr, size);
-	gflux_uaccess_end(&guard);
-	return unlikely(left) ? gflux_uaccess_retry(NULL,
-		addr + size - left, left, GFLUX_UACCESS_CLEAR) : 0;
+	return gflux_clear_user_generic(addr, size);
 }
 #define __clear_user __clear_user
 
@@ -179,9 +146,8 @@ static __always_inline int gflux_access_ok(const void __user *ptr,
 		return 1;
 
 	/*
-	 * VMA and MPK checks belong to the exact copy operation. This coarse
-	 * check excludes kernel PGD slots and the low guard page even before
-	 * a process has populated its VMAs.
+	 * This coarse check excludes kernel PGD slots and the low guard page
+	 * even before a process has populated its VMAs.
 	 */
 	if (addr < PAGE_SIZE)
 		return 0;

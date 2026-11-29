@@ -23,18 +23,13 @@
 #define _PAGE_ACCESSED	0x020
 #define _PAGE_DIRTY	0x040
 #define _PAGE_UFFD_WP	0x400	/* software available bit 10 */
-#define _PAGE_XOL	0x200	/* logical execution through a task instruction slot */
 #define _PAGE_EXEC	0x800	/* executable present PTE; swap uses it as offset */
 #define _PAGE_NX	(1UL << 63)
-#define _PAGE_PKEY_MASK (15UL << 59)
-#define _PAGE_APP_KEY (1UL << 59)
-#define _PAGE_SHARED_KEY (2UL << 59)
 #define GFLUX_PFN_MASK 0x000ffffffffff000UL
 /* If _PAGE_PRESENT is clear, we use these: */
 #define _PAGE_PROTNONE	0x100
 #define _PAGE_SWP_UFFD_WP 0x040
 #define _PAGE_SWP_EXCLUSIVE	0x080
-#define _PAGE_SWP_EXEC_ADMITTED 0x200 /* only a nonpresent migration entry */
 #define _PAGE_PSE	0x080
 
 /* PFN shift within a pte value (gflux stores phys addr in the high bits). */
@@ -154,23 +149,23 @@ extern unsigned long memory_end;
 
 #define _PAGE_TABLE	(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED | _PAGE_DIRTY)
 #define _KERNPG_TABLE	(_PAGE_PRESENT | _PAGE_RW | _PAGE_ACCESSED | _PAGE_DIRTY)
-#define _PAGE_CHG_MASK	(GFLUX_PFN_MASK | _PAGE_PKEY_MASK | _PAGE_ACCESSED | _PAGE_DIRTY | \
+#define _PAGE_CHG_MASK	(GFLUX_PFN_MASK | _PAGE_ACCESSED | _PAGE_DIRTY | \
 			 _PAGE_UFFD_WP)
-#define _HPAGE_CHG_MASK	(GFLUX_PFN_MASK | _PAGE_PKEY_MASK | _PAGE_ACCESSED | _PAGE_DIRTY | \
+#define _HPAGE_CHG_MASK	(GFLUX_PFN_MASK | _PAGE_ACCESSED | _PAGE_DIRTY | \
 			 _PAGE_PSE | _PAGE_UFFD_WP)
 #define __PAGE_KERNEL_EXEC                                              \
 	 (_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY | _PAGE_ACCESSED |       \
 	  _PAGE_EXEC | _PAGE_USER)
-#define PAGE_NONE	__pgprot(_PAGE_PROTNONE | _PAGE_ACCESSED | _PAGE_NX | _PAGE_APP_KEY)
-#define PAGE_SHARED	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED | _PAGE_NX | _PAGE_APP_KEY)
-#define PAGE_COPY	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED | _PAGE_NX | _PAGE_APP_KEY)
+#define PAGE_NONE	__pgprot(_PAGE_PROTNONE | _PAGE_ACCESSED | _PAGE_NX)
+#define PAGE_SHARED	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED | _PAGE_NX)
+#define PAGE_COPY	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED | _PAGE_NX)
 #define PAGE_READONLY PAGE_COPY
 #define PAGE_SHARED_EXEC	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | \
-				 _PAGE_ACCESSED | _PAGE_EXEC | _PAGE_APP_KEY)
+				 _PAGE_ACCESSED | _PAGE_EXEC)
 #define PAGE_COPY_EXEC	__pgprot(_PAGE_PRESENT | _PAGE_USER | \
-			       _PAGE_ACCESSED | _PAGE_EXEC | _PAGE_APP_KEY)
+			       _PAGE_ACCESSED | _PAGE_EXEC)
 #define PAGE_READONLY_EXEC __pgprot(_PAGE_PRESENT | _PAGE_USER | \
-				    _PAGE_ACCESSED | _PAGE_EXEC | _PAGE_APP_KEY)
+				    _PAGE_ACCESSED | _PAGE_EXEC)
 #define PAGE_KERNEL	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_DIRTY | _PAGE_ACCESSED | _PAGE_NX)
 #define PAGE_KERNEL_EXEC	__pgprot(__PAGE_KERNEL_EXEC)
 
@@ -553,14 +548,7 @@ static inline pte_t __pte_next_pfn(pte_t pte)
 	return __pte(pte_val(pte) + (1UL << PFN_PTE_SHIFT));
 }
 
-pte_t gflux_filter_exec_pte(struct mm_struct *mm, unsigned long addr,
-			   pte_t old, pte_t pte);
-pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr,
-			pte_t old, pte_t pte);
-pte_t gflux_migration_entry(struct vm_area_struct *vma, struct folio *folio,
-			    pte_t old, pte_t entry);
-void gflux_restore_migration_pte(struct vm_area_struct *vma, unsigned long addr,
-		pte_t *ptep, pte_t old, pte_t pte, struct folio *src, struct folio *dst);
+pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr, pte_t pte);
 
 static inline void __set_ptes(struct mm_struct *mm, unsigned long addr,
 		pte_t *ptep, pte_t pte, unsigned int nr)
@@ -570,9 +558,9 @@ static inline void __set_ptes(struct mm_struct *mm, unsigned long addr,
 
 	/* Validate the whole batch before publishing any entry. */
 	gflux_pt_check_mapping(mm, addr, ptep, nr);
-	installed = gflux_prepare_pte(mm, addr, READ_ONCE(*ptep), pte);
+	installed = gflux_prepare_pte(mm, addr, pte);
 	for (i = 1; i < nr; i++)
-		gflux_prepare_pte(mm, addr + i * PAGE_SIZE, READ_ONCE(ptep[i]),
+		gflux_prepare_pte(mm, addr + i * PAGE_SIZE,
 			__pte(pte_val(pte) + (unsigned long)i * PAGE_SIZE));
 
 	/* Keep the first prepared PTE. In particular, the ordinary one-entry
@@ -587,33 +575,10 @@ static inline void __set_ptes(struct mm_struct *mm, unsigned long addr,
 		addr += PAGE_SIZE;
 		ptep++;
 		pte = __pte_next_pfn(pte);
-		installed = gflux_prepare_pte(mm, addr, READ_ONCE(*ptep), pte);
+		installed = gflux_prepare_pte(mm, addr, pte);
 	}
 }
 #define set_ptes(mm, addr, ptep, pte, nr) __set_ptes(mm, addr, ptep, pte, nr)
-
-void gflux_copy_pte(struct mm_struct *mm, struct mm_struct *source,
-		    unsigned long addr, pte_t *destination, pte_t *parent, pte_t pte);
-#define arch_copy_pte gflux_copy_pte
-
-static inline bool gflux_pte_prot_reuses_admission(struct vm_area_struct *vma,
-		unsigned long addr, pte_t old, pte_t pte)
-{
-	const unsigned long data = _PAGE_PRESENT | _PAGE_USER | _PAGE_NX | _PAGE_APP_KEY;
-	const unsigned long kind = _PAGE_PRESENT | _PAGE_USER | _PAGE_NX | _PAGE_PKEY_MASK |
-		_PAGE_EXEC | _PAGE_XOL | _PAGE_PROTNONE | _PAGE_PSE | _PAGE_UFFD_WP |
-		_PAGE_PCD | _PAGE_PWT;
-
-	/* The PTL protects the existing admission, not just its PFN. Reuse only
-	 * an ordinary App-key, non-executable RAM mapping, with unchanged PFN
-	 * and attributes except Linux-owned RW/A/D bits. In particular, do not
-	 * grant W to a shared runtime page or bypass a rewrite quarantine.
-	 */
-	return vma->vm_mm != &init_mm && addr < TASK_SIZE &&
-		(pte_val(old) & kind) == data &&
-		!((pte_val(old) ^ pte_val(pte)) & ~(_PAGE_RW | _PAGE_ACCESSED | _PAGE_DIRTY)) &&
-		!READ_ONCE(vma->vm_mm->context.rewrite_quarantined);
-}
 
 #define __HAVE_ARCH_PTEP_MODIFY_PROT_TRANSACTION
 static inline pte_t ptep_modify_prot_start(struct vm_area_struct *vma,
@@ -626,19 +591,11 @@ static inline pte_t ptep_modify_prot_start(struct vm_area_struct *vma,
 static inline void ptep_modify_prot_commit(struct vm_area_struct *vma,
 		unsigned long addr, pte_t *ptep, pte_t old, pte_t pte)
 {
-	if (gflux_pte_prot_reuses_admission(vma, addr, old, pte)) {
-		gflux_pt_check_mapping(vma->vm_mm, addr, ptep, 1);
-		/* start() made this PTE non-present under PTL, exactly as in
-		 * Linux's __ptep_modify_prot_commit: there are no new hardware
-		 * A/D updates to merge. Publish the prepared snapshot once.
-		 */
-		WRITE_ONCE(*ptep, pte);
-	} else {
-		/* Keep full admission for new PFNs, execution/key changes, special
-		 * mappings, UFFD and quarantine. Do not treat old as a fresh grant.
-		 */
-		set_ptes(vma->vm_mm, addr, ptep, pte, 1);
-	}
+	/* start() made this PTE non-present under PTL, exactly as in Linux's
+	 * __ptep_modify_prot_commit: there are no new hardware A/D updates to
+	 * merge, so the prepared snapshot is published once.
+	 */
+	set_ptes(vma->vm_mm, addr, ptep, pte, 1);
 }
 
 #define __HAVE_ARCH_PTE_SAME

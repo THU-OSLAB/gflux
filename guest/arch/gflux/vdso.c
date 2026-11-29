@@ -17,7 +17,6 @@
 #define gflux_map_vdso flux_map_vdso
 #else
 #include <asm/aspace.h>
-#include <asm/rewrite.h>
 #endif
 
 extern const char gflux_vdso_start[];
@@ -66,8 +65,6 @@ static struct vm_special_mapping vdso_mapping = {
  */
 void __init gflux_vdso_init(void)
 {
-	int error;
-
 	BUILD_BUG_ON(VDSO_NR_PAGES != 4);
 	vdso_size = gflux_vdso_end - gflux_vdso_start;
 	if (!vdso_size || !PAGE_ALIGNED(vdso_size) ||
@@ -78,13 +75,6 @@ void __init gflux_vdso_init(void)
 	if (!vdso_code)
 		panic("cannot allocate gFlux vDSO pages");
 	memcpy(vdso_code, gflux_vdso_start, vdso_size);
-#ifdef CONFIG_GFLUX_HOST_LINUX
-	error = flux_ops_rewrite_exec(vdso_code, vdso_size);
-#else
-	error = gflux_rewrite_exec(vdso_code, vdso_size, NULL);
-#endif
-	if (error)
-		panic("invalid executable bytes in gFlux vDSO");
 }
 
 static int __init vdso_init_pages(void)

@@ -77,7 +77,7 @@ pub unsafe fn disable_notifications() {
 /// The index names a live entry in the current thread's native UITT table.
 pub unsafe fn notify(index: usize) {
     unsafe {
-        asm!("senduipi {}", in(reg) index, options(nostack));
+        asm!(" {}", in(reg) index, options(nostack));
     }
 }
 

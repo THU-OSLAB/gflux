@@ -153,16 +153,16 @@ typedef enum {
 } flux_ipi_type;
 
 /**
- * flux_uintr_handler - user interrupt handler.
+ * flux_irq_entry - user interrupt handler.
  */
-extern void flux_uintr_handler(void);
-extern void flux_uintr_signal_stack(void);
+extern void flux_irq_entry(void);
+extern void flux_irq_stack(void);
 
 enum {
-	FLUX_UINTR_VECTOR_TIMER = 1,
-	FLUX_UINTR_VECTOR_SIGNAL = 2,
+	FLUX_IRQ_VECTOR_TIMER = 1,
+	FLUX_IRQ_VECTOR_SIGNAL = 2,
 	/* must be the last vector! */
-	FLUX_UINTR_VECTOR_IPI = 3,
+	FLUX_IRQ_VECTOR_IPI = 3,
 	/* more IPI vectors... */
 };
 
@@ -171,15 +171,15 @@ struct flux_uipi_vec_info {
 };
 
 /*
- * Unified UITT tables indexed by the hardware UINTR vector number:
- *   0..FLUX_UINTR_VECTOR_IPI-1: non-IPI vectors (timer/signal/...)
- *   FLUX_UINTR_VECTOR_IPI..   : FLUX_IPI_* vectors
+ * Unified UITT tables indexed by the hardware IRQ vector number:
+ *   0..FLUX_IRQ_VECTOR_IPI-1: non-IPI vectors (timer/signal/...)
+ *   FLUX_IRQ_VECTOR_IPI..   : FLUX_IPI_* vectors
  */
-#define FLUX_UINTR_VEC_IPI_BASE FLUX_UINTR_VECTOR_IPI
-#define FLUX_UINTR_VEC_NR (FLUX_UINTR_VEC_IPI_BASE + FLUX_IPI_NR)
+#define FLUX_IRQ_VEC_IPI_BASE FLUX_IRQ_VECTOR_IPI
+#define FLUX_IRQ_VEC_NR (FLUX_IRQ_VEC_IPI_BASE + FLUX_IPI_NR)
 
 struct flux_uipi_pcpu {
-	struct flux_uipi_vec_info vecs[FLUX_UINTR_VEC_NR];
+	struct flux_uipi_vec_info vecs[FLUX_IRQ_VEC_NR];
 };
 
 #define FLUX_FD_OFFSET (512)

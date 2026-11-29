@@ -240,7 +240,7 @@ fault:
 static inline unsigned long restart_syscall_instruction_size(
 	const struct pt_regs *regs)
 {
-	return regs->uirrv ? 2 : RESTART_SYSCALL_INSTRUCTION_SIZE;
+	return regs->irq_vector ? 2 : RESTART_SYSCALL_INSTRUCTION_SIZE;
 }
 
 static void gflux_restart_syscall(struct pt_regs *regs, unsigned long nr)

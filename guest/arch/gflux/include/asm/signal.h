@@ -44,18 +44,4 @@ typedef struct {
 #include <linux/types.h>
 #include <linux/llist.h>
 
-static inline int gflux_exec_init(void)
-{
-	return 0;
-}
-
-static inline void gflux_exec_wake(void)
-{
-}
-
-static inline void gflux_exec_record_init_status(int status)
-{
-}
-
-
 #endif /* _ASM_GFLUX_SIGNAL_H */

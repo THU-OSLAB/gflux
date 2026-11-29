@@ -31,9 +31,9 @@ unsigned long gflux_return_operands(const struct gflux_return_context *record,
 				   unsigned long *variant);
 
 void __noreturn gflux_return_regs(const struct pt_regs *regs,
-		unsigned long fsbase, unsigned int pkru, bool enable_irqs);
+		unsigned long fsbase, bool enable_irqs);
 void __noreturn gflux_syscall_return(struct pt_regs *regs);
-void __noreturn gflux_return_local(unsigned long frame, unsigned int pkru,
+void __noreturn gflux_return_local(unsigned long frame,
 	unsigned long fsbase, void *notify, unsigned long variant);
 extern const char __gflux_return_committed[], __gflux_return_end[];
 #endif

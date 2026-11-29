@@ -43,7 +43,7 @@ struct gflux_notify_state {
 
 /* UINTR-compatible field order; native guest uses a software return, not UIRET. */
 struct gflux_synthetic_irq_frame {
-	__u64 uirrv;
+	__u64 irq_vector;
 	__u64 rip;
 	__u64 rflags;
 	__u64 rsp;
@@ -57,9 +57,9 @@ _Static_assert(__alignof__(struct gflux_notify_state) == GFLUX_CACHE_LINE_SIZE,
 	       "gflux notification ABI must be cache-line aligned");
 _Static_assert(sizeof(struct gflux_synthetic_irq_frame) == 4U * sizeof(__u64),
 	       "gflux synthetic UINTR frame layout changed");
-_Static_assert(__builtin_offsetof(struct gflux_synthetic_irq_frame, uirrv) ==
+_Static_assert(__builtin_offsetof(struct gflux_synthetic_irq_frame, irq_vector) ==
 	       GFLUX_IRQ_VECTOR_OFFSET,
-	       "UIRRV offset changed");
+	       "irq vector offset changed");
 _Static_assert(__builtin_offsetof(struct gflux_synthetic_irq_frame, rip) ==
 	       GFLUX_IRQ_RIP_OFFSET,
 	       "RIP offset changed");

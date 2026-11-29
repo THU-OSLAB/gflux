@@ -13,7 +13,6 @@
 
 #include <asm/aspace.h>
 #include <asm/return.h>
-#include <asm/rewrite.h>
 #include <asm/r0_call.h>
 
 #include <uapi/gflux/boot.h>
@@ -29,68 +28,6 @@ static DEFINE_PER_CPU(unsigned long, gflux_active_root);
 unsigned long gflux_aspace_root(void)
 {
 	return this_cpu_read(gflux_active_root) ?: __pa(init_mm.pgd);
-}
-
-void gflux_rewrite_unpin(struct gflux_rewrite_pages *hold)
-{
-	unsigned long i;
-
-	for (i = 0; i < hold->count; i++)
-		put_page(hold->pages[i]);
-	kvfree(hold->pages);
-	*hold = (struct gflux_rewrite_pages) { };
-}
-
-int gflux_rewrite_pin(unsigned long address, unsigned long length,
-			    struct gflux_rewrite_pages *hold)
-{
-	unsigned long count = length >> PAGE_SHIFT, i;
-	long result;
-	bool drained_all = false;
-
-	*hold = (struct gflux_rewrite_pages) { };
-	if (!gflux_range_valid(address, length) ||
-	    !gflux_rewrite_owned_range(address, address + length))
-		return -EINVAL;
-	hold->pages = kvmalloc_array(count, sizeof(*hold->pages), GFP_KERNEL);
-	if (!hold->pages)
-		return -ENOMEM;
-	while (hold->count < count) {
-		result = get_user_pages_unlocked(address + hold->count * PAGE_SIZE,
-			count - hold->count, hold->pages + hold->count, FOLL_WRITE);
-		if (result <= 0) {
-			result = result ?: -EFAULT;
-			goto fail;
-		}
-		hold->count += result;
-	}
-	/* GUP/faults can leave ordinary LRU batch references behind. Drain the
-	 * local batch first; only an unexpected count needs a cross-CPU drain.
-	 */
-	lru_add_drain();
-	for (i = 0; i < count; i++) {
-		struct page *page = hold->pages[i];
-
-		if (page_count(page) != 2 && !drained_all) {
-			lru_add_drain_all();
-			drained_all = true;
-		}
-		/* Publication excludes new external GUPs; writable COW has run.
-		 * Accept a sole anonymous base-page mapping and our one GUP ref.
-		 * Pre-existing pins/references (including asynchronous I/O writers)
-		 * cannot be revoked with a pkey. Refuse them, never certify mutable
-		 * backing. Large-folio splitting/copying is a separate extension.
-		 */
-		if (PageCompound(page) || !PageAnon(page) || !PageAnonExclusive(page) ||
-		    gflux_base_page_mapcount(page) != 1 || page_count(page) != 2) {
-			result = -EBUSY;
-			goto fail;
-		}
-	}
-	return 0;
-fail:
-	gflux_rewrite_unpin(hold);
-	return result;
 }
 
 int gflux_aspace_init(struct mm_struct *mm)
@@ -180,77 +117,3 @@ int gflux_aspace_invalidate(struct mm_struct *mm, unsigned long start, unsigned 
 	return result;
 }
 
-struct rekey_walk {
-	bool check, begin;
-};
-
-static int rekey_pte(pte_t *ptep, unsigned long address, unsigned long end,
-		     struct mm_walk *walk)
-{
-	struct rekey_walk *state = walk->private;
-	unsigned long old = READ_ONCE(ptep->pte), next;
-
-	if (state->check)
-		return !(old & _PAGE_PRESENT) ||
-		       (state->begin && !(old & _PAGE_NX)) ? -EPERM : 0;
-	do {
-		BUG_ON(!(old & _PAGE_PRESENT));
-		next = old & ~_PAGE_PKEY_MASK;
-		if (!state->begin)
-			next |= _PAGE_APP_KEY;
-	} while (!try_cmpxchg(&ptep->pte, &old, next));
-	return 0;
-}
-
-static int rekey_hole(unsigned long address, unsigned long end, int depth,
-		      struct mm_walk *walk)
-{
-	return -EFAULT;
-}
-
-static int rekey_test(unsigned long address, unsigned long end, struct mm_walk *walk)
-{
-	/* The preceding pin step admits only private anonymous base pages. */
-	return walk->vma->vm_flags & (VM_HUGETLB | VM_PFNMAP | VM_SHARED) ? -EPERM : 0;
-}
-
-static const struct mm_walk_ops rekey_ops = {
-	.pte_entry = rekey_pte, .pte_hole = rekey_hole, .test_walk = rekey_test,
-};
-
-static int rewrite_change(struct mm_struct *mm, unsigned long address,
-			  unsigned long length, bool begin)
-{
-	struct rekey_walk state = { .check = true, .begin = begin };
-	int error;
-
-	if (!mm || !gflux_range_valid(address, length) ||
-	    !gflux_rewrite_owned_range(address, address + length))
-		return -EINVAL;
-	lockdep_assert_held(&mm->context.rewrite_mutex);
-	if (READ_ONCE(mm->context.rewrite_quarantined) == begin)
-		return -EINVAL;
-	mmap_read_lock(mm);
-	error = walk_page_range(mm, address, address + length, &rekey_ops, &state);
-	if (!error) {
-		WRITE_ONCE(mm->context.rewrite_quarantined, begin);
-		state.check = false;
-		BUG_ON(walk_page_range(mm, address, address + length, &rekey_ops, &state));
-		/* Pkey changes also need a fence before other CPUs can use the
-		 * range. No host rewrite operation or shadow state exists.
-		 */
-		BUG_ON(gflux_aspace_invalidate(mm, address, address + length));
-	}
-	mmap_read_unlock(mm);
-	return error;
-}
-
-int gflux_aspace_rewrite_begin(struct mm_struct *mm, unsigned long address, unsigned long length)
-{
-	return rewrite_change(mm, address, length, true);
-}
-
-int gflux_aspace_rewrite_end(struct mm_struct *mm, unsigned long address, unsigned long length)
-{
-	return rewrite_change(mm, address, length, false);
-}

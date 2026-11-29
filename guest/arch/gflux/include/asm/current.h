@@ -21,7 +21,8 @@ struct gflux_irq_entry_scratch {
 	unsigned long fsbase;
 	unsigned long __reserved;
 	unsigned long rsi;
-	unsigned long pkru;
+	/* Left in the third cache line for the per-CPU entry stack. */
+	unsigned long reserved[1];
 };
 static_assert(sizeof(struct gflux_irq_entry_scratch) == 64);
 

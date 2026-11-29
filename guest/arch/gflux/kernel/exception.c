@@ -12,13 +12,11 @@
 #include <asm/r0_call.h>
 #include <asm/return.h>
 #include <asm/entry.h>
-#include <asm/xol.h>
 #include <asm/fpu.h>
 #include <asm/syscall.h>
 
 #include <uapi/gflux/boot.h>
 #include <uapi/gflux/context.h>
-#include <uapi/gflux/mpk.h>
 #include <uapi/gflux/ops.h>
 
 /* Direct r0 exception delivery into Linux MM, exception tables and signals.
@@ -27,7 +25,6 @@
  */
 #include <linux/mm.h>
 #include <linux/hugetlb.h>
-#include <linux/pkeys.h>
 #include <linux/sched/signal.h>
 #include <linux/uaccess.h>
 
@@ -35,82 +32,10 @@
 #include <asm/ioport.h>
 #include <asm/mmu.h>
 #include <asm/ptrace.h>
+#include <asm/syscalls.h>
 #include <asm/aspace.h>
-#include <asm/rewrite.h>
 #include <asm/ptpool.h>
 #include <asm/sections.h>
-
-#ifdef CONFIG_GFLUX_MPK
-/* Only the permanent, writable, key-zero direct map is eligible. Its shared
- * tables are immutable while a registered root is live; user leaves and
- * temporary aliases never qualify. Validate every table before reading it.
- */
-static bool gflux_kernel_data_accessible(unsigned long root, unsigned long address)
-{
-	unsigned long table = root, physical = __pa(address);
-	unsigned int shift;
-
-	if (address < (unsigned long)__va(memory_start) ||
-	    address >= (unsigned long)__va(memory_end))
-		return false;
-	for (shift = PGDIR_SHIFT; ; shift -= 9) {
-		unsigned long entry, required = _PAGE_PRESENT | _PAGE_RW | _PAGE_USER;
-		unsigned long mask = (1UL << shift) - 1;
-
-		if (!PAGE_ALIGNED(table) || !gflux_pt_frame(table))
-			return false;
-		entry = READ_ONCE(((unsigned long *)__va(table))[(address >> shift) & 511]);
-		if ((entry & required) != required)
-			return false;
-		if (shift == PAGE_SHIFT ||
-		    ((shift == PUD_SHIFT || shift == PMD_SHIFT) && (entry & _PAGE_PSE)))
-			return !(entry & _PAGE_PKEY_MASK) && (entry & _PAGE_NX) &&
-			       ((entry & GFLUX_PFN_MASK & ~mask) | (address & mask)) == physical;
-		table = entry & GFLUX_PFN_MASK;
-	}
-}
-
-static bool gflux_retry_kernel_pkey_fault(const struct pt_regs *regs,
-					 const struct gflux_exception *exception,
-					 unsigned int pkru)
-{
-	unsigned long root, stack = (unsigned long)task_stack_page(current);
-	unsigned long expected = GFLUX_PF_PRESENT | GFLUX_PF_USER | GFLUX_PF_PKEY;
-	long registered;
-
-	if (user_mode(regs) || pkru != GFLUX_MPK_KERNEL_PKRU ||
-	    exception->vector != GFLUX_TRAP_PF ||
-	    (exception->error & ~GFLUX_PF_WRITE) != expected ||
-	    regs->ip < (unsigned long)_stext || regs->ip >= (unsigned long)_etext ||
-	    regs->sp < stack || regs->sp >= task_stack_top(current) ||
-	    current->thread.kernel_pkey_retry || !current->active_mm)
-		return false;
-
-	root = gflux_aspace_root();
-	registered = gflux_abi_syscall1(GFLUX_R0_SYSCALL_MM_ROOT,
-				     current->active_mm->context.aspace_handle);
-	if (registered <= 0 || root != (unsigned long)registered ||
-	    !gflux_kernel_data_accessible(root, exception->address))
-		return false;
-
-	/* The host captured kernel PKRU zero and reasserted that same value on entry.
-	 * Real hardware faults have been observed despite fully allowed memory;
-	 * reasserting zero alone restored execution in an isolated control. The
-	 * platform cause is unresolved. Preserve the instruction and permissions,
-	 * and bound recovery to one fault in this task's kernel continuation.
-	 * A second fault follows the ordinary fatal path, even after migration.
-	 */
-	current->thread.kernel_pkey_retry = true;
-	return true;
-}
-#else
-static bool gflux_retry_kernel_pkey_fault(const struct pt_regs *regs,
-					 const struct gflux_exception *exception,
-					 unsigned int pkru)
-{
-	return false;
-}
-#endif
 
 static void gflux_record_exception(const struct gflux_exception *exception)
 {
@@ -218,11 +143,10 @@ static void gflux_page_fault(struct pt_regs *regs,
 		if (vma) {
 			if (gflux_vma_access_error(error, vma)) {
 				/* Linux 6.12 can finish a stable permission rejection
-				 * under the VMA read lock. Keep gFlux quarantine, PKU
-				 * and executable-admission cases on the mmap-lock path.
+				 * under the VMA read lock, except for an instruction
+				 * fetch that only this handler can translate.
 				 */
-				bool direct = !(error & (GFLUX_PF_PKEY | GFLUX_PF_INSTRUCTION)) &&
-					!gflux_rewrite_conflicts(mm, vma->vm_start, vma->vm_end);
+				bool direct = !(error & GFLUX_PF_INSTRUCTION);
 
 				vma_end_read(vma);
 				if (direct) {
@@ -233,9 +157,6 @@ static void gflux_page_fault(struct pt_regs *regs,
 				fault = resolve_fault(vma, address, flags | FAULT_FLAG_VMA_LOCK, regs, error);
 				if (!(fault & (VM_FAULT_RETRY | VM_FAULT_COMPLETED)))
 					vma_end_read(vma);
-				/* The VMA-only access hook can reject a transient rewrite
-				 * overlap. Recheck under mmap_lock before signaling it.
-				 */
 				if (!(fault & (VM_FAULT_RETRY | VM_FAULT_SIGSEGV)))
 					goto done;
 				if (fault_signal_pending(fault, regs))
@@ -250,36 +171,9 @@ retry:
 		gflux_fault_signal(regs, exception, SIGSEGV, SEGV_MAPERR);
 		return;
 	}
-	if (gflux_rewrite_conflicts(mm, vma->vm_start, vma->vm_end)) {
-		/* Temporary RW protection can merge the code VMA with adjacent
-		 * data. The address-less GUP/MM access hook conservatively rejects
-		 * that whole VMA; a real fault must retry after the transaction,
-		 * not turn an unrelated COW access into SIGSEGV. Never wait while
-		 * holding mmap_lock: the publisher needs it to finish.
-		 */
-		mmap_read_unlock(mm);
-		if (mutex_lock_killable(&mm->context.rewrite_mutex)) {
-			if (!user_mode(regs))
-				gflux_fault_signal(regs, exception, SIGBUS, BUS_ADRERR);
-			return;
-		}
-		mutex_unlock(&mm->context.rewrite_mutex);
-		/* Retry the instruction, not its stale hardware error bits (the
-		 * publisher may have restored NX/PKRU permissions in the meantime).
-		 */
-		return;
-	}
 	if (gflux_vma_access_error(error, vma)) {
-		u32 pkey = vma_pkey(vma);
-
 		mmap_read_unlock(mm);
-		if (user_mode(regs) && (error & GFLUX_PF_PKEY)) {
-			gflux_record_exception(exception);
-			force_sig_pkuerr((void __user *)address, pkey);
-			return;
-		}
-		gflux_fault_signal(regs, exception, SIGSEGV,
-				   error & GFLUX_PF_PKEY ? SEGV_PKUERR : SEGV_ACCERR);
+		gflux_fault_signal(regs, exception, SIGSEGV, SEGV_ACCERR);
 		return;
 	}
 
@@ -381,20 +275,6 @@ static void gflux_handle_exception_slow(struct pt_regs *regs,
 	 */
 	if (user_mode(regs) && !faulthandler_disabled())
 		local_irq_enable();
-#ifdef CONFIG_GFLUX_MPK
-	if (user_mode(regs) && current->mm && !faulthandler_disabled()) {
-		if (exception.vector == GFLUX_TRAP_UD && gflux_rewrite_exception(regs))
-			return;
-		if (exception.vector == GFLUX_TRAP_GP &&
-		    gflux_io_exception(&signal, &info, regs, &exception))
-			return;
-		if (exception.vector == GFLUX_TRAP_PF &&
-		    (exception.error & GFLUX_PF_INSTRUCTION))
-			gflux_xol_finish_fault(regs, exception.error, exception.address);
-		if (current->thread.xol && gflux_xol_exception(&signal, &info, regs, &exception))
-			return;
-	}
-#endif
 	if (exception.vector == GFLUX_TRAP_PF) {
 		gflux_dispatch_page_fault(regs, &exception);
 		return;
@@ -403,25 +283,14 @@ static void gflux_handle_exception_slow(struct pt_regs *regs,
 	gflux_fault_signal(regs, &exception, signal, info.si_code);
 }
 
-static __always_inline bool gflux_xol_idle(void)
-{
-#ifdef CONFIG_GFLUX_MPK
-	return !current->thread.xol || !gflux_xol_pending();
-#else
-	return true;
-#endif
-}
-
 void gflux_handle_exception(struct pt_regs *regs,
 			    const struct gflux_exception *input)
 {
-	/* A data fault cannot start XOL. Pending slot execution still needs the
-	 * full decoder to translate the interrupted context back to App state.
-	 * Ordinary user faults need neither siginfo storage nor the vector switch.
+	/* Ordinary user faults need neither siginfo storage nor the vector
+	 * switch.
 	 */
 	if (likely(input->vector == GFLUX_TRAP_PF) && user_mode(regs) &&
-	    !(input->error & (GFLUX_PF_INSTRUCTION | GFLUX_PF_RESERVED)) &&
-	    gflux_xol_idle()) {
+	    !(input->error & (GFLUX_PF_INSTRUCTION | GFLUX_PF_RESERVED))) {
 		if (!faulthandler_disabled())
 			local_irq_enable();
 		gflux_dispatch_page_fault(regs, input);
@@ -452,7 +321,7 @@ static void context_to_regs(const struct gflux_context *context,
 	 * Keep this assertion so adding a register cannot expose stale stack data.
 	 */
 	BUILD_BUG_ON(sizeof(*regs) != 20 * sizeof(u64));
-	regs->uirrv = 0;
+	regs->irq_vector = 0;
 #define COPY_GPR(name, field) regs->field = context->gprs[GFLUX_GPR_##name]
 	COPY_GPR(R15, r15); COPY_GPR(R14, r14); COPY_GPR(R13, r13); COPY_GPR(R12, r12);
 	COPY_GPR(R11, r11); COPY_GPR(R10, r10); COPY_GPR(R9, r9); COPY_GPR(R8, r8);
@@ -467,9 +336,6 @@ static void context_to_regs(const struct gflux_context *context,
 	regs->orig_ax = -1;
 }
 
-#ifdef CONFIG_GFLUX_MPK
-extern const char __gflux_mpk_bad_pkru[];
-#endif
 
 DEFINE_PER_CPU(unsigned long, gflux_async_sequence);
 
@@ -480,10 +346,9 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	struct gflux_exception exception = {
 		.vector = context->vector, .address = context->address, .error = context->error,
 	};
-	bool from_user, restore_in_kernel, retry_pkey;
+	bool from_user, restore_in_kernel;
 	bool irq_enabled = context->software_flags & GFLUX_CONTEXT_IRQ_ENABLED;
 	unsigned long fsbase = context->fsbase;
-	unsigned int pkru = context->pkru;
 	irqentry_state_t irq_state;
 	unsigned long sequence;
 	unsigned long voluntary = current->nvcsw, involuntary = current->nivcsw;
@@ -498,49 +363,13 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	 */
 	wrfsbase(0);
 	context_to_regs(context, &regs);
-	from_user = gflux_entry_from_user(&regs, pkru,
+	from_user = gflux_entry_from_user(&regs,
 		context->software_flags & GFLUX_CONTEXT_IN_KERNEL);
-#ifdef CONFIG_GFLUX_MPK
-	/* A single-stepped App CALL may land at the first byte of a syscall
-	 * gate. No gate instruction has executed yet: consume its task-owned
-	 * XOL completion (including the CALL return-address fixup) as App work,
-	 * before the audited transition-PC rule treats it as a kernel tail.
-	 * Only exact entry PCs and captured App PKRU qualify; a middle-of-gate
-	 * exception never gains authority from an application-selected RIP.
-	 */
-	if (pkru == GFLUX_MPK_APP_PKRU && exception.vector == GFLUX_TRAP_DB &&
-	    gflux_xol_pending() &&
-	    (regs.ip == (unsigned long)gflux_syscall_fast ||
-	     regs.ip == (unsigned long)gflux_syscall_rewrite_fast))
-		from_user = true;
-	/* A rejected domain-gate entry is an application fault, even if the
-	 * attempt reached WRPKRU before failing its immediate value/GS check.
-	 * Never resume that application with the temporary kernel PKRU.
-	 */
-	if (regs.ip == (unsigned long)__gflux_mpk_bad_pkru) {
-		from_user = true;
-		pkru = GFLUX_MPK_APP_PKRU;
-	}
-#endif
 	regs.umode = from_user;
-	retry_pkey = gflux_retry_kernel_pkey_fault(&regs, &exception, pkru);
-	if (retry_pkey)
-		pr_warn_ratelimited("gflux recovered inconsistent kernel PKU fault: comm=%s pid=%d\n",
-				    current->comm, task_pid_nr(current));
-	if (unlikely(!from_user && exception.vector == GFLUX_TRAP_PF &&
-		     (exception.error & GFLUX_PF_PKEY) && !retry_pkey)) {
-		unsigned long delivery_gs;
-
-		asm volatile("rdgsbase %0" : "=r"(delivery_gs));
-		pr_emerg("gflux kernel PKU fault: cpu=%u comm=%s pid=%d saved_pkru=%x saved_fs=%lx software_flags=%llx delivery_gs=%lx\n",
-			 raw_smp_processor_id(), current->comm, task_pid_nr(current),
-			 pkru, fsbase, context->software_flags, delivery_gs);
-	}
 	fast_candidate = from_user && exception.vector == GFLUX_TRAP_PF &&
 		(context->software_flags & GFLUX_CONTEXT_LOCAL_PF_RF_SAFE) &&
-		!(exception.error & (GFLUX_PF_INSTRUCTION | GFLUX_PF_PKEY | GFLUX_PF_RESERVED)) &&
+		!(exception.error & (GFLUX_PF_INSTRUCTION | GFLUX_PF_RESERVED)) &&
 		!(regs.flags & X86_EFLAGS_TF) && !current->ptrace &&
-		gflux_xol_idle() &&
 		!test_thread_flag(TIF_NEED_FPU_LOAD);
 	lazy_user_xstate = fast_candidate && !(exception.error & GFLUX_PF_PRESENT);
 	/* Ordinary MM work is compiled without FP instructions. Keep the live
@@ -565,8 +394,7 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 	irq_state = irqentry_enter(&regs);
 	if (!from_user && irq_enabled)
 		local_irq_enable();
-	if (!retry_pkey)
-		gflux_handle_exception(&regs, &exception);
+	gflux_handle_exception(&regs, &exception);
 	local_irq_disable();
 	irqentry_exit(&regs, irq_state);
 	current->thread.regs = old_regs;
@@ -587,6 +415,6 @@ asmlinkage __noreturn void gflux_exception_entry(struct gflux_context *context,
 		 */
 		regs.flags &= ~X86_EFLAGS_RF;
 	}
-	gflux_return_regs(&regs, fsbase, pkru, from_user || irq_enabled);
+	gflux_return_regs(&regs, fsbase, from_user || irq_enabled);
 }
 

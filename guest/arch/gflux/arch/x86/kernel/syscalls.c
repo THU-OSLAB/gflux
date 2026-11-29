@@ -197,9 +197,6 @@ static long flux_protect_user_range(unsigned long start, unsigned long len,
 	unsigned long failure_prot = final_prot & ~(PROT_WRITE | PROT_EXEC);
 	long ret;
 	bool range_published = false;
-#ifdef CONFIG_GFLUX_MPK
-	bool kernel_pkey = false;
-#endif
 
 	if (!len)
 		return 0;
@@ -251,26 +248,12 @@ static long flux_protect_user_range(unsigned long start, unsigned long len,
 				goto out_failure_prot;
 			}
 	}
-#ifdef CONFIG_GFLUX_MPK
-	ret = flux_host_mm_rekey_aliases(start, rewrite_len >> PAGE_SHIFT,
-					  FLUX_MPK_KERNEL_PKEY);
-	kernel_pkey = !ret;
-	if (ret)
-		goto out_failure_prot;
-#endif
 	if (final_prot & PROT_EXEC)
 		ret = flux_rewrite_exec_serialized((void *)start, rewrite_len);
 	else
 		ret = flux_invalidate_exec_range(start, rewrite_len, true);
 	if (ret)
 		goto out_failure_prot;
-#ifdef CONFIG_GFLUX_MPK
-	ret = flux_host_mm_rekey_aliases(start, rewrite_len >> PAGE_SHIFT,
-					  FLUX_MPK_APP_PKEY);
-	if (ret)
-		goto out_failure_prot;
-	kernel_pkey = false;
-#endif
 	ret = sys_mprotect(start, rewrite_len, final_prot);
 	if (!ret && (final_prot & PROT_EXEC) && !IS_ENABLED(CONFIG_GFLUX_UINTR)) {
 		unsigned long addr;
@@ -288,17 +271,6 @@ static long flux_protect_user_range(unsigned long start, unsigned long len,
 		goto out_restore_personality;
 
 out_failure_prot:
-#ifdef CONFIG_GFLUX_MPK
-	if (kernel_pkey) {
-		long rekey_ret;
-
-		rekey_ret = flux_host_mm_rekey_aliases(
-			start, rewrite_len >> PAGE_SHIFT,
-			FLUX_MPK_APP_PKEY);
-		if (!ret)
-			ret = rekey_ret;
-	}
-#endif
 	/* Do not return a failed rewrite range to userspace as writable code. */
 	sys_mprotect(start, rewrite_len, failure_prot);
 out_restore_personality:
@@ -317,11 +289,7 @@ SYSCALL_DEFINE5(flux_perf_event_open,
 
 SYSCALL_DEFINE2(flux_process_mrelease, int, pidfd, unsigned int, flags)
 {
-#ifdef CONFIG_GFLUX_MPK
-	return -EPERM;
-#else
 	return sys_process_mrelease(pidfd, flags);
-#endif
 }
 
 asmlinkage long sys_flux_mmap(unsigned long addr, unsigned long len,
@@ -410,12 +378,12 @@ static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
 	regs->orig_ax = regs->ax = nr;
 	/* return address has been pushed on the stack */
 	if (rewritten)
-		regs->uirrv = !!(return_ip & FLUX_REWRITTEN_SYSCALL_TAG);
-	regs->ip = rewritten ? return_ip & ~FLUX_REWRITTEN_SYSCALL_TAG : return_ip;
+		regs->irq_vector = !!(return_ip & FLUX_RAW_SYSCALL_TAG);
+	regs->ip = rewritten ? return_ip & ~FLUX_RAW_SYSCALL_TAG : return_ip;
 	regs->sp += sizeof(u64);
 
 	/* Raw Linux syscalls preserve SIMD on both fast and slow entry. */
-	if (rewritten && regs->uirrv) {
+	if (rewritten && regs->irq_vector) {
 		save_xstate_full(task_xstate(current));
 		set_thread_flag(TIF_NEED_FPU_LOAD);
 	}
@@ -451,9 +419,6 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 		nr = syscall_enter_from_user_mode_work(regs, nr);
 
 	unr = nr;
-#ifdef CONFIG_GFLUX_MPK
-	flux_mpk_uaccess_enter();
-#endif
 	if (likely(unr < NR_syscalls)) {
 		unr = array_index_nospec(unr, NR_syscalls);
 		sys_fn = (syscall_ptr_t)syscall_table[unr];
@@ -498,9 +463,6 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 		     (ti_work & (_TIF_SIGPENDING | _TIF_NOTIFY_RESUME))))
 		goto slow_exit;
 
-#ifdef CONFIG_GFLUX_MPK
-	flux_mpk_uaccess_exit();
-#endif
 	flux_restore_user_fpstate(ti_work);
 	/*
 	 * Host calls restore their captured TLS and task switches install this
@@ -516,9 +478,6 @@ asmlinkage long syscall_entry_fast(long nr, long a1, long a2, long a3, long a4,
 slow_exit:
 	regs->ax = ret;
 	syscall_exit_to_user_mode(regs);
-#ifdef CONFIG_GFLUX_MPK
-	flux_mpk_uaccess_exit();
-#endif
 	syscall_ret_to_user(regs);
 	unreachable();
 }
@@ -534,9 +493,6 @@ asmlinkage void syscall_entry_slow(struct pt_regs *regs, int nr)
 	nr = syscall_enter_from_user_mode_work(regs, nr);
 	instrumentation_begin();
 
-#ifdef CONFIG_GFLUX_MPK
-	flux_mpk_uaccess_enter();
-#endif
 	if (!do_syscall_inst(regs, nr) && nr != -1)
 		regs->ax = sys_ni_syscall();
 	dbg_sys(nr, regs->di, regs->si, regs->dx, regs->r10, regs->r8, regs->r9,
@@ -544,42 +500,9 @@ asmlinkage void syscall_entry_slow(struct pt_regs *regs, int nr)
 
 	instrumentation_end();
 	syscall_exit_to_user_mode(regs);
-#ifdef CONFIG_GFLUX_MPK
-	flux_mpk_uaccess_exit();
-#endif
 	syscall_ret_to_user(regs);
 }
 
-#ifdef CONFIG_GFLUX_MPK
-/* The deferred XOL entry already completed irqentry_enter() and saved SIMD. */
-void __noreturn flux_xol_syscall(struct pt_regs *interrupted)
-{
-	struct pt_regs *regs = task_sys_regs(current);
-	int nr = interrupted->ax;
-
-	memcpy(regs, interrupted, sizeof(*regs));
-	current->thread.regs = regs;
-	regs->orig_ax = nr;
-	regs->uirrv = 1; /* Native two-byte syscall restart semantics. */
-	regs->ip += 2;
-	regs->cx = regs->ip;
-	regs->r11 = regs->eflags;
-#ifdef CONFIG_SECCOMP
-	if (current->seccomp.mode != SECCOMP_MODE_DISABLED)
-		set_syscall_work(SECCOMP);
-#endif
-	nr = syscall_enter_from_user_mode_work(regs, nr);
-	instrumentation_begin();
-	flux_mpk_uaccess_enter();
-	if (!do_syscall_inst(regs, nr) && nr != -1)
-		regs->ax = sys_ni_syscall();
-	instrumentation_end();
-	syscall_exit_to_user_mode(regs);
-	flux_mpk_uaccess_exit();
-	syscall_ret_to_user(regs);
-	unreachable();
-}
-#endif
 
 /**
  * syscall_entry_env - slow path for syscalls called from Flux
@@ -588,9 +511,6 @@ void __noreturn flux_xol_syscall(struct pt_regs *interrupted)
 asmlinkage void syscall_entry_env(struct pt_regs *regs, int nr)
 {
 	struct pt_regs *old_regs = current->thread.regs;
-#ifdef CONFIG_GFLUX_MPK
-	unsigned int uaccess_depth = flux_mpk_uaccess_suspend();
-#endif
 
 	syscall_prepare_regs(regs, nr, false);
 	enter_from_user_mode(regs);
@@ -609,9 +529,6 @@ asmlinkage void syscall_entry_env(struct pt_regs *regs, int nr)
 
 	current->thread.regs = old_regs;
 
-#ifdef CONFIG_GFLUX_MPK
-	flux_mpk_uaccess_resume(uaccess_depth);
-#endif
 
 	/*
 	 * Env syscalls return to Flux runtime C code, not directly to Flux
@@ -646,7 +563,6 @@ SYSCALL_DEFINE1(flux_pkey_free, int, pkey)
 	return -ENOSYS;
 }
 
-#ifndef CONFIG_GFLUX_MPK
 SYSCALL_DEFINE1(host_iopl, unsigned int, level)
 {
 	unsigned long old;
@@ -681,7 +597,6 @@ SYSCALL_DEFINE3(host_ioperm, unsigned long, from, unsigned long, num, int,
 
 	return flux_host_ioperm(from, num, turn_on);
 }
-#endif
 
 /*
  * Rewriting is the architecture operation. VMA permissions, splitting, file

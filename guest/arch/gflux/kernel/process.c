@@ -18,11 +18,8 @@
 #include <linux/slab.h>
 
 #include <asm/syscalls.h>
-#include <asm/exec_image.h>
 #include <asm/aspace.h>
 #include <asm/return.h>
-#include <asm/rewrite.h>
-#include <asm/uaccess_guard.h>
 #include <asm/current.h>
 #include <asm/mmu.h>
 #include <asm/smp.h>
@@ -34,11 +31,9 @@
 #include <asm/cpuid.h>
 #include <asm/processor.h>
 #include <asm/syscall.h>
-#include <asm/xol.h>
 #include <asm/ioport.h>
 
 #include <uapi/asm/prctl.h>
-#include <uapi/gflux/exec_image.h>
 #include <uapi/asm/unistd_64.h>
 
 #ifdef CONFIG_DEBUG_PROC_SWITCH
@@ -80,19 +75,12 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	memcpy(dst, src, arch_task_struct_size);
 	dst->thread.return_state = NULL;
-#ifdef CONFIG_GFLUX_MPK
-	dst->thread.xol = NULL;
-	dst->thread.kernel_pkey_retry = false;
-#endif
 	return 0;
 }
 
 void arch_release_task_struct(struct task_struct *tsk)
 {
 	gflux_return_release(tsk);
-	gflux_xol_release(tsk);
-#ifdef CONFIG_GFLUX_MPK
-#endif
 }
 
 void exit_thread(struct task_struct *task)
@@ -129,37 +117,17 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	mutex_init(&ctx->return_mutex);
 	ctx->return_slots = NULL;
 	ctx->runtime_header = NULL;
-	mutex_init(&ctx->rewrite_mutex);
-	mutex_init(&ctx->rewrite_state_mutex);
-	seqlock_init(&ctx->rewrite_range_lock);
-	ctx->rewrite_start = 0;
-	ctx->rewrite_end = 0;
 	/* PID 1's first ELF exec starts from a kernel task, not TIF_USER. */
 	/* A failed allocation below must never release a handle copied by fork. */
 	ctx->aspace_handle = 0;
-	ctx->rewrite_state = NULL;
-	ctx->rewrite_owner = NULL;
-	ctx->exec_fork_source = NULL;
-	ctx->exec_publish = NULL;
-	/* dup_mm copies this context before acquiring the rewrite transaction
-	 * lock. A concurrent publisher's temporary quarantine is not inherited.
-	 */
-	ctx->rewrite_quarantined = false;
-	ctx->uaccess_srcu = NULL;
-	ret = gflux_uaccess_init(mm);
-	if (ret)
-		return ret;
 	ctx->return_slots = kmalloc(sizeof(*ctx->return_slots), GFP_KERNEL);
-	if (!ctx->return_slots) {
-		gflux_uaccess_destroy(mm);
+	if (!ctx->return_slots)
 		return -ENOMEM;
-	}
 	ida_init(ctx->return_slots);
 	ret = gflux_aspace_init(mm);
 	if (ret) {
 		kfree(ctx->return_slots);
 		ctx->return_slots = NULL;
-		gflux_uaccess_destroy(mm);
 	}
 	return ret;
 }
@@ -169,21 +137,13 @@ void destroy_context(struct mm_struct *mm)
 	mm_context_t *ctx = &mm->context;
 
 	/* Normally retired by exit_mmap; this also covers later mm_init failure. */
-	gflux_uaccess_destroy(mm);
-	gflux_rewrite_destroy(mm);
 	gflux_aspace_release(mm);
 	if (ctx->runtime_header)
 		put_page(ctx->runtime_header);
 	ida_destroy(ctx->return_slots);
 	kfree(ctx->return_slots);
 	mutex_destroy(&ctx->return_mutex);
-	mutex_destroy(&ctx->rewrite_state_mutex);
-	mutex_destroy(&ctx->rewrite_mutex);
 }
-
-#define GFLUX_UINTR_RETURN_PREFAULT_SIZE \
-	(128 + sizeof(unsigned long) + 160 + \
-	 4 * sizeof(unsigned long) + 15)
 
 int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 {
@@ -220,36 +180,12 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	/*
 	 * Fork-family syscalls always build their complete user frame in the fixed
 	 * task-top slot. current->thread.regs may transiently name a lower-half
-	 * UINTR frame and must not become the child's persistent return context.
+	 * IRQ entry frame and must not become the child's persistent context.
 	 */
 	memcpy(regs, task_sys_regs(current), sizeof(struct pt_regs));
 	regs->ax = 0;
 	if (sp)
 		regs->sp = sp;
-
-	/*
-	 * A CLONE_VM child can receive its first UINTR before it has touched the
-	 * stack supplied to clone().  Materialize that stack while the parent is
-	 * still in ordinary gFlux kernel context, rather than later from a host
-	 * POSIX fault frame whose captured UIF must remain clear until
-	 * rt_sigreturn.
-	 *
-	 * The deepest return boundary starts 128 bytes below the child RSP for
-	 * the SysV red zone, consumes one flags word, then needs the 160-byte
-	 * UISTACKADJUST and the four-qword hardware frame.  The safe helper walks
-	 * the gFlux MM directly, so it may sleep here without suspending a host
-	 * signal transaction; the set_ptes hook installs the matching host alias.
-	 *
-	 * Keep this best-effort.  Native clone does not eagerly reject an invalid
-	 * child stack, and the eventual access must retain that behavior.
-	 */
-	sp = regs->sp;
-	if ((clone_flags & CLONE_VM) &&
-	    sp >= GFLUX_UINTR_RETURN_PREFAULT_SIZE)
-		(void)fault_in_safe_writeable(
-			(char __user *)(sp - GFLUX_UINTR_RETURN_PREFAULT_SIZE),
-			GFLUX_UINTR_RETURN_PREFAULT_SIZE);
-
 
 	if (clone_flags & CLONE_SETTLS)
 		p->thread.fsbase = tls;
@@ -260,7 +196,6 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 void flush_thread(void)
 {
 	gflux_return_release(current);
-	gflux_xol_release(current);
 	current->thread.call_fpu_discardable = false;
 	current->thread.call_fp_control_saved = false;
 	current->thread.fsbase = 0;
@@ -349,8 +284,6 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 	int ret = 0;
 
 	switch (option) {
-	case ARCH_GFLUX_IMMUTABLE_EXEC:
-		return gflux_exec_image_register(arg2);
 	case ARCH_SET_FS:
 		if (arg2 >= TASK_SIZE)
 			return -EPERM;

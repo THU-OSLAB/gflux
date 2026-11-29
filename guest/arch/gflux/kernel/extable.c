@@ -59,12 +59,6 @@ int fixup_exception(struct pt_regs *regs, int trapnr, unsigned long error_code,
 		regs->r10 = trapnr | (1UL << 63);
 		return ex_handler_default(e, regs);
 
-	case EX_TYPE_GFLUX_MPK_READ:
-		regs->ax = 0;
-		regs->dx = fault_addr;
-		regs->cx = error_code | (1UL << 63);
-		return ex_handler_default(e, regs);
-
 	default:
 		pr_err("Unknown ex_table type %d at 0x%llx\n", type, regs->ip);
 		BUG();

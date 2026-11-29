@@ -91,29 +91,29 @@ bool flux_control_vma_shared(const struct vm_area_struct *vma)
 	return vma->vm_file && vma->vm_file->f_op->mmap == flux_mmap;
 }
 
-static long flux_uintr_ioctl(struct file *filp, unsigned int cmd,
+static long flux_irq_ioctl(struct file *filp, unsigned int cmd,
 			     unsigned long arg)
 {
 	switch (cmd) {
 	case FLUX_DEV_IO_UINTR_SETUP:
-		return uintr_setup_percpu(filp, arg);
+		return irq_setup_percpu(filp, arg);
 	default:
-		pr_err("unknown uintr ioctl command: %u\n", cmd);
+		pr_err("unknown irq ioctl command: %u\n", cmd);
 		return -EINVAL;
 	}
 	return 0;
 }
 
-static int flux_uintr_open(struct inode *inode, struct file *filp)
+static int flux_irq_open(struct inode *inode, struct file *filp)
 {
-	pr_info("uintr device opened %lx\n", (unsigned long)filp);
+	pr_info("irq device opened %lx\n", (unsigned long)filp);
 	return 0;
 }
 
-static int flux_uintr_release(struct inode *inode, struct file *filp)
+static int flux_irq_release(struct inode *inode, struct file *filp)
 {
-	pr_info("uintr device released %lx\n", (unsigned long)filp);
-	uintr_file_release(filp);
+	pr_info("irq device released %lx\n", (unsigned long)filp);
+	irq_file_release(filp);
 	return 0;
 }
 
@@ -136,12 +136,12 @@ static long flux_mm_ioctl(struct file *filp, unsigned int cmd,
 		err = -EOPNOTSUPP;
 		break;
 	case FLUX_DEV_IO_TAKE_FRAME_UINTR:
-		err = uintr_take_frame_fault(arg);
+		err = irq_take_frame_fault(arg);
 		break;
 	case FLUX_DEV_IO_MM_FEATURES:
 		err = IS_ENABLED(CONFIG_HUGETLB_PMD_PAGE_TABLE_SHARING) ?
 			FLUX_MM_FEATURE_HUGETLB_PMD_SHARE : 0;
-		if (flux_has_uintr())
+		if (flux_has_irq())
 			err |= FLUX_MM_FEATURE_UINTR;
 		break;
 	case FLUX_DEV_IO_PREPARE_FORK_FAULTS:
@@ -253,14 +253,14 @@ static struct flux_dev flux_devs[] = {
 			.mmap = flux_mmap,
 		}
 	},
-	[FLUX_UINTR_DEV] = {
-		.minor = FLUX_UINTR_DEV,
-		.name = FLUX_UINTR_DEV_NAME,
+	[FLUX_IRQ_DEV] = {
+		.minor = FLUX_IRQ_DEV,
+		.name = FLUX_IRQ_DEV_NAME,
 		.fops = {
 			.owner = THIS_MODULE,
-			.unlocked_ioctl = flux_uintr_ioctl,
-			.open = flux_uintr_open,
-			.release = flux_uintr_release,
+			.unlocked_ioctl = flux_irq_ioctl,
+			.open = flux_irq_open,
+			.release = flux_irq_release,
 		},
 	},
 	[FLUX_MM_DEV] = {
@@ -359,10 +359,10 @@ static int __init flux_init(void)
 	pr_info("number of CPUs: %d\n", nr_cpu_ids);
 	pr_info("shared memory allocated at %llx\n", (u64)flux_shm);
 
-	err = uintr_init();
+	err = irq_init();
 	if (err) {
 		pr_err("failed to initialize UINTR: %d\n", err);
-		goto fail_uintr;
+		goto fail_irq;
 	}
 
 	err = flux_mm_hook_init();
@@ -371,7 +371,7 @@ static int __init flux_init(void)
 		goto fail_filter;
 	}
 
-	err = flux_has_uintr() ? flux_uintr_signal_hook_init() : 0;
+	err = flux_has_irq() ? flux_irq_signal_hook_init() : 0;
 	if (err) {
 		pr_err("failed to initialize UINTR signal hooks: %d\n", err);
 		goto fail_signal_hook;
@@ -379,11 +379,11 @@ static int __init flux_init(void)
 
 	return 0;
 fail_signal_hook:
-	flux_uintr_signal_hook_exit();
+	flux_irq_signal_hook_exit();
 	flux_mm_hook_exit();
 fail_filter:
-	uintr_exit();
-fail_uintr:
+	irq_exit();
+fail_irq:
 	free_pages((unsigned long)flux_shm, order);
 fail_shm:
 fail_dev_init:
@@ -404,10 +404,10 @@ static void __exit flux_exit(void)
 			  nr_cpu_ids * sizeof(struct flux_shm_percpu));
 
 	flux_mpk_hook_exit();
-	flux_uintr_signal_hook_exit();
+	flux_irq_signal_hook_exit();
 	flux_mm_hook_exit();
 
-	uintr_exit();
+	irq_exit();
 
 	free_pages((unsigned long)flux_shm, order);
 

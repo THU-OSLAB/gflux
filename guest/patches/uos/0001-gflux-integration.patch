@@ -531,21 +531,6 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  }
  
  /*
---- a/mm/migrate.c
-+++ b/mm/migrate.c
-@@ -433,7 +433,12 @@
- 							pvmw.address, rmap_flags);
- 			else
- 				folio_add_file_rmap_pte(folio, new, vma);
-+#ifdef CONFIG_GFLUX
-+			gflux_restore_migration_pte(vma, pvmw.address, pvmw.pte,
-+						    old_pte, pte, rmap_walk_arg->folio, folio);
-+#else
- 			set_pte_at(vma->vm_mm, pvmw.address, pvmw.pte, pte);
-+#endif
- 		}
- 		if (READ_ONCE(vma->vm_flags) & VM_LOCKED)
- 			mlock_drain_local();
 --- a/mm/mmap.c
 +++ b/mm/mmap.c
 @@ -860,6 +860,11 @@
@@ -637,31 +622,8 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux uos host
  	}
  
  	/* we're ready, commit */
---- a/mm/rmap.c
-+++ b/mm/rmap.c
-@@ -2701,6 +2701,9 @@
- 				if (pte_swp_uffd_wp(pteval))
- 					swp_pte = pte_swp_mkuffd_wp(swp_pte);
- 			}
-+#ifdef CONFIG_GFLUX
-+			swp_pte = gflux_migration_entry(vma, folio, pteval, swp_pte);
-+#endif
- 			if (folio_test_hugetlb(folio))
- 				set_huge_pte_at(mm, address, pvmw.pte, swp_pte,
- 						hsz);
 --- a/mm/vma.c
 +++ b/mm/vma.c
-@@ -483,6 +483,10 @@
- 	struct mm_struct *mm = unmap->first->vm_mm;
- 	struct mmu_gather tlb;
- 
-+#ifdef CONFIG_GFLUX
-+	/* Detached VMAs still own rewrite records until this committed unmap. */
-+	gflux_discard_exec(mm, unmap->vma_start, unmap->vma_end);
-+#endif
- 	tlb_gather_mmu(&tlb, mm);
- 	update_hiwater_rss(mm);
- 	unmap_vmas(&tlb, unmap);
 @@ -3132,6 +3136,11 @@
  	if (address >= (TASK_SIZE & PAGE_MASK))
  		return -ENOMEM;

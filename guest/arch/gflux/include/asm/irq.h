@@ -21,14 +21,8 @@ extern struct irq_desc *gflux_timer_desc;
 /* Host notification entry, implemented by the architecture assembly. */
 void gflux_irq_entry(void);
 
-#ifdef CONFIG_GFLUX_MPK
-asmlinkage __noreturn void gflux_irq_handler(struct pt_regs *regs,
-					 unsigned int interrupted_pkru,
-					 struct xregs_state *interrupted_xstate);
-#else
 asmlinkage __noreturn void gflux_irq_handler(struct pt_regs *regs,
 					 struct xregs_state *interrupted_xstate);
-#endif
 #ifdef CONFIG_PCI_MSI
 void gflux_handle_device_irq(unsigned int slot);
 #else

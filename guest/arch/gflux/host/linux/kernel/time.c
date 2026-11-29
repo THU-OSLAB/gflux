@@ -88,7 +88,7 @@ void __init time_init(void)
 		return;
 	}
 
-	uintr_timer_init();
+	irq_timer_init();
 
 	return;
 }

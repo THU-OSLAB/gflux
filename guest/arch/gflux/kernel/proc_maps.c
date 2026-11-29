@@ -12,9 +12,7 @@
 
 #include <asm/proc_maps.h>
 #include <asm/syscalls.h>
-#include <asm/rewrite.h>
 
-#include <uapi/gflux/rewrite.h>
 
 #define GFLUX_PROCFS_IOCTL_MAGIC 'f'
 

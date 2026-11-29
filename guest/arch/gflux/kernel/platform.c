@@ -13,7 +13,6 @@
 #include <asm/aspace.h>
 #include <asm/exception.h>
 #include <asm/return.h>
-#include <asm/rewrite.h>
 #include <asm/notify.h>
 #include <asm/r0_call.h>
 #include <asm/irqflags.h>
@@ -114,7 +113,6 @@ void gflux_rebind_notify(void)
 		.notify_handler = (unsigned long)gflux_irq_entry,
 		.notify_stack = stack,
 		.notify_state = (unsigned long)gflux_current_notify(),
-		.mpk = IS_ENABLED(CONFIG_GFLUX_MPK),
 	};
 	long policy;
 

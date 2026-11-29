@@ -20,7 +20,6 @@
 #include <asm/processor.h>
 #include <asm/fpu.h>
 #include <asm/syscall.h>
-#include <asm/xol.h>
 #include <asm/signal.h>
 #include <asm/notify.h>
 #include <asm/exception.h>
@@ -29,21 +28,13 @@
 #include <asm/platform.h>
 
 #include <uapi/gflux/ops.h>
-#include <uapi/gflux/mpk.h>
 #include <uapi/gflux/boot.h>
 
 extern int gflux_timer_irq;
 
-static __noreturn void irq_return(struct pt_regs *regs
-#ifdef CONFIG_GFLUX_MPK
-				 , unsigned int pkru
-#endif
-)
+static __noreturn void irq_return(struct pt_regs *regs)
 {
-#ifndef CONFIG_GFLUX_MPK
-	unsigned int pkru = GFLUX_MPK_KERNEL_PKRU;
-#endif
-	gflux_return_regs(regs, rdfsbase(), pkru, true);
+	gflux_return_regs(regs, rdfsbase(), true);
 }
 
 /* Registered once per CPU; never shared with an application domain. */
@@ -144,8 +135,8 @@ void gflux_shutdown(int cpu)
 
 static void handle_ipi(struct pt_regs *regs)
 {
-	unsigned long uirrv = regs->uirrv;
-	unsigned long vec = uirrv - GFLUX_NOTIFY_IPI_BASE;
+	unsigned long irq_vector = regs->irq_vector;
+	unsigned long vec = irq_vector - GFLUX_NOTIFY_IPI_BASE;
 
 	switch (vec) {
 	case GFLUX_IPI_RESCHED:
@@ -190,9 +181,9 @@ static void do_irq(struct pt_regs *regs, struct irq_desc *desc)
 }
 static void gflux_irq_dispatch_vector(struct pt_regs *regs, u64 vector)
 {
-	u64 saved_uirrv = regs->uirrv;
+	u64 saved_irq_vector = regs->irq_vector;
 
-	regs->uirrv = vector;
+	regs->irq_vector = vector;
 
 	if (vector == GFLUX_NOTIFY_TIMER) {
 		do_irq(regs, gflux_timer_desc);
@@ -214,7 +205,7 @@ static void gflux_irq_dispatch_vector(struct pt_regs *regs, u64 vector)
 		pr_err("unknown notification vector: %llu\n",
 		       (unsigned long long)vector);
 	}
-	regs->uirrv = saved_uirrv;
+	regs->irq_vector = saved_irq_vector;
 }
 /*
  * Finish generic exit work, including a pending schedule, with task-owned
@@ -227,7 +218,7 @@ static __noreturn void irq_exit_to_user(struct pt_regs *regs,
 {
 	/* The task owns its registers before generic exit work can schedule. */
 	regs->flags |= GFLUX_REGS_R0_ENTRY;
-	regs->uirrv = 0;
+	regs->irq_vector = 0;
 	irqentry_exit_to_user_mode(regs);
 	current->thread.regs = old_regs;
 	syscall_ret_to_user(regs);
@@ -244,10 +235,6 @@ static __noreturn void irq_handle_user(struct pt_regs *regs,
 	struct pt_regs *old_regs = current->thread.regs;
 	struct xregs_state *xstate = task_xstate(current);
 
-#ifdef CONFIG_GFLUX_MPK
-	if (unlikely(current->thread.xol))
-		gflux_xol_interrupt(regs);
-#endif
 	current->thread.fsbase = interrupted_fsbase;
 	current->thread.regs = regs;
 	memset(&xstate->header, 0, sizeof(xstate->header));
@@ -255,7 +242,7 @@ static __noreturn void irq_handle_user(struct pt_regs *regs,
 	set_thread_flag(TIF_NEED_FPU_LOAD);
 
 	irqentry_enter(regs);
-	gflux_irq_dispatch_vector(regs, regs->uirrv);
+	gflux_irq_dispatch_vector(regs, regs->irq_vector);
 
 	if (read_thread_flags() & EXIT_TO_USER_MODE_WORK)
 		irq_exit_to_user(regs, old_regs);
@@ -264,9 +251,6 @@ static __noreturn void irq_handle_user(struct pt_regs *regs,
 	current->thread.regs = old_regs;
 	exit_to_user_mode();
 	irq_return(regs
-#ifdef CONFIG_GFLUX_MPK
-			 , GFLUX_MPK_APP_PKRU
-#endif
 	);
 }
 
@@ -280,9 +264,6 @@ static __noreturn void irq_handle_kernel(struct pt_regs *regs,
 					 struct xregs_state *interrupted_xstate,
 					 unsigned long interrupted_fsbase,
 					 bool restore_in_kernel
-#ifdef CONFIG_GFLUX_MPK
-					 , unsigned int interrupted_pkru
-#endif
 )
 {
 	struct pt_regs *old_regs = current->thread.regs;
@@ -295,7 +276,7 @@ static __noreturn void irq_handle_kernel(struct pt_regs *regs,
 	current->thread.regs = regs;
 	preempt_disable();
 	irq_state = irqentry_enter(regs);
-	gflux_irq_dispatch_vector(regs, regs->uirrv);
+	gflux_irq_dispatch_vector(regs, regs->irq_vector);
 	irqentry_exit(regs, irq_state);
 	preempt_enable_no_resched();
 	current->thread.regs = old_regs;
@@ -305,9 +286,6 @@ static __noreturn void irq_handle_kernel(struct pt_regs *regs,
 	wrfsbase(interrupted_fsbase);
 	BUG_ON(restore_xstate(interrupted_xstate));
 	irq_return(regs
-#ifdef CONFIG_GFLUX_MPK
-			 , interrupted_pkru
-#endif
 	);
 }
 
@@ -318,9 +296,6 @@ static __noreturn void irq_handle_kernel(struct pt_regs *regs,
  */
 asmlinkage __noreturn void gflux_irq_handler(
 	struct pt_regs *regs
-#ifdef CONFIG_GFLUX_MPK
-	, unsigned int interrupted_pkru
-#endif
 	, struct xregs_state *interrupted_xstate
 )
 {
@@ -331,11 +306,7 @@ asmlinkage __noreturn void gflux_irq_handler(
 	 * privilege. An App-selected RSP inside a kernel stack is not authority.
 	 */
 	this_cpu_inc(gflux_async_sequence);
-#ifndef CONFIG_GFLUX_MPK
-	unsigned int interrupted_pkru = GFLUX_MPK_KERNEL_PKRU;
-#endif
-	from_user = gflux_entry_from_user(regs, interrupted_pkru,
-		this_cpu_read(tls_pcpu.in_kernel));
+	from_user = gflux_entry_from_user(regs, this_cpu_read(tls_pcpu.in_kernel));
 	restore_in_kernel = !from_user && !this_cpu_read(tls_pcpu.in_kernel);
 	if (restore_in_kernel)
 		this_cpu_write(tls_pcpu.in_kernel, true);
@@ -346,8 +317,5 @@ asmlinkage __noreturn void gflux_irq_handler(
 		irq_handle_user(regs, interrupted_fsbase);
 	irq_handle_kernel(regs, interrupted_xstate, interrupted_fsbase,
 			    restore_in_kernel
-#ifdef CONFIG_GFLUX_MPK
-			    , interrupted_pkru
-#endif
 	);
 }

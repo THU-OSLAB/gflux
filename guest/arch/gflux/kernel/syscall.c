@@ -18,9 +18,7 @@
 #include <asm/return.h>
 #include <asm/syscall.h>
 #include <asm/syscalls.h>
-#include <asm/xol.h>
 
-#include <uapi/gflux/rewrite.h>
 
 SYSCALL_DEFINE5(gflux_perf_event_open,
 		struct perf_event_attr __user *, attr_uptr,
@@ -104,16 +102,16 @@ static __always_inline bool gflux_call_regs_equal(const struct pt_regs *a,
 		 (a->di ^ b->di) |
 		 (a->ax ^ b->ax) |
 		 (a->orig_ax ^ b->orig_ax) |
-		 (a->uirrv ^ b->uirrv) |
+		 (a->irq_vector ^ b->irq_vector) |
 		 (a->ip ^ b->ip));
 }
 
 static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
-					bool rewritten)
+					bool call_entry)
 {
 	unsigned long return_ip;
 
-	if (rewritten)
+	if (call_entry)
 		current->thread.fsbase = rdfsbase();
 	return_ip = *(u64 *)regs->sp;
 	/* save regs pointer */
@@ -126,24 +124,13 @@ static inline void syscall_prepare_regs(struct pt_regs *regs, long nr,
 	regs->orig_ax = nr;
 	regs->ax = -ENOSYS;
 	/* return address has been pushed on the stack */
-	if (rewritten)
-		regs->uirrv = !!(return_ip & GFLUX_REWRITTEN_SYSCALL_TAG);
-	regs->ip = rewritten ? return_ip & ~GFLUX_REWRITTEN_SYSCALL_TAG : return_ip;
+	regs->irq_vector = 0;
+	regs->ip = return_ip;
 	regs->sp += sizeof(u64);
 
 	current->thread.call_fpu_discardable =
-		(regs->flags & GFLUX_REGS_SYSCALL_C_ABI) && !regs->uirrv &&
+		(regs->flags & GFLUX_REGS_SYSCALL_C_ABI) && !regs->irq_vector &&
 		!current->ptrace && !(regs->flags & X86_EFLAGS_TF);
-#ifdef CONFIG_GFLUX_MPK
-	if (current->thread.xol && gflux_xol_pending())
-		current->thread.call_fpu_discardable = false;
-#endif
-
-	/* Raw Linux syscalls preserve SIMD on both fast and slow entry. */
-	if (rewritten && regs->uirrv) {
-		save_xstate_full(task_xstate(current));
-		set_thread_flag(TIF_NEED_FPU_LOAD);
-	}
 }
 
 static void __noreturn syscall_return_work(struct pt_regs *regs)
@@ -266,11 +253,8 @@ slow_exit: {
 	struct pt_regs original;
 	unsigned long fsbase = current->thread.fsbase;
 	bool call_return = (regs->flags & GFLUX_REGS_SYSCALL_C_ABI) &&
-		!regs->uirrv && !(regs->flags & X86_EFLAGS_TF) && !current->ptrace;
+		!regs->irq_vector && !(regs->flags & X86_EFLAGS_TF) && !current->ptrace;
 
-#ifdef CONFIG_GFLUX_MPK
-	call_return = call_return && (!current->thread.xol || !gflux_xol_pending());
-#endif
 	regs->ax = ret;
 	if (call_return)
 		original = *regs;
@@ -311,7 +295,7 @@ void __noreturn gflux_direct_syscall(struct pt_regs *interrupted)
 	current->thread.regs = regs;
 	regs->orig_ax = nr;
 	regs->ax = -ENOSYS;
-	regs->uirrv = 1; /* Native two-byte syscall restart semantics. */
+	regs->irq_vector = 1; /* Native two-byte syscall restart semantics. */
 	regs->ip += 2;
 	regs->cx = regs->ip;
 	regs->r11 = regs->eflags;

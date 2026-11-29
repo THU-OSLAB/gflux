@@ -6,7 +6,6 @@
 #include <asm/gflux-rmap-api.h>
 #include <linux/sched/mm.h>
 
-#include <asm/rewrite.h>
 #include <asm/runtime.h>
 
 #include <uapi/gflux/ops.h>
@@ -101,7 +100,7 @@ static int runtime_populate(struct mm_struct *mm, struct vm_area_struct *vma)
 	header = page_address(page);
 	header->syscall_fast = gflux_syscall_fast;
 	header->syscall = gflux_syscall;
-	header->syscall_rewrite = gflux_syscall_dispatch;
+	header->syscall_gate = gflux_syscall_dispatch;
 	header->syscall_sigreturn_nostack = gflux_syscall_sigreturn_nostack;
 	mm->context.runtime_header = page;
 	/* Backing and VMA are already known; do not redispatch a generic fault
@@ -151,30 +150,26 @@ static int __init runtime_init(void)
 	struct gflux_rodata *header;
 	u8 *zero;
 
-	if (gflux_rewrite_init())
-		panic("gflux MPK image admission failed");
 	BUILD_BUG_ON(sizeof(*header) != GFLUX_RUNTIME_HEADER_BYTES);
 	BUILD_BUG_ON(GFLUX_RUNTIME_HEADER_BYTES != PAGE_SIZE);
 	BUILD_BUG_ON(GFLUX_RUNTIME_RESERVED_END < GFLUX_RUNTIME_HEADER_ADDR + GFLUX_RUNTIME_HEADER_BYTES);
 	BUILD_BUG_ON(GFLUX_RUNTIME_HEADER_ADDR != 0x100000);
-	BUILD_BUG_ON(offsetof(struct gflux_rodata, syscall_rewrite) != 0x10);
+	BUILD_BUG_ON(offsetof(struct gflux_rodata, syscall_gate) != 0x10);
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, syscall_sigreturn_nostack) != 0x18);
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, return_ip) != 64);
 	BUILD_BUG_ON(offsetof(struct gflux_rodata, return_operands) +
 		     sizeof(header->return_operands) > PAGE_SIZE);
 	BUILD_BUG_ON(NR_CPUS > ARRAY_SIZE(header->return_ip));
-	BUILD_BUG_ON(GFLUX_REWRITE_SYSCALL_SLOTS + sizeof(syscall_entry) >
-		     GFLUX_REWRITE_SIGRETURN_NOSTACK);
-	BUILD_BUG_ON(GFLUX_REWRITE_SIGRETURN_NOSTACK + sizeof(sigreturn_entry) > PAGE_SIZE);
+	BUILD_BUG_ON(GFLUX_GATE_SYSCALL_SLOTS + sizeof(syscall_entry) >
+		     GFLUX_GATE_SIGRETURN_NOSTACK);
+	BUILD_BUG_ON(GFLUX_GATE_SIGRETURN_NOSTACK + sizeof(sigreturn_entry) > PAGE_SIZE);
 	zero_pages[0] = alloc_page(GFP_KERNEL);
 	if (!zero_pages[0])
 		panic("cannot allocate guest runtime pages");
 	zero = page_address(zero_pages[0]);
 	memset(zero, 0x90, PAGE_SIZE);
-	memcpy(zero + GFLUX_REWRITE_SYSCALL_SLOTS, syscall_entry, sizeof(syscall_entry));
-	memcpy(zero + GFLUX_REWRITE_SIGRETURN_NOSTACK, sigreturn_entry, sizeof(sigreturn_entry));
-	if (IS_ENABLED(CONFIG_GFLUX_MPK) && !gflux_exec_bytes_safe(zero, PAGE_SIZE))
-		panic("gflux rejects unsafe syscall trampoline bytes");
+	memcpy(zero + GFLUX_GATE_SYSCALL_SLOTS, syscall_entry, sizeof(syscall_entry));
+	memcpy(zero + GFLUX_GATE_SIGRETURN_NOSTACK, sigreturn_entry, sizeof(sigreturn_entry));
 	return 0;
 }
 arch_initcall(runtime_init);

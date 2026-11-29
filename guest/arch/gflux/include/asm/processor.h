@@ -101,11 +101,6 @@ struct thread_struct {
 	/* C ABI SIMD values are caller-clobbered; FP controls stay task-owned. */
 	bool call_fpu_discardable;
 	bool call_fp_control_saved;
-#ifdef CONFIG_GFLUX_MPK
-	/* One inconsistent kernel permission fault per verified App entry. */
-	bool kernel_pkey_retry;
-	struct gflux_xol_state *xol;
-#endif
 };
 
 #define GET_TSC_CTL(adr) get_tsc_mode((adr))
@@ -165,9 +160,6 @@ static inline u64 rdfsbase(void)
 
 #ifndef __ASSEMBLY__
 struct mm_struct;
-#endif
-#ifdef CONFIG_GFLUX_MPK
-#define ARCH_EXEC_ENV "LD_BIND_NOW=1"
 #endif
 
 

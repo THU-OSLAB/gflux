@@ -3,13 +3,13 @@
 
 #include <flux/host_abi.h>
 
-#include "uintr.h"
+#include "irq.h"
 
 struct flux_mm_ctx;
 struct flux_proc;
 
 struct flux_percpu {
-	struct uintr_percpu uintr;
+	struct irq_percpu irq;
 };
 DECLARE_PER_CPU(struct flux_percpu, flux_percpu);
 

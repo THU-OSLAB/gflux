@@ -261,10 +261,6 @@ struct avx_512_hi16_state {
  * State component 9: 32-bit PKRU register.  The state is
  * 8 bytes long but only 4 bytes is used currently.
  */
-struct pkru_state {
-	u32 pkru;
-	u32 pad;
-} __packed;
 
 /*
  * State component 11 is Control-flow Enforcement user states

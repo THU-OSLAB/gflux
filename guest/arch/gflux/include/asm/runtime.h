@@ -36,11 +36,15 @@ struct gflux_runtime_operands {
 	u8 bytes[offsetof(struct gflux_return_context, ip)];
 } __attribute__((__aligned__(64)));
 
+/* Syscall-gate trampoline slots inside the runtime header page. */
+#define GFLUX_GATE_SYSCALL_SLOTS 512
+#define GFLUX_GATE_SIGRETURN_NOSTACK 0x220
+
 /* Application-readable call gates, populated by guest in the Shared domain. */
 struct gflux_rodata {
 	void *syscall_fast;
 	void *syscall;
-	void *syscall_rewrite;
+	void *syscall_gate;
 	void *syscall_sigreturn_nostack;
 	struct gflux_return_target return_ip[GFLUX_MAX_R0CPUS];
 	struct gflux_runtime_operands return_operands[GFLUX_RUNTIME_RETURN_SLOTS];

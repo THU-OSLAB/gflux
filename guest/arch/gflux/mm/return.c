@@ -138,7 +138,7 @@ static int alloc_return(struct task_struct *task)
 		/* Overflow aliases retain the same private read-only mapping. */
 		gflux_pt_check_mapping(mm, state->address, pte, 1);
 		WRITE_ONCE(*pte, page_to_phys(state->page) | _PAGE_PRESENT | _PAGE_USER |
-			   _PAGE_NX | _PAGE_SHARED_KEY);
+			   _PAGE_NX);
 	}
 	state->mm = mm;
 	mmgrab(mm);

@@ -15,7 +15,6 @@ struct page;
 int gflux_arch_mmap_check(unsigned long address, unsigned long length,
 			  unsigned long flags);
 #define arch_mmap_check gflux_arch_mmap_check
-struct gflux_rewrite_state;
 struct gflux_exec_policy;
 
 typedef struct {
@@ -24,34 +23,22 @@ typedef struct {
 	struct ida *return_slots;
 	/* App-visible dynamic return targets must never be shared across mms. */
 	struct page *runtime_header;
-	struct gflux_rewrite_state *rewrite_state;
-	struct task_struct *rewrite_owner;
-	struct mm_struct *exec_fork_source;
-	const struct gflux_exec_policy *exec_publish;
-	bool rewrite_quarantined;
-	struct srcu_struct *uaccess_srcu;
 	unsigned long vdso;
-	/* Serializes executable-byte transactions across Linux MM calls. */
-	struct mutex rewrite_mutex;
-	/* Guards record storage, never application memory accesses. */
-	struct mutex rewrite_state_mutex;
-	/* Published only while an executable-byte transaction needs its PTEs. */
-	seqlock_t rewrite_range_lock;
-	unsigned long rewrite_start;
-	unsigned long rewrite_end;
 } mm_context_t;
 
-#define INIT_MM_CONTEXT(name) \
-	.context.rewrite_mutex = \
-		__MUTEX_INITIALIZER(name.context.rewrite_mutex), \
-	.context.rewrite_state_mutex = \
-		__MUTEX_INITIALIZER(name.context.rewrite_state_mutex), \
-	.context.rewrite_range_lock = \
-		__SEQLOCK_UNLOCKED(name.context.rewrite_range_lock),
+/* No architecture policy stands between a VMA and a user access: the
+ * application owns its own page tables.
+ */
+#define arch_vma_access_permitted arch_vma_access_permitted
+static inline bool arch_vma_access_permitted(struct vm_area_struct *vma,
+					     bool write, bool execute,
+					     bool foreign)
+{
+	return true;
+}
 
 bool gflux_user_alias_addr_valid(unsigned long addr);
 bool gflux_user_pte_present(struct mm_struct *mm, unsigned long addr);
-bool gflux_user_pte_xol(struct mm_struct *mm, unsigned long addr);
 
 #endif
 
