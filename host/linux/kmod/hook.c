@@ -1,8 +1,6 @@
 #define pr_fmt(fmt) "gflux_hook: " fmt
 
 #include <linux/ftrace.h>
-#include <linux/module.h>
-#include <asm/unistd.h>
 
 #include "hook.h"
 #include "symbols.h"
@@ -31,17 +29,8 @@ static void notrace gflux_ftrace_thunk(unsigned long ip,
 		container_of(ops, struct gflux_ftrace_hook, ops);
 	struct pt_regs *regs_ptr = ftrace_get_regs(regs);
 
-	if (hook->bypass_nonreturning_syscalls &&
-	    (regs_ptr->si == __NR_delete_module ||
-	     regs_ptr->si == __NR_exit ||
-	     regs_ptr->si == __NR_exit_group))
-		return;
-
-	if (!within_module(parent_ip, THIS_MODULE)) {
-		if (hook->active_calls)
-			atomic_inc(hook->active_calls);
+	if (!within_module(parent_ip, THIS_MODULE))
 		regs_ptr->ip = (unsigned long)hook->func;
-	}
 }
 
 static int gflux_install_hook(struct gflux_ftrace_hook *hook)
@@ -117,15 +106,4 @@ int gflux_hook_group_remove(struct gflux_hook_group *group)
 			first_err = err;
 	}
 	return first_err;
-}
-
-bool gflux_hook_group_active(struct gflux_hook_group *group)
-{
-	int i;
-
-	for (i = 0; i < group->nr_hooks; i++) {
-		if (group->hooks[i].address)
-			return true;
-	}
-	return false;
 }

@@ -25,12 +25,20 @@ void __init gflux_alias_locks_init(void)
 		mutex_init(&gflux_alias_locks[bucket]);
 }
 
+struct gflux_alias_mm {
+	struct list_head node;
+	struct mm_struct *mm;
+	struct xarray aliases;
+	unsigned int gate_refs;
+	bool released;
+};
+
 /*
  * Source pins belong to the context's physical backing domain, independently
  * of any execution mm. Target xarray entries hold references directly; each
  * new projection resolves its source before sharing an existing page pin.
  */
-struct gflux_alias_mm *
+static struct gflux_alias_mm *
 gflux_alias_mm_find_locked(struct gflux_mm_ctx *ctx, struct mm_struct *mm)
 {
 	struct gflux_alias_mm *alias_mm;
@@ -43,7 +51,7 @@ gflux_alias_mm_find_locked(struct gflux_mm_ctx *ctx, struct mm_struct *mm)
 	return NULL;
 }
 
-struct gflux_alias_mm *
+static struct gflux_alias_mm *
 gflux_alias_mm_get_locked(struct gflux_mm_ctx *ctx, struct mm_struct *mm,
 			     gfp_t gfp)
 {
@@ -65,7 +73,7 @@ gflux_alias_mm_get_locked(struct gflux_mm_ctx *ctx, struct mm_struct *mm,
  * Consume a newly acquired pin. Resolve each new request before this lookup:
  * the registry deduplicates held page identities, never cached source VAs.
  */
-struct gflux_alias_source *
+static struct gflux_alias_source *
 gflux_alias_source_take(struct gflux_mm_ctx *ctx,
 		       struct page *page, gfp_t gfp)
 {
@@ -136,7 +144,7 @@ void gflux_alias_source_put(struct gflux_alias_source *source)
 }
 
 /* Consume one source reference; preserve the displaced reference for rollback. */
-int gflux_alias_track_source_locked(struct gflux_mm_ctx *ctx,
+static int gflux_alias_track_source_locked(struct gflux_mm_ctx *ctx,
 					 struct mm_struct *mm,
 					 unsigned long addr,
 					 struct gflux_alias_source *source,
@@ -159,7 +167,7 @@ int gflux_alias_track_source_locked(struct gflux_mm_ctx *ctx,
 	return 0;
 }
 
-void gflux_alias_restore_source_locked(struct gflux_mm_ctx *ctx,
+static void gflux_alias_restore_source_locked(struct gflux_mm_ctx *ctx,
 					  struct mm_struct *mm,
 					  unsigned long addr,
 					  struct gflux_alias_source *old_source)
@@ -249,7 +257,6 @@ static void gflux_alias_mm_release_locked(struct gflux_mm_ctx *ctx,
 	alias_mm = gflux_alias_mm_find_locked(ctx, mm);
 	if (!alias_mm)
 		return;
-	gflux_projection_mm_release(alias_mm);
 	gflux_alias_retire_index_locked(ctx, mm, &alias_mm->aliases, false);
 	alias_mm->released = true;
 	/* A child construction can still own a gate on this execution mm. */
@@ -365,7 +372,7 @@ static bool gflux_alias_app_readable(const struct gflux_alias_args *a)
  * The caller owns both locks and decides how to retire/restore source refs.
  * This is not a nonblocking interface: insertion may allocate page tables.
  */
-int gflux_alias_install_pfn_locked(struct gflux_mm_ctx *ctx,
+static int gflux_alias_install_pfn_locked(struct gflux_mm_ctx *ctx,
 					struct vm_area_struct *vma,
 					unsigned long uva, unsigned long pfn,
 					const struct gflux_alias_args *a,
@@ -749,9 +756,6 @@ static void gflux_alias_zap_range_locked(struct gflux_mm_ctx *ctx,
 		return;
 	/* Every installed projection owns an indexed source under this lock. */
 	alias_mm = gflux_alias_mm_find_locked(ctx, mm);
-	/* Even an empty alias index must synchronize software table walkers. */
-	if (alias_mm)
-		gflux_projection_invalidate_locked(alias_mm, start, end);
 	if (!alias_mm || !xa_find(&alias_mm->aliases, &index,
 				 (end - 1) >> PAGE_SHIFT, XA_PRESENT))
 		return;
@@ -821,7 +825,7 @@ int gflux_unalias_pages(struct gflux_mm_ctx *ctx, unsigned long arg)
  * Kernel-vmalloc aliases can still serve the exiting task and remain until
  * the host process slot is released or a normal kernel invalidation occurs.
  */
-static int gflux_retire_user_mm(struct gflux_mm_ctx *ctx, int proc_key, bool exiting)
+int gflux_unalias_user_mm(struct gflux_mm_ctx *ctx, int proc_key)
 {
 	struct gflux_alias_mm *alias_mm;
 	struct gflux_proc *proc;
@@ -840,29 +844,13 @@ static int gflux_retire_user_mm(struct gflux_mm_ctx *ctx, int proc_key, bool exi
 	}
 	mutex_lock(gflux_alias_mm_lock(mm));
 	alias_mm = gflux_alias_mm_find_locked(ctx, mm);
-	if (alias_mm) {
-		if (exiting)
-			gflux_projection_mm_release(alias_mm);
-		else
-			gflux_projection_invalidate_locked(alias_mm, 0, ULONG_MAX);
+	if (alias_mm)
 		gflux_alias_retire_index_locked(ctx, mm, &alias_mm->aliases, true);
-	}
 	mutex_unlock(gflux_alias_mm_lock(mm));
 out_put:
 	gflux_proc_put(ctx, proc_key, proc);
 	return ret;
 }
-
-int gflux_unalias_user_mm(struct gflux_mm_ctx *ctx, int proc_key)
-{
-	return gflux_retire_user_mm(ctx, proc_key, true);
-}
-
-int gflux_flush_user_mm(struct gflux_mm_ctx *ctx, int proc_key)
-{
-	return gflux_retire_user_mm(ctx, proc_key, false);
-}
-
 /**
  * gflux_unalias_kernel_pages() - invalidate a gflux kernel alias in every host mm
  * @ctx: MM context containing every host mm with pinned aliases

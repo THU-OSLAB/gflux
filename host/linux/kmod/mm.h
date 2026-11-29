@@ -109,14 +109,13 @@ extern int gflux_mm_hook_remove(void);
 extern int gflux_mm_setup_ctx(struct file *filp);
 extern void gflux_mm_ctx_release(struct kref *ref);
 extern struct gflux_mm_ctx *gflux_mm_ctx_get_current(void);
-extern struct gflux_mm_ctx *gflux_mm_ctx_get_current_rcu(void);
 extern void gflux_mm_ctx_put(struct gflux_mm_ctx *ctx);
 extern void gflux_proc_put(struct gflux_mm_ctx *ctx, int proc_key,
 			  struct gflux_proc *proc);
 
 /* Execution-MM lifecycle. */
 extern int gflux_copy_mm(struct gflux_mm_ctx *ctx, int __user *proc_key_ptr,
-			bool for_fork, bool paired);
+			bool for_fork);
 extern int gflux_release_mm(struct gflux_mm_ctx *ctx, int proc_key);
 extern int gflux_switch_mm(struct gflux_mm_ctx *ctx, int proc_key_to,
 			  int proc_key_from);
@@ -146,23 +145,12 @@ extern int gflux_prepare_alias_reservation(struct gflux_mm_ctx *ctx,
 					  unsigned long arg);
 extern int gflux_unalias_pages(struct gflux_mm_ctx *ctx, unsigned long arg);
 extern int gflux_unalias_user_mm(struct gflux_mm_ctx *ctx, int proc_key);
-extern int gflux_flush_user_mm(struct gflux_mm_ctx *ctx, int proc_key);
 extern int gflux_unalias_kernel_pages(struct gflux_mm_ctx *ctx,
 				     unsigned long arg);
 extern int gflux_alias_munmap_range(struct gflux_mm_ctx *ctx, unsigned long start,
 				   size_t len);
 extern void gflux_alias_release_mm(struct gflux_mm_ctx *ctx,
 				  struct mm_struct *mm);
-
-/* Optional fault projections. */
-extern int gflux_projection_hook_init(void);
-extern void gflux_projection_hook_exit(void);
-extern int gflux_bind_fork_projection(struct gflux_mm_ctx *ctx, unsigned long arg);
-
-/* Mapping observations. */
-extern int gflux_mm_get_base_maps(struct gflux_mm_ctx *ctx, unsigned long arg);
-extern int gflux_mm_get_app_maps(struct gflux_mm_ctx *ctx, unsigned long arg);
-extern int gflux_mm_get_app_smaps(struct gflux_mm_ctx *ctx, unsigned long arg);
 
 /* Coherent control and elastic backing objects. */
 extern int gflux_elastic_create(unsigned long arg);

@@ -128,16 +128,6 @@ int __init gflux_symbols_init(void)
 		return -ENOENT;
 	}
 
-	gflux_walk_page_vma = (void *)gflux_lookup_symbol("walk_page_vma");
-	gflux_smaps_pte_range =
-		(void *)gflux_lookup_symbol("smaps_pte_range");
-	if (gflux_walk_page_vma && gflux_smaps_pte_range) {
-		gflux_smaps_walk_ops.pmd_entry = gflux_smaps_pte_range;
-		pr_info("application-only smaps fast path enabled\n");
-	} else {
-		pr_warn("application-only smaps fast path unavailable\n");
-	}
-
 #ifdef CONFIG_SCHED_MM_CID
 	gflux_sched_mm_cid_before_execve =
 		(void *)gflux_lookup_symbol("sched_mm_cid_before_execve");

@@ -227,11 +227,6 @@ int __init gflux_mm_hook_init(void)
 		goto out_mmap_hooks;
 	}
 
-	err = gflux_projection_hook_init();
-	if (err) {
-		gflux_hook_group_remove(&execve_hook_group);
-		goto out_mmap_hooks;
-	}
 	return 0;
 
 out_mmap_hooks:
@@ -244,7 +239,6 @@ out_cache:
 
 void gflux_mm_hook_exit(void)
 {
-	gflux_projection_hook_exit();
 	gflux_hook_group_remove(&execve_hook_group);
 	gflux_hook_group_remove(&mmap_hook_group);
 	if (gflux_proc_cache) {

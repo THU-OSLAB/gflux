@@ -16,12 +16,9 @@ typedef struct {
 
 bool gflux_user_alias_addr_valid(unsigned long addr);
 bool gflux_user_pte_present(struct mm_struct *mm, unsigned long addr);
-bool gflux_user_pte_uffd_wp(struct mm_struct *mm, unsigned long addr);
 bool gflux_repair_present_user_alias_atomic(struct mm_struct *mm,
 					   unsigned long addr,
 					   unsigned int flags);
-bool gflux_repair_present_user_alias_blocking(struct mm_struct *mm,
-					     unsigned long addr, unsigned int flags);
 /* Caller holds mmap_lock or the faulting VMA's read lock. */
 bool gflux_repair_present_user_alias_locked(struct mm_struct *mm,
 					   unsigned long addr);

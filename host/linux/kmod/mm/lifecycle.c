@@ -41,7 +41,6 @@ int gflux_execve(unsigned long arg)
  * @ctx: MM context which will own the new slot
  * @proc_key_ptr: userspace destination for the allocated process key
  * @for_fork: true for gflux fork, false for gflux exec construction
- * @paired: also allocate a fresh guest Linux mm for the application
  *
  * Fork acquires the caller's alias gate before guest COW, but defers host
  * duplication until gflux_fork_alias_begin(), after guest dup_mmap succeeds.
@@ -51,7 +50,7 @@ int gflux_execve(unsigned long arg)
  * Return: 0 on success, or a negative errno.
  */
 int gflux_copy_mm(struct gflux_mm_ctx *ctx, int __user *proc_key_ptr,
-		 bool for_fork, bool paired)
+		 bool for_fork)
 {
 	struct mm_struct *oldmm = current->mm;
 	struct mm_struct *mm;
@@ -67,22 +66,20 @@ int gflux_copy_mm(struct gflux_mm_ctx *ctx, int __user *proc_key_ptr,
 	gflux_proc_init(proc, 1, NULL);
 	proc->for_fork = for_fork;
 
-	if (paired) {
-		if (!gflux_alloc_app_mm) {
-			err = -EOPNOTSUPP;
-			goto out;
-		}
-		proc->app_mm = gflux_alloc_app_mm();
-		if (!proc->app_mm) {
-			err = -ENOMEM;
-			goto out;
-		}
-		/* The root is still unpublished and has a single owner. */
-		if (WARN_ON_ONCE(proc->app_mm->map_count ||
-				 proc->app_mm->pgd == oldmm->pgd)) {
-			err = -EINVAL;
-			goto out;
-		}
+	if (!gflux_alloc_app_mm) {
+		err = -EOPNOTSUPP;
+		goto out;
+	}
+	proc->app_mm = gflux_alloc_app_mm();
+	if (!proc->app_mm) {
+		err = -ENOMEM;
+		goto out;
+	}
+	/* The root is still unpublished and has a single owner. */
+	if (WARN_ON_ONCE(proc->app_mm->map_count ||
+			 proc->app_mm->pgd == oldmm->pgd)) {
+		err = -EINVAL;
+		goto out;
 	}
 
 	if (for_fork) {
@@ -128,8 +125,7 @@ int gflux_copy_mm(struct gflux_mm_ctx *ctx, int __user *proc_key_ptr,
 	if (err)
 		goto out_key;
 
-	if (paired)
-		pr_debug("paired app root: key=%u fork=%d initial_vmas=0\n", proc_key, for_fork);
+	pr_debug("paired app root: key=%u fork=%d initial_vmas=0\n", proc_key, for_fork);
 	return 0;
 
 out_key:

@@ -5,5 +5,4 @@ pub mod guest_image;
 pub mod host_ops;
 pub mod layout;
 pub mod mmap;
-pub mod projection;
 pub mod signal;

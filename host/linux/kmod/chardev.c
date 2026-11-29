@@ -48,9 +48,6 @@ static long gflux_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		return gflux_mm_hook_remove();
 	case GFLUX_DEV_IO_EXECVE:
 		return gflux_execve(arg);
-	case GFLUX_DEV_IO_DUMP_VMAS:
-		/* Retired diagnostic ioctl; use host /proc/<pid>/maps. */
-		return 0;
 	default:
 		pr_err("unknown ioctl command: %u\n", cmd);
 		return -EINVAL; // Not a typewriter (invalid command)
@@ -94,38 +91,18 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 		return -EINVAL;
 
 	switch (cmd) {
-	case GFLUX_DEV_IO_UPF_SETUP:
-	case GFLUX_DEV_IO_UPF_ROOT:
-	case GFLUX_DEV_IO_UPF_ATTACH:
-	case GFLUX_DEV_IO_UPF_FAULT:
-	case GFLUX_DEV_IO_UPF_SWITCH:
-	case GFLUX_DEV_IO_UPF_TABLE:
-		err = -EOPNOTSUPP;
-		break;
 	case GFLUX_DEV_IO_MM_FEATURES:
 		err = IS_ENABLED(CONFIG_HUGETLB_PMD_PAGE_TABLE_SHARING) ?
 			GFLUX_MM_FEATURE_HUGETLB_PMD_SHARE : 0;
 		break;
-	case GFLUX_DEV_IO_PREPARE_FORK_FAULTS:
-		/* The old bounded snapshot was optional; old guests fall back. */
-		err = -EOPNOTSUPP;
-		break;
-	case GFLUX_DEV_IO_BIND_FORK_PROJECTION:
-		err = gflux_bind_fork_projection(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_FLUSH_USER_MM:
-		err = gflux_flush_user_mm(ctx, arg);
-		break;
 	case GFLUX_DEV_IO_ELASTIC_CREATE:
 		err = gflux_elastic_create(arg);
 		break;
-	case GFLUX_DEV_IO_COPY_PAIRED_MM:
 	case GFLUX_DEV_IO_COPY_MM:
-		err = gflux_copy_mm(ctx, (int __user *)arg, true, cmd == GFLUX_DEV_IO_COPY_PAIRED_MM);
+		err = gflux_copy_mm(ctx, (int __user *)arg, true);
 		break;
-	case GFLUX_DEV_IO_COPY_PAIRED_EXEC_MM:
 	case GFLUX_DEV_IO_COPY_EXEC_MM:
-		err = gflux_copy_mm(ctx, (int __user *)arg, false, cmd == GFLUX_DEV_IO_COPY_PAIRED_EXEC_MM);
+		err = gflux_copy_mm(ctx, (int __user *)arg, false);
 		break;
 	case GFLUX_DEV_IO_RELEASE_MM:
 		err = gflux_release_mm(ctx, arg);
@@ -153,15 +130,6 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 		break;
 	case GFLUX_DEV_IO_FORK_ALIAS_END:
 		err = gflux_fork_alias_end(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_GET_BASE_MAPS:
-		err = gflux_mm_get_base_maps(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_GET_APP_MAPS:
-		err = gflux_mm_get_app_maps(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_GET_APP_SMAPS:
-		err = gflux_mm_get_app_smaps(ctx, arg);
 		break;
 	case GFLUX_DEV_IO_THREAD_STATE:
 		err = gflux_thread_register(ctx, arg);

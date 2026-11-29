@@ -287,23 +287,6 @@ void gflux_signal_unregister_init_task(struct task_struct *task)
 		put_pid(old);
 }
 
-/*
- * Linux owns application VMAs and page tables. Host SIGSEGV/SIGBUS faults
- * enter handle_mm_fault(), and the resulting pages are projected into the
- * active host mm. CONFIG_MMU selects this architecture mechanism.
- */
-
-/*
- * Try to resolve a application page fault (SIGSEGV/SIGBUS) via handle_mm_fault.
- * Returns true if the fault was resolved and the instruction should be retried.
- */
-/*
- * A valid read-only user stack can reject the implicit IRQ entry frame
- * stores. Drain a captured pending vector on the protected task stack, then
- * retry the interrupted instruction. Never report the runtime's store as an
- * application SIGSEGV. A real instruction fault remains observable on retry.
- */
-
 static unsigned int gflux_x86_fault_flags(unsigned long error)
 {
 	unsigned int flags = FAULT_FLAG_DEFAULT;
@@ -315,16 +298,10 @@ static unsigned int gflux_x86_fault_flags(unsigned long error)
 	return flags;
 }
 
-void gflux_arch_defer_fault_signal(void)
-{
-	gflux_defer_signal_delivery(raw_smp_processor_id());
-}
-
 static bool gflux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext,
-				       bool interrupted_in_atomic, bool deferred)
+				       bool interrupted_in_atomic)
 {
 	struct ucontext *uc = ucontext;
-	struct gflux_fault_context context = {};
 	struct sigcontext *sc;
 	int sig = *sigp;
 
@@ -336,26 +313,19 @@ static bool gflux_try_handle_user_fault(int *sigp, siginfo_t *si, void *ucontext
 	 * also arrive as SIGSEGV but carry SI_KERNEL (or another non-page-fault
 	 * code).  Treating their stale CR2 value as a page fault can consume the
 	 * signal and retry the instruction after the kernel-side handler has
-	 * temporarily re-enabled TSC.  SEGV_PKUERR is a page fault too: an SKAS
-	 * alias can retain stale permission state while its gflux PTE already
-	 * permits the access, and that narrow case is repaired below.
+	 * temporarily re-enabled TSC.
 	 */
 	if (sig == SIGSEGV && si->si_code != SEGV_MAPERR &&
-	    si->si_code != SEGV_ACCERR && si->si_code != SEGV_PKUERR)
+	    si->si_code != SEGV_ACCERR)
 		return false;
 
-	if (!current->mm)
+	/* Atomic uaccess must go through the exception-table fixup. */
+	if (interrupted_in_atomic || !current->mm)
 		return false;
 	sc = &uc->uc_mcontext;
-	context.address = sc->cr2 ?: (unsigned long)si->si_addr;
-	context.flags = gflux_x86_fault_flags(sc->err);
-	context.in_kernel = this_cpu_read(tls_pcpu.in_kernel);
-	context.deferred = deferred;
-	context.interrupted_in_atomic = interrupted_in_atomic;
-	context.on_user_return = false;
-	if (deferred || !context.in_kernel)
-		context.flags |= FAULT_FLAG_USER;
-	return gflux_resolve_user_fault(sigp, si, &context);
+	return gflux_resolve_user_fault(sigp, si,
+				       sc->cr2 ?: (unsigned long)si->si_addr,
+				       gflux_x86_fault_flags(sc->err));
 }
 
 static bool gflux_try_handle_kernel_vmalloc_fault(int sig, const siginfo_t *si,
@@ -464,19 +434,11 @@ int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 	if (!valid_signal(sig))
 		goto out_restore_tsc;
 
-
-
 	if (gflux_try_handle_kernel_vmalloc_fault(sig, si, ucontext))
 		goto out_restore_tsc;
 
-	/*
-	 * Try skas user-fault handling first: a fault on a valid user VMA
-	 * (from application code or gflux-kernel uaccess into skas memory) is
-	 * resolved by handle_mm_fault. Only if that fails do we fall back to
-	 * the uaccess exception fixup (for genuinely bad user pointers).
-	 */
-	if (gflux_try_handle_user_fault(&sig, si, ucontext,
-				       interrupted_in_atomic, false))
+	/* Repair sleepable uaccess before trying the exception-table fixup. */
+	if (gflux_try_handle_user_fault(&sig, si, ucontext, interrupted_in_atomic))
 		goto out_restore_tsc;
 
 	if (gflux_sig_try_fixup_fault(sig, si, ucontext))

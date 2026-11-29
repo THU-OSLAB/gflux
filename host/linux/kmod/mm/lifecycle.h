@@ -13,7 +13,6 @@
 #include <linux/mman.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
-#include <linux/pagewalk.h>
 #include <linux/pid.h>
 #include <linux/random.h>
 #include <linux/rculist.h>
@@ -34,7 +33,7 @@
 #include "arch/x86/memory.h"
 #include "symbols.h"
 
-/* VMA snapshots and smaps accounting. */
+/* Bootstrap VMA snapshot. */
 struct gflux_mm_range {
 	unsigned long start;
 	unsigned long end;
@@ -43,8 +42,6 @@ struct gflux_mm_range {
 	struct file *file;
 	struct list_head list;
 };
-
-#define GFLUX_SMAPS_PSS_SHIFT 12
 
 /* Per-process alias gate state. */
 enum gflux_alias_state {
@@ -68,13 +65,10 @@ static inline bool gflux_kernel_alias(unsigned long addr)
 	return addr >= GFLUX_VMALLOC_START && addr < GFLUX_VMALLOC_END;
 }
 
-/* VMA snapshots and smaps accounting. */
-extern struct mm_walk_ops gflux_smaps_walk_ops;
+/* Bootstrap VMA snapshot. */
 extern void gflux_mm_ranges_clear(struct list_head *head);
 extern bool gflux_mm_range_list_overlaps(struct list_head *head,
 					unsigned long start, unsigned long end);
-extern struct gflux_mm_range *gflux_mm_range_from_vma(struct vm_area_struct *vma,
-						    gfp_t gfp);
 extern int gflux_mm_record_base_maps(struct gflux_mm_ctx *ctx,
 				    struct mm_struct *mm);
 extern void gflux_mm_ctx_reset_ranges(struct gflux_mm_ctx *ctx);

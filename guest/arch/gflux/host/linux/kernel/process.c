@@ -204,10 +204,6 @@ void destroy_context(struct mm_struct *mm)
 	gflux_release_host_mm(mm);
 }
 
-#define GFLUX_IRQ_RETURN_PREFAULT_SIZE \
-	(128 + sizeof(unsigned long) + 160 + \
-	 4 * sizeof(unsigned long) + 15)
-
 int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 {
 	unsigned long clone_flags = args->flags;

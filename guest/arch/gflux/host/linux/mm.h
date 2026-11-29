@@ -29,9 +29,8 @@ gflux_host_dev_reserve_alias_range(unsigned long addr, unsigned long len,
 
 static inline int gflux_host_dev_copy_mm(bool for_fork)
 {
+	unsigned int command = for_fork ? GFLUX_DEV_IO_COPY_MM : GFLUX_DEV_IO_COPY_EXEC_MM;
 	int proc_key, err;
-
-	unsigned int command = for_fork ? GFLUX_DEV_IO_COPY_PAIRED_MM : GFLUX_DEV_IO_COPY_PAIRED_EXEC_MM;
 
 	err = gflux_host_dev_call_mm(command, &proc_key);
 	if (err < 0)
@@ -111,11 +110,6 @@ static inline int gflux_host_dev_unalias_user_mm(int proc_key)
 	return gflux_host_dev_call_mm(GFLUX_DEV_IO_UNALIAS_USER_MM, proc_key);
 }
 
-static inline int gflux_host_dev_flush_user_mm(int proc_key)
-{
-	return gflux_host_dev_call_mm(GFLUX_DEV_IO_FLUSH_USER_MM, proc_key);
-}
-
 static inline int gflux_host_dev_unalias_pages(int proc_key,
 					       unsigned long user_va,
 					       unsigned long nr)
@@ -150,45 +144,6 @@ static inline int gflux_host_dev_fork_alias_begin(int proc_key)
 static inline int gflux_host_dev_fork_alias_end(int proc_key)
 {
 	return gflux_host_dev_call_mm(GFLUX_DEV_IO_FORK_ALIAS_END, proc_key);
-}
-
-
-static inline int
-gflux_host_dev_get_base_maps(struct gflux_base_map *maps,
-			    unsigned int capacity, unsigned int *nr)
-{
-	struct gflux_base_maps req = {
-		.maps = (unsigned long)maps,
-		.capacity = capacity,
-	};
-	int ret;
-
-	ret = gflux_host_dev_call_mm(GFLUX_DEV_IO_GET_BASE_MAPS, &req);
-	*nr = req.nr;
-	return ret;
-}
-
-static inline int
-gflux_host_dev_get_app_maps(int proc_key, struct gflux_base_map *maps,
-			   unsigned int capacity, unsigned int *nr)
-{
-	struct gflux_mm_app_maps req = {
-		.maps = (unsigned long)maps,
-		.capacity = capacity,
-		.proc_key = proc_key,
-	};
-	int ret;
-
-	ret = gflux_host_dev_call_mm(GFLUX_DEV_IO_GET_APP_MAPS, &req);
-	*nr = req.nr;
-	return ret;
-}
-
-static inline int
-gflux_host_dev_get_app_smaps(int proc_key, struct gflux_mm_smaps_stats *stats)
-{
-	stats->proc_key = proc_key;
-	return gflux_host_dev_call_mm(GFLUX_DEV_IO_GET_APP_SMAPS, stats);
 }
 
 #endif /* _GFLUX_LINUX_MM_H */

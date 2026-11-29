@@ -8,10 +8,6 @@
 int gflux_init_host_mm(struct mm_struct *mm, bool for_fork);
 void gflux_release_host_mm(struct mm_struct *mm);
 
-#ifdef CONFIG_GFLUX_HOST_LINUX_FAULT_REPAIR
-void gflux_prepare_fork_projection(struct mm_struct *mm);
-#endif
-
 /*
  * Acquire the parent alias gate with both gflux mmap write locks held, before
  * copy_page_range establishes COW PTEs. The child slot has no host mm yet:
@@ -26,15 +22,8 @@ static inline int arch_dup_mmap_prepare(struct mm_struct *oldmm,
 
 static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {
-	int ret;
-
 	/* All gflux VMAs and PTEs are copied; the gate still protects COW. */
-	ret = gflux_host_mm_fork_alias_begin(mm->context.proc_key);
-#ifdef CONFIG_GFLUX_HOST_LINUX_FAULT_REPAIR
-	if (!ret)
-		gflux_prepare_fork_projection(mm);
-#endif
-	return ret;
+	return gflux_host_mm_fork_alias_begin(mm->context.proc_key);
 }
 
 /*

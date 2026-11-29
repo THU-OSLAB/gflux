@@ -27,19 +27,11 @@ int gflux_host_mm_alias_kernel_page_checked(unsigned long va, unsigned long src,
 					   unsigned long long pte,
 					   unsigned long long mask);
 int gflux_host_mm_unalias_user_mm(int proc_key);
-int gflux_host_mm_flush_user_mm(int proc_key);
 int gflux_host_mm_unalias_pages(int proc_key, unsigned long va,
 			       unsigned long nr);
 int gflux_host_mm_unalias_kernel_pages(unsigned long va, unsigned long nr);
 int gflux_host_mm_fork_alias_begin(int proc_key);
 int gflux_host_mm_fork_alias_end(int proc_key);
-int gflux_host_mm_get_base_maps(struct gflux_base_map *maps,
-			       unsigned int capacity, unsigned int *nr);
-int gflux_host_mm_get_app_maps(int proc_key, struct gflux_base_map *maps,
-			      unsigned int capacity, unsigned int *nr);
-int gflux_host_mm_get_app_smaps(int proc_key, struct gflux_mm_smaps_stats *stats);
 long gflux_host_mm_features(void);
-int gflux_host_mm_bind_fork_projection(
-	const struct gflux_bind_fork_projection *projection);
 
 #endif

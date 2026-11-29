@@ -155,32 +155,4 @@ static inline unsigned long gflux_compat_alloc_pages_bulk(gfp_t gfp,
 #endif
 }
 
-/* Private host ABI: keep in sync with fs/proc/task_mmu.c::mem_size_stats.
- * The kernels validated for this layout are listed in ../docs/host-compat.md.
- */
-struct gflux_host_mem_size_stats {
-	unsigned long resident;
-	unsigned long shared_clean;
-	unsigned long shared_dirty;
-	unsigned long private_clean;
-	unsigned long private_dirty;
-	unsigned long referenced;
-	unsigned long anonymous;
-	unsigned long lazyfree;
-	unsigned long anonymous_thp;
-	unsigned long shmem_thp;
-	unsigned long file_thp;
-	unsigned long swap;
-	unsigned long shared_hugetlb;
-	unsigned long private_hugetlb;
-	unsigned long ksm;
-	u64 pss;
-	u64 pss_anon;
-	u64 pss_file;
-	u64 pss_shmem;
-	u64 pss_dirty;
-	u64 pss_locked;
-	u64 swap_pss;
-};
-
 #endif /* _GFLUX_KMOD_COMPAT_MM_H */

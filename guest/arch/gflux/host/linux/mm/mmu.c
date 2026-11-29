@@ -447,25 +447,6 @@ bool gflux_user_pte_present(struct mm_struct *mm, unsigned long addr)
 	return ptep && pte_present(*ptep);
 }
 
-bool gflux_user_pte_uffd_wp(struct mm_struct *mm, unsigned long addr)
-{
-#ifdef CONFIG_HAVE_ARCH_USERFAULTFD_WP
-	pte_t *ptep;
-	pte_t pte;
-
-	if (!(mm &&
-	      gflux_user_alias_addr_valid(addr)))
-		return false;
-	ptep = gflux_walk_user_pte(mm, addr & PAGE_MASK);
-	if (!ptep)
-		return false;
-	pte = READ_ONCE(*ptep);
-	return pte_present(pte) && pte_uffd_wp(pte);
-#else
-	return false;
-#endif
-}
-
 /*
  * A fault can only repair permissions already granted by the Linux PTE.
  * Revalidate source and permissions after installation before retrying the
@@ -515,19 +496,6 @@ bool gflux_repair_present_user_alias_locked(struct mm_struct *mm,
 					   unsigned long addr)
 {
 	return gflux_repair_present_user_alias(mm, addr, false, 0);
-}
-
-bool gflux_repair_present_user_alias_blocking(struct mm_struct *mm,
-					     unsigned long addr, unsigned int flags)
-{
-	bool repaired;
-
-	if (!mm)
-		return false;
-	mmap_read_lock(mm);
-	repaired = gflux_repair_present_user_alias(mm, addr, false, flags);
-	mmap_read_unlock(mm);
-	return repaired;
 }
 
 void gflux_ensure_alias(struct mm_struct *mm, unsigned long addr)
@@ -638,17 +606,6 @@ void flush_tlb_mm(struct mm_struct *mm)
 	 */
 	if (!atomic_read(&mm->mm_users))
 		return;
-#ifdef CONFIG_GFLUX_HOST_LINUX_FAULT_REPAIR
-	/* A full flush must fence host walkers even after the last VMA vanished. */
-	if (mm->context.proc_key > 0) {
-		int ret = gflux_host_mm_flush_user_mm(mm->context.proc_key);
-
-		if (!ret)
-			return;
-		/* Old modules cannot bind roots and retain the legacy flush path. */
-		BUG_ON(ret != -ENOTTY && ret != -EINVAL);
-	}
-#endif
 	for_each_vma(vmi, vma)
 		gflux_flush_tlb_gather(mm, vma->vm_start, vma->vm_end);
 }

@@ -71,18 +71,6 @@ config GFLUX_STATIC_HUGETLB_SHARE
 	  failure aborts boot; there is no silent base-page fallback. Elastic
 	  memory retains its separate reclaimable base-page backing.
 
-config GFLUX_HOST_LINUX_FAULT_REPAIR
-	bool "Resolve fork-child read faults in the host with fault-around"
-	default n
-	help
-	  Bind the software page-table root and readable private-anonymous VMA
-	  ranges while constructing a fork child. A compatible host module can
-	  resolve read faults and project a bounded batch of neighboring pages
-	  without SIGSEGV or per-page ioctl round trips. Invalidation retires
-	  affected ranges before guest page/table reuse. Writes, executable or
-	  shared mappings, and failed registration retain the normal fault path.
-	  The module must enable fork_fault_repair separately.
-
 config GFLUX_LINUX_FULL
 	bool "Enable the full Linux host profile"
 	default n

@@ -12,7 +12,6 @@
 #include <gflux/linux/signal.h>
 #include <gflux/linux/mmap.h>
 #include <gflux/linux/elastic.h>
-#include <gflux/linux/projection.h>
 
 /* Character devices are allocated dynamically at module init. */
 
@@ -27,37 +26,24 @@ enum {
 #define GFLUX_DEV_IO_START_MAP_SHARED _IO(GFLUX_DEV_IO_BASE, 0x2)
 #define GFLUX_DEV_IO_END_MAP_SHARED _IO(GFLUX_DEV_IO_BASE, 0x3)
 #define GFLUX_DEV_IO_EXECVE _IO(GFLUX_DEV_IO_BASE, 0x4)
-#define GFLUX_DEV_IO_DUMP_VMAS _IO(GFLUX_DEV_IO_BASE, 0x5)
-#define GFLUX_DEV_IO_COPY_MM _IO(GFLUX_DEV_IO_BASE, 0x6)
 #define GFLUX_DEV_IO_RELEASE_MM _IO(GFLUX_DEV_IO_BASE, 0x7)
 #define GFLUX_DEV_IO_SWITCH_MM _IO(GFLUX_DEV_IO_BASE, 0x8)
-#define GFLUX_DEV_IO_RESERVED_09 _IO(GFLUX_DEV_IO_BASE, 0x9)
-#define GFLUX_DEV_IO_GET_BASE_MAPS _IO(GFLUX_DEV_IO_BASE, 0xc)
-#define GFLUX_DEV_IO_GET_APP_MAPS _IO(GFLUX_DEV_IO_BASE, 0xd)
-#define GFLUX_DEV_IO_GET_APP_SMAPS _IO(GFLUX_DEV_IO_BASE, 0xe)
 #define GFLUX_DEV_IO_ALIAS_PAGES _IO(GFLUX_DEV_IO_BASE, 0xf)
 #define GFLUX_DEV_IO_UNALIAS_PAGES _IO(GFLUX_DEV_IO_BASE, 0x10)
-#define GFLUX_DEV_IO_REPROTECT_ALIASES _IO(GFLUX_DEV_IO_BASE, 0x11)
 #define GFLUX_DEV_IO_FORK_ALIAS_BEGIN _IO(GFLUX_DEV_IO_BASE, 0x12)
 #define GFLUX_DEV_IO_FORK_ALIAS_END _IO(GFLUX_DEV_IO_BASE, 0x13)
 #define GFLUX_DEV_IO_UNALIAS_KERNEL_PAGES _IO(GFLUX_DEV_IO_BASE, 0x15)
 #define GFLUX_DEV_IO_RESERVE_ALIAS_RANGE _IO(GFLUX_DEV_IO_BASE, 0x16)
-/* COPY_MM creates a fork slot; exec construction has a separate intent. */
-#define GFLUX_DEV_IO_COPY_EXEC_MM _IO(GFLUX_DEV_IO_BASE, 0x17)
 #define GFLUX_DEV_IO_UNALIAS_USER_MM _IO(GFLUX_DEV_IO_BASE, 0x19)
-#define GFLUX_DEV_IO_UPF_SETUP _IO(GFLUX_DEV_IO_BASE, 0x30)
-#define GFLUX_DEV_IO_UPF_ROOT _IO(GFLUX_DEV_IO_BASE, 0x31)
-#define GFLUX_DEV_IO_UPF_ATTACH _IO(GFLUX_DEV_IO_BASE, 0x32)
-#define GFLUX_DEV_IO_UPF_FAULT _IO(GFLUX_DEV_IO_BASE, 0x33)
-#define GFLUX_DEV_IO_UPF_SWITCH _IO(GFLUX_DEV_IO_BASE, 0x34)
-#define GFLUX_DEV_IO_UPF_TABLE _IO(GFLUX_DEV_IO_BASE, 0x35)
+/* Successful MM_FEATURES returns a bit mask. */
+#define GFLUX_DEV_IO_MM_FEATURES _IO(GFLUX_DEV_IO_BASE, 0x1c)
+#define GFLUX_DEV_IO_POSSIBLE_CPUS _IO(GFLUX_DEV_IO_BASE, 0x43)
 
 /* Allocate an empty application page table alongside the trusted execution
  * view. These constructors publish both lifetimes under the same process key.
  */
-#define GFLUX_DEV_IO_COPY_PAIRED_MM       _IO(GFLUX_DEV_IO_BASE, 0x44)
-#define GFLUX_DEV_IO_COPY_PAIRED_EXEC_MM  _IO(GFLUX_DEV_IO_BASE, 0x45)
-#define GFLUX_DEV_IO_POSSIBLE_CPUS   _IO(GFLUX_DEV_IO_BASE, 0x43)
+#define GFLUX_DEV_IO_COPY_MM _IO(GFLUX_DEV_IO_BASE, 0x44)
+#define GFLUX_DEV_IO_COPY_EXEC_MM _IO(GFLUX_DEV_IO_BASE, 0x45)
 
 #define GFLUX_DEV_NAME "gflux"
 #define GFLUX_MM_DEV_NAME GFLUX_DEV_NAME "_mm"

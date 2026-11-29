@@ -27,7 +27,7 @@ static int gflux_mm_ctx_register(struct gflux_mm_ctx *ctx)
 	if (gflux_mm_ctx_find_locked(ctx->owner_tgid)) {
 		err = -EEXIST;
 	} else {
-		list_add_tail_rcu(&ctx->registry_node, &gflux_mm_ctx_registry);
+		list_add_tail(&ctx->registry_node, &gflux_mm_ctx_registry);
 	}
 	mutex_unlock(&gflux_mm_ctx_registry_lock);
 
@@ -36,18 +36,9 @@ static int gflux_mm_ctx_register(struct gflux_mm_ctx *ctx)
 
 static void gflux_mm_ctx_unregister(struct gflux_mm_ctx *ctx)
 {
-	bool removed = false;
-
 	mutex_lock(&gflux_mm_ctx_registry_lock);
-	if (!list_empty(&ctx->registry_node)) {
-		list_del_rcu(&ctx->registry_node);
-		removed = true;
-	}
+	list_del_init(&ctx->registry_node);
 	mutex_unlock(&gflux_mm_ctx_registry_lock);
-	if (removed) {
-		synchronize_rcu();
-		INIT_LIST_HEAD(&ctx->registry_node);
-	}
 }
 
 /**
@@ -74,24 +65,6 @@ struct gflux_mm_ctx *gflux_mm_ctx_get_current(void)
 	put_pid(leader_pid);
 
 	return ctx;
-}
-
-/* Fault hooks cannot acquire the registry mutex before enabling interrupts. */
-struct gflux_mm_ctx *gflux_mm_ctx_get_current_rcu(void)
-{
-	struct gflux_mm_ctx *ctx, *found = NULL;
-	pid_t tgid = task_tgid_nr(current);
-
-	rcu_read_lock();
-	list_for_each_entry_rcu(ctx, &gflux_mm_ctx_registry, registry_node) {
-		if (READ_ONCE(ctx->owner_tgid) == tgid &&
-		    kref_get_unless_zero(&ctx->refcount)) {
-			found = ctx;
-			break;
-		}
-	}
-	rcu_read_unlock();
-	return found;
 }
 
 /**

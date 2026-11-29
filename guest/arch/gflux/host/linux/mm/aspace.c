@@ -52,11 +52,6 @@ int gflux_host_mm_unalias_user_mm(int proc_key)
 	return gflux_host_dev_unalias_user_mm(proc_key);
 }
 
-int gflux_host_mm_flush_user_mm(int proc_key)
-{
-	return gflux_host_dev_flush_user_mm(proc_key);
-}
-
 int gflux_host_mm_unalias_pages(int proc_key, unsigned long va, unsigned long nr)
 {
 	return gflux_host_dev_unalias_pages(proc_key, va, nr);
@@ -77,31 +72,7 @@ int gflux_host_mm_fork_alias_end(int proc_key)
 	return gflux_host_dev_fork_alias_end(proc_key);
 }
 
-int gflux_host_mm_get_base_maps(struct gflux_base_map *maps,
-			       unsigned int capacity, unsigned int *nr)
-{
-	return gflux_host_dev_get_base_maps(maps, capacity, nr);
-}
-
-int gflux_host_mm_get_app_maps(int proc_key, struct gflux_base_map *maps,
-			      unsigned int capacity, unsigned int *nr)
-{
-	return gflux_host_dev_get_app_maps(proc_key, maps, capacity, nr);
-}
-
-int gflux_host_mm_get_app_smaps(int proc_key, struct gflux_mm_smaps_stats *stats)
-{
-	return gflux_host_dev_get_app_smaps(proc_key, stats);
-}
-
 long gflux_host_mm_features(void)
 {
 	return gflux_host_dev_call_mm(GFLUX_DEV_IO_MM_FEATURES, 0);
-}
-
-int gflux_host_mm_bind_fork_projection(
-	const struct gflux_bind_fork_projection *projection)
-{
-	return gflux_host_dev_call_mm(GFLUX_DEV_IO_BIND_FORK_PROJECTION,
-				     projection);
 }
