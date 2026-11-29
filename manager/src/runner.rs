@@ -121,10 +121,10 @@ pub fn run(args: Vec<String>) -> ExitCode {
 pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
     if let Some(index) = (0..args.len())
         .step_by(2)
-        .find(|index| args[*index] == "--backend")
+        .find(|index| args[*index] == "--l1")
     {
         let Some(backend) = args.get(index + 1) else {
-            eprintln!("gflux-manager: missing --backend value");
+            eprintln!("gflux-manager: missing --l1 value");
             return ExitCode::from(2);
         };
         match backend.as_str() {
@@ -138,11 +138,11 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
                     }
                 };
             }
-            "monitor" => {
+            "uos" => {
                 args.drain(index..index + 2);
             }
             _ => {
-                eprintln!("gflux-manager: --backend expects linux or monitor");
+                eprintln!("gflux-manager: --l1 expects linux or uos");
                 return ExitCode::from(2);
             }
         }
@@ -150,7 +150,7 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
     let result = (|| -> io::Result<u8> {
         let mut common = Vec::new();
         let mut bundle = None;
-        let mut backend_cpu = None;
+        let mut l1_cpu = None;
         let mut args = args.into_iter();
         while let Some(option) = args.next() {
             let value = args.next().ok_or_else(|| {
@@ -161,8 +161,8 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
             })?;
             match option.as_str() {
                 "--bundle" => bundle = Some(PathBuf::from(value)),
-                "--backend-cpu" => {
-                    backend_cpu = Some(value.parse::<usize>().map_err(|_| {
+                "--l1-cpu" => {
+                    l1_cpu = Some(value.parse::<usize>().map_err(|_| {
                         io::Error::new(io::ErrorKind::InvalidInput, "invalid backend CPU")
                     })?)
                 }
@@ -197,7 +197,7 @@ pub fn run_bundle(mut args: Vec<String>) -> ExitCode {
                 "OCI bootstrap image not found",
             ));
         }
-        let prepared = oci::prepare(&bundle, backend_cpu)?;
+        let prepared = oci::prepare(&bundle, l1_cpu)?;
         prepared
             .manifest
             .check_cpus(config.vm.host_cpus.as_deref())?;
@@ -244,7 +244,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
                 })?
                 .start(gflux_manager::storage::StorageRequest {
                     exports: &manifest.exports,
-                    backend_cpu: manifest.backend_cpu,
+                    l1_cpu: manifest.l1_cpu,
                     executable: &config.virtiofsd,
                     quiet: pipe_stdio,
                 })
@@ -325,7 +325,7 @@ fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u
     if let Some(cpu) = config
         .hostfs
         .as_ref()
-        .and_then(|manifest| manifest.backend_cpu)
+        .and_then(|manifest| manifest.l1_cpu)
     {
         // QEMU emulator/I/O threads remain off measured vCPU CPUs. Paused
         // vCPU threads are repinned individually before the first instruction.

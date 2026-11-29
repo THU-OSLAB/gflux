@@ -34,7 +34,7 @@ pub struct Export {
 }
 pub struct StorageRequest<'a> {
     pub exports: &'a [Export],
-    pub backend_cpu: Option<usize>,
+    pub l1_cpu: Option<usize>,
     pub executable: &'a Path,
     pub quiet: bool,
 }

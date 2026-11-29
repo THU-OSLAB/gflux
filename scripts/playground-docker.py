@@ -41,7 +41,7 @@ def main():
     parser.add_argument("--details", action="store_true", help="Print the OCI configuration before launching")
     parser.add_argument("--quiet", action="store_true", help="Save backend diagnostics to a file")
     parser.add_argument("--host-cpus", default="2,4,6,8", help="R0 sidecar followed by R3 CPUs")
-    parser.add_argument("--backend-cpu", type=int, default=0)
+    parser.add_argument("--l1-cpu", type=int, default=0)
     parser.add_argument("--memory", default="5G")
     parser.add_argument("image", nargs="?", default="ubuntu:22.04")
     parser.add_argument("program", nargs=argparse.REMAINDER, help="Command after --; default interactive bash")
@@ -112,12 +112,12 @@ def main():
         "linux": {"namespaces": [{"type": "mount"}, {"type": "pid"}]}}
     (bundle / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     cpus = [int(cpu) for cpu in args.host_cpus.split(",")]
-    assert len(set(cpus)) == len(cpus) and args.backend_cpu not in cpus
+    assert len(set(cpus)) == len(cpus) and args.l1_cpu not in cpus
     command = [str(env_bin.relative_to(state)), "run-bundle", "--name", "gflux-docker-playground",
                "--bundle", str(bundle.relative_to(state)), "--image", str(image.relative_to(state)),
                "--virtiofsd", str(daemon.relative_to(state)),
                "--accel", "kvm", "--cpus", str(len(cpus)), "--memory", args.memory,
-               "--host-cpus", args.host_cpus, "--backend-cpu", str(args.backend_cpu)]
+               "--host-cpus", args.host_cpus, "--l1-cpu", str(args.l1_cpu)]
     (bundle / "launch.json").write_text(json.dumps({"docker_image": args.image, "image_id": image_id,
         "command": command, "physical_cores": len(cpus) + 1, "r0_sidecars": 1,
         "r3_cpus": len(cpus) - 1, "working_directory": str(state)}, indent=2) + "\n")

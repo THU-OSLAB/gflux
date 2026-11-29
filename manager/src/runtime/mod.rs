@@ -1,0 +1,9 @@
+//! OCI runtime lifecycle for the L1 Linux implementation.
+//!
+//! The containerd runc-v2 shim invokes the binary once per lifecycle command,
+//! so every operation reloads the container description from the runtime root
+//! and holds the per-container directory lock while it runs.
+mod lifecycle;
+mod options;
+
+pub use lifecycle::run;

@@ -36,7 +36,7 @@ Displayed launch paths are relative to the playground directory.
 The default has three R3 workers plus one R0 sidecar on physical CPUs
 `2,4,6,8`; backend CPU 0 is additional: five physical cores total. VM RAM is
 5 GiB, sufficient for the prepared image's 1-GiB contiguous high-RAM R3 lease.
-`--host-cpus`, `--backend-cpu` and `--memory` can override the VM profile.
+`--host-cpus`, `--l1-cpu` and `--memory` can override the VM profile.
 Host-local launches use the same driver through `sudo`:
 
 ```sh

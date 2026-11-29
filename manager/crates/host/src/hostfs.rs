@@ -25,7 +25,7 @@ pub use crate::storage::{Cache, Export};
 pub struct Manifest {
     pub version: u32,
     pub exports: Vec<Export>,
-    pub backend_cpu: Option<usize>,
+    pub l1_cpu: Option<usize>,
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -77,10 +77,10 @@ impl Manifest {
             ));
         }
         if self
-            .backend_cpu
+            .l1_cpu
             .is_some_and(|cpu| cpu >= libc::CPU_SETSIZE as usize)
         {
-            return Err(invalid("backend_cpu exceeds Linux CPU set capacity"));
+            return Err(invalid("l1_cpu exceeds Linux CPU set capacity"));
         }
         let mut tags = BTreeSet::new();
         for export in &self.exports {
@@ -106,12 +106,12 @@ impl Manifest {
 
     pub fn check_cpus(&self, cpus: Option<&[usize]>) -> io::Result<()> {
         if let Some(cpus) = cpus {
-            let backend = self.backend_cpu.ok_or_else(|| {
-                invalid("pinned VMs require an explicit hostfs backend_cpu outside --host-cpus")
+            let backend = self.l1_cpu.ok_or_else(|| {
+                invalid("pinned VMs require an explicit hostfs l1_cpu outside --host-cpus")
             })?;
             if cpus.contains(&backend) {
                 return Err(invalid(
-                    "hostfs backend_cpu must not overlap vCPU host CPUs",
+                    "hostfs l1_cpu must not overlap vCPU host CPUs",
                 ));
             }
         }
@@ -207,7 +207,7 @@ impl Backends {
             manifest: manifest.clone(),
         };
         for (index, export) in manifest.exports.iter().enumerate() {
-            instance.start_one(export, index, manifest.backend_cpu, executable, quiet)?;
+            instance.start_one(export, index, manifest.l1_cpu, executable, quiet)?;
         }
         let deadline = Instant::now() + SOCKET_TIMEOUT;
         loop {
@@ -349,7 +349,7 @@ impl Backends {
         let process = OwnedChild::spawn(&mut command, true)?;
         if !quiet {
             eprintln!(
-                "gflux-manager: export {} epoch={} source={} read_only={} cache={:?} backend_cpu={cpu:?}",
+                "gflux-manager: export {} epoch={} source={} read_only={} cache={:?} l1_cpu={cpu:?}",
                 export.tag,
                 export.epoch,
                 export.source.display(),
@@ -415,7 +415,7 @@ impl crate::storage::StorageBackend for LinuxVirtioFs {
         let mut manifest = Manifest {
             version: 1,
             exports: request.exports.to_vec(),
-            backend_cpu: request.backend_cpu,
+            l1_cpu: request.l1_cpu,
         };
         manifest.validate()?;
         for export in &mut manifest.exports {
@@ -502,9 +502,9 @@ mod tests {
     fn separates_backend_and_vcpus() {
         let mut manifest = parse(r#"{"version":1,"exports":[{"tag":"x","source":"x"}]}"#);
         assert!(manifest.check_cpus(Some(&[2, 3])).is_err());
-        manifest.backend_cpu = Some(2);
+        manifest.l1_cpu = Some(2);
         assert!(manifest.check_cpus(Some(&[2, 3])).is_err());
-        manifest.backend_cpu = Some(0);
+        manifest.l1_cpu = Some(0);
         manifest.check_cpus(Some(&[2, 3])).unwrap();
         let args = manifest.qemu_args(Path::new("/tmp/test"), "256M");
         assert!(args.iter().any(|arg| arg.contains("memory-backend-memfd")));

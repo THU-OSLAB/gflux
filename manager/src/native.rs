@@ -48,7 +48,7 @@ impl Options {
         while let Some(option) = args.next() {
             if ![
                 "--bundle",
-                "--linux-backend",
+                "--l1-executable",
                 "--kernel",
                 "--init",
                 "--runtime",
@@ -90,7 +90,7 @@ impl Options {
         };
         let kernel = PathBuf::from(required("--kernel")?);
         let executable = options
-            .get("--linux-backend")
+            .get("--l1-executable")
             .map(PathBuf::from)
             .unwrap_or_else(|| kernel.with_file_name("gflux-l1-linux"));
         Ok(Self {
@@ -478,7 +478,7 @@ else:
         let args = vec![
             "--bundle".into(),
             root.display().to_string(),
-            "--linux-backend".into(),
+            "--l1-executable".into(),
             executable.display().to_string(),
             "--kernel".into(),
             root.join("kernel").display().to_string(),
@@ -534,7 +534,7 @@ else:
         let args = vec![
             "--bundle".into(),
             root.display().to_string(),
-            "--linux-backend".into(),
+            "--l1-executable".into(),
             executable.display().to_string(),
             "--kernel".into(),
             root.join("kernel").display().to_string(),

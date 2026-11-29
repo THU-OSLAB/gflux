@@ -79,9 +79,9 @@ REMOTE
     (( !no_build )) || forwarded+=(--no-build)
     printf -v remote_command '%q ' env \
         "GFLUX_PLAYGROUND_DIR=$play_root" "GFLUX_GLIBC_PREFIX=$glibc" \
-        "GFLUX_VIRTIOFSD=$virtiofsd" "KERNEL_VERSION=$KERNEL_VERSION" \
+        "GFLUX_VIRTIOFSD=$virtiofsd" \
         "GFLUX_HOST_CPUS=${GFLUX_HOST_CPUS:-20,4,5,6}" \
-        "GFLUX_BACKEND_CPU=${GFLUX_BACKEND_CPU:-0}" \
+        "GFLUX_L1_CPU=${GFLUX_L1_CPU:-0}" \
         "$play_root/repo/scripts/playground.sh" "${forwarded[@]}"
     rm -f -- "$manifest"
     trap - EXIT
@@ -154,7 +154,7 @@ fi
 stamp="$state/build-complete"
 needs_build=$rebuild
 cached_kernel=$(cat "$state/kernel-version" 2>/dev/null || printf '6.6')
-if [[ $cached_kernel != "$KERNEL_VERSION" ]]; then
+if [[ ! -f $cached_kernel ]]; then
     needs_build=1
 fi
 if [[ ! -s $state/gflux-oci.iso || ! -x $state/gflux-manager || ! -f $stamp ]]; then
@@ -165,7 +165,7 @@ elif [[ -n $(find "$repo_root" \( -name build -o -name target -o -name __pycache
 fi
 if (( no_build )); then
     [[ -s $state/gflux-oci.iso && -x $state/gflux-manager ]] || die 'no completed image; run --prepare first'
-    [[ $cached_kernel == "$KERNEL_VERSION" ]] || die 'completed image uses a different kernel; rebuild first'
+    [[ -f $cached_kernel ]] || die 'completed image is missing; rebuild first'
     needs_build=0
 fi
 if (( needs_build )); then
@@ -216,4 +216,4 @@ mkdir -p "$play_root/run"
 sudo -n env TMPDIR="$play_root/run" "$state/gflux-manager" run-bundle --name gflux-playground \
     --bundle "$bundle" --image "$state/gflux-oci.iso" --virtiofsd "$state/virtiofsd" \
     --accel kvm --cpus 4 --memory 2G \
-    --host-cpus "${GFLUX_HOST_CPUS:-20,4,5,6}" --backend-cpu "${GFLUX_BACKEND_CPU:-0}"
+    --host-cpus "${GFLUX_HOST_CPUS:-20,4,5,6}" --l1-cpu "${GFLUX_L1_CPU:-0}"

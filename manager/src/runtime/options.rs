@@ -1,18 +1,20 @@
-//! Runtime-wide options passed by the containerd runc-v2 shim.
+//! Options passed by the containerd runc-v2 shim.
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::iter::Peekable;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
-pub struct Options {
-    pub root: PathBuf,
+/// Parsed command-line options; `parse` consumes them so the caller passes the
+/// remaining arguments to one lifecycle command.
+pub(super) struct Options {
+    pub(super) root: PathBuf,
     log: Option<File>,
     json: bool,
 }
 
 impl Options {
-    pub fn parse(args: &mut Peekable<impl Iterator<Item = String>>) -> io::Result<Self> {
+    pub(super) fn parse(args: &mut Peekable<impl Iterator<Item = String>>) -> io::Result<Self> {
         let mut root = PathBuf::from("/run/gflux");
         let mut log = None;
         let mut json = false;
@@ -48,7 +50,7 @@ impl Options {
         Ok(Self { root, log, json })
     }
 
-    pub fn report(&mut self, error: &io::Error) -> io::Result<()> {
+    pub(super) fn report(&mut self, error: &io::Error) -> io::Result<()> {
         let Some(file) = self.log.as_mut() else {
             return Ok(());
         };

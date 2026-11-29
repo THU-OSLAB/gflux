@@ -573,8 +573,8 @@ fn normalize_mount(
     })
 }
 
-pub fn prepare(bundle: &Path, backend_cpu: Option<usize>) -> io::Result<Prepared> {
-    prepare_resources(bundle, backend_cpu, true, None)
+pub fn prepare(bundle: &Path, l1_cpu: Option<usize>) -> io::Result<Prepared> {
+    prepare_resources(bundle, l1_cpu, true, None)
 }
 
 pub fn prepare_linux(bundle: &Path) -> io::Result<Prepared> {
@@ -587,7 +587,7 @@ pub(crate) fn prepare_linux_created(bundle: &Path, directory: &Path) -> io::Resu
 
 fn prepare_resources(
     bundle: &Path,
-    backend_cpu: Option<usize>,
+    l1_cpu: Option<usize>,
     monitor: bool,
     control: Option<&Path>,
 ) -> io::Result<Prepared> {
@@ -833,7 +833,7 @@ fn prepare_resources(
     let manifest = Manifest {
         version: 1,
         exports,
-        backend_cpu,
+        l1_cpu,
     };
     manifest.validate_resources(if monitor {
         gflux_abi::limits::MAX_PCI_DEVICES

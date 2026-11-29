@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Attach all three backend streams to a raw PTY and pass its master to the shim.
-/// The gr3 terminal owns echo and line editing.
+/// The L2 terminal owns echo and line editing.
 pub fn attach(command: &mut Command, socket: &Path, width: u16, height: u16) -> io::Result<()> {
     let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
     let master = openpt(flags)?;

@@ -1,4 +1,4 @@
-//! Compile OCI syscall policies with libseccomp. Only the gr3 child loads the filter.
+//! Compile OCI syscall policies with libseccomp. Only the L2 child loads the filter.
 use gflux_abi::launch::MAX_SECCOMP_INSNS;
 use libloading::Library;
 use serde::Deserialize;
