@@ -34,7 +34,7 @@ serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1
 terminal_input serial
 terminal_output serial
 menuentry "gFlux instances" {
-    multiboot /boot/gflux-l1-uos gflux.r3_mem=$memory
+    multiboot /boot/gflux-l1-uos gflux.l2_mem=$memory
 GRUB
 index=0
 for seed in "$@"; do

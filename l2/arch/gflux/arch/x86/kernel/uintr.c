@@ -390,7 +390,7 @@ asmlinkage __noreturn void flux_resume_posix_user_irq(struct pt_regs *regs, unsi
 /* Stay on Linux's active signal stack for the complete kernel IRQ. Linux
  * determines whether to reuse that stack from the live RSP; moving off it
  * here would let a nested SA_ONSTACK signal overwrite the original frame.
- * No gr3 task switch may escape while the worker owns this frame.
+ * No L2 task switch may escape while the worker owns this frame.
  */
 bool flux_try_posix_kernel_irq(struct sigcontext *sc, u64 vector)
 {

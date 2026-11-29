@@ -4,6 +4,10 @@ config GFLUX
 	select HAVE_SYSCALL_TRACEPOINTS
 	select HAVE_ARCH_TLB_REMOVE_TABLE if GFLUX_L1_UOS
 
+config PAGE_SHIFT
+	int
+	default 12
+
 # L1 is selected before Kconfig so the configuration, headers and Kbuild
 # share one privilege contract.
 source "arch/gflux/l1/$(GFLUX_L1)/Kconfig"

@@ -1,6 +1,6 @@
 #define COMPILE_OFFSETS
 #ifdef CONFIG_GFLUX_L1_LINUX
-#include "../backends/linux/kernel/asm-offsets.c"
+#include "../l1/linux/kernel/asm-offsets.c"
 #else
 /* Dummy asm-offsets.c file. Required by kbuild and ready to be used - hint! */
 

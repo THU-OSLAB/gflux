@@ -127,7 +127,7 @@ impl Timer {
             let deadline = now + delta;
             spec.it_value.tv_sec = (deadline / 1_000_000_000) as _;
             spec.it_value.tv_nsec = (deadline % 1_000_000_000) as _;
-            // Keep a masked IRQ pending until gr3 acknowledges its delivery.
+            // Keep a masked IRQ pending until L2 acknowledges its delivery.
             spec.it_interval.tv_nsec = RETRY_NS as _;
         }
         if unsafe {

@@ -1,9 +1,11 @@
 # Native x86-64 architecture port
 
-`arch/gflux` is already the architecture boundary. There is no second
-`include/asm/x86` or `kernel/x86` layer. The sibling upstream `arch/x86`
-is still used for selected Linux instruction-decoder implementations and is
-not a compatibility backend.
+`l2/arch/gflux` is the LibOS architecture. It holds one Kconfig, one Makefile
+and one Kbuild; the Linux 7.2 API adapters share the arch root and
+`include/asm/` rather than a per-version directory. `arch/x86/` keeps the ISA
+implementation and `l1/<implementation>/` the code that belongs to one L1
+implementation. The upstream `l2/linux/arch/x86` tree is still used for
+selected Linux instruction-decoder implementations.
 
 ## Source ownership
 
@@ -11,7 +13,7 @@ not a compatibility backend.
 | --- | --- |
 | `include/asm/` | Native architecture interfaces and x86 instruction helpers |
 | `include/asm/fpu/` | Standard Linux FPU consumer interfaces |
-| `kernel/setup.c`, `platform.c` | Linux boot integration and R0 platform binding |
+| `kernel/setup.c`, `platform.c` | Linux boot integration and L1 platform binding |
 | `kernel/cpu.c` | CPUID capabilities, CPU identity and driver feature matching |
 | `kernel/proc_cpuinfo.c` | `/proc/cpuinfo` formatting, only with `CONFIG_PROC_FS` |
 | `kernel/uaccess.c`, `include/asm/uaccess_guard.h` | Exact-range admission, SRCU copy lifetime and fault retry in MPK-on/off builds |
@@ -37,9 +39,8 @@ identification invokes the FPU initializer but does not own xstate storage.
 `kernel/time.c` supplies the non-TSC fallback; `tsc.c` is the TSC clocksource,
 and `timer.c` is the sidecar clockevent. They are distinct responsibilities.
 
-FNET has an opt-in mlx5 directpath dataplane (`CONFIG_NET_DEV_FNET`); see
-[network smoke](../../../tests/integration/network.md). SPDK remains retained in `drivers/`. Architecture-standard x86 symbol names and instruction-specific
-assembly filenames remain meaningful and are not mechanically renamed.
+Architecture-standard x86 symbol names and instruction-specific assembly
+filenames remain meaningful and are not mechanically renamed.
 
 ## Include convention
 

@@ -135,7 +135,7 @@ impl<'a> Actions<'a> {
             unsafe {
                 libc::sigfillset(&mut action.sa_mask);
                 libc::sigdelset(&mut action.sa_mask, signal);
-                // A gr3 timer or IPI callback can touch a lazily projected
+                // An L2 timer or IPI callback can touch a lazily projected
                 // kernel mapping. Linux must be able to deliver that fault
                 // while the asynchronous IRQ signal frame is still live.
                 if guard.target.features & native::SIGNAL_IPI != 0 {

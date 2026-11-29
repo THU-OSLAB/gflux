@@ -43,7 +43,7 @@ serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1
 terminal_input serial
 terminal_output serial
 menuentry "gFlux instances" {
-    multiboot /boot/gflux-l1-uos gflux.r3_mem=$memory
+    multiboot /boot/gflux-l1-uos gflux.l2_mem=$memory
     module /boot/lc.elf gflux.cpus=$lc_cpus $elastic gflux.pci=${GFLUX_INSTANCE_LC_PCI:-}
     module /boot/be.elf gflux.cpus=$be_cpus $elastic gflux.pci=${GFLUX_INSTANCE_BE_PCI:-}
     boot

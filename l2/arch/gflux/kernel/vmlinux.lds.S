@@ -1,5 +1,5 @@
 #ifdef CONFIG_GFLUX_L1_LINUX
-#include "../backends/linux/kernel/vmlinux.lds.S"
+#include "../l1/linux/kernel/vmlinux.lds.S"
 #else
 /* SPDX-License-Identifier: GPL-2.0 */
 #include <linux/export.h>
