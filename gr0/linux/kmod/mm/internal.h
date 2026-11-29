@@ -67,6 +67,9 @@ extern int (*flux_walk_page_vma)(struct vm_area_struct *vma,
 extern int (*flux_smaps_pte_range)(pmd_t *pmd, unsigned long start,
 				   unsigned long end, struct mm_walk *walk);
 extern long (*flux_sys_execve)(struct pt_regs *regs);
+void flux_app_resolve_symbols(void);
+int flux_app_bind(struct flux_proc *proc);
+void flux_app_unbind(struct flux_proc *proc);
 extern struct mm_struct *(*flux_alloc_app_mm)(void);
 extern struct mm_struct *(*flux_dup_mm)(struct task_struct *task,
 					struct mm_struct *oldmm);

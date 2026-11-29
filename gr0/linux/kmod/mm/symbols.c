@@ -77,6 +77,7 @@ int flux_mm_resolve_symbols(void)
 	flux_vma_dummy_vm_ops = (void *)flux_lookup_symbol("vma_dummy_vm_ops");
 	flux_vdso_mapping = (void *)flux_lookup_symbol("vdso_mapping");
 	flux_do_munmap = (void *)flux_lookup_symbol("do_munmap");
+	flux_app_resolve_symbols();
 	flux_alloc_app_mm = (void *)flux_lookup_symbol("mm_alloc");
 	flux_dup_mm = flux_resolve_dup_mm_symbol();
 	if (!flux_dup_mm)

@@ -180,6 +180,7 @@ void flux_proc_init(struct flux_proc *proc, int count, struct mm_struct *mm)
 	proc->for_fork = false;
 	proc->fork_parent = NULL;
 	proc->mm = mm;
+	mutex_init(&proc->app_lock);
 	atomic_set(&proc->alias_state, FLUX_ALIAS_STATE_NONE);
 	proc->alias_gate_mm = NULL;
 	flux_proc_reset_stats(proc);
@@ -215,6 +216,7 @@ void flux_proc_release(struct flux_mm_ctx *ctx, int proc_key,
 
 	if (WARN_ON_ONCE(proc_key == 0))
 		return;
+	flux_app_unbind(proc);
 	alias_state = atomic_xchg(&proc->alias_state, FLUX_ALIAS_STATE_NONE);
 	gate_mm = xchg(&proc->alias_gate_mm, NULL);
 	if (gate_mm)

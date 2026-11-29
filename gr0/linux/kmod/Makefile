@@ -18,7 +18,7 @@ endif
 obj-m := $(module).o
 
 $(module)-y := main.o worker_irq.o compat/symbols.o \
-	mm/context.o mm/fork.o mm/fork_stats.o mm/maps.o mm/hooks.o mm/symbols.o \
+	mm/context.o mm/app_view.o mm/fork.o mm/fork_stats.o mm/maps.o mm/hooks.o mm/symbols.o \
 	mm/reservation.o mm/alias.o mm/core.o mm/elastic.o
 
 include $(flux-kmod-dir)arch/$(FLUX_ARCH)/Build

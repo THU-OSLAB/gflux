@@ -50,6 +50,8 @@ struct flux_proc {
 	struct mm_struct *mm;
 	/* Application-only root, never created by copying trusted mappings. */
 	struct mm_struct *app_mm;
+	struct flux_app_view *app_view;
+	struct mutex app_lock;
 
 	/* Fault and swap accounting for the bound host mm. */
 	unsigned long min_flt;
@@ -76,6 +78,7 @@ struct flux_mm_ctx {
 	struct kref refcount;
 	pid_t owner_tgid;
 	struct list_head base_maps;
+	bool base_maps_ready;
 	/* Runtime mappings captured before application image construction. */
 	struct mm_struct *exec_mm;
 	/* Long-term pins that keep raw PFN aliases migration-safe. */

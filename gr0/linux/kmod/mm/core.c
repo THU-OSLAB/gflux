@@ -248,6 +248,11 @@ int flux_switch_mm_proc(struct flux_mm_ctx *ctx, int proc_key_from,
 		return -EINVAL;
 	}
 
+	err = flux_app_bind(proc_to);
+	if (err) {
+		flux_proc_put(ctx, proc_key_to, proc_to);
+		return err;
+	}
 	worker = flux_worker_mm(ctx, proc_key_from);
 	if (IS_ERR(worker)) {
 		flux_proc_put(ctx, proc_key_to, proc_to);

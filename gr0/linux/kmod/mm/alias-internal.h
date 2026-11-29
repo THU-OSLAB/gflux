@@ -26,6 +26,12 @@ struct flux_alias_mm *flux_alias_mm_find_locked(struct flux_mm_ctx *ctx,
 						struct mm_struct *mm);
 struct flux_alias_mm *flux_alias_mm_get_locked(struct flux_mm_ctx *ctx,
 					       struct mm_struct *mm, gfp_t gfp);
+struct flux_app_view *flux_app_read_begin(struct flux_mm_ctx *ctx, unsigned long start,
+					  unsigned long end, unsigned long *seq);
+void flux_app_revoke_locked(struct mm_struct *mm, unsigned long start, unsigned long end);
+int flux_app_project(struct flux_app_view *view, unsigned long seq,
+		     struct vm_area_struct *trusted, unsigned long addr,
+		     struct flux_alias_source *source);
 void flux_alias_source_put(struct flux_alias_source *source);
 struct flux_alias_source *flux_alias_source_take(struct flux_mm_ctx *ctx,
 					       struct page *page, gfp_t gfp);

@@ -113,6 +113,8 @@ int flux_mm_record_base_maps(struct flux_mm_ctx *ctx,
 	ctx->exec_mm = exec_mm;
 	flux_mm_ranges_clear(&ctx->base_maps);
 	list_splice_tail_init(&ranges, &ctx->base_maps);
+	/* Immutable until the last context reference is released. */
+	smp_store_release(&ctx->base_maps_ready, true);
 out:
 	mutex_unlock(&ctx->lock);
 	flux_mm_ranges_clear(&ranges);

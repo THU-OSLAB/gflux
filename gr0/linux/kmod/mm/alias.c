@@ -490,6 +490,8 @@ static long flux_alias_pin_source_pages(struct mm_struct *mm,
 
 static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 {
+	struct flux_app_view *view;
+	unsigned long seq = 0;
 	struct flux_alias_args a;
 	struct mm_struct *mm = current->mm;
 	struct flux_alias_source *old_source = NULL;
@@ -526,6 +528,8 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 		return -EINVAL;
 	}
 	nowait = a.flags & FLUX_ALIAS_F_NOWAIT;
+	view = nowait || a.pkey || !(a.prot & PROT_READ) ? NULL :
+		flux_app_read_begin(ctx, a.user_va, a.user_va + a.nr * PAGE_SIZE, &seq);
 	/* Repeated-source preparation is normal-context only. */
 	if (repeat && nowait)
 		return -EOPNOTSUPP;
@@ -666,6 +670,9 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 				ret = -EINVAL;
 				goto out_unlock_alias;
 			}
+			/* A no-read or keyed alias may reuse the same trusted PTE. */
+			if (!(a.prot & PROT_READ) || a.pkey)
+				flux_app_revoke_locked(mm, uva, uva + PAGE_SIZE);
 			ret = flux_alias_install_pfn_locked(ctx, vma, uva, pfn, &a,
 							    &alias_absent);
 			if (ret)
@@ -673,7 +680,14 @@ static int flux_alias_pages_impl(struct flux_mm_ctx *ctx, unsigned long arg)
 			flux_alias_source_put(old_source);
 			old_source = NULL;
 			source_tracked = false;
-
+			/* The trusted leaf now owns its pin even if the secondary
+			 * allocation fails. A retry can complete either projection.
+			 */
+			if (a.prot & PROT_READ) {
+				ret = flux_app_project(view, seq, vma, uva, source);
+				if (ret)
+					goto out_unlock_alias;
+			}
 		}
 		mmap_write_unlock(mm);
 		mmap_locked = false;
@@ -832,6 +846,7 @@ int flux_rekey_aliases(unsigned long arg)
 	}
 	if (ret)
 		goto out_unlock;
+	flux_app_revoke_locked(mm, a.user_va, end);
 
 	for (addr = a.user_va; addr < end; addr += PAGE_SIZE) {
 		struct flux_follow_pfnmap_args follow = {
