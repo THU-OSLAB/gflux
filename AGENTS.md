@@ -12,6 +12,8 @@ third-party code keeps its upstream conventions.
   - **manager** (`manager/`): OCI runtime and lifecycle control outside the sandbox. When gflux runs inside a VM, the outer side is called the VMM and the hypervisor; do not call it host.
 - Do not use `gr0`, `gr3`, `R0`, `R3`, `L0`/`L1`/`L2`, `monitor`, `backend` or `LibOS` as layer names. "Host worker thread" means a thread of the host/linux worker process; "vCPU" means a VM CPU; "guest task" means a task scheduled by the guest kernel.
 - gflux does not depend on UINTR, MPK/PKU or binary rewriting. Applications run on their own page tables; every entry from an application into the guest kernel (syscall, fault, interrupt) goes through the host switcher. Do not reintroduce instruction scanning, XOL, PKRU handling or UINTR paths.
+- The host/linux switcher is part of the loadable kernel module. Do not patch the host Linux kernel. Like the module form of PVM and lguest, the switcher swaps MSR_LSTAR and IDTR when it enters or leaves the sandbox; application syscalls and faults switch directly to the guest kernel inside the switcher, and a hypercall switches directly back. The host Linux kernel runs with KPTI off (`pti=off`).
+- Applications use their own unmodified libc. There is no gflux libc and no call gate page.
 - Do not add SPDK, DPDK, RDMA, kernel-bypass drivers, performance probes, path/fault/CPU statistics counters or selftest hooks to the product code.
 
 ## Code structure
@@ -41,7 +43,7 @@ third-party code keeps its upstream conventions.
 - Tests do not live in this repository. Only inline Rust unit tests (`#[cfg(test)] mod tests`) stay beside the code. Every other test (ABI checks, VM boots, OCI/Docker, LTP, desktop, benchmarks) lives in the separate test repository `~/gflux-project/tests` on oslab, organized by its own README.
 - Design documents and experiment notes do not live in this repository. The repository keeps only `README.md`, this file and short per-component READMEs.
 - `~/gflux-project/state/state.md` is the single record of iteration state. Append one dated section per step: commit, what changed, what was verified (command and result), what remains. Raw logs go to NFS `/mnt/u/tiankaifu/gflux-project/results/` and are only indexed from state.md.
-- Build and run tests on the development machines (100.100.0.45, .47, .51), not on oslab. oslab holds the repositories.
+- Build and run tests on the development machines (100.100.0.45, .47, .51), not on oslab. oslab holds the repositories. Sync a tree with anchored excludes, for example `rsync -a --delete --exclude /target --exclude /build --exclude /.git`; an unanchored `--exclude target` drops directories inside the Linux tree.
 
 ## Working style
 
