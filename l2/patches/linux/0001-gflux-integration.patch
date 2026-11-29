@@ -73,13 +73,6 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  	if (limit <= ptr_size)
  		return -E2BIG;
  	limit -= ptr_size;
-@@ -877,6 +882,6 @@
- 	membarrier_exec_mmap(mm);
- 
- 	local_irq_disable();
- 	active_mm = tsk->active_mm;
- 	tsk->active_mm = mm;
- 	tsk->mm = mm;
 @@ -1849,9 +1865,17 @@
  		return retval;
  	bprm->exec = bprm->p;
@@ -942,13 +935,6 @@ Subject: [PATCH] Linux 7.2: integrate the gFlux linux backend
  
 --- a/mm/memory.c
 +++ b/mm/memory.c
-@@ -1516,6 +1516,6 @@
- 	bool is_cow;
- 	int ret;
- 
- 	if (!vma_needs_copy(dst_vma, src_vma))
- 		return 0;
- 
 @@ -6680,10 +6684,16 @@
  
  	lru_gen_enter_fault(vma);
