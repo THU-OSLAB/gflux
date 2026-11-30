@@ -1,41 +1,26 @@
-//! Notification entry, guest CPU handoff and context return dispatch.
+//! Guest-CPU boot handoff and host operations on the current VM CPU.
+use core::arch::asm;
+
+use gflux_abi::uos::abi::GATE_INVALID_ARGUMENT;
+
+use super::NOTIFY_VECTOR;
+use super::frame::InterruptFrame;
 use crate::MAX_CPUS;
 use crate::cpu::deadline::DeadlineTimer;
 use crate::cpu::lapic::LocalApic;
-use crate::cpu::smp::{
-    endpoint, local_registration, local_state, online_mask, owner_of, registered_handlers,
-    remote_state, retire_stopped_cpu, return_slot_active, user_stack_top,
-};
-use crate::entry::NOTIFY_VECTOR;
-use crate::entry::frame::InterruptFrame;
+use crate::cpu::smp::{endpoint, local_state, online_mask, owner_of, retire_stopped_cpu};
 use crate::instance::cpu::{BootContext, Endpoint};
-use crate::instance::registration::RegisteredHandlers;
-use core::arch::asm;
-use gflux_abi::uos::abi::{
-    GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS, SyntheticIrqFrame,
-};
-use gflux_abi::uos::context::{self};
-pub fn handle_notify_interrupt(frame: *mut InterruptFrame) {
+
+/// Decide whether to enter the parked ring-3 context or acknowledge a kick.
+pub fn handle_notify_interrupt(frame: &mut InterruptFrame) {
     let lapic = LocalApic::current();
-    let frame = unsafe { &mut *frame };
-    if crate::instance::shared_image() && syscall_state().owner() == 0 {
-        lapic.eoi();
-        retire_stopped_cpu();
-        crate::halt();
-    }
     if begin_linux(frame) {
         lapic.eoi();
         return;
     }
-    crate::sched::preempt_for_pending(frame);
-    dispatch_pending(local_state(), frame);
-    // A return-gate continuation has no hardware interrupt to acknowledge.
-    // Only the actual LAPIC entry issues EOI, once, after draining host work.
+    // A poster wakes a halted CPU or makes a running application stop at the
+    // switcher; the pending bit is already in the state page.
     lapic.eoi();
-}
-
-pub(crate) fn has_boot_entry(slot: usize) -> bool {
-    crate::sched::get(slot).state.boot_pending()
 }
 
 /// Start a resident kernel once. Incoming host execution is on supervisor
@@ -46,15 +31,8 @@ pub(crate) fn begin_linux(frame: &mut InterruptFrame) -> bool {
         return false;
     };
     let entry = boot.entry;
-    assert!(!return_slot_active());
     crate::cpu::enable();
-    local.notify().disable();
-    local.set_ready(false);
     local.set_active(true);
-    local_registration().with_mut(|state| {
-        state.exceptions = None;
-        state.handlers = None;
-    });
     if crate::instance::shared_image() {
         unsafe {
             crate::mm::tlb::activate_root(
@@ -72,7 +50,7 @@ pub(crate) fn begin_linux(frame: &mut InterruptFrame) -> bool {
     let stack = if crate::instance::shared_image() {
         crate::instance::boot_stack(local.id())
     } else {
-        unsafe { user_stack_top(local.id() as u8) }
+        unsafe { crate::cpu::smp::user_stack_top(local.id() as u8) }
     };
     *frame = InterruptFrame::boot(entry, stack, boot.info);
     crate::println!(
@@ -119,10 +97,6 @@ impl SyscallState {
         self.0.owner()
     }
 
-    pub(crate) fn is_linux(&self) -> bool {
-        self.0.active()
-    }
-
     pub(crate) fn register_timer(&self, address: u64) -> i64 {
         if !address.is_multiple_of(align_of::<DeadlineTimer>() as u64)
             || !crate::mm::translation::user_range(
@@ -134,12 +108,12 @@ impl SyscallState {
         {
             return GATE_INVALID_ARGUMENT;
         }
-        // The guest registers permanent per-CPU kernel storage. Rebinding may repeat
-        // the same address, but must never retire storage under the sidecar.
+        // The guest registers permanent per-CPU kernel storage. Rebinding may
+        // repeat the same address, but must never retire storage under it.
         let pointer = crate::mm::translation::permanent_pointer(address)
             .expect("timer backing missing") as *mut DeadlineTimer;
         match self.0.register_timer(pointer) {
-            Ok(_) => {
+            Ok(()) => {
                 crate::cpu::timer::start_local();
                 0
             }
@@ -153,46 +127,10 @@ pub(crate) fn syscall_state() -> SyscallState {
     SyscallState(local_state())
 }
 
-/// Permanently halt the calling guest CPU; the instance assignment and memory stay reserved.
+/// Permanently halt the calling guest CPU; the instance assignment and memory
+/// stay reserved.
 pub(crate) fn stop_current_cpu(code: u64) -> ! {
     stop_cpu(local_state(), code)
-}
-
-pub(crate) fn set_linux_gs_base(base: u64) {
-    local_registration().with_mut(|state| state.gs_base = base);
-}
-
-pub(crate) fn registered_guest_gs() -> u64 {
-    local_registration().with(|state| state.gs_base)
-}
-
-/// A suspended endpoint can accumulate timer/IPI/device work without another
-/// edge after it resumes. Drain its existing pending state before returning;
-/// its original software IRQ mask still controls guest handler entry.
-pub(crate) fn resume_resident_pending(frame: &mut InterruptFrame) {
-    dispatch_pending(local_state(), frame);
-}
-
-pub(crate) fn install_exceptions(config: context::ExceptionRegistration) {
-    local_registration().with_mut(|state| state.exceptions = Some(config));
-}
-
-pub(crate) fn stop_resident(code: u64) {
-    let local = local_state();
-    local.set_ready(false);
-    local.notify().disable();
-    local.set_active(false);
-    local.disarm_timer(crate::cpu::tsc());
-    assert_eq!(
-        crate::mm::syscall::switch(syscall_state().owner(), local.id() as u8, 0),
-        0
-    );
-    crate::println!(
-        "[gflux-uos] resident stopped: host_cpu={} instance={} code={}",
-        local.id(),
-        syscall_state().owner(),
-        code
-    );
 }
 
 pub(crate) fn stop_cpu(local: &Endpoint, code: u64) -> ! {
@@ -212,232 +150,10 @@ pub(crate) fn stop_cpu(local: &Endpoint, code: u64) -> ! {
     crate::halt();
 }
 
-pub fn post_endpoint_notification(owner: u64, cpu: u8, vector: u8) -> bool {
-    if cpu as usize >= MAX_CPUS || owner == 0 {
-        return false;
-    }
-    let remote = if crate::instance::shared_image() {
-        let Some(resident) = crate::instance::cpu(owner, cpu as usize) else {
-            return false;
-        };
-        &resident.state
-    } else {
-        remote_state(cpu as usize)
-    };
-    if !remote.active() {
-        return false;
-    }
-    send_notification_to(&LocalApic::current(), cpu, remote, vector)
-}
-
-/// Hardware has already interrupted this queue's VM CPU. Publish and deliver
-/// through this entry frame, preserving software-masked pending notifications.
-/// Neither the sidecar nor a self-IPI participates in this path.
-pub fn handle_local_device_notification(frame: &mut InterruptFrame, owner: u64, vector: u8) {
-    let local = endpoint(local_state().id(), owner);
-    if !local.active() {
-        return;
-    }
-    assert!(local.notify().notify(1_u64 << vector));
-    crate::sched::preempt_for_pending(frame);
-    if syscall_state().owner() != owner {
-        return;
-    }
-    dispatch_pending(local_state(), frame);
-}
-
-pub(crate) fn endpoint_pending(slot: usize) -> bool {
-    let endpoint = &crate::sched::get(slot).state;
-    endpoint.pending()
-}
-
-pub fn local_pending() -> bool {
-    local_state().notify().pending() != 0
-}
-
-/// Complete an explicit guest context return while still on the host stack.
-pub fn resume_notifications(frame: &mut InterruptFrame, enabled: bool) {
-    let local = local_state();
-    if enabled {
-        let _ = local.notify().enable();
-    } else {
-        local.notify().disable();
-    }
-    dispatch_pending(local, frame);
-}
-
-/// Synchronous check after guest enables notifications and observes pending work.
-/// It uses the CPU's registered state, never a caller-supplied state pointer,
-/// and does not acknowledge the LAPIC because the poll is synchronous.
-/// Delivery core: the caller owns authorization and the return transport.
-/// A true result transfers the saved frame to the handler; it must use IRET.
-pub(crate) fn poll_notifications(frame: &mut InterruptFrame) -> bool {
-    if registered_handlers().is_none() {
-        frame.rax = GATE_PERMISSION_DENIED as u64;
-        return false;
-    }
-    // A bootstrap handler cannot recursively overwrite its protected slot.
-    if return_slot_active() {
-        return false;
-    }
-    dispatch_pending(local_state(), frame)
-}
-
-/// ReturnPoll is authorized by a successfully assisted committed return record
-/// and must preserve all its restored GPRs.
-pub(crate) fn poll_return_notifications(frame: &mut InterruptFrame) {
-    poll_notifications(frame);
-}
-
-/// Called after the common syscall entry has authorized the caller.
-/// The host_cpu assignment, registration and pending state own notification delivery.
-pub(crate) fn send_guest_notification(target_logical: u64, vector: u64) -> i64 {
-    if target_logical >= MAX_CPUS as u64 || vector >= u64::BITS as u64 {
-        return GATE_INVALID_ARGUMENT;
-    }
-    let local = local_state();
-    let target = local.target(target_logical as usize);
-    if usize::from(target) >= MAX_CPUS || !local.ready() {
-        return GATE_PERMISSION_DENIED;
-    }
-    let remote = endpoint(usize::from(target), syscall_state().owner());
-    if !remote.ready() {
-        return GATE_PERMISSION_DENIED;
-    }
-    send_notification_to(&LocalApic::current(), target, remote, vector as u8);
-    GATE_SUCCESS
-}
-
 pub(crate) fn notification_target(logical: u64) -> Option<u8> {
     if logical >= MAX_CPUS as u64 {
         return None;
     }
     let target = local_state().target(logical as usize);
-    ((target as usize) < MAX_CPUS).then_some(target)
-}
-
-pub(crate) fn restore_linux_gs() {
-    // Entry has SWAPGS'd to host. Repair the inactive CPL3 base before guest
-    // uses GS, including after an application's segment-selector write.
-    let registered = local_registration().with(|state| state.gs_base);
-    unsafe {
-        if crate::cpu::msr::read(crate::cpu::msr::IA32_KERNEL_GS_BASE) != registered {
-            crate::cpu::msr::write(crate::cpu::msr::IA32_KERNEL_GS_BASE, registered);
-        }
-    };
-}
-
-/// Called with guest interrupts masked.
-/// Returns true when the frame now enters a CPL3 notification handler.
-///
-/// A completion can expose more pending bits without a producer sending an
-/// IPI. Drain host work here and construct at most one user entry; subsequent
-/// Linux re-enables via the shared protocol after detaching the entry frame.
-fn dispatch_pending(local: &Endpoint, frame: &mut InterruptFrame) -> bool {
-    let id = local.id();
-    assert!(id < MAX_CPUS);
-    let linux = local.active();
-    // A Linux gate with IF clear must retain pending work for its CPL3 return.
-    if linux && frame.cs & 3 != 3 {
-        return false;
-    }
-    // The parked context keeps its protected return slot while a handler runs.
-    if return_slot_active() {
-        return false;
-    }
-    while let Some(vector) = local.notify().try_claim() {
-        if frame.cs & 3 == 3
-            && (linux || local_registration().with_mut(|state| state.user_return.save(frame)))
-        {
-            let Some(RegisteredHandlers {
-                notify_handler,
-                handler_stack,
-                ..
-            }) = registered_handlers()
-            else {
-                crate::println!("[gflux-uos] cpu{} has no notification handler", id);
-                crate::halt();
-            };
-            let tail = SyntheticIrqFrame {
-                irq_vector: u64::from(vector),
-                rip: frame.rip,
-                rflags: frame.rflags,
-                rsp: frame.rsp,
-            };
-            let tail_address = if linux {
-                let address =
-                    handler_stack - size_of::<gflux_abi::uos::abi::IrqNotificationFrame>() as u64;
-                let extended = gflux_abi::uos::abi::IrqNotificationFrame { frame: tail };
-                let bytes = unsafe {
-                    core::slice::from_raw_parts(
-                        core::ptr::addr_of!(extended).cast(),
-                        size_of_val(&extended),
-                    )
-                };
-                // Permanent registered IRQ stack, owned by this stopped CPU.
-                if !unsafe { crate::mm::translation::copy_to_kernel_buffer(address, bytes) } {
-                    stop_cpu(local, 1);
-                }
-                // No saved host frame survives the transfer. ENABLED stays
-                // clear until Linux has copied GPR/FP state to its task stack.
-                // Re-enabling can then admit nesting or schedule another task.
-                local.notify().complete(false);
-                restore_linux_gs();
-                address
-            } else {
-                // The parked handler returns through the notification gate and
-                // reads the same synthetic tail as the Linux frame.
-                let address = handler_stack - size_of::<SyntheticIrqFrame>() as u64;
-                unsafe { core::ptr::write_volatile(address as *mut SyntheticIrqFrame, tail) };
-                address
-            };
-            frame.rip = notify_handler;
-            frame.rsp = tail_address;
-            // The interrupted flags belong to the IRQ tail, not to the
-            // handler's execution. In particular TF must not single-step
-            // its first instruction, and C entry requires DF clear.
-            frame.rflags = context::RFLAGS_FIXED | context::RFLAGS_IF;
-            return true;
-        } else if !local.notify().complete(true) {
-            return false;
-        }
-    }
-    false
-}
-
-#[inline(always)]
-fn send_notification_to(lapic: &LocalApic, target: u8, remote: &Endpoint, vector: u8) -> bool {
-    let Some(mask) = 1_u64.checked_shl(u32::from(vector)) else {
-        return false;
-    };
-    if !remote.notify().notify(mask) {
-        return false;
-    }
-    lapic.send_ipi(target, NOTIFY_VECTOR);
-    true
-}
-
-pub fn handle_fast_return(frame: *mut InterruptFrame) {
-    let local = local_state();
-    let id = local.id();
-    let frame = unsafe { &mut *frame };
-    if local.active() {
-        frame.rax = GATE_PERMISSION_DENIED as u64;
-        return;
-    }
-    let restored = if id < MAX_CPUS && frame.cs & 3 == 3 {
-        local_registration().with_mut(|state| state.user_return.restore(frame))
-    } else {
-        None
-    };
-    if restored.is_none() {
-        crate::println!("[gflux-uos] invalid ring3 interrupt return on cpu{}", id);
-        crate::halt();
-    }
-    // Restore the protected interrupted frame before chaining another entry.
-    // The new slot must save the original context, not the return gate
-    // RIP/stack or the handler's frame.
-    if local.notify().complete(true) {
-        dispatch_pending(local, frame);
-    }
+    (usize::from(target) < MAX_CPUS).then_some(target)
 }

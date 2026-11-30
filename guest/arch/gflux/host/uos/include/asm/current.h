@@ -13,19 +13,7 @@
 
 struct task_struct;
 struct thread_struct;
-
-struct gflux_irq_entry_scratch {
-	unsigned long rax;
-	unsigned long r10;
-	unsigned long r11;
-	unsigned long hw_rsp;
-	unsigned long fsbase;
-	unsigned long __reserved;
-	unsigned long rsi;
-	/* Left in the third cache line for the per-CPU entry stack. */
-	unsigned long reserved[1];
-};
-static_assert(sizeof(struct gflux_irq_entry_scratch) == 64);
+struct gflux_thread_state;
 
 struct tls_pcpu {
 	union {
@@ -40,13 +28,15 @@ struct tls_pcpu {
 	};
 	union {
 		struct {
-			unsigned long irq_entry_busy;
+			/* State page shared with host/uos's switcher. */
+			struct gflux_thread_state *thread_state;
+			/* Guest interrupt flag; pending events wait while it is clear. */
+			unsigned long irq_enabled;
 		};
 		u8 pad1[64];
 	};
-	struct gflux_irq_entry_scratch irq_entry;
 };
-static_assert(sizeof(struct tls_pcpu) == 64 * 3);
+static_assert(sizeof(struct tls_pcpu) == 64 * 2);
 
 DECLARE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu);
 
@@ -59,4 +49,4 @@ static __always_inline struct task_struct *get_current(void)
 
 #endif /* __ASSEMBLY__ */
 
-#endif /* _ASM_X86_CURRENT_H */
+#endif

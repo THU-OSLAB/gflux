@@ -68,9 +68,15 @@ static __always_inline void rep_nop(void)
 	asm volatile("rep; nop" ::: "memory");
 }
 
+void gflux_relax_events(void);
+
+/* Guest kernel events are cooperative, including during synchronous IPI waits. */
 static __always_inline void cpu_relax(void)
 {
 	rep_nop();
+#ifndef BUILD_VDSO
+	gflux_relax_events();
+#endif
 }
 
 static inline unsigned long __get_wchan(struct task_struct *p)
@@ -81,9 +87,9 @@ static inline unsigned long __get_wchan(struct task_struct *p)
 void flush_thread(void);
 
 struct thread_struct {
-	struct gflux_return_state *return_state;
 	unsigned long sp;
 	unsigned long fsbase;
+	unsigned long gsbase;
 	struct pt_regs *regs;
 	/* Linux application signal-frame diagnostics, not a deferred host fault. */
 	unsigned long trap_nr;
@@ -107,18 +113,16 @@ extern unsigned long __end_init_task[];
 		.sp = (unsigned long)&__end_init_task -                    \
 		      sizeof(struct pt_regs),                              \
 		.fsbase = 0,                                               \
+		.gsbase = 0,                                               \
 		.regs = (void *)&__end_init_task - sizeof(struct pt_regs), \
 	}
 
 extern void fill_cpuinfo(struct cpuinfo_x86 *c);
 
 /*
- * One task-owned execution stack for syscalls, exceptions and notifications.
- * The top page holds persistent application xstate; the canonical syscall
- * pt_regs immediately below it survives asynchronous entry/return windows.
- * Kernel notifications grow below the interrupted RSP (including red zone),
- * while App notifications start below that canonical register slot. Frames
- * and temporary xstate remain task-owned across sleeping faults/migration.
+ * The task's kernel stack. Its top page holds the saved xstate; the canonical
+ * pt_regs slot below it is where the switcher resumes the application, or a
+ * guest-kernel exception, after the host returns through gflux_kernel_entry.
  */
 #define task_xstate(p) (task_stack_page(p) + THREAD_SIZE - PAGE_SIZE)
 #define task_stack_top(p) ((unsigned long)(task_xstate(p)))

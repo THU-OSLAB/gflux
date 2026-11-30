@@ -1,10 +1,12 @@
 //! Published geometry is immutable. Only adoption of the kernel root changes.
-use crate::instance::image::ImageSeed;
-use crate::mm::layout::{GUEST_DIRECT_BASE, LINUX_SHARED_START};
 use core::sync::atomic::{AtomicBool, Ordering};
-use gflux_abi::elf::LINUX_IMAGE_END;
-#[cfg(any(debug_assertions, feature = "trusted-checks"))]
-use gflux_abi::elf::LINUX_IMAGE_START;
+
+use gflux_abi::elf::{LINUX_IMAGE_END, LINUX_IMAGE_START};
+
+use self::layout::PAGE;
+use super::image::ImageSeed;
+use super::image::pages::ImagePages;
+use crate::mm::layout::{GUEST_DIRECT_BASE, LINUX_SHARED_START};
 
 // Offsets are ABI layout, not allocation policy. Keep the complete private
 // bootstrap layout beside the object that validates its address ranges.
@@ -16,7 +18,6 @@ pub(crate) mod layout {
     pub const STACK_OFFSET: u64 = 62 * 1024 * 1024;
     pub const STACK_SIZE: u64 = 16 * 1024;
 }
-use layout::*;
 
 pub(crate) struct InstanceMemory {
     bias: u64,
@@ -29,7 +30,7 @@ pub(crate) struct InstanceMemory {
     pt_size: u64,
     bootstrap_root: u64,
     adopted: AtomicBool,
-    image_pages: super::image::pages::ImagePages,
+    image_pages: ImagePages,
 }
 
 impl InstanceMemory {
@@ -49,7 +50,7 @@ impl InstanceMemory {
             pt_size,
             bootstrap_root: pt_start,
             adopted: AtomicBool::new(false),
-            image_pages: super::image::pages::ImagePages::new(),
+            image_pages: ImagePages::new(),
         }
     }
 
@@ -65,7 +66,7 @@ impl InstanceMemory {
             pt_size: info.pt_size,
             bootstrap_root: crate::mm::translation::host_root(),
             adopted: AtomicBool::new(false),
-            image_pages: super::image::pages::ImagePages::new(),
+            image_pages: ImagePages::new(),
         }
     }
 
@@ -73,7 +74,7 @@ impl InstanceMemory {
         self.bias
     }
 
-    pub(crate) fn image_pages(&self) -> &super::image::pages::ImagePages {
+    pub(crate) fn image_pages(&self) -> &ImagePages {
         &self.image_pages
     }
 
@@ -122,6 +123,15 @@ impl InstanceMemory {
                 || (address >= GUEST_DIRECT_BASE + self.ram_start
                     && end <= GUEST_DIRECT_BASE + self.ram_end)
         }
+    }
+
+    pub(crate) fn owns_ram_page(&self, physical: u64) -> bool {
+        let image_start = self.bias + LINUX_IMAGE_START;
+        let image_end = self.bias + LINUX_IMAGE_END;
+        physical.is_multiple_of(PAGE)
+            && !self.pt_frame(physical)
+            && ((physical >= image_start && physical < image_end)
+                || (physical >= self.ram_start && physical < self.ram_end))
     }
 
     #[cfg(any(debug_assertions, feature = "trusted-checks"))]

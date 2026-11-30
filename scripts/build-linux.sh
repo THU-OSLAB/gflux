@@ -31,8 +31,8 @@ output_dir=$(cd "$output_dir" && pwd)
 kernel_make=(make -C "$GFLUX_LINUX_SOURCE" O="$output_dir" ARCH=gflux "GFLUX_HOST=$host")
 if [[ ! -f "$output_dir/.config" ]]; then
     "${kernel_make[@]}" "$config"
+    "${kernel_make[@]}" olddefconfig
 fi
-"${kernel_make[@]}" olddefconfig
 build_inputs_hash=$(python3 - "$output_dir/.config" "$GFLUX_KERNEL_PATCHES/uos" <<'PY'
 import hashlib
 from pathlib import Path
@@ -82,10 +82,12 @@ if grep -E '[[:space:]](gflux_signal_handler|gflux_take_deferred_fault)$' \
     echo "linux still contains a removed host signal receiver" >&2
     exit 1
 fi
-if ! grep -E '[[:space:]]gflux_handle_exception$' <<<"$gflux_symbols" >/dev/null; then
-    echo "linux is missing its direct exception entry" >&2
-    exit 1
-fi
+for symbol in gflux_user_exit gflux_kernel_entry; do
+    if ! grep -E "[[:space:]]$symbol$" <<<"$gflux_symbols" >/dev/null; then
+        echo "linux is missing its switcher entry point: $symbol" >&2
+        exit 1
+    fi
+done
 entry_instructions=$(objdump -d "$output_dir/arch/gflux/host/uos/kernel/entry.o")
 if grep -E '[[:space:]]lock[[:space:]]+(bts|btr)' <<<"$entry_instructions" >/dev/null; then
     echo "CPU-owned entry scratch must not use locked inter-CPU bit operations" >&2

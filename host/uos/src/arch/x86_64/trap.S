@@ -5,7 +5,6 @@
 .set TLB_SHOOTDOWN_VECTOR,    {tlb_vector}
 .set SIDECAR_TIMER_VECTOR,    {sidecar_vector}
 .set NOTIFY_VECTOR,          {notify_vector}
-.set NOTIFY_RETURN_VECTOR,   {notify_return_vector}
 .set SIDECAR_REQUEST_VECTOR,   {sidecar_request_vector}
 .set SPURIOUS_VECTOR,        0xff
 /* The device range and its generated entry table share Rust's allocation. */
@@ -55,6 +54,7 @@
     testb $3, EXCEPTION_CS_OFFSET(%rsp)
     jz .Lexception_kernel_gs_\@
     swapgs
+    lfence
 .Lexception_kernel_gs_\@:
     movq %rsp, %r12
     movq $\vector, %rdi
@@ -127,6 +127,7 @@ GFLUX_EXCEPTION_ENTRY gflux_simd_entry, SIMD_ERROR_VECTOR, NO_HARDWARE_ERROR
     testb $3, 128(%rsp)
     jz .Lkernel_gs_\@
     swapgs
+    lfence
 .Lkernel_gs_\@:
     movq %rsp, %r12
     movl $\vector, %edi
@@ -160,7 +161,6 @@ GFLUX_EXCEPTION_ENTRY gflux_simd_entry, SIMD_ERROR_VECTOR, NO_HARDWARE_ERROR
 GFLUX_INTERRUPT_ENTRY gflux_sidecar_timer_entry, SIDECAR_TIMER_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_tlb_shootdown_entry, TLB_SHOOTDOWN_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_notify_vector_entry, NOTIFY_VECTOR
-GFLUX_INTERRUPT_ENTRY gflux_fast_return_entry, NOTIFY_RETURN_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_sidecar_request_entry, SIDECAR_REQUEST_VECTOR
 GFLUX_INTERRUPT_ENTRY gflux_spurious_vector_entry, SPURIOUS_VECTOR
 

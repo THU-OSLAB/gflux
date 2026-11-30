@@ -1,22 +1,19 @@
 //! Bootstrap and per-CPU state for the online host CPUs.
-use crate::entry::frame::InterruptFrame;
-use crate::instance::cpu::Endpoint;
-use crate::instance::registration::{LocalState, RegisteredHandlers, UserReturn};
-use crate::mm::shootdown::poll_tlb_request;
 use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, write_volatile};
 use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
 
-use crate::boot::cpu_assignment::{CpuAssignment, UNASSIGNED_HOST_CPU};
-use crate::boot::mailbox::CONTROL_CPU_READY;
-use crate::cpu::notify::NotifyState;
-use crate::entry::NOTIFY_VECTOR;
-use gflux_abi::uos::abi::{GATE_INVALID_ARGUMENT, GATE_PERMISSION_DENIED, GATE_SUCCESS};
+use gflux_abi::uos::abi::GATE_PERMISSION_DENIED;
 
-use crate::boot::handoff::{USER_CONTROLS, USER_NOTIFICATIONS};
-
+use super::lapic::LocalApic;
 use crate::MAX_CPUS;
-use crate::cpu::lapic::LocalApic;
+use crate::boot::cpu_assignment::{CpuAssignment, UNASSIGNED_HOST_CPU};
+use crate::boot::handoff::USER_CONTROLS;
+use crate::boot::mailbox::CONTROL_CPU_READY;
+use crate::entry::NOTIFY_VECTOR;
+use crate::entry::frame::InterruptFrame;
+use crate::instance::cpu::Endpoint;
+use crate::mm::shootdown::poll_tlb_request;
 
 const AP_TRAMPOLINE_PA: usize = 0x8000;
 const AP_STARTUP_VECTOR: u8 = (AP_TRAMPOLINE_PA >> 12) as u8;
@@ -32,7 +29,6 @@ const CPUID_LEVEL_TYPE_MASK: u32 = 0xff;
 const CPUID_CORE_LEVEL_TYPE: u32 = 2;
 const CPUID_MAX_LOGICAL_SHIFT: u32 = 16;
 const CPUID_MAX_LOGICAL_MASK: u32 = 0xff;
-const USER_STACK_ALIGNMENT: u64 = 16;
 
 #[repr(C, align(4096))]
 struct ApStacks([u8; MAX_CPUS * AP_STACK_SIZE]);
@@ -43,43 +39,10 @@ struct UserStacks([u8; MAX_CPUS * USER_STACK_SIZE]);
 static mut AP_STACKS: ApStacks = ApStacks([0; MAX_CPUS * AP_STACK_SIZE]);
 #[unsafe(link_section = ".user_bss")]
 static mut USER_STACKS: UserStacks = UserStacks([0; MAX_CPUS * USER_STACK_SIZE]);
-#[unsafe(link_section = ".user_bss")]
-static mut HANDLER_STACKS: UserStacks = UserStacks([0; MAX_CPUS * USER_STACK_SIZE]);
 static ONLINE_MASK: AtomicU64 = AtomicU64::new(0);
-pub(crate) fn current_slot() -> usize {
-    crate::sched::slot()
-}
-
-pub(crate) fn local_registration() -> crate::cpu::percpu::LocalGuard<'static, LocalState> {
-    if let Some(resident) = crate::sched::current() {
-        // SAFETY: selected context is permanently pinned to this VM CPU.
-        resident.local()
-    } else {
-        crate::sched::boot_local()
-    }
-}
-
 #[inline(always)]
 pub(crate) fn local_state() -> &'static Endpoint {
     crate::sched::current().map_or(crate::sched::boot_endpoint(), |r| &r.state)
-}
-
-pub(crate) fn return_slot_active() -> bool {
-    local_registration().with(|state| !matches!(state.user_return, UserReturn::Empty))
-}
-
-pub(crate) fn registered_handlers() -> Option<RegisteredHandlers> {
-    local_registration().with(|state| state.handlers)
-}
-
-fn publish_handlers(notify_handler: u64, handler_stack: u64) {
-    local_registration().with_mut(|state| {
-        state.handlers = Some(RegisteredHandlers {
-            notify_handler,
-            handler_stack,
-        });
-    });
-    local_state().set_ready(true);
 }
 
 /// Remote per-CPU references are restricted to cross-CPU producer and
@@ -106,8 +69,6 @@ unsafe extern "C" {
     static ap_boot_id: u8;
     fn gflux_enter_user(entry: u64, stack: u64, argument: u64) -> !;
     fn gflux_user_idle();
-    static __user_text_start: u8;
-    static __user_text_end: u8;
 }
 
 pub fn bring_up_aps() -> (u8, u8) {
@@ -120,12 +81,8 @@ pub fn bring_up_aps() -> (u8, u8) {
     let area_count = crate::cpu::percpu::init_in_place().expect("invalid per-CPU linker layout");
     for id in 0..MAX_CPUS {
         crate::entry::syscall::set_stack_top(id, unsafe { stack_top(id as u8) });
-        let notify = core::ptr::from_ref(&USER_NOTIFICATIONS[id]).cast_mut();
         let state = crate::sched::remote_boot_endpoint(id);
         state.bind_vm_cpu(id);
-        USER_CONTROLS[id]
-            .notify_state
-            .store(notify as u64, Ordering::Relaxed);
     }
     crate::cpu::percpu::init_percpu_reg(usize::from(bsp_id));
     crate::cpu::user_gs::initialize();
@@ -243,11 +200,6 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
     unsafe { crate::cpu::gdt::init_cpu(usize::from(actual_id), kernel_stack) };
     crate::entry::syscall::install();
     crate::cpu::idt::load_idt();
-    let local = local_state();
-    let _ = local.notify().enable();
-    USER_CONTROLS[usize::from(actual_id)]
-        .handler_stack
-        .store(unsafe { handler_stack_top(actual_id) }, Ordering::Release);
     ONLINE_MASK.fetch_or(1_u64 << actual_id, Ordering::Release);
     crate::println!(
         "[gflux-uos] cpu{} online (GS per-CPU, pinned ring3 idle)",
@@ -262,61 +214,22 @@ extern "C" fn gflux_ap_main(expected_id: u32) -> ! {
     }
 }
 
-pub(crate) fn register_parked_handler(notify_handler: u64, handler_stack: u64) -> i64 {
-    let id = local_state().id();
-    if id >= MAX_CPUS
-        || !user_text_address(notify_handler)
-        || handler_stack != unsafe { handler_stack_top(id as u8) }
-        || !handler_stack.is_multiple_of(USER_STACK_ALIGNMENT)
-    {
-        return GATE_INVALID_ARGUMENT;
-    }
-    publish_handlers(notify_handler, handler_stack);
-    GATE_SUCCESS
-}
-
-pub(crate) fn validate_linux_handlers(handler: u64, stack: u64, notify: u64) -> bool {
-    let stack_start = stack.checked_sub(USER_STACK_SIZE as u64);
-    crate::mm::translation::user_range(handler, 1, false, true)
-        && stack.is_multiple_of(USER_STACK_ALIGNMENT)
-        && stack_start.is_some_and(|start| {
-            crate::mm::translation::user_range(start, USER_STACK_SIZE as u64, true, false)
-        })
-        && notify.is_multiple_of(align_of::<NotifyState>() as u64)
-        && crate::mm::translation::user_range(notify, size_of::<NotifyState>() as u64, true, false)
-}
-
-pub(crate) fn install_linux_handlers(handler: u64, stack: u64, notify: u64) {
-    local_state().set_notify(
-        crate::mm::translation::permanent_pointer(notify).expect("notification backing missing")
-            as *mut NotifyState,
-    );
-    publish_handlers(handler, stack);
-}
-
-pub fn handle_sidecar_request(frame: *mut InterruptFrame) {
+pub fn handle_sidecar_request(frame: &mut InterruptFrame) {
     let local = local_state();
     let id = local.id();
-    let frame = unsafe { &mut *frame };
     if local.active() {
-        frame.rax = GATE_PERMISSION_DENIED as u64;
+        frame.gpr.rax = GATE_PERMISSION_DENIED as u64;
         return;
     }
     let valid = id < MAX_CPUS
-        && frame.cs & 3 == 3
-        && frame.rdi == u64::from(CONTROL_CPU_READY)
-        && frame.rsi <= u64::from(u32::MAX)
-        && crate::boot::cpus::submit_cpu_ready(id as u8, frame.rsi as u32);
+        && frame.ret.is_guest()
+        && frame.gpr.rdi == u64::from(CONTROL_CPU_READY)
+        && frame.gpr.rsi <= u64::from(u32::MAX)
+        && crate::boot::cpus::submit_cpu_ready(id as u8, frame.gpr.rsi as u32);
     if !valid {
         crate::println!("[gflux-uos] rejected sidecar request on cpu{}", id);
         crate::halt();
     }
-}
-
-fn user_text_address(address: u64) -> bool {
-    let start = core::ptr::addr_of!(__user_text_start) as u64;
-    let end = core::ptr::addr_of!(__user_text_end) as u64;
-    address >= start && address < end
 }
 
 pub(crate) fn logical_cpu_count() -> u8 {
@@ -385,11 +298,6 @@ unsafe fn stack_top(apic_id: u8) -> u64 {
 
 pub(crate) unsafe fn user_stack_top(apic_id: u8) -> u64 {
     let base = unsafe { core::ptr::addr_of_mut!(USER_STACKS.0) as *mut u8 as usize };
-    (base + (usize::from(apic_id) + 1) * USER_STACK_SIZE) as u64
-}
-
-unsafe fn handler_stack_top(apic_id: u8) -> u64 {
-    let base = unsafe { core::ptr::addr_of_mut!(HANDLER_STACKS.0) as *mut u8 as usize };
     (base + (usize::from(apic_id) + 1) * USER_STACK_SIZE) as u64
 }
 

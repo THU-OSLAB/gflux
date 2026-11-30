@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Linux owns hardware PTEs/COW; host binds roots and fences TLBs. */
-#include <linux/mm.h>
-#include <linux/rmap.h>
 #include <linux/irqflags.h>
+#include <linux/mm.h>
 #include <linux/overflow.h>
+#include <linux/pagewalk.h>
 #include <linux/percpu.h>
+#include <linux/rmap.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/swap.h>
-#include <linux/pagewalk.h>
 
 #include <asm/aspace.h>
-#include <asm/return.h>
 #include <asm/host_call.h>
 
 #include <gflux/uos/boot.h>
@@ -36,16 +35,6 @@ int gflux_aspace_init(struct mm_struct *mm)
 	mm->context.aspace_handle = 0;
 	result = gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MM_CREATE, __pa(mm->pgd),
 				   mm == &init_mm, 0);
-	if (result == -ENOMEM && mm != &init_mm) {
-		/* The bounded host capability table can fill before the PT reserve.
-		 * Retired task tails still own mm_count until RCU and their deferred
-		 * cleanup finish. Do not reclaim a live root or increase the limit.
-		 * mm_init has not published this new mm or taken its return_mutex.
-		 */
-		gflux_return_reclaim();
-		result = gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MM_CREATE, __pa(mm->pgd), 0, 0);
-		pr_info_ratelimited("gflux root reclaim: recovered=%u\n", result >= 0);
-	}
 	if (result < 0) {
 		pr_warn_ratelimited("gflux root registration failed: error=%ld\n", result);
 		return result;
@@ -75,7 +64,6 @@ int gflux_aspace_switch(struct mm_struct *mm)
 	local_irq_save(flags);
 	if (this_cpu_read(gflux_active_mm_handle) == handle)
 		goto out;
-	gflux_return_invalidate();
 	result = gflux_abi_syscall3(GFLUX_HOST_SYSCALL_MM_SWITCH, handle, 0, 0);
 	if (!result) {
 		this_cpu_write(gflux_active_mm_handle, handle);

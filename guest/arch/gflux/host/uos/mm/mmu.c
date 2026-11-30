@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/memory.h>
 #include <linux/mm.h>
-#include <linux/rmap.h>
 #include <linux/mman.h>
 #include <linux/pgtable.h>
+#include <linux/rmap.h>
 #include <linux/swap.h>
 #include <linux/swapops.h>
 
+#include <asm/aspace.h>
+#include <asm/host.h>
 #include <asm/mmu.h>
 #include <asm/page.h>
 #include <asm/processor.h>
 #include <asm/smp.h>
 #include <asm/tlbflush.h>
-#include <asm/host.h>
-#include <asm/aspace.h>
-#include <asm/runtime.h>
 #include <asm/vdso.h>
 
 pgd_t swapper_pg_dir[PTRS_PER_PGD];
@@ -96,11 +95,9 @@ static pte_t prepare_pte(struct mm_struct *mm, unsigned long addr, pte_t pte)
 		       physical + PMD_SIZE > memory_end ||
 		       (app && gflux_pt_overlaps(physical, PMD_SIZE)));
 	BUG_ON(app && (gflux_pt_frame(physical) ||
-		       (!gflux_range_valid(addr, PAGE_SIZE) &&
-			!gflux_runtime_mapping_allowed(mm, pte_page(pte), addr))));
+		       !gflux_range_valid(addr, PAGE_SIZE)));
 	value = pte_val(pte);
-	shared = app && (gflux_runtime_shared_page(mm, pte_page(pte)) ||
-			 gflux_vdso_shared_page(pte_page(pte)));
+	shared = app && gflux_vdso_shared_page(pte_page(pte));
 	BUG_ON(shared && (value & _PAGE_RW));
 	if (!(value & _PAGE_EXEC))
 		value |= _PAGE_NX;
@@ -159,12 +156,4 @@ void gflux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,
 			   unsigned long end)
 {
 	BUG_ON(gflux_aspace_invalidate(mm, start, end));
-}
-
-void gflux_runtime_file_rmap(struct vm_area_struct *vma, struct page *page)
-{
-	struct folio *folio = page_folio(page);
-
-	inc_mm_counter(vma->vm_mm, mm_counter_file(folio));
-	folio_add_file_rmap_pte(folio, page, vma);
 }

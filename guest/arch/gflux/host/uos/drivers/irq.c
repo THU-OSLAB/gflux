@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /* MSI-X arch glue. Linux owns IRQ descriptors and MSI-X programming; host owns
- * the physical delivery destination and translates to existing notifications.
+ * the physical delivery destination and posts the guest event vector.
  * Affinity resolves an instance-local guest CPU to its home VM CPU.
  */
 #include <linux/interrupt.h>
@@ -10,16 +10,19 @@
 #include <linux/pci.h>
 #include <linux/rcupdate.h>
 #include <linux/slab.h>
-#include <asm/host_irq.h>
+
 #include <asm/host_call.h>
-#include <gflux/uos/syscall.h>
+#include <asm/host_irq.h>
+
 #include <gflux/uos/boot.h>
+#include <gflux/uos/event.h>
+#include <gflux/uos/syscall.h>
 
 struct gflux_device_irq {
 	struct irq_desc *desc;
 	unsigned int irq, slot, cpu, bdf, entry;
 };
-static struct gflux_device_irq __rcu *routes[GFLUX_NOTIFY_DEVICE_COUNT];
+static struct gflux_device_irq __rcu *routes[GFLUX_EVENT_DEVICE_COUNT];
 
 static int gflux_msix_affinity(struct irq_data *data, const struct cpumask *mask, bool force)
 {
@@ -84,7 +87,7 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 	irq_data_update_affinity(irq_get_irq_data(irq), cpumask_of(cpu));
 	irq_data_update_effective_affinity(irq_get_irq_data(irq), cpumask_of(cpu));
 	put_cpu();
-	if (slot >= GFLUX_NOTIFY_DEVICE_COUNT) {
+	if (slot >= GFLUX_EVENT_DEVICE_COUNT) {
 		ret = -EINVAL;
 		goto unbind;
 	}

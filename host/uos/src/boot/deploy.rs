@@ -1,18 +1,21 @@
 //! Construct private Linux mappings and publish the completed deployment.
+use core::ptr::{copy_nonoverlapping, read_volatile, write_bytes, write_volatile};
+
+use gflux_abi::elf::{LINUX_IMAGE_END, PF_EXECUTE, PF_WRITE};
+use gflux_abi::uos::boot::{BootInfo, SharedSegment};
+
+use super::cpu_assignment::CpuAssignment;
 use super::plan::{BootBuilder, STAGED};
-use crate::boot::cpu_assignment::CpuAssignment;
 use crate::instance::Runtime;
 use crate::instance::image::CACHE_VA;
 use crate::instance::memory::layout::*;
-use crate::mm::layout::{GUEST_DIRECT_BASE, physical_pointer};
-use crate::mm::layout::{PGD_SHIFT, VMALLOC_END, VMALLOC_START};
+use crate::mm::layout::{
+    GUEST_DIRECT_BASE, PGD_SHIFT, VMALLOC_END, VMALLOC_START, physical_pointer,
+};
 use crate::mm::paging::{
     ADDRESS_MASK as ADDRESS, HUGE as H, NO_EXECUTE as NX, PRESENT as P, USER as U, WRITABLE as W,
 };
-use core::ptr::{copy_nonoverlapping, read_volatile, write_bytes, write_volatile};
-use gflux_abi::elf::{LINUX_IMAGE_END, PF_EXECUTE, PF_WRITE};
-use gflux_abi::uos::boot::BootInfo;
-use gflux_abi::uos::boot::SharedSegment;
+
 struct Mapper {
     root: u64,
     next: u64,
@@ -238,7 +241,6 @@ pub unsafe fn load(host_cpu_mask: u64) -> Option<u64> {
     let outputs = arena.array(instances.len(), |index| instances[index].output());
     crate::instance::publish(Runtime::many(
         instances,
-        shared_mode,
         pci_owners,
         outputs,
         arena.freeze(),

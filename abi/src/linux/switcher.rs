@@ -5,6 +5,27 @@ use super::mmap::{PTE_MAX_ENTRIES, PtePublishEntry};
 /// Maximum number of base pages in one RUN publication entry.
 pub const RUN_PUBLISH_MAX_PAGES: u32 = 16;
 
+/// Enter the application recorded in the state page.
+pub const HYPERCALL_RUN: u64 = 0x6766_0000;
+/// Resume the guest kernel context captured by [`EXIT_KERNEL_EXCEPTION`].
+pub const HYPERCALL_KERNEL_RET: u64 = 0x6766_0001;
+
+/// The application executed SYSCALL; `frame.ax` holds the number.
+pub const EXIT_SYSCALL: u64 = 1;
+/// The application raised `vector` with `error_code`; `address` is CR2.
+pub const EXIT_EXCEPTION: u64 = 2;
+/// Guest events are pending; `frame` holds the interrupted application.
+pub const EXIT_EVENT: u64 = 3;
+/// The guest kernel itself trapped; resume with [`HYPERCALL_KERNEL_RET`].
+pub const EXIT_KERNEL_EXCEPTION: u64 = 4;
+
+/// Bit 1 of the pending word.
+pub const IRQ_VECTOR_TIMER: u64 = 1;
+/// Bit 2 of the pending word.
+pub const IRQ_VECTOR_SIGNAL: u64 = 2;
+/// Bit 3 and above are IPIs.
+pub const IRQ_VECTOR_IPI: u64 = 3;
+
 /// The guest submits entries at one epoch; RUN clears `count` and sets `retry` bits.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]

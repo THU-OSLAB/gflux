@@ -1,14 +1,14 @@
-#include <linux/mm.h>
 #include <linux/fs.h>
-#include <linux/sched/mm.h>
+#include <linux/mm.h>
 #include <linux/mman.h>
-#include <linux/rmap.h>
 #include <linux/random.h>
+#include <linux/rmap.h>
+#include <linux/sched/mm.h>
 #include <linux/security.h>
 #include <linux/sizes.h>
+#include <linux/syscalls.h>
 
 #include <asm/aspace.h>
-#include <asm/runtime.h>
 
 #include <gflux/uos/boot.h>
 
@@ -19,7 +19,7 @@ static unsigned long layout_heap_headroom __ro_after_init;
 
 int __init gflux_layout_init(const struct gflux_boot_info *boot)
 {
-	unsigned long previous = GFLUX_RUNTIME_RESERVED_END;
+	unsigned long previous = PAGE_SIZE;
 	unsigned int i;
 
 	if (!boot->reserved_count || boot->reserved_count > GFLUX_BOOT_RESERVED_MAX ||
@@ -27,7 +27,6 @@ int __init gflux_layout_init(const struct gflux_boot_info *boot)
 	    boot->memory_size > TASK_SIZE)
 		return -EINVAL;
 	layout_reserved[0] = (struct gflux_reserved_range) { 0, PAGE_SIZE };
-	layout_reserved[1] = (struct gflux_reserved_range) { GFLUX_RUNTIME_HEADER_ADDR, previous };
 	for (i = 0; i < boot->reserved_count; i++) {
 		const struct gflux_reserved_range *range = &boot->reserved[i];
 
@@ -35,10 +34,10 @@ int __init gflux_layout_init(const struct gflux_boot_info *boot)
 		    range->end > TASK_SIZE || !PAGE_ALIGNED(range->start) ||
 		    !PAGE_ALIGNED(range->end))
 			return -EINVAL;
-		layout_reserved[i + 2] = *range;
+		layout_reserved[i + 1] = *range;
 		previous = range->end;
 	}
-	layout_reserved_count = boot->reserved_count + 2;
+	layout_reserved_count = boot->reserved_count + 1;
 	/* Virtual placement slack only: no pages or VMAs are allocated here. */
 	layout_heap_headroom = boot->memory_size;
 	return 0;
@@ -196,4 +195,14 @@ unsigned long arch_get_unmapped_area(struct file *filp, unsigned long addr,
 		vm_flags_t gflux_vm_flags)
 {
 	return layout_get_unmapped_area(addr, len, flags, false);
+}
+
+/* x86 provides sys_mmap as an arch wrapper around ksys_mmap_pgoff. */
+SYSCALL_DEFINE6(mmap, unsigned long, addr, unsigned long, len,
+		unsigned long, prot, unsigned long, flags,
+		unsigned long, fd, unsigned long, off)
+{
+	if (offset_in_page(off))
+		return -EINVAL;
+	return ksys_mmap_pgoff(addr, len, prot, flags, fd, off >> PAGE_SHIFT);
 }

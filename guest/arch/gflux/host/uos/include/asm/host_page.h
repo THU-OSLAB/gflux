@@ -2,6 +2,9 @@
 #ifndef _ASM_GFLUX_HOST_PAGE_H
 #define _ASM_GFLUX_HOST_PAGE_H
 
+/* Match x86 Linux: data is NX unless the task requests READ_IMPLIES_EXEC. */
+#define VMA_DATA_DEFAULT_FLAGS VMA_DATA_FLAGS_TSK_EXEC
+
 /*
  * guest's image and RAM use a biased direct map above TASK_SIZE, still in the
  * lower canonical half for CPL3. PTE PFNs and memblock ranges are physical;

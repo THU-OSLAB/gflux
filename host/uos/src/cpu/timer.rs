@@ -1,7 +1,8 @@
 //! Per-VM-CPU LAPIC interrupts deliver clock events to locally bound guest CPUs.
-use crate::cpu::lapic::LocalApic;
-use crate::sync::once::OnceValue;
 use core::arch::asm;
+
+use super::lapic::LocalApic;
+use crate::sync::once::OnceValue;
 
 pub(crate) const VECTOR: u8 = 0xf0;
 const TIMER_PERIODIC_COUNT: u32 = 10_000_000;
@@ -65,15 +66,17 @@ fn rdtsc() -> u64 {
 
 pub fn handle_timer_interrupt() {
     let lapic = LocalApic::current();
-    let cpu = crate::cpu::smp::local_state().id();
     let now = rdtsc();
-    let mut notify = crate::sched::boot_endpoint().poll_timer(now);
+    let mut expired = crate::sched::boot_endpoint().poll_timer(now);
     for resident in crate::sched::local_entries() {
-        notify |= resident.state.poll_timer(now);
+        expired |= resident.state.poll_timer(now);
     }
     lapic.eoi();
-    if notify {
-        lapic.send_ipi(cpu as u8, crate::entry::NOTIFY_VECTOR);
+    if expired {
+        // The guest takes the timer when it next looks at the pending word:
+        // an interrupted application stops at gflux_kernel_entry, a guest
+        // kernel collects it when it enables interrupts.
+        crate::cpu::switcher::post_local(gflux_abi::uos::event::EVENT_TIMER);
     }
 }
 

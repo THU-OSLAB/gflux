@@ -4,9 +4,10 @@
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 
+#include <asm/host.h>
 #include <asm/host_topology.h>
 #include <asm/numa.h>
-#include <asm/host.h>
+#include <asm/switcher.h>
 
 DEFINE_PER_CPU_SHARED_ALIGNED(struct completion, cpu_running);
 /* The host launches each leased CPU at gflux_entry. An AP touches no Linux stack
@@ -66,7 +67,7 @@ void start_secondary(int cpu)
 	struct mm_struct *mm = &init_mm;
 
 	/* Assembly has bound the guest page-table root, idle stack, and this CPU's GS. */
-	gflux_rebind_notify();
+	gflux_register_switcher();
 
 	BUG_ON(cpu != smp_processor_id());
 	BUG_ON(current != idle_task(cpu));

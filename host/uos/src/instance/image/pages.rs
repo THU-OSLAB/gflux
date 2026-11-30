@@ -1,12 +1,14 @@
 //! Private image backing. The GPA of an exported page never changes.
+use core::arch::asm;
+use core::ptr::{copy_nonoverlapping, read_volatile, write_bytes};
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use gflux_abi::elf::{LoadSegment, PF_EXECUTE, PF_WRITE};
+
 use crate::instance::InstanceMemory;
 use crate::mm::layout::{GUEST_DIRECT_BASE, physical_pointer};
 use crate::mm::paging::{ADDRESS_MASK, HUGE, PRESENT, USER, WRITABLE};
 use crate::sync::lock::SpinLock;
-use core::arch::asm;
-use core::ptr::{copy_nonoverlapping, read_volatile, write_bytes};
-use core::sync::atomic::{AtomicU64, Ordering};
-use gflux_abi::elf::{LoadSegment, PF_EXECUTE, PF_WRITE};
 
 pub(crate) const COW: u64 = 1 << 52;
 const PAGE: u64 = 4096;
@@ -162,37 +164,8 @@ pub(crate) fn seed_virtual(physical: u64) -> Option<u64> {
     None
 }
 
-pub(crate) fn resolve_fault(address: u64, error: u64) -> bool {
-    // Ordinary write protection only. Never absorb instruction-fetch or
-    // reserved-bit faults.
-    if !image_write_fault(error) {
-        return false;
-    }
-    let Some(instance) = crate::instance::current() else {
-        return false;
-    };
-    let memory = instance.memory();
-    let Some(_) = memory.image_pages().materialize(memory, address) else {
-        return false;
-    };
-    let Some(leaf) = (unsafe { image_leaf(memory, address) }) else {
-        return false;
-    };
-    if leaf.load(Ordering::Acquire) & WRITABLE == 0 {
-        return false;
-    }
-    unsafe {
-        asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags));
-    }
-    true
-}
-
 fn private_entry(old: u64, target: u64) -> u64 {
     (old & !(ADDRESS_MASK | COW | WRITABLE)) | target
-}
-
-fn image_write_fault(error: u64) -> bool {
-    error & !4 == 3
 }
 
 #[cfg(test)]
@@ -211,13 +184,6 @@ mod tests {
                     assert_eq!(private & !ADDRESS_MASK, old & !(ADDRESS_MASK | COW));
                 }
             }
-        }
-    }
-
-    #[test]
-    fn image_fault_excludes_fetch_and_reserved_errors() {
-        for error in 0..64 {
-            assert_eq!(image_write_fault(error), matches!(error, 3 | 7));
         }
     }
 }

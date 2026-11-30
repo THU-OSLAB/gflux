@@ -1,7 +1,10 @@
 //! IDT construction and x86 interrupt/exception dispatch.
-use crate::entry::{NOTIFY_RETURN_VECTOR, NOTIFY_VECTOR, SIDECAR_REQUEST_VECTOR};
-use crate::{cpu::smp, entry::return_path, io::device_irq};
 use core::arch::asm;
+
+use super::{smp, switcher};
+use crate::entry::{NOTIFY_VECTOR, SIDECAR_REQUEST_VECTOR};
+use crate::io::device_irq;
+
 const IDT_ENTRIES: usize = 256;
 const DIVIDE_ERROR_VECTOR: usize = 0;
 const DEBUG_VECTOR: usize = 1;
@@ -91,7 +94,6 @@ unsafe extern "C" {
     fn gflux_sidecar_timer_entry();
     fn gflux_tlb_shootdown_entry();
     fn gflux_notify_vector_entry();
-    fn gflux_fast_return_entry();
     fn gflux_sidecar_request_entry();
     fn gflux_spurious_vector_entry();
 }
@@ -143,8 +145,6 @@ pub fn init_idt() {
             IdtEntry::interrupt(gflux_tlb_shootdown_entry as *const () as usize);
         IDT[usize::from(NOTIFY_VECTOR)] =
             IdtEntry::interrupt(gflux_notify_vector_entry as *const () as usize);
-        IDT[usize::from(NOTIFY_RETURN_VECTOR)] =
-            IdtEntry::user_interrupt(gflux_fast_return_entry as *const () as usize);
         IDT[usize::from(SIDECAR_REQUEST_VECTOR)] =
             IdtEntry::user_interrupt(gflux_sidecar_request_entry as *const () as usize);
         IDT[usize::from(SPURIOUS_VECTOR)] =
@@ -168,41 +168,31 @@ pub fn load_idt() {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn gflux_interrupt(vector: u64, _frame: *const u64) {
-    return_path::assist(unsafe {
-        &mut *_frame
-            .cast::<crate::entry::frame::InterruptFrame>()
-            .cast_mut()
-    });
+extern "C" fn gflux_interrupt(vector: u64, frame: &mut crate::entry::frame::InterruptFrame) {
+    // An interrupt of the application stops it at gflux_kernel_entry; the
+    // pending bit posted by the handler below is then taken by the guest.
+    if switcher::in_app() {
+        switcher::stop_app(
+            &mut frame.gpr,
+            &mut frame.ret,
+            u64::MAX,
+            switcher::Exit::reason(gflux_abi::linux::switcher::EXIT_EVENT),
+        );
+    }
     match vector as u8 {
         crate::cpu::timer::VECTOR => crate::cpu::timer::handle_timer_interrupt(),
         crate::mm::shootdown::VECTOR => crate::mm::shootdown::handle_tlb_interrupt(),
-        NOTIFY_VECTOR => crate::entry::notify::handle_notify_interrupt(
-            _frame
-                .cast::<crate::entry::frame::InterruptFrame>()
-                .cast_mut(),
-        ),
-        NOTIFY_RETURN_VECTOR => crate::entry::notify::handle_fast_return(
-            _frame
-                .cast::<crate::entry::frame::InterruptFrame>()
-                .cast_mut(),
-        ),
-        SIDECAR_REQUEST_VECTOR => smp::handle_sidecar_request(
-            _frame
-                .cast::<crate::entry::frame::InterruptFrame>()
-                .cast_mut(),
-        ),
+        NOTIFY_VECTOR => crate::entry::notify::handle_notify_interrupt(frame),
+        SIDECAR_REQUEST_VECTOR => smp::handle_sidecar_request(frame),
         SPURIOUS_VECTOR => {}
-        vector if device_irq::handles(vector) => device_irq::interrupt(vector, unsafe {
-            &mut *_frame
-                .cast::<crate::entry::frame::InterruptFrame>()
-                .cast_mut()
-        }),
+        vector if device_irq::handles(vector) => device_irq::interrupt(vector, frame),
         _ => crate::halt(),
     }
-    crate::entry::fault::validate_interrupt_return(
-        _frame
-            .cast::<crate::entry::frame::InterruptFrame>()
-            .cast_mut(),
-    );
+    if frame.ret.is_guest() {
+        frame.ret = switcher::AddressWidth::active().guest_return(
+            frame.ret.rip,
+            frame.ret.rsp,
+            frame.ret.rflags,
+        );
+    }
 }

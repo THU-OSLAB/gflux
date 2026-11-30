@@ -8,7 +8,7 @@ KCOV_INSTRUMENT := n
 KASAN_SANITIZE := n
 UBSAN_SANITIZE := n
 ccflags-y += -fPIC -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone
-ccflags-y += -DDISABLE_BRANCH_PROFILING
+ccflags-y += -DDISABLE_BRANCH_PROFILING -DBUILD_VDSO
 CFLAGS_vclock_gettime.o += -I$(srctree)
 CFLAGS_REMOVE_vclock_gettime.o = $(CC_FLAGS_FTRACE)
 

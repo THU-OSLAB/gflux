@@ -1,14 +1,14 @@
 //! Each VM CPU owns its admitted guest CPUs and current selection.
+use core::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::sync::once::OnceValue;
 use crate::{MAX_CPUS, boot::BootArena, instance::cpu::InstanceCpu};
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 struct Core {
     cpus: OnceValue<&'static [&'static InstanceCpu]>,
     current: AtomicUsize,
     boot: BootCpu,
     tlb: crate::mm::shootdown::TlbMailbox,
-    stats: crate::cpu::percpu::Affine<DispatchStats>,
 }
 
 impl Core {
@@ -18,7 +18,6 @@ impl Core {
             current: AtomicUsize::new(0),
             boot: BootCpu::new(),
             tlb: crate::mm::shootdown::TlbMailbox::new(),
-            stats: crate::cpu::percpu::Affine::new(DispatchStats::new()),
         }
     }
 
@@ -44,27 +43,12 @@ pub(crate) fn remote_current(cpu: usize) -> Option<&'static InstanceCpu> {
     unsafe { CORE.remote(cpu) }.current()
 }
 
-pub(crate) fn slot() -> usize {
-    current().map_or(0, InstanceCpu::slot)
-}
-
 pub(crate) fn entries(cpu: usize) -> &'static [&'static InstanceCpu] {
     unsafe { CORE.remote(cpu) }.entries()
 }
 
 pub(crate) fn local_entries() -> &'static [&'static InstanceCpu] {
     CORE.current().entries()
-}
-
-pub(crate) fn get(slot: usize) -> &'static InstanceCpu {
-    local_entries()[slot]
-}
-
-pub(crate) fn select(slot: usize) {
-    // The caller holds the dispatch IRQ scope; remote producers may observe
-    // the old or new identity, while both endpoint lifetimes stay valid.
-    assert!(slot < local_entries().len());
-    CORE.current().current.store(slot, Ordering::Release);
 }
 
 pub(crate) fn install(arena: &mut BootArena, instances: &'static [crate::instance::Instance]) {
@@ -104,42 +88,16 @@ pub(crate) fn install(arena: &mut BootArena, instances: &'static [crate::instanc
 
 struct BootCpu {
     endpoint: crate::instance::cpu::Endpoint,
-    local: crate::cpu::percpu::Affine<crate::instance::registration::LocalState>,
     active: crate::cpu::percpu::Affine<u64>,
-    returns: crate::cpu::percpu::Affine<Option<gflux_abi::uos::return_path::Registration>>,
 }
 
 impl BootCpu {
     const fn new() -> Self {
         Self {
             endpoint: crate::instance::cpu::Endpoint::new(),
-            local: crate::cpu::percpu::Affine::new(crate::instance::registration::LocalState::new()),
             active: crate::cpu::percpu::Affine::new(0),
-            returns: crate::cpu::percpu::Affine::new(None),
         }
     }
-}
-
-pub(crate) struct DispatchStats {
-    pub handoffs: u64,
-    pub preemptions: u64,
-    pub halts: u64,
-    pub last_switch: u64,
-}
-
-impl DispatchStats {
-    const fn new() -> Self {
-        Self {
-            handoffs: 0,
-            preemptions: 0,
-            halts: 0,
-            last_switch: 0,
-        }
-    }
-}
-
-pub(crate) fn stats() -> crate::cpu::percpu::LocalGuard<'static, DispatchStats> {
-    unsafe { CORE.current().stats.access() }
 }
 
 pub(crate) fn boot_endpoint() -> &'static crate::instance::cpu::Endpoint {
@@ -150,18 +108,8 @@ pub(crate) fn remote_boot_endpoint(vm_cpu: usize) -> &'static crate::instance::c
     &unsafe { CORE.remote(vm_cpu) }.boot.endpoint
 }
 
-pub(crate) fn boot_local()
--> crate::cpu::percpu::LocalGuard<'static, crate::instance::registration::LocalState> {
-    unsafe { CORE.current().boot.local.access() }
-}
-
 pub(crate) fn boot_active() -> crate::cpu::percpu::LocalGuard<'static, u64> {
     unsafe { CORE.current().boot.active.access() }
-}
-
-pub(crate) fn boot_returns()
--> crate::cpu::percpu::LocalGuard<'static, Option<gflux_abi::uos::return_path::Registration>> {
-    unsafe { CORE.current().boot.returns.access() }
 }
 
 pub(crate) fn tlb_mailbox(vm_cpu: usize) -> &'static crate::mm::shootdown::TlbMailbox {

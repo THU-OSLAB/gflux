@@ -39,7 +39,7 @@ obj-y += ../../../lib/
 
 obj-$(CONFIG_SMP) += percpu.o
 
-obj-y += irq.o switcher.o
+obj-y += irq.o switcher.o ../../../kernel/
 
 obj-$(CONFIG_X86_TSC) += tsc.o
 

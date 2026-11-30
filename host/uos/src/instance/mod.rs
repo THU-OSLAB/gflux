@@ -2,13 +2,14 @@
 pub(crate) mod cpu;
 pub(crate) mod image;
 pub(crate) mod memory;
-pub(crate) mod registration;
+
+use self::cpu::InstanceCpu;
+use self::id::InstanceId;
 use crate::boot::ArenaBacking;
-use crate::instance::id::InstanceId;
 use crate::io::console::Output;
 use crate::sync::once::OnceValue;
-use cpu::InstanceCpu;
-pub(crate) use memory::InstanceMemory;
+
+pub(crate) use self::memory::InstanceMemory;
 
 pub(crate) struct Instance {
     id: InstanceId,
@@ -70,7 +71,6 @@ impl Instance {
 
 pub(crate) struct Runtime {
     instances: &'static [Instance],
-    shared: bool,
     shared_image: bool,
     pci_owners: [u64; 256],
     outputs: &'static [&'static Output],
@@ -81,7 +81,6 @@ pub(crate) struct Runtime {
 impl Runtime {
     pub(crate) fn many(
         instances: &'static [Instance],
-        shared: bool,
         pci_owners: [u64; 256],
         outputs: &'static [&'static Output],
 
@@ -93,7 +92,6 @@ impl Runtime {
         );
         Self {
             instances,
-            shared,
             shared_image: true,
             pci_owners,
             outputs,
@@ -105,7 +103,6 @@ impl Runtime {
         assert!(SINGLE_INSTANCE.publish(instance).is_ok());
         Self {
             instances: core::slice::from_ref(SINGLE_INSTANCE.get().unwrap()),
-            shared: false,
             shared_image: false,
             pci_owners: [1; 256],
             outputs: &[],
@@ -120,10 +117,6 @@ impl Runtime {
 
     fn instance(&self, id: InstanceId) -> Option<&'static Instance> {
         self.instances.get(id.index())
-    }
-
-    pub(crate) fn shared(&self) -> bool {
-        self.shared
     }
 
     pub(crate) fn has_shared_image(&self) -> bool {
@@ -174,10 +167,6 @@ pub(crate) fn cpu(owner: u64, vm_cpu: usize) -> Option<&'static InstanceCpu> {
 // for their stack/handoff boundary; runtime memory queries use one descriptor.
 pub fn shared_image() -> bool {
     runtime().is_some_and(Runtime::has_shared_image)
-}
-
-pub fn elastic_enabled() -> bool {
-    runtime().is_some_and(Runtime::shared)
 }
 
 pub fn pci_allowed(bdf: u64) -> bool {

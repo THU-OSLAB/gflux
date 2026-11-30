@@ -14,10 +14,11 @@
 #include <linux/of.h>
 #include <linux/smp.h>
 
-#include <asm/sections.h>
 #include <asm/current.h>
-#include <asm/processor.h>
 #include <asm/host.h>
+#include <asm/processor.h>
+#include <asm/sections.h>
+#include <asm/switcher.h>
 
 nodemask_t numa_nodes_parsed __initdata;
 static int cpu_to_node_map[NR_CPUS] = { [0 ... NR_CPUS - 1] = NUMA_NO_NODE };
@@ -211,7 +212,7 @@ void __init setup_per_cpu_areas(void)
 
 		if (!cpu) {
 			wrgsbase(per_cpu_offset(cpu));
-			gflux_rebind_notify();
+			gflux_register_switcher();
 		}
 	}
 }

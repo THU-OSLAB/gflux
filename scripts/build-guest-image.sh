@@ -5,6 +5,18 @@ repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo_root/scripts/kernel-paths.sh"
 # host.mk is the single definition of the default host implementation.
 host=${GFLUX_HOST:-$(sed -n 's/^GFLUX_HOST ?= //p' "$repo_root/scripts/host.mk")}
+# The configuration step edits the kernel tree's config and the build links
+# guest objects. Keep both inside one patch transaction, also when the caller
+# invoked this script directly. Each host has its own upstream patch series.
+if [[ ${GFLUX_PATCH_TRANSACTION:-} != 1 ]]; then
+    patch_args=(--source "$GFLUX_LINUX_SOURCE" --patch-dir "$GFLUX_KERNEL_PATCHES/$host")
+    if python3 "$repo_root/scripts/linux-patches.py" "${patch_args[@]}" --expect base check >/dev/null 2>&1; then
+        exec python3 "$repo_root/scripts/linux-patches.py" "${patch_args[@]}" --cwd "$repo_root" run -- \
+            env GFLUX_PATCH_TRANSACTION=1 GFLUX_HOST="$host" \
+            "$repo_root/scripts/build-guest-image.sh" "$@"
+    fi
+    python3 "$repo_root/scripts/linux-patches.py" "${patch_args[@]}" --expect applied check >/dev/null
+fi
 output=${GFLUX_GUEST_IMAGE_OUTPUT:-"$repo_root/build/$host/guest-image"}
 mkdir -p "$output"
 output=$(cd "$output" && pwd)

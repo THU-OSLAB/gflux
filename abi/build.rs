@@ -93,14 +93,12 @@ fn syscalls() -> String {
         );
         entries.push((parts[0], opcode));
     }
-    let (&last, ordinary) = entries.split_last().expect("syscall registry is empty");
-    assert_eq!(last, ("NotifySend", 0x100));
     assert!(entries.len() <= 0x100);
-    for (index, (_, opcode)) in ordinary.iter().enumerate() {
+    for (index, (_, opcode)) in entries.iter().enumerate() {
         assert_eq!(
             *opcode,
             index as u64 + 1,
-            "ordinary syscall numbers must be dense and ordered"
+            "syscall numbers must be dense and ordered"
         );
     }
     let mut output = String::from(
@@ -114,7 +112,12 @@ fn syscalls() -> String {
         writeln!(output, "    {opcode} => Ok(Self::{name}),").unwrap();
     }
     output.push_str("    _ => Err(()),\n }\n }\n}\n");
-    writeln!(output, "pub const SYSCALL_MAX_OPCODE: u64 = {};", last.1).unwrap();
+    writeln!(
+        output,
+        "pub const SYSCALL_MAX_OPCODE: u64 = {};",
+        entries.last().expect("syscall registry is empty").1
+    )
+    .unwrap();
     output.push_str("#[cfg(test)]\nconst ALL_SYSCALLS: &[Syscall] = &[\n");
     for (name, _) in &entries {
         writeln!(output, "    Syscall::{name},").unwrap();
@@ -131,8 +134,6 @@ fn main() {
             &[
                 ("GFLUX_MAX_HOST_CPUS", "MAX_HOST_CPUS", "usize"),
                 ("GFLUX_MAX_PHYS_BITS", "MAX_PHYS_BITS", "u32"),
-                ("GFLUX_NOTIFY_ENABLED", "NOTIFY_ENABLED", "u64"),
-                ("GFLUX_NOTIFY_IN_HANDLER", "NOTIFY_IN_HANDLER", "u64"),
                 ("GFLUX_HOST_SYSCALL_TAG", "HOST_SYSCALL_TAG", "u64"),
                 ("GFLUX_GATE_SUCCESS", "GATE_SUCCESS", "i64"),
                 (
@@ -145,11 +146,6 @@ fn main() {
                     "GATE_INVALID_ARGUMENT",
                     "i64",
                 ),
-                ("GFLUX_CACHE_LINE_SIZE", "CACHE_LINE_SIZE", "usize"),
-                ("GFLUX_IRQ_VECTOR_OFFSET", "FRAME_VECTOR_OFFSET", "usize"),
-                ("GFLUX_IRQ_RIP_OFFSET", "FRAME_RIP_OFFSET", "usize"),
-                ("GFLUX_IRQ_RFLAGS_OFFSET", "FRAME_RFLAGS_OFFSET", "usize"),
-                ("GFLUX_IRQ_RSP_OFFSET", "FRAME_RSP_OFFSET", "usize"),
             ][..],
         ),
         (
@@ -161,35 +157,15 @@ fn main() {
             ],
         ),
         (
-            "context",
+            "event",
             &[
-                ("GFLUX_CONTEXT_VERSION", "CONTEXT_VERSION", "u64"),
-                (
-                    "GFLUX_CPU_REGISTRATION_VERSION",
-                    "CPU_REGISTRATION_VERSION",
-                    "u64",
-                ),
-                ("GFLUX_CONTEXT_IRQ_ENABLED", "SOFT_IRQ_ENABLED", "u64"),
-                ("GFLUX_CONTEXT_IN_KERNEL", "IN_KERNEL", "u64"),
-                ("GFLUX_CONTEXT_LOCAL_PF_RF_SAFE", "LOCAL_PF_RF_SAFE", "u64"),
-                ("GFLUX_CONTEXT_RED_ZONE", "RED_ZONE", "u64"),
-                ("GFLUX_GPR_COUNT", "GENERAL_REGISTERS", "usize"),
+                ("GFLUX_EVENT_TIMER", "EVENT_TIMER", "u8"),
+                ("GFLUX_EVENT_IPI_BASE", "EVENT_IPI_BASE", "u8"),
+                ("GFLUX_EVENT_CONSOLE", "EVENT_CONSOLE", "u8"),
+                ("GFLUX_EVENT_DEVICE_BASE", "EVENT_DEVICE_BASE", "u8"),
+                ("GFLUX_EVENT_DEVICE_COUNT", "EVENT_DEVICE_COUNT", "usize"),
+                ("GFLUX_EVENT_BITS", "EVENT_BITS", "usize"),
             ],
-        ),
-        (
-            "notify",
-            &[
-                ("GFLUX_NOTIFY_TIMER", "NOTIFY_TIMER", "u8"),
-                ("GFLUX_NOTIFY_IPI_BASE", "NOTIFY_IPI_BASE", "u8"),
-                ("GFLUX_NOTIFY_CONSOLE", "NOTIFY_CONSOLE", "u8"),
-                ("GFLUX_NOTIFY_DEVICE_BASE", "NOTIFY_DEVICE_BASE", "u8"),
-                ("GFLUX_NOTIFY_DEVICE_COUNT", "NOTIFY_DEVICE_COUNT", "usize"),
-                ("GFLUX_NOTIFY_BITS", "NOTIFY_BITS", "usize"),
-            ],
-        ),
-        (
-            "return",
-            &[("GFLUX_RETURN_POLICY_RF_SAFE", "POLICY_RF_SAFE", "u64")],
         ),
         (
             "syscall",

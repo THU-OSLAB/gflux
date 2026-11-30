@@ -1,36 +1,35 @@
 #define pr_fmt(fmt) "process: " fmt
 
 #include <linux/entry-common.h>
-#include <linux/irqflags.h>
-#include <linux/sched.h>
-#include <linux/ptrace.h>
-#include <linux/module.h>
-#include <linux/mm_types.h>
-#include <linux/pagemap.h>
 #include <linux/gfp.h>
+#include <linux/idr.h>
+#include <linux/irqflags.h>
 #include <linux/kernel.h>
+#include <linux/mm_types.h>
+#include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/pagemap.h>
 #include <linux/prctl.h>
+#include <linux/ptrace.h>
+#include <linux/sched.h>
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
-#include <linux/uaccess.h>
-#include <linux/idr.h>
 #include <linux/slab.h>
+#include <linux/uaccess.h>
 
-#include <asm/syscalls.h>
 #include <asm/aspace.h>
-#include <asm/return.h>
+#include <asm/cpuid.h>
 #include <asm/current.h>
-#include <asm/mmu.h>
-#include <asm/smp.h>
-#include <asm/ptrace.h>
-#include <asm/switch_to.h>
 #include <asm/fpu.h>
 #include <asm/fpu/sched.h>
 #include <asm/irq.h>
-#include <asm/cpuid.h>
+#include <asm/mmu.h>
 #include <asm/processor.h>
+#include <asm/ptrace.h>
+#include <asm/smp.h>
+#include <asm/switch_to.h>
 #include <asm/syscall.h>
+#include <asm/syscalls.h>
 
 #include <uapi/asm/prctl.h>
 #include <uapi/asm/unistd_64.h>
@@ -73,37 +72,15 @@ int set_tsc_mode(unsigned int val)
 int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	memcpy(dst, src, arch_task_struct_size);
-	dst->thread.return_state = NULL;
 	return 0;
 }
 
-void arch_release_task_struct(struct task_struct *tsk)
+/* The arch hook Linux expects. gflux keeps xstate in the task stack and has
+ * no I/O bitmap, vm86 state or shadow stack, so nothing task-owned survives
+ * the task itself.
+ */
+void exit_thread(struct task_struct *tsk)
 {
-	gflux_return_release(tsk);
-}
-
-void exit_thread(struct task_struct *task)
-{
-	/* do_exit has dropped mm_users and cannot return to App. Retire only
-	 * this task's App return operands now, rather than pinning the host root
-	 * until task_struct's RCU callback. Kernel IRQ/fault returns use the
-	 * permanent per-CPU record, not this alias. Failed-fork children also
-	 * reach this hook before ever becoming runnable.
-	 */
-	if (task == current) {
-		unsigned long flags;
-
-		local_irq_save(flags);
-		gflux_return_invalidate();
-		local_irq_restore(flags);
-	}
-	/* Overflow storage still fences its alias before freeing it. Inline
-	 * storage does not change the header PTE; both keep mm_count through
-	 * retirement. The exiting CPU's borrowed active_mm has
-	 * its own reference until the scheduler switches away. Final task
-	 * release remains an idempotent fallback for other cleanup paths.
-	 */
-	gflux_return_release(task);
 }
 
 int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
@@ -113,21 +90,10 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 
 	mm->task_size = TASK_SIZE;
 	WARN_ON(mm == &init_mm);
-	mutex_init(&ctx->return_mutex);
-	ctx->return_slots = NULL;
-	ctx->runtime_header = NULL;
 	/* PID 1's first ELF exec starts from a kernel task, not TIF_USER. */
 	/* A failed allocation below must never release a handle copied by fork. */
 	ctx->aspace_handle = 0;
-	ctx->return_slots = kmalloc(sizeof(*ctx->return_slots), GFP_KERNEL);
-	if (!ctx->return_slots)
-		return -ENOMEM;
-	ida_init(ctx->return_slots);
 	ret = gflux_aspace_init(mm);
-	if (ret) {
-		kfree(ctx->return_slots);
-		ctx->return_slots = NULL;
-	}
 	return ret;
 }
 
@@ -137,11 +103,6 @@ void destroy_context(struct mm_struct *mm)
 
 	/* Normally retired by exit_mmap; this also covers later mm_init failure. */
 	gflux_aspace_release(mm);
-	if (ctx->runtime_header)
-		put_page(ctx->runtime_header);
-	ida_destroy(ctx->return_slots);
-	kfree(ctx->return_slots);
-	mutex_destroy(&ctx->return_mutex);
 }
 
 int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
@@ -171,8 +132,8 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	}
 
 	frame->bx = 0;
-	/* TLS is App input, unlike the prepared return record consumed by host.
-	 * Match ARCH_SET_FS before publishing it to the scheduler/WRFSBASE.
+	/* TLS is application input: match ARCH_SET_FS before publishing it to
+	 * the scheduler and the switcher frame.
 	 */
 	if ((clone_flags & CLONE_SETTLS) && tls >= TASK_SIZE)
 		return -EPERM;
@@ -189,12 +150,11 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	if (clone_flags & CLONE_SETTLS)
 		p->thread.fsbase = tls;
 
-	return gflux_return_alloc(p);
+	return 0;
 }
 
 void flush_thread(void)
 {
-	gflux_return_release(current);
 	current->thread.call_fpu_discardable = false;
 	current->thread.call_fp_control_saved = false;
 	current->thread.fsbase = 0;
@@ -230,7 +190,6 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 	WARN_ON(current != prev_p);
 	shared_call_fp = switch_fpu_prepare(prev_p, next_p);
 	switch_fpu_finish(prev_p, next_p, shared_call_fp);
-	gflux_return_invalidate();
 
 	raw_cpu_write(tls_pcpu.current_task, next_p);
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));

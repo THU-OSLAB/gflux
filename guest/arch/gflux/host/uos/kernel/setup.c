@@ -1,31 +1,31 @@
-#include <linux/memory.h>
-#include <linux/kernel.h>
 #include <linux/binfmts.h>
 #include <linux/coredump.h>
-#include <linux/sched/coredump.h>
+#include <linux/device.h>
+#include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/init_task.h>
-#include <linux/personality.h>
-#include <linux/fs.h>
-#include <linux/reboot.h>
-#include <linux/start_kernel.h>
-#include <linux/sched.h>
-#include <linux/signal.h>
-#include <linux/syscalls.h>
-#include <linux/device.h>
-#include <linux/tick.h>
+#include <linux/kernel.h>
 #include <linux/memblock.h>
+#include <linux/memory.h>
+#include <linux/personality.h>
+#include <linux/reboot.h>
+#include <linux/sched.h>
+#include <linux/sched/coredump.h>
+#include <linux/signal.h>
+#include <linux/start_kernel.h>
+#include <linux/syscalls.h>
+#include <linux/tick.h>
 
 #include <asm/host.h>
-#include <asm/unistd.h>
-#include <asm/setup.h>
-#include <asm/syscalls.h>
-#include <asm/smp.h>
-#include <asm/kasan.h>
-#include <asm/signal.h>
-#include <asm/vdso.h>
-#include <asm/tsc.h>
 #include <asm/irq.h>
+#include <asm/kasan.h>
+#include <asm/setup.h>
+#include <asm/signal.h>
+#include <asm/smp.h>
+#include <asm/syscalls.h>
+#include <asm/tsc.h>
+#include <asm/unistd.h>
+#include <asm/vdso.h>
 
 #include <uapi/linux/sched/types.h>
 
@@ -120,6 +120,5 @@ void __init __noreturn gflux_start_kernel(const struct gflux_boot_info *boot)
 #ifndef CONFIG_SMP
 	tls_pcpu.cpu_number = 0;
 #endif
-	gflux_rebind_notify();
 	start_kernel();
 }

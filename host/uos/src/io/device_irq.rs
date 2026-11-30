@@ -2,14 +2,16 @@
 //! Slots keep a fixed (BDF, table entry) identity until VM teardown. Unbinding
 //! never recycles a hardware vector for a different device: a delayed MSI is
 //! only a spurious hint to drain the same device, not a new owner's interrupt.
-use crate::io::irq_routes::{
-    CONTROL_OFFSET, ENTRY_BYTES, HARD_VECTOR, MASKED, REGISTER_BYTES, SLOTS, message, write_allowed,
-};
-use crate::io::pci_config::{EINVAL, EPERM};
-use crate::sync::lock::SpinLock;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU8, Ordering};
-use gflux_abi::uos::{notify::NOTIFY_DEVICE_BASE, syscall::Syscall};
+
+use gflux_abi::uos::{event::EVENT_DEVICE_BASE, syscall::Syscall};
+
+use super::irq_routes::{
+    CONTROL_OFFSET, ENTRY_BYTES, HARD_VECTOR, MASKED, REGISTER_BYTES, SLOTS, message, write_allowed,
+};
+use super::pci_config::{EINVAL, EPERM};
+use crate::sync::lock::SpinLock;
 
 const NONE: u8 = u8::MAX;
 #[derive(Clone, Copy)]
@@ -179,19 +181,20 @@ pub fn handles(vector: u8) -> bool {
     (HARD_VECTOR..HARD_VECTOR + SLOTS as u8).contains(&vector)
 }
 
-pub fn interrupt(vector: u8, frame: &mut crate::entry::frame::InterruptFrame) {
+pub fn interrupt(vector: u8, _frame: &mut crate::entry::frame::InterruptFrame) {
     let slot = usize::from(vector - HARD_VECTOR);
     let target = TARGETS[slot].load(Ordering::Acquire);
-    let owner = u64::from(OWNERS[slot].load(Ordering::Relaxed));
     crate::cpu::lapic::LocalApic::current().eoi();
-    if target != NONE {
-        let notification = NOTIFY_DEVICE_BASE + slot as u8;
-        if usize::from(target) == crate::cpu::smp::local_state().id() {
-            crate::entry::notify::handle_local_device_notification(frame, owner, notification);
-        } else {
-            // A delayed MSI may reach the old destination after a queue was
-            // rebound. Forward that control race directly to the new VM CPU.
-            let _ = crate::entry::notify::post_endpoint_notification(owner, target, notification);
-        }
+    if target == NONE {
+        return;
     }
+    let event = EVENT_DEVICE_BASE + slot as u8;
+    if usize::from(target) == crate::cpu::smp::local_state().id() {
+        crate::cpu::switcher::post_local(event);
+        return;
+    }
+    // A delayed MSI may reach the old destination after a queue was rebound.
+    // Forward the control race to the new guest CPU through its state page.
+    let logical = crate::cpu::smp::remote_state(usize::from(target)).logical_id();
+    let _ = crate::cpu::switcher::post_remote(u64::from(logical), event);
 }

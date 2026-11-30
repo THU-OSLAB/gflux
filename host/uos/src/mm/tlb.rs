@@ -195,12 +195,6 @@ pub unsafe fn activate_root(owner: u64, handle: u64, root: u64, generation: u64)
     unsafe { bind_root(owner, handle, root, generation) };
 }
 
-/// host dispatch restores a resident without a new guest MM operation. Keep those
-/// binds in CPU residency statistics rather than the guest MM path counters.
-pub(crate) unsafe fn resume_root(owner: u64, handle: u64, root: u64, generation: u64) {
-    unsafe { bind_root(owner, handle, root, generation) };
-}
-
 unsafe fn bind_root(owner: u64, handle: u64, root: u64, generation: u64) {
     if !LOCAL_TLB.access().with(|local| local.pcid) {
         unsafe { load_cr3(root, ORIGINAL_PCID) };

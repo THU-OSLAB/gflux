@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
-#include <linux/kernel.h>
 #include <linux/export.h>
-#include <linux/percpu.h>
 #include <linux/init.h>
-#include <linux/smp.h>
+#include <linux/kernel.h>
+#include <linux/percpu.h>
 #include <linux/sched/task.h>
+#include <linux/smp.h>
 #include <linux/topology.h>
 
-#include <asm/sections.h>
 #include <asm/host.h>
+#include <asm/sections.h>
+#include <asm/switcher.h>
 
 #define BOOT_PERCPU_OFFSET ((unsigned long)__per_cpu_load)
 
@@ -53,7 +54,7 @@ void __init setup_per_cpu_areas(void)
 
 		if (!cpu) {
 			wrgsbase(per_cpu_offset(cpu));
-			gflux_rebind_notify();
+			gflux_register_switcher();
 		}
 	}
 }

@@ -7,7 +7,6 @@
 .set USER_DATA_SELECTOR,        0x1b
 .set USER_CODE_SELECTOR,        0x23
 .set USER_INITIAL_RFLAGS,       0x202
-.set NOTIFY_RETURN_VECTOR,      0xf2
 .set SIDECAR_REQUEST_VECTOR,    0xf7
 .set CONTROL_CPU_READY,      1
 .set BRINGUP_GFLUX_ID,          1
@@ -39,15 +38,6 @@ gflux_enter_user:
 .global gflux_user_idle
 .type gflux_user_idle, @function
 gflux_user_idle:
-    movq CONTROL_HANDLER_STACK_OFFSET(%rdi), %rsi
-    leaq gflux_parked_notification_entry(%rip), %rdi
-    movq ${cpu_register}, %rax
-    btsq $63, %rax
-    syscall
-    testq %rax, %rax
-    jz .Lhandler_registered
-    ud2
-.Lhandler_registered:
     /* Report that the parked context is ready for the Linux handoff. */
     movq $CONTROL_CPU_READY, %rdi
     movq $BRINGUP_GFLUX_ID, %rsi
@@ -56,15 +46,5 @@ gflux_user_idle:
     pause
     jmp .Lparked_idle
 .size gflux_user_idle, . - gflux_user_idle
-
-.global gflux_parked_notification_entry
-.type gflux_parked_notification_entry, @function
-gflux_parked_notification_entry:
-    /* host saved the interrupted context and set RSP to the synthetic IRQ tail.
-     * The parked context has no work before the handoff, so commit the return.
-     */
-    int $NOTIFY_RETURN_VECTOR
-    ud2
-.size gflux_parked_notification_entry, . - gflux_parked_notification_entry
 
 .section .note.GNU-stack,"",@progbits

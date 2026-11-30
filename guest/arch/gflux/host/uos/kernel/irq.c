@@ -1,47 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0+
+/*
+ * Guest interrupts on host/uos: the timer, IPIs, console and device
+ * interrupts, all delivered as pending guest vectors in the thread state page.
+ */
 #define pr_fmt(fmt) "irq: " fmt
 
-#include <linux/types.h>
-#include <linux/mm.h>
-#include <linux/irq.h>
-#include <linux/irqdesc.h>
-#include <linux/irqchip.h>
 #include <linux/hardirq.h>
 #include <linux/interrupt.h>
-#include <linux/tick.h>
-#include <linux/entry-common.h>
+#include <linux/irq.h>
+#include <linux/irqchip.h>
+#include <linux/irqdesc.h>
+#include <linux/mm.h>
 #include <linux/sched/signal.h>
-#include <linux/signal.h>
-#include <linux/pid.h>
+#include <linux/slab.h>
+#include <linux/tick.h>
+#include <linux/types.h>
 
+#include <asm/host_call.h>
 #include <asm/host_irq.h>
 #include <asm/irq.h>
 #include <asm/irq_regs.h>
 #include <asm/irqflags.h>
 #include <asm/processor.h>
-#include <asm/fpu.h>
-#include <asm/syscall.h>
-#include <asm/signal.h>
-#include <asm/notify.h>
-#include <asm/exception.h>
-#include <asm/return.h>
-#include <asm/entry.h>
-#include <asm/host.h>
 
-#include <gflux/uos/ops.h>
-#include <gflux/uos/boot.h>
+#include <gflux/uos/event.h>
 
 extern int gflux_timer_irq;
-
-static __noreturn void irq_return(struct pt_regs *regs)
-{
-	gflux_return_regs(regs, rdfsbase(), true);
-}
-
-/* Registered once per CPU; never shared with an application domain. */
-DEFINE_PER_CPU_SHARED_ALIGNED(struct gflux_notify_state, gflux_irq_state);
-EXPORT_PER_CPU_SYMBOL(gflux_irq_state);
-
 
 #ifdef CONFIG_SMP
 static void handle_ipi(struct pt_regs *regs);
@@ -103,7 +87,7 @@ void init_IRQ(void)
 static void send_ipi(int to, int vector)
 {
 	BUG_ON(vector < 0 || vector >= GFLUX_IPI_NR);
-	BUG_ON(gflux_notify_send(to, GFLUX_NOTIFY_IPI_BASE + vector));
+	BUG_ON(gflux_abi_post(to, GFLUX_EVENT_IPI_BASE + vector));
 }
 
 void arch_smp_send_reschedule(int cpu)
@@ -114,6 +98,14 @@ void arch_smp_send_reschedule(int cpu)
 void arch_send_call_function_single_ipi(int cpu)
 {
 	send_ipi(cpu, GFLUX_IPI_CALLFUNC);
+}
+
+void arch_send_call_function_ipi_mask(const struct cpumask *mask)
+{
+	int cpu;
+
+	for_each_cpu(cpu, mask)
+		send_ipi(cpu, GFLUX_IPI_CALLFUNC);
 }
 
 void gflux_tick_broadcast(int cpu)
@@ -129,7 +121,7 @@ void gflux_shutdown(int cpu)
 static void handle_ipi(struct pt_regs *regs)
 {
 	unsigned long irq_vector = regs->irq_vector;
-	unsigned long vec = irq_vector - GFLUX_NOTIFY_IPI_BASE;
+	unsigned long vec = irq_vector - GFLUX_EVENT_IPI_BASE;
 
 	switch (vec) {
 	case GFLUX_IPI_RESCHED:
@@ -151,17 +143,6 @@ static void handle_ipi(struct pt_regs *regs)
 }
 #endif /* CONFIG_SMP */
 
-#ifdef CONFIG_SMP
-void arch_send_call_function_ipi_mask(const struct cpumask *mask)
-{
-	int cpu;
-
-	for_each_cpu(cpu, mask) {
-		arch_send_call_function_single_ipi(cpu);
-	}
-}
-#endif /* CONFIG_SMP */
-
 static void do_irq(struct pt_regs *regs, struct irq_desc *desc)
 {
 	struct pt_regs *old_regs;
@@ -172,145 +153,33 @@ static void do_irq(struct pt_regs *regs, struct irq_desc *desc)
 	set_irq_regs(old_regs);
 	irq_exit_rcu();
 }
-static void gflux_irq_dispatch_vector(struct pt_regs *regs, u64 vector)
+
+/* Run the pending guest vector as a hardware interrupt of the context in regs. */
+void gflux_dispatch_vector(struct pt_regs *regs, unsigned int vector)
 {
-	u64 saved_irq_vector = regs->irq_vector;
+	unsigned long saved_irq_vector = regs->irq_vector;
 
 	regs->irq_vector = vector;
-
-	if (vector == GFLUX_NOTIFY_TIMER) {
+	if (vector == GFLUX_EVENT_TIMER) {
 		do_irq(regs, gflux_timer_desc);
-	} else if (vector == GFLUX_NOTIFY_CONSOLE && gflux_console_irq >= 0) {
+	} else if (vector == GFLUX_EVENT_CONSOLE && gflux_console_irq >= 0) {
 		do_irq(regs, irq_to_desc(gflux_console_irq));
-	} else if (vector >= GFLUX_NOTIFY_DEVICE_BASE &&
-		   vector < GFLUX_NOTIFY_DEVICE_BASE + GFLUX_NOTIFY_DEVICE_COUNT) {
+	} else if (vector >= GFLUX_EVENT_DEVICE_BASE &&
+		   vector < GFLUX_EVENT_DEVICE_BASE + GFLUX_EVENT_DEVICE_COUNT) {
 		struct pt_regs *old_regs;
 
 		irq_enter_rcu();
 		old_regs = set_irq_regs(regs);
 #ifdef CONFIG_PCI_MSI
-		gflux_handle_device_irq(vector - GFLUX_NOTIFY_DEVICE_BASE);
+		gflux_handle_device_irq(vector - GFLUX_EVENT_DEVICE_BASE);
 #endif
 		set_irq_regs(old_regs);
 		irq_exit_rcu();
-	} else if (vector >= GFLUX_NOTIFY_IPI_BASE &&
-		   vector < GFLUX_NOTIFY_IPI_BASE + GFLUX_IPI_NR) {
+	} else if (vector >= GFLUX_EVENT_IPI_BASE &&
+		   vector < GFLUX_EVENT_IPI_BASE + GFLUX_IPI_NR) {
 		do_irq(regs, gflux_ipi_desc);
 	} else {
-		pr_err("unknown notification vector: %llu\n",
-		       (unsigned long long)vector);
+		pr_err("unknown guest event vector: %u\n", vector);
 	}
 	regs->irq_vector = saved_irq_vector;
-}
-/*
- * Finish generic exit work, including a pending schedule, with task-owned
- * state. host has released its receiver claim; mark the captured frame for
- * software-IRQ exit work. The final architecture tail restores this task's
- * context locally; it does not acknowledge or consume a host return token.
- */
-static __noreturn void irq_exit_to_user(struct pt_regs *regs,
-				       struct pt_regs *old_regs)
-{
-	/* The task owns its registers before generic exit work can schedule. */
-	regs->flags |= GFLUX_REGS_HOST_ENTRY;
-	regs->irq_vector = 0;
-	irqentry_exit_to_user_mode(regs);
-	current->thread.regs = old_regs;
-	syscall_ret_to_user(regs);
-	unreachable();
-}
-
-/*
- * User FPU and FSBASE state belongs to the task. Any sleepable signal or
- * reschedule work runs through irq_exit_to_user after releasing the receiver.
- */
-static __noreturn void irq_handle_user(struct pt_regs *regs,
-				       unsigned long interrupted_fsbase)
-{
-	struct pt_regs *old_regs = current->thread.regs;
-	struct xregs_state *xstate = task_xstate(current);
-
-	current->thread.fsbase = interrupted_fsbase;
-	current->thread.regs = regs;
-	memset(&xstate->header, 0, sizeof(xstate->header));
-	save_xstate_full(xstate);
-	set_thread_flag(TIF_NEED_FPU_LOAD);
-
-	irqentry_enter(regs);
-	gflux_irq_dispatch_vector(regs, regs->irq_vector);
-
-	if (read_thread_flags() & EXIT_TO_USER_MODE_WORK)
-		irq_exit_to_user(regs, old_regs);
-
-	arch_exit_to_user_mode_prepare(regs, read_thread_flags());
-	current->thread.regs = old_regs;
-	exit_to_user_mode();
-	irq_return(regs
-	);
-}
-
-/*
- * Kernel/runtime state belongs to this interruption frame. Keep one preempt
- * reference across IRQ exit so FSBASE, SIMD and a partial user-return
- * transition are restored before any kernel-boundary rescheduling. No host
- * return slot remains live while this handler runs.
- */
-static __noreturn void irq_handle_kernel(struct pt_regs *regs,
-					 struct xregs_state *interrupted_xstate,
-					 unsigned long interrupted_fsbase,
-					 bool restore_in_kernel
-)
-{
-	struct pt_regs *old_regs = current->thread.regs;
-	irqentry_state_t irq_state;
-
-	memset(&interrupted_xstate->header, 0,
-	       sizeof(interrupted_xstate->header));
-	save_xstate_full(interrupted_xstate);
-
-	current->thread.regs = regs;
-	preempt_disable();
-	irq_state = irqentry_enter(regs);
-	gflux_irq_dispatch_vector(regs, regs->irq_vector);
-	irqentry_exit(regs, irq_state);
-	preempt_enable_no_resched();
-	current->thread.regs = old_regs;
-
-	if (restore_in_kernel)
-		this_cpu_write(tls_pcpu.in_kernel, false);
-	wrfsbase(interrupted_fsbase);
-	BUG_ON(restore_xstate(interrupted_xstate));
-	irq_return(regs
-	);
-}
-
-/*
- * Assembly captures GPRs and FSBASE with IRQs disabled. Classify the context
- * using only integer state; each path saves SIMD to its owner before calling
- * any IRQ code.
- */
-asmlinkage __noreturn void gflux_irq_handler(
-	struct pt_regs *regs
-	, struct xregs_state *interrupted_xstate
-)
-{
-	unsigned long interrupted_fsbase = regs->orig_ax;
-	bool from_user, restore_in_kernel;
-
-	/* Only the captured domain and audited transition PC identify source
-	 * privilege. An App-selected RSP inside a kernel stack is not authority.
-	 */
-	this_cpu_inc(gflux_async_sequence);
-	from_user = gflux_entry_from_user(regs, this_cpu_read(tls_pcpu.in_kernel));
-	restore_in_kernel = !from_user && !this_cpu_read(tls_pcpu.in_kernel);
-	if (restore_in_kernel)
-		this_cpu_write(tls_pcpu.in_kernel, true);
-	regs->umode = from_user;
-	regs->orig_ax = -1;
-
-	if (from_user)
-		irq_handle_user(regs, interrupted_fsbase);
-	irq_handle_kernel(regs, interrupted_xstate, interrupted_fsbase,
-			    restore_in_kernel
-	);
 }

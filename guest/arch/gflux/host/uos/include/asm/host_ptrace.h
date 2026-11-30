@@ -6,13 +6,9 @@
 
 /* Software-only state: hardware RFLAGS and signal frames use bits 0..31.
  * Bit 32 is reserved; bit 33 is the umode field below.
- * Bits 34..37 are internal flags, not sequential operation numbers.
+ * Bit 34 records the interrupted guest kernel's virtual IRQ state.
  */
 #define GFLUX_REGS_IRQ_DISABLED (1ULL << 34)
-#define GFLUX_REGS_HOST_ENTRY (1ULL << 35)
-#define GFLUX_REGS_SYSCALL_C_ABI_BIT 36
-#define GFLUX_REGS_SYSCALL_C_ABI (1ULL << GFLUX_REGS_SYSCALL_C_ABI_BIT)
-#define GFLUX_REGS_EXIT_WORK (1ULL << 37)
 
 #ifndef __ASSEMBLY__
 static __always_inline bool regs_irqs_disabled(struct pt_regs *regs)

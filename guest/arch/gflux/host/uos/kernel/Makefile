@@ -13,7 +13,7 @@ obj-y = setup.o \
 	../vdso/
 
 obj-y += image.o calibration.o
-obj-y += platform.o runtime.o return.o irq.o fpu.o idle.o
+obj-y += platform.o irq.o fpu.o switcher.o ../../../kernel/
 CFLAGS_idle.o += -I$(srctree)/kernel/sched
 obj-$(CONFIG_PROC_FS) += instance.o
 
@@ -21,7 +21,7 @@ obj-$(CONFIG_MODULES) += module.o
 
 obj-$(CONFIG_SMP) += smpboot.o topology.o
 
-obj-y += entry.o process.o cpu.o syscall.o ptrace.o signal.o extable.o
+obj-y += entry.o process.o cpu.o ptrace.o signal.o extable.o
 obj-$(CONFIG_SMP) += percpu.o
 obj-$(CONFIG_X86_TSC) += tsc.o
 

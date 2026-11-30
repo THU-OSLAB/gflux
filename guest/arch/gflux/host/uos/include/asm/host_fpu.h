@@ -8,6 +8,7 @@ struct task_struct;
 struct cpuinfo_x86;
 void gflux_fpu_init_cpu(struct cpuinfo_x86 *cpu);
 int copy_fpstate(struct task_struct *task);
+void gflux_fpu_save(struct task_struct *task);
 void gflux_save_task_xstate(struct task_struct *task);
 void gflux_save_call_fp_control(struct task_struct *task);
 

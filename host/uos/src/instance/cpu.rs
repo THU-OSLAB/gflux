@@ -1,18 +1,14 @@
 //! Instance CPU resources and the endpoints accessible to remote producers.
-use crate::MAX_CPUS;
-use crate::boot::cpu_assignment::{CpuAssignment, UNASSIGNED_HOST_CPU};
-use crate::boot::handoff::USER_NOTIFICATIONS;
-use crate::mm::layout::direct_address;
-use crate::sync::once::OnceValue;
-use crate::{
-    boot::BootArena,
-    cpu::percpu::{Affine, LocalGuard},
-    cpu::smp,
-};
-use crate::{cpu::deadline::DeadlineTimer, cpu::notify::NotifyState, sync::lock::CacheAligned};
-use core::alloc::Layout;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
-use gflux_abi::uos::return_path::Registration;
+
+use crate::MAX_CPUS;
+use crate::boot::BootArena;
+use crate::boot::cpu_assignment::{CpuAssignment, UNASSIGNED_HOST_CPU};
+use crate::cpu::deadline::DeadlineTimer;
+use crate::cpu::percpu::{Affine, LocalGuard};
+use crate::sync::lock::CacheAligned;
+use crate::sync::once::OnceValue;
+
 /// Boot configuration is published once; only endpoint lifecycle and actual
 /// cross-CPU notification/timer state remain atomic.
 struct Placement {
@@ -27,11 +23,6 @@ pub(crate) struct BootContext {
     pub info: u64,
 }
 
-struct NotificationRoute {
-    notify: AtomicPtr<NotifyState>,
-    ready: AtomicBool,
-}
-
 struct CpuTimer {
     active: AtomicU64,
     deadline: AtomicPtr<DeadlineTimer>,
@@ -43,10 +34,9 @@ pub(crate) struct Endpoint {
     boot: OnceValue<BootContext>,
     started: AtomicBool,
     retired_probe: AtomicBool,
-    notification: CacheAligned<NotificationRoute>,
+    switcher_page: AtomicU64,
     timer: CacheAligned<CpuTimer>,
 }
-const _: () = assert!(size_of::<CacheAligned<NotificationRoute>>() == 64);
 const _: () = assert!(size_of::<CacheAligned<CpuTimer>>() == 64);
 impl Endpoint {
     pub(crate) const fn new() -> Self {
@@ -56,10 +46,7 @@ impl Endpoint {
             boot: OnceValue::new(),
             started: AtomicBool::new(false),
             retired_probe: AtomicBool::new(false),
-            notification: CacheAligned::new(NotificationRoute {
-                notify: AtomicPtr::new(core::ptr::null_mut()),
-                ready: AtomicBool::new(false),
-            }),
+            switcher_page: AtomicU64::new(0),
             timer: CacheAligned::new(CpuTimer {
                 active: AtomicU64::new(0),
                 deadline: AtomicPtr::new(core::ptr::null_mut()),
@@ -69,11 +56,6 @@ impl Endpoint {
 
     pub(crate) fn bind_vm_cpu(&self, cpu: usize) {
         assert!(self.vm_cpu.publish(cpu).is_ok(), "VM CPU already assigned");
-        let address = core::ptr::from_ref(&USER_NOTIFICATIONS[cpu]) as u64;
-        self.notification.notify.store(
-            crate::mm::layout::physical_pointer(crate::mm::layout::probe_physical(address)),
-            Ordering::Relaxed,
-        );
     }
 
     pub(crate) fn bind(&self, assignment: CpuAssignment, logical: u8) {
@@ -122,10 +104,6 @@ impl Endpoint {
         );
     }
 
-    pub(crate) fn boot_pending(&self) -> bool {
-        self.boot.get().is_some() && !self.started.load(Ordering::Acquire)
-    }
-
     pub(crate) fn take_boot(&self) -> Option<BootContext> {
         let boot = *self.boot.get()?;
         if self.started.swap(true, Ordering::AcqRel) {
@@ -135,22 +113,14 @@ impl Endpoint {
         }
     }
 
-    pub(crate) fn notify(&self) -> &NotifyState {
-        let ptr = self.notification.notify.load(Ordering::Relaxed);
-        assert!(!ptr.is_null());
-        unsafe { &*ptr }
+    pub(crate) fn switcher_page(&self) -> u64 {
+        self.switcher_page.load(Ordering::Acquire)
     }
 
-    pub(crate) fn ready(&self) -> bool {
-        self.notification.ready.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn set_ready(&self, ready: bool) {
-        self.notification.ready.store(ready, Ordering::Release);
-    }
-
-    pub(crate) fn set_notify(&self, ptr: *mut NotifyState) {
-        self.notification.notify.store(ptr, Ordering::Release);
+    pub(crate) fn register_switcher_page(&self, address: u64) -> bool {
+        self.switcher_page
+            .compare_exchange(0, address, Ordering::Release, Ordering::Relaxed)
+            .is_ok()
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -163,24 +133,12 @@ impl Endpoint {
             .store(u64::from(active), Ordering::Release);
     }
 
-    pub(crate) fn pending(&self) -> bool {
-        self.active() && self.notify().pending() != 0
-    }
-
     pub(crate) fn poll_timer(&self, now: u64) -> bool {
         if !self.active() {
             return false;
         }
         let ptr = self.timer.deadline.load(Ordering::Acquire);
-        if unsafe { ptr.as_ref() }.is_some_and(|t| t.poll(now)) {
-            assert!(
-                self.notify()
-                    .notify(1_u64 << gflux_abi::uos::notify::NOTIFY_TIMER)
-            );
-            true
-        } else {
-            false
-        }
+        unsafe { ptr.as_ref() }.is_some_and(|timer| timer.poll(now))
     }
 
     pub(crate) fn disarm_timer(&self, now: u64) {
@@ -204,25 +162,19 @@ impl Endpoint {
 
 pub(crate) struct InstanceCpu {
     instance: &'static super::Instance,
-    slot: usize,
     pub(crate) state: Endpoint,
-    local: Affine<super::registration::LocalState>,
     active: Affine<u64>,
-    returns: Affine<Option<Registration>>,
-    context: Affine<crate::sched::context::RunState>,
-    xstate: u64,
     pcid: Affine<crate::mm::pcid::PcidCache<8>>,
     pcid_base: Option<u16>,
 }
 
 impl InstanceCpu {
     pub(crate) fn new(
-        arena: &mut BootArena,
+        _arena: &mut BootArena,
         instance: &'static super::Instance,
         vm_cpu: usize,
         slot: usize,
     ) -> Self {
-        let pa = arena.alloc(Layout::from_size_align(4096, 4096).unwrap(), true);
         let state = Endpoint::new();
         state.bind_vm_cpu(vm_cpu);
         let logical = (instance.cpu_mask() & ((1_u64 << vm_cpu) - 1)).count_ones() as u8;
@@ -235,51 +187,26 @@ impl InstanceCpu {
         );
         Self {
             instance,
-            slot,
             state,
-            local: Affine::new(super::registration::LocalState::new()),
             active: Affine::new(0),
-            returns: Affine::new(None),
-            context: Affine::new(crate::sched::context::RunState::ReadyToBoot),
-            xstate: direct_address(pa),
             pcid: Affine::new(crate::mm::pcid::PcidCache::new()),
             pcid_base: crate::mm::pcid::resident_base(slot),
         }
-    }
-
-    pub(crate) fn owner(&self) -> u64 {
-        self.instance.id().raw()
     }
 
     pub(crate) fn instance(&self) -> &'static super::Instance {
         self.instance
     }
 
-    pub(crate) fn slot(&self) -> usize {
-        self.slot
-    }
-
     fn guard<T>(&'static self, cell: &'static Affine<T>) -> LocalGuard<'static, T> {
-        debug_assert_eq!(self.state.id(), smp::local_state().id());
+        debug_assert_eq!(self.state.id(), crate::cpu::smp::local_state().id());
         // SAFETY: InstanceCpu is pinned to its VM CPU. IRQ scope and checked
         // short borrows prevent simultaneous owner access, also when suspended.
         unsafe { cell.access() }
     }
 
-    pub(crate) fn local(&'static self) -> LocalGuard<'static, super::registration::LocalState> {
-        self.guard(&self.local)
-    }
-
     pub(crate) fn active(&'static self) -> LocalGuard<'static, u64> {
         self.guard(&self.active)
-    }
-
-    pub(crate) fn returns(&'static self) -> LocalGuard<'static, Option<Registration>> {
-        self.guard(&self.returns)
-    }
-
-    pub(crate) fn context(&'static self) -> LocalGuard<'static, crate::sched::context::RunState> {
-        self.guard(&self.context)
     }
 
     pub(crate) fn pcid(&'static self) -> LocalGuard<'static, crate::mm::pcid::PcidCache<8>> {
@@ -288,9 +215,5 @@ impl InstanceCpu {
 
     pub(crate) fn pcid_base(&self) -> Option<u16> {
         self.pcid_base
-    }
-
-    pub(crate) fn xstate(&self) -> u64 {
-        self.xstate
     }
 }

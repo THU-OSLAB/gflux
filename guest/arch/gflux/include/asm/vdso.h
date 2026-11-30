@@ -6,6 +6,7 @@
 struct mm_struct;
 struct page;
 bool gflux_vdso_exec_page(const struct page *page);
+bool gflux_vdso_shared_page(const struct page *page);
 
 void gflux_vdso_init(void);
 int gflux_map_vdso(struct mm_struct *mm);

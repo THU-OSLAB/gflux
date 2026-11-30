@@ -5,22 +5,16 @@
 #include <linux/math64.h>
 #include <linux/time64.h>
 
-#include <asm/host_irq.h>
+#include <asm/aspace.h>
 #include <asm/host.h>
-#include <asm/seed.h>
+#include <asm/host_call.h>
+#include <asm/host_irq.h>
 #include <asm/image.h>
 #include <asm/irq.h>
-#include <asm/ptpool.h>
-#include <asm/aspace.h>
-#include <asm/exception.h>
-#include <asm/return.h>
-#include <asm/notify.h>
-#include <asm/host_call.h>
 #include <asm/irqflags.h>
-
-#include <gflux/uos/context.h>
-
-#define GFLUX_LANDING_STACK_BYTES (16 * 1024)
+#include <asm/ptpool.h>
+#include <asm/seed.h>
+#include <asm/switcher.h>
 
 unsigned long gflux_memory_start;
 unsigned long gflux_instance_id;
@@ -32,7 +26,6 @@ static struct {
 	u64 rtc_seconds;
 	u64 rtc_tsc;
 } clock = { .rtc_seconds = U64_MAX };
-static unsigned char landing_stack[NR_CPUS][GFLUX_LANDING_STACK_BYTES] __aligned(PAGE_SIZE);
 
 void gflux_console_write(const char *text, unsigned int len)
 {
@@ -105,26 +98,13 @@ void gflux_wall_clock_read(struct timespec64 *ts)
 }
 
 
-void gflux_rebind_notify(void)
+/* Publish this CPU's switcher state page once per-CPU storage is live. */
+void gflux_register_switcher(void)
 {
-	unsigned long cpu = raw_smp_processor_id();
-	unsigned long stack = (unsigned long)&landing_stack[cpu][GFLUX_LANDING_STACK_BYTES];
-	struct gflux_cpu_registration config = {
-		.version = GFLUX_CPU_REGISTRATION_VERSION, .size = sizeof(config),
-		.notify_handler = (unsigned long)gflux_irq_entry,
-		.notify_stack = stack,
-		.notify_state = (unsigned long)gflux_current_notify(),
-	};
-	long policy;
+	int cpu = raw_smp_processor_id();
 
-	gflux_prepare_exceptions(&config.exception);
-	gflux_prepare_return(&config.return_path);
-	policy = gflux_abi_register_cpu((unsigned long)&config);
-	if (policy < 0) {
-		platform_debug("[linux] CPU registration failed: %ld\n", policy);
-		platform_panic();
-	}
-	gflux_accept_return_policy(policy);
+	gflux_thread_state_attach(cpu);
+	gflux_thread_state_init(cpu);
 }
 
 static void platform_console_write(struct console *console, const char *text, unsigned int length)

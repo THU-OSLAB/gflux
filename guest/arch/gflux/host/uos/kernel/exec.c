@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Install the vDSO and return mappings during ELF exec. */
+/* Install the vDSO during ELF exec. */
 #include <linux/binfmts.h>
 #include <linux/elf.h>
 #include <linux/entry-common.h>
@@ -9,12 +9,10 @@
 #include <linux/syscalls.h>
 
 #include <asm/aspace.h>
-#include <asm/return.h>
-#include <asm/runtime.h>
+#include <asm/fpu.h>
+#include <asm/syscall.h>
 #include <asm/syscalls.h>
 #include <asm/vdso.h>
-#include <asm/syscall.h>
-#include <asm/fpu.h>
 
 int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 {
@@ -32,12 +30,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 		return ret;
 
 	/* No application thread can execute this new mm until exec completes. */
-	ret = gflux_map_vdso(mm);
-	if (!ret)
-		ret = gflux_map_runtime(mm);
-	if (!ret)
-		ret = gflux_return_alloc(current);
-	return ret;
+	return gflux_map_vdso(mm);
 }
 
 #ifdef CONFIG_COREDUMP

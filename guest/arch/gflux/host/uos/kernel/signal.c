@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: GPL-2.0
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
-#include <linux/sched.h>
-#include <linux/mm.h>
-#include <linux/smp.h>
-#include <linux/kernel.h>
-#include <linux/kstrtox.h>
-#include <linux/errno.h>
-#include <linux/wait.h>
-#include <linux/unistd.h>
-#include <linux/stddef.h>
-#include <linux/personality.h>
-#include <linux/uaccess.h>
-#include <linux/user-return-notifier.h>
-#include <linux/uprobes.h>
 #include <linux/context_tracking.h>
 #include <linux/entry-common.h>
+#include <linux/errno.h>
+#include <linux/kernel.h>
+#include <linux/kstrtox.h>
+#include <linux/mm.h>
+#include <linux/personality.h>
+#include <linux/sched.h>
+#include <linux/smp.h>
+#include <linux/stddef.h>
 #include <linux/syscalls.h>
+#include <linux/uaccess.h>
+#include <linux/unistd.h>
+#include <linux/uprobes.h>
+#include <linux/user-return-notifier.h>
+#include <linux/wait.h>
 
 #include <asm/processor.h>
-#include <asm/ucontext.h>
+#include <asm/sigframe.h>
+#include <asm/sighandling.h>
 #include <asm/signal.h>
 #include <asm/syscall.h>
-#include <asm/sighandling.h>
-#include <asm/sigframe.h>
+#include <asm/ucontext.h>
 
 #include <uapi/asm/signal.h>
 
@@ -235,20 +235,10 @@ fault:
 	return -EFAULT;
 }
 
-#define RESTART_SYSCALL_INSTRUCTION_SIZE 7
-
-static inline unsigned long restart_syscall_instruction_size(
-	const struct pt_regs *regs)
-{
-	return regs->irq_vector ? 2 : RESTART_SYSCALL_INSTRUCTION_SIZE;
-}
-
 static void gflux_restart_syscall(struct pt_regs *regs, unsigned long nr)
 {
 	regs->ax = nr;
-	if (regs->flags & GFLUX_REGS_SYSCALL_C_ABI)
-		regs->di = nr;
-	regs->ip -= restart_syscall_instruction_size(regs);
+	regs->ip -= 2;	/* Re-execute the SYSCALL instruction. */
 }
 
 static bool handle_signal(struct ksignal *ksig, struct pt_regs *regs)

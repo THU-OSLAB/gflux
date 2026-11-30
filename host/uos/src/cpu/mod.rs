@@ -5,12 +5,12 @@ pub(crate) mod idt;
 pub(crate) mod irq;
 pub(crate) mod lapic;
 pub(crate) mod msr;
-pub(crate) mod notify;
 pub(crate) mod percpu;
 pub(crate) mod smp;
+pub(crate) mod switcher;
 pub(crate) mod timer;
-pub(crate) mod tsc;
 pub(crate) mod user_gs;
+
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -33,35 +33,7 @@ const XSTATE_SSE: u32 = 1 << 1;
 const XSTATE_YMM: u32 = 1 << 2;
 const XSTATE_AVX512: u32 = (1 << 5) | (1 << 6) | (1 << 7);
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
-crate::cpu::percpu::def_percpu! {
-    shared static XSTATE_MASK: AtomicU64 = AtomicU64::new(0);
-}
-
-pub(crate) fn xstate_mask() -> u64 {
-    XSTATE_MASK.current().load(Ordering::Relaxed)
-}
-
-crate::cpu::percpu::def_percpu! {
-    static LOCAL_PF_RF_SAFE: bool = false;
-}
-
-/// Current host has no runtime DR-register writer or hardware-breakpoint API.
-/// Capture that invariant once, not with a potentially intercepted MOV DR
-/// on every PF. guest can also query it once for subsequent signal returns.
-/// A future debug-register owner must revoke both this permission and guest's
-/// cached return permission before enabling a breakpoint. External changes to
-/// guest debug registers after initialization are not supported. TF and ptrace
-/// remain slow cases.
-pub fn local_pf_rf_safe() -> bool {
-    LOCAL_PF_RF_SAFE.access().with(|safe| *safe)
-}
-
 pub fn enable() {
-    let dr7: u64;
-    unsafe { asm!("mov {}, dr7", out(reg) dr7, options(nomem, nostack, preserves_flags)) };
-    LOCAL_PF_RF_SAFE
-        .access()
-        .with_mut(|safe| *safe = dr7 & 0xff == 0);
     let basic = core::arch::x86_64::__cpuid(CPUID_FEATURES);
     let extended = core::arch::x86_64::__cpuid_count(CPUID_EXTENDED_FEATURES, 0);
     assert!(
@@ -97,13 +69,6 @@ pub fn enable() {
              options(nomem, nostack, preserves_flags));
     }
     assert_eq!(observed, xcr0);
-    assert!(
-        core::arch::x86_64::__cpuid_count(CPUID_XSTATE, 0).ebx <= 4096,
-        "resident XSTATE exceeds its host reserve"
-    );
-    XSTATE_MASK
-        .current()
-        .store(u64::from(observed), Ordering::Release);
 }
 
 pub fn tsc_hz() -> u64 {

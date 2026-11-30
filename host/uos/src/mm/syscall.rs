@@ -1,11 +1,14 @@
 //! Address-space operations requested by the guest.
-use crate::mm::address_space::{AddressSpaceError, AddressSpaceHandle, AddressSpaceTable};
-use crate::mm::layout::{PAGE_SIZE, PGD_SHIFT, USER_END, physical_pointer};
-use crate::sync::lock::{CacheAligned, SpinLock, SpinLockGuard};
-use crate::sync::once::OnceValue;
 use core::ops::{Deref, DerefMut};
 #[cfg(any(debug_assertions, feature = "trusted-checks"))]
 use core::ptr::read_volatile;
+
+use super::address_space::{AddressSpaceError, AddressSpaceHandle, AddressSpaceTable};
+#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+use super::layout::PGD_SHIFT;
+use super::layout::{PAGE_SIZE, USER_END, physical_pointer};
+use crate::sync::lock::{CacheAligned, SpinLock, SpinLockGuard};
+use crate::sync::once::OnceValue;
 
 // A process tree can have thousands of live mm objects. Keep their fixed host
 // metadata bounded while allowing ordinary fork-heavy workloads to run.
@@ -246,30 +249,6 @@ pub fn switch(owner: u64, host_cpu: u8, raw: u64) -> i64 {
     })())
 }
 
-/// A resident instance retains its active reference while suspended. Restore
-/// its root using the current lifetime/generation, never a saved raw CR3.
-pub(crate) fn resume_resident(owner: u64, host_cpu: u8) -> i64 {
-    result((|| {
-        let raw = active().with(|active| *active);
-        if raw == 0 {
-            unsafe {
-                crate::mm::tlb::resume_root(owner, 0, crate::mm::translation::kernel_root(), 0);
-            }
-        } else {
-            let handle = decode(raw)?;
-            let _guard =
-                locks()[usize::from(handle.slot)].lock_with(crate::mm::shootdown::poll_tlb_request);
-            let mut authority = spaces().authorize(handle, owner).map_err(|_| ESTALE)?;
-            let (root, generation) = authority.activate(host_cpu).map_err(|_| ESTALE)?;
-            drop(authority);
-            unsafe {
-                crate::mm::tlb::resume_root(owner, raw, root, generation);
-            }
-        }
-        Ok(())
-    })())
-}
-
 pub fn destroy(owner: u64, raw: u64) -> i64 {
     result((|| {
         let handle = decode(raw)?;
@@ -332,9 +311,7 @@ pub fn invalidate(owner: u64, host_cpu: u8, raw: u64, start: u64, end: u64) -> i
             let transaction = if root == crate::mm::translation::kernel_root() {
                 None
             } else {
-                // The gap below vmalloc holds per-mm Shared return tails,
-                // not an application mmap range or shared kernel mapping.
-                if end > USER_END && !(start >= USER_END && end <= 0x6800_0000_0000) {
+                if end > USER_END {
                     return Err(EINVAL);
                 }
                 Some(space.page_table_changed(host_cpu).map_err(|_| EBUSY)?)

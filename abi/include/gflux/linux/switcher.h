@@ -25,10 +25,13 @@
 
 /* Low 32 bits are not a host system call number. */
 #define GFLUX_HYPERCALL_RUN 0x67660000
+/* Resume the guest kernel context captured by GFLUX_EXIT_KERNEL_EXCEPTION. */
+#define GFLUX_HYPERCALL_KERNEL_RET 0x67660001
 
 #ifndef __ASSEMBLY__
 #include <linux/ioctl.h>
 #include <linux/types.h>
+
 #include <gflux/linux/mmap.h>
 
 #define GFLUX_RUN_PUBLISH_MAX_PAGES 16
@@ -78,6 +81,12 @@ enum gflux_exit {
 	GFLUX_EXIT_EXCEPTION = 2,
 	/* Guest events are pending; frame holds the interrupted application. */
 	GFLUX_EXIT_EVENT = 3,
+	/*
+	 * An exception interrupted the guest kernel. frame holds the kernel
+	 * context; the guest fixes it up and resumes with
+	 * GFLUX_HYPERCALL_KERNEL_RET. host/linux has no such path.
+	 */
+	GFLUX_EXIT_KERNEL_EXCEPTION = 4,
 };
 
 /* Guest vectors; bit n of struct gflux_thread_state.pending is vector n. */

@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Instance-owned hardware tables. These pages never enter the buddy allocator. */
 #include <linux/bitmap.h>
+#include <linux/bug.h>
 #include <linux/memblock.h>
 #include <linux/mm.h>
 #include <linux/rcupdate.h>
 #include <linux/spinlock.h>
 
 #include <asm/aspace.h>
-#include <linux/bug.h>
 #include <asm/ptpool.h>
-#include <asm/return.h>
 
 #include <gflux/uos/boot.h>
 
@@ -236,10 +235,12 @@ unsigned long gflux_pt_link(void *pointer, unsigned long entry, unsigned int lev
 	address = parent->address +
 		(((unsigned long)pointer & ~PAGE_MASK) / sizeof(long) <<
 		 (PAGE_SHIFT + 9 * (level - 1)));
+	/* A private root owns only its user half; kernel-half links are shared
+	 * top-level entries.
+	 */
 	BUG_ON(level == 4 && address >= TASK_SIZE &&
-	       !(address >= GFLUX_RETURN_BASE && address < GFLUX_RETURN_END &&
-		 parent->owner != &init_mm) &&
-	       (parent->owner != &init_mm || address < VMALLOC_START || address >= VMALLOC_END));
+	       (parent->owner != &init_mm || address < VMALLOC_START ||
+		address >= VMALLOC_END));
 	if (leaf) {
 		unsigned long physical = entry & GFLUX_PFN_MASK;
 

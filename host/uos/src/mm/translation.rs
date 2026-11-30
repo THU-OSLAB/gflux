@@ -1,11 +1,11 @@
 //! Runtime page translation and authenticated guest buffers.
-use crate::instance::memory::layout::PAGE as PAGE_SIZE;
-use crate::mm::layout::{VMALLOC_END, VMALLOC_START};
-use crate::mm::layout::{kernel_physical, physical_pointer};
-use crate::mm::paging::{ADDRESS_MASK, HUGE, NO_EXECUTE as NX, PRESENT, USER, WRITABLE};
 #[cfg(any(debug_assertions, feature = "trusted-checks"))]
 use core::ptr::read_unaligned;
 use core::ptr::{read_volatile, write_volatile};
+
+use super::layout::{PAGE_SIZE, VMALLOC_END, VMALLOC_START, kernel_physical, physical_pointer};
+use super::paging::{ADDRESS_MASK, HUGE, NO_EXECUTE as NX, PRESENT, USER, WRITABLE};
+
 unsafe extern "C" {
     static pml4_table: u64;
 }
@@ -64,10 +64,29 @@ pub(crate) fn user_translation(address: u64) -> Option<(u64, u64)> {
     translate_root(kernel_root(), address)
 }
 
-pub(crate) fn translate_root(mut table: u64, address: u64) -> Option<(u64, u64)> {
+pub(crate) fn translate_root(table: u64, address: u64) -> Option<(u64, u64)> {
+    walk(table, address, |_| true)
+}
+
+pub(crate) fn switcher_page(memory: &crate::instance::InstanceMemory, address: u64) -> Option<u64> {
+    let end = address.checked_add(PAGE_SIZE)?;
+    if !memory.shared_span(address, end)
+        || !crate::instance::image::pages::prepare_range(address, PAGE_SIZE)
+    {
+        return None;
+    }
+    let (flags, physical) = walk(memory.root(), address, |table| memory.pt_frame(table))?;
+    (flags & WRITABLE != 0 && memory.owns_ram_page(physical))
+        .then(|| crate::mm::layout::direct_address(physical))
+}
+
+fn walk(mut table: u64, address: u64, allow: impl Fn(u64) -> bool) -> Option<(u64, u64)> {
     let mut writable = true;
     let mut nx = false;
     for shift in [39, 30, 21, 12] {
+        if !allow(table) {
+            return None;
+        }
         let entry = unsafe {
             read_volatile(physical_pointer::<u64>(table).add(((address >> shift) & 511) as usize))
         };
