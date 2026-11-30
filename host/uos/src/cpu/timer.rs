@@ -2,6 +2,7 @@
 use core::arch::asm;
 
 use super::lapic::LocalApic;
+use super::{smp, switcher};
 use crate::sync::once::OnceValue;
 
 pub(crate) const VECTOR: u8 = 0xf0;
@@ -64,20 +65,15 @@ fn rdtsc() -> u64 {
     (u64::from(high) << u32::BITS) | u64::from(low)
 }
 
-pub fn handle_timer_interrupt() {
-    let lapic = LocalApic::current();
-    let now = rdtsc();
-    let mut expired = crate::sched::boot_endpoint().poll_timer(now);
-    for resident in crate::sched::local_entries() {
-        expired |= resident.state.poll_timer(now);
-    }
-    lapic.eoi();
+/// Poll the running endpoint with IRQs masked, so claim and delivery use the
+/// same guest CPU. An empty service tick can resume the interrupted application.
+pub(super) fn handle_timer_interrupt() -> bool {
+    let expired = smp::local_state().poll_timer(rdtsc());
+    LocalApic::current().eoi();
     if expired {
-        // The guest takes the timer when it next looks at the pending word:
-        // an interrupted application stops at gflux_kernel_entry, a guest
-        // kernel collects it when it enables interrupts.
-        crate::cpu::switcher::post_local(gflux_abi::uos::event::EVENT_TIMER);
+        switcher::post_local(gflux_abi::uos::event::EVENT_TIMER);
     }
+    expired
 }
 
 /// Start the virtual LAPIC clock on the VM CPU hosting the guest clock event.

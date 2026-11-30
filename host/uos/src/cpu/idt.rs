@@ -1,7 +1,7 @@
 //! IDT construction and x86 interrupt/exception dispatch.
 use core::arch::asm;
 
-use super::{smp, switcher};
+use super::{smp, switcher, timer};
 use crate::entry::{NOTIFY_VECTOR, SIDECAR_REQUEST_VECTOR};
 use crate::io::device_irq;
 
@@ -169,24 +169,21 @@ pub fn load_idt() {
 
 #[unsafe(no_mangle)]
 extern "C" fn gflux_interrupt(vector: u64, frame: &mut crate::entry::frame::InterruptFrame) {
-    // An interrupt of the application stops it at gflux_kernel_entry; the
-    // pending bit posted by the handler below is then taken by the guest.
-    if switcher::in_app() {
-        switcher::stop_app(
-            &mut frame.gpr,
-            &mut frame.ret,
-            u64::MAX,
-            switcher::Exit::reason(gflux_abi::linux::switcher::EXIT_EVENT),
-        );
-    }
-    match vector as u8 {
-        crate::cpu::timer::VECTOR => crate::cpu::timer::handle_timer_interrupt(),
-        crate::mm::shootdown::VECTOR => crate::mm::shootdown::handle_tlb_interrupt(),
-        NOTIFY_VECTOR => crate::entry::notify::handle_notify_interrupt(frame),
-        SIDECAR_REQUEST_VECTOR => smp::handle_sidecar_request(frame),
-        SPURIOUS_VECTOR => {}
-        vector if device_irq::handles(vector) => device_irq::interrupt(vector, frame),
-        _ => crate::halt(),
+    let vector = vector as u8;
+    if vector == timer::VECTOR {
+        if timer::handle_timer_interrupt() {
+            switcher::stop_app_for_event(frame);
+        }
+    } else {
+        switcher::stop_app_for_event(frame);
+        match vector {
+            crate::mm::shootdown::VECTOR => crate::mm::shootdown::handle_tlb_interrupt(),
+            NOTIFY_VECTOR => crate::entry::notify::handle_notify_interrupt(frame),
+            SIDECAR_REQUEST_VECTOR => smp::handle_sidecar_request(frame),
+            SPURIOUS_VECTOR => {}
+            vector if device_irq::handles(vector) => device_irq::interrupt(vector, frame),
+            _ => crate::halt(),
+        }
     }
     if frame.ret.is_guest() {
         frame.ret = switcher::AddressWidth::active().guest_return(

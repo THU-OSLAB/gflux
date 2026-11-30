@@ -201,6 +201,17 @@ pub(crate) fn run(frame: &mut InterruptFrame, width: &AddressWidth) {
     };
 }
 
+pub(crate) fn stop_app_for_event(frame: &mut InterruptFrame) {
+    if in_app() {
+        stop_app(
+            &mut frame.gpr,
+            &mut frame.ret,
+            u64::MAX,
+            Exit::reason(EXIT_EVENT),
+        );
+    }
+}
+
 /// Save a stopped app from the supervisor stack and use the private RUN
 /// snapshot to resume the guest kernel, without exposing host registers.
 pub(crate) fn stop_app(
