@@ -7,6 +7,7 @@
 #include <linux/mem_encrypt.h>
 #include <linux/mm.h>
 #include "shadow.h"
+#include "../switcher.h"
 #include "../symbols.h"
 
 static_assert(sizeof(struct gflux_shadow_meta) <= GFLUX_SHADOW_META_SIZE);
@@ -36,9 +37,11 @@ pgd_t *gflux_shadow_alloc_root(void)
 	 * are visible through both roots. Host memory hot-add into an unused
 	 * kernel PGD slot is outside the supported host configuration.
 	 */
-	if (root)
+	if (root) {
 		clone_pgd_range(root + PTRS_PER_PGD / 2,
 				gflux_kernel_pgd + PTRS_PER_PGD / 2, PTRS_PER_PGD / 2);
+		gflux_switcher_aspace_init(root);
+	}
 	return root;
 }
 

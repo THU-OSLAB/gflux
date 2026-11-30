@@ -203,7 +203,7 @@ static int __init gflux_init(void)
 				  GFLUX_DEV_NAME);
 	if (err) {
 		pr_err("failed to allocate char dev region: %d\n", err);
-		return err;
+		goto fail_switcher;
 	}
 	gflux_dev_region_init = 1;
 
@@ -245,6 +245,8 @@ fail_dev_init:
 		unregister_chrdev_region(gflux_dev_base, GFLUX_NR_DEVS);
 		gflux_dev_region_init = 0;
 	}
+fail_switcher:
+	gflux_switcher_exit();
 	return err;
 }
 

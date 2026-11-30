@@ -37,8 +37,10 @@
 #define SW_EXIT_EXCEPTION	2
 #define SW_EXIT_EVENT		3
 
-/* Each IDT stub is padded to this size. */
+/* Stride of the application IDT stubs; switcher_entry.S pads to it. */
 #define SW_STUB_SIZE	64
+#define SW_IRQ_LANDING	40
+#define SW_IRQ_TRAMP	56
 
 #ifndef __ASSEMBLY__
 #include <linux/hrtimer.h>
@@ -47,6 +49,7 @@
 #include <linux/refcount.h>
 #include <linux/workqueue.h>
 #include <asm/desc_defs.h>
+#include <asm/pgtable_types.h>
 #include <gflux/linux/switcher.h>
 #include "mm/aspace.h"
 
@@ -55,7 +58,7 @@ struct gflux_mm_ctx;
 /*
  * Per-CPU switcher state. While a host thread is scheduled on this CPU its
  * state page and application page table are loaded here, together with the
- * switcher's SYSCALL entry and IDT. Written with interrupts disabled.
+ * switcher's SYSCALL entry. Written with interrupts disabled.
  */
 struct gflux_switcher_cpu {
 	/* Set while the application runs on this CPU. */
@@ -97,6 +100,11 @@ struct gflux_thread {
 
 int gflux_switcher_init(void);
 void gflux_switcher_exit(void);
+/*
+ * Give an application page table the cloned CPU entry area path whose IDT page
+ * is the switcher's. Called after the kernel half has been cloned into root.
+ */
+void gflux_switcher_aspace_init(pgd_t *root);
 int gflux_thread_register(struct gflux_mm_ctx *ctx, unsigned long state);
 void gflux_thread_release(struct gflux_thread *thread);
 void gflux_thread_set_aspace(struct gflux_thread *thread, struct gflux_aspace *aspace);

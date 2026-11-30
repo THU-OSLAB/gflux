@@ -3,8 +3,8 @@
  * Host side of the switcher: per-CPU loading of a host thread's switcher
  * state, guest events, and the lifetime of a host thread's switcher state.
  *
- * A registered host thread keeps the switcher's SYSCALL entry and IDT loaded
- * on its CPU while it is scheduled; a preempt notifier restores the host ones
+ * A registered host thread keeps the switcher's SYSCALL entry loaded
+ * while it is scheduled; a preempt notifier restores the host entry
  * whenever another task runs. The guest kernel then enters and leaves its
  * application through switcher_entry.S without a host system call.
  *
@@ -22,8 +22,13 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/slab.h>
+#include <linux/smp.h>
+#include <linux/static_call.h>
+
+#include <asm/cpu_entry_area.h>
 #include <asm/desc.h>
 #include <asm/msr.h>
+#include <asm/pgtable.h>
 #include <asm/processor-flags.h>
 #include <asm/tlbflush.h>
 #include <asm/trapnr.h>
@@ -64,8 +69,6 @@ static_assert(GFLUX_EXIT_EXCEPTION == SW_EXIT_EXCEPTION);
 static_assert(GFLUX_EXIT_EVENT == SW_EXIT_EVENT);
 
 DEFINE_PER_CPU_ALIGNED(struct gflux_switcher_cpu, gflux_switcher_cpu);
-/* Host IDT entry of each vector, for events the switcher does not handle. */
-unsigned long gflux_switcher_host_vectors[256];
 /* Host SYSCALL entry, the same on every CPU. */
 unsigned long gflux_host_lstar;
 /* CR3_NOFLUSH when the CPU uses PCIDs, else 0. */
@@ -73,14 +76,28 @@ unsigned long gflux_switcher_noflush;
 /* 64 minus the number of significant virtual address bits. */
 u8 gflux_switcher_va_shift;
 
+static void gflux_host_syscall_default(void);
+/* Patched at init to the host SYSCALL entry: a direct jump, never a RET. */
+DEFINE_STATIC_CALL(gflux_host_syscall, gflux_host_syscall_default);
+
 /* Frees host threads; destroyed at module exit after the last one. */
 static struct workqueue_struct *gflux_switcher_wq;
+/* The IDT page an application page table maps at the CPU entry area. */
 static gate_desc gflux_switcher_idt[256] __aligned(PAGE_SIZE);
-static struct desc_ptr gflux_switcher_idt_desc;
-static struct desc_ptr gflux_host_idt_desc;
+/* PGD entry of the cloned CPU entry area path, for application roots. */
+static unsigned long gflux_switcher_idt_entry;
+static unsigned long *gflux_idt_tables[4];
+static unsigned int gflux_idt_tables_nr;
+static bool gflux_idt_global_was_set;
+static bool gflux_switcher_idt_installed;
 
 extern const char gflux_switcher_stubs[];
 extern const char gflux_switcher_syscall[];
+
+static void gflux_host_syscall_default(void)
+{
+	BUG();
+}
 
 static void gate_set_offset(gate_desc *gate, unsigned long address)
 {
@@ -90,18 +107,151 @@ static void gate_set_offset(gate_desc *gate, unsigned long address)
 }
 
 /*
+ * Helpers for the cloned CPU entry area path. One cloned path replaces the
+ * read-only IDT PTE with the switcher's page; every application root points its
+ * CPU entry area PGD slot at this path. Sibling entries keep pointing at the
+ * host's shared lower tables, like pgd_alloc() does for the kernel half.
+ */
+static int gflux_idt_clone_table(unsigned long *slot, unsigned long **table)
+{
+	unsigned long entry = *slot;
+	unsigned long *copy;
+
+	if (!(entry & _PAGE_PRESENT) || (entry & _PAGE_PSE))
+		return -EINVAL;
+	copy = (void *)__get_free_page(GFP_KERNEL);
+	if (!copy)
+		return -ENOMEM;
+	memcpy(copy, __va(__sme_clr(entry & PTE_PFN_MASK)), PAGE_SIZE);
+	gflux_idt_tables[gflux_idt_tables_nr++] = copy;
+	*slot = __sme_pa(copy) | (entry & PTE_FLAGS_MASK);
+	*table = copy;
+	return 0;
+}
+
+static void gflux_idt_free_tables(void)
+{
+	while (gflux_idt_tables_nr)
+		free_page((unsigned long)gflux_idt_tables[--gflux_idt_tables_nr]);
+}
+
+static void gflux_flush_tlb_all_ipi(void *unused)
+{
+	__flush_tlb_all();
+}
+
+/*
+ * Clear or restore _PAGE_GLOBAL on the host's read-only IDT mapping. A global
+ * translation would otherwise be shared by every PCID and hide the
+ * per-application IDT.
+ */
+static bool gflux_host_idt_global(bool set)
+{
+	unsigned long va = CPU_ENTRY_AREA_RO_IDT;
+	pgd_t *pgdp = pgd_offset_pgd(gflux_kernel_pgd, va);
+	p4d_t *p4dp;
+	pud_t *pudp;
+	pmd_t *pmdp;
+	pte_t *ptep;
+	unsigned long old, v;
+
+	if (pgd_none(*pgdp))
+		return false;
+	p4dp = p4d_offset(pgdp, va);
+	if (p4d_none(*p4dp))
+		return false;
+	pudp = pud_offset(p4dp, va);
+	if (pud_none(*pudp))
+		return false;
+	pmdp = pmd_offset(pudp, va);
+	if (pmd_none(*pmdp) || pmd_leaf(*pmdp))
+		return false;
+	ptep = pte_offset_kernel(pmdp, va);
+	old = pte_val(*ptep);
+	v = set ? (old | _PAGE_GLOBAL) : (old & ~_PAGE_GLOBAL);
+	if (v != old) {
+		set_pte(ptep, __pte(v));
+		on_each_cpu(gflux_flush_tlb_all_ipi, NULL, 1);
+	}
+	return old & _PAGE_GLOBAL;
+}
+
+/* The PTE page of the cloned path, with the switcher's IDT page in it. */
+static int gflux_clone_idt_path(void)
+{
+	unsigned long va = CPU_ENTRY_AREA_RO_IDT;
+	unsigned long *table, *leaf;
+	int err;
+
+	gflux_switcher_idt_entry = pgd_val(*pgd_offset_pgd(gflux_kernel_pgd, va));
+	err = gflux_idt_clone_table(&gflux_switcher_idt_entry, &table);
+	if (!err && pgtable_l5_enabled())
+		err = gflux_idt_clone_table(&table[p4d_index(va)], &table);
+	if (!err)
+		err = gflux_idt_clone_table(&table[pud_index(va)], &table);
+	if (!err)
+		err = gflux_idt_clone_table(&table[pmd_index(va)], &table);
+	if (err)
+		return err;
+	leaf = &table[pte_index(va)];
+	if (!(*leaf & _PAGE_PRESENT))
+		return -EINVAL;
+	*leaf = __sme_set(slow_virt_to_phys(gflux_switcher_idt)) |
+		(*leaf & PTE_FLAGS_MASK & ~_PAGE_GLOBAL);
+	return 0;
+}
+
+/*
+ * Copy the host IDT and point every vector that can be raised by the
+ * application at its stub. NMI, #DB, #MC and #DF keep their host gates.
+ */
+static int gflux_build_idt(struct desc_ptr *host_desc)
+{
+	const gate_desc *host = (const gate_desc *)host_desc->address;
+	unsigned long addr;
+	int i;
+
+	/* Every patched x86 trampoline is a five-byte near jump. */
+	for (i = 32; i < 256; i++) {
+		long displacement = gate_offset(&host[i]) -
+			((unsigned long)gflux_switcher_stubs + i * SW_STUB_SIZE + SW_IRQ_TRAMP + 5);
+
+		if (host[i].bits.p && displacement != (s32)displacement)
+			return -ERANGE;
+	}
+	memcpy(gflux_switcher_idt, host, sizeof(gflux_switcher_idt));
+	cpus_read_lock();
+	for (i = 0; i < 256; i++) {
+		if (i == X86_TRAP_NMI || i == X86_TRAP_DB ||
+		    i == X86_TRAP_MC || i == X86_TRAP_DF)
+			continue;
+		addr = (unsigned long)gflux_switcher_stubs + i * SW_STUB_SIZE;
+		if (i >= 32 && host[i].bits.p)
+			arch_static_call_transform(NULL, (void *)(addr + SW_IRQ_TRAMP),
+						   (void *)gate_offset(&host[i]), true);
+		gate_set_offset(&gflux_switcher_idt[i], addr);
+		if (i != X86_TRAP_BP && i != X86_TRAP_OF)
+			gflux_switcher_idt[i].bits.dpl = 0;
+	}
+	cpus_read_unlock();
+	return 0;
+}
+
+/*
  * The switcher shares the host GDT and TSS, and needs no other host change:
  * with KPTI off the application page table maps the same kernel half, and
  * with IA32 emulation off a compat SYSCALL cannot reach a host system call.
+ * The IDT is not loaded: the application roots map it at the CPU entry area
+ * address, so the host keeps its own IDT.
  */
 int gflux_switcher_init(void)
 {
 	/* The compat SYSCALL target Linux installs when IA32 emulation is off. */
 	unsigned long ignore_sysret = gflux_lookup_symbol("entry_SYSCALL32_ignore") ?:
 				      gflux_lookup_symbol("ignore_sysret");
-	unsigned long cstar, sysenter_cs;
-	const gate_desc *table;
-	int cpu, vector;
+	unsigned long cstar, sysenter_cs, entry_syscall;
+	struct desc_ptr host_desc;
+	int cpu, err;
 
 	if (boot_cpu_has(X86_FEATURE_PTI)) {
 		pr_err("switcher requires the host kernel booted with pti=off\n");
@@ -125,38 +275,97 @@ int gflux_switcher_init(void)
 		return -EOPNOTSUPP;
 	}
 
-	store_idt(&gflux_host_idt_desc);
+	store_idt(&host_desc);
 	/* With FRED the host delivers events without the IDT and LSTAR. */
-	if (!gflux_host_idt_desc.address) {
+#ifdef X86_FEATURE_FRED
+	if (cpu_feature_enabled(X86_FEATURE_FRED))
+		return -EOPNOTSUPP;
+#endif
+	if (!host_desc.address || host_desc.size != sizeof(gflux_switcher_idt) - 1) {
 		pr_err("switcher requires an IDT-based host kernel (boot with fred=off)\n");
 		return -EOPNOTSUPP;
 	}
 	rdmsrl(MSR_LSTAR, gflux_host_lstar);
+	if (!gflux_host_lstar)
+		return -EOPNOTSUPP;
+	/*
+	 * The static call is a direct jump from the switcher entry; the host
+	 * entry it reaches then runs its own user-entry mitigations.
+	 */
+	entry_syscall = gflux_lookup_symbol("entry_SYSCALL_64");
+	WARN_ON_ONCE(entry_syscall && entry_syscall != gflux_host_lstar);
+	{
+		long displacement = gflux_host_lstar -
+			((unsigned long)STATIC_CALL_TRAMP_ADDR(gflux_host_syscall) + 5);
+
+		if (displacement != (s32)displacement)
+			return -ERANGE;
+	}
+	static_call_update(gflux_host_syscall, (void *)gflux_host_lstar);
 	if (cpu_feature_enabled(X86_FEATURE_PCID))
 		gflux_switcher_noflush = X86_CR3_PCID_NOFLUSH;
 	gflux_switcher_va_shift = 64 - (__VIRTUAL_MASK_SHIFT + 1);
 
-	table = (const gate_desc *)gflux_host_idt_desc.address;
-	for (vector = 0; vector < 256; vector++) {
-		gate_desc gate = table[vector];
-
-		gflux_switcher_host_vectors[vector] = gate_offset(&gate);
-		/* The stubs keep each gate's IST stack. */
-		if (vector != X86_TRAP_NMI && vector != X86_TRAP_DF)
-			gate_set_offset(&gate, (unsigned long)gflux_switcher_stubs +
-					       vector * SW_STUB_SIZE);
-		/* Only INT3 and INTO may be raised by ring 3 directly. */
-		if (vector != X86_TRAP_BP && vector != X86_TRAP_OF)
-			gate.bits.dpl = 0;
-		gflux_switcher_idt[vector] = gate;
+	/*
+	 * The application IDT lives at the host's IDT address, so the host IDTR
+	 * is left alone and the mapping only changes under an application CR3.
+	 */
+	if (host_desc.address != CPU_ENTRY_AREA_RO_IDT) {
+		pr_err("switcher: host IDT is not at the CPU entry area\n");
+		return -EOPNOTSUPP;
 	}
-	gflux_switcher_idt_desc.size = sizeof(gflux_switcher_idt) - 1;
-	gflux_switcher_idt_desc.address = (unsigned long)gflux_switcher_idt;
+	/* The IDT's PTE page is a snapshot. Intel perf can replace the BTS
+	 * and PEBS buffer PTEs after boot. They must stay in shared tables.
+	 */
+	if (boot_cpu_data.x86_vendor == X86_VENDOR_INTEL &&
+	    boot_cpu_has(X86_FEATURE_DS)) {
+		for_each_possible_cpu(cpu) {
+			unsigned long buffers = (unsigned long)
+				&get_cpu_entry_area(cpu)->cpu_debug_buffers;
+
+			if ((buffers & PMD_MASK) == (CPU_ENTRY_AREA_RO_IDT & PMD_MASK)) {
+				pr_err("switcher: CPU %d debug buffers share the IDT PTE page\n",
+				       cpu);
+				return -EOPNOTSUPP;
+			}
+		}
+	}
+	err = gflux_build_idt(&host_desc);
+	if (err)
+		return err;
+	err = gflux_clone_idt_path();
+	if (err) {
+		gflux_idt_free_tables();
+		return err;
+	}
+	gflux_idt_global_was_set = gflux_host_idt_global(false);
+	gflux_switcher_idt_installed = true;
+	/*
+	 * The host IDT is never loaded: the application roots only change the
+	 * page table under their own CR3. Check that setup preserved IDTR.
+	 */
+	{
+		struct desc_ptr after;
+
+		store_idt(&after);
+		if (WARN_ON_ONCE(after.address != host_desc.address ||
+				 after.size != host_desc.size)) {
+			gflux_host_idt_global(gflux_idt_global_was_set);
+			gflux_idt_free_tables();
+			return -EIO;
+		}
+		pr_info("switcher: application IDT selected by CR3\n");
+	}
+
 	for_each_possible_cpu(cpu)
 		per_cpu(gflux_switcher_cpu, cpu).self = per_cpu_ptr(&gflux_switcher_cpu, cpu);
 	gflux_switcher_wq = alloc_workqueue("gflux_switcher", 0, 0);
-	if (!gflux_switcher_wq)
+	if (!gflux_switcher_wq) {
+		gflux_host_idt_global(gflux_idt_global_was_set);
+		gflux_switcher_idt_installed = false;
+		gflux_idt_free_tables();
 		return -ENOMEM;
+	}
 	preempt_notifier_inc();
 	return 0;
 }
@@ -165,6 +374,18 @@ void gflux_switcher_exit(void)
 {
 	destroy_workqueue(gflux_switcher_wq);
 	preempt_notifier_dec();
+	if (gflux_switcher_idt_installed) {
+		gflux_host_idt_global(gflux_idt_global_was_set);
+		gflux_switcher_idt_installed = false;
+	}
+	gflux_idt_free_tables();
+}
+
+/* Give an application root the cloned CPU entry area path with our IDT. */
+void gflux_switcher_aspace_init(pgd_t *root)
+{
+	root[pgd_index(CPU_ENTRY_AREA_RO_IDT)] =
+		native_make_pgd(gflux_switcher_idt_entry);
 }
 
 /* Point this CPU at thread's application page table. Interrupts disabled. */
@@ -185,14 +406,12 @@ static void gflux_switcher_load(struct gflux_thread *thread)
 	this_cpu_write(gflux_switcher_cpu.thread, thread);
 	gflux_switcher_set_user(thread);
 	wrmsrl(MSR_LSTAR, (unsigned long)gflux_switcher_syscall);
-	asm volatile("lidt %0" : : "m"(gflux_switcher_idt_desc));
 }
 
 static void gflux_switcher_unload(void)
 {
 	struct gflux_switcher_cpu *sw = this_cpu_ptr(&gflux_switcher_cpu);
 
-	asm volatile("lidt %0" : : "m"(gflux_host_idt_desc));
 	wrmsrl(MSR_LSTAR, gflux_host_lstar);
 	sw->state = NULL;
 	sw->user_cr3 = 0;
