@@ -12,16 +12,26 @@
 int gflux_mm_open(struct inode *inode, struct file *file)
 {
 	struct gflux_mm_ctx *ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+	int ret;
 
 	if (!ctx)
 		return -ENOMEM;
 	/* The file may outlive the VMAs; it does not keep them alive. */
 	ctx->mm = current->mm;
 	mmgrab(ctx->mm);
-	mutex_init(&ctx->lock);
 	xa_init_flags(&ctx->aspaces, XA_FLAGS_ALLOC);
 	xa_init(&ctx->host_threads);
 	xa_init(&ctx->guest_cpus);
+	/* The host mapping of guest RAM can be invalidated at any time. */
+	ret = gflux_aspace_notifier_register(ctx);
+	if (ret) {
+		xa_destroy(&ctx->guest_cpus);
+		xa_destroy(&ctx->host_threads);
+		xa_destroy(&ctx->aspaces);
+		mmdrop(ctx->mm);
+		kfree(ctx);
+		return ret;
+	}
 	file->private_data = ctx;
 	return 0;
 }
@@ -30,10 +40,10 @@ int gflux_mm_release(struct inode *inode, struct file *file)
 {
 	struct gflux_mm_ctx *ctx = file->private_data;
 	struct gflux_host_thread *host_thread;
-	struct gflux_aspace *aspace;
 	unsigned long index;
 
-	/* Unload any switcher roots before dropping their binding references. */
+	/* Freeze publications and stop RUN on every CPU first. */
+	WRITE_ONCE(ctx->dead, true);
 	xa_for_each(&ctx->host_threads, index, host_thread) {
 		if (host_thread->thread)
 			gflux_thread_release(host_thread->thread);
@@ -44,9 +54,9 @@ int gflux_mm_release(struct inode *inode, struct file *file)
 	}
 	xa_destroy(&ctx->host_threads);
 	xa_destroy(&ctx->guest_cpus);
-	xa_for_each(&ctx->aspaces, index, aspace)
-		gflux_aspace_put(aspace);
-	xa_destroy(&ctx->aspaces);
+	/* Clear and flush every leaf while the notifier is still registered. */
+	gflux_aspace_destroy_all(ctx);
+	mmu_notifier_unregister(&ctx->notifier, ctx->mm);
 	mmdrop(ctx->mm);
 	kfree(ctx);
 	return 0;
@@ -91,7 +101,7 @@ int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id)
 			return -ENOENT;
 	}
 	if (aspace)
-		gflux_publish_reserve_fill(&host_thread->thread->reserve);
+		gflux_shadow_reserve_fill(&host_thread->thread->reserve);
 	old = host_thread->active;
 	host_thread->active = aspace;
 	gflux_thread_set_aspace(host_thread->thread, aspace);

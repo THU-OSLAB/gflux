@@ -207,7 +207,7 @@ static void gflux_thread_free(struct work_struct *work)
 	/* irq_work touches its flags after the callback dropped a reference. */
 	irq_work_sync(&thread->dead);
 	put_task_struct(thread->task);
-	gflux_publish_reserve_free(&thread->reserve);
+	gflux_shadow_reserve_free(&thread->reserve);
 	unpin_user_page(thread->page);
 	kfree(thread);
 	/* Module exit waits for this work item before the text goes away. */

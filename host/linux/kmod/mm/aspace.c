@@ -1,140 +1,97 @@
 // SPDX-License-Identifier: GPL-2.0
+/*
+ * Application address spaces: one shadow page table per guest process, kept
+ * in step with the guest's own page table by guest-driven publish and revoke.
+ *
+ * A present shadow PTE is the whole state of one translation: it maps an
+ * application VA page to a host page that GUP returned for the host process,
+ * with FOLL_WRITE for writable leaves, so the application never gets more than
+ * the host process already has. Which pages it sees is the guest's decision,
+ * within the registered guest RAM window.
+ *
+ * A leaf holds no page reference. It exists only while the host mapping that
+ * GUP resolved exists: every host operation that removes that mapping calls
+ * the mmu notifier, which clears the leaf and flushes before returning, and
+ * the page stays alive until then. Clearing a leaf therefore marks the page
+ * dirty without a reference.
+ *
+ * To find the leaves of a host page, every slot links into the reverse map
+ * chain of the guest RAM page it translates: rmap[page] points to the first
+ * slot, and the slots of all VAs mapping that page (the guest ZERO_PAGE,
+ * shared mappings) follow. Clearing a leaf unlinks its slot.
+ *
+ * Lock: aspace->lock covers shadow PTEs, slot metadata, rmap and the flags.
+ * The context's invalidate_lock covers the invalidation sequence; the two are
+ * never nested.
+ */
 #define pr_fmt(fmt) "gflux_mm: " fmt
 
 #include <linux/mem_encrypt.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
-#include <linux/file.h>
-#include <linux/pagemap.h>
-#include <linux/slab.h>
 #include <linux/nospec.h>
+#include <linux/slab.h>
 #include "aspace.h"
 #include "../mm.h"
 #include "../switcher.h"
-#include "../symbols.h"
 #include <gflux/linux/layout.h>
 
-/*
- * A leaf maps a page that GUP returned for the host process itself, with
- * FOLL_WRITE for writable leaves: the application page table never grants
- * more than the host process already has. Which of its pages the
- * application sees is the guest's decision, within the registered RAM
- * window.
- */
-#define GFLUX_ASPACE_CHUNK 32
+/* Pages resolved and committed together by the publish ioctl. */
+#define GFLUX_PUBLISH_CHUNK 32
+/* Leaves cleared per hold of the aspace lock. */
+#define GFLUX_ZAP_BATCH 512
 
-struct gflux_aspace_leaf {
-	struct rb_node node;
-	struct list_head retired;
-	struct page *page;
-	pte_t *ptep;
-	unsigned long va;
-	unsigned int prot;
-};
-
-/* One level per physical table; four-level paging folds P4D. */
-static unsigned int shadow_levels(void)
+static unsigned long ram_page(unsigned long hva)
 {
-	return pgtable_l5_enabled() ? 4 : 3;
+	return (hva - GFLUX_PHYS_BASE) >> PAGE_SHIFT;
 }
 
-static unsigned long *shadow_child(unsigned long entry)
+static void aspace_release(struct kref *ref);
+
+void gflux_aspace_put(struct gflux_aspace *aspace)
 {
-	return __va(__sme_clr(entry & PTE_PFN_MASK));
+	kref_put(&aspace->refs, aspace_release);
 }
 
-static pte_t *shadow_ptep(struct gflux_aspace *aspace, unsigned long va,
-			  struct gflux_shadow_reserve *reserve)
-{
-	unsigned long *table = (unsigned long *)aspace->root;
-	unsigned int level = shadow_levels();
-
-	while (level) {
-		unsigned int shift = PAGE_SHIFT + level * 9;
-		unsigned long *slot = &table[(va >> shift) & (PTRS_PER_PTE - 1)];
-		unsigned long entry = READ_ONCE(*slot);
-
-		if (!entry) {
-			if (!reserve->nr)
-				return NULL;
-			table = reserve->pages[--reserve->nr];
-			smp_store_release(slot, __pa(table) | _PAGE_TABLE);
-		} else {
-			table = shadow_child(entry);
-		}
-		level--;
-	}
-	return (pte_t *)&table[pte_index(va)];
-}
-
-static void shadow_free(unsigned long *table, unsigned int level, unsigned int nr)
-{
-	unsigned int i;
-
-	if (level) {
-		for (i = 0; i < nr; i++) {
-			if (table[i])
-				shadow_free(shadow_child(table[i]), level - 1, PTRS_PER_PTE);
-		}
-	}
-	free_page((unsigned long)table);
-}
-
-static void shadow_reserve_fill(struct gflux_shadow_reserve *reserve, unsigned int nr)
-{
-	while (reserve->nr < nr) {
-		unsigned long page = get_zeroed_page(GFP_KERNEL);
-
-		if (!page)
-			break;
-		reserve->pages[reserve->nr++] = (void *)page;
-	}
-}
-
-void gflux_publish_reserve_fill(struct gflux_publish_reserve *reserve)
-{
-	shadow_reserve_fill(&reserve->shadow, ARRAY_SIZE(reserve->shadow.pages));
-	while (reserve->nr < ARRAY_SIZE(reserve->leaves)) {
-		struct gflux_aspace_leaf *leaf = kmalloc(sizeof(*leaf), GFP_KERNEL);
-
-		if (!leaf)
-			break;
-		reserve->leaves[reserve->nr++] = leaf;
-	}
-}
-
-void gflux_publish_reserve_free(struct gflux_publish_reserve *reserve)
-{
-	while (reserve->shadow.nr)
-		free_page((unsigned long)reserve->shadow.pages[--reserve->shadow.nr]);
-	while (reserve->nr)
-		kfree(reserve->leaves[--reserve->nr]);
-}
-
-static struct gflux_aspace *aspace_alloc(void)
+struct gflux_aspace *gflux_aspace_get(struct gflux_mm_ctx *ctx, u32 id)
 {
 	struct gflux_aspace *aspace;
 
-	aspace = kzalloc(sizeof(*aspace), GFP_KERNEL);
+	xa_lock(&ctx->aspaces);
+	aspace = xa_load(&ctx->aspaces, id);
+	if (aspace)
+		kref_get(&aspace->refs);
+	xa_unlock(&ctx->aspaces);
+	return aspace;
+}
+
+int gflux_aspace_create(struct gflux_mm_ctx *ctx)
+{
+	struct gflux_aspace *aspace = kzalloc(sizeof(*aspace), GFP_KERNEL);
+	int ret;
+
 	if (!aspace)
-		return ERR_PTR(-ENOMEM);
-	aspace->root = (pgd_t *)get_zeroed_page(GFP_KERNEL);
+		return -ENOMEM;
+	aspace->root = gflux_shadow_alloc_root();
 	if (!aspace->root) {
 		kfree(aspace);
-		return ERR_PTR(-ENOMEM);
+		return -ENOMEM;
 	}
-
-	/* Like pgd_alloc(), share the host kernel's tables. The x86-64 kernel
-	 * preallocates the vmalloc top-level slots at boot; changes below them
-	 * are visible through both roots. Host memory hot-add into an unused
-	 * kernel PGD slot is outside the supported host configuration.
-	 */
-	clone_pgd_range(aspace->root + PTRS_PER_PGD / 2,
-			gflux_kernel_pgd + PTRS_PER_PGD / 2, PTRS_PER_PGD / 2);
+	/* One reference for the context, one held until the key is returned. */
 	kref_init(&aspace->refs);
+	kref_get(&aspace->refs);
 	spin_lock_init(&aspace->lock);
-	aspace->leaves = RB_ROOT;
-	return aspace;
+	xa_init(&aspace->rmap);
+	ret = xa_alloc_cyclic(&ctx->aspaces, &aspace->key, aspace, XA_LIMIT(1, INT_MAX),
+			      &ctx->next_aspace_id, GFP_KERNEL);
+	if (ret < 0) {
+		gflux_aspace_put(aspace);
+	} else {
+		ret = aspace->key;
+		pr_debug("created aspace: key=%u\n", ret);
+	}
+	gflux_aspace_put(aspace);
+	return ret;
 }
 
 /*
@@ -150,183 +107,189 @@ int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size)
 	return 0;
 }
 
-int gflux_aspace_create(struct gflux_mm_ctx *ctx)
+/*
+ * A publication samples the sequence before GUP and commits under the aspace
+ * lock only if no invalidation started or ran meanwhile: the host may have
+ * removed the page from its mapping after GUP found it.
+ */
+static u64 invalidate_snapshot(struct gflux_mm_ctx *ctx)
 {
-	struct gflux_aspace *aspace = aspace_alloc();
-	int ret;
+	u64 seq = READ_ONCE(ctx->invalidate_seq);
 
-	if (IS_ERR(aspace))
-		return PTR_ERR(aspace);
-	/* Reserve an ID before publishing the initialized root. */
-	ret = xa_alloc_cyclic(&ctx->aspaces, &aspace->key, NULL,
-			      XA_LIMIT(1, INT_MAX), &ctx->next_aspace_id, GFP_KERNEL);
-	if (ret < 0)
-		goto put;
-	ret = xa_err(xa_store(&ctx->aspaces, aspace->key, aspace, GFP_KERNEL));
-	if (!ret) {
-		pr_debug("created aspace: key=%u\n", aspace->key);
-		return aspace->key;
-	}
-	xa_erase(&ctx->aspaces, aspace->key);
-put:
-	gflux_aspace_put(aspace);
-	return ret;
+	smp_rmb();
+	return seq;
 }
 
-struct gflux_aspace *gflux_aspace_get(struct gflux_mm_ctx *ctx, u32 id)
+static bool invalidate_retry(struct gflux_mm_ctx *ctx, u64 seq)
 {
-	struct gflux_aspace *aspace;
-
-	xa_lock(&ctx->aspaces);
-	aspace = xa_load(&ctx->aspaces, id);
-	if (aspace)
-		kref_get(&aspace->refs);
-	xa_unlock(&ctx->aspaces);
-	return aspace;
+	if (READ_ONCE(ctx->invalidate_in_progress))
+		return true;
+	smp_rmb();
+	return READ_ONCE(ctx->invalidate_seq) != seq;
 }
 
-static bool aspace_stale(const struct gflux_aspace *aspace, u64 epoch)
+static int rmap_link(struct gflux_aspace *aspace, struct gflux_shadow_slot *slot,
+		     unsigned long ram)
 {
-	lockdep_assert_held(&aspace->lock);
-	return aspace->sealed || epoch < aspace->watermark;
-}
+	struct gflux_shadow_slot *first = xa_store(&aspace->rmap, ram, slot, GFP_NOWAIT);
 
-static int aspace_install_leaf(struct gflux_aspace *aspace,
-			       struct gflux_aspace_leaf **prepared)
-{
-	struct gflux_aspace_leaf *leaf = *prepared;
-	struct rb_node **link = &aspace->leaves.rb_node, *parent = NULL;
-	unsigned int prot = leaf->prot;
-	pte_t pte;
-
-	lockdep_assert_held(&aspace->lock);
-	while (*link) {
-		struct gflux_aspace_leaf *old;
-
-		parent = *link;
-		old = rb_entry(parent, struct gflux_aspace_leaf, node);
-		if (leaf->va < old->va) {
-			link = &parent->rb_left;
-		} else if (leaf->va > old->va) {
-			link = &parent->rb_right;
-		} else {
-			/* Replacement or reduction requires a separate revoke. */
-			if (leaf->page != old->page || (old->prot & ~prot))
-				return -EAGAIN;
-			if (old->prot == prot)
-				return 0;
-			old->prot = prot;
-			leaf = old;
-			goto install;
-		}
-	}
-	rb_link_node(&leaf->node, parent, link);
-	rb_insert_color(&leaf->node, &aspace->leaves);
-	*prepared = NULL;
-install:
-	/* RAM is mapped encrypted, like any user page, when SME is active. */
-	pte = pfn_pte(page_to_pfn(leaf->page), __pgprot(__sme_set(pgprot_val(
-		      (prot & PROT_WRITE) ? PAGE_SHARED :
-		      ((prot & PROT_EXEC) ? PAGE_READONLY_EXEC : PAGE_READONLY)))));
-	/* Hardware can only retain the old, more restrictive permissions for
-	 * an upgrade. x86 invalidates the faulting translation on #PF.
-	 */
-	native_set_pte(leaf->ptep, pte);
-	pr_debug("aspace publish: va=%#lx exec=%u write=%u key=%u\n", leaf->va,
-		 !!(prot & PROT_EXEC), !!(prot & PROT_WRITE), aspace->key);
+	if (xa_is_err(first))
+		return -ENOMEM;
+	if (first)
+		first->prev = slot;
+	slot->next = first;
+	slot->prev = NULL;
+	slot->ram = ram;
 	return 0;
 }
 
-static int aspace_commit(struct gflux_aspace *aspace, unsigned long va,
-			 struct gflux_aspace_leaf **leaves, unsigned int nr,
-			 struct gflux_shadow_reserve *reserve, u64 epoch)
+static void rmap_unlink(struct gflux_aspace *aspace, struct gflux_shadow_slot *slot)
+{
+	if (slot->next)
+		slot->next->prev = slot->prev;
+	if (slot->prev)
+		slot->prev->next = slot->next;
+	else if (slot->next)
+		xa_store(&aspace->rmap, slot->ram, slot->next, GFP_NOWAIT);
+	else
+		xa_erase(&aspace->rmap, slot->ram);
+}
+
+static pte_t leaf_pte(struct page *page, unsigned int prot)
+{
+	/* RAM is mapped encrypted, like any user page, when SME is active. */
+	return pfn_pte(page_to_pfn(page), __pgprot(__sme_set(pgprot_val(
+		       (prot & PROT_WRITE) ? PAGE_SHARED :
+		       ((prot & PROT_EXEC) ? PAGE_READONLY_EXEC : PAGE_READONLY)))));
+}
+
+static unsigned int leaf_prot(pte_t pte)
+{
+	return PROT_READ | (pte_write(pte) ? PROT_WRITE : 0) |
+	       (pte_exec(pte) ? PROT_EXEC : 0);
+}
+
+/* Clear one leaf; the page is still in the host mapping. */
+static bool zap_slot(struct gflux_aspace *aspace, struct gflux_shadow_slot *slot)
+{
+	pte_t *ptep = gflux_shadow_slot_pte(slot), pte;
+
+	if (!pte_present(*ptep))
+		return false;
+	pte = native_ptep_get_and_clear(ptep);
+	if (pte_write(pte) && pte_dirty(pte))
+		folio_mark_dirty(page_folio(pfn_to_page(pte_pfn(pte))));
+	rmap_unlink(aspace, slot);
+	pr_debug("aspace revoke: va=%#lx exec=%u write=%u key=%u\n",
+		 gflux_shadow_slot_va(slot), !!pte_exec(pte), !!pte_write(pte),
+		 aspace->key);
+	return true;
+}
+
+/*
+ * Commit a run of pages under the aspace lock. A present leaf may only be
+ * upgraded in place; replacing or reducing it needs a revoke first.
+ */
+static int aspace_commit(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
+			 unsigned long va, unsigned long hva, struct page **pages,
+			 unsigned int nr, unsigned int prot, u64 epoch, u64 seq,
+			 struct gflux_shadow_reserve *reserve)
 {
 	unsigned int i;
-	int ret = 0;
 
 	lockdep_assert_held(&aspace->lock);
-	if (aspace_stale(aspace, epoch)) {
+	if (READ_ONCE(ctx->dead) || aspace->sealed || epoch < aspace->watermark ||
+	    invalidate_retry(ctx, seq)) {
 		pr_debug("aspace publish retry: va=%#lx key=%u\n", va, aspace->key);
 		return -EAGAIN;
 	}
+	for (i = 0; i < nr; i++) {
+		unsigned long page_va = va + i * PAGE_SIZE;
+		struct gflux_shadow_slot *slot = gflux_shadow_slot(aspace->root, page_va, reserve);
+		pte_t *ptep, old;
 
-	/* Link zeroed tables first. A shortage can leave empty tables linked,
-	 * but cannot publish any part of the entry.
+		if (!slot)
+			return -ENOMEM;
+		ptep = gflux_shadow_slot_pte(slot);
+		old = *ptep;
+		if (pte_present(old)) {
+			if (slot->ram != ram_page(hva + i * PAGE_SIZE) ||
+			    pte_pfn(old) != page_to_pfn(pages[i]) || (leaf_prot(old) & ~prot))
+				return -EAGAIN;
+			if (leaf_prot(old) == prot)
+				continue;
+		} else if (rmap_link(aspace, slot, ram_page(hva + i * PAGE_SIZE))) {
+			return -ENOMEM;
+		}
+		/* An upgrade may leave the old, stricter entry in a TLB; the
+		 * application's #PF drops it.
+		 */
+		native_set_pte(ptep, leaf_pte(pages[i], prot));
+		pr_debug("aspace publish: va=%#lx exec=%u write=%u key=%u\n", page_va,
+			 !!(prot & PROT_EXEC), !!(prot & PROT_WRITE), aspace->key);
+	}
+	return 0;
+}
+
+static int publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
+			 const struct gflux_pte_publish_entry *e, unsigned int skip,
+			 unsigned int nr, u64 epoch, struct gflux_shadow_reserve *reserve)
+{
+	unsigned long va = e->va + ((unsigned long)skip << PAGE_SHIFT);
+	unsigned long hva = e->hva + ((unsigned long)skip << PAGE_SHIFT);
+	struct page *pages[GFLUX_PUBLISH_CHUNK];
+	unsigned int i;
+	int locked = 1, ret;
+	long got = 0;
+	u64 seq;
+
+	gflux_shadow_reserve_fill(reserve);
+	/*
+	 * Reserve the reverse map entries so that linking under the lock does
+	 * not allocate. A concurrent unlink may drop a reservation again; the
+	 * store then allocates with GFP_NOWAIT and, failing that, the guest
+	 * faults and publishes once more.
 	 */
 	for (i = 0; i < nr; i++) {
-		leaves[i]->ptep = shadow_ptep(aspace, leaves[i]->va, reserve);
-		if (!leaves[i]->ptep)
-			return -ENOMEM;
+		if (xa_reserve(&aspace->rmap, ram_page(hva) + i, GFP_KERNEL))
+			break;
 	}
-	for (i = 0; i < nr && !ret; i++)
-		ret = aspace_install_leaf(aspace, &leaves[i]);
-	return ret;
-}
-
-static int aspace_publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
-				unsigned long va, unsigned long hva, unsigned int nr,
-				unsigned int prot, u64 epoch, struct gflux_shadow_reserve *reserve)
-{
-	struct gflux_aspace_leaf *leaves[GFLUX_ASPACE_CHUNK] = {};
-	struct page *pages[GFLUX_ASPACE_CHUNK];
-	struct mm_struct *ram_mm = ctx->mm;
-	unsigned int i, tables = shadow_levels();
-	long got;
-	int locked = 1, ret = 0;
-
-	if (pmd_index(va) != pmd_index(va + (nr - 1) * PAGE_SIZE))
-		tables *= 2;
-	shadow_reserve_fill(reserve, tables);
-	mmap_read_lock(ram_mm);
-	got = get_user_pages_remote(ram_mm, hva, nr,
-				    (prot & PROT_WRITE) ? FOLL_WRITE : 0, pages, &locked);
+	if (i < nr) {
+		ret = -ENOMEM;
+		nr = i;
+		goto release;
+	}
+	seq = invalidate_snapshot(ctx);
+	mmap_read_lock(ctx->mm);
+	got = get_user_pages_remote(ctx->mm, hva, nr,
+				    (e->prot & PROT_WRITE) ? FOLL_WRITE : 0, pages, &locked);
 	if (locked)
-		mmap_read_unlock(ram_mm);
-	if (got != nr) {
-		if (got > 0)
-			release_pages(pages, got);
-		return got < 0 ? got : -EFAULT;
+		mmap_read_unlock(ctx->mm);
+	if (got == nr) {
+		spin_lock(&aspace->lock);
+		ret = aspace_commit(ctx, aspace, va, hva, pages, nr, e->prot, epoch, seq,
+				    reserve);
+		spin_unlock(&aspace->lock);
+	} else {
+		ret = got < 0 ? got : -EFAULT;
 	}
-	for (i = 0; i < nr; i++) {
-		leaves[i] = kmalloc(sizeof(*leaves[i]), GFP_KERNEL);
-		if (!leaves[i]) {
-			ret = -ENOMEM;
-			goto out;
-		}
-		*leaves[i] = (struct gflux_aspace_leaf) {
-			.page = pages[i],
-			.va = va + i * PAGE_SIZE,
-			.prot = prot,
-		};
-	}
-
-	spin_lock(&aspace->lock);
-	ret = aspace_commit(aspace, va, leaves, nr, reserve, epoch);
-	spin_unlock(&aspace->lock);
-	for (i = 0; i < nr; i++) {
-		if (leaves[i]) {
-			put_page(pages[i]);
-			kfree(leaves[i]);
-		}
-	}
-	return ret;
- out:
+	if (got > 0)
+		release_pages(pages, got);
+release:
 	for (i = 0; i < nr; i++)
-		kfree(leaves[i]);
-	release_pages(pages, nr);
+		xa_release(&aspace->rmap, ram_page(hva) + i);
 	return ret;
 }
 
-static bool aspace_range_valid(unsigned long va, unsigned long nr)
+static bool range_valid(unsigned long va, unsigned long nr)
 {
 	return va >= PAGE_SIZE && va < GFLUX_PHYS_BASE && PAGE_ALIGNED(va) &&
 	       nr && nr <= (GFLUX_PHYS_BASE - va) >> PAGE_SHIFT;
 }
 
-static bool aspace_publish_valid(const struct gflux_pte_publish_entry *e,
-				 unsigned long ram_end)
+static bool publish_valid(const struct gflux_pte_publish_entry *e, unsigned long ram_end)
 {
-	return aspace_range_valid(e->va, e->nr) && e->nr <= PTRS_PER_PTE &&
+	return range_valid(e->va, e->nr) && e->nr <= PTRS_PER_PTE &&
 	       (e->prot == PROT_READ || e->prot == (PROT_READ | PROT_WRITE) ||
 		e->prot == (PROT_READ | PROT_EXEC)) &&
 	       e->hva >= GFLUX_PHYS_BASE && e->hva < ram_end &&
@@ -337,11 +300,11 @@ int gflux_pte_publish(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
 	struct gflux_pte_publish_entry entries[GFLUX_PTE_MAX_ENTRIES];
 	unsigned long ram_end = smp_load_acquire(&ctx->ram_end);
-	struct gflux_shadow_reserve reserve = {};
+	struct gflux_shadow_reserve local = {}, *reserve = &local;
 	struct gflux_pte_batch batch;
 	struct gflux_aspace *aspace;
 	struct gflux_thread *thread;
-	unsigned int i;
+	unsigned int i, skip, nr;
 	int ret = 0;
 
 	if (copy_from_user(&batch, (void __user *)arg, sizeof(batch)))
@@ -352,82 +315,60 @@ int gflux_pte_publish(struct gflux_mm_ctx *ctx, unsigned long arg)
 			   batch.count * sizeof(entries[0])))
 		return -EFAULT;
 	for (i = 0; i < batch.count; i++) {
-		if (!aspace_publish_valid(&entries[i], ram_end))
+		if (!publish_valid(&entries[i], ram_end))
 			return -EINVAL;
 	}
 	aspace = gflux_aspace_get(ctx, batch.aspace_id);
 	if (!aspace)
 		return -ENOENT;
+	/* A host thread keeps its reserve between calls, refilled here for
+	 * this call and for the next RUN, which cannot sleep.
+	 */
 	thread = gflux_current_thread(ctx);
 	if (thread)
-		gflux_publish_reserve_fill(&thread->reserve);
+		reserve = &thread->reserve;
 	for (i = 0; i < batch.count && !ret; i++) {
-		const struct gflux_pte_publish_entry *e = &entries[i];
-		unsigned int skip = 0;
-
-		while (skip < e->nr && !ret) {
-			unsigned int nr = min_t(unsigned int, e->nr - skip, GFLUX_ASPACE_CHUNK);
-			unsigned long offset = (unsigned long)skip << PAGE_SHIFT;
-
-			ret = aspace_publish_chunk(ctx, aspace, e->va + offset,
-						  e->hva + offset, nr, e->prot,
-						  batch.epoch, &reserve);
-			skip += nr;
+		for (skip = 0; skip < entries[i].nr && !ret; skip += nr) {
+			nr = min_t(unsigned int, entries[i].nr - skip, GFLUX_PUBLISH_CHUNK);
+			ret = publish_chunk(ctx, aspace, &entries[i], skip, nr, batch.epoch, reserve);
 		}
 	}
-	while (reserve.nr)
-		free_page((unsigned long)reserve.pages[--reserve.nr]);
+	if (!thread)
+		gflux_shadow_reserve_free(&local);
 	gflux_aspace_put(aspace);
 	return ret;
 }
 
-/* Each newly installed leaf takes the fast-only GUP reference. The page
- * stays referenced until the last translation has acknowledged revocation.
+/*
+ * The RUN path: interrupts off, nothing may sleep or allocate beyond the
+ * thread's reserve or allocate without sleeping. Anything it cannot commit
+ * is left to the ioctl.
  */
-static bool aspace_publish_fast(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
-				struct gflux_publish_reserve *reserve,
-				const struct gflux_pte_publish_entry *e, u64 epoch)
+static bool publish_fast(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
+			 struct gflux_shadow_reserve *reserve,
+			 const struct gflux_pte_publish_entry *e, u64 epoch)
 {
-	struct gflux_aspace_leaf *leaves[GFLUX_RUN_PUBLISH_MAX_PAGES];
 	struct page *pages[GFLUX_RUN_PUBLISH_MAX_PAGES];
-	unsigned int i;
 	int got, ret = -EAGAIN;
+	u64 seq;
 
-	if (e->nr > reserve->nr)
+	if (READ_ONCE(ctx->dead) || current->mm != ctx->mm || e->nr > ARRAY_SIZE(pages))
 		return false;
+	seq = invalidate_snapshot(ctx);
 	got = get_user_pages_fast_only(e->hva, e->nr,
 				      (e->prot & PROT_WRITE) ? FOLL_WRITE : 0, pages);
-	if (got != e->nr)
-		goto out_pages;
-	for (i = 0; i < e->nr; i++) {
-		leaves[i] = reserve->leaves[reserve->nr - e->nr + i];
-		*leaves[i] = (struct gflux_aspace_leaf) {
-			.page = pages[i],
-			.va = e->va + i * PAGE_SIZE,
-			.prot = e->prot,
-		};
+	if (got == e->nr && spin_trylock(&aspace->lock)) {
+		ret = aspace_commit(ctx, aspace, e->va, e->hva, pages, e->nr, e->prot,
+				    epoch, seq, reserve);
+		spin_unlock(&aspace->lock);
 	}
-	if (!spin_trylock(&aspace->lock))
-		goto out_pages;
-	ret = aspace_commit(aspace, e->va, leaves, e->nr, &reserve->shadow, epoch);
-	spin_unlock(&aspace->lock);
-	reserve->nr -= e->nr;
-	for (i = 0; i < e->nr; i++) {
-		if (leaves[i]) {
-			reserve->leaves[reserve->nr++] = leaves[i];
-			put_page(pages[i]);
-		}
-	}
-	return !ret;
-
-out_pages:
 	while (got > 0)
 		put_page(pages[--got]);
-	return false;
+	return !ret;
 }
 
 void gflux_pte_publish_run(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
-			   struct gflux_publish_reserve *reserve,
+			   struct gflux_shadow_reserve *reserve,
 			   struct gflux_run_publish *shared, u32 count)
 {
 	struct gflux_pte_publish_entry entries[GFLUX_PTE_MAX_ENTRIES];
@@ -443,95 +384,90 @@ void gflux_pte_publish_run(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace
 	count = array_index_nospec(count - 1, ARRAY_SIZE(entries)) + 1;
 	memcpy(entries, shared->entries, count * sizeof(entries[0]));
 	for (i = 0; i < count; i++) {
-		if (!aspace_publish_valid(&entries[i], ram_end) ||
-		    !aspace_publish_fast(ctx, aspace, reserve, &entries[i], epoch))
+		if (!publish_valid(&entries[i], ram_end) ||
+		    !publish_fast(ctx, aspace, reserve, &entries[i], epoch))
 			retry |= BIT(i);
 	}
- ack:
+ack:
 	WRITE_ONCE(shared->retry, retry);
 	WRITE_ONCE(shared->count, 0);
 }
 
-static struct rb_node *aspace_first(const struct gflux_aspace *aspace, unsigned long va)
+/*
+ * Flush once for what this caller cleared. pending_flushes makes every
+ * caller that clears leaves, or finds none because another caller cleared
+ * them first, flush before it returns: the guest may reuse a revoked VA and
+ * the host may free an invalidated page as soon as it does.
+ */
+static void flush_cleared(struct gflux_aspace *aspace, bool counted)
 {
-	struct rb_node *node = aspace->leaves.rb_node, *first = NULL;
+	bool flush;
 
-	while (node) {
-		if (rb_entry(node, struct gflux_aspace_leaf, node)->va >= va) {
-			first = node;
-			node = node->rb_left;
-		} else {
-			node = node->rb_right;
-		}
+	spin_lock(&aspace->lock);
+	flush = aspace->pending_flushes;
+	spin_unlock(&aspace->lock);
+	if (flush)
+		gflux_switcher_flush(aspace);
+	if (counted) {
+		spin_lock(&aspace->lock);
+		aspace->pending_flushes--;
+		spin_unlock(&aspace->lock);
 	}
-	return first;
+}
+
+static void count_cleared(struct gflux_aspace *aspace, unsigned int cleared, bool *counted)
+{
+	if (cleared && !*counted) {
+		aspace->pending_flushes++;
+		*counted = true;
+	}
+}
+
+struct zap {
+	struct gflux_aspace *aspace;
+	bool counted;
+};
+
+static void zap_table(struct gflux_shadow_meta *meta, unsigned long start,
+		      unsigned long end, void *arg)
+{
+	struct zap *zap = arg;
+	unsigned int cleared = 0;
+	unsigned long va;
+
+	spin_lock(&zap->aspace->lock);
+	for (va = start; va < end; va += PAGE_SIZE)
+		cleared += zap_slot(zap->aspace, &meta->slot[pte_index(va)]);
+	count_cleared(zap->aspace, cleared, &zap->counted);
+	spin_unlock(&zap->aspace->lock);
+}
+
+/* Clear the leaves in [start, end), one PTE table per lock hold. */
+static void zap_range(struct gflux_aspace *aspace, unsigned long start, unsigned long end)
+{
+	struct zap zap = { .aspace = aspace };
+
+	gflux_shadow_walk(aspace->root, start, end, zap_table, &zap);
+	/* Empty page tables stay linked until the root is freed. */
+	flush_cleared(aspace, zap.counted);
 }
 
 static void aspace_revoke(struct gflux_aspace *aspace,
 			  const struct gflux_pte_revoke_entry *entries,
 			  unsigned int count, u64 epoch)
 {
-	struct gflux_aspace_leaf *leaf, *next;
 	unsigned int i;
-	bool flush;
-	LIST_HEAD(retired);
 
 	spin_lock(&aspace->lock);
 	aspace->watermark = max(aspace->watermark, epoch);
 	if (!count)
 		aspace->sealed = true;
 	spin_unlock(&aspace->lock);
-
-	for (i = 0; i < max(1U, count); i++) {
-		unsigned long start = count ? entries[i].va : 0;
-		unsigned long end = count ? start + (entries[i].nr << PAGE_SHIFT) : GFLUX_PHYS_BASE;
-
-		while (start < end) {
-			unsigned int nr = GFLUX_ASPACE_CHUNK;
-			struct rb_node *node;
-
-			spin_lock(&aspace->lock);
-			node = aspace_first(aspace, start);
-			while (node && nr--) {
-				leaf = rb_entry(node, struct gflux_aspace_leaf, node);
-				if (leaf->va >= end)
-					break;
-				node = rb_next(node);
-				if (list_empty(&retired))
-					aspace->retirements++;
-				native_ptep_get_and_clear(leaf->ptep);
-				rb_erase(&leaf->node, &aspace->leaves);
-				list_add_tail(&leaf->retired, &retired);
-				start = leaf->va + PAGE_SIZE;
-				pr_debug("aspace revoke: va=%#lx exec=%u write=%u key=%u\n",
-					 leaf->va, !!(leaf->prot & PROT_EXEC),
-					 !!(leaf->prot & PROT_WRITE), aspace->key);
-			}
-			if (!node || rb_entry(node, struct gflux_aspace_leaf, node)->va >= end)
-				start = end;
-			spin_unlock(&aspace->lock);
-		}
-	}
-
-	/* An overlapping revoke can see an empty slot while another caller
-	 * still owns the old page reference. Both must acknowledge the shootdown.
-	 */
-	spin_lock(&aspace->lock);
-	flush = aspace->retirements != 0;
-	spin_unlock(&aspace->lock);
-	if (flush)
-		gflux_switcher_flush(aspace);
-	if (!list_empty(&retired)) {
-		spin_lock(&aspace->lock);
-		aspace->retirements--;
-		spin_unlock(&aspace->lock);
-	}
-	list_for_each_entry_safe(leaf, next, &retired, retired) {
-		if (leaf->prot & PROT_WRITE)
-			set_page_dirty_lock(leaf->page);
-		put_page(leaf->page);
-		kfree(leaf);
-	}
+	if (!count)
+		zap_range(aspace, 0, GFLUX_PHYS_BASE);
+	for (i = 0; i < count; i++)
+		zap_range(aspace, entries[i].va,
+			  entries[i].va + ((unsigned long)entries[i].nr << PAGE_SHIFT));
 }
 
 int gflux_pte_revoke(struct gflux_mm_ctx *ctx, unsigned long arg)
@@ -549,7 +485,7 @@ int gflux_pte_revoke(struct gflux_mm_ctx *ctx, unsigned long arg)
 					  batch.count * sizeof(entries[0])))
 		return -EFAULT;
 	for (i = 0; i < batch.count; i++) {
-		if (!aspace_range_valid(entries[i].va, entries[i].nr))
+		if (!range_valid(entries[i].va, entries[i].nr))
 			return -EINVAL;
 	}
 	aspace = gflux_aspace_get(ctx, batch.aspace_id);
@@ -560,31 +496,179 @@ int gflux_pte_revoke(struct gflux_mm_ctx *ctx, unsigned long arg)
 	return 0;
 }
 
+/*
+ * Clear the aspace while it is still visible to the notifier, then remove it
+ * from the context. Concurrent destroys are resolved by the destroyed flag.
+ */
+static int aspace_destroy(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace)
+{
+	bool first;
+
+	spin_lock(&aspace->lock);
+	first = !aspace->destroyed;
+	aspace->destroyed = true;
+	spin_unlock(&aspace->lock);
+	if (!first)
+		return -ENOENT;
+	aspace_revoke(aspace, NULL, 0, 0);
+	xa_erase(&ctx->aspaces, aspace->key);
+	/* The context's reference. */
+	gflux_aspace_put(aspace);
+	return 0;
+}
+
 int gflux_aspace_destroy(struct gflux_mm_ctx *ctx, unsigned long id)
 {
 	struct gflux_aspace *aspace;
+	int ret;
 
 	if (!id || id > U32_MAX)
 		return -EINVAL;
-	aspace = xa_erase(&ctx->aspaces, id);
+	aspace = gflux_aspace_get(ctx, id);
 	if (!aspace)
 		return -ENOENT;
-	aspace_revoke(aspace, NULL, 0, 0);
+	ret = aspace_destroy(ctx, aspace);
 	gflux_aspace_put(aspace);
-	return 0;
+	return ret;
+}
+
+void gflux_aspace_destroy_all(struct gflux_mm_ctx *ctx)
+{
+	struct gflux_aspace *aspace;
+	unsigned long index;
+
+	xa_for_each(&ctx->aspaces, index, aspace)
+		aspace_destroy(ctx, aspace);
+	xa_destroy(&ctx->aspaces);
 }
 
 static void aspace_release(struct kref *ref)
 {
 	struct gflux_aspace *aspace = container_of(ref, struct gflux_aspace, refs);
 
-	aspace_revoke(aspace, NULL, 0, 0);
-	shadow_free((unsigned long *)aspace->root, shadow_levels(), PTRS_PER_PGD / 2);
+	/* Destroying it cleared every leaf; no CPU has it loaded any more. */
+	gflux_shadow_free_root(aspace->root);
+	xa_destroy(&aspace->rmap);
 	pr_debug("released aspace: key=%u\n", aspace->key);
 	kfree(aspace);
 }
 
-void gflux_aspace_put(struct gflux_aspace *aspace)
+/* Clear every leaf that translates guest RAM pages first..last. */
+static void invalidate_aspace(struct gflux_aspace *aspace, unsigned long first,
+			      unsigned long last)
 {
-	kref_put(&aspace->refs, aspace_release);
+	unsigned long index = first;
+	unsigned int cleared = 0, batch;
+	bool counted = false;
+	struct gflux_shadow_slot *slot;
+
+	do {
+		spin_lock(&aspace->lock);
+		for (batch = 0; batch < GFLUX_ZAP_BATCH &&
+		     (slot = xa_find(&aspace->rmap, &index, last, XA_PRESENT)); batch++)
+			cleared += zap_slot(aspace, slot);
+		count_cleared(aspace, cleared, &counted);
+		spin_unlock(&aspace->lock);
+	} while (slot);
+	if (cleared)
+		pr_debug("aspace invalidate: first=%#lx last=%#lx cleared=%u key=%u\n",
+			 first, last, cleared, aspace->key);
+	flush_cleared(aspace, counted);
+}
+
+static void invalidate_begin(struct gflux_mm_ctx *ctx)
+{
+	spin_lock(&ctx->invalidate_lock);
+	ctx->invalidate_in_progress++;
+	ctx->invalidate_seq++;
+	spin_unlock(&ctx->invalidate_lock);
+}
+
+static void invalidate_end(struct gflux_mm_ctx *ctx)
+{
+	spin_lock(&ctx->invalidate_lock);
+	ctx->invalidate_seq++;
+	smp_wmb();
+	ctx->invalidate_in_progress--;
+	spin_unlock(&ctx->invalidate_lock);
+}
+
+static void invalidate_ram(struct gflux_mm_ctx *ctx, unsigned long start, unsigned long end)
+{
+	struct gflux_aspace *aspace;
+	unsigned long index = 0;
+
+	/*
+	 * Order invalidate_begin() before reading the bound. Either this scan
+	 * sees a racing registration, or that registration (a locked cmpxchg)
+	 * comes later and its publishers see the invalidation in progress.
+	 */
+	smp_mb();
+	start = max(start, (unsigned long)GFLUX_PHYS_BASE);
+	end = min(end, smp_load_acquire(&ctx->ram_end));
+	if (start >= end)
+		return;
+	for (;;) {
+		xa_lock(&ctx->aspaces);
+		aspace = xa_find(&ctx->aspaces, &index, ULONG_MAX, XA_PRESENT);
+		if (aspace)
+			kref_get(&aspace->refs);
+		xa_unlock(&ctx->aspaces);
+		if (!aspace)
+			return;
+		index++;
+		invalidate_aspace(aspace, ram_page(start), ram_page(end - 1));
+		gflux_aspace_put(aspace);
+	}
+}
+
+/*
+ * The host is about to remove guest RAM pages from its own mapping (reclaim,
+ * migration, truncation, unmap). Clear their leaves and flush before the host
+ * may free them; publications fail until invalidate_range_end, because the
+ * host clears its own PTEs only after this returns.
+ *
+ * The callback never fails: it takes short spinlocks, waits for IPIs and marks
+ * folios dirty without their lock, which a non-RT kernel allows in every
+ * context that calls it. A start method that may fail could not have the
+ * invalidate_range_end the publication protocol needs.
+ */
+static int mmu_invalidate_range_start(struct mmu_notifier *mn,
+				      const struct mmu_notifier_range *range)
+{
+	struct gflux_mm_ctx *ctx = container_of(mn, struct gflux_mm_ctx, notifier);
+
+	invalidate_begin(ctx);
+	invalidate_ram(ctx, range->start, range->end);
+	return 0;
+}
+
+static void mmu_invalidate_range_end(struct mmu_notifier *mn,
+				     const struct mmu_notifier_range *range)
+{
+	invalidate_end(container_of(mn, struct gflux_mm_ctx, notifier));
+}
+
+/* The host mm is going away: freeze publication for good and clear all. */
+static void mmu_release(struct mmu_notifier *mn, struct mm_struct *mm)
+{
+	struct gflux_mm_ctx *ctx = container_of(mn, struct gflux_mm_ctx, notifier);
+
+	WRITE_ONCE(ctx->dead, true);
+	invalidate_begin(ctx);
+	invalidate_ram(ctx, 0, ULONG_MAX);
+	invalidate_end(ctx);
+}
+
+static const struct mmu_notifier_ops gflux_mmu_notifier_ops = {
+	.invalidate_range_start	= mmu_invalidate_range_start,
+	.invalidate_range_end	= mmu_invalidate_range_end,
+	.release		= mmu_release,
+};
+
+int gflux_aspace_notifier_register(struct gflux_mm_ctx *ctx)
+{
+	ctx->notifier.ops = &gflux_mmu_notifier_ops;
+	spin_lock_init(&ctx->invalidate_lock);
+	return mmu_notifier_register(&ctx->notifier, ctx->mm);
 }

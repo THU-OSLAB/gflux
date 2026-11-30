@@ -88,7 +88,7 @@ struct gflux_thread {
 	unsigned long user_cr3;
 	struct gflux_aspace *aspace;
 	struct gflux_mm_ctx *ctx;
-	struct gflux_publish_reserve reserve;
+	struct gflux_shadow_reserve reserve;
 	struct hrtimer timer;
 	struct preempt_notifier notifier;
 	struct irq_work dead;

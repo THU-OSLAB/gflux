@@ -3,7 +3,7 @@
 #define _GFLUX_KMOD_MM_H
 
 #include <linux/list.h>
-#include <linux/mutex.h>
+#include <linux/mmu_notifier.h>
 #include <linux/types.h>
 #include <linux/xarray.h>
 
@@ -22,13 +22,23 @@ struct gflux_host_thread {
 
 struct gflux_mm_ctx {
 	struct mm_struct *mm;
-	struct mutex lock;
 	struct xarray aspaces;
 	struct xarray host_threads;
 	/* Guest CPU number to host thread, for posting guest vectors. */
 	struct xarray guest_cpus;
 	u32 next_aspace_id;
 	unsigned long ram_end;
+	/*
+	 * Host invalidation of the guest RAM window. A publication snapshots
+	 * invalidate_seq before GUP and commits only if neither the sequence nor
+	 * the in-progress count changed; see aspace.c.
+	 */
+	struct mmu_notifier notifier;
+	spinlock_t invalidate_lock;
+	u64 invalidate_seq;
+	unsigned int invalidate_in_progress;
+	/* Set for the rest of the context lifetime before teardown starts. */
+	bool dead;
 };
 
 int gflux_mm_open(struct inode *inode, struct file *file);
