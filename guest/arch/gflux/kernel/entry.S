@@ -79,11 +79,16 @@ SYM_CODE_END(gflux_run_user)
 /*
  * The switcher resumes here when the application stops, with RSP at
  * kernel_sp: the pt_regs slot at the top of the current task's stack.
+ * gflux_user_exit() returns the state page to resume the application with.
+ * Calls on this path are all matched by returns, so the application's own
+ * RET after its SYSCALL still finds its return address on top of the
+ * return stack buffer.
  */
 SYM_CODE_START(gflux_kernel_entry)
 	movq %rsp, %rdi
 	andq $-16, %rsp
 	call gflux_user_exit
-	ud2
+	movq %rax, %rdi
+	jmp gflux_run_user
 SYM_CODE_END(gflux_kernel_entry)
 .popsection

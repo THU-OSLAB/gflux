@@ -21,6 +21,7 @@
 #include <linux/mm.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task_stack.h>
+#include <linux/unroll.h>
 
 #include <asm/fpu.h>
 #include <asm/irq_regs.h>
@@ -34,6 +35,35 @@
 union gflux_thread_page gflux_thread_pages[NR_CPUS] __page_aligned_bss;
 
 static_assert(sizeof(struct pt_regs) == offsetof(struct gflux_user_frame, fsbase));
+
+/*
+ * The frame is 21 words, copied on every application entry and exit. Word
+ * moves avoid a string instruction's startup cost; the single-copy accesses
+ * keep the compiler from turning the loop back into a memcpy() call.
+ */
+static __always_inline void gflux_frame_load(struct pt_regs *regs,
+					     const struct gflux_user_frame *frame)
+{
+	const unsigned long *src = (const unsigned long *)frame;
+	unsigned long *dst = (unsigned long *)regs;
+	unsigned int i;
+
+	unrolled_full
+	for (i = 0; i < sizeof(*regs) / sizeof(long); i++)
+		dst[i] = READ_ONCE(src[i]);
+}
+
+static __always_inline void gflux_frame_store(struct gflux_user_frame *frame,
+					      const struct pt_regs *regs)
+{
+	const unsigned long *src = (const unsigned long *)regs;
+	unsigned long *dst = (unsigned long *)frame;
+	unsigned int i;
+
+	unrolled_full
+	for (i = 0; i < sizeof(*regs) / sizeof(long); i++)
+		WRITE_ONCE(dst[i], src[i]);
+}
 
 /* Bind a secondary CPU to its state page before it enables interrupts. */
 void gflux_thread_state_attach(int cpu)
@@ -175,12 +205,34 @@ static void gflux_user_trap(struct pt_regs *regs, unsigned long vector,
 }
 
 /*
- * Entered from gflux_kernel_entry on the task's kernel stack with regs at its
- * top. Handle why the context stopped, then return to it. An exception of the
- * guest kernel itself resumes with GFLUX_HYPERCALL_KERNEL_RET instead of the
- * application RUN hypercall.
+ * Store the application registers of the current task in this CPU's state
+ * page and return the page for gflux_run_user().
  */
-asmlinkage __noreturn void gflux_user_exit(struct pt_regs *regs, unsigned long cookie)
+static struct gflux_thread_state *gflux_user_resume(struct pt_regs *regs)
+{
+	struct gflux_thread_state *state = this_cpu_read(tls_pcpu.thread_state);
+
+	/* Interrupts stay off until the application traps back. */
+	this_cpu_write(tls_pcpu.irq_enabled, 0);
+	gflux_restore_user_fpstate(read_thread_flags());
+	gflux_frame_store(&state->frame, regs);
+	state->frame.fsbase = current->thread.fsbase;
+	state->frame.gsbase = current->thread.gsbase;
+	state->kernel_sp = this_cpu_read(tls_pcpu.stack_top) - sizeof(struct pt_regs);
+#if GFLUX_HOST_PUBLISHES
+	gflux_host_publish(state);
+#endif
+	return state;
+}
+
+/*
+ * Entered from gflux_kernel_entry on the task's kernel stack with regs at its
+ * top. Handle why the context stopped and return the state page that resumes
+ * it; gflux_kernel_entry then enters the application. An exception of the
+ * guest kernel itself resumes with GFLUX_HYPERCALL_KERNEL_RET instead.
+ */
+asmlinkage struct gflux_thread_state *gflux_user_exit(struct pt_regs *regs,
+						      unsigned long cookie)
 {
 	struct gflux_thread_state *state = this_cpu_read(tls_pcpu.thread_state);
 	unsigned long exit = state->exit;
@@ -188,7 +240,7 @@ asmlinkage __noreturn void gflux_user_exit(struct pt_regs *regs, unsigned long c
 #if GFLUX_HOST_KERNEL_EXCEPTIONS
 	if (exit == GFLUX_EXIT_KERNEL_EXCEPTION) {
 		/* This continuation lives below the interrupted task's stack pointer. */
-		memcpy(regs, &state->frame, sizeof(*regs));
+		gflux_frame_load(regs, &state->frame);
 		regs->umode = 0;
 		gflux_kernel_exception(regs, state->vector, state->error_code,
 				       state->address, cookie);
@@ -197,7 +249,7 @@ asmlinkage __noreturn void gflux_user_exit(struct pt_regs *regs, unsigned long c
 
 	/* Entering from the application disables interrupts, as a trap gate would. */
 	this_cpu_write(tls_pcpu.irq_enabled, 0);
-	memcpy(regs, &state->frame, sizeof(*regs));
+	gflux_frame_load(regs, &state->frame);
 	regs->umode = 1;
 	current->thread.regs = regs;
 	current->thread.fsbase = state->frame.fsbase;
@@ -238,23 +290,11 @@ asmlinkage __noreturn void gflux_user_exit(struct pt_regs *regs, unsigned long c
 		irqentry_exit_to_user_mode(regs);
 		break;
 	}
-	syscall_ret_to_user(regs);
+	return gflux_user_resume(regs);
 }
 
 /* Resume the application of the current task with the registers in regs. */
 __noreturn void syscall_ret_to_user(struct pt_regs *regs)
 {
-	struct gflux_thread_state *state = this_cpu_read(tls_pcpu.thread_state);
-
-	/* Interrupts stay off until the application traps back. */
-	this_cpu_write(tls_pcpu.irq_enabled, 0);
-	gflux_restore_user_fpstate(read_thread_flags());
-	memcpy(&state->frame, regs, sizeof(*regs));
-	state->frame.fsbase = current->thread.fsbase;
-	state->frame.gsbase = current->thread.gsbase;
-	state->kernel_sp = this_cpu_read(tls_pcpu.stack_top) - sizeof(struct pt_regs);
-#if GFLUX_HOST_PUBLISHES
-	gflux_host_publish(state);
-#endif
-	gflux_run_user(state);
+	gflux_run_user(gflux_user_resume(regs));
 }

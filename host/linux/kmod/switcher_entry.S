@@ -155,9 +155,9 @@
 .endm
 
 /*
- * Return to the host page table and the guest kernel TLS. In: %rbx = state
- * page, kernel GS. Clobbers %rax and %rcx. Inlined into every direct switch
- * path: no RET may run in ring 0 there.
+ * Return to the host page table and the guest kernel FS base. In: %rbx = state
+ * page, kernel GS. Out: %ecx = CANONICAL shift. Clobbers %rax. Inlined into
+ * every direct switch path: no RET may run in ring 0 there.
  */
 .macro SWITCHER_LEAVE_APP
 	movq SW(SW_HOST_CR3), %rax
@@ -169,13 +169,20 @@
 	movq ST_KERNEL_FSBASE(%rbx), %rax
 	CANONICAL %rax
 	wrfsbase %rax
+.endm
+
+/*
+ * Swap to the user GS and replace the application's base with the guest
+ * kernel's, ready for SYSRET without another SWAPGS. No per-CPU access may
+ * follow. NMI and #MC entries load the kernel GS base themselves (FSGSBASE).
+ */
+.macro SWITCHER_GS_TO_GUEST
 	swapgs
 	rdgsbase %rax
 	movq %rax, ST_GSBASE(%rbx)
 	movq ST_KERNEL_GSBASE(%rbx), %rax
 	CANONICAL %rax
 	wrgsbase %rax
-	swapgs
 .endm
 
 /*
@@ -271,6 +278,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq SW(SW_STATE), %rbx
 	movq $SW_EXIT_SYSCALL, ST_EXIT(%rbx)
 	SWITCHER_LEAVE_APP
+	SWITCHER_GS_TO_GUEST
 	jmp gflux_switcher_to_kernel
 
 .Lrun:
@@ -317,11 +325,9 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq ST_FSBASE(%rbx), %rax
 	CANONICAL %rax
 	wrfsbase %rax
-	movq ST_GSBASE(%rbx), %rax
-	CANONICAL %rax
-	swapgs
-	wrgsbase %rax
-	swapgs
+	movq ST_GSBASE(%rbx), %rsi
+	CANONICAL %rsi
+	movq SW(SW_SELF), %rdi
 
 	movq %cr3, %rax
 	/* Linux normally assigns user mms a nonzero PCID (kern_pcid).
@@ -342,6 +348,12 @@ SYM_CODE_START(gflux_switcher_syscall)
 1:	movb $0, SW(SW_FLUSH)
 	movq %rax, %cr3
 	movb $1, SW(SW_IN_APP)
+	/*
+	 * Last per-CPU access. Swap to the user GS (the guest kernel's base,
+	 * saved in the state page) and replace it with the application's.
+	 */
+	swapgs
+	wrgsbase %rsi
 
 	/*
 	 * SYSRET is cheaper than IRET when it restores the same state: RCX and
@@ -366,19 +378,17 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq 4*8(%rax), %rbp
 	movq 5*8(%rax), %rbx
 	movq 7*8(%rax), %r10
-		movq 9*8(%rax), %r8
+	movq 9*8(%rax), %r8
 	movq 11*8(%rax), %rdx
 	movq 12*8(%rax), %rsi
 	movq 13*8(%rax), %rdi
 	movq %r9, %rsp
 	movq 8*8(%rax), %r9
 	movq 14*8(%rax), %rax
-	swapgs
 	sysretq
 
 .Liret_app:
-	movq SW(SW_SELF), %rsp
-	addq $SW_IRET_END, %rsp
+	leaq SW_IRET_END(%rdi), %rsp
 	pushq $__USER_DS
 	pushq %r9
 	pushq %rax
@@ -400,7 +410,6 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq 12*8(%rax), %rsi
 	movq 13*8(%rax), %rdi
 	movq 14*8(%rax), %rax
-	swapgs
 	iretq
 
 	/* IRET would fault in ring 0; report what the CPU reports. */
@@ -413,11 +422,11 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq $SW_EXIT_EXCEPTION, ST_EXIT(%rbx)
 	movq $0, ST_ERROR(%rbx)
 	movq $0, ST_ADDRESS(%rbx)
-	jmp gflux_switcher_to_kernel
+	jmp gflux_switcher_resume_kernel
 
 .Lpending:
 	movq $SW_EXIT_EVENT, ST_EXIT(%rbx)
-	jmp gflux_switcher_to_kernel
+	jmp gflux_switcher_resume_kernel
 
 	/* This host thread has no application page table. */
 .Lno_app:
@@ -465,11 +474,15 @@ SYM_CODE_START_LOCAL(gflux_switcher_trap)
 1:	movq %rax, ST_ADDRESS(%rbx)
 	movq $SW_EXIT_EXCEPTION, ST_EXIT(%rbx)
 	SWITCHER_LEAVE_APP
+	SWITCHER_GS_TO_GUEST
 	jmp gflux_switcher_to_kernel
 
 .Ltrap_host:
 	movq $SW_EXIT_EVENT, ST_EXIT(%rbx)
 	SWITCHER_LEAVE_APP
+	SWITCHER_GS_TO_GUEST
+	/* The host entry below runs on the switcher GS; its landing pad swaps back. */
+	swapgs
 	/* Ring 0 work below uses the host user-entry mitigations. */
 	movq %r12, %rsp
 	SWITCHER_MITIGATION_ENTER
@@ -511,11 +524,16 @@ SYM_CODE_END(gflux_uninstalled_irq)
 	.popsection
 
 /*
- * Resume the guest kernel at its exit point. In: %rbx = state page, kernel
- * GS. SYSRET to a non-canonical RIP faults in ring 0, so the entry point is
- * made canonical first.
+ * Resume the guest kernel at its exit point. In: %rbx = state page.
+ * gflux_switcher_resume_kernel is entered with the switcher GS and the guest
+ * kernel's base in the user GS slot; gflux_switcher_to_kernel with the guest
+ * kernel's base already loaded. SYSRET to a non-canonical RIP faults in ring
+ * 0, so the entry point is made canonical first.
  */
-SYM_CODE_START_LOCAL(gflux_switcher_to_kernel)
+SYM_CODE_START_LOCAL(gflux_switcher_resume_kernel)
+	UNWIND_HINT_UNDEFINED
+	swapgs
+SYM_INNER_LABEL(gflux_switcher_to_kernel, SYM_L_LOCAL)
 	UNWIND_HINT_UNDEFINED
 	movq ST_KERNEL_ENTRY(%rbx), %rax
 	movzbl gflux_switcher_va_shift(%rip), %ecx
@@ -524,6 +542,5 @@ SYM_CODE_START_LOCAL(gflux_switcher_to_kernel)
 	movq $(X86_EFLAGS_IF | X86_EFLAGS_FIXED), %r11
 	movq ST_KERNEL_SP(%rbx), %rsp
 	CLEAR_SCRATCH
-	swapgs
 	sysretq
-SYM_CODE_END(gflux_switcher_to_kernel)
+SYM_CODE_END(gflux_switcher_resume_kernel)

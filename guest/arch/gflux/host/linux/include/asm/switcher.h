@@ -30,7 +30,7 @@ void gflux_defer_signal_delivery(int cpu);
 void gflux_timer_set(unsigned long long ns);
 void gflux_dispatch_vector(struct pt_regs *regs, unsigned int vector);
 void gflux_user_syscall(struct pt_regs *regs);
-void gflux_user_exit(struct pt_regs *regs, unsigned long cookie);
+struct gflux_thread_state *gflux_user_exit(struct pt_regs *regs, unsigned long cookie);
 void gflux_host_state_register(struct gflux_thread_state *state);
 void gflux_host_post(int cpu, unsigned int vector);
 void gflux_host_halt(void);
