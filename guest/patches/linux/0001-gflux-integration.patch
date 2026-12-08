@@ -853,6 +853,20 @@ Subject: [PATCH] Linux 7.2: integrate the gflux Linux host
  		/* PMD-mapped THP migration entry */
  		if (!pvmw.pte) {
  			__maybe_unused unsigned long pfn;
+--- a/mm/vma.h
++++ b/mm/vma.h
+@@ -733,6 +733,11 @@
+ static inline bool map_deny_write_exec(const vma_flags_t *old,
+ 				       const vma_flags_t *new)
+ {
++#ifdef CONFIG_GFLUX
++	/* gflux application page tables never grant write and execute together. */
++	if (vma_flags_test(new, VMA_WRITE_BIT) && vma_flags_test(new, VMA_EXEC_BIT))
++		return true;
++#endif
+ 	/* If MDWE is disabled, we have nothing to deny. */
+ 	if (!mm_flags_test(MMF_HAS_MDWE, current->mm))
+ 		return false;
 --- a/mm/vmalloc.c
 +++ b/mm/vmalloc.c
 @@ -394,7 +394,11 @@

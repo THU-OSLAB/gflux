@@ -745,6 +745,20 @@ Subject: [PATCH] Linux 7.2: integrate the gflux uos host
  
  	/* Enforce stack_guard_gap */
  	prev = vma_prev(&vmi);
+--- a/mm/vma.h
++++ b/mm/vma.h
+@@ -733,6 +733,11 @@
+ static inline bool map_deny_write_exec(const vma_flags_t *old,
+ 				       const vma_flags_t *new)
+ {
++#ifdef CONFIG_GFLUX
++	/* gflux application page tables never grant write and execute together. */
++	if (vma_flags_test(new, VMA_WRITE_BIT) && vma_flags_test(new, VMA_EXEC_BIT))
++		return true;
++#endif
+ 	/* If MDWE is disabled, we have nothing to deny. */
+ 	if (!mm_flags_test(MMF_HAS_MDWE, current->mm))
+ 		return false;
 --- a/scripts/Makefile.asm-headers
 +++ b/scripts/Makefile.asm-headers
 @@ -39,8 +39,8 @@
