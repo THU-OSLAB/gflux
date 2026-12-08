@@ -69,11 +69,12 @@ pub fn setup(config: &Launch, host: Host) -> io::Result<()> {
         None,
     )?;
     mount::mkdir(ROOT, 0o700)?;
+    // The root honors set-user-ID binaries, as an OCI root filesystem does;
+    // noNewPrivileges and the capability sets bound what they gain.
     host.mount_export_node(
         "gflux-root",
         c"/gflux-root",
         libc::MS_NODEV
-            | libc::MS_NOSUID
             | if config.flags & ROOT_READONLY != 0 {
                 libc::MS_RDONLY
             } else {
