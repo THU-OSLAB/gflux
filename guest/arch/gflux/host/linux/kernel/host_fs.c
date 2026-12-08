@@ -14,6 +14,7 @@
 #include <linux/magic.h>
 #include <linux/fcntl.h>
 #include <linux/file.h>
+#include <linux/cred.h>
 #include <linux/falloc.h>
 #include <linux/pagemap.h>
 #include <linux/sched.h>
@@ -243,17 +244,18 @@ static int gflux_hostfs_getattr(struct mnt_idmap *idmap, const struct path *path
 {
 	struct statx stx;
 	char *host_path;
-	int statx_flags = 0;
 	int err;
-
-	if (flags & AT_SYMLINK_NOFOLLOW)
-		statx_flags |= AT_SYMLINK_NOFOLLOW;
 
 	host_path = gflux_hostfs_dentry_path(path->dentry);
 	if (!host_path)
 		return -ENOMEM;
 
-	err = gflux_hostfs_statx(host_path, &stx, statx_flags);
+	/*
+	 * The VFS has already followed any link the caller asked to follow, and
+	 * it never passes AT_SYMLINK_NOFOLLOW down: describe this dentry itself,
+	 * so a symlink reports S_IFLNK rather than the type of its target.
+	 */
+	err = gflux_hostfs_statx(host_path, &stx, AT_SYMLINK_NOFOLLOW);
 	__putname(host_path);
 	if (err)
 		return err;
@@ -786,6 +788,21 @@ gflux_hostfs_lookup(struct inode *dir, struct dentry *dentry, unsigned int flags
 	return d_splice_alias(inode, dentry);
 }
 
+/*
+ * The host process creates every host object, so hand a new object to the
+ * creating guest task's fsuid and fsgid, as a local filesystem would. Under a
+ * set-group-ID directory the host already gave it the directory's group.
+ */
+static long gflux_hostfs_set_owner(const char *path, struct inode *dir)
+{
+	gid_t gid = dir->i_mode & S_ISGID ? (gid_t)-1 :
+		    from_kgid(&init_user_ns, current_fsgid());
+
+	return host_syscall(__NR_fchownat, AT_FDCWD, path,
+			    from_kuid(&init_user_ns, current_fsuid()), gid,
+			    AT_SYMLINK_NOFOLLOW);
+}
+
 static int gflux_hostfs_create(struct mnt_idmap *idmap, struct inode *dir,
 			      struct dentry *dentry, umode_t mode, bool excl)
 {
@@ -811,7 +828,9 @@ static int gflux_hostfs_create(struct mnt_idmap *idmap, struct inode *dir,
 		return fd;
 	}
 
-	err = gflux_hostfs_statx(path, &stx, AT_SYMLINK_NOFOLLOW);
+	err = gflux_hostfs_set_owner(path, dir);
+	if (!err)
+		err = gflux_hostfs_statx(path, &stx, AT_SYMLINK_NOFOLLOW);
 	__putname(path);
 	if (err)
 		return err;
@@ -851,6 +870,8 @@ static int gflux_hostfs_do_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 		return -ENOMEM;
 
 	err = host_syscall(__NR_mkdirat, AT_FDCWD, path, mode);
+	if (!err)
+		err = gflux_hostfs_set_owner(path, dir);
 	if (err) {
 		__putname(path);
 		return err;
@@ -904,6 +925,8 @@ static int gflux_hostfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 		return -ENOMEM;
 
 	err = host_syscall(__NR_symlinkat, target, AT_FDCWD, path);
+	if (!err)
+		err = gflux_hostfs_set_owner(path, dir);
 	if (err) {
 		__putname(path);
 		return err;
@@ -975,6 +998,8 @@ static int gflux_hostfs_mknod(struct mnt_idmap *idmap, struct inode *dir,
 		return -ENOMEM;
 
 	err = host_syscall(__NR_mknodat, AT_FDCWD, path, mode, dev);
+	if (!err)
+		err = gflux_hostfs_set_owner(path, dir);
 	if (err) {
 		__putname(path);
 		return err;
