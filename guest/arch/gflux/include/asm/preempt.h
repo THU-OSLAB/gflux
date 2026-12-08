@@ -97,11 +97,19 @@ static __always_inline bool __preempt_count_dec_and_test(void)
 			       __percpu_arg([var]));
 }
 
+void gflux_relax_events(void);
+
 /*
  * Returns true when we need to resched and can (barring IRQ state).
+ *
+ * The host never interrupts guest kernel code, so a reschedule IPI from
+ * another CPU only sets TIF_NEED_RESCHED until this CPU takes its events.
+ * Take them here, where the IPI would have landed, so that loops which test
+ * need_resched() and call cond_resched() see the folded bit and schedule.
  */
 static __always_inline bool should_resched(int preempt_offset)
 {
+	gflux_relax_events();
 	return unlikely(raw_cpu_read_4(tls_pcpu.preempt_count) ==
 			preempt_offset);
 }
