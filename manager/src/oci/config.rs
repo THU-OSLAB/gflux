@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use super::capabilities::Capabilities;
-use super::devices::DevicePolicy;
+use super::devices::{DeviceNode, DevicePolicy};
 use super::limits::ResourceLimit;
 use super::mounts::Mount;
 
@@ -77,6 +77,8 @@ pub(super) struct ConsoleSize {
 pub(super) struct Linux {
     pub(super) seccomp: Option<crate::seccomp::Policy>,
     pub(super) cgroups_path: Option<PathBuf>,
+    #[serde(default)]
+    pub(super) devices: Vec<DeviceNode>,
     #[serde(default)]
     pub(super) resources: Resources,
     #[serde(default)]

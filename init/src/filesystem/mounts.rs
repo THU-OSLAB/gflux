@@ -6,7 +6,7 @@ use gflux_abi::launch::Mount;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 
-fn mkdir_tree(root: &OwnedFd, path: &str) -> io::Result<()> {
+pub(super) fn mkdir_tree(root: &OwnedFd, path: &str) -> io::Result<()> {
     let mut current = String::new();
     for part in path.split('/').filter(|part| !part.is_empty()) {
         let parent = if current.is_empty() { "/" } else { &current };

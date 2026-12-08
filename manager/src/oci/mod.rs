@@ -289,6 +289,12 @@ fn prepare_resources(
             .into_iter()
             .map(devices::DevicePolicy::normalize)
             .collect::<io::Result<_>>()?,
+        device_nodes: config
+            .linux
+            .devices
+            .into_iter()
+            .map(devices::DeviceNode::normalize)
+            .collect::<io::Result<_>>()?,
         port_start: admitted.port_start,
         ping_group_range: admitted.ping_group_range,
         uid: process.user.uid,

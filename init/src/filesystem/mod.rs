@@ -83,6 +83,7 @@ pub fn setup(config: &Launch, host: Host) -> io::Result<()> {
     )?;
     let root = open_root()?;
     mounts::apply(&root, config, host)?;
+    dev::create_nodes(&root, &config.device_nodes)?;
     if !config.masked_paths.is_empty() {
         let _ = std::fs::OpenOptions::new()
             .read(true)

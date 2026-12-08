@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 pub const FILE_EXPORT: &str = "gflux-file-export";
 pub const EXPORT_FILESYSTEM: &str = "gflux-export";
-pub const MAGIC: &[u8; 8] = b"GFLXOCI6";
+pub const MAGIC: &[u8; 8] = b"GFLXOCI7";
 pub const MAX_BYTES: usize = 1024 * 1024;
 pub const MAX_STRINGS: usize = 1024;
 pub const MAX_MOUNTS: usize = 64;
@@ -101,6 +101,21 @@ pub struct DeviceRule {
     pub access: u32,
 }
 
+/// Device node created in the workload root after the OCI mounts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceNode {
+    pub path: String,
+    /// mknod mode: one of `S_IFCHR`, `S_IFBLK` or `S_IFIFO` plus permission bits.
+    pub mode: u32,
+    pub major: u32,
+    pub minor: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+const S_IFMT: u32 = 0o170_000;
+const NODE_TYPES: [u32; 3] = [0o020_000, 0o060_000, 0o010_000];
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Launch {
     pub flags: u32,
@@ -108,6 +123,7 @@ pub struct Launch {
     pub port_start: Option<u16>,
     pub ping_group_range: Option<(u32, u32)>,
     pub devices: Vec<DeviceRule>,
+    pub device_nodes: Vec<DeviceNode>,
     /// Little-endian classic BPF sock_filter records.
     pub seccomp: Vec<u64>,
     pub oom_score_adj: Option<i32>,
@@ -143,6 +159,7 @@ impl Launch {
                     || d.major == Some(u32::MAX)
                     || d.minor == Some(u32::MAX)
             })
+            || self.device_nodes.len() > MAX_STRINGS
             || self.flags & !ALL_FLAGS != 0
             || self.namespaces & !NAMESPACES != 0
             || self.umask > 0o777
@@ -176,6 +193,14 @@ impl Launch {
         }
         for path in self.masked_paths.iter().chain(&self.readonly_paths) {
             if !valid_path(path) {
+                return Err(Error::Policy);
+            }
+        }
+        for node in &self.device_nodes {
+            if !valid_path(&node.path)
+                || !NODE_TYPES.contains(&(node.mode & S_IFMT))
+                || node.mode & !(S_IFMT | 0o7777) != 0
+            {
                 return Err(Error::Policy);
             }
         }

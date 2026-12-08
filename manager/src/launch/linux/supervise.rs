@@ -319,7 +319,7 @@ else:
     boot=json.loads(pathlib.Path(sys.argv[3]).read_text())
     assert boot['arguments'][1:3]==['--transport','linux']
     control=pathlib.Path(next(m['source'] for m in boot['mounts'] if m['target']=='/gflux-control'))
-    assert (control/'launch.bin').read_bytes().startswith(b'GFLXOCI6')
+    assert (control/'launch.bin').read_bytes().startswith(b'GFLXOCI7')
     pathlib.Path({record:?}).write_text(str(control))
     (control/'started').write_text('started\n')
     (control/'result').write_text('exit 7\n')

@@ -1,4 +1,5 @@
-//! Device access rules as named by the OCI runtime configuration.
+//! Device nodes and device access rules as named by the OCI runtime configuration.
+use super::admission::container_path;
 use super::invalid;
 use gflux_abi::launch;
 use serde::Deserialize;
@@ -13,6 +14,50 @@ pub(super) struct DevicePolicy {
     pub(super) major: Option<i64>,
     pub(super) minor: Option<i64>,
     pub(super) access: Option<String>,
+}
+
+/// One `linux.devices` entry. The node is created inside the guest, so its
+/// numbers name a guest kernel device, never a host one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct DeviceNode {
+    path: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    major: u32,
+    #[serde(default)]
+    minor: u32,
+    file_mode: Option<u32>,
+    #[serde(default)]
+    uid: u32,
+    #[serde(default)]
+    gid: u32,
+}
+
+impl DeviceNode {
+    pub(super) fn normalize(self) -> io::Result<launch::DeviceNode> {
+        container_path(&self.path)?;
+        let kind = match &*self.kind {
+            "c" | "u" => libc::S_IFCHR,
+            "b" => libc::S_IFBLK,
+            "p" => libc::S_IFIFO,
+            _ => return Err(invalid("unknown OCI device node type")),
+        };
+        // Like runc, ignore file type bits in fileMode; the type field decides.
+        let permissions = self.file_mode.unwrap_or(0o666) & !libc::S_IFMT;
+        if permissions & !0o7777 != 0 {
+            return Err(invalid("invalid OCI device fileMode"));
+        }
+        Ok(launch::DeviceNode {
+            path: self.path,
+            mode: kind | permissions,
+            major: self.major,
+            minor: self.minor,
+            uid: self.uid,
+            gid: self.gid,
+        })
+    }
 }
 
 impl DevicePolicy {

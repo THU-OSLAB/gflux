@@ -1,7 +1,7 @@
 //! Wire encoding and decoding of the bounded launch description.
 use super::types::{
-    DeviceRule, Error, Launch, MAGIC, MAX_BYTES, MAX_DEVICE_RULES, MAX_MOUNTS, MAX_SECCOMP_INSNS,
-    MAX_STRING_BYTES, MAX_STRINGS, Mount, ResourceLimit,
+    DeviceNode, DeviceRule, Error, Launch, MAGIC, MAX_BYTES, MAX_DEVICE_RULES, MAX_MOUNTS,
+    MAX_SECCOMP_INSNS, MAX_STRING_BYTES, MAX_STRINGS, Mount, ResourceLimit,
 };
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -11,6 +11,7 @@ const WIRE_PORT_START: u32 = 64;
 const WIRE_PING_GROUP_RANGE: u32 = 128;
 const WIRE_DEVICES: u32 = 256;
 const WIRE_SECCOMP: u32 = 512;
+const WIRE_DEVICE_NODES: u32 = 1024;
 
 impl Launch {
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
@@ -25,6 +26,9 @@ impl Launch {
         }
         if !self.devices.is_empty() {
             wire_flags |= WIRE_DEVICES;
+        }
+        if !self.device_nodes.is_empty() {
+            wire_flags |= WIRE_DEVICE_NODES;
         }
         if self.oom_score_adj.is_some() {
             wire_flags |= WIRE_OOM_SCORE_ADJ;
@@ -99,6 +103,15 @@ impl Launch {
                 writer.word(rule.access);
             }
         }
+        if !self.device_nodes.is_empty() {
+            writer.word(self.device_nodes.len() as u32);
+            for node in &self.device_nodes {
+                writer.string(&node.path)?;
+                for word in [node.mode, node.major, node.minor, node.uid, node.gid] {
+                    writer.word(word);
+                }
+            }
+        }
         if !self.seccomp.is_empty() {
             writer.word(self.seccomp.len() as u32);
             for insn in &self.seccomp {
@@ -126,7 +139,8 @@ impl Launch {
                     | WIRE_PORT_START
                     | WIRE_PING_GROUP_RANGE
                     | WIRE_DEVICES
-                    | WIRE_SECCOMP),
+                    | WIRE_SECCOMP
+                    | WIRE_DEVICE_NODES),
             namespaces: reader.word()?,
             uid: reader.word()?,
             gid: reader.word()?,
@@ -208,6 +222,22 @@ impl Launch {
                     major: (major != u32::MAX).then_some(major),
                     minor: (minor != u32::MAX).then_some(minor),
                     access: reader.word()?,
+                });
+            }
+        }
+        if flags & WIRE_DEVICE_NODES != 0 {
+            let count = reader.count(MAX_STRINGS)?;
+            if count == 0 {
+                return Err(Error::Policy);
+            }
+            for _ in 0..count {
+                launch.device_nodes.push(DeviceNode {
+                    path: reader.string()?,
+                    mode: reader.word()?,
+                    major: reader.word()?,
+                    minor: reader.word()?,
+                    uid: reader.word()?,
+                    gid: reader.word()?,
                 });
             }
         }
@@ -302,6 +332,14 @@ mod tests {
             argv: vec!["/bin/echo".into(), "hello".into()],
             env: vec!["LANG=C".into()],
             umask: 0o022,
+            device_nodes: vec![DeviceNode {
+                path: "/dev/net/tun".into(),
+                mode: 0o020_666,
+                major: 10,
+                minor: 200,
+                uid: 0,
+                gid: 0,
+            }],
             ..Launch::default()
         }
     }
@@ -328,6 +366,9 @@ mod tests {
         plan.cwd = "relative".into();
         assert_eq!(plan.validate(), Err(Error::Policy));
         plan.cwd = "/".into();
+        plan.device_nodes[0].mode = 0o100_644;
+        assert_eq!(plan.validate(), Err(Error::Policy));
+        plan.device_nodes.clear();
         plan.capabilities = Capabilities {
             present: 0b00110,
             masks: [0, 0, 1, 0, 0],

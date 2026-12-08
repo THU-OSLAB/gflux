@@ -1,5 +1,7 @@
-//! Minimal /dev nodes installed after the workload mounted a tmpfs there.
+//! Minimal /dev nodes installed after the workload mounted a tmpfs there, and
+//! the device nodes the OCI configuration lists.
 use crate::syscall::{check, string};
+use gflux_abi::launch::DeviceNode;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 
@@ -43,6 +45,45 @@ pub(super) fn setup(root: &OwnedFd) -> io::Result<()> {
         {
             return Err(io::Error::last_os_error());
         }
+    }
+    Ok(())
+}
+
+/// Create the OCI `linux.devices` nodes after the mounts. As in runc, an
+/// existing entry is kept, so the default nodes above are not replaced.
+pub(super) fn create_nodes(root: &OwnedFd, nodes: &[DeviceNode]) -> io::Result<()> {
+    for node in nodes {
+        let (parent, name) = node.path.rsplit_once('/').unwrap();
+        let parent = if parent.is_empty() { "/" } else { parent };
+        super::mounts::mkdir_tree(root, parent)?;
+        let directory = super::in_root(root, parent, libc::O_PATH | libc::O_DIRECTORY)?;
+        let name = string(name)?;
+        let device = libc::makedev(node.major, node.minor);
+        if unsafe { libc::mknodat(directory.as_raw_fd(), name.as_ptr(), node.mode, device) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EEXIST) {
+                continue;
+            }
+            return Err(io::Error::other(format!("device {}: {error}", node.path)));
+        }
+        check(
+            unsafe {
+                libc::fchownat(
+                    directory.as_raw_fd(),
+                    name.as_ptr(),
+                    node.uid,
+                    node.gid,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            } as _,
+            "device owner",
+        )?;
+        // mknod applied the umask; set the requested permissions exactly.
+        check(
+            unsafe { libc::fchmodat(directory.as_raw_fd(), name.as_ptr(), node.mode & 0o7777, 0) }
+                as _,
+            "device permissions",
+        )?;
     }
     Ok(())
 }
