@@ -19,6 +19,8 @@
  *  - An external interrupt in the application stops it and enters the host
  *    handler as if it had interrupted the guest kernel at its exit point.
  *  - NMI, #DB, #MC and #DF keep the host IDT gates.
+ *  - An exception from ring 0 under the application root (host code in an NMI
+ *    handler) takes the host gate unchanged.
  *
  * The direct switch paths keep the application registers in the state page and
  * use straight-line code only: no RET and no indirect branch runs in ring 0 on
@@ -183,12 +185,19 @@
 
 /*
  * Application IDT stubs. The switcher IDT is only mapped by an application page
- * table, so these entries run for a ring 3 application event and nothing else:
- * the guest kernel and ring 0 use the host IDT, ring 0 code in the direct
- * switch paths keeps interrupts off and does not fault, and NMI/#DB/#MC/#DF
- * keep their host gates. The IDT setup points no gate at the host-gate slots.
+ * table. A ring 3 event there comes from the application. A ring 0 event comes
+ * from host code that runs while the application root is loaded: NMI handlers
+ * that read the application stack (perf callchains) or hit WARN, and int3 text
+ * patching. It goes unchanged to the host's own gate through the stub's direct
+ * jump; treating it as an application event would never return to the
+ * interrupted handler. NMI/#DB/#MC/#DF keep their host gates.
  */
 .macro SWITCHER_STUB vector
+	.if \vector < 32 && SW_HAS_ERROR(\vector)
+	sw_frame = 8
+	.else
+	sw_frame = 0
+	.endif
 	/*
 	 * A function symbol per stub makes the target of an IDT gate a valid
 	 * objtool entry point even without IBT (ENDBR is empty then).
@@ -196,25 +205,19 @@
 	.type gflux_stub_\@, @function
 gflux_stub_\@:
 	ENDBR
-	.if \vector < 32
-		.if SW_HAS_ERROR(\vector)
-		pushq $\vector
-		.else
-		pushq $0
-		pushq $\vector
-		.endif
-		jmp gflux_switcher_trap
-	.else
-		pushq $0
-		pushq $\vector
-		jmp gflux_switcher_trap
+	testb $3, sw_frame+8(%rsp)
+	jz .Lgate_\@
+	.if sw_frame == 0
+	pushq $0
 	.endif
+	pushq $\vector
+	jmp gflux_switcher_trap
+	.size gflux_stub_\@, . - gflux_stub_\@
 	.if \vector >= 32
 	/* Each host IRQ has a direct tail jump. Its landing pad clears the
 	 * module address used for JMP_NOSPEC before Linux saves pt_regs.
 	 */
 	.fill SW_IRQ_LANDING - (. - gflux_stub_\@), 1, 0x90
-	.size gflux_stub_\@, . - gflux_stub_\@
 	.type gflux_irq_landing_\@, @notype
 gflux_irq_landing_\@:
 	UNWIND_HINT_IRET_REGS
@@ -223,21 +226,22 @@ gflux_irq_landing_\@:
 	swapgs
 	.fill SW_IRQ_TRAMP - (. - gflux_stub_\@), 1, 0x90
 	.size gflux_irq_landing_\@, . - gflux_irq_landing_\@
-	.globl __SCT__gflux_irq_\@
-	.type __SCT__gflux_irq_\@, @function
-__SCT__gflux_irq_\@:
-	UNWIND_HINT_IRET_REGS
-	/* x86 static-call trampoline: JMP rel32 followed by the UD1 signature. */
-	.byte 0xe9
-	.long gflux_uninstalled_irq - (. + 4)
-	.byte 0x0f, 0xb9, 0xcc
-	.endif
-	.fill SW_STUB_SIZE - (. - gflux_stub_\@), 1, 0x90
-	.if \vector >= 32
-	.size __SCT__gflux_irq_\@, . - __SCT__gflux_irq_\@
 	.else
-	.size gflux_stub_\@, . - gflux_stub_\@
+	.fill SW_IRQ_TRAMP - (. - gflux_stub_\@), 1, 0x90
 	.endif
+	/*
+	 * The direct jump to this vector's host gate, patched at load as a
+	 * static call site. Ring 0 events take it with the hardware frame
+	 * unchanged; host IRQs reach it through the landing pad.
+	 */
+	.type gflux_host_gate_\@, @notype
+gflux_host_gate_\@:
+.Lgate_\@:
+	UNWIND_HINT_IRET_REGS offset=sw_frame
+	.byte 0xe9
+	.long gflux_uninstalled_gate - (. + 4)
+	.fill SW_STUB_SIZE - (. - gflux_stub_\@), 1, 0x90
+	.size gflux_host_gate_\@, . - gflux_host_gate_\@
 .endm
 	.text
 
@@ -430,9 +434,8 @@ SYM_CODE_END(gflux_switcher_syscall)
 
 /*
  * Application exception or external interrupt. Stack: vector, error (0 for an
- * interrupt), hardware frame. The switcher IDT is only mapped by an
- * application page table, so this is a ring-3 event and never a fault of the
- * switcher itself. Exceptions return to the guest kernel; interrupts stop the
+ * interrupt), hardware frame. The stub sent ring 0 events to the host gate, so
+ * this is a ring 3 event of the application. Exceptions return to the guest kernel; interrupts stop the
  * application and enter the host handler as if it had interrupted the guest
  * kernel at its exit point.
  */
@@ -510,10 +513,10 @@ SYM_CODE_START(gflux_switcher_stubs)
 	vector = vector + 1
 	.endr
 SYM_CODE_END(gflux_switcher_stubs)
-SYM_CODE_START_LOCAL(gflux_uninstalled_irq)
+SYM_CODE_START_LOCAL(gflux_uninstalled_gate)
 	UNWIND_HINT_UNDEFINED
 	ud2
-SYM_CODE_END(gflux_uninstalled_irq)
+SYM_CODE_END(gflux_uninstalled_gate)
 	.popsection
 
 /*

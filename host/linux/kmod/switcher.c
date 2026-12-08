@@ -199,9 +199,16 @@ static int gflux_clone_idt_path(void)
 	return 0;
 }
 
+static bool gflux_host_gate_kept(int vector)
+{
+	return vector == X86_TRAP_NMI || vector == X86_TRAP_DB ||
+	       vector == X86_TRAP_MC || vector == X86_TRAP_DF;
+}
+
 /*
- * Copy the host IDT and point every vector that can be raised by the
- * application at its stub. NMI, #DB, #MC and #DF keep their host gates.
+ * Copy the host IDT and point every vector that can be raised under an
+ * application root at its stub; each stub's patched direct jump enters the
+ * host gate for ring 0 events and host IRQs. NMI, #DB, #MC and #DF keep their host gates.
  */
 static int gflux_build_idt(struct desc_ptr *host_desc)
 {
@@ -209,23 +216,23 @@ static int gflux_build_idt(struct desc_ptr *host_desc)
 	unsigned long addr;
 	int i;
 
-	/* Every patched x86 trampoline is a five-byte near jump. */
-	for (i = 32; i < 256; i++) {
+	/* Every patched host gate jump is a five-byte near jump. */
+	for (i = 0; i < 256; i++) {
 		long displacement = gate_offset(&host[i]) -
 			((unsigned long)gflux_switcher_stubs + i * SW_STUB_SIZE + SW_IRQ_TRAMP + 5);
 
-		if (host[i].bits.p && displacement != (s32)displacement)
+		if (!gflux_host_gate_kept(i) && host[i].bits.p &&
+		    displacement != (s32)displacement)
 			return -ERANGE;
 	}
 	memcpy(gflux_switcher_idt, host, sizeof(gflux_switcher_idt));
 	cpus_read_lock();
 	for (i = 0; i < 256; i++) {
-		if (i == X86_TRAP_NMI || i == X86_TRAP_DB ||
-		    i == X86_TRAP_MC || i == X86_TRAP_DF)
+		if (gflux_host_gate_kept(i))
 			continue;
 		addr = (unsigned long)gflux_switcher_stubs + i * SW_STUB_SIZE;
-		if (i >= 32 && host[i].bits.p)
-			arch_static_call_transform(NULL, (void *)(addr + SW_IRQ_TRAMP),
+		if (host[i].bits.p)
+			arch_static_call_transform((void *)(addr + SW_IRQ_TRAMP), NULL,
 						   (void *)gate_offset(&host[i]), true);
 		gate_set_offset(&gflux_switcher_idt[i], addr);
 		if (i != X86_TRAP_BP && i != X86_TRAP_OF)
