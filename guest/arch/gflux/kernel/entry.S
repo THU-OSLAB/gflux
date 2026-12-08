@@ -63,12 +63,11 @@ SYM_CODE_END(ret_from_fork_asm)
 .pushsection .text, "ax"
 /*
  * Enter the application of the current task. %rdi: this CPU's thread state
- * page, with frame and kernel_sp set. The guest kernel TLS bases are the
- * current ones. Returns only if the host thread runs no guest process.
+ * page, with frame and kernel_sp set. The guest kernel GS base is the current
+ * one; the FS base already is the application's. Returns only if the host
+ * thread runs no guest process.
  */
 SYM_CODE_START(gflux_run_user)
-	rdfsbase %rax
-	movq %rax, ST_kernel_fsbase(%rdi)
 	rdgsbase %rax
 	movq %rax, ST_kernel_gsbase(%rdi)
 	movl $GFLUX_HYPERCALL_RUN, %eax

@@ -8,7 +8,6 @@
 //! another host thread.
 use crate::kernel::Kernel;
 use gflux_abi::linux::signal;
-use std::cell::Cell;
 use std::ffi::c_void;
 use std::io;
 use std::ptr;
@@ -17,11 +16,6 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 struct Dispatch {
     ready: AtomicBool,
     kernel: *const Kernel,
-}
-
-thread_local! {
-    /// Guest CPU served by this host thread; set before its signals unblock.
-    static GUEST_CPU: Cell<i32> = const { Cell::new(-1) };
 }
 
 /// Keeps the calling host thread's signals bound until they are blocked again.
@@ -35,7 +29,6 @@ impl Drop for BoundSignalHostThread<'_> {
         if self.actions.block_current().is_err() {
             unsafe { libc::_exit(1) }
         }
-        GUEST_CPU.set(-1);
     }
 }
 
@@ -121,9 +114,8 @@ impl<'a> Actions<'a> {
         Ok(guard)
     }
 
-    /// Bind the calling host thread to its guest CPU before unblocking signals.
-    pub fn bind_host_thread(&self, logical: usize) -> BoundSignalHostThread<'_> {
-        GUEST_CPU.set(logical as i32);
+    /// Keep the calling host thread's signals bound until the guard drops.
+    pub fn bind_host_thread(&self) -> BoundSignalHostThread<'_> {
         BoundSignalHostThread {
             actions: self,
             _thread: std::marker::PhantomData,
@@ -167,8 +159,10 @@ fn entry_address() -> usize {
     dispatch as *const () as usize
 }
 
-/// The guest kernel always runs with the host thread's TLS, so the handler
-/// can use thread-local storage directly.
+/// Runs with whatever FS base the interrupted code had loaded: the guest
+/// kernel keeps the application's TLS in FS, so this handler must not use
+/// thread-local storage or anything in glibc that does. It reads only statics
+/// and enters the guest, which finds its CPU through GS.
 unsafe extern "C" fn dispatch(signal: i32, info: *mut libc::siginfo_t, frame: *mut c_void) {
     let Some(target) = (unsafe { DISPATCH.load(Ordering::Acquire).as_ref() }) else {
         unsafe { libc::_exit(128 + signal) }
@@ -178,8 +172,7 @@ unsafe extern "C" fn dispatch(signal: i32, info: *mut libc::siginfo_t, frame: *m
     if signal == signal::SIGNAL_DOORBELL && !target.ready.load(Ordering::Acquire) {
         unsafe { libc::_exit(128 + signal) }
     }
-    let cpu = GUEST_CPU.get();
-    if unsafe { (*target.kernel).signal(signal, info.cast(), frame, cpu) } < 0 {
+    if unsafe { (*target.kernel).signal(signal, info.cast(), frame) } < 0 {
         unsafe { libc::_exit(128 + signal) }
     }
 }

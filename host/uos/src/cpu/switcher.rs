@@ -106,7 +106,6 @@ pub(crate) fn register(address: u64) -> i64 {
 #[derive(Clone, Copy)]
 struct KernelTarget {
     ret: ReturnFrame,
-    fsbase: u64,
     gsbase: u64,
 }
 
@@ -122,12 +121,11 @@ pub(crate) fn in_app() -> bool {
     APPLICATION.access().with(Option::is_some)
 }
 
-fn set_tls(fsbase: u64, gsbase: u64) {
-    // SAFETY: both bases were canonicalized; GS is still the host's active GS.
-    unsafe {
-        asm!("wrfsbase {}", in(reg) fsbase, options(nomem, nostack, preserves_flags));
-        msr::write(msr::IA32_KERNEL_GS_BASE, gsbase);
-    }
+/// Load the GS base CPL3 sees after SWAPGS. The FS base is never switched:
+/// the guest kernel runs with the application's loaded.
+fn set_user_gs(gsbase: u64) {
+    // SAFETY: the base was canonicalized; GS is still the host's active GS.
+    unsafe { msr::write(msr::IA32_KERNEL_GS_BASE, gsbase) };
 }
 
 pub(crate) struct Exit {
@@ -161,7 +159,6 @@ pub(crate) fn run(frame: &mut InterruptFrame, width: &AddressWidth) {
             page.read(offset_of!(ThreadState, kernel_sp)),
             0,
         ),
-        fsbase: width.extend(page.read(offset_of!(ThreadState, kernel_fsbase))),
         gsbase: width.extend(page.read(offset_of!(ThreadState, kernel_gsbase))),
     };
     let pending = page.word(PENDING).load(Ordering::Acquire);
@@ -184,7 +181,7 @@ pub(crate) fn run(frame: &mut InterruptFrame, width: &AddressWidth) {
                 address: 0,
             }
         });
-        set_tls(target.fsbase, target.gsbase);
+        set_user_gs(target.gsbase);
         *frame = InterruptFrame {
             ret: target.ret,
             ..InterruptFrame::default()
@@ -194,7 +191,7 @@ pub(crate) fn run(frame: &mut InterruptFrame, width: &AddressWidth) {
     APPLICATION
         .access()
         .with_mut(|application| *application = Some(target));
-    set_tls(width.extend(regs.fsbase), width.extend(regs.gsbase));
+    set_user_gs(width.extend(regs.gsbase));
     *frame = InterruptFrame {
         gpr: GeneralRegisters::from(&regs),
         ret: ReturnFrame::guest(regs.ip, regs.sp, regs.flags),
@@ -224,7 +221,7 @@ pub(crate) fn stop_app(
     StatePage::current()
         .unwrap()
         .save(gpr.capture(*ret, orig_ax), cause);
-    set_tls(target.fsbase, target.gsbase);
+    set_user_gs(target.gsbase);
     *gpr = GeneralRegisters::default();
     *ret = target.ret;
 }
@@ -354,6 +351,6 @@ pub(crate) fn halt() -> i64 {
 }
 
 const _: () = {
-    assert!(size_of::<UserFrame>() == 176);
+    assert!(size_of::<UserFrame>() == 168);
     assert!(size_of::<ThreadState>() <= PAGE_SIZE as usize);
 };

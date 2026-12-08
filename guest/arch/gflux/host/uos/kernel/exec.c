@@ -37,7 +37,7 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 int gflux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs)
 {
 	gflux_elf_core_copy_regs(*regs, task_pt_regs(task));
-	(*regs)[21] = task->thread.fsbase;
+	(*regs)[21] = task == current ? rdfsbase() : task->thread.fsbase;
 	return 1;
 }
 

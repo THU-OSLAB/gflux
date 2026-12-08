@@ -174,6 +174,9 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	frame->ret_addr = (unsigned long)ret_from_fork_asm;
 	p->thread.sp = (unsigned long)fork_frame;
 	p->thread.host_uaccess = false;
+	/* A child starts in guest code; a kernel thread has no application TLS. */
+	p->thread.host_code = false;
+	p->thread.fsbase = 0;
 	p->thread.publish.count = 0;
 	p->thread.nr_publish_retries = 0;
 
@@ -199,18 +202,60 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 		regs->sp = sp;
 
 	if (clone_flags & CLONE_SETTLS) {
-		/* The switcher loads it into MSR_FS_BASE. */
 		if (tls >= TASK_SIZE_MAX)
 			return -EPERM;
 		p->thread.fsbase = tls;
+	} else {
+		/* The application may have changed FS itself with WRFSBASE. */
+		p->thread.fsbase = gflux_task_fsbase(current);
 	}
 
 	return 0;
 }
 
+/*
+ * Host process code reads its thread-local storage through FS, while guest
+ * code runs with the current task's application FS base loaded. Enter host
+ * code before calling into the host process and leave it afterwards. A task
+ * switched out in host code resumes with the TLS of the host thread that runs
+ * it next (see __switch_to()). Returns whether this call entered host code.
+ */
+bool gflux_host_code_enter(void)
+{
+	struct thread_struct *thread = &current->thread;
+
+	if (thread->host_code)
+		return false;
+	thread->fsbase = rdfsbase();
+	thread->host_code = true;
+	wrfsbase(this_cpu_read(tls_pcpu.host_fsbase));
+	return true;
+}
+
+void gflux_host_code_leave(bool entered)
+{
+	struct thread_struct *thread = &current->thread;
+
+	if (!entered)
+		return;
+	thread->host_code = false;
+	wrfsbase(thread->fsbase);
+}
+
+/* The application FS base of task, which the register holds while it runs guest code. */
+unsigned long gflux_task_fsbase(struct task_struct *task)
+{
+	if (task == current && !task->thread.host_code)
+		return rdfsbase();
+	return task->thread.fsbase;
+}
+
 void flush_thread(void)
 {
 	current->thread.fsbase = 0;
+	/* The bootstrap exec keeps the host TLS until it leaves host code. */
+	if (!current->thread.host_code)
+		wrfsbase(0);
 	current->thread.gsbase = 0;
 	current->thread.publish.count = 0;
 	current->thread.nr_publish_retries = 0;
@@ -254,6 +299,15 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 	WARN_ON(current != prev_p);
 
 	gflux_fpu_save(prev_p);
+	/*
+	 * FS holds the running task's application FS base; the switcher never
+	 * switches it. A task in host code runs on the TLS of the host thread
+	 * that serves this CPU, wherever it last ran.
+	 */
+	if (!prev_p->thread.host_code)
+		prev_p->thread.fsbase = rdfsbase();
+	wrfsbase(next_p->thread.host_code ? raw_cpu_read(tls_pcpu.host_fsbase) :
+					   next_p->thread.fsbase);
 	raw_cpu_write(tls_pcpu.current_task, next_p);
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));
 	raw_cpu_write(tls_pcpu.irq_stack_top, irq_stack_top(next_p));
@@ -295,14 +349,13 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 
 	switch (option) {
 	case ARCH_SET_FS:
-		/* The switcher loads it into MSR_FS_BASE. */
 		if (arg2 >= TASK_SIZE_MAX)
 			return -EPERM;
 		current->thread.fsbase = arg2;
+		wrfsbase(arg2);
 		break;
 	case ARCH_GET_FS:
-		ret = put_user(current->thread.fsbase,
-			       (unsigned long __user *)arg2);
+		ret = put_user(rdfsbase(), (unsigned long __user *)arg2);
 
 		break;
 	case ARCH_SET_CPUID:

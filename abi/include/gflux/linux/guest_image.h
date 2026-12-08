@@ -6,7 +6,7 @@
 #include <gflux/linux/switcher.h>
 
 #define GFLUX_GUEST_IMAGE_MAGIC 0x47464e31U
-#define GFLUX_GUEST_IMAGE_VERSION 2
+#define GFLUX_GUEST_IMAGE_VERSION 3
 #define GFLUX_GUEST_IMAGE_X86 1
 #define GFLUX_GUEST_IMAGE_SMP 8U
 #define GFLUX_GUEST_IMAGE_POSIX_USER_RETURN 256U
@@ -34,7 +34,6 @@ struct gflux_guest_image_host {
 	const void *operations;
 	void *reserved;
 	void (*main)(void *);
-	unsigned long *fsbases;
 	int possible_cpus;
 	int cpus;
 	int *wait_status;
@@ -87,11 +86,12 @@ extern long gflux_syscall_env(int nr, long arg1, long arg2, long arg3, long arg4
  * @sig: signal number
  * @info: siginfo_t pointer
  * @ucontext: ucontext_t pointer
- * @gflux_cpu: registered gflux CPU receiving the host signal
+ *
+ * Runs on the host thread that received the signal, with whatever FS base the
+ * interrupted code had loaded; the guest finds its CPU through GS.
  */
 /* Return positive for a handled trap. */
-extern int gflux_signal_handler(int sig, void *info, void *ucontext,
-				int gflux_cpu);
+extern int gflux_signal_handler(int sig, void *info, void *ucontext);
 
 extern long gflux_kernel_exec(const char *path, char **argv, char **envp);
 

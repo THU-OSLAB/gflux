@@ -34,7 +34,7 @@
 
 union gflux_thread_page gflux_thread_pages[NR_CPUS] __page_aligned_bss;
 
-static_assert(sizeof(struct pt_regs) == offsetof(struct gflux_user_frame, fsbase));
+static_assert(sizeof(struct pt_regs) == offsetof(struct gflux_user_frame, gsbase));
 
 /*
  * The frame is 21 words, copied on every application entry and exit. Word
@@ -216,7 +216,6 @@ static struct gflux_thread_state *gflux_user_resume(struct pt_regs *regs)
 	this_cpu_write(tls_pcpu.irq_enabled, 0);
 	gflux_restore_user_fpstate(read_thread_flags());
 	gflux_frame_store(&state->frame, regs);
-	state->frame.fsbase = current->thread.fsbase;
 	state->frame.gsbase = current->thread.gsbase;
 	state->kernel_sp = this_cpu_read(tls_pcpu.stack_top) - sizeof(struct pt_regs);
 #if GFLUX_HOST_PUBLISHES
@@ -252,7 +251,6 @@ asmlinkage struct gflux_thread_state *gflux_user_exit(struct pt_regs *regs,
 	gflux_frame_load(regs, &state->frame);
 	regs->umode = 1;
 	current->thread.regs = regs;
-	current->thread.fsbase = state->frame.fsbase;
 	current->thread.gsbase = state->frame.gsbase;
 	/* gflux_fpu_save() stores the application's registers when guest code needs them. */
 	clear_thread_flag(TIF_NEED_FPU_LOAD);

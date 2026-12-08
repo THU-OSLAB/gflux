@@ -12,7 +12,7 @@ type Start = unsafe extern "C" fn(*const Host, *const c_char) -> c_int;
 type Secondary = unsafe extern "C" fn(c_int);
 type Syscall = unsafe extern "C" fn(c_int, i64, i64, i64, i64, i64, i64) -> i64;
 type Exec = unsafe extern "C" fn(*const c_char, *mut *mut c_char, *mut *mut c_char) -> i64;
-type Signal = unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, c_int) -> c_int;
+type Signal = unsafe extern "C" fn(c_int, *mut c_void, *mut c_void) -> c_int;
 
 pub struct Kernel {
     description: Description,
@@ -107,16 +107,10 @@ impl Kernel {
     }
 
     /// # Safety
-    /// Entry assembly restored host TLS and captured host signal metadata before
-    /// this dispatch. The signal frame is writable for the whole call.
-    pub unsafe fn signal(
-        &self,
-        signal: i32,
-        info: *mut c_void,
-        frame: *mut c_void,
-        cpu: i32,
-    ) -> i32 {
-        unsafe { (self.signal)(signal, info, frame, cpu) }
+    /// Called from the host signal handler on the host thread that received
+    /// the signal. The signal frame is writable for the whole call.
+    pub unsafe fn signal(&self, signal: i32, info: *mut c_void, frame: *mut c_void) -> i32 {
+        unsafe { (self.signal)(signal, info, frame) }
     }
 }
 

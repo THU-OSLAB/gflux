@@ -62,7 +62,6 @@ pub struct UserFrame {
     pub ip: u64,
     pub flags: u64,
     pub sp: u64,
-    pub fsbase: u64,
     pub gsbase: u64,
 }
 
@@ -79,7 +78,6 @@ pub struct ThreadState {
     pub cpu: u64,
     pub kernel_entry: u64,
     pub kernel_sp: u64,
-    pub kernel_fsbase: u64,
     pub kernel_gsbase: u64,
     pub publish: RunPublish,
 }
@@ -87,6 +85,6 @@ pub struct ThreadState {
 const _: () = {
     assert!(size_of::<RunPublish>() == 408);
     assert!(core::mem::offset_of!(RunPublish, count) == 12);
-    assert!(core::mem::offset_of!(ThreadState, publish) == 256);
-    assert!(size_of::<ThreadState>() == 664);
+    assert!(core::mem::offset_of!(ThreadState, publish) == 240);
+    assert!(size_of::<ThreadState>() == 648);
 };

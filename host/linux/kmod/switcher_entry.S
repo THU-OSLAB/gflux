@@ -121,7 +121,7 @@
 
 /*
  * Sign-extend an address from the CPU's virtual address width, %cl = 64 minus
- * that width: WRFSBASE, WRGSBASE and SYSRET fault in ring 0 otherwise.
+ * that width: WRGSBASE and SYSRET fault in ring 0 otherwise.
  */
 .macro CANONICAL reg
 	shlq %cl, \reg
@@ -155,20 +155,16 @@
 .endm
 
 /*
- * Return to the host page table and the guest kernel FS base. In: %rbx = state
- * page, kernel GS. Out: %ecx = CANONICAL shift. Clobbers %rax. Inlined into
- * every direct switch path: no RET may run in ring 0 there.
+ * Return to the host page table. The FS base stays the application's: the
+ * guest kernel runs with it loaded. In: kernel GS. Out: %ecx = CANONICAL
+ * shift. Clobbers %rax. Inlined into every direct switch path: no RET may run
+ * in ring 0 there.
  */
 .macro SWITCHER_LEAVE_APP
 	movq SW(SW_HOST_CR3), %rax
 	movq %rax, %cr3
 	movb $0, SW(SW_IN_APP)
 	movzbl gflux_switcher_va_shift(%rip), %ecx
-	rdfsbase %rax
-	movq %rax, ST_FSBASE(%rbx)
-	movq ST_KERNEL_FSBASE(%rbx), %rax
-	CANONICAL %rax
-	wrfsbase %rax
 .endm
 
 /*
@@ -322,9 +318,6 @@ SYM_CODE_START(gflux_switcher_syscall)
 	cmpq %r9, %rdx
 	jne .Lbad_sp
 
-	movq ST_FSBASE(%rbx), %rax
-	CANONICAL %rax
-	wrfsbase %rax
 	movq ST_GSBASE(%rbx), %rsi
 	CANONICAL %rsi
 	movq SW(SW_SELF), %rdi

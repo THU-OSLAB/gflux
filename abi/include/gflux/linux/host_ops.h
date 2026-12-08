@@ -51,7 +51,6 @@ struct gflux_host_info {
 	unsigned long hwcap, hwcap2;
 	struct gflux_host_operations *ops;
 	void (*main)(void *);
-	unsigned long *fsbases;
 	int max_cpus;
 	int nr_cpus;
 	/* Optional output: the init task's encoded Linux wait status. */

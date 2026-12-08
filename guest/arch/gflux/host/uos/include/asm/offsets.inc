@@ -12,5 +12,4 @@
 	OFFSET(PCPU_irq_enabled, tls_pcpu, irq_enabled);
 
 	DEFINE(REGS_SIZE, sizeof(struct pt_regs));
-	OFFSET(ST_kernel_fsbase, gflux_thread_state, kernel_fsbase);
 	OFFSET(ST_kernel_gsbase, gflux_thread_state, kernel_gsbase);

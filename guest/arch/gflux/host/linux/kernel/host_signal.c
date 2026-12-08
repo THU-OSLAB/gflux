@@ -303,8 +303,9 @@ static void gflux_fpu_take_sigframe(void *ucontext)
 	set_thread_flag(TIF_NEED_FPU_LOAD);
 }
 
-int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
+int gflux_signal_handler(int sig, void *info, void *ucontext)
 {
+	int gflux_cpu;
 	bool restore_tsc;
 	int handled = 0;
 	struct gflux_sig_list *list;
@@ -313,6 +314,7 @@ int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 	siginfo_t *si = info;
 
 	migrate_disable();
+	gflux_cpu = smp_processor_id();
 	gflux_fpu_take_sigframe(ucontext);
 	restore_tsc = gflux_tsc_enter_kernel_mode();
 
@@ -325,12 +327,6 @@ int gflux_signal_handler(int sig, void *info, void *ucontext, int gflux_cpu)
 	if (!gflux_sig_initialized)
 		goto out_restore_tsc;
 
-	if (gflux_cpu < 0 || gflux_cpu >= nr_cpu_ids) {
-		pr_warn_ratelimited(
-			"recovered signal %d for unknown gflux CPU %d\n",
-			sig, gflux_cpu);
-		goto out_restore_tsc;
-	}
 	entry = kmalloc(sizeof(*entry), GFP_ATOMIC);
 	if (!entry)
 		goto out_restore_tsc;

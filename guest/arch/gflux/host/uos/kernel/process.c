@@ -147,8 +147,8 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	if (sp)
 		regs->sp = sp;
 
-	if (clone_flags & CLONE_SETTLS)
-		p->thread.fsbase = tls;
+	/* Without CLONE_SETTLS the child keeps the parent's live FS base. */
+	p->thread.fsbase = (clone_flags & CLONE_SETTLS) ? tls : rdfsbase();
 
 	return 0;
 }
@@ -198,11 +198,12 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 	 * Kernel threads keep that borrowed root; do not replace it here.
 	 */
 
-	/* Restore task-owned TLS; application exit reasserts it after entry work. */
-	if (next_p->thread.fsbase)
-		wrfsbase(next_p->thread.fsbase);
-	else
-		wrfsbase(0);
+	/*
+	 * FS holds the running task's application FS base; the switcher never
+	 * switches it, and the application may change it with WRFSBASE.
+	 */
+	prev_p->thread.fsbase = rdfsbase();
+	wrfsbase(next_p->thread.fsbase);
 
 	return prev_p;
 }
@@ -250,8 +251,7 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 		preempt_enable();
 		break;
 	case ARCH_GET_FS:
-		ret = put_user(current->thread.fsbase,
-			       (unsigned long __user *)arg2);
+		ret = put_user(rdfsbase(), (unsigned long __user *)arg2);
 
 		break;
 	case ARCH_SET_CPUID:

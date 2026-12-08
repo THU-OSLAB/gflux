@@ -62,6 +62,8 @@ void start_secondary(int cpu)
 	struct mm_struct *mm = &init_mm;
 
 	gflux_arch_set_percpu(per_cpu_offset(cpu));
+	/* This host thread entered from the host process with its TLS in FS. */
+	this_cpu_write(tls_pcpu.host_fsbase, rdfsbase());
 	gflux_thread_state_attach(cpu);
 	gflux_thread_state_init(cpu);
 

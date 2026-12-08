@@ -2,6 +2,7 @@
 #include <linux/errno.h>
 #include <linux/init.h>
 #include <linux/sched.h>
+#include <asm/host_ops.h>
 #include <asm/host_signal.h>
 #include <linux/threads.h>
 #include <linux/build_bug.h>
@@ -16,9 +17,14 @@ static void (*host_main)(void *);
 
 static void guest_main_task(void *argument)
 {
+	bool entered;
+
 	/* Manager control targets the userspace init, not its kernel waiter. */
 	gflux_signal_register_init_task(current);
+	/* The bootstrap is host process code; a successful exec leaves it. */
+	entered = gflux_host_code_enter();
 	host_main(argument);
+	gflux_host_code_leave(entered);
 }
 
 const struct gflux_guest_image_description *gflux_guest_image_describe(void)
@@ -39,7 +45,7 @@ const struct gflux_guest_image_description *gflux_guest_image_describe(void)
 	};
 
 	BUILD_BUG_ON(sizeof(struct gflux_guest_image_description) != 48);
-	BUILD_BUG_ON(sizeof(struct gflux_guest_image_host) != 80);
+	BUILD_BUG_ON(sizeof(struct gflux_guest_image_host) != 72);
 	return &description;
 }
 
@@ -48,7 +54,7 @@ int __init gflux_guest_image_start(const struct gflux_guest_image_host *host, co
 	static struct gflux_host_info binding;
 
 	if (!host || !command_line || !host->operations || !host->main ||
-	    host->cpus < 1 || host->cpus > NR_CPUS || !host->fsbases || !host->wait_status)
+	    host->cpus < 1 || host->cpus > NR_CPUS || !host->wait_status)
 		return -EINVAL;
 
 	binding.elf_interpreter = host->interpreter;
@@ -57,7 +63,6 @@ int __init gflux_guest_image_start(const struct gflux_guest_image_host *host, co
 	binding.ops = (struct gflux_host_operations *)host->operations;
 	host_main = host->main;
 	binding.main = guest_main_task;
-	binding.fsbases = host->fsbases;
 	binding.max_cpus = host->possible_cpus;
 	binding.nr_cpus = host->cpus;
 	binding.wait_status = host->wait_status;

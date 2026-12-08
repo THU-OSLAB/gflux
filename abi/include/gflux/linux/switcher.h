@@ -48,7 +48,11 @@ struct gflux_run_publish {
 
 _Static_assert(sizeof(struct gflux_run_publish) == 408, "gflux_run_publish size");
 
-/* Register layout of struct pt_regs in the guest, followed by the TLS bases. */
+/*
+ * Register layout of struct pt_regs in the guest, followed by the application
+ * GS base. The FS base is not part of the frame: the guest kernel keeps the
+ * running task's application FS base loaded and the switcher never switches it.
+ */
 struct gflux_user_frame {
 	__u64 r15;
 	__u64 r14;
@@ -70,7 +74,6 @@ struct gflux_user_frame {
 	__u64 ip;
 	__u64 flags;
 	__u64 sp;
-	__u64 fsbase;
 	__u64 gsbase;
 };
 
@@ -111,13 +114,12 @@ struct gflux_thread_state {
 	/* Where the guest kernel resumes when the application stops. */
 	__u64 kernel_entry;
 	__u64 kernel_sp;
-	__u64 kernel_fsbase;
 	__u64 kernel_gsbase;
 	struct gflux_run_publish publish;
 };
 
-_Static_assert(__builtin_offsetof(struct gflux_thread_state, publish) == 256, "publish offset");
-_Static_assert(sizeof(struct gflux_thread_state) == 664, "gflux_thread_state size");
+_Static_assert(__builtin_offsetof(struct gflux_thread_state, publish) == 240, "publish offset");
+_Static_assert(sizeof(struct gflux_thread_state) == 648, "gflux_thread_state size");
 
 
 #define GFLUX_DEV_IO_THREAD_STATE _IO(0x1000, 0x50)

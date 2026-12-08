@@ -97,7 +97,12 @@ void flush_thread(void);
 
 struct thread_struct {
 	unsigned long sp;
+	/*
+	 * Application FS base. The register holds it while the task runs; this
+	 * copy is current only while the task is switched out.
+	 */
 	unsigned long fsbase;
+	/* Application GS base, loaded by the switcher. */
 	unsigned long gsbase;
 	struct pt_regs *regs;
 	/* Linux application signal-frame diagnostics, not a deferred host fault. */

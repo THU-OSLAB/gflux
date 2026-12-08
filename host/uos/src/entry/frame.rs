@@ -1,5 +1,4 @@
 //! Register records in the x86 interrupt/syscall assembly layout.
-use core::arch::asm;
 
 use gflux_abi::linux::switcher::UserFrame;
 
@@ -51,8 +50,6 @@ impl From<&UserFrame> for GeneralRegisters {
 
 impl GeneralRegisters {
     pub(crate) fn capture(self, ret: ReturnFrame, orig_ax: u64) -> UserFrame {
-        let fsbase: u64;
-        unsafe { asm!("rdfsbase {}", out(reg) fsbase, options(nomem, nostack, preserves_flags)) };
         let gsbase = unsafe { msr::read(msr::IA32_KERNEL_GS_BASE) };
         UserFrame {
             r15: self.r15,
@@ -75,7 +72,6 @@ impl GeneralRegisters {
             ip: ret.rip,
             flags: ret.rflags,
             sp: ret.rsp,
-            fsbase,
             gsbase,
         }
     }

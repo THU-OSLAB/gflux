@@ -35,7 +35,6 @@
 int is_running;
 
 struct gflux_host_operations *gflux_ops __read_mostly;
-unsigned long *gflux_host_fsbases __read_mostly;
 static void (*gflux_main_entry)(void *);
 static int *gflux_wait_status;
 const char *gflux_elf_interpreter;
@@ -162,15 +161,20 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 		      host->nr_cpus, NR_CPUS);
 	gflux_nr_cpus = host->nr_cpus;
 
-	gflux_host_fsbases = host->fsbases;
 	gflux_main_entry = host->main;
 	gflux_wait_status = host->wait_status;
+	/*
+	 * The boot CPU entered from the host process with its TLS in FS. The
+	 * per-CPU template copied to every CPU's area carries it; secondaries
+	 * record their own on entry.
+	 */
+	this_cpu_write(tls_pcpu.host_fsbase, rdfsbase());
 
 	/* init early debug buffer */
 	early_debug_buf =
-		(char **)gflux_ops->mem_alloc(host->max_cpus * sizeof(char *));
+		(char **)gflux_ops_mem_alloc(host->max_cpus * sizeof(char *));
 	for (i = 0; i < host->max_cpus; i++)
-		early_debug_buf[i] = (char *)gflux_ops->mem_alloc(4096);
+		early_debug_buf[i] = (char *)gflux_ops_mem_alloc(4096);
 
 	gflux_host_mm_init();
 	gflux_thread_state_init(0);

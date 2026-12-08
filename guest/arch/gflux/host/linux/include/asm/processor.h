@@ -97,12 +97,23 @@ static inline unsigned long __get_wchan(struct task_struct *p)
 }
 
 void flush_thread(void);
+unsigned long gflux_task_fsbase(struct task_struct *task);
 
 struct thread_struct {
 	unsigned long sp;
-	/* Application TLS bases, loaded by the switcher while it runs. */
+	/*
+	 * Application FS base. The register holds it while the task runs guest
+	 * code; this copy is current only while the task is switched out or in
+	 * host code. The switcher never switches FS.
+	 */
 	unsigned long fsbase;
+	/* Application GS base, loaded by the switcher. */
 	unsigned long gsbase;
+	/*
+	 * The task runs host process code (host ops, the bootstrap), which needs
+	 * the host thread's TLS in FS instead of the application's.
+	 */
+	bool host_code;
 	struct pt_regs *regs;
 	unsigned int iopl_emul;
 	bool host_uaccess; /* Host input pointers in the bootstrap call. */

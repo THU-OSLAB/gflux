@@ -54,7 +54,6 @@ struct State<'a> {
     bound: AtomicUsize,
     failed: AtomicBool,
     retired: AtomicUsize,
-    fsbases: Box<[UnsafeCell<u64>]>,
     wait_status: UnsafeCell<i32>,
     host: UnsafeCell<guest_image::Host>,
     operations: host_ops::Operations,
@@ -150,7 +149,6 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
         bound: AtomicUsize::new(0),
         failed: AtomicBool::new(false),
         retired: AtomicUsize::new(0),
-        fsbases: (0..config.cpus.len()).map(|_| UnsafeCell::new(0)).collect(),
         wait_status: UnsafeCell::new(-1),
         host: UnsafeCell::new(guest_image::Host::default()),
         operations: operations(),
@@ -311,10 +309,9 @@ extern "C" fn thread_entry(argument: *mut c_void) -> *mut c_void {
 unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()> {
     cpu::bind_current(host_thread.physical)?;
     disable_host_rseq()?;
-    let _signal_host_thread = state.signals.bind_host_thread(host_thread.logical);
+    let _signal_host_thread = state.signals.bind_host_thread();
     unsafe {
         (*host_thread.context.get()).host_tls = arch::tls();
-        *state.fsbases[host_thread.logical].get() = arch::tls() as u64;
     }
     state.signals.unblock_current()?;
     state.bound.fetch_add(1, Ordering::AcqRel);
@@ -361,7 +358,6 @@ unsafe extern "C" fn enter(argument: *mut c_void) {
             operations: &state.operations,
             reserved: 0,
             main: Some(main_task),
-            fsbases: state.fsbases.as_ptr() as *mut u64,
             possible_cpus: state.module.possible_cpus() as i32,
             cpus: state.host_threads.len() as i32,
             wait_status: state.wait_status.get(),

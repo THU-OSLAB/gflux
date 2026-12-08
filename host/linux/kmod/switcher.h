@@ -19,18 +19,16 @@
 #define ST_IP		136
 #define ST_FLAGS	144
 #define ST_SP		152
-#define ST_FSBASE	160
-#define ST_GSBASE	168
-#define ST_EXIT		176
-#define ST_VECTOR	184
-#define ST_ERROR	192
-#define ST_ADDRESS	200
-#define ST_PENDING	208
-#define ST_KERNEL_ENTRY	224
-#define ST_KERNEL_SP	232
-#define ST_KERNEL_FSBASE 240
-#define ST_KERNEL_GSBASE 248
-#define ST_PUBLISH_COUNT 268
+#define ST_GSBASE	160
+#define ST_EXIT		168
+#define ST_VECTOR	176
+#define ST_ERROR	184
+#define ST_ADDRESS	192
+#define ST_PENDING	200
+#define ST_KERNEL_ENTRY	216
+#define ST_KERNEL_SP	224
+#define ST_KERNEL_GSBASE 232
+#define ST_PUBLISH_COUNT 252
 
 /* Values of enum gflux_exit used by switcher_entry.S. */
 #define SW_EXIT_SYSCALL		1
