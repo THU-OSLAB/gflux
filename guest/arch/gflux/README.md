@@ -12,7 +12,9 @@ with `GFLUX_HOST=linux` or `GFLUX_HOST=uos`. The matching defaults are
   prefer the selected host's headers and use upstream x86 headers where the
   guest needs no override.
 - `syscalls/` owns the guest syscall table and header generation.
-- `mm/`, `vdso/`, `crypto/`, and `lib/` contain shared memory, vDSO,
-  cryptographic, and library code. The kernel builds assembly offsets from
+- `mm/`, `vdso/` and `lib/` contain shared memory, vDSO and string
+  library code. The kernel builds assembly offsets from
   `kernel/asm-offsets.c` for the selected host.
+- The x86-64 SIMD crypto, CRC, XOR and RAID6 code is upstream `lib/` and
+  `arch/x86/crypto/`, built unchanged.
 - `scripts/` contains the CPU feature and header installation tools.

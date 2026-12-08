@@ -5,6 +5,7 @@
 #define _ASM_GFLUX_FPU_XSTATE_H
 
 #include <asm/fpu.h>
+#include <asm/fpu/api.h>
 
 #ifndef XSAVE_YMM_SIZE
 #define XSAVE_YMM_SIZE 256

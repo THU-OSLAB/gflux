@@ -286,16 +286,6 @@ config GFLUX_NUMA_EMULATION
 	  values. Leave the boot option unset when host-backed NUMA locality is
 	  required.
 
-if X86_64
-
-config AS_AVX512
-	def_bool $(as-instr,vpmovm2b %k1$(comma)%zmm5)
-	help
-	  Supported by binutils >= 2.25 and LLVM integrated assembler
-
-source "arch/gflux/crypto/Kconfig"
-
-endif
 
 choice
 	prompt "Timer frequency"

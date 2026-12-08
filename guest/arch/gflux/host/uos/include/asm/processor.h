@@ -9,9 +9,18 @@
 
 /* CPU identification and capability flags. */
 struct cpuinfo_x86 {
-	__u8 		x86; /* CPU family */
-	__u8 		x86_vendor; /* CPU vendor */
-	__u8 		x86_model;
+	union {
+		struct {
+			__u8	x86_model;
+			/* CPU family */
+			__u8	x86;
+			/* CPU vendor */
+			__u8	x86_vendor;
+			__u8	x86_reserved;
+		};
+		/* combined vendor, family, model */
+		__u32		x86_vfm;
+	};
 	__u8 		x86_stepping;
 	__u8 		x86_virt_bits;
 	__u8 		x86_phys_bits;

@@ -7,10 +7,12 @@
 #include <asm/smp.h>
 #include <asm/processor.h>
 #include <asm/host_ops.h>
+#include <asm/cpu_device_id.h>
 #include <asm/cpufeature.h>
 #include <asm/cpuid.h>
 #include <asm/tsc.h>
 #include <asm/fpu.h>
+#include <asm/fpu/xcr.h>
 #include <asm/irq.h>
 #include <asm/boot.h>
 #include <gflux/linux/guest_image.h>
@@ -216,15 +218,13 @@ static void get_cpu_model(struct cpuinfo_x86 *c)
 	c->x86_model_id[48] = '\0';
 }
 
+/*
+ * The usable xstates are the ones the privileged layer enabled in XCR0, a
+ * subset of what CPUID reports; feature users check both.
+ */
 static void get_cpu_fpu_features(struct cpuinfo_x86 *c)
 {
-	unsigned int eax, ebx, ecx, edx;
-
-	/*
-	 * Find user xstates supported by the processor.
-	 */
-	cpuid_count(XSTATE_CPUID, 0, &eax, &ebx, &ecx, &edx);
-	c->xstate_features = eax + ((u64)edx << 32);
+	c->xstate_features = xgetbv(XCR_XFEATURE_ENABLED_MASK);
 }
 
 static void get_gflux_xstate_copy_size(void)
@@ -252,6 +252,23 @@ static void get_gflux_xstate_copy_size(void)
 				       sizeof(union fpregs_state));
 }
 
+/* Intel CPUs that downclock when running AVX-512 code, as in upstream intel.c. */
+static bool __init avx512_downclocks(const struct cpuinfo_x86 *c)
+{
+	switch (c->x86_vfm) {
+	case INTEL_SKYLAKE_X:
+	case INTEL_ICELAKE_X:
+	case INTEL_ICELAKE_D:
+	case INTEL_ICELAKE:
+	case INTEL_ICELAKE_L:
+	case INTEL_ICELAKE_NNPI:
+	case INTEL_TIGERLAKE_L:
+	case INTEL_TIGERLAKE:
+		return true;
+	}
+	return false;
+}
+
 void __init fill_cpuinfo(struct cpuinfo_x86 *c)
 {
 	get_cpu_vendor(c);
@@ -259,6 +276,8 @@ void __init fill_cpuinfo(struct cpuinfo_x86 *c)
 	get_cpu_cap(c);
 	get_cpu_fpu_features(c);
 	get_gflux_xstate_copy_size();
+	if (avx512_downclocks(c))
+		set_cpu_cap(c, X86_FEATURE_PREFER_YMM);
 }
 
 void gflux_arch_set_percpu(unsigned long offset)

@@ -33,8 +33,6 @@ obj-y += entry.o process.o cpu_match.o cpu_setup.o syscall.o signal.o extable.o
 obj-y += cpuinfo.o atomic_linkage.o elf.o ../vdso/
 obj-$(CONFIG_MODULES) += module.o
 
-obj-y += ../../../crypto/
-
 obj-y += ../../../lib/
 
 obj-$(CONFIG_SMP) += percpu.o

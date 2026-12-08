@@ -12,61 +12,21 @@ config PAGE_SHIFT
 # headers and Kbuild share one privilege contract.
 source "arch/gflux/host/$(GFLUX_HOST)/Kconfig"
 
+# gflux is x86-64 under its own architecture name. The integration patch
+# builds the x86 code in lib/ and arch/x86/crypto/. Upstream enables some of
+# the lib/ implementations with CONFIG_X86, which gflux does not define; they
+# are enabled here. The rest follow CONFIG_X86_64.
 config CRYPTO_LIB_AES_ARCH
-	bool
-	default n
+	def_bool CRYPTO_LIB_AES
 
-config CRYPTO_LIB_BLAKE2B_ARCH
-	bool
-	default n
+config CRC32_ARCH
+	def_bool CRC32 && CRC_OPTIMIZATIONS
 
-config CRYPTO_LIB_BLAKE2S_ARCH
-	bool
-	default n
+config CRC_T10DIF_ARCH
+	def_bool CRC_T10DIF && CRC_OPTIMIZATIONS
 
-config CRYPTO_LIB_CHACHA_ARCH
-	bool
-	default n
-
-config CRYPTO_LIB_CURVE25519_ARCH
-	bool
-	default n
-
-config CRYPTO_LIB_GF128HASH_ARCH
-	bool
-	default n
-
-config CRYPTO_LIB_NH_ARCH
-	bool
-	default n
-
-config CRYPTO_LIB_POLY1305_ARCH
-	bool
-	default n
-
-config CRYPTO_LIB_SHA1_ARCH
-	bool
-	default n
-
-config CRYPTO_LIB_SHA256_ARCH
-	bool
-	default n
-
-config CRYPTO_LIB_SHA512_ARCH
-	bool
-	default n
-
-config CRYPTO_LIB_SHA3_ARCH
-	bool
-	default n
-
-config CRYPTO_LIB_SM3_ARCH
-	bool
-	default n
-
-config XOR_BLOCKS_ARCH
-	bool
-	default n
+config RAID6_PQ_ARCH
+	def_bool RAID6_PQ
 
 config KALLSYMS_USE_DATA_SECTION
 	bool "Use writable kallsyms storage for library relocation"

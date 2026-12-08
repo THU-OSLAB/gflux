@@ -6,6 +6,7 @@ include $(GFLUX_ROOT)/scripts/kernel-paths.mk
 include $(GFLUX_ROOT)/scripts/host.mk
 
 core-y += arch/gflux/mm/ arch/gflux/vdso/ arch/gflux/host/$(GFLUX_HOST)/
+core-y += arch/x86/crypto/
 
 GFLUX_VDSO_CLOCK_SOURCE := $(srctree)/arch/x86/entry/vdso/common/vclock_gettime.c
 GFLUX_VDSO_LDS := $(srctree)/arch/gflux/vdso/vdso.lds

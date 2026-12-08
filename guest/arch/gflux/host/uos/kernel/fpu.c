@@ -5,11 +5,13 @@
 #include <linux/kernel.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
+#include <linux/bottom_half.h>
 #include <linux/preempt.h>
 
 #include <asm/cpufeature.h>
 #include <asm/cpuid.h>
-#include <asm/fpu.h>
+#include <asm/fpu/api.h>
+#include <asm/fpu/xcr.h>
 #include <asm/processor.h>
 
 /* Only use modified optimization for an initialized task-owned image.
@@ -67,9 +69,18 @@ void gflux_save_call_fp_control(struct task_struct *task)
 	task->thread.call_fp_control_saved = true;
 }
 
-void kernel_fpu_begin(void)
+DEFINE_PER_CPU(bool, in_kernel_fpu);
+
+/*
+ * Softirqs stay disabled in task context, so none can run at an
+ * interrupt-enable point inside the section and reuse the registers; a hard
+ * interrupt taken there sees in_kernel_fpu through irq_fpu_usable().
+ */
+void kernel_fpu_begin_mask(unsigned int kfpu_mask)
 {
-	preempt_disable();
+	if (!irqs_disabled())
+		local_bh_disable();
+	this_cpu_write(in_kernel_fpu, true);
 	current->thread.call_fp_control_saved = false;
 
 	if (!test_thread_flag(TIF_NEED_FPU_LOAD) &&
@@ -77,12 +88,24 @@ void kernel_fpu_begin(void)
 		save_xstate_full(task_xstate(current));
 		set_thread_flag(TIF_NEED_FPU_LOAD);
 	}
+	/* The saved application controls may unmask exceptions or change rounding. */
+	if (likely(kfpu_mask & KFPU_MXCSR)) {
+		u32 mxcsr = MXCSR_DEFAULT;
+
+		asm volatile("ldmxcsr %0" : : "m"(mxcsr));
+	}
+	if (unlikely(kfpu_mask & KFPU_387))
+		asm volatile("fninit");
 }
+EXPORT_SYMBOL_GPL(kernel_fpu_begin_mask);
 
 void kernel_fpu_end(void)
 {
-	preempt_enable();
+	this_cpu_write(in_kernel_fpu, false);
+	if (!irqs_disabled())
+		local_bh_enable();
 }
+EXPORT_SYMBOL_GPL(kernel_fpu_end);
 
 int copy_fpstate(struct task_struct *p)
 {
@@ -174,15 +197,13 @@ int cpu_has_xfeatures(u64 xfeatures_needed, const char **feature_name)
 }
 EXPORT_SYMBOL_GPL(cpu_has_xfeatures);
 
+/*
+ * The usable xstates are the ones the privileged layer enabled in XCR0, a
+ * subset of what CPUID reports; feature users check both.
+ */
 static void get_cpu_fpu_features(struct cpuinfo_x86 *c)
 {
-	unsigned int eax, ebx, ecx, edx;
-
-	/*
-	 * Find user xstates supported by the processor.
-	 */
-	cpuid_count(XSTATE_CPUID, 0, &eax, &ebx, &ecx, &edx);
-	c->xstate_features = eax + ((u64)edx << 32);
+	c->xstate_features = xgetbv(XCR_XFEATURE_ENABLED_MASK);
 }
 
 static void get_gflux_xstate_copy_size(void)

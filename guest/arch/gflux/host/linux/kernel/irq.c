@@ -15,7 +15,7 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/task_stack.h>
 #include <linux/slab.h>
-#include <asm/fpu.h>
+#include <asm/fpu/api.h>
 #include <asm/irq.h>
 #include <asm/irq_regs.h>
 #include <asm/switcher.h>
@@ -185,13 +185,34 @@ void gflux_dispatch_vector(struct pt_regs *regs, unsigned int vector)
 	irq_exit_rcu();
 }
 
-void kernel_fpu_begin(void)
+DEFINE_PER_CPU(bool, in_kernel_fpu);
+
+/*
+ * Softirqs stay disabled in task context, so none can run at an
+ * interrupt-enable point inside the section and reuse the registers; a hard
+ * interrupt taken there sees in_kernel_fpu through irq_fpu_usable().
+ */
+void kernel_fpu_begin_mask(unsigned int kfpu_mask)
 {
-	preempt_disable();
+	if (!irqs_disabled())
+		local_bh_disable();
+	this_cpu_write(in_kernel_fpu, true);
 	gflux_fpu_save(current);
+	/* The saved application controls may unmask exceptions or change rounding. */
+	if (likely(kfpu_mask & KFPU_MXCSR)) {
+		u32 mxcsr = MXCSR_DEFAULT;
+
+		asm volatile("ldmxcsr %0" : : "m"(mxcsr));
+	}
+	if (unlikely(kfpu_mask & KFPU_387))
+		asm volatile("fninit");
 }
+EXPORT_SYMBOL_GPL(kernel_fpu_begin_mask);
 
 void kernel_fpu_end(void)
 {
-	preempt_enable();
+	this_cpu_write(in_kernel_fpu, false);
+	if (!irqs_disabled())
+		local_bh_enable();
 }
+EXPORT_SYMBOL_GPL(kernel_fpu_end);

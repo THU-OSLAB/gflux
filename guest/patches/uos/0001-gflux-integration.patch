@@ -37,6 +37,17 @@ Subject: [PATCH] Linux 7.2: integrate the gflux uos host
  
  config ARCH_WANTS_MODULES_DATA_IN_VMALLOC
  	bool
+--- a/crypto/Kconfig
++++ b/crypto/Kconfig
+@@ -1355,7 +1355,7 @@
+ if SPARC
+ source "arch/sparc/crypto/Kconfig"
+ endif
+-if X86
++if X86 || GFLUX
+ source "arch/x86/crypto/Kconfig"
+ endif
+ endif
 --- a/drivers/virtio/virtio_anchor.c
 +++ b/drivers/virtio/virtio_anchor.c
 @@ -16,3 +16,6 @@
@@ -90,6 +101,17 @@ Subject: [PATCH] Linux 7.2: integrate the gflux uos host
  	}
  }
  
+--- a/include/crypto/gf128hash.h
++++ b/include/crypto/gf128hash.h
+@@ -64,7 +64,7 @@
+  */
+ struct polyval_key {
+ #if defined(CONFIG_CRYPTO_LIB_GF128HASH_ARCH) && \
+-	(defined(CONFIG_ARM64) || defined(CONFIG_X86))
++	(defined(CONFIG_ARM64) || defined(CONFIG_X86) || defined(CONFIG_GFLUX))
+ 	/** @h_powers: Powers of the hash key H^8 through H^1 */
+ 	struct polyval_elem h_powers[8];
+ #else
 --- a/include/linux/compiler_attributes.h
 +++ b/include/linux/compiler_attributes.h
 @@ -155,7 +155,11 @@
@@ -478,19 +500,62 @@ Subject: [PATCH] Linux 7.2: integrate the gflux uos host
  config PRINTK_CALLER
  	bool "Show caller information on printks"
  	depends on PRINTK
+--- a/lib/crc/Makefile
++++ b/lib/crc/Makefile
+@@ -2,6 +2,12 @@
+ 
+ # Makefile for the kernel's cyclic redundancy check (CRC) library code
+ 
++# gflux is x86-64 under its own architecture name.
++ifeq ($(CONFIG_GFLUX),y)
++SRCARCH := x86
++CONFIG_X86 := y
++endif
++
+ obj-$(CONFIG_CRC4) += crc4.o
+ obj-$(CONFIG_CRC7) += crc7.o
+ obj-$(CONFIG_CRC8) += crc8.o
+--- a/lib/crypto/Makefile
++++ b/lib/crypto/Makefile
+@@ -1,5 +1,11 @@
+ # SPDX-License-Identifier: GPL-2.0
+ 
++# gflux is x86-64 under its own architecture name.
++ifeq ($(CONFIG_GFLUX),y)
++SRCARCH := x86
++CONFIG_X86 := y
++endif
++
+ aflags-thumb2-$(CONFIG_THUMB2_KERNEL)  := -U__thumb2__ -D__thumb2__=1
+ 
+ quiet_cmd_perlasm = PERLASM $@
+--- a/lib/raid/raid6/Makefile
++++ b/lib/raid/raid6/Makefile
+@@ -1,5 +1,11 @@
+ # SPDX-License-Identifier: GPL-2.0
+ 
++# gflux is x86-64 under its own architecture name.
++ifeq ($(CONFIG_GFLUX),y)
++SRCARCH := x86
++CONFIG_X86 := y
++endif
++
+ ccflags-y			+= -I $(src)
+ 
+ ifeq ($(CONFIG_RAID6_PQ_ARCH),y)
 --- a/lib/raid/xor/Makefile
 +++ b/lib/raid/xor/Makefile
-@@ -28,8 +28,10 @@
- xor-$(CONFIG_SPARC32)		+= sparc/xor-sparc32.o
- xor-$(CONFIG_SPARC64)		+= sparc/xor-sparc64.o sparc/xor-sparc64-glue.o
- xor-$(CONFIG_S390)		+= s390/xor.o
-+ifneq ($(CONFIG_GFLUX),y)
- xor-$(CONFIG_X86_32)		+= x86/xor-avx.o x86/xor-sse.o x86/xor-mmx.o
- xor-$(CONFIG_X86_64)		+= x86/xor-avx.o x86/xor-sse.o
-+endif
- obj-y				+= tests/
+@@ -1,5 +1,10 @@
+ # SPDX-License-Identifier: GPL-2.0
  
- CFLAGS_xor-neon.o		+= $(CC_FLAGS_FPU) -I$(src)/$(SRCARCH)
++# gflux is x86-64 under its own architecture name.
++ifeq ($(CONFIG_GFLUX),y)
++SRCARCH := x86
++endif
++
+ ccflags-y			+= -I $(src)
+ 
+ obj-$(CONFIG_XOR_BLOCKS)	+= xor.o
 --- a/mm/kasan/init.c
 +++ b/mm/kasan/init.c
 @@ -19,6 +19,7 @@
@@ -680,62 +745,6 @@ Subject: [PATCH] Linux 7.2: integrate the gflux uos host
  
  	/* Enforce stack_guard_gap */
  	prev = vma_prev(&vmi);
---- a/net/netfilter/Makefile
-+++ b/net/netfilter/Makefile
-@@ -95,9 +95,11 @@
- 
- ifdef CONFIG_X86_64
- ifndef CONFIG_UML
-+ifndef CONFIG_GFLUX
- nf_tables-objs += nft_set_pipapo_avx2.o
- endif
- endif
-+endif
- 
- ifdef CONFIG_NFT_CT
- ifdef CONFIG_MITIGATION_RETPOLINE
---- a/net/netfilter/nf_tables_api.c
-+++ b/net/netfilter/nf_tables_api.c
-@@ -4649,7 +4649,7 @@
- 	&nft_set_rhash_type,
- 	&nft_set_bitmap_type,
- 	&nft_set_rbtree_type,
--#if defined(CONFIG_X86_64) && !defined(CONFIG_UML)
-+#if defined(CONFIG_X86_64) && !defined(CONFIG_UML) && !defined(CONFIG_GFLUX)
- 	&nft_set_pipapo_avx2_type,
- #endif
- 	&nft_set_pipapo_type,
---- a/net/netfilter/nft_lookup.c
-+++ b/net/netfilter/nft_lookup.c
-@@ -42,7 +42,7 @@
- 
- 	if (set->ops == &nft_set_pipapo_type.ops)
- 		return nft_pipapo_lookup(net, set, key);
--#if defined(CONFIG_X86_64) && !defined(CONFIG_UML)
-+#if defined(CONFIG_X86_64) && !defined(CONFIG_UML) && !defined(CONFIG_GFLUX)
- 	if (set->ops == &nft_set_pipapo_avx2_type.ops)
- 		return nft_pipapo_avx2_lookup(net, set, key);
- #endif
---- a/net/netfilter/nft_set_pipapo.c
-+++ b/net/netfilter/nft_set_pipapo.c
-@@ -529,7 +529,7 @@
- 
- 	local_bh_disable();
- 
--#if defined(CONFIG_X86_64) && !defined(CONFIG_UML)
-+#if defined(CONFIG_X86_64) && !defined(CONFIG_UML) && !defined(CONFIG_GFLUX)
- 	if (boot_cpu_has(X86_FEATURE_AVX2) && irq_fpu_usable()) {
- 		e = pipapo_get_avx2(m, data, genmask, tstamp);
- 		local_bh_enable();
-@@ -2439,7 +2439,7 @@
- 	},
- };
- 
--#if defined(CONFIG_X86_64) && !defined(CONFIG_UML)
-+#if defined(CONFIG_X86_64) && !defined(CONFIG_UML) && !defined(CONFIG_GFLUX)
- const struct nft_set_type nft_set_pipapo_avx2_type = {
- 	.features	= NFT_SET_INTERVAL | NFT_SET_MAP | NFT_SET_OBJECT |
- 			  NFT_SET_TIMEOUT,
 --- a/scripts/Makefile.asm-headers
 +++ b/scripts/Makefile.asm-headers
 @@ -39,8 +39,8 @@

@@ -436,7 +436,4 @@ static __always_inline int restore_xstate(struct xregs_state *xstate)
 
 #include <asm/host_fpu.h>
 
-extern void kernel_fpu_begin(void);
-extern void kernel_fpu_end(void);
-
 #endif /* _ASM_X86_FPU_H */

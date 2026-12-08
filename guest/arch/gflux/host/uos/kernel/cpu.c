@@ -140,12 +140,31 @@ static void get_cpu_model(struct cpuinfo_x86 *c)
 	c->x86_model_id[48] = '\0';
 }
 
+/* Intel CPUs that downclock when running AVX-512 code, as in upstream intel.c. */
+static bool __init avx512_downclocks(const struct cpuinfo_x86 *c)
+{
+	switch (c->x86_vfm) {
+	case INTEL_SKYLAKE_X:
+	case INTEL_ICELAKE_X:
+	case INTEL_ICELAKE_D:
+	case INTEL_ICELAKE:
+	case INTEL_ICELAKE_L:
+	case INTEL_ICELAKE_NNPI:
+	case INTEL_TIGERLAKE_L:
+	case INTEL_TIGERLAKE:
+		return true;
+	}
+	return false;
+}
+
 void __init fill_cpuinfo(struct cpuinfo_x86 *c)
 {
 	get_cpu_vendor(c);
 	get_cpu_model(c);
 	get_cpu_cap(c);
 	gflux_fpu_init_cpu(c);
+	if (avx512_downclocks(c))
+		set_cpu_cap(c, X86_FEATURE_PREFER_YMM);
 }
 
 /**
@@ -160,16 +179,11 @@ void __init fill_cpuinfo(struct cpuinfo_x86 *c)
  *
  * A typical table entry would be to match a specific CPU
  *
- * X86_MATCH_VENDOR_FAM_MODEL_FEATURE(INTEL, 6, INTEL_FAM6_BROADWELL,
+ * X86_MATCH_VENDOR_FAM_MODEL_FEATURE(INTEL, 6, VFM_MODEL(INTEL_BROADWELL),
  *				      X86_FEATURE_ANY, NULL);
  *
  * Fields can be wildcarded with %X86_VENDOR_ANY, %X86_FAMILY_ANY,
  * %X86_MODEL_ANY, %X86_FEATURE_ANY (except for vendor)
- *
- * asm/cpu_device_id.h contains a set of useful macros which are shortcuts
- * for various common selections. The above can be shortened to:
- *
- * X86_MATCH_INTEL_FAM6_MODEL(BROADWELL, NULL);
  *
  * Arrays used to match for this should also be declared using
  * MODULE_DEVICE_TABLE(x86cpu, ...)
