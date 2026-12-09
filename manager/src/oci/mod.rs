@@ -324,13 +324,14 @@ fn prepare_resources(
     let mut workload = process_launch(config.process, admitted.process);
     let namespaces = admitted.namespaces;
     let cache = admitted.cache;
+    let root_cache = control.is_some().then_some(Cache::Mutable).unwrap_or(cache);
     let root = admission::authorized_source(&base.join(config.root.path))?;
     let mut exports = vec![Export {
         tag: "gflux-root".into(),
         source: root,
         read_only: config.root.readonly,
         recursive: false,
-        cache,
+        cache: root_cache,
         epoch: 1,
     }];
     let mut caches = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
@@ -409,7 +410,7 @@ fn prepare_resources(
         source: directory.clone(),
         read_only: false,
         recursive: false,
-        cache: Cache::Exclusive,
+        cache: Cache::Mutable,
         epoch: 1,
     });
     let manifest = Manifest {
