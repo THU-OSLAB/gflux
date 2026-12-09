@@ -8,7 +8,7 @@
 #include <linux/swapops.h>
 
 #include <asm/aspace.h>
-#include <asm/host.h>
+#include <asm/platform.h>
 #include <asm/mmu.h>
 #include <asm/page.h>
 #include <asm/processor.h>

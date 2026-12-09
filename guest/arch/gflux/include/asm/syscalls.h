@@ -17,6 +17,4 @@ asmlinkage long sys_gflux_iopl(unsigned int level);
 asmlinkage long sys_gflux_ioperm(unsigned long from, unsigned long num,
 				int turn_on);
 
-#include <asm/host_syscalls.h>
-
 #endif /* _ASM_GFLUX_SYSCALLS_H */

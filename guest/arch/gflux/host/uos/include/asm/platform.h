@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _ASM_GFLUX_HOST_H
-#define _ASM_GFLUX_HOST_H
+#ifndef _ASM_GFLUX_UOS_PLATFORM_H
+#define _ASM_GFLUX_UOS_PLATFORM_H
 #include <gflux/uos/boot.h>
 
 extern unsigned long gflux_memory_start;
@@ -13,6 +13,5 @@ u64 gflux_clock_read(void);
 struct timespec64;
 void gflux_wall_clock_read(struct timespec64 *ts);
 int gflux_timer_init(void);
-void gflux_rebind_notify(void);
 void __noreturn gflux_cpu_stop(unsigned long code);
 #endif

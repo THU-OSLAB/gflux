@@ -2,7 +2,7 @@
 /* gflux device transport only. Unmodified Linux hvc/N_TTY own TTY semantics. */
 #include <linux/console.h>
 #include <linux/init.h>
-#include <asm/host.h>
+#include <asm/platform.h>
 #include <asm/host_call.h>
 #include <gflux/uos/syscall.h>
 #include <gflux/uos/boot.h>

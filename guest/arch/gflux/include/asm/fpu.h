@@ -434,6 +434,12 @@ static __always_inline int restore_xstate(struct xregs_state *xstate)
 	return err ? -1 : 0;
 }
 
+struct task_struct;
+
+void gflux_fpu_save(struct task_struct *task);
+
+#ifdef CONFIG_GFLUX_HOST_UOS
 #include <asm/host_fpu.h>
+#endif
 
 #endif /* _ASM_X86_FPU_H */

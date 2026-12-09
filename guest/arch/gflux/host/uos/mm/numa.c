@@ -15,7 +15,7 @@
 #include <linux/smp.h>
 
 #include <asm/current.h>
-#include <asm/host.h>
+#include <asm/platform.h>
 #include <asm/processor.h>
 #include <asm/sections.h>
 #include <asm/switcher.h>

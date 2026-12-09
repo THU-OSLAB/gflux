@@ -2,6 +2,7 @@
 generic-y += cmpxchg-local.h
 generic-y += ioctl.h
 generic-y += mcs_spinlock.h
+generic-y += mmzone.h
 generic-y += param.h
 generic-y += parport.h
 generic-y += pci_iomap.h
@@ -19,6 +20,7 @@ generic-y += ring_buffer.h
 generic-y += text-patching.h
 
 generic-y += asm-offsets.h
+generic-y += bitsperlong.h
 generic-y += spinlock_types.h
 
 # The shared include order supplies these mandatory headers from x86.

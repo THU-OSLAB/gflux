@@ -70,7 +70,31 @@ static inline void syscall_set_return_value(struct task_struct *task,
 	regs->ax = (long)error ?: val;
 }
 
-#include <asm/host_syscall.h>
+static inline void syscall_set_arguments(struct task_struct *task,
+					struct pt_regs *regs,
+					const unsigned long *args)
+{
+	regs->di = args[0];
+	regs->si = args[1];
+	regs->dx = args[2];
+	regs->r10 = args[3];
+	regs->r8 = args[4];
+	regs->r9 = args[5];
+}
+
+static inline void syscall_get_arguments(struct task_struct *task,
+					 struct pt_regs *regs,
+					 unsigned long *args)
+{
+	*args++ = regs->di;
+	*args++ = regs->si;
+	*args++ = regs->dx;
+	*args++ = regs->r10;
+	*args++ = regs->r8;
+	*args = regs->r9;
+}
+
+__noreturn void syscall_ret_to_user(struct pt_regs *regs);
 
 /* gflux signal restorers are supplied by libc; its vDSO has no restorer. */
 static inline bool arch_syscall_is_vdso_sigreturn(struct pt_regs *regs)

@@ -13,17 +13,6 @@ static __always_inline bool arch_ttwu_queue_same_cache(void)
 {
 	return false;
 }
-
-extern int gflux_ipi_init(void);
-
-static inline u64 now_tsc(void)
-{
-	u32 lo, hi;
-	barrier();
-	asm volatile("rdtscp" : "=a"(lo), "=d"(hi)::"rcx");
-	barrier();
-	return ((u64)hi << 32) | lo;
-}
 #endif
 
 #endif /* _ASM_GFLUX_HOST_SMP_H */

@@ -11,7 +11,7 @@
 #include <asm/cpufeature.h>
 #include <asm/cpufeatures.h>
 #include <asm/tsc.h>
-#include <asm/host.h>
+#include <asm/platform.h>
 
 unsigned int __read_mostly cpu_khz; /* TSC clocks / usec, not used here */
 EXPORT_SYMBOL(cpu_khz);

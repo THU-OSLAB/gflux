@@ -8,8 +8,6 @@
 
 #include <asm/vdso.h>
 
-#include <asm/host_vdso.h>
-
 extern const char gflux_vdso_start[];
 extern const char gflux_vdso_end[];
 

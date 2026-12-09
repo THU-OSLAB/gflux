@@ -4,9 +4,10 @@
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 
-#include <asm/host.h>
+#include <asm/platform.h>
 #include <asm/host_topology.h>
 #include <asm/numa.h>
+#include <asm/smp.h>
 #include <asm/switcher.h>
 
 DEFINE_PER_CPU_SHARED_ALIGNED(struct completion, cpu_running);

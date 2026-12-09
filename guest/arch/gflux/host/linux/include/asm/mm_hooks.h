@@ -4,7 +4,12 @@
 
 #include <asm/mmu.h>
 
-#define arch_dup_mmap(oldmm, mm) 0
+struct vm_area_struct;
+
+static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
+{
+	return 0;
+}
 
 static inline void arch_exit_mmap(struct mm_struct *mm)
 {
@@ -14,7 +19,10 @@ static inline void arch_exit_mmap(struct mm_struct *mm)
 }
 
 /* The guest PTE has no protection keys. */
-#define arch_vma_access_permitted(vma, write, execute, foreign) \
-	((void)(vma), (void)(write), (void)(execute), (void)(foreign), true)
+static inline bool arch_vma_access_permitted(struct vm_area_struct *vma,
+					     bool write, bool execute, bool foreign)
+{
+	return true;
+}
 
 #endif /* _ASM_GFLUX_MM_HOOKS_H */

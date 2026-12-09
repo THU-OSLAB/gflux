@@ -6,6 +6,7 @@
 #include <linux/cpu.h>
 #include <asm/numa.h>
 #include <asm/processor.h>
+#include <asm/smp.h>
 
 DEFINE_PER_CPU_SHARED_ALIGNED(struct completion, cpu_running);
 DECLARE_EARLY_PER_CPU(bool, boot_flag);

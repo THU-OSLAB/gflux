@@ -4,7 +4,7 @@
 #include <linux/errno.h>
 #include <linux/init.h>
 #include <linux/types.h>
-#include <asm/host.h>
+#include <asm/platform.h>
 #include <asm/image.h>
 #include <asm/page.h>
 #include <asm/host_call.h>

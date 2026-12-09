@@ -7,7 +7,6 @@
 #define THREAD_SIZE (PAGE_SIZE << THREAD_SIZE_ORDER)
 
 #define TIF_NOTSC			21	/* RDTSC should fault in userspace */
-#define _TIF_NOTSC		(1 << TIF_NOTSC)
 
 #ifndef __ASSEMBLY__
 void disable_TSC(void);

@@ -4,7 +4,7 @@
 
 #include <asm/current.h>
 #include <asm/smp.h>
-#include <asm/host.h>
+#include <asm/platform.h>
 
 static atomic_t shutdown_cpu = ATOMIC_INIT(-1);
 static bool shutdown_cpu_done[NR_CPUS];

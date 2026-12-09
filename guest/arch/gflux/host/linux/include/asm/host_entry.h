@@ -4,6 +4,8 @@
 
 #include <asm/host_ops.h>
 
+void syscall_ret_to_env(struct pt_regs *regs);
+
 static __always_inline void gflux_restore_user_fpstate(unsigned long ti_work)
 {
 	if (unlikely(ti_work & (1 << TIF_NEED_FPU_LOAD))) {

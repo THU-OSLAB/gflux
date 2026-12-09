@@ -6,7 +6,10 @@
 
 /* A guest mm switch need not write CR3, so keep the generic ordering. */
 #undef smp_mb__after_switch_mm
-#define smp_mb__after_switch_mm() smp_mb()
+static inline void smp_mb__after_switch_mm(void)
+{
+	smp_mb();
+}
 
 /* Guest text is not processed by the upstream alternatives patcher. */
 #undef barrier_nospec

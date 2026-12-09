@@ -16,7 +16,7 @@
 #include <linux/tick.h>
 
 #include <asm/host_irq.h>
-#include <asm/host.h>
+#include <asm/platform.h>
 #include <asm/ptrace.h>
 #include <asm/irq.h>
 #include <asm/irqflags.h>

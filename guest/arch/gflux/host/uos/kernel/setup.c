@@ -16,7 +16,7 @@
 #include <linux/syscalls.h>
 #include <linux/tick.h>
 
-#include <asm/host.h>
+#include <asm/platform.h>
 #include <asm/irq.h>
 #include <asm/setup.h>
 #include <asm/signal.h>

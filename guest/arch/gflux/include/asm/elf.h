@@ -3,11 +3,22 @@
 #define _ASM_GFLUX_ELF_H
 
 #include <linux/types.h>
+#include <uapi/linux/elf.h>
+
 #include <asm/ptrace.h>
-#include <asm/host_elf.h>
+
+#ifdef CONFIG_GFLUX_HOST_LINUX
+#include <asm/host_exec.h>
+#endif
+
+#define ELF_HWCAP gflux_elf_hwcap
+#define ELF_HWCAP2 gflux_elf_hwcap2
 
 /* The ELF loader checks ET_EXEC/ET_DYN; the module loader checks ET_REL. */
-#define elf_check_arch(x) ((x)->e_machine == EM_X86_64)
+static inline bool elf_check_arch(const struct elf64_hdr *x)
+{
+	return x->e_machine == EM_X86_64;
+}
 #define ELF_CLASS ELFCLASS64
 #define ELF_DATA ELFDATA2LSB
 #define ELF_ARCH EM_X86_64

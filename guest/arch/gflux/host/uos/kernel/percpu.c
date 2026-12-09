@@ -9,7 +9,7 @@
 #include <linux/smp.h>
 #include <linux/topology.h>
 
-#include <asm/host.h>
+#include <asm/platform.h>
 #include <asm/sections.h>
 #include <asm/switcher.h>
 

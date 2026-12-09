@@ -10,6 +10,7 @@ bool gflux_vdso_shared_page(const struct page *page);
 
 void gflux_vdso_init(void);
 int gflux_map_vdso(struct mm_struct *mm);
+int gflux_vdso_unmapped_area(unsigned long len, unsigned long *base);
 #endif
 
 #endif

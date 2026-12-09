@@ -18,7 +18,7 @@ GFLUX_HOST_INCLUDE := $(srctree)/arch/gflux/host/$(GFLUX_HOST)/include
 LINUXINCLUDE := -I$(GFLUX_HOST_INCLUDE) \
 	-I$(srctree)/arch/gflux/include \
 	-I$(objtree)/arch/gflux/include/generated \
-	-I$(GFLUX_HOST_INCLUDE)/uapi \
+	$(if $(wildcard $(GFLUX_HOST_INCLUDE)/uapi),-I$(GFLUX_HOST_INCLUDE)/uapi) \
 	-I$(srctree)/arch/gflux/include/uapi \
 	-I$(objtree)/arch/gflux/include/generated/uapi \
 	-I$(srctree)/arch/x86/include \

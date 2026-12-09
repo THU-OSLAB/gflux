@@ -9,6 +9,7 @@
 #include <linux/syscalls.h>
 
 #include <asm/aspace.h>
+#include <asm/vdso.h>
 
 #include <gflux/uos/boot.h>
 
@@ -205,4 +206,13 @@ SYSCALL_DEFINE6(mmap, unsigned long, addr, unsigned long, len,
 	if (offset_in_page(off))
 		return -EINVAL;
 	return ksys_mmap_pgoff(addr, len, prot, flags, fd, off >> PAGE_SHIFT);
+}
+
+/* Place the vDSO inside the application address window the host backs. */
+int gflux_vdso_unmapped_area(unsigned long len, unsigned long *base)
+{
+	*base = get_unmapped_area(NULL, 0, len, 0, 0);
+	if (IS_ERR_VALUE(*base))
+		return (long)*base;
+	return gflux_range_valid(*base, len) ? 0 : -EINVAL;
 }

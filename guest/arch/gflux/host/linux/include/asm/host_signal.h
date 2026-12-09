@@ -31,11 +31,4 @@ void gflux_signal_register_init_task(struct task_struct *task);
 void gflux_signal_unregister_init_task(struct task_struct *task);
 void gflux_agent_wake(void);
 
-#ifdef CONFIG_GFLUX_RUNC
-int gflux_exec_init(void);
-void gflux_exec_wake(void);
-void gflux_exec_record_init_status(int status);
-
-#endif
-
 #endif /* _ASM_GFLUX_HOST_SIGNAL_H */

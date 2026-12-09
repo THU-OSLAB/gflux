@@ -2,7 +2,9 @@
 #ifndef _ASM_GFLUX_UNISTD_H
 #define _ASM_GFLUX_UNISTD_H
 
+#ifdef CONFIG_GFLUX_HOST_LINUX
 #include <asm/host_unistd.h>
+#endif
 
 #ifdef CONFIG_X86_64
 

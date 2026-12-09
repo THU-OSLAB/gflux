@@ -2,7 +2,12 @@
 #ifndef _ASM_GFLUX_PCI_H
 #define _ASM_GFLUX_PCI_H
 
-#define pcibios_assign_all_busses() 0
+static inline int pcibios_assign_all_busses(void)
+{
+	return 0;
+}
+/* Keep asm-generic/pci.h from replacing this with the generic default. */
+#define pcibios_assign_all_busses pcibios_assign_all_busses
 #define PCIBIOS_MIN_IO 0x1000
 #define PCIBIOS_MIN_MEM 0x10000000
 

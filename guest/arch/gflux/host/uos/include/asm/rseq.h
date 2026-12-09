@@ -32,6 +32,4 @@ static __always_inline void gflux_rseq_clear_notify(struct thread_info *ti)
 		: "i"(~(1 << (TIF_GFLUX_RSEQ % 8))) : "memory", "cc");
 }
 
-bool gflux_rseq_inactive_notify(struct task_struct *task, struct pt_regs *regs);
-
 #endif

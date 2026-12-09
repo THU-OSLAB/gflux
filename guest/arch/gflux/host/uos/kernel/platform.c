@@ -6,7 +6,7 @@
 #include <linux/time64.h>
 
 #include <asm/aspace.h>
-#include <asm/host.h>
+#include <asm/platform.h>
 #include <asm/host_call.h>
 #include <asm/host_irq.h>
 #include <asm/image.h>

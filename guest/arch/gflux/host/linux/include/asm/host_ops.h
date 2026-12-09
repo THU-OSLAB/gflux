@@ -6,16 +6,10 @@
 
 extern struct gflux_host_operations *gflux_ops;
 
-#define GFLUX_CLONE_FLAGS                                                    \
-	(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_THREAD | CLONE_SIGHAND | \
-	 SIGCHLD)
-
 #include <asm/current.h>
+#include <asm/fpu.h>
 #include <asm/processor.h>
 #include <asm/smp.h>
-
-struct task_struct;
-void gflux_fpu_save(struct task_struct *task);
 
 /* Calls into the host process are bracketed by these; see kernel/process.c. */
 bool gflux_host_code_enter(void);

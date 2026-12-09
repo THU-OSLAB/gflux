@@ -5,6 +5,8 @@
 #include <linux/mman.h>
 #include <linux/rmap.h>
 
+#include <asm/vdso.h>
+
 /* gflux physical addresses are identity-mapped inside this host-backed window. */
 int valid_phys_addr_range(phys_addr_t addr, size_t size)
 {
@@ -53,4 +55,11 @@ unsigned long arch_get_unmapped_area(struct file *filp, unsigned long addr,
 	info.align_mask = 0;
 	info.align_offset = pgoff << PAGE_SHIFT;
 	return vm_unmapped_area(&info);
+}
+
+/* Place the vDSO in the application address window the host backs. */
+int gflux_vdso_unmapped_area(unsigned long len, unsigned long *base)
+{
+	*base = get_unmapped_area(NULL, 0, len, 0, 0);
+	return IS_ERR_VALUE(*base) ? (long)*base : 0;
 }

@@ -6,7 +6,7 @@
 #include <linux/swap.h>
 
 #include <asm/numa.h>
-#include <asm/host.h>
+#include <asm/platform.h>
 #include <asm/ptpool.h>
 
 unsigned long memory_start, memory_end;

@@ -55,6 +55,10 @@ static inline void regs_set_return_value(struct pt_regs *regs, unsigned long rc)
 	regs->ax = rc;
 }
 
+/*
+ * Remains a macro: current_pt_regs() is defined by linux/ptrace.h, after
+ * this header, so an inline function cannot name it here.
+ */
 #define current_user_stack_pointer() current_pt_regs()->sp
 #define compat_user_stack_pointer() current_pt_regs()->sp
 
@@ -90,8 +94,15 @@ static inline void user_stack_pointer_set(struct pt_regs *regs,
 	regs->sp = val;
 }
 
-#define user_mode(regs) (regs->umode)
-#define kernel_mode(regs) (!regs->umode)
+static inline int user_mode(struct pt_regs *regs)
+{
+	return regs->umode;
+}
+
+static inline int kernel_mode(struct pt_regs *regs)
+{
+	return !regs->umode;
+}
 
 #define MAX_REG_OFFSET (offsetof(struct pt_regs, sp))
 /**

@@ -20,6 +20,7 @@
 #include <asm/current.h>
 #include <asm/fpu.h>
 #include <asm/processor.h>
+#include <asm/switcher.h>
 #include <asm/syscall.h>
 #include <asm/syscalls.h>
 
