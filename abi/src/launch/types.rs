@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 pub const FILE_EXPORT: &str = "gflux-file-export";
 pub const EXPORT_FILESYSTEM: &str = "gflux-export";
-pub const MAGIC: &[u8; 8] = b"GFLXOCI7";
+pub const MAGIC: &[u8; 8] = b"GFLXOCI8";
 pub const MAX_BYTES: usize = 1024 * 1024;
 pub const MAX_STRINGS: usize = 1024;
 pub const MAX_MOUNTS: usize = 64;
@@ -19,6 +19,9 @@ pub const MAX_SECCOMP_INSNS: usize = 4096;
 pub const MAX_DEVICE_RULES: usize = 256;
 const ALL_FLAGS: u32 = ROOT_READONLY | TERMINAL | NO_NEW_PRIVILEGES | WAIT_FOR_START;
 const NEWNET: u32 = 0x4000_0000;
+const MS_REC: u64 = 0x4000;
+/// MS_UNBINDABLE, MS_PRIVATE, MS_SLAVE and MS_SHARED.
+const PROPAGATIONS: [u64; 4] = [1 << 17, 1 << 18, 1 << 19, 1 << 20];
 const NAMESPACES: u32 =
     0x80 | 0x0200_0000 | 0x0002_0000 | 0x0400_0000 | 0x0800_0000 | 0x2000_0000 | 0x4000_0000;
 
@@ -142,6 +145,9 @@ pub struct Launch {
     pub capabilities: Capabilities,
     pub masked_paths: Vec<String>,
     pub readonly_paths: Vec<String>,
+    /// mount(2) propagation flags applied to the workload root once it is in
+    /// place: zero, or one propagation type optionally with `MS_REC`.
+    pub root_propagation: u64,
 }
 
 impl Launch {
@@ -172,6 +178,8 @@ impl Launch {
             || self.limits.len() > 16
             || self.masked_paths.len() > MAX_STRINGS
             || self.readonly_paths.len() > MAX_STRINGS
+            || (self.root_propagation != 0
+                && !PROPAGATIONS.contains(&(self.root_propagation & !MS_REC)))
         {
             return Err(Error::Bounds);
         }

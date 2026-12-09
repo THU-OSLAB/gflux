@@ -83,6 +83,7 @@ impl Launch {
         for path in self.masked_paths.iter().chain(&self.readonly_paths) {
             writer.string(path)?;
         }
+        writer.wide(self.root_propagation);
         if let Some(score) = self.oom_score_adj {
             writer.word(score as u32);
         }
@@ -193,6 +194,7 @@ impl Launch {
         for _ in 0..nreadonly {
             launch.readonly_paths.push(reader.string()?);
         }
+        launch.root_propagation = reader.wide()?;
         if flags & WIRE_OOM_SCORE_ADJ != 0 {
             launch.oom_score_adj = Some(reader.word()? as i32);
         }
@@ -332,6 +334,7 @@ mod tests {
             argv: vec!["/bin/echo".into(), "hello".into()],
             env: vec!["LANG=C".into()],
             umask: 0o022,
+            root_propagation: 0x4000 | 1 << 19,
             device_nodes: vec![DeviceNode {
                 path: "/dev/net/tun".into(),
                 mode: 0o020_666,
@@ -369,6 +372,9 @@ mod tests {
         plan.device_nodes[0].mode = 0o100_644;
         assert_eq!(plan.validate(), Err(Error::Policy));
         plan.device_nodes.clear();
+        plan.root_propagation = 1 << 19 | 1 << 20;
+        assert_eq!(plan.validate(), Err(Error::Bounds));
+        plan.root_propagation = 0;
         plan.capabilities = Capabilities {
             present: 0b00110,
             masks: [0, 0, 1, 0, 0],

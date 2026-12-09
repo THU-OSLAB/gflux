@@ -10,7 +10,15 @@ pub struct Program {
     _environment: Vec<CString>,
     arguments: Vec<*mut c_char>,
     environment: Vec<*mut c_char>,
-    mounts: Vec<(CString, CString, bool)>,
+    exports: Vec<Export>,
+}
+
+struct Export {
+    tag: CString,
+    fd: CString,
+    target: Option<CString>,
+    readonly: bool,
+    shared: bool,
 }
 unsafe impl Sync for Program {}
 
@@ -36,16 +44,22 @@ impl Program {
             .collect();
         argv.push(std::ptr::null_mut());
         envp.push(std::ptr::null_mut());
-        let mut mounts = Vec::new();
-        for mount in &config.mounts {
-            if !mount.target.starts_with('/') || mount.target.split('/').any(|part| part == "..") {
+        let mut exports = Vec::new();
+        for export in &config.exports {
+            if export
+                .target
+                .as_ref()
+                .is_some_and(|t| !t.starts_with('/') || t.split('/').any(|part| part == ".."))
+            {
                 return Err(io::Error::other("invalid bootstrap mount target"));
             }
-            mounts.push((
-                CString::new(mount.source.as_str()).map_err(io::Error::other)?,
-                CString::new(mount.target.as_str()).map_err(io::Error::other)?,
-                mount.readonly,
-            ));
+            exports.push(Export {
+                tag: cstring(&export.tag)?,
+                fd: cstring(&export.fd.to_string())?,
+                target: export.target.as_deref().map(cstring).transpose()?,
+                readonly: export.readonly,
+                shared: export.shared,
+            });
         }
         Ok(Self {
             path: CString::new(config.program.as_str()).map_err(io::Error::other)?,
@@ -53,7 +67,7 @@ impl Program {
             _environment: environment,
             arguments: argv,
             environment: envp,
-            mounts,
+            exports,
         })
     }
 
@@ -95,16 +109,22 @@ impl Program {
                 return Err(io::Error::from_raw_os_error(-result as i32));
             }
         }
-        for (source, target, readonly) in &self.mounts {
+        for export in &self.exports {
+            unsafe {
+                register(kernel, export)?;
+            }
+            let Some(target) = &export.target else {
+                continue;
+            };
             unsafe {
                 mkdir(kernel, target.to_str().map_err(io::Error::other)?)?;
             }
-            let flags = if *readonly { libc::MS_RDONLY } else { 0 };
+            let flags = if export.readonly { libc::MS_RDONLY } else { 0 };
             let result = unsafe {
                 kernel.syscall(
                     libc::SYS_mount,
                     [
-                        source.as_ptr() as usize,
+                        export.tag.as_ptr() as usize,
                         target.as_ptr() as usize,
                         c"gflux_hostfs".as_ptr() as usize,
                         flags as usize,
@@ -125,6 +145,53 @@ impl Program {
         checked(result)?;
         Ok(())
     }
+}
+
+/// fsconfig(2) commands that set a flag and a string parameter.
+const FSCONFIG_SET_FLAG: usize = 0;
+const FSCONFIG_SET_STRING: usize = 1;
+
+/// Register an export with the guest hostfs: its tag names the inherited
+/// descriptor of a detached host mount tree. Only the bootstrap, which is a
+/// guest kernel task, may bind a tag to a host descriptor.
+unsafe fn register(kernel: &Kernel, export: &Export) -> io::Result<()> {
+    let context = unsafe {
+        kernel.syscall(
+            libc::SYS_fsopen,
+            [c"gflux_hostfs".as_ptr() as usize, 0, 0, 0, 0, 0],
+        )
+    };
+    checked(context)?;
+    let mut parameters = vec![
+        (FSCONFIG_SET_STRING, c"source", export.tag.as_ptr()),
+        (FSCONFIG_SET_STRING, c"fd", export.fd.as_ptr()),
+    ];
+    if export.shared {
+        parameters.push((FSCONFIG_SET_FLAG, c"shared", std::ptr::null()));
+    }
+    let mut result = 0;
+    for (command, key, value) in parameters {
+        result = unsafe {
+            kernel.syscall(
+                libc::SYS_fsconfig,
+                [
+                    context as usize,
+                    command,
+                    key.as_ptr() as usize,
+                    value as usize,
+                    0,
+                    0,
+                ],
+            )
+        };
+        if result < 0 {
+            break;
+        }
+    }
+    unsafe {
+        kernel.syscall(libc::SYS_close, [context as usize, 0, 0, 0, 0, 0]);
+    }
+    checked(result)
 }
 
 unsafe fn mkdir(kernel: &Kernel, path: &str) -> io::Result<()> {

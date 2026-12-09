@@ -132,9 +132,6 @@ pub(super) fn normalize_mount(
         );
         let canonical = fs::canonicalize(requested)?;
         let file = !uos && canonical.is_file();
-        if recursive && !file {
-            return Err(invalid("recursive directory exports are unsupported"));
-        }
         let source = if file {
             canonical
         } else {
@@ -145,6 +142,7 @@ pub(super) fn normalize_mount(
             tag: tag.clone(),
             source,
             read_only: flags & libc::MS_RDONLY != 0,
+            recursive: recursive && !file,
             cache,
             epoch: 1,
         });

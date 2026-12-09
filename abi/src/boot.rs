@@ -1,13 +1,23 @@
 //! Host boot inputs, distinct from the workload's OCI-derived launch data.
 use alloc::{string::String, vec::Vec};
 
+/// One export the host process hands to the guest: an inherited descriptor
+/// for the root of a detached host mount tree, registered under `tag`.
+/// The bootstrap mounts the export at `target` when it has one; init mounts
+/// the others by tag. Each export can be mounted once.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HostMount {
-    pub source: String,
-    pub target: String,
+pub struct HostExport {
+    pub tag: String,
+    pub fd: i32,
+    #[serde(default)]
+    pub target: Option<String>,
     #[serde(default)]
     pub readonly: bool,
+    /// The host or another sandbox may change the export while the guest
+    /// runs; the guest then expires its cached names and attributes.
+    #[serde(default)]
+    pub shared: bool,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -34,5 +44,5 @@ pub struct LinuxBoot {
     #[serde(default)]
     pub diagnostics: Option<String>,
     #[serde(default)]
-    pub mounts: Vec<HostMount>,
+    pub exports: Vec<HostExport>,
 }

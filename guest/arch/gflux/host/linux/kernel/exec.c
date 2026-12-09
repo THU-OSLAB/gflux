@@ -4,6 +4,7 @@
 #include <linux/mm.h>
 #include <gflux/linux/guest_image.h>
 #include <asm/host_ops.h>
+#include <asm/hostfs.h>
 #include <asm/syscall.h>
 #include <asm/vdso.h>
 
@@ -23,6 +24,7 @@ long gflux_kernel_exec(const char *path, char **argv, char **envp)
 			    (const char *const *)envp);
 	if (ret)
 		return ret;
+	gflux_hostfs_seal();
 	/* The bootstrap's host code ends here; the task runs its new program. */
 	gflux_host_code_leave(true);
 	syscall_exit_to_user_mode(current_pt_regs());

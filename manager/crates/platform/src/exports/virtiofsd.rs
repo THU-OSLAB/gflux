@@ -91,14 +91,21 @@ impl VirtiofsSession {
             .open(&export.source)?;
         // A /proc/self/fd path refers to the old namespace's mount after
         // unshare. Clone a detached mount from the pinned inode, then attach
-        // it only inside the child namespace (Linux >= 5.2). Not recursive:
-        // nested host mounts are not implicitly authorized by this export.
+        // it only inside the child namespace (Linux >= 5.2).
+        let recursive = export.recursive;
         let tree_fd = unsafe {
             libc::syscall(
                 libc::SYS_open_tree,
                 source.as_raw_fd(),
                 c"".as_ptr(),
-                libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC | libc::AT_EMPTY_PATH as u32,
+                libc::OPEN_TREE_CLONE
+                    | libc::OPEN_TREE_CLOEXEC
+                    | libc::AT_EMPTY_PATH as u32
+                    | if recursive {
+                        libc::AT_RECURSIVE as u32
+                    } else {
+                        0
+                    },
             )
         };
         if tree_fd < 0 {
@@ -171,6 +178,7 @@ impl VirtiofsSession {
                 }
                 let flags = libc::MS_BIND
                     | libc::MS_REMOUNT
+                    | if recursive { libc::MS_REC } else { 0 }
                     | libc::MS_NOSUID
                     | libc::MS_NODEV
                     | if readonly { libc::MS_RDONLY } else { 0 };

@@ -10,8 +10,8 @@ pub enum Host {
 }
 
 impl Host {
-    /// Mount a directory export, or the single file export the Linux transport
-    /// publishes under `<tag>/file`.
+    /// Mount the export registered under `tag` at `target`. A Linux export
+    /// may be a single file, mounted on a file target.
     pub fn mount_export_node(
         self,
         tag: &str,
@@ -35,11 +35,13 @@ impl Host {
                 flags,
                 None,
             ),
-            Self::Linux => {
-                let suffix = if file { "/file" } else { "" };
-                let source = syscall::string(&format!("/gflux-exports/{tag}{suffix}"))?;
-                mount::bind_mount(&source, target, flags)
-            }
+            Self::Linux => mount::mount(
+                Some(&syscall::string(tag)?),
+                target,
+                Some(c"gflux_hostfs"),
+                flags,
+                None,
+            ),
         }
     }
 }

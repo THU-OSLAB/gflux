@@ -1,14 +1,12 @@
 //! Authorized export policy shared by storage providers.
 //! A session owns export daemons and must outlive its VM.
 #[cfg(target_os = "linux")]
-mod file;
-#[cfg(target_os = "linux")]
 mod manifest;
+#[cfg(target_os = "linux")]
+pub mod tree;
 #[cfg(target_os = "linux")]
 mod virtiofsd;
 
-#[cfg(target_os = "linux")]
-pub use file::FileExport;
 #[cfg(target_os = "linux")]
 pub use manifest::{Manifest, validate_cache_aliases};
 #[cfg(target_os = "linux")]
@@ -41,6 +39,8 @@ pub struct Export {
     pub source: PathBuf,
     #[serde(default = "default_read_only")]
     pub read_only: bool,
+    #[serde(default)]
+    pub recursive: bool,
     #[serde(default)]
     pub cache: Cache,
     #[serde(default = "default_epoch")]

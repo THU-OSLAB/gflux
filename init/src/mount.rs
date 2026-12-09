@@ -1,8 +1,7 @@
 //! Mount installation used to assemble the workload's filesystem view.
-use crate::syscall::{check, fd, string};
+use crate::syscall::{check, string};
 use std::ffi::CStr;
 use std::io;
-use std::os::fd::AsRawFd;
 
 #[repr(C)]
 #[derive(Default)]
@@ -36,76 +35,6 @@ pub fn mount(
             source.map_or_else(|| "none".into(), CStr::to_string_lossy),
             kind.map_or_else(|| "bind".into(), CStr::to_string_lossy),
         ),
-    )?;
-    Ok(())
-}
-
-/// Clone and configure a bind mount before attaching it to the held target.
-/// A failure leaves the target unchanged; closing the tree retires the clone.
-pub fn bind_mount(source: &CStr, target: &CStr, flags: u64) -> io::Result<()> {
-    let recursive = if flags & libc::MS_REC != 0 { 0x8000 } else { 0 };
-    let tree = fd(
-        unsafe {
-            libc::syscall(
-                libc::SYS_open_tree,
-                libc::AT_FDCWD,
-                source.as_ptr(),
-                1 | libc::O_CLOEXEC | recursive,
-            )
-        } as i32,
-        "clone bind mount",
-    )?;
-    let mut attributes = MountAttr::default();
-    for (flag, attribute) in [
-        (libc::MS_RDONLY, 1),
-        (libc::MS_NOSUID, 2),
-        (libc::MS_NODEV, 4),
-        (libc::MS_NOEXEC, 8),
-        (libc::MS_NODIRATIME, 0x80),
-    ] {
-        if flags & flag != 0 {
-            attributes.set |= attribute;
-        } else {
-            attributes.clear |= attribute;
-        }
-    }
-    if flags & (libc::MS_NOATIME | libc::MS_RELATIME | libc::MS_STRICTATIME) != 0 {
-        attributes.clear |= 0x70;
-        if flags & libc::MS_NOATIME != 0 {
-            attributes.set |= 0x10;
-        } else if flags & libc::MS_STRICTATIME != 0 {
-            attributes.set |= 0x20;
-        }
-    }
-    check(
-        unsafe {
-            libc::syscall(
-                libc::SYS_mount_setattr,
-                tree.as_raw_fd(),
-                c"".as_ptr(),
-                libc::AT_EMPTY_PATH | recursive,
-                &attributes,
-                std::mem::size_of::<MountAttr>(),
-            )
-        },
-        "configure bind mount",
-    )?;
-    let target = fd(
-        unsafe { libc::open(target.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) },
-        "bind target",
-    )?;
-    check(
-        unsafe {
-            libc::syscall(
-                libc::SYS_move_mount,
-                tree.as_raw_fd(),
-                c"".as_ptr(),
-                target.as_raw_fd(),
-                c"".as_ptr(),
-                4 | 0x40,
-            )
-        },
-        "attach bind mount",
     )?;
     Ok(())
 }
