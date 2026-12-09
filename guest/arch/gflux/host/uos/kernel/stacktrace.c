@@ -10,13 +10,8 @@
 #include <asm/kdebug.h>
 
 #ifdef CONFIG_PRINTK
-#if defined(CONFIG_FRAME_POINTER) && !defined(__s390__)
-/*
- * Stack frame layout with frame pointers enabled. It should work all
- * architectures gflux supports, including arm, aarch64, i386, powerpc and x86_64.
- *
- * FIXME: update for s390
- */
+#ifdef CONFIG_FRAME_POINTER
+/* Stack frame layout with frame pointers enabled. */
 struct stack_frame {
 	struct stack_frame *next_frame;
 	unsigned long return_address;

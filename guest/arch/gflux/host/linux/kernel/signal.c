@@ -354,7 +354,7 @@ void signal_fault(struct pt_regs *regs, void __user *frame, char *where)
 /*
  * Restore FPU state from a sigframe:
  */
-bool restore_fpstate(void __user *buf)
+static bool restore_fpstate(void __user *buf)
 {
 	bool success = false;
 	unsigned int size = PAGE_SIZE;

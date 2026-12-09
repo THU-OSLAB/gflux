@@ -10,7 +10,6 @@ struct gflux_boot_info;
 void gflux_pt_boot_info(const struct gflux_boot_info *boot);
 void gflux_pt_reserve(void);
 void gflux_pt_init(void);
-void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level);
 void *gflux_pt_alloc_reclaim(struct mm_struct *mm, unsigned int level);
 void gflux_pt_free(void *table);
 bool gflux_pt_frame(unsigned long physical);
@@ -24,6 +23,5 @@ void gflux_pt_check_mapping(struct mm_struct *mm, unsigned long addr,
 static inline void gflux_pt_check_mapping(struct mm_struct *mm, unsigned long addr,
 					 void *ptep, unsigned int nr) { }
 #endif
-void gflux_pt_assert_reclaimed(struct mm_struct *mm);
 
 #endif

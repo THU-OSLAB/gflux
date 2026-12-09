@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
- * Guest interrupts on host/uos: the timer, IPIs, console and device
- * interrupts, all delivered as pending guest vectors in the thread state page.
+ * Guest interrupts on host/uos: the timer, IPIs and device interrupts,
+ * all delivered as pending guest vectors in the thread state page.
  */
 #define pr_fmt(fmt) "irq: " fmt
 
@@ -16,16 +16,14 @@
 #include <linux/tick.h>
 #include <linux/types.h>
 
-#include <asm/host_call.h>
 #include <asm/host_irq.h>
 #include <asm/irq.h>
 #include <asm/irq_regs.h>
 #include <asm/irqflags.h>
 #include <asm/processor.h>
+#include <asm/switcher.h>
 
 #include <gflux/uos/event.h>
-
-extern int gflux_timer_irq;
 
 #ifdef CONFIG_SMP
 static void handle_ipi(struct pt_regs *regs);
@@ -84,20 +82,14 @@ void init_IRQ(void)
 }
 
 #ifdef CONFIG_SMP
-static void send_ipi(int to, int vector)
-{
-	BUG_ON(vector < 0 || vector >= GFLUX_IPI_NR);
-	BUG_ON(gflux_abi_post(to, GFLUX_EVENT_IPI_BASE + vector));
-}
-
 void arch_smp_send_reschedule(int cpu)
 {
-	send_ipi(cpu, GFLUX_IPI_RESCHED);
+	gflux_send_ipi(cpu, GFLUX_IPI_RESCHED);
 }
 
 void arch_send_call_function_single_ipi(int cpu)
 {
-	send_ipi(cpu, GFLUX_IPI_CALLFUNC);
+	gflux_send_ipi(cpu, GFLUX_IPI_CALLFUNC);
 }
 
 void arch_send_call_function_ipi_mask(const struct cpumask *mask)
@@ -105,17 +97,17 @@ void arch_send_call_function_ipi_mask(const struct cpumask *mask)
 	int cpu;
 
 	for_each_cpu(cpu, mask)
-		send_ipi(cpu, GFLUX_IPI_CALLFUNC);
+		gflux_send_ipi(cpu, GFLUX_IPI_CALLFUNC);
 }
 
 void gflux_tick_broadcast(int cpu)
 {
-	send_ipi(cpu, GFLUX_IPI_TICKBC);
+	gflux_send_ipi(cpu, GFLUX_IPI_TICKBC);
 }
 
 void gflux_shutdown(int cpu)
 {
-	send_ipi(cpu, GFLUX_IPI_SHUTDOWN);
+	gflux_send_ipi(cpu, GFLUX_IPI_SHUTDOWN);
 }
 
 static void handle_ipi(struct pt_regs *regs)
@@ -162,8 +154,6 @@ void gflux_dispatch_vector(struct pt_regs *regs, unsigned int vector)
 	regs->irq_vector = vector;
 	if (vector == GFLUX_EVENT_TIMER) {
 		do_irq(regs, gflux_timer_desc);
-	} else if (vector == GFLUX_EVENT_CONSOLE && gflux_console_irq >= 0) {
-		do_irq(regs, irq_to_desc(gflux_console_irq));
 	} else if (vector >= GFLUX_EVENT_DEVICE_BASE &&
 		   vector < GFLUX_EVENT_DEVICE_BASE + GFLUX_EVENT_DEVICE_COUNT) {
 		struct pt_regs *old_regs;

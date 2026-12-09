@@ -13,19 +13,22 @@
 #include <asm/irq.h>
 #include <asm/irqflags.h>
 #include <asm/ptpool.h>
-#include <asm/seed.h>
 #include <asm/switcher.h>
 
 unsigned long gflux_memory_start;
 unsigned long gflux_instance_id;
 unsigned long gflux_memory_size;
 u64 gflux_tsc_hz;
-int gflux_console_irq = -1;
 static struct {
 	u64 origin;
 	u64 rtc_seconds;
 	u64 rtc_tsc;
 } clock = { .rtc_seconds = U64_MAX };
+
+void read_persistent_clock64(struct timespec64 *ts)
+{
+	gflux_wall_clock_read(ts);
+}
 
 void gflux_console_write(const char *text, unsigned int len)
 {
@@ -46,7 +49,10 @@ void __noreturn gflux_cpu_stop(unsigned long code)
 	for (;;) cpu_relax();
 }
 
-static __noreturn void platform_panic(void)
+/* Linux's panic blink hook. A guest panic stops this CPU and leaves the
+ * instance to the host; fatal boot failures use the same path.
+ */
+static long __noreturn platform_panic(int state)
 {
 	gflux_cpu_stop(1);
 }
@@ -69,7 +75,7 @@ u64 gflux_clock_read(void)
 	u64 cycles;
 	if (!gflux_tsc_hz) {
 		platform_debug("[linux] missing TSC calibration\n");
-		platform_panic();
+		platform_panic(1);
 	}
 	asm volatile("lfence; rdtsc" : "=a"(low), "=d"(high) : : "memory");
 	cycles = (((u64)high << 32) | low) - clock.origin;
@@ -98,13 +104,24 @@ void gflux_wall_clock_read(struct timespec64 *ts)
 }
 
 
-/* Publish this CPU's switcher state page once per-CPU storage is live. */
-void gflux_register_switcher(void)
+void gflux_host_state_register(struct gflux_thread_state *state)
 {
-	int cpu = raw_smp_processor_id();
+	long result = gflux_abi_syscall1(GFLUX_HOST_SYSCALL_SWITCHER_STATE,
+					 (unsigned long)state);
 
-	gflux_thread_state_attach(cpu);
-	gflux_thread_state_init(cpu);
+	if (result)
+		panic("cannot register the thread state of CPU %d: %ld",
+		      (int)state->cpu, result);
+}
+
+void gflux_host_post(int cpu, unsigned int vector)
+{
+	BUG_ON(gflux_abi_post(cpu, vector));
+}
+
+void gflux_host_halt(void)
+{
+	BUG_ON(gflux_abi_syscall1(GFLUX_HOST_SYSCALL_HALT, 0));
 }
 
 static void platform_console_write(struct console *console, const char *text, unsigned int length)
@@ -120,24 +137,25 @@ static struct console platform_console = {
 void __noreturn gflux_start(const struct gflux_boot_info *boot)
 {
 	u32 low, high;
+
+	panic_blink = platform_panic;
 	if (boot->magic != GFLUX_BOOT_MAGIC || boot->version != GFLUX_BOOT_VERSION ||
 	    boot->size != sizeof(*boot) || boot->cpu_id != 0 ||
 	    !boot->cpu_count || boot->cpu_count > NR_CPUS) {
 		platform_debug("[linux] invalid boot header: magic=%x version=%u size=%u cpu=%u/%u expected=%zu/%u\n",
 			       boot->magic, boot->version, boot->size, boot->cpu_id,
 			       boot->cpu_count, sizeof(*boot), NR_CPUS);
-		platform_panic();
+		platform_panic(1);
 	}
 	if (gflux_image_init(boot))
-		platform_panic();
-	gflux_seed_init(boot->seed_state);
+		platform_panic(1);
 	gflux_instance_id = boot->instance_id;
 	platform_debug("[linux] instance=%lu physical_bias=%lx\n", gflux_instance_id, gflux_physical_bias);
 	gflux_memory_start = boot->memory_start;
 	if (gflux_layout_init(boot)) {
 		platform_debug("[linux] invalid layout: start=%lx size=%lx\n",
 			       boot->memory_start, boot->memory_size);
-		platform_panic();
+		platform_panic(1);
 	}
 	gflux_memory_size = boot->memory_size;
 	platform_debug("[linux] boot header accepted: memory=%lx+%lx pt=%llx+%llx\n",
@@ -152,5 +170,5 @@ void __noreturn gflux_start(const struct gflux_boot_info *boot)
 	platform_debug("[linux] entry: memory=%lx+%lx tsc_hz=%llu\n",
 		    gflux_memory_start, gflux_memory_size, gflux_tsc_hz);
 	gflux_start_kernel(boot);
-	platform_panic();
+	platform_panic(1);
 }

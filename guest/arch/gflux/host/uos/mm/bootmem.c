@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/mm.h>
 #include <linux/memblock.h>
-#include <linux/memory.h>
 #include <linux/printk.h>
 #include <linux/sizes.h>
 #include <linux/swap.h>
@@ -15,10 +14,7 @@ unsigned long memory_start, memory_end;
 void *empty_zero_page;
 EXPORT_SYMBOL(empty_zero_page);
 
-unsigned long mem_size;
-static unsigned long dma_mem_size;
-
-
+static unsigned long mem_size;
 
 static inline void update_max_low_pfn(phys_addr_t end)
 {
@@ -62,24 +58,20 @@ static void __init bootmem_add_region(unsigned long *base, unsigned long size,
 	}
 }
 
-void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
+void __init bootmem_init(unsigned long mem_sz)
 {
 	unsigned long base_addr, normal_mem_size;
 
-	dma_mem_size = ALIGN(dma_sz, MIN_MEMORY_BLOCK_SIZE);
 	normal_mem_size = ALIGN(mem_sz, PAGE_SIZE);
-	if (dma_mem_size < dma_sz || normal_mem_size < mem_sz ||
-	    dma_mem_size > gflux_memory_size ||
-	    normal_mem_size > gflux_memory_size - dma_mem_size)
+	if (normal_mem_size < mem_sz || normal_mem_size > gflux_memory_size)
 		panic("boot memory exceeds host RAM allocation");
-	mem_size = dma_mem_size + normal_mem_size;
+	mem_size = normal_mem_size;
 	memory_start = gflux_memory_start;
 	if (!mem_size || memory_start > ULONG_MAX - mem_size)
 		panic("invalid host RAM allocation");
 	memory_end = memory_start + mem_size;
 
 	base_addr = memory_start;
-	bootmem_add_region(&base_addr, dma_mem_size, MIN_MEMORY_BLOCK_SIZE);
 	bootmem_add_region(&base_addr, normal_mem_size, PAGE_SIZE);
 	BUG_ON(base_addr != memory_end);
 	gflux_pt_reserve();
@@ -95,12 +87,7 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 
 void __init arch_zone_limits_init(unsigned long *zones_max_pfn)
 {
-
-#ifdef CONFIG_ZONE_DMA
-	zones_max_pfn[ZONE_DMA] = PFN_DOWN(memory_start + dma_mem_size);
-#endif
 	zones_max_pfn[ZONE_NORMAL] = max_low_pfn;
-
 }
 
 void __init misc_mem_init(void)
@@ -119,52 +106,3 @@ void __init misc_mem_init(void)
 void free_initmem(void)
 {
 }
-
-/*
- * Memory hotplug specific functions
- */
-#ifdef CONFIG_MEMORY_HOTPLUG
-/*
-  * After memory hotplug the variables max_pfn, max_low_pfn and high_memory need
-  * updating.
-  */
-static void update_end_of_memory_vars(u64 start, u64 size)
-{
-	unsigned long end_pfn = PFN_UP(start + size);
-
-	if (end_pfn > max_pfn) {
-		max_pfn = end_pfn;
-		max_low_pfn = end_pfn;
-		high_memory = (void *)__va(max_pfn * PAGE_SIZE - 1) + 1;
-		memory_end = max_pfn << PAGE_SHIFT;
-	}
-}
-
-int arch_add_memory(int nid, u64 start, u64 size, struct mhp_params *params)
-{
-	unsigned long start_pfn = start >> PAGE_SHIFT;
-	unsigned long nr_pages = size >> PAGE_SHIFT;
-	int ret;
-
-	if (!pgprot_val(params->pgprot))
-		pr_err("add_memory: pgprot is not set\n");
-
-	ret = __add_pages(nid, start_pfn, nr_pages, params);
-	WARN_ON_ONCE(ret);
-
-	/* update max_pfn, max_low_pfn and high_memory */
-	update_end_of_memory_vars(start_pfn << PAGE_SHIFT,
-				  nr_pages << PAGE_SHIFT);
-
-	return ret;
-}
-
-void __ref arch_remove_memory(u64 start, u64 size, struct vmem_altmap *altmap)
-{
-	unsigned long start_pfn = start >> PAGE_SHIFT;
-	unsigned long nr_pages = size >> PAGE_SHIFT;
-
-	__remove_pages(start_pfn, nr_pages, altmap);
-}
-
-#endif /* CONFIG_MEMORY_HOTPLUG */

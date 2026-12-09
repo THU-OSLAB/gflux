@@ -95,31 +95,6 @@ extern int gflux_signal_handler(int sig, void *info, void *ucontext);
 
 extern long gflux_kernel_exec(const char *path, char **argv, char **envp);
 
-/**
- * gflux_kmalloc - allocate kernel memory
- *
- * @size: allocation size in bytes
- *
- * Return: pointer to allocated memory, or NULL on failure.
- */
-extern void *gflux_kmalloc(unsigned long size);
-
-/**
- * gflux_kfree - free kernel memory allocated by gflux_kmalloc
- *
- * @addr: pointer to memory to free
- */
-extern void gflux_kfree(const void *addr);
-
-/**
- * gflux_is_kernel_memory - check if a pointer is in kernel memory
- *
- * @ptr: pointer to check
- *
- * Return: 1 if pointer is in kernel memory, 0 otherwise.
- */
-extern int gflux_is_kernel_memory(const void *ptr);
-
 typedef enum {
 	GFLUX_IPI_RESCHED = 0,
 	GFLUX_IPI_CALLFUNC,

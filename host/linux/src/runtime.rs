@@ -64,10 +64,7 @@ struct State<'a> {
 unsafe impl Sync for State<'_> {}
 
 fn kernel_command_line(config: &LinuxBoot) -> io::Result<CString> {
-    let mut line = format!(
-        "{} mem={} dma_size={}",
-        config.command_line, config.memory_bytes, config.dma_bytes
-    );
+    let mut line = format!("{} mem={}", config.command_line, config.memory_bytes);
     #[cfg(target_arch = "x86_64")]
     if config.counter_hz != 0 {
         // The x86 early boot ABI represents TSC frequency in whole kHz.

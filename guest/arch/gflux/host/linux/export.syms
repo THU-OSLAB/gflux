@@ -2,9 +2,6 @@ gflux_start_kernel
 gflux_start_kernel_secondary
 gflux_syscall_env
 gflux_signal_handler
-gflux_kmalloc
-gflux_kfree
-gflux_is_kernel_memory
 gflux_kernel_exec
 gflux_guest_image_describe
 gflux_guest_image_start

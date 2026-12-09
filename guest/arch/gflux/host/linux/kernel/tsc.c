@@ -10,6 +10,7 @@
 #include <asm/cpuid.h>
 #include <asm/cpufeature.h>
 #include <asm/cpufeatures.h>
+#include <asm/host_smp.h>
 #include <asm/tsc.h>
 
 unsigned int __read_mostly cpu_khz; /* TSC clocks / usec, not used here */
@@ -158,14 +159,6 @@ noinstr u64 gflux_tsc_sched_clock(void)
 	return (jiffies_64 - INITIAL_JIFFIES) * (1000000000 / HZ);
 }
 
-/*
- * Generate a sched_clock if you already have a TSC value.
- */
-u64 gflux_sched_clock_from_tsc(u64 tsc)
-{
-	return cycles_2_ns(tsc);
-}
-
 #if defined(CONFIG_ARCH_WANTS_NO_INSTR) || defined(CONFIG_GENERIC_SCHED_CLOCK)
 u64 sched_clock_noinstr(void) __attribute__((alias("gflux_tsc_sched_clock")));
 #define gflux_sched_clock_noinstr sched_clock_noinstr
@@ -217,7 +210,7 @@ static unsigned long cpu_khz_from_cpuid(void)
 /*
  * Determine TSC frequency via CPUID, else return 0.
  */
-unsigned long tsc_khz_from_cpuid(void)
+static unsigned long tsc_khz_from_cpuid(void)
 {
 	unsigned int eax_denominator, ebx_numerator, ecx_hz, edx;
 	unsigned int crystal_khz;

@@ -9,7 +9,6 @@ struct irq_desc;
 
 /* Permanent descriptors published before activation. */
 extern struct irq_desc *gflux_timer_desc;
-extern int gflux_console_irq;
 
 #ifdef CONFIG_PCI_MSI
 void gflux_handle_device_irq(unsigned int slot);

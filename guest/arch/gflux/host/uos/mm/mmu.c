@@ -55,12 +55,7 @@ pgd_t *pgd_alloc(struct mm_struct *mm)
 	return root;
 }
 
-bool gflux_user_alias_addr_valid(unsigned long addr)
-{
-	return addr < TASK_SIZE;
-}
-
-static pte_t prepare_pte(struct mm_struct *mm, unsigned long addr, pte_t pte)
+pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr, pte_t pte)
 {
 	unsigned long value = pte_val(pte), physical = value & GFLUX_PFN_MASK;
 	bool app = mm != &init_mm && addr < TASK_SIZE;
@@ -110,11 +105,6 @@ static pte_t prepare_pte(struct mm_struct *mm, unsigned long addr, pte_t pte)
 	return __pte(value);
 }
 
-pte_t gflux_prepare_pte(struct mm_struct *mm, unsigned long addr, pte_t pte)
-{
-	return prepare_pte(mm, addr, pte);
-}
-
 void flush_tlb_all(void)
 {
 	BUG_ON(gflux_aspace_invalidate(&init_mm, 0, ULONG_MAX & PAGE_MASK));
@@ -137,19 +127,9 @@ void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
 		flush_tlb_range(vma, address, address + PAGE_SIZE);
 }
 
-void flush_tlb_kernel_vm(void)
-{
-	flush_tlb_all();
-}
-
 void flush_tlb_kernel_range(unsigned long start, unsigned long end)
 {
 	BUG_ON(gflux_aspace_invalidate(&init_mm, start, end));
-}
-
-void __flush_tlb_one(unsigned long addr)
-{
-	flush_tlb_kernel_range(addr & PAGE_MASK, (addr & PAGE_MASK) + PAGE_SIZE);
 }
 
 void gflux_flush_tlb_gather(struct mm_struct *mm, unsigned long start,

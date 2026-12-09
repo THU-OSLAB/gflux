@@ -31,26 +31,8 @@ define gflux_configure_gnu
     $(eval LD_FMT := $(shell $(LD) -r -print-output-format))
 endef
 
-define gflux_llvm_target_to_ld_fmt
-    $(if $(filter $(CROSS_COMPILE),x86_64-linux-gnu),elf64-x86-64,\
-        $(error Unsupported LLVM target $(CROSS_COMPILE)))
-endef
-
-define gflux_configure_llvm
-    $(eval LLVM_PREFIX := $(if $(filter %/,$(LLVM)),$(LLVM)))
-    $(eval LLVM_SUFFIX := $(if $(filter -%,$(LLVM)),$(LLVM)))
-    export CLANG_TARGET_FLAGS_lkl := $(CROSS_COMPILE)
-    export CC := $(LLVM_PREFIX)clang$(LLVM_SUFFIX)
-    export CXX := $(LLVM_PREFIX)clang++$(LLVM_SUFFIX)
-    export LD := $(LLVM_PREFIX)ld.lld$(LLVM_SUFFIX)
-    export AR := $(LLVM_PREFIX)llvm-ar$(LLVM_SUFFIX)
-    $(eval LD := $(LLVM_PREFIX)ld.lld$(LLVM_SUFFIX))
-    $(eval CC := $(LLVM_PREFIX)clang$(LLVM_SUFFIX))
-    $(eval LD_FMT := $(call gflux_llvm_target_to_ld_fmt))
-endef
-
 define gflux_apply_build_config
-	$(if $(LLVM),$(call gflux_configure_llvm),$(call gflux_configure_gnu))
+	$(call gflux_configure_gnu)
     $(if $(filter $(gflux_input_origins),$(MAX_CPUS_ORIGIN)),\
         $(call gflux_set_config_var,MAX_CPUS,$(MAX_CPUS)),\
         $(if $(strip $(CONFIG_GFLUX_MAX_CPUS)),,$(call gflux_set_config_var,MAX_CPUS,1)))
@@ -66,13 +48,12 @@ define gflux_apply_build_config
     $(if $(filter $(gflux_input_origins),$(RUNC_ORIGIN)),\
         $(if $(call gflux_flag_enabled,$(RUNC)),$(call gflux_set_config_var,RUNC,y),$(call gflux_set_config_var,RUNC,n)),\
         $(if $(strip $(CONFIG_GFLUX_RUNC)),,$(call gflux_set_config_var,RUNC,y)))
-	$(call gflux_arch_configure)
     $(eval EXEC_FMT := $(shell echo $(LD_FMT) | cut -d "-" -f1))
 
     $(call gflux_host_configure)
 endef
 
-CONFIG_EXPORTS := LOCAL_TIMER MAX_CPUS SMP RUNC POSIX JSMN
+CONFIG_EXPORTS := MAX_CPUS SMP RUNC POSIX JSMN
 
 define gflux_reset_exported_config
 $(foreach name,$(CONFIG_EXPORTS),$(eval undefine CONFIG_GFLUX_$(name)))

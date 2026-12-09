@@ -6,12 +6,11 @@
 #include <linux/compiler.h>
 #include <asm/current.h>
 #include <asm/smp.h>
-#include <asm/host_mm.h>
+#include <asm/host_dev.h>
 #include <asm/host_ops.h>
 
-atomic_t shutdown_cpu = ATOMIC_INIT(-1);
+static atomic_t shutdown_cpu = ATOMIC_INIT(-1);
 static bool shutdown_cpu_done[NR_CPUS] = { false };
-extern int is_running;
 
 static __always_inline __noreturn void gflux_thread_longjmp_exit(int cpu)
 {
@@ -27,10 +26,6 @@ void gflux_cpu_exit(void)
 	local_irq_disable();
 
 	WRITE_ONCE(shutdown_cpu_done[cpu], true);
-
-	while (READ_ONCE(is_running)) {
-		cpu_relax();
-	}
 
 	/* just exit and wait the leader */
 	gflux_thread_longjmp_exit(cpu);
@@ -60,10 +55,7 @@ void machine_halt(void)
 		while (!READ_ONCE(shutdown_cpu_done[i]))
 			cpu_relax();
 
-	/* Release the APs while the shared mm descriptor is still usable. */
-	WRITE_ONCE(is_running, false);
-
-	gflux_host_mm_exit();
+	gflux_host_dev_exit();
 
 	gflux_thread_longjmp_exit(cpu);
 }

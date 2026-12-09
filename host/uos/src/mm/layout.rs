@@ -128,7 +128,7 @@ mod tests {
     fn boot_ranges_match_l1_admission() {
         let boot = crate::boot::BOOT_INFO;
         assert_eq!(boot.version, gflux_abi::uos::boot::BOOT_VERSION);
-        assert_eq!(boot.size, 160);
+        assert_eq!(boot.size, 152);
         assert_eq!(boot.rtc_seconds, u64::MAX);
         assert_eq!(boot.reserved_count as usize, USER_RESERVED.len());
         let mut previous = 0;

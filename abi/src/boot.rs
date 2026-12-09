@@ -36,8 +36,6 @@ pub struct LinuxBoot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oom_score_adj: Option<i32>,
     #[serde(default)]
-    pub dma_bytes: u64,
-    #[serde(default)]
     pub counter_hz: u64,
     #[serde(default)]
     pub command_line: String,

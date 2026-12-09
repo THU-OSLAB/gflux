@@ -18,7 +18,6 @@
 
 #include <asm/host.h>
 #include <asm/irq.h>
-#include <asm/kasan.h>
 #include <asm/setup.h>
 #include <asm/signal.h>
 #include <asm/smp.h>
@@ -29,21 +28,13 @@
 
 #include <uapi/linux/sched/types.h>
 
-int is_running;
-
 unsigned long gflux_elf_hwcap, gflux_elf_hwcap2;
 
 static unsigned int gflux_nr_cpus __initdata = NR_CPUS;
 
 static char cmd_line[COMMAND_LINE_SIZE];
 
-long gflux_panic_blink(int state)
-{
-	gflux_cpu_stop(1);
-}
-
 static unsigned long mem_size = MIN_MEMORY_BLOCK_SIZE;
-static unsigned long dma_size = 0;
 
 static int __init setup_mem_size(char *str)
 {
@@ -52,24 +43,11 @@ static int __init setup_mem_size(char *str)
 }
 early_param("mem", setup_mem_size);
 
-static int __init setup_dma_size(char *str)
-{
-#ifdef CONFIG_ZONE_DMA
-	dma_size = memparse(str, NULL);
-	if (dma_size && dma_size < MIN_MEMORY_BLOCK_SIZE)
-		dma_size = MIN_MEMORY_BLOCK_SIZE;
-#endif
-	return 0;
-}
-early_param("dma_size", setup_dma_size);
-
 void __init setup_arch(char **cl)
 {
 	int i;
 
 	*cl = cmd_line;
-
-	panic_blink = gflux_panic_blink;
 
 	fill_cpuinfo(&boot_cpu_data);
 
@@ -79,7 +57,7 @@ void __init setup_arch(char **cl)
 	for (i = 0; i < gflux_nr_cpus; i++)
 		set_cpu_possible(i, true);
 
-	bootmem_init(mem_size, dma_size);
+	bootmem_init(mem_size);
 	gflux_vdso_init();
 	misc_mem_init();
 }

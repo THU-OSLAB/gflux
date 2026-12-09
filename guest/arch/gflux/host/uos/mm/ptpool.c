@@ -115,7 +115,7 @@ void __init gflux_pt_init(void)
 		pool_pages, pool_start, bootstrap_pages);
 }
 
-void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
+static void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 {
 	unsigned long flags, index;
 	void *table;
@@ -313,15 +313,4 @@ void gflux_pt_check_mapping(struct mm_struct *mm, unsigned long addr,
 		BUG_ON(addr != slot->address + (index << shift));
 }
 #endif
-
-/* Called after the final mmdrop and an RCU barrier by the lifecycle test. */
-void gflux_pt_assert_reclaimed(struct mm_struct *mm)
-{
-	unsigned long flags, i;
-
-	raw_spin_lock_irqsave(&pool_lock, flags);
-	for (i = 0; i < pool_pages; i++)
-		BUG_ON(slots[i].owner == mm);
-	raw_spin_unlock_irqrestore(&pool_lock, flags);
-}
 

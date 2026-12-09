@@ -24,49 +24,13 @@ void gflux_save_task_xstate(struct task_struct *task)
 	struct xregs_state *xstate = task_xstate(task);
 	u64 mask = GFLUX_XSAVE_MASK;
 	int error;
-	bool control_only = task->thread.call_fp_control_saved;
 
-	task->thread.call_fp_control_saved = false;
-	/* A pooled CALL return did not XRSTOR its software-modified image.
-	 * XSAVEOPT may elide unchanged components associated with that area;
-	 * materialize them fully before using modified optimization again.
-	 */
-	if (control_only || !boot_cpu_has(X86_FEATURE_XSAVEOPT)) {
+	if (!boot_cpu_has(X86_FEATURE_XSAVEOPT)) {
 		save_xstate_full(xstate);
 		return;
 	}
 	XSTATE_OP(XSAVEOPT, xstate, (u32)mask, (u32)(mask >> 32), error);
 	WARN_ON_ONCE(error);
-}
-
-/* A SysV C call may clobber vector/x87 data, but never another task's
- * FP controls. Retain an initialized task-private image (never the incoming
- * task's live registers) and update its actual control state before
- * restoring it on return. Application syscalls, faults and tracing stay exact.
- */
-void gflux_save_call_fp_control(struct task_struct *task)
-{
-	struct xregs_state *xstate = task_xstate(task);
-	u16 cw;
-	u32 mxcsr;
-
-	asm volatile("fnstcw %0; stmxcsr %1"
-		: "=m"(cw), "=m"(mxcsr) : : "memory");
-	/* Vector/x87 data and status are caller-clobbered. A standard XRSTOR
-	 * loads MXCSR whenever its SSE/AVX request bits are set, independently
-	 * of XSTATE_BV. An empty x87 stack retains only a non-default CW.
-	 * Initializing vectors also guarantees isolation at a different-mm
-	 * return, without retaining an obsolete vector payload in the header.
-	 */
-	xstate->header.xfeatures = cw != 0x37f ? XFEATURE_MASK_FP : 0;
-	xstate->i387.cwd = cw;
-	xstate->i387.swd = 0;
-	xstate->i387.twd = 0;
-	xstate->i387.fop = 0;
-	xstate->i387.rip = 0;
-	xstate->i387.rdp = 0;
-	xstate->i387.mxcsr = mxcsr;
-	task->thread.call_fp_control_saved = true;
 }
 
 DEFINE_PER_CPU(bool, in_kernel_fpu);
@@ -81,7 +45,6 @@ void kernel_fpu_begin_mask(unsigned int kfpu_mask)
 	if (!irqs_disabled())
 		local_bh_disable();
 	this_cpu_write(in_kernel_fpu, true);
-	current->thread.call_fp_control_saved = false;
 
 	if (!test_thread_flag(TIF_NEED_FPU_LOAD) &&
 	    test_thread_flag(TIF_USER)) {
@@ -112,8 +75,6 @@ int copy_fpstate(struct task_struct *p)
 	struct xregs_state *child_xstate = task_xstate(p);
 	struct xregs_state *current_xstate = task_xstate(current);
 
-	p->thread.call_fp_control_saved = false;
-	current->thread.call_fp_control_saved = false;
 	/* Materialize live user state before copying it into the child. */
 	if (!test_thread_flag(TIF_NEED_FPU_LOAD)) {
 		save_xstate_full(current_xstate);

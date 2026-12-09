@@ -9,30 +9,9 @@ KBUILD_CFLAGS += -mno-sse -mno-mmx -mno-sse2 -mno-3dnow -mno-avx
 KBUILD_CPPFLAGS += -I$(GFLUX_ROOT)/abi/include
 KBUILD_CFLAGS += -fno-builtin
 
-exec_format = $(firstword $(subst -, ,$(CONFIG_OUTPUT_FORMAT)))
-
-ifneq (,$(filter elf64 elf32,$(exec_format)))
 KBUILD_CFLAGS += -fPIC
-else ifneq (,$(filter pe,$(exec_format)))
-ifneq ($(CONFIG_OUTPUT_FORMAT),pe-x86-64)
-prefix=_
-KBUILD_CFLAGS += -fno-leading-underscore
-endif
-# Keep the arch-specific system headers reachable when building with O=.
-LINUXINCLUDE := -isystem $(srctree)/arch/gflux/host/linux/include/system $(LINUXINCLUDE)
-# workaround for https://gcc.gnu.org/bugzilla/show_bug.cgi?id=52991
-KBUILD_CFLAGS += -mno-ms-bitfields -D__DISABLE_EXPORTS
-else ifneq (,$(CONFIG_OUTPUT_FORMAT))
-$(error Unrecognized platform: $(CONFIG_OUTPUT_FORMAT))
-endif
 
-ifeq ($(shell uname -s), Linux)
 NPROC=$(shell nproc)
-else ifneq ($(shell uname -s | grep MSYS),)
-NPROC=${NUMBER_OF_PROCESSORS}
-else # e.g., FreeBSD
-NPROC=$(shell sysctl -n hw.ncpu)
-endif
 
 GFLUX_INSTALL_JOB_FLAG = $(lastword $(filter -j% --jobs=%,$(MAKEFLAGS)))
 GFLUX_INSTALL_JOBS = $(strip $(if $(GFLUX_INSTALL_JOB_FLAG),\

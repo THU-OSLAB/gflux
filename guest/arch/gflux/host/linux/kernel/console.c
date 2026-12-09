@@ -274,60 +274,6 @@ static ssize_t gflux_cons_file_write(struct file *file, const char __user *buf,
 	return done;
 }
 
-static void gflux_cons_write_host(long host_fd, const char *buf, size_t len)
-{
-	size_t off = 0;
-
-	if (host_fd < 0 || !buf)
-		return;
-
-	while (off < len) {
-		long ret =
-			host_write(host_fd, buf + off, len - off);
-
-		if (ret <= 0)
-			break;
-		off += (size_t)ret;
-	}
-}
-
-static bool gflux_cons_host_fd_needs_crlf(long host_fd)
-{
-	struct termios host_termios = {};
-
-	if (host_ioctl(host_fd, TCGETS, (unsigned long)&host_termios) < 0)
-		return false;
-
-	return (host_termios.c_oflag & (OPOST | ONLCR)) !=
-	       (OPOST | ONLCR);
-}
-
-static void gflux_cons_write_host_crlf(long host_fd, const char *buf,
-				      size_t len, bool *last_was_cr)
-{
-	size_t start = 0;
-	size_t i;
-
-	for (i = 0; i < len; i++) {
-		bool preceded_by_cr;
-
-		if (buf[i] != '\n')
-			continue;
-
-		preceded_by_cr = i ? buf[i - 1] == '\r' : *last_was_cr;
-		if (preceded_by_cr)
-			continue;
-
-		gflux_cons_write_host(host_fd, buf + start, i - start);
-		gflux_cons_write_host(host_fd, "\r\n", 2);
-		start = i + 1;
-	}
-
-	gflux_cons_write_host(host_fd, buf + start, len - start);
-	if (len)
-		*last_was_cr = buf[len - 1] == '\r';
-}
-
 static struct gflux_cons_tty_session *
 gflux_cons_tty_session_from_port(struct tty_port *port)
 {
@@ -928,7 +874,7 @@ console_initcall(gflux_printk_init);
  * TTY registration needs the character-device and TTY classes initialized.
  * The printk console is independent and already captures early diagnostics.
  */
-int __init gflux_cons_init(void)
+static int __init gflux_cons_init(void)
 {
 	int ret;
 

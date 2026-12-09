@@ -4,7 +4,6 @@
 #include <linux/sched/mm.h>
 #include <linux/mman.h>
 #include <linux/rmap.h>
-#include <asm/host_mm.h>
 
 /* gflux physical addresses are identity-mapped inside this host-backed window. */
 int valid_phys_addr_range(phys_addr_t addr, size_t size)

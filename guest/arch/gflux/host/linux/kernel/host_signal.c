@@ -18,7 +18,6 @@
 #include <linux/kstrtox.h>
 #include <linux/uaccess.h>
 #include <asm/extable.h>
-#include "../mm.h"
 #include <asm/host_ops.h>
 #include <asm/mmu.h>
 #include <asm/processor.h>

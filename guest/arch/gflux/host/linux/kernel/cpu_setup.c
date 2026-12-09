@@ -1,6 +1,9 @@
 #include <linux/string.h>
 #include <linux/kernel.h>
 #include <linux/sched/clock.h>
+#include <linux/seq_file.h>
+#include <linux/cpu.h>
+#include <linux/export.h>
 #include <asm/sparsemem.h>
 #include <asm/unistd.h>
 #include <asm/setup.h>
@@ -280,11 +283,6 @@ void __init fill_cpuinfo(struct cpuinfo_x86 *c)
 		set_cpu_cap(c, X86_FEATURE_PREFER_YMM);
 }
 
-void gflux_arch_set_percpu(unsigned long offset)
-{
-	wrgsbase(offset);
-}
-
 #ifdef CONFIG_SMP
 DECLARE_EARLY_PER_CPU(bool, init_done);
 
@@ -295,3 +293,107 @@ void __init gflux_arch_setup_secondary(int cpu)
 }
 #endif
 
+
+#ifdef CONFIG_PROC_FS
+static void *cpuinfo_start(struct seq_file *m, loff_t *pos)
+{
+	if (*pos >= nr_cpu_ids)
+		return NULL;
+
+	return (void *)(unsigned long)(*pos + 1);
+}
+
+static void *cpuinfo_next(struct seq_file *m, void *v, loff_t *pos)
+{
+	(*pos)++;
+	return cpuinfo_start(m, pos);
+}
+
+static void cpuinfo_stop(struct seq_file *m, void *v)
+{
+}
+
+static int show_cpuinfo(struct seq_file *m, void *v)
+{
+	unsigned int cpu = (unsigned long)v - 1;
+	unsigned int i;
+
+	/*
+	 * Expose one conventional record for every gflux virtual CPU.  gflux does
+	 * not model SMT or packages separately, so present the virtual CPUs as
+	 * distinct cores in one virtual package.
+	 */
+	seq_printf(m, "processor\t: %u\n", cpu);
+	seq_puts(m, "vendor_id\t: gflux\n");
+	seq_puts(m, "model name\t: gflux virtual CPU\n");
+	seq_puts(m, "physical id\t: 0\n");
+	seq_printf(m, "siblings\t: %u\n", nr_cpu_ids);
+	seq_printf(m, "core id\t\t: %u\n", cpu);
+	seq_printf(m, "cpu cores\t: %u\n", nr_cpu_ids);
+
+	/* All gflux CPUs use the capabilities collected at process startup. */
+	seq_puts(m, "flags\t\t:");
+	for (i = 0; i < NCAPINTS * 32; i++)
+		if (boot_cpu_has(i) && x86_cap_flags[i])
+			seq_printf(m, " %s", x86_cap_flags[i]);
+	seq_puts(m, "\n\n");
+
+	return 0;
+}
+
+const struct seq_operations cpuinfo_op = {
+	.start	= cpuinfo_start,
+	.next	= cpuinfo_next,
+	.stop	= cpuinfo_stop,
+	.show	= show_cpuinfo,
+};
+#endif
+
+/**
+ * x86_match_cpu - match current CPU again an array of x86_cpu_ids
+ * @match: Pointer to array of x86_cpu_ids. Last entry terminated with
+ *         {}.
+ *
+ * Return the entry if the current CPU matches the entries in the
+ * passed x86_cpu_id match table. Otherwise NULL.  The match table
+ * contains vendor (X86_VENDOR_*), family, model and feature bits or
+ * respective wildcard entries.
+ *
+ * A typical table entry would be to match a specific CPU
+ *
+ * X86_MATCH_VENDOR_FAM_MODEL_FEATURE(INTEL, 6, VFM_MODEL(INTEL_BROADWELL),
+ *				      X86_FEATURE_ANY, NULL);
+ *
+ * Fields can be wildcarded with %X86_VENDOR_ANY, %X86_FAMILY_ANY,
+ * %X86_MODEL_ANY, %X86_FEATURE_ANY (except for vendor)
+ *
+ * Arrays used to match for this should also be declared using
+ * MODULE_DEVICE_TABLE(x86cpu, ...)
+ *
+ * This always matches against the boot cpu, assuming models and features are
+ * consistent over all CPUs.
+ */
+const struct x86_cpu_id *x86_match_cpu(const struct x86_cpu_id *match)
+{
+	const struct x86_cpu_id *m;
+	struct cpuinfo_x86 *c = &boot_cpu_data;
+
+	for (m = match;
+	     m->vendor | m->family | m->model | m->steppings | m->feature;
+	     m++) {
+		if (m->vendor != X86_VENDOR_ANY && c->x86_vendor != m->vendor)
+			continue;
+		if (m->family != X86_FAMILY_ANY && c->x86 != m->family)
+			continue;
+		if (m->model != X86_MODEL_ANY && c->x86_model != m->model)
+			continue;
+		if (m->steppings != X86_STEPPING_ANY &&
+		    !(BIT(c->x86_stepping) & m->steppings))
+			continue;
+		if (m->feature != X86_FEATURE_ANY && !cpu_has(c, m->feature))
+			continue;
+		return m;
+	}
+	return NULL;
+}
+EXPORT_SYMBOL(x86_match_cpu);

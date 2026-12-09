@@ -1,11 +1,11 @@
-#include <asm/host_task.h>
+#include <asm/host_call.h>
 #include <asm/switcher.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 #include <linux/mm.h>
 #include <linux/cpu.h>
 #include <asm/numa.h>
-#include <asm/boot.h>
+#include <asm/processor.h>
 
 DEFINE_PER_CPU_SHARED_ALIGNED(struct completion, cpu_running);
 DECLARE_EARLY_PER_CPU(bool, boot_flag);
@@ -61,14 +61,14 @@ void start_secondary(int cpu)
 {
 	struct mm_struct *mm = &init_mm;
 
-	gflux_arch_set_percpu(per_cpu_offset(cpu));
+	wrgsbase(per_cpu_offset(cpu));
 	/* This host thread entered from the host process with its TLS in FS. */
 	this_cpu_write(tls_pcpu.host_fsbase, rdfsbase());
 	gflux_thread_state_attach(cpu);
 	gflux_thread_state_init(cpu);
 
 	/* Cached physical CPU number. */
-	this_cpu_write(tls_pcpu.host_tid, (int)gflux_host_gettid());
+	this_cpu_write(tls_pcpu.host_tid, (int)host_gettid());
 	BUG_ON(cpu != smp_processor_id());
 
 	/* All kernel threads share the same mm context.  */

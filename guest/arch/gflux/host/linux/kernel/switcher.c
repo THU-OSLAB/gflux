@@ -20,7 +20,7 @@
 
 #include <gflux/linux/switcher.h>
 
-#include "../mm.h"
+#include <asm/host_dev.h>
 
 void gflux_host_state_register(struct gflux_thread_state *state)
 {

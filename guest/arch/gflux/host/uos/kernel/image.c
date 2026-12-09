@@ -51,7 +51,7 @@ EXPORT_SYMBOL(gflux_seed_virt);
 
 int __init gflux_image_init(const struct gflux_boot_info *boot)
 {
-	if (boot->shared_count > 33 || (boot->shared_count && !boot->shared_segments))
+	if (boot->shared_count > 32 || (boot->shared_count && !boot->shared_segments))
 	    return -EINVAL;
 	gflux_physical_bias = boot->physical_bias;
 	image.segments = (void *)boot->shared_segments;

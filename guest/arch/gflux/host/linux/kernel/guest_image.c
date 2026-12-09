@@ -7,7 +7,6 @@
 #include <linux/threads.h>
 #include <linux/build_bug.h>
 #include <gflux/linux/guest_image.h>
-#include <asm/host_ops.h>
 #include <gflux/linux/signal.h>
 
 extern void gflux_host_start_kernel(struct gflux_host_info *host, const char *format, ...)

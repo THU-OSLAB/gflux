@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include <linux/linkage.h>
 
-#if !defined(CONFIG_KASAN) && !defined(CONFIG_KMSAN)
+#if !defined(CONFIG_KMSAN)
 .section .noinstr.text, "ax"
 
 /* Aligned words stay within a mapped page, including the terminating word. */

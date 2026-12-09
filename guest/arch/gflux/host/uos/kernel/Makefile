@@ -1,21 +1,15 @@
 extra-y := vmlinux.lds
 
-KASAN_SANITIZE_stacktrace.o := n
-
 # Keep the existing link/initcall order while exposing all core objects here.
 obj-y = setup.o \
 	exec.o \
 	stacktrace.o \
-	time.o \
 	reboot.o \
-	proc_maps.o \
 	exception.o \
 	../vdso/
 
-obj-y += image.o calibration.o
-obj-y += platform.o irq.o fpu.o switcher.o ../../../kernel/
-CFLAGS_idle.o += -I$(srctree)/kernel/sched
-obj-$(CONFIG_PROC_FS) += instance.o
+obj-y += image.o
+obj-y += platform.o irq.o fpu.o ../../../kernel/
 
 obj-$(CONFIG_MODULES) += module.o
 
@@ -23,7 +17,7 @@ obj-$(CONFIG_SMP) += smpboot.o topology.o
 
 obj-y += entry.o process.o cpu.o ptrace.o signal.o extable.o
 obj-$(CONFIG_SMP) += percpu.o
-obj-$(CONFIG_X86_TSC) += tsc.o
+obj-y += tsc.o
 
 # Reuse Linux 6.6's names, using the gflux copy of the feature definitions.
 obj-$(CONFIG_PROC_FS) += capflags.o proc_cpuinfo.o
@@ -37,10 +31,5 @@ $(obj)/capflags.c: $(srctree)/arch/gflux/include/asm/cpufeatures.h \
 		 $(GFLUX_ROOT)/guest/arch/gflux/scripts/mkcapflags.sh FORCE
 	$(call if_changed,gflux_mkcapflags)
 targets += capflags.c
-
-# Decode denied application I/O instructions with the x86 decoder headers.
-gflux-x86-includes := -I$(srctree)/arch/x86/include
-CFLAGS_ioport.o += $(gflux-x86-includes)
-obj-y += ioport.o
 
 obj-y += timer.o strlen_64.o

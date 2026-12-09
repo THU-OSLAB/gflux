@@ -2,7 +2,9 @@
 #ifndef _ASM_GFLUX_UOS_SWITCHER_H
 #define _ASM_GFLUX_UOS_SWITCHER_H
 
-/* Host/uos side of the shared guest switcher; see kernel/switcher.c. */
+/* Host/uos side of the shared guest switcher; the host calls are in
+ * kernel/platform.c.
+ */
 #define GFLUX_HOST_KERNEL_EXCEPTIONS 1
 #define GFLUX_HOST_PUBLISHES 0
 
@@ -22,7 +24,6 @@ extern union gflux_thread_page gflux_thread_pages[];
 
 void gflux_thread_state_attach(int cpu);
 void gflux_relax_events(void);
-void gflux_register_switcher(void);
 void gflux_thread_state_init(int cpu);
 void gflux_send_ipi(int cpu, int ipi);
 void gflux_dispatch_vector(struct pt_regs *regs, unsigned int vector);

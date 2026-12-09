@@ -112,9 +112,7 @@ impl InstanceMemory {
 
     pub(crate) fn shared_span(&self, address: u64, end: u64) -> bool {
         if self.seed.is_some() {
-            (address >= LINUX_SHARED_START && end <= GUEST_DIRECT_BASE + self.size)
-                || (address >= crate::instance::image::CACHE_VA
-                    && end <= crate::instance::image::CACHE_VA + PAGE)
+            address >= LINUX_SHARED_START && end <= GUEST_DIRECT_BASE + self.size
         } else {
             (self.ram_start == LINUX_IMAGE_END
                 && address >= LINUX_SHARED_START

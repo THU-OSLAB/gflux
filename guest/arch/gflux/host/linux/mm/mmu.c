@@ -3,20 +3,39 @@
 #include <linux/hugetlb.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
+#include <linux/fcntl.h>
 #include <linux/pgtable.h>
+#include <linux/printk.h>
 #include <asm/pgalloc.h>
 
 #include <gflux/linux/abi.h>
 #include <gflux/linux/layout.h>
 
-#include <asm/host_mm.h>
+#include <asm/host_dev.h>
 #include <asm/host_ops.h>
 #include <asm/mmu.h>
 #include <asm/page.h>
 #include <asm/processor.h>
 #include <asm/smp.h>
 #include <asm/tlbflush.h>
-#include "../mm.h"
+
+int gflux_host_dev_fd = -1;
+
+void gflux_host_dev_init(void)
+{
+	gflux_host_dev_fd = host_openat(AT_FDCWD, GFLUX_MM_DEV_PATH,
+					O_RDWR | O_CLOEXEC, 0);
+	if (gflux_host_dev_fd < 0)
+		pr_err("failed to open " GFLUX_MM_DEV_PATH "\n");
+}
+
+void gflux_host_dev_exit(void)
+{
+	if (gflux_host_dev_fd >= 0) {
+		host_close(gflux_host_dev_fd);
+		gflux_host_dev_fd = -1;
+	}
+}
 
 pgd_t swapper_pg_dir[PTRS_PER_PGD];
 
@@ -355,6 +374,7 @@ void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr, bool sl
 	u64 epoch;
 	unsigned int nr = 1;
 
+#ifdef CONFIG_HUGETLB_PAGE
 	if (is_vm_hugetlb_page(vma)) {
 		struct hstate *h = hstate_vma(vma);
 		unsigned long size = huge_page_size(h);
@@ -373,6 +393,7 @@ void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr, bool sl
 			gflux_publish_pte(vma, addr, size >> PAGE_SHIFT, pte, epoch, slow);
 		return;
 	}
+#endif
 
 	addr &= PAGE_MASK;
 	pmdp = gflux_walk_user_pmd(mm, addr);

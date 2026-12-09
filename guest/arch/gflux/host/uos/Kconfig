@@ -31,11 +31,9 @@ config GFLUX_HOST_UOS
 	select GENERIC_GETTIMEOFDAY
 	select HAS_DMA
 	select DMA_OPS if PCI
-	select HAVE_ARCH_KASAN
 	select HAVE_ARCH_MMAP_RND_BITS	if MMU
 	select HAVE_ARCH_SECCOMP_FILTER
 	select HAVE_ARCH_TRACEHOOK
-	select HAVE_EXIT_THREAD
 	select HAVE_MEMBLOCK
 	select HAVE_REGS_AND_STACK_ACCESS_API
 	select HAVE_PERF_EVENTS
@@ -58,9 +56,6 @@ config GFLUX_HOST_UOS
 	select THREAD_INFO_IN_TASK
 	select TRACING
 
-config ARCH_HAS_PROC_MAPS
-	def_bool y
-
 menu "gflux configuration"
 
 config GFLUX_CONSOLE_TTY
@@ -72,28 +67,6 @@ config GFLUX_CONSOLE_TTY
 	help
 	  Use Linux hvc and N_TTY through the arch/gflux console transport.
 	  Application input, termios and terminal signals remain Linux-owned.
-
-choice
-	prompt "Application SYSCALL dispatch"
-	default GFLUX_ZPOLINE_SYSCALLS
-	help
-	  Select how application SYSCALL instructions reach the guest Linux kernel.
-
-config GFLUX_DIRECT_SYSCALLS
-	bool "A: host delegates application SYSCALL to guest"
-	help
-	  Keep application syscall and red-zone bytes unchanged, including JIT.
-	  The host delegates application syscalls to the guest's Linux
-	  dispatcher.
-
-config GFLUX_ZPOLINE_SYSCALLS
-	bool "B: host delegates application SYSCALL through the guest gates"
-	help
-	  Application SYSCALL instructions reach the guest through the existing
-	  call gates; the host keeps direct syscall delegation for instructions
-	  that do not use a gate.
-
-endchoice
 
 config GFLUX_COMPACT_CODE
 	bool "Compact position-independent kernel code"
@@ -187,16 +160,6 @@ config PCI
 config STACKTRACE_SUPPORT
        def_bool y
 
-if KASAN
-config KASAN_SHADOW_OFFSET
-	hex "KASAN shadow offset"
-	default "0"
-
-config KASAN_SHADOW_SIZE
-       hex "KASAN shadow size"
-       default "0"
-endif
-
 config BUILTIN_CMDLINE
 	string "Built-in kernel command string"
 	default ""
@@ -287,6 +250,9 @@ config GFLUX_NUMA_EMULATION
 	  required.
 
 
+config GENERIC_CALIBRATE_DELAY
+	def_bool y
+
 choice
 	prompt "Timer frequency"
 	default HZ_100
@@ -325,60 +291,5 @@ config HZ
 	default 10000 if HZ_10000
 	default 1000
 
-
-config X86_TSC
-	depends on X86_64
-	bool "Use the Time Stamp Counter (TSC) as the system clock"
-	default n
-
-config GENERIC_CALIBRATE_DELAY
-	depends on X86_TSC
-	def_bool y
-
-
-menu "gflux Debug Options"
-	depends on DEBUG_KERNEL
-
-	config X86_DEBUG_FPU
-		bool "Debug the x86 FPU code"
-		default n
-		help
-		  If this option is enabled then there will be extra sanity
-		  checks and (boot time) debug printouts added to the kernel.
-		  This debugging adds some small amount of runtime overhead
-		  to the kernel.
-
-		  If unsure, say N.
-
-	config X86_DEBUG_SYSCALL
-		bool "Debug x86 syscall handling"
-		default n
-		help
-		  If this option is enabled then there will be extra sanity
-		  checks and debug printouts added to the syscall handling
-		  code. This debugging adds some small amount of runtime
-		  overhead to the kernel.
-
-		  If unsure, say N.
-
-	config DEBUG_CONS_INPUT
-		bool "Debug console input path"
-		default n
-		help
-		  If this option is enabled then the console input thread
-		  will log when input bytes are read from the host.
-
-		  If unsure, say N.
-
-	config DEBUG_PROC_SWITCH
-		bool "Debug process switch"
-		default n
-		help
-		  If this option is enabled then the process switch will log
-		  the process key being switched from and to.
-
-		  If unsure, say N.
-
-endmenu
 
 endmenu

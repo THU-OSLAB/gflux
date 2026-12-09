@@ -24,6 +24,18 @@ bool gflux_vdso_exec_page(const struct page *page)
 		address - (unsigned long)vdso_code < vdso_size;
 }
 
+bool gflux_vdso_shared_page(const struct page *page)
+{
+	if (gflux_vdso_exec_page(page))
+		return true;
+	if (page == virt_to_page(vdso_k_time_data))
+		return true;
+	if (IS_ENABLED(CONFIG_VDSO_GETRANDOM) &&
+	    page == virt_to_page(vdso_k_rng_data))
+		return true;
+	return false;
+}
+
 static int vdso_mremap(const struct vm_special_mapping *sm,
 		      struct vm_area_struct *vma)
 {

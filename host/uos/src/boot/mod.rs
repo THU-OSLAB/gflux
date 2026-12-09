@@ -81,7 +81,6 @@ pub(crate) const BOOT_INFO: BootInfo = BootInfo {
     instance_id: 1,
     shared_segments: 0,
     shared_count: 0,
-    seed_state: 0,
 };
 
 use crate::println;

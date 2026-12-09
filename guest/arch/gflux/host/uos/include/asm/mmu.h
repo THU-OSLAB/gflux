@@ -21,8 +21,6 @@ typedef struct {
 	unsigned long vdso;
 } mm_context_t;
 
-bool gflux_user_alias_addr_valid(unsigned long addr);
-
 #endif
 
 #endif /* _ASM_GFLUX_MMU_H */

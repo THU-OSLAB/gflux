@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-#define pr_fmt(fmt) "sys: " fmt
-
 #include <linux/capability.h>
 #include <linux/entry-common.h>
 #include <linux/err.h>
@@ -17,8 +15,7 @@
 #include <linux/syscalls.h>
 
 #include <asm/current.h>
-#include <asm/host_cpu.h>
-#include <asm/host_mm.h>
+#include <asm/host_call.h>
 #include <asm/mmu.h>
 #include <asm/processor-flags.h>
 #include <asm/processor.h>
@@ -32,23 +29,6 @@ typedef long (*syscall_ptr_t)(long a1, ...);
 
 /* The application syscall table is owned by the shared arch/gflux/kernel/. */
 extern const void *syscall_table[];
-
-#define __SYSCALL(nr, sym) [nr] = #sym,
-asmlinkage const char *syscall_names[] __read_mostly = {
-#include <asm/syscalls_64.h>
-};
-#undef __SYSCALL
-
-#ifdef CONFIG_X86_DEBUG_SYSCALL
-#define dbg_sys(nr, a1, a2, a3, a4, a5, a6, ret)                               \
-	pr_info("[%3ld][%14s](%llx,%llx,%llx,%llx,%llx,%llx)=%ld\n", (long)nr, \
-		syscall_names[nr] + 4, (u64)(a1), (u64)(a2), (u64)(a3),        \
-		(u64)(a4), (u64)(a5), (u64)(a6), (long)(ret));
-#else
-#define dbg_sys(nr, a1, a2, a3, a4, a5, a6, ret) \
-	do {                                     \
-	} while (0)
-#endif
 
 static __always_inline bool do_syscall_func(struct pt_regs *regs, int nr)
 {
@@ -92,9 +72,6 @@ asmlinkage void syscall_entry_env(struct pt_regs *regs, int nr)
 		regs->ax = sys_ni_syscall();
 	current->thread.host_uaccess = false;
 
-	dbg_sys(nr, regs->si, regs->dx, regs->cx, regs->r8, regs->r9,
-		*(u64 *)regs->sp, regs->ax);
-
 	instrumentation_end();
 
 	current->thread.regs = old_regs;
@@ -128,7 +105,7 @@ SYSCALL_DEFINE1(gflux_iopl, unsigned int, level)
 			return -EPERM;
 	}
 
-	ret = gflux_host_iopl(level);
+	ret = host_iopl(level);
 	if (!ret)
 		current->thread.iopl_emul = level;
 	return ret;
@@ -145,7 +122,7 @@ SYSCALL_DEFINE3(gflux_ioperm, unsigned long, from, unsigned long, num, int,
 	     security_locked_down(LOCKDOWN_IOPORT)))
 		return -EPERM;
 
-	return gflux_host_ioperm(from, num, turn_on);
+	return host_ioperm(from, num, turn_on);
 }
 
 SYSCALL_DEFINE6(mmap, unsigned long, addr, unsigned long, len,

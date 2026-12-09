@@ -1,4 +1,3 @@
-#include <asm/host_task.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * NUMA support, based on the x86 implementation.
@@ -16,6 +15,7 @@
 #include <linux/smp.h>
 
 #include <asm/sections.h>
+#include <asm/host_call.h>
 #include <asm/host_ops.h>
 #include <asm/current.h>
 #include <asm/processor.h>
@@ -77,33 +77,14 @@ early_param("numa", numa_parse_early_param);
 cpumask_var_t node_to_cpumask_map[MAX_NUMNODES];
 EXPORT_SYMBOL(node_to_cpumask_map);
 
-static void numa_update_cpu(unsigned int cpu, bool remove)
+void numa_add_cpu(unsigned int cpu)
 {
 	int nid = cpu_to_node(cpu);
 
 	if (nid == NUMA_NO_NODE)
 		return;
 
-	if (remove)
-		cpumask_clear_cpu(cpu, node_to_cpumask_map[nid]);
-	else
-		cpumask_set_cpu(cpu, node_to_cpumask_map[nid]);
-}
-
-void numa_add_cpu(unsigned int cpu)
-{
-	numa_update_cpu(cpu, false);
-}
-
-void numa_remove_cpu(unsigned int cpu)
-{
-	numa_update_cpu(cpu, true);
-}
-
-void numa_clear_node(unsigned int cpu)
-{
-	numa_remove_cpu(cpu);
-	set_cpu_numa_node(cpu, NUMA_NO_NODE);
+	cpumask_set_cpu(cpu, node_to_cpumask_map[nid]);
 }
 
 /*
@@ -211,7 +192,7 @@ void __init setup_per_cpu_areas(void)
 		per_cpu(tls_pcpu.cpu_number, cpu) = cpu;
 
 		if (!cpu) {
-			per_cpu(tls_pcpu.host_tid, cpu) = gflux_host_gettid();
+			per_cpu(tls_pcpu.host_tid, cpu) = host_gettid();
 			wrgsbase(per_cpu_offset(cpu));
 		}
 	}
@@ -281,7 +262,7 @@ static void __init setup_node_data(int nid, u64 start_pfn, u64 end_pfn)
  *
  * The current table is freed.
  */
-void __init numa_free_distance(void)
+static void __init numa_free_distance(void)
 {
 	size_t size;
 
@@ -319,44 +300,6 @@ static int __init numa_alloc_distance(void)
 	pr_debug("Initialized distance table, cnt=%d\n", numa_distance_cnt);
 
 	return 0;
-}
-
-/**
- * numa_set_distance() - Set inter node NUMA distance from node to node.
- * @from: the 'from' node to set distance
- * @to: the 'to'  node to set distance
- * @distance: NUMA distance
- *
- * Set the distance from node @from to @to to @distance.
- * If distance table doesn't exist, a warning is printed.
- *
- * If @from or @to is higher than the highest known node or lower than zero
- * or @distance doesn't make sense, the call is ignored.
- */
-void __init numa_set_distance(int from, int to, int distance)
-{
-	if (!numa_distance) {
-		pr_warn_once("Warning: distance table not allocated yet\n");
-		return;
-	}
-
-	if (from >= numa_distance_cnt || to >= numa_distance_cnt || from < 0 ||
-	    to < 0) {
-		pr_warn_once(
-			"Warning: node ids are out of bound, from=%d to=%d distance=%d\n",
-			from, to, distance);
-		return;
-	}
-
-	if ((u8)distance != distance ||
-	    (from == to && distance != LOCAL_DISTANCE)) {
-		pr_warn_once(
-			"Warning: invalid distance parameter, from=%d to=%d distance=%d\n",
-			from, to, distance);
-		return;
-	}
-
-	numa_distance[from * numa_distance_cnt + to] = distance;
 }
 
 /*

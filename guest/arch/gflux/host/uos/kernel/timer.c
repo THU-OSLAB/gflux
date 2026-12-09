@@ -24,7 +24,7 @@
 
 #include <gflux/uos/timer.h>
 
-int gflux_timer_irq;
+static int gflux_timer_irq;
 struct irq_desc *gflux_timer_desc;
 static DEFINE_PER_CPU_SHARED_ALIGNED(struct gflux_timer_state, timer_state);
 static DEFINE_PER_CPU(bool, timer_logged);

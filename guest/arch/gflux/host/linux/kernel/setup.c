@@ -14,25 +14,21 @@
 #include <linux/signal.h>
 #include <linux/syscalls.h>
 #include <linux/device.h>
-#include <uapi/linux/sched/types.h>
 #include <linux/tick.h>
 #include <linux/memblock.h>
 #include <asm/host_ops.h>
-#include <asm/host_task.h>
+#include <asm/host_call.h>
 #include <asm/unistd.h>
 #include <asm/setup.h>
 #include <asm/syscalls.h>
 #include <asm/smp.h>
-#include <asm/kasan.h>
 #include <gflux/linux/guest_image.h>
-#include <asm/host_mm.h>
+#include <asm/host_dev.h>
 #include <asm/host_signal.h>
 #include <asm/vdso.h>
 
 #include <asm/boot.h>
 
-
-int is_running;
 
 struct gflux_host_operations *gflux_ops __read_mostly;
 static void (*gflux_main_entry)(void *);
@@ -52,14 +48,13 @@ DEFINE_EARLY_PER_CPU(bool, boot_flag, false);
 
 char **early_debug_buf;
 
-long gflux_panic_blink(int state)
+static long gflux_panic_blink(int state)
 {
 	gflux_ops_panic();
 	return 0;
 }
 
 static unsigned long mem_size = MIN_MEMORY_BLOCK_SIZE;
-static unsigned long dma_size = 0;
 
 static int __init setup_mem_size(char *str)
 {
@@ -67,17 +62,6 @@ static int __init setup_mem_size(char *str)
 	return 0;
 }
 early_param("mem", setup_mem_size);
-
-static int __init setup_dma_size(char *str)
-{
-#ifdef CONFIG_ZONE_DMA
-	dma_size = memparse(str, NULL);
-	if (dma_size && dma_size < MIN_MEMORY_BLOCK_SIZE)
-		dma_size = MIN_MEMORY_BLOCK_SIZE;
-#endif
-	return 0;
-}
-early_param("dma_size", setup_dma_size);
 
 void __init setup_arch(char **cl)
 {
@@ -95,7 +79,7 @@ void __init setup_arch(char **cl)
 	for (i = 0; i < gflux_nr_cpus; i++)
 		set_cpu_possible(i, true);
 
-	bootmem_init(mem_size, dma_size);
+	bootmem_init(mem_size);
 	gflux_vdso_init();
 	misc_mem_init();
 }
@@ -176,7 +160,7 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 	for (i = 0; i < host->max_cpus; i++)
 		early_debug_buf[i] = (char *)gflux_ops_mem_alloc(4096);
 
-	gflux_host_mm_init();
+	gflux_host_dev_init();
 	gflux_thread_state_init(0);
 
 	/* init command line */
@@ -188,7 +172,7 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 
 #ifndef CONFIG_SMP
 	tls_pcpu.cpu_number = 0;
-	tls_pcpu.host_tid = gflux_host_gettid();
+	tls_pcpu.host_tid = host_gettid();
 #endif
 
 #ifdef CONFIG_SMP
@@ -219,43 +203,6 @@ void __init __noreturn gflux_start_kernel_secondary(int cpu)
 }
 #endif
 
-static void gflux_may_change_sched_class(struct task_struct *p)
-{
-#ifdef CONFIG_GFLUX_SCHED_FIFO
-	{
-		struct sched_param param = { .sched_priority = 1 };
-		sched_setscheduler_nocheck(p, SCHED_FIFO, &param);
-		pr_info("setup: fifo scheduler\n");
-	}
-#elif defined(CONFIG_GFLUX_SCHED_RR)
-	{
-		struct sched_param param = { .sched_priority = 1 };
-		sched_setscheduler_nocheck(p, SCHED_RR, &param);
-		pr_info("setup: round-robin scheduler\n");
-	}
-#else
-	/* no-op */
-	pr_info("setup: normal scheduler\n");
-#endif
-}
-
-void *gflux_kmalloc(unsigned long size)
-{
-	return kmalloc(size, irqs_disabled() ? GFP_ATOMIC : GFP_KERNEL);
-}
-
-void gflux_kfree(const void *addr)
-{
-	kfree(addr);
-}
-
-int gflux_is_kernel_memory(const void *ptr)
-{
-	unsigned long addr = (unsigned long)ptr;
-
-	return addr >= memory_start && addr < memory_end;
-}
-
 static int gflux_run_init(struct linux_binprm *bprm);
 
 static struct linux_binfmt gflux_run_init_binfmt = {
@@ -263,7 +210,7 @@ static struct linux_binfmt gflux_run_init_binfmt = {
 	.load_binary = gflux_run_init,
 };
 
-struct mm_struct *main_mm = NULL;
+static struct mm_struct *main_mm = NULL;
 
 static int main_entry_wrapper(void *unused)
 {
@@ -290,7 +237,7 @@ static int main_entry_wrapper(void *unused)
 	return 0;
 }
 
-int init(void *unused)
+static int init(void *unused)
 {
 	struct thread_info *ti = current_thread_info();
 	struct task_struct *tsk = current;
@@ -325,9 +272,6 @@ int init(void *unused)
 
 	/* we should set following threads back to normal affinity */
 	set_cpus_allowed_ptr(current, cpu_possible_mask);
-
-	/* may change default scheduler and all childs inherit scheduler class */
-	gflux_may_change_sched_class(current);
 
 	/* I'm not a kthread! */
 	current->flags &= ~PF_KTHREAD;

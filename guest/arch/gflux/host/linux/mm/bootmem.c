@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/mm.h>
 #include <linux/memblock.h>
-#include <linux/memory.h>
-#include <linux/sizes.h>
-#include <linux/swap.h>
+#include <asm/host_dev.h>
 #include <asm/host_ops.h>
 #include <asm/numa.h>
-#include "../mm.h"
-#ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
-#include <asm/host_mm.h>
-#endif
 
 unsigned long memory_start;
 unsigned long memory_end;
@@ -17,26 +11,7 @@ unsigned long memory_end;
 void *empty_zero_page;
 EXPORT_SYMBOL(empty_zero_page);
 
-unsigned long mem_size;
-unsigned long mem_block_size;
-unsigned long *mem_blocks;
-static unsigned long dma_mem_size;
-
-#ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
-/* 0: base pages, 1: 512 MiB hugetlb VMAs, 2: shareable 1 GiB VMAs. */
-static unsigned int static_hugetlb = 2;
-
-static int __init setup_static_hugetlb(char *str)
-{
-	unsigned int value;
-
-	if (kstrtouint(str, 0, &value) || value > 2)
-		return -EINVAL;
-	static_hugetlb = value;
-	return 0;
-}
-early_param("static_hugetlb", setup_static_hugetlb);
-#endif
+static unsigned long mem_size;
 
 static inline void update_max_low_pfn(phys_addr_t end)
 {
@@ -58,9 +33,10 @@ static unsigned long __init bootmem_node_chunk(unsigned long size,
 	return (unsigned long)chunk_units * unit;
 }
 
-static void __init __maybe_unused bootmem_alloc_region(
-	unsigned long *base, unsigned long size, unsigned long alloc_align,
-	unsigned long split_align, unsigned int alloc_flags)
+static void __init bootmem_alloc_region(unsigned long *base, unsigned long size,
+					unsigned long alloc_align,
+					unsigned long split_align,
+					unsigned int alloc_flags)
 {
 	int nid;
 	int nr_nodes;
@@ -93,68 +69,16 @@ static void __init __maybe_unused bootmem_alloc_region(
 	}
 }
 
-void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
+void __init bootmem_init(unsigned long mem_sz)
 {
 	unsigned long base_addr;
-	unsigned long nblocks;
-	unsigned long normal_mem_size;
-	int i;
 
-	mem_block_size = MIN_MEMORY_BLOCK_SIZE;
-	dma_mem_size = ALIGN(dma_sz, mem_block_size);
-	normal_mem_size = ALIGN(mem_sz, PAGE_SIZE);
-	mem_size = dma_mem_size + normal_mem_size;
+	mem_size = ALIGN(mem_sz, PAGE_SIZE);
 	memory_start = GFLUX_MEMORY_ADDR;
 	memory_end = memory_start + mem_size;
-	nblocks = DIV_ROUND_UP(mem_size, mem_block_size);
-	mem_blocks = gflux_ops_mem_alloc(nblocks * sizeof(*mem_blocks));
-	if (!mem_blocks) {
-		gflux_debug("failed to allocate mem_blocks\n");
-		gflux_ops_panic();
-	}
 
 	base_addr = memory_start;
-#ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
-	{
-		unsigned long left;
-		unsigned long chunk;
-		phys_addr_t allocated;
-
-		if (static_hugetlb == 2) {
-			long features = gflux_host_dev_call_mm(GFLUX_DEV_IO_MM_FEATURES, 0);
-
-			if (features < 0 ||
-			    !(features & GFLUX_MM_FEATURE_HUGETLB_PMD_SHARE)) {
-				gflux_debug(
-					"host hugetlb PMD sharing is unavailable\n");
-				gflux_ops_panic();
-			}
-		}
-		if (mem_size % SZ_1G || memory_start % SZ_1G)
-			panic("gflux static hugetlb memory must be 1 GiB aligned");
-		left = mem_size;
-		while (left) {
-			chunk = static_hugetlb == 1 ? SZ_512M : left;
-			allocated = (phys_addr_t)gflux_ops_page_alloc(
-				(void *)base_addr, chunk,
-				static_hugetlb ? SZ_2M : PAGE_SIZE,
-				static_hugetlb ? GFLUX_PAGE_ALLOC_STATIC_HUGE :
-						 0);
-			if (allocated != base_addr)
-				panic("gflux static memory allocation failed");
-			memblock_add_node(base_addr, chunk, 0, 0);
-			base_addr += chunk;
-			left -= chunk;
-		}
-		pr_info("gflux static memory: mode %u, %lu MiB\n",
-			static_hugetlb, mem_size >> 20);
-	}
-#else
-	bootmem_alloc_region(&base_addr, dma_mem_size, mem_block_size,
-			     mem_block_size, GFLUX_PAGE_ALLOC_DMA);
-	bootmem_alloc_region(&base_addr, normal_mem_size, PAGE_SIZE, PAGE_SIZE,
-			     0);
-#endif
+	bootmem_alloc_region(&base_addr, mem_size, PAGE_SIZE, PAGE_SIZE, 0);
 	if (base_addr != memory_end) {
 		gflux_debug("bootmem layout mismatch: 0x%lx != 0x%lx\n",
 			   base_addr, memory_end);
@@ -164,16 +88,10 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_REGISTER_RAM, mem_size))
 		panic("cannot register guest RAM");
 
-	for (i = 0; i < nblocks; i++)
-		mem_blocks[i] = memory_start + i * mem_block_size;
-
 	update_max_low_pfn(memory_end);
 	min_low_pfn = PFN_DOWN(memory_start);
 
 	gflux_debug("kernel memory: 0x%lx - 0x%lx\n", memory_start, memory_end);
-	gflux_debug("kernel dma memory: 0x%lx - 0x%lx\n", memory_start,
-		   memory_start + dma_mem_size);
-
 
 	empty_zero_page = memblock_alloc(PAGE_SIZE, PAGE_SIZE);
 	memset(empty_zero_page, 0, PAGE_SIZE);
@@ -184,12 +102,7 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 
 void __init arch_zone_limits_init(unsigned long *zones_max_pfn)
 {
-
-#ifdef CONFIG_ZONE_DMA
-	zones_max_pfn[ZONE_DMA] = PFN_DOWN(memory_start + dma_mem_size);
-#endif
 	zones_max_pfn[ZONE_NORMAL] = max_low_pfn;
-
 }
 
 void __init misc_mem_init(void)
@@ -199,7 +112,6 @@ void __init misc_mem_init(void)
 	memblock_dump_all();
 }
 
-
 /*
  * In our case __init memory is not part of the page allocator so there is
  * nothing to free.
@@ -207,51 +119,3 @@ void __init misc_mem_init(void)
 void free_initmem(void)
 {
 }
-
-/*
- * Memory hotplug specific functions
- */
-#ifdef CONFIG_MEMORY_HOTPLUG
-/*
-  * After memory hotplug the variables max_pfn, max_low_pfn and high_memory need
-  * updating.
-  */
-static void update_end_of_memory_vars(u64 start, u64 size)
-{
-	unsigned long end_pfn = PFN_UP(start + size);
-
-	if (end_pfn > max_pfn) {
-		max_pfn = end_pfn;
-		max_low_pfn = end_pfn;
-		high_memory = (void *)__va(max_pfn * PAGE_SIZE - 1) + 1;
-	}
-}
-
-int arch_add_memory(int nid, u64 start, u64 size, struct mhp_params *params)
-{
-	unsigned long start_pfn = start >> PAGE_SHIFT;
-	unsigned long nr_pages = size >> PAGE_SHIFT;
-	int ret;
-
-	if (!pgprot_val(params->pgprot))
-		pr_err("add_memory: pgprot is not set\n");
-
-	ret = __add_pages(nid, start_pfn, nr_pages, params);
-	WARN_ON_ONCE(ret);
-
-	/* update max_pfn, max_low_pfn and high_memory */
-	update_end_of_memory_vars(start_pfn << PAGE_SHIFT,
-				  nr_pages << PAGE_SHIFT);
-
-	return ret;
-}
-
-void __ref arch_remove_memory(u64 start, u64 size, struct vmem_altmap *altmap)
-{
-	unsigned long start_pfn = start >> PAGE_SHIFT;
-	unsigned long nr_pages = size >> PAGE_SHIFT;
-
-	__remove_pages(start_pfn, nr_pages, altmap);
-}
-
-#endif /* CONFIG_MEMORY_HOTPLUG */

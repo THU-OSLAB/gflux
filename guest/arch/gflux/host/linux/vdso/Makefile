@@ -5,7 +5,6 @@ obj-y += image.o
 targets += vclock_gettime.o gate.o vdso.so
 GCOV_PROFILE := n
 KCOV_INSTRUMENT := n
-KASAN_SANITIZE := n
 UBSAN_SANITIZE := n
 ccflags-y += -fPIC -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone
 ccflags-y += -DDISABLE_BRANCH_PROFILING -DBUILD_VDSO

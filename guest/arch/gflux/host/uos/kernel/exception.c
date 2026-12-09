@@ -6,7 +6,7 @@
 #include <linux/uaccess.h>
 
 #include <asm/extable.h>
-#include <asm/mmu.h>
+#include <asm/processor.h>
 #include <asm/ptrace.h>
 #include <asm/switcher.h>
 #include <asm/trap_pf.h>
@@ -85,7 +85,7 @@ static bool gflux_kernel_page_fault(struct pt_regs *regs,
 	vm_fault_t fault;
 
 	if (faulthandler_disabled() || irqs_disabled() ||
-	    !mm || !gflux_user_alias_addr_valid(address))
+	    !mm || address >= TASK_SIZE)
 		return false;
 	if (error & X86_PF_RSVD)
 		panic("reserved-bit violation in gflux page table at %lx", address);

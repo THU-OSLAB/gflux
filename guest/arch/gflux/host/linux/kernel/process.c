@@ -1,4 +1,4 @@
-#include <asm/host_cpu.h>
+#include <asm/host_call.h>
 #define pr_fmt(fmt) "process: " fmt
 
 #include <asm/switcher.h>
@@ -16,9 +16,14 @@
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
 #include <linux/uaccess.h>
+#include <linux/binfmts.h>
+#include <linux/elf.h>
+#include <gflux/linux/guest_image.h>
 #include <asm/host_ops.h>
+#include <asm/hostfs.h>
+#include <asm/vdso.h>
 #include <asm/syscalls.h>
-#include "../mm.h"
+#include <asm/host_dev.h>
 #include <asm/current.h>
 #include <asm/mmu_context.h>
 #include <asm/smp.h>
@@ -28,6 +33,7 @@
 #include <asm/irq.h>
 #include <asm/cpuid.h>
 #include <asm/processor.h>
+#include <linux/elfcore.h>
 #include <asm/syscall.h>
 #include <uapi/asm/prctl.h>
 #include <uapi/asm/unistd_64.h>
@@ -49,7 +55,7 @@ DEFINE_PER_CPU(bool, gflux_host_tsc_disabled);
 
 static long gflux_host_set_tsc_mode(unsigned int val)
 {
-	long ret = gflux_host_set_tsc(val);
+	long ret = host_prctl(PR_SET_TSC, val);
 
 	if (!ret)
 		this_cpu_write(gflux_host_tsc_disabled,
@@ -108,7 +114,7 @@ int set_tsc_mode(unsigned int val)
 	return 0;
 }
 
-int copy_fpstate(struct task_struct *p)
+static int copy_fpstate(struct task_struct *p)
 {
 	struct xregs_state *child_xstate = task_xstate(p);
 	struct xregs_state *current_xstate = task_xstate(current);
@@ -371,3 +377,47 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 
 	return ret;
 }
+
+int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
+{
+	return gflux_map_vdso(current->mm);
+}
+
+/* Bootstrap enters once from runtime setup, with the initial IRQ mask still clear. */
+long gflux_kernel_exec(const char *path, char **argv, char **envp)
+{
+	long ret;
+
+	arch_enter_from_user_mode(NULL);
+	local_irq_enable();
+	ret = kernel_execve(path, (const char *const *)argv,
+			    (const char *const *)envp);
+	if (ret)
+		return ret;
+	gflux_hostfs_seal();
+	/* The bootstrap's host code ends here; the task runs its new program. */
+	gflux_host_code_leave(true);
+	syscall_exit_to_user_mode(current_pt_regs());
+	syscall_ret_to_user(current_pt_regs());
+	__builtin_unreachable();
+}
+
+#ifdef CONFIG_COREDUMP
+int gflux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs)
+{
+	gflux_elf_core_copy_regs(*regs, task_pt_regs(task));
+	(*regs)[21] = gflux_task_fsbase(task);
+	return 1;
+}
+
+int elf_core_copy_task_fpregs(struct task_struct *task, elf_fpregset_t *fp)
+{
+	if (task == current && !test_thread_flag(TIF_NEED_FPU_LOAD)) {
+		preempt_disable();
+		save_xstate_full(task_xstate(task));
+		preempt_enable();
+	}
+	memcpy(fp, task_xstate(task), sizeof(*fp));
+	return 1;
+}
+#endif

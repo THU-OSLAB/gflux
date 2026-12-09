@@ -34,16 +34,6 @@
 #include <uapi/asm/prctl.h>
 #include <uapi/asm/unistd_64.h>
 
-#ifdef CONFIG_DEBUG_PROC_SWITCH
-#define dbg_create(p) pr_info("create process %d\n", p)
-#define dbg_switch(from, to) pr_info("switch from %d to %d\n", from, to)
-#define dbg_exit(p) pr_info("exit process %d\n", p)
-#else
-#define dbg_create(p)
-#define dbg_switch(from, to)
-#define dbg_exit(p)
-#endif
-
 DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 	.current_task = &init_task,
 	.stack_top = (unsigned long)init_stack + THREAD_SIZE
@@ -73,14 +63,6 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 {
 	memcpy(dst, src, arch_task_struct_size);
 	return 0;
-}
-
-/* The arch hook Linux expects. gflux keeps xstate in the task stack and has
- * no I/O bitmap, vm86 state or shadow stack, so nothing task-owned survives
- * the task itself.
- */
-void exit_thread(struct task_struct *tsk)
-{
 }
 
 int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
@@ -155,8 +137,6 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 
 void flush_thread(void)
 {
-	current->thread.call_fpu_discardable = false;
-	current->thread.call_fp_control_saved = false;
 	current->thread.fsbase = 0;
 	wrfsbase(0);
 	memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
@@ -185,11 +165,8 @@ void activate_mm(struct mm_struct *prev, struct mm_struct *next)
 __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 						  struct task_struct *next_p)
 {
-	bool shared_call_fp;
-
 	WARN_ON(current != prev_p);
-	shared_call_fp = switch_fpu_prepare(prev_p, next_p);
-	switch_fpu_finish(prev_p, next_p, shared_call_fp);
+	switch_fpu_prepare(prev_p);
 
 	raw_cpu_write(tls_pcpu.current_task, next_p);
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));

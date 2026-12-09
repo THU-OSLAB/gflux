@@ -97,7 +97,7 @@ static inline void *pfn_to_virt(unsigned long pfn)
  * phys_to_page / virt_to_page / page_to_phys are provided by
  * asm/pgtable-mmu.h (UML-canonical) to avoid duplicate definitions.
  */
-void bootmem_init(unsigned long mem_size, unsigned long dma_size);
+void bootmem_init(unsigned long mem_size);
 void misc_mem_init(void);
 
 #include <asm-generic/memory_model.h>

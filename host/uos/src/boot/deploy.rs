@@ -7,7 +7,6 @@ use gflux_abi::uos::boot::{BootInfo, SharedSegment};
 use super::cpu_assignment::CpuAssignment;
 use super::plan::{BootBuilder, STAGED};
 use crate::instance::Runtime;
-use crate::instance::image::CACHE_VA;
 use crate::instance::memory::layout::*;
 use crate::mm::layout::{
     GUEST_DIRECT_BASE, PGD_SHIFT, VMALLOC_END, VMALLOC_START, physical_pointer,
@@ -125,15 +124,7 @@ pub unsafe fn load(host_cpu_mask: u64) -> Option<u64> {
         }
         let table_offset = (crate::MAX_CPUS * size_of::<BootInfo>()) as u64;
         let shared = physical_pointer::<SharedSegment>(bias + INFO_OFFSET + table_offset);
-        // Include the shared kernel control page in both address conversions.
-        unsafe {
-            shared.write(SharedSegment {
-                offset: CACHE_VA - GUEST_DIRECT_BASE,
-                bytes: PAGE,
-                physical: seed.state,
-            })
-        };
-        let mut shared_count = 1;
+        let mut shared_count = 0;
         for segment in seed.segments[..seed.segment_count].iter().flatten() {
             let bytes = (segment.memory_size + PAGE - 1) & !(PAGE - 1);
             let readonly = segment.flags & PF_WRITE == 0;
@@ -190,7 +181,6 @@ pub unsafe fn load(host_cpu_mask: u64) -> Option<u64> {
                 bias + INFO_OFFSET + PAGE,
                 P | U | NX,
             );
-            mapper.map(CACHE_VA, seed.state, seed.state + PAGE, P | W | U | NX);
             mapper.map(
                 GUEST_DIRECT_BASE + STACK_OFFSET,
                 bias + STACK_OFFSET,
@@ -211,7 +201,6 @@ pub unsafe fn load(host_cpu_mask: u64) -> Option<u64> {
             instance_id: index as u64 + 1,
             shared_segments: GUEST_DIRECT_BASE + INFO_OFFSET + table_offset,
             shared_count: shared_count as u64,
-            seed_state: CACHE_VA,
             ..crate::boot::BOOT_INFO
         };
         if let Some((seconds, tsc)) = crate::io::rtc::boot_sample(info.tsc_hz) {

@@ -50,8 +50,8 @@ static int general_set(struct task_struct *task, const struct user_regset *regse
 	    ((values[18] ^ regs->eflags) & ~flags_mask))
 		return -EIO;
 	/* The private frame places ax after di, unlike x86-64 NT_PRSTATUS.
-	 * CALL-gate argument registers keep their original C ABI; the generic
-	 * syscall-info accessor separately exposes all six Linux arguments.
+	 * The saved registers keep their x86-64 syscall ABI positions; the
+	 * generic syscall-info accessor separately exposes all six arguments.
 	 */
 	regs->r15 = values[0]; regs->r14 = values[1]; regs->r13 = values[2];
 	regs->r12 = values[3]; regs->bp = values[4]; regs->bx = values[5];

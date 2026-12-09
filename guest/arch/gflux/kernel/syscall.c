@@ -32,37 +32,18 @@ SYSCALL_DEFINE5(gflux_perf_event_open,
 	return -ENODEV;
 }
 
+/* Only the linux host delegates port I/O; without a definition the system
+ * calls resolve to sys_ni_syscall.
+ */
+cond_syscall(sys_gflux_iopl);
+cond_syscall(sys_gflux_ioperm);
+
 #define __SYSCALL(nr, sym) [nr] = sym,
 asmlinkage const void *syscall_table[] __read_mostly = {
 #include <asm/syscalls_64.h>
 };
 static_assert(ARRAY_SIZE(syscall_table) == NR_syscalls);
 #undef __SYSCALL
-
-#ifdef CONFIG_X86_DEBUG_SYSCALL
-#define __SYSCALL(nr, sym) [nr] = #sym,
-static const char *const syscall_names[] = {
-#include <asm/syscalls_64.h>
-};
-#undef __SYSCALL
-
-static const char *syscall_name(long nr)
-{
-	/* Invalid numbers and unassigned table slots are valid ENOSYS paths. */
-	if ((unsigned long)nr >= ARRAY_SIZE(syscall_names) || !syscall_names[nr])
-		return "unknown";
-	return syscall_names[nr] + 4; /* Strip the sys_ prefix. */
-}
-
-#define dbg_sys(nr, a1, a2, a3, a4, a5, a6, ret)                               \
-	pr_info("[%3ld][%14s](%llx,%llx,%llx,%llx,%llx,%llx)=%ld\n", (long)nr, \
-		syscall_name(nr), (u64)(a1), (u64)(a2), (u64)(a3),        \
-		(u64)(a4), (u64)(a5), (u64)(a6), (long)(ret));
-#else
-#define dbg_sys(nr, a1, a2, a3, a4, a5, a6, ret) \
-	do {                                     \
-	} while (0)
-#endif
 
 static __always_inline bool do_syscall_inst(struct pt_regs *regs, int nr)
 {

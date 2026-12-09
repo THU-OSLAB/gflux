@@ -41,7 +41,7 @@ static __always_inline unsigned long gflux_virt_phys(unsigned long address)
 	/* Data RAM and PT pages keep the affine fast path. Shared image pages
 	 * live below the ordinary 128-MiB RAM window, outside struct page.
 	 */
-	if (unlikely(offset >= 59UL * 1024 * 1024 && offset < 128UL * 1024 * 1024))
+	if (unlikely(offset >= 64UL * 1024 * 1024 && offset < 128UL * 1024 * 1024))
 		return gflux_image_phys(offset);
 	return offset + gflux_physical_bias;
 }

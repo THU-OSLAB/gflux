@@ -9,11 +9,9 @@ use gflux_abi::uos::boot::SharedSegment;
 pub(crate) mod pages;
 
 pub const MAX_SEGMENTS: usize = 32;
-pub const CACHE_VA: u64 = crate::mm::layout::GUEST_DIRECT_BASE + 59 * 1024 * 1024;
 pub struct ImageSeed {
     pub entry: u64,
     pub image: u64,
-    pub state: u64,
     pub segments: [Option<LoadSegment>; MAX_SEGMENTS],
     pub segment_count: usize,
     pub readonly_bytes: u64,
@@ -31,7 +29,6 @@ impl ImageSeed {
             .unwrap(),
             false,
         );
-        let state = pool.alloc(Layout::from_size_align(4096, 4096).unwrap(), true);
         let mut segments = [None; MAX_SEGMENTS];
         let mut readonly_bytes = 0;
         let mut segment_count = 0;
@@ -55,7 +52,6 @@ impl ImageSeed {
         Self {
             entry: elf.entry(),
             image,
-            state,
             segments,
             segment_count,
             readonly_bytes,
@@ -76,13 +72,12 @@ impl ImageSeed {
 
     #[cfg(any(debug_assertions, feature = "trusted-checks"))]
     pub fn contains(&self, address: u64, end: u64) -> bool {
-        (address >= self.state && end <= self.state + 4096)
-            || self.segments[..self.segment_count]
-                .iter()
-                .flatten()
-                .any(|s| {
-                    address >= self.physical(s)
-                        && end <= self.physical(s) + ((s.memory_size + 4095) & !4095)
-                })
+        self.segments[..self.segment_count]
+            .iter()
+            .flatten()
+            .any(|s| {
+                address >= self.physical(s)
+                    && end <= self.physical(s) + ((s.memory_size + 4095) & !4095)
+            })
     }
 }

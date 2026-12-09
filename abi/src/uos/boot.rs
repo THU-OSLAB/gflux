@@ -41,10 +41,9 @@ pub struct BootInfo {
     pub instance_id: u64,
     pub shared_segments: u64,
     pub shared_count: u64,
-    pub seed_state: u64,
 }
 
-const _: () = assert!(size_of::<BootInfo>() == 160);
+const _: () = assert!(size_of::<BootInfo>() == 152);
 const _: () = assert!(core::mem::offset_of!(BootInfo, rtc_seconds) == 104);
 const _: () = assert!(core::mem::offset_of!(BootInfo, reserved) == 48);
 const _: () = assert!(core::mem::offset_of!(BootInfo, memory_start) == 16);

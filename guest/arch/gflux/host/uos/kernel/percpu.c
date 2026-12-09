@@ -54,7 +54,8 @@ void __init setup_per_cpu_areas(void)
 
 		if (!cpu) {
 			wrgsbase(per_cpu_offset(cpu));
-			gflux_register_switcher();
+			gflux_thread_state_attach(cpu);
+			gflux_thread_state_init(cpu);
 		}
 	}
 }

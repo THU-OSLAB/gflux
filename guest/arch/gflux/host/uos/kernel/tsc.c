@@ -21,11 +21,6 @@ EXPORT_SYMBOL(tsc_khz);
 
 #define KHZ 1000
 
-/*
- * TSC can be unstable due to cpufreq or due to unsynced TSCs
- */
-static unsigned int __initdata tsc_early_khz;
-
 static DEFINE_STATIC_KEY_FALSE(__use_tsc);
 
 /*
@@ -147,14 +142,6 @@ noinstr u64 gflux_tsc_sched_clock(void)
 	return (jiffies_64 - INITIAL_JIFFIES) * (1000000000 / HZ);
 }
 
-/*
- * Generate a sched_clock if you already have a TSC value.
- */
-u64 gflux_sched_clock_from_tsc(u64 tsc)
-{
-	return cycles_2_ns(tsc);
-}
-
 #if defined(CONFIG_ARCH_WANTS_NO_INSTR) || defined(CONFIG_GENERIC_SCHED_CLOCK)
 u64 sched_clock_noinstr(void) __attribute__((alias("gflux_tsc_sched_clock")));
 #define gflux_sched_clock_noinstr sched_clock_noinstr
@@ -206,7 +193,7 @@ static unsigned long cpu_khz_from_cpuid(void)
 /*
  * Determine TSC frequency via CPUID, else return 0.
  */
-unsigned long tsc_khz_from_cpuid(void)
+static unsigned long tsc_khz_from_cpuid(void)
 {
 	unsigned int eax_denominator, ebx_numerator, ecx_hz, edx;
 	unsigned int crystal_khz;
@@ -246,22 +233,15 @@ unsigned long tsc_khz_from_cpuid(void)
 	return crystal_khz * ebx_numerator / eax_denominator;
 }
 
-static bool __init determine_cpu_tsc_frequencies(bool early)
+static bool __init determine_cpu_tsc_frequencies(void)
 {
 	/* Make sure that cpu and tsc are not already calibrated */
 	WARN_ON(cpu_khz || tsc_khz);
 
-	if (early) {
-		cpu_khz = cpu_khz_from_cpuid();
-		if (tsc_early_khz)
-			tsc_khz = tsc_early_khz;
-		else
-			tsc_khz = tsc_khz_from_cpuid();
-		if (!tsc_khz)
-			tsc_khz = gflux_tsc_hz / KHZ;
-	} else {
-		pr_warn("Non-early TSC frequency detection not implemented\n");
-	}
+	cpu_khz = cpu_khz_from_cpuid();
+	tsc_khz = tsc_khz_from_cpuid();
+	if (!tsc_khz)
+		tsc_khz = gflux_tsc_hz / KHZ;
 
 	/*
 	 * Trust non-zero tsc_khz as authoritative,
@@ -291,7 +271,7 @@ void __init tsc_init(void)
 {
 	if (!boot_cpu_has(X86_FEATURE_TSC))
 		return;
-	if (!determine_cpu_tsc_frequencies(true))
+	if (!determine_cpu_tsc_frequencies())
 		return;
 	tsc_enable_sched_clock();
 	lpj_fine = get_loops_per_jiffy();
