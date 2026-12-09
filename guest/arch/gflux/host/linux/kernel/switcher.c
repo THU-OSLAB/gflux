@@ -1,24 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Host/linux half of the guest switcher: state-page registration, event
- * posting, halt, and the application page-fault publication that the host
- * module's shadow page table requires.
+ * posting, halt, the application publication that the host module's shadow
+ * page table requires, and the host-specific entry lengths and exception-table
+ * types used by the shared guest signal and exception code.
  */
-#include <linux/entry-common.h>
-#include <linux/hardirq.h>
-#include <linux/irq.h>
-#include <linux/mm.h>
-#include <linux/sched/signal.h>
-#include <linux/sched/task_stack.h>
+#include <linux/bitops.h>
+#include <linux/kernel.h>
+#include <linux/percpu.h>
+#include <linux/sched.h>
+#include <linux/smp.h>
 
-#include <asm/fpu.h>
-#include <asm/irq_regs.h>
+#include <asm/extable.h>
+#include <asm/sighandling.h>
 #include <asm/switcher.h>
-#include <asm/syscall.h>
-#include <asm/trap_pf.h>
-#include <asm/trapnr.h>
-
-#include <gflux/linux/switcher.h>
 
 #include <asm/host_dev.h>
 
@@ -109,59 +104,19 @@ bool gflux_host_publish_retry(unsigned long address)
 	return false;
 }
 
-static bool gflux_bad_area(struct vm_area_struct *vma, unsigned long error)
+/*
+ * Bytes to step the saved application IP back by so that a restarted system
+ * call re-executes the instruction that entered the guest kernel: 2 for an
+ * interrupt-vector entry and 7 for the raw syscall path.
+ */
+unsigned long gflux_host_restart_syscall_ip(const struct pt_regs *regs)
 {
-	if (error & X86_PF_WRITE)
-		return !(vma->vm_flags & VM_WRITE) || (vma->vm_flags & VM_EXEC);
-	if (error & X86_PF_INSTR)
-		return !(vma->vm_flags & VM_EXEC);
-	return !(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC));
+	return regs->irq_vector ? 2 : 7;
 }
 
-void gflux_user_page_fault(struct pt_regs *regs, unsigned long address,
-			   unsigned long error, bool publish_slow)
+/* The linux host adds no exception-table types of its own. */
+bool gflux_host_ex_handler(int type, struct pt_regs *regs, int trapnr,
+			   unsigned long error_code, unsigned long fault_addr)
 {
-	struct mm_struct *mm = current->mm;
-	unsigned int flags = FAULT_FLAG_DEFAULT | FAULT_FLAG_USER;
-	struct vm_area_struct *vma;
-	vm_fault_t fault;
-	int code = SEGV_MAPERR;
-
-	if (error & X86_PF_WRITE)
-		flags |= FAULT_FLAG_WRITE;
-	if (error & X86_PF_INSTR)
-		flags |= FAULT_FLAG_INSTRUCTION;
-	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, address);
-retry:
-	vma = lock_mm_and_find_vma(mm, address, regs);
-	if (!vma)
-		goto signal;
-	if (gflux_bad_area(vma, error)) {
-		mmap_read_unlock(mm);
-		code = SEGV_ACCERR;
-		goto signal;
-	}
-	fault = handle_mm_fault(vma, address, flags, regs);
-	if (fault_signal_pending(fault, regs) || (fault & VM_FAULT_COMPLETED))
-		return;
-	if (fault & VM_FAULT_RETRY) {
-		flags |= FAULT_FLAG_TRIED;
-		goto retry;
-	}
-	if (!(fault & VM_FAULT_ERROR))
-		gflux_publish_fault(vma, address, publish_slow);
-	mmap_read_unlock(mm);
-	if (fault & VM_FAULT_OOM) {
-		pagefault_out_of_memory();
-		return;
-	}
-	if (fault & (VM_FAULT_SIGBUS | VM_FAULT_HWPOISON | VM_FAULT_HWPOISON_LARGE)) {
-		force_sig_fault(SIGBUS, BUS_ADRERR, (void __user *)address);
-		return;
-	}
-	if (fault & VM_FAULT_SIGSEGV)
-		goto signal;
-	return;
-signal:
-	force_sig_fault(SIGSEGV, code, (void __user *)address);
+	return false;
 }

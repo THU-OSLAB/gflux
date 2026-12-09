@@ -33,7 +33,6 @@
 #include <asm/irq.h>
 #include <asm/cpuid.h>
 #include <asm/processor.h>
-#include <linux/elfcore.h>
 #include <asm/syscall.h>
 #include <uapi/asm/prctl.h>
 #include <uapi/asm/unistd_64.h>
@@ -43,7 +42,6 @@ DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 	.stack_top = (unsigned long)init_stack + THREAD_SIZE,
 	.irq_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
 	.preempt_count = INIT_PREEMPT_COUNT,
-	.host_tid = -1,
 	.in_kernel = true,
 	/* The boot CPU's page; secondary CPUs attach their own when they start. */
 	.thread_state = &gflux_thread_pages[0].state,
@@ -111,21 +109,6 @@ int set_tsc_mode(unsigned int val)
 		return -EINVAL;
 	}
 
-	return 0;
-}
-
-static int copy_fpstate(struct task_struct *p)
-{
-	struct xregs_state *child_xstate = task_xstate(p);
-	struct xregs_state *current_xstate = task_xstate(current);
-
-	/* Eager entry saves must survive fork's host calls and scheduling. */
-	if (!test_thread_flag(TIF_NEED_FPU_LOAD)) {
-		save_xstate_full(current_xstate);
-		set_thread_flag(TIF_NEED_FPU_LOAD);
-	}
-	memcpy(child_xstate, current_xstate, gflux_xstate_copy_size);
-	set_tsk_thread_flag(p, TIF_NEED_FPU_LOAD);
 	return 0;
 }
 
@@ -401,23 +384,3 @@ long gflux_kernel_exec(const char *path, char **argv, char **envp)
 	syscall_ret_to_user(current_pt_regs());
 	__builtin_unreachable();
 }
-
-#ifdef CONFIG_COREDUMP
-int gflux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs)
-{
-	gflux_elf_core_copy_regs(*regs, task_pt_regs(task));
-	(*regs)[21] = gflux_task_fsbase(task);
-	return 1;
-}
-
-int elf_core_copy_task_fpregs(struct task_struct *task, elf_fpregset_t *fp)
-{
-	if (task == current && !test_thread_flag(TIF_NEED_FPU_LOAD)) {
-		preempt_disable();
-		save_xstate_full(task_xstate(task));
-		preempt_enable();
-	}
-	memcpy(fp, task_xstate(task), sizeof(*fp));
-	return 1;
-}
-#endif

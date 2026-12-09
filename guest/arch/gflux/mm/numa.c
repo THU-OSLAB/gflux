@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * NUMA support, based on the x86 implementation.
+ * NUMA support for the gflux guest, based on the generic arch NUMA code.
+ *
+ * bootmem registers the guest RAM as one memblock region per node before
+ * arch_numa_init() runs. The generic memblk layer starts from an empty node
+ * map, so dummy_numa_init() replays the same per-node chunking through
+ * numa_add_memblk().
  *
  * Copyright (C) 2015 Cavium Inc.
  * Author: Ganapatrao Kulkarni <gkulkarni@cavium.com>
@@ -8,25 +13,26 @@
 
 #define pr_fmt(fmt) "NUMA: " fmt
 
-#include <linux/acpi.h>
+#include <linux/kernel.h>
 #include <linux/memblock.h>
 #include <linux/module.h>
-#include <linux/of.h>
+#include <linux/numa.h>
+#include <linux/numa_memblks.h>
 #include <linux/smp.h>
+#include <linux/string.h>
+#include <linux/topology.h>
 
 #include <asm/current.h>
-#include <asm/platform.h>
-#include <asm/processor.h>
+#include <asm/numa.h>
 #include <asm/sections.h>
+#include <asm/sparsemem.h>
 #include <asm/switcher.h>
 
-nodemask_t numa_nodes_parsed __initdata;
 static int cpu_to_node_map[NR_CPUS] = { [0 ... NR_CPUS - 1] = NUMA_NO_NODE };
 
-static int numa_distance_cnt;
-static u8 *numa_distance;
 bool numa_off;
 static bool gflux_numa_emulation;
+static bool gflux_numa_topology;
 
 int gflux_max_nodes = 1;
 
@@ -54,21 +60,20 @@ static __init int numa_parse_early_param(char *opt)
 
 	/* example: numa=0,1,2/3/4,5 */
 	max_nodes = 0;
-	nodes_clear(numa_nodes_parsed);
 	while ((node_str = strsep(&opt, "/")) != NULL) {
 		while ((cpu_str = strsep(&node_str, ",")) != NULL) {
-			cpu = strtoul(cpu_str, NULL, 10);
+			cpu = simple_strtoul(cpu_str, NULL, 10);
 			if (cpu < 0 || cpu >= NR_CPUS) {
 				pr_err("invalid cpu number %d\n", cpu);
 				return -EINVAL;
 			}
 			early_map_cpu_to_node(cpu, max_nodes);
 		}
-		node_set(max_nodes, numa_nodes_parsed);
 		++max_nodes;
 	}
 
 	gflux_max_nodes = max_nodes;
+	gflux_numa_topology = true;
 
 	return 0;
 }
@@ -77,22 +82,14 @@ early_param("numa", numa_parse_early_param);
 cpumask_var_t node_to_cpumask_map[MAX_NUMNODES];
 EXPORT_SYMBOL(node_to_cpumask_map);
 
-static void numa_update_cpu(unsigned int cpu, bool remove)
+void numa_add_cpu(unsigned int cpu)
 {
 	int nid = cpu_to_node(cpu);
 
 	if (nid == NUMA_NO_NODE)
 		return;
 
-	if (remove)
-		cpumask_clear_cpu(cpu, node_to_cpumask_map[nid]);
-	else
-		cpumask_set_cpu(cpu, node_to_cpumask_map[nid]);
-}
-
-void numa_add_cpu(unsigned int cpu)
-{
-	numa_update_cpu(cpu, false);
+	cpumask_set_cpu(cpu, node_to_cpumask_map[nid]);
 }
 
 /*
@@ -145,13 +142,9 @@ void __init early_map_cpu_to_node(unsigned int cpu, int nid)
 		set_cpu_numa_node(cpu, nid);
 }
 
-#ifdef CONFIG_HAVE_SETUP_PER_CPU_AREA
 unsigned long __per_cpu_offset[NR_CPUS] __read_mostly;
 EXPORT_SYMBOL(__per_cpu_offset);
 
-#ifndef CONFIG_USE_PERCPU_NUMA_NODE_ID
-static
-#endif
 int __init early_cpu_to_node(int cpu)
 {
 	return cpu_to_node_map[cpu];
@@ -177,59 +170,26 @@ void __init setup_per_cpu_areas(void)
 					    PERCPU_DYNAMIC_RESERVE, PAGE_SIZE,
 					    pcpu_cpu_distance,
 					    early_cpu_to_node);
-#ifdef CONFIG_NEED_PER_CPU_PAGE_FIRST_CHUNK
 		if (rc < 0)
 			pr_warn("PERCPU: %s allocator failed (%d), falling back to page size\n",
 				pcpu_fc_names[pcpu_chosen_fc], rc);
-#endif
 	}
 
-#ifdef CONFIG_NEED_PER_CPU_PAGE_FIRST_CHUNK
 	if (rc < 0)
 		rc = pcpu_page_first_chunk(PERCPU_MODULE_RESERVE,
 					   early_cpu_to_node);
-#endif
 	if (rc < 0)
 		panic("Failed to initialize percpu areas (err=%d).", rc);
 
 	delta = (unsigned long)pcpu_base_addr - (unsigned long)__per_cpu_start;
 	for_each_possible_cpu(cpu) {
 		__per_cpu_offset[cpu] = delta + pcpu_unit_offsets[cpu];
-		/* gflux-specific percpu finalization (mirrors arch/gflux percpu.c). */
 		per_cpu(this_cpu_off, cpu) = __per_cpu_offset[cpu];
 		per_cpu(tls_pcpu.cpu_number, cpu) = cpu;
 
-		if (!cpu) {
-			wrgsbase(per_cpu_offset(cpu));
-			gflux_thread_state_attach(cpu);
-			gflux_thread_state_init(cpu);
-		}
+		if (!cpu)
+			gflux_host_boot_cpu_init(cpu);
 	}
-}
-#endif
-
-/**
- * numa_add_memblk() - Set node id to memblk
- * @nid: NUMA node ID of the new memblk
- * @start: Start address of the new memblk
- * @end:  End address of the new memblk
- *
- * RETURNS:
- * 0 on success, -errno on failure.
- */
-int __init numa_add_memblk(int nid, u64 start, u64 end)
-{
-	int ret;
-
-	ret = memblock_set_node(start, (end - start), &memblock.memory, nid);
-	if (ret < 0) {
-		pr_err("memblock [0x%llx - 0x%llx] failed to add on node %d\n",
-		       start, (end - 1), nid);
-		return ret;
-	}
-
-	node_set(nid, numa_nodes_parsed);
-	return ret;
 }
 
 /*
@@ -237,109 +197,23 @@ int __init numa_add_memblk(int nid, u64 start, u64 end)
  */
 static void __init setup_node_data(int nid, u64 start_pfn, u64 end_pfn)
 {
-	const size_t nd_size = roundup(sizeof(pg_data_t), SMP_CACHE_BYTES);
-	u64 nd_pa;
-	void *nd;
-	int tnid;
-
 	if (start_pfn >= end_pfn)
 		pr_info("Initmem setup node %d [<memory-less node>]\n", nid);
 
-	nd_pa = memblock_phys_alloc_try_nid(nd_size, SMP_CACHE_BYTES, nid);
-	if (!nd_pa)
-		panic("Cannot allocate %zu bytes for node %d data\n", nd_size,
-		      nid);
+	alloc_node_data(nid);
 
-	nd = __va(nd_pa);
-
-	/* report and initialize */
-	pr_info("NODE_DATA [mem %#010Lx-%#010Lx]\n", nd_pa,
-		nd_pa + nd_size - 1);
-	tnid = early_pfn_to_nid(nd_pa >> PAGE_SHIFT);
-	if (tnid != nid)
-		pr_info("NODE_DATA(%d) on node %d\n", nid, tnid);
-
-	node_data[nid] = nd;
-	memset(NODE_DATA(nid), 0, sizeof(pg_data_t));
 	NODE_DATA(nid)->node_id = nid;
 	NODE_DATA(nid)->node_start_pfn = start_pfn;
 	NODE_DATA(nid)->node_spanned_pages = end_pfn - start_pfn;
 }
 
-/*
- * numa_free_distance
- *
- * The current table is freed.
- */
-void __init numa_free_distance(void)
-{
-	size_t size;
-
-	if (!numa_distance)
-		return;
-
-	size = numa_distance_cnt * numa_distance_cnt * sizeof(numa_distance[0]);
-
-	memblock_free(numa_distance, size);
-	numa_distance_cnt = 0;
-	numa_distance = NULL;
-}
-
-/*
- * Create a new NUMA distance table.
- */
-static int __init numa_alloc_distance(void)
-{
-	size_t size;
-	int i, j;
-
-	size = nr_node_ids * nr_node_ids * sizeof(numa_distance[0]);
-	numa_distance = memblock_alloc(size, PAGE_SIZE);
-	if (WARN_ON(!numa_distance))
-		return -ENOMEM;
-
-	numa_distance_cnt = nr_node_ids;
-
-	/* fill with the default distances */
-	for (i = 0; i < numa_distance_cnt; i++)
-		for (j = 0; j < numa_distance_cnt; j++)
-			numa_distance[i * numa_distance_cnt + j] =
-				i == j ? LOCAL_DISTANCE : REMOTE_DISTANCE;
-
-	pr_debug("Initialized distance table, cnt=%d\n", numa_distance_cnt);
-
-	return 0;
-}
-
-
-/*
- * Return NUMA distance @from to @to
- */
-int __node_distance(int from, int to)
-{
-	if (from >= numa_distance_cnt || to >= numa_distance_cnt)
-		return from == to ? LOCAL_DISTANCE : REMOTE_DISTANCE;
-	return numa_distance[from * numa_distance_cnt + to];
-}
-EXPORT_SYMBOL(__node_distance);
-
 static int __init numa_register_nodes(void)
 {
 	int nid;
-	struct memblock_region *mblk;
 
-	/* Check that valid nid is set to memblks */
-	for_each_mem_region(mblk) {
-		int mblk_nid = memblock_get_region_node(mblk);
-		phys_addr_t start = mblk->base;
-		phys_addr_t end = mblk->base + mblk->size - 1;
-
-		if (mblk_nid == NUMA_NO_NODE || mblk_nid >= MAX_NUMNODES) {
-			pr_warn("Warning: invalid memblk node %d [mem %pap-%pap]\n",
-				mblk_nid, &start, &end);
-			return -EINVAL;
-		}
-	}
+	/* Check the validity of the memblock/node mapping */
+	if (!memblock_validate_numa_coverage(0))
+		return -EINVAL;
 
 	/* Finally register nodes. */
 	for_each_node_mask(nid, numa_nodes_parsed) {
@@ -360,32 +234,25 @@ static int __init numa_init(int (*init_func)(void))
 {
 	int ret;
 
-	nodes_clear(node_possible_map);
-	nodes_clear(node_online_map);
-
-	ret = numa_alloc_distance();
+	ret = numa_memblks_init(init_func, /* memblock_force_top_down */ false);
 	if (ret < 0)
-		return ret;
-
-	ret = init_func();
-	if (ret < 0)
-		goto out_free_distance;
+		goto out_reset_distance;
 
 	if (nodes_empty(numa_nodes_parsed)) {
 		pr_info("No NUMA configuration found\n");
 		ret = -EINVAL;
-		goto out_free_distance;
+		goto out_reset_distance;
 	}
 
 	ret = numa_register_nodes();
 	if (ret < 0)
-		goto out_free_distance;
+		goto out_reset_distance;
 
 	setup_node_to_cpumask_map();
 
 	return 0;
-out_free_distance:
-	numa_free_distance();
+out_reset_distance:
+	numa_reset_distance();
 	return ret;
 }
 
@@ -404,14 +271,27 @@ static int __init dummy_numa_init(void)
 {
 	phys_addr_t start, end, mid;
 	unsigned int cpu, ncpu;
-	int ret;
+	int nid, ret;
 
-	/*
-	 * An explicit numa= topology is authoritative. The optional virtual
-	 * topology is only a fallback for single-node environments.
-	 */
-	if (!nodes_empty(numa_nodes_parsed))
+	if (gflux_numa_topology) {
+		unsigned long size;
+
+		start = memblock_start_of_DRAM();
+		end = memblock_end_of_DRAM();
+		size = end - start;
+		for (nid = 0; nid < gflux_max_nodes; nid++) {
+			unsigned long chunk;
+
+			chunk = gflux_numa_node_chunk(size, PAGE_SIZE, nid,
+						      gflux_max_nodes);
+			ret = numa_add_memblk(nid, start, start + chunk);
+			if (ret)
+				return ret;
+			node_set(nid, numa_nodes_parsed);
+			start += chunk;
+		}
 		return 0;
+	}
 
 	start = memblock_start_of_DRAM();
 	end = memblock_end_of_DRAM();
@@ -419,20 +299,20 @@ static int __init dummy_numa_init(void)
 		ret = numa_add_memblk(0, start, end);
 		if (ret)
 			return ret;
+		node_set(0, numa_nodes_parsed);
 		for_each_possible_cpu(cpu)
 			early_map_cpu_to_node(cpu, 0);
 		return 0;
 	}
 
-	mid = ALIGN(start + ((end - start) >> 1),
-		    1UL << SECTION_SIZE_BITS);
+	mid = ALIGN(start + ((end - start) >> 1), 1UL << SECTION_SIZE_BITS);
 	if (mid <= start || mid >= end) {
 		ret = numa_add_memblk(0, start, end);
 		if (ret)
 			return ret;
+		node_set(0, numa_nodes_parsed);
 		for_each_possible_cpu(cpu)
 			early_map_cpu_to_node(cpu, 0);
-		node_set(0, numa_nodes_parsed);
 		return 0;
 	}
 

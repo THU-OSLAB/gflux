@@ -86,14 +86,41 @@ RUST_TARGET := x86_64-unknown-linux-gnu
 RUST_SOURCES := $(shell find host/linux/src abi/src abi/include -type f) host/linux/Cargo.toml abi/Cargo.toml abi/build.rs Cargo.lock
 TARGETS := $(EXEC_DIR)/gflux-host-linux $(EXEC_DIR)/libgflux-linux.so
 
+# kallsyms must describe the final shared object: the relocatable vmlinux has a
+# different section layout. Link the shared object, derive its symbol map,
+# rebuild the guest kernel with that map, and repeat until the layout stops
+# moving (the kernel's kallsyms link passes do the same for the final image).
+# That link allows three passes; keep the same bound so a layout that keeps
+# moving fails the build instead of looping.
+KALLSYMS_SYSMAP := $(EXEC_DIR)/libgflux-linux.so.sysmap
+KALLSYMS_PASSES := 3
+KALLSYMS_IMAGE_LINK = $(CC) -shared -Wl,-Bsymbolic -Wl,-z,noexecstack -Wl,-z,notext \
+	-Wl,-T,scripts/linux-library.lds -Wl,--no-undefined -o $@ $(KERNEL_GFLUX_O)
+
 .PHONY: all kernel-library
 all: $(TARGETS)
 
 kernel-library: $(EXEC_DIR)/libgflux-linux.so
 
 $(EXEC_DIR)/libgflux-linux.so: FORCE $(KERNEL_GFLUX_O) scripts/linux-library.lds | $(EXEC_DIR)
-	$(CC) -shared -Wl,-Bsymbolic -Wl,-z,noexecstack -Wl,-z,notext \
-		-Wl,-T,scripts/linux-library.lds -Wl,--no-undefined -o $@ $(KERNEL_GFLUX_O)
+	+$(Q)set -e; \
+	sysmap=$(abspath $(KALLSYMS_SYSMAP)); \
+	$(KALLSYMS_IMAGE_LINK); \
+	nm -n $@ | sed -f $(srctree)/scripts/mksysmap > $$sysmap.next; \
+	pass=0; \
+	while ! cmp -s $$sysmap $$sysmap.next; do \
+		if [ $$pass -ge $(KALLSYMS_PASSES) ]; then \
+			echo 'kallsyms: final image layout did not converge' >&2; \
+			exit 1; \
+		fi; \
+		pass=$$((pass + 1)); \
+		mv $$sysmap.next $$sysmap; \
+		touch $(KERNEL_OUT)/vmlinux.o; \
+		$(KERNEL_MAKE) GFLUX_KALLSYMS_SYSMAP=$$sysmap all; \
+		$(KALLSYMS_IMAGE_LINK); \
+		nm -n $@ | sed -f $(srctree)/scripts/mksysmap > $$sysmap.next; \
+	done; \
+	rm -f $$sysmap.next
 
 $(EXEC_DIR)/gflux-host-linux: $(RUST_SOURCES) | $(EXEC_DIR)
 	+cargo build --release -p gflux-host-linux --target $(RUST_TARGET)
@@ -137,7 +164,11 @@ menuconfig: $(CONFIG_STAMP) $(DOT_CONFIG) | $(KERNEL_OUT)
 # Always let the kernel build system check whether sources changed; it will
 # no-op on its own when nothing in the kernel tree or .config changed.
 kernel-check: $(DOT_CONFIG) $(ASM_CONFIG) | $(KERNEL_OUT)
-	+$(Q)$(KERNEL_MAKE)
+	+$(Q)if [ -f $(KALLSYMS_SYSMAP) ]; then \
+		$(KERNEL_MAKE) GFLUX_KALLSYMS_SYSMAP=$(abspath $(KALLSYMS_SYSMAP)); \
+	else \
+		$(KERNEL_MAKE); \
+	fi
 
 # Validate that the expected kernel outputs exist after kernel-check.
 $(KERNEL_GFLUX_O): $(DOT_CONFIG) $(ASM_CONFIG) | kernel-check
@@ -155,7 +186,7 @@ $(OUTPUT)lib/gflux.o $(INSTALL_STAMP) &: $(KERNEL_GFLUX_O) $(KERNEL_SYSCALL_DEFS
 
 clean:
 	$(KERNEL_MAKE) clean
-	$(RM) $(TARGETS)
+	$(RM) $(TARGETS) $(KALLSYMS_SYSMAP) $(KALLSYMS_SYSMAP).next
 
 mrproper: clean
 	$(KERNEL_MAKE) mrproper

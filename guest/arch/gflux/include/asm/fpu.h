@@ -372,6 +372,7 @@ extern unsigned int gflux_xstate_copy_size;
 
 /* These macros all use (%edi)/(%rdi) as the single memory argument. */
 #define XSAVE ".byte " REX_PREFIX "0x0f,0xae,0x27"
+#define XSAVEOPT ".byte " REX_PREFIX "0x0f,0xae,0x37"
 #define XRSTOR ".byte " REX_PREFIX "0x0f,0xae,0x2f"
 
 /*
@@ -435,11 +436,11 @@ static __always_inline int restore_xstate(struct xregs_state *xstate)
 }
 
 struct task_struct;
+struct cpuinfo_x86;
 
 void gflux_fpu_save(struct task_struct *task);
-
-#ifdef CONFIG_GFLUX_HOST_UOS
-#include <asm/host_fpu.h>
-#endif
+void gflux_save_task_xstate(struct task_struct *task);
+int copy_fpstate(struct task_struct *task);
+void gflux_fpu_init_cpu(struct cpuinfo_x86 *cpu);
 
 #endif /* _ASM_X86_FPU_H */

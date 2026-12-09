@@ -93,7 +93,6 @@ static __always_inline void cpu_relax(void)
 }
 
 void flush_thread(void);
-unsigned long gflux_task_fsbase(struct task_struct *task);
 
 struct thread_struct {
 	unsigned long sp;

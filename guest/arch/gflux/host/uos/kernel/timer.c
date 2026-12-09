@@ -21,6 +21,7 @@
 #include <asm/irq.h>
 #include <asm/irqflags.h>
 #include <asm/host_call.h>
+#include <asm/time.h>
 
 #include <gflux/uos/timer.h>
 
@@ -122,7 +123,7 @@ static irqreturn_t gflux_timer_interrupt(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-int __init gflux_timer_init(void)
+int __init gflux_host_timer_init(void)
 {
 	int ret = 0;
 

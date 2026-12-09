@@ -21,4 +21,10 @@ void __user *get_sigframe(struct ksignal *ksig, struct pt_regs *regs,
 
 int setup_rt_frame(struct ksignal *ksig, struct pt_regs *regs);
 
+/*
+ * Bytes to step the saved application IP back by so that a restarted system
+ * call re-executes its entry instruction.
+ */
+unsigned long gflux_host_restart_syscall_ip(const struct pt_regs *regs);
+
 #endif /* _ASM_X86_SIGHANDLING_H */

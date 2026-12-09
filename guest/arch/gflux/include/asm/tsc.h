@@ -99,5 +99,7 @@ static inline void __tpause(u32 ecx, u32 edx, u32 eax)
 }
 
 extern void tsc_init(void);
+/* Scheduler clock source, also aliased by sched_clock_noinstr(). */
+u64 gflux_tsc_sched_clock(void);
 
 #endif /* _ASM_X86_TSC_H */

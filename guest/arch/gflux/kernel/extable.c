@@ -54,7 +54,16 @@ int fixup_exception(struct pt_regs *regs, int trapnr, unsigned long error_code,
 		return ex_handler_fault(e, regs, trapnr);
 
 	default:
-		pr_err("Unknown ex_table type %d at 0x%llx\n", type, regs->ip);
-		BUG();
+		/*
+		 * A host-specific type (for example uos I/O port transfers) is
+		 * resolved by the host; the common fixup then applies.
+		 */
+		if (!gflux_host_ex_handler(type, regs, trapnr, error_code,
+					   fault_addr)) {
+			pr_err("Unknown ex_table type %d at 0x%llx\n", type,
+			       regs->ip);
+			BUG();
+		}
+		return ex_handler_default(e, regs);
 	}
 }

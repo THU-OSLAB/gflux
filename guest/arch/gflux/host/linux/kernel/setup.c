@@ -28,6 +28,7 @@
 #include <asm/vdso.h>
 
 #include <asm/boot.h>
+#include <asm/processor.h>
 
 
 struct gflux_host_operations *gflux_ops __read_mostly;
@@ -172,7 +173,6 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 
 #ifndef CONFIG_SMP
 	tls_pcpu.cpu_number = 0;
-	tls_pcpu.host_tid = host_gettid();
 #endif
 
 #ifdef CONFIG_SMP
@@ -189,6 +189,12 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 }
 
 #ifdef CONFIG_SMP
+void __init gflux_arch_setup_secondary(int cpu)
+{
+	while (!smp_load_acquire(&early_per_cpu(init_done, 0)))
+		cpu_relax();
+}
+
 void __init __noreturn gflux_start_kernel_secondary(int cpu)
 {
 	gflux_arch_setup_secondary(cpu);

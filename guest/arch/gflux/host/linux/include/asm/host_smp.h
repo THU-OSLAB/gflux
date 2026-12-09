@@ -22,6 +22,4 @@ static inline char *gflux_debug_buf(void)
 		gflux_ops_print(buf, strlen(buf));                   \
 	} while (0)
 
-extern int gflux_timer_irq_init(void);
-
 #endif /* _ASM_GFLUX_HOST_SMP_H */

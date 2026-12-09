@@ -52,6 +52,7 @@ static inline void gflux_elf_core_copy_regs(elf_gregset_t dst,
 #define ELF_CORE_COPY_REGS(dst, regs) gflux_elf_core_copy_regs(dst, regs);
 
 struct task_struct;
+unsigned long gflux_task_fsbase(struct task_struct *task);
 int gflux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs);
 #define ELF_CORE_COPY_TASK_REGS(task, regs) gflux_elf_core_copy_task_regs(task, regs)
 

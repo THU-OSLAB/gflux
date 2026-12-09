@@ -63,7 +63,7 @@ CONFIG_DEBUG_INFO_NONE=y
 # CONFIG_NLS is not set
 # CONFIG_CRYPTO is not set
 # CONFIG_MODULES is not set
-# The vmitosis runner requires NUMA APIs even on one physical node.
-CONFIG_NUMA=y
+# The vmitosis runner requires NUMA APIs even on one physical node; SMP
+# selects NUMA and NODES_SHIFT=0 keeps the guest at one node.
 CONFIG_NODES_SHIFT=0
 # CONFIG_GFLUX_NUMA_EMULATION is not set

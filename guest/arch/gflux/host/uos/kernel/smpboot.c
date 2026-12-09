@@ -1,9 +1,11 @@
 #include <linux/cpu.h>
 #include <linux/init.h>
 #include <linux/mm.h>
+#include <linux/percpu.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 
+#include <asm/processor.h>
 #include <asm/platform.h>
 #include <asm/host_topology.h>
 #include <asm/numa.h>
@@ -58,6 +60,14 @@ int __cpu_up(unsigned int cpu, struct task_struct *idle)
 		return -EIO;
 	}
 	return 0;
+}
+
+/* Bind and register the boot CPU's state page once its per-CPU area exists. */
+void gflux_host_boot_cpu_init(int cpu)
+{
+	wrgsbase(per_cpu_offset(cpu));
+	gflux_thread_state_attach(cpu);
+	gflux_thread_state_init(cpu);
 }
 
 /*

@@ -150,8 +150,12 @@ __unsafe_setup_sigcontext(struct sigcontext __user *sc, void __user *fpstate,
 	unsafe_put_user(regs->r14, &sc->r14, efault);
 	unsafe_put_user(regs->r15, &sc->r15, efault);
 
-	unsafe_put_user(current->thread.trap_nr, &sc->trapno, efault);
-	unsafe_put_user(current->thread.error_code, &sc->err, efault);
+	/*
+	 * Signals carry no hardware trap context: the switcher saved the
+	 * application frame before entering the guest kernel on both hosts.
+	 */
+	unsafe_put_user(0, &sc->trapno, efault);
+	unsafe_put_user(0, &sc->err, efault);
 	unsafe_put_user(regs->ip, &sc->ip, efault);
 	/* The upper half also carries gflux software mode, not user RFLAGS. */
 	unsafe_put_user((unsigned long)regs->eflags, &sc->flags, efault);
@@ -164,7 +168,7 @@ __unsafe_setup_sigcontext(struct sigcontext __user *sc, void __user *fpstate,
 
 	/* non-iBCS2 extensions.. */
 	unsafe_put_user(mask, &sc->oldmask, efault);
-	unsafe_put_user(current->thread.cr2, &sc->cr2, efault);
+	unsafe_put_user(0, &sc->cr2, efault);
 	return 0;
 efault:
 	return -EFAULT;
@@ -238,7 +242,7 @@ fault:
 static void gflux_restart_syscall(struct pt_regs *regs, unsigned long nr)
 {
 	regs->ax = nr;
-	regs->ip -= 2;	/* Re-execute the SYSCALL instruction. */
+	regs->ip -= gflux_host_restart_syscall_ip(regs);
 }
 
 static bool handle_signal(struct ksignal *ksig, struct pt_regs *regs)
@@ -351,7 +355,7 @@ void signal_fault(struct pt_regs *regs, void __user *frame, char *where)
 /*
  * Restore FPU state from a sigframe:
  */
-bool restore_fpstate(void __user *buf)
+static bool restore_fpstate(void __user *buf)
 {
 	bool success = false;
 	unsigned int size = PAGE_SIZE;

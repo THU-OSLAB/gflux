@@ -8,11 +8,13 @@
 #include <asm/aspace.h>
 #include <asm/platform.h>
 #include <asm/host_call.h>
+#include <asm/time.h>
 #include <asm/host_irq.h>
 #include <asm/image.h>
 #include <asm/irq.h>
 #include <asm/irqflags.h>
 #include <asm/ptpool.h>
+#include <asm/sighandling.h>
 #include <asm/switcher.h>
 
 unsigned long gflux_memory_start;
@@ -20,14 +22,18 @@ unsigned long gflux_instance_id;
 unsigned long gflux_memory_size;
 u64 gflux_tsc_hz;
 static struct {
-	u64 origin;
 	u64 rtc_seconds;
 	u64 rtc_tsc;
 } clock = { .rtc_seconds = U64_MAX };
 
-void read_persistent_clock64(struct timespec64 *ts)
+/*
+ * CPUID supplies the ratio when it reports one; the boot header frequency is
+ * the host-calibrated fallback.
+ */
+u32 __init gflux_host_tsc_khz(bool *override)
 {
-	gflux_wall_clock_read(ts);
+	*override = false;
+	return gflux_tsc_hz / 1000;
 }
 
 void gflux_console_write(const char *text, unsigned int len)
@@ -69,20 +75,7 @@ static void platform_debug(char *format, ...)
 }
 
 
-u64 gflux_clock_read(void)
-{
-	u32 low, high;
-	u64 cycles;
-	if (!gflux_tsc_hz) {
-		platform_debug("[linux] missing TSC calibration\n");
-		platform_panic(1);
-	}
-	asm volatile("lfence; rdtsc" : "=a"(low), "=d"(high) : : "memory");
-	cycles = (((u64)high << 32) | low) - clock.origin;
-	return mul_u64_u64_div_u64(cycles, NSEC_PER_SEC, gflux_tsc_hz);
-}
-
-void gflux_wall_clock_read(struct timespec64 *ts)
+void gflux_host_wall_clock_read(struct timespec64 *ts)
 {
 	u32 low, high;
 	u64 elapsed, remainder;
@@ -136,8 +129,6 @@ static struct console platform_console = {
 
 void __noreturn gflux_start(const struct gflux_boot_info *boot)
 {
-	u32 low, high;
-
 	panic_blink = platform_panic;
 	if (boot->magic != GFLUX_BOOT_MAGIC || boot->version != GFLUX_BOOT_VERSION ||
 	    boot->size != sizeof(*boot) || boot->cpu_id != 0 ||
@@ -164,11 +155,18 @@ void __noreturn gflux_start(const struct gflux_boot_info *boot)
 	gflux_tsc_hz = boot->tsc_hz;
 	clock.rtc_seconds = boot->rtc_seconds;
 	clock.rtc_tsc = boot->rtc_tsc;
-	asm volatile("rdtsc" : "=a"(low), "=d"(high));
-	clock.origin = ((u64)high << 32) | low;
 	register_console(&platform_console);
 	platform_debug("[linux] entry: memory=%lx+%lx tsc_hz=%llu\n",
 		    gflux_memory_start, gflux_memory_size, gflux_tsc_hz);
 	gflux_start_kernel(boot);
 	platform_panic(1);
+}
+
+/*
+ * Every uos application entry is a vector event and the application's SYSCALL
+ * instruction is 2 bytes, so a restarted system call steps back 2.
+ */
+unsigned long gflux_host_restart_syscall_ip(const struct pt_regs *regs)
+{
+	return 2;
 }

@@ -10,7 +10,7 @@
 #include <asm/cpuid.h>
 #include <asm/cpufeature.h>
 #include <asm/cpufeatures.h>
-#include <asm/host_smp.h>
+#include <asm/time.h>
 #include <asm/tsc.h>
 
 unsigned int __read_mostly cpu_khz; /* TSC clocks / usec, not used here */
@@ -20,23 +20,6 @@ unsigned int __read_mostly tsc_khz;
 EXPORT_SYMBOL(tsc_khz);
 
 #define KHZ 1000
-
-/*
- * TSC can be unstable due to cpufreq or due to unsynced TSCs
- */
-static unsigned int __initdata tsc_early_khz;
-
-/* Virtual machines may omit CPUID leaves 0x15 and 0x16. */
-static int __init setup_tsc_early_khz(char *arg)
-{
-	unsigned int khz;
-
-	if (!arg || kstrtouint(arg, 0, &khz) || !khz)
-		return -EINVAL;
-	tsc_early_khz = khz;
-	return 0;
-}
-early_param("tsc_early_khz", setup_tsc_early_khz);
 
 static DEFINE_STATIC_KEY_FALSE(__use_tsc);
 
@@ -159,18 +142,14 @@ noinstr u64 gflux_tsc_sched_clock(void)
 	return (jiffies_64 - INITIAL_JIFFIES) * (1000000000 / HZ);
 }
 
-#if defined(CONFIG_ARCH_WANTS_NO_INSTR) || defined(CONFIG_GENERIC_SCHED_CLOCK)
 u64 sched_clock_noinstr(void) __attribute__((alias("gflux_tsc_sched_clock")));
-#define gflux_sched_clock_noinstr sched_clock_noinstr
-#else
-#define gflux_sched_clock_noinstr gflux_tsc_sched_clock
-#endif
 
 notrace u64 sched_clock(void)
 {
 	u64 now;
+
 	preempt_disable_notrace();
-	now = gflux_sched_clock_noinstr();
+	now = sched_clock_noinstr();
 	preempt_enable_notrace();
 	return now;
 }
@@ -250,20 +229,22 @@ static unsigned long tsc_khz_from_cpuid(void)
 	return crystal_khz * ebx_numerator / eax_denominator;
 }
 
-static bool __init determine_cpu_tsc_frequencies(bool early)
+static bool __init determine_cpu_tsc_frequencies(void)
 {
+	bool host_override;
+	u32 host_khz;
+
 	/* Make sure that cpu and tsc are not already calibrated */
 	WARN_ON(cpu_khz || tsc_khz);
 
-	if (early) {
-		cpu_khz = cpu_khz_from_cpuid();
-		if (tsc_early_khz)
-			tsc_khz = tsc_early_khz;
-		else
-			tsc_khz = tsc_khz_from_cpuid();
-	} else {
-		pr_warn("Non-early TSC frequency detection not implemented\n");
-	}
+	cpu_khz = cpu_khz_from_cpuid();
+	host_khz = gflux_host_tsc_khz(&host_override);
+	if (host_override && host_khz)
+		tsc_khz = host_khz;
+	else
+		tsc_khz = tsc_khz_from_cpuid();
+	if (!tsc_khz)
+		tsc_khz = host_khz;
 
 	/*
 	 * Trust non-zero tsc_khz as authoritative,
@@ -293,7 +274,7 @@ void __init tsc_init(void)
 {
 	if (!boot_cpu_has(X86_FEATURE_TSC))
 		return;
-	if (!determine_cpu_tsc_frequencies(true))
+	if (!determine_cpu_tsc_frequencies())
 		return;
 	tsc_enable_sched_clock();
 	lpj_fine = get_loops_per_jiffy();
@@ -457,7 +438,7 @@ void __init time_init(void)
 
 	clocksource_register_khz(&clocksource_tsc, tsc_khz);
 
-	gflux_timer_irq_init();
+	gflux_host_timer_init();
 
 	return;
 }

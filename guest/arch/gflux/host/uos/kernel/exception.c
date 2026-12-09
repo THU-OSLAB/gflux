@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Application page faults; the switcher has already saved the user frame. */
+/*
+ * Guest-kernel exceptions and the uos exception-table types. Application page
+ * faults are in kernel/exception.c.
+ */
 #include <linux/entry-common.h>
 #include <linux/mm.h>
 #include <linux/sched/signal.h>
@@ -12,60 +15,18 @@
 #include <asm/trap_pf.h>
 #include <asm/trapnr.h>
 
-static bool gflux_bad_area(struct vm_area_struct *vma, unsigned long error)
-{
-	if (error & X86_PF_WRITE)
-		return !(vma->vm_flags & VM_WRITE) || (vma->vm_flags & VM_EXEC);
-	if (error & X86_PF_INSTR)
-		return !(vma->vm_flags & VM_EXEC);
-	return !(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC));
-}
+/* I/O transfer: R8 := fault address, R9 := error, R10 := trap | BIT(63). */
+#define EX_TYPE_GFLUX_IOPORT 22
 
-/* The application and the guest kernel share the page table in this stage;
- * there is no separate application view to update after the fault. */
-void gflux_user_page_fault(struct pt_regs *regs, unsigned long address,
-			   unsigned long error, bool publish_slow)
+bool gflux_host_ex_handler(int type, struct pt_regs *regs, int trapnr,
+			   unsigned long error_code, unsigned long fault_addr)
 {
-	struct mm_struct *mm = current->mm;
-	unsigned int flags = FAULT_FLAG_DEFAULT | FAULT_FLAG_USER;
-	struct vm_area_struct *vma;
-	vm_fault_t fault;
-	int code = SEGV_MAPERR;
-
-	if (error & X86_PF_WRITE)
-		flags |= FAULT_FLAG_WRITE;
-	if (error & X86_PF_INSTR)
-		flags |= FAULT_FLAG_INSTRUCTION;
-retry:
-	vma = lock_mm_and_find_vma(mm, address, regs);
-	if (!vma)
-		goto signal;
-	if (gflux_bad_area(vma, error)) {
-		mmap_read_unlock(mm);
-		code = SEGV_ACCERR;
-		goto signal;
-	}
-	fault = handle_mm_fault(vma, address, flags, regs);
-	if (fault_signal_pending(fault, regs) || (fault & VM_FAULT_COMPLETED))
-		return;
-	if (fault & VM_FAULT_RETRY) {
-		flags |= FAULT_FLAG_TRIED;
-		goto retry;
-	}
-	mmap_read_unlock(mm);
-	if (fault & VM_FAULT_OOM) {
-		pagefault_out_of_memory();
-		return;
-	}
-	if (fault & (VM_FAULT_SIGBUS | VM_FAULT_HWPOISON | VM_FAULT_HWPOISON_LARGE)) {
-		force_sig_fault(SIGBUS, BUS_ADRERR, (void __user *)address);
-		return;
-	}
-	if (fault & VM_FAULT_SIGSEGV)
-		goto signal;
-	return;
-signal:
-	force_sig_fault(SIGSEGV, code, (void __user *)address);
+	if (type != EX_TYPE_GFLUX_IOPORT)
+		return false;
+	regs->r8 = fault_addr;
+	regs->r9 = error_code;
+	regs->r10 = trapnr | (1UL << 63);
+	return true;
 }
 
 /*

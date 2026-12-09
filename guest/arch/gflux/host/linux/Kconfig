@@ -198,22 +198,16 @@ config ARCH_FORCE_MAX_ORDER
 	int "Maximum order of the buddy allocator"
 	default 16
 
+# Every SMP gflux guest needs NUMA nodes and per-CPU area state.
 config NUMA
-	bool "NUMA Memory Allocation and Scheduler Support"
-	depends on SMP
-	depends on X86_64
+	def_bool SMP
 	select HAVE_SETUP_PER_CPU_AREA
 	select MMU
 	select NEED_PER_CPU_EMBED_FIRST_CHUNK
 	select NEED_PER_CPU_PAGE_FIRST_CHUNK
 	select USE_PERCPU_NUMA_NODE_ID
 	select GENERIC_ARCH_TOPOLOGY
-	help
-	  Enable NUMA (Non-Uniform Memory Access) support.
-
-	  The kernel will try to allocate memory used by a CPU on the
-	  local memory controller of the CPU and add some more
-	  NUMA awareness to the kernel.
+	select NUMA_MEMBLKS
 
 config NODES_SHIFT
 	int "Maximum NUMA nodes (as a power of 2)"

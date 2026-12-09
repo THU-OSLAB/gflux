@@ -24,18 +24,6 @@ static inline void update_max_low_pfn(phys_addr_t end)
 		max_low_pfn = end_pfn;
 }
 
-static unsigned long __init bootmem_node_chunk(unsigned long size,
-					       unsigned long unit, int nid,
-					       int nr_nodes)
-{
-	u64 total_units = size / unit;
-	u64 base_units = total_units / nr_nodes;
-	u64 extra_units = total_units % nr_nodes;
-	u64 chunk_units = base_units + (nid < extra_units);
-
-	return (unsigned long)chunk_units * unit;
-}
-
 /* The host has already allocated and mapped this RAM; Linux only registers its own
  * allocator's ranges. There is no host page-allocation callback or mmap.
  */
@@ -48,7 +36,7 @@ static void __init bootmem_add_region(unsigned long *base, unsigned long size,
 	nr_nodes = gflux_max_nodes;
 #endif
 	for (nid = 0; nid < nr_nodes; nid++) {
-		unsigned long chunk = bootmem_node_chunk(size, unit, nid, nr_nodes);
+		unsigned long chunk = gflux_numa_node_chunk(size, unit, nid, nr_nodes);
 
 		if (!chunk)
 			continue;

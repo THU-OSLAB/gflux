@@ -20,6 +20,7 @@
 #include <asm/aspace.h>
 #include <asm/cpuid.h>
 #include <asm/current.h>
+#include <asm/elf.h>
 #include <asm/fpu.h>
 #include <asm/fpu/sched.h>
 #include <asm/irq.h>
@@ -141,6 +142,14 @@ void flush_thread(void)
 	wrfsbase(0);
 	memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
 	set_thread_flag(TIF_NEED_FPU_LOAD);
+}
+
+/* The application FS base of task, which the register holds while it runs. */
+unsigned long gflux_task_fsbase(struct task_struct *task)
+{
+	if (task == current)
+		return rdfsbase();
+	return task->thread.fsbase;
 }
 
 void start_thread(struct pt_regs *regs, unsigned long new_ip,

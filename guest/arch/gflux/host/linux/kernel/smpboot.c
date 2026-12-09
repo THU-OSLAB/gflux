@@ -3,6 +3,7 @@
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 #include <linux/mm.h>
+#include <linux/percpu.h>
 #include <linux/cpu.h>
 #include <asm/numa.h>
 #include <asm/processor.h>
@@ -56,6 +57,16 @@ int __cpu_up(unsigned int cpu, struct task_struct *idle)
 }
 
 /*
+ * gflux_start_kernel() registered CPU 0's state page before the kernel had a
+ * per-CPU area, and the host module rejects a second registration. Once the
+ * area exists, this CPU only needs its GS base.
+ */
+void gflux_host_boot_cpu_init(int cpu)
+{
+	wrgsbase(per_cpu_offset(cpu));
+}
+
+/*
  * C entry point for a secondary processor.
  */
 void start_secondary(int cpu)
@@ -68,8 +79,6 @@ void start_secondary(int cpu)
 	gflux_thread_state_attach(cpu);
 	gflux_thread_state_init(cpu);
 
-	/* Cached physical CPU number. */
-	this_cpu_write(tls_pcpu.host_tid, (int)host_gettid());
 	BUG_ON(cpu != smp_processor_id());
 
 	/* All kernel threads share the same mm context.  */

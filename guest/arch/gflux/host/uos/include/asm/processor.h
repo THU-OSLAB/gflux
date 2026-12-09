@@ -101,10 +101,6 @@ struct thread_struct {
 	/* Application GS base, loaded by the switcher. */
 	unsigned long gsbase;
 	struct pt_regs *regs;
-	/* Linux application signal-frame diagnostics, not a deferred host fault. */
-	unsigned long trap_nr;
-	unsigned long error_code;
-	unsigned long cr2;
 };
 
 #define GET_TSC_CTL(adr) get_tsc_mode((adr))
