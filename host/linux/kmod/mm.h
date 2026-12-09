@@ -46,6 +46,5 @@ int gflux_mm_release(struct inode *inode, struct file *file);
 struct gflux_host_thread *gflux_host_thread_register(struct gflux_mm_ctx *ctx);
 int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id);
 int gflux_map_vmalloc(struct gflux_mm_ctx *ctx, unsigned long arg);
-int gflux_elastic_create(unsigned long arg);
 
 #endif /* _GFLUX_KMOD_MM_H */

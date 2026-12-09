@@ -20,12 +20,9 @@ obj-y += guest_image.o timer.o
 
 obj-y += host_dev.o  host_time.o task.o io.o host_fs.o console.o agent.o
 obj-y += host_syscall.o host_signal.o host_cpu.o  
-obj-$(CONFIG_GFLUX_ELASTIC_MEMORY) += elastic.o
-obj-$(CONFIG_GFLUX_ELASTIC_MIGRATION) += elastic_policy.o
 
 # Private upstream headers belong to the selected kernel source tree.
 CFLAGS_console.o += -I$(srctree)
-CFLAGS_elastic.o += -I$(srctree)
 
 obj-y += entry.o process.o cpu_match.o cpu_setup.o syscall.o signal.o extable.o
 obj-y += cpuinfo.o atomic_linkage.o elf.o ../vdso/

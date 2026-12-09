@@ -66,11 +66,10 @@ config GFLUX_STATIC_HUGETLB_SHARE
 	depends on !NUMA
 	default n
 	help
-	  Experimental host hugetlb page-table sharing. Static memory
-	  (DMA plus normal memory minus the elastic pool) must be a multiple
-	  of 1 GiB. Requires a preallocated host 2 MiB hugepage pool. Allocation
-	  failure aborts boot; there is no silent base-page fallback. Elastic
-	  memory retains its separate reclaimable base-page backing.
+	  Experimental host hugetlb page-table sharing. Guest memory (DMA
+	  plus normal memory) must be a multiple of 1 GiB. Requires a
+	  preallocated host 2 MiB hugepage pool. Allocation failure aborts
+	  boot; there is no silent base-page fallback.
 
 config GFLUX_LINUX_FULL
 	bool "Enable the full Linux host profile"
@@ -349,33 +348,6 @@ config GFLUX_CONSOLE_READ_PATH
 
 	  If this option is disabled then gflux_console still supports the
 	  printk and TTY write paths, but no console read path is compiled in.
-
-config GFLUX_ELASTIC_MEMORY
-	bool "Experimental extent-backed movable page pool"
-	depends on PROC_FS && !NUMA && !DEBUG_PAGEALLOC && !KASAN
-	depends on !PAGE_POISONING
-	default n
-	help
-	  Reserve a separate bitmap-allocated pool at boot. Capacity changes
-	  revoke and release whole empty host extents without memory hotplug.
-	  Order-0 movable allocations opt in through /proc/gflux_elastic.
-	  This experimental pool has separate accounting from buddy memory.
-
-config GFLUX_ELASTIC_MIGRATION
-	bool "Evacuate live elastic pages and enable pressure control"
-	depends on GFLUX_ELASTIC_MEMORY && MIGRATION
-	default n
-	help
-	  Add explicit live-page draining and an opt-in host-pressure policy.
-	  Only ordinary order-0 LRU pages can migrate; unsupported or pinned
-	  pages leave the extent resident and return busy. Destinations use the
-	  normal buddy allocator, outside the elastic pool. DMA remains static.
-
-config GFLUX_ELASTIC_POOL_MB
-	int "Elastic pool capacity in MiB (multiple of 2)"
-	depends on GFLUX_ELASTIC_MEMORY
-	range 2 512
-	default 32
 
 menu "gflux Debug Options"
 	depends on DEBUG_KERNEL

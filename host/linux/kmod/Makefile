@@ -16,7 +16,7 @@ endif
 obj-m := $(module).o
 
 $(module)-y := chardev.o symbols.o switcher.o switcher_entry.o \
-	mm/context.o mm/aspace.o mm/shadow.o mm/vmalloc.o mm/elastic.o
+	mm/context.o mm/aspace.o mm/shadow.o mm/vmalloc.o
 
 include $(gflux-kmod-dir)arch/x86/Build
 

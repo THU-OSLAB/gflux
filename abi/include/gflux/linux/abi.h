@@ -11,7 +11,6 @@
 #include <linux/types.h>
 #include <gflux/linux/signal.h>
 #include <gflux/linux/mmap.h>
-#include <gflux/linux/elastic.h>
 
 /* Character devices are allocated dynamically at module init. */
 

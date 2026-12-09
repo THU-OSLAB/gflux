@@ -10,9 +10,6 @@
 #ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
 #include <asm/host_mm.h>
 #endif
-#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
-#include <asm/elastic.h>
-#endif
 
 unsigned long memory_start;
 unsigned long memory_end;
@@ -119,17 +116,10 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 	base_addr = memory_start;
 #ifdef CONFIG_GFLUX_STATIC_HUGETLB_SHARE
 	{
-		unsigned long pool_size = 0;
-		unsigned long static_size;
 		unsigned long left;
 		unsigned long chunk;
 		phys_addr_t allocated;
 
-#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
-		pool_size = CONFIG_GFLUX_ELASTIC_POOL_MB * SZ_1M;
-		if (pool_size % SZ_2M || normal_mem_size < pool_size + SZ_64M)
-			panic("invalid gflux elastic pool layout");
-#endif
 		if (static_hugetlb == 2) {
 			long features = gflux_host_dev_call_mm(GFLUX_DEV_IO_MM_FEATURES, 0);
 
@@ -140,10 +130,9 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 				gflux_ops_panic();
 			}
 		}
-		static_size = mem_size - pool_size;
-		if (!static_size || static_size % SZ_1G || memory_start % SZ_1G)
+		if (mem_size % SZ_1G || memory_start % SZ_1G)
 			panic("gflux static hugetlb memory must be 1 GiB aligned");
-		left = static_size;
+		left = mem_size;
 		while (left) {
 			chunk = static_hugetlb == 1 ? SZ_512M : left;
 			allocated = (phys_addr_t)gflux_ops_page_alloc(
@@ -158,36 +147,13 @@ void __init bootmem_init(unsigned long mem_sz, unsigned long dma_sz)
 			left -= chunk;
 		}
 		pr_info("gflux static memory: mode %u, %lu MiB\n",
-			static_hugetlb, static_size >> 20);
-#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
-		gflux_elastic_bootmem(base_addr, pool_size);
-		memblock_add_node(base_addr, pool_size, 0, 0);
-		memblock_reserve(base_addr, pool_size);
-		base_addr += pool_size;
-#endif
+			static_hugetlb, mem_size >> 20);
 	}
 #else
 	bootmem_alloc_region(&base_addr, dma_mem_size, mem_block_size,
 			     mem_block_size, GFLUX_PAGE_ALLOC_DMA);
-#ifdef CONFIG_GFLUX_ELASTIC_MEMORY
-	/* Reserve once; these pages never enter buddy or its per-CPU caches. */
-	{
-		unsigned long pool_size = CONFIG_GFLUX_ELASTIC_POOL_MB * SZ_1M;
-
-		if (pool_size % SZ_2M || normal_mem_size < pool_size + SZ_64M ||
-		    memory_end % SZ_2M)
-			panic("invalid gflux elastic pool layout");
-		bootmem_alloc_region(&base_addr, normal_mem_size - pool_size,
-				     PAGE_SIZE, PAGE_SIZE, 0);
-		gflux_elastic_bootmem(base_addr, pool_size);
-		memblock_add_node(base_addr, pool_size, 0, 0);
-		memblock_reserve(base_addr, pool_size);
-		base_addr += pool_size;
-	}
-#else
 	bootmem_alloc_region(&base_addr, normal_mem_size, PAGE_SIZE, PAGE_SIZE,
 			     0);
-#endif
 #endif
 	if (base_addr != memory_end) {
 		gflux_debug("bootmem layout mismatch: 0x%lx != 0x%lx\n",
