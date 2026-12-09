@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * gflux_hostfs inode identity and attributes: keying by host mount and inode
+ * number, the cached attribute lifetime, statx refresh, and the inode
+ * operations of files and symbolic links.
+ */
+#include <asm/host_call.h>
+#include <linux/cred.h>
+#include <linux/dcache.h>
+#include <linux/fcntl.h>
+#include <linux/fs.h>
+#include <linux/limits.h>
+#include <linux/pagemap.h>
+#include <linux/slab.h>
+#include <linux/stat.h>
+#include <linux/string.h>
+#include "hostfs.h"
+
+static const struct inode_operations gflux_hostfs_file_iops;
+static const struct inode_operations gflux_hostfs_symlink_iops;
+
+static void gflux_hostfs_expire(struct inode *inode)
+{
+	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
+
+	hi->attr_stale = false;
+	if (gflux_hostfs_sb(inode->i_sb)->shared)
+		hi->attr_expire = jiffies + GFLUX_HOSTFS_TTL;
+}
+
+bool gflux_hostfs_attr_valid(struct inode *inode)
+{
+	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
+
+	return !READ_ONCE(hi->attr_stale) &&
+	       (!gflux_hostfs_sb(inode->i_sb)->shared ||
+		time_before(jiffies, READ_ONCE(hi->attr_expire)));
+}
+
+/* Load host attributes; drop clean cached pages the host has changed. */
+void gflux_hostfs_set_attr(struct inode *inode, const struct statx *stx)
+{
+	struct timespec64 mtime = inode_get_mtime(inode);
+	bool invalidate = S_ISREG(READ_ONCE(inode->i_mode)) &&
+		inode->i_mapping->nrpages &&
+		(mtime.tv_sec != stx->stx_mtime.tv_sec ||
+		 mtime.tv_nsec != stx->stx_mtime.tv_nsec ||
+		 i_size_read(inode) != stx->stx_size);
+
+	/* Page invalidation may sleep, so do it before taking i_lock. */
+	if (invalidate)
+		invalidate_mapping_pages(inode->i_mapping, 0, -1);
+	spin_lock(&inode->i_lock);
+	inode->i_mode = stx->stx_mode;
+	inode->i_uid = make_kuid(&init_user_ns, stx->stx_uid);
+	inode->i_gid = make_kgid(&init_user_ns, stx->stx_gid);
+	set_nlink(inode, stx->stx_nlink);
+	i_size_write(inode, stx->stx_size);
+	inode->i_blocks = stx->stx_blocks;
+	inode_set_atime(inode, stx->stx_atime.tv_sec, stx->stx_atime.tv_nsec);
+	inode_set_mtime(inode, stx->stx_mtime.tv_sec, stx->stx_mtime.tv_nsec);
+	inode_set_ctime(inode, stx->stx_ctime.tv_sec, stx->stx_ctime.tv_nsec);
+	gflux_hostfs_expire(inode);
+	spin_unlock(&inode->i_lock);
+}
+
+int gflux_hostfs_inode_test(struct inode *inode, void *data)
+{
+	const struct statx *stx = data;
+
+	return gflux_hostfs_i(inode)->mnt_id == stx->stx_mnt_id &&
+	       inode->i_ino == stx->stx_ino &&
+	       inode_wrong_type(inode, stx->stx_mode) == false;
+}
+
+static int gflux_hostfs_inode_set(struct inode *inode, void *data)
+{
+	const struct statx *stx = data;
+
+	gflux_hostfs_i(inode)->mnt_id = stx->stx_mnt_id;
+	inode->i_ino = stx->stx_ino;
+	return 0;
+}
+
+/* Inodes are keyed by host mount and inode number, and by file type. */
+struct inode *gflux_hostfs_iget(struct super_block *sb,
+				      const struct statx *stx)
+{
+	struct inode *inode;
+
+	inode = iget5_locked(sb, stx->stx_ino, gflux_hostfs_inode_test,
+			     gflux_hostfs_inode_set, (void *)stx);
+	if (!inode)
+		return ERR_PTR(-ENOMEM);
+	if (!(inode_state_read_once(inode) & I_NEW)) {
+		gflux_hostfs_set_attr(inode, stx);
+		return inode;
+	}
+	inode->i_mode = stx->stx_mode;
+	gflux_hostfs_set_attr(inode, stx);
+	if (S_ISDIR(inode->i_mode)) {
+		inode->i_op = &gflux_hostfs_dir_iops;
+		inode->i_fop = &gflux_hostfs_dir_fops;
+	} else if (S_ISLNK(inode->i_mode)) {
+		inode->i_op = &gflux_hostfs_symlink_iops;
+	} else if (S_ISREG(inode->i_mode)) {
+		inode->i_op = &gflux_hostfs_file_iops;
+		inode->i_fop = &gflux_hostfs_file_fops;
+		inode->i_mapping->a_ops = &gflux_hostfs_aops;
+	} else {
+		init_special_inode(inode, inode->i_mode,
+				   MKDEV(stx->stx_rdev_major, stx->stx_rdev_minor));
+		inode->i_op = &gflux_hostfs_file_iops;
+	}
+	unlock_new_inode(inode);
+	return inode;
+}
+
+int gflux_hostfs_statx(int dirfd, const char *name, int flags,
+			      struct statx *stx)
+{
+	return host_statx(dirfd, name,
+			    flags | AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT,
+			    GFLUX_HOSTFS_STATX, stx);
+}
+
+/* Reload attributes of a linked dentry from the host. */
+static int gflux_hostfs_refresh(struct dentry *dentry)
+{
+	struct inode *inode = d_inode(dentry);
+	struct gflux_hostfs_at at;
+	struct statx stx;
+	int err;
+
+	if (d_unhashed(dentry))
+		return 0;
+	err = gflux_hostfs_at_get(dentry, &at);
+	if (err)
+		return err;
+	err = gflux_hostfs_statx(at.dirfd, at.name, at.empty, &stx);
+	gflux_hostfs_at_put(&at);
+	if (err)
+		return err;
+	if (gflux_hostfs_inode_test(inode, &stx))
+		gflux_hostfs_set_attr(inode, &stx);
+	return 0;
+}
+
+int gflux_hostfs_getattr(struct mnt_idmap *idmap, const struct path *path,
+			       struct kstat *stat, u32 request_mask,
+			       unsigned int flags)
+{
+	struct inode *inode = d_inode(path->dentry);
+
+	if ((flags & AT_STATX_SYNC_TYPE) == AT_STATX_FORCE_SYNC ||
+	    ((flags & AT_STATX_SYNC_TYPE) != AT_STATX_DONT_SYNC &&
+	     !gflux_hostfs_attr_valid(inode)))
+		gflux_hostfs_refresh(path->dentry);
+	generic_fillattr(&nop_mnt_idmap, request_mask, inode, stat);
+	return 0;
+}
+
+int gflux_hostfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
+			       struct iattr *attr)
+{
+	struct inode *inode = d_inode(dentry);
+	unsigned int valid = attr->ia_valid;
+	struct gflux_hostfs_at at;
+	long err;
+
+	err = setattr_prepare(&nop_mnt_idmap, dentry, attr);
+	if (err)
+		return err;
+	err = gflux_hostfs_at_get(dentry, &at);
+	if (err)
+		return err;
+
+	if (valid & ATTR_MODE) {
+		err = host_fchmodat2(at.dirfd, at.name,
+				   attr->ia_mode, at.empty);
+		if (err)
+			goto out;
+	}
+	if (valid & (ATTR_UID | ATTR_GID)) {
+		uid_t uid = valid & ATTR_UID ?
+				    from_kuid(&init_user_ns, attr->ia_uid) : -1;
+		gid_t gid = valid & ATTR_GID ?
+				    from_kgid(&init_user_ns, attr->ia_gid) : -1;
+
+		err = host_fchownat(at.dirfd, at.name, uid, gid,
+				   AT_SYMLINK_NOFOLLOW | at.empty);
+		if (err)
+			goto out;
+	}
+	if (valid & ATTR_SIZE) {
+		long fd = -1;
+
+		err = filemap_write_and_wait(inode->i_mapping);
+		if (err)
+			goto out;
+		if ((valid & ATTR_FILE) && attr->ia_file)
+			err = host_ftruncate(gflux_hostfs_file_fd(attr->ia_file),
+					   attr->ia_size);
+		else if ((fd = gflux_hostfs_open_host(dentry, O_WRONLY)) < 0)
+			err = fd;
+		else
+			err = host_ftruncate(fd, attr->ia_size);
+		if (fd >= 0)
+			host_close(fd);
+		if (err)
+			goto out;
+		truncate_setsize(inode, attr->ia_size);
+	}
+	if (valid & (ATTR_ATIME | ATTR_MTIME | ATTR_ATIME_SET | ATTR_MTIME_SET)) {
+		struct timespec64 ts[2] = {
+			{ .tv_nsec = UTIME_OMIT },
+			{ .tv_nsec = UTIME_OMIT },
+		};
+
+		if (valid & (ATTR_ATIME | ATTR_ATIME_SET))
+			ts[0] = attr->ia_atime;
+		if (valid & (ATTR_MTIME | ATTR_MTIME_SET))
+			ts[1] = attr->ia_mtime;
+		err = host_utimensat(at.dirfd, at.name, ts,
+				   AT_SYMLINK_NOFOLLOW | at.empty);
+		if (err)
+			goto out;
+	}
+	setattr_copy(&nop_mnt_idmap, inode, attr);
+	/* The host stamped its own ctime. */
+	WRITE_ONCE(gflux_hostfs_i(inode)->attr_stale, true);
+out:
+	gflux_hostfs_at_put(&at);
+	return err;
+}
+
+/* A symbolic link's target never changes, so the first read is kept. */
+static const char *gflux_hostfs_get_link(struct dentry *dentry,
+					struct inode *inode,
+					struct delayed_call *done)
+{
+	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
+	const char *link = READ_ONCE(hi->link);
+	struct gflux_hostfs_at at;
+	char *buf;
+	long ret;
+
+	if (link)
+		return link;
+	if (!dentry)
+		return ERR_PTR(-ECHILD);
+	buf = kmalloc(PATH_MAX, GFP_KERNEL);
+	if (!buf)
+		return ERR_PTR(-ENOMEM);
+	ret = gflux_hostfs_at_get(dentry, &at);
+	if (!ret) {
+		ret = host_readlinkat(at.dirfd, at.name, buf,
+				   PATH_MAX - 1);
+		gflux_hostfs_at_put(&at);
+	}
+	if (ret < 0) {
+		kfree(buf);
+		return ERR_PTR(ret);
+	}
+	buf[ret] = '\0';
+	link = cmpxchg(&hi->link, NULL, buf);
+	if (link) {
+		kfree(buf);
+		return link;
+	}
+	return buf;
+}
+
+static const struct inode_operations gflux_hostfs_file_iops = {
+	.getattr = gflux_hostfs_getattr,
+	.setattr = gflux_hostfs_setattr,
+};
+
+static const struct inode_operations gflux_hostfs_symlink_iops = {
+	.get_link = gflux_hostfs_get_link,
+	.getattr = gflux_hostfs_getattr,
+	.setattr = gflux_hostfs_setattr,
+};
