@@ -78,7 +78,8 @@ fn path_policy(root: &OwnedFd, path: &str, masked: bool) -> io::Result<()> {
 /// Apply one path policy class; masked paths shadow, read-only paths freeze.
 pub(super) fn apply(root: &OwnedFd, paths: &[String], masked: bool) -> io::Result<()> {
     for path in paths {
-        path_policy(root, path, masked)?;
+        path_policy(root, path, masked)
+            .map_err(|error| io::Error::other(format!("path policy {path}: {error}")))?;
     }
     Ok(())
 }

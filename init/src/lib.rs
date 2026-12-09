@@ -76,15 +76,15 @@ pub fn run(mode: Host) -> io::Result<u8> {
         }
     }
     reaper::install(child, mode)?;
-    if let Some(agent) = agent {
-        agent.attach(child)?;
-    }
     console.close_child_ends();
     let handshake = console.take_handshake_read()?;
     if config.flags & launch::WAIT_FOR_START != 0 {
         control::await_start(handshake.as_raw_fd())?;
     }
     control::await_exec(&handshake)?;
+    if let Some(agent) = agent {
+        agent.attach(child)?;
+    }
     publish("started", "started\n")?;
     let status = match mode {
         Host::Linux if console.terminal() => reaper::reap(child)?,

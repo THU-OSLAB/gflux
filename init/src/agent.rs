@@ -27,7 +27,7 @@ use std::process::{Child, Command, Stdio};
 /// Records waiting for the runtime before the agent stops reading output.
 const QUEUED_RECORDS: usize = 8;
 
-/// Spawned by init; learns the workload process once init has forked it.
+/// Spawned by init; learns the workload process once it has executed.
 pub struct Agent(std::process::ChildStdin);
 
 impl Agent {
@@ -48,7 +48,9 @@ impl Agent {
         Ok(Self(child.stdin.take().unwrap()))
     }
 
-    /// Hand over the workload's PID, as seen in init's PID namespace.
+    /// Hand over the workload's PID, as seen in init's PID namespace. Call
+    /// only after the workload has executed: the agent then records its
+    /// final root and cgroup.
     pub fn attach(mut self, workload: i32) -> io::Result<()> {
         use std::io::Write;
         writeln!(self.0, "{workload}")
@@ -88,7 +90,8 @@ struct Workload {
     /// The workload root mount, opened before entering its PID namespace.
     root: OwnedFd,
     /// Namespaces the workload created, other than its PID namespace, which
-    /// the agent already entered for its children.
+    /// the agent already entered for its children. The workload always has
+    /// its own mount namespace.
     namespaces: ThreadNameSpaceType,
     seccomp: Vec<u64>,
     /// A detached cgroup2 mount used to join the workload's cgroup.
@@ -138,7 +141,7 @@ impl Workload {
             pid,
             pidfd,
             root,
-            namespaces: namespaces - ThreadNameSpaceType::PROCESS_ID,
+            namespaces: (namespaces | ThreadNameSpaceType::MOUNT) - ThreadNameSpaceType::PROCESS_ID,
             seccomp: launch.seccomp,
             cgroups,
             cgroup_path,
@@ -291,14 +294,11 @@ impl Entry {
         }
         // SAFETY: see the struct.
         let workload = unsafe { BorrowedFd::borrow_raw(self.pidfd) };
-        // Enter the workload namespaces before installing its root. setns does
-        // not change the process root or working directory by itself.
+        // Enter the workload namespaces, then its root. The workload already
+        // moved its root mount over / in its mount namespace and chrooted
+        // there, so this process ends up with the same root.
         rustix::thread::move_into_thread_name_spaces(workload, self.namespaces)?;
-        // The init process leaves the workload root mounted at /gflux-root.
-        // Move that mount over / before chrooting, matching the normal exec
-        // path and preventing the child from retaining the bootstrap root.
         rustix::process::fchdir(unsafe { BorrowedFd::borrow_raw(self.root) })?;
-        crate::mount::mount(Some(c"."), c"/", None, libc::MS_MOVE, None)?;
         rustix::process::chroot(c".")?;
         rustix::process::setsid()?;
         if self.terminal {

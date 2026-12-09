@@ -395,14 +395,18 @@ static void gflux_hostfs_at_put(struct gflux_hostfs_at *at)
 	dput(at->parent);
 }
 
-/* Open @dentry on the host. A file export's root is reopened via its proc link. */
+/*
+ * Open @dentry on the host. A file export's root is reopened via its proc
+ * link, which must be followed: it names the exported object itself, and
+ * O_NOFOLLOW on it fails with ELOOP. A name below the root is not followed.
+ */
 static long gflux_hostfs_open_host(struct dentry *dentry, int flags)
 {
 	struct gflux_hostfs_at at;
 	char proc[32];
 	long fd;
 
-	flags |= O_NOFOLLOW | O_CLOEXEC;
+	flags |= O_CLOEXEC;
 	if (d_is_dir(dentry)) {
 		long dirfd = gflux_hostfs_dir_get(dentry);
 
@@ -420,7 +424,7 @@ static long gflux_hostfs_open_host(struct dentry *dentry, int flags)
 	fd = gflux_hostfs_at_get(dentry, &at);
 	if (fd)
 		return fd;
-	fd = host_syscall(__NR_openat, at.dirfd, at.name, flags, 0);
+	fd = host_syscall(__NR_openat, at.dirfd, at.name, flags | O_NOFOLLOW, 0);
 	gflux_hostfs_at_put(&at);
 	return fd;
 }
@@ -940,10 +944,16 @@ static struct dentry *gflux_hostfs_lookup(struct inode *dir,
 /*
  * On an export the host may change, a dentry is trusted for one lifetime;
  * after it the name is looked up again and must still name the same object.
+ * Returning 0 makes the VFS invalidate the dentry and detach every mount on
+ * it, so only a name that now names another object or nothing may fail.
  */
 static int gflux_hostfs_revalidate(struct inode *dir, const struct qstr *name,
 				   struct dentry *dentry, unsigned int flags)
 {
+	/* @name points into the walked path and is not NUL-terminated; lookup
+	 * admitted only components of at most NAME_MAX bytes.
+	 */
+	char component[NAME_MAX + 1];
 	struct inode *inode;
 	struct dentry *parent;
 	struct statx stx;
@@ -960,7 +970,9 @@ static int gflux_hostfs_revalidate(struct inode *dir, const struct qstr *name,
 		dput(parent);
 		return 0;
 	}
-	err = gflux_hostfs_statx(dirfd, name->name, 0, &stx);
+	memcpy(component, name->name, name->len);
+	component[name->len] = 0;
+	err = gflux_hostfs_statx(dirfd, component, 0, &stx);
 	gflux_hostfs_dir_put(parent);
 	dput(parent);
 	inode = d_inode(dentry);

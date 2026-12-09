@@ -114,7 +114,8 @@ pub(super) fn apply(
         mount_at(root, entry, host)
             .map_err(|error| io::Error::other(format!("mount {}: {error}", entry.target)))?;
         if entry.target == "/dev" && entry.kind == "tmpfs" {
-            super::dev::setup(root)?;
+            super::dev::setup(root)
+                .map_err(|error| io::Error::other(format!("populate /dev: {error}")))?;
         }
     }
     Ok(())

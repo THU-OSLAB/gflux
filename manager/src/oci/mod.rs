@@ -337,9 +337,11 @@ fn prepare_resources(
     let mut caches = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
     let mut mounts = Vec::new();
     for mount in config.mounts {
-        let cache = caches
-            .remove(&mount.destination)
-            .unwrap_or(if uos { Cache::Mutable } else { Cache::Exclusive });
+        let cache = caches.remove(&mount.destination).unwrap_or(if uos {
+            Cache::Mutable
+        } else {
+            Cache::Exclusive
+        });
         mounts.push(mounts::normalize_mount(
             mount,
             &base,
