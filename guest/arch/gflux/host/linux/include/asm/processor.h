@@ -70,6 +70,7 @@ extern struct cpuinfo_x86 boot_cpu_data;
 extern int cpu_has_xfeatures(u64 xfeatures_mask, const char **feature_name);
 
 #include <asm/ptrace.h>
+#include <asm/stacktrace.h>
 
 /* REP NOP (PAUSE) is a good thing to insert into busy-wait loops. */
 static __always_inline void rep_nop(void)
@@ -89,11 +90,6 @@ static __always_inline void cpu_relax(void)
 #ifndef BUILD_VDSO
 	gflux_relax_events();
 #endif
-}
-
-static inline unsigned long __get_wchan(struct task_struct *p)
-{
-	return 0;
 }
 
 void flush_thread(void);

@@ -1,7 +1,6 @@
 extra-y := vmlinux.lds
 
 obj-y = setup.o time.o reboot.o
-obj-y += stacktrace.o
 
 obj-$(CONFIG_SMP) += smpboot.o
 

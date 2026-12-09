@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
 config GFLUX
 	def_bool y
+	select ARCH_STACKWALK
 	select HAVE_SYSCALL_TRACEPOINTS
 	select HAVE_ARCH_TLB_REMOVE_TABLE if GFLUX_HOST_UOS
 

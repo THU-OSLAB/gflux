@@ -3,7 +3,6 @@ extra-y := vmlinux.lds
 # Keep the existing link/initcall order while exposing all core objects here.
 obj-y = setup.o \
 	exec.o \
-	stacktrace.o \
 	reboot.o \
 	exception.o \
 	../vdso/
