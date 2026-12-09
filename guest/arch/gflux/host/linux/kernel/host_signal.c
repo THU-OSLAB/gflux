@@ -31,7 +31,6 @@
 #include <asm/switcher.h>
 #include <uapi/asm-generic/ucontext.h>
 #include <gflux/linux/guest_image.h>
-#include <gflux/linux/control.h>
 
 
 DEFINE_PER_CPU(struct gflux_sig_list, gflux_sig_lists);
@@ -189,16 +188,6 @@ static bool gflux_sig_parse_control_signal(int sig, const siginfo_t *si,
 		entry->sig_has_info = true;
 		entry->sig_pid = gflux_sig_get_init_pid();
 		return true;
-#ifdef CONFIG_GFLUX_RUNC
-	case GFLUX_SIGNAL_CTRL_EXEC:
-	case GFLUX_SIGNAL_CTRL_RESOURCE:
-		entry->sig_nr = 0;
-		entry->sig_code = SI_QUEUE;
-		entry->sig_addr = 0;
-		entry->sig_has_info = false;
-		entry->sig_pid = NULL;
-		return true;
-#endif
 	default:
 		return false;
 	}
@@ -342,7 +331,8 @@ int gflux_signal_handler(int sig, void *info, void *ucontext)
 	entry->sig_info_uid = 0;
 	entry->sig_pid = NULL;
 
-	if (gflux_sig_parse_control_signal(sig, si, entry))
+	/* SIGIO from the exec agent's host descriptors targets no task. */
+	if (sig == SIGIO || gflux_sig_parse_control_signal(sig, si, entry))
 		goto out_queue;
 
 	if (si && si->si_signo == sig) {

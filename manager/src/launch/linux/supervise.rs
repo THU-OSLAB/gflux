@@ -1,7 +1,7 @@
 //! Linux host process supervision: terminal handoff, signal forwarding and result.
 use super::boot::boot;
 use super::options::{Options, invalid};
-use crate::exports::FileExport;
+use crate::exports::tree;
 use crate::oci;
 use crate::platform::cgroup;
 use crate::platform::console::pty;
@@ -10,7 +10,9 @@ use gflux_abi::linux::{guest_image, signal};
 use guest_image::Description;
 use std::fs;
 use std::io::{self, Write};
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -69,7 +71,21 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         Some(directory) => oci::prepare_linux_created(&options.bundle, directory)?,
         None => oci::prepare_linux(&options.bundle)?,
     };
-    let (config, file_exports) = boot(&options, &prepared, &description)?;
+    let agent = control
+        .map(|control| {
+            super::agent::listen(
+                control
+                    .parent()
+                    .ok_or_else(|| invalid("missing container directory"))?,
+            )
+        })
+        .transpose()?;
+    let (config, trees) = boot(
+        &options,
+        &prepared,
+        &description,
+        agent.as_ref().map(AsRawFd::as_raw_fd),
+    )?;
     let config_path = prepared.directory.join("boot.json");
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -90,7 +106,17 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         let (width, height) = prepared.console_size;
         pty::attach(&mut command, socket, width, height)?;
     }
-    FileExport::install(&mut command, file_exports);
+    tree::install(&mut command, trees);
+    if let Some(listener) = &agent {
+        let fd = listener.as_raw_fd();
+        // SAFETY: the listener remains alive until the child has been spawned.
+        unsafe {
+            command.pre_exec(move || {
+                rustix::io::fcntl_setfd(BorrowedFd::borrow_raw(fd), rustix::io::FdFlags::empty())?;
+                Ok(())
+            });
+        }
+    }
     let cgroup_lock = match (
         prepared.cgroup_path.as_ref(),
         control.and_then(Path::parent),
@@ -121,6 +147,7 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         OwnedChild::spawn(&mut command, true)?
     };
     drop(command);
+    drop(agent);
     if let Some(control) = control {
         let host_process = process::ProcessIdentity::capture(child.id() as i32)?;
         let path = control
@@ -137,6 +164,12 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let mut bootstrap = Instant::now();
     let mut signal_deadline = None;
     loop {
+        if let Some(error) = prepared.failure()? {
+            return Err(io::Error::other(format!(
+                "guest init failed: {}",
+                error.trim_end()
+            )));
+        }
         if let Some(signal) = process::take_signal() {
             if signal_deadline.is_some() {
                 return Err(io::Error::new(
@@ -188,12 +221,6 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
                 "Linux bootstrap timeout",
             ));
         }
-        if let Some(error) = prepared.failure()? {
-            return Err(io::Error::other(format!(
-                "guest init failed: {}",
-                error.trim_end()
-            )));
-        }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -229,30 +256,58 @@ mod tests {
         }
     }
 
+    /// Run `test` in a forked child that owns new user and mount namespaces,
+    /// where detaching export trees needs no host privilege.
+    fn in_private_namespaces(test: impl FnOnce()) {
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        match unsafe { libc::fork() } {
+            0 => {
+                let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    assert_eq!(
+                        unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) },
+                        0
+                    );
+                    fs::write("/proc/self/setgroups", "deny").unwrap();
+                    fs::write("/proc/self/uid_map", format!("0 {uid} 1")).unwrap();
+                    fs::write("/proc/self/gid_map", format!("0 {gid} 1")).unwrap();
+                    test();
+                }))
+                .is_ok();
+                unsafe { libc::_exit(if passed { 0 } else { 1 }) }
+            }
+            child => {
+                let mut status = 0;
+                assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+                assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+            }
+        }
+    }
+
     #[test]
     fn lifecycle_stop_uses_the_dedicated_queued_control_signal() {
         let _guard = SERIAL.lock().unwrap();
-        let fixture = Fixture::new();
-        let root = &fixture.0;
-        let executable = root.join("host-process");
-        let description = Description {
-            magic: guest_image::MAGIC,
-            version: guest_image::VERSION,
-            arch: guest_image::X86,
-            max_cpus: 4,
-            ..Description::default()
-        };
-        let json = serde_json::to_string(&description).unwrap();
-        let record = root.join("control-path");
-        let script = format!(
-            r#"#!/usr/bin/python3
+        in_private_namespaces(|| {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let executable = root.join("host-process");
+            let description = Description {
+                magic: guest_image::MAGIC,
+                version: guest_image::VERSION,
+                arch: guest_image::X86,
+                max_cpus: 4,
+                ..Description::default()
+            };
+            let json = serde_json::to_string(&description).unwrap();
+            let record = root.join("control-path");
+            let script = format!(
+                r#"#!/usr/bin/python3
 import json,sys,pathlib,signal
 if sys.argv[1]=='describe':
     print({json:?})
 else:
     signal.pthread_sigmask(signal.SIG_BLOCK,{{64}})
     boot=json.loads(pathlib.Path(sys.argv[3]).read_text())
-    control=pathlib.Path(next(m['source'] for m in boot['mounts'] if m['target']=='/gflux-control'))
+    control=pathlib.Path(sys.argv[3]).parent
     (control/'started').write_text('started\n')
     pathlib.Path({record:?}).write_text(str(control))
     info=signal.sigwaitinfo({{64}})
@@ -260,103 +315,106 @@ else:
     (control/'result').write_text('exit 143\n')
     sys.exit(143)
 "#,
-            record = record.to_str().unwrap()
-        );
-        fs::write(&executable, script).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-        let watched = record.clone();
-        let sender = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !watched.exists() {
-                assert!(Instant::now() < deadline, "host process never became ready");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            unsafe {
-                libc::raise(libc::SIGTERM);
-            }
+                record = record.to_str().unwrap()
+            );
+            fs::write(&executable, script).unwrap();
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+            let watched = record.clone();
+            let sender = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !watched.exists() {
+                    assert!(Instant::now() < deadline, "host process never became ready");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                unsafe {
+                    libc::raise(libc::SIGTERM);
+                }
+            });
+            let args = vec![
+                "--bundle".into(),
+                root.display().to_string(),
+                "--host-executable".into(),
+                executable.display().to_string(),
+                "--kernel".into(),
+                root.join("kernel").display().to_string(),
+                "--init".into(),
+                root.join("init").display().to_string(),
+                "--host-cpus".into(),
+                "1,2".into(),
+                "--timer-cpu".into(),
+                "0".into(),
+            ];
+            let result = run_bundle(args);
+            sender.join().unwrap();
+            assert_eq!(result.unwrap(), 143);
+            fs::remove_dir_all(fs::read_to_string(record).unwrap()).unwrap();
         });
-        let args = vec![
-            "--bundle".into(),
-            root.display().to_string(),
-            "--host-executable".into(),
-            executable.display().to_string(),
-            "--kernel".into(),
-            root.join("kernel").display().to_string(),
-            "--init".into(),
-            root.join("init").display().to_string(),
-            "--host-cpus".into(),
-            "1,2".into(),
-            "--timer-cpu".into(),
-            "0".into(),
-        ];
-        let result = run_bundle(args);
-        sender.join().unwrap();
-        assert_eq!(result.unwrap(), 143);
-        fs::remove_dir_all(fs::read_to_string(record).unwrap()).unwrap();
     }
 
     #[test]
     fn process_contract_requires_both_workload_result_and_host_process_status() {
         let _guard = SERIAL.lock().unwrap();
-        let fixture = Fixture::new();
-        let root = &fixture.0;
-        let executable = root.join("host-process");
-        let description = Description {
-            magic: guest_image::MAGIC,
-            version: guest_image::VERSION,
-            arch: guest_image::X86,
-            max_cpus: 4,
-            ..Description::default()
-        };
-        let json = serde_json::to_string(&description).unwrap();
-        let control_record = root.join("control-path");
-        let script = format!(
-            r#"#!/usr/bin/python3
+        in_private_namespaces(|| {
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            let executable = root.join("host-process");
+            let description = Description {
+                magic: guest_image::MAGIC,
+                version: guest_image::VERSION,
+                arch: guest_image::X86,
+                max_cpus: 4,
+                ..Description::default()
+            };
+            let json = serde_json::to_string(&description).unwrap();
+            let control_record = root.join("control-path");
+            let script = format!(
+                r#"#!/usr/bin/python3
 import json,sys,pathlib
 if sys.argv[1]=='describe':
     print({json:?})
 else:
     boot=json.loads(pathlib.Path(sys.argv[3]).read_text())
     assert boot['arguments'][1:3]==['--transport','linux']
-    control=pathlib.Path(next(m['source'] for m in boot['mounts'] if m['target']=='/gflux-control'))
-    assert (control/'launch.bin').read_bytes().startswith(b'GFLXOCI7')
+    control=pathlib.Path(sys.argv[3]).parent
+    assert (control/'launch.bin').read_bytes().startswith(b'GFLXOCI8')
     pathlib.Path({record:?}).write_text(str(control))
     (control/'started').write_text('started\n')
     (control/'result').write_text('exit 7\n')
     sys.exit(7)
 "#,
-            record = control_record.to_str().unwrap()
-        );
-        fs::write(&executable, script).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-        let args = vec![
-            "--bundle".into(),
-            root.display().to_string(),
-            "--host-executable".into(),
-            executable.display().to_string(),
-            "--kernel".into(),
-            root.join("kernel").display().to_string(),
-            "--init".into(),
-            root.join("init").display().to_string(),
-            "--host-cpus".into(),
-            "1,2".into(),
-            "--timer-cpu".into(),
-            "0".into(),
-        ];
-        assert_eq!(run_bundle(args.clone()).unwrap(), 7);
-        let control = fs::read_to_string(&control_record).unwrap();
-        fs::remove_dir_all(control).unwrap();
-        let script = fs::read_to_string(&executable)
-            .unwrap()
-            .replace("sys.exit(7)", "sys.exit(0)");
-        fs::write(&executable, script).unwrap();
-        assert!(
-            run_bundle(args)
-                .unwrap_err()
-                .to_string()
-                .contains("matching workload result")
-        );
-        let control = fs::read_to_string(&control_record).unwrap();
-        fs::remove_dir_all(control).unwrap();
+                record = control_record.to_str().unwrap()
+            );
+            fs::write(&executable, script).unwrap();
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+            let args = vec![
+                "--bundle".into(),
+                root.display().to_string(),
+                "--host-executable".into(),
+                executable.display().to_string(),
+                "--kernel".into(),
+                root.join("kernel").display().to_string(),
+                "--init".into(),
+                root.join("init").display().to_string(),
+                "--host-cpus".into(),
+                "1,2".into(),
+                "--timer-cpu".into(),
+                "0".into(),
+            ];
+            assert_eq!(run_bundle(args.clone()).unwrap(), 7);
+            let control = fs::read_to_string(&control_record).unwrap();
+            fs::remove_dir_all(control).unwrap();
+            let script = fs::read_to_string(&executable)
+                .unwrap()
+                .replace("sys.exit(7)", "sys.exit(0)");
+            fs::write(&executable, script).unwrap();
+            assert!(
+                run_bundle(args)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("matching workload result")
+            );
+            let control = fs::read_to_string(&control_record).unwrap();
+            fs::remove_dir_all(control).unwrap();
+        });
     }
 }

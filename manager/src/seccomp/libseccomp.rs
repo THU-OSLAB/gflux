@@ -69,11 +69,11 @@ impl Compiler {
         Ok(Self { lib })
     }
 
-    /// Create a filter whose unmatched syscalls receive `default`.
+    /// Compile a filter whose unmatched syscalls receive `default`.
     ///
     /// Every symbol is resolved before `seccomp_init` allocates a context, so a
     /// missing symbol cannot leak that context.
-    pub(super) fn create(&self, default: u32) -> io::Result<Filter<'_>> {
+    pub(super) fn compile_filter(&self, default: u32) -> io::Result<Filter<'_>> {
         unsafe {
             let init: unsafe extern "C" fn(u32) -> Ctx = symbol(&self.lib, c"seccomp_init")?;
             let release = self

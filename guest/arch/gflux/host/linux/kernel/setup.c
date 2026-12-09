@@ -334,10 +334,6 @@ int init(void *unused)
 
 	gflux_signal_register_init_task(current);
 
-#ifdef CONFIG_GFLUX_RUNC
-	gflux_exec_init();
-#endif
-
 	pid = kernel_thread(main_entry_wrapper, NULL, "main",
 			    CLONE_FS | CLONE_FILES | SIGCHLD);
 	if (pid < 0) {
@@ -418,9 +414,6 @@ static int gflux_run_init(struct linux_binprm *bprm)
 		machine_halt();
 	}
 
-#ifdef CONFIG_GFLUX_RUNC
-	gflux_exec_record_init_status(stat);
-#endif
 	if (gflux_wait_status)
 		smp_store_release(gflux_wait_status, stat);
 	pr_info("init exited with %d\n", stat);

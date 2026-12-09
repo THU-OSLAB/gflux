@@ -41,12 +41,12 @@ pub(super) fn await_marker(control: &Path, name: &str, p: &Process) -> io::Resul
         if let Ok(reason) = fs::read_to_string(control.join("failed")) {
             return Err(io::Error::other(reason));
         }
+        if let Some(dir) = control.parent()
+            && let Ok(reason) = fs::read_to_string(dir.join("supervisor-error"))
+        {
+            return Err(io::Error::other(reason));
+        }
         if !p.owner.alive()? {
-            if let Some(dir) = control.parent()
-                && let Ok(reason) = fs::read_to_string(dir.join("supervisor-error"))
-            {
-                return Err(io::Error::other(reason));
-            }
             return Err(error("container exited during lifecycle transition"));
         }
         if Instant::now() >= until {

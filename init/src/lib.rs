@@ -1,5 +1,6 @@
 //! Container policy executes inside the guest. Only the manager reads OCI JSON;
 //! both host implementations provide resources for the same launch contract.
+mod agent;
 mod control;
 mod credentials;
 mod devices;
@@ -19,6 +20,7 @@ use gflux_abi::launch;
 use std::io;
 use std::os::fd::AsRawFd;
 
+pub use agent::run as agent;
 pub use control::publish;
 pub use host::Host;
 
@@ -44,6 +46,11 @@ pub fn run(mode: Host) -> io::Result<u8> {
     }
     let config =
         control::load().map_err(|error| io::Error::other(format!("load launch: {error}")))?;
+    // An OCI container on the Linux host serves `runtime exec`; the agent
+    // starts before the workload namespaces exist so it stays outside them.
+    let agent = (mode == Host::Linux && config.flags & launch::WAIT_FOR_START != 0)
+        .then(agent::Agent::spawn)
+        .transpose()?;
     namespace::enter(&config)?;
     let mut console = stdio::Console::prepare(&config, mode)?;
     let child = syscall::check(unsafe { libc::fork() } as _, "application fork")? as i32;
@@ -51,6 +58,7 @@ pub fn run(mode: Host) -> io::Result<u8> {
         console.close_child_read_end();
         if let Err(error) = exec::exec(&config, mode, &console, diagnostic.as_raw_fd()) {
             let message = format!("[gflux-oci] failed: {error}\n");
+            let _ = publish("failed", &message);
             unsafe {
                 libc::write(
                     diagnostic.as_raw_fd(),
@@ -68,6 +76,9 @@ pub fn run(mode: Host) -> io::Result<u8> {
         }
     }
     reaper::install(child, mode)?;
+    if let Some(agent) = agent {
+        agent.attach(child)?;
+    }
     console.close_child_ends();
     let handshake = console.take_handshake_read()?;
     if config.flags & launch::WAIT_FOR_START != 0 {

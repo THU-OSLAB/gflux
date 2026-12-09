@@ -14,13 +14,32 @@ extern "C" fn forward(signal: i32) {
     }
 }
 
+/// True for a signal the runtime may send the workload through init: every
+/// catchable signal except those init keeps for itself (child exits, broken
+/// pipes and synchronous faults) and the real-time signals glibc reserves.
+fn forwarded(signal: i32) -> bool {
+    !matches!(
+        signal,
+        libc::SIGKILL
+            | libc::SIGSTOP
+            | libc::SIGCHLD
+            | libc::SIGPIPE
+            | libc::SIGSEGV
+            | libc::SIGBUS
+            | libc::SIGILL
+            | libc::SIGFPE
+            | libc::SIGTRAP
+            | libc::SIGSYS
+    ) && !(32..libc::SIGRTMIN()).contains(&signal)
+}
+
 /// Install the manager-to-workload signal path; Linux owns job control itself.
 pub fn install(child: i32, mode: crate::host::Host) -> io::Result<()> {
     if mode != crate::host::Host::Linux {
         return Ok(());
     }
     CHILD.store(child, Ordering::Relaxed);
-    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+    for signal in (1..=libc::SIGRTMAX()).filter(|&signal| forwarded(signal)) {
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction = forward as *const () as usize;
         action.sa_flags = libc::SA_RESTART;

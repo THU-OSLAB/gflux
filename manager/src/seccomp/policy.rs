@@ -82,7 +82,7 @@ impl Policy {
         }
         let default = action(&self.default_action, self.default_errno_ret)?;
         let compiler = Compiler::load()?;
-        let filter = compiler.create(default)?;
+        let filter = compiler.compile_filter(default)?;
         for arch in &self.architectures {
             let token = match arch.as_str() {
                 "SCMP_ARCH_NATIVE" | "SCMP_ARCH_X86_64" => continue,

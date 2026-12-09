@@ -4,7 +4,7 @@ use rustix::pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt};
 use rustix::termios::{OptionalActions, Winsize, tcgetattr, tcsetattr, tcsetwinsize};
 use std::io::{self, IoSlice};
 use std::mem::MaybeUninit;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
@@ -12,6 +12,17 @@ use std::process::Command;
 /// Attach all three host process streams to a raw PTY and pass its master to the shim.
 /// The guest terminal owns echo and line editing.
 pub fn attach(command: &mut Command, socket: &Path, width: u16, height: u16) -> io::Result<()> {
+    let slave = open(socket, width, height)?;
+    command
+        .stdin(slave.try_clone()?)
+        .stdout(slave.try_clone()?)
+        .stderr(slave);
+    Ok(())
+}
+
+/// Open a raw PTY of the given size, pass its master to the shim's console
+/// socket and return the slave.
+pub fn open(socket: &Path, width: u16, height: u16) -> io::Result<OwnedFd> {
     let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
     let master = openpt(flags)?;
     grantpt(&master)?;
@@ -29,10 +40,6 @@ pub fn attach(command: &mut Command, socket: &Path, width: u16, height: u16) -> 
             ws_ypixel: 0,
         },
     )?;
-    command
-        .stdin(slave.try_clone()?)
-        .stdout(slave.try_clone()?)
-        .stderr(slave);
 
     let stream = UnixStream::connect(socket)?;
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -56,5 +63,5 @@ pub fn attach(command: &mut Command, socket: &Path, width: u16, height: u16) -> 
             "short console socket message",
         ));
     }
-    Ok(())
+    Ok(slave)
 }

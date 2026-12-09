@@ -52,6 +52,9 @@ pub fn exec(config: &Launch, mode: Host, console: &Console, diagnostic: i32) -> 
         unsafe { libc::chroot(c".".as_ptr()) } as _,
         "application root",
     )?;
+    if config.root_propagation != 0 {
+        crate::mount::mount(None, c"/", None, config.root_propagation, None)?;
+    }
     check(
         unsafe { libc::chdir(string(&config.cwd)?.as_ptr()) } as _,
         "application cwd",
@@ -59,33 +62,7 @@ pub fn exec(config: &Launch, mode: Host, console: &Console, diagnostic: i32) -> 
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    // Resource ceilings precede any OCI seccomp program on both paths, so the
-    // external policy cannot block the limits the manager admitted.
-    for limit in &config.limits {
-        let value = libc::rlimit {
-            rlim_cur: limit.soft,
-            rlim_max: limit.hard,
-        };
-        check(
-            unsafe { libc::setrlimit(limit.resource, &value) } as _,
-            "resource ceiling",
-        )?;
-    }
-    if config.flags & launch::NO_NEW_PRIVILEGES == 0 {
-        seccomp::install(&config.seccomp)?;
-    }
-    credentials::prepare(&config.capabilities, config.uid)?;
-    credentials::set_identity(config.uid, config.gid, &config.groups)?;
-    credentials::apply(&config.capabilities, config.uid)?;
-    unsafe {
-        libc::umask(config.umask);
-    }
-    if config.flags & launch::NO_NEW_PRIVILEGES != 0 {
-        check(
-            unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1u64, 0u64, 0u64, 0u64) } as _,
-            "no new privileges",
-        )?;
-    }
+    restrict(config, &config.seccomp)?;
     let handshake = console
         .handshake_write()
         .ok_or_else(|| io::Error::other("handshake write end is missing"))?;
@@ -135,4 +112,38 @@ pub fn exec(config: &Launch, mode: Host, console: &Console, diagnostic: i32) -> 
         libc::execvp(argv[0].as_ptr(), pointers.as_ptr());
     }
     Err(io::Error::last_os_error())
+}
+
+/// Apply the OCI process policy to the calling process. The workload and
+/// every exec process use this same sequence so their limits, identity,
+/// capabilities, umask and seccomp state agree.
+pub fn restrict(process: &Launch, seccomp_program: &[u64]) -> io::Result<()> {
+    // Resource ceilings precede any OCI seccomp program on both paths, so the
+    // external policy cannot block the limits the manager admitted.
+    for limit in &process.limits {
+        let value = libc::rlimit {
+            rlim_cur: limit.soft,
+            rlim_max: limit.hard,
+        };
+        check(
+            unsafe { libc::setrlimit(limit.resource, &value) } as _,
+            "resource ceiling",
+        )?;
+    }
+    if process.flags & launch::NO_NEW_PRIVILEGES == 0 {
+        seccomp::install(seccomp_program)?;
+    }
+    credentials::prepare(&process.capabilities, process.uid)?;
+    credentials::set_identity(process.uid, process.gid, &process.groups)?;
+    credentials::apply(&process.capabilities, process.uid)?;
+    unsafe {
+        libc::umask(process.umask);
+    }
+    if process.flags & launch::NO_NEW_PRIVILEGES != 0 {
+        check(
+            unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1u64, 0u64, 0u64, 0u64) } as _,
+            "no new privileges",
+        )?;
+    }
+    Ok(())
 }

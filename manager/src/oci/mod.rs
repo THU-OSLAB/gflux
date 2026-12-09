@@ -36,13 +36,18 @@ pub struct Prepared {
     pub(crate) console_size: (u16, u16),
 }
 
-struct Admitted {
+/// Process policy checks and derived values, shared by the workload and exec.
+struct AdmittedProcess {
     rlimits: Vec<(u32, u64, u64)>,
     capabilities: (u32, [u64; launch::CAP_SETS]),
+    umask: u32,
+}
+
+struct Admitted {
+    process: AdmittedProcess,
     namespaces: u32,
     port_start: Option<u16>,
     ping_group_range: Option<(u32, u32)>,
-    umask: u32,
     cache: Cache,
 }
 
@@ -54,13 +59,13 @@ pub(crate) fn validate(bundle: &Path, uos: bool) -> io::Result<()> {
     admit(&config, uos).map(|_| ())
 }
 
-/// Every check and derived value that depends only on the OCI document.
-fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
-    admission::validate_process_bounds(config)?;
-    if uos && config.linux.cgroups_path.is_some() {
-        return Err(invalid("cgroupsPath is available on the Linux host"));
+fn admit_process(process: &config::Process) -> io::Result<AdmittedProcess> {
+    if process
+        .oom_score_adj
+        .is_some_and(|score| !(-1000..=1000).contains(&score))
+    {
+        return Err(invalid("process.oomScoreAdj must be within -1000..=1000"));
     }
-    let process = &config.process;
     let rlimits = limits::normalize_rlimits(&process.rlimits)?;
     let capabilities = capabilities::normalize_capabilities(process.capabilities.as_ref())?;
     if process.args.is_empty()
@@ -68,11 +73,8 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
         || process.args.len() > MAX_STRINGS
         || process.env.len() > MAX_STRINGS
         || process.user.additional_gids.len() > MAX_STRINGS
-        || config.mounts.len() > MAX_MOUNTS
     {
-        return Err(invalid(
-            "OCI argument/environment/group/mount limits exceeded",
-        ));
+        return Err(invalid("OCI argument/environment/group limits exceeded"));
     }
     admission::container_path(&process.cwd)?;
     for value in process.args.iter().chain(&process.env) {
@@ -93,13 +95,6 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     if !has_library_path && process.env.len() == MAX_STRINGS {
         return Err(invalid("no room for runtime library path"));
     }
-    let namespaces = namespaces(&config.linux.namespaces)?;
-    let (port_start, ping_group_range) = sysctls(&config.linux.sysctl, namespaces)?;
-    admission::validate_policy_paths(&config.linux.masked_paths)?;
-    admission::validate_policy_paths(&config.linux.readonly_paths)?;
-    if !config.hostname.is_empty() && namespaces & libc::CLONE_NEWUTS as u32 == 0 {
-        return Err(invalid("hostname requires a UTS namespace"));
-    }
     if process.console_size.is_some() && !process.terminal {
         return Err(invalid("consoleSize requires terminal=true"));
     }
@@ -107,17 +102,135 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     if umask > 0o777 {
         return Err(invalid("invalid process user umask"));
     }
+    Ok(AdmittedProcess {
+        rlimits,
+        capabilities,
+        umask,
+    })
+}
+
+/// Encode only one process for the resident guest exec agent.
+fn process_launch(mut process: config::Process, admitted: AdmittedProcess) -> Launch {
+    if !process
+        .env
+        .iter()
+        .any(|value| value.starts_with("LD_LIBRARY_PATH="))
+    {
+        #[cfg(target_arch = "x86_64")]
+        process.env.push("LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/lib64:/usr/lib64:/lib:/usr/lib".into());
+    }
+    let size = process.console_size.unwrap_or(ConsoleSize {
+        width: 80,
+        height: 24,
+    });
+    Launch {
+        flags: (if process.terminal { FLAG_TERMINAL } else { 0 })
+            | if process.no_new_privileges {
+                FLAG_NO_NEW_PRIVS
+            } else {
+                0
+            },
+        oom_score_adj: process.oom_score_adj,
+        uid: process.user.uid,
+        gid: process.user.gid,
+        umask: admitted.umask,
+        width: size.width as u32,
+        height: size.height as u32,
+        cwd: process.cwd,
+        argv: process.args,
+        env: process.env,
+        groups: process.user.additional_gids,
+        limits: admitted
+            .rlimits
+            .into_iter()
+            .map(|(resource, soft, hard)| launch::ResourceLimit {
+                resource,
+                soft,
+                hard,
+            })
+            .collect(),
+        capabilities: launch::Capabilities {
+            present: admitted.capabilities.0,
+            masks: admitted.capabilities.1,
+        },
+        ..Launch::default()
+    }
+}
+
+pub(crate) struct ExecRequest {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) terminal: bool,
+    pub(crate) console_size: (u16, u16),
+}
+
+/// Read and encode an OCI `runtime exec` process description. Container-wide
+/// namespace and mount fields stay empty because the guest agent obtains them
+/// from the running workload.
+pub(crate) fn exec_request(path: &Path) -> io::Result<ExecRequest> {
+    let process = config::Process::load(path)?;
+    let admitted = admit_process(&process)?;
+    let terminal = process.terminal;
+    let launch = process_launch(process, admitted);
+    let bytes = launch
+        .encode()
+        .map_err(|error| invalid(error.to_string()))?;
+    if bytes.len() >= gflux_abi::linux::agent::MESSAGE_MAX {
+        return Err(invalid("exec process description exceeds 32 KiB"));
+    }
+    Ok(ExecRequest {
+        bytes,
+        terminal,
+        console_size: (launch.width as u16, launch.height as u16),
+    })
+}
+
+/// Every check and derived value that depends only on the OCI document.
+fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
+    admission::validate_device_rules(config)?;
+    if uos && config.linux.cgroups_path.is_some() {
+        return Err(invalid("cgroupsPath is available on the Linux host"));
+    }
+    let process = admit_process(&config.process)?;
+    if config.mounts.len() > MAX_MOUNTS {
+        return Err(invalid("OCI mount limit exceeded"));
+    }
+    let namespaces = namespaces(&config.linux.namespaces)?;
+    let (port_start, ping_group_range) = sysctls(&config.linux.sysctl, namespaces)?;
+    admission::validate_policy_paths(&config.linux.masked_paths)?;
+    admission::validate_policy_paths(&config.linux.readonly_paths)?;
+    if !config.hostname.is_empty() && namespaces & libc::CLONE_NEWUTS as u32 == 0 {
+        return Err(invalid("hostname requires a UTS namespace"));
+    }
     let cache = admission::root_cache(&config.annotations, config.root.readonly)?;
     let _ = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
     Ok(Admitted {
-        rlimits,
-        capabilities,
+        process,
         namespaces,
         port_start,
         ping_group_range,
-        umask,
         cache,
     })
+}
+
+/// Map OCI `linux.rootfsPropagation` to mount(2) flags. The guest mount
+/// namespace never shares events with the host, so the value only shapes
+/// propagation between mounts inside the workload, as it does under runc.
+fn root_propagation(value: Option<&str>) -> io::Result<u64> {
+    let Some(value) = value else {
+        return Ok(0);
+    };
+    let (recursive, kind) = match value.strip_prefix('r') {
+        Some(kind) if !kind.is_empty() => (libc::MS_REC, kind),
+        _ => (0, value),
+    };
+    let flag = match kind {
+        "shared" => libc::MS_SHARED,
+        "slave" => libc::MS_SLAVE,
+        "private" => libc::MS_PRIVATE,
+        "unbindable" => libc::MS_UNBINDABLE,
+        _ => return Err(invalid(format!("unsupported rootfsPropagation {value:?}"))),
+    };
+    Ok(flag | recursive)
 }
 
 fn namespaces(entries: &[config::Namespace]) -> io::Result<u32> {
@@ -207,37 +320,25 @@ fn prepare_resources(
     let base = fs::canonicalize(bundle)?;
     let config = Config::load(&base)?;
     let admitted = admit(&config, uos)?;
-    let mut process = config.process;
-    // Match gflux's configured runtime fallback only when OCI did not supply
-    // LD_LIBRARY_PATH. The image's gflux DSOs replace these files by guest bind
-    // mounts; no bundle file is overwritten and no host environment leaks in.
-    if !process
-        .env
-        .iter()
-        .any(|value| value.starts_with("LD_LIBRARY_PATH="))
-    {
-        #[cfg(target_arch = "x86_64")]
-        process.env.push("LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/lib64:/usr/lib64:/lib:/usr/lib".into());
-    }
+    let terminal = config.process.terminal;
+    let mut workload = process_launch(config.process, admitted.process);
     let namespaces = admitted.namespaces;
-    let umask = admitted.umask;
     let cache = admitted.cache;
     let root = admission::authorized_source(&base.join(config.root.path))?;
     let mut exports = vec![Export {
         tag: "gflux-root".into(),
         source: root,
         read_only: config.root.readonly,
+        recursive: false,
         cache,
         epoch: 1,
     }];
     let mut caches = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
     let mut mounts = Vec::new();
     for mount in config.mounts {
-        let cache = caches.remove(&mount.destination).unwrap_or(if uos {
-            Cache::Mutable
-        } else {
-            Cache::Exclusive
-        });
+        let cache = caches
+            .remove(&mount.destination)
+            .unwrap_or(if uos { Cache::Mutable } else { Cache::Exclusive });
         mounts.push(mounts::normalize_mount(
             mount,
             &base,
@@ -247,85 +348,49 @@ fn prepare_resources(
         )?);
     }
     crate::exports::validate_cache_aliases(&exports)?;
-    if uos
-        && exports.len() + 1 + usize::from(!process.terminal) > gflux_abi::platform::MAX_PCI_DEVICES
-    {
+    if uos && exports.len() + 1 + usize::from(!terminal) > gflux_abi::platform::MAX_PCI_DEVICES {
         return Err(invalid("too many OCI host exports"));
     }
-    let flags = if config.root.readonly {
-        FLAG_ROOT_RO
-    } else {
-        0
-    } | if process.terminal { FLAG_TERMINAL } else { 0 }
-        | if process.no_new_privileges {
-            FLAG_NO_NEW_PRIVS
-        } else {
-            0
-        };
-    let size = process.console_size.unwrap_or(ConsoleSize {
-        width: 80,
-        height: 24,
-    });
-    let bytes = Launch {
-        flags: flags
-            | if control.is_some() {
-                launch::WAIT_FOR_START
-            } else {
-                0
-            },
-        namespaces,
-        oom_score_adj: process.oom_score_adj,
-        seccomp: config
-            .linux
-            .seccomp
-            .as_ref()
-            .map(|policy| policy.compile())
-            .transpose()?
-            .unwrap_or_default(),
-        devices: config
-            .linux
-            .resources
-            .devices
-            .into_iter()
-            .map(devices::DevicePolicy::normalize)
-            .collect::<io::Result<_>>()?,
-        device_nodes: config
-            .linux
-            .devices
-            .into_iter()
-            .map(devices::DeviceNode::normalize)
-            .collect::<io::Result<_>>()?,
-        port_start: admitted.port_start,
-        ping_group_range: admitted.ping_group_range,
-        uid: process.user.uid,
-        gid: process.user.gid,
-        umask,
-        width: size.width as u32,
-        height: size.height as u32,
-        cwd: process.cwd,
-        hostname: config.hostname,
-        argv: process.args,
-        env: process.env,
-        groups: process.user.additional_gids,
-        mounts,
-        limits: admitted
-            .rlimits
-            .into_iter()
-            .map(|(resource, soft, hard)| launch::ResourceLimit {
-                resource,
-                soft,
-                hard,
-            })
-            .collect(),
-        capabilities: launch::Capabilities {
-            present: admitted.capabilities.0,
-            masks: admitted.capabilities.1,
-        },
-        masked_paths: config.linux.masked_paths,
-        readonly_paths: config.linux.readonly_paths,
+    if config.root.readonly {
+        workload.flags |= FLAG_ROOT_RO;
     }
-    .encode()
-    .map_err(|error| invalid(error.to_string()))?;
+    if terminal {
+        workload.flags |= FLAG_TERMINAL;
+    }
+    if control.is_some() {
+        workload.flags |= launch::WAIT_FOR_START;
+    }
+    workload.namespaces = namespaces;
+    workload.seccomp = config
+        .linux
+        .seccomp
+        .as_ref()
+        .map(|policy| policy.compile())
+        .transpose()?
+        .unwrap_or_default();
+    workload.devices = config
+        .linux
+        .resources
+        .devices
+        .into_iter()
+        .map(devices::DevicePolicy::normalize)
+        .collect::<io::Result<_>>()?;
+    workload.device_nodes = config
+        .linux
+        .devices
+        .into_iter()
+        .map(devices::DeviceNode::normalize)
+        .collect::<io::Result<_>>()?;
+    workload.port_start = admitted.port_start;
+    workload.ping_group_range = admitted.ping_group_range;
+    workload.hostname = config.hostname;
+    workload.mounts = mounts;
+    workload.masked_paths = config.linux.masked_paths;
+    workload.readonly_paths = config.linux.readonly_paths;
+    workload.root_propagation = root_propagation(config.linux.rootfs_propagation.as_deref())?;
+    let bytes = workload
+        .encode()
+        .map_err(|error| invalid(error.to_string()))?;
     // Other annotations remain metadata, never host command execution/hooks.
     let directory = match control {
         Some(path) => path.to_owned(),
@@ -343,6 +408,7 @@ fn prepare_resources(
         tag: "gflux-control".into(),
         source: directory.clone(),
         read_only: false,
+        recursive: false,
         cache: Cache::Exclusive,
         epoch: 1,
     });
@@ -380,8 +446,8 @@ fn prepare_resources(
         cgroup_path: config.linux.cgroups_path,
         manifest,
         directory,
-        terminal: process.terminal,
-        console_size: (size.width, size.height),
+        terminal,
+        console_size: (workload.width as u16, workload.height as u16),
     })
 }
 

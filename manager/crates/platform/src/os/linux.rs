@@ -1,4 +1,12 @@
-use super::*;
+use super::{Accelerator, Capabilities, Os, Platform};
+use crate::process::ManagedProcess;
+use std::io;
+use std::mem::size_of;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 pub(super) struct Linux;
 pub(super) static PLATFORM: Linux = Linux;
@@ -50,14 +58,6 @@ impl Platform for Linux {
         Ok(())
     }
 }
-
-use std::io;
-use std::mem::size_of;
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
 
 static STOP_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static RESIZED: AtomicBool = AtomicBool::new(false);

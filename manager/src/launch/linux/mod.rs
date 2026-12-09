@@ -1,5 +1,6 @@
 //! Linux host process launch. Host internals
 //! are reached only through their CLI.
+pub(crate) mod agent;
 mod boot;
 mod options;
 mod supervise;

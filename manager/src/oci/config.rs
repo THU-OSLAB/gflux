@@ -1,5 +1,6 @@
 //! OCI runtime config schema and bounded config.json loading.
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
@@ -89,6 +90,7 @@ pub(super) struct Linux {
     pub(super) masked_paths: Vec<String>,
     #[serde(default)]
     pub(super) readonly_paths: Vec<String>,
+    pub(super) rootfs_propagation: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -112,18 +114,28 @@ pub(super) struct Namespace {
     pub(super) path: Option<String>,
 }
 
+fn load<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
+    let mut json = Vec::new();
+    File::open(path)?
+        .take(CONFIG_LIMIT + 1)
+        .read_to_end(&mut json)?;
+    if json.len() as u64 > CONFIG_LIMIT {
+        return Err(super::invalid("OCI document exceeds 1 MiB"));
+    }
+    serde_json::from_slice(&json).map_err(|error| super::invalid(format!("OCI JSON: {error}")))
+}
+
+impl Process {
+    /// Read the process description named by `runtime exec --process`.
+    pub(super) fn load(path: &Path) -> io::Result<Self> {
+        load(path)
+    }
+}
+
 impl Config {
     /// Read the OCI document from a canonicalized bundle directory.
     pub(super) fn load(base: &Path) -> io::Result<Self> {
-        let mut json = Vec::new();
-        File::open(base.join("config.json"))?
-            .take(CONFIG_LIMIT + 1)
-            .read_to_end(&mut json)?;
-        if json.len() as u64 > CONFIG_LIMIT {
-            return Err(super::invalid("OCI config exceeds 1 MiB"));
-        }
-        let config: Self = serde_json::from_slice(&json)
-            .map_err(|error| super::invalid(format!("OCI JSON: {error}")))?;
+        let config: Self = load(&base.join("config.json"))?;
         let version: Vec<_> = config.oci_version.split('.').collect();
         if version.len() != 3
             || version[0] != "1"

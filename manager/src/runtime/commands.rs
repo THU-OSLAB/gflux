@@ -1,5 +1,7 @@
-//! Container lifecycle commands: create, start, state, kill and delete.
+//! Container lifecycle commands: create, start, state, exec, kill and delete.
+use super::exec::{self, ExecOptions};
 use super::options::Options;
+use super::signal;
 use super::state::{Process, await_marker, error, lock, status};
 use gflux_manager_platform::process::ProcessIdentity;
 use serde_json::json;
@@ -45,7 +47,7 @@ impl CreateOptions {
     }
 }
 
-fn create(dir: &Path, options: &CreateOptions) -> io::Result<()> {
+fn create_container(dir: &Path, options: &CreateOptions) -> io::Result<()> {
     let control = dir.join("control");
     let mut cmd = Command::new(env::current_exe()?);
     cmd.arg("__supervise")
@@ -131,9 +133,18 @@ pub fn run() -> io::Result<u8> {
         let control = Path::new(&control);
         let result = crate::launch::linux::supervise(args.collect(), Some(control));
         if let (Err(reason), Some(dir)) = (&result, control.parent()) {
-            let _ = fs::write(dir.join("supervisor-error"), reason.to_string());
+            let mut message = reason.to_string();
+            if let Ok(console) = fs::read_to_string(dir.join("console.log")) {
+                message.push_str("\n");
+                message.push_str(&console);
+            }
+            let _ = fs::write(dir.join("supervisor-error"), message);
         }
         return result;
+    }
+    if args.peek().is_some_and(|s| s == "__exec") {
+        args.next();
+        return exec::proxy(args.collect());
     }
     let mut options = Options::parse(&mut args)?;
     let result = execute(&options.root, args);
@@ -146,7 +157,7 @@ pub fn run() -> io::Result<u8> {
 fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8> {
     let command = args
         .next()
-        .ok_or_else(|| error("expected create, start, state, kill or delete"))?;
+        .ok_or_else(|| error("expected create, start, state, exec, kill or delete"))?;
     let mut rest: Vec<_> = args.collect();
     if command == "features" && rest.is_empty() {
         println!(
@@ -160,6 +171,9 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
         return Ok(0);
     }
     let (id, signal) = if command == "kill" {
+        // Every container process is the workload's descendant, so --all
+        // signals the same workload.
+        rest.retain(|arg| arg != "--all" && arg != "-a");
         if !(1..=2).contains(&rest.len()) {
             return Err(error("kill requires an id and optional signal"));
         }
@@ -204,13 +218,22 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
     let dir = root.join(&id);
     let control = dir.join("control");
     if let Some(options) = &creating {
-        create(&dir, options)?;
+        create_container(&dir, options)?;
         return Ok(0);
     }
-    let _guard = lock(&dir)?;
+    let guard = lock(&dir)?;
     let p: Process = serde_json::from_slice(&fs::read(dir.join("process.json"))?)?;
     let phase = status(&control, &p)?;
     match command.as_str() {
+        "exec" => {
+            let options = ExecOptions::parse(&rest)?;
+            if phase != "running" {
+                return Err(error("exec requires a running container"));
+            }
+            // The exec process lives on its own, so other commands may run meanwhile.
+            drop(guard);
+            return exec::exec(&dir, &options);
+        }
         "state" if rest.is_empty() => {
             let mut state = json!({"ociVersion":"1.2.0","id":id,"status":phase,"bundle":p.bundle});
             if phase != "stopped" {
@@ -238,14 +261,15 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
             await_marker(&control, "started", &p)?;
         }
         "kill" => {
-            let sig = match signal.as_deref().unwrap().trim_start_matches("SIG") {
-                "TERM" | "15" => libc::SIGTERM,
-                "KILL" | "9" => libc::SIGKILL,
-                "INT" | "2" => libc::SIGINT,
-                "HUP" | "1" => libc::SIGHUP,
-                _ => return Err(error("unsupported container signal")),
-            };
-            p.owner.signal(sig)?;
+            let sig = signal::parse(signal.as_deref().unwrap())?;
+            if sig == libc::SIGKILL {
+                // The host process dies with its supervisor (parent-death signal).
+                p.owner.signal(sig)?;
+            } else {
+                let host_process: ProcessIdentity =
+                    serde_json::from_reader(File::open(dir.join("host-process.json"))?)?;
+                signal::forward(&host_process, sig)?;
+            }
         }
         "delete" if rest.is_empty() || rest == ["--force"] || rest == ["-f"] => {
             if phase != "stopped" {

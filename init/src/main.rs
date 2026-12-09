@@ -6,6 +6,13 @@ fn main() {
     let mode = match args.as_slice() {
         [] if unsafe { libc::getpid() } == 1 => Host::Uos,
         [option, value] if option == "--transport" && value == "linux" => Host::Linux,
+        [option] if option == "--agent" => match gflux_init::agent() {
+            Ok(never) => match never {},
+            Err(error) => {
+                eprintln!("gflux-agent: {error}");
+                std::process::exit(1);
+            }
+        },
         _ => {
             eprintln!("gflux-init runs inside a prepared guest instance");
             std::process::exit(2);

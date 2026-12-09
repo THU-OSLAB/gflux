@@ -26,7 +26,12 @@ fn command() -> io::Result<i32> {
             if let Some(score) = boot.oom_score_adj {
                 std::fs::write("/proc/self/oom_score_adj", score.to_string())?;
             }
-            unsafe { gflux_host_linux::runtime::run(&boot) }
+            // The guest kernel applies the workload's umask before it asks
+            // the host to create a file; the host must not narrow it again.
+            unsafe {
+                libc::umask(0);
+                gflux_host_linux::runtime::run(&boot)
+            }
         }
         [] => {
             println!(

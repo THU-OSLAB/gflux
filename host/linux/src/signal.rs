@@ -1,7 +1,8 @@
 //! Host signals that reach the guest kernel: synchronous faults raised by guest
-//! kernel code (for example user-copy faults on a not yet mapped page) and
-//! control signals from the runtime. Applications never raise host signals;
-//! their exceptions arrive through the switcher.
+//! kernel code (for example user-copy faults on a not yet mapped page), control
+//! signals from the runtime, and SIGIO from the exec agent's host sockets.
+//! Applications never raise host signals; their exceptions arrive through the
+//! switcher.
 //!
 //! Signal frames are built on the interrupted stack (no alternate stack), so a
 //! guest fault handler may sleep and its guest task may later resume on
@@ -34,7 +35,7 @@ impl Drop for BoundSignalHostThread<'_> {
 
 static DISPATCH: AtomicPtr<Dispatch> = AtomicPtr::new(ptr::null_mut());
 
-const SIGNALS: [i32; 8] = [
+const SIGNALS: [i32; 9] = [
     libc::SIGSEGV,
     libc::SIGBUS,
     libc::SIGILL,
@@ -42,6 +43,7 @@ const SIGNALS: [i32; 8] = [
     libc::SIGTRAP,
     libc::SIGSYS,
     libc::SIGUSR2,
+    libc::SIGIO,
     signal::SIGNAL_DOORBELL,
 ];
 
@@ -159,20 +161,52 @@ fn entry_address() -> usize {
     dispatch as *const () as usize
 }
 
+/// Terminate the host process as the signal that made the guest fail.
+///
+/// The handler is installed for synchronous faults and runtime control
+/// signals. Restoring the default disposition and raising the signal again
+/// preserves the parent process's signal status and leaves core-dump policy
+/// intact. The fallback is only used when the signal operations themselves
+/// fail.
+fn exit_by_signal(signal: i32) -> ! {
+    // SAFETY: The helper runs only from the registered signal handler. All
+    // state passed to libc is stack-local and the operations do not borrow
+    // Rust-managed data across the signal boundary.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = libc::SIG_DFL;
+        if libc::sigemptyset(&mut action.sa_mask) != 0
+            || libc::sigaction(signal, &action, ptr::null_mut()) != 0
+        {
+            libc::_exit(128 + signal);
+        }
+
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        if libc::sigemptyset(&mut set) != 0
+            || libc::sigaddset(&mut set, signal) != 0
+            || libc::sigprocmask(libc::SIG_UNBLOCK, &set, ptr::null_mut()) != 0
+            || libc::raise(signal) != 0
+        {
+            libc::_exit(128 + signal);
+        }
+        libc::_exit(128 + signal);
+    }
+}
+
 /// Runs with whatever FS base the interrupted code had loaded: the guest
 /// kernel keeps the application's TLS in FS, so this handler must not use
 /// thread-local storage or anything in glibc that does. It reads only statics
 /// and enters the guest, which finds its CPU through GS.
 unsafe extern "C" fn dispatch(signal: i32, info: *mut libc::siginfo_t, frame: *mut c_void) {
     let Some(target) = (unsafe { DISPATCH.load(Ordering::Acquire).as_ref() }) else {
-        unsafe { libc::_exit(128 + signal) }
+        exit_by_signal(signal)
     };
     // A stop request during bootstrap ends the process before a guest task
     // exists to receive it.
     if signal == signal::SIGNAL_DOORBELL && !target.ready.load(Ordering::Acquire) {
-        unsafe { libc::_exit(128 + signal) }
+        exit_by_signal(signal)
     }
     if unsafe { (*target.kernel).signal(signal, info.cast(), frame) } < 0 {
-        unsafe { libc::_exit(128 + signal) }
+        exit_by_signal(signal)
     }
 }

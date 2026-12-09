@@ -390,7 +390,10 @@ unsafe fn instance() -> &'static State<'static> {
 unsafe extern "C" fn main_task(_argument: *mut c_void) {
     let state = unsafe { instance() };
     state.signals.mark_ready();
-    let _ = unsafe { state.program.execute(state.kernel) };
+    if let Err(error) = unsafe { state.program.execute(state.kernel) } {
+        let message = format!("[gflux-bootstrap] {error}\n");
+        unsafe { print(message.as_ptr().cast(), message.len() as i32) };
+    }
     unsafe {
         state.kernel.syscall(libc::SYS_sync, [0; 6]);
         state.kernel.syscall(

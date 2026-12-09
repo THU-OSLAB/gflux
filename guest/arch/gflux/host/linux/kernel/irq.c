@@ -18,8 +18,8 @@
 #include <asm/fpu/api.h>
 #include <asm/irq.h>
 #include <asm/irq_regs.h>
+#include <asm/host_signal.h>
 #include <asm/switcher.h>
-#include <gflux/linux/control.h>
 #include <gflux/linux/guest_image.h>
 
 extern int gflux_timer_irq;
@@ -111,13 +111,10 @@ static void deliver_signal(struct gflux_sig_entry *entry)
 	kernel_siginfo_t info;
 	int ret;
 
-#ifdef CONFIG_GFLUX_RUNC
-	if (entry->ctrl_op == GFLUX_SIGNAL_CTRL_EXEC ||
-	    entry->ctrl_op == GFLUX_SIGNAL_CTRL_RESOURCE) {
-		gflux_exec_wake();
+	if (entry->sig_nr == SIGIO) {
+		gflux_agent_wake();
 		return;
 	}
-#endif
 	/* A queued signal keeps its original PID even if that task exits. */
 	target = get_pid_task(entry->sig_pid, PIDTYPE_PID);
 	if (!target)

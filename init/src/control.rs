@@ -60,7 +60,12 @@ fn gate_byte(fd: i32, byte: u8, send: bool) -> io::Result<()> {
             return Ok(());
         }
         if n >= 0 {
-            return Err(io::Error::other("incomplete application start handshake"));
+            if let Ok(reason) = std::fs::read_to_string(format!("{CONTROL}/failed")) {
+                return Err(io::Error::other(reason));
+            }
+            return Err(io::Error::other(format!(
+                "incomplete application start handshake: expected {byte:#04x}, read {value:#04x}"
+            )));
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {

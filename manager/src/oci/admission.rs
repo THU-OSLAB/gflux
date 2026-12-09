@@ -44,16 +44,7 @@ pub(super) fn root_cache(
     Ok(policy)
 }
 
-/// Reject process policy outside the launch contract before the manager writes
-/// any control artifact or host state.
-pub(super) fn validate_process_bounds(config: &super::config::Config) -> io::Result<()> {
-    if config
-        .process
-        .oom_score_adj
-        .is_some_and(|score| !(-1000..=1000).contains(&score))
-    {
-        return Err(invalid("process.oomScoreAdj must be within -1000..=1000"));
-    }
+pub(super) fn validate_device_rules(config: &super::config::Config) -> io::Result<()> {
     if config.linux.resources.devices.len() > MAX_DEVICE_RULES {
         return Err(invalid("OCI device rules exceed the launch limit"));
     }
