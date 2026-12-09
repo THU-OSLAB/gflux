@@ -59,7 +59,7 @@ pub fn detach(source: &Path, read_only: bool, recursive: bool) -> io::Result<Own
             libc::SYS_mount_setattr,
             tree.as_raw_fd(),
             empty.as_ptr(),
-            (libc::AT_EMPTY_PATH as i32) | if recursive { libc::AT_RECURSIVE } else { 0 },
+            libc::AT_EMPTY_PATH | if recursive { libc::AT_RECURSIVE } else { 0 },
             &attributes,
             std::mem::size_of::<MountAttr>(),
         )

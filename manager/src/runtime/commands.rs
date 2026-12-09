@@ -135,7 +135,7 @@ pub fn run() -> io::Result<u8> {
         if let (Err(reason), Some(dir)) = (&result, control.parent()) {
             let mut message = reason.to_string();
             if let Ok(console) = fs::read_to_string(dir.join("console.log")) {
-                message.push_str("\n");
+                message.push('\n');
                 message.push_str(&console);
             }
             let _ = fs::write(dir.join("supervisor-error"), message);
