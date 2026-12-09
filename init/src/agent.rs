@@ -116,9 +116,8 @@ impl Workload {
         let cgroup_path = std::fs::read_to_string(format!("/proc/{pid}/cgroup"))?
             .lines()
             .find_map(|line| line.strip_prefix("0::"))
-            .ok_or_else(|| io::Error::other("workload has no cgroup v2 membership"))?
-            .trim_start_matches('/')
-            .to_owned();
+            .map(|path| path.trim_start_matches('/').to_owned())
+            .filter(|path| !path.is_empty());
         let namespaces = ThreadNameSpaceType::from_bits_retain(launch.namespaces);
         if namespaces.contains(ThreadNameSpaceType::PROCESS_ID) {
             rustix::thread::move_into_thread_name_spaces(
@@ -142,7 +141,7 @@ impl Workload {
             namespaces: namespaces - ThreadNameSpaceType::PROCESS_ID,
             seccomp: launch.seccomp,
             cgroups,
-            cgroup_path: (!cgroup_path.is_empty()).then_some(cgroup_path),
+            cgroup_path,
         })
     }
 
