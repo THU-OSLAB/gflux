@@ -97,7 +97,7 @@ static void gflux_revoke_ptes(struct mm_struct *mm, unsigned long addr,
 		.aspace_id = mm->context.aspace_id,
 	};
 
-	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_REVOKE, &batch));
+	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_REVOKE, (unsigned long)&batch));
 }
 
 void gflux_revoke_aspace(struct mm_struct *mm)
@@ -107,7 +107,7 @@ void gflux_revoke_aspace(struct mm_struct *mm)
 		.aspace_id = mm->context.aspace_id,
 	};
 
-	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_REVOKE, &batch));
+	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_REVOKE, (unsigned long)&batch));
 }
 
 static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,
@@ -158,7 +158,7 @@ static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,
 	}
 
 	/* A revoke can invalidate either snapshot; faults resnapshot the PTE. */
-	gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_PUBLISH, &batch);
+	gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_PUBLISH, (unsigned long)&batch);
 }
 
 /* The MM calls this with the PTEs locked, including for MAP_POPULATE.
@@ -186,7 +186,7 @@ static int gflux_map_vmalloc(unsigned long va, unsigned int nr, pte_t pte)
 			(pte_exec(pte) ? PROT_EXEC : 0),
 	};
 
-	return gflux_host_dev_call_mm(GFLUX_DEV_IO_MAP_VMALLOC, &args);
+	return gflux_host_dev_call_mm(GFLUX_DEV_IO_MAP_VMALLOC, (unsigned long)&args);
 }
 
 void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep)
@@ -203,7 +203,7 @@ void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep)
 	}
 	if (pte_present(old) && mm == &init_mm &&
 	    addr >= VMALLOC_START && addr < VMALLOC_END)
-		BUG_ON(host_syscall(__NR_munmap, addr & PAGE_MASK, PAGE_SIZE));
+		BUG_ON(host_munmap(addr & PAGE_MASK, PAGE_SIZE));
 }
 
 void set_ptes(struct mm_struct *mm, unsigned long addr, pte_t *ptep,
@@ -403,5 +403,5 @@ void gflux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end)
 
 	for (va = addr; va < end; va += PAGE_SIZE)
 		gflux_pte_clear_raw(ptep++);
-	BUG_ON(host_syscall(__NR_munmap, addr, end - addr));
+	BUG_ON(host_munmap(addr, end - addr));
 }

@@ -1,15 +1,15 @@
 #ifndef _GFLUX_LINUX_MM_H
 #define _GFLUX_LINUX_MM_H
 
-#include "syscall.h"
+#include <asm/host_call.h>
 #include <gflux/linux/abi.h>
-#include <asm/unistd.h>
 
 extern int gflux_host_dev_fd;
 
-
-#define gflux_host_dev_call_mm(cmd, arg) \
-	host_syscall(__NR_ioctl, (unsigned long)gflux_host_dev_fd, \
-		     (unsigned long)(cmd), (unsigned long)(arg))
+/* Issue request @cmd to the gflux host device. */
+static inline long gflux_host_dev_call_mm(unsigned int cmd, unsigned long arg)
+{
+	return host_ioctl(gflux_host_dev_fd, cmd, arg);
+}
 
 #endif /* _GFLUX_LINUX_MM_H */

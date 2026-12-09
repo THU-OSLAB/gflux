@@ -24,7 +24,7 @@
 
 void gflux_host_state_register(struct gflux_thread_state *state)
 {
-	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_THREAD_STATE, state))
+	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_THREAD_STATE, (unsigned long)state))
 		panic("cannot register the thread state of CPU %d",
 		      (int)state->cpu);
 }

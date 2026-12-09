@@ -5,7 +5,7 @@
  * to a held directory descriptor: the guest resolves names and symbolic links
  * itself, and the host never walks a path outside an export.
  */
-#include "../syscall.h"
+#include <asm/host_call.h>
 #include <linux/cred.h>
 #include <linux/dcache.h>
 #include <linux/falloc.h>
@@ -248,7 +248,7 @@ static struct inode *gflux_hostfs_iget(struct super_block *sb,
 static int gflux_hostfs_statx(int dirfd, const char *name, int flags,
 			      struct statx *stx)
 {
-	return host_syscall(__NR_statx, dirfd, name,
+	return host_statx(dirfd, name,
 			    flags | AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT,
 			    GFLUX_HOSTFS_STATX, stx);
 }
@@ -277,14 +277,14 @@ static long gflux_hostfs_dir_open(struct dentry *dentry)
 		__putname(buf);
 		return PTR_ERR(path);
 	}
-	fd = host_syscall(__NR_openat2, gflux_hostfs_sb(dentry->d_sb)->fd,
+	fd = host_openat2(gflux_hostfs_sb(dentry->d_sb)->fd,
 			  path + 1, &how, sizeof(how));
 	__putname(buf);
 	if (fd < 0)
 		return fd;
 	if (gflux_hostfs_statx(fd, "", AT_EMPTY_PATH, &stx) ||
 	    !gflux_hostfs_inode_test(inode, &stx)) {
-		host_syscall(__NR_close, fd);
+		host_close(fd);
 		return -ESTALE;
 	}
 	return fd;
@@ -340,7 +340,7 @@ static long gflux_hostfs_dir_get(struct dentry *dentry)
 	}
 	spin_unlock(&gflux_hostfs_dir_lock);
 	while (nr_closing)
-		host_syscall(__NR_close, closing[--nr_closing]);
+		host_close(closing[--nr_closing]);
 	return fd;
 }
 
@@ -412,19 +412,19 @@ static long gflux_hostfs_open_host(struct dentry *dentry, int flags)
 
 		if (dirfd < 0)
 			return dirfd;
-		fd = host_syscall(__NR_openat, dirfd, ".", flags | O_DIRECTORY, 0);
+		fd = host_openat(dirfd, ".", flags | O_DIRECTORY, 0);
 		gflux_hostfs_dir_put(dentry);
 		return fd;
 	}
 	if (IS_ROOT(dentry)) {
 		snprintf(proc, sizeof(proc), "/proc/self/fd/%d",
 			 gflux_hostfs_sb(dentry->d_sb)->fd);
-		return host_syscall(__NR_openat, AT_FDCWD, proc, flags, 0);
+		return host_openat(AT_FDCWD, proc, flags, 0);
 	}
 	fd = gflux_hostfs_at_get(dentry, &at);
 	if (fd)
 		return fd;
-	fd = host_syscall(__NR_openat, at.dirfd, at.name, flags | O_NOFOLLOW, 0);
+	fd = host_openat(at.dirfd, at.name, flags | O_NOFOLLOW, 0);
 	gflux_hostfs_at_put(&at);
 	return fd;
 }
@@ -481,7 +481,7 @@ static int gflux_hostfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		return err;
 
 	if (valid & ATTR_MODE) {
-		err = host_syscall(__NR_fchmodat2, at.dirfd, at.name,
+		err = host_fchmodat2(at.dirfd, at.name,
 				   attr->ia_mode, at.empty);
 		if (err)
 			goto out;
@@ -492,7 +492,7 @@ static int gflux_hostfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		gid_t gid = valid & ATTR_GID ?
 				    from_kgid(&init_user_ns, attr->ia_gid) : -1;
 
-		err = host_syscall(__NR_fchownat, at.dirfd, at.name, uid, gid,
+		err = host_fchownat(at.dirfd, at.name, uid, gid,
 				   AT_SYMLINK_NOFOLLOW | at.empty);
 		if (err)
 			goto out;
@@ -504,15 +504,14 @@ static int gflux_hostfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		if (err)
 			goto out;
 		if ((valid & ATTR_FILE) && attr->ia_file)
-			err = host_syscall(__NR_ftruncate,
-					   gflux_hostfs_file_fd(attr->ia_file),
+			err = host_ftruncate(gflux_hostfs_file_fd(attr->ia_file),
 					   attr->ia_size);
 		else if ((fd = gflux_hostfs_open_host(dentry, O_WRONLY)) < 0)
 			err = fd;
 		else
-			err = host_syscall(__NR_ftruncate, fd, attr->ia_size);
+			err = host_ftruncate(fd, attr->ia_size);
 		if (fd >= 0)
-			host_syscall(__NR_close, fd);
+			host_close(fd);
 		if (err)
 			goto out;
 		truncate_setsize(inode, attr->ia_size);
@@ -527,7 +526,7 @@ static int gflux_hostfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 			ts[0] = attr->ia_atime;
 		if (valid & (ATTR_MTIME | ATTR_MTIME_SET))
 			ts[1] = attr->ia_mtime;
-		err = host_syscall(__NR_utimensat, at.dirfd, at.name, ts,
+		err = host_utimensat(at.dirfd, at.name, ts,
 				   AT_SYMLINK_NOFOLLOW | at.empty);
 		if (err)
 			goto out;
@@ -592,7 +591,7 @@ static int gflux_hostfs_open(struct inode *inode, struct file *file)
 		}
 		ret = gflux_hostfs_cache_fd(dentry, file->f_mode);
 		if (ret) {
-			host_syscall(__NR_close, fd);
+			host_close(fd);
 			return ret;
 		}
 	}
@@ -608,7 +607,7 @@ static int gflux_hostfs_open(struct inode *inode, struct file *file)
 
 static int gflux_hostfs_release(struct inode *inode, struct file *file)
 {
-	host_syscall(__NR_close, gflux_hostfs_file_fd(file));
+	host_close(gflux_hostfs_file_fd(file));
 	return 0;
 }
 
@@ -629,7 +628,7 @@ static int gflux_hostfs_read_folio(struct file *file, struct folio *folio)
 	long ret = 0;
 
 	while (done < size) {
-		ret = host_syscall(__NR_pread64, hi->read_fd,
+		ret = host_pread(hi->read_fd,
 				   buf + done, size - done, pos + done);
 		if (ret <= 0)
 			break;
@@ -662,7 +661,7 @@ static int gflux_hostfs_writepages(struct address_space *mapping,
 
 		folio_start_writeback(folio);
 		while (done < len) {
-			ret = host_syscall(__NR_pwrite64, gflux_hostfs_i(inode)->write_fd,
+			ret = host_pwrite(gflux_hostfs_i(inode)->write_fd,
 					   buf + done, len - done, pos + done);
 			if (ret <= 0) {
 				error = ret ?: -EIO;
@@ -699,8 +698,7 @@ static int gflux_hostfs_write_end(const struct kiocb *iocb,
 		unsigned copied, struct folio *folio, void *fsdata)
 {
 	void *buf = kmap_local_folio(folio, 0);
-	long ret = host_syscall(__NR_pwrite64,
-		gflux_hostfs_i(mapping->host)->write_fd,
+	long ret = host_pwrite(gflux_hostfs_i(mapping->host)->write_fd,
 		buf + offset_in_folio(folio, pos), copied, pos);
 
 	kunmap_local(buf);
@@ -741,8 +739,8 @@ static ssize_t gflux_hostfs_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
 				break;
 			}
 		}
-		ret = host_syscall(write ? __NR_pwrite64 : __NR_pread64,
-				   fd, buf, chunk, pos + done);
+		ret = write ? host_pwrite(fd, buf, chunk, pos + done) :
+			      host_pread(fd, buf, chunk, pos + done);
 		if (write && ret < (long)chunk)
 			iov_iter_revert(iter, chunk - max(ret, 0L));
 		if (ret <= 0) {
@@ -783,8 +781,7 @@ static int gflux_hostfs_fsync(struct file *file, loff_t start, loff_t end,
 		if (ret)
 			return ret;
 	}
-	return host_syscall(datasync ? __NR_fdatasync : __NR_fsync,
-			    gflux_hostfs_file_fd(file));
+	return host_fsync(gflux_hostfs_file_fd(file), datasync);
 }
 
 /*
@@ -812,7 +809,7 @@ static long gflux_hostfs_fallocate(struct file *file, int mode, loff_t offset,
 		if (ret)
 			goto out;
 	}
-	ret = host_syscall(__NR_fallocate, fd, mode, offset, len);
+	ret = host_fallocate(fd, mode, offset, len);
 	if (ret)
 		goto out;
 	if (reshape)
@@ -840,14 +837,14 @@ static int gflux_hostfs_readdir(struct file *file, struct dir_context *ctx)
 	 * the caller's buffer fills, and lseek moves only the guest position:
 	 * resume the host descriptor at the cookie of the last emitted entry.
 	 */
-	pos = host_syscall(__NR_lseek, fd, ctx->pos, SEEK_SET);
+	pos = host_lseek(fd, ctx->pos, SEEK_SET);
 	if (pos < 0)
 		return pos;
 	buf = kmalloc(GFLUX_HOSTFS_DIRBUF_SIZE, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 	for (;;) {
-		long nread = host_syscall(__NR_getdents64, fd, buf,
+		long nread = host_getdents64(fd, buf,
 					  GFLUX_HOSTFS_DIRBUF_SIZE);
 		unsigned long bpos = 0;
 
@@ -891,7 +888,7 @@ static const char *gflux_hostfs_get_link(struct dentry *dentry,
 		return ERR_PTR(-ENOMEM);
 	ret = gflux_hostfs_at_get(dentry, &at);
 	if (!ret) {
-		ret = host_syscall(__NR_readlinkat, at.dirfd, at.name, buf,
+		ret = host_readlinkat(at.dirfd, at.name, buf,
 				   PATH_MAX - 1);
 		gflux_hostfs_at_put(&at);
 	}
@@ -1009,8 +1006,8 @@ static long gflux_hostfs_chown_new(struct inode *dir, long fd, long dirfd,
 	if (uid == sbi->host_uid && (gid == (gid_t)-1 || gid == sbi->host_gid))
 		return 0;
 	if (fd >= 0)
-		return host_syscall(__NR_fchown, fd, uid, gid);
-	return host_syscall(__NR_fchownat, dirfd, name, uid, gid,
+		return host_fchown(fd, uid, gid);
+	return host_fchownat(dirfd, name, uid, gid,
 			    AT_SYMLINK_NOFOLLOW);
 }
 
@@ -1065,7 +1062,7 @@ static int gflux_hostfs_atomic_open(struct inode *dir, struct dentry *dentry,
 		err = dirfd;
 		goto out;
 	}
-	fd = host_syscall(__NR_openat, dirfd, dentry->d_name.name,
+	fd = host_openat(dirfd, dentry->d_name.name,
 			  (flags & ~(O_TRUNC | O_NOCTTY)) | O_CREAT | O_EXCL |
 				  O_NOFOLLOW | O_CLOEXEC, mode);
 	if (fd < 0) {
@@ -1074,7 +1071,7 @@ static int gflux_hostfs_atomic_open(struct inode *dir, struct dentry *dentry,
 	}
 	err = gflux_hostfs_instantiate(dir, dentry, dirfd, fd);
 	if (err) {
-		host_syscall(__NR_close, fd);
+		host_close(fd);
 		goto put;
 	}
 	file->f_mode |= FMODE_CREATED;
@@ -1106,14 +1103,14 @@ static int gflux_hostfs_make(struct inode *dir, struct dentry *dentry,
 		return dirfd;
 	switch (node) {
 	case GFLUX_HOSTFS_MKNOD:
-		err = host_syscall(__NR_mknodat, dirfd, name, mode,
+		err = host_mknodat(dirfd, name, mode,
 				   new_encode_dev(dev));
 		break;
 	case GFLUX_HOSTFS_MKDIR:
-		err = host_syscall(__NR_mkdirat, dirfd, name, mode);
+		err = host_mkdirat(dirfd, name, mode);
 		break;
 	case GFLUX_HOSTFS_SYMLINK:
-		err = host_syscall(__NR_symlinkat, target, dirfd, name);
+		err = host_symlinkat(target, dirfd, name);
 		break;
 	}
 	if (!err)
@@ -1162,7 +1159,7 @@ static int gflux_hostfs_link(struct dentry *old_dentry, struct inode *dir,
 	dirfd = gflux_hostfs_dir_get(dentry->d_parent);
 	err = dirfd;
 	if (dirfd >= 0) {
-		err = host_syscall(__NR_linkat, old.dirfd, old.name, dirfd,
+		err = host_linkat(old.dirfd, old.name, dirfd,
 				   dentry->d_name.name, 0);
 		gflux_hostfs_dir_put(dentry->d_parent);
 	}
@@ -1188,7 +1185,7 @@ static int gflux_hostfs_remove(struct inode *dir, struct dentry *dentry,
 
 	if (dirfd < 0)
 		return dirfd;
-	err = host_syscall(__NR_unlinkat, dirfd, dentry->d_name.name, flags);
+	err = host_unlinkat(dirfd, dentry->d_name.name, flags);
 	gflux_hostfs_dir_put(dentry->d_parent);
 	if (err)
 		return err;
@@ -1224,7 +1221,7 @@ static int gflux_hostfs_rename(struct mnt_idmap *idmap, struct inode *old_dir,
 	new_fd = gflux_hostfs_dir_get(new_dentry->d_parent);
 	err = new_fd;
 	if (new_fd >= 0) {
-		err = host_syscall(__NR_renameat2, old_fd,
+		err = host_renameat2(old_fd,
 				   old_dentry->d_name.name, new_fd,
 				   new_dentry->d_name.name, flags);
 		gflux_hostfs_dir_put(new_dentry->d_parent);
@@ -1297,7 +1294,7 @@ static int gflux_hostfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 	struct statfs st;
 	long err;
 
-	err = host_syscall(__NR_fstatfs, gflux_hostfs_sb(dentry->d_sb)->fd, &st);
+	err = host_fstatfs(gflux_hostfs_sb(dentry->d_sb)->fd, &st);
 	if (err)
 		return err;
 	buf->f_type = st.f_type;
@@ -1327,11 +1324,11 @@ static void gflux_hostfs_evict_inode(struct inode *inode)
 	}
 	spin_unlock(&gflux_hostfs_dir_lock);
 	if (dir_fd >= 0)
-		host_syscall(__NR_close, dir_fd);
+		host_close(dir_fd);
 	if (hi->read_fd >= 0)
-		host_syscall(__NR_close, hi->read_fd);
+		host_close(hi->read_fd);
 	if (hi->write_fd >= 0)
-		host_syscall(__NR_close, hi->write_fd);
+		host_close(hi->write_fd);
 }
 
 static const struct super_operations gflux_hostfs_sb_ops = {
@@ -1355,8 +1352,8 @@ static int gflux_hostfs_fill_super(struct super_block *sb, struct fs_context *fc
 		return -ENOMEM;
 	sbi->fd = export->fd;
 	sbi->shared = export->shared;
-	sbi->host_uid = host_syscall(__NR_geteuid);
-	sbi->host_gid = host_syscall(__NR_getegid);
+	sbi->host_uid = host_geteuid();
+	sbi->host_gid = host_getegid();
 	sb->s_fs_info = sbi;
 	sb->s_magic = HOSTFS_SUPER_MAGIC;
 	sb->s_maxbytes = MAX_LFS_FILESIZE;

@@ -7,7 +7,7 @@
 
 #define pr_fmt(fmt) "gflux_cons: " fmt
 
-#include "../syscall.h"
+#include <asm/host_call.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/console.h>
@@ -131,14 +131,14 @@ static int gflux_cons_input_thread_fn(void *arg)
 			.events = POLLIN,
 		};
 
-		ret = host_syscall(__NR_poll, &pfd, 1, 0);
+		ret = host_poll(&pfd, 1, 0);
 		if (ret <= 0 || !(pfd.revents & POLLIN)) {
 			schedule_timeout_interruptible(
 				msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS));
 			continue;
 		}
 
-		ret = host_syscall(__NR_read, input->host_fd, buf, sizeof(buf));
+		ret = host_read(input->host_fd, buf, sizeof(buf));
 		if (ret > 0) {
 			size_t off = 0;
 
@@ -240,7 +240,7 @@ static ssize_t gflux_cons_file_read(struct file *file, char __user *buf,
 		return -EFAULT;
 	}
 
-	ret = host_syscall(__NR_read, file_ctx->host_fd, data, min(len, sizeof(data)));
+	ret = host_read(file_ctx->host_fd, data, min(len, sizeof(data)));
 	if (ret <= 0)
 		return ret;
 	copied = ret - copy_to_user(buf, data, ret);
@@ -264,7 +264,7 @@ static ssize_t gflux_cons_file_write(struct file *file, const char __user *buf,
 
 		if (n == missing)
 			return done ? (ssize_t)done : -EFAULT;
-		ret = host_syscall(__NR_write, file_ctx->host_fd, data, n - missing);
+		ret = host_write(file_ctx->host_fd, data, n - missing);
 		if (ret <= 0)
 			return done ? (ssize_t)done : ret;
 		done += ret;
@@ -283,7 +283,7 @@ static void gflux_cons_write_host(long host_fd, const char *buf, size_t len)
 
 	while (off < len) {
 		long ret =
-			host_syscall(__NR_write, host_fd, buf + off, len - off);
+			host_write(host_fd, buf + off, len - off);
 
 		if (ret <= 0)
 			break;
@@ -295,7 +295,7 @@ static bool gflux_cons_host_fd_needs_crlf(long host_fd)
 {
 	struct termios host_termios = {};
 
-	if (host_syscall(__NR_ioctl, host_fd, TCGETS, &host_termios) < 0)
+	if (host_ioctl(host_fd, TCGETS, (unsigned long)&host_termios) < 0)
 		return false;
 
 	return (host_termios.c_oflag & (OPOST | ONLCR)) !=
@@ -354,7 +354,7 @@ static void gflux_cons_tty_sync_host_winsize(struct gflux_cons_tty_session *sess
 	sess->next_winsize_check =
 		jiffies + msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS);
 
-	ret = host_syscall(__NR_ioctl, sess->stdin_fd, TIOCGWINSZ, &ws);
+	ret = host_ioctl(sess->stdin_fd, TIOCGWINSZ, (unsigned long)&ws);
 	if (ret < 0)
 		return;
 
@@ -379,7 +379,7 @@ static int gflux_cons_tty_input_thread_fn(void *arg)
 
 		gflux_cons_tty_sync_host_winsize(sess);
 
-		ret = host_syscall(__NR_poll, &pfd, 1, 0);
+		ret = host_poll(&pfd, 1, 0);
 		if (ret <= 0) {
 			schedule_timeout_interruptible(
 				msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS));
@@ -394,7 +394,7 @@ static int gflux_cons_tty_input_thread_fn(void *arg)
 		if (!(pfd.revents & POLLIN))
 			continue;
 
-		ret = host_syscall(__NR_read, sess->stdin_fd, buf, sizeof(buf));
+		ret = host_read(sess->stdin_fd, buf, sizeof(buf));
 		if (ret > 0) {
 			tty_insert_flip_string(&sess->port, buf, (size_t)ret);
 			tty_flip_buffer_push(&sess->port);
@@ -420,13 +420,12 @@ static int gflux_cons_tty_port_activate(struct tty_port *port,
 	struct winsize ws;
 	long ret;
 
-	ret = host_syscall(__NR_ioctl, sess->stdin_fd, TCGETS,
-			   &host_termios);
+	ret = host_ioctl(sess->stdin_fd, TCGETS, (unsigned long)&host_termios);
 	if (ret >= 0 && !(host_termios.c_lflag & ICANON) &&
 	    !(host_termios.c_oflag & OPOST))
 		tty->termios.c_lflag |= ECHO;
 
-	ret = host_syscall(__NR_ioctl, sess->stdin_fd, TIOCGWINSZ, &ws);
+	ret = host_ioctl(sess->stdin_fd, TIOCGWINSZ, (unsigned long)&ws);
 	if (ret >= 0)
 		tty_do_resize(tty, &ws);
 
@@ -458,7 +457,7 @@ static bool gflux_cons_tty_host_fd_is_tty(long host_fd)
 {
 	struct winsize ws;
 
-	return host_syscall(__NR_ioctl, host_fd, TIOCGWINSZ, &ws) >= 0;
+	return host_ioctl(host_fd, TIOCGWINSZ, (unsigned long)&ws) >= 0;
 }
 
 static void gflux_cons_tty_session_init(struct gflux_cons_tty_session *sess,
@@ -558,7 +557,7 @@ static ssize_t gflux_cons_tty_write(struct tty_struct *tty, const u8 *buf,
 		return -EIO;
 
 	while (off < count) {
-		long ret = host_syscall(__NR_write, sess->stdout_fd, buf + off,
+		long ret = host_write(sess->stdout_fd, buf + off,
 					count - off);
 
 		if (ret < 0)
@@ -584,7 +583,7 @@ static int gflux_cons_tty_resize(struct tty_struct *tty, struct winsize *ws)
 	if (!sess || sess->stdin_fd < 0)
 		return 0;
 
-	ret = host_syscall(__NR_ioctl, sess->stdin_fd, TIOCSWINSZ, ws);
+	ret = host_ioctl(sess->stdin_fd, TIOCSWINSZ, (unsigned long)ws);
 	if (ret < 0)
 		return (int)ret;
 
@@ -722,7 +721,7 @@ static long gflux_cons_file_ioctl(struct file *file, unsigned int cmd,
 	}
 	if (input && copy_from_user(&value, user, bytes))
 		return -EFAULT;
-	ret = host_syscall(__NR_ioctl, file_ctx->host_fd, cmd, &value);
+	ret = host_ioctl(file_ctx->host_fd, cmd, (unsigned long)&value);
 	if (ret < 0)
 		return ret;
 	if (!input && copy_to_user(user, &value, bytes))
@@ -755,7 +754,7 @@ static __poll_t gflux_cons_file_poll(struct file *file,
 
 	pfd.fd = (int)file_ctx->host_fd;
 	pfd.events = POLLIN | POLLOUT | POLLPRI | POLLERR | POLLHUP;
-	ret = host_syscall(__NR_poll, &pfd, 1, 0);
+	ret = host_poll(&pfd, 1, 0);
 	if (ret < 0)
 		return EPOLLERR;
 
@@ -773,7 +772,7 @@ static int gflux_cons_file_release(struct inode *inode, struct file *file)
 			file_ctx->input = NULL;
 		}
 		if (file_ctx->close_on_release && file_ctx->host_fd >= 0)
-			host_syscall(__NR_close, file_ctx->host_fd);
+			host_close(file_ctx->host_fd);
 		kfree(file_ctx);
 		file->private_data = NULL;
 	}
@@ -812,7 +811,7 @@ static struct file *gflux_cons_file_wrap(long host_fd, const char *file_name,
 			long ret = PTR_ERR(file_ctx->input);
 
 			if (close_on_release)
-				host_syscall(__NR_close, host_fd);
+				host_close(host_fd);
 			kfree(file_ctx);
 			return ERR_PTR(ret);
 		}
@@ -825,7 +824,7 @@ static struct file *gflux_cons_file_wrap(long host_fd, const char *file_name,
 			kfree(file_ctx->input);
 		}
 		if (close_on_release)
-			host_syscall(__NR_close, host_fd);
+			host_close(host_fd);
 		kfree(file_ctx);
 		return file;
 	}

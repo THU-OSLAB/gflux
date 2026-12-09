@@ -11,7 +11,7 @@
  */
 #define pr_fmt(fmt) "agent: " fmt
 
-#include "../syscall.h"
+#include <asm/host_call.h>
 #include <linux/anon_inodes.h>
 #include <linux/fcntl.h>
 #include <linux/fs.h>
@@ -48,7 +48,7 @@ static __poll_t agent_host_poll(long fd)
 {
 	struct pollfd pfd = { .fd = fd, .events = POLLIN | POLLOUT };
 
-	if (host_syscall(__NR_poll, &pfd, 1, 0) < 0)
+	if (host_poll(&pfd, 1, 0) < 0)
 		return EPOLLERR;
 	return demangle_poll(pfd.revents);
 }
@@ -62,11 +62,11 @@ static int agent_wait_host(long fd, __poll_t mask)
 
 static int agent_host_async(long fd)
 {
-	long ret = host_syscall(__NR_fcntl, fd, F_SETOWN, host_syscall(__NR_getpid));
+	long ret = host_fcntl(fd, F_SETOWN, host_getpid());
 
 	if (ret < 0)
 		return ret;
-	return host_syscall(__NR_fcntl, fd, F_SETFL, O_NONBLOCK | FASYNC);
+	return host_fcntl(fd, F_SETFL, O_NONBLOCK | FASYNC);
 }
 
 static ssize_t agent_read(struct file *file, char __user *buf, size_t len,
@@ -80,7 +80,7 @@ static ssize_t agent_read(struct file *file, char __user *buf, size_t len,
 	record = kmalloc(len, GFP_KERNEL);
 	if (!record)
 		return -ENOMEM;
-	while ((ret = host_syscall(__NR_read, fd, record, len)) == -EAGAIN &&
+	while ((ret = host_read(fd, record, len)) == -EAGAIN &&
 	       !(file->f_flags & O_NONBLOCK)) {
 		ret = agent_wait_host(fd, EPOLLIN);
 		if (ret)
@@ -105,8 +105,7 @@ static ssize_t agent_write(struct file *file, const char __user *buf,
 	if (IS_ERR(record))
 		return PTR_ERR(record);
 	/* MSG_NOSIGNAL: a closed peer must not raise SIGPIPE on the host process. */
-	while ((ret = host_syscall(__NR_sendto, fd, record, len, MSG_NOSIGNAL,
-				   NULL, 0)) == -EAGAIN &&
+	while ((ret = host_send(fd, record, len, MSG_NOSIGNAL)) == -EAGAIN &&
 	       !(file->f_flags & O_NONBLOCK)) {
 		ret = agent_wait_host(fd, EPOLLOUT);
 		if (ret)
@@ -124,7 +123,7 @@ static __poll_t agent_poll(struct file *file, poll_table *wait)
 
 static int agent_release(struct inode *inode, struct file *file)
 {
-	host_syscall(__NR_close, (long)file->private_data);
+	host_close((long)file->private_data);
 	return 0;
 }
 
@@ -140,8 +139,7 @@ static long agent_accept(struct file *file)
 	long fd;
 	int ret;
 
-	while ((fd = host_syscall(__NR_accept4, agent_listener, NULL, NULL,
-				  SOCK_NONBLOCK | SOCK_CLOEXEC)) == -EAGAIN &&
+	while ((fd = host_accept4(agent_listener, SOCK_NONBLOCK | SOCK_CLOEXEC)) == -EAGAIN &&
 	       !(file->f_flags & O_NONBLOCK)) {
 		ret = agent_wait_host(agent_listener, EPOLLIN);
 		if (ret)
@@ -156,7 +154,7 @@ static long agent_accept(struct file *file)
 				       O_RDWR | O_CLOEXEC |
 					       (file->f_flags & O_NONBLOCK));
 	if (ret < 0)
-		host_syscall(__NR_close, fd);
+		host_close(fd);
 	return ret;
 }
 
@@ -189,7 +187,7 @@ static int agent_open(struct inode *inode, struct file *file)
 /* The listener closes with its agent, so the runtime sees refused connections. */
 static int agent_listener_release(struct inode *inode, struct file *file)
 {
-	host_syscall(__NR_close, agent_listener);
+	host_close(agent_listener);
 	agent_listener = -1;
 	return 0;
 }

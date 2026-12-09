@@ -1,4 +1,4 @@
-#include "../syscall.h"
+#include <asm/host_call.h>
 #include <linux/fcntl.h>
 #include <linux/printk.h>
 #include <linux/syscalls.h>
@@ -13,7 +13,7 @@ int gflux_host_dev_fd = -1;
 void gflux_host_mm_init(void)
 {
 	gflux_host_dev_fd =
-		host_syscall(__NR_open, GFLUX_MM_DEV_PATH, O_RDWR | O_CLOEXEC);
+		host_openat(AT_FDCWD, GFLUX_MM_DEV_PATH, O_RDWR | O_CLOEXEC, 0);
 	if (gflux_host_dev_fd < 0) {
 		pr_err("failed to open " GFLUX_MM_DEV_PATH "\n");
 	}
@@ -22,7 +22,7 @@ void gflux_host_mm_init(void)
 void gflux_host_mm_exit(void)
 {
 	if (gflux_host_dev_fd >= 0) {
-		host_syscall(__NR_close, gflux_host_dev_fd);
+		host_close(gflux_host_dev_fd);
 		gflux_host_dev_fd = -1;
 	}
 }
