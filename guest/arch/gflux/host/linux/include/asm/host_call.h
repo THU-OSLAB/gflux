@@ -18,6 +18,7 @@
 
 struct iovec;
 struct open_how;
+struct sockaddr;
 struct pollfd;
 struct statx;
 struct statfs;
@@ -203,6 +204,36 @@ static inline long host_accept4(int fd, int flags)
 static inline long host_send(int fd, const void *buf, size_t len, int flags)
 {
 	return host_syscall(__NR_sendto, fd, buf, len, flags, NULL, 0);
+}
+
+
+/* Sockets. */
+static inline long host_socket(int domain, int type, int protocol)
+{
+	return host_syscall(__NR_socket, domain, type, protocol);
+}
+
+static inline long host_bind(int fd, const struct sockaddr *addr, int len)
+{
+	return host_syscall(__NR_bind, fd, addr, len);
+}
+
+static inline long host_setsockopt(int fd, int level, int optname,
+				   const void *optval, int optlen)
+{
+	return host_syscall(__NR_setsockopt, fd, level, optname, optval, optlen);
+}
+
+static inline long host_sendto(int fd, const void *buf, size_t len, int flags,
+			       const struct sockaddr *addr, int addrlen)
+{
+	return host_syscall(__NR_sendto, fd, buf, len, flags, addr, addrlen);
+}
+
+static inline long host_recvfrom(int fd, void *buf, size_t len, int flags,
+				 struct sockaddr *addr, int *addrlen)
+{
+	return host_syscall(__NR_recvfrom, fd, buf, len, flags, addr, addrlen);
 }
 
 /* Host mm. */

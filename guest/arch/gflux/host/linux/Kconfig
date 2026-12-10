@@ -62,6 +62,15 @@ config GFLUX_LINUX_FULL
 	  capabilities used by linux_full_defconfig. The smaller legacy
 	  profile remains available for constrained configurations.
 
+config GFLUX_NET
+	bool "gflux network device over a host packet socket"
+	depends on NET && NETDEVICES
+	help
+	  A netdev whose frames are sent and received through an AF_PACKET
+	  socket of the host process. The guest keeps its own IP stack and
+	  netfilter; the host interface named on the command line with
+	  gflux_net.ifname= carries the frames.
+
 config 64BIT
 	bool "64-bit kernel"
 	default y
