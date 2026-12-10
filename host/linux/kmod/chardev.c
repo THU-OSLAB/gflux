@@ -119,6 +119,12 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case GFLUX_DEV_IO_EVENT_BIND:
 		err = gflux_host_event_bind(ctx, arg);
 		break;
+	case GFLUX_DEV_IO_EVENT_ARM:
+		err = gflux_host_event_arm(ctx, arg);
+		break;
+	case GFLUX_DEV_IO_EVENT_TAKE:
+		err = gflux_host_event_take(ctx, arg);
+		break;
 	case GFLUX_DEV_IO_EVENT_UNBIND:
 		err = gflux_host_event_unbind(ctx, arg);
 		break;

@@ -1,6 +1,6 @@
 //! Host signals that reach the guest kernel: synchronous faults raised by guest
-//! kernel code (for example user-copy faults on a not yet mapped page), control
-//! signals from the runtime, and SIGIO from the exec agent's host sockets.
+//! kernel code (for example user-copy faults on a not yet mapped page), and control
+//! signals from the runtime.
 //! Applications never raise host signals; their exceptions arrive through the
 //! switcher.
 //!
@@ -35,7 +35,7 @@ impl Drop for BoundSignalHostThread<'_> {
 
 static DISPATCH: AtomicPtr<Dispatch> = AtomicPtr::new(ptr::null_mut());
 
-const SIGNALS: [i32; 9] = [
+const SIGNALS: [i32; 8] = [
     libc::SIGSEGV,
     libc::SIGBUS,
     libc::SIGILL,
@@ -43,7 +43,6 @@ const SIGNALS: [i32; 9] = [
     libc::SIGTRAP,
     libc::SIGSYS,
     libc::SIGUSR2,
-    libc::SIGIO,
     signal::SIGNAL_DOORBELL,
 ];
 

@@ -331,8 +331,7 @@ int gflux_signal_handler(int sig, void *info, void *ucontext)
 	entry->sig_info_uid = 0;
 	entry->sig_pid = NULL;
 
-	/* SIGIO from the exec agent's host descriptors targets no task. */
-	if (sig == SIGIO || gflux_sig_parse_control_signal(sig, si, entry))
+	if (gflux_sig_parse_control_signal(sig, si, entry))
 		goto out_queue;
 
 	if (si && si->si_signo == sig) {

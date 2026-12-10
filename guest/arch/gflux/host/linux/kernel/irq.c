@@ -112,10 +112,6 @@ static void deliver_signal(struct gflux_sig_entry *entry)
 	kernel_siginfo_t info;
 	int ret;
 
-	if (entry->sig_nr == SIGIO) {
-		gflux_agent_wake();
-		return;
-	}
 	/* A queued signal keeps its original PID even if that task exits. */
 	target = get_pid_task(entry->sig_pid, PIDTYPE_PID);
 	if (!target)

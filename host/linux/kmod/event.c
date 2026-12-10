@@ -14,13 +14,14 @@
  * guest unbinds it or the context is released.
  *
  * A binding is keyed by the descriptor number the calling host process sees.
- * A context holds at most GFLUX_HOST_EVENTS_MAX bindings.
+ * Dedicated vectors and queued readiness use the same wait-queue hooks.
  */
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/limits.h>
 #include <linux/mutex.h>
 #include <linux/poll.h>
+#include <linux/sched/signal.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 
@@ -36,7 +37,9 @@
 #define GFLUX_HOST_EVENT_VECTORS 64
 
 struct gflux_host_event_entry {
-	struct list_head link;
+	struct gflux_host_event_table *queue;
+	struct list_head ready;
+	__poll_t pending, armed, deferred;
 	u32 fd;
 	u32 events;
 	unsigned int vector;
@@ -64,16 +67,48 @@ static __poll_t gflux_host_event_wake_mask(u32 events)
 	return mask;
 }
 
+static void gflux_host_event_post(struct gflux_host_event_entry *entry, __poll_t mask)
+{
+	struct gflux_host_event_table *queue = entry->queue;
+	unsigned long flags;
+
+	mask &= gflux_host_event_wake_mask(entry->events);
+	if (!mask)
+		return;
+	if (queue) {
+		bool kick;
+
+		if (mask & EPOLLRDNORM)
+			mask |= EPOLLIN;
+		if (mask & EPOLLWRNORM)
+			mask |= EPOLLOUT;
+		mask &= entry->events | EPOLLERR | EPOLLHUP;
+		spin_lock_irqsave(&queue->ready_lock, flags);
+		/* Keep an edge that races the guest's EAGAIN and rearm. */
+		entry->deferred |= mask & ~entry->armed;
+		mask &= entry->armed;
+		kick = mask && list_empty(&queue->ready);
+		if (mask) {
+			entry->armed &= ~mask;
+			if (!entry->pending)
+				list_add_tail(&entry->ready, &queue->ready);
+			entry->pending |= mask;
+		}
+		spin_unlock_irqrestore(&queue->ready_lock, flags);
+		if (!kick)
+			return;
+	}
+	gflux_thread_raise(entry->thread, entry->vector);
+}
+
 static int gflux_host_event_wake(wait_queue_entry_t *wait, unsigned int mode,
 				 int sync, void *key)
 {
 	struct gflux_host_event_entry *entry = wait->private;
-	__poll_t events = key_to_poll(key);
+	__poll_t mask = key_to_poll(key);
 
-	/* No key: the queue woke without naming an event, so let the guest look. */
-	if (events && !(events & gflux_host_event_wake_mask(entry->events)))
-		return 0;
-	gflux_thread_raise(entry->thread, entry->vector);
+	/* An unkeyed wake is a hint to retry the requested nonblocking I/O. */
+	gflux_host_event_post(entry, mask ? mask : entry->events);
 	return 0;
 }
 
@@ -104,6 +139,13 @@ static void gflux_host_event_remove_queues(struct gflux_host_event_entry *entry)
 	for (i = 0; i < entry->nr_queues; i++)
 		remove_wait_queue(entry->queues[i], &entry->wait[i]);
 	entry->nr_queues = 0;
+	if (entry->queue) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&entry->queue->ready_lock, flags);
+		list_del_init(&entry->ready);
+		spin_unlock_irqrestore(&entry->queue->ready_lock, flags);
+	}
 }
 
 /*
@@ -146,7 +188,9 @@ static int gflux_host_event_validate(const struct gflux_host_event *event)
 int gflux_host_event_bind(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
 	struct gflux_host_event event;
-	struct gflux_host_event_entry *entry, *other;
+	struct gflux_host_event_entry *entry;
+	struct gflux_host_event_table *table = &ctx->host_events;
+	bool queued;
 	struct gflux_thread *thread;
 	struct file *file;
 	__poll_t mask;
@@ -156,6 +200,8 @@ int gflux_host_event_bind(struct gflux_mm_ctx *ctx, unsigned long arg)
 	ret = gflux_host_event_from_arg(&event, arg);
 	if (ret)
 		return ret;
+	queued = event.events & GFLUX_HOST_EVENT_QUEUED;
+	event.events &= ~GFLUX_HOST_EVENT_QUEUED;
 	ret = gflux_host_event_validate(&event);
 	if (ret)
 		return ret;
@@ -163,12 +209,14 @@ int gflux_host_event_bind(struct gflux_mm_ctx *ctx, unsigned long arg)
 	if (!thread)
 		return -EINVAL;
 
-	entry = kzalloc(sizeof(*entry), GFP_KERNEL);
+	entry = kzalloc(sizeof(*entry), GFP_KERNEL_ACCOUNT);
 	if (!entry)
 		return -ENOMEM;
-	INIT_LIST_HEAD(&entry->link);
+	INIT_LIST_HEAD(&entry->ready);
+	entry->queue = queued ? table : NULL;
 	entry->fd = event.fd;
 	entry->events = event.events;
+	entry->armed = event.events | EPOLLERR | EPOLLHUP;
 	entry->vector = event.vector;
 	entry->thread = thread;
 	init_poll_funcptr(&entry->pt, gflux_host_event_add_queue);
@@ -179,16 +227,20 @@ int gflux_host_event_bind(struct gflux_mm_ctx *ctx, unsigned long arg)
 		entry->wait[i].private = entry;
 	}
 
-	mutex_lock(&ctx->host_events.lock);
-	if (ctx->host_events.count == GFLUX_HOST_EVENTS_MAX) {
+	mutex_lock(&table->lock);
+	if (queued ? table->queued >= rlimit(RLIMIT_NOFILE) :
+	    table->dedicated >= GFLUX_HOST_EVENTS_MAX) {
 		ret = -ENOSPC;
 		goto out;
 	}
-	list_for_each_entry(other, &ctx->host_events.list, link) {
-		if (other->fd == entry->fd) {
-			ret = -EEXIST;
-			goto out;
-		}
+	if (queued && table->queued &&
+	    (table->cpu != event.cpu || table->vector != event.vector)) {
+		ret = -EINVAL;
+		goto out;
+	}
+	if (xa_load(&table->bindings, entry->fd)) {
+		ret = -EEXIST;
+		goto out;
 	}
 	file = fget(entry->fd);
 	if (!file) {
@@ -210,12 +262,18 @@ int gflux_host_event_bind(struct gflux_mm_ctx *ctx, unsigned long arg)
 		ret = -EINVAL;
 		goto out_queues;
 	}
-	list_add_tail(&entry->link, &ctx->host_events.list);
-	ctx->host_events.count++;
-	/* Close the race between the guest's readiness check and registration. */
-	if (mask & gflux_host_event_wake_mask(entry->events))
-		gflux_thread_raise(entry->thread, entry->vector);
-	mutex_unlock(&ctx->host_events.lock);
+	ret = xa_insert(&table->bindings, entry->fd, entry, GFP_KERNEL_ACCOUNT);
+	if (ret)
+		goto out_queues;
+	if (queued) {
+		table->cpu = event.cpu;
+		table->vector = event.vector;
+		table->queued++;
+	} else {
+		table->dedicated++;
+	}
+	gflux_host_event_post(entry, mask);
+	mutex_unlock(&table->lock);
 	return 0;
 
 out_queues:
@@ -231,45 +289,105 @@ out:
 int gflux_host_event_unbind(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
 	struct gflux_host_event event;
-	struct gflux_host_event_entry *entry, *found = NULL;
+	struct gflux_host_event_entry *entry;
+	struct gflux_host_event_table *table = &ctx->host_events;
 	int ret;
 
 	ret = gflux_host_event_from_arg(&event, arg);
 	if (ret)
 		return ret;
+	mutex_lock(&table->lock);
+	entry = xa_erase(&table->bindings, event.fd);
+	if (entry) {
+		gflux_host_event_remove_queues(entry);
+		if (entry->queue)
+			table->queued--;
+		else
+			table->dedicated--;
+	}
+	mutex_unlock(&table->lock);
+	if (!entry)
+		return -ENOENT;
+	fput(entry->file);
+	kfree(entry);
+	return 0;
+}
 
-	mutex_lock(&ctx->host_events.lock);
-	list_for_each_entry(entry, &ctx->host_events.list, link) {
-		if (entry->fd == event.fd) {
-			found = entry;
+/* An edge while disarmed is returned directly to the caller. Otherwise
+ * the next matching wake enqueues the fd and posts the interrupt.
+ */
+int gflux_host_event_arm(struct gflux_mm_ctx *ctx, unsigned long arg)
+{
+	struct gflux_host_event_table *table = &ctx->host_events;
+	struct gflux_host_event_entry *entry;
+	struct gflux_ready_event req;
+	unsigned long flags;
+	int ret = -EINVAL;
+
+	if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
+		return -EFAULT;
+	/* Pin the entry against xa_erase for this short update. Registration
+	 * and removal may sleep under the separate lifecycle mutex.
+	 */
+	xa_lock(&table->bindings);
+	entry = xa_load(&table->bindings, req.fd);
+	if (entry && entry->queue && !(req.events & ~entry->events)) {
+		spin_lock_irqsave(&table->ready_lock, flags);
+		ret = entry->deferred & req.events;
+		entry->deferred &= ~req.events;
+		entry->armed |= req.events & ~ret;
+		spin_unlock_irqrestore(&table->ready_lock, flags);
+	}
+	xa_unlock(&table->bindings);
+	return ret;
+}
+
+/* Consume one batch per interrupt. If more records remain, post their
+ * vector again rather than monopolising the guest CPU in its IRQ handler.
+ */
+int gflux_host_event_take(struct gflux_mm_ctx *ctx, unsigned long arg)
+{
+	struct gflux_ready_batch batch;
+	struct gflux_ready_batch __user *out = (void __user *)arg;
+	struct gflux_host_event_table *table = &ctx->host_events;
+	struct gflux_host_event_entry *entry;
+	unsigned long flags;
+	unsigned int n = 0;
+	struct gflux_thread *next = NULL;
+	unsigned int vector = 0;
+
+	spin_lock_irqsave(&table->ready_lock, flags);
+	while (!list_empty(&table->ready)) {
+		entry = list_first_entry(&table->ready, struct gflux_host_event_entry, ready);
+		if (n == ARRAY_SIZE(batch.records)) {
+			next = entry->thread;
+			vector = entry->vector;
 			break;
 		}
+		list_del_init(&entry->ready);
+		batch.records[n].fd = entry->fd;
+		batch.records[n++].events = entry->pending;
+		entry->deferred &= ~entry->pending;
+		entry->pending = 0;
 	}
-	if (found) {
-		list_del(&found->link);
-		ctx->host_events.count--;
-	}
-	mutex_unlock(&ctx->host_events.lock);
-	if (!found)
-		return -ENOENT;
-	gflux_host_event_remove_queues(found);
-	fput(found->file);
-	kfree(found);
-	return 0;
+	spin_unlock_irqrestore(&table->ready_lock, flags);
+	if (next)
+		gflux_thread_raise(next, vector);
+	if (copy_to_user(out, &batch, n * sizeof(batch.records[0])))
+		return -EFAULT;
+	return n;
 }
 
 /* Drop every binding of a context before its host threads are released. */
 void gflux_host_event_destroy(struct gflux_mm_ctx *ctx)
 {
-	struct gflux_host_event_entry *entry, *next;
+	struct gflux_host_event_entry *entry;
+	unsigned long fd;
 
-	mutex_lock(&ctx->host_events.lock);
-	list_for_each_entry_safe(entry, next, &ctx->host_events.list, link) {
-		list_del(&entry->link);
-		ctx->host_events.count--;
+	xa_for_each(&ctx->host_events.bindings, fd, entry) {
 		gflux_host_event_remove_queues(entry);
 		fput(entry->file);
 		kfree(entry);
 	}
-	mutex_unlock(&ctx->host_events.lock);
+	xa_destroy(&ctx->host_events.bindings);
 }

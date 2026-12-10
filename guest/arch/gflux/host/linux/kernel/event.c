@@ -25,6 +25,8 @@
 #include <linux/smp.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
+#include <linux/poll.h>
+#include <linux/xarray.h>
 
 #include <asm/host_dev.h>
 #include <asm/event.h>
@@ -50,6 +52,9 @@ struct gflux_host_event_cpu {
 
 static DEFINE_PER_CPU(struct gflux_host_event_cpu, gflux_host_event_cpus);
 
+/* The first dynamic vector on CPU 0 carries coalesced, fd-tagged events. */
+static DEFINE_XARRAY_FLAGS(gflux_host_watches, XA_FLAGS_LOCK_IRQ);
+
 static_assert(GFLUX_HOST_EVENT_VECTOR_COUNT <= BITS_PER_LONG,
 	      "host event slots exceed one allocation word");
 static_assert(GFLUX_HOST_EVENT_VECTOR_BASE >= GFLUX_IRQ_VECTOR_IPI + GFLUX_IPI_NR,
@@ -65,6 +70,7 @@ static int __init gflux_host_event_init(void)
 
 	for_each_possible_cpu(cpu)
 		spin_lock_init(&per_cpu(gflux_host_event_cpus, cpu).lock);
+	__set_bit(0, &per_cpu(gflux_host_event_cpus, 0).used);
 	return 0;
 }
 arch_initcall(gflux_host_event_init);
@@ -211,6 +217,67 @@ void gflux_host_event_unbind(int host_fd)
 	kfree(slot);
 }
 
+int gflux_host_watch_register(struct gflux_host_watch *watch, int fd, unsigned int events)
+{
+	struct gflux_host_event bind = {
+		.fd = fd, .events = events | GFLUX_HOST_EVENT_QUEUED,
+		.cpu = 0, .vector = GFLUX_HOST_EVENT_VECTOR_BASE,
+	};
+	int ret;
+
+	watch->fd = fd;
+	atomic_set(&watch->ready, 0);
+	init_waitqueue_head(&watch->wait);
+	ret = xa_insert_irq(&gflux_host_watches, fd, watch, GFP_KERNEL);
+	if (ret)
+		return ret;
+	ret = gflux_host_dev_call_mm(GFLUX_DEV_IO_EVENT_BIND, (unsigned long)&bind);
+	if (ret < 0)
+		xa_erase_irq(&gflux_host_watches, fd);
+	return ret;
+}
+
+int gflux_host_watch_arm(struct gflux_host_watch *watch, unsigned int events)
+{
+	struct gflux_ready_event arm = { .fd = watch->fd, .events = events };
+
+	return gflux_host_dev_call_mm(GFLUX_DEV_IO_EVENT_ARM, (unsigned long)&arm);
+}
+
+void gflux_host_watch_unregister(struct gflux_host_watch *watch)
+{
+	struct gflux_host_event bind = { .fd = watch->fd };
+
+	gflux_host_dev_call_mm(GFLUX_DEV_IO_EVENT_UNBIND, (unsigned long)&bind);
+	xa_erase_irq(&gflux_host_watches, watch->fd);
+}
+
+static void gflux_dispatch_watches(void)
+{
+	struct gflux_ready_batch batch;
+	struct gflux_host_watch *watch;
+	unsigned long flags;
+	int i, n;
+
+	/* Erase and fd reuse must wait for any batch already in flight. */
+	xa_lock_irqsave(&gflux_host_watches, flags);
+	n = gflux_host_dev_call_mm(GFLUX_DEV_IO_EVENT_TAKE, (unsigned long)&batch);
+	for (i = 0; i < n; i++) {
+		unsigned int mask = batch.records[i].events;
+
+		if (mask & (EPOLLIN | EPOLLRDNORM))
+			mask |= EPOLLIN | EPOLLRDNORM;
+		if (mask & (EPOLLOUT | EPOLLWRNORM))
+			mask |= EPOLLOUT | EPOLLWRNORM;
+		watch = xa_load(&gflux_host_watches, batch.records[i].fd);
+		if (watch) {
+			atomic_or(mask, &watch->ready);
+			wake_up_interruptible_poll(&watch->wait, mask);
+		}
+	}
+	xa_unlock_irqrestore(&gflux_host_watches, flags);
+}
+
 /**
  * gflux_host_event_dispatch - run the handler bound to @vector
  * @vector: pending vector taken by gflux_take_events()
@@ -232,6 +299,10 @@ void gflux_host_event_dispatch(unsigned int vector)
 		return;
 
 	index = vector - GFLUX_HOST_EVENT_VECTOR_BASE;
+	if (!index && !smp_processor_id()) {
+		gflux_dispatch_watches();
+		return;
+	}
 	cpu_events = this_cpu_ptr(&gflux_host_event_cpus);
 	rcu_read_lock();
 	slot = rcu_dereference(cpu_events->slots[index]);

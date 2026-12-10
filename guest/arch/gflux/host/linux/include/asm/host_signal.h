@@ -29,6 +29,5 @@ struct gflux_sig_list {
 struct llist_node *gflux_sig_take_batch(int cpu);
 void gflux_signal_register_init_task(struct task_struct *task);
 void gflux_signal_unregister_init_task(struct task_struct *task);
-void gflux_agent_wake(void);
 
 #endif /* _ASM_GFLUX_HOST_SIGNAL_H */

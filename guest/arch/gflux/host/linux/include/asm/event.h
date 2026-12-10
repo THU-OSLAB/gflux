@@ -3,6 +3,7 @@
 #define _ASM_GFLUX_LINUX_HOST_EVENT_H
 
 #include <linux/types.h>
+#include <linux/wait.h>
 
 /*
  * Vectors for host descriptors whose readiness the module reports. Bit n of
@@ -31,6 +32,18 @@ int gflux_host_event_bind(int host_fd, unsigned int events);
 int gflux_host_event_register(int host_fd, unsigned int events,
 			      void (*handler)(void *), void *data);
 void gflux_host_event_unbind(int host_fd);
+/* Queued watches share one interrupt. ready contains hints for the next
+ * nonblocking operation; clear its bit before I/O so a concurrent wake sticks.
+ */
+struct gflux_host_watch {
+	int fd;
+	atomic_t ready;
+	wait_queue_head_t wait;
+};
+
+int gflux_host_watch_register(struct gflux_host_watch *watch, int fd, unsigned int events);
+int gflux_host_watch_arm(struct gflux_host_watch *watch, unsigned int events);
+void gflux_host_watch_unregister(struct gflux_host_watch *watch);
 void gflux_host_event_dispatch(unsigned int vector);
 
 #endif /* _ASM_GFLUX_LINUX_HOST_EVENT_H */

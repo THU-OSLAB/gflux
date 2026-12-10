@@ -5,12 +5,12 @@
  * The guest agent opens /dev/gflux-agent once and accepts one host connection
  * per exec; read and write on a connection move one whole record.
  *
- * Every host descriptor here is non-blocking and owned by the host process for
- * SIGIO. The host signal path calls gflux_agent_wake() for each SIGIO, and every
- * sleeper polls its own descriptor again, so a coalesced SIGIO loses no wakeup.
+ * The host-event interrupt wakes the waiters for the affected socket.
+ * All host reads, writes and accepts are nonblocking.
  */
 #define pr_fmt(fmt) "agent: " fmt
 
+#include <asm/event.h>
 #include <asm/host_call.h>
 #include <linux/anon_inodes.h>
 #include <linux/fcntl.h>
@@ -25,13 +25,14 @@
 #include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
-#include <asm/host_signal.h>
-#include <asm/unistd.h>
 #include <gflux/linux/agent.h>
+
+#define AGENT_READABLE (EPOLLIN | EPOLLRDNORM)
+#define AGENT_WRITABLE (EPOLLOUT | EPOLLWRNORM)
 
 static long agent_listener = -1;
 static atomic_t agent_opened = ATOMIC_INIT(0);
-static DECLARE_WAIT_QUEUE_HEAD(agent_wait);
+static struct gflux_host_watch listener_watch;
 
 static int __init agent_setup(char *value)
 {
@@ -39,40 +40,34 @@ static int __init agent_setup(char *value)
 }
 __setup("gflux.agent=", agent_setup);
 
-void gflux_agent_wake(void)
+/* Leave the direction ready until a nonblocking call drains it to EAGAIN.
+ * Another guest task may have installed a waiter during the host call.
+ */
+static void agent_ready(struct gflux_host_watch *watch, unsigned int events)
 {
-	wake_up_interruptible_all(&agent_wait);
+	atomic_or(events, &watch->ready);
+	wake_up_interruptible_poll(&watch->wait, events);
 }
 
-static __poll_t agent_host_poll(long fd)
+static int agent_wait(struct file *file, unsigned int events)
 {
-	struct pollfd pfd = { .fd = fd, .events = POLLIN | POLLOUT };
-
-	if (host_poll(&pfd, 1, 0) < 0)
-		return EPOLLERR;
-	return demangle_poll(pfd.revents);
-}
-
-/* Sleep until the host descriptor is ready for mask, failed or hung up. */
-static int agent_wait_host(long fd, __poll_t mask)
-{
-	return wait_event_interruptible(agent_wait,
-		agent_host_poll(fd) & (mask | EPOLLERR | EPOLLHUP));
-}
-
-static int agent_host_async(long fd)
-{
-	long ret = host_fcntl(fd, F_SETOWN, host_getpid());
+	struct gflux_host_watch *watch = file->private_data;
+	int ret = gflux_host_watch_arm(watch, events & (EPOLLIN | EPOLLOUT));
 
 	if (ret < 0)
 		return ret;
-	return host_fcntl(fd, F_SETFL, O_NONBLOCK | FASYNC);
+	if (ret)
+		agent_ready(watch, events);
+	if (file->f_flags & O_NONBLOCK)
+		return -EAGAIN;
+	return wait_event_interruptible(watch->wait,
+		atomic_read(&watch->ready) & (events | EPOLLERR | EPOLLHUP));
 }
 
 static ssize_t agent_read(struct file *file, char __user *buf, size_t len,
 			  loff_t *pos)
 {
-	long fd = (long)file->private_data;
+	struct gflux_host_watch *watch = file->private_data;
 	void *record;
 	long ret;
 
@@ -80,9 +75,14 @@ static ssize_t agent_read(struct file *file, char __user *buf, size_t len,
 	record = kmalloc(len, GFP_KERNEL);
 	if (!record)
 		return -ENOMEM;
-	while ((ret = host_read(fd, record, len)) == -EAGAIN &&
-	       !(file->f_flags & O_NONBLOCK)) {
-		ret = agent_wait_host(fd, EPOLLIN);
+	for (;;) {
+		atomic_andnot(AGENT_READABLE, &watch->ready);
+		ret = host_read(watch->fd, record, len);
+		if (ret != -EAGAIN) {
+			agent_ready(watch, AGENT_READABLE);
+			break;
+		}
+		ret = agent_wait(file, AGENT_READABLE);
 		if (ret)
 			break;
 	}
@@ -95,7 +95,7 @@ static ssize_t agent_read(struct file *file, char __user *buf, size_t len,
 static ssize_t agent_write(struct file *file, const char __user *buf,
 			   size_t len, loff_t *pos)
 {
-	long fd = (long)file->private_data;
+	struct gflux_host_watch *watch = file->private_data;
 	void *record;
 	long ret;
 
@@ -105,9 +105,14 @@ static ssize_t agent_write(struct file *file, const char __user *buf,
 	if (IS_ERR(record))
 		return PTR_ERR(record);
 	/* MSG_NOSIGNAL: a closed peer must not raise SIGPIPE on the host process. */
-	while ((ret = host_send(fd, record, len, MSG_NOSIGNAL)) == -EAGAIN &&
-	       !(file->f_flags & O_NONBLOCK)) {
-		ret = agent_wait_host(fd, EPOLLOUT);
+	for (;;) {
+		atomic_andnot(AGENT_WRITABLE, &watch->ready);
+		ret = host_send(watch->fd, record, len, MSG_NOSIGNAL);
+		if (ret != -EAGAIN) {
+			agent_ready(watch, AGENT_WRITABLE);
+			break;
+		}
+		ret = agent_wait(file, AGENT_WRITABLE);
 		if (ret)
 			break;
 	}
@@ -117,13 +122,19 @@ static ssize_t agent_write(struct file *file, const char __user *buf,
 
 static __poll_t agent_poll(struct file *file, poll_table *wait)
 {
-	poll_wait(file, &agent_wait, wait);
-	return agent_host_poll((long)file->private_data);
+	struct gflux_host_watch *watch = file->private_data;
+
+	poll_wait(file, &watch->wait, wait);
+	return atomic_read(&watch->ready);
 }
 
 static int agent_release(struct inode *inode, struct file *file)
 {
-	host_close((long)file->private_data);
+	struct gflux_host_watch *watch = file->private_data;
+
+	gflux_host_watch_unregister(watch);
+	host_close(watch->fd);
+	kfree(watch);
 	return 0;
 }
 
@@ -136,37 +147,46 @@ static const struct file_operations agent_connection_fops = {
 
 static long agent_accept(struct file *file)
 {
+	struct gflux_host_watch *watch;
 	long fd;
 	int ret;
 
-	while ((fd = host_accept4(agent_listener, SOCK_NONBLOCK | SOCK_CLOEXEC)) == -EAGAIN &&
-	       !(file->f_flags & O_NONBLOCK)) {
-		ret = agent_wait_host(agent_listener, EPOLLIN);
+	for (;;) {
+		atomic_andnot(AGENT_READABLE, &listener_watch.ready);
+		fd = host_accept4(agent_listener, SOCK_NONBLOCK | SOCK_CLOEXEC);
+		if (fd != -EAGAIN) {
+			agent_ready(&listener_watch, AGENT_READABLE);
+			if (fd < 0)
+				return fd;
+			break;
+		}
+		ret = agent_wait(file, AGENT_READABLE);
 		if (ret)
 			return ret;
 	}
-	if (fd < 0)
-		return fd;
-	ret = agent_host_async(fd);
-	if (!ret)
-		ret = anon_inode_getfd("[gflux-agent]", &agent_connection_fops,
-				       (void *)fd,
-				       O_RDWR | O_CLOEXEC |
-					       (file->f_flags & O_NONBLOCK));
+	watch = kmalloc(sizeof(*watch), GFP_KERNEL);
+	if (!watch) {
+		ret = -ENOMEM;
+		goto close;
+	}
+	ret = gflux_host_watch_register(watch, fd, POLLIN | POLLOUT);
 	if (ret < 0)
-		host_close(fd);
+		goto free;
+	ret = anon_inode_getfd("[gflux-agent]", &agent_connection_fops, watch,
+			       O_RDWR | O_CLOEXEC | (file->f_flags & O_NONBLOCK));
+	if (ret >= 0)
+		return ret;
+	gflux_host_watch_unregister(watch);
+free:
+	kfree(watch);
+close:
+	host_close(fd);
 	return ret;
 }
 
 static long agent_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	return cmd == GFLUX_AGENT_ACCEPT ? agent_accept(file) : -ENOTTY;
-}
-
-static __poll_t agent_listener_poll(struct file *file, poll_table *wait)
-{
-	poll_wait(file, &agent_wait, wait);
-	return agent_host_poll(agent_listener) & (EPOLLIN | EPOLLERR | EPOLLHUP);
 }
 
 /* One agent owns the listener; a later opener cannot take its connections. */
@@ -178,7 +198,10 @@ static int agent_open(struct inode *inode, struct file *file)
 		return -ENODEV;
 	if (atomic_xchg(&agent_opened, 1))
 		return -EBUSY;
-	ret = agent_host_async(agent_listener);
+	file->private_data = &listener_watch;
+	ret = host_fcntl(agent_listener, F_SETFL, O_NONBLOCK);
+	if (!ret)
+		ret = gflux_host_watch_register(&listener_watch, agent_listener, POLLIN);
 	if (ret < 0)
 		atomic_set(&agent_opened, 0);
 	return ret;
@@ -187,6 +210,7 @@ static int agent_open(struct inode *inode, struct file *file)
 /* The listener closes with its agent, so the runtime sees refused connections. */
 static int agent_listener_release(struct inode *inode, struct file *file)
 {
+	gflux_host_watch_unregister(&listener_watch);
 	host_close(agent_listener);
 	agent_listener = -1;
 	return 0;
@@ -196,7 +220,7 @@ static const struct file_operations agent_listener_fops = {
 	.owner = THIS_MODULE,
 	.open = agent_open,
 	.unlocked_ioctl = agent_ioctl,
-	.poll = agent_listener_poll,
+	.poll = agent_poll,
 	.release = agent_listener_release,
 };
 

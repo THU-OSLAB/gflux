@@ -50,6 +50,23 @@ struct gflux_host_event {
 #define GFLUX_DEV_IO_EVENT_BIND _IOW(GFLUX_DEV_IO_BASE, 0x4d, struct gflux_host_event)
 #define GFLUX_DEV_IO_EVENT_UNBIND _IOW(GFLUX_DEV_IO_BASE, 0x4e, struct gflux_host_event)
 
+/* Queued bindings share a vector. Each fd occupies at most one entry in
+ * the context's ready list. TAKE returns the number of records copied.
+ * A delivered direction stays disarmed until the guest reaches EAGAIN.
+ * ARM returns any intervening wake bits; it never asks the file to poll.
+ */
+#define GFLUX_HOST_EVENT_QUEUED (1U << 31)
+struct gflux_ready_event {
+	__u32 fd;
+	__u32 events;
+};
+struct gflux_ready_batch {
+	struct gflux_ready_event records[16];
+};
+#define GFLUX_DEV_IO_EVENT_TAKE _IOR(GFLUX_DEV_IO_BASE, 0x4f, struct gflux_ready_batch)
+
+#define GFLUX_DEV_IO_EVENT_ARM _IOW(GFLUX_DEV_IO_BASE, 0x51, struct gflux_ready_event)
+
 #define GFLUX_DEV_NAME "gflux"
 #define GFLUX_MM_DEV_NAME GFLUX_DEV_NAME "_mm"
 #define GFLUX_DEV_PATH "/dev/" GFLUX_DEV_NAME

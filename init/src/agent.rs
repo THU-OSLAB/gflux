@@ -489,14 +489,20 @@ impl Session {
     fn service<'s>(
         &mut self,
         endpoint: Endpoint,
+        ready: PollFlags,
         workload: &Workload,
         members: impl Iterator<Item = &'s Session>,
         record: &mut [u8],
     ) {
         match endpoint {
             Endpoint::Connection => {
-                self.flush();
-                self.receive(workload, members, record);
+                let closed = ready.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL);
+                if closed || ready.contains(PollFlags::OUT) {
+                    self.flush();
+                }
+                if closed || ready.contains(PollFlags::IN) {
+                    self.receive(workload, members, record);
+                }
             }
             Endpoint::Input => self.feed(),
             Endpoint::Output(stream) => self.drain(stream, record, false),
@@ -753,10 +759,10 @@ pub fn run() -> io::Result<std::convert::Infallible> {
             .iter()
             .zip(owners)
             .filter(|(descriptor, _)| !descriptor.revents().is_empty())
-            .map(|(_, owner)| owner)
+            .map(|(descriptor, owner)| (owner, descriptor.revents()))
             .collect();
         drop(descriptors);
-        for owner in ready {
+        for (owner, events) in ready {
             match owner {
                 // SAFETY: GFLUX_AGENT_ACCEPT on the agent device.
                 None => {
@@ -769,6 +775,7 @@ pub fn run() -> io::Result<std::convert::Infallible> {
                     let (session, after) = tail.split_first_mut().unwrap();
                     session.service(
                         endpoint,
+                        events,
                         &workload,
                         before.iter().chain(after.iter()),
                         &mut record,

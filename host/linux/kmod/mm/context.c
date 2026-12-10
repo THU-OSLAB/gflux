@@ -23,7 +23,9 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 	xa_init(&ctx->host_threads);
 	xa_init(&ctx->guest_cpus);
 	mutex_init(&ctx->host_events.lock);
-	INIT_LIST_HEAD(&ctx->host_events.list);
+	xa_init(&ctx->host_events.bindings);
+	INIT_LIST_HEAD(&ctx->host_events.ready);
+	spin_lock_init(&ctx->host_events.ready_lock);
 	/* The host mapping of guest RAM can be invalidated at any time. */
 	ret = gflux_aspace_notifier_register(ctx);
 	if (ret) {
