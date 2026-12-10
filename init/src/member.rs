@@ -5,7 +5,7 @@ use rustix::fs::CWD;
 use rustix::mount::{MoveMountFlags, OpenTreeFlags, move_mount, open_tree};
 use std::ffi::CStr;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read, Seek};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
@@ -82,6 +82,8 @@ pub(crate) fn bind(root: &Path, tag: &str, target: &CStr, flags: u64) -> io::Res
 pub(crate) struct Group {
     root: OwnedFd,
     name: String,
+    pub(crate) memory_events: Option<File>,
+    oom_kills: u64,
 }
 impl Group {
     pub(crate) fn create(
@@ -94,7 +96,12 @@ impl Group {
         let cpu = resources.cpu_weight.is_some()
             || resources.cpu_quota.is_some()
             || resources.cpu_period.is_some();
-        let mem = resources.oom_group.is_some() || resources.memory_limit.is_some();
+        // An unlimited member can also lose a process to an ancestor's OOM.
+        let mem = resources.oom_group.is_some()
+            || resources.memory_limit.is_some()
+            || fs::read_to_string(dir.join("cgroup.controllers"))?
+                .split_whitespace()
+                .any(|name| name == "memory");
         for (enable, controller) in [(cpu, "+cpu"), (mem, "+memory")] {
             if enable {
                 fs::write(dir.join("cgroup.subtree_control"), controller)?;
@@ -103,7 +110,16 @@ impl Group {
         let name = format!("member-{id}");
         let path = dir.join(&name);
         fs::create_dir(&path)?;
-        let group = Self { root, name };
+        let mut group = Self {
+            root,
+            name,
+            memory_events: None,
+            oom_kills: 0,
+        };
+        if mem {
+            group.memory_events = Some(File::open(path.join("memory.events"))?);
+            group.take_oom()?;
+        }
         if let Some(weight) = resources.cpu_weight {
             fs::write(path.join("cpu.weight"), weight.to_string())?;
         }
@@ -133,6 +149,25 @@ impl Group {
         fs::create_dir(path.join("workload"))?;
         Ok(group)
     }
+    /// Reading the hierarchical counter also rearms kernfs poll notifications.
+    pub(crate) fn take_oom(&mut self) -> io::Result<bool> {
+        let Some(events) = self.memory_events.as_mut() else {
+            return Ok(false);
+        };
+        events.rewind()?;
+        let mut text = String::new();
+        events.read_to_string(&mut text)?;
+        let kills: u64 = text
+            .lines()
+            .find_map(|l| l.strip_prefix("oom_kill "))
+            .ok_or_else(|| io::Error::other("missing oom_kill counter"))?
+            .parse()
+            .map_err(io::Error::other)?;
+        let changed = kills > self.oom_kills;
+        self.oom_kills = kills;
+        Ok(changed)
+    }
+
     pub(crate) fn id(&self) -> &str {
         self.name.strip_prefix("member-").unwrap()
     }

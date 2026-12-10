@@ -30,6 +30,8 @@ pub enum Message<'a> {
         height: u16,
     },
     Started,
+    /// The guest memory controller killed a process in this member.
+    Oom,
     Stdout(&'a [u8]),
     Stderr(&'a [u8]),
     /// Shell-style status: the exit code, or 128 plus the terminating signal.
@@ -52,6 +54,7 @@ const STDOUT: u8 = 17;
 const STDERR: u8 = 18;
 const EXIT: u8 = 19;
 const FAILED: u8 = 20;
+const OOM: u8 = 21;
 
 /// A container ID used as one directory component on either side of the channel.
 pub fn valid_id(id: &str) -> bool {
@@ -82,6 +85,7 @@ impl<'a> Message<'a> {
                 return record;
             }
             Self::Started => (STARTED, &[]),
+            Self::Oom => (OOM, &[]),
             Self::Stdout(bytes) => (STDOUT, bytes),
             Self::Stderr(bytes) => (STDERR, bytes),
             Self::Exit(status) => (EXIT, core::slice::from_ref(status)),
@@ -117,6 +121,7 @@ impl<'a> Message<'a> {
                 height: u16::from_le_bytes([h0, h1]),
             },
             (STARTED, []) => Self::Started,
+            (OOM, []) => Self::Oom,
             (STDOUT, bytes) => Self::Stdout(bytes),
             (STDERR, bytes) => Self::Stderr(bytes),
             (EXIT, &[status]) => Self::Exit(status),
@@ -144,6 +149,7 @@ mod tests {
                 height: 43,
             },
             Message::Started,
+            Message::Oom,
             Message::Stdout(b"out"),
             Message::Stderr(b""),
             Message::Exit(130),

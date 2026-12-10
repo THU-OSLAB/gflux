@@ -409,6 +409,7 @@ enum Endpoint {
     Connection,
     Input,
     Output(usize),
+    Memory,
     Exit,
 }
 
@@ -472,6 +473,14 @@ impl Session {
                     }
                 }
             }
+            if let Some(file) = process
+                .member_group
+                .as_ref()
+                .and_then(|g| g.memory_events.as_ref())
+                && self.to_host.len() < QUEUED_RECORDS
+            {
+                interest.push((file.as_fd(), PollFlags::PRI, Endpoint::Memory));
+            }
             interest.push((process.pidfd.as_fd(), PollFlags::IN, Endpoint::Exit));
         }
         interest
@@ -491,6 +500,7 @@ impl Session {
             }
             Endpoint::Input => self.feed(),
             Endpoint::Output(stream) => self.drain(stream, record, false),
+            Endpoint::Memory => self.memory_event(),
             Endpoint::Exit => self.reap(record),
         }
     }
@@ -683,11 +693,27 @@ impl Session {
         }
     }
 
+    fn memory_event(&mut self) {
+        let Some(group) = self.process.as_mut().and_then(|p| p.member_group.as_mut()) else {
+            return;
+        };
+        match group.take_oom() {
+            Ok(true) => self.queue(Message::Oom),
+            Ok(false) => (),
+            Err(e) => {
+                eprintln!("gflux-agent: read member memory.events: {e}");
+                group.memory_events = None;
+            }
+        }
+    }
+
     fn reap(&mut self, record: &mut [u8]) {
         let Some(process) = &mut self.process else {
             return;
         };
         let status = process.exit_status();
+        // A final OOM and PID exit can become ready in the same poll.
+        self.memory_event();
         // Everything the process wrote before exiting is already buffered.
         self.drain(0, record, true);
         self.drain(1, record, true);

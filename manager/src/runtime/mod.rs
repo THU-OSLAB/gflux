@@ -4,6 +4,7 @@
 //! so every operation reloads the container description from the runtime root
 //! and holds the per-container directory lock while it runs.
 mod commands;
+mod containerd;
 mod exec;
 mod member;
 mod options;

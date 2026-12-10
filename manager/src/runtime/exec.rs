@@ -129,7 +129,7 @@ pub(super) fn proxy(args: Vec<String>) -> io::Result<u8> {
         Ok(session) => {
             report.write_all(&[0])?;
             drop(report);
-            session.relay()
+            session.relay(None)
         }
         Err(reason) => {
             report.write_all(reason.to_string().as_bytes())?;
@@ -219,7 +219,7 @@ impl Session {
         }
     }
 
-    fn relay(self) -> io::Result<u8> {
+    fn relay(self, member: Option<&str>) -> io::Result<u8> {
         let stream =
             |fd: BorrowedFd<'_>| -> io::Result<File> { Ok(File::from(fd.try_clone_to_owned()?)) };
         let (mut input, mut stdout, mut stderr) = match &self.terminal {
@@ -261,6 +261,12 @@ impl Session {
                 match Message::decode(&record[..length]) {
                     Ok(Message::Stdout(bytes)) => stdout.write_all(bytes)?,
                     Ok(Message::Stderr(bytes)) => stderr.write_all(bytes)?,
+                    Ok(Message::Oom) => {
+                        let id = member.ok_or_else(|| error("unexpected OOM on exec channel"))?;
+                        if let Err(e) = super::containerd::publish_oom(id) {
+                            eprintln!("gflux-runtime: publish member OOM: {e}");
+                        }
+                    }
                     Ok(Message::Exit(status)) => return Ok(status),
                     Err(_) if length == 0 => return Ok(GUEST_GONE),
                     _ => return Err(error("malformed exec agent record")),
@@ -317,5 +323,5 @@ pub(super) fn member(
     size: (u16, u16),
     socket: Option<&Path>,
 ) -> io::Result<u8> {
-    Session::open(channel, Message::Member(id), tty, size, socket)?.relay()
+    Session::open(channel, Message::Member(id), tty, size, socket)?.relay(Some(id))
 }
