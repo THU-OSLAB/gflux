@@ -16,9 +16,18 @@ The guest kernel is linked separately as `libgflux-linux.so` and admitted
 through the versioned `gflux-abi` contract. Only register transitions and signal
 entry use assembly.
 
+The host process confines its own filesystem accesses with Landlock after it
+has opened the guest image, the control devices and the diagnostics file:
+only the inherited export trees and `/dev/gflux*` remain reachable by path.
+Set `GFLUX_HOST_FS_UNCONFINED=1` to disable this confinement while debugging.
+
 Build with the root Makefile:
 
 ```sh
 make build GFLUX_HOST=linux KCONFIG=linux_full_defconfig SMP=1 MAX_CPUS=4
 make kmod GFLUX_HOST=linux
 ```
+
+The host process installs a seccomp allowlist over its host system calls
+before entering the guest. Set `GFLUX_HOST_SECCOMP=0` to skip the filter when
+debugging a missing host call.

@@ -201,8 +201,13 @@ int gflux_hostfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		return err;
 
 	if (valid & ATTR_MODE) {
-		err = host_fchmodat2(at.dirfd, at.name,
-				   attr->ia_mode, at.empty);
+		/*
+		 * The guest resolved the link; the host must not follow one
+		 * raced into this name after lookup. Symlink chmod itself is
+		 * rejected by notify_change() before this point.
+		 */
+		err = host_fchmodat2(at.dirfd, at.name, attr->ia_mode,
+				     at.empty | AT_SYMLINK_NOFOLLOW);
 		if (err)
 			goto out;
 	}

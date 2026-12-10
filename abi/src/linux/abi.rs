@@ -2,6 +2,7 @@
 use core::ffi::c_int;
 
 pub const DEVICE_PATH: &str = "/dev/gflux";
+pub const MM_DEVICE_PATH: &str = "/dev/gflux_mm";
 pub const DEVICE_BASE: u64 = 0x1000 << 8;
 pub const POSSIBLE_CPUS: u64 = DEVICE_BASE | 0x43;
 pub const REGISTER_RAM: u64 = DEVICE_BASE | 0x46;

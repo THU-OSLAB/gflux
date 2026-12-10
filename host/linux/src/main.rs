@@ -26,11 +26,17 @@ fn command() -> io::Result<i32> {
             if let Some(score) = boot.oom_score_adj {
                 std::fs::write("/proc/self/oom_score_adj", score.to_string())?;
             }
+            // The filter is the default; GFLUX_HOST_SECCOMP=0 keeps the
+            // behavior of a host process without it.
+            let seccomp = match std::env::var_os("GFLUX_HOST_SECCOMP") {
+                Some(value) => value.as_os_str() != std::ffi::OsStr::new("0"),
+                None => true,
+            };
             // The guest kernel applies the workload's umask before it asks
             // the host to create a file; the host must not narrow it again.
             unsafe {
                 libc::umask(0);
-                gflux_host_linux::runtime::run(&boot)
+                gflux_host_linux::runtime::run(&boot, seccomp)
             }
         }
         [] => {

@@ -3,10 +3,11 @@
 use crate::{
     arch::x86 as arch,
     bootstrap::Program,
-    cpu,
+    confine, cpu,
     device::Module,
     kernel::Kernel,
     memory::{Mapping, PageSize},
+    seccomp::Filter,
     signal::Actions,
 };
 use gflux_abi::{
@@ -24,6 +25,11 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicUsize, Ordering}
 use std::time::{Duration, Instant};
 
 static ACTIVE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+/// Host threads wait for the syscall filter before entering the guest.
+const START_HOLD: i32 = 0;
+const START_ENTER: i32 = 1;
+const START_ABORT: i32 = 2;
 
 struct Active;
 impl Drop for Active {
@@ -52,6 +58,7 @@ struct State<'a> {
     diagnostics: Option<std::fs::File>,
     host_threads: Box<[HostThread]>,
     bound: AtomicUsize,
+    start: AtomicI32,
     failed: AtomicBool,
     retired: AtomicUsize,
     wait_status: UnsafeCell<i32>,
@@ -86,7 +93,10 @@ fn kernel_command_line(config: &LinuxBoot) -> io::Result<CString> {
 /// # Safety
 /// The kernel library is trusted code. Call at most once, before other threads
 /// or host signal registrations are created.
-pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
+///
+/// When `seccomp` is true, install the host system-call allowlist after all
+/// host threads exist and before any of them enters the guest.
+pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
     if config.version != 1
         || config.cpus.is_empty()
         || config.memory_bytes < 32 << 20
@@ -144,6 +154,7 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
             .transpose()?,
         host_threads: host_threads.into_boxed_slice(),
         bound: AtomicUsize::new(0),
+        start: AtomicI32::new(START_HOLD),
         failed: AtomicBool::new(false),
         retired: AtomicUsize::new(0),
         wait_status: UnsafeCell::new(-1),
@@ -153,6 +164,7 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
         interpreter: CString::new(config.interpreter.as_str()).map_err(io::Error::other)?,
         command_line,
     });
+    confine::install(&config)?;
     let pointer = &*state as *const State<'_> as *mut c_void;
     if ACTIVE
         .compare_exchange(
@@ -169,12 +181,14 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
     for host_thread in &state.host_threads {
         host_thread.instance.store(pointer, Ordering::Release);
     }
+    let filter = seccomp.then(Filter::new);
     let mut threads = Vec::new();
     for host_thread in &state.host_threads {
         match unsafe { Thread::spawn(host_thread) } {
             Ok(thread) => threads.push(thread),
             Err(error) => {
                 state.failed.store(true, Ordering::Release);
+                state.start.store(START_ABORT, Ordering::Release);
                 for thread in threads {
                     unsafe {
                         thread.join();
@@ -184,6 +198,36 @@ pub unsafe fn run(config: &LinuxBoot) -> io::Result<i32> {
             }
         }
     }
+    let mut start_error = None;
+    if let Some(filter) = &filter {
+        // All host threads are created but still held at the start gate.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while state.bound.load(Ordering::Acquire) != state.host_threads.len() {
+            if state.failed.load(Ordering::Acquire) {
+                start_error = Some(invalid("host thread setup failed"));
+                break;
+            }
+            if Instant::now() >= deadline {
+                start_error = Some(invalid("host thread setup timed out"));
+                break;
+            }
+            std::thread::yield_now();
+        }
+        if start_error.is_none() {
+            start_error = filter.install().err();
+        }
+    }
+    if let Some(error) = start_error {
+        state.failed.store(true, Ordering::Release);
+        state.start.store(START_ABORT, Ordering::Release);
+        for thread in threads {
+            unsafe {
+                thread.join();
+            }
+        }
+        return Err(error);
+    }
+    state.start.store(START_ENTER, Ordering::Release);
     for (index, thread) in threads.into_iter().enumerate() {
         if index != 0 {
             let deadline = Instant::now() + Duration::from_secs(20);
@@ -317,6 +361,13 @@ unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()>
             return Err(invalid("another CPU failed host thread setup"));
         }
         std::thread::yield_now();
+    }
+    loop {
+        match state.start.load(Ordering::Acquire) {
+            START_ENTER => break,
+            START_ABORT => return Err(invalid("host thread start aborted")),
+            _ => std::thread::yield_now(),
+        }
     }
     unsafe {
         arch::gflux_enter_kernel(
