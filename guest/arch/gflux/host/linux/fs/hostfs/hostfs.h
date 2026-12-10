@@ -93,7 +93,6 @@ struct gflux_hostfs_inode {
 	unsigned int xattr_unsupported;
 	bool xattr_empty;
 	bool xattr_nonempty;
-	int append_fd;
 };
 
 static inline struct gflux_hostfs_inode *gflux_hostfs_i(struct inode *inode)

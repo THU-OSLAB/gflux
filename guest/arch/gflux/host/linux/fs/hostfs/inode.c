@@ -93,6 +93,8 @@ static int gflux_hostfs_inode_set(struct inode *inode, void *data)
 
 	gflux_hostfs_i(inode)->mnt_id = stx->stx_mnt_id;
 	inode->i_ino = stx->stx_ino;
+	if (stx->stx_blksize)
+		inode->i_blkbits = ilog2(stx->stx_blksize);
 	return 0;
 }
 

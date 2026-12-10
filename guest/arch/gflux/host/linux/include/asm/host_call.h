@@ -59,10 +59,10 @@ static inline long host_preadv(int fd, const struct iovec *iov, int nr,
 }
 
 /* @pos -1 writes at the descriptor's file position. */
-static inline long host_pwritev(int fd, const struct iovec *iov, int nr,
-				loff_t pos)
+static inline long host_pwritev2(int fd, const struct iovec *iov, int nr,
+				 loff_t pos, int flags)
 {
-	return host_syscall(__NR_pwritev2, fd, iov, nr, pos, 0, 0);
+	return host_syscall(__NR_pwritev2, fd, iov, nr, pos, 0, flags);
 }
 
 static inline long host_lseek(int fd, loff_t offset, int whence)

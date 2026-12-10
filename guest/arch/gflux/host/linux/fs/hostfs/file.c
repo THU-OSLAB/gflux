@@ -91,32 +91,6 @@ out:
 }
 
 /*
- * Appending uses a descriptor the host opens with O_APPEND, so the host
- * kernel places each write at its end of file atomically. IOCB_APPEND is a
- * per-call flag: an application can set it on a descriptor opened without
- * O_APPEND, or clear it for one write, so the descriptor behind the write
- * cannot decide where the data lands.
- */
-static long gflux_hostfs_append_fd(struct dentry *dentry)
-{
-	struct gflux_hostfs_inode *hi = gflux_hostfs_i(d_inode(dentry));
-	long fd;
-
-	mutex_lock(&hi->open_lock);
-	if (hi->append_fd < 0) {
-		fd = gflux_hostfs_open_host(dentry, O_WRONLY | O_APPEND);
-		if (fd < 0) {
-			mutex_unlock(&hi->open_lock);
-			return fd;
-		}
-		hi->append_fd = fd;
-	}
-	fd = hi->append_fd;
-	mutex_unlock(&hi->open_lock);
-	return fd;
-}
-
-/*
  * Finish a guest open with host descriptor @fd (opened here unless
  * atomic_open created the file). On an export the host may change, an open
  * after the attribute lifetime revalidates attributes and drops changed
@@ -150,6 +124,12 @@ int gflux_hostfs_open(struct inode *inode, struct file *file)
 
 int gflux_hostfs_release(struct inode *inode, struct file *file)
 {
+	/* A writable shared mapping holds its file until the last unmap.
+	 * Finish writeback before eviction can discard the guest page cache,
+	 * including when only a host descriptor still names the inode.
+	 */
+	if (file->f_mode & FMODE_WRITE && S_ISREG(inode->i_mode))
+		filemap_write_and_wait(file->f_mapping);
 	host_close(gflux_hostfs_file_fd(file));
 	return 0;
 }
@@ -339,7 +319,8 @@ static ssize_t gflux_hostfs_host_io(long fd, struct iov_iter *iter, loff_t pos,
 			left -= len;
 			offset = 0;
 		}
-		ret = write ? host_pwritev(fd, iov, nr, pos) :
+		ret = write ? host_pwritev2(fd, iov, nr, pos,
+					    pos == -1 ? RWF_APPEND : 0) :
 			      host_preadv(fd, iov, nr, pos);
 		if (pinned) {
 			if (write)
@@ -383,8 +364,8 @@ static ssize_t gflux_hostfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 /*
  * Write through the open's host descriptor, as direct I/O does: dirty mapped
  * pages are written back first and the written range of the page cache is
- * invalidated after. An append lands at the host's end of file, which the
- * host descriptor's position then reports.
+ * invalidated after. RWF_APPEND appends on this open file description, even
+ * after unlink or rename. Its position then reports the actual end offset.
  */
 static ssize_t gflux_hostfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
@@ -402,13 +383,6 @@ static ssize_t gflux_hostfs_write_iter(struct kiocb *iocb, struct iov_iter *from
 	ret = file_remove_privs(file);
 	if (ret)
 		goto out;
-	if (append) {
-		fd = gflux_hostfs_append_fd(file->f_path.dentry);
-		if (fd < 0) {
-			ret = fd;
-			goto out;
-		}
-	}
 	/* Write back and drop cached pages of the range, as direct I/O does. */
 	ret = kiocb_invalidate_pages(iocb, iov_iter_count(from));
 	/* A page dirtied again under us only moves the write to the host. */

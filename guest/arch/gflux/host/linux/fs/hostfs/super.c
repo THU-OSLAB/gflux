@@ -55,7 +55,7 @@ static struct inode *gflux_hostfs_alloc_inode(struct super_block *sb)
 	mutex_init(&hi->open_lock);
 	mutex_init(&hi->xattr_lock);
 	INIT_LIST_HEAD(&hi->dir_lru);
-	hi->dir_fd = hi->read_fd = hi->write_fd = hi->append_fd = -1;
+	hi->dir_fd = hi->read_fd = hi->write_fd = -1;
 	return &hi->inode;
 }
 
@@ -96,8 +96,6 @@ static void gflux_hostfs_evict_inode(struct inode *inode)
 		host_close(hi->read_fd);
 	if (hi->write_fd >= 0)
 		host_close(hi->write_fd);
-	if (hi->append_fd >= 0)
-		host_close(hi->append_fd);
 }
 
 static const struct super_operations gflux_hostfs_sb_ops = {
@@ -138,6 +136,8 @@ static int gflux_hostfs_fill_super(struct super_block *sb, struct fs_context *fc
 	sbi->host_gid = host_getegid();
 	sb->s_fs_info = sbi;
 	sb->s_magic = HOSTFS_SUPER_MAGIC;
+	sb->s_blocksize = PAGE_SIZE;
+	sb->s_blocksize_bits = PAGE_SHIFT;
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_op = &gflux_hostfs_sb_ops;
 	sb->s_xattr = gflux_hostfs_xattr_handlers;

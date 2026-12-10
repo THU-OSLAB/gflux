@@ -339,7 +339,7 @@ static int gflux_hostfs_atomic_open(struct inode *dir, struct dentry *dentry,
 		goto out;
 	}
 	fd = host_openat(dirfd, dentry->d_name.name,
-			  (flags & ~(O_TRUNC | O_NOCTTY)) | O_CREAT | O_EXCL |
+			  (flags & ~(O_TRUNC | O_NOCTTY | O_APPEND)) | O_CREAT | O_EXCL |
 				  O_NOFOLLOW | O_CLOEXEC, mode);
 	if (fd < 0) {
 		err = fd;
