@@ -140,7 +140,7 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let mut placement = prepared
         .cgroup_path
         .as_deref()
-        .map(cgroup::Placement::prepare)
+        .map(|path| cgroup::Placement::prepare(path, prepared.cpu_weight))
         .transpose()?;
     if let Some(group) = &mut placement {
         if let Some(control) = control {

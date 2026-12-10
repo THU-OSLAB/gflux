@@ -33,6 +33,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 /// description and the guest results.
 pub struct Prepared {
     pub cgroup_path: Option<PathBuf>,
+    pub(crate) cpu_weight: Option<u32>,
     pub manifest: Manifest,
     pub directory: PathBuf,
     pub terminal: bool,
@@ -50,6 +51,7 @@ struct AdmittedProcess {
 }
 
 struct Admitted {
+    cpu_weight: Option<u32>,
     process: AdmittedProcess,
     namespaces: u32,
     netns: Option<netns::Plan>,
@@ -197,6 +199,10 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     if uos && config.linux.cgroups_path.is_some() {
         return Err(invalid("cgroupsPath is available on the Linux host"));
     }
+    let cpu_weight = limits::cpu_weight(config.linux.resources.cpu.shares)?;
+    if cpu_weight.is_some() && config.linux.cgroups_path.is_none() {
+        return Err(invalid("cpu.shares requires a cgroupsPath"));
+    }
     let process = admit_process(&config.process)?;
     if config.mounts.len() > MAX_MOUNTS {
         return Err(invalid("OCI mount limit exceeded"));
@@ -211,6 +217,7 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     let cache = admission::root_cache(&config.annotations, config.root.readonly)?;
     let _ = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
     Ok(Admitted {
+        cpu_weight,
         process,
         namespaces: namespace_mask,
         netns,
@@ -488,6 +495,7 @@ fn prepare_resources(
     launch.sync_all()?;
     Ok(Prepared {
         cgroup_path: config.linux.cgroups_path,
+        cpu_weight: admitted.cpu_weight,
         manifest,
         directory,
         terminal,

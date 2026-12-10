@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -73,7 +73,10 @@ pub struct Placement {
 }
 
 impl Placement {
-    pub fn prepare(path: &Path) -> io::Result<Self> {
+    /// Create the container cgroup below a delegated hierarchy. Enable the CPU
+    /// controller in intermediate groups created here. An existing leaf can
+    /// be joined if its weight already matches the requested policy.
+    pub fn prepare(path: &Path, cpu_weight: Option<u32>) -> io::Result<Self> {
         let path = relative(path)?;
         let mut parent = root()?;
         let mut prefix = PathBuf::new();
@@ -97,6 +100,25 @@ impl Placement {
                         dev: meta.dev(),
                         ino: meta.ino(),
                     });
+                    if cpu_weight.is_some() && prefix != path {
+                        open_at(&parent, c"cgroup.subtree_control", libc::O_WRONLY)?
+                            .write_all(b"+cpu")?;
+                    }
+                }
+            }
+            if let Some(weight) = cpu_weight {
+                let value = weight.to_string();
+                if created.last().is_some_and(|node| node.path == path) {
+                    open_at(&parent, c"cpu.weight", libc::O_WRONLY)?.write_all(value.as_bytes())?;
+                } else {
+                    let mut current = String::new();
+                    open_at(&parent, c"cpu.weight", libc::O_RDONLY)?
+                        .read_to_string(&mut current)?;
+                    if current.trim() != value {
+                        return Err(io::Error::other(
+                            "existing cgroup has a different CPU weight",
+                        ));
+                    }
                 }
             }
             open_at(&parent, c"cgroup.procs", libc::O_WRONLY)

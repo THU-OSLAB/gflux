@@ -12,6 +12,21 @@ pub(super) struct ResourceLimit {
     pub(super) hard: u64,
 }
 
+/// Convert OCI shares to cgroup v2 weight, matching opencontainers/cgroups.
+pub(super) fn cpu_weight(shares: u64) -> io::Result<Option<u32>> {
+    match shares {
+        0 => Ok(None),
+        2 => Ok(Some(1)),
+        262144 => Ok(Some(10000)),
+        3..262144 => {
+            let log = (shares as f64).log2();
+            let exponent = (log * log + 125.0 * log) / 612.0 - 7.0 / 34.0;
+            Ok(Some(10.0_f64.powf(exponent).ceil() as u32))
+        }
+        _ => Err(invalid("cpu.shares must be zero or within 2..=262144")),
+    }
+}
+
 const RESOURCE_LIMITS: &[(&str, u32)] = &[
     ("RLIMIT_CPU", libc::RLIMIT_CPU),
     ("RLIMIT_FSIZE", libc::RLIMIT_FSIZE),
@@ -60,6 +75,20 @@ pub(super) fn normalize_rlimits(limits: &[ResourceLimit]) -> io::Result<Vec<(u32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translates_cpu_shares() {
+        for (shares, weight) in [
+            (0, None),
+            (2, Some(1)),
+            (1024, Some(100)),
+            (262144, Some(10000)),
+        ] {
+            assert_eq!(cpu_weight(shares).unwrap(), weight);
+        }
+        assert!(cpu_weight(1).is_err());
+        assert!(cpu_weight(262145).is_err());
+    }
 
     #[test]
     fn rlimits_preserve_u64_and_reject_invalid_policy() {

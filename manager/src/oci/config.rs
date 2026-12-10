@@ -97,9 +97,18 @@ pub(super) struct Linux {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Resources {
     #[serde(default)]
+    pub(super) cpu: Cpu,
+    #[serde(default)]
     pub(super) devices: Vec<DevicePolicy>,
     #[serde(rename = "blockIO")]
     pub(super) _block_io: Option<EmptyResource>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Cpu {
+    #[serde(default)]
+    pub(super) shares: u64,
 }
 
 #[derive(Deserialize)]
