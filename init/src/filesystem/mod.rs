@@ -1,6 +1,7 @@
 //! Resolve every workload path against the held root; proc magic links never
 //! become host authority. Policies preserve restrictions on nested mounts.
 mod dev;
+mod mountpoints;
 mod mounts;
 mod policy;
 
@@ -82,7 +83,10 @@ pub fn setup(config: &Launch, host: Host) -> io::Result<()> {
             },
         false,
     )?;
-    let root = open_root()?;
+    let mut root = open_root()?;
+    if host == Host::Linux && config.flags & ROOT_READONLY != 0 {
+        root = mountpoints::prepare(root, &config.mounts)?;
+    }
     mounts::apply(&root, config, host)?;
     dev::create_nodes(&root, &config.device_nodes)?;
     if !config.masked_paths.is_empty() {
