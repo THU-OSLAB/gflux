@@ -90,7 +90,7 @@ static void gflux_hostfs_evict_inode(struct inode *inode)
 
 	truncate_inode_pages_final(&inode->i_data);
 	clear_inode(inode);
-	gflux_hostfs_dir_evict(hi);
+	gflux_hostfs_dir_evict(inode);
 	if (hi->read_fd >= 0)
 		host_close(hi->read_fd);
 	if (hi->write_fd >= 0)
@@ -118,6 +118,8 @@ static int gflux_hostfs_fill_super(struct super_block *sb, struct fs_context *fc
 		return -ENOMEM;
 	sbi->fd = export->fd;
 	sbi->shared = export->shared;
+	spin_lock_init(&sbi->dir_lock);
+	INIT_LIST_HEAD(&sbi->dir_lru);
 	sbi->host_uid = host_geteuid();
 	sbi->host_gid = host_getegid();
 	sb->s_fs_info = sbi;

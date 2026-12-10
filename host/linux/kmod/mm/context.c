@@ -22,6 +22,8 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 	xa_init_flags(&ctx->aspaces, XA_FLAGS_ALLOC);
 	xa_init(&ctx->host_threads);
 	xa_init(&ctx->guest_cpus);
+	mutex_init(&ctx->host_events.lock);
+	INIT_LIST_HEAD(&ctx->host_events.list);
 	/* The host mapping of guest RAM can be invalidated at any time. */
 	ret = gflux_aspace_notifier_register(ctx);
 	if (ret) {
@@ -44,6 +46,8 @@ int gflux_mm_release(struct inode *inode, struct file *file)
 
 	/* Freeze publications and stop RUN on every CPU first. */
 	WRITE_ONCE(ctx->dead, true);
+	/* Drop wait entries while the threads they name are still referenced. */
+	gflux_host_event_destroy(ctx);
 	xa_for_each(&ctx->host_threads, index, host_thread) {
 		if (host_thread->thread)
 			gflux_thread_release(host_thread->thread);

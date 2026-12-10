@@ -488,12 +488,18 @@ static void gflux_thread_kick(struct gflux_thread *thread)
 		kick_process(thread->task);
 }
 
+/* Raise vector on thread from any context and make its host thread notice. */
+void gflux_thread_raise(struct gflux_thread *thread, unsigned int vector)
+{
+	set_bit(vector, (unsigned long *)&thread->state->pending);
+	gflux_thread_kick(thread);
+}
+
 static enum hrtimer_restart gflux_thread_timer(struct hrtimer *timer)
 {
 	struct gflux_thread *thread = container_of(timer, struct gflux_thread, timer);
 
-	set_bit(GFLUX_IRQ_VECTOR_TIMER, (unsigned long *)&thread->state->pending);
-	gflux_thread_kick(thread);
+	gflux_thread_raise(thread, GFLUX_IRQ_VECTOR_TIMER);
 	return HRTIMER_NORESTART;
 }
 
@@ -650,8 +656,7 @@ long gflux_thread_post(struct gflux_mm_ctx *ctx, unsigned long arg)
 
 	if (!target || vector >= BITS_PER_LONG)
 		return -EINVAL;
-	set_bit(vector, (unsigned long *)&target->state->pending);
-	gflux_thread_kick(target);
+	gflux_thread_raise(target, vector);
 	return 0;
 }
 

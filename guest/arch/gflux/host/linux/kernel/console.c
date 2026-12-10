@@ -14,11 +14,11 @@
 #include <linux/anon_inodes.h>
 #include <linux/atomic.h>
 #include <linux/errno.h>
+#include <linux/fcntl.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/fs_struct.h>
 #include <linux/jiffies.h>
-#include <linux/kthread.h>
 #include <linux/limits.h>
 #include <linux/minmax.h>
 #include <linux/mutex.h>
@@ -31,14 +31,16 @@
 #include <linux/tty_flip.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 #include "drivers/tty/tty.h"
+#include <asm/host_event.h>
 #include <asm/host_ops.h>
 #include <asm/console.h>
 #include <asm/syscalls.h>
 #include <asm/unistd.h>
 
 #define GFLUX_CONSOLE_INPUT_BUF_SIZE 4096
-#define GFLUX_CONSOLE_EOF_SLEEP_MS 100
+#define GFLUX_CONS_WINSIZE_CHECK_MS 100
 #define GFLUX_CONS_TTY_NAME "fluxcons"
 
 static const long gflux_cons_boot_fds[3] = { 0, 1, 2 };
@@ -57,25 +59,29 @@ struct gflux_cons_file_ctx {
 
 struct gflux_cons_input_buf {
 	long host_fd;
-	struct task_struct *thread;
+	int vector;
 	spinlock_t lock;
+	spinlock_t drain_lock;
 	wait_queue_head_t read_waitq;
-	wait_queue_head_t space_waitq;
 	u8 buf[GFLUX_CONSOLE_INPUT_BUF_SIZE];
 	unsigned int head;
 	unsigned int tail;
 	unsigned int count;
 	bool eof;
+	bool pending;
 };
 
 /* The one terminal session: the host process's own stdio when fd 0 is a tty. */
 struct gflux_cons_tty_session {
 	struct tty_port port;
-	struct task_struct *input_thread;
 	long stdin_fd;
 	long stdout_fd;
 	long stderr_fd;
+	int input_vector;
 	unsigned long next_winsize_check;
+	struct work_struct resize_work;
+	/* The host pty keeps its size itself; only a periodic read sees it. */
+	struct delayed_work winsize_work;
 };
 
 static struct gflux_cons_tty_session gflux_cons_tty0;
@@ -87,14 +93,15 @@ static size_t gflux_cons_input_copy_to_user(struct gflux_cons_input_buf *input,
 					   char __user *buf, size_t len)
 {
 	size_t copied = 0;
+	unsigned long flags;
 
 	while (copied < len) {
 		size_t chunk;
 		unsigned int tail;
 
-		spin_lock(&input->lock);
+		spin_lock_irqsave(&input->lock, flags);
 		if (!input->count) {
-			spin_unlock(&input->lock);
+			spin_unlock_irqrestore(&input->lock, flags);
 			break;
 		}
 
@@ -102,112 +109,142 @@ static size_t gflux_cons_input_copy_to_user(struct gflux_cons_input_buf *input,
 		chunk = min_t(size_t, len - copied, input->count);
 		chunk = min_t(size_t, chunk,
 			      GFLUX_CONSOLE_INPUT_BUF_SIZE - tail);
-		spin_unlock(&input->lock);
+		spin_unlock_irqrestore(&input->lock, flags);
 
 		if (copy_to_user(buf + copied, input->buf + tail, chunk))
 			break;
 
-		spin_lock(&input->lock);
+		spin_lock_irqsave(&input->lock, flags);
 		input->tail =
 			(input->tail + chunk) % GFLUX_CONSOLE_INPUT_BUF_SIZE;
 		input->count -= (unsigned int)chunk;
-		spin_unlock(&input->lock);
-		wake_up_interruptible(&input->space_waitq);
+		spin_unlock_irqrestore(&input->lock, flags);
 		copied += chunk;
 	}
 
 	return copied;
 }
 
-static int gflux_cons_input_thread_fn(void *arg)
+/*
+ * Handlers run in guest interrupt context, so the descriptor must never
+ * sleep there. A non-blocking descriptor also makes a read of an fd whose
+ * data another task already consumed return EAGAIN instead of blocking the
+ * host thread.
+ */
+static bool gflux_cons_set_nonblock(long host_fd)
 {
-	struct gflux_cons_input_buf *input = arg;
+	long flags = host_fcntl(host_fd, F_GETFL, 0);
+
+	if (flags < 0)
+		return false;
+	return host_fcntl(host_fd, F_SETFL, flags | O_NONBLOCK) >= 0;
+}
+
+/*
+ * Move what the host descriptor holds into the input ring. Runs from the
+ * event handler in interrupt context and, when the ring was full, from the
+ * reader in process context. Bytes that do not fit stay in the descriptor
+ * and @pending makes the next reader continue the drain.
+ */
+static void gflux_cons_input_drain(struct gflux_cons_input_buf *input)
+{
 	u8 buf[256];
+	bool wake = false;
+	unsigned long flags;
 
-	while (!kthread_should_stop()) {
+	/*
+	 * The handler takes these locks from interrupt context, so the drain
+	 * disables interrupts while it owns them. A relax point while holding
+	 * them would otherwise run a nested dispatch on this CPU and deadlock.
+	 */
+	spin_lock_irqsave(&input->drain_lock, flags);
+	for (;;) {
+		size_t room;
 		long ret;
-		struct pollfd pfd = {
-			.fd = (int)input->host_fd,
-			.events = POLLIN,
-		};
 
-		ret = host_poll(&pfd, 1, 0);
-		if (ret <= 0 || !(pfd.revents & POLLIN)) {
-			schedule_timeout_interruptible(
-				msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS));
-			continue;
+		spin_lock(&input->lock);
+		room = min_t(size_t,
+			     GFLUX_CONSOLE_INPUT_BUF_SIZE - input->count,
+			     GFLUX_CONSOLE_INPUT_BUF_SIZE - input->head);
+		if (!room) {
+			WRITE_ONCE(input->pending, true);
+			spin_unlock(&input->lock);
+			break;
 		}
+		spin_unlock(&input->lock);
 
-		ret = host_read(input->host_fd, buf, sizeof(buf));
-		if (ret > 0) {
-			size_t off = 0;
-
-			while (off < (size_t)ret) {
-				size_t chunk;
-
-				wait_event_interruptible(
-					input->space_waitq,
-					kthread_should_stop() ||
-						input->count <
-							GFLUX_CONSOLE_INPUT_BUF_SIZE);
-				if (kthread_should_stop())
-					break;
-
-				spin_lock(&input->lock);
-				chunk = min_t(size_t, (size_t)ret - off,
-					      GFLUX_CONSOLE_INPUT_BUF_SIZE -
-						      input->count);
-				chunk = min_t(size_t, chunk,
-					      GFLUX_CONSOLE_INPUT_BUF_SIZE -
-						      input->head);
-				memcpy(input->buf + input->head, buf + off,
-				       chunk);
-				input->head = (input->head + chunk) %
-					      GFLUX_CONSOLE_INPUT_BUF_SIZE;
-				input->count += (unsigned int)chunk;
-				spin_unlock(&input->lock);
-				wake_up_interruptible(&input->read_waitq);
-				off += chunk;
-			}
+		ret = host_read(input->host_fd, buf, min(room, sizeof(buf)));
+		if (ret == -EINTR)
 			continue;
+		if (ret == -EAGAIN) {
+			WRITE_ONCE(input->pending, false);
+			break;
 		}
-
-		if (ret == 0) {
+		if (ret <= 0) {
 			spin_lock(&input->lock);
 			input->eof = true;
 			spin_unlock(&input->lock);
-			wake_up_interruptible(&input->read_waitq);
+			WRITE_ONCE(input->pending, false);
+			wake = true;
+			break;
 		}
 
-		schedule_timeout_interruptible(
-			msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS));
+		spin_lock(&input->lock);
+		memcpy(input->buf + input->head, buf, ret);
+		input->head = (input->head + ret) % GFLUX_CONSOLE_INPUT_BUF_SIZE;
+		input->count += (unsigned int)ret;
+		spin_unlock(&input->lock);
+		wake = true;
 	}
+	spin_unlock_irqrestore(&input->drain_lock, flags);
 
-	return 0;
+	if (wake)
+		wake_up_interruptible(&input->read_waitq);
+}
+
+/* Event handler for the non-tty stdio stdin descriptor. */
+static void gflux_cons_input_event(void *data)
+{
+	gflux_cons_input_drain(data);
 }
 
 static struct gflux_cons_input_buf *gflux_cons_input_buf_create(long host_fd)
 {
 	struct gflux_cons_input_buf *input;
+	int vector;
 
 	input = kzalloc(sizeof(*input), GFP_KERNEL);
 	if (!input)
 		return ERR_PTR(-ENOMEM);
 
 	input->host_fd = host_fd;
+	input->vector = -1;
 	spin_lock_init(&input->lock);
+	spin_lock_init(&input->drain_lock);
 	init_waitqueue_head(&input->read_waitq);
-	init_waitqueue_head(&input->space_waitq);
-	input->thread =
-		kthread_run(gflux_cons_input_thread_fn, input, "gflux_cons_in");
-	if (IS_ERR(input->thread)) {
-		long ret = PTR_ERR(input->thread);
 
-		kfree(input);
-		return ERR_PTR(ret);
+	if (!gflux_cons_set_nonblock(host_fd)) {
+		pr_warn("stdin fd %ld cannot be made non-blocking; input disabled\n",
+			host_fd);
+		return input;
 	}
 
+	vector = gflux_host_event_register(host_fd, POLLIN | POLLHUP | POLLERR,
+					   gflux_cons_input_event, input);
+	if (vector < 0)
+		pr_warn("stdin fd %ld has no host events (%d); input disabled\n",
+			host_fd, vector);
+	else
+		input->vector = vector;
+
 	return input;
+}
+
+static void gflux_cons_input_buf_destroy(struct gflux_cons_input_buf *input)
+{
+	if (input->vector >= 0)
+		gflux_host_event_unbind(input->host_fd);
+	kfree(input);
 }
 
 static ssize_t gflux_cons_file_read(struct file *file, char __user *buf,
@@ -233,8 +270,12 @@ static ssize_t gflux_cons_file_read(struct file *file, char __user *buf,
 			return ret;
 
 		copied = gflux_cons_input_copy_to_user(input, buf, len);
-		if (copied > 0)
+		if (copied > 0) {
+			/* The ring was full when the handler ran; finish the drain. */
+			if (READ_ONCE(input->pending))
+				gflux_cons_input_drain(input);
 			return (ssize_t)copied;
+		}
 		if (input->eof)
 			return 0;
 		return -EFAULT;
@@ -282,11 +323,12 @@ gflux_cons_tty_session_from_port(struct tty_port *port)
 
 static void gflux_cons_tty_session_stop_input(struct gflux_cons_tty_session *sess)
 {
-	if (!sess->input_thread)
-		return;
-
-	kthread_stop(sess->input_thread);
-	sess->input_thread = NULL;
+	if (sess->input_vector >= 0) {
+		gflux_host_event_unbind(sess->stdin_fd);
+		sess->input_vector = -1;
+	}
+	cancel_work_sync(&sess->resize_work);
+	cancel_delayed_work_sync(&sess->winsize_work);
 }
 
 static void gflux_cons_tty_sync_host_winsize(struct gflux_cons_tty_session *sess)
@@ -298,7 +340,7 @@ static void gflux_cons_tty_sync_host_winsize(struct gflux_cons_tty_session *sess
 	if (time_before(jiffies, sess->next_winsize_check))
 		return;
 	sess->next_winsize_check =
-		jiffies + msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS);
+		jiffies + msecs_to_jiffies(GFLUX_CONS_WINSIZE_CHECK_MS);
 
 	ret = host_ioctl(sess->stdin_fd, TIOCGWINSZ, (unsigned long)&ws);
 	if (ret < 0)
@@ -311,50 +353,69 @@ static void gflux_cons_tty_sync_host_winsize(struct gflux_cons_tty_session *sess
 	tty_kref_put(tty);
 }
 
-static int gflux_cons_tty_input_thread_fn(void *arg)
+/*
+ * tty_do_resize() takes tty->winsize_mutex, so it cannot run from the
+ * interrupt handler. Input events schedule it; the work coalesces and
+ * gflux_cons_tty_sync_host_winsize() rate-limits the host ioctl.
+ */
+static void gflux_cons_tty_resize_work(struct work_struct *work)
 {
-	struct gflux_cons_tty_session *sess = arg;
+	struct gflux_cons_tty_session *sess =
+		container_of(work, struct gflux_cons_tty_session, resize_work);
+
+	gflux_cons_tty_sync_host_winsize(sess);
+}
+
+/*
+ * A window size change is not an event on any descriptor the guest holds, so
+ * the session reads the host size while it is open. The delay is a work item,
+ * not a thread, and it stops when the session has no tty.
+ */
+static void gflux_cons_tty_winsize_probe(struct work_struct *work)
+{
+	struct gflux_cons_tty_session *sess = container_of(to_delayed_work(work),
+		struct gflux_cons_tty_session, winsize_work);
+	struct tty_struct *tty;
+
+	gflux_cons_tty_sync_host_winsize(sess);
+	tty = tty_port_tty_get(&sess->port);
+	if (!tty)
+		return;
+	tty_kref_put(tty);
+	schedule_delayed_work(&sess->winsize_work,
+			      msecs_to_jiffies(GFLUX_CONS_WINSIZE_CHECK_MS));
+}
+
+/* Event handler for the tty stdin descriptor. */
+static void gflux_cons_tty_input_event(void *data)
+{
+	struct gflux_cons_tty_session *sess = data;
 	u8 buf[256];
+	long ret;
 
-	while (!kthread_should_stop()) {
-		struct pollfd pfd = {
-			.fd = (int)sess->stdin_fd,
-			.events = POLLIN | POLLHUP | POLLERR,
-		};
-		long ret;
+	schedule_work(&sess->resize_work);
 
-		gflux_cons_tty_sync_host_winsize(sess);
+	for (;;) {
+		size_t inserted;
 
-		ret = host_poll(&pfd, 1, 0);
-		if (ret <= 0) {
-			schedule_timeout_interruptible(
-				msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS));
+		ret = host_read(sess->stdin_fd, buf, sizeof(buf));
+		if (ret == -EINTR)
 			continue;
-		}
-
-		if (pfd.revents & (POLLHUP | POLLERR)) {
+		if (ret == -EAGAIN)
+			break;
+		if (ret <= 0) {
 			tty_port_tty_hangup(&sess->port, false);
 			break;
 		}
 
-		if (!(pfd.revents & POLLIN))
-			continue;
-
-		ret = host_read(sess->stdin_fd, buf, sizeof(buf));
-		if (ret > 0) {
-			tty_insert_flip_string(&sess->port, buf, (size_t)ret);
-			tty_flip_buffer_push(&sess->port);
-			continue;
+		inserted = tty_insert_flip_string(&sess->port, buf, (size_t)ret);
+		tty_flip_buffer_push(&sess->port);
+		if (inserted != (size_t)ret) {
+			pr_warn_ratelimited("input buffer full; dropped %zu bytes\n",
+					    (size_t)ret - inserted);
+			break;
 		}
-
-		if (ret == 0)
-			tty_port_tty_hangup(&sess->port, false);
-
-		schedule_timeout_interruptible(
-			msecs_to_jiffies(GFLUX_CONSOLE_EOF_SLEEP_MS));
 	}
-
-	return 0;
 }
 
 static int gflux_cons_tty_port_activate(struct tty_port *port,
@@ -375,13 +436,20 @@ static int gflux_cons_tty_port_activate(struct tty_port *port,
 	if (ret >= 0)
 		tty_do_resize(tty, &ws);
 
-	sess->input_thread = kthread_run(gflux_cons_tty_input_thread_fn, sess,
-					 "gflux_cons_tty");
-	if (IS_ERR(sess->input_thread)) {
-		ret = PTR_ERR(sess->input_thread);
-		sess->input_thread = NULL;
-		return (int)ret;
+	sess->input_vector = -1;
+	if (!gflux_cons_set_nonblock(sess->stdin_fd)) {
+		pr_warn("console stdin cannot be made non-blocking; input disabled\n");
+		return 0;
 	}
+
+	ret = gflux_host_event_register(sess->stdin_fd,
+					POLLIN | POLLHUP | POLLERR,
+					gflux_cons_tty_input_event, sess);
+	if (ret < 0)
+		pr_warn("console input events unavailable (%ld); input disabled\n",
+			ret);
+	else
+		sess->input_vector = (int)ret;
 
 	return 0;
 }
@@ -412,6 +480,9 @@ static void gflux_cons_tty_session_init(struct gflux_cons_tty_session *sess,
 	sess->stdin_fd = fds[0];
 	sess->stdout_fd = fds[1];
 	sess->stderr_fd = fds[2];
+	sess->input_vector = -1;
+	INIT_WORK(&sess->resize_work, gflux_cons_tty_resize_work);
+	INIT_DELAYED_WORK(&sess->winsize_work, gflux_cons_tty_winsize_probe);
 	tty_port_init(&sess->port);
 	sess->port.ops = &gflux_cons_tty_port_ops;
 }
@@ -460,6 +531,8 @@ static int gflux_cons_tty_open(struct tty_struct *tty, struct file *file)
 	if (!sess)
 		return -ENODEV;
 
+	/* The session now has a tty whose size must follow the host pty. */
+	schedule_delayed_work(&sess->winsize_work, 0);
 	return tty_port_open(&sess->port, tty, file);
 }
 
@@ -713,8 +786,7 @@ static int gflux_cons_file_release(struct inode *inode, struct file *file)
 
 	if (file_ctx) {
 		if (file_ctx->input) {
-			kthread_stop(file_ctx->input->thread);
-			kfree(file_ctx->input);
+			gflux_cons_input_buf_destroy(file_ctx->input);
 			file_ctx->input = NULL;
 		}
 		if (file_ctx->close_on_release && file_ctx->host_fd >= 0)
@@ -765,10 +837,8 @@ static struct file *gflux_cons_file_wrap(long host_fd, const char *file_name,
 	file = anon_inode_getfile(file_name, &gflux_cons_file_fops, file_ctx,
 				  flags);
 	if (IS_ERR(file)) {
-		if (file_ctx->input) {
-			kthread_stop(file_ctx->input->thread);
-			kfree(file_ctx->input);
-		}
+		if (file_ctx->input)
+			gflux_cons_input_buf_destroy(file_ctx->input);
 		if (close_on_release)
 			host_close(host_fd);
 		kfree(file_ctx);

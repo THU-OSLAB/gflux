@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
- * Guest interrupts on host/linux: the timer, IPIs and queued host signals,
- * all delivered as guest vectors through the thread state page.
+ * Guest interrupts on host/linux: the timer, IPIs, queued host signals and
+ * dynamically bound host descriptor events, all delivered as guest vectors
+ * through the thread state page.
  */
 #define pr_fmt(fmt) "irq: " fmt
 
@@ -17,6 +18,7 @@
 #include <linux/slab.h>
 #include <asm/irq.h>
 #include <asm/irq_regs.h>
+#include <asm/host_event.h>
 #include <asm/host_signal.h>
 #include <asm/switcher.h>
 #include <gflux/linux/guest_image.h>
@@ -173,6 +175,10 @@ void gflux_dispatch_vector(struct pt_regs *regs, unsigned int vector)
 		generic_handle_irq(gflux_timer_irq);
 	else if (vector == GFLUX_IRQ_VECTOR_SIGNAL)
 		handle_signals();
+	else if (vector >= GFLUX_HOST_EVENT_VECTOR_BASE &&
+		 vector < GFLUX_HOST_EVENT_VECTOR_BASE +
+				  GFLUX_HOST_EVENT_VECTOR_COUNT)
+		gflux_host_event_dispatch(vector);
 #ifdef CONFIG_SMP
 	else
 		handle_ipi(vector - GFLUX_IRQ_VECTOR_IPI);

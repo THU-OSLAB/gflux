@@ -37,6 +37,10 @@ struct gflux_hostfs_super {
 	bool shared;
 	uid_t host_uid;
 	gid_t host_gid;
+	/* Directory descriptors cached for this mount, least recently used first. */
+	spinlock_t dir_lock;
+	struct list_head dir_lru;
+	unsigned int nr_dir_fds;
 };
 
 static inline struct gflux_hostfs_super *gflux_hostfs_sb(struct super_block *sb)
@@ -115,7 +119,7 @@ int gflux_hostfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 
 long gflux_hostfs_dir_get(struct dentry *dentry);
 void gflux_hostfs_dir_put(struct dentry *dentry);
-void gflux_hostfs_dir_evict(struct gflux_hostfs_inode *hi);
+void gflux_hostfs_dir_evict(struct inode *inode);
 int gflux_hostfs_at_get(struct dentry *dentry, struct gflux_hostfs_at *at);
 void gflux_hostfs_at_put(struct gflux_hostfs_at *at);
 

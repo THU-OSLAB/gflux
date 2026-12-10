@@ -105,6 +105,7 @@ void gflux_switcher_exit(void);
 void gflux_switcher_aspace_init(pgd_t *root);
 int gflux_thread_register(struct gflux_mm_ctx *ctx, unsigned long state);
 void gflux_thread_release(struct gflux_thread *thread);
+void gflux_thread_raise(struct gflux_thread *thread, unsigned int vector);
 void gflux_thread_set_aspace(struct gflux_thread *thread, struct gflux_aspace *aspace);
 struct gflux_thread *gflux_current_thread(struct gflux_mm_ctx *ctx);
 void gflux_switcher_publish(u32 count);

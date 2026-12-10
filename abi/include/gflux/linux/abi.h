@@ -35,6 +35,21 @@ enum {
 #define GFLUX_DEV_IO_PTE_PUBLISH _IO(GFLUX_DEV_IO_BASE, 0x47)
 #define GFLUX_DEV_IO_PTE_REVOKE _IO(GFLUX_DEV_IO_BASE, 0x48)
 
+/*
+ * A host descriptor's readiness wakes a guest CPU event vector: the module
+ * polls @fd in the host process and sets bit @vector of CPU @cpu's pending
+ * word when @events occur. The guest owns vector allocation and unbinds
+ * before closing the descriptor.
+ */
+struct gflux_host_event {
+	__u32 fd;
+	__u32 events;
+	__u32 cpu;
+	__u32 vector;
+};
+#define GFLUX_DEV_IO_EVENT_BIND _IOW(GFLUX_DEV_IO_BASE, 0x4d, struct gflux_host_event)
+#define GFLUX_DEV_IO_EVENT_UNBIND _IOW(GFLUX_DEV_IO_BASE, 0x4e, struct gflux_host_event)
+
 #define GFLUX_DEV_NAME "gflux"
 #define GFLUX_MM_DEV_NAME GFLUX_DEV_NAME "_mm"
 #define GFLUX_DEV_PATH "/dev/" GFLUX_DEV_NAME

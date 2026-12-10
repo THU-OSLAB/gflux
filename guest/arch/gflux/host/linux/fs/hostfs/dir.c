@@ -17,10 +17,6 @@
 #include <linux/string.h>
 #include "hostfs.h"
 
-static LIST_HEAD(gflux_hostfs_dir_lru);
-static DEFINE_SPINLOCK(gflux_hostfs_dir_lock);
-static unsigned int gflux_hostfs_nr_dir_fds;
-
 /*
  * Open the host directory of @dentry from the export root without following
  * links or leaving the export, and check that it is still this inode: the
@@ -65,38 +61,39 @@ static long gflux_hostfs_dir_open(struct dentry *dentry)
 long gflux_hostfs_dir_get(struct dentry *dentry)
 {
 	struct gflux_hostfs_inode *hi = gflux_hostfs_i(d_inode(dentry));
+	struct gflux_hostfs_super *sbi = gflux_hostfs_sb(dentry->d_sb);
 	struct gflux_hostfs_inode *victim, *next;
 	int closing[8], nr_closing = 0;
 	long fd;
 
 	if (IS_ROOT(dentry))
-		return gflux_hostfs_sb(dentry->d_sb)->fd;
-	spin_lock(&gflux_hostfs_dir_lock);
+		return sbi->fd;
+	spin_lock(&sbi->dir_lock);
 	if (hi->dir_fd >= 0) {
 		hi->dir_users++;
-		list_move_tail(&hi->dir_lru, &gflux_hostfs_dir_lru);
+		list_move_tail(&hi->dir_lru, &sbi->dir_lru);
 		fd = hi->dir_fd;
-		spin_unlock(&gflux_hostfs_dir_lock);
+		spin_unlock(&sbi->dir_lock);
 		return fd;
 	}
-	spin_unlock(&gflux_hostfs_dir_lock);
+	spin_unlock(&sbi->dir_lock);
 
 	fd = gflux_hostfs_dir_open(dentry);
 	if (fd < 0)
 		return fd;
-	spin_lock(&gflux_hostfs_dir_lock);
+	spin_lock(&sbi->dir_lock);
 	if (hi->dir_fd >= 0) {
 		closing[nr_closing++] = fd;
 		fd = hi->dir_fd;
-		list_move_tail(&hi->dir_lru, &gflux_hostfs_dir_lru);
+		list_move_tail(&hi->dir_lru, &sbi->dir_lru);
 	} else {
 		hi->dir_fd = fd;
-		list_add_tail(&hi->dir_lru, &gflux_hostfs_dir_lru);
-		gflux_hostfs_nr_dir_fds++;
+		list_add_tail(&hi->dir_lru, &sbi->dir_lru);
+		sbi->nr_dir_fds++;
 	}
 	hi->dir_users++;
-	list_for_each_entry_safe(victim, next, &gflux_hostfs_dir_lru, dir_lru) {
-		if (gflux_hostfs_nr_dir_fds <= GFLUX_HOSTFS_DIR_FDS ||
+	list_for_each_entry_safe(victim, next, &sbi->dir_lru, dir_lru) {
+		if (sbi->nr_dir_fds <= GFLUX_HOSTFS_DIR_FDS ||
 		    nr_closing == ARRAY_SIZE(closing))
 			break;
 		if (victim->dir_users)
@@ -104,9 +101,9 @@ long gflux_hostfs_dir_get(struct dentry *dentry)
 		closing[nr_closing++] = victim->dir_fd;
 		victim->dir_fd = -1;
 		list_del_init(&victim->dir_lru);
-		gflux_hostfs_nr_dir_fds--;
+		sbi->nr_dir_fds--;
 	}
-	spin_unlock(&gflux_hostfs_dir_lock);
+	spin_unlock(&sbi->dir_lock);
 	while (nr_closing)
 		host_close(closing[--nr_closing]);
 	return fd;
@@ -114,25 +111,29 @@ long gflux_hostfs_dir_get(struct dentry *dentry)
 
 void gflux_hostfs_dir_put(struct dentry *dentry)
 {
+	struct gflux_hostfs_super *sbi = gflux_hostfs_sb(dentry->d_sb);
+
 	if (IS_ROOT(dentry))
 		return;
-	spin_lock(&gflux_hostfs_dir_lock);
+	spin_lock(&sbi->dir_lock);
 	gflux_hostfs_i(d_inode(dentry))->dir_users--;
-	spin_unlock(&gflux_hostfs_dir_lock);
+	spin_unlock(&sbi->dir_lock);
 }
 
 /* An evicted directory leaves the descriptor cache and closes its fd. */
-void gflux_hostfs_dir_evict(struct gflux_hostfs_inode *hi)
+void gflux_hostfs_dir_evict(struct inode *inode)
 {
+	struct gflux_hostfs_super *sbi = gflux_hostfs_sb(inode->i_sb);
+	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
 	int dir_fd;
 
-	spin_lock(&gflux_hostfs_dir_lock);
+	spin_lock(&sbi->dir_lock);
 	dir_fd = hi->dir_fd;
 	if (dir_fd >= 0) {
 		list_del(&hi->dir_lru);
-		gflux_hostfs_nr_dir_fds--;
+		sbi->nr_dir_fds--;
 	}
-	spin_unlock(&gflux_hostfs_dir_lock);
+	spin_unlock(&sbi->dir_lock);
 	if (dir_fd >= 0)
 		host_close(dir_fd);
 }

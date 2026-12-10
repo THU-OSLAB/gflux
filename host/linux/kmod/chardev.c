@@ -116,6 +116,12 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case GFLUX_DEV_IO_TIMER:
 		err = gflux_thread_timer_set(ctx, arg);
 		break;
+	case GFLUX_DEV_IO_EVENT_BIND:
+		err = gflux_host_event_bind(ctx, arg);
+		break;
+	case GFLUX_DEV_IO_EVENT_UNBIND:
+		err = gflux_host_event_unbind(ctx, arg);
+		break;
 	default:
 		pr_err("unknown mm ioctl command: %u\n", cmd);
 		err = -EINVAL;
