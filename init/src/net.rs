@@ -108,6 +108,7 @@ struct CommandLine {
 /// A contract must take effect: a missing device, a malformed document or a
 /// refused request fails the container start.
 pub fn configure() -> io::Result<()> {
+    set_up(open_socket()?.as_raw_fd(), "lo")?;
     match control::net_contract()? {
         Some(bytes) => {
             let net: LinuxNet = serde_json::from_slice(&bytes).map_err(|error| {
@@ -131,7 +132,7 @@ fn configure_command_line() -> io::Result<()> {
     let gateway = line.gateway.as_deref().map(parse_ipv4).transpose()?;
     let socket = open_socket()?;
     let fd = socket.as_raw_fd();
-    set_up(fd)?;
+    set_up(fd, DEVICE_NAME)?;
     set_address(fd, DEVICE_NAME, address, prefix)?;
     let mut message = format!("[gflux-oci] gflux0 {address}/{prefix}");
     if let Some(gateway) = gateway {
@@ -151,7 +152,7 @@ fn configure_contract(net: &LinuxNet) -> io::Result<()> {
     set_mtu(fd, contract.mtu)?;
     // Opening the device makes the driver take the host interface's hardware
     // address, so compare the contract after this point.
-    set_up(fd)?;
+    set_up(fd, DEVICE_NAME)?;
     if let Some(mac) = contract.mac
         && hardware_address(fd)? != mac
     {
@@ -368,22 +369,22 @@ fn set_mtu(fd: libc::c_int, mtu: u32) -> io::Result<()> {
     )
 }
 
-fn set_up(fd: libc::c_int) -> io::Result<()> {
-    let mut request = ifreq(DEVICE_NAME, IfReqData { raw: [0; 24] })?;
+fn set_up(fd: libc::c_int, name: &str) -> io::Result<()> {
+    let mut request = ifreq(name, IfReqData { raw: [0; 24] })?;
     ioctl(
         fd,
         SIOCGIFFLAGS,
         &mut request as *mut IfReq as *mut libc::c_void,
-        "read gflux0 flags",
+        "read interface flags",
     )?;
     // SAFETY: SIOCGIFFLAGS stored the interface flags in the union.
     let flags = unsafe { request.data.flags } | libc::IFF_UP as libc::c_short;
-    let mut request = ifreq(DEVICE_NAME, IfReqData { flags })?;
+    let mut request = ifreq(name, IfReqData { flags })?;
     ioctl(
         fd,
         SIOCSIFFLAGS,
         &mut request as *mut IfReq as *mut libc::c_void,
-        "bring gflux0 up",
+        "bring interface up",
     )
 }
 
