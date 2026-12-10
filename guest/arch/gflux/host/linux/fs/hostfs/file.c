@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * gflux_hostfs regular files: opening host descriptors, the page cache and
- * direct I/O, fsync and fallocate.
+ * gflux_hostfs regular files: opening host descriptors, read and write
+ * passthrough, the page cache of memory-mapped files, fsync and fallocate.
  */
 #include <asm/host_call.h>
 #include <linux/dcache.h>
+#include <linux/mm.h>
 #include <linux/falloc.h>
 #include <linux/fcntl.h>
 #include <linux/fs.h>
@@ -15,6 +16,7 @@
 #include <linux/sprintf.h>
 #include <linux/stat.h>
 #include <linux/string.h>
+#include <linux/task_io_accounting_ops.h>
 #include <linux/uio.h>
 #include <linux/writeback.h>
 #include "hostfs.h"
@@ -53,28 +55,65 @@ long gflux_hostfs_open_host(struct dentry *dentry, int flags)
 	return fd;
 }
 
-static int gflux_hostfs_cache_fd(struct dentry *dentry, fmode_t mode)
+/*
+ * A mapping outlives the descriptor it was created from. Duplicate that
+ * descriptor into the inode instead of reopening the name: the file may be
+ * unlinked or renamed over between open and mmap, and a name lookup would
+ * then fail or bind the page cache to a different host file.
+ */
+static int gflux_hostfs_cache_file_fd(struct file *file, fmode_t mode)
 {
-	struct gflux_hostfs_inode *hi = gflux_hostfs_i(d_inode(dentry));
-	long ret = 0;
+	struct gflux_hostfs_inode *hi = gflux_hostfs_i(file_inode(file));
+	long fd = gflux_hostfs_file_fd(file);
+	long dup;
+	int ret = 0;
 
 	mutex_lock(&hi->open_lock);
 	if ((mode & FMODE_READ) && hi->read_fd < 0) {
-		ret = gflux_hostfs_open_host(dentry, O_RDONLY);
-		if (ret < 0)
+		dup = host_fcntl(fd, F_DUPFD_CLOEXEC, 0);
+		if (dup < 0) {
+			ret = dup;
 			goto out;
-		hi->read_fd = ret;
+		}
+		hi->read_fd = dup;
 	}
 	if ((mode & FMODE_WRITE) && hi->write_fd < 0) {
-		ret = gflux_hostfs_open_host(dentry, O_WRONLY);
-		if (ret < 0)
+		dup = host_fcntl(fd, F_DUPFD_CLOEXEC, 0);
+		if (dup < 0) {
+			ret = dup;
 			goto out;
-		hi->write_fd = ret;
+		}
+		hi->write_fd = dup;
 	}
-	ret = 0;
 out:
 	mutex_unlock(&hi->open_lock);
 	return ret;
+}
+
+/*
+ * Appending uses a descriptor the host opens with O_APPEND, so the host
+ * kernel places each write at its end of file atomically. IOCB_APPEND is a
+ * per-call flag: an application can set it on a descriptor opened without
+ * O_APPEND, or clear it for one write, so the descriptor behind the write
+ * cannot decide where the data lands.
+ */
+static long gflux_hostfs_append_fd(struct dentry *dentry)
+{
+	struct gflux_hostfs_inode *hi = gflux_hostfs_i(d_inode(dentry));
+	long fd;
+
+	mutex_lock(&hi->open_lock);
+	if (hi->append_fd < 0) {
+		fd = gflux_hostfs_open_host(dentry, O_WRONLY | O_APPEND);
+		if (fd < 0) {
+			mutex_unlock(&hi->open_lock);
+			return fd;
+		}
+		hi->append_fd = fd;
+	}
+	fd = hi->append_fd;
+	mutex_unlock(&hi->open_lock);
+	return fd;
 }
 
 /*
@@ -85,29 +124,19 @@ out:
  */
 int gflux_hostfs_open(struct inode *inode, struct file *file)
 {
-	struct dentry *dentry = file->f_path.dentry;
 	long fd = gflux_hostfs_file_fd(file);
-	int ret;
 
 	if (fd < 0) {
-		fd = gflux_hostfs_open_host(dentry, file->f_flags &
-					    ~(O_CREAT | O_EXCL | O_TRUNC | O_NOCTTY));
+		fd = gflux_hostfs_open_host(file->f_path.dentry, file->f_flags &
+					    ~(O_CREAT | O_EXCL | O_TRUNC | O_NOCTTY | O_APPEND));
 		if (fd < 0)
 			return fd;
 	}
-	if (S_ISREG(inode->i_mode)) {
-		if (!gflux_hostfs_attr_valid(inode)) {
-			struct statx stx;
+	if (S_ISREG(inode->i_mode) && !gflux_hostfs_attr_valid(inode)) {
+		struct statx stx;
 
-			if (!gflux_hostfs_statx(fd, "", AT_EMPTY_PATH, &stx)) {
-				gflux_hostfs_set_attr(inode, &stx);
-			}
-		}
-		ret = gflux_hostfs_cache_fd(dentry, file->f_mode);
-		if (ret) {
-			host_close(fd);
-			return ret;
-		}
+		if (!gflux_hostfs_statx(fd, "", AT_EMPTY_PATH, &stx))
+			gflux_hostfs_set_attr(inode, &stx);
 	}
 	gflux_hostfs_set_file_fd(file, fd);
 	if (file->f_mode & FMODE_READ)
@@ -123,14 +152,6 @@ int gflux_hostfs_release(struct inode *inode, struct file *file)
 {
 	host_close(gflux_hostfs_file_fd(file));
 	return 0;
-}
-
-static bool gflux_hostfs_iter_direct_io_aligned(const struct iov_iter *iter,
-					       size_t len, loff_t pos)
-{
-	return !(iov_iter_alignment(iter) & (GFLUX_HOSTFS_DIRECT_IO_ALIGN - 1)) &&
-	       !(len & (GFLUX_HOSTFS_DIRECT_IO_ALIGN - 1)) &&
-	       !(pos & (GFLUX_HOSTFS_DIRECT_IO_ALIGN - 1));
 }
 
 static int gflux_hostfs_read_folio(struct file *file, struct folio *folio)
@@ -278,88 +299,154 @@ static int gflux_hostfs_writepages(struct address_space *mapping,
 	return error;
 }
 
-static int gflux_hostfs_write_begin(const struct kiocb *iocb,
-		struct address_space *mapping, loff_t pos, unsigned len,
-		struct folio **foliop, void **fsdata)
+/*
+ * Transfer between @iter and host descriptor @fd at @pos without a guest
+ * copy: the iterator's pages are extracted (pinned for application memory)
+ * and their guest direct-map addresses, which are host process addresses,
+ * form the host iovec. A write at @pos -1 appends at the host's end of file.
+ * The host decides alignment for O_DIRECT, end of file and short transfers.
+ */
+static ssize_t gflux_hostfs_host_io(long fd, struct iov_iter *iter, loff_t pos,
+				    bool write)
 {
-	struct folio *folio;
+	struct page *pages[GFLUX_HOSTFS_IO_PAGES];
+	struct iovec iov[GFLUX_HOSTFS_IO_PAGES];
+	bool pinned = iov_iter_extract_will_pin(iter);
+	ssize_t done = 0, ret = 0;
 
-	folio = __filemap_get_folio(mapping, pos >> PAGE_SHIFT,
-				   FGP_WRITEBEGIN, mapping_gfp_mask(mapping));
-	if (IS_ERR(folio))
-		return PTR_ERR(folio);
-	*foliop = folio;
-	return 0;
+	while (iov_iter_count(iter)) {
+		struct page **list = pages;
+		size_t offset, left;
+		unsigned int i, n, nr = 0;
+		ssize_t got;
+
+		got = iov_iter_extract_pages(iter, &list, SIZE_MAX,
+					     GFLUX_HOSTFS_IO_PAGES, 0, &offset);
+		if (got <= 0) {
+			ret = got;
+			break;
+		}
+		n = DIV_ROUND_UP(offset + got, PAGE_SIZE);
+		for (i = 0, left = got; i < n; i++) {
+			void *base = page_address(pages[i]) + offset;
+			size_t len = min_t(size_t, left, PAGE_SIZE - offset);
+
+			/* Physically adjacent pages are adjacent in the direct map. */
+			if (nr && iov[nr - 1].iov_base + iov[nr - 1].iov_len == base)
+				iov[nr - 1].iov_len += len;
+			else
+				iov[nr++] = (struct iovec){ base, len };
+			left -= len;
+			offset = 0;
+		}
+		ret = write ? host_pwritev(fd, iov, nr, pos) :
+			      host_preadv(fd, iov, nr, pos);
+		if (pinned) {
+			if (write)
+				unpin_user_pages(pages, n);
+			else
+				unpin_user_pages_dirty_lock(pages, n, ret > 0);
+		}
+		if (ret < got)
+			iov_iter_revert(iter, got - max_t(ssize_t, ret, 0));
+		if (ret <= 0)
+			break;
+		done += ret;
+		if (pos >= 0)
+			pos += ret;
+		if (ret < got)
+			break;
+	}
+	return done ?: ret;
 }
 
-static int gflux_hostfs_write_end(const struct kiocb *iocb,
-		struct address_space *mapping, loff_t pos, unsigned len,
-		unsigned copied, struct folio *folio, void *fsdata)
+/* Dirty pages of a shared mapping reach the host before it is read. */
+static ssize_t gflux_hostfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
-	void *buf = kmap_local_folio(folio, 0);
-	long ret = host_pwrite(gflux_hostfs_i(mapping->host)->write_fd,
-		buf + offset_in_folio(folio, pos), copied, pos);
+	size_t count = iov_iter_count(to);
+	ssize_t ret;
 
-	kunmap_local(buf);
-	if (ret == folio_size(folio))
-		folio_mark_uptodate(folio);
-	if (ret > 0 && pos + ret > i_size_read(mapping->host))
-		i_size_write(mapping->host, pos + ret);
-	WRITE_ONCE(gflux_hostfs_i(mapping->host)->attr_stale, true);
-	folio_unlock(folio);
-	folio_put(folio);
+	if (!count)
+		return 0;
+	ret = filemap_write_and_wait_range(iocb->ki_filp->f_mapping, iocb->ki_pos,
+					   iocb->ki_pos + count - 1);
+	if (ret)
+		return ret;
+	ret = gflux_hostfs_host_io(gflux_hostfs_file_fd(iocb->ki_filp), to,
+				   iocb->ki_pos, false);
+	if (ret > 0)
+		iocb->ki_pos += ret;
+	file_accessed(iocb->ki_filp);
 	return ret;
 }
 
-/* Generic file I/O owns cache flush/invalidation and offset accounting. */
-static ssize_t gflux_hostfs_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
+/*
+ * Write through the open's host descriptor, as direct I/O does: dirty mapped
+ * pages are written back first and the written range of the page cache is
+ * invalidated after. An append lands at the host's end of file, which the
+ * host descriptor's position then reports.
+ */
+static ssize_t gflux_hostfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
-	bool write = iov_iter_rw(iter) == WRITE;
-	size_t len = iov_iter_count(iter), done = 0;
-	loff_t pos = iocb->ki_pos;
-	long fd = gflux_hostfs_file_fd(iocb->ki_filp), err = 0;
-	char *buf;
+	struct file *file = iocb->ki_filp;
+	struct inode *inode = file_inode(file);
+	long fd = gflux_hostfs_file_fd(file);
+	bool append = iocb->ki_flags & IOCB_APPEND;
+	loff_t end;
+	ssize_t ret;
 
-	if (!gflux_hostfs_iter_direct_io_aligned(iter, len, pos))
-		return -EINVAL;
-	buf = (char *)__get_free_page(GFP_KERNEL);
-	if (!buf)
-		return -ENOMEM;
-	while (done < len) {
-		size_t chunk = min_t(size_t, len - done, PAGE_SIZE);
-		size_t copied;
-		long ret;
-
-		if (write) {
-			copied = copy_from_iter(buf, chunk, iter);
-			if (copied != chunk) {
-				iov_iter_revert(iter, copied);
-				err = -EFAULT;
-				break;
-			}
+	inode_lock(inode);
+	ret = generic_write_checks(iocb, from);
+	if (ret <= 0)
+		goto out;
+	ret = file_remove_privs(file);
+	if (ret)
+		goto out;
+	if (append) {
+		fd = gflux_hostfs_append_fd(file->f_path.dentry);
+		if (fd < 0) {
+			ret = fd;
+			goto out;
 		}
-		ret = write ? host_pwrite(fd, buf, chunk, pos + done) :
-			      host_pread(fd, buf, chunk, pos + done);
-		if (write && ret < (long)chunk)
-			iov_iter_revert(iter, chunk - max(ret, 0L));
-		if (ret <= 0) {
-			err = ret;
-			break;
-		}
-		if (!write) {
-			copied = copy_to_iter(buf, ret, iter);
-			if (copied != ret) {
-				done += copied;
-				err = -EFAULT;
-				break;
-			}
-		}
-		done += ret;
-		if (ret < chunk)
-			break;
 	}
-	free_page((unsigned long)buf);
-	return done ? done : err;
+	/* Write back and drop cached pages of the range, as direct I/O does. */
+	ret = kiocb_invalidate_pages(iocb, iov_iter_count(from));
+	/* A page dirtied again under us only moves the write to the host. */
+	if (ret == -EBUSY)
+		ret = 0;
+	if (ret)
+		goto out;
+	task_io_account_write(iov_iter_count(from));
+	ret = gflux_hostfs_host_io(fd, from, append ? -1 : iocb->ki_pos, true);
+	if (ret <= 0)
+		goto out;
+	end = append ? host_lseek(fd, 0, SEEK_CUR) : iocb->ki_pos + ret;
+	iocb->ki_pos = end - ret;
+	kiocb_invalidate_post_direct_write(iocb, ret);
+	iocb->ki_pos = end;
+	if (end > i_size_read(inode))
+		i_size_write(inode, end);
+	/* The host stamped mtime and ctime. */
+	WRITE_ONCE(gflux_hostfs_i(inode)->attr_stale, true);
+out:
+	inode_unlock(inode);
+	return ret > 0 ? generic_write_sync(iocb, ret) : ret;
+}
+
+/*
+ * A mapping is served from guest page cache, filled and written back through
+ * inode descriptors that outlive the application's descriptors.
+ */
+static int gflux_hostfs_mmap_prepare(struct vm_area_desc *desc)
+{
+	fmode_t mode = FMODE_READ;
+	int ret;
+
+	if (vma_desc_test(desc, VMA_SHARED_BIT) &&
+	    vma_desc_test(desc, VMA_MAYWRITE_BIT))
+		mode |= FMODE_WRITE;
+	ret = gflux_hostfs_cache_file_fd(desc->file, mode);
+	return ret ?: generic_file_mmap_prepare(desc);
 }
 
 const struct address_space_operations gflux_hostfs_aops = {
@@ -367,9 +454,6 @@ const struct address_space_operations gflux_hostfs_aops = {
 	.readahead = gflux_hostfs_readahead,
 	.writepages = gflux_hostfs_writepages,
 	.dirty_folio = filemap_dirty_folio,
-	.write_begin = gflux_hostfs_write_begin,
-	.write_end = gflux_hostfs_write_end,
-	.direct_IO = gflux_hostfs_direct_IO,
 };
 
 int gflux_hostfs_fsync(struct file *file, loff_t start, loff_t end,
@@ -427,10 +511,10 @@ out:
 
 const struct file_operations gflux_hostfs_file_fops = {
 	.llseek = generic_file_llseek,
-	.read_iter = generic_file_read_iter,
-	.write_iter = generic_file_write_iter,
-	.mmap_prepare = generic_file_mmap_prepare,
-	.splice_read = filemap_splice_read,
+	.read_iter = gflux_hostfs_read_iter,
+	.write_iter = gflux_hostfs_write_iter,
+	.mmap_prepare = gflux_hostfs_mmap_prepare,
+	.splice_read = copy_splice_read,
 	.splice_write = iter_file_splice_write,
 	.open = gflux_hostfs_open,
 	.release = gflux_hostfs_release,

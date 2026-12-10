@@ -20,7 +20,8 @@ struct xattr_handler;
 
 #define GFLUX_HOSTFS_NAME "gflux_hostfs"
 #define GFLUX_HOSTFS_DIRBUF_SIZE 4096
-#define GFLUX_HOSTFS_DIRECT_IO_ALIGN 512
+/* Application pages handed to the host in one preadv or pwritev2. */
+#define GFLUX_HOSTFS_IO_PAGES 32
 #define GFLUX_HOSTFS_MAX_EXPORTS 80
 #define GFLUX_HOSTFS_TAG_MAX 64
 /* Directory descriptors held for unused directories, across all mounts. */
@@ -65,8 +66,10 @@ static inline struct gflux_hostfs_super *gflux_hostfs_sb(struct super_block *sb)
 /*
  * A directory holds an O_PATH descriptor while it is in use or among the
  * GFLUX_HOSTFS_DIR_FDS most recently used; files hold none and are reached
- * through their parent. Regular files keep backing descriptors for page-cache
- * reads and writeback after the last application descriptor has closed.
+ * through their parent. read(2) and write(2) use the host descriptor of each
+ * open. Only a memory-mapped regular file has guest page cache; it keeps
+ * backing descriptors for fault reads and for writeback of shared mappings,
+ * which can outlive every application descriptor.
  */
 struct gflux_hostfs_inode {
 	struct inode inode;
@@ -90,6 +93,7 @@ struct gflux_hostfs_inode {
 	unsigned int xattr_unsupported;
 	bool xattr_empty;
 	bool xattr_nonempty;
+	int append_fd;
 };
 
 static inline struct gflux_hostfs_inode *gflux_hostfs_i(struct inode *inode)
