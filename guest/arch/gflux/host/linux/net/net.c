@@ -20,15 +20,17 @@
 #include <linux/net.h>
 #include <linux/netdevice.h>
 #include <linux/poll.h>
+#include <linux/rtnetlink.h>
 #include <linux/skbuff.h>
 #include <linux/socket.h>
 #include <linux/sockios.h>
 #include <linux/string.h>
+#include <linux/virtio_net.h>
 #include <asm/event.h>
 #include <asm/host_call.h>
 
-/* One frame including Ethernet headers; larger frames are refused. */
-#define GFLUX_NET_FRAME_MAX 2048
+/* TX uses ordinary Ethernet frames. Veth can deliver a full GSO skb on RX. */
+#define GFLUX_NET_RX_MAX (sizeof(struct virtio_net_hdr) + GSO_LEGACY_MAX_SIZE + VLAN_ETH_HLEN)
 #define GFLUX_NET_NAME "gflux%d"
 
 struct gflux_net {
@@ -49,6 +51,42 @@ static int __init gflux_net_host_if_setup(char *str)
 }
 __setup("gflux_net.ifname=", gflux_net_host_if_setup);
 
+/* An empty boot-time name defers selection until OCI start, when the
+ * runtime knows which interface Docker or CNI configured in this netns.
+ * Static launches have no writable backend selector.
+ */
+static ssize_t host_ifname_store(struct device *dev, struct device_attribute *attr,
+				 const char *buf, size_t len)
+{
+	char name[IFNAMSIZ];
+	ssize_t ret;
+
+	if (!len || len >= sizeof(name) || memchr(buf, 0, len))
+		return -EINVAL;
+	memcpy(name, buf, len);
+	name[len] = 0;
+	if (!dev_valid_name(name))
+		return -EINVAL;
+	if (!rtnl_trylock())
+		return restart_syscall();
+	ret = -EBUSY;
+	if (!gflux_net_host_if[0]) {
+		strscpy(gflux_net_host_if, name, sizeof(gflux_net_host_if));
+		ret = len;
+	}
+	rtnl_unlock();
+	return ret;
+}
+static DEVICE_ATTR_WO(host_ifname);
+
+static struct attribute *gflux_net_attrs[] = {
+	&dev_attr_host_ifname.attr,
+	NULL,
+};
+static const struct attribute_group gflux_net_group = {
+	.attrs = gflux_net_attrs,
+};
+
 static int gflux_net_rx_poll(struct napi_struct *napi, int budget)
 {
 	struct gflux_net *gn = container_of(napi, struct gflux_net, napi);
@@ -56,18 +94,24 @@ static int gflux_net_rx_poll(struct napi_struct *napi, int budget)
 	int work = 0;
 
 	while (work < budget) {
+		struct virtio_net_hdr *hdr = (void *)gn->rx_buf;
 		struct sk_buff *skb;
 		long len;
 
 		len = host_recvfrom(gn->host_fd, gn->rx_buf,
-				    GFLUX_NET_FRAME_MAX, MSG_DONTWAIT, NULL, NULL);
+				    GFLUX_NET_RX_MAX, MSG_DONTWAIT | MSG_TRUNC, NULL, NULL);
 		if (len < 0) {
 			if (len != -EAGAIN && len != -EINTR)
 				gn->stats.rx_errors++;
 			break;
 		}
 		work++;
-		if (len < ETH_HLEN || len > dev->mtu + ETH_HLEN + VLAN_HLEN) {
+		if (len < sizeof(*hdr) + ETH_HLEN || len > GFLUX_NET_RX_MAX) {
+			gn->stats.rx_length_errors++;
+			continue;
+		}
+		len -= sizeof(*hdr);
+		if (!hdr->gso_type && len > dev->mtu + VLAN_ETH_HLEN) {
 			gn->stats.rx_length_errors++;
 			continue;
 		}
@@ -76,7 +120,19 @@ static int gflux_net_rx_poll(struct napi_struct *napi, int budget)
 			gn->stats.rx_dropped++;
 			continue;
 		}
-		skb_put_data(skb, gn->rx_buf, len);
+		skb_put_data(skb, hdr + 1, len);
+		/* The veth peer may hand us an skb before its checksum has
+		 * been filled in, or before TCP segmentation. Preserve the
+		 * packet socket's metadata while offsets still include L2.
+		 */
+		skb_reset_network_header(skb);
+		if (virtio_net_hdr_to_skb(skb, hdr, true)) {
+			gn->stats.rx_errors++;
+			dev_kfree_skb_any(skb);
+			continue;
+		}
+		if (hdr->flags & VIRTIO_NET_HDR_F_DATA_VALID)
+			skb->ip_summed = CHECKSUM_UNNECESSARY;
 		skb->protocol = eth_type_trans(skb, dev);
 		gn->stats.rx_packets++;
 		gn->stats.rx_bytes += len;
@@ -105,23 +161,24 @@ static netdev_tx_t gflux_net_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	struct gflux_net *gn = netdev_priv(dev);
 	unsigned int len = skb->len;
-	void *buf;
+	struct virtio_net_hdr *hdr;
 	long ret;
 
-	if (unlikely(gn->host_fd < 0 || len > GFLUX_NET_FRAME_MAX)) {
+	if (unlikely(gn->host_fd < 0 || len > dev->mtu + VLAN_ETH_HLEN)) {
 		gn->stats.tx_dropped++;
 		dev_kfree_skb_any(skb);
 		return NETDEV_TX_OK;
 	}
-	buf = kmalloc(len, GFP_ATOMIC);
-	if (unlikely(!buf)) {
+	hdr = kmalloc(sizeof(*hdr) + len, GFP_ATOMIC);
+	if (unlikely(!hdr)) {
 		gn->stats.tx_dropped++;
 		dev_kfree_skb_any(skb);
 		return NETDEV_TX_OK;
 	}
-	skb_copy_bits(skb, 0, buf, len);
-	ret = host_sendto(gn->host_fd, buf, len, MSG_DONTWAIT, NULL, 0);
-	kfree(buf);
+	memset(hdr, 0, sizeof(*hdr));
+	skb_copy_bits(skb, 0, hdr + 1, len);
+	ret = host_sendto(gn->host_fd, hdr, sizeof(*hdr) + len, MSG_DONTWAIT, NULL, 0);
+	kfree(hdr);
 	if (ret == -ENOBUFS) {
 		/* Allocation failure in the host; no wake follows, so drop. */
 		gn->stats.tx_dropped++;
@@ -140,7 +197,7 @@ static netdev_tx_t gflux_net_xmit(struct sk_buff *skb, struct net_device *dev)
 			netif_wake_queue(dev);
 		return NETDEV_TX_BUSY;
 	}
-	if (ret != len) {
+	if (ret != sizeof(*hdr) + len) {
 		gn->stats.tx_errors++;
 	} else {
 		gn->stats.tx_packets++;
@@ -175,11 +232,15 @@ static int gflux_net_open(struct net_device *dev)
 	};
 	struct packet_mreq mreq = {};
 	struct ifreq ifr = {};
+	int vnet_hdr = 1;
 	long fd, err;
 
 	fd = host_socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
 	if (fd < 0)
 		return fd;
+	err = host_setsockopt(fd, SOL_PACKET, PACKET_VNET_HDR, &vnet_hdr, sizeof(vnet_hdr));
+	if (err < 0)
+		goto close;
 	strscpy(ifr.ifr_name, gflux_net_host_if, IFNAMSIZ);
 	err = host_ioctl(fd, SIOCGIFINDEX, (unsigned long)&ifr);
 	if (err < 0)
@@ -202,7 +263,7 @@ static int gflux_net_open(struct net_device *dev)
 		goto close;
 	eth_hw_addr_set(dev, ifr.ifr_hwaddr.sa_data);
 
-	gn->rx_buf = kmalloc(GFLUX_NET_FRAME_MAX, GFP_KERNEL);
+	gn->rx_buf = kvmalloc(GFLUX_NET_RX_MAX, GFP_KERNEL);
 	if (!gn->rx_buf) {
 		err = -ENOMEM;
 		goto close;
@@ -218,7 +279,7 @@ static int gflux_net_open(struct net_device *dev)
 	return 0;
 
 free_buf:
-	kfree(gn->rx_buf);
+	kvfree(gn->rx_buf);
 	gn->rx_buf = NULL;
 close:
 	host_close(fd);
@@ -240,7 +301,7 @@ static int gflux_net_stop(struct net_device *dev)
 		gn->host_fd = -1;
 		host_close(fd);
 	}
-	kfree(gn->rx_buf);
+	kvfree(gn->rx_buf);
 	gn->rx_buf = NULL;
 	return 0;
 }
@@ -263,7 +324,7 @@ static void gflux_net_setup(struct net_device *dev)
 	dev->hw_features = 0;
 	dev->vlan_features = 0;
 	dev->min_mtu = ETH_MIN_MTU;
-	dev->max_mtu = ETH_DATA_LEN;
+	dev->max_mtu = ETH_MAX_MTU;
 	gn->dev = dev;
 	gn->host_fd = -1;
 }
@@ -279,6 +340,8 @@ static int __init gflux_net_init(void)
 	if (!dev)
 		return -ENOMEM;
 	gn = netdev_priv(dev);
+	if (!gflux_net_host_if[0])
+		dev->sysfs_groups[0] = &gflux_net_group;
 	netif_napi_add(dev, &gn->napi, gflux_net_rx_poll);
 	err = register_netdev(dev);
 	if (err) {

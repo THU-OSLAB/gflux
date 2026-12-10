@@ -6,6 +6,9 @@ mod config;
 mod devices;
 mod limits;
 mod mounts;
+mod netns;
+
+pub(crate) use netns::{SANDBOX_NETNS, StartNet};
 
 use crate::exports::{Cache, Export, Manifest};
 use config::{Config, ConsoleSize};
@@ -33,6 +36,9 @@ pub struct Prepared {
     pub manifest: Manifest,
     pub directory: PathBuf,
     pub terminal: bool,
+    /// How the container network namespace is realized; at start the manager
+    /// copies its configuration into the guest.
+    pub(crate) netns: Option<netns::Plan>,
     pub(crate) console_size: (u16, u16),
 }
 
@@ -46,6 +52,7 @@ struct AdmittedProcess {
 struct Admitted {
     process: AdmittedProcess,
     namespaces: u32,
+    netns: Option<netns::Plan>,
     port_start: Option<u16>,
     ping_group_range: Option<(u32, u32)>,
     cache: Cache,
@@ -194,18 +201,19 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     if config.mounts.len() > MAX_MOUNTS {
         return Err(invalid("OCI mount limit exceeded"));
     }
-    let namespaces = namespaces(&config.linux.namespaces)?;
-    let (port_start, ping_group_range) = sysctls(&config.linux.sysctl, namespaces)?;
+    let (namespace_mask, netns) = namespaces(&config.linux.namespaces, !uos)?;
+    let (port_start, ping_group_range) = sysctls(&config.linux.sysctl, namespace_mask)?;
     admission::validate_policy_paths(&config.linux.masked_paths)?;
     admission::validate_policy_paths(&config.linux.readonly_paths)?;
-    if !config.hostname.is_empty() && namespaces & libc::CLONE_NEWUTS as u32 == 0 {
+    if !config.hostname.is_empty() && namespace_mask & libc::CLONE_NEWUTS as u32 == 0 {
         return Err(invalid("hostname requires a UTS namespace"));
     }
     let cache = admission::root_cache(&config.annotations, config.root.readonly)?;
     let _ = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
     Ok(Admitted {
         process,
-        namespaces,
+        namespaces: namespace_mask,
+        netns,
         port_start,
         ping_group_range,
         cache,
@@ -233,14 +241,31 @@ fn root_propagation(value: Option<&str>) -> io::Result<u64> {
     Ok(flag | recursive)
 }
 
-fn namespaces(entries: &[config::Namespace]) -> io::Result<u32> {
+/// Namespace set to create in the guest, plus how the OCI network namespace
+/// is realized on the host. Only the Linux host has a host process that can
+/// join a namespace; the uos host keeps the network namespace in the guest.
+fn namespaces(
+    entries: &[config::Namespace],
+    allow_netns: bool,
+) -> io::Result<(u32, Option<netns::Plan>)> {
     let mut namespaces: u32 = libc::CLONE_NEWNS as u32;
     let mut seen = std::collections::BTreeSet::new();
+    let mut plan = None;
     for namespace in entries {
-        if namespace.path.is_some() || !seen.insert(namespace.kind.clone()) {
-            return Err(invalid(
-                "namespace joining and duplicate namespace entries are unsupported",
-            ));
+        if !seen.insert(namespace.kind.clone()) {
+            return Err(invalid("duplicate namespace entries are unsupported"));
+        }
+        if let Some(path) = &namespace.path {
+            if namespace.kind != "network" || !allow_netns {
+                return Err(invalid("namespace joining is unsupported"));
+            }
+            admission::valid_string(path)?;
+            if !Path::new(path).is_absolute() {
+                return Err(invalid("network namespace path must be absolute"));
+            }
+            plan = Some(netns::Plan::Join(PathBuf::from(path)));
+        } else if namespace.kind == "network" && allow_netns {
+            plan = Some(netns::Plan::Create);
         }
         namespaces |= match namespace.kind.as_str() {
             "mount" => libc::CLONE_NEWNS,
@@ -253,7 +278,7 @@ fn namespaces(entries: &[config::Namespace]) -> io::Result<u32> {
             _ => return Err(invalid(format!("unsupported namespace {}", namespace.kind))),
         } as u32;
     }
-    Ok(namespaces)
+    Ok((namespaces, plan))
 }
 
 /// Network sysctls derived from the OCI document.
@@ -320,6 +345,18 @@ fn prepare_resources(
     let base = fs::canonicalize(bundle)?;
     let config = Config::load(&base)?;
     let admitted = admit(&config, uos)?;
+    // An ungated Linux run-bundle has no caller to configure a new sandbox
+    // between create and start. Keep its workload-private guest namespace.
+    let netns = if control.is_some() {
+        admitted.netns
+    } else {
+        if matches!(admitted.netns, Some(netns::Plan::Join(_))) {
+            return Err(invalid(
+                "joining a network namespace requires OCI create/start",
+            ));
+        }
+        None
+    };
     let terminal = config.process.terminal;
     let mut workload = process_launch(config.process, admitted.process);
     let namespaces = admitted.namespaces;
@@ -454,6 +491,7 @@ fn prepare_resources(
         manifest,
         directory,
         terminal,
+        netns,
         console_size: (workload.width as u16, workload.height as u16),
     })
 }
@@ -495,5 +533,55 @@ impl Prepared {
                     .ok_or_else(|| invalid("malformed workload exit result"))
             })
             .transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn namespace(kind: &str, path: Option<&str>) -> config::Namespace {
+        config::Namespace {
+            kind: kind.into(),
+            path: path.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn admits_a_network_namespace_path() {
+        let (mask, plan) =
+            namespaces(&[namespace("network", Some("/run/netns/test"))], true).unwrap();
+        assert_ne!(mask & libc::CLONE_NEWNET as u32, 0);
+        assert!(
+            matches!(plan, Some(netns::Plan::Join(path)) if path.as_path() == Path::new("/run/netns/test"))
+        );
+    }
+
+    #[test]
+    fn a_network_namespace_without_a_path_is_created() {
+        let (mask, plan) = namespaces(&[namespace("network", None)], true).unwrap();
+        assert_ne!(mask & libc::CLONE_NEWNET as u32, 0);
+        assert!(matches!(plan, Some(netns::Plan::Create)));
+    }
+
+    #[test]
+    fn the_uos_host_keeps_the_namespace_in_the_guest() {
+        let (mask, plan) = namespaces(&[namespace("network", None)], false).unwrap();
+        assert_ne!(mask & libc::CLONE_NEWNET as u32, 0);
+        assert!(plan.is_none());
+    }
+
+    #[test]
+    fn rejects_joining_other_namespaces_and_relative_paths() {
+        assert!(namespaces(&[namespace("mount", Some("/run/netns/test"))], true).is_err());
+        assert!(namespaces(&[namespace("network", Some("run/netns/test"))], true).is_err());
+        assert!(namespaces(&[namespace("network", Some("/run/netns/test"))], false).is_err());
+        assert!(
+            namespaces(
+                &[namespace("network", None), namespace("network", None)],
+                true
+            )
+            .is_err()
+        );
     }
 }

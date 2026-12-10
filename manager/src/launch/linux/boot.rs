@@ -71,20 +71,24 @@ pub(super) fn boot(
             .to_str()
             .ok_or_else(|| invalid("init filename"))?
     );
-    // gflux_net.ifname selects the host interface behind the guest netdev;
-    // the remaining tokens are read by the guest init, which configures the
-    // device's static address before the workload namespaces exist.
     let mut command_line = match agent {
         Some(fd) => format!("console=gflux_cons0 gflux.agent={fd}"),
         None => "console=gflux_cons0".into(),
     };
-    for (option, token) in [
-        (&options.net_ifname, "gflux_net.ifname"),
-        (&options.net_addr, "gflux_net.addr"),
-        (&options.net_gateway, "gflux_net.gateway"),
-    ] {
-        if let Some(value) = option {
-            command_line.push_str(&format!(" {token}={value}"));
+    if prepared.netns.is_some() {
+        // Init selects the backend after the caller configures the sandbox.
+        command_line.push_str(" gflux_net.ifname=");
+    } else {
+        // The stage-1 static path: gflux_net.ifname selects the host
+        // interface behind the guest netdev and init applies the address.
+        for (option, token) in [
+            (&options.net_ifname, "gflux_net.ifname"),
+            (&options.net_addr, "gflux_net.addr"),
+            (&options.net_gateway, "gflux_net.gateway"),
+        ] {
+            if let Some(value) = option {
+                command_line.push_str(&format!(" {token}={value}"));
+            }
         }
     }
     Ok((

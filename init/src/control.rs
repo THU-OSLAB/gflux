@@ -8,6 +8,10 @@ use std::os::unix::fs::OpenOptionsExt;
 
 pub const CONTROL: &str = "/gflux-control";
 
+/// The start-time network contract the manager writes before the start gate.
+const NET: &str = "/gflux-control/net.json";
+const NET_MAX_BYTES: u64 = 64 * 1024;
+
 /// Read and decode the bounded launch description published by the manager.
 pub fn load() -> io::Result<Launch> {
     let file = std::fs::OpenOptions::new()
@@ -31,6 +35,43 @@ pub fn load() -> io::Result<Launch> {
         .read_to_end(&mut bytes)
         .map_err(|error| io::Error::other(format!("read: {error}")))?;
     Launch::decode(&bytes).map_err(|error| io::Error::other(error.to_string()))
+}
+
+/// Read the start-time network contract as raw JSON.
+///
+/// The manager creates the file after `created` and before the start gate, so
+/// its absence is a launch without the OCI network contract. A present but
+/// unreadable file fails the start.
+pub fn net_contract() -> io::Result<Option<Vec<u8>>> {
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(NET)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(io::Error::other(format!("open network contract: {error}")));
+        }
+    };
+    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+    check(
+        unsafe { libc::fstat(file.as_raw_fd(), &mut status) } as _,
+        "network contract fstat",
+    )?;
+    if status.st_mode & libc::S_IFMT != libc::S_IFREG
+        || status.st_size < 2
+        || status.st_size as u64 > NET_MAX_BYTES
+    {
+        return Err(io::Error::other(
+            "network contract must be a bounded regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(NET_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io::Error::other(format!("read network contract: {error}")))?;
+    Ok(Some(bytes))
 }
 
 pub fn publish(name: &str, contents: &str) -> io::Result<()> {
@@ -75,7 +116,7 @@ fn gate_byte(fd: i32, byte: u8, send: bool) -> io::Result<()> {
 }
 
 /// Acknowledge the created container, then wait for the manager's start gate.
-/// The workload's socket remains close-on-exec; EOF after release acknowledges exec.
+/// The workload stays blocked until `release_start` sends its acknowledgement.
 pub fn await_start(fd: i32) -> io::Result<()> {
     gate_byte(fd, b'R', false)?;
     publish("created", "created\n")?;
@@ -93,6 +134,11 @@ pub fn await_start(fd: i32) -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
+    Ok(())
+}
+
+/// Release the workload after the start-time host resources are installed.
+pub fn release_start(fd: i32) -> io::Result<()> {
     gate_byte(fd, b'S', true)
 }
 

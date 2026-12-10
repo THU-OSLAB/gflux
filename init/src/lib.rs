@@ -32,11 +32,6 @@ pub use host::Host;
 /// starts as PID 1 and acquires its resources from named device exports.
 pub fn run(mode: Host) -> io::Result<u8> {
     namespace::verify(mode)?;
-    // The guest netdev lives in the initial network namespace, which the
-    // workload shares under `--network host`; configure it before unsharing.
-    if mode == Host::Linux {
-        net::configure()?;
-    }
     let diagnostic = syscall::fd(
         unsafe { libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3) },
         "diagnostic descriptor",
@@ -50,8 +45,22 @@ pub fn run(mode: Host) -> io::Result<u8> {
             false,
         )?;
     }
-    let config =
+    let mut config =
         control::load().map_err(|error| io::Error::other(format!("load launch: {error}")))?;
+    let gated = config.flags & launch::WAIT_FOR_START != 0;
+    if mode == Host::Linux {
+        if gated {
+            // The manager owns the container network namespace: the host
+            // process already joined it, and gflux0 binds its interface. The
+            // guest's initial namespace is the container's network view, so
+            // the workload must not unshare an empty one.
+            config.namespaces &= !(libc::CLONE_NEWNET as u32);
+        } else {
+            // A launch without a start gate has no start-time contract;
+            // configure the device before the workload unshares.
+            net::configure()?;
+        }
+    }
     // An OCI container on the Linux host serves `runtime exec`; the agent
     // starts before the workload namespaces exist so it stays outside them.
     let agent = (mode == Host::Linux && config.flags & launch::WAIT_FOR_START != 0)
@@ -84,8 +93,17 @@ pub fn run(mode: Host) -> io::Result<u8> {
     reaper::install(child, mode)?;
     console.close_child_ends();
     let handshake = console.take_handshake_read()?;
-    if config.flags & launch::WAIT_FOR_START != 0 {
+    if gated {
         control::await_start(handshake.as_raw_fd())?;
+        if mode == Host::Linux {
+            if let Err(error) = net::configure() {
+                // The workload is still blocked at the gate; publish the
+                // reason before closing it so it reports the same message.
+                let _ = control::publish("failed", &format!("{error}\n"));
+                return Err(error);
+            }
+        }
+        control::release_start(handshake.as_raw_fd())?;
     }
     control::await_exec(&handshake)?;
     if let Some(agent) = agent {

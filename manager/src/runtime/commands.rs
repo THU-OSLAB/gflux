@@ -267,12 +267,47 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
             if phase != "created" {
                 return Err(error("start requires a created container"));
             }
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(control.join("start"))?;
-            await_marker(&control, "started", &p)?;
+            let mut network = if control.join(crate::oci::SANDBOX_NETNS).try_exists()? {
+                Some(crate::oci::StartNet::open(&p.owner)?)
+            } else {
+                None
+            };
+            let mut released = false;
+            let result = (|| {
+                if let Some(network) = network.as_mut() {
+                    network.publish(&control)?;
+                    network.remove_addresses()?;
+                }
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(control.join("start"))?;
+                released = true;
+                await_marker(&control, "started", &p)
+            })();
+            if let Err(reason) = result {
+                if released {
+                    // A timed-out init must lose access to the veth before
+                    // we restore its addresses to the host namespace.
+                    if let Err(error) = p.owner.signal(libc::SIGKILL)
+                        && p.owner.alive()?
+                    {
+                        return Err(error);
+                    }
+                    let host: ProcessIdentity =
+                        serde_json::from_reader(File::open(dir.join("host-process.json"))?)?;
+                    host.wait_for_exit(Duration::from_secs(5))?;
+                }
+                if let Some(network) = network.as_mut()
+                    && let Err(restore) = network.restore_addresses()
+                {
+                    return Err(io::Error::other(format!(
+                        "{reason}; restoring the container network addresses failed: {restore}"
+                    )));
+                }
+                return Err(reason);
+            }
         }
         "kill" => {
             let sig = signal::parse(signal.as_deref().unwrap())?;

@@ -55,6 +55,7 @@ dependencies = [
  "gflux-abi",
  "libc",
  "rustix",
+ "serde_json",
 ]
 
 [[package]]

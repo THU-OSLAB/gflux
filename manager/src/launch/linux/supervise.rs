@@ -67,10 +67,23 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     }
     let description: Description =
         serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
-    let prepared = match control {
+    let mut prepared = match control {
         Some(directory) => oci::prepare_linux_created(&options.bundle, directory)?,
         None => oci::prepare_linux(&options.bundle)?,
     };
+    // The supervisor is the process named by --pid-file. It creates or joins
+    // the container network namespace before the host process starts, so the
+    // caller that adopts /proc/<pid>/ns/net configures the same namespace
+    // the guest netdev will use.
+    if let (Some(plan), Some(control)) = (&prepared.netns, control) {
+        if plan.enter()? {
+            fs::File::create_new(control.join(oci::SANDBOX_NETNS))?;
+        } else {
+            // The explicit path names the host network. Keep its static
+            // launch configuration and never transfer its addresses.
+            prepared.netns = None;
+        }
+    }
     let agent = control
         .map(|control| {
             super::agent::listen(

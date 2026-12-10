@@ -20,6 +20,47 @@ pub struct HostExport {
     pub shared: bool,
 }
 
+/// A permanent neighbor from the OCI network namespace's ARP table.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetArp {
+    /// Neighbor IPv4 address.
+    pub ip: String,
+    /// Neighbor hardware address, `aa:bb:cc:dd:ee:ff`.
+    pub mac: String,
+}
+
+/// Network configuration copied from the container's OCI network namespace.
+///
+/// The manager publishes it to the guest at OCI start, after the caller has
+/// configured the namespace; init applies it to the guest netdev before the
+/// workload runs. The namespace keeps only the transport interface that
+/// carries the frames.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinuxNet {
+    /// Interface in the OCI namespace that init binds to the guest netdev.
+    pub ifname: String,
+    /// Hardware address of that interface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    /// Interface MTU.
+    #[serde(default)]
+    pub mtu: u32,
+    /// IPv4 addresses in `ADDRESS/PREFIX` form.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// Default IPv4 gateway; the interface may have no default route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<String>,
+    /// Permanent neighbor entries to install on the guest netdev.
+    #[serde(default)]
+    pub arp: Vec<NetArp>,
+    /// Resolver addresses supplied by the deployment.
+    #[serde(default)]
+    pub dns: Vec<String>,
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinuxBoot {
