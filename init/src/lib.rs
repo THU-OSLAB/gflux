@@ -9,6 +9,7 @@ mod filesystem;
 mod host;
 mod mount;
 mod namespace;
+mod net;
 mod reaper;
 mod seccomp;
 mod stdio;
@@ -31,6 +32,11 @@ pub use host::Host;
 /// starts as PID 1 and acquires its resources from named device exports.
 pub fn run(mode: Host) -> io::Result<u8> {
     namespace::verify(mode)?;
+    // The guest netdev lives in the initial network namespace, which the
+    // workload shares under `--network host`; configure it before unsharing.
+    if mode == Host::Linux {
+        net::configure()?;
+    }
     let diagnostic = syscall::fd(
         unsafe { libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3) },
         "diagnostic descriptor",

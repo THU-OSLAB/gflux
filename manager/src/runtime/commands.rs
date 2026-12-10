@@ -70,6 +70,9 @@ fn create_container(dir: &Path, options: &CreateOptions) -> io::Result<()> {
         ("GFLUX_HOST_EXECUTABLE", "--host-executable", false),
         ("GFLUX_COUNTER_HZ", "--counter-hz", false),
         ("GFLUX_MEMORY_BYTES", "--memory", false),
+        ("GFLUX_NET_IFNAME", "--net-ifname", false),
+        ("GFLUX_NET_ADDR", "--net-addr", false),
+        ("GFLUX_NET_GATEWAY", "--net-gateway", false),
     ] {
         match env::var_os(key) {
             Some(value) => {

@@ -14,6 +14,9 @@ pub(super) struct Options {
     pub(super) counter_hz: u64,
     pub(super) console_log: Option<PathBuf>,
     pub(super) console_socket: Option<PathBuf>,
+    pub(super) net_ifname: Option<String>,
+    pub(super) net_addr: Option<String>,
+    pub(super) net_gateway: Option<String>,
 }
 
 pub(super) fn invalid(message: &str) -> io::Error {
@@ -24,6 +27,26 @@ pub(super) fn path(path: &Path) -> io::Result<String> {
         .into_os_string()
         .into_string()
         .map_err(|_| invalid("host resource path is not UTF-8"))
+}
+
+/// A host interface name reaches the guest command line, which is a plain
+/// string: admit only the characters a Linux interface name can contain.
+fn valid_ifname(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() < libc::IFNAMSIZ
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
+}
+
+fn valid_ipv4(value: &str) -> bool {
+    value.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
+fn valid_ipv4_cidr(value: &str) -> bool {
+    value.split_once('/').is_some_and(|(address, prefix)| {
+        valid_ipv4(address) && prefix.parse::<u8>().is_ok_and(|prefix| prefix <= 32)
+    })
 }
 
 impl Options {
@@ -42,6 +65,9 @@ impl Options {
                 "--counter-hz",
                 "--console-log",
                 "--console-socket",
+                "--net-ifname",
+                "--net-addr",
+                "--net-gateway",
             ]
             .contains(&option.as_str())
             {
@@ -77,6 +103,27 @@ impl Options {
             .get("--host-executable")
             .map(PathBuf::from)
             .unwrap_or_else(|| kernel.with_file_name("gflux-host-linux"));
+        let net_ifname = options.get("--net-ifname").cloned();
+        if net_ifname
+            .as_deref()
+            .is_some_and(|value| !valid_ifname(value))
+        {
+            return Err(invalid("invalid --net-ifname"));
+        }
+        let net_addr = options.get("--net-addr").cloned();
+        if net_addr
+            .as_deref()
+            .is_some_and(|value| !valid_ipv4_cidr(value))
+        {
+            return Err(invalid("invalid --net-addr"));
+        }
+        let net_gateway = options.get("--net-gateway").cloned();
+        if net_gateway
+            .as_deref()
+            .is_some_and(|value| !valid_ipv4(value))
+        {
+            return Err(invalid("invalid --net-gateway"));
+        }
         Ok(Self {
             bundle: required("--bundle")?.into(),
             executable,
@@ -91,6 +138,9 @@ impl Options {
             counter_hz: number("--counter-hz", 0)?,
             console_log: options.get("--console-log").map(PathBuf::from),
             console_socket: options.get("--console-socket").map(PathBuf::from),
+            net_ifname,
+            net_addr,
+            net_gateway,
         })
     }
 }

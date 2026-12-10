@@ -192,6 +192,6 @@ pub fn usage() {
          [--accel kvm|whpx|tcg] [--qemu PATH] [--cpu-model MODEL] [--host-cpus LIST] [--vfio BDF] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
          gflux-manager run-bundle [--host uos] --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
          [--host-cpu CPU] [--console-log NEW_PATH] [run-uos options, except --hostfs]\n\n\
-         Linux: run-bundle --host linux --bundle DIRECTORY --kernel GUEST_SO --init INIT --host-cpus LIST [--counter-hz HZ] [--memory BYTES] [--host-executable EXECUTABLE] [--console-log NEW_PATH]"
+         Linux: run-bundle --host linux --bundle DIRECTORY --kernel GUEST_SO --init INIT --host-cpus LIST [--counter-hz HZ] [--memory BYTES] [--host-executable EXECUTABLE] [--console-log NEW_PATH] [--net-ifname IFNAME] [--net-addr ADDR/PREFIX] [--net-gateway ADDR]"
     );
 }
