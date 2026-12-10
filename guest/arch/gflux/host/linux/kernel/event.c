@@ -27,7 +27,7 @@
 #include <linux/types.h>
 
 #include <asm/host_dev.h>
-#include <asm/host_event.h>
+#include <asm/event.h>
 
 #include <gflux/linux/guest_image.h>
 #include <gflux/linux/switcher.h>

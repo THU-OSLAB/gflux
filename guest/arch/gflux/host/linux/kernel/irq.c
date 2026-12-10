@@ -18,7 +18,7 @@
 #include <linux/slab.h>
 #include <asm/irq.h>
 #include <asm/irq_regs.h>
-#include <asm/host_event.h>
+#include <asm/event.h>
 #include <asm/host_signal.h>
 #include <asm/switcher.h>
 #include <gflux/linux/guest_image.h>

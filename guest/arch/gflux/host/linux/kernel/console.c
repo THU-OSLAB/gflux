@@ -33,7 +33,7 @@
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 #include "drivers/tty/tty.h"
-#include <asm/host_event.h>
+#include <asm/event.h>
 #include <asm/host_ops.h>
 #include <asm/console.h>
 #include <asm/syscalls.h>
