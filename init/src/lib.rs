@@ -7,6 +7,7 @@ mod devices;
 mod exec;
 mod filesystem;
 mod host;
+mod member;
 mod mount;
 mod namespace;
 mod net;
@@ -25,12 +26,44 @@ pub use agent::run as agent;
 pub use control::publish;
 pub use host::Host;
 
+/// Install the sandbox control mount from the manager's one-way publication view.
+pub fn pod_control() -> io::Result<()> {
+    mount::mkdir(CONTROL, 0o700)?;
+    mount::mount(
+        Some(c"/gflux-pod/control"),
+        c"/gflux-control",
+        None,
+        libc::MS_BIND,
+        None,
+    )
+}
+
 /// Run one prepared guest instance and return the application exit status.
 ///
 /// Must run as a single-threaded program in the guest bootstrap mount view.
 /// The Linux host mounts the resources prepared by the host process; uos mode
 /// starts as PID 1 and acquires its resources from named device exports.
 pub fn run(mode: Host) -> io::Result<u8> {
+    run_container(mode, None)
+}
+
+/// Start a member using only the exports installed for its ID by the manager.
+pub fn run_member(id: &str) -> io::Result<u8> {
+    let root = member::exports(id)?;
+    member::bind(
+        &root,
+        "gflux-control",
+        c"/gflux-control",
+        libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC,
+    )?;
+    let result = run_container(Host::Linux, Some(id));
+    if let Err(e) = &result {
+        let _ = publish("failed", &e.to_string());
+    }
+    result
+}
+
+fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
     namespace::verify(mode)?;
     let diagnostic = syscall::fd(
         unsafe { libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3) },
@@ -63,15 +96,31 @@ pub fn run(mode: Host) -> io::Result<u8> {
     }
     // An OCI container on the Linux host serves `runtime exec`; the agent
     // starts before the workload namespaces exist so it stays outside them.
-    let agent = (mode == Host::Linux && config.flags & launch::WAIT_FOR_START != 0)
-        .then(agent::Agent::spawn)
-        .transpose()?;
-    namespace::enter(&config)?;
+    let agent =
+        (member.is_none() && mode == Host::Linux && config.flags & launch::WAIT_FOR_START != 0)
+            .then(agent::Agent::spawn)
+            .transpose()?;
+    namespace::enter(&config, member.is_some())?;
     let mut console = stdio::Console::prepare(&config, mode)?;
+    let parent = member
+        .map(|_| {
+            rustix::process::pidfd_open(
+                rustix::process::getpid(),
+                rustix::process::PidfdFlags::empty(),
+            )
+        })
+        .transpose()?;
     let child = syscall::check(unsafe { libc::fork() } as _, "application fork")? as i32;
     if child == 0 {
         console.close_child_read_end();
-        if let Err(error) = exec::exec(&config, mode, &console, diagnostic.as_raw_fd()) {
+        if let Err(error) = exec::exec(
+            &config,
+            mode,
+            &console,
+            diagnostic.as_raw_fd(),
+            member,
+            parent.as_ref(),
+        ) {
             let message = format!("[gflux-oci] failed: {error}\n");
             let _ = publish("failed", &message);
             unsafe {
@@ -95,13 +144,14 @@ pub fn run(mode: Host) -> io::Result<u8> {
     let handshake = console.take_handshake_read()?;
     if gated {
         control::await_start(handshake.as_raw_fd())?;
-        if mode == Host::Linux {
-            if let Err(error) = net::configure() {
-                // The workload is still blocked at the gate; publish the
-                // reason before closing it so it reports the same message.
-                let _ = control::publish("failed", &format!("{error}\n"));
-                return Err(error);
-            }
+        if member.is_none()
+            && mode == Host::Linux
+            && let Err(error) = net::configure()
+        {
+            // The workload is still blocked at the gate; publish the
+            // reason before closing it so it reports the same message.
+            let _ = control::publish("failed", &format!("{error}\n"));
+            return Err(error);
         }
         control::release_start(handshake.as_raw_fd())?;
     }

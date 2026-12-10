@@ -61,6 +61,18 @@ pub struct LinuxNet {
     pub dns: Vec<String>,
 }
 
+/// Resource controls for a container sharing its Pod's guest kernel. Init
+/// applies these to a fresh member cgroup before allowing the workload to run.
+#[derive(Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberResources {
+    pub cpu_weight: Option<u32>,
+    pub cpu_period: Option<u64>,
+    pub cpu_quota: Option<i64>,
+    pub memory_limit: Option<i64>,
+    pub oom_group: Option<bool>,
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinuxBoot {

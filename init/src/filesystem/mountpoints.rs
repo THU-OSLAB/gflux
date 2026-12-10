@@ -54,8 +54,13 @@ pub(super) fn prepare(root: OwnedFd, mounts: &[Mount]) -> io::Result<OwnedFd> {
         if let Some(stub) = missing(&root, &entry.target)? {
             if !needed {
                 mount::mkdir(POINTS, 0o700)?;
-                mount::mount(Some(c"tmpfs"), c"/gflux-mountpoints", Some(c"tmpfs"),
-                             scratch_flags, Some(c"mode=0755"))?;
+                mount::mount(
+                    Some(c"tmpfs"),
+                    c"/gflux-mountpoints",
+                    Some(c"tmpfs"),
+                    scratch_flags,
+                    Some(c"mode=0755"),
+                )?;
                 needed = true;
             }
             if entry.kind == FILE_EXPORT {
@@ -73,8 +78,13 @@ pub(super) fn prepare(root: OwnedFd, mounts: &[Mount]) -> io::Result<OwnedFd> {
     if !needed {
         return Ok(root);
     }
-    mount::mount(None, c"/gflux-mountpoints", None,
-                 libc::MS_REMOUNT | libc::MS_RDONLY | scratch_flags, None)?;
+    mount::mount(
+        None,
+        c"/gflux-mountpoints",
+        None,
+        libc::MS_REMOUNT | libc::MS_RDONLY | scratch_flags,
+        None,
+    )?;
     mount::mkdir("/gflux-image", 0o700)?;
     mount::mount(
         Some(c"/gflux-root"),

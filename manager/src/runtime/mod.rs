@@ -5,6 +5,7 @@
 //! and holds the per-container directory lock while it runs.
 mod commands;
 mod exec;
+mod member;
 mod options;
 mod signal;
 mod state;

@@ -26,9 +26,9 @@ pub fn verify(mode: Host) -> io::Result<()> {
 }
 
 /// Enter the workload's initial namespaces and finalize the private mount view.
-pub fn enter(config: &Launch) -> io::Result<()> {
+pub fn enter(config: &Launch, member: bool) -> io::Result<()> {
     // Root the workload's cgroup namespace at its final membership.
-    let initial_namespaces = if config.devices.is_empty() {
+    let initial_namespaces = if config.devices.is_empty() && !member {
         config.namespaces
     } else {
         config.namespaces & !(libc::CLONE_NEWCGROUP as u32)

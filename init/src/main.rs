@@ -6,6 +6,20 @@ fn main() {
     let mode = match args.as_slice() {
         [] if unsafe { libc::getpid() } == 1 => Host::Uos,
         [option, value] if option == "--transport" && value == "linux" => Host::Linux,
+        [option, value, pod] if option == "--transport" && value == "linux" && pod == "--pod" => {
+            if let Err(error) = gflux_init::pod_control() {
+                eprintln!("gflux-init: mount Pod control: {error}");
+                std::process::exit(126);
+            }
+            Host::Linux
+        }
+        [option, id] if option == "--member" => match gflux_init::run_member(id) {
+            Ok(status) => std::process::exit(status.into()),
+            Err(error) => {
+                eprintln!("gflux-member: {error}");
+                std::process::exit(126);
+            }
+        },
         [option] if option == "--agent" => match gflux_init::agent() {
             Ok(never) => match never {},
             Err(error) => {

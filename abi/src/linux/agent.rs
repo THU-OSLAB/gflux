@@ -18,6 +18,10 @@ pub const DATA_MAX: usize = MESSAGE_MAX - 1;
 pub enum Message<'a> {
     /// An encoded `launch::Launch` whose container fields are empty.
     Request(&'a [u8]),
+    /// Start the member init for a published container.
+    Member(&'a str),
+    /// Select an existing member for the following exec request.
+    Target(&'a str),
     Input(&'a [u8]),
     InputClosed,
     Signal(u8),
@@ -37,6 +41,8 @@ pub enum Message<'a> {
 pub struct Malformed;
 
 const REQUEST: u8 = 1;
+const MEMBER: u8 = 6;
+const TARGET: u8 = 7;
 const INPUT: u8 = 2;
 const INPUT_CLOSED: u8 = 3;
 const SIGNAL: u8 = 4;
@@ -47,11 +53,24 @@ const STDERR: u8 = 18;
 const EXIT: u8 = 19;
 const FAILED: u8 = 20;
 
+/// A container ID used as one directory component on either side of the channel.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 255
+        && id != "."
+        && id != ".."
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
 impl<'a> Message<'a> {
     /// Encode one record. Payloads are bounded by the caller: data records by
     /// `DATA_MAX`, requests and failures by `MESSAGE_MAX - 1`.
     pub fn encode(&self) -> Vec<u8> {
         let (kind, payload): (u8, &[u8]) = match self {
+            Self::Member(id) => (MEMBER, id.as_bytes()),
+            Self::Target(id) => (TARGET, id.as_bytes()),
             Self::Request(bytes) => (REQUEST, bytes),
             Self::Input(bytes) => (INPUT, bytes),
             Self::InputClosed => (INPUT_CLOSED, &[]),
@@ -78,6 +97,17 @@ impl<'a> Message<'a> {
     pub fn decode(record: &'a [u8]) -> Result<Self, Malformed> {
         let (&kind, payload) = record.split_first().ok_or(Malformed)?;
         Ok(match (kind, payload) {
+            (MEMBER | TARGET, bytes) => {
+                let id = core::str::from_utf8(bytes).map_err(|_| Malformed)?;
+                if !valid_id(id) {
+                    return Err(Malformed);
+                }
+                if kind == TARGET {
+                    Self::Target(id)
+                } else {
+                    Self::Member(id)
+                }
+            }
             (REQUEST, bytes) => Self::Request(bytes),
             (INPUT, bytes) => Self::Input(bytes),
             (INPUT_CLOSED, []) => Self::InputClosed,
@@ -104,6 +134,8 @@ mod tests {
     fn records_round_trip_and_reject_bad_shapes() {
         for message in [
             Message::Request(b"GFLXOCI7"),
+            Message::Member("worker"),
+            Message::Target("worker"),
             Message::Input(b"abc"),
             Message::InputClosed,
             Message::Signal(37),
@@ -126,6 +158,7 @@ mod tests {
             &[EXIT, 1, 2],
             &[99],
             &[FAILED, 0xff],
+            &[MEMBER, b'.', b'.'],
         ] {
             assert_eq!(Message::decode(bad), Err(Malformed));
         }

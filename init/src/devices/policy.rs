@@ -19,7 +19,10 @@ const CGROUP_DEVICE_ATTACH: u32 = 6;
 pub struct DeviceGroup(File);
 
 impl DeviceGroup {
-    pub fn join() -> io::Result<Self> {
+    pub fn join(member: Option<&str>) -> io::Result<Self> {
+        if let Some(id) = member {
+            return crate::member::join_group(id).map(Self);
+        }
         mount::mkdir(ROOT, 0o700)?;
         mount::mount(
             Some(c"none"),

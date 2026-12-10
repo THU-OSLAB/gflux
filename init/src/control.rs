@@ -14,10 +14,13 @@ const NET_MAX_BYTES: u64 = 64 * 1024;
 
 /// Read and decode the bounded launch description published by the manager.
 pub fn load() -> io::Result<Launch> {
+    load_from(std::path::Path::new(CONTROL))
+}
+pub(crate) fn load_from(dir: &std::path::Path) -> io::Result<Launch> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(format!("{CONTROL}/launch.bin"))
+        .open(dir.join("launch.bin"))
         .map_err(|error| io::Error::other(format!("open: {error}")))?;
     let mut status: libc::stat = unsafe { std::mem::zeroed() };
     check(

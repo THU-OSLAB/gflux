@@ -42,6 +42,9 @@ pub(super) fn boot(
         io::Result::Ok(())
     };
     for export in &prepared.manifest.exports {
+        if prepared.pod_sandbox && export.tag == "gflux-control" {
+            continue;
+        }
         let target = (export.tag == "gflux-control").then_some("/gflux-control");
         add(
             &export.tag,
@@ -64,6 +67,17 @@ pub(super) fn boot(
         false,
         Some("/gflux-bootstrap"),
     )?;
+    if prepared.pod_sandbox {
+        let view = super::pod::create(&prepared.directory, launch.namespaces)?;
+        exports.push(HostExport {
+            tag: "gflux-pod".into(),
+            fd: view.as_raw_fd(),
+            target: Some("/gflux-pod".into()),
+            readonly: false,
+            shared: true,
+        });
+        trees.push(view);
+    }
     let program = format!(
         "/gflux-bootstrap/{}",
         init.file_name()
@@ -91,12 +105,16 @@ pub(super) fn boot(
             }
         }
     }
+    let mut arguments = vec![program.clone(), "--transport".into(), "linux".into()];
+    if prepared.pod_sandbox {
+        arguments.push("--pod".into());
+    }
     Ok((
         LinuxBoot {
             version: 1,
             kernel: path(&options.kernel)?,
             interpreter: String::new(),
-            arguments: vec![program.clone(), "--transport".into(), "linux".into()],
+            arguments,
             program,
             environment: vec!["PATH=/bin:/usr/bin".into()],
             cpus: options.cpus.clone(),

@@ -7,6 +7,7 @@ mod devices;
 mod limits;
 mod mounts;
 mod netns;
+pub(crate) mod pod;
 
 pub(crate) use netns::{SANDBOX_NETNS, StartNet};
 
@@ -32,6 +33,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 /// Resources prepared for one launch; the control directory holds the wire
 /// description and the guest results.
 pub struct Prepared {
+    pub(crate) pod_sandbox: bool,
     pub cgroup_path: Option<PathBuf>,
     pub(crate) cpu_weight: Option<u32>,
     pub manifest: Manifest,
@@ -199,6 +201,14 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     if uos && config.linux.cgroups_path.is_some() {
         return Err(invalid("cgroupsPath is available on the Linux host"));
     }
+    if !pod::is_member(config)
+        && (config.linux.resources.cpu.period.is_some()
+            || config.linux.resources.cpu.quota.is_some()
+            || config.linux.resources.memory.limit.is_some()
+            || !config.linux.resources.unified.is_empty())
+    {
+        return Err(invalid("per-member resource controls require a Pod member"));
+    }
     let cpu_weight = limits::cpu_weight(config.linux.resources.cpu.shares)?;
     if cpu_weight.is_some() && config.linux.cgroups_path.is_none() {
         return Err(invalid("cpu.shares requires a cgroupsPath"));
@@ -207,7 +217,11 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     if config.mounts.len() > MAX_MOUNTS {
         return Err(invalid("OCI mount limit exceeded"));
     }
-    let (namespace_mask, netns) = namespaces(&config.linux.namespaces, !uos)?;
+    let (namespace_mask, netns) = if pod::is_member(config) {
+        (pod::member_namespaces(config)?, None)
+    } else {
+        namespaces(&config.linux.namespaces, !uos)?
+    };
     let (port_start, ping_group_range) = sysctls(&config.linux.sysctl, namespace_mask)?;
     admission::validate_policy_paths(&config.linux.masked_paths)?;
     admission::validate_policy_paths(&config.linux.readonly_paths)?;
@@ -332,15 +346,24 @@ fn sysctls(
 }
 
 pub fn prepare(bundle: &Path, host_cpu: Option<usize>) -> io::Result<Prepared> {
-    prepare_resources(bundle, host_cpu, true, None)
+    prepare_resources(bundle, host_cpu, true, None, None)
 }
 
 pub fn prepare_linux(bundle: &Path) -> io::Result<Prepared> {
-    prepare_resources(bundle, None, false, None)
+    prepare_resources(bundle, None, false, None, None)
 }
 
 pub(crate) fn prepare_linux_created(bundle: &Path, directory: &Path) -> io::Result<Prepared> {
-    prepare_resources(bundle, None, false, Some(directory))
+    prepare_resources(bundle, None, false, Some(directory), None)
+}
+
+pub(crate) fn prepare_member(
+    bundle: &Path,
+    directory: &Path,
+    sandbox: &str,
+    pid: i32,
+) -> io::Result<Prepared> {
+    prepare_resources(bundle, None, false, Some(directory), Some((sandbox, pid)))
 }
 
 fn prepare_resources(
@@ -348,10 +371,38 @@ fn prepare_resources(
     host_cpu: Option<usize>,
     uos: bool,
     control: Option<&Path>,
+    member: Option<(&str, i32)>,
 ) -> io::Result<Prepared> {
     let base = fs::canonicalize(bundle)?;
     let config = Config::load(&base)?;
+    if pod::is_member(&config) != member.is_some() {
+        return Err(invalid("CRI member must use its owning Pod guest"));
+    }
+    if let Some((sandbox, pid)) = member {
+        pod::check_joins(&config, sandbox, pid)?;
+    }
     let admitted = admit(&config, uos)?;
+    let member_resources = pod::is_member(&config)
+        .then(|| pod::resources(&config.linux.resources))
+        .transpose()?;
+    let pod_sandbox = !uos
+        && control.is_some()
+        && config
+            .annotations
+            .get("io.kubernetes.cri.container-type")
+            .is_some_and(|kind| kind == "sandbox");
+    if pod_sandbox
+        && control
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(|id| id.to_str())
+            != config
+                .annotations
+                .get("io.kubernetes.cri.sandbox-id")
+                .map(String::as_str)
+    {
+        return Err(invalid("CRI sandbox ID does not match the OCI container"));
+    }
     // An ungated Linux run-bundle has no caller to configure a new sandbox
     // between create and start. Keep its workload-private guest namespace.
     let netns = if control.is_some() {
@@ -397,6 +448,14 @@ fn prepare_resources(
             cache,
             uos,
         )?);
+    }
+    if (member.is_some() || pod_sandbox)
+        && let Some(runtime) = control.and_then(Path::parent).and_then(Path::parent)
+        && exports
+            .iter()
+            .any(|e| e.source.starts_with(runtime) || runtime.starts_with(&e.source))
+    {
+        return Err(invalid("Pod export overlaps private runtime state"));
     }
     crate::exports::validate_cache_aliases(&exports)?;
     if uos && exports.len() + 1 + usize::from(!terminal) > gflux_abi::platform::MAX_PCI_DEVICES {
@@ -486,6 +545,14 @@ fn prepare_resources(
             .open(state.join("annotations.json"))?;
         serde_json::to_writer(&mut metadata, &config.annotations)?;
     }
+    if let Some(resources) = member_resources {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o400)
+            .open(directory.join("resources.json"))?;
+        serde_json::to_writer(file, &resources)?;
+    }
     let mut launch = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -494,6 +561,7 @@ fn prepare_resources(
     launch.write_all(&bytes)?;
     launch.sync_all()?;
     Ok(Prepared {
+        pod_sandbox,
         cgroup_path: config.linux.cgroups_path,
         cpu_weight: admitted.cpu_weight,
         manifest,

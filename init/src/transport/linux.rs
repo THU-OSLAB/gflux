@@ -127,7 +127,7 @@ mod tests {
     use super::*;
     use crate::syscall::close;
     use std::io::{Read, Write};
-    use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+    use std::os::fd::FromRawFd;
     use std::os::unix::net::UnixStream;
     use std::process::{Command, Stdio};
 

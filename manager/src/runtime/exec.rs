@@ -60,7 +60,7 @@ impl ExecOptions {
 
 /// Start the proxy and return once the guest process runs; without
 /// `--detach`, wait for it and return its status.
-pub(super) fn exec(state: &Path, options: &ExecOptions) -> io::Result<u8> {
+pub(super) fn exec(state: &Path, options: &ExecOptions, guard: File) -> io::Result<u8> {
     let (report, report_end) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
     let mut command = Command::new(env::current_exe()?);
     command
@@ -104,6 +104,9 @@ pub(super) fn exec(state: &Path, options: &ExecOptions) -> io::Result<u8> {
             proxy.id()
         )?;
     }
+    // The proxy is attached to this generation. Release the state lock before
+    // waiting so other lifecycle commands can signal or stop the workload.
+    drop(guard);
     if options.detach {
         return Ok(0);
     }
@@ -166,22 +169,43 @@ const GUEST_GONE: u8 = 128 + libc::SIGKILL as u8;
 impl Session {
     fn start(state: &Path, process: &Path, socket: Option<&String>) -> io::Result<Self> {
         let request = crate::oci::exec_request(process)?;
-        let terminal = if request.terminal {
-            let socket = socket.ok_or_else(|| error("a terminal exec needs --console-socket"))?;
-            let (width, height) = request.console_size;
-            let slave = pty::open(Path::new(socket), width, height)?;
-            // The slave becomes this session's controlling terminal, so a
-            // resize by the shim arrives here as SIGWINCH.
+        let channel = if let Some(owner) = super::member::Owner::load(state)? {
+            let channel = owner.connect(state)?;
+            send(
+                &channel,
+                Message::Target(state.file_name().unwrap().to_str().unwrap()),
+            )?;
+            channel
+        } else {
+            agent::connect(state)?
+        };
+        Self::open(
+            channel,
+            Message::Request(&request.bytes),
+            request.terminal,
+            request.console_size,
+            socket.map(Path::new),
+        )
+    }
+
+    fn open(
+        connection: OwnedFd,
+        first: Message<'_>,
+        tty: bool,
+        size: (u16, u16),
+        socket: Option<&Path>,
+    ) -> io::Result<Self> {
+        let terminal = if tty {
+            let socket = socket.ok_or_else(|| error("terminal needs --console-socket"))?;
+            let slave = pty::open(socket, size.0, size.1)?;
             rustix::process::setsid()?;
             rustix::process::ioctl_tiocsctty(&slave)?;
             Some(slave)
         } else {
             None
         };
-        // Signals that arrive before the process starts wait in the queue.
         let signals = Relay::install()?;
-        let connection = agent::connect(state)?;
-        send(&connection, Message::Request(&request.bytes))?;
+        send(&connection, first)?;
         let mut record = vec![0; MESSAGE_MAX];
         let length = rustix::io::read(&connection, &mut record)?;
         match Message::decode(&record[..length]) {
@@ -283,4 +307,15 @@ impl Session {
             }
         }
     }
+}
+
+/// Relay the member init's streams, signals and final status for the OCI shim.
+pub(super) fn member(
+    channel: OwnedFd,
+    id: &str,
+    tty: bool,
+    size: (u16, u16),
+    socket: Option<&Path>,
+) -> io::Result<u8> {
+    Session::open(channel, Message::Member(id), tty, size, socket)?.relay()
 }

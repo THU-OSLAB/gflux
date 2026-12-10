@@ -20,7 +20,7 @@ use rustix::thread::ThreadNameSpaceType;
 use std::collections::VecDeque;
 use std::ffi::{CString, c_void};
 use std::io::{self, BufRead};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
 
@@ -110,6 +110,24 @@ impl Workload {
             .ok()
             .and_then(Pid::from_raw)
             .ok_or_else(|| io::Error::other("init sent no workload PID"))?;
+        let context = rustix::mount::fsopen("cgroup2", FsOpenFlags::FSOPEN_CLOEXEC)?;
+        rustix::mount::fsconfig_create(&context)?;
+        let cgroups = rustix::mount::fsmount(
+            &context,
+            FsMountFlags::FSMOUNT_CLOEXEC,
+            MountAttrFlags::MOUNT_ATTR_NOSUID
+                | MountAttrFlags::MOUNT_ATTR_NODEV
+                | MountAttrFlags::MOUNT_ATTR_NOEXEC,
+        )?;
+        Self::capture(pid, launch, cgroups, None)
+    }
+
+    fn capture(
+        pid: Pid,
+        launch: Launch,
+        cgroups: OwnedFd,
+        parent: Option<u32>,
+    ) -> io::Result<Self> {
         let pidfd = rustix::process::pidfd_open(pid, PidfdFlags::empty())?;
         let root = rustix::fs::open(
             format!("/proc/{pid}/root"),
@@ -122,21 +140,16 @@ impl Workload {
             .map(|path| path.trim_start_matches('/').to_owned())
             .filter(|path| !path.is_empty());
         let namespaces = ThreadNameSpaceType::from_bits_retain(launch.namespaces);
-        if namespaces.contains(ThreadNameSpaceType::PROCESS_ID) {
-            rustix::thread::move_into_thread_name_spaces(
-                pidfd.as_fd(),
-                ThreadNameSpaceType::PROCESS_ID,
-            )?;
+        if let Some(parent) = parent {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+            let ppid = stat
+                .rsplit_once(')')
+                .and_then(|(_, tail)| tail.split_whitespace().nth(1))
+                .and_then(|p| p.parse::<u32>().ok());
+            if ppid != Some(parent) {
+                return Err(io::Error::other("member workload exited"));
+            }
         }
-        let context = rustix::mount::fsopen("cgroup2", FsOpenFlags::FSOPEN_CLOEXEC)?;
-        rustix::mount::fsconfig_create(&context)?;
-        let cgroups = rustix::mount::fsmount(
-            &context,
-            FsMountFlags::FSMOUNT_CLOEXEC,
-            MountAttrFlags::MOUNT_ATTR_NOSUID
-                | MountAttrFlags::MOUNT_ATTR_NODEV
-                | MountAttrFlags::MOUNT_ATTR_NOEXEC,
-        )?;
         Ok(Self {
             pid,
             pidfd,
@@ -146,6 +159,19 @@ impl Workload {
             cgroups,
             cgroup_path,
         })
+    }
+
+    fn member(&self, id: &str, init: u32) -> io::Result<Self> {
+        let control = crate::member::exports(id)?.join("gflux-control");
+        let pid = std::fs::read_to_string(control.join("workload.pid"))?
+            .trim()
+            .parse()
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| io::Error::other("invalid member workload PID"))?;
+        let mut launch = control::load_from(&control)?;
+        launch.namespaces |= (libc::CLONE_NEWIPC | libc::CLONE_NEWUTS | libc::CLONE_NEWNET) as u32;
+        Self::capture(pid, launch, self.cgroups.try_clone()?, Some(init))
     }
 
     /// `cgroup.procs` of the workload's current cgroup, or None at the root.
@@ -161,17 +187,18 @@ impl Workload {
         )?))
     }
 
-    fn spawn(&self, request: &Launch) -> io::Result<Process> {
+    fn spawn(&self, request: &Launch, member: Option<&str>) -> io::Result<Process> {
         // Name a missing working directory before it turns into an exec error.
         let cwd = request.cwd.strip_prefix('/').unwrap_or(&request.cwd);
         let cwd = if cwd.is_empty() { "." } else { cwd };
-        if rustix::fs::openat(
-            &self.root,
-            cwd,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .is_err()
+        if member.is_none()
+            && rustix::fs::openat(
+                &self.root,
+                cwd,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .is_err()
         {
             return Err(io::Error::other(format!(
                 "chdir to cwd ({:?}) set in config.json failed: no such directory",
@@ -219,35 +246,78 @@ impl Workload {
                 [Some(stdout_read), Some(stderr_read)],
             )
         };
-        let cgroup = self.cgroup()?;
-        let entry = Entry {
-            pidfd: self.pidfd.as_raw_fd(),
-            root: self.root.as_raw_fd(),
-            cgroup: cgroup.as_ref().map(AsRawFd::as_raw_fd),
-            namespaces: self.namespaces,
-            cwd: CString::new(request.cwd.as_str())?,
-            terminal,
-            process: request.clone(),
-            seccomp: self.seccomp.clone(),
-        };
         let [stdin, stdout, stderr] = stdio;
-        let mut command = Command::new(&request.argv[0]);
-        command
-            .args(&request.argv[1..])
-            .env_clear()
-            .envs(request.env.iter().filter_map(|entry| entry.split_once('=')))
-            .stdin(stdin)
-            .stdout(stdout)
-            .stderr(stderr);
-        // SAFETY: the agent is single-threaded, so the forked child may
-        // allocate; Entry::enter only issues syscalls on its own state.
-        unsafe { command.pre_exec(move || entry.enter()) };
+        let mut group = None;
+        let mut command;
+        if let Some(id) = member {
+            let root = crate::member::exports(id)?;
+            let policy =
+                serde_json::from_slice(&std::fs::read(root.join("gflux-control/resources.json"))?)?;
+            group = Some(crate::member::Group::create(&self.cgroups, id, &policy)?);
+            command = Command::new("/proc/self/exe");
+            command.args(["--member", id]);
+            let pidfd = self.pidfd.try_clone()?;
+            let mut join = self.namespaces
+                & ThreadNameSpaceType::from_bits_retain(
+                    (libc::CLONE_NEWNET | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS) as u32,
+                );
+            if request.namespaces & libc::CLONE_NEWPID as u32 == 0 {
+                // Only the workload forked by member init enters the sandbox PID namespace.
+                join |= ThreadNameSpaceType::PROCESS_ID;
+            }
+            // SAFETY: the single-threaded agent holds the sandbox pidfd until spawn returns.
+            unsafe {
+                command.pre_exec(move || {
+                    if !join.is_empty() {
+                        rustix::thread::move_into_thread_name_spaces(pidfd.as_fd(), join)?;
+                    }
+                    crate::namespace::enter_mount_namespace()?;
+                    crate::mount::mount(None, c"/", None, libc::MS_REC | libc::MS_PRIVATE, None)?;
+                    Ok(())
+                });
+            }
+        } else {
+            let entry = Entry {
+                pidfd: self.pidfd.try_clone()?,
+                root: self.root.try_clone()?,
+                cgroup: self.cgroup()?,
+                namespaces: self.namespaces,
+                cwd: CString::new(request.cwd.as_str())?,
+                terminal,
+                process: request.clone(),
+                seccomp: self.seccomp.clone(),
+            };
+            command = Command::new(&request.argv[0]);
+            command
+                .args(&request.argv[1..])
+                .env_clear()
+                .envs(request.env.iter().filter_map(|entry| entry.split_once('=')));
+            // SAFETY: the agent is single-threaded and entry owns its descriptors.
+            unsafe {
+                command.pre_exec(move || entry.enter());
+            }
+        }
+        command.stdin(stdin).stdout(stdout).stderr(stderr);
+        // setns(PID) selects the namespace of the next child. Every spawn
+        // selects its own target while the agent stays in the ancestor.
+        if member.is_some() {
+            let bootstrap = std::fs::File::open("/proc/self/ns/pid")?;
+            rustix::thread::move_into_thread_name_spaces(
+                bootstrap.as_fd(),
+                ThreadNameSpaceType::PROCESS_ID,
+            )?;
+        } else {
+            rustix::thread::move_into_thread_name_spaces(
+                self.pidfd.as_fd(),
+                ThreadNameSpaceType::PROCESS_ID,
+            )?;
+        }
         let child = command
             .spawn()
             .map_err(|error| describe(&request.argv[0], error))?;
         drop(command);
-        drop(cgroup);
         Ok(Process {
+            member_group: group,
             pidfd: rustix::process::pidfd_open(Pid::from_child(&child), PidfdFlags::empty())?,
             child,
             input: Some(input),
@@ -271,9 +341,9 @@ fn describe(program: &str, error: io::Error) -> io::Error {
 /// What the forked child does before exec. Descriptors stay open in the agent
 /// until `spawn` returns.
 struct Entry {
-    pidfd: RawFd,
-    root: RawFd,
-    cgroup: Option<RawFd>,
+    pidfd: OwnedFd,
+    root: OwnedFd,
+    cgroup: Option<OwnedFd>,
     namespaces: ThreadNameSpaceType,
     cwd: CString,
     terminal: bool,
@@ -288,17 +358,17 @@ impl Entry {
         }
         // Join the cgroup while this process still sees the whole hierarchy;
         // entering the cgroup namespace afterwards roots it there.
-        if let Some(cgroup) = self.cgroup {
+        if let Some(cgroup) = &self.cgroup {
             // SAFETY: see the struct.
-            rustix::io::write(unsafe { BorrowedFd::borrow_raw(cgroup) }, b"0")?;
+            rustix::io::write(cgroup, b"0")?;
         }
         // SAFETY: see the struct.
-        let workload = unsafe { BorrowedFd::borrow_raw(self.pidfd) };
+        let workload = self.pidfd.as_fd();
         // Enter the workload namespaces, then its root. The workload already
         // moved its root mount over / in its mount namespace and chrooted
         // there, so this process ends up with the same root.
         rustix::thread::move_into_thread_name_spaces(workload, self.namespaces)?;
-        rustix::process::fchdir(unsafe { BorrowedFd::borrow_raw(self.root) })?;
+        rustix::process::fchdir(&self.root)?;
         rustix::process::chroot(c".")?;
         rustix::process::setsid()?;
         if self.terminal {
@@ -314,6 +384,7 @@ impl Entry {
 }
 
 struct Process {
+    member_group: Option<crate::member::Group>,
     child: Child,
     pidfd: OwnedFd,
     /// The stdin pipe, or the terminal master.
@@ -346,6 +417,7 @@ struct Session {
     /// None after the runtime hung up.
     connection: Option<OwnedFd>,
     process: Option<Process>,
+    exec_target: Option<String>,
     /// Encoded records waiting for the connection.
     to_host: VecDeque<Vec<u8>>,
     /// Input bytes waiting for the process.
@@ -359,6 +431,7 @@ impl Session {
         Self {
             connection: Some(connection),
             process: None,
+            exec_target: None,
             to_host: VecDeque::new(),
             to_child: Vec::new(),
             finished: false,
@@ -366,17 +439,16 @@ impl Session {
     }
 
     fn done(&self) -> bool {
-        match &self.connection {
-            Some(_) => self.finished && self.to_host.is_empty(),
-            None => self.process.is_none(),
-        }
+        // A fast child may finish while the runtime is still sending stdin.
+        // Keep the socket until the runtime reads Exit and closes its end.
+        self.connection.is_none() && self.process.is_none()
     }
 
     fn interest(&self) -> Vec<(BorrowedFd<'_>, PollFlags, Endpoint)> {
         let mut interest = Vec::new();
         if let Some(connection) = &self.connection {
             let mut flags = PollFlags::empty();
-            if !self.finished && self.to_child.is_empty() {
+            if self.to_child.is_empty() {
                 flags |= PollFlags::IN;
             }
             if !self.to_host.is_empty() {
@@ -405,11 +477,17 @@ impl Session {
         interest
     }
 
-    fn service(&mut self, endpoint: Endpoint, workload: &Workload, record: &mut [u8]) {
+    fn service<'s>(
+        &mut self,
+        endpoint: Endpoint,
+        workload: &Workload,
+        members: impl Iterator<Item = &'s Session>,
+        record: &mut [u8],
+    ) {
         match endpoint {
             Endpoint::Connection => {
                 self.flush();
-                self.receive(workload, record);
+                self.receive(workload, members, record);
             }
             Endpoint::Input => self.feed(),
             Endpoint::Output(stream) => self.drain(stream, record, false),
@@ -441,40 +519,73 @@ impl Session {
                 Ok(_) => {
                     self.to_host.pop_front();
                 }
-                Err(Errno::AGAIN) => return,
+                Err(Errno::AGAIN | Errno::INTR) => return,
                 Err(_) => return self.hang_up(),
             }
         }
     }
 
-    fn receive(&mut self, workload: &Workload, record: &mut [u8]) {
+    fn started(&mut self, result: io::Result<Process>) {
+        match result {
+            Ok(process) => {
+                self.process = Some(process);
+                self.queue(Message::Started);
+            }
+            Err(e) => {
+                self.queue(Message::Failed(&e.to_string()));
+                self.finished = true;
+            }
+        }
+    }
+
+    fn receive<'s>(
+        &mut self,
+        workload: &Workload,
+        members: impl Iterator<Item = &'s Session>,
+        record: &mut [u8],
+    ) {
         let Some(connection) = &self.connection else {
             return;
         };
-        if self.finished || !self.to_child.is_empty() {
+        if !self.to_child.is_empty() {
             return;
         }
         let length = match rustix::io::read(connection, &mut *record) {
             Ok(0) => return self.hang_up(),
             Ok(length) => length,
-            Err(Errno::AGAIN) => return,
+            Err(Errno::AGAIN | Errno::INTR) => return,
             Err(_) => return self.hang_up(),
         };
+        if self.finished {
+            return;
+        }
         match (Message::decode(&record[..length]), &mut self.process) {
+            (Ok(Message::Target(id)), None) if self.exec_target.is_none() => {
+                self.exec_target = Some(id.to_owned());
+            }
             (Ok(Message::Request(bytes)), None) => {
-                match Launch::decode(bytes)
-                    .map_err(|error| io::Error::other(error.to_string()))
-                    .and_then(|request| workload.spawn(&request))
-                {
-                    Ok(process) => {
-                        self.process = Some(process);
-                        self.queue(Message::Started);
-                    }
-                    Err(error) => {
-                        self.queue(Message::Failed(&error.to_string()));
-                        self.finished = true;
-                    }
-                }
+                self.started(
+                    Launch::decode(bytes)
+                        .map_err(|e| io::Error::other(e.to_string()))
+                        .and_then(|request| {
+                            if let Some(id) = self.exec_target.as_deref() {
+                                let init = members
+                                    .filter_map(|session| session.process.as_ref())
+                                    .find(|p| p.member_group.as_ref().is_some_and(|g| g.id() == id))
+                                    .ok_or_else(|| io::Error::other("member is not running"))?;
+                                workload.member(id, init.child.id())?.spawn(&request, None)
+                            } else {
+                                workload.spawn(&request, None)
+                            }
+                        }),
+                );
+            }
+            (Ok(Message::Member(id)), None) if self.exec_target.is_none() => {
+                self.started(
+                    crate::member::exports(id)
+                        .and_then(|root| control::load_from(&root.join("gflux-control")))
+                        .and_then(|request| workload.spawn(&request, Some(id))),
+                );
             }
             (Ok(Message::Input(bytes)), Some(_)) => {
                 self.to_child.extend_from_slice(bytes);
@@ -628,7 +739,14 @@ pub fn run() -> io::Result<std::convert::Infallible> {
                     }
                 }
                 Some((index, endpoint)) => {
-                    sessions[index].service(endpoint, &workload, &mut record)
+                    let (before, tail) = sessions.split_at_mut(index);
+                    let (session, after) = tail.split_first_mut().unwrap();
+                    session.service(
+                        endpoint,
+                        &workload,
+                        before.iter().chain(after.iter()),
+                        &mut record,
+                    )
                 }
             }
         }

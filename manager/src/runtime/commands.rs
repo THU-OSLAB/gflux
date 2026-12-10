@@ -47,13 +47,21 @@ impl CreateOptions {
     }
 }
 
-fn create_container(dir: &Path, options: &CreateOptions) -> io::Result<()> {
+fn create_container(
+    dir: &Path,
+    options: &CreateOptions,
+    member: Option<&super::member::Owner>,
+) -> io::Result<()> {
     let control = dir.join("control");
     let mut cmd = Command::new(env::current_exe()?);
-    cmd.arg("__supervise")
-        .arg(&control)
-        .arg("--bundle")
-        .arg(&options.bundle);
+    cmd.arg(if member.is_some() {
+        "__member"
+    } else {
+        "__supervise"
+    })
+    .arg(&control)
+    .arg("--bundle")
+    .arg(&options.bundle);
     if let Some(socket) = &options.console_socket {
         // The shim waits for the create command's diagnostic pipe to close.
         // The Linux host process receives its own PTY when the supervisor starts it.
@@ -74,6 +82,9 @@ fn create_container(dir: &Path, options: &CreateOptions) -> io::Result<()> {
         ("GFLUX_NET_ADDR", "--net-addr", false),
         ("GFLUX_NET_GATEWAY", "--net-gateway", false),
     ] {
+        if member.is_some() {
+            break;
+        }
         match env::var_os(key) {
             Some(value) => {
                 cmd.arg(option).arg(value);
@@ -84,10 +95,19 @@ fn create_container(dir: &Path, options: &CreateOptions) -> io::Result<()> {
     }
     fs::DirBuilder::new().mode(0o700).create(dir)?;
     let _guard = lock(dir)?;
-    let mut child = match cmd.process_group(0).spawn() {
+    if let Some(owner) = member
+        && let Err(e) = owner.save(dir)
+    {
+        fs::remove_dir_all(dir)?;
+        return Err(e);
+    }
+    if member.is_none() || options.console_socket.is_none() {
+        cmd.process_group(0);
+    }
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            fs::remove_dir(dir)?;
+            fs::remove_dir_all(dir)?;
             return Err(e);
         }
     };
@@ -121,6 +141,9 @@ fn create_container(dir: &Path, options: &CreateOptions) -> io::Result<()> {
             let host_process: ProcessIdentity = serde_json::from_reader(fd)?;
             host_process.wait_for_exit(Duration::from_secs(5))?;
         }
+        if let Some(owner) = member {
+            owner.withdraw(dir)?;
+        }
         crate::platform::cgroup::cleanup(dir)?;
         fs::remove_dir_all(dir)?;
     }
@@ -130,6 +153,27 @@ fn create_container(dir: &Path, options: &CreateOptions) -> io::Result<()> {
 /// Run one lifecycle command using the options the shim passed.
 pub fn run() -> io::Result<u8> {
     let mut args = env::args().skip(1).peekable();
+    if args.peek().is_some_and(|s| s == "__member") {
+        args.next();
+        let control = PathBuf::from(
+            args.next()
+                .ok_or_else(|| error("missing member control path"))?,
+        );
+        let dir = control
+            .parent()
+            .ok_or_else(|| error("missing member state directory"))?;
+        let args: Vec<_> = args.collect();
+        let result = (|| {
+            let options = CreateOptions::parse(&args)?;
+            let owner =
+                super::member::Owner::load(dir)?.ok_or_else(|| error("missing Pod owner"))?;
+            owner.supervise(dir, &options.bundle, options.console_socket.as_deref())
+        })();
+        if let Err(e) = &result {
+            let _ = fs::write(dir.join("supervisor-error"), e.to_string());
+        }
+        return result;
+    }
     if args.peek().is_some_and(|s| s == "__supervise") {
         args.next();
         let control = args.next().ok_or_else(|| error("missing control path"))?;
@@ -188,13 +232,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
             None,
         )
     };
-    if id == "."
-        || id == ".."
-        || id.is_empty()
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-    {
+    if !crate::oci::pod::valid_id(&id) {
         return Err(error("invalid container id"));
     }
     let delete = command == "delete" && (rest.is_empty() || rest == ["--force"] || rest == ["-f"]);
@@ -226,7 +264,14 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
     let dir = root.join(&id);
     let control = dir.join("control");
     if let Some(options) = &creating {
-        create_container(&dir, options)?;
+        if let Some(id) = crate::oci::pod::owner(&options.bundle, &id)? {
+            let sandbox = root.join(id);
+            let _pod_guard = lock(&sandbox)?;
+            let owner = super::member::Owner::running(&sandbox)?;
+            create_container(&dir, options, Some(&owner))?;
+        } else {
+            create_container(&dir, options, None)?;
+        }
         return Ok(0);
     }
     // containerd deletes the task and then repeats `delete --force` while it
@@ -237,6 +282,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
     }
     let guard = lock(&dir)?;
     let p: Process = serde_json::from_slice(&fs::read(dir.join("process.json"))?)?;
+    let member = super::member::Owner::load(&dir)?;
     let phase = status(&control, &p)?;
     match command.as_str() {
         "exec" => {
@@ -244,9 +290,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
             if phase != "running" {
                 return Err(error("exec requires a running container"));
             }
-            // The exec process lives on its own, so other commands may run meanwhile.
-            drop(guard);
-            return exec::exec(&dir, &options);
+            return exec::exec(&dir, &options, guard);
         }
         "state" if rest.is_empty() => {
             let mut state = json!({"ociVersion":"1.2.0","id":id,"status":phase,"bundle":p.bundle});
@@ -295,9 +339,11 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
                     {
                         return Err(error);
                     }
-                    let host: ProcessIdentity =
-                        serde_json::from_reader(File::open(dir.join("host-process.json"))?)?;
-                    host.wait_for_exit(Duration::from_secs(5))?;
+                    if member.is_none() {
+                        let host: ProcessIdentity =
+                            serde_json::from_reader(File::open(dir.join("host-process.json"))?)?;
+                        host.wait_for_exit(Duration::from_secs(5))?;
+                    }
                 }
                 if let Some(network) = network.as_mut()
                     && let Err(restore) = network.restore_addresses()
@@ -311,7 +357,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
         }
         "kill" => {
             let sig = signal::parse(signal.as_deref().unwrap())?;
-            if sig == libc::SIGKILL {
+            if sig == libc::SIGKILL || member.is_some() {
                 // The host process dies with its supervisor (parent-death signal).
                 p.owner.signal(sig)?;
             } else {
@@ -328,10 +374,14 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
                 p.owner.signal(libc::SIGKILL)?;
                 p.owner.wait_for_exit(Duration::from_secs(5))?;
             }
-            let host_process: ProcessIdentity =
-                serde_json::from_reader(File::open(dir.join("host-process.json"))?)?;
-            host_process.wait_for_exit(Duration::from_secs(5))?;
-            crate::platform::cgroup::cleanup(&dir)?;
+            if let Some(owner) = member {
+                owner.withdraw(&dir)?;
+            } else {
+                let host_process: ProcessIdentity =
+                    serde_json::from_reader(File::open(dir.join("host-process.json"))?)?;
+                host_process.wait_for_exit(Duration::from_secs(5))?;
+                crate::platform::cgroup::cleanup(&dir)?;
+            }
             fs::remove_dir_all(dir)?;
         }
         _ => return Err(error("unsupported command or arguments")),

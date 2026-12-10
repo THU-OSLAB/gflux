@@ -1,5 +1,5 @@
 //! Mount table application inside the held root.
-use crate::host::Host;
+use super::Exports;
 use crate::mount;
 use crate::syscall::{self, string};
 use gflux_abi::launch::Mount;
@@ -72,20 +72,15 @@ fn file_target(root: &OwnedFd, path: &str) -> io::Result<OwnedFd> {
     Ok(file.into())
 }
 
-fn mount_at(root: &OwnedFd, entry: &Mount, transport: Host) -> io::Result<()> {
+fn mount_at(root: &OwnedFd, entry: &Mount, transport: &Exports) -> io::Result<()> {
     if entry.kind == gflux_abi::launch::FILE_EXPORT {
         let target = file_target(root, &entry.target)?;
-        return transport.mount_export_node(
-            &entry.source,
-            &super::fd_path(&target),
-            entry.flags,
-            true,
-        );
+        return transport.mount(&entry.source, &super::fd_path(&target), entry.flags, true);
     }
     mkdir_tree(root, &entry.target)?;
     let target = super::in_root(root, &entry.target, libc::O_PATH | libc::O_DIRECTORY)?;
     if entry.kind == gflux_abi::launch::EXPORT_FILESYSTEM || entry.kind == "virtiofs" {
-        transport.mount_export_node(&entry.source, &super::fd_path(&target), entry.flags, false)?;
+        transport.mount(&entry.source, &super::fd_path(&target), entry.flags, false)?;
     } else {
         let (source, kind, data) = (
             string(&entry.source)?,
@@ -108,7 +103,7 @@ fn mount_at(root: &OwnedFd, entry: &Mount, transport: Host) -> io::Result<()> {
 pub(super) fn apply(
     root: &OwnedFd,
     config: &gflux_abi::launch::Launch,
-    host: Host,
+    host: &Exports,
 ) -> io::Result<()> {
     for entry in &config.mounts {
         mount_at(root, entry, host)

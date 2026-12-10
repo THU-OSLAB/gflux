@@ -99,6 +99,10 @@ pub(super) struct Resources {
     #[serde(default)]
     pub(super) cpu: Cpu,
     #[serde(default)]
+    pub(super) memory: Memory,
+    #[serde(default)]
+    pub(super) unified: BTreeMap<String, String>,
+    #[serde(default)]
     pub(super) devices: Vec<DevicePolicy>,
     #[serde(rename = "blockIO")]
     pub(super) _block_io: Option<EmptyResource>,
@@ -109,6 +113,14 @@ pub(super) struct Resources {
 pub(super) struct Cpu {
     #[serde(default)]
     pub(super) shares: u64,
+    pub(super) period: Option<u64>,
+    pub(super) quota: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Memory {
+    pub(super) limit: Option<i64>,
 }
 
 #[derive(Deserialize)]

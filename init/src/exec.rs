@@ -11,7 +11,14 @@ use crate::syscall::{check, string};
 use gflux_abi::launch::{self, Launch};
 use std::io;
 
-pub fn exec(config: &Launch, mode: Host, console: &Console, diagnostic: i32) -> io::Result<()> {
+pub fn exec(
+    config: &Launch,
+    mode: Host,
+    console: &Console,
+    diagnostic: i32,
+    member: Option<&str>,
+    parent: Option<&std::os::fd::OwnedFd>,
+) -> io::Result<()> {
     if let Some(score) = config.oom_score_adj {
         std::fs::write("/proc/self/oom_score_adj", score.to_string())?;
     }
@@ -22,17 +29,28 @@ pub fn exec(config: &Launch, mode: Host, console: &Console, diagnostic: i32) -> 
         )?;
     }
     namespace::enter_mount_namespace()?;
-    let device_group = if config.devices.is_empty() {
+    if let Some(parent) = parent {
+        arm_parent_death(parent)?;
+    }
+    if member.is_some() {
+        control::publish(
+            "workload.pid",
+            &std::fs::read_link("/proc/self")?.to_string_lossy(),
+        )?;
+    }
+    let device_group = if config.devices.is_empty() && member.is_none() {
         None
     } else {
-        let group = devices::DeviceGroup::join()?;
+        let group = devices::DeviceGroup::join(member)?;
         if config.namespaces & libc::CLONE_NEWCGROUP as u32 != 0 {
             namespace::enter_cgroup_namespace()?;
         }
         Some(group)
     };
-    filesystem::setup(config, mode)?;
-    if let Some(group) = device_group {
+    let cwd = filesystem::setup(config, mode, member)?;
+    if let Some(group) = device_group
+        && !config.devices.is_empty()
+    {
         group.enforce(&config.devices)?;
     }
     check(unsafe { libc::setsid() } as _, "application session")?;
@@ -55,14 +73,15 @@ pub fn exec(config: &Launch, mode: Host, console: &Console, diagnostic: i32) -> 
     if config.root_propagation != 0 {
         crate::mount::mount(None, c"/", None, config.root_propagation, None)?;
     }
-    check(
-        unsafe { libc::chdir(string(&config.cwd)?.as_ptr()) } as _,
-        "application cwd",
-    )?;
+    rustix::process::fchdir(&cwd)?;
+    drop(cwd);
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     restrict(config, &config.seccomp)?;
+    if let Some(parent) = parent {
+        arm_parent_death(parent)?;
+    }
     let handshake = console
         .handshake_write()
         .ok_or_else(|| io::Error::other("handshake write end is missing"))?;
@@ -144,6 +163,29 @@ pub fn restrict(process: &Launch, seccomp_program: &[u64]) -> io::Result<()> {
             unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1u64, 0u64, 0u64, 0u64) } as _,
             "no new privileges",
         )?;
+    }
+    Ok(())
+}
+
+/// Credential changes can clear PDEATHSIG. A pidfd closes the race if the
+/// parent died before this child installed (or reinstalled) the signal.
+fn arm_parent_death(parent: &std::os::fd::OwnedFd) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    check(
+        unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } as _,
+        "member parent-death signal",
+    )?;
+    let mut p = libc::pollfd {
+        fd: parent.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    if check(
+        unsafe { libc::poll(&mut p, 1, 0) } as _,
+        "member parent pidfd",
+    )? != 0
+    {
+        return Err(io::Error::other("member init exited"));
     }
     Ok(())
 }

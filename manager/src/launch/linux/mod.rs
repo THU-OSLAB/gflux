@@ -3,6 +3,7 @@
 pub(crate) mod agent;
 mod boot;
 mod options;
+pub(crate) mod pod;
 mod supervise;
 
 pub use supervise::run as supervise;
