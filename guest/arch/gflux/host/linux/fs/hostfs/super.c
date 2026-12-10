@@ -53,6 +53,7 @@ static struct inode *gflux_hostfs_alloc_inode(struct super_block *sb)
 		return NULL;
 	inode_init_once(&hi->inode);
 	mutex_init(&hi->open_lock);
+	mutex_init(&hi->xattr_lock);
 	INIT_LIST_HEAD(&hi->dir_lru);
 	hi->dir_fd = hi->read_fd = hi->write_fd = -1;
 	return &hi->inode;
@@ -117,7 +118,18 @@ static int gflux_hostfs_fill_super(struct super_block *sb, struct fs_context *fc
 	if (!sbi)
 		return -ENOMEM;
 	sbi->fd = export->fd;
-	sbi->shared = export->shared;
+	/*
+	 * The existing "shared" option selects mutable caching.  A read-only
+	 * export of the tree is immutable: this guest cannot write it and the
+	 * export contract promises the host leaves it unchanged.  Any other
+	 * export is changed only by this guest.
+	 */
+	if (export->shared)
+		sbi->cache = GFLUX_HOSTFS_CACHE_MUTABLE;
+	else if (sb_rdonly(sb))
+		sbi->cache = GFLUX_HOSTFS_CACHE_IMMUTABLE;
+	else
+		sbi->cache = GFLUX_HOSTFS_CACHE_EXCLUSIVE;
 	spin_lock_init(&sbi->dir_lock);
 	INIT_LIST_HEAD(&sbi->dir_lru);
 	sbi->host_uid = host_geteuid();
@@ -126,8 +138,12 @@ static int gflux_hostfs_fill_super(struct super_block *sb, struct fs_context *fc
 	sb->s_magic = HOSTFS_SUPER_MAGIC;
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_op = &gflux_hostfs_sb_ops;
-	if (sbi->shared)
-		set_default_d_op(sb, &gflux_hostfs_shared_dops);
+	sb->s_xattr = gflux_hostfs_xattr_handlers;
+#ifdef CONFIG_FS_POSIX_ACL
+	sb->s_flags |= SB_POSIXACL;
+#endif
+	if (sbi->cache == GFLUX_HOSTFS_CACHE_MUTABLE)
+		set_default_d_op(sb, &gflux_hostfs_mutable_dops);
 	/* Writeback needs a real BDI: the noop BDI has no writeback capability,
 	 * so dirty shared mappings would never reach the host and sync() would
 	 * skip this superblock.
@@ -163,7 +179,9 @@ static const struct fs_parameter_spec gflux_hostfs_params[] = {
 
 /*
  * "fd" registers the context's source tag for an inherited host descriptor;
- * "shared" marks an export the host may change. Both are bootstrap-only.
+ * "shared" selects mutable caching for an export the host may change.  A
+ * read-only mount selects immutable caching among the rest.  Both are
+ * bootstrap-only.
  */
 static int gflux_hostfs_parse_param(struct fs_context *fc,
 				    struct fs_parameter *param)

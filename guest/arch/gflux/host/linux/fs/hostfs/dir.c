@@ -168,9 +168,15 @@ void gflux_hostfs_at_put(struct gflux_hostfs_at *at)
 	dput(at->parent);
 }
 
+/*
+ * Only a mutable export revalidates names.  Exclusive and immutable exports
+ * have no d_revalidate op, so the VFS default accepts cached positive and
+ * negative dentries until memory pressure drops them: their names cannot
+ * change behind the guest.
+ */
 static void gflux_hostfs_dentry_expire(struct dentry *dentry)
 {
-	if (gflux_hostfs_sb(dentry->d_sb)->shared)
+	if (gflux_hostfs_sb(dentry->d_sb)->cache == GFLUX_HOSTFS_CACHE_MUTABLE)
 		dentry->d_time = jiffies + GFLUX_HOSTFS_TTL;
 }
 
@@ -185,6 +191,10 @@ static struct dentry *gflux_hostfs_lookup(struct inode *dir,
 
 	if (dentry->d_name.len > NAME_MAX)
 		return ERR_PTR(-ENAMETOOLONG);
+	/* A dcache miss needs one host statx to instantiate the inode.  Cached
+	 * names are not looked up again, and exclusive or immutable exports
+	 * install no d_revalidate, so this is the only per-name host call.
+	 */
 	dirfd = gflux_hostfs_dir_get(dentry->d_parent);
 	if (dirfd < 0)
 		return ERR_PTR(dirfd);
@@ -248,7 +258,7 @@ static int gflux_hostfs_revalidate(struct inode *dir, const struct qstr *name,
 	return 1;
 }
 
-const struct dentry_operations gflux_hostfs_shared_dops = {
+const struct dentry_operations gflux_hostfs_mutable_dops = {
 	.d_revalidate = gflux_hostfs_revalidate,
 };
 
@@ -320,6 +330,9 @@ static int gflux_hostfs_atomic_open(struct inode *dir, struct dentry *dentry,
 	if (!(flags & O_CREAT) || d_really_is_positive(dentry))
 		return finish_no_open(file, res);
 
+	err = gflux_hostfs_prepare_mode(dir, &mode);
+	if (err)
+		goto out;
 	dirfd = gflux_hostfs_dir_get(dentry->d_parent);
 	if (dirfd < 0) {
 		err = dirfd;
@@ -359,9 +372,14 @@ static int gflux_hostfs_make(struct inode *dir, struct dentry *dentry,
 			     const char *target)
 {
 	const char *name = dentry->d_name.name;
-	long dirfd = gflux_hostfs_dir_get(dentry->d_parent);
-	long err;
+	long dirfd, err;
 
+	if (node != GFLUX_HOSTFS_SYMLINK) {
+		err = gflux_hostfs_prepare_mode(dir, &mode);
+		if (err)
+			return err;
+	}
+	dirfd = gflux_hostfs_dir_get(dentry->d_parent);
 	if (dirfd < 0)
 		return dirfd;
 	switch (node) {
@@ -560,6 +578,12 @@ const struct inode_operations gflux_hostfs_dir_iops = {
 	.rename = gflux_hostfs_rename,
 	.getattr = gflux_hostfs_getattr,
 	.setattr = gflux_hostfs_setattr,
+	.listxattr = gflux_hostfs_listxattr,
+#ifdef CONFIG_FS_POSIX_ACL
+	.get_acl = gflux_hostfs_get_acl,
+	.get_inode_acl = gflux_hostfs_get_inode_acl,
+	.set_acl = gflux_hostfs_set_acl,
+#endif
 };
 
 const struct file_operations gflux_hostfs_dir_fops = {

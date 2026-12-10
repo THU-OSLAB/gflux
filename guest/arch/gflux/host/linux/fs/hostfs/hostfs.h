@@ -16,6 +16,8 @@
 #include <linux/stat.h>
 #include <linux/types.h>
 
+struct xattr_handler;
+
 #define GFLUX_HOSTFS_NAME "gflux_hostfs"
 #define GFLUX_HOSTFS_DIRBUF_SIZE 4096
 #define GFLUX_HOSTFS_DIRECT_IO_ALIGN 512
@@ -26,15 +28,27 @@
 /* Attribute and dentry lifetime on exports the host may change. */
 #define GFLUX_HOSTFS_TTL HZ
 #define GFLUX_HOSTFS_STATX (STATX_BASIC_STATS | STATX_MNT_ID)
+/* An attribute lifetime that never elapses, for exports that cannot change. */
+#define GFLUX_HOSTFS_ATTR_FOREVER ULONG_MAX
 
 /*
- * @shared: the host or another sandbox may change the export, so dentries
- * and attributes expire after GFLUX_HOSTFS_TTL; otherwise this guest is the
- * only writer and its caches are authoritative.
+ * @cache: which parts of the export can change behind the guest.
+ *
+ * An exclusive export is changed only by this guest: names are permanent and
+ * attributes are reloaded from the host only after the guest itself modified
+ * an inode.  An immutable export is read-only and promised unchanged, so its
+ * names and attributes are permanent.  A mutable export may change behind the
+ * guest, so names and attributes expire after GFLUX_HOSTFS_TTL.
  */
+enum gflux_hostfs_cache {
+	GFLUX_HOSTFS_CACHE_EXCLUSIVE,
+	GFLUX_HOSTFS_CACHE_IMMUTABLE,
+	GFLUX_HOSTFS_CACHE_MUTABLE,
+};
+
 struct gflux_hostfs_super {
 	int fd;
-	bool shared;
+	enum gflux_hostfs_cache cache;
 	uid_t host_uid;
 	gid_t host_gid;
 	/* Directory descriptors cached for this mount, least recently used first. */
@@ -57,6 +71,7 @@ static inline struct gflux_hostfs_super *gflux_hostfs_sb(struct super_block *sb)
 struct gflux_hostfs_inode {
 	struct inode inode;
 	u64 mnt_id;
+	/* jiffies when the attributes expire, or GFLUX_HOSTFS_ATTR_FOREVER. */
 	unsigned long attr_expire;
 	bool attr_stale;
 	const char *link;
@@ -64,8 +79,17 @@ struct gflux_hostfs_inode {
 	unsigned int dir_users;
 	struct list_head dir_lru;
 	struct mutex open_lock;
+	/* Serializes host xattr writes with the empty-list cache. */
+	struct mutex xattr_lock;
 	int read_fd;
 	int write_fd;
+	/*
+	 * Namespaces the host rejects and, on an export only this guest
+	 * writes, whether the object has no xattrs at all; see xattr.c.
+	 */
+	unsigned int xattr_unsupported;
+	bool xattr_empty;
+	bool xattr_nonempty;
 };
 
 static inline struct gflux_hostfs_inode *gflux_hostfs_i(struct inode *inode)
@@ -102,7 +126,19 @@ extern const struct address_space_operations gflux_hostfs_aops;
 extern const struct inode_operations gflux_hostfs_dir_iops;
 extern const struct file_operations gflux_hostfs_file_fops;
 extern const struct file_operations gflux_hostfs_dir_fops;
-extern const struct dentry_operations gflux_hostfs_shared_dops;
+extern const struct dentry_operations gflux_hostfs_mutable_dops;
+
+extern const struct xattr_handler * const gflux_hostfs_xattr_handlers[];
+ssize_t gflux_hostfs_listxattr(struct dentry *dentry, char *list, size_t size);
+int gflux_hostfs_prepare_mode(struct inode *dir, umode_t *mode);
+#ifdef CONFIG_FS_POSIX_ACL
+struct posix_acl *gflux_hostfs_get_acl(struct mnt_idmap *idmap,
+				       struct dentry *dentry, int type);
+struct posix_acl *gflux_hostfs_get_inode_acl(struct inode *inode, int type,
+					     bool rcu);
+int gflux_hostfs_set_acl(struct mnt_idmap *idmap, struct dentry *dentry,
+			 struct posix_acl *acl, int type);
+#endif
 
 struct inode *gflux_hostfs_iget(struct super_block *sb,
 				const struct statx *stx);

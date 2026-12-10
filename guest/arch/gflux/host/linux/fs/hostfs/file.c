@@ -158,6 +158,91 @@ static int gflux_hostfs_read_folio(struct file *file, struct folio *folio)
 	return ret;
 }
 
+/*
+ * The default readahead window is 32 pages, so one batch fills it with one
+ * host call while keeping the iovec and kmap arrays small enough for the
+ * kernel stack.
+ */
+#define GFLUX_HOSTFS_READAHEAD_FOLIOS 32
+
+/*
+ * A readahead request covers consecutive folios, so the batch is one host
+ * preadv. A short return is retried with the rest of the iovecs, like
+ * read_folio retries: a signal may shorten the read before the host file
+ * ends. Only a zero-byte read means EOF, and the rest of the batch is then
+ * zero-filled so those folios are still usable. A failed read leaves those
+ * folios not uptodate, and the page cache reads them again through
+ * read_folio.
+ */
+static void gflux_hostfs_readahead_batch(struct gflux_hostfs_inode *hi,
+					 struct folio **folios,
+					 struct iovec *iov, void **kmap,
+					 unsigned int nr)
+{
+	loff_t pos = folio_pos(folios[0]);
+	unsigned int i = 0, j;
+	bool eof = false;
+
+	while (i < nr) {
+		long ret = host_preadv(hi->read_fd, iov + i, nr - i, pos);
+
+		if (ret < 0)
+			break;
+		if (!ret) {
+			eof = true;
+			break;
+		}
+		while (i < nr && ret >= (long)iov[i].iov_len) {
+			ret -= (long)iov[i].iov_len;
+			pos += iov[i].iov_len;
+			i++;
+		}
+		if (i < nr) {
+			iov[i].iov_base += ret;
+			iov[i].iov_len -= ret;
+			pos += ret;
+		}
+	}
+
+	if (eof) {
+		for (j = i; j < nr; j++)
+			memset(iov[j].iov_base, 0, iov[j].iov_len);
+	}
+	for (j = nr; j-- > 0;) {
+		flush_dcache_folio(folios[j]);
+		kunmap_local(kmap[j]);
+		folio_end_read(folios[j], j < i || eof);
+	}
+}
+
+/*
+ * One preadv fills a batch, so a sequential read costs one host call per
+ * readahead window instead of one per folio. Each folio contributes one
+ * iovec of its own size, which also covers folios larger than a page.
+ */
+static void gflux_hostfs_readahead(struct readahead_control *rac)
+{
+	struct gflux_hostfs_inode *hi = gflux_hostfs_i(rac->mapping->host);
+	struct folio *folios[GFLUX_HOSTFS_READAHEAD_FOLIOS];
+	struct iovec iov[GFLUX_HOSTFS_READAHEAD_FOLIOS];
+	void *kmap[GFLUX_HOSTFS_READAHEAD_FOLIOS];
+	unsigned int nr = 0;
+	struct folio *folio;
+
+	while ((folio = readahead_folio(rac))) {
+		kmap[nr] = kmap_local_folio(folio, 0);
+		folios[nr] = folio;
+		iov[nr].iov_base = kmap[nr];
+		iov[nr].iov_len = folio_size(folio);
+		if (++nr == GFLUX_HOSTFS_READAHEAD_FOLIOS) {
+			gflux_hostfs_readahead_batch(hi, folios, iov, kmap, nr);
+			nr = 0;
+		}
+	}
+	if (nr)
+		gflux_hostfs_readahead_batch(hi, folios, iov, kmap, nr);
+}
+
 static int gflux_hostfs_writepages(struct address_space *mapping,
 				  struct writeback_control *wbc)
 {
@@ -279,6 +364,7 @@ static ssize_t gflux_hostfs_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
 
 const struct address_space_operations gflux_hostfs_aops = {
 	.read_folio = gflux_hostfs_read_folio,
+	.readahead = gflux_hostfs_readahead,
 	.writepages = gflux_hostfs_writepages,
 	.dirty_folio = filemap_dirty_folio,
 	.write_begin = gflux_hostfs_write_begin,

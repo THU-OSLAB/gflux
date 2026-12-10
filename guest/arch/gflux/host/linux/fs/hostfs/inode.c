@@ -11,6 +11,7 @@
 #include <linux/fs.h>
 #include <linux/limits.h>
 #include <linux/pagemap.h>
+#include <linux/posix_acl.h>
 #include <linux/slab.h>
 #include <linux/stat.h>
 #include <linux/string.h>
@@ -22,19 +23,29 @@ static const struct inode_operations gflux_hostfs_symlink_iops;
 static void gflux_hostfs_expire(struct inode *inode)
 {
 	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
+	struct gflux_hostfs_super *sbi = gflux_hostfs_sb(inode->i_sb);
 
 	hi->attr_stale = false;
-	if (gflux_hostfs_sb(inode->i_sb)->shared)
+	if (sbi->cache == GFLUX_HOSTFS_CACHE_MUTABLE)
 		hi->attr_expire = jiffies + GFLUX_HOSTFS_TTL;
+	else
+		hi->attr_expire = GFLUX_HOSTFS_ATTR_FOREVER;
 }
 
 bool gflux_hostfs_attr_valid(struct inode *inode)
 {
 	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
+	struct gflux_hostfs_super *sbi = gflux_hostfs_sb(inode->i_sb);
 
-	return !READ_ONCE(hi->attr_stale) &&
-	       (!gflux_hostfs_sb(inode->i_sb)->shared ||
-		time_before(jiffies, READ_ONCE(hi->attr_expire)));
+	/* The host promised to leave an immutable export unchanged, so even a
+	 * guest-side mutation of the cached inode cannot make it stale.
+	 */
+	if (sbi->cache == GFLUX_HOSTFS_CACHE_IMMUTABLE)
+		return true;
+	if (READ_ONCE(hi->attr_stale))
+		return false;
+	return READ_ONCE(hi->attr_expire) == GFLUX_HOSTFS_ATTR_FOREVER ||
+	       time_before(jiffies, READ_ONCE(hi->attr_expire));
 }
 
 /* Load host attributes; drop clean cached pages the host has changed. */
@@ -47,6 +58,9 @@ void gflux_hostfs_set_attr(struct inode *inode, const struct statx *stx)
 		 mtime.tv_nsec != stx->stx_mtime.tv_nsec ||
 		 i_size_read(inode) != stx->stx_size);
 
+	/* A shared export's ACLs may have changed with its attributes. */
+	if (gflux_hostfs_sb(inode->i_sb)->cache == GFLUX_HOSTFS_CACHE_MUTABLE)
+		forget_all_cached_acls(inode);
 	/* Page invalidation may sleep, so do it before taking i_lock. */
 	if (invalidate)
 		invalidate_mapping_pages(inode->i_mapping, 0, -1);
@@ -151,10 +165,21 @@ int gflux_hostfs_getattr(struct mnt_idmap *idmap, const struct path *path,
 			       unsigned int flags)
 {
 	struct inode *inode = d_inode(path->dentry);
+	struct gflux_hostfs_super *sbi = gflux_hostfs_sb(inode->i_sb);
+	unsigned int sync = flags & AT_STATX_SYNC_TYPE;
 
-	if ((flags & AT_STATX_SYNC_TYPE) == AT_STATX_FORCE_SYNC ||
-	    ((flags & AT_STATX_SYNC_TYPE) != AT_STATX_DONT_SYNC &&
-	     !gflux_hostfs_attr_valid(inode)))
+	/*
+	 * Only a mutable export has to ask the host again.  An exclusive
+	 * export refreshes attributes once after the guest changed them; an
+	 * immutable export never does.  A sync flag does not override either,
+	 * because this guest owns the authoritative inode state.
+	 */
+	if (sbi->cache == GFLUX_HOSTFS_CACHE_MUTABLE &&
+	    (sync == AT_STATX_FORCE_SYNC ||
+	     (sync != AT_STATX_DONT_SYNC && !gflux_hostfs_attr_valid(inode))))
+		gflux_hostfs_refresh(path->dentry);
+	else if (sbi->cache == GFLUX_HOSTFS_CACHE_EXCLUSIVE &&
+		 sync != AT_STATX_DONT_SYNC && !gflux_hostfs_attr_valid(inode))
 		gflux_hostfs_refresh(path->dentry);
 	generic_fillattr(&nop_mnt_idmap, request_mask, inode, stat);
 	return 0;
@@ -227,6 +252,9 @@ int gflux_hostfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 			goto out;
 	}
 	setattr_copy(&nop_mnt_idmap, inode, attr);
+	/* chmod also rewrites the mask of a host ACL. */
+	if (valid & ATTR_MODE)
+		forget_all_cached_acls(inode);
 	/* The host stamped its own ctime. */
 	WRITE_ONCE(gflux_hostfs_i(inode)->attr_stale, true);
 out:
@@ -274,6 +302,12 @@ static const char *gflux_hostfs_get_link(struct dentry *dentry,
 static const struct inode_operations gflux_hostfs_file_iops = {
 	.getattr = gflux_hostfs_getattr,
 	.setattr = gflux_hostfs_setattr,
+	.listxattr = gflux_hostfs_listxattr,
+#ifdef CONFIG_FS_POSIX_ACL
+	.get_acl = gflux_hostfs_get_acl,
+	.get_inode_acl = gflux_hostfs_get_inode_acl,
+	.set_acl = gflux_hostfs_set_acl,
+#endif
 };
 
 static const struct inode_operations gflux_hostfs_symlink_iops = {

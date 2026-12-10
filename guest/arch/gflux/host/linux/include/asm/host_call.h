@@ -115,6 +115,29 @@ static inline long host_fchown(int fd, uid_t uid, gid_t gid)
 	return host_syscall(__NR_fchown, fd, uid, gid);
 }
 
+/* Extended attributes. */
+static inline long host_fgetxattr(int fd, const char *name, void *value,
+				  size_t size)
+{
+	return host_syscall(__NR_fgetxattr, fd, name, value, size);
+}
+
+static inline long host_flistxattr(int fd, char *list, size_t size)
+{
+	return host_syscall(__NR_flistxattr, fd, list, size);
+}
+
+static inline long host_fsetxattr(int fd, const char *name,
+				  const void *value, size_t size, int flags)
+{
+	return host_syscall(__NR_fsetxattr, fd, name, value, size, flags);
+}
+
+static inline long host_fremovexattr(int fd, const char *name)
+{
+	return host_syscall(__NR_fremovexattr, fd, name);
+}
+
 /* Names relative to a directory descriptor. */
 static inline long host_openat(int dirfd, const char *name, int flags,
 			       umode_t mode)

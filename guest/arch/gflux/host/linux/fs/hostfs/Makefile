@@ -1,2 +1,2 @@
 # SPDX-License-Identifier: GPL-2.0
-obj-y += super.o inode.o dir.o file.o
+obj-y += super.o inode.o dir.o file.o xattr.o
