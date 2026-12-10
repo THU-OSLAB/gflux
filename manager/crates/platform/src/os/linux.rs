@@ -136,13 +136,15 @@ impl OwnedChild {
         Self::spawn_with_parent_signal(command, process_group, libc::SIGTERM)
     }
 
-    /// An OCI supervisor outlives the short-lived `create` command that starts
-    /// it. The runtime keeps its identity in the container state directory and
-    /// the shim controls its lifetime through the OCI kill and delete paths.
-    /// A parent-death signal would kill the supervisor as soon as `create`
-    /// returns, so this child is deliberately detached from that parent.
+    /// The Linux host process runs the guest kernel and the container
+    /// workload, and its parent is the OCI supervisor. The shim stops a
+    /// container by SIGKILLing that supervisor and then waiting for the init
+    /// exit, so the host process must die with its parent; a detached host
+    /// process would keep the workload alive and the delete path could never
+    /// reap it. The supervisor itself is spawned without a parent-death signal
+    /// because it outlives the short-lived `create` command.
     pub fn spawn_container(command: &mut Command) -> io::Result<Self> {
-        Self::spawn_with_parent_signal(command, true, 0)
+        Self::spawn_with_parent_signal(command, true, libc::SIGKILL)
     }
 
     fn spawn_with_parent_signal(

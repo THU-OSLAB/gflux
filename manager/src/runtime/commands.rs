@@ -197,6 +197,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
     {
         return Err(error("invalid container id"));
     }
+    let delete = command == "delete" && (rest.is_empty() || rest == ["--force"] || rest == ["-f"]);
     let creating = (command == "create")
         .then(|| CreateOptions::parse(&rest))
         .transpose()?;
@@ -211,7 +212,11 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
             .mode(0o700)
             .create(root)?;
     }
-    let root = fs::canonicalize(root)?;
+    let root = match fs::canonicalize(root) {
+        Ok(root) => root,
+        Err(e) if delete && e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
     let meta = fs::metadata(&root)?;
     if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
         return Err(error(
@@ -222,6 +227,12 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
     let control = dir.join("control");
     if let Some(options) = &creating {
         create_container(&dir, options)?;
+        return Ok(0);
+    }
+    // containerd deletes the task and then repeats `delete --force` while it
+    // cleans up the dead shim. The task delete removes this directory, so a
+    // repeated delete is a no-op instead of "No such file or directory".
+    if delete && !dir.try_exists()? {
         return Ok(0);
     }
     let guard = lock(&dir)?;
@@ -274,7 +285,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
                 signal::forward(&host_process, sig)?;
             }
         }
-        "delete" if rest.is_empty() || rest == ["--force"] || rest == ["-f"] => {
+        "delete" if delete => {
             if phase != "stopped" {
                 if phase != "created" && rest.is_empty() {
                     return Err(error("cannot delete a running container"));
