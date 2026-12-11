@@ -246,6 +246,16 @@ Subject: [PATCH] Linux 7.2: integrate the gflux Linux host
  
  /*
   * These functions allocate and free shadow memory for kernel modules.
+--- a/include/linux/mmzone.h
++++ b/include/linux/mmzone.h
+@@ -2030,5 +2030,7 @@
+ 
+ #define SECTION_NR_TO_ROOT(sec)	((sec) / SECTIONS_PER_ROOT)
++#ifndef NR_SECTION_ROOTS
+ #define NR_SECTION_ROOTS	DIV_ROUND_UP(NR_MEM_SECTIONS, SECTIONS_PER_ROOT)
++#endif
+ #define SECTION_ROOT_MASK	(SECTIONS_PER_ROOT - 1)
+ 
 --- a/include/linux/percpu-defs.h
 +++ b/include/linux/percpu-defs.h
 @@ -64,13 +64,15 @@

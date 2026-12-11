@@ -7,6 +7,8 @@
 
 unsigned long memory_start;
 unsigned long memory_end;
+/* Inline sparsemem lookups in loadable modules use this bound too. */
+EXPORT_SYMBOL(memory_end);
 
 void *empty_zero_page;
 EXPORT_SYMBOL(empty_zero_page);
