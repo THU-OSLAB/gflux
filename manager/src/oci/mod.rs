@@ -12,9 +12,9 @@ pub(crate) mod pod;
 
 pub(crate) use netns::{SANDBOX_NETNS, StartNet};
 
-use crate::exports::{Cache, Export, Manifest};
 use config::{Config, ConsoleSize};
 use gflux_abi::launch::{self, Launch};
+use platform::exports::{Cache, Export, Manifest};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -476,7 +476,7 @@ fn prepare_resources(
     {
         return Err(invalid("Pod export overlaps private runtime state"));
     }
-    crate::exports::validate_cache_aliases(&exports)?;
+    platform::exports::validate_cache_aliases(&exports)?;
     if uos && exports.len() + 1 + usize::from(!terminal) > gflux_abi::platform::MAX_PCI_DEVICES {
         return Err(invalid("too many OCI host exports"));
     }
@@ -559,7 +559,7 @@ fn prepare_resources(
     } else {
         MAX_MOUNTS + 2
     })?;
-    crate::exports::validate_cache_aliases(&manifest.exports)?;
+    platform::exports::validate_cache_aliases(&manifest.exports)?;
     fs::DirBuilder::new().mode(0o700).create(&directory)?;
     if let Some(control) = control {
         let state = control

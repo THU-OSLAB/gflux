@@ -3,6 +3,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use vm::qemu::parse_cpu_list;
+
 pub(super) struct Options {
     pub(super) bundle: PathBuf,
     pub(super) executable: PathBuf,
@@ -86,7 +88,7 @@ impl Options {
                 .cloned()
                 .ok_or_else(|| invalid(&format!("{name} is required for Linux")))
         };
-        let cpus = crate::qemu::parse_cpu_list(&required("--host-cpus")?)
+        let cpus = parse_cpu_list(&required("--host-cpus")?)
             .map_err(|error| invalid(&error))?
             .into_iter()
             .map(|cpu| cpu as u32)

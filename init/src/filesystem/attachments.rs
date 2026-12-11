@@ -2,15 +2,20 @@
 //! assembled. The manager names an attachment ID; this guest resolves it to
 //! its own registered block device and verifies the filesystem superblock
 //! before publishing any mounted data.
-use crate::control::{self, Attachment};
-use crate::{mount, syscall};
 use std::collections::HashSet;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions, read_to_string};
 use std::io;
+use std::mem::zeroed;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+use crate::control::{self, Attachment};
+use crate::{mount, syscall};
+
+#[cfg(test)]
+use std::fs;
 
 const MAX_ATTACHMENTS: usize = 8;
 const EXT4_MAGIC: u16 = 0xef53;
@@ -163,7 +168,7 @@ fn resolve_device(id: u32) -> io::Result<PathBuf> {
 fn resolve_device_from(sys_root: &Path, dev_root: &Path, id: u32) -> io::Result<PathBuf> {
     let name = device_name(id);
     let sysfs = sys_root.join("block").join(&name).join("dev");
-    let text = std::fs::read_to_string(&sysfs).map_err(|error| {
+    let text = read_to_string(&sysfs).map_err(|error| {
         io::Error::other(format!(
             "read attachment device {}: {error}",
             sysfs.display()
@@ -173,7 +178,7 @@ fn resolve_device_from(sys_root: &Path, dev_root: &Path, id: u32) -> io::Result<
         .map_err(|error| io::Error::other(format!("attachment device {name}: {error}")))?;
     let device = dev_root.join(&name);
     let path = syscall::string(device.to_string_lossy().as_ref())?;
-    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+    let mut status: libc::stat = unsafe { zeroed() };
     syscall::check(
         unsafe { libc::stat(path.as_ptr(), &mut status) } as _,
         &format!("stat attachment device {}", device.display()),
@@ -275,9 +280,8 @@ fn unmount(target: &str) -> io::Result<()> {
 }
 
 fn flush_and_unmount(target: &str) -> io::Result<()> {
-    let directory = std::fs::File::open(target).map_err(|error| {
-        io::Error::other(format!("open attachment target {target}: {error}"))
-    })?;
+    let directory = File::open(target)
+        .map_err(|error| io::Error::other(format!("open attachment target {target}: {error}")))?;
     syscall::check(
         unsafe { libc::syncfs(directory.as_raw_fd()) } as _,
         &format!("sync attachment filesystem {target}"),
@@ -394,24 +398,21 @@ mod tests {
 
     #[test]
     fn resolves_registered_device_from_sysfs() {
-        let root = std::env::temp_dir().join(format!(
-            "gflux-attachments-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = std::env::temp_dir().join(format!("gflux-attachments-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
         let sys = root.join("sys/block/gfluxblk1");
-        std::fs::create_dir_all(&sys).unwrap();
-        std::fs::write(sys.join("dev"), "8:16\n").unwrap();
+        fs::create_dir_all(&sys).unwrap();
+        fs::write(sys.join("dev"), "8:16\n").unwrap();
         let dev = root.join("dev");
-        std::fs::create_dir_all(&dev).unwrap();
+        fs::create_dir_all(&dev).unwrap();
         assert!(resolve_device_from(&root.join("sys"), &dev, 1).is_err());
-        std::fs::write(dev.join("gfluxblk1"), b"").unwrap();
+        fs::write(dev.join("gfluxblk1"), b"").unwrap();
         assert!(
             resolve_device_from(&root.join("sys"), &dev, 1)
                 .unwrap_err()
                 .to_string()
                 .contains("not a block device")
         );
-        std::fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&root).unwrap();
     }
 }

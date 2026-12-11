@@ -1,9 +1,9 @@
 //! OCI mount normalization into the launch mount table.
 use super::admission::{authorized_source, container_path, valid_string};
 use super::{MAX_MOUNTS, invalid};
-use crate::exports::{Cache, Export};
 use gflux_abi::launch;
 use gflux_abi::launch::Mount as LaunchMount;
+use platform::exports::{Cache, Export};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;

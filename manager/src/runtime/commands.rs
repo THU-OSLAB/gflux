@@ -1,18 +1,25 @@
 //! Container lifecycle commands: create, start, state, exec, kill and delete.
-use super::exec::{self, ExecOptions};
-use super::options::Options;
-use super::signal;
-use super::state::{Process, await_marker, error, lock, status};
-use gflux_manager_platform::process::ProcessIdentity;
-use serde_json::json;
+use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
+
+use platform::cgroup;
+use platform::process::ProcessIdentity;
+use serde_json::json;
+
+use crate::launch::linux::{self, agent};
+use crate::oci::{SANDBOX_NETNS, StartNet, pod, validate};
+use crate::runtime::exec::{self, ExecOptions};
+use crate::runtime::member;
+use crate::runtime::options::Options;
+use crate::runtime::signal;
+use crate::runtime::state::{Process, await_marker, error, lock, status};
 
 struct CreateOptions {
     bundle: PathBuf,
@@ -47,14 +54,18 @@ impl CreateOptions {
     }
 }
 
-fn kill_container(dir: &Path, process: &Process, running: bool) -> io::Result<()> {
+async fn kill_container(dir: &Path, process: &Process, running: bool) -> io::Result<()> {
     let control = dir.join("control");
     if running
         && let Ok(bytes) = fs::read(control.join("launch.bin"))
         && let Ok(launch) = gflux_abi::launch::Launch::decode(&bytes)
         && launch.flags & gflux_abi::launch::ROOT_OVERLAY != 0
-        && crate::launch::linux::agent::kill_workload(dir).is_ok()
-        && (process.owner.wait_for_exit(Duration::from_secs(5)).is_ok()
+        && agent::kill_workload(dir).is_ok()
+        && (process
+            .owner
+            .wait_for_exit(Duration::from_secs(5))
+            .await
+            .is_ok()
             || control.join("flushing").try_exists()?)
     {
         return Ok(());
@@ -62,10 +73,10 @@ fn kill_container(dir: &Path, process: &Process, running: bool) -> io::Result<()
     process.owner.signal(libc::SIGKILL)
 }
 
-fn create_container(
+async fn create_container(
     dir: &Path,
     options: &CreateOptions,
-    member: Option<&super::member::Owner>,
+    member: Option<&member::Owner>,
 ) -> io::Result<()> {
     let control = dir.join("control");
     let mut cmd = Command::new(env::current_exe()?);
@@ -82,9 +93,9 @@ fn create_container(
         // The Linux host process receives its own PTY when the supervisor starts it.
         cmd.arg("--console-socket")
             .arg(socket)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
     }
     for (key, option, required) in [
         ("GFLUX_KERNEL", "--kernel", true),
@@ -126,7 +137,7 @@ fn create_container(
             return Err(e);
         }
     };
-    let result = (|| {
+    let result: io::Result<()> = async {
         let pid = child.id() as i32;
         let p = Process {
             bundle: options.bundle.clone(),
@@ -135,7 +146,7 @@ fn create_container(
         let tmp = dir.join("process.tmp");
         fs::write(&tmp, serde_json::to_vec(&p)?)?;
         fs::rename(tmp, dir.join("process.json"))?;
-        await_marker(&control, "created", &p)?;
+        await_marker(&control, "created", &p).await?;
         if let Some(file) = &options.pidfile {
             let mut fd = OpenOptions::new()
                 .write(true)
@@ -148,25 +159,26 @@ fn create_container(
             }
         }
         Ok(())
-    })();
+    }
+    .await;
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
         if let Ok(fd) = File::open(dir.join("host-process.json")) {
             let host_process: ProcessIdentity = serde_json::from_reader(fd)?;
-            host_process.wait_for_exit(Duration::from_secs(5))?;
+            host_process.wait_for_exit(Duration::from_secs(5)).await?;
         }
         if let Some(owner) = member {
             owner.withdraw(dir)?;
         }
-        crate::platform::cgroup::cleanup(dir)?;
+        cgroup::cleanup(dir)?;
         fs::remove_dir_all(dir)?;
     }
     result
 }
 
 /// Run one lifecycle command using the options the shim passed.
-pub fn run() -> io::Result<u8> {
+pub async fn run() -> io::Result<u8> {
     let mut args = env::args().skip(1).peekable();
     if args.peek().is_some_and(|s| s == "__member") {
         args.next();
@@ -178,12 +190,13 @@ pub fn run() -> io::Result<u8> {
             .parent()
             .ok_or_else(|| error("missing member state directory"))?;
         let args: Vec<_> = args.collect();
-        let result = (|| {
+        let result = {
             let options = CreateOptions::parse(&args)?;
-            let owner =
-                super::member::Owner::load(dir)?.ok_or_else(|| error("missing Pod owner"))?;
-            owner.supervise(dir, &options.bundle, options.console_socket.as_deref())
-        })();
+            let owner = member::Owner::load(dir)?.ok_or_else(|| error("missing Pod owner"))?;
+            owner
+                .supervise(dir, &options.bundle, options.console_socket.as_deref())
+                .await
+        };
         if let Err(e) = &result {
             let _ = fs::write(dir.join("supervisor-error"), e.to_string());
         }
@@ -193,7 +206,7 @@ pub fn run() -> io::Result<u8> {
         args.next();
         let control = args.next().ok_or_else(|| error("missing control path"))?;
         let control = Path::new(&control);
-        let result = crate::launch::linux::supervise(args.collect(), Some(control));
+        let result = linux::supervise(args.collect(), Some(control)).await;
         if let (Err(reason), Some(dir)) = (&result, control.parent()) {
             let mut message = reason.to_string();
             if let Ok(console) = fs::read_to_string(dir.join("console.log")) {
@@ -206,17 +219,17 @@ pub fn run() -> io::Result<u8> {
     }
     if args.peek().is_some_and(|s| s == "__exec") {
         args.next();
-        return exec::proxy(args.collect());
+        return exec::proxy(args.collect()).await;
     }
     let mut options = Options::parse(&mut args)?;
-    let result = execute(&options.root, args);
+    let result = execute(&options.root, args).await;
     if let Err(reason) = &result {
         options.report(reason)?;
     }
     result
 }
 
-fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8> {
+async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8> {
     let command = args
         .next()
         .ok_or_else(|| error("expected create, start, state, exec, kill or delete"))?;
@@ -247,7 +260,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
             None,
         )
     };
-    if !crate::oci::pod::valid_id(&id) {
+    if !pod::valid_id(&id) {
         return Err(error("invalid container id"));
     }
     let delete = command == "delete" && (rest.is_empty() || rest == ["--force"] || rest == ["-f"]);
@@ -257,7 +270,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
     if let Some(options) = &creating {
         // Admission of the OCI document happens before any runtime directory,
         // lock or supervisor process is created.
-        crate::oci::validate(&options.bundle, false)?;
+        validate(&options.bundle, false)?;
     }
     if command == "create" {
         fs::DirBuilder::new()
@@ -279,13 +292,13 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
     let dir = root.join(&id);
     let control = dir.join("control");
     if let Some(options) = &creating {
-        if let Some(id) = crate::oci::pod::owner(&options.bundle, &id)? {
+        if let Some(id) = pod::owner(&options.bundle, &id)? {
             let sandbox = root.join(id);
             let _pod_guard = lock(&sandbox)?;
-            let owner = super::member::Owner::running(&sandbox)?;
-            create_container(&dir, options, Some(&owner))?;
+            let owner = member::Owner::running(&sandbox)?;
+            create_container(&dir, options, Some(&owner)).await?;
         } else {
-            create_container(&dir, options, None)?;
+            create_container(&dir, options, None).await?;
         }
         return Ok(0);
     }
@@ -297,7 +310,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
     }
     let guard = lock(&dir)?;
     let p: Process = serde_json::from_slice(&fs::read(dir.join("process.json"))?)?;
-    let member = super::member::Owner::load(&dir)?;
+    let member = member::Owner::load(&dir)?;
     let phase = status(&control, &p)?;
     match command.as_str() {
         "exec" => {
@@ -305,7 +318,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
             if phase != "running" {
                 return Err(error("exec requires a running container"));
             }
-            return exec::exec(&dir, &options, guard);
+            return exec::exec(&dir, &options, guard).await;
         }
         "state" if rest.is_empty() => {
             let mut state = json!({"ociVersion":"1.2.0","id":id,"status":phase,"bundle":p.bundle});
@@ -314,7 +327,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
             }
             let metadata = dir.join("annotations.json");
             if metadata.try_exists()? {
-                let annotations: std::collections::BTreeMap<String, String> =
+                let annotations: BTreeMap<String, String> =
                     serde_json::from_reader(File::open(metadata)?)?;
                 if !annotations.is_empty() {
                     state["annotations"] = json!(annotations);
@@ -326,13 +339,13 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
             if phase != "created" {
                 return Err(error("start requires a created container"));
             }
-            let mut network = if control.join(crate::oci::SANDBOX_NETNS).try_exists()? {
-                Some(crate::oci::StartNet::open(&p.owner)?)
+            let mut network = if control.join(SANDBOX_NETNS).try_exists()? {
+                Some(StartNet::open(&p.owner)?)
             } else {
                 None
             };
             let mut released = false;
-            let result = (|| {
+            let result = async {
                 if let Some(network) = network.as_mut() {
                     network.publish(&control)?;
                     network.remove_addresses()?;
@@ -343,8 +356,9 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
                     .mode(0o600)
                     .open(control.join("start"))?;
                 released = true;
-                await_marker(&control, "started", &p)
-            })();
+                await_marker(&control, "started", &p).await
+            }
+            .await;
             if let Err(reason) = result {
                 if released {
                     // A timed-out init must lose access to the veth before
@@ -357,7 +371,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
                     if member.is_none() {
                         let host: ProcessIdentity =
                             serde_json::from_reader(File::open(dir.join("host-process.json"))?)?;
-                        host.wait_for_exit(Duration::from_secs(5))?;
+                        host.wait_for_exit(Duration::from_secs(5)).await?;
                     }
                 }
                 if let Some(network) = network.as_mut()
@@ -373,7 +387,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
         "kill" => {
             let sig = signal::parse(signal.as_deref().unwrap())?;
             if sig == libc::SIGKILL {
-                kill_container(&dir, &p, phase == "running" && member.is_none())?;
+                kill_container(&dir, &p, phase == "running" && member.is_none()).await?;
             } else if member.is_some() {
                 p.owner.signal(sig)?;
             } else {
@@ -387,16 +401,16 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
                 if phase != "created" && rest.is_empty() {
                     return Err(error("cannot delete a running container"));
                 }
-                kill_container(&dir, &p, phase == "running" && member.is_none())?;
-                p.owner.wait_for_exit(Duration::from_secs(5))?;
+                kill_container(&dir, &p, phase == "running" && member.is_none()).await?;
+                p.owner.wait_for_exit(Duration::from_secs(5)).await?;
             }
             if let Some(owner) = member {
                 owner.withdraw(&dir)?;
             } else {
                 let host_process: ProcessIdentity =
                     serde_json::from_reader(File::open(dir.join("host-process.json"))?)?;
-                host_process.wait_for_exit(Duration::from_secs(5))?;
-                crate::platform::cgroup::cleanup(&dir)?;
+                host_process.wait_for_exit(Duration::from_secs(5)).await?;
+                cgroup::cleanup(&dir)?;
             }
             fs::remove_dir_all(dir)?;
         }

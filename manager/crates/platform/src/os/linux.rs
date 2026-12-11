@@ -1,12 +1,25 @@
-use super::{Accelerator, Capabilities, Os, Platform};
-use crate::process::ManagedProcess;
+use std::fs;
 use std::io;
-use std::mem::size_of;
+use std::mem::{size_of, zeroed};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::thread;
+use std::process::{Child, Command, ExitStatus, id};
 use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
+use rustix::process::{
+    Pid, PidfdFlags, Signal, kill_process, kill_process_group, pidfd_open, pidfd_send_signal,
+};
+use serde::{Deserialize, Serialize};
+use tokio::signal::unix::{Signal as TokioSignal, SignalKind, signal as unix_signal};
+use tokio::time::timeout;
+
+use crate::console::{ConsoleProvider, LinuxConsole};
+use crate::exports::{StorageProvider, VirtioFs};
+use crate::fd::AsyncFdIo;
+use crate::os::{Accelerator, Capabilities, Os, Platform};
+use crate::process::ManagedProcess;
 
 pub(super) struct Linux;
 pub(super) static PLATFORM: Linux = Linux;
@@ -24,11 +37,11 @@ impl Platform for Linux {
             bridged_terminal: true,
         }
     }
-    fn storage_provider(&self) -> Option<&dyn crate::exports::StorageProvider> {
-        Some(&crate::exports::VirtioFs)
+    fn storage_provider(&self) -> Option<&dyn StorageProvider> {
+        Some(&VirtioFs)
     }
-    fn console_provider(&self) -> Option<&dyn crate::console::ConsoleProvider> {
-        Some(&crate::console::LinuxConsole)
+    fn console_provider(&self) -> Option<&dyn ConsoleProvider> {
+        Some(&LinuxConsole)
     }
     fn check_vm_support(&self, _: Accelerator) -> io::Result<()> {
         Ok(())
@@ -50,7 +63,7 @@ impl Platform for Linux {
                 "CPU or thread ID exceeds Linux affinity capacity",
             ));
         }
-        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        let mut set: libc::cpu_set_t = unsafe { zeroed() };
         unsafe { libc::CPU_SET(cpu, &mut set) };
         if unsafe { libc::sched_setaffinity(tid as i32, size_of::<libc::cpu_set_t>(), &set) } != 0 {
             return Err(io::Error::last_os_error());
@@ -59,57 +72,41 @@ impl Platform for Linux {
     }
 }
 
-static STOP_SIGNAL: AtomicI32 = AtomicI32::new(0);
-static RESIZED: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn stop_signal(signal: i32) {
-    if signal == libc::SIGWINCH {
-        RESIZED.store(true, Ordering::Relaxed);
-    } else {
-        STOP_SIGNAL.store(signal, Ordering::Relaxed);
-    }
+/// Async host control signals and terminal resize notifications.
+pub struct Signals {
+    terminate: TokioSignal,
+    interrupt: TokioSignal,
+    hangup: TokioSignal,
+    resize: TokioSignal,
 }
 
-pub fn install_signals() -> io::Result<()> {
-    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGWINCH] {
-        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-        action.sa_sigaction = stop_signal as *const () as usize;
-        unsafe {
-            libc::sigemptyset(&mut action.sa_mask);
-            if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
-                return Err(io::Error::last_os_error());
-            }
+impl Signals {
+    /// Register control signal streams; must be called inside a Tokio runtime.
+    pub fn new() -> io::Result<Self> {
+        Ok(Self {
+            terminate: unix_signal(SignalKind::terminate())?,
+            interrupt: unix_signal(SignalKind::interrupt())?,
+            hangup: unix_signal(SignalKind::hangup())?,
+            resize: unix_signal(SignalKind::window_change())?,
+        })
+    }
+
+    /// Wait for the next control signal or terminal resize.
+    pub async fn next(&mut self) -> io::Result<Signal> {
+        tokio::select! {
+            _ = self.terminate.recv() => Ok(Signal::TERM),
+            _ = self.interrupt.recv() => Ok(Signal::INT),
+            _ = self.hangup.recv() => Ok(Signal::HUP),
+            _ = self.resize.recv() => Ok(Signal::WINCH),
         }
     }
-    Ok(())
-}
-
-pub fn interrupted() -> io::Result<()> {
-    match STOP_SIGNAL.load(Ordering::Relaxed) {
-        0 => Ok(()),
-        signal => Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            format!("supervisor received signal {signal}"),
-        )),
-    }
-}
-
-pub fn take_signal() -> Option<i32> {
-    match STOP_SIGNAL.swap(0, Ordering::Relaxed) {
-        0 => None,
-        signal => Some(signal),
-    }
-}
-
-pub fn take_resize() -> bool {
-    RESIZED.swap(false, Ordering::Relaxed)
 }
 
 /// Host processes and bridged OCI terminal VMs get private process groups. Raw
 /// bring-up VMs may retain the foreground group for direct stdio. Both get a
 /// parent-death signal and a post-prctl check.
 fn own(command: &mut Command, process_group: bool, parent_death_signal: i32) {
-    let parent = std::process::id() as libc::pid_t;
+    let parent = id() as libc::pid_t;
     unsafe {
         command.pre_exec(move || {
             if (process_group && libc::setpgid(0, 0) != 0)
@@ -171,75 +168,113 @@ impl OwnedChild {
         Ok(self.status)
     }
 
-    pub fn stop(&mut self) {
+    fn send_signal(&self, signal: Signal) {
+        let Some(pid) = Pid::from_raw(self.child.id() as i32) else {
+            return;
+        };
+        let _ = if self.process_group {
+            kill_process_group(pid, signal)
+        } else {
+            kill_process(pid, signal)
+        };
+    }
+
+    /// Stop the process group before Drop: SIGTERM, then SIGKILL after two seconds.
+    fn terminate_blocking(&mut self) {
         if self.status.is_some() {
             return;
         }
-        // The child has not been reaped, so its PGID cannot have been reused.
-        let target = if self.process_group {
-            -(self.child.id() as i32)
-        } else {
-            self.child.id() as i32
-        };
-        unsafe {
-            libc::kill(target, libc::SIGTERM);
-        }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match self.try_wait() {
-                Ok(Some(_)) => return,
-                Err(_) => break,
-                Ok(None) if Instant::now() >= deadline => break,
-                Ok(None) => thread::sleep(Duration::from_millis(10)),
-            }
-        }
-        unsafe {
-            libc::kill(target, libc::SIGKILL);
+        self.send_signal(Signal::TERM);
+        if !wait_pidfd(self.child.id() as i32, Some(Duration::from_secs(2))).unwrap_or(false) {
+            self.send_signal(Signal::KILL);
         }
         self.status = self.child.wait().ok();
     }
 }
 
+#[async_trait]
+impl ManagedProcess for OwnedChild {
+    fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        OwnedChild::try_wait(self)
+    }
+
+    /// Wait until the child exits without polling.
+    async fn wait_exit(&mut self) -> io::Result<ExitStatus> {
+        if let Some(status) = self.status {
+            return Ok(status);
+        }
+        if let Some(status) = self.child.try_wait()? {
+            self.status = Some(status);
+            return Ok(status);
+        }
+        if let Some(pidfd) = open_pidfd(self.child.id() as i32)? {
+            pidfd.readable().await?;
+        }
+        let status = self.child.wait()?;
+        self.status = Some(status);
+        Ok(status)
+    }
+
+    /// Stop the process group: SIGTERM, then SIGKILL after two seconds.
+    async fn stop(&mut self) {
+        if self.status.is_some() {
+            return;
+        }
+        self.send_signal(Signal::TERM);
+        if timeout(Duration::from_secs(2), self.wait_exit())
+            .await
+            .is_err()
+        {
+            self.send_signal(Signal::KILL);
+            self.status = self.child.wait().ok();
+        }
+    }
+}
+
 impl Drop for OwnedChild {
     fn drop(&mut self) {
-        self.stop();
+        self.terminate_blocking();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::ManagedProcess;
 
-    #[test]
-    fn stops_and_reaps_owned_child() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn stops_and_reaps_owned_child() {
         let mut command = Command::new("sleep");
         command.arg("30");
         let mut child = OwnedChild::spawn(&mut command, true).unwrap();
-        child.stop();
+        child.stop().await;
         assert!(child.try_wait().unwrap().is_some());
-        child.stop(); // cached status, never signals a potentially reused PID
+        child.stop().await; // cached status, never signals a potentially reused PID
     }
 
-    #[test]
-    fn preserves_exit_status() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn preserves_exit_status() {
         let mut command = Command::new("sh");
         command.args(["-c", "exit 7"]);
         let mut child = OwnedChild::spawn(&mut command, true).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                assert_eq!(status.code(), Some(7));
-                break;
-            }
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(1));
-        }
+        let status = child.wait_exit().await.unwrap();
+        assert_eq!(status.code(), Some(7));
     }
 }
 
-use serde::{Deserialize, Serialize};
-use std::fs;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+/// Open a pidfd registered with Tokio; None when the process is gone.
+fn open_pidfd(pid: i32) -> io::Result<Option<AsyncFdIo>> {
+    let pid = Pid::from_raw(pid).ok_or_else(|| io::Error::other("invalid process PID"))?;
+    match pidfd_open(pid, PidfdFlags::empty()) {
+        Ok(fd) => Ok(Some(AsyncFdIo::new(fd)?)),
+        Err(Errno::SRCH) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct ProcessIdentity {
@@ -271,15 +306,27 @@ impl ProcessIdentity {
         })
     }
 
-    pub fn wait_for_exit(&self, timeout: Duration) -> io::Result<()> {
-        let until = Instant::now() + timeout;
-        while self.alive()? {
-            if Instant::now() >= until {
-                return Err(io::Error::other("process did not stop"));
-            }
-            std::thread::sleep(Duration::from_millis(10));
+    /// Wait until the captured process is gone, driven by its pidfd.
+    pub async fn wait_exit(&self) -> io::Result<()> {
+        if !self.alive()? {
+            return Ok(());
         }
+        let Some(pidfd) = open_pidfd(self.pid)? else {
+            return Ok(());
+        };
+        // The pid may have been reused between alive() and pidfd_open().
+        if !self.alive()? {
+            return Ok(());
+        }
+        pidfd.readable().await?;
         Ok(())
+    }
+
+    pub async fn wait_for_exit(&self, limit: Duration) -> io::Result<()> {
+        match timeout(limit, self.wait_exit()).await {
+            Ok(result) => result,
+            Err(_) => Err(io::Error::other("process did not stop")),
+        }
     }
 
     /// True while the original process is live and has not become a zombie.
@@ -292,27 +339,43 @@ impl ProcessIdentity {
     }
     /// Send to the captured process after verifying the pidfd identity.
     pub fn signal(&self, signal: i32) -> io::Result<()> {
-        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid, 0) };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: pidfd_open returned a new descriptor for this process.
-        let fd = unsafe { OwnedFd::from_raw_fd(raw as i32) };
+        let pid = Pid::from_raw(self.pid).ok_or_else(|| io::Error::other("invalid process PID"))?;
+        let fd = pidfd_open(pid, PidfdFlags::empty())?;
         if !self.alive()? {
             return Err(io::Error::other("container process has exited"));
         }
-        if unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                fd.as_raw_fd(),
-                signal,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        let signal = unsafe { Signal::from_raw_unchecked(signal) };
+        pidfd_send_signal(&fd, signal)?;
         Ok(())
+    }
+}
+
+/// Block until the process exits or the timeout elapses; true when it exited.
+fn wait_pidfd(pid: i32, timeout: Option<Duration>) -> io::Result<bool> {
+    let pid = Pid::from_raw(pid).ok_or_else(|| io::Error::other("invalid process PID"))?;
+    let fd = match pidfd_open(pid, PidfdFlags::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::SRCH) => return Ok(true),
+        Err(e) => return Err(e.into()),
+    };
+    let deadline = timeout.map(|timeout| Instant::now() + timeout);
+    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+    loop {
+        let timespec = match deadline {
+            None => None,
+            Some(deadline) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                Some(Timespec {
+                    tv_sec: left.as_secs().min(i64::MAX as u64) as i64,
+                    tv_nsec: left.subsec_nanos().into(),
+                })
+            }
+        };
+        match poll(&mut fds, timespec.as_ref()) {
+            Ok(0) => return Ok(false),
+            Ok(_) => return Ok(true),
+            Err(Errno::INTR) => continue,
+            Err(e) => return Err(e.into()),
+        }
     }
 }

@@ -1,18 +1,22 @@
 //! Resolve every workload path against the held root; proc magic links never
 //! become host authority. Policies preserve restrictions on nested mounts.
-pub(crate) mod attachments;
+mod attachments;
 mod dev;
 mod mountpoints;
 mod mounts;
-pub(crate) mod overlay;
+mod overlay;
 mod policy;
+
+use std::io;
+use std::os::fd::{AsRawFd, OwnedFd};
+
+use gflux_abi::launch::{Launch, ROOT_READONLY};
 
 use crate::host::Host;
 use crate::mount;
 use crate::syscall;
-use gflux_abi::launch::{Launch, ROOT_READONLY};
-use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+
+pub(crate) use attachments::{finish as finish_attachments, prepare as prepare_attachments};
 
 pub const ROOT: &str = "/gflux-root";
 

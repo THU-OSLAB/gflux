@@ -1,10 +1,13 @@
 //! Generic QEMU VM launch used when no OCI platform support is available.
-use crate::qemu::VmConfig;
 use std::process::ExitCode;
 
-pub fn run(args: Vec<String>) -> ExitCode {
-    match VmConfig::parse(crate::platform::current(), args) {
-        Ok(config) => match crate::boot::boot(&config, crate::platform::current()) {
+use platform::display_command;
+use vm::boot::boot;
+use vm::qemu::VmConfig;
+
+pub async fn run(args: Vec<String>) -> ExitCode {
+    match VmConfig::parse(platform::current(), args) {
+        Ok(config) => match boot(&config, platform::current()).await {
             Ok(code) => ExitCode::from(code),
             Err(error) => {
                 eprintln!("gflux-manager: {error}");
@@ -19,7 +22,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
 }
 
 pub fn print_command(args: Vec<String>) -> ExitCode {
-    match VmConfig::parse(crate::platform::current(), args) {
+    match VmConfig::parse(platform::current(), args) {
         Ok(config) => {
             if config.console_log.is_some() {
                 eprintln!("gflux-manager: --console-log requires run-bundle with terminal=false");
@@ -27,7 +30,7 @@ pub fn print_command(args: Vec<String>) -> ExitCode {
             }
             let mut args = vec![config.qemu.display().to_string()];
             args.extend(config.args(None, None));
-            println!("{}", crate::platform::display_command(&args));
+            println!("{}", display_command(&args));
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -37,10 +40,10 @@ pub fn print_command(args: Vec<String>) -> ExitCode {
     }
 }
 
-pub fn run_bundle(_: Vec<String>) -> ExitCode {
+pub async fn run_bundle(_: Vec<String>) -> ExitCode {
     eprintln!(
         "gflux-manager: {:?} OCI storage/terminal support is not connected yet",
-        crate::platform::current().os()
+        platform::current().os()
     );
     ExitCode::from(2)
 }

@@ -5,5 +5,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
-gflux-manager-platform = { path = "../platform" }
+platform = { package = "gflux-manager-platform", path = "../platform" }
 serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "time", "net", "io-util"] }

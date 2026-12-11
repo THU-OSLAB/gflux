@@ -10,7 +10,7 @@
 
 use super::invalid;
 use gflux_abi::boot::{LinuxNet, NetArp};
-use gflux_manager_platform::process::ProcessIdentity;
+use platform::process::ProcessIdentity;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};

@@ -1,11 +1,14 @@
-use super::{Accelerator, Capabilities, Os, Platform};
-use crate::process::ManagedProcess;
+//! Windows host platform.
 use std::io;
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio::time::sleep;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Console::{
     CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
@@ -25,6 +28,12 @@ use windows_sys::Win32::System::Threading::{
     GetActiveProcessorGroupCount, OpenThread, ResumeThread, SetThreadGroupAffinity,
     THREAD_SET_INFORMATION, THREAD_SUSPEND_RESUME,
 };
+
+use crate::console::ConsoleProvider;
+use crate::exports::StorageProvider;
+use crate::os::{Accelerator, Capabilities, Os, Platform};
+use crate::process::ManagedProcess;
+
 pub(super) struct Windows;
 pub(super) static PLATFORM: Windows = Windows;
 impl Platform for Windows {
@@ -41,10 +50,10 @@ impl Platform for Windows {
             bridged_terminal: false,
         }
     }
-    fn storage_provider(&self) -> Option<&dyn crate::exports::StorageProvider> {
+    fn storage_provider(&self) -> Option<&dyn StorageProvider> {
         None
     }
-    fn console_provider(&self) -> Option<&dyn crate::console::ConsoleProvider> {
+    fn console_provider(&self) -> Option<&dyn ConsoleProvider> {
         None
     }
     fn check_vm_support(&self, accelerator: Accelerator) -> io::Result<()> {
@@ -195,44 +204,68 @@ mod tests {
     }
 }
 
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Signal {
+    Interrupt = 1,
+    Terminate = 2,
+    Resize = 3,
+}
+
 static STOP_SIGNAL: AtomicI32 = AtomicI32::new(0);
 unsafe extern "system" fn control(event: u32) -> i32 {
     let signal = match event {
-        CTRL_C_EVENT | CTRL_BREAK_EVENT => 2,
-        CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => 15,
+        CTRL_C_EVENT | CTRL_BREAK_EVENT => Signal::Interrupt,
+        CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => Signal::Terminate,
         _ => return 0,
     };
-    STOP_SIGNAL.store(signal, Ordering::Relaxed);
+    STOP_SIGNAL.store(signal as i32, Ordering::Relaxed);
     1
 }
-pub fn install_signals() -> io::Result<()> {
+fn install_signals() -> io::Result<()> {
     if unsafe { SetConsoleCtrlHandler(Some(control), 1) } == 0 {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
     }
 }
-pub fn interrupted() -> io::Result<()> {
-    if STOP_SIGNAL.load(Ordering::Relaxed) == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "supervisor received console stop",
-        ))
-    }
-}
-pub fn take_signal() -> Option<i32> {
+fn take_signal() -> Option<Signal> {
     match STOP_SIGNAL.swap(0, Ordering::Relaxed) {
-        0 => None,
-        signal => Some(signal),
+        signal if signal == Signal::Interrupt as i32 => Some(Signal::Interrupt),
+        signal if signal == Signal::Terminate as i32 => Some(Signal::Terminate),
+        _ => None,
     }
 }
-pub fn take_resize() -> bool {
+fn take_resize() -> bool {
     false
 }
 
+/// Async console control notifications for Windows hosts.
+pub struct Signals;
+
+impl Signals {
+    pub fn new() -> io::Result<Self> {
+        install_signals()?;
+        Ok(Self)
+    }
+
+    /// Wait for the next queued console signal or resize event.
+    pub async fn next(&mut self) -> io::Result<Signal> {
+        loop {
+            if let Some(signal) = take_signal() {
+                return Ok(signal);
+            }
+            if take_resize() {
+                return Ok(Signal::Resize);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
 struct Handle(HANDLE);
+// SAFETY: Windows handles may be closed or used from another thread.
+unsafe impl Send for Handle {}
 impl Drop for Handle {
     fn drop(&mut self) {
         unsafe { CloseHandle(self.0) };
@@ -315,7 +348,7 @@ impl OwnedChild {
             job,
         };
         if let Err(error) = resume_owned_process(owned.id()) {
-            owned.stop();
+            owned.terminate_blocking();
             return Err(error);
         }
         Ok(owned)
@@ -329,7 +362,7 @@ impl OwnedChild {
         }
         Ok(self.status)
     }
-    pub fn stop(&mut self) {
+    fn terminate_blocking(&mut self) {
         // Terminate descendants even after the direct child has exited.
         unsafe { TerminateJobObject(self.job.0, 1) };
         if self.status.is_none() {
@@ -337,38 +370,53 @@ impl OwnedChild {
         }
     }
 }
+#[async_trait]
+impl ManagedProcess for OwnedChild {
+    fn id(&self) -> u32 {
+        self.child.id()
+    }
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        OwnedChild::try_wait(self)
+    }
+    async fn wait_exit(&mut self) -> io::Result<ExitStatus> {
+        if let Some(status) = self.status {
+            return Ok(status);
+        }
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                self.status = Some(status);
+                return Ok(status);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+    async fn stop(&mut self) {
+        self.terminate_blocking();
+    }
+}
 impl Drop for OwnedChild {
     fn drop(&mut self) {
-        self.stop()
+        self.terminate_blocking()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
-    #[test]
-    fn preserves_exit_status() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn preserves_exit_status() {
         let mut command = Command::new("cmd");
         command.args(["/C", "exit 7"]);
         let mut child = OwnedChild::spawn(&mut command, true).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                assert_eq!(status.code(), Some(7));
-                break;
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        assert_eq!(child.wait_exit().await.unwrap().code(), Some(7));
     }
-    #[test]
-    fn stops_and_reaps_owned_child() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn stops_and_reaps_owned_child() {
         let mut command = Command::new("cmd");
         command.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
         let mut child = OwnedChild::spawn(&mut command, true).unwrap();
-        child.stop();
+        child.stop().await;
         assert!(child.try_wait().unwrap().is_some());
-        child.stop();
+        child.stop().await;
     }
 }

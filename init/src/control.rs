@@ -1,10 +1,15 @@
 //! The control directory is the only channel between the manager and init.
 //! Records are written atomically; the start gate is a one-byte protocol.
-use crate::syscall::check;
-use gflux_abi::launch::{self, Launch};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+use std::mem::zeroed;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use gflux_abi::launch::{self, Launch};
+
+use crate::syscall::check;
 
 pub const CONTROL: &str = "/gflux-control";
 
@@ -20,7 +25,8 @@ const ATTACHMENTS_VERSION: u32 = 1;
 /// One resource attachment declared by the manager. The attachment ID resolves
 /// to a block device registered in this guest; no host identity crosses the
 /// control file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Attachment {
     pub id: u32,
     pub role: String,
@@ -31,7 +37,8 @@ pub struct Attachment {
 }
 
 /// The parsed `/gflux-control/attachments.json` document.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AttachmentDocument {
     pub(crate) version: u32,
     pub(crate) attachments: Vec<Attachment>,
@@ -51,200 +58,93 @@ impl AttachmentDocument {
 
 /// Read and decode the bounded launch description published by the manager.
 pub fn load() -> io::Result<Launch> {
-    load_from(std::path::Path::new(CONTROL))
+    load_from(Path::new(CONTROL))
 }
-pub(crate) fn load_from(dir: &std::path::Path) -> io::Result<Launch> {
-    let file = std::fs::OpenOptions::new()
+pub(crate) fn load_from(dir: &Path) -> io::Result<Launch> {
+    let bytes = read_contract(
+        &dir.join("launch.bin"),
+        8,
+        launch::MAX_BYTES as u64,
+        "launch",
+    )?
+    .ok_or_else(|| io::Error::other("launch file is missing"))?;
+    Launch::decode(&bytes).map_err(|error| io::Error::other(error.to_string()))
+}
+
+/// Read one bounded regular control file without following symlinks.
+fn read_contract(
+    path: &Path,
+    minimum: u64,
+    maximum: u64,
+    what: &str,
+) -> io::Result<Option<Vec<u8>>> {
+    let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join("launch.bin"))
-        .map_err(|error| io::Error::other(format!("open: {error}")))?;
-    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io::Error::other(format!("open {what}: {error}"))),
+    };
+    let mut status: libc::stat = unsafe { zeroed() };
     check(
         unsafe { libc::fstat(file.as_raw_fd(), &mut status) } as _,
-        "launch fstat",
+        &format!("{what} fstat"),
     )?;
     if status.st_mode & libc::S_IFMT != libc::S_IFREG
-        || status.st_size < 8
-        || status.st_size as u64 > launch::MAX_BYTES as u64
+        || status.st_size < minimum as i64
+        || status.st_size as u64 > maximum
     {
-        return Err(io::Error::other("launch must be a bounded regular file"));
+        return Err(io::Error::other(format!(
+            "{what} must be a bounded regular file"
+        )));
     }
     let mut bytes = Vec::new();
-    file.take(launch::MAX_BYTES as u64 + 1)
+    file.take(maximum + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| io::Error::other(format!("read: {error}")))?;
-    Launch::decode(&bytes).map_err(|error| io::Error::other(error.to_string()))
+        .map_err(|error| io::Error::other(format!("read {what}: {error}")))?;
+    if bytes.len() as u64 > maximum {
+        return Err(io::Error::other(format!(
+            "{what} must be a bounded regular file"
+        )));
+    }
+    Ok(Some(bytes))
 }
 
 /// Read the start-time network contract as raw JSON.
 ///
 /// The manager creates the file after `created` and before the start gate, so
-/// its absence is a launch without the OCI network contract. A present but
-/// unreadable file fails the start.
+/// its absence is a launch without the OCI network contract.
 pub fn net_contract() -> io::Result<Option<Vec<u8>>> {
-    let file = match std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(NET)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(io::Error::other(format!("open network contract: {error}")));
-        }
-    };
-    let mut status: libc::stat = unsafe { std::mem::zeroed() };
-    check(
-        unsafe { libc::fstat(file.as_raw_fd(), &mut status) } as _,
-        "network contract fstat",
-    )?;
-    if status.st_mode & libc::S_IFMT != libc::S_IFREG
-        || status.st_size < 2
-        || status.st_size as u64 > NET_MAX_BYTES
-    {
-        return Err(io::Error::other(
-            "network contract must be a bounded regular file",
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(NET_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| io::Error::other(format!("read network contract: {error}")))?;
-    Ok(Some(bytes))
+    read_contract(Path::new(NET), 2, NET_MAX_BYTES, "network contract")
 }
 
 /// Read the start-time attachment contract. Absence means the launch has no
 /// attachments, which is the normal hostfs root path.
 pub fn attachments() -> io::Result<Vec<Attachment>> {
-    let file = match std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(ATTACHMENTS)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(io::Error::other(format!(
-                "open attachments contract: {error}"
-            )));
-        }
+    let Some(bytes) = read_contract(
+        Path::new(ATTACHMENTS),
+        2,
+        ATTACHMENTS_MAX_BYTES,
+        "attachments contract",
+    )?
+    else {
+        return Ok(Vec::new());
     };
-    let mut status: libc::stat = unsafe { std::mem::zeroed() };
-    check(
-        unsafe { libc::fstat(file.as_raw_fd(), &mut status) } as _,
-        "attachments contract fstat",
-    )?;
-    if status.st_mode & libc::S_IFMT != libc::S_IFREG
-        || status.st_size < 2
-        || status.st_size as u64 > ATTACHMENTS_MAX_BYTES
-    {
-        return Err(io::Error::other(
-            "attachments contract must be a bounded regular file",
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(ATTACHMENTS_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| io::Error::other(format!("read attachments contract: {error}")))?;
-    if bytes.len() as u64 > ATTACHMENTS_MAX_BYTES {
-        return Err(io::Error::other(
-            "attachments contract must be a bounded regular file",
-        ));
-    }
     parse_document(&bytes)?.into_attachments()
-}
-
-fn object<'a>(
-    value: &'a serde_json::Value,
-    fields: &[&str],
-    context: &str,
-) -> io::Result<&'a serde_json::Map<String, serde_json::Value>> {
-    let map = value
-        .as_object()
-        .ok_or_else(|| io::Error::other(format!("{context} must be an object")))?;
-    if let Some(key) = map.keys().find(|key| !fields.contains(&key.as_str())) {
-        return Err(io::Error::other(format!(
-            "{context}: unknown field `{key}`"
-        )));
-    }
-    if let Some(field) = fields.iter().find(|field| !map.contains_key(**field)) {
-        return Err(io::Error::other(format!(
-            "{context}: missing field `{field}`"
-        )));
-    }
-    Ok(map)
-}
-
-fn u32_field(
-    map: &serde_json::Map<String, serde_json::Value>,
-    field: &str,
-    context: &str,
-) -> io::Result<u32> {
-    let value = map[field]
-        .as_u64()
-        .ok_or_else(|| io::Error::other(format!("{context}: `{field}` must be an integer")))?;
-    u32::try_from(value)
-        .map_err(|_| io::Error::other(format!("{context}: `{field}` is out of range")))
-}
-
-fn string_field(
-    map: &serde_json::Map<String, serde_json::Value>,
-    field: &str,
-    context: &str,
-) -> io::Result<String> {
-    map[field]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| io::Error::other(format!("{context}: `{field}` must be a string")))
-}
-
-fn bool_field(
-    map: &serde_json::Map<String, serde_json::Value>,
-    field: &str,
-    context: &str,
-) -> io::Result<bool> {
-    map[field]
-        .as_bool()
-        .ok_or_else(|| io::Error::other(format!("{context}: `{field}` must be a boolean")))
 }
 
 /// Decode the strict attachment document schema. Unknown or missing fields are
 /// rejected before any resource is mounted.
 pub(crate) fn parse_document(bytes: &[u8]) -> io::Result<AttachmentDocument> {
-    let value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|error| io::Error::other(format!("parse attachments contract: {error}")))?;
-    let map = object(&value, &["version", "attachments"], "attachments contract")?;
-    let version = u32_field(map, "version", "attachments contract")?;
-    let entries = map["attachments"].as_array().ok_or_else(|| {
-        io::Error::other("attachments contract: `attachments` must be an array")
-    })?;
-    let mut attachments = Vec::with_capacity(entries.len());
-    for (index, entry) in entries.iter().enumerate() {
-        let context = format!("attachments contract attachments[{index}]");
-        let item = object(
-            entry,
-            &["id", "role", "target", "kind", "fstype", "readonly"],
-            &context,
-        )?;
-        attachments.push(Attachment {
-            id: u32_field(item, "id", &context)?,
-            role: string_field(item, "role", &context)?,
-            target: string_field(item, "target", &context)?,
-            kind: string_field(item, "kind", &context)?,
-            fstype: string_field(item, "fstype", &context)?,
-            readonly: bool_field(item, "readonly", &context)?,
-        });
-    }
-    Ok(AttachmentDocument {
-        version,
-        attachments,
-    })
+    serde_json::from_slice(bytes)
+        .map_err(|error| io::Error::other(format!("parse attachments contract: {error}")))
 }
 
 pub fn publish(name: &str, contents: &str) -> io::Result<()> {
     let temporary = format!("{CONTROL}/{name}.tmp");
-    let mut file = std::fs::OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
@@ -252,7 +152,7 @@ pub fn publish(name: &str, contents: &str) -> io::Result<()> {
     file.write_all(contents.as_bytes())?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(temporary, format!("{CONTROL}/{name}"))
+    fs::rename(temporary, format!("{CONTROL}/{name}"))
 }
 
 fn gate_byte(fd: i32, byte: u8, send: bool) -> io::Result<()> {
@@ -269,7 +169,7 @@ fn gate_byte(fd: i32, byte: u8, send: bool) -> io::Result<()> {
             return Ok(());
         }
         if n >= 0 {
-            if let Ok(reason) = std::fs::read_to_string(format!("{CONTROL}/failed")) {
+            if let Ok(reason) = fs::read_to_string(format!("{CONTROL}/failed")) {
                 return Err(io::Error::other(reason));
             }
             return Err(io::Error::other(format!(
@@ -293,7 +193,7 @@ pub fn await_start(fd: i32) -> io::Result<()> {
         events: libc::POLLIN,
         revents: 0,
     };
-    while !std::path::Path::new("/gflux-control/start").try_exists()? {
+    while !Path::new("/gflux-control/start").try_exists()? {
         let n = unsafe { libc::poll(&mut wait, 1, 20) };
         if n > 0 {
             return Err(io::Error::other("created process exited before start"));

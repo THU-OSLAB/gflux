@@ -1,21 +1,35 @@
 //! Linux host process supervision: terminal handoff, signal forwarding and result.
-use super::boot::boot;
-use super::options::{Options, invalid};
-use crate::exports::tree;
-use crate::oci;
-use crate::platform::cgroup;
-use crate::platform::console::pty;
-use crate::platform::process::{self, OwnedChild};
-use gflux_abi::linux::{guest_image, signal};
-use guest_image::Description;
 use std::fs;
 use std::io::{self, Write};
+use std::mem::zeroed;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant as StdInstant;
+
+#[cfg(test)]
+use gflux_abi::linux::guest_image;
+use gflux_abi::linux::guest_image::Description;
+use gflux_abi::linux::signal;
+use platform::Watcher;
+use platform::cgroup;
+use platform::console::pty;
+use platform::process::{ManagedProcess, OwnedChild, ProcessIdentity, Signal, Signals};
+use rustix::io::{FdFlags, fcntl_setfd};
+use tokio::time::{Instant, sleep_until};
+
+use crate::launch::linux::{
+    agent,
+    boot::boot,
+    options::{Options, invalid},
+    release_startup_heap,
+};
+use crate::oci;
+use platform::exports::tree;
 
 struct Terminal(Option<libc::termios>);
 impl Terminal {
@@ -23,7 +37,7 @@ impl Terminal {
         if !enabled {
             return Ok(Self(None));
         }
-        let mut saved = unsafe { std::mem::zeroed() };
+        let mut saved = unsafe { zeroed() };
         if unsafe { libc::tcgetattr(0, &mut saved) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -47,13 +61,15 @@ impl Drop for Terminal {
     }
 }
 
-pub fn run_bundle(args: Vec<String>) -> io::Result<u8> {
-    run(args, None)
+pub async fn run_bundle(args: Vec<String>) -> io::Result<u8> {
+    run(args, None).await
 }
 
 /// Run the Linux host process under a supervisor that waits for OCI start.
-pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
+pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let options = Options::parse(args)?;
+    // Register control signals before the host process can report readiness.
+    let mut signals = Signals::new()?;
     let executable = fs::canonicalize(&options.executable)?;
     let output = Command::new(&executable)
         .args(["describe", "--kernel"])
@@ -86,7 +102,7 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     }
     let agent = control
         .map(|control| {
-            super::agent::listen(
+            agent::listen(
                 control
                     .parent()
                     .ok_or_else(|| invalid("missing container directory"))?,
@@ -108,7 +124,6 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     file.write_all(&serde_json::to_vec(&config)?)?;
     file.sync_all()?;
     drop(file);
-    process::install_signals()?;
     let _terminal = Terminal::acquire(prepared.terminal && options.console_socket.is_none())?;
     let mut command = Command::new(executable);
     command.arg("run").arg("--config").arg(&config_path);
@@ -125,7 +140,7 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         // SAFETY: the listener remains alive until the child has been spawned.
         unsafe {
             command.pre_exec(move || {
-                rustix::io::fcntl_setfd(BorrowedFd::borrow_raw(fd), rustix::io::FdFlags::empty())?;
+                fcntl_setfd(BorrowedFd::borrow_raw(fd), FdFlags::empty())?;
                 Ok(())
             });
         }
@@ -162,7 +177,7 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     drop(command);
     drop(agent);
     if let Some(control) = control {
-        let host_process = process::ProcessIdentity::capture(child.id() as i32)?;
+        let host_process = ProcessIdentity::capture(child.id() as i32)?;
         let path = control
             .parent()
             .ok_or_else(|| invalid("missing container directory"))?
@@ -174,69 +189,90 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             .open(path)?;
         serde_json::to_writer(fd, &host_process)?;
     }
-    super::release_startup_heap();
+    release_startup_heap();
+    let child_pid = child.id();
+    let parent = prepared
+        .directory
+        .parent()
+        .ok_or_else(|| invalid("missing container state directory"))?;
+    let watch = Watcher::new(&[&prepared.directory, parent])?;
     let mut bootstrap = Instant::now();
-    let mut signal_deadline = None;
-    loop {
+    let mut signal_deadline: Option<Instant> = None;
+    let result = loop {
         if let Some(error) = prepared.failure()? {
-            return Err(io::Error::other(format!(
+            break Err(io::Error::other(format!(
                 "guest init failed: {}",
                 error.trim_end()
             )));
         }
-        if let Some(signal) = process::take_signal() {
-            if signal_deadline.is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "repeated supervisor signal",
-                ));
-            }
-            unsafe {
-                let value = libc::sigval {
-                    sival_ptr: signal::kill_signal(signal) as usize as *mut libc::c_void,
-                };
-                if libc::sigqueue(child.id() as _, signal::SIGNAL_DOORBELL, value) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            signal_deadline = Some(Instant::now() + Duration::from_secs(5));
-        }
-        if signal_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Linux workload did not exit after signal",
-            ));
-        }
-        if let Some(status) = child.try_wait()? {
-            return match prepared.result()? {
-                Some(code)
-                    if status.code() == Some(code as i32)
-                        && !prepared.directory.join("failed").exists() =>
-                {
-                    Ok(code)
-                }
-                _ => Err(io::Error::other(format!(
-                    "Linux host process exited without a matching workload result ({status}); control: {}",
-                    prepared.directory.display()
-                ))),
-            };
-        }
-        if control.is_some()
+        let created = control.is_some()
             && prepared.directory.join("created").exists()
-            && !prepared.directory.join("start").exists()
-        {
+            && !prepared.directory.join("start").exists();
+        if created {
             bootstrap = Instant::now();
         }
-        if !prepared.directory.join("started").exists()
-            && bootstrap.elapsed() > Duration::from_secs(30)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Linux bootstrap timeout",
-            ));
+        let started = prepared.directory.join("started").exists();
+        let bootstrap_deadline = if !started && !created {
+            Some(bootstrap + Duration::from_secs(30))
+        } else {
+            None
+        };
+        tokio::select! {
+            exit = child.wait_exit() => {
+                let status = exit?;
+                break match prepared.result()? {
+                    Some(code)
+                        if status.code() == Some(code as i32)
+                            && !prepared.directory.join("failed").exists() =>
+                    {
+                        Ok(code)
+                    }
+                    _ => Err(io::Error::other(format!(
+                        "Linux host process exited without a matching workload result ({status}); control: {}",
+                        prepared.directory.display()
+                    ))),
+                };
+            }
+            changed = watch.changed() => changed?,
+            signal = signals.next() => {
+                let signal = signal?;
+                if signal == Signal::WINCH {
+                    continue;
+                }
+                if signal_deadline.is_some() {
+                    break Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "repeated supervisor signal",
+                    ));
+                }
+                unsafe {
+                    let value = libc::sigval {
+                        sival_ptr: signal::kill_signal(signal.as_raw()) as usize as *mut libc::c_void,
+                    };
+                    if libc::sigqueue(child_pid as _, signal::SIGNAL_DOORBELL, value) != 0 {
+                        break Err(io::Error::last_os_error());
+                    }
+                }
+                signal_deadline = Some(Instant::now() + Duration::from_secs(5));
+            }
+            _ = sleep_until(bootstrap_deadline.unwrap_or(bootstrap)), if bootstrap_deadline.is_some() => {
+                break Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Linux bootstrap timeout",
+                ));
+            }
+            _ = sleep_until(signal_deadline.unwrap_or_else(Instant::now)), if signal_deadline.is_some() => {
+                break Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Linux workload did not exit after signal",
+                ));
+            }
         }
-        std::thread::sleep(Duration::from_millis(10));
+    };
+    if result.is_err() {
+        child.stop().await;
     }
+    result
 }
 
 #[cfg(test)]
@@ -247,6 +283,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
 
     struct Fixture(PathBuf);
     impl Fixture {
@@ -335,9 +379,12 @@ else:
             fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
             let watched = record.clone();
             let sender = std::thread::spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(5);
+                let deadline = StdInstant::now() + Duration::from_secs(5);
                 while !watched.exists() {
-                    assert!(Instant::now() < deadline, "host process never became ready");
+                    assert!(
+                        StdInstant::now() < deadline,
+                        "host process never became ready"
+                    );
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 unsafe {
@@ -358,7 +405,7 @@ else:
                 "--timer-cpu".into(),
                 "0".into(),
             ];
-            let result = run_bundle(args);
+            let result = block_on(run_bundle(args));
             sender.join().unwrap();
             assert_eq!(result.unwrap(), 143);
             fs::remove_dir_all(fs::read_to_string(record).unwrap()).unwrap();
@@ -414,7 +461,7 @@ else:
                 "--timer-cpu".into(),
                 "0".into(),
             ];
-            assert_eq!(run_bundle(args.clone()).unwrap(), 7);
+            assert_eq!(block_on(run_bundle(args.clone())).unwrap(), 7);
             let control = fs::read_to_string(&control_record).unwrap();
             fs::remove_dir_all(control).unwrap();
             let script = fs::read_to_string(&executable)
@@ -422,7 +469,7 @@ else:
                 .replace("sys.exit(7)", "sys.exit(0)");
             fs::write(&executable, script).unwrap();
             assert!(
-                run_bundle(args)
+                block_on(run_bundle(args))
                     .unwrap_err()
                     .to_string()
                     .contains("matching workload result")

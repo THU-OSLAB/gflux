@@ -1,8 +1,10 @@
 //! Mount installation used to assemble the workload's filesystem view.
-use crate::syscall::{check, string};
 use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::ptr::null;
+
+use crate::syscall::{check, string};
 
 pub const FSOPEN_CLOEXEC: u32 = 1;
 const FSCONFIG_SET_STRING: u32 = 1;
@@ -31,11 +33,11 @@ pub fn mount(
     check(
         unsafe {
             libc::mount(
-                source.map_or(std::ptr::null(), CStr::as_ptr),
+                source.map_or(null(), CStr::as_ptr),
                 target.as_ptr(),
-                kind.map_or(std::ptr::null(), CStr::as_ptr),
+                kind.map_or(null(), CStr::as_ptr),
                 flags as _,
-                data.map_or(std::ptr::null(), |s| s.as_ptr().cast()),
+                data.map_or(null(), |s| s.as_ptr().cast()),
             )
         } as _,
         &format!(
@@ -60,9 +62,7 @@ pub fn mkdir(path: &str, mode: u32) -> io::Result<()> {
 
 /// Create a filesystem context for `kind` with the new mount API.
 pub fn fsopen(kind: &CStr, flags: u32) -> io::Result<OwnedFd> {
-    let raw = unsafe {
-        libc::syscall(libc::SYS_fsopen, kind.as_ptr(), flags as libc::c_long)
-    };
+    let raw = unsafe { libc::syscall(libc::SYS_fsopen, kind.as_ptr(), flags as libc::c_long) };
     let fd = check(raw, &format!("fsopen {}", kind.to_string_lossy()))? as i32;
     // SAFETY: fsopen returned a new descriptor owned by this process.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
@@ -112,7 +112,7 @@ pub fn fsconfig_set_fd(context: &OwnedFd, key: &CStr, value: &OwnedFd) -> io::Re
         context,
         FSCONFIG_SET_FD,
         key.as_ptr(),
-        std::ptr::null(),
+        null(),
         value.as_raw_fd() as libc::c_long,
         &format!("fsconfig {} fd", key.to_string_lossy()),
     )
@@ -122,8 +122,8 @@ pub fn fsconfig_create(context: &OwnedFd) -> io::Result<()> {
     fsconfig(
         context,
         FSCONFIG_CMD_CREATE,
-        std::ptr::null(),
-        std::ptr::null(),
+        null(),
+        null(),
         0,
         "fsconfig create",
     )

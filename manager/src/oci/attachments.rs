@@ -1,9 +1,10 @@
 //! Admitted host resources attached to one guest instance generation.
-use super::{config::Config, invalid};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+use super::{config::Config, invalid};
 
 pub(crate) const ROLE_UPPER: &str = "upper";
 pub(crate) const TARGET_UPPER: &str = "/gflux-upper";

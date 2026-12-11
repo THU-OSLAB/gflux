@@ -1,18 +1,18 @@
 //! Command implementations shared by every host platform.
-use crate::launch::engine;
-use crate::platform;
 use std::process::{Command, ExitCode};
 
-pub fn run(args: Vec<String>) -> ExitCode {
-    engine::run(args)
+use crate::launch::engine;
+
+pub async fn run(args: Vec<String>) -> ExitCode {
+    engine::run(args).await
 }
 
 pub fn print_command(args: Vec<String>) -> ExitCode {
     engine::print_command(args)
 }
 
-pub fn run_bundle(args: Vec<String>) -> ExitCode {
-    engine::run_bundle(args)
+pub async fn run_bundle(args: Vec<String>) -> ExitCode {
+    engine::run_bundle(args).await
 }
 
 pub fn inspect_linux(args: Vec<String>) -> ExitCode {

@@ -1,11 +1,13 @@
 //! Signals of the OCI runtime: the names `kill` accepts, the doorbell that
 //! carries a signal to the guest init, and the signal descriptor an exec proxy
 //! relays from. The libc calls for signals of the runtime live here.
-use gflux_abi::linux::signal::{SIGNAL_DOORBELL, kill_signal};
-use gflux_manager_platform::process::ProcessIdentity;
-use rustix::process::{Pid, PidfdFlags};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+use gflux_abi::linux::signal::{SIGNAL_DOORBELL, kill_signal};
+use platform::AsyncFdIo;
+use platform::process::ProcessIdentity;
+use rustix::process::{Pid, PidfdFlags, getpid, getuid, pidfd_open};
 
 const NAMES: [(&str, i32); 34] = [
     ("HUP", libc::SIGHUP),
@@ -94,7 +96,7 @@ const _: () = assert!(size_of::<QueuedSignal>() == 128);
 /// passes it on to the workload.
 pub(super) fn forward(host: &ProcessIdentity, signal: i32) -> io::Result<()> {
     let pid = Pid::from_raw(host.pid).ok_or_else(|| io::Error::other("invalid host PID"))?;
-    let pidfd = rustix::process::pidfd_open(pid, PidfdFlags::empty())?;
+    let pidfd = pidfd_open(pid, PidfdFlags::empty())?;
     if !host.alive()? {
         return Err(io::Error::other("container host process has exited"));
     }
@@ -103,8 +105,8 @@ pub(super) fn forward(host: &ProcessIdentity, signal: i32) -> io::Result<()> {
         errno: 0,
         code: libc::SI_QUEUE,
         _pad: 0,
-        pid: rustix::process::getpid().as_raw_nonzero().get(),
-        uid: rustix::process::getuid().as_raw(),
+        pid: getpid().as_raw_nonzero().get(),
+        uid: getuid().as_raw(),
         value: kill_signal(signal) as usize,
         _rest: [0; 12],
     };
@@ -146,7 +148,7 @@ fn relayed(signal: i32) -> bool {
 /// The relayed signals, blocked in the calling single-threaded process and
 /// read from a signalfd. SIGKILL cannot be relayed: it ends the proxy, and the
 /// agent kills the guest process when the connection closes.
-pub(super) struct Relay(OwnedFd);
+pub(super) struct Relay(AsyncFdIo);
 
 impl Relay {
     pub(super) fn install() -> io::Result<Self> {
@@ -160,27 +162,34 @@ impl Relay {
             if libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            libc::signalfd(-1, &set, libc::SFD_CLOEXEC)
+            libc::signalfd(-1, &set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK)
         };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: signalfd returned a new descriptor.
-        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
+        Ok(Self(AsyncFdIo::new(unsafe { OwnedFd::from_raw_fd(fd) })?))
     }
 
-    /// Take one pending signal; call when the descriptor is readable.
-    pub(super) fn take(&self) -> io::Result<i32> {
+    pub(super) async fn readable(&self) -> io::Result<()> {
+        self.0.readable().await
+    }
+
+    /// Take one pending signal after the descriptor is readable.
+    pub(super) fn try_take(&self) -> io::Result<Option<i32>> {
         // struct signalfd_siginfo: 128 bytes, ssi_signo first.
         let mut info = [0u8; 128];
-        rustix::io::read(&self.0, &mut info)?;
-        Ok(u32::from_ne_bytes(info[..4].try_into().unwrap()) as i32)
-    }
-}
-
-impl AsFd for Relay {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.as_fd()
+        let count = match self.0.try_read(&mut info) {
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if count < 4 {
+            return Err(io::Error::other("short signalfd read"));
+        }
+        Ok(Some(
+            u32::from_ne_bytes(info[..4].try_into().unwrap()) as i32
+        ))
     }
 }
 

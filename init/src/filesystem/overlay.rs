@@ -1,9 +1,11 @@
 //! Assemble the read-only image and the attached writable layer into the
 //! workload's overlay root using directory descriptors and the new mount API.
-use super::{Exports, attachments};
-use crate::{mount, syscall};
 use std::io;
+use std::mem::zeroed;
 use std::os::fd::{AsRawFd, OwnedFd};
+
+use crate::filesystem::{Exports, attachments};
+use crate::{mount, syscall};
 
 pub(super) fn mount(exports: &Exports) -> io::Result<()> {
     mount::mkdir("/gflux-lower", 0o700)?;
@@ -29,11 +31,7 @@ pub(super) fn mount(exports: &Exports) -> io::Result<()> {
     mount::fsconfig_set_string(&context, c"redirect_dir", c"off")?;
     mount::fsconfig_set_string(&context, c"nfs_export", c"off")?;
     mount::fsconfig_create(&context)?;
-    let root = mount::fsmount(
-        &context,
-        mount::FSMOUNT_CLOEXEC,
-        mount::MOUNT_ATTR_NODEV,
-    )?;
+    let root = mount::fsmount(&context, mount::FSMOUNT_CLOEXEC, mount::MOUNT_ATTR_NODEV)?;
     mount::move_mount(
         root.as_raw_fd(),
         c"",
@@ -52,7 +50,7 @@ fn open_directory(path: &str) -> io::Result<OwnedFd> {
         )
     };
     let fd = syscall::fd(raw, &format!("open overlay directory {path}"))?;
-    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+    let mut status: libc::stat = unsafe { zeroed() };
     syscall::check(
         unsafe { libc::fstat(fd.as_raw_fd(), &mut status) } as _,
         &format!("stat overlay directory {path}"),

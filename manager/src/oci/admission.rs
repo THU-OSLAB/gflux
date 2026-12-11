@@ -1,7 +1,7 @@
 //! Authority admission for host paths and export caching policies.
 use super::invalid;
-use crate::exports::Cache;
 use gflux_abi::launch::MAX_DEVICE_RULES;
+use platform::exports::Cache;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;

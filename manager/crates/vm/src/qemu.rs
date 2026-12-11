@@ -1,7 +1,9 @@
 //! Host-neutral QEMU arguments. Subprocess launch never uses a shell.
-use gflux_manager_platform::{Accelerator, Os, Platform};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+
+use platform::{self, Accelerator, Os, Platform};
+
 #[derive(Clone, Debug)]
 pub struct VmConfig {
     pub name: String,
@@ -259,28 +261,25 @@ mod tests {
         ] {
             assert!(parse_bdf(bdf).is_err());
         }
-        let mut config = VmConfig::new(gflux_manager_platform::current());
+        let mut config = VmConfig::new(platform::current());
         config.vfio = vec!["0000:69:00.2".into()];
         let args = config.args(None, None);
         assert!(args.iter().any(
             |a| a == "vfio-pci,host=0000:69:00.2,id=gflux-vfio0,bus=pcie.0,addr=0x10,rombar=0"
         ));
         config.vfio.push(config.vfio[0].clone());
-        assert!(config.validate(gflux_manager_platform::current()).is_err());
+        assert!(config.validate(platform::current()).is_err());
         config.vfio.pop();
         config.accelerator = Accelerator::Tcg;
-        assert!(config.validate(gflux_manager_platform::current()).is_err());
+        assert!(config.validate(platform::current()).is_err());
     }
 
     #[test]
     fn rejects_bad_sizes_and_ranges() {
         for memory in ["", "0", "256M,id=x", "256MM", "-1G"] {
             assert!(
-                VmConfig::parse(
-                    gflux_manager_platform::current(),
-                    vec!["--memory".into(), memory.into()]
-                )
-                .is_err()
+                VmConfig::parse(platform::current(), vec!["--memory".into(), memory.into()])
+                    .is_err()
             );
         }
         assert_eq!(parse_cpu_list("4-6,9,2").unwrap(), vec![4, 5, 6, 9, 2]);
@@ -290,7 +289,7 @@ mod tests {
     }
     #[test]
     fn preserves_paths_in_argv() {
-        let mut config = VmConfig::new(gflux_manager_platform::current());
+        let mut config = VmConfig::new(platform::current());
         config.image = "path with spaces/guest.iso".into();
         assert_eq!(
             config.args(None, None).last().unwrap(),

@@ -102,7 +102,7 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
             .transpose()?;
     namespace::enter(&config, member.is_some())?;
     let has_upper = config.flags & launch::ROOT_OVERLAY != 0;
-    filesystem::attachments::prepare(has_upper)?;
+    filesystem::prepare_attachments(has_upper)?;
     let mut console = stdio::Console::prepare(&config, mode)?;
     let parent = member
         .map(|_| {
@@ -186,7 +186,7 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
             agent.kill()?;
             agent.wait()?;
         }
-        filesystem::attachments::finish()?;
+        filesystem::finish_attachments()?;
     }
     unsafe {
         libc::sync();

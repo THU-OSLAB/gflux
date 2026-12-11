@@ -1,16 +1,25 @@
 //! OCI member lifetime in an existing Linux Pod guest.
-use super::state::{Process, error, status};
-use crate::launch::linux::{agent, pod};
-use crate::{oci, platform::process::ProcessIdentity};
-use rustix::mount::{
-    MountFlags, MountPropagationFlags as Propagation, UnmountFlags, mount, mount_change, unmount,
-};
-use rustix::thread::{ThreadNameSpaceType as Ns, move_into_thread_name_spaces};
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
+
+use platform::exports::tree;
+use platform::process::ProcessIdentity;
+use rustix::io::Errno;
+use rustix::mount::{
+    MountFlags, MountPropagationFlags as Propagation, UnmountFlags, mount, mount_change, unmount,
+};
+use rustix::thread::{
+    ThreadNameSpaceType as Ns, UnshareFlags, move_into_thread_name_spaces, unshare_unsafe,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::launch::linux::{agent, pod, release_startup_heap};
+use crate::oci;
+use crate::runtime::exec;
+use crate::runtime::state::{Process, error, status};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Owner {
@@ -22,7 +31,7 @@ impl Owner {
     /// Called with the sandbox directory locked across the whole create.
     pub(super) fn running(sandbox: &Path) -> io::Result<Self> {
         let p: Process = serde_json::from_reader(File::open(sandbox.join("process.json"))?)?;
-        let annotations: std::collections::BTreeMap<String, String> =
+        let annotations: BTreeMap<String, String> =
             serde_json::from_reader(File::open(sandbox.join("annotations.json"))?)?;
         if annotations
             .get("io.kubernetes.cri.container-type")
@@ -95,8 +104,8 @@ impl Owner {
         let slot = self.slot(state);
         let result = self.in_mount_namespace(|| {
             match unmount(&slot, UnmountFlags::DETACH) {
-                Ok(()) | Err(rustix::io::Errno::INVAL) => (),
-                Err(rustix::io::Errno::NOENT) => return Ok(()),
+                Ok(()) | Err(Errno::INVAL) => (),
+                Err(Errno::NOENT) => return Ok(()),
                 Err(e) => return Err(e.into()),
             }
             fs::remove_dir(slot)
@@ -107,7 +116,7 @@ impl Owner {
         result
     }
 
-    pub(super) fn supervise(
+    pub(super) async fn supervise(
         &self,
         state: &Path,
         bundle: &Path,
@@ -130,19 +139,21 @@ impl Owner {
             Ok(())
         })?;
         drop(tree);
-        let result = (|| {
+        let result = async {
             let net = self.namespace("net")?;
             move_into_thread_name_spaces(net.as_fd(), Ns::NETWORK)?;
             let channel = self.connect(state)?;
-            crate::launch::linux::release_startup_heap();
-            super::exec::member(
+            release_startup_heap();
+            exec::member(
                 channel,
                 state.file_name().unwrap().to_str().unwrap(),
                 prepared.terminal,
                 prepared.console_size,
                 console,
             )
-        })();
+            .await
+        }
+        .await;
         self.withdraw(state)?;
         result
     }
@@ -152,7 +163,7 @@ impl Owner {
 /// sandbox sees all tags together in a single move_mount.
 fn stage(state: &Path, prepared: &oci::Prepared) -> io::Result<OwnedFd> {
     // SAFETY: each member supervisor owns its single thread and filesystem context.
-    unsafe { rustix::thread::unshare_unsafe(rustix::thread::UnshareFlags::NEWNS)? };
+    unsafe { unshare_unsafe(UnshareFlags::NEWNS)? };
     mount_change("/", Propagation::REC | Propagation::PRIVATE)?;
     let stage = state.join("stage");
     fs::create_dir(&stage)?;
@@ -164,7 +175,7 @@ fn stage(state: &Path, prepared: &oci::Prepared) -> io::Result<OwnedFd> {
         c"mode=0700",
     )?;
     for export in &prepared.manifest.exports {
-        let fd = crate::exports::tree::detach(&export.source, export.read_only, export.recursive)?;
+        let fd = tree::detach(&export.source, export.read_only, export.recursive)?;
         let target = stage.join(&export.tag);
         if File::from(fd.try_clone()?).metadata()?.is_dir() {
             fs::create_dir(&target)?;
@@ -173,5 +184,5 @@ fn stage(state: &Path, prepared: &oci::Prepared) -> io::Result<OwnedFd> {
         }
         pod::attach(&fd, &target)?;
     }
-    crate::exports::tree::detach(&stage, false, true)
+    tree::detach(&stage, false, true)
 }

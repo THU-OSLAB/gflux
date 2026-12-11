@@ -1,20 +1,22 @@
 //! Mount publication in the supervisor's private mount namespace.
-use crate::exports::tree;
-use rustix::mount::{
-    MountFlags, MountPropagationFlags as Propagation, MoveMountFlags, mount, mount_bind_recursive,
-    mount_change, move_mount,
-};
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::OwnedFd;
 use std::path::Path;
+
+use platform::exports::tree;
+use rustix::fs::CWD;
+use rustix::mount::{
+    MountFlags, MountPropagationFlags as Propagation, MoveMountFlags, mount, mount_bind_recursive,
+    mount_change, move_mount,
+};
 
 /// Attach a previously admitted tree. Its host-side mount attributes travel with it.
 pub(crate) fn attach(tree: &OwnedFd, target: &Path) -> io::Result<()> {
     move_mount(
         tree,
         "",
-        rustix::fs::CWD,
+        CWD,
         target,
         MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH,
     )?;

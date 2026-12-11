@@ -1,11 +1,11 @@
 #![cfg(target_os = "linux")]
-use gflux_manager::qmp::{Client, Endpoint};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use vm::qmp::{Client, Endpoint};
 
 struct Socket(PathBuf);
 impl Socket {
@@ -31,8 +31,8 @@ fn request(stream: &mut BufReader<UnixStream>) -> Value {
     stream.read_line(&mut line).unwrap();
     serde_json::from_str(&line).unwrap()
 }
-#[test]
-fn ignores_events_and_other_request_ids_before_resuming() {
+#[tokio::test(flavor = "current_thread")]
+async fn ignores_events_and_other_request_ids_before_resuming() {
     let socket = Socket::new();
     let listener = UnixListener::bind(&socket.0).unwrap();
     let server = thread::spawn(move || {
@@ -67,13 +67,13 @@ fn ignores_events_and_other_request_ids_before_resuming() {
         }
     });
     let endpoint = Endpoint::Unix(socket.0.clone());
-    let mut client = Client::connect(&endpoint).unwrap();
-    assert_eq!(client.cpu_threads(1).unwrap()[&0], 42);
-    client.resume().unwrap();
+    let mut client = Client::connect(&endpoint).await.unwrap();
+    assert_eq!(client.cpu_threads(1).await.unwrap()[&0], 42);
+    client.resume().await.unwrap();
     server.join().unwrap();
 }
-#[test]
-fn propagates_command_error_without_sending_cont() {
+#[tokio::test(flavor = "current_thread")]
+async fn propagates_command_error_without_sending_cont() {
     let socket = Socket::new();
     let listener = UnixListener::bind(&socket.0).unwrap();
     let server = thread::spawn(move || {
@@ -96,10 +96,11 @@ fn propagates_command_error_without_sending_cont() {
         stream.get_mut().flush().unwrap();
     });
     let endpoint = Endpoint::Unix(socket.0.clone());
-    let mut client = Client::connect(&endpoint).unwrap();
+    let mut client = Client::connect(&endpoint).await.unwrap();
     assert!(
         client
             .cpu_threads(1)
+            .await
             .unwrap_err()
             .to_string()
             .contains("test failure")

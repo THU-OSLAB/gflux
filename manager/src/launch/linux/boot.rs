@@ -1,14 +1,16 @@
 //! Host boot description built from one prepared OCI launch.
-use super::options::{Options, invalid, path};
-use crate::exports::{Cache, tree};
-use crate::oci;
-use gflux_abi::boot::{HostExport, LinuxBoot};
-use gflux_abi::linux::guest_image::Description;
-use serde::Serialize;
 use std::fs;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
+
+use gflux_abi::boot::{HostExport, LinuxBoot};
+use gflux_abi::linux::guest_image::Description;
+use platform::exports::{Cache, tree};
+use serde::Serialize;
+
+use crate::launch::linux::options::{Options, invalid, path};
+use crate::oci;
 
 #[derive(Serialize)]
 struct AttachmentsFile {
