@@ -19,6 +19,7 @@ typedef struct {
 
 void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr, bool slow);
 void gflux_revoke_aspace(struct mm_struct *mm);
+void gflux_flush_pending_pte_ops(void);
 
 #endif
 

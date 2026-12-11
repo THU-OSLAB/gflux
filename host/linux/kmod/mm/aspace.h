@@ -33,10 +33,9 @@ struct gflux_aspace *gflux_aspace_get(struct gflux_mm_ctx *ctx, u32 id);
 void gflux_aspace_put(struct gflux_aspace *aspace);
 int gflux_aspace_notifier_register(struct gflux_mm_ctx *ctx);
 int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size);
-int gflux_pte_publish(struct gflux_mm_ctx *ctx, unsigned long arg);
+int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg);
 void gflux_pte_publish_run(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 			   struct gflux_shadow_reserve *reserve,
 			   struct gflux_run_publish *shared, u32 count);
-int gflux_pte_revoke(struct gflux_mm_ctx *ctx, unsigned long arg);
 
 #endif

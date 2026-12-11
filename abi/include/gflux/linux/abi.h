@@ -32,8 +32,8 @@ enum {
 #define GFLUX_DEV_IO_MAP_VMALLOC _IO(GFLUX_DEV_IO_BASE, 0x4c)
 /* REGISTER_RAM takes a byte size starting at GFLUX_PHYS_BASE. */
 #define GFLUX_DEV_IO_REGISTER_RAM _IO(GFLUX_DEV_IO_BASE, 0x46)
-#define GFLUX_DEV_IO_PTE_PUBLISH _IO(GFLUX_DEV_IO_BASE, 0x47)
-#define GFLUX_DEV_IO_PTE_REVOKE _IO(GFLUX_DEV_IO_BASE, 0x48)
+/* Mixed modify/revoke PTE operation batch. */
+#define GFLUX_DEV_IO_PTE_BATCH _IO(GFLUX_DEV_IO_BASE, 0x47)
 
 /*
  * A host descriptor's readiness wakes a guest CPU event vector: the module

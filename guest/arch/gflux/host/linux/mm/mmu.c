@@ -13,6 +13,7 @@
 
 #include <asm/host_dev.h>
 #include <asm/host_ops.h>
+#include <asm/host_switcher.h>
 #include <asm/mmu.h>
 #include <asm/page.h>
 #include <asm/processor.h>
@@ -95,7 +96,10 @@ static bool gflux_pte_reduces(pte_t old, pte_t new)
 }
 
 /* A writer advances the epoch under the PTL before making its destructive
- * change, then revokes before unlocking or releasing any backing page.
+ * change, then revokes before unlocking or releasing any backing page. Inside
+ * a lazy MMU section the revokes of adjacent pages are merged and queued;
+ * every section that changes application PTEs leaves the mode, which sends
+ * the queue, before it drops the PTL.
  */
 static u64 gflux_next_pte_epoch(struct mm_struct *mm, unsigned long addr)
 {
@@ -105,44 +109,131 @@ static u64 gflux_next_pte_epoch(struct mm_struct *mm, unsigned long addr)
 	return atomic64_inc_return(&mm->context.pte_epoch);
 }
 
+static long gflux_flush_pte_ops(void)
+{
+	struct thread_struct *thread = &current->thread;
+	struct gflux_pte_batch batch = {
+		.ops = (unsigned long)thread->pte_ops,
+		.count = thread->nr_pte_ops,
+		.aspace_id = thread->pte_aspace_id,
+	};
+	unsigned int i;
+	bool revoke = false;
+	long ret;
+
+	/* A request without operations would seal the address space. */
+	if (!thread->nr_pte_ops)
+		return 0;
+	for (i = 0; i < thread->nr_pte_ops; i++)
+		revoke |= thread->pte_ops[i].kind == GFLUX_PTE_OP_REVOKE;
+	ret = gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_BATCH,
+				     (unsigned long)&batch);
+	if (ret) {
+		/* A rejected request with revokes is a guest bug; failed
+		 * publishes are resampled by the next fault.
+		 */
+		BUG_ON(revoke);
+		for (i = 0; i < thread->nr_pte_ops; i++)
+			gflux_record_publish_retry_range(thread->pte_ops[i].va,
+							 thread->pte_ops[i].nr);
+	} else {
+		for (i = 0; i < thread->nr_pte_ops; i++) {
+			struct gflux_pte_op *op = &thread->pte_ops[i];
+
+			if (op->kind == GFLUX_PTE_OP_REVOKE)
+				BUG_ON(op->status != 0);
+			else if (op->status)
+				gflux_record_publish_retry_range(op->va, op->nr);
+		}
+	}
+	thread->nr_pte_ops = 0;
+	thread->pte_aspace_id = 0;
+	return ret;
+}
+
+void gflux_flush_pending_pte_ops(void)
+{
+	if (!current->thread.nr_pte_ops)
+		return;
+	BUG_ON(is_lazy_mmu_mode_active());
+	gflux_flush_pte_ops();
+}
+
+/*
+ * Queue one PTE operation for the current address space. Adjacent revokes
+ * merge; a full queue or a different address space flushes the batch first.
+ */
+static void gflux_queue_pte_op(struct mm_struct *mm, u32 kind,
+			       unsigned long va, unsigned long nr,
+			       unsigned long hva, u32 prot, u64 epoch)
+{
+	struct thread_struct *thread = &current->thread;
+	struct gflux_pte_op *last = NULL;
+
+	if (thread->nr_pte_ops && thread->pte_aspace_id != mm->context.aspace_id)
+		gflux_flush_pte_ops();
+	if (thread->nr_pte_ops)
+		last = &thread->pte_ops[thread->nr_pte_ops - 1];
+	if (kind == GFLUX_PTE_OP_REVOKE && last &&
+	    last->kind == GFLUX_PTE_OP_REVOKE &&
+	    last->va + (last->nr << PAGE_SHIFT) == va) {
+		last->nr += nr;
+		if (epoch > last->epoch)
+			last->epoch = epoch;
+	} else {
+		if (thread->nr_pte_ops == ARRAY_SIZE(thread->pte_ops))
+			gflux_flush_pte_ops();
+		thread->pte_ops[thread->nr_pte_ops++] = (struct gflux_pte_op) {
+			.va = va,
+			.nr = nr,
+			.hva = hva,
+			.epoch = epoch,
+			.prot = prot,
+			.kind = kind,
+			.status = 0,
+		};
+	}
+	thread->pte_aspace_id = mm->context.aspace_id;
+}
+
+void arch_flush_lazy_mmu_mode(void)
+{
+	gflux_flush_pte_ops();
+}
+
 static void gflux_revoke_ptes(struct mm_struct *mm, unsigned long addr,
 			      unsigned int nr, u64 epoch)
 {
-	struct gflux_pte_revoke_entry entry = { .va = addr, .nr = nr };
-	struct gflux_pte_batch batch = {
-		.entries = (unsigned long)&entry,
-		.epoch = epoch,
-		.count = 1,
-		.aspace_id = mm->context.aspace_id,
-	};
-
-	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_REVOKE, (unsigned long)&batch));
+	gflux_queue_pte_op(mm, GFLUX_PTE_OP_REVOKE, addr, nr, 0, 0, epoch);
+	if (!is_lazy_mmu_mode_active())
+		arch_flush_lazy_mmu_mode();
 }
 
 void gflux_revoke_aspace(struct mm_struct *mm)
 {
 	struct gflux_pte_batch batch = {
+		.ops = 0,
 		.epoch = atomic64_inc_return(&mm->context.pte_epoch),
 		.aspace_id = mm->context.aspace_id,
 	};
 
-	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_REVOKE, (unsigned long)&batch));
+	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_BATCH, (unsigned long)&batch));
 }
 
 static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,
 			      unsigned int nr, pte_t pte, u64 epoch, bool slow)
 {
 	struct gflux_run_publish *run = &current->thread.publish;
-	struct gflux_pte_publish_entry entry = { .va = addr, .nr = nr };
-	struct gflux_pte_batch batch = {
-		.entries = (unsigned long)&entry,
+	struct gflux_pte_op entry = {
+		.va = addr,
+		.nr = nr,
 		.epoch = epoch,
-		.count = 1,
-		.aspace_id = vma->vm_mm->context.aspace_id,
+		.kind = GFLUX_PTE_OP_MODIFY,
 	};
+	u32 aspace_id = vma->vm_mm->context.aspace_id;
 
 	entry.prot = gflux_pte_prot(pte);
-	if (!batch.aspace_id || !entry.prot || addr < vma->vm_start ||
+	if (!aspace_id || !entry.prot || addr < vma->vm_start ||
 	    ((unsigned long)nr << PAGE_SHIFT) > vma->vm_end - addr ||
 	    !(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)))
 		return;
@@ -158,12 +249,12 @@ static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,
 		unsigned int i;
 
 		if (!run->count) {
-			run->aspace_id = batch.aspace_id;
+			run->aspace_id = aspace_id;
 			run->epoch = epoch;
 		}
-		if (run->epoch == epoch && run->aspace_id == batch.aspace_id) {
+		if (run->epoch == epoch && run->aspace_id == aspace_id) {
 			for (i = 0; i < run->count; i++) {
-				const struct gflux_pte_publish_entry *old = &run->entries[i];
+				const struct gflux_pte_op *old = &run->entries[i];
 
 				if (old->va == addr && old->hva == entry.hva &&
 				    old->nr == nr && old->prot == entry.prot)
@@ -176,8 +267,9 @@ static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,
 		}
 	}
 
-	/* A revoke can invalidate either snapshot; faults resnapshot the PTE. */
-	gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_PUBLISH, (unsigned long)&batch);
+	/* Slow or overflowing publishes share the deferred operation queue. */
+	gflux_queue_pte_op(vma->vm_mm, GFLUX_PTE_OP_MODIFY, addr, nr,
+			   entry.hva, entry.prot, epoch);
 }
 
 /* The MM calls this with the PTEs locked, including for MAP_POPULATE.

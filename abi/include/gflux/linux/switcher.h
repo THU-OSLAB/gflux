@@ -43,10 +43,10 @@ struct gflux_run_publish {
 	__u32 count;
 	__u32 retry;
 	__u32 pad;
-	struct gflux_pte_publish_entry entries[GFLUX_PTE_MAX_ENTRIES];
+	struct gflux_pte_op entries[GFLUX_PTE_MAX_ENTRIES];
 };
 
-_Static_assert(sizeof(struct gflux_run_publish) == 408, "gflux_run_publish size");
+_Static_assert(sizeof(struct gflux_run_publish) == 792, "gflux_run_publish size");
 
 /*
  * Register layout of struct pt_regs in the guest, followed by the application
@@ -119,7 +119,7 @@ struct gflux_thread_state {
 };
 
 _Static_assert(__builtin_offsetof(struct gflux_thread_state, publish) == 240, "publish offset");
-_Static_assert(sizeof(struct gflux_thread_state) == 648, "gflux_thread_state size");
+_Static_assert(sizeof(struct gflux_thread_state) == 1032, "gflux_thread_state size");
 
 
 #define GFLUX_DEV_IO_THREAD_STATE _IO(0x1000, 0x50)

@@ -288,11 +288,17 @@ asmlinkage struct gflux_thread_state *gflux_user_exit(struct pt_regs *regs,
 		irqentry_exit_to_user_mode(regs);
 		break;
 	}
+#if GFLUX_HOST_PUBLISHES
+	gflux_host_flush_pte_ops();
+#endif
 	return gflux_user_resume(regs);
 }
 
 /* Resume the application of the current task with the registers in regs. */
 __noreturn void syscall_ret_to_user(struct pt_regs *regs)
 {
+#if GFLUX_HOST_PUBLISHES
+	gflux_host_flush_pte_ops();
+#endif
 	gflux_run_user(gflux_user_resume(regs));
 }

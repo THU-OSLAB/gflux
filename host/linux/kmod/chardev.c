@@ -82,11 +82,8 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case GFLUX_DEV_IO_REGISTER_RAM:
 		err = gflux_register_ram(ctx, arg);
 		break;
-	case GFLUX_DEV_IO_PTE_PUBLISH:
-		err = gflux_pte_publish(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_PTE_REVOKE:
-		err = gflux_pte_revoke(ctx, arg);
+	case GFLUX_DEV_IO_PTE_BATCH:
+		err = gflux_pte_batch(ctx, arg);
 		break;
 	case GFLUX_DEV_IO_MM_FEATURES:
 		err = IS_ENABLED(CONFIG_HUGETLB_PMD_PAGE_TABLE_SHARING) ?

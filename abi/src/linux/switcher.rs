@@ -1,6 +1,6 @@
 //! Linux switcher state page shared by the guest kernel and host module.
 
-use super::mmap::{PTE_MAX_ENTRIES, PtePublishEntry};
+use super::mmap::{PTE_MAX_ENTRIES, PteOp};
 
 /// Maximum number of base pages in one RUN publication entry.
 pub const RUN_PUBLISH_MAX_PAGES: u32 = 16;
@@ -35,7 +35,7 @@ pub struct RunPublish {
     pub count: u32,
     pub retry: u32,
     pub pad: u32,
-    pub entries: [PtePublishEntry; PTE_MAX_ENTRIES],
+    pub entries: [PteOp; PTE_MAX_ENTRIES],
 }
 
 /// Saved application registers, in guest `pt_regs` order, followed by TLS bases.
@@ -83,8 +83,8 @@ pub struct ThreadState {
 }
 
 const _: () = {
-    assert!(size_of::<RunPublish>() == 408);
+    assert!(size_of::<RunPublish>() == 792);
     assert!(core::mem::offset_of!(RunPublish, count) == 12);
     assert!(core::mem::offset_of!(ThreadState, publish) == 240);
-    assert!(size_of::<ThreadState>() == 648);
+    assert!(size_of::<ThreadState>() == 1032);
 };

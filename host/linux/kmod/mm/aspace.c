@@ -232,7 +232,7 @@ static int aspace_commit(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 }
 
 static int publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
-			 const struct gflux_pte_publish_entry *e, unsigned int skip,
+			 const struct gflux_pte_op *e, unsigned int skip,
 			 unsigned int nr, u64 epoch, struct gflux_shadow_reserve *reserve)
 {
 	unsigned long va = e->va + ((unsigned long)skip << PAGE_SHIFT);
@@ -287,56 +287,14 @@ static bool range_valid(unsigned long va, unsigned long nr)
 	       nr && nr <= (GFLUX_PHYS_BASE - va) >> PAGE_SHIFT;
 }
 
-static bool publish_valid(const struct gflux_pte_publish_entry *e, unsigned long ram_end)
+static bool publish_valid(const struct gflux_pte_op *e, unsigned long ram_end)
 {
-	return range_valid(e->va, e->nr) && e->nr <= PTRS_PER_PTE &&
+	return e->kind == GFLUX_PTE_OP_MODIFY &&
+	       range_valid(e->va, e->nr) && e->nr <= PTRS_PER_PTE &&
 	       (e->prot == PROT_READ || e->prot == (PROT_READ | PROT_WRITE) ||
 		e->prot == (PROT_READ | PROT_EXEC)) &&
 	       e->hva >= GFLUX_PHYS_BASE && e->hva < ram_end &&
 	       PAGE_ALIGNED(e->hva) && e->nr <= (ram_end - e->hva) >> PAGE_SHIFT;
-}
-
-int gflux_pte_publish(struct gflux_mm_ctx *ctx, unsigned long arg)
-{
-	struct gflux_pte_publish_entry entries[GFLUX_PTE_MAX_ENTRIES];
-	unsigned long ram_end = smp_load_acquire(&ctx->ram_end);
-	struct gflux_shadow_reserve local = {}, *reserve = &local;
-	struct gflux_pte_batch batch;
-	struct gflux_aspace *aspace;
-	struct gflux_thread *thread;
-	unsigned int i, skip, nr;
-	int ret = 0;
-
-	if (copy_from_user(&batch, (void __user *)arg, sizeof(batch)))
-		return -EFAULT;
-	if (!batch.count || batch.count > ARRAY_SIZE(entries) || !ram_end)
-		return -EINVAL;
-	if (copy_from_user(entries, u64_to_user_ptr(batch.entries),
-			   batch.count * sizeof(entries[0])))
-		return -EFAULT;
-	for (i = 0; i < batch.count; i++) {
-		if (!publish_valid(&entries[i], ram_end))
-			return -EINVAL;
-	}
-	aspace = gflux_aspace_get(ctx, batch.aspace_id);
-	if (!aspace)
-		return -ENOENT;
-	/* A host thread keeps its reserve between calls, refilled here for
-	 * this call and for the next RUN, which cannot sleep.
-	 */
-	thread = gflux_current_thread(ctx);
-	if (thread)
-		reserve = &thread->reserve;
-	for (i = 0; i < batch.count && !ret; i++) {
-		for (skip = 0; skip < entries[i].nr && !ret; skip += nr) {
-			nr = min_t(unsigned int, entries[i].nr - skip, GFLUX_PUBLISH_CHUNK);
-			ret = publish_chunk(ctx, aspace, &entries[i], skip, nr, batch.epoch, reserve);
-		}
-	}
-	if (!thread)
-		gflux_shadow_reserve_free(&local);
-	gflux_aspace_put(aspace);
-	return ret;
 }
 
 /*
@@ -346,13 +304,14 @@ int gflux_pte_publish(struct gflux_mm_ctx *ctx, unsigned long arg)
  */
 static bool publish_fast(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 			 struct gflux_shadow_reserve *reserve,
-			 const struct gflux_pte_publish_entry *e, u64 epoch)
+			 const struct gflux_pte_op *e, u64 epoch)
 {
 	struct page *pages[GFLUX_RUN_PUBLISH_MAX_PAGES];
 	int got, ret = -EAGAIN;
 	u64 seq;
 
-	if (READ_ONCE(ctx->dead) || current->mm != ctx->mm || e->nr > ARRAY_SIZE(pages))
+	if (READ_ONCE(ctx->dead) || current->mm != ctx->mm ||
+	    e->kind != GFLUX_PTE_OP_MODIFY || e->nr > ARRAY_SIZE(pages))
 		return false;
 	seq = invalidate_snapshot(ctx);
 	got = get_user_pages_fast_only(e->hva, e->nr,
@@ -371,7 +330,7 @@ void gflux_pte_publish_run(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace
 			   struct gflux_shadow_reserve *reserve,
 			   struct gflux_run_publish *shared, u32 count)
 {
-	struct gflux_pte_publish_entry entries[GFLUX_PTE_MAX_ENTRIES];
+	struct gflux_pte_op entries[GFLUX_PTE_MAX_ENTRIES];
 	unsigned long ram_end = smp_load_acquire(&ctx->ram_end);
 	u32 key = READ_ONCE(shared->aspace_id), retry = 0;
 	u64 epoch = READ_ONCE(shared->epoch);
@@ -442,58 +401,124 @@ static void zap_table(struct gflux_shadow_meta *meta, unsigned long start,
 	spin_unlock(&zap->aspace->lock);
 }
 
-/* Clear the leaves in [start, end), one PTE table per lock hold. */
-static void zap_range(struct gflux_aspace *aspace, unsigned long start, unsigned long end)
+/*
+ * Seal the address space and clear every leaf, one PTE table per lock hold,
+ * then flush once.
+ */
+static void aspace_seal(struct gflux_aspace *aspace, u64 epoch)
 {
 	struct zap zap = { .aspace = aspace };
 
-	gflux_shadow_walk(aspace->root, start, end, zap_table, &zap);
+	spin_lock(&aspace->lock);
+	aspace->watermark = max(aspace->watermark, epoch);
+	aspace->sealed = true;
+	spin_unlock(&aspace->lock);
+	gflux_shadow_walk(aspace->root, 0, GFLUX_PHYS_BASE, zap_table, &zap);
 	/* Empty page tables stay linked until the root is freed. */
 	flush_cleared(aspace, zap.counted);
 }
 
-static void aspace_revoke(struct gflux_aspace *aspace,
-			  const struct gflux_pte_revoke_entry *entries,
-			  unsigned int count, u64 epoch)
+int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	unsigned int i;
-
-	spin_lock(&aspace->lock);
-	aspace->watermark = max(aspace->watermark, epoch);
-	if (!count)
-		aspace->sealed = true;
-	spin_unlock(&aspace->lock);
-	if (!count)
-		zap_range(aspace, 0, GFLUX_PHYS_BASE);
-	for (i = 0; i < count; i++)
-		zap_range(aspace, entries[i].va,
-			  entries[i].va + ((unsigned long)entries[i].nr << PAGE_SHIFT));
-}
-
-int gflux_pte_revoke(struct gflux_mm_ctx *ctx, unsigned long arg)
-{
-	struct gflux_pte_revoke_entry entries[GFLUX_PTE_MAX_ENTRIES];
+	struct gflux_shadow_reserve local = {}, *reserve = &local;
+	unsigned long ram_end = smp_load_acquire(&ctx->ram_end);
 	struct gflux_pte_batch batch;
 	struct gflux_aspace *aspace;
-	unsigned int i;
+	struct gflux_thread *thread;
+	struct gflux_pte_op *ops = NULL;
+	u64 watermark = 0;
+	struct zap zap;
+	unsigned int i, skip, nr;
+	bool any_revoke = false;
+	int ret = 0, err;
 
 	if (copy_from_user(&batch, (void __user *)arg, sizeof(batch)))
 		return -EFAULT;
-	if (batch.count > ARRAY_SIZE(entries))
+	if (batch.count > GFLUX_PTE_MAX_ENTRIES)
 		return -EINVAL;
-	if (batch.count && copy_from_user(entries, u64_to_user_ptr(batch.entries),
-					  batch.count * sizeof(entries[0])))
-		return -EFAULT;
-	for (i = 0; i < batch.count; i++) {
-		if (!range_valid(entries[i].va, entries[i].nr))
-			return -EINVAL;
+	if (batch.count) {
+		ops = kcalloc(batch.count, sizeof(ops[0]), GFP_KERNEL);
+		if (!ops)
+			return -ENOMEM;
+		if (copy_from_user(ops, u64_to_user_ptr(batch.ops),
+				   batch.count * sizeof(ops[0]))) {
+			ret = -EFAULT;
+			goto free_ops;
+		}
+		for (i = 0; i < batch.count; i++) {
+			ops[i].status = 0;
+			if (ops[i].kind == GFLUX_PTE_OP_MODIFY) {
+				if (!publish_valid(&ops[i], ram_end)) {
+					ret = -EINVAL;
+					goto free_ops;
+				}
+			} else if (ops[i].kind == GFLUX_PTE_OP_REVOKE) {
+				if (!range_valid(ops[i].va, ops[i].nr)) {
+					ret = -EINVAL;
+					goto free_ops;
+				}
+				any_revoke = true;
+				if (ops[i].epoch > watermark)
+					watermark = ops[i].epoch;
+			} else {
+				ret = -EINVAL;
+				goto free_ops;
+			}
+		}
 	}
 	aspace = gflux_aspace_get(ctx, batch.aspace_id);
-	if (!aspace)
-		return -ENOENT;
-	aspace_revoke(aspace, entries, batch.count, batch.epoch);
+	if (!aspace) {
+		ret = -ENOENT;
+		goto free_ops;
+	}
+	if (!batch.count) {
+		aspace_seal(aspace, batch.epoch);
+		goto put_aspace;
+	}
+	/* A host thread keeps its reserve between calls, refilled here for
+	 * this call and for the next RUN, which cannot sleep.
+	 */
+	thread = gflux_current_thread(ctx);
+	if (thread)
+		reserve = &thread->reserve;
+	if (any_revoke) {
+		spin_lock(&aspace->lock);
+		aspace->watermark = max(aspace->watermark, watermark);
+		spin_unlock(&aspace->lock);
+	}
+	zap.aspace = aspace;
+	zap.counted = false;
+	for (i = 0; i < batch.count; i++) {
+		struct gflux_pte_op *op = &ops[i];
+
+		if (op->kind == GFLUX_PTE_OP_REVOKE) {
+			gflux_shadow_walk(aspace->root, op->va,
+					  op->va + ((unsigned long)op->nr << PAGE_SHIFT),
+					  zap_table, &zap);
+			op->status = 0;
+			continue;
+		}
+		for (skip = 0; skip < op->nr; skip += nr) {
+			nr = min_t(unsigned int, op->nr - skip, GFLUX_PUBLISH_CHUNK);
+			err = publish_chunk(ctx, aspace, op, skip, nr, op->epoch, reserve);
+			if (err) {
+				op->status = err;
+				break;
+			}
+		}
+	}
+	if (any_revoke)
+		flush_cleared(aspace, zap.counted);
+	if (!thread)
+		gflux_shadow_reserve_free(&local);
+	if (copy_to_user(u64_to_user_ptr(batch.ops), ops,
+			 batch.count * sizeof(ops[0])))
+		ret = -EFAULT;
+put_aspace:
 	gflux_aspace_put(aspace);
-	return 0;
+free_ops:
+	kfree(ops);
+	return ret;
 }
 
 /*
@@ -510,7 +535,7 @@ static int aspace_destroy(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace)
 	spin_unlock(&aspace->lock);
 	if (!first)
 		return -ENOENT;
-	aspace_revoke(aspace, NULL, 0, 0);
+	aspace_seal(aspace, 0);
 	xa_erase(&ctx->aspaces, aspace->key);
 	/* The context's reference. */
 	gflux_aspace_put(aspace);

@@ -12,6 +12,7 @@
 #include <linux/smp.h>
 
 #include <asm/extable.h>
+#include <asm/mmu.h>
 #include <asm/sighandling.h>
 #include <asm/switcher.h>
 
@@ -69,21 +70,32 @@ void gflux_host_publish(struct gflux_thread_state *state)
 	run->count = 0;
 }
 
+void gflux_record_publish_retry_range(unsigned long va, unsigned long nr)
+{
+	struct thread_struct *thread = &current->thread;
+
+	if (thread->nr_publish_retries >= ARRAY_SIZE(thread->publish_retries))
+		return;
+	thread->publish_retries[thread->nr_publish_retries++] =
+		(struct gflux_pte_op) {
+			.va = va,
+			.nr = nr,
+			.kind = GFLUX_PTE_OP_MODIFY,
+		};
+}
+
 void gflux_record_publish_retries(const struct gflux_run_publish *run)
 {
 	struct thread_struct *thread = &current->thread;
-	unsigned int i, nr = 0;
+	unsigned int i;
 
 	if (!run->retry)
 		return;
 	for (i = 0; i < ARRAY_SIZE(run->entries); i++) {
 		if (run->retry & BIT(i))
-			thread->publish_retries[nr++] = (struct gflux_pte_revoke_entry) {
-				.va = run->entries[i].va,
-				.nr = run->entries[i].nr,
-			};
+			gflux_record_publish_retry_range(run->entries[i].va,
+							 run->entries[i].nr);
 	}
-	thread->nr_publish_retries = nr;
 }
 
 /* Retry by resampling the current PTE, not by replaying the batch. */
@@ -93,7 +105,7 @@ bool gflux_host_publish_retry(unsigned long address)
 	unsigned int i;
 
 	for (i = 0; i < thread->nr_publish_retries; i++) {
-		struct gflux_pte_revoke_entry *entry = &thread->publish_retries[i];
+		struct gflux_pte_op *entry = &thread->publish_retries[i];
 
 		if (address >= entry->va &&
 		    ((address - entry->va) >> PAGE_SHIFT) < entry->nr) {
@@ -102,6 +114,11 @@ bool gflux_host_publish_retry(unsigned long address)
 		}
 	}
 	return false;
+}
+
+void gflux_host_flush_pte_ops(void)
+{
+	gflux_flush_pending_pte_ops();
 }
 
 /*

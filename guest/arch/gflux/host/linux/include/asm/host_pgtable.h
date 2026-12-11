@@ -72,6 +72,16 @@ static inline void gflux_pte_clear_raw(pte_t *xp)
 
 void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep);
 
+/* A lazy MMU section queues its revokes and sends them in one host call. */
+static inline void arch_enter_lazy_mmu_mode(void)
+{
+}
+void arch_flush_lazy_mmu_mode(void);
+static inline void arch_leave_lazy_mmu_mode(void)
+{
+	arch_flush_lazy_mmu_mode();
+}
+
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 static inline int pmd_trans_huge(pmd_t pmd)
 {

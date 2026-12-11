@@ -168,6 +168,8 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	p->thread.fsbase = 0;
 	p->thread.publish.count = 0;
 	p->thread.nr_publish_retries = 0;
+	p->thread.nr_pte_ops = 0;
+	p->thread.pte_aspace_id = 0;
 
 	copy_fpstate(p);
 
@@ -248,6 +250,8 @@ void flush_thread(void)
 	current->thread.gsbase = 0;
 	current->thread.publish.count = 0;
 	current->thread.nr_publish_retries = 0;
+	current->thread.nr_pte_ops = 0;
+	current->thread.pte_aspace_id = 0;
 	memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
 	set_thread_flag(TIF_NEED_FPU_LOAD);
 }
