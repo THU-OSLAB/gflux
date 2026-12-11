@@ -51,6 +51,11 @@ int gflux_ipi_init(void)
 
 void init_IRQ(void)
 {
+	/* The IPI has a fixed Linux IRQ number; timer IRQs allocate on demand. */
+	int ret = irq_alloc_desc_at(GFLUX_IRQ_IPI, NUMA_NO_NODE);
+
+	if (ret < 0)
+		panic("cannot allocate gflux IPI descriptor %d: %d", GFLUX_IRQ_IPI, ret);
 	gflux_ipi_irq_chip = dummy_irq_chip;
 	gflux_ipi_irq_chip.name = "gflux-ipi";
 	gflux_ipi_irq_chip.irq_set_affinity = gflux_ipi_set_affinity;

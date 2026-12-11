@@ -13,6 +13,7 @@ config GFLUX_HOST_LINUX
 	select BUG
 	select DEVTMPFS
 	select SHMEM
+	select SPARSE_IRQ
 	select TMPFS
 	select FLAT_NODE_MEM_MAP
 	select LOCK_MM_AND_FIND_VMA 	if MMU
