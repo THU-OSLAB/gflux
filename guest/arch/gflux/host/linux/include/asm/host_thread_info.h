@@ -3,7 +3,7 @@
 #define _ASM_GFLUX_HOST_THREAD_INFO_H
 
 /* Thread information allocation.  */
-#define THREAD_SIZE_ORDER 4
+#define THREAD_SIZE_ORDER 3
 #define THREAD_SIZE (PAGE_SIZE << THREAD_SIZE_ORDER)
 
 #define TIF_NOTSC			21	/* RDTSC should fault in userspace */
