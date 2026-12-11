@@ -15,9 +15,10 @@ pub const ROOT_READONLY: u32 = 1;
 pub const TERMINAL: u32 = 2;
 pub const NO_NEW_PRIVILEGES: u32 = 4;
 pub const WAIT_FOR_START: u32 = 16;
+pub const ROOT_OVERLAY: u32 = 1 << 11;
 pub const MAX_SECCOMP_INSNS: usize = 4096;
 pub const MAX_DEVICE_RULES: usize = 256;
-const ALL_FLAGS: u32 = ROOT_READONLY | TERMINAL | NO_NEW_PRIVILEGES | WAIT_FOR_START;
+const ALL_FLAGS: u32 = ROOT_READONLY | TERMINAL | NO_NEW_PRIVILEGES | WAIT_FOR_START | ROOT_OVERLAY;
 const NEWNET: u32 = 0x4000_0000;
 const MS_REC: u64 = 0x4000;
 /// MS_UNBINDABLE, MS_PRIVATE, MS_SLAVE and MS_SHARED.
@@ -167,6 +168,7 @@ impl Launch {
             })
             || self.device_nodes.len() > MAX_STRINGS
             || self.flags & !ALL_FLAGS != 0
+            || self.flags & (ROOT_READONLY | ROOT_OVERLAY) == (ROOT_READONLY | ROOT_OVERLAY)
             || self.namespaces & !NAMESPACES != 0
             || self.umask > 0o777
             || self.argv.is_empty()

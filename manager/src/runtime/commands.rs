@@ -47,6 +47,21 @@ impl CreateOptions {
     }
 }
 
+fn kill_container(dir: &Path, process: &Process, running: bool) -> io::Result<()> {
+    let control = dir.join("control");
+    if running
+        && let Ok(bytes) = fs::read(control.join("launch.bin"))
+        && let Ok(launch) = gflux_abi::launch::Launch::decode(&bytes)
+        && launch.flags & gflux_abi::launch::ROOT_OVERLAY != 0
+        && crate::launch::linux::agent::kill_workload(dir).is_ok()
+        && (process.owner.wait_for_exit(Duration::from_secs(5)).is_ok()
+            || control.join("flushing").try_exists()?)
+    {
+        return Ok(());
+    }
+    process.owner.signal(libc::SIGKILL)
+}
+
 fn create_container(
     dir: &Path,
     options: &CreateOptions,
@@ -357,8 +372,9 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
         }
         "kill" => {
             let sig = signal::parse(signal.as_deref().unwrap())?;
-            if sig == libc::SIGKILL || member.is_some() {
-                // The host process dies with its supervisor (parent-death signal).
+            if sig == libc::SIGKILL {
+                kill_container(&dir, &p, phase == "running" && member.is_none())?;
+            } else if member.is_some() {
                 p.owner.signal(sig)?;
             } else {
                 let host_process: ProcessIdentity =
@@ -371,7 +387,7 @@ fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8
                 if phase != "created" && rest.is_empty() {
                     return Err(error("cannot delete a running container"));
                 }
-                p.owner.signal(libc::SIGKILL)?;
+                kill_container(&dir, &p, phase == "running" && member.is_none())?;
                 p.owner.wait_for_exit(Duration::from_secs(5))?;
             }
             if let Some(owner) = member {

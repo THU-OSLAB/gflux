@@ -1,6 +1,7 @@
 //! OCI preparation and authority admission. The guest init consumes a bounded,
 //! versioned launch description and uses normal Linux syscalls.
 pub mod admission;
+pub(crate) mod attachments;
 mod capabilities;
 mod config;
 mod devices;
@@ -43,6 +44,7 @@ pub struct Prepared {
     /// copies its configuration into the guest.
     pub(crate) netns: Option<netns::Plan>,
     pub(crate) console_size: (u16, u16),
+    pub(crate) attachments: Vec<attachments::AttachmentRequest>,
 }
 
 /// Process policy checks and derived values, shared by the workload and exec.
@@ -53,6 +55,8 @@ struct AdmittedProcess {
 }
 
 struct Admitted {
+    overlay: bool,
+    attachment: Option<attachments::AttachmentRequest>,
     cpu_weight: Option<u32>,
     process: AdmittedProcess,
     namespaces: u32,
@@ -228,9 +232,16 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     if !config.hostname.is_empty() && namespace_mask & libc::CLONE_NEWUTS as u32 == 0 {
         return Err(invalid("hostname requires a UTS namespace"));
     }
-    let cache = admission::root_cache(&config.annotations, config.root.readonly)?;
+    let attachment = attachments::requested(config, uos)?;
+    let overlay = attachment.is_some();
+    let cache = admission::root_cache(&config.annotations, config.root.readonly || overlay)?;
+    if overlay && cache == Cache::Mutable {
+        return Err(invalid("overlay requires a stable root image"));
+    }
     let _ = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
     Ok(Admitted {
+        overlay,
+        attachment,
         cpu_weight,
         process,
         namespaces: namespace_mask,
@@ -382,6 +393,8 @@ fn prepare_resources(
         pod::check_joins(&config, sandbox, pid)?;
     }
     let admitted = admit(&config, uos)?;
+    let overlay = admitted.overlay;
+    let attachments: Vec<_> = admitted.attachment.into_iter().collect();
     let member_resources = pod::is_member(&config)
         .then(|| pod::resources(&config.linux.resources))
         .transpose()?;
@@ -419,7 +432,13 @@ fn prepare_resources(
     let mut workload = process_launch(config.process, admitted.process);
     let namespaces = admitted.namespaces;
     let cache = admitted.cache;
-    let root_cache = if control.is_some() {
+    let root_cache = if overlay {
+        if control.is_none() {
+            return Err(invalid("persistent overlay requires OCI create"));
+        }
+        workload.flags |= launch::ROOT_OVERLAY;
+        Cache::Immutable
+    } else if control.is_some() {
         Cache::Mutable
     } else {
         cache
@@ -428,7 +447,7 @@ fn prepare_resources(
     let mut exports = vec![Export {
         tag: "gflux-root".into(),
         source: root,
-        read_only: config.root.readonly,
+        read_only: config.root.readonly || overlay,
         recursive: false,
         cache: root_cache,
         epoch: 1,
@@ -522,6 +541,14 @@ fn prepare_resources(
         cache: Cache::Mutable,
         epoch: 1,
     });
+    for attachment in &attachments {
+        if exports.iter().any(|export| {
+            attachment.source.starts_with(&export.source)
+                || export.source.starts_with(&attachment.source)
+        }) {
+            return Err(invalid("rootfs upper overlaps a workload export"));
+        }
+    }
     let manifest = Manifest {
         version: 1,
         exports,
@@ -569,6 +596,7 @@ fn prepare_resources(
         terminal,
         netns,
         console_size: (workload.width as u16, workload.height as u16),
+        attachments,
     })
 }
 

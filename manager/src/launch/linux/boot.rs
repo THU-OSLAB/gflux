@@ -4,9 +4,27 @@ use crate::exports::{Cache, tree};
 use crate::oci;
 use gflux_abi::boot::{HostExport, LinuxBoot};
 use gflux_abi::linux::guest_image::Description;
+use serde::Serialize;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
+
+#[derive(Serialize)]
+struct AttachmentsFile {
+    version: u32,
+    attachments: Vec<AttachmentRecord>,
+}
+
+#[derive(Serialize)]
+struct AttachmentRecord {
+    id: u32,
+    role: &'static str,
+    target: &'static str,
+    kind: &'static str,
+    fstype: String,
+    readonly: bool,
+}
 
 /// Describe the host boot and open the detached tree of every export; the
 /// trees must reach the host process with their descriptor numbers intact.
@@ -89,6 +107,33 @@ pub(super) fn boot(
         Some(fd) => format!("console=gflux_cons0 gflux.agent={fd}"),
         None => "console=gflux_cons0".into(),
     };
+    let mut attachments = Vec::new();
+    for (index, request) in prepared.attachments.iter().enumerate() {
+        let file = oci::attachments::open(&request.source)?;
+        let id = index as u32 + 1;
+        command_line.push_str(&format!(" gflux.attach={id}:{}", file.as_raw_fd()));
+        trees.push(file.into());
+        attachments.push(AttachmentRecord {
+            id,
+            role: oci::attachments::ROLE_UPPER,
+            target: oci::attachments::TARGET_UPPER,
+            kind: "block",
+            fstype: request.fstype.clone(),
+            readonly: false,
+        });
+    }
+    if !attachments.is_empty() {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o400)
+            .open(prepared.directory.join("attachments.json"))?;
+        file.write_all(&serde_json::to_vec(&AttachmentsFile {
+            version: 1,
+            attachments,
+        })?)?;
+        file.sync_all()?;
+    }
     if prepared.netns.is_some() {
         // Init selects the backend after the caller configures the sandbox.
         command_line.push_str(" gflux_net.ifname=");

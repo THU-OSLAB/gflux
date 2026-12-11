@@ -45,3 +45,21 @@ pub(crate) fn connect(state: &Path) -> io::Result<OwnedFd> {
     })?;
     Ok(connection)
 }
+
+/// Ask the guest to kill its application. The supervisor remains available
+/// to reap init after it has flushed and unmounted the persistent upper.
+pub(crate) fn kill_workload(state: &Path) -> io::Result<()> {
+    let socket = rustix::net::socket_with(
+        AddressFamily::UNIX,
+        SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )?;
+    at(state, |address| Ok(rustix::net::connect(&socket, address)?))?;
+    rustix::net::send(
+        &socket,
+        &gflux_abi::linux::agent::Message::KillWorkload.encode(),
+        rustix::net::SendFlags::NOSIGNAL,
+    )?;
+    Ok(())
+}

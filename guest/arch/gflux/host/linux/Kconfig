@@ -75,6 +75,16 @@ config GFLUX_NET
 	  netfilter; the host interface named on the command line with
 	  gflux_net.ifname= carries the frames.
 
+config GFLUX_BLOCK
+	bool "gflux block device over an attached host file descriptor"
+	depends on BLOCK
+	help
+	  A blk-mq disk whose requests are carried by pread and pwrite on a
+	  file descriptor of the host process. The guest command line names each
+	  attachment with gflux.attach=<id>:<fd>; the attachment is an
+	  engine-owned preformatted block snapshot or image. Without those tokens
+	  no disk is registered.
+
 config 64BIT
 	bool "64-bit kernel"
 	default y

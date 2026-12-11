@@ -101,6 +101,8 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
             .then(agent::Agent::spawn)
             .transpose()?;
     namespace::enter(&config, member.is_some())?;
+    let has_upper = config.flags & launch::ROOT_OVERLAY != 0;
+    filesystem::attachments::prepare(has_upper)?;
     let mut console = stdio::Console::prepare(&config, mode)?;
     let parent = member
         .map(|_| {
@@ -156,9 +158,7 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
         control::release_start(handshake.as_raw_fd())?;
     }
     control::await_exec(&handshake)?;
-    if let Some(agent) = agent {
-        agent.attach(child)?;
-    }
+    let mut agent = agent.map(|agent| agent.attach(child)).transpose()?;
     publish("started", "started\n")?;
     let status = match mode {
         Host::Linux if console.terminal() => reaper::reap(child)?,
@@ -177,6 +177,17 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
     } else {
         128 + libc::WTERMSIG(status)
     } as u8;
+    if has_upper {
+        // Once the workload has stopped, a slow filesystem flush must be
+        // allowed to finish even if the runtime's signal deadline expires.
+        publish("flushing", "flushing\n")?;
+        // The exec agent pins the workload root even after its PID has exited.
+        if let Some(agent) = agent.as_mut() {
+            agent.kill()?;
+            agent.wait()?;
+        }
+        filesystem::attachments::finish()?;
+    }
     unsafe {
         libc::sync();
     }

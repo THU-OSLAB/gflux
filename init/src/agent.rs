@@ -28,7 +28,7 @@ use std::process::{Child, Command, Stdio};
 const QUEUED_RECORDS: usize = 8;
 
 /// Spawned by init; learns the workload process once it has executed.
-pub struct Agent(std::process::ChildStdin);
+pub struct Agent(Child);
 
 impl Agent {
     /// Start the agent from this init binary without touching the workload's
@@ -39,21 +39,22 @@ impl Agent {
             .open("/dev/kmsg")
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
-        let mut child = Command::new("/proc/self/exe")
+        let child = Command::new("/proc/self/exe")
             .arg("--agent")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(stderr)
             .spawn()?;
-        Ok(Self(child.stdin.take().unwrap()))
+        Ok(Self(child))
     }
 
     /// Hand over the workload's PID, as seen in init's PID namespace. Call
     /// only after the workload has executed: the agent then records its
     /// final root and cgroup.
-    pub fn attach(mut self, workload: i32) -> io::Result<()> {
+    pub fn attach(mut self, workload: i32) -> io::Result<Child> {
         use std::io::Write;
-        writeln!(self.0, "{workload}")
+        writeln!(self.0.stdin.take().unwrap(), "{workload}")?;
+        Ok(self.0)
     }
 }
 
@@ -576,6 +577,12 @@ impl Session {
             return;
         }
         match (Message::decode(&record[..length]), &mut self.process) {
+            (Ok(Message::KillWorkload), None) if self.exec_target.is_none() => {
+                if let Err(e) = rustix::process::pidfd_send_signal(&workload.pidfd, Signal::KILL) {
+                    eprintln!("gflux-agent: kill workload: {e}");
+                }
+                self.finished = true;
+            }
             (Ok(Message::Target(id)), None) if self.exec_target.is_none() => {
                 self.exec_target = Some(id.to_owned());
             }

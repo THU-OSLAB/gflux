@@ -361,6 +361,16 @@ mod tests {
     }
 
     #[test]
+    fn overlay_roundtrips_with_and_without_an_oom_adjustment() {
+        let mut launch = example();
+        launch.flags = super::super::ROOT_OVERLAY;
+        for score in [None, Some(100)] {
+            launch.oom_score_adj = score;
+            assert_eq!(Launch::decode(&launch.encode().unwrap()).unwrap(), launch);
+        }
+    }
+
+    #[test]
     fn rejects_corrupt_lengths_and_policy_escalation() {
         let mut bytes = example().encode().unwrap();
         bytes[36..40].copy_from_slice(&u32::MAX.to_le_bytes());

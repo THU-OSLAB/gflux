@@ -1,8 +1,10 @@
 //! Resolve every workload path against the held root; proc magic links never
 //! become host authority. Policies preserve restrictions on nested mounts.
+pub(crate) mod attachments;
 mod dev;
 mod mountpoints;
 mod mounts;
+pub(crate) mod overlay;
 mod policy;
 
 use crate::host::Host;
@@ -90,17 +92,21 @@ pub fn setup(config: &Launch, host: Host, member: Option<&str>) -> io::Result<Ow
     mount::mkdir(ROOT, 0o700)?;
     // The root honors set-user-ID binaries, as an OCI root filesystem does;
     // noNewPrivileges and the capability sets bound what they gain.
-    exports.mount(
-        "gflux-root",
-        c"/gflux-root",
-        libc::MS_NODEV
-            | if config.flags & ROOT_READONLY != 0 {
-                libc::MS_RDONLY
-            } else {
-                0
-            },
-        false,
-    )?;
+    if config.flags & gflux_abi::launch::ROOT_OVERLAY != 0 {
+        overlay::mount(&exports)?;
+    } else {
+        exports.mount(
+            "gflux-root",
+            c"/gflux-root",
+            libc::MS_NODEV
+                | if config.flags & ROOT_READONLY != 0 {
+                    libc::MS_RDONLY
+                } else {
+                    0
+                },
+            false,
+        )?;
+    }
     let mut root = open_root()?;
     if host == Host::Linux && config.flags & ROOT_READONLY != 0 {
         root = mountpoints::prepare(root, &config.mounts)?;

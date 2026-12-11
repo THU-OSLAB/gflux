@@ -24,6 +24,8 @@ pub enum Message<'a> {
     Target(&'a str),
     Input(&'a [u8]),
     InputClosed,
+    /// Kill the standalone workload while leaving its init alive to flush storage.
+    KillWorkload,
     Signal(u8),
     Resize {
         width: u16,
@@ -45,6 +47,7 @@ pub struct Malformed;
 const REQUEST: u8 = 1;
 const MEMBER: u8 = 6;
 const TARGET: u8 = 7;
+const KILL_WORKLOAD: u8 = 8;
 const INPUT: u8 = 2;
 const INPUT_CLOSED: u8 = 3;
 const SIGNAL: u8 = 4;
@@ -77,6 +80,7 @@ impl<'a> Message<'a> {
             Self::Request(bytes) => (REQUEST, bytes),
             Self::Input(bytes) => (INPUT, bytes),
             Self::InputClosed => (INPUT_CLOSED, &[]),
+            Self::KillWorkload => (KILL_WORKLOAD, &[]),
             Self::Signal(signal) => (SIGNAL, core::slice::from_ref(signal)),
             Self::Resize { width, height } => {
                 let mut record = Vec::from([RESIZE]);
@@ -115,6 +119,7 @@ impl<'a> Message<'a> {
             (REQUEST, bytes) => Self::Request(bytes),
             (INPUT, bytes) => Self::Input(bytes),
             (INPUT_CLOSED, []) => Self::InputClosed,
+            (KILL_WORKLOAD, []) => Self::KillWorkload,
             (SIGNAL, &[signal]) => Self::Signal(signal),
             (RESIZE, &[w0, w1, h0, h1]) => Self::Resize {
                 width: u16::from_le_bytes([w0, w1]),
@@ -143,6 +148,7 @@ mod tests {
             Message::Target("worker"),
             Message::Input(b"abc"),
             Message::InputClosed,
+            Message::KillWorkload,
             Message::Signal(37),
             Message::Resize {
                 width: 108,
