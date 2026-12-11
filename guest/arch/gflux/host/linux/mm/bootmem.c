@@ -17,6 +17,11 @@ void *empty_zero_page;
 EXPORT_SYMBOL(empty_zero_page);
 
 static unsigned long mem_size;
+
+#ifdef CONFIG_HAVE_ARCH_PFN_VALID
+unsigned long gflux_memmap_end_pfn __ro_after_init;
+EXPORT_SYMBOL(gflux_memmap_end_pfn);
+#endif
 /* Base-page MAP_SHARED anonymous regions support subrange hole punching.
  * Exclude an entire guest if any RAM mapping requested another backing.
  */
@@ -76,6 +81,9 @@ void __init bootmem_init(unsigned long mem_sz)
 	mem_size = ALIGN(mem_sz, PAGE_SIZE);
 	memory_start = GFLUX_MEMORY_ADDR;
 	memory_end = memory_start + mem_size;
+#ifdef CONFIG_HAVE_ARCH_PFN_VALID
+	gflux_memmap_end_pfn = pageblock_align(PFN_DOWN(memory_end));
+#endif
 
 	base_addr = memory_start;
 	bootmem_alloc_region(&base_addr, mem_size, PAGE_SIZE, PAGE_SIZE, 0);
