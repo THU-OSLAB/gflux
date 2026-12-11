@@ -14,6 +14,7 @@ config GFLUX_HOST_LINUX
 	select DEVTMPFS
 	select SHMEM
 	select SPARSE_IRQ
+	select PAGE_REPORTING
 	select TMPFS
 	select FLAT_NODE_MEM_MAP
 	select LOCK_MM_AND_FIND_VMA 	if MMU

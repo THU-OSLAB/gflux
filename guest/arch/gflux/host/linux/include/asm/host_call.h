@@ -271,6 +271,11 @@ static inline long host_munmap(unsigned long addr, unsigned long len)
 	return host_syscall(__NR_munmap, addr, len);
 }
 
+static inline long host_madvise(unsigned long addr, unsigned long len, int advice)
+{
+	return host_syscall(__NR_madvise, addr, len, advice);
+}
+
 /* Process, CPU and time. */
 static inline long host_getpid(void)
 {

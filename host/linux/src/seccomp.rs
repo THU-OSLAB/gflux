@@ -63,6 +63,7 @@ const HOST_CALLS: &[libc::c_long] = &[
     libc::SYS_recvfrom,
     libc::SYS_mmap,
     libc::SYS_munmap,
+    libc::SYS_madvise, // release free guest RAM and unused libc heap pages
     libc::SYS_getpid,
     libc::SYS_gettid,
     libc::SYS_geteuid,
@@ -87,7 +88,6 @@ const RUNTIME_CALLS: &[libc::c_long] = &[
     libc::SYS_brk,             // glibc allocator
     libc::SYS_mprotect,        // commit a new glibc arena heap
     libc::SYS_mremap,          // grow an mmap-backed allocation on realloc
-    libc::SYS_madvise,         // return freed heap pages to the host
     libc::SYS_mlock,           // lock huge-page-backed guest memory
     libc::SYS_mincore,         // verify static huge pages are resident
 ];

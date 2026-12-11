@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/mm.h>
 #include <linux/memblock.h>
+#include <linux/mman.h>
+#include <linux/page_reporting.h>
+#include <linux/workqueue.h>
 #include <asm/host_dev.h>
 #include <asm/host_ops.h>
 #include <asm/numa.h>
@@ -14,6 +17,10 @@ void *empty_zero_page;
 EXPORT_SYMBOL(empty_zero_page);
 
 static unsigned long mem_size;
+/* Base-page MAP_SHARED anonymous regions support subrange hole punching.
+ * Exclude an entire guest if any RAM mapping requested another backing.
+ */
+static bool reportable_ram __initdata = true;
 
 static inline void update_max_low_pfn(phys_addr_t end)
 {
@@ -30,6 +37,9 @@ static void __init bootmem_alloc_region(unsigned long *base, unsigned long size,
 {
 	int nid;
 	int nr_nodes;
+
+	if (alloc_align != PAGE_SIZE || alloc_flags)
+		reportable_ram = false;
 
 #ifdef CONFIG_NUMA
 	nr_nodes = gflux_max_nodes;
@@ -109,3 +119,67 @@ void __init misc_mem_init(void)
 void free_initmem(void)
 {
 }
+
+/* Cold pages belong to the buddy again before unregister waits for the
+ * reporting worker. Calling unregister from its own callback would deadlock.
+ */
+static struct page_reporting_dev_info ram_reporter;
+
+static void disable_ram_reporting(struct work_struct *work)
+{
+	page_reporting_unregister(&ram_reporter);
+}
+
+static DECLARE_WORK(disable_report_work, disable_ram_reporting);
+
+static int report_free_ram(struct page_reporting_dev_info *prdev,
+			   struct scatterlist *sgl, unsigned int nents)
+{
+	struct scatterlist *sg;
+	unsigned int i;
+
+	for_each_sg(sgl, sg, nents, i) {
+		unsigned long addr = page_to_phys(sg_page(sg));
+		unsigned long length = sg->length;
+		long ret;
+
+		/* The destructive host operation only accepts whole pages from
+		 * the registered physical window, isolated for this callback.
+		 */
+		if (sg->offset || !PAGE_ALIGNED(length) || addr < memory_start ||
+		    addr >= memory_end || length > memory_end - addr)
+			return -EINVAL;
+		do {
+			ret = host_madvise(addr, length, MADV_REMOVE);
+		} while (ret == -EINTR);
+		if (ret) {
+			if (ret == -EOPNOTSUPP || ret == -EINVAL || ret == -EPERM ||
+			    ret == -EACCES || ret == -ENOSYS) {
+				pr_warn_once("gflux: disabling RAM reporting: %ld\n", ret);
+				schedule_work(&disable_report_work);
+			}
+			/* The core puts back every isolated block unreported. */
+			return ret;
+		}
+	}
+	return 0;
+}
+
+static int __init gflux_report_ram_init(void)
+{
+	int err;
+
+	if (!reportable_ram || page_poisoning_enabled_static())
+		return 0;
+	ram_reporter.report = report_free_ram;
+	ram_reporter.order = PAGE_REPORTING_ORDER_UNSPECIFIED;
+	/* A host MADV_REMOVE takes one contiguous range. Isolate only one
+	 * block at a time, including on small guests with little free RAM.
+	 */
+	ram_reporter.capacity = 1;
+	err = page_reporting_register(&ram_reporter);
+	if (err)
+		pr_warn("gflux: RAM reporting unavailable: %d\n", err);
+	return 0;
+}
+late_initcall(gflux_report_ram_init);
