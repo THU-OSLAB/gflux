@@ -134,6 +134,7 @@ impl Owner {
             let net = self.namespace("net")?;
             move_into_thread_name_spaces(net.as_fd(), Ns::NETWORK)?;
             let channel = self.connect(state)?;
+            crate::launch::linux::release_startup_heap();
             super::exec::member(
                 channel,
                 state.file_name().unwrap().to_str().unwrap(),

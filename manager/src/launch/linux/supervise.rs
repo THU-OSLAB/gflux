@@ -174,6 +174,7 @@ pub fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             .open(path)?;
         serde_json::to_writer(fd, &host_process)?;
     }
+    super::release_startup_heap();
     let mut bootstrap = Instant::now();
     let mut signal_deadline = None;
     loop {
