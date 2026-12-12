@@ -195,7 +195,7 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         .directory
         .parent()
         .ok_or_else(|| invalid("missing container state directory"))?;
-    let watch = Watcher::new(&[&prepared.directory, parent])?;
+    let mut watch = Some(Watcher::new(&[&prepared.directory, parent])?);
     let mut bootstrap = Instant::now();
     let mut signal_deadline: Option<Instant> = None;
     let result = loop {
@@ -211,8 +211,12 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         if created {
             bootstrap = Instant::now();
         }
-        let started = prepared.directory.join("started").exists();
-        let bootstrap_deadline = if !started && !created {
+        // Only bootstrap depends on directory notifications. Once exec has
+        // succeeded the child pidfd and signals drive the supervisor.
+        if watch.is_some() && prepared.directory.join("started").exists() {
+            watch = None;
+        }
+        let bootstrap_deadline = if watch.is_some() && !created {
             Some(bootstrap + Duration::from_secs(30))
         } else {
             None
@@ -220,20 +224,18 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         tokio::select! {
             exit = child.wait_exit() => {
                 let status = exit?;
+                if let Some(error) = prepared.failure()? {
+                    break Err(io::Error::other(format!("guest init failed: {}", error.trim_end())));
+                }
                 break match prepared.result()? {
-                    Some(code)
-                        if status.code() == Some(code as i32)
-                            && !prepared.directory.join("failed").exists() =>
-                    {
-                        Ok(code)
-                    }
+                    Some(code) if status.code() == Some(code as i32) => Ok(code),
                     _ => Err(io::Error::other(format!(
                         "Linux host process exited without a matching workload result ({status}); control: {}",
                         prepared.directory.display()
                     ))),
                 };
             }
-            changed = watch.changed() => changed?,
+            changed = async { watch.as_ref().unwrap().changed().await }, if watch.is_some() => changed?,
             signal = signals.next() => {
                 let signal = signal?;
                 if signal == Signal::WINCH {
