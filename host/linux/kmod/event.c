@@ -291,13 +291,19 @@ int gflux_host_event_unbind(struct gflux_mm_ctx *ctx, unsigned long arg)
 	struct gflux_host_event event;
 	struct gflux_host_event_entry *entry;
 	struct gflux_host_event_table *table = &ctx->host_events;
+	unsigned long flags;
 	int ret;
 
 	ret = gflux_host_event_from_arg(&event, arg);
 	if (ret)
 		return ret;
 	mutex_lock(&table->lock);
+	/* Serialize with ARM's lookup. Drop the lock before removing
+	 * wait entries because poll callbacks acquire it under queue locks.
+	 */
+	spin_lock_irqsave(&table->ready_lock, flags);
 	entry = xa_erase(&table->bindings, event.fd);
+	spin_unlock_irqrestore(&table->ready_lock, flags);
 	if (entry) {
 		gflux_host_event_remove_queues(entry);
 		if (entry->queue)
@@ -326,19 +332,15 @@ int gflux_host_event_arm(struct gflux_mm_ctx *ctx, unsigned long arg)
 
 	if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
 		return -EFAULT;
-	/* Pin the entry against xa_erase for this short update. Registration
-	 * and removal may sleep under the separate lifecycle mutex.
-	 */
-	xa_lock(&table->bindings);
+	/* UNBIND erases under the same lock before releasing the entry. */
+	spin_lock_irqsave(&table->ready_lock, flags);
 	entry = xa_load(&table->bindings, req.fd);
 	if (entry && entry->queue && !(req.events & ~entry->events)) {
-		spin_lock_irqsave(&table->ready_lock, flags);
 		ret = entry->deferred & req.events;
 		entry->deferred &= ~req.events;
 		entry->armed |= req.events & ~ret;
-		spin_unlock_irqrestore(&table->ready_lock, flags);
 	}
-	xa_unlock(&table->bindings);
+	spin_unlock_irqrestore(&table->ready_lock, flags);
 	return ret;
 }
 
