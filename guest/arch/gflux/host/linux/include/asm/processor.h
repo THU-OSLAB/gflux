@@ -112,15 +112,19 @@ struct thread_struct {
 	struct pt_regs *regs;
 	unsigned int iopl_emul;
 	bool host_uaccess; /* Host input pointers in the bootstrap call. */
-	/* Positive PTE updates follow the task until it returns to user mode. */
-	struct gflux_run_publish publish;
-	/* Failed modify entries survive events and migration until the next fault. */
-	struct gflux_pte_op publish_retries[GFLUX_PTE_MAX_ENTRIES];
+	/* Keep the queue lengths together on the user return path. */
 	unsigned int nr_publish_retries;
-	/* PTE ops of one address space, queued until a batch boundary flushes. */
-	struct gflux_pte_op pte_ops[GFLUX_PTE_MAX_ENTRIES];
 	unsigned int nr_pte_ops;
 	u32 pte_aspace_id;
+	/* Positive PTE updates follow the task until it returns to user mode. */
+	struct gflux_run_publish publish;
+	/* A retry resamples the PTE and needs only the failed VA range. */
+	struct gflux_retry_range {
+		unsigned long va;
+		unsigned long nr;
+	} publish_retries[GFLUX_PTE_MAX_ENTRIES];
+	/* Synchronous operations are drained before releasing the PTL. */
+	struct gflux_pte_op pte_ops[GFLUX_PTE_MAX_ENTRIES];
 };
 
 #define GET_TSC_CTL(adr) get_tsc_mode((adr))

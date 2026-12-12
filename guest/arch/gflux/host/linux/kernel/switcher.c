@@ -110,11 +110,7 @@ void gflux_record_publish_retry_range(unsigned long va, unsigned long nr)
 	if (thread->nr_publish_retries >= ARRAY_SIZE(thread->publish_retries))
 		return;
 	thread->publish_retries[thread->nr_publish_retries++] =
-		(struct gflux_pte_op) {
-			.va = va,
-			.nr = nr,
-			.kind = GFLUX_PTE_OP_MODIFY,
-		};
+		(struct gflux_retry_range) { .va = va, .nr = nr };
 }
 
 void gflux_record_publish_retries(const struct gflux_run_publish *run)
@@ -137,7 +133,7 @@ bool gflux_host_publish_retry(unsigned long address)
 	unsigned int i;
 
 	for (i = 0; i < thread->nr_publish_retries; i++) {
-		struct gflux_pte_op *entry = &thread->publish_retries[i];
+		struct gflux_retry_range *entry = &thread->publish_retries[i];
 
 		if (address >= entry->va &&
 		    ((address - entry->va) >> PAGE_SHIFT) < entry->nr) {

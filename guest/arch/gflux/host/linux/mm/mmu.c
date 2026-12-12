@@ -19,6 +19,7 @@
 #include <asm/processor.h>
 #include <asm/smp.h>
 #include <asm/tlbflush.h>
+#include <asm/trap_pf.h>
 
 int gflux_host_dev_fd = -1;
 #ifdef CONFIG_RING2
@@ -281,6 +282,20 @@ static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,
 				    old->nr == nr && old->prot == entry.prot)
 					return;
 			}
+			/* Merge only actual MM updates, without touching neighbours.
+			 * A single RUN entry then needs just one fast GUP and lock.
+			 */
+			if (run->count) {
+				struct gflux_pte_op *last = &run->entries[run->count - 1];
+				unsigned long bytes = last->nr << PAGE_SHIFT;
+
+				if (last->va + bytes == addr && last->hva + bytes == entry.hva &&
+				    last->prot == entry.prot &&
+				    last->nr + nr <= GFLUX_RUN_PUBLISH_MAX_PAGES) {
+					last->nr += nr;
+					return;
+				}
+			}
 			if (run->count < ARRAY_SIZE(run->entries)) {
 				run->entries[run->count++] = entry;
 				return;
@@ -475,17 +490,43 @@ static pmd_t *gflux_walk_user_pmd(struct mm_struct *mm, unsigned long addr)
 	return pmd_offset(pud, addr);
 }
 
+/* update_mmu_cache_range() already sampled newly installed PTEs under
+ * the PTL. A reduction advances the epoch, so an old range can never
+ * suppress a fresh walk after a revoke. Slow retries always resample.
+ */
+static bool fault_queued(struct mm_struct *mm, unsigned long addr, unsigned long error)
+{
+	const struct gflux_run_publish *run = &current->thread.publish;
+	unsigned int i;
+
+	if (!run->count || run->aspace_id != mm->context.aspace_id ||
+	    run->epoch != atomic64_read(&mm->context.pte_epoch))
+		return false;
+	for (i = run->count; i; i--) {
+		const struct gflux_pte_op *op = &run->entries[i - 1];
+
+		if (addr < op->va || ((addr - op->va) >> PAGE_SHIFT) >= op->nr)
+			continue;
+		return (!(error & X86_PF_WRITE) || (op->prot & PROT_WRITE)) &&
+		       (!(error & X86_PF_INSTR) || (op->prot & PROT_EXEC));
+	}
+	return false;
+}
+
 /* Fault completion may see an already present guest PTE (e.g. after fork).
  * Snapshot the PTE and epoch under its PTL, but do not hold it during GUP.
  */
-void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr, bool slow)
+void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr,
+			 unsigned long error, bool slow)
 {
 	struct mm_struct *mm = vma->vm_mm;
 	pmd_t *pmdp;
 	pte_t *ptep, pte;
 	spinlock_t *ptl;
 	u64 epoch;
-	unsigned int nr = 1;
+
+	if (!slow && fault_queued(mm, addr, error))
+		return;
 
 #ifdef CONFIG_HUGETLB_PAGE
 	if (is_vm_hugetlb_page(vma)) {
@@ -527,7 +568,7 @@ void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr, bool sl
 	pte = READ_ONCE(*ptep);
 	epoch = atomic64_read(&mm->context.pte_epoch);
 	pte_unmap_unlock(ptep, ptl);
-	gflux_publish_pte(vma, addr, nr, pte, epoch, slow);
+	gflux_publish_pte(vma, addr, 1, pte, epoch, slow);
 }
 
 /* Host munmap completes before the guest can recycle the vmalloc pages. */

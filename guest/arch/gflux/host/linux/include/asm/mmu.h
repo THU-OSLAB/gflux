@@ -22,7 +22,8 @@ int gflux_arch_mmap_check(unsigned long addr, unsigned long len, unsigned long f
 #define arch_mmap_check gflux_arch_mmap_check
 #endif
 
-void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr, bool slow);
+void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr,
+			 unsigned long error, bool slow);
 void gflux_revoke_aspace(struct mm_struct *mm);
 void gflux_flush_pending_pte_ops(void);
 

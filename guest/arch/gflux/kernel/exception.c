@@ -61,7 +61,7 @@ retry:
 	}
 #if GFLUX_HOST_PUBLISHES
 	if (!(fault & VM_FAULT_ERROR))
-		gflux_publish_fault(vma, address, publish_slow);
+		gflux_publish_fault(vma, address, error, publish_slow);
 #endif
 	mmap_read_unlock(mm);
 	if (fault & VM_FAULT_OOM) {
