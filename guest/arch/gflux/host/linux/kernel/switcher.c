@@ -49,6 +49,8 @@ struct gflux_user_frame *gflux_ring2_fixup(void)
 void gflux_host_state_register(struct gflux_thread_state *state)
 {
 #ifdef CONFIG_RING2
+	/* Advertise that this guest observes the switcher's return contract. */
+	state->publish.switch_root = 1;
 	state->host_entry = (unsigned long)gflux_ring2_host_return;
 	state->host_sp = (unsigned long)&host_stacks[state->cpu][sizeof(host_stacks[0])];
 	state->fault.entry = (unsigned long)gflux_ring2_exception_entry;

@@ -32,6 +32,7 @@
 #include <linux/mm.h>
 #include <linux/mman.h>
 #include <linux/nospec.h>
+#include <asm/invpcid.h>
 #include <linux/slab.h>
 #include "aspace.h"
 #include "../mm.h"
@@ -323,12 +324,12 @@ static bool range_valid(unsigned long va, unsigned long nr)
 /* Only the current application PCID can contain these translations. */
 static void zap_local(pte_t *ptes, unsigned long start, unsigned long end, void *arg)
 {
-	struct gflux_aspace *aspace = arg;
-	unsigned long va;
+	struct gflux_root *root = arg;
+	unsigned long va, pcid = root->cr3 & X86_CR3_PCID_MASK;
 
 	for (va = start; va < end; va += PAGE_SIZE)
-		if (zap_pte(aspace, &ptes[pte_index(va)]))
-			asm volatile("invlpg (%0)" : : "r" (va) : "memory");
+		if (zap_pte(root->aspace, &ptes[pte_index(va)]))
+			invpcid_flush_one(pcid, va);
 }
 
 /* No new reference can be acquired under the context xarray lock.
@@ -336,11 +337,15 @@ static void zap_local(pte_t *ptes, unsigned long start, unsigned long end, void 
  * other CPUs and dormant PCIDs. Never wait for a lock or send an IPI
  * from the application root. All failures precede the first mutation.
  */
-long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
+long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_root *root,
 			    unsigned long va, unsigned long nr, u64 epoch)
 {
+	struct gflux_aspace *aspace = root->aspace;
 	long ret = -EAGAIN;
 
+	/* The service may be running on a different PCID from the app. */
+	if (!cpu_feature_enabled(X86_FEATURE_INVPCID) || !(root->cr3 & X86_CR3_PCID_MASK))
+		return ret;
 	if (nr > GFLUX_LOCAL_REVOKE_PAGES || !range_valid(va, nr) ||
 	    !xa_trylock(&ctx->aspaces))
 		return ret;
@@ -349,7 +354,7 @@ long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspac
 	if (kref_read(&aspace->refs) == 2 && !aspace->sealed && !aspace->destroyed &&
 	    !aspace->pending_flushes && !READ_ONCE(ctx->dead)) {
 		aspace->watermark = max(aspace->watermark, epoch);
-		gflux_shadow_walk(aspace->root, va, va + (nr << PAGE_SHIFT), zap_local, aspace);
+		gflux_shadow_walk(aspace->root, va, va + (nr << PAGE_SHIFT), zap_local, root);
 		ret = 0;
 	}
 	spin_unlock(&aspace->lock);

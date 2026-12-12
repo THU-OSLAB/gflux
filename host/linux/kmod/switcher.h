@@ -9,7 +9,13 @@
 #define SW_SELF		32
 #define SW_VCPU		48
 #define SW_ROOTS	96
+#ifdef CONFIG_RING2_PKS
+#define SW_ROOT_COUNT	16
+#define SW_GUEST_TAG	(SW_ROOTS + (SW_ROOT_COUNT << SW_ROOT_SHIFT))
+#define SW_SHARED_ROOT	67
+#else
 #define SW_ROOT_COUNT	8
+#endif
 #define SW_ROOT_SHIFT	5
 #define ROOT_CR3	0
 #define ROOT_KEY	8
@@ -49,6 +55,7 @@
 #define ST_KERNEL_SP	224
 #define ST_KERNEL_GSBASE 232
 #define ST_PUBLISH_COUNT 252
+#define ST_SWITCH_ROOT	260
 /* The guest-owned in_app flag in struct gflux_thread_state. */
 #define ST_IN_APP	1032
 
@@ -80,6 +87,7 @@
 #include <linux/workqueue.h>
 #include <asm/desc_defs.h>
 #include <asm/pgtable_types.h>
+#include <asm/special_insns.h>
 #include <gflux/linux/switcher.h>
 #include "mm/aspace.h"
 
@@ -121,11 +129,18 @@ struct gflux_switcher_cpu {
 	bool restore_pge;
 #endif
 	u8 next_root;
+#ifdef CONFIG_RING2_PKS
+	bool shared_root;
+#endif
 	unsigned long retain;
 #ifdef CONFIG_RING2
 	struct desc_ptr host_gdt;
 #endif
 	struct gflux_root roots[SW_ROOT_COUNT];
+#ifdef CONFIG_RING2_PKS
+	/* Supervisor-only address space, separate from every app slot. */
+	unsigned long guest_tag;
+#endif
 #ifdef CONFIG_RING2
 	/* Only this second page is writable under the guest root. */
 	unsigned long scratch __aligned(PAGE_SIZE);
@@ -134,6 +149,18 @@ struct gflux_switcher_cpu {
 #endif
 	unsigned long iret[5];
 };
+
+#ifdef CONFIG_RING2_PKS
+/* A direct BIND writes CR3 on an app root. On the supervisor root
+ * the selected slot is held in the host-owned CPU page instead.
+ */
+static __always_inline struct gflux_root *gflux_pks_binding(struct gflux_switcher_cpu *sw)
+{
+	unsigned long tag = __read_cr3();
+
+	return (tag & SW_ROOT_COUNT) ? sw->active : &sw->roots[tag & (SW_ROOT_COUNT - 1)];
+}
+#endif
 
 #ifdef CONFIG_RING2
 struct gflux_guest_trap {

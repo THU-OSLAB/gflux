@@ -10,6 +10,82 @@
 	wrmsr
 .endm
 
+/* A kernel-only root has no application translations. Hardware bit
+ * SW_ROOT_COUNT distinguishes its PCID from every application slot.
+ * Only the guest return hint lives on the guest-owned state page.
+ */
+.macro PKS_ENTER_KERNEL
+	cmpb	$0, SW_SHARED_ROOT(%rdi)
+	je	.Lsingle_\@
+	movq	SW_GUEST_TAG(%rdi), %rax
+	movq	%rax, %cr3
+	movl	$1, ST_SWITCH_ROOT(%rbx)
+.Lsingle_\@:
+.endm
+
+/* Host IRQs and faults may have moved this vCPU. Restore the appropriate
+ * root from this CPU's fresh binding. Never load a PCID across owners
+ * with NOFLUSH set until the first flushing load has completed.
+ */
+.macro PKS_RESUME_KERNEL
+	movq	SW(SW_STATE), %rcx
+	cmpl	$0, ST_SWITCH_ROOT(%rcx)
+	je	.Lrestore_app_\@
+	movq	SW(SW_GUEST_TAG), %rax
+	testq	%rax, %rax
+	jz	.Luntagged_\@
+	movq	%rax, %cr3
+	btsq	$63, SW(SW_GUEST_TAG)
+	jmp	.Lrestored_\@
+.Luntagged_\@:
+	movl	$0, ST_SWITCH_ROOT(%rcx)
+.Lrestore_app_\@:
+	LOAD_GUEST_CR3
+.Lrestored_\@:
+.endm
+
+/* Defer the application switch while CPL2 runs on the instance root.
+ * The CPU page is writable only with host rights.
+ */
+.macro PKS_BIND
+	movq	%cr3, %rax
+	testq	$SW_ROOT_COUNT, %rax
+	jz	.Lbind_app_\@
+	movq	%rcx, %r9
+	SET_PKRS 0
+	movq	%r8, SW(SW_ACTIVE)
+	SET_PKRS GFLUX_PKRS_GUEST
+	movq	%r9, %rcx
+	xorl	%r8d, %r8d
+	jmp	.Lbound
+.Lbind_app_\@:
+.endm
+
+/* No event check or fallible return validation may follow the point
+ * where the application slot is armed for reuse.
+ */
+.macro PKS_SELECT_APP
+	cmpl	$0, ST_SWITCH_ROOT(%rbx)
+	je	.Lsame_\@
+	movl	$0, ST_SWITCH_ROOT(%rbx)
+	movq	%cr3, %r12
+	testq	$SW_ROOT_COUNT, %r12
+	jz	.Lsame_\@
+	movq	SW(SW_ACTIVE), %rcx
+	movq	ROOT_CR3(%rcx), %r12
+	testq	%r12, %r12
+	js	.Lcached_\@
+	movq	%rax, %r10
+	SET_PKRS 0
+	movq	SW(SW_ACTIVE), %rcx
+	btsq	$63, ROOT_CR3(%rcx)
+	SET_PKRS GFLUX_PKRS_GUEST
+	movq	%r10, %rax
+.Lcached_\@:
+	movq	%r12, %cr3
+.Lsame_\@:
+.endm
+
 /* Transfer the frame before changing the scratch mapping. The Linux
  * TSS alias and entry stack are both key zero, accessible only now.
  */
@@ -121,7 +197,7 @@
 .endm
 
 .macro RESUME_TRAP
-	LOAD_GUEST_CR3
+	PKS_RESUME_KERNEL
 	COPY_TRAP
 	SET_PKRS GFLUX_PKRS_GUEST
 .endm

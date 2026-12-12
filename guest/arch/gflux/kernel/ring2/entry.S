@@ -66,8 +66,11 @@ SYM_CODE_START(gflux_run_user)
 	andl $3, %eax
 	cmpl $3, %eax
 	je .Lrun
-	/* A nonempty batch already needs ring 0. RUN publishes and enters
-	 * the application in one transition. All other exits stay local. */
+	/* Only CPL0 can select the application PCID. A pending PTE batch
+	 * uses the same RUN to publish and return in one transition.
+	 */
+	cmpl $0, ST_switch_root(%rdi)
+	jne .Lrun
 	cmpl $0, ST_publish_count(%rdi)
 	jne .Lrun
 	/* An IRQ after this store can use the complete application frame.

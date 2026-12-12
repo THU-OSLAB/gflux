@@ -15,6 +15,7 @@
 	OFFSET(ST_pending, gflux_thread_state, pending);
 	OFFSET(ST_in_app, gflux_thread_state, in_app);
 	OFFSET(ST_publish_count, gflux_thread_state, publish.count);
+	OFFSET(ST_switch_root, gflux_thread_state, publish.switch_root);
 	OFFSET(ST_kernel_gsbase, gflux_thread_state, kernel_gsbase);
 	OFFSET(UF_R15, gflux_user_frame, r15);
 	OFFSET(UF_R14, gflux_user_frame, r14);

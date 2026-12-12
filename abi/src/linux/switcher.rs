@@ -45,7 +45,8 @@ pub struct RunPublish {
     pub aspace_id: u32,
     pub count: u32,
     pub retry: u32,
-    pub pad: u32,
+    /// A CPL2 return must enter RUN to select the application root.
+    pub switch_root: u32,
     pub entries: [PteOp; PTE_MAX_ENTRIES],
 }
 

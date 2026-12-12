@@ -248,38 +248,10 @@ SYM_CODE_START(gflux_switcher_syscall)
 	swapgs
 	wrgsbase %rsi
 
-	/*
-	 * SYSRET is cheaper than IRET when it restores the same state: RCX and
-	 * R11 hold RIP and RFLAGS, as after the application's own SYSCALL.
-	 */
 	movq ST_FLAGS(%rbx), %rax
 	andq $USER_FLAGS, %rax
 	orq $(X86_EFLAGS_IF | X86_EFLAGS_FIXED), %rax
-	cmpq ST_CX(%rbx), %r8
-	jne .Liret_app
-	cmpq ST_R11(%rbx), %rax
-	jne .Liret_app
-	testq $X86_EFLAGS_RF, %rax
-	jnz .Liret_app
-	movq %rax, %r11
-	movq %r8, %rcx
-	movq %rbx, %rax
-	movq 0*8(%rax), %r15
-	movq 1*8(%rax), %r14
-	movq 2*8(%rax), %r13
-	movq 3*8(%rax), %r12
-	movq 4*8(%rax), %rbp
-	movq 5*8(%rax), %rbx
-	movq 7*8(%rax), %r10
-	movq 9*8(%rax), %r8
-	movq 11*8(%rax), %rdx
-	movq 12*8(%rax), %rsi
-	movq 13*8(%rax), %rdi
-	movq %r9, %rsp
-	movq 8*8(%rax), %r9
-	movq 14*8(%rax), %rax
-	sysretq
-
+	SYSRET_APP .Liret_app
 .Liret_app:
 	leaq SW_IRET_END(%rdi), %rsp
 	pushq $__USER_DS

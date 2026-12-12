@@ -145,4 +145,36 @@
 	wrgsbase %rax
 .endm
 
+/* Validated IP/SP in R8/R9, masked flags in AX, state in BX. */
+.macro SYSRET_APP iret
+	/*
+	 * SYSRET is cheaper than IRET when it restores the same state: RCX and
+	 * R11 hold RIP and RFLAGS, as after the application's own SYSCALL.
+	 */
+	cmpq ST_CX(%rbx), %r8
+	jne \iret
+	cmpq ST_R11(%rbx), %rax
+	jne \iret
+	testq $X86_EFLAGS_RF, %rax
+	jnz \iret
+	movq %rax, %r11
+	movq %r8, %rcx
+	movq %rbx, %rax
+	movq 0*8(%rax), %r15
+	movq 1*8(%rax), %r14
+	movq 2*8(%rax), %r13
+	movq 3*8(%rax), %r12
+	movq 4*8(%rax), %rbp
+	movq 5*8(%rax), %rbx
+	movq 7*8(%rax), %r10
+	movq 9*8(%rax), %r8
+	movq 11*8(%rax), %rdx
+	movq 12*8(%rax), %rsi
+	movq 13*8(%rax), %rdi
+	movq %r9, %rsp
+	movq 8*8(%rax), %r9
+	movq 14*8(%rax), %rax
+	sysretq
+.endm
+
 #endif /* _GFLUX_KMOD_ENTRY_H */

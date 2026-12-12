@@ -12,6 +12,8 @@
 #include <asm/pgtable_types.h>
 
 struct gflux_mm_ctx;
+struct gflux_switcher_cpu;
+void gflux_pks_select_root(struct gflux_switcher_cpu *sw);
 
 /* The host direct map keeps key zero. Linux user pkeys may be disabled. */
 enum {

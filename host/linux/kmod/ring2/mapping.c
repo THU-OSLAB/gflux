@@ -76,7 +76,8 @@ int gflux_entry_page(struct gflux_mm_ctx *ctx, unsigned long va,
 	pte = pfn_pte(pa >> PAGE_SHIFT, __pgprot(flags));
 	/* pfn_pte masks pkeys if the host disabled user protection keys. */
 	if (IS_ENABLED(CONFIG_RING2_PKS)) {
-		unsigned long key = flags & _PAGE_RW ? GFLUX_KEY_GUEST : GFLUX_KEY_SHARED_RO;
+		unsigned long key = (flags & _PAGE_RW) && !(flags & GFLUX_KEY_SHARED_RO) ?
+				    GFLUX_KEY_GUEST : GFLUX_KEY_SHARED_RO;
 
 		pte = __pte(pte_val(pte) | key);
 	}
@@ -104,7 +105,11 @@ static int entry_cpu(struct gflux_mm_ctx *ctx, int cpu)
 	unsigned long va;
 	int err;
 
-	err = entry_range(ctx, sw, PAGE_SIZE, PAGE_KERNEL_RO);
+	/* BIND updates the active slot in CPL0. WD2 and CR0.WP protect
+	 * this page in CPL2; the isolated root keeps a read-only PTE.
+	 */
+	err = entry_range(ctx, sw, PAGE_SIZE, IS_ENABLED(CONFIG_RING2_PKS) ?
+			  __pgprot(pgprot_val(PAGE_KERNEL) | GFLUX_KEY_SHARED_RO) : PAGE_KERNEL_RO);
 	if (!err && !IS_ENABLED(CONFIG_RING2_PKS))
 		err = entry_range(ctx, &sw->scratch, PAGE_SIZE, PAGE_KERNEL);
 	if (!err)

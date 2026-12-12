@@ -55,11 +55,22 @@
 	movq	%cr3, \slot
 	movq	SW(SW_HOST_CR3), \tmp
 	movq	\tmp, %cr3
+#ifdef CONFIG_RING2_PKS
+	/* On the instance root the slot is selected by BIND in memory. */
+	testq	$SW_ROOT_COUNT, \slot
+	jz	.Lfrom_app_\@
+	movq	SW(SW_ACTIVE), \slot
+	jmp	.Lhost_ready_\@
+.Lfrom_app_\@:
+#endif
 	andq	$(SW_ROOT_COUNT - 1), \slot
 	shlq	$SW_ROOT_SHIFT, \slot
 	addq	SW(SW_SELF), \slot
 	addq	$SW_ROOTS, \slot
 	movq	\slot, SW(SW_ACTIVE)
+#ifdef CONFIG_RING2_PKS
+.Lhost_ready_\@:
+#endif
 .endm
 
 .macro LOAD_GUEST_CR3
@@ -185,6 +196,12 @@ SYM_CODE_START(gflux_switcher_syscall)
 	cmpq	$GFLUX_HYPERCALL_RUN, %rax
 	jne	.Lhostcall
 #ifdef CONFIG_RING2_PKS
+	/* An empty RUN only needs to select the application. */
+	cmpl	$0, ST_PUBLISH_COUNT(%rsp)
+	jne	.Lopen
+	movq	%rsp, %rbx
+	jmp	.Lready
+.Lopen:
 	SET_PKRS 0
 	jmp	.Lpublish
 #else
@@ -194,9 +211,13 @@ SYM_CODE_START(gflux_switcher_syscall)
 
 .Lbind:
 	FIND_ROOT .Lbind_miss
+#ifdef CONFIG_RING2_PKS
+	PKS_BIND
+#endif
 	movq	ROOT_CR3(%r8), %rax
 	xorl	%r8d, %r8d
 	movq	%rax, %cr3
+.Lbound:
 	movq	SW(SW_SCRATCH), %rdx
 	xorl	%eax, %eax
 	jmp	.Lreturn_cpl2
@@ -215,9 +236,8 @@ SYM_CODE_START(gflux_switcher_syscall)
 
 .Lrun:
 #ifdef CONFIG_RING2_PKS
-	/* Bootstrap enters from the host mm. All subsequent RUN requests
-	 * already use the application root. Fast GUP walks current->mm
-	 * explicitly and publication cannot sleep or use user pointers.
+	/* Bootstrap starts on the host mm. Later calls can publish on
+	 * either runtime root because fast GUP walks current->mm explicitly.
 	 */
 	LOAD_GUEST_CR3
 .Lpublish:
@@ -238,6 +258,8 @@ SYM_CODE_START(gflux_switcher_syscall)
 1:	UNWIND_HINT_UNDEFINED
 #ifdef CONFIG_RING2_PKS
 	SET_PKRS GFLUX_PKRS_GUEST
+.Lready:
+	UNWIND_HINT_UNDEFINED
 #else
 	LOAD_GUEST_CR3
 #endif
@@ -262,9 +284,16 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq	ST_FLAGS(%rbx), %rax
 	andq	$USER_FLAGS, %rax
 	orq	$(X86_EFLAGS_IF | X86_EFLAGS_FIXED), %rax
+#ifdef CONFIG_RING2_PKS
+	PKS_SELECT_APP
+#endif
 	/* Last per-CPU access: restore the guest GS, then load the app's. */
 	swapgs
 	wrgsbase %rsi
+#ifdef CONFIG_RING2_PKS
+	SYSRET_APP .Liret_app
+.Liret_app:
+#endif
 	leaq	SW_IRET_END(%rdi), %rsp
 	pushq	$__USER_DS
 	pushq	%r9
@@ -357,6 +386,13 @@ SYM_CODE_START(gflux_switcher_syscall)
 	 */
 	cmpq	$__NR_ioctl, %rax
 	jne	.Lhost_flush
+#ifdef CONFIG_RING2_PKS
+	/* Memory management can bind, invalidate or destroy the app.
+	 * Resume the shared kernel before committing the next user root.
+	 */
+	movq	SW(SW_STATE), %rsp
+	movl	$1, ST_SWITCH_ROOT(%rsp)
+#endif
 	cmpl	$SW_PTE_BATCH, %esi
 	je	.Lhost_enter
 	cmpl	$SW_ASPACE_CREATE, %esi
@@ -390,11 +426,13 @@ SYM_CODE_START(gflux_switcher_syscall)
 	/* A bind, migration or shootdown has already cleared NOFLUSH on
 	 * the affected slots. Ordinary I/O leaves the guest mappings intact.
 	 */
-	LOAD_GUEST_CR3
 #ifdef CONFIG_RING2_PKS
 	movq	%rdx, %rsi
+	PKS_RESUME_KERNEL
 	SET_PKRS GFLUX_PKRS_GUEST
 	movq	%rsi, %rdx
+#else
+	LOAD_GUEST_CR3
 #endif
 	movq	%rdi, %rcx
 	movq	%r10, %rax
@@ -429,6 +467,9 @@ SYM_CODE_END(gflux_switcher_syscall)
  */
 SYM_CODE_START_LOCAL(gflux_ring2_to_guest)
 	UNWIND_HINT_UNDEFINED
+#ifdef CONFIG_RING2_PKS
+	PKS_ENTER_KERNEL
+#endif
 	movq	$0, ST_IN_APP(%rbx)
 	leaq	SW_IRET_END(%rdi), %rsp
 	movq	ST_KERNEL_SP(%rbx), %rdx

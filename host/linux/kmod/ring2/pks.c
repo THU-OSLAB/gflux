@@ -77,13 +77,24 @@ int gflux_pks_map_cpu(struct gflux_mm_ctx *ctx, int cpu)
 				PAGE_KERNEL_RO);
 }
 
-/* IRQs remain disabled. A direct BIND selects the active root in CR3
- * without updating the host-mm copy of sw->active.
+/* Small working sets keep the direct CPL2 return. With more than four
+ * resident applications, share kernel translations across app PCIDs.
+ * This is a performance policy only; both paths use non-global leaves.
  */
+void gflux_pks_select_root(struct gflux_switcher_cpu *sw)
+{
+	unsigned int i, live = 0;
+
+	for (i = 0; i < SW_ROOT_COUNT; i++)
+		live += !!sw->roots[i].key;
+	sw->shared_root = sw->guest_tag && live > 4;
+}
+
+/* IRQs stay disabled during the register-only service. */
 long noinstr gflux_pks_revoke(u32 key, unsigned long va, unsigned long nr, u64 epoch)
 {
 	struct gflux_switcher_cpu *sw = raw_cpu_ptr(&gflux_switcher_cpu);
-	struct gflux_root *root = &sw->roots[__read_cr3() & (SW_ROOT_COUNT - 1)];
+	struct gflux_root *root = gflux_pks_binding(sw);
 	long ret;
 
 	if (!key || root->key != key)
@@ -93,7 +104,7 @@ long noinstr gflux_pks_revoke(u32 key, unsigned long va, unsigned long nr, u64 e
 	user_exit_irqoff();
 	instrumentation_begin();
 	trace_hardirqs_off_finish();
-	ret = gflux_pte_revoke_local(sw->vcpu->ctx, root->aspace, va, nr, epoch);
+	ret = gflux_pte_revoke_local(sw->vcpu->ctx, root, va, nr, epoch);
 	trace_hardirqs_on_prepare();
 	lockdep_hardirqs_on_prepare();
 	instrumentation_end();

@@ -54,7 +54,8 @@ struct gflux_run_publish {
 	__u32 aspace_id;
 	__u32 count;
 	__u32 retry;
-	__u32 pad;
+	/* Set by the switcher when CPL2 must use RUN to select the app root. */
+	__u32 switch_root;
 	struct gflux_pte_op entries[GFLUX_PTE_MAX_ENTRIES];
 };
 

@@ -41,6 +41,11 @@
 #include "switcher.h"
 #include "symbols.h"
 
+#ifdef CONFIG_RING2_PKS
+static_assert(offsetof(struct gflux_switcher_cpu, guest_tag) == SW_GUEST_TAG);
+static_assert(offsetof(struct gflux_switcher_cpu, shared_root) == SW_SHARED_ROOT);
+#endif
+static_assert(offsetof(struct gflux_thread_state, publish.switch_root) == ST_SWITCH_ROOT);
 static_assert(offsetof(struct gflux_switcher_cpu, active) == SW_ACTIVE);
 static_assert(offsetof(struct gflux_switcher_cpu, roots) == SW_ROOTS);
 static_assert(sizeof(struct gflux_root) == (1 << SW_ROOT_SHIFT));
@@ -479,6 +484,10 @@ static struct gflux_aspace *gflux_switcher_bind(struct gflux_switcher_cpu *sw,
 	smp_mb();
 	root->key = aspace && !READ_ONCE(aspace->destroyed) ? aspace->key : 0;
 	sw->active = root;
+#ifdef CONFIG_RING2_PKS
+	/* Reconsider only on binding changes, outside the syscall hot path. */
+	gflux_pks_select_root(sw);
+#endif
 	return old;
 }
 
@@ -518,6 +527,14 @@ static void gflux_switcher_load(struct gflux_vcpu *vcpu)
 	gflux_ring2_load(sw);
 	sw->va_shift = gflux_switcher_va_shift;
 	sw->guest = vcpu->ctx->guest;
+#ifdef CONFIG_RING2_PKS
+	sw->guest_tag = 0;
+#ifdef X86_CR3_PTI_PCID_USER_BIT
+	if (sw->retain)
+		sw->guest_tag = __sme_pa(sw->guest->root) |
+				BIT(X86_CR3_PTI_PCID_USER_BIT) | SW_ROOT_COUNT;
+#endif
+#endif
 	gflux_ist_cr3[smp_processor_id()] = sw->host_cr3 & ~X86_CR3_PCID_NOFLUSH;
 	sw->tramp = vcpu->state->host_entry;
 	sw->tramp_sp = vcpu->state->host_sp;
@@ -660,6 +677,20 @@ int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state)
 		return -EBUSY;
 	if (pin_user_pages_fast(state, 1, FOLL_WRITE | FOLL_LONGTERM, &page) != 1)
 		return -EFAULT;
+	/* The guest must honour a request to return via RUN on a separate
+	 * supervisor root. Consume its registration handshake once.
+	 */
+#ifdef CONFIG_RING2
+	{
+		struct gflux_thread_state *shared = page_address(page);
+
+		if (IS_ENABLED(CONFIG_RING2_PKS) && !READ_ONCE(shared->publish.switch_root)) {
+			unpin_user_page(page);
+			return -EPROTO;
+		}
+		shared->publish.switch_root = 0;
+	}
+#endif
 	vcpu = kzalloc(sizeof(*vcpu), GFP_KERNEL);
 	if (!vcpu) {
 		unpin_user_page(page);
@@ -770,8 +801,7 @@ void noinstr gflux_switcher_publish(u32 count)
 	struct gflux_switcher_cpu *sw = raw_cpu_ptr(&gflux_switcher_cpu);
 	struct gflux_vcpu *vcpu = sw->vcpu;
 #ifdef CONFIG_RING2_PKS
-	/* Direct BIND can change slots without visiting the host mm. */
-	struct gflux_aspace *aspace = sw->roots[__read_cr3() & (SW_ROOT_COUNT - 1)].aspace;
+	struct gflux_aspace *aspace = gflux_pks_binding(sw)->aspace;
 #else
 	struct gflux_aspace *aspace = sw->active->aspace;
 #endif
@@ -883,6 +913,10 @@ static void gflux_switcher_flush_local(void *target)
 	struct gflux_aspace *aspace = flush->aspace;
 	unsigned int i;
 
+#ifdef CONFIG_RING2_PKS
+	if (sw->guest == aspace)
+		sw->guest_tag &= ~X86_CR3_PCID_NOFLUSH;
+#endif
 	/* A shared supervisor zap invalidates every PCID of this instance.
 	 * The IPI runs on the host root. No slot may resume with stale PTEs.
 	 */
@@ -900,6 +934,10 @@ static void gflux_switcher_flush_local(void *target)
 			}
 		}
 	}
+#ifdef CONFIG_RING2_PKS
+	if (READ_ONCE(aspace->destroyed))
+		gflux_pks_select_root(sw);
+#endif
 }
 
 /*
