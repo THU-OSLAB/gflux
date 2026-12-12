@@ -5,10 +5,19 @@
 #include <linux/list.h>
 #include <linux/mmu_notifier.h>
 #include <linux/mutex.h>
+#include <linux/refcount.h>
 #include <linux/types.h>
 #include <linux/xarray.h>
 
 #include "event.h"
+#include "pgtable.h"
+
+/* The task notifier and context hold independent references. */
+struct gflux_vcpu_binding {
+	refcount_t refs;
+	bool released;
+	struct gflux_shadow_reserve reserve;
+};
 
 struct file;
 struct inode;

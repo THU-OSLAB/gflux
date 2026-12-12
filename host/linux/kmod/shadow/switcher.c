@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * The host switcher owns vCPU lifetimes, event delivery and the active
- * entry state on each host CPU.
+ * The shadow switcher owns root slots, IDT aliases and the active
+ * binding on each host CPU.
  *
  * A registered host thread keeps the switcher's SYSCALL entry loaded
  * while it is scheduled; a preempt notifier restores the host entry
@@ -40,8 +40,9 @@
 #include "mm.h"
 #include "switcher.h"
 #include "symbols.h"
+#include "entry/syscall.h"
 
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 static_assert(offsetof(struct gflux_switcher_cpu, guest_tag) == SW_GUEST_TAG);
 static_assert(offsetof(struct gflux_switcher_cpu, shared_root) == SW_SHARED_ROOT);
 #endif
@@ -106,142 +107,21 @@ unsigned long gflux_ist_cr3[NR_CPUS] __aligned(PAGE_SIZE);
 #else
 DEFINE_PER_CPU_ALIGNED(struct gflux_switcher_cpu, gflux_switcher_cpu);
 #endif
-/* Host SYSCALL entry, the same on every CPU. */
-unsigned long gflux_host_lstar;
+pgd_t *gflux_kernel_pgd __ro_after_init;
 /* CR3_NOFLUSH when the CPU uses PCIDs, else 0. */
 static unsigned long gflux_switcher_noflush __ro_after_init;
 /* 64 minus the number of significant virtual address bits. */
 u8 gflux_switcher_va_shift;
 
-static void gflux_host_syscall_default(void);
-/* Patched at init to the host SYSCALL entry: a direct jump, never a RET. */
-DEFINE_STATIC_CALL(gflux_host_syscall, gflux_host_syscall_default);
-
-/* Deferred vCPU release. Drained at module exit. */
-static struct workqueue_struct *gflux_switcher_wq;
 /* The IDT page an application page table maps at the CPU entry area. */
 gate_desc gflux_switcher_idt[256] __aligned(PAGE_SIZE);
-#ifndef CONFIG_RING2
-/* PGD entry of the cloned CPU entry area path, for application roots. */
-static unsigned long gflux_switcher_idt_entry;
-static unsigned long *gflux_idt_tables[4];
-static unsigned int gflux_idt_tables_nr;
-static bool gflux_idt_global_was_set;
-static bool gflux_switcher_idt_installed;
-
-#endif
 extern const char gflux_switcher_stubs[];
-extern const char gflux_switcher_syscall[];
-
-static void gflux_host_syscall_default(void)
-{
-	BUG();
-}
-
 static void gate_set_offset(gate_desc *gate, unsigned long address)
 {
 	gate->offset_low = (u16)address;
 	gate->offset_middle = (u16)(address >> 16);
 	gate->offset_high = (u32)(address >> 32);
 }
-
-#ifndef CONFIG_RING2
-/*
- * Helpers for the cloned CPU entry area path. One cloned path replaces the
- * read-only IDT PTE with the switcher's page; every application root points its
- * CPU entry area PGD slot at this path. Sibling entries keep pointing at the
- * host's shared lower tables, like pgd_alloc() does for the kernel half.
- */
-static int gflux_idt_clone_table(unsigned long *slot, unsigned long **table)
-{
-	unsigned long entry = *slot;
-	unsigned long *copy;
-
-	if (!(entry & _PAGE_PRESENT) || (entry & _PAGE_PSE))
-		return -EINVAL;
-	copy = (void *)__get_free_page(GFP_KERNEL);
-	if (!copy)
-		return -ENOMEM;
-	memcpy(copy, __va(__sme_clr(entry & PTE_PFN_MASK)), PAGE_SIZE);
-	gflux_idt_tables[gflux_idt_tables_nr++] = copy;
-	*slot = __sme_pa(copy) | (entry & PTE_FLAGS_MASK);
-	*table = copy;
-	return 0;
-}
-
-static void gflux_idt_free_tables(void)
-{
-	while (gflux_idt_tables_nr)
-		free_page((unsigned long)gflux_idt_tables[--gflux_idt_tables_nr]);
-}
-
-static void gflux_flush_tlb_all_ipi(void *unused)
-{
-	__flush_tlb_all();
-}
-
-/*
- * Clear or restore _PAGE_GLOBAL on the host's read-only IDT mapping. A global
- * translation would otherwise be shared by every PCID and hide the
- * per-application IDT.
- */
-static bool gflux_host_idt_global(bool set)
-{
-	unsigned long va = CPU_ENTRY_AREA_RO_IDT;
-	pgd_t *pgdp = pgd_offset_pgd(gflux_kernel_pgd, va);
-	p4d_t *p4dp;
-	pud_t *pudp;
-	pmd_t *pmdp;
-	pte_t *ptep;
-	unsigned long old, v;
-
-	if (pgd_none(*pgdp))
-		return false;
-	p4dp = p4d_offset(pgdp, va);
-	if (p4d_none(*p4dp))
-		return false;
-	pudp = pud_offset(p4dp, va);
-	if (pud_none(*pudp))
-		return false;
-	pmdp = pmd_offset(pudp, va);
-	if (pmd_none(*pmdp) || pmd_leaf(*pmdp))
-		return false;
-	ptep = pte_offset_kernel(pmdp, va);
-	old = pte_val(*ptep);
-	v = set ? (old | _PAGE_GLOBAL) : (old & ~_PAGE_GLOBAL);
-	if (v != old) {
-		set_pte(ptep, __pte(v));
-		on_each_cpu(gflux_flush_tlb_all_ipi, NULL, 1);
-	}
-	return old & _PAGE_GLOBAL;
-}
-
-/* The PTE page of the cloned path, with the switcher's IDT page in it. */
-static int gflux_clone_idt_path(void)
-{
-	unsigned long va = CPU_ENTRY_AREA_RO_IDT;
-	unsigned long *table, *leaf;
-	int err;
-
-	gflux_switcher_idt_entry = pgd_val(*pgd_offset_pgd(gflux_kernel_pgd, va));
-	err = gflux_idt_clone_table(&gflux_switcher_idt_entry, &table);
-	if (!err && pgtable_l5_enabled())
-		err = gflux_idt_clone_table(&table[p4d_index(va)], &table);
-	if (!err)
-		err = gflux_idt_clone_table(&table[pud_index(va)], &table);
-	if (!err)
-		err = gflux_idt_clone_table(&table[pmd_index(va)], &table);
-	if (err)
-		return err;
-	leaf = &table[pte_index(va)];
-	if (!(*leaf & _PAGE_PRESENT))
-		return -EINVAL;
-	*leaf = __sme_set(slow_virt_to_phys(gflux_switcher_idt)) |
-		(*leaf & PTE_FLAGS_MASK & ~_PAGE_GLOBAL);
-	return 0;
-}
-
-#endif
 
 static bool gflux_host_gate_kept(int vector)
 {
@@ -296,62 +176,19 @@ static int gflux_build_idt(struct desc_ptr *host_desc)
  */
 int __init gflux_switcher_init(void)
 {
-	/* The compat SYSCALL target Linux installs when IA32 emulation is off. */
-	unsigned long ignore_sysret = gflux_lookup_symbol("entry_SYSCALL32_ignore") ?:
-				      gflux_lookup_symbol("ignore_sysret");
-	unsigned long cstar, sysenter_cs, entry_syscall;
+	struct mm_struct *kernel_mm = (void *)gflux_lookup_symbol("init_mm");
 	struct desc_ptr host_desc;
 	int cpu, err;
 
-	if (boot_cpu_has(X86_FEATURE_PTI)) {
-		pr_err("switcher requires the host kernel booted with pti=off\n");
-		return -EOPNOTSUPP;
-	}
-	/*
-	 * A 32-bit code segment must not reach a host system call. With IA32
-	 * emulation off Linux points SYSENTER at an invalid segment (#GP) and, on
-	 * CPUs that implement compat SYSCALL, CSTAR at a stub returning -ENOSYS;
-	 * Intel CPUs raise #UD for compat SYSCALL.
-	 */
-	rdmsrl(MSR_IA32_SYSENTER_CS, sysenter_cs);
-	rdmsrl(MSR_CSTAR, cstar);
-	if (sysenter_cs != GDT_ENTRY_INVALID_SEG ||
-	    (boot_cpu_data.x86_vendor != X86_VENDOR_INTEL && cstar != ignore_sysret)) {
-		pr_err("switcher requires the host kernel booted with ia32_emulation=0\n");
-		return -EOPNOTSUPP;
-	}
-	if (!boot_cpu_has(X86_FEATURE_FSGSBASE)) {
-		pr_err("switcher requires FSGSBASE\n");
-		return -EOPNOTSUPP;
-	}
+	if (!kernel_mm)
+		return -ENOENT;
+	gflux_kernel_pgd = kernel_mm->pgd;
 
 	store_idt(&host_desc);
-	/* With FRED the host delivers events without the IDT and LSTAR. */
-#ifdef X86_FEATURE_FRED
-	if (cpu_feature_enabled(X86_FEATURE_FRED))
-		return -EOPNOTSUPP;
-#endif
 	if (!host_desc.address || host_desc.size != sizeof(gflux_switcher_idt) - 1) {
 		pr_err("switcher requires an IDT-based host kernel (boot with fred=off)\n");
 		return -EOPNOTSUPP;
 	}
-	rdmsrl(MSR_LSTAR, gflux_host_lstar);
-	if (!gflux_host_lstar)
-		return -EOPNOTSUPP;
-	/*
-	 * The static call is a direct jump from the switcher entry; the host
-	 * entry it reaches then runs its own user-entry mitigations.
-	 */
-	entry_syscall = gflux_lookup_symbol("entry_SYSCALL_64");
-	WARN_ON_ONCE(entry_syscall && entry_syscall != gflux_host_lstar);
-	{
-		long displacement = gflux_host_lstar -
-			((unsigned long)STATIC_CALL_TRAMP_ADDR(gflux_host_syscall) + 5);
-
-		if (displacement != (s32)displacement)
-			return -ERANGE;
-	}
-	static_call_update(gflux_host_syscall, (void *)gflux_host_lstar);
 	if (cpu_feature_enabled(X86_FEATURE_PCID))
 		gflux_switcher_noflush = X86_CR3_PCID_NOFLUSH;
 	gflux_switcher_va_shift = 64 - (__VIRTUAL_MASK_SHIFT + 1);
@@ -383,77 +220,30 @@ int __init gflux_switcher_init(void)
 	err = gflux_build_idt(&host_desc);
 	if (err)
 		return err;
-#if defined(CONFIG_RING2)
+#ifdef CONFIG_RING2
 	err = gflux_ring2_init();
+#else
+	err = gflux_ring3_init(&host_desc);
+#endif
 	if (err)
 		return err;
-#else
-	err = gflux_clone_idt_path();
-	if (err) {
-		gflux_idt_free_tables();
-		return err;
-	}
-	gflux_idt_global_was_set = gflux_host_idt_global(false);
-	gflux_switcher_idt_installed = true;
-	/*
-	 * The host IDT is never loaded: the application roots only change the
-	 * page table under their own CR3. Check that setup preserved IDTR.
-	 */
-	{
-		struct desc_ptr after;
-
-		store_idt(&after);
-		if (WARN_ON_ONCE(after.address != host_desc.address ||
-				 after.size != host_desc.size)) {
-			gflux_host_idt_global(gflux_idt_global_was_set);
-			gflux_idt_free_tables();
-			return -EIO;
-		}
-		pr_info("switcher: application IDT selected by CR3\n");
-	}
-
-#endif
 	for_each_possible_cpu(cpu)
 		per_cpu(gflux_switcher_cpu, cpu).self = per_cpu_ptr(&gflux_switcher_cpu, cpu);
-	gflux_switcher_wq = alloc_workqueue("gflux_switcher", 0, 0);
-	if (!gflux_switcher_wq) {
-		if (IS_ENABLED(CONFIG_RING2_PKS))
-			gflux_pks_exit();
+	err = gflux_vcpu_init();
 #ifndef CONFIG_RING2
-		gflux_host_idt_global(gflux_idt_global_was_set);
-		gflux_switcher_idt_installed = false;
-		gflux_idt_free_tables();
+	if (err)
+		gflux_ring3_exit();
 #endif
-		return -ENOMEM;
-	}
-	preempt_notifier_inc();
-	return 0;
+	return err;
 }
 
 void gflux_switcher_exit(void)
 {
-	destroy_workqueue(gflux_switcher_wq);
-	preempt_notifier_dec();
-	if (IS_ENABLED(CONFIG_RING2_PKS))
-		gflux_pks_exit();
+	gflux_vcpu_exit();
 #ifndef CONFIG_RING2
-	if (gflux_switcher_idt_installed) {
-		gflux_host_idt_global(gflux_idt_global_was_set);
-		gflux_switcher_idt_installed = false;
-	}
-	gflux_idt_free_tables();
+	gflux_ring3_exit();
 #endif
 }
-
-#ifndef CONFIG_RING2
-/* Give an application root the cloned CPU entry area path with our IDT. */
-void gflux_switcher_aspace_init(pgd_t *root)
-{
-	root[pgd_index(CPU_ENTRY_AREA_RO_IDT)] =
-		native_make_pgd(gflux_switcher_idt_entry);
-}
-
-#endif
 
 /* Linux builds with PTI split the PCID space at bit 11 even with pti=off.
  * Only in this configuration is the upper half unused by the host. The
@@ -484,7 +274,7 @@ static struct gflux_aspace *gflux_switcher_bind(struct gflux_switcher_cpu *sw,
 	smp_mb();
 	root->key = aspace && !READ_ONCE(aspace->destroyed) ? aspace->key : 0;
 	sw->active = root;
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	/* Reconsider only on binding changes, outside the syscall hot path. */
 	gflux_pks_select_root(sw);
 #endif
@@ -527,7 +317,7 @@ static void gflux_switcher_load(struct gflux_vcpu *vcpu)
 	gflux_ring2_load(sw);
 	sw->va_shift = gflux_switcher_va_shift;
 	sw->guest = vcpu->ctx->guest;
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	sw->guest_tag = 0;
 #ifdef X86_CR3_PTI_PCID_USER_BIT
 	if (sw->retain)
@@ -540,32 +330,14 @@ static void gflux_switcher_load(struct gflux_vcpu *vcpu)
 	sw->tramp_sp = vcpu->state->host_sp;
 #endif
 	gflux_switcher_bind(sw, vcpu->aspace);
-	wrmsrl(MSR_LSTAR, (unsigned long)gflux_switcher_syscall);
+	gflux_syscall_load();
 }
-
-#ifdef CONFIG_RING2
-static struct preempt_ops gflux_vcpu_preempt_ops;
-
-/* The scheduler has selected next under the runqueue lock. Only the
- * task itself can register or unregister its preempt notifier.
- */
-static bool gflux_next_vcpu(struct task_struct *next)
-{
-	struct preempt_notifier *notifier;
-
-	hlist_for_each_entry(notifier, &next->preempt_notifiers, link)
-		if (notifier->ops == &gflux_vcpu_preempt_ops)
-			return true;
-	return false;
-}
-
-#endif
 
 static void gflux_switcher_unload(struct task_struct *next)
 {
 	struct gflux_switcher_cpu *sw = this_cpu_ptr(&gflux_switcher_cpu);
 
-	wrmsrl(MSR_LSTAR, gflux_host_lstar);
+	gflux_syscall_restore();
 #ifdef CONFIG_RING2
 	native_load_gdt(&sw->host_gdt);
 	/* Carry only the CR4 settings across a direct vCPU switch.
@@ -586,18 +358,16 @@ static void gflux_vcpu_free(struct work_struct *work)
 
 	/* irq_work touches its flags after the callback dropped a reference. */
 	irq_work_sync(&vcpu->dead);
-	put_task_struct(vcpu->task);
-	gflux_shadow_reserve_free(&vcpu->reserve);
-	unpin_user_page(vcpu->page);
-	kfree(vcpu);
+	gflux_shadow_reserve_free(&vcpu->binding.reserve);
+	gflux_vcpu_free_state(vcpu);
 	/* Module exit waits for this work item before the text goes away. */
 	module_put(THIS_MODULE);
 }
 
 static void gflux_vcpu_put(struct gflux_vcpu *vcpu)
 {
-	if (refcount_dec_and_test(&vcpu->refs))
-		queue_work(gflux_switcher_wq, &vcpu->free);
+	if (refcount_dec_and_test(&vcpu->binding.refs))
+		queue_work(gflux_vcpu_reaper, &vcpu->free);
 }
 
 /* The scheduler holds its runqueue lock; drop the task's reference later. */
@@ -606,138 +376,70 @@ static void gflux_vcpu_dead(struct irq_work *work)
 	gflux_vcpu_put(container_of(work, struct gflux_vcpu, dead));
 }
 
-static void gflux_vcpu_sched_in(struct preempt_notifier *notifier, int cpu)
+void gflux_vcpu_load(struct gflux_vcpu *vcpu)
 {
-	struct gflux_vcpu *vcpu = container_of(notifier, struct gflux_vcpu, notifier);
-	unsigned long flags;
-
-	/* Release IPIs every CPU after setting released; see gflux_vcpu_release(). */
-	local_irq_save(flags);
-	if (!READ_ONCE(vcpu->released))
+	/* Release IPIs every CPU after setting released. */
+	if (!READ_ONCE(vcpu->binding.released))
 		gflux_switcher_load(vcpu);
 #ifdef CONFIG_RING2
 	else
-		/* Release may have raced the previous vCPU's sched_out. */
 		gflux_ring2_restore_cr4(this_cpu_ptr(&gflux_switcher_cpu));
 #endif
-	local_irq_restore(flags);
 }
 
-static void gflux_vcpu_sched_out(struct preempt_notifier *notifier,
-				   struct task_struct *next)
+void gflux_vcpu_unload(struct gflux_vcpu *vcpu, struct task_struct *next)
 {
-	struct gflux_vcpu *vcpu = container_of(notifier, struct gflux_vcpu, notifier);
-
 	if (this_cpu_read(gflux_switcher_cpu.vcpu) == vcpu)
 		gflux_switcher_unload(next);
-	if (READ_ONCE(current->__state) == TASK_DEAD)
-		irq_work_queue(&vcpu->dead);
-}
-
-static struct preempt_ops gflux_vcpu_preempt_ops = {
-	.sched_in = gflux_vcpu_sched_in,
-	.sched_out = gflux_vcpu_sched_out,
-};
-
-/*
- * Make the host thread notice a newly pending event: wake it from HALT, or
- * interrupt the CPU it runs on so that the application stops.
- */
-static void gflux_vcpu_kick(struct gflux_vcpu *vcpu)
-{
-	if (!wake_up_process(vcpu->task))
-		kick_process(vcpu->task);
-}
-
-/* Raise vector on a guest CPU from any context and wake its host thread. */
-void gflux_vcpu_raise(struct gflux_vcpu *vcpu, unsigned int vector)
-{
-	set_bit(vector, (unsigned long *)&vcpu->state->pending);
-	gflux_vcpu_kick(vcpu);
-}
-
-static enum hrtimer_restart gflux_vcpu_timer(struct hrtimer *timer)
-{
-	struct gflux_vcpu *vcpu = container_of(timer, struct gflux_vcpu, timer);
-
-	gflux_vcpu_raise(vcpu, GFLUX_IRQ_VECTOR_TIMER);
-	return HRTIMER_NORESTART;
 }
 
 int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state)
 {
 	struct gflux_vcpu *vcpu;
-	struct page *page;
 	int err;
 
-	if (!PAGE_ALIGNED(state))
-		return -EINVAL;
-	/* A task registers once, in one context: the loaded state would be its own. */
 	if (raw_cpu_read(gflux_switcher_cpu.vcpu))
 		return -EBUSY;
-	if (pin_user_pages_fast(state, 1, FOLL_WRITE | FOLL_LONGTERM, &page) != 1)
-		return -EFAULT;
-	/* The guest must honour a request to return via RUN on a separate
-	 * supervisor root. Consume its registration handshake once.
-	 */
+	vcpu = gflux_vcpu_alloc(ctx, state);
+	if (IS_ERR(vcpu))
+		return PTR_ERR(vcpu);
 #ifdef CONFIG_RING2
-	{
-		struct gflux_thread_state *shared = page_address(page);
-
-		if (IS_ENABLED(CONFIG_RING2_PKS) && !READ_ONCE(shared->publish.switch_root)) {
-			unpin_user_page(page);
-			return -EPROTO;
-		}
-		shared->publish.switch_root = 0;
+	if (IS_ENABLED(CONFIG_GFLUX_PKS) && !READ_ONCE(vcpu->state->publish.switch_root)) {
+		gflux_vcpu_free_state(vcpu);
+		return -EPROTO;
 	}
+	vcpu->state->publish.switch_root = 0;
 #endif
-	vcpu = kzalloc(sizeof(*vcpu), GFP_KERNEL);
-	if (!vcpu) {
-		unpin_user_page(page);
-		return -ENOMEM;
-	}
 	/* The preempt notifier outlives the context while the task lives. */
 	__module_get(THIS_MODULE);
 	/* One reference for the context, one for the host task. */
-	refcount_set(&vcpu->refs, 2);
-	vcpu->page = page;
-	vcpu->state = page_address(page);
-	vcpu->task = get_task_struct(current);
-	vcpu->ctx = ctx;
+	refcount_set(&vcpu->binding.refs, 2);
 #ifdef CONFIG_RING2
 	init_completion(&vcpu->trap_done);
 	complete(&vcpu->trap_done);
 #endif
-	hrtimer_init(&vcpu->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL_PINNED_HARD);
-	vcpu->timer.function = gflux_vcpu_timer;
 	init_irq_work(&vcpu->dead, gflux_vcpu_dead);
 	INIT_WORK(&vcpu->free, gflux_vcpu_free);
-	preempt_notifier_init(&vcpu->notifier, &gflux_vcpu_preempt_ops);
 	err = xa_insert(&ctx->vcpus, vcpu->state->cpu, vcpu, GFP_KERNEL);
 #ifdef CONFIG_RING2
 	if (!err) {
-		err = gflux_entry_map_state(ctx, page);
+		err = gflux_entry_map_state(ctx, vcpu->page);
 		if (err)
 			xa_erase(&ctx->vcpus, vcpu->state->cpu);
 	}
 #endif
 	if (err) {
-		put_task_struct(vcpu->task);
-		unpin_user_page(page);
-		kfree(vcpu);
+		gflux_vcpu_free_state(vcpu);
 		module_put(THIS_MODULE);
 		return err;
 	}
 	preempt_disable();
-	preempt_notifier_register(&vcpu->notifier);
-	local_irq_disable();
-	gflux_switcher_load(vcpu);
-	local_irq_enable();
+	gflux_vcpu_start(vcpu);
 	preempt_enable();
 	return 0;
 }
 
-static void gflux_vcpu_unload(void *vcpu)
+static void unload_ipi(void *vcpu)
 {
 	if (this_cpu_read(gflux_switcher_cpu.vcpu) == vcpu)
 		gflux_switcher_unload(NULL);
@@ -751,13 +453,13 @@ static void gflux_vcpu_unload(void *vcpu)
  */
 void gflux_vcpu_release(struct gflux_vcpu *vcpu)
 {
-	WRITE_ONCE(vcpu->released, true);
+	WRITE_ONCE(vcpu->binding.released, true);
 	hrtimer_cancel(&vcpu->timer);
 	/*
 	 * A CPU in sched_in either saw released before loading, or loaded with
 	 * interrupts off and takes this IPI afterwards.
 	 */
-	on_each_cpu(gflux_vcpu_unload, vcpu, true);
+	on_each_cpu(unload_ipi, vcpu, true);
 #ifdef CONFIG_RING2
 	/* No new trap can start after unload. A sleeping fault may still
 	 * hold a pointer to the bound root or to the mm context.
@@ -768,7 +470,7 @@ void gflux_vcpu_release(struct gflux_vcpu *vcpu)
 		gflux_aspace_put(vcpu->aspace);
 	if (vcpu->task == current) {
 		preempt_disable();
-		preempt_notifier_unregister(&vcpu->notifier);
+		gflux_vcpu_stop(vcpu);
 		preempt_enable();
 		gflux_vcpu_put(vcpu);
 	}
@@ -800,7 +502,7 @@ void noinstr gflux_switcher_publish(u32 count)
 {
 	struct gflux_switcher_cpu *sw = raw_cpu_ptr(&gflux_switcher_cpu);
 	struct gflux_vcpu *vcpu = sw->vcpu;
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	struct gflux_aspace *aspace = gflux_pks_binding(sw)->aspace;
 #else
 	struct gflux_aspace *aspace = sw->active->aspace;
@@ -810,7 +512,7 @@ void noinstr gflux_switcher_publish(u32 count)
 	user_exit_irqoff();
 	instrumentation_begin();
 	trace_hardirqs_off_finish();
-	gflux_pte_publish_run(vcpu->ctx, aspace, &vcpu->reserve,
+	gflux_pte_publish_run(vcpu->ctx, aspace, &vcpu->binding.reserve,
 			      &sw->state->publish, count);
 	trace_hardirqs_on_prepare();
 	lockdep_hardirqs_on_prepare();
@@ -825,49 +527,6 @@ struct gflux_vcpu *gflux_current_vcpu(struct gflux_mm_ctx *ctx)
 	struct gflux_vcpu *vcpu = raw_cpu_read(gflux_switcher_cpu.vcpu);
 
 	return vcpu && vcpu->ctx == ctx ? vcpu : NULL;
-}
-
-/* Wait in the host until a guest event is pending, like KVM's halt. */
-long gflux_vcpu_halt(struct gflux_mm_ctx *ctx)
-{
-	struct gflux_vcpu *vcpu = gflux_current_vcpu(ctx);
-
-	if (!vcpu)
-		return -EINVAL;
-	for (;;) {
-		set_current_state(TASK_INTERRUPTIBLE);
-		if (READ_ONCE(vcpu->state->pending) || signal_pending(current))
-			break;
-		schedule();
-	}
-	__set_current_state(TASK_RUNNING);
-	return 0;
-}
-
-/* Post a guest vector to another guest CPU and make its host thread notice. */
-long gflux_vcpu_post(struct gflux_mm_ctx *ctx, unsigned long arg)
-{
-	struct gflux_vcpu *target = xa_load(&ctx->vcpus, (u32)arg);
-	unsigned int vector = arg >> 32;
-
-	if (!target || vector >= BITS_PER_LONG)
-		return -EINVAL;
-	gflux_vcpu_raise(target, vector);
-	return 0;
-}
-
-/* Arm the guest clock event of the calling host thread. */
-long gflux_vcpu_timer_set(struct gflux_mm_ctx *ctx, unsigned long ns)
-{
-	struct gflux_vcpu *vcpu = gflux_current_vcpu(ctx);
-
-	if (!vcpu)
-		return -EINVAL;
-	if (ns)
-		hrtimer_start(&vcpu->timer, ns_to_ktime(ns), HRTIMER_MODE_REL_PINNED_HARD);
-	else
-		hrtimer_try_to_cancel(&vcpu->timer);
-	return 0;
 }
 
 struct gflux_flush {
@@ -913,7 +572,7 @@ static void gflux_switcher_flush_local(void *target)
 	struct gflux_aspace *aspace = flush->aspace;
 	unsigned int i;
 
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	if (sw->guest == aspace)
 		sw->guest_tag &= ~X86_CR3_PCID_NOFLUSH;
 #endif
@@ -934,7 +593,7 @@ static void gflux_switcher_flush_local(void *target)
 			}
 		}
 	}
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	if (READ_ONCE(aspace->destroyed))
 		gflux_pks_select_root(sw);
 #endif

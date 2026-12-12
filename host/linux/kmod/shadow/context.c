@@ -5,8 +5,8 @@
 #include <linux/slab.h>
 #include <gflux/linux/layout.h>
 
-#include "../mm.h"
-#include "../switcher.h"
+#include "mm.h"
+#include "switcher.h"
 #include "aspace.h"
 
 int gflux_mm_open(struct inode *inode, struct file *file)
@@ -36,11 +36,7 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 	ctx->mm = current->mm;
 	mmgrab(ctx->mm);
 	xa_init_flags(&ctx->aspaces, XA_FLAGS_ALLOC);
-	xa_init(&ctx->vcpus);
-	mutex_init(&ctx->host_events.lock);
-	xa_init(&ctx->host_events.bindings);
-	INIT_LIST_HEAD(&ctx->host_events.ready);
-	spin_lock_init(&ctx->host_events.ready_lock);
+	gflux_vcpus_init(ctx);
 	/* The host mapping of guest RAM can be invalidated at any time. */
 	ret = gflux_aspace_notifier_register(ctx);
 	if (ret) {
@@ -98,14 +94,14 @@ int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id)
 		aspace = gflux_aspace_get(ctx, id);
 		if (!aspace)
 			return -ENOENT;
-		gflux_shadow_reserve_fill(&vcpu->reserve);
+		gflux_shadow_reserve_fill(&vcpu->binding.reserve);
 #ifdef CONFIG_RING2
 		/* The first instruction and stack access need the guest image
 		 * and RAM. Later additions and allocation misses fault normally.
 		 */
 		spin_lock(&aspace->lock);
 		gflux_shadow_share(aspace->root, ctx->guest->root, GFLUX_PHYS_BASE,
-				   GFLUX_IMAGE_END, &vcpu->reserve);
+				   GFLUX_IMAGE_END, &vcpu->binding.reserve);
 		spin_unlock(&aspace->lock);
 #endif
 	}

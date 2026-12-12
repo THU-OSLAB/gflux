@@ -6,7 +6,7 @@
 #include <linux/spinlock.h>
 #include <linux/xarray.h>
 #include <gflux/linux/switcher.h>
-#include "shadow.h"
+#include "pgtable.h"
 
 struct gflux_mm_ctx;
 
@@ -37,7 +37,7 @@ bool gflux_invalidate_retry(struct gflux_mm_ctx *ctx, u64 seq);
 int gflux_aspace_notifier_register(struct gflux_mm_ctx *ctx);
 int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size);
 int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg);
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 struct gflux_root;
 long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_root *root,
 			    unsigned long va, unsigned long nr, u64 epoch);

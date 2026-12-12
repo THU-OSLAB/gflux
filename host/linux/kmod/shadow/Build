@@ -1,0 +1,13 @@
+$(module)-y += shadow/chardev.o shadow/switcher.o \
+	shadow/context.o shadow/aspace.o shadow/pgtable.o shadow/vmalloc.o
+
+ifeq ($(entry),ring2)
+ccflags-y += -DCONFIG_RING2=1
+asflags-y += -DCONFIG_RING2=1
+$(module)-y += shadow/ring2/switcher.o shadow/ring2/mapping.o
+ifeq ($(mode),pks)
+$(module)-y += shadow/ring2/pks.o
+endif
+else
+$(module)-y += shadow/ring3/mapping.o
+endif

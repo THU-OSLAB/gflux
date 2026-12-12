@@ -9,7 +9,6 @@
 
 #include "mm.h"
 #include "switcher.h"
-#include "symbols.h"
 #include "pks.h"
 
 extern char gflux_entry_start[], gflux_entry_end[];
@@ -58,7 +57,7 @@ int gflux_entry_page(struct gflux_mm_ctx *ctx, unsigned long va,
 		     unsigned long pa, pgprot_t prot)
 {
 	unsigned long *table = (unsigned long *)ctx->guest->root;
-	unsigned long *host = IS_ENABLED(CONFIG_RING2_PKS) ? (void *)gflux_kernel_pgd : NULL;
+	unsigned long *host = IS_ENABLED(CONFIG_GFLUX_PKS) ? (void *)gflux_kernel_pgd : NULL;
 	unsigned long flags = pgprot_val(prot) & ~_PAGE_GLOBAL;
 	pte_t pte;
 	int shift;
@@ -75,7 +74,7 @@ int gflux_entry_page(struct gflux_mm_ctx *ctx, unsigned long va,
 	}
 	pte = pfn_pte(pa >> PAGE_SHIFT, __pgprot(flags));
 	/* pfn_pte masks pkeys if the host disabled user protection keys. */
-	if (IS_ENABLED(CONFIG_RING2_PKS)) {
+	if (IS_ENABLED(CONFIG_GFLUX_PKS)) {
 		unsigned long key = (flags & _PAGE_RW) && !(flags & GFLUX_KEY_SHARED_RO) ?
 				    GFLUX_KEY_GUEST : GFLUX_KEY_SHARED_RO;
 
@@ -108,13 +107,13 @@ static int entry_cpu(struct gflux_mm_ctx *ctx, int cpu)
 	/* BIND updates the active slot in CPL0. WD2 and CR0.WP protect
 	 * this page in CPL2; the isolated root keeps a read-only PTE.
 	 */
-	err = entry_range(ctx, sw, PAGE_SIZE, IS_ENABLED(CONFIG_RING2_PKS) ?
+	err = entry_range(ctx, sw, PAGE_SIZE, IS_ENABLED(CONFIG_GFLUX_PKS) ?
 			  __pgprot(pgprot_val(PAGE_KERNEL) | GFLUX_KEY_SHARED_RO) : PAGE_KERNEL_RO);
-	if (!err && !IS_ENABLED(CONFIG_RING2_PKS))
+	if (!err && !IS_ENABLED(CONFIG_GFLUX_PKS))
 		err = entry_range(ctx, &sw->scratch, PAGE_SIZE, PAGE_KERNEL);
 	if (!err)
 		err = entry_range(ctx, &cea->gdt, sizeof(cea->gdt), PAGE_KERNEL_RO);
-	if (IS_ENABLED(CONFIG_RING2_PKS))
+	if (IS_ENABLED(CONFIG_GFLUX_PKS))
 		return err ?: gflux_pks_map_cpu(ctx, cpu);
 	if (!err)
 		err = entry_range(ctx, &cea->tss, sizeof(cea->tss), PAGE_KERNEL_RO);
@@ -142,12 +141,12 @@ int gflux_entry_map(struct gflux_mm_ctx *ctx)
 {
 	int cpu, err;
 
-	if (IS_ENABLED(CONFIG_RING2_PKS))
+	if (IS_ENABLED(CONFIG_GFLUX_PKS))
 		clone_pgd_range(ctx->guest->root + PTRS_PER_PGD / 2,
 				gflux_kernel_pgd + PTRS_PER_PGD / 2, PTRS_PER_PGD / 2);
 	err = gflux_entry_page(ctx, CPU_ENTRY_AREA_RO_IDT, slow_virt_to_phys(gflux_switcher_idt),
 			 PAGE_KERNEL_RO);
-	if (!err && !IS_ENABLED(CONFIG_RING2_PKS)) {
+	if (!err && !IS_ENABLED(CONFIG_GFLUX_PKS)) {
 		err = entry_range(ctx, gflux_entry_start, gflux_entry_end - gflux_entry_start,
 				  PAGE_KERNEL_ROX);
 		if (!err)

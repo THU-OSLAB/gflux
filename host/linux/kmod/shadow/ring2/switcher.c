@@ -17,7 +17,7 @@
 #include <asm/trapnr.h>
 #include <gflux/linux/layout.h>
 
-#include "cpu_regs.h"
+#include "entry/cpu_regs.h"
 #include "mm.h"
 #include "switcher.h"
 #include "symbols.h"
@@ -27,17 +27,13 @@ static void (*restore_fpu)(void) __ro_after_init;
 
 int __init gflux_ring2_init(void)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
-	int err = gflux_cr4_resolve();
-
-	if (err)
-		return err;
-#endif
 	/* Newer host kernels restrict the direct export to KVM. */
 	restore_fpu = (void *)gflux_lookup_symbol("switch_fpu_return");
 	if (!restore_fpu)
 		return -ENOENT;
-	return IS_ENABLED(CONFIG_RING2_PKS) ? gflux_pks_init() : 0;
+	if (IS_ENABLED(CONFIG_GFLUX_PKS))
+		gflux_pks_init_tss();
+	return 0;
 }
 
 /* The selectors use the padding after Linux's 16 descriptors. */
@@ -52,7 +48,7 @@ static_assert((GDT_ENTRY_RING2_DS + 1) * sizeof(struct desc_struct) <= sizeof(st
  * changes in one write, keeping the original PGE across vCPU handoffs.
  * The hotplug callback requires PKS to be unused on every host CPU.
  */
-static const unsigned long cr4_pks = IS_ENABLED(CONFIG_RING2_PKS) ? GFLUX_CR4_PKS : 0;
+static const unsigned long cr4_pks = IS_ENABLED(CONFIG_GFLUX_PKS) ? GFLUX_CR4_PKS : 0;
 
 void gflux_ring2_restore_cr4(struct gflux_switcher_cpu *sw)
 {
@@ -115,7 +111,7 @@ out:
 	if (!ret && aspace) {
 		spin_lock(&aspace->lock);
 		if (!gflux_shadow_share(aspace->root, guest->root, va, va + PAGE_SIZE,
-					&vcpu->reserve))
+					&vcpu->binding.reserve))
 			ret = -ENOMEM;
 		spin_unlock(&aspace->lock);
 	}
@@ -158,7 +154,7 @@ static bool guest_fault(struct gflux_vcpu *vcpu, struct gflux_aspace *aspace,
 		goto out;
 
 	pte = pfn_pte(page_to_pfn(page), __pgprot(prot));
-	if (IS_ENABLED(CONFIG_RING2_PKS))
+	if (IS_ENABLED(CONFIG_GFLUX_PKS))
 		pte = __pte(pte_val(pte) | GFLUX_KEY_GUEST);
 	ret = guest_install(vcpu, aspace, va, pte, seq);
 	put_page(page);
@@ -212,7 +208,7 @@ bool noinstr gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, struct gflu
 				   trap->vector, trap->error, trap->ip, trap->sp, address);
 	local_irq_disable();
 	complete(&vcpu->trap_done);
-	resume = resume && !READ_ONCE(vcpu->released);
+	resume = resume && !READ_ONCE(vcpu->binding.released);
 	/* GUP may sleep. A direct IRET bypasses Linux's usual return to
 	 * userspace, which reloads this thread's deferred vector state.
 	 */

@@ -1,1 +1,0 @@
-$(module)-y += arch/x86/cr4.o

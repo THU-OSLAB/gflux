@@ -2,46 +2,23 @@
 /* Supervisor protection for the CPL2 entry. */
 #include <linux/mm.h>
 #include <linux/context_tracking.h>
-#include <linux/cpuhotplug.h>
 #include <asm/cpu_entry_area.h>
 #include <asm/processor.h>
-#include "cpu_regs.h"
 #include "mm.h"
 #include "switcher.h"
 #include "pks.h"
 
 /* An IST entry can precede SWAPGS. CPUNODE selects the real Linux TSS. */
 static_assert(offsetof(struct x86_hw_tss, ist) == PKS_TSS_IST);
-struct x86_hw_tss *gflux_host_tss[NR_CPUS];
+struct x86_hw_tss *gflux_host_tss[NR_CPUS] __ro_after_init;
 
-static int check_cpu(unsigned int cpu)
+void __init gflux_pks_init_tss(void)
 {
-	u32 a, b, c, d;
-	u64 pkrs;
+	int cpu;
 
-	cpuid_count(7, 0, &a, &b, &c, &d);
-	if (!(c & BIT(31)) || !(read_cr0() & X86_CR0_WP) ||
-	    (__read_cr4() & GFLUX_CR4_PKS) ||
-	    gflux_rdmsr_safe(GFLUX_PKRS_MSR, &pkrs) || pkrs) {
-		pr_err("gflux: CPU %u requires available PKS and CR0.WP\n", cpu);
-		return -ENODEV;
-	}
-	gflux_host_tss[cpu] = &per_cpu(cpu_tss_rw, cpu).x86_tss;
-	return 0;
-}
-
-static int pks_state;
-
-int __init gflux_pks_init(void)
-{
-	pks_state = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "gflux/pks:online",
-				      check_cpu, NULL);
-	return min(pks_state, 0);
-}
-
-void gflux_pks_exit(void)
-{
-	cpuhp_remove_state(pks_state);
+	/* Per-CPU storage survives offline/online transitions. */
+	for_each_possible_cpu(cpu)
+		gflux_host_tss[cpu] = &per_cpu(cpu_tss_rw, cpu).x86_tss;
 }
 
 /* RSP0 and the four IST gates need writable hardware frames even before

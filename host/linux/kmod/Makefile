@@ -1,3 +1,14 @@
+GFLUX_MM ?= shadow
+RING2 ?= 0
+
+mode := $(if $(filter y Y yes YES true TRUE,$(RING2)),1,$(if $(filter n N no NO false FALSE,$(RING2)),0,$(RING2)))
+entry-shadow-0 := ring3
+entry-shadow-1 := ring2
+entry-shadow-pks := ring2
+entry := $(entry-$(GFLUX_MM)-$(mode))
+ifeq ($(entry),)
+$(error unsupported GFLUX_MM=$(GFLUX_MM) RING2=$(RING2) (shadow: 0/1/pks))
+endif
 module := gflux
 gflux-kmod-dir := $(dir $(lastword $(MAKEFILE_LIST)))
 
@@ -6,8 +17,8 @@ DEBUG ?=
 DEVICE_MODE ?= 666
 
 ccflags-y += -I$(src)/../../../abi/include
-ccflags-y += -I$(src) -I$(src)/arch/x86
-asflags-y += -I$(src) -I$(src)/arch/x86 -I$(src)/../../../abi/include
+ccflags-y += -I$(src) -I$(src)/$(GFLUX_MM)
+asflags-y += -I$(src) -I$(src)/$(GFLUX_MM) -I$(src)/../../../abi/include
 
 ifneq ($(DEBUG),)
   KBUILD_CFLAGS += -DDEBUG
@@ -15,22 +26,16 @@ endif
 
 obj-m := $(module).o
 
-ifneq ($(filter-out 0 n N no NO false FALSE,$(RING2)),)
-ccflags-y += -DCONFIG_RING2=1
-asflags-y += -DCONFIG_RING2=1
-$(module)-y := ring2/entry.o ring2/switcher.o ring2/mapping.o
-ifeq ($(RING2),pks)
-ccflags-y += -DCONFIG_RING2_PKS=1
-asflags-y += -DCONFIG_RING2_PKS=1
-$(module)-y += ring2/pks.o
+$(module)-y := symbols.o vcpu.o event.o entry/syscall.o entry/$(entry).o
+ifneq ($(mode),0)
+$(module)-y += entry/cr4.o
 endif
-else
-$(module)-y := ring3/entry.o
+ifeq ($(mode),pks)
+$(module)-y += entry/pks.o
+ccflags-y += -DCONFIG_GFLUX_PKS=1
+asflags-y += -DCONFIG_GFLUX_PKS=1
 endif
-$(module)-y += chardev.o symbols.o switcher.o \
-	mm/context.o mm/aspace.o mm/shadow.o mm/vmalloc.o event.o
-
-include $(gflux-kmod-dir)arch/x86/Build
+include $(gflux-kmod-dir)$(GFLUX_MM)/Build
 
 all:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) PAHOLE=true modules
@@ -40,6 +45,7 @@ clean:
 
 insmod: rmmod
 	sudo insmod $(module).ko
+ifeq ($(GFLUX_MM),shadow)
 	major=$$(awk '$$2 == "$(module)" {print $$1}' /proc/devices | tail -n1); \
 	if [ -z "$$major" ]; then \
 	echo "failed to resolve major number for $(module)"; \
@@ -49,8 +55,10 @@ insmod: rmmod
 	sudo chmod $(DEVICE_MODE) /dev/$(module); \
 	sudo mknod /dev/$(module)_mm c $$major 1; \
 	sudo chmod $(DEVICE_MODE) /dev/$(module)_mm
-
+endif
 
 rmmod:
+ifeq ($(GFLUX_MM),shadow)
 	sudo rm -f /dev/$(module) /dev/$(module)_mm
+endif
 	@if [ -d /sys/module/$(module) ]; then sudo rmmod $(module); fi

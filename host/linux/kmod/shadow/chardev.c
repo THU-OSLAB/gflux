@@ -19,7 +19,7 @@
 
 #include "chardev.h"
 #include "mm.h"
-#include "mm/aspace.h"
+#include "aspace.h"
 #include "switcher.h"
 #include "symbols.h"
 
@@ -88,7 +88,7 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case GFLUX_DEV_IO_MM_FEATURES:
 		err = IS_ENABLED(CONFIG_HUGETLB_PMD_PAGE_TABLE_SHARING) ?
 			GFLUX_MM_FEATURE_HUGETLB_PMD_SHARE : 0;
-		if (IS_ENABLED(CONFIG_RING2_PKS))
+		if (IS_ENABLED(CONFIG_GFLUX_PKS))
 			err |= GFLUX_MM_FEATURE_LOCAL_REVOKE;
 		break;
 	case GFLUX_DEV_IO_ASPACE_CREATE:
@@ -103,34 +103,8 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case GFLUX_DEV_IO_MAP_VMALLOC:
 		err = gflux_map_vmalloc(ctx, arg);
 		break;
-	case GFLUX_DEV_IO_THREAD_STATE:
-		err = gflux_vcpu_register(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_HALT:
-		err = gflux_vcpu_halt(ctx);
-		break;
-	case GFLUX_DEV_IO_POST:
-		err = gflux_vcpu_post(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_TIMER:
-		err = gflux_vcpu_timer_set(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_EVENT_BIND:
-		err = gflux_host_event_bind(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_EVENT_ARM:
-		err = gflux_host_event_arm(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_EVENT_TAKE:
-		err = gflux_host_event_take(ctx, arg);
-		break;
-	case GFLUX_DEV_IO_EVENT_UNBIND:
-		err = gflux_host_event_unbind(ctx, arg);
-		break;
 	default:
-		pr_err("unknown mm ioctl command: %u\n", cmd);
-		err = -EINVAL;
-		break;
+		return gflux_vcpu_ioctl(ctx, cmd, arg);
 	}
 
 	return err;

@@ -10,7 +10,7 @@
 #include <gflux/linux/abi.h>
 #include <gflux/linux/layout.h>
 
-#include "../mm.h"
+#include "mm.h"
 
 struct vmalloc_huge_slice {
 	unsigned int nr;

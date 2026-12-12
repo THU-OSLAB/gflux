@@ -35,8 +35,8 @@
 #include <asm/invpcid.h>
 #include <linux/slab.h>
 #include "aspace.h"
-#include "../mm.h"
-#include "../switcher.h"
+#include "mm.h"
+#include "switcher.h"
 #include <gflux/linux/layout.h>
 
 /* Pages resolved and committed together by the publish ioctl. */
@@ -320,7 +320,7 @@ static bool range_valid(unsigned long va, unsigned long nr)
 	       va + (nr << PAGE_SHIFT) <= GFLUX_VMALLOC_START;
 }
 
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 /* Only the current application PCID can contain these translations. */
 static void zap_local(pte_t *ptes, unsigned long start, unsigned long end, void *arg)
 {
@@ -568,7 +568,7 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 	 */
 	vcpu = gflux_current_vcpu(ctx);
 	if (vcpu)
-		reserve = &vcpu->reserve;
+		reserve = &vcpu->binding.reserve;
 	if (any_revoke) {
 		spin_lock(&aspace->lock);
 		aspace->watermark = max(aspace->watermark, watermark);

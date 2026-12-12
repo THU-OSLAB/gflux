@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _GFLUX_SHADOW_H
-#define _GFLUX_SHADOW_H
+#ifndef _GFLUX_SHADOW_PGTABLE_H
+#define _GFLUX_SHADOW_PGTABLE_H
 
 #include <linux/pgtable.h>
+
+extern pgd_t *gflux_kernel_pgd;
 
 /*
  * Shadow tables cover the low half. Only an application PTE table needs

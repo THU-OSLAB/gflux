@@ -37,11 +37,12 @@
 #include <asm/smap.h>
 #include <gflux/linux/switcher.h>
 #include "switcher.h"
-#include "entry.h"
-#ifdef CONFIG_RING2_PKS
-#include "pks_entry.h"
+#include "entry/asm.h"
+#include "roots.h"
+#ifdef CONFIG_GFLUX_PKS
+#include "shadow/ring2/pks_entry.h"
 #else
-#include "isolated_entry.h"
+#include "shadow/ring2/entry.h"
 #endif
 
 /* CPL2 with IOPL=0 cannot set IF when it executes IRETQ to CPL3. */
@@ -55,7 +56,7 @@
 	movq	%cr3, \slot
 	movq	SW(SW_HOST_CR3), \tmp
 	movq	\tmp, %cr3
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	/* On the instance root the slot is selected by BIND in memory. */
 	testq	$SW_ROOT_COUNT, \slot
 	jz	.Lfrom_app_\@
@@ -68,7 +69,7 @@
 	addq	SW(SW_SELF), \slot
 	addq	$SW_ROOTS, \slot
 	movq	\slot, SW(SW_ACTIVE)
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 .Lhost_ready_\@:
 #endif
 .endm
@@ -189,13 +190,13 @@ SYM_CODE_START(gflux_switcher_syscall)
 	jne	.Lapp_syscall
 	cmpq	$GFLUX_HYPERCALL_BIND, %rax
 	je	.Lbind
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	cmpq	$GFLUX_HYPERCALL_REVOKE, %rax
 	je	gflux_pks_revoke_entry
 #endif
 	cmpq	$GFLUX_HYPERCALL_RUN, %rax
 	jne	.Lhostcall
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	/* An empty RUN only needs to select the application. */
 	cmpl	$0, ST_PUBLISH_COUNT(%rsp)
 	jne	.Lopen
@@ -211,7 +212,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 
 .Lbind:
 	FIND_ROOT .Lbind_miss
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	PKS_BIND
 #endif
 	movq	ROOT_CR3(%r8), %rax
@@ -235,7 +236,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	jmp	__SCT__gflux_host_syscall
 
 .Lrun:
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	/* Bootstrap starts on the host mm. Later calls can publish on
 	 * either runtime root because fast GUP walks current->mm explicitly.
 	 */
@@ -256,7 +257,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	SWITCHER_MITIGATION_EXIT
 	xorl	%ebp, %ebp
 1:	UNWIND_HINT_UNDEFINED
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	SET_PKRS GFLUX_PKRS_GUEST
 .Lready:
 	UNWIND_HINT_UNDEFINED
@@ -284,13 +285,13 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq	ST_FLAGS(%rbx), %rax
 	andq	$USER_FLAGS, %rax
 	orq	$(X86_EFLAGS_IF | X86_EFLAGS_FIXED), %rax
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	PKS_SELECT_APP
 #endif
 	/* Last per-CPU access: restore the guest GS, then load the app's. */
 	swapgs
 	wrgsbase %rsi
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	SYSRET_APP .Liret_app
 .Liret_app:
 #endif
@@ -386,7 +387,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	 */
 	cmpq	$__NR_ioctl, %rax
 	jne	.Lhost_flush
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	/* Memory management can bind, invalidate or destroy the app.
 	 * Resume the shared kernel before committing the next user root.
 	 */
@@ -426,7 +427,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	/* A bind, migration or shootdown has already cleared NOFLUSH on
 	 * the affected slots. Ordinary I/O leaves the guest mappings intact.
 	 */
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	movq	%rdx, %rsi
 	PKS_RESUME_KERNEL
 	SET_PKRS GFLUX_PKRS_GUEST
@@ -467,7 +468,7 @@ SYM_CODE_END(gflux_switcher_syscall)
  */
 SYM_CODE_START_LOCAL(gflux_ring2_to_guest)
 	UNWIND_HINT_UNDEFINED
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	PKS_ENTER_KERNEL
 #endif
 	movq	$0, ST_IN_APP(%rbx)
@@ -673,7 +674,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_forward_irq)
 	JMP_NOSPEC rax
 SYM_CODE_END(gflux_ring2_forward_irq)
 
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	PKS_SERVICE_ENTRY
 #endif
 	.balign 4096, 0xcc

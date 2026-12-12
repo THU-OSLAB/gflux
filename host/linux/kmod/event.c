@@ -28,7 +28,7 @@
 #include <gflux/linux/abi.h>
 
 #include "mm.h"
-#include "switcher.h"
+#include "vcpu.h"
 
 /* Wait queues one file poll may register; more is refused. */
 #define GFLUX_HOST_EVENT_QUEUES 4

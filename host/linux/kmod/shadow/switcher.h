@@ -2,6 +2,8 @@
 #ifndef _GFLUX_KMOD_SWITCHER_H
 #define _GFLUX_KMOD_SWITCHER_H
 
+#include "vcpu.h"
+
 /* Offsets into the active switcher on this host CPU. */
 #define SW_STATE	8
 #define SW_HOST_CR3	16
@@ -9,7 +11,7 @@
 #define SW_SELF		32
 #define SW_VCPU		48
 #define SW_ROOTS	96
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 #define SW_ROOT_COUNT	16
 #define SW_GUEST_TAG	(SW_ROOTS + (SW_ROOT_COUNT << SW_ROOT_SHIFT))
 #define SW_SHARED_ROOT	67
@@ -59,15 +61,6 @@
 /* The guest-owned in_app flag in struct gflux_thread_state. */
 #define ST_IN_APP	1032
 
-/* Offsets into struct gflux_vcpu, shared with ring2/entry.S. */
-#define VCPU_CALL_SP	0
-#define VCPU_CALL_IP	8
-#define VCPU_CALL_FLAGS	16
-#define VCPU_IRQ	24
-#define TRAP_GPRS	15
-#define TRAP_WORDS	(TRAP_GPRS + 7)
-#define VCPU_IRQ_VECTOR	(VCPU_IRQ + TRAP_GPRS * 8)
-
 /* Values of enum gflux_exit used by the switcher entries. */
 #define SW_EXIT_SYSCALL		1
 #define SW_EXIT_EXCEPTION	2
@@ -89,7 +82,7 @@
 #include <asm/pgtable_types.h>
 #include <asm/special_insns.h>
 #include <gflux/linux/switcher.h>
-#include "mm/aspace.h"
+#include "aspace.h"
 
 struct gflux_mm_ctx;
 
@@ -129,7 +122,7 @@ struct gflux_switcher_cpu {
 	bool restore_pge;
 #endif
 	u8 next_root;
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	bool shared_root;
 #endif
 	unsigned long retain;
@@ -137,7 +130,7 @@ struct gflux_switcher_cpu {
 	struct desc_ptr host_gdt;
 #endif
 	struct gflux_root roots[SW_ROOT_COUNT];
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 	/* Supervisor-only address space, separate from every app slot. */
 	unsigned long guest_tag;
 #endif
@@ -150,7 +143,7 @@ struct gflux_switcher_cpu {
 	unsigned long iret[5];
 };
 
-#ifdef CONFIG_RING2_PKS
+#ifdef CONFIG_GFLUX_PKS
 /* A direct BIND writes CR3 on an app root. On the supervisor root
  * the selected slot is held in the host-owned CPU page instead.
  */
@@ -162,56 +155,11 @@ static __always_inline struct gflux_root *gflux_pks_binding(struct gflux_switche
 }
 #endif
 
-#ifdef CONFIG_RING2
-struct gflux_guest_trap {
-	unsigned long vector, error;
-	unsigned long ip, cs, flags, sp, ss;
-};
-
-struct gflux_trap_frame {
-	unsigned long gprs[TRAP_GPRS];
-	struct gflux_guest_trap trap;
-};
-#endif
-
-/*
- * A vCPU owns its state page. Its aspace reference moves into
- * the CPU's root slots while it runs and back on schedule-out. Its host task holds a
- * second reference to the vCPU for the lifetime of the preempt notifier.
- */
-struct gflux_vcpu {
-#ifdef CONFIG_RING2
-	/* A host call may sleep or replace the binding before returning. */
-	struct {
-		unsigned long sp;
-		unsigned long ip;
-		unsigned long flags;
-	} host_call;
-	/* An IRQ can interrupt CPL2 at any instruction, including the last
-	 * steps before IRETQ. The trampoline must restore every register.
-	 */
-	struct gflux_trap_frame irq;
-	struct completion trap_done;
-#endif
-	refcount_t refs;
-	bool released;
-	struct task_struct *task;
-	struct page *page;
-	struct gflux_thread_state *state;
-	struct gflux_aspace *aspace;
-	struct gflux_mm_ctx *ctx;
-	struct gflux_shadow_reserve reserve;
-	struct hrtimer timer;
-	struct preempt_notifier notifier;
-	struct irq_work dead;
-	struct work_struct free;
-};
-
 int gflux_switcher_init(void);
 void gflux_switcher_exit(void);
 
-#ifdef CONFIG_RING2
 extern gate_desc gflux_switcher_idt[];
+#ifdef CONFIG_RING2
 int gflux_ring2_init(void);
 int gflux_entry_map(struct gflux_mm_ctx *ctx);
 int gflux_entry_map_state(struct gflux_mm_ctx *ctx, struct page *page);
@@ -220,22 +168,16 @@ void gflux_ring2_load(struct gflux_switcher_cpu *sw);
 void gflux_ring2_restore_cr4(struct gflux_switcher_cpu *sw);
 bool gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, struct gflux_trap_frame *frame,
 				    unsigned long address);
+#else
+int gflux_ring3_init(const struct desc_ptr *host);
+void gflux_ring3_exit(void);
+void gflux_ring3_map_root(pgd_t *root);
 #endif
-/*
- * Give an application page table the cloned CPU entry area path whose IDT page
- * is the switcher's. Called after the kernel half has been cloned into root.
- */
-void gflux_switcher_aspace_init(pgd_t *root);
-int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state);
+
 void gflux_vcpu_release(struct gflux_vcpu *vcpu);
-void gflux_vcpu_raise(struct gflux_vcpu *vcpu, unsigned int vector);
 struct gflux_aspace *gflux_vcpu_set_aspace(struct gflux_vcpu *vcpu,
 					 struct gflux_aspace *aspace);
-struct gflux_vcpu *gflux_current_vcpu(struct gflux_mm_ctx *ctx);
 void gflux_switcher_publish(u32 count);
-long gflux_vcpu_halt(struct gflux_mm_ctx *ctx);
-long gflux_vcpu_post(struct gflux_mm_ctx *ctx, unsigned long arg);
-long gflux_vcpu_timer_set(struct gflux_mm_ctx *ctx, unsigned long ns);
 void gflux_switcher_flush(struct gflux_aspace *aspace, unsigned long start, unsigned long end);
 #endif
 
