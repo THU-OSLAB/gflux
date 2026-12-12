@@ -1,15 +1,17 @@
 GFLUX_MM ?= shadow
 RING2 ?= 0
 
+# The two PKS builds share hardware support, but have different entry ABIs.
 mode := $(if $(filter y Y yes YES true TRUE,$(RING2)),1,$(if $(filter n N no NO false FALSE,$(RING2)),0,$(RING2)))
 entry-shadow-0 := ring3
 entry-shadow-1 := ring2
 entry-shadow-pks := ring2
+entry-detach-pks := detach
 entry := $(entry-$(GFLUX_MM)-$(mode))
 ifeq ($(entry),)
-$(error unsupported GFLUX_MM=$(GFLUX_MM) RING2=$(RING2) (shadow: 0/1/pks))
+$(error unsupported GFLUX_MM=$(GFLUX_MM) RING2=$(RING2) (shadow: 0/1/pks, detach: pks))
 endif
-module := gflux
+module := $(if $(filter detach,$(GFLUX_MM)),gflux_detach,gflux)
 gflux-kmod-dir := $(dir $(lastword $(MAKEFILE_LIST)))
 
 KDIR ?= /lib/modules/$(shell uname -r)/build

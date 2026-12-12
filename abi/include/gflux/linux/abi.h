@@ -6,8 +6,14 @@
  * Shared device contract for the host module, gflux runtime, and gflux kernel.
  * Keep ioctl numbers and wire layouts here; callers own their local wrappers.
  * Architecture-specific register and address layouts live in their own headers.
-  */
+ */
 #include <linux/ioctl.h>
+
+#define GFLUX_DEV_IO_BASE 0x1000
+/* The BIND hypercall passes the Linux ioctl arguments unchanged. */
+#define GFLUX_DEV_IO_ASPACE_BIND _IO(GFLUX_DEV_IO_BASE, 0x4b)
+
+#ifndef __ASSEMBLY__
 #include <linux/types.h>
 #include <gflux/linux/signal.h>
 #include <gflux/linux/mmap.h>
@@ -21,14 +27,12 @@ enum {
 	GFLUX_NR_DEVS = GFLUX_LAST_DEV,
 };
 
-#define GFLUX_DEV_IO_BASE 0x1000
 /* Successful MM_FEATURES returns a bit mask. */
 #define GFLUX_DEV_IO_MM_FEATURES _IO(GFLUX_DEV_IO_BASE, 0x1c)
 #define GFLUX_DEV_IO_POSSIBLE_CPUS _IO(GFLUX_DEV_IO_BASE, 0x43)
 
 #define GFLUX_DEV_IO_ASPACE_CREATE _IO(GFLUX_DEV_IO_BASE, 0x49)
 #define GFLUX_DEV_IO_ASPACE_DESTROY _IO(GFLUX_DEV_IO_BASE, 0x4a)
-#define GFLUX_DEV_IO_ASPACE_BIND _IO(GFLUX_DEV_IO_BASE, 0x4b)
 #define GFLUX_DEV_IO_MAP_VMALLOC _IO(GFLUX_DEV_IO_BASE, 0x4c)
 
 /* REGISTER_RAM takes a byte size starting at GFLUX_PHYS_BASE. */
@@ -78,4 +82,5 @@ struct gflux_shm {
 	int used_cpus;
 };
 
+#endif /* __ASSEMBLY__ */
 #endif /* _GFLUX_HOST_ABI_H */

@@ -8,9 +8,29 @@ The module Makefile selects one entry and one mm backend at build time.
 | shadow (default) | 0 (default) | gflux.ko | CPL3 guest on the host mm |
 | shadow | 1 | gflux.ko | CPL2 guest with minimal supervisor mappings |
 | shadow | pks | gflux.ko | CPL2 guest with Linux upper half and private entry aliases |
+| detach | pks | gflux_detach.ko | Linux execution mms, trusted host thread only |
 
 `entry/syscall.c` owns the Linux syscall target and LSTAR handoff.
 `entry/pks.c` checks hardware availability on all online and incoming CPUs.
+Both backends share vCPU registration machinery, preemption notifications,
+timer, POST, HALT and host descriptor events. Their binding lifetimes and
+translation ownership differ. Guest pages are never global.
+
+## Detach
+
+A control thread opens `/dev/gflux_detach`, registers shared RAM and creates
+an aspace per independent execution mm. REGISTER_RAM and ASPACE_CREATE,
+ASPACE_DESTROY and ASPACE_BIND use the same commands as shadow. MAP and
+UNMAP project explicit shmem ranges. A registered thread binds a key,
+executes ordinary Linux syscalls and binds zero to return. Disable rseq
+before registration. The execution mm has no control TLS or libc stack.
+Linux owns the page tables and PCIDs. Local VMA edits keep the current mm.
+Edits to another aspace restore the caller before returning.
+
+This backend currently supports trusted CPL3 workers only. Its LSTAR entry
+handles BIND and forwards ordinary syscalls to Linux. It has no protected
+CPL2 guest return or application trap path yet. Do not run untrusted code
+on it. The full guest, its host process and the RUN protocol use shadow.
 
 ## Shadow
 

@@ -1,0 +1,3 @@
+# Linux owns all execution page tables. Never link the shadow MM or its PCID code.
+$(module)-y += detach/chardev.o detach/context.o detach/aspace.o detach/mapping.o \
+	detach/vcpu.o detach/mm.o
