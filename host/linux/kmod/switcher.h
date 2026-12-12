@@ -119,7 +119,7 @@ struct gflux_switcher_cpu {
 #ifdef CONFIG_RING2
 	unsigned long tramp_sp;
 	u8 va_shift;
-	bool host_pge;
+	bool restore_pge;
 	unsigned long retain;
 	struct desc_ptr host_gdt;
 	struct gflux_aspace *guest;

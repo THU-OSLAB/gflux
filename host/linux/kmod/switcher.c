@@ -467,9 +467,10 @@ static void gflux_switcher_load(struct gflux_vcpu *vcpu)
 	/* With pti=off Linux uses global translations. A CR3 write alone
 	 * would leave cached host kernel mappings accessible at CPL2.
 	 */
-	sw->host_pge = gflux_cr4_read_shadow() & X86_CR4_PGE;
-	if (sw->host_pge)
+	if (gflux_cr4_read_shadow() & X86_CR4_PGE) {
+		sw->restore_pge = true;
 		gflux_cr4_clear_bits(X86_CR4_PGE);
+	}
 	gflux_ring2_load_gdt(sw);
 	sw->va_shift = gflux_switcher_va_shift;
 	sw->guest = vcpu->ctx->guest;
@@ -485,15 +486,43 @@ static void gflux_switcher_load(struct gflux_vcpu *vcpu)
 	wrmsrl(MSR_LSTAR, (unsigned long)gflux_switcher_syscall);
 }
 
-static void gflux_switcher_unload(void)
+#ifdef CONFIG_RING2
+static struct preempt_ops gflux_vcpu_preempt_ops;
+
+/* The scheduler has selected next under the runqueue lock. Only the
+ * task itself can register or unregister its preempt notifier.
+ */
+static bool gflux_next_vcpu(struct task_struct *next)
+{
+	struct preempt_notifier *notifier;
+
+	hlist_for_each_entry(notifier, &next->preempt_notifiers, link)
+		if (notifier->ops == &gflux_vcpu_preempt_ops)
+			return true;
+	return false;
+}
+
+static void gflux_restore_pge(struct gflux_switcher_cpu *sw)
+{
+	if (sw->restore_pge) {
+		gflux_cr4_set_bits(X86_CR4_PGE);
+		sw->restore_pge = false;
+	}
+}
+#endif
+
+static void gflux_switcher_unload(struct task_struct *next)
 {
 	struct gflux_switcher_cpu *sw = this_cpu_ptr(&gflux_switcher_cpu);
 
 	wrmsrl(MSR_LSTAR, gflux_host_lstar);
 #ifdef CONFIG_RING2
 	native_load_gdt(&sw->host_gdt);
-	if (sw->host_pge)
-		gflux_cr4_set_bits(X86_CR4_PGE);
+	/* Carry only the PGE obligation across a direct vCPU switch.
+	 * The next vCPU still reloads its GDT, roots and entry state.
+	 */
+	if (!next || !gflux_next_vcpu(next))
+		gflux_restore_pge(sw);
 	sw->guest = NULL;
 #endif
 	sw->state = NULL;
@@ -536,6 +565,11 @@ static void gflux_vcpu_sched_in(struct preempt_notifier *notifier, int cpu)
 	local_irq_save(flags);
 	if (!READ_ONCE(vcpu->released))
 		gflux_switcher_load(vcpu);
+#ifdef CONFIG_RING2
+	else
+		/* Release may have raced the previous vCPU's sched_out. */
+		gflux_restore_pge(this_cpu_ptr(&gflux_switcher_cpu));
+#endif
 	local_irq_restore(flags);
 }
 
@@ -545,7 +579,7 @@ static void gflux_vcpu_sched_out(struct preempt_notifier *notifier,
 	struct gflux_vcpu *vcpu = container_of(notifier, struct gflux_vcpu, notifier);
 
 	if (this_cpu_read(gflux_switcher_cpu.vcpu) == vcpu)
-		gflux_switcher_unload();
+		gflux_switcher_unload(next);
 	if (READ_ONCE(current->__state) == TASK_DEAD)
 		irq_work_queue(&vcpu->dead);
 }
@@ -642,7 +676,7 @@ int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state)
 static void gflux_vcpu_unload(void *vcpu)
 {
 	if (this_cpu_read(gflux_switcher_cpu.vcpu) == vcpu)
-		gflux_switcher_unload();
+		gflux_switcher_unload(NULL);
 }
 
 /*
