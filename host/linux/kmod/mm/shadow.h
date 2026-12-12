@@ -5,8 +5,7 @@
 #include <linux/pgtable.h>
 
 /*
- * The application page table of an aspace. The kernel half of the root is
- * shared with the host; the user half is allocated here. Every PTE table has
+ * Shadow tables cover the low half. Only an application PTE table needs
  * a metadata block: for each PTE slot, the guest RAM page it translates and
  * its links in the reverse map chain of that page (see aspace.c).
  */
@@ -65,11 +64,12 @@ void gflux_shadow_reserve_free(struct gflux_shadow_reserve *reserve);
 struct gflux_shadow_slot *gflux_shadow_slot(pgd_t *root, unsigned long va,
 					    struct gflux_shadow_reserve *reserve);
 #ifdef CONFIG_RING2
+pte_t *gflux_shadow_guest_pte(pgd_t *root, unsigned long va);
 bool gflux_shadow_share(pgd_t *root, pgd_t *guest, unsigned long va,
 			struct gflux_shadow_reserve *reserve);
 #endif
 void gflux_shadow_walk(pgd_t *root, unsigned long start, unsigned long end,
-		       void (*fn)(struct gflux_shadow_meta *, unsigned long, unsigned long, void *),
+		       void (*fn)(pte_t *, unsigned long, unsigned long, void *),
 		       void *arg);
 
 #endif

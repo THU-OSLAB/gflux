@@ -238,7 +238,7 @@ static bool gflux_host_gate_kept(int vector)
 /*
  * Copy the host IDT and point every vector that can be raised under an
  * application root at its stub; each stub's patched direct jump enters the
- * host gate for ring 0 events and host IRQs. NMI, #DB, #MC and #DF keep their host gates.
+ * host gate for ring 0 events and host IRQs. Ring2 also redirects IST gates.
  */
 static int gflux_build_idt(struct desc_ptr *host_desc)
 {
@@ -273,13 +273,12 @@ static int gflux_build_idt(struct desc_ptr *host_desc)
 }
 
 /*
- * The switcher shares the host GDT and TSS, and needs no other host change:
- * with KPTI off the application page table maps the same kernel half, and
- * with IA32 emulation off a compat SYSCALL cannot reach a host system call.
+ * The switcher shares the host GDT and TSS at their CPU entry area VAs.
+ * With IA32 emulation off a compat SYSCALL cannot reach a host system call.
  * The IDT is not loaded: the application roots map it at the CPU entry area
  * address, so the host keeps its own IDT.
  */
-int gflux_switcher_init(void)
+int __init gflux_switcher_init(void)
 {
 	/* The compat SYSCALL target Linux installs when IA32 emulation is off. */
 	unsigned long ignore_sysret = gflux_lookup_symbol("entry_SYSCALL32_ignore") ?:
@@ -369,6 +368,9 @@ int gflux_switcher_init(void)
 	if (err)
 		return err;
 #if defined(CONFIG_RING2)
+	err = gflux_ring2_init();
+	if (err)
+		return err;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
 	err = gflux_cr4_resolve();
 	if (err)

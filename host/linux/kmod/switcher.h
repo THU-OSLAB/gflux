@@ -178,6 +178,7 @@ void gflux_switcher_exit(void);
 
 #ifdef CONFIG_RING2
 extern gate_desc gflux_switcher_idt[];
+int gflux_ring2_init(void);
 int gflux_entry_map(struct gflux_mm_ctx *ctx);
 int gflux_entry_map_state(struct gflux_mm_ctx *ctx, struct page *page);
 void gflux_entry_unmap(struct gflux_mm_ctx *ctx);

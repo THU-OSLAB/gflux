@@ -8,7 +8,9 @@
  * come from the normal shadow publisher. The guest kernel's supervisor
  * mappings are populated from the host mm on first touch.
  */
+#include <linux/context_tracking.h>
 #include <linux/mm.h>
+#include <asm/fpu/api.h>
 #include <asm/desc.h>
 #include <asm/pgtable.h>
 #include <asm/trap_pf.h>
@@ -17,6 +19,16 @@
 
 #include "mm.h"
 #include "switcher.h"
+#include "symbols.h"
+
+static void (*restore_fpu)(void) __ro_after_init;
+
+int __init gflux_ring2_init(void)
+{
+	/* Newer host kernels restrict the direct export to KVM. */
+	restore_fpu = (void *)gflux_lookup_symbol("switch_fpu_return");
+	return restore_fpu ? 0 : -ENOENT;
+}
 
 /* The selectors use the padding after Linux's 16 descriptors. */
 enum {
@@ -51,10 +63,11 @@ static int guest_install(struct gflux_vcpu *vcpu, unsigned long va, pte_t pte, u
 {
 	struct gflux_mm_ctx *ctx = vcpu->ctx;
 	struct gflux_aspace *guest = ctx->guest, *aspace = vcpu->aspace;
-	struct gflux_shadow_slot *slot;
-	pte_t *leaf;
+	pte_t *leaf = gflux_shadow_guest_pte(guest->root, va);
 	int ret = 0;
 
+	if (!leaf)
+		return -ENOMEM;
 	spin_lock(&guest->lock);
 	if (READ_ONCE(ctx->dead)) {
 		ret = -ESHUTDOWN;
@@ -64,12 +77,6 @@ static int guest_install(struct gflux_vcpu *vcpu, unsigned long va, pte_t pte, u
 		ret = -EAGAIN;
 		goto out;
 	}
-	slot = gflux_shadow_slot(guest->root, va, &vcpu->reserve);
-	if (!slot) {
-		ret = -ENOMEM;
-		goto out;
-	}
-	leaf = gflux_shadow_slot_pte(slot);
 	if (!pte_present(*leaf))
 		set_pte(leaf, pte);
 out:
@@ -102,7 +109,6 @@ static bool guest_fault(struct gflux_vcpu *vcpu, unsigned long address, unsigned
 	      (va >= GFLUX_IMAGE_BASE && va < GFLUX_IMAGE_END)))
 		return false;
 
-	gflux_shadow_reserve_fill(&vcpu->reserve);
 	mmap_read_lock(ctx->mm);
 	vma = vma_lookup(ctx->mm, va);
 	if (!vma || !(vma->vm_flags & VM_READ) ||
@@ -130,7 +136,7 @@ out:
 /* The entry has switched to the host root and task stack with IRQs off.
  * Unload can race only while IRQs are enabled around the blocking GUP.
  */
-bool gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, struct gflux_trap_frame *frame,
+bool noinstr gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, struct gflux_trap_frame *frame,
 				    unsigned long address)
 {
 	struct gflux_guest_trap *trap = &frame->trap;
@@ -138,6 +144,10 @@ bool gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, struct gflux_trap_f
 	unsigned long entry = READ_ONCE(fault->entry);
 	bool resume;
 
+	lockdep_hardirqs_off(_RET_IP_);
+	user_exit_irqoff();
+	instrumentation_begin();
+	trace_hardirqs_off_finish();
 	reinit_completion(&vcpu->trap_done);
 	local_irq_enable();
 	resume = trap->vector == X86_TRAP_PF && guest_fault(vcpu, address, trap->error);
@@ -165,5 +175,16 @@ bool gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, struct gflux_trap_f
 				   trap->vector, trap->error, trap->ip, trap->sp, address);
 	local_irq_disable();
 	complete(&vcpu->trap_done);
-	return resume && !READ_ONCE(vcpu->released);
+	resume = resume && !READ_ONCE(vcpu->released);
+	/* GUP may sleep. A direct IRET bypasses Linux's usual return to
+	 * userspace, which reloads this thread's deferred vector state.
+	 */
+	if (resume && test_thread_flag(TIF_NEED_FPU_LOAD))
+		restore_fpu();
+	trace_hardirqs_on_prepare();
+	lockdep_hardirqs_on_prepare();
+	instrumentation_end();
+	user_enter_irqoff();
+	lockdep_hardirqs_on(_RET_IP_);
+	return resume;
 }

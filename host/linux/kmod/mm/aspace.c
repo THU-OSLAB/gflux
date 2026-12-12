@@ -192,9 +192,11 @@ static unsigned int leaf_prot(pte_t pte)
 }
 
 /* Clear one leaf; the page is still in the host mapping. */
-static bool zap_slot(struct gflux_aspace *aspace, struct gflux_shadow_slot *slot)
+static bool zap_pte(struct gflux_aspace *aspace, pte_t *ptep)
 {
-	pte_t *ptep = gflux_shadow_slot_pte(slot), pte;
+	struct gflux_shadow_meta *meta;
+	struct gflux_shadow_slot *slot;
+	pte_t pte;
 
 	if (!pte_present(*ptep))
 		return false;
@@ -204,6 +206,8 @@ static bool zap_slot(struct gflux_aspace *aspace, struct gflux_shadow_slot *slot
 	/* Supervisor leaves have a direct VA lookup and no user rmap. */
 	if (!(pte_val(pte) & _PAGE_USER))
 		return true;
+	meta = (void *)virt_to_page(ptep)->private;
+	slot = &meta->slot[ptep - meta->ptes];
 	rmap_unlink(aspace, slot);
 	pr_debug("aspace revoke: va=%#lx exec=%u write=%u key=%u\n",
 		 gflux_shadow_slot_va(slot), !!pte_exec(pte), !!pte_write(pte),
@@ -415,7 +419,7 @@ struct zap {
 	bool counted;
 };
 
-static void zap_table(struct gflux_shadow_meta *meta, unsigned long start,
+static void zap_table(pte_t *ptes, unsigned long start,
 		      unsigned long end, void *arg)
 {
 	struct zap *zap = arg;
@@ -424,7 +428,7 @@ static void zap_table(struct gflux_shadow_meta *meta, unsigned long start,
 
 	spin_lock(&zap->aspace->lock);
 	for (va = start; va < end; va += PAGE_SIZE)
-		cleared += zap_slot(zap->aspace, &meta->slot[pte_index(va)]);
+		cleared += zap_pte(zap->aspace, &ptes[pte_index(va)]);
 	count_cleared(zap->aspace, cleared, &zap->counted);
 	spin_unlock(&zap->aspace->lock);
 }
@@ -620,7 +624,7 @@ static void invalidate_aspace(struct gflux_aspace *aspace, unsigned long first,
 		spin_lock(&aspace->lock);
 		for (batch = 0; batch < GFLUX_ZAP_BATCH &&
 		     (slot = xa_find(&aspace->rmap, &index, last, XA_PRESENT)); batch++)
-			cleared += zap_slot(aspace, slot);
+			cleared += zap_pte(aspace, gflux_shadow_slot_pte(slot));
 		count_cleared(aspace, cleared, &counted);
 		spin_unlock(&aspace->lock);
 	} while (slot);

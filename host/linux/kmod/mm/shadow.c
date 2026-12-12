@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Shadow page tables: the user half of an application root, built and walked
- * by the module. Callers serialize changes with the owning aspace's lock;
- * tables are only added until the root is freed.
+ * by the module. Application writers hold the owning aspace's lock.
+ * Supervisor faults install directory pages atomically before taking the
+ * leaf lock. Tables are only added until the root is freed.
  */
 #include <linux/mem_encrypt.h>
 #include <linux/mm.h>
@@ -71,7 +72,8 @@ static void shadow_free(unsigned long *table, unsigned int level, unsigned int n
 		if (level > 1) {
 			shadow_free(child, level - 1, PTRS_PER_PTE);
 		} else {
-			free_pages(virt_to_page(child)->private, GFLUX_SHADOW_META_ORDER);
+			if (virt_to_page(child)->private)
+				free_pages(virt_to_page(child)->private, GFLUX_SHADOW_META_ORDER);
 			free_page((unsigned long)child);
 		}
 	}
@@ -120,6 +122,23 @@ static unsigned long *shadow_link(unsigned long *slot, unsigned int level,
 {
 	unsigned long *table;
 
+	/* A supervisor fault can sleep. Allocate only the missing table,
+	 * without a reverse map: these leaves are indexed by host VA.
+	 */
+	if (!reserve) {
+		unsigned long old;
+
+		table = (void *)get_zeroed_page(GFP_KERNEL);
+		if (!table)
+			return NULL;
+		virt_to_page(table)->private = 0;
+		old = cmpxchg(slot, 0UL, __pa(table) | _PAGE_TABLE);
+		if (old) {
+			free_page((unsigned long)table);
+			table = shadow_child(old);
+		}
+		return table;
+	}
 	if (!reserve->tables_nr || (level == 1 && !reserve->metas_nr))
 		return NULL;
 	table = reserve->tables[--reserve->tables_nr];
@@ -143,8 +162,9 @@ static unsigned long *shadow_descend(pgd_t *root, unsigned long va, unsigned int
 
 	for (level = shadow_levels(); level > stop; level--) {
 		unsigned long *slot = &table[(va >> shadow_shift(level)) & (PTRS_PER_PTE - 1)];
+		unsigned long entry = smp_load_acquire(slot);
 
-		table = *slot ? shadow_child(*slot) : shadow_link(slot, level, va, reserve);
+		table = entry ? shadow_child(entry) : shadow_link(slot, level, va, reserve);
 		if (!table)
 			return NULL;
 	}
@@ -162,6 +182,13 @@ struct gflux_shadow_slot *gflux_shadow_slot(pgd_t *root, unsigned long va,
 }
 
 #ifdef CONFIG_RING2
+pte_t *gflux_shadow_guest_pte(pgd_t *root, unsigned long va)
+{
+	pte_t *table = (pte_t *)shadow_descend(root, va, 0, NULL);
+
+	return table ? table + pte_index(va) : NULL;
+}
+
 /* The guest already owns the subtree. Its directory links never change.
  * On five-level hosts the containing P4D page also holds application links.
  */
@@ -182,7 +209,7 @@ bool gflux_shadow_share(pgd_t *root, pgd_t *guest, unsigned long va,
 
 static void shadow_walk(unsigned long *table, unsigned int level, unsigned long base,
 			unsigned long start, unsigned long end,
-			void (*fn)(struct gflux_shadow_meta *, unsigned long, unsigned long, void *),
+			void (*fn)(pte_t *, unsigned long, unsigned long, void *),
 			void *arg)
 {
 	unsigned int shift = shadow_shift(level);
@@ -198,8 +225,7 @@ static void shadow_walk(unsigned long *table, unsigned int level, unsigned long 
 		if (level > 1)
 			shadow_walk(child, level - 1, lo, max(start, lo), end, fn, arg);
 		else
-			fn((struct gflux_shadow_meta *)virt_to_page(child)->private,
-			   max(start, lo), min(end, lo + PMD_SIZE), arg);
+			fn((pte_t *)child, max(start, lo), min(end, lo + PMD_SIZE), arg);
 	}
 }
 
@@ -209,7 +235,7 @@ static void shadow_walk(unsigned long *table, unsigned int level, unsigned long 
  * walk needs no lock.
  */
 void gflux_shadow_walk(pgd_t *root, unsigned long start, unsigned long end,
-		       void (*fn)(struct gflux_shadow_meta *, unsigned long, unsigned long, void *),
+		       void (*fn)(pte_t *, unsigned long, unsigned long, void *),
 		       void *arg)
 {
 	shadow_walk((unsigned long *)root, shadow_levels(), 0, start, end, fn, arg);
