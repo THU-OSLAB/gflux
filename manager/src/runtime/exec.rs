@@ -87,7 +87,16 @@ pub(super) async fn exec(state: &Path, options: &ExecOptions, guard: File) -> io
             Ok(())
         });
     }
-    let mut proxy = command.spawn()?;
+    // For --detach the shim is the subreaper. Tokio's Child::drop calls
+    // try_wait and can consume a short-lived proxy's exit status before
+    // reparenting. A std Child leaves that status for the shim.
+    let (pid, proxy) = if options.detach {
+        let child = command.as_std_mut().spawn()?;
+        (child.id(), None)
+    } else {
+        let child = command.spawn()?;
+        (child.id().expect("newly spawned exec proxy"), Some(child))
+    };
     drop(command);
     drop(report_end);
     set_nonblocking(&report)?;
@@ -111,9 +120,6 @@ pub(super) async fn exec(state: &Path, options: &ExecOptions, guard: File) -> io
         }
     }
     if let Some(path) = &options.pid_file {
-        let pid = proxy
-            .id()
-            .ok_or_else(|| error("exec proxy exited before reporting its PID"))?;
         write!(
             OpenOptions::new()
                 .write(true)
@@ -126,10 +132,10 @@ pub(super) async fn exec(state: &Path, options: &ExecOptions, guard: File) -> io
     // The proxy is attached to this generation. Release the state lock before
     // waiting so other lifecycle commands can signal or stop the workload.
     drop(guard);
-    if options.detach {
-        return Ok(0);
+    match proxy {
+        Some(mut child) => Ok(child.wait().await?.code().unwrap_or(1) as u8),
+        None => Ok(0),
     }
-    Ok(proxy.wait().await?.code().unwrap_or(1) as u8)
 }
 
 /// The proxy: `runtime __exec STATE PROCESS REPORT_FD [CONSOLE_SOCKET]`.
