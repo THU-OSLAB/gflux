@@ -94,6 +94,10 @@ impl Mapping {
         Self::map(None, length, PageSize::Base, Some(fd), false)
     }
 
+    pub fn device_at(address: usize, length: usize, fd: BorrowedFd<'_>) -> io::Result<Self> {
+        Self::map(Some(address), length, PageSize::Base, Some(fd), false)
+    }
+
     fn map(
         address: Option<usize>,
         length: usize,

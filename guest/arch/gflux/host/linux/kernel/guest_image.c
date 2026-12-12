@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/errno.h>
 #include <linux/init.h>
+#include <linux/limits.h>
+#include <linux/string.h>
 #include <linux/sched.h>
 #include <asm/host_ops.h>
 #include <asm/host_signal.h>
@@ -34,7 +36,8 @@ const struct gflux_guest_image_description *gflux_guest_image_describe(void)
 		.bytes = sizeof(struct gflux_guest_image_description),
 		.arch = GFLUX_GUEST_IMAGE_X86,
 		.features = GFLUX_GUEST_IMAGE_POSIX_USER_RETURN |
-			(IS_ENABLED(CONFIG_SMP) ? GFLUX_GUEST_IMAGE_SMP : 0),
+			(IS_ENABLED(CONFIG_SMP) ? GFLUX_GUEST_IMAGE_SMP : 0) |
+			(IS_ENABLED(CONFIG_RING2) ? GFLUX_GUEST_IMAGE_RING2 : 0),
 		.max_cpus = NR_CPUS,
 		.host_bytes = sizeof(struct gflux_guest_image_host),
 		.ops_bytes = sizeof(struct gflux_host_operations),
@@ -51,12 +54,16 @@ const struct gflux_guest_image_description *gflux_guest_image_describe(void)
 int __init gflux_guest_image_start(const struct gflux_guest_image_host *host, const char *command_line)
 {
 	static struct gflux_host_info binding;
+	static char interpreter[PATH_MAX] __ro_after_init;
 
 	if (!host || !command_line || !host->operations || !host->main ||
 	    host->cpus < 1 || host->cpus > NR_CPUS || !host->wait_status)
 		return -EINVAL;
 
-	binding.elf_interpreter = host->interpreter;
+	/* Later execs can run on guest_cr3, without the host runtime heap. */
+	if (host->interpreter && strscpy(interpreter, host->interpreter) < 0)
+		return -ENAMETOOLONG;
+	binding.elf_interpreter = interpreter;
 	binding.hwcap = host->hwcap;
 	binding.hwcap2 = host->hwcap2;
 	binding.ops = (struct gflux_host_operations *)host->operations;

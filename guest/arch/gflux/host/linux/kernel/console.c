@@ -923,7 +923,7 @@ int gflux_cons_install_boot_stdio(void)
 static void gflux_cons0_write(struct console *con, const char *str, unsigned len)
 {
 	/* Diagnostics use the host bridge; workload streams keep their own TTY. */
-	gflux_ops_print(str, len);
+	gflux_print(str, len);
 }
 
 static struct console gflux_cons0 = {

@@ -32,6 +32,7 @@
 
 
 struct gflux_host_operations *gflux_ops __read_mostly;
+static int diagnostics_fd __ro_after_init;
 static void (*gflux_main_entry)(void *);
 static int *gflux_wait_status;
 const char *gflux_elf_interpreter;
@@ -49,10 +50,24 @@ DEFINE_EARLY_PER_CPU(bool, boot_flag, false);
 
 char **early_debug_buf;
 
+/* Diagnostics can run on guest_cr3, where host callbacks are unmapped. */
+void gflux_print(const char *str, unsigned int len)
+{
+	while (len) {
+		long written = host_write(diagnostics_fd, str, len);
+
+		if (written == -EINTR)
+			continue;
+		if (written <= 0)
+			break;
+		str += written;
+		len -= written;
+	}
+}
+
 static long gflux_panic_blink(int state)
 {
-	gflux_ops_panic();
-	return 0;
+	host_exit_group(1);
 }
 
 static unsigned long mem_size = MIN_MEMORY_BLOCK_SIZE;
@@ -138,6 +153,7 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 
 	/* init host ops */
 	gflux_ops = host->ops;
+	diagnostics_fd = host->ops->diagnostics_fd;
 	gflux_elf_interpreter = host->elf_interpreter;
 	gflux_elf_hwcap = host->hwcap;
 	gflux_elf_hwcap2 = host->hwcap2;
@@ -162,6 +178,9 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 		early_debug_buf[i] = (char *)gflux_ops_mem_alloc(4096);
 
 	gflux_host_dev_init();
+#ifdef CONFIG_RING2
+	gflux_ring2_tramp_init();
+#endif
 	gflux_thread_state_init(0);
 
 	/* init command line */
@@ -364,6 +383,10 @@ static int gflux_run_init(struct linux_binprm *bprm)
 		machine_halt();
 	}
 
+#ifdef CONFIG_RING2
+	/* The status belongs to the host runtime, outside the guest root. */
+	gflux_ring2_leave();
+#endif
 	if (gflux_wait_status)
 		smp_store_release(gflux_wait_status, stat);
 	pr_info("init exited with %d\n", stat);

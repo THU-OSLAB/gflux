@@ -32,10 +32,11 @@ enum gflux_prot {
 	GFLUX_PROT_EXEC = 4,
 };
 
-/* Guest calls that need host process allocation, timers, or nonlocal exit. */
+/* The host owns diagnostics_fd for the lifetime of the guest image.
+ * Callbacks are used only on the host mm during bootstrap and teardown.
+ */
 struct gflux_host_operations {
-	void (*print)(const char *str, int len);
-	void (*panic)(void);
+	int diagnostics_fd;
 
 	void (*thread_longjmp)(int cpu);
 

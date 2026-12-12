@@ -4,6 +4,7 @@
 #include <linux/mman.h>
 #include <linux/page_reporting.h>
 #include <linux/workqueue.h>
+#include <asm/host_call.h>
 #include <asm/host_dev.h>
 #include <asm/host_ops.h>
 #include <asm/numa.h>
@@ -66,7 +67,7 @@ static void __init bootmem_alloc_region(unsigned long *base, unsigned long size,
 			GFLUX_PAGE_ALLOC_MAKE_FLAGS(nid, alloc_flags));
 		if (!chunk_start || chunk_start != chunk_base) {
 			gflux_debug("failed to allocate memory\n");
-			gflux_ops_panic();
+			host_exit_group(1);
 		}
 
 		memblock_add_node(chunk_start, chunk_size, nid, 0);
@@ -90,7 +91,7 @@ void __init bootmem_init(unsigned long mem_sz)
 	if (base_addr != memory_end) {
 		gflux_debug("bootmem layout mismatch: 0x%lx != 0x%lx\n",
 			   base_addr, memory_end);
-		gflux_ops_panic();
+		host_exit_group(1);
 	}
 
 	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_REGISTER_RAM, mem_size))

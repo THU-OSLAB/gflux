@@ -26,6 +26,12 @@ struct timespec64;
 
 asmlinkage long host_syscall(long nr, ...);
 
+static inline __noreturn void host_exit_group(int status)
+{
+	host_syscall(__NR_exit_group, status);
+	unreachable();
+}
+
 /* Descriptor I/O. */
 static inline long host_close(int fd)
 {
@@ -269,6 +275,11 @@ static inline long host_mmap(unsigned long addr, unsigned long len, int prot,
 static inline long host_munmap(unsigned long addr, unsigned long len)
 {
 	return host_syscall(__NR_munmap, addr, len);
+}
+
+static inline long host_mprotect(unsigned long addr, unsigned long len, int prot)
+{
+	return host_syscall(__NR_mprotect, addr, len, prot);
 }
 
 static inline long host_madvise(unsigned long addr, unsigned long len, int advice)

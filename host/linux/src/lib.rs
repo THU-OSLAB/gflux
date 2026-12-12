@@ -8,6 +8,8 @@ pub mod cpu;
 pub mod device;
 pub mod guest;
 pub mod memory;
+#[cfg(feature = "ring2")]
+mod ram;
 pub mod runtime;
 mod seccomp;
 pub mod signal;

@@ -1,5 +1,7 @@
 //! One isolated process owns one guest instance. CPU leases and register
 //! contexts are established before entry and retired before resource teardown.
+#[cfg(feature = "ring2")]
+use crate::ram::Arena;
 use crate::{
     arch::x86 as arch,
     bootstrap::Program,
@@ -16,7 +18,7 @@ use gflux_abi::{
 };
 use std::cell::UnsafeCell;
 use std::ffi::{CString, c_void};
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -62,6 +64,8 @@ struct State<'a> {
     failed: AtomicBool,
     retired: AtomicUsize,
     wait_status: UnsafeCell<i32>,
+    #[cfg(feature = "ring2")]
+    arena: Arena,
     host: UnsafeCell<guest_image::Host>,
     operations: host_ops::Operations,
     command_line: CString,
@@ -69,6 +73,16 @@ struct State<'a> {
     counter_hz: u64,
 }
 unsafe impl Sync for State<'_> {}
+
+impl State<'_> {
+    fn diagnose(&self, message: &[u8]) {
+        if let Some(mut file) = self.diagnostics.as_ref() {
+            let _ = file.write_all(message);
+        } else {
+            let _ = io::stderr().write_all(message);
+        }
+    }
+}
 
 fn kernel_command_line(config: &LinuxBoot) -> io::Result<CString> {
     let mut line = format!("{} mem={}", config.command_line, config.memory_bytes);
@@ -121,6 +135,11 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
     placement.validate_allowed()?;
     let kernel = Box::new(kernel);
     let config = Box::new(config.clone());
+    #[cfg(feature = "ring2")]
+    let arena = Arena::create(
+        usize::try_from(config.memory_bytes)
+            .map_err(|_| invalid("guest RAM size exceeds the address space"))?,
+    )?;
     let module = Box::new(Module::open(config.cpus.len())?);
     let signals = Box::new(unsafe { Actions::install(&kernel)? });
     let mut host_threads = Vec::new();
@@ -136,30 +155,36 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
             error: AtomicI32::new(0),
         });
     }
+    let diagnostics = config
+        .diagnostics
+        .as_ref()
+        .map(|path| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+        })
+        .transpose()?;
+    let diagnostics_fd = diagnostics
+        .as_ref()
+        .map_or(libc::STDERR_FILENO, AsRawFd::as_raw_fd);
     let state = Box::new(State {
         kernel: &kernel,
         module: &module,
         signals: &signals,
         program: Program::prepare(&config)?,
-        diagnostics: config
-            .diagnostics
-            .as_ref()
-            .map(|path| {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(path)
-            })
-            .transpose()?,
+        diagnostics,
         host_threads: host_threads.into_boxed_slice(),
         bound: AtomicUsize::new(0),
         start: AtomicI32::new(START_HOLD),
         failed: AtomicBool::new(false),
         retired: AtomicUsize::new(0),
         wait_status: UnsafeCell::new(-1),
+        #[cfg(feature = "ring2")]
+        arena,
         host: UnsafeCell::new(guest_image::Host::default()),
-        operations: operations(),
+        operations: operations(diagnostics_fd),
         counter_hz: config.counter_hz,
         interpreter: CString::new(config.interpreter.as_str()).map_err(io::Error::other)?,
         command_line,
@@ -263,6 +288,11 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
 fn preflight(description: &guest_image::Description) -> io::Result<()> {
     if description.features & guest_image::POSIX_USER_RETURN == 0 {
         return Err(invalid("guest image lacks POSIX user return support"));
+    }
+    if (description.features & guest_image::RING2 != 0) != cfg!(feature = "ring2") {
+        return Err(invalid(
+            "guest image ring2 capability does not match the host build",
+        ));
     }
     #[cfg(target_arch = "x86_64")]
     {
@@ -440,7 +470,7 @@ unsafe extern "C" fn main_task(_argument: *mut c_void) {
     state.signals.mark_ready();
     if let Err(error) = unsafe { state.program.execute(state.kernel) } {
         let message = format!("[gflux-bootstrap] {error}\n");
-        unsafe { print(message.as_ptr().cast(), message.len() as i32) };
+        state.diagnose(message.as_bytes());
     }
     unsafe {
         state.kernel.syscall(libc::SYS_sync, [0; 6]);
@@ -452,40 +482,13 @@ unsafe extern "C" fn main_task(_argument: *mut c_void) {
     }
 }
 
-fn operations() -> host_ops::Operations {
+fn operations(diagnostics_fd: i32) -> host_ops::Operations {
     host_ops::Operations {
-        print: Some(print),
-        panic: Some(fatal),
+        diagnostics_fd,
         leave: Some(leave),
         allocate: Some(allocate),
         free: Some(free),
         pages: Some(pages),
-    }
-}
-unsafe extern "C" fn print(message: *const libc::c_char, length: i32) {
-    if message.is_null() || length <= 0 {
-        return;
-    }
-    let fd = unsafe { instance() }
-        .diagnostics
-        .as_ref()
-        .map_or(libc::STDERR_FILENO, AsRawFd::as_raw_fd);
-    let mut offset = 0;
-    while offset < length as usize {
-        let result =
-            unsafe { libc::write(fd, message.add(offset).cast(), length as usize - offset) };
-        if result < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-            continue;
-        }
-        if result <= 0 {
-            break;
-        }
-        offset += result as usize;
-    }
-}
-unsafe extern "C" fn fatal() {
-    unsafe {
-        libc::_exit(1);
     }
 }
 unsafe extern "C" fn leave(cpu: i32) {
@@ -508,6 +511,45 @@ unsafe extern "C" fn allocate(bytes: u64) -> *mut c_void {
     unsafe { std::alloc::alloc(layout).cast() }
 }
 unsafe extern "C" fn free(_pointer: *mut c_void) {}
+#[cfg(feature = "ring2")]
+unsafe extern "C" fn pages(
+    hint: *mut c_void,
+    bytes: u64,
+    alignment: u64,
+    flags: i32,
+) -> *mut c_void {
+    if flags & 0xffff != 0 {
+        return ptr::null_mut();
+    }
+    if flags & 0x20000 != 0 {
+        let message = b"gflux-host-linux: ring2 guest RAM does not support static huge pages\n";
+        unsafe { instance() }.diagnose(message);
+        return ptr::null_mut();
+    }
+    let Ok(bytes) = usize::try_from(bytes) else {
+        return ptr::null_mut();
+    };
+    let page = if alignment >= 1 << 30 {
+        PageSize::Huge1G
+    } else if alignment >= 2 << 20 {
+        PageSize::Huge2M
+    } else {
+        PageSize::Base
+    };
+    let arena = &unsafe { instance() }.arena;
+    let hint = hint as usize;
+    let address = match arena.chunk(hint, bytes, page) {
+        Ok(address) => address,
+        Err(_) if page != PageSize::Base => match arena.chunk(hint, bytes, PageSize::Base) {
+            Ok(address) => address,
+            Err(_) => return ptr::null_mut(),
+        },
+        Err(_) => return ptr::null_mut(),
+    };
+    address as *mut c_void
+}
+
+#[cfg(not(feature = "ring2"))]
 unsafe extern "C" fn pages(
     hint: *mut c_void,
     bytes: u64,

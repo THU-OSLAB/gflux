@@ -19,7 +19,7 @@ static inline char *gflux_debug_buf(void)
 		char *buf = gflux_debug_buf();                      \
 		sprintf(buf, "[%2d] <gflux kernel>: " fmt,           \
 			get_host_cpu_id(), ##__VA_ARGS__);           \
-		gflux_ops_print(buf, strlen(buf));                   \
+		gflux_print(buf, strlen(buf));                       \
 	} while (0)
 
 #endif /* _ASM_GFLUX_HOST_SMP_H */

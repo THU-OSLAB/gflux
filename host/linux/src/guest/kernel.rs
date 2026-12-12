@@ -1,9 +1,9 @@
 //! One borrowed guest ABI, retained for the complete host process lifetime.
+use super::image::Image;
 use gflux_abi::linux::{
     guest_image::{self, Description, Host},
     host_ops::Operations,
 };
-use libloading::Library;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io;
 use std::path::Path;
@@ -21,43 +21,46 @@ pub struct Kernel {
     syscall: Syscall,
     exec: Exec,
     signal: Signal,
-    _library: Library,
+    _image: Image,
 }
 
 // Entry calls are serialized by CPU ownership and the guest's own locks. The
-// loader and its immutable function pointers remain alive until all CPUs join.
+// image and its immutable function pointers remain alive until all CPUs join.
 unsafe impl Send for Kernel {}
 unsafe impl Sync for Kernel {}
 
 impl Kernel {
     /// # Safety
-    /// Load only a trusted, locally built guest artifact. ELF constructors have
-    /// the host process's authority, just as its executable does.
+    /// Load only a trusted, locally built guest artifact. Its executable
+    /// segments become part of this address space.
     pub unsafe fn open(path: &Path) -> io::Result<Self> {
-        let library = unsafe { Library::new(path) }.map_err(load_error)?;
+        let image = unsafe { Image::open(path)? };
         let describe: unsafe extern "C" fn() -> *const Description =
-            unsafe { symbol(&library, c"gflux_guest_image_describe")? };
+            unsafe { symbol(&image, c"gflux_guest_image_describe")? };
         let pointer = unsafe { describe() };
         if pointer.is_null() {
             return Err(invalid("guest returned no ABI description"));
         }
         let description = unsafe { pointer.read() };
         validate(&description)?;
-        let secondary = if description.features & guest_image::SMP != 0 {
-            Some(unsafe { symbol(&library, c"gflux_start_kernel_secondary")? })
+        let secondary: Option<Secondary> = if description.features & guest_image::SMP != 0 {
+            Some(unsafe { symbol(&image, c"gflux_start_kernel_secondary")? })
         } else {
             None
         };
-        let kernel = Self {
+        let start: Start = unsafe { symbol(&image, c"gflux_guest_image_start")? };
+        let syscall: Syscall = unsafe { symbol(&image, c"gflux_syscall_env")? };
+        let exec: Exec = unsafe { symbol(&image, c"gflux_kernel_exec")? };
+        let signal: Signal = unsafe { symbol(&image, c"gflux_signal_handler")? };
+        Ok(Self {
             description,
-            start: unsafe { symbol(&library, c"gflux_guest_image_start")? },
+            start,
             secondary,
-            syscall: unsafe { symbol(&library, c"gflux_syscall_env")? },
-            exec: unsafe { symbol(&library, c"gflux_kernel_exec")? },
-            signal: unsafe { symbol(&library, c"gflux_signal_handler")? },
-            _library: library,
-        };
-        Ok(kernel)
+            syscall,
+            exec,
+            signal,
+            _image: image,
+        })
     }
 
     pub fn description(&self) -> &Description {
@@ -114,10 +117,11 @@ impl Kernel {
     }
 }
 
-unsafe fn symbol<T: Copy>(library: &Library, name: &CStr) -> io::Result<T> {
-    unsafe { library.get::<T>(name.to_bytes_with_nul()) }
-        .map(|value| *value)
-        .map_err(load_error)
+unsafe fn symbol<T: Copy>(image: &Image, name: &CStr) -> io::Result<T> {
+    let address = image.resolve(name)?;
+    assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<usize>());
+    // SAFETY: every exported entry is a function pointer of pointer size.
+    Ok(unsafe { std::mem::transmute_copy(&address) })
 }
 
 fn validate(description: &Description) -> io::Result<()> {
@@ -147,8 +151,4 @@ fn validate(description: &Description) -> io::Result<()> {
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-fn load_error(error: libloading::Error) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error)
 }

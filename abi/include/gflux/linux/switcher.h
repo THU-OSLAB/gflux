@@ -27,6 +27,12 @@
 #define GFLUX_HYPERCALL_RUN 0x67660000
 /* Resume the guest kernel context captured by GFLUX_EXIT_KERNEL_EXCEPTION. */
 #define GFLUX_HYPERCALL_KERNEL_RET 0x67660001
+/* Leave CPL2 for the host process before publishing status and closing the mm. */
+#define GFLUX_HYPERCALL_LEAVE 0x67660002
+
+/* Guest kernel segment selectors at CPL2; DPL=2 in the host GDT. */
+#define GFLUX_RING2_CS 0x92   /* host GDT entry 18, DPL=2, L=1, 64-bit code */
+#define GFLUX_RING2_DS 0x9a   /* host GDT entry 19, DPL=2, data/SS */
 
 #ifndef __ASSEMBLY__
 #include <linux/ioctl.h>
@@ -116,10 +122,16 @@ struct gflux_thread_state {
 	__u64 kernel_sp;
 	__u64 kernel_gsbase;
 	struct gflux_run_publish publish;
+	/*
+	 * Owned by the guest: set before IRETQ to the application. The
+	 * application cannot write it; ring3 hosts ignore it.
+	 */
+	__u64 in_app;
 };
 
 _Static_assert(__builtin_offsetof(struct gflux_thread_state, publish) == 240, "publish offset");
-_Static_assert(sizeof(struct gflux_thread_state) == 1032, "gflux_thread_state size");
+_Static_assert(__builtin_offsetof(struct gflux_thread_state, in_app) == 1032, "in_app offset");
+_Static_assert(sizeof(struct gflux_thread_state) == 1040, "gflux_thread_state size");
 
 
 #define GFLUX_DEV_IO_THREAD_STATE _IO(0x1000, 0x50)

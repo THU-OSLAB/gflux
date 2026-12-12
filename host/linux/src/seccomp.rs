@@ -87,6 +87,7 @@ const RUNTIME_CALLS: &[libc::c_long] = &[
     libc::SYS_exit_group,      // process exit
     libc::SYS_brk,             // glibc allocator
     libc::SYS_mprotect,        // commit a new glibc arena heap
+    libc::SYS_memfd_create,    // back guest RAM with one memory file
     libc::SYS_mremap,          // grow an mmap-backed allocation on realloc
     libc::SYS_mlock,           // lock huge-page-backed guest memory
     libc::SYS_mincore,         // verify static huge pages are resident

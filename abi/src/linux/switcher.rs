@@ -9,6 +9,13 @@ pub const RUN_PUBLISH_MAX_PAGES: u32 = 16;
 pub const HYPERCALL_RUN: u64 = 0x6766_0000;
 /// Resume the guest kernel context captured by [`EXIT_KERNEL_EXCEPTION`].
 pub const HYPERCALL_KERNEL_RET: u64 = 0x6766_0001;
+/// Return to the host process for shutdown on its own page table.
+pub const HYPERCALL_LEAVE: u64 = 0x6766_0002;
+
+/// Guest kernel code segment selector at CPL2.
+pub const RING2_CS: u64 = 0x92;
+/// Guest kernel data/stack segment selector at CPL2.
+pub const RING2_DS: u64 = 0x9a;
 
 /// The application executed SYSCALL; `frame.ax` holds the number.
 pub const EXIT_SYSCALL: u64 = 1;
@@ -80,11 +87,14 @@ pub struct ThreadState {
     pub kernel_sp: u64,
     pub kernel_gsbase: u64,
     pub publish: RunPublish,
+    /// Owned by the guest: nonzero while the application runs.
+    pub in_app: u64,
 }
 
 const _: () = {
     assert!(size_of::<RunPublish>() == 792);
     assert!(core::mem::offset_of!(RunPublish, count) == 12);
     assert!(core::mem::offset_of!(ThreadState, publish) == 240);
-    assert!(size_of::<ThreadState>() == 1032);
+    assert!(core::mem::offset_of!(ThreadState, in_app) == 1032);
+    assert!(size_of::<ThreadState>() == 1040);
 };

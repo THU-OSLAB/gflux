@@ -15,23 +15,9 @@ extern struct gflux_host_operations *gflux_ops;
 bool gflux_host_code_enter(void);
 void gflux_host_code_leave(bool entered);
 
+void gflux_print(const char *str, unsigned int len);
+
 /* Host process code may use the vector registers. */
-static __always_inline void gflux_ops_print(const char *str, int len)
-{
-	bool entered;
-
-	gflux_fpu_save(current);
-	entered = gflux_host_code_enter();
-	gflux_ops->print(str, len);
-	gflux_host_code_leave(entered);
-}
-
-static __always_inline void gflux_ops_panic(void)
-{
-	gflux_host_code_enter();
-	gflux_ops->panic();
-}
-
 static __always_inline void *gflux_ops_mem_alloc(unsigned long size)
 {
 	bool entered;
