@@ -476,12 +476,18 @@ static void zap_table(pte_t *ptes, unsigned long start,
 static void aspace_seal(struct gflux_aspace *aspace, u64 epoch)
 {
 	struct zap zap = { .aspace = aspace };
+	bool empty;
 
 	spin_lock(&aspace->lock);
 	aspace->watermark = max(aspace->watermark, epoch);
 	aspace->sealed = true;
+	/* All application leaves have reverse mappings. Sealing blocks
+	 * new ones. A racing revoke can still owe a shootdown.
+	 */
+	empty = xa_empty(&aspace->rmap);
 	spin_unlock(&aspace->lock);
-	gflux_shadow_walk(aspace->root, 0, GFLUX_PHYS_BASE, zap_table, &zap);
+	if (!empty)
+		gflux_shadow_walk(aspace->root, 0, GFLUX_PHYS_BASE, zap_table, &zap);
 	/* Empty page tables stay linked until the root is freed. */
 	flush_cleared(aspace, zap.counted, 0, 0);
 }
