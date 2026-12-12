@@ -347,10 +347,21 @@ SYM_CODE_START(gflux_switcher_syscall)
 	je	.Lhost_enter
 	cmpq	$__NR_statx, %rax
 	je	.Lhost_enter
-	/* The batch itself invalidates revoked translations on every CPU. */
+	/* Creation and timer programming leave the current root alone.
+	 * BIND loads a fresh slot on a miss. Destruction and PTE revokes
+	 * invalidate precisely the affected slots, including dormant ones.
+	 */
 	cmpq	$__NR_ioctl, %rax
 	jne	.Lhost_flush
 	cmpl	$SW_PTE_BATCH, %esi
+	je	.Lhost_enter
+	cmpl	$SW_ASPACE_CREATE, %esi
+	je	.Lhost_enter
+	cmpl	$SW_ASPACE_DESTROY, %esi
+	je	.Lhost_enter
+	cmpl	$SW_ASPACE_BIND, %esi
+	je	.Lhost_enter
+	cmpl	$SW_TIMER, %esi
 	je	.Lhost_enter
 .Lhost_flush:
 	btrq	$63, ROOT_CR3(%r11)

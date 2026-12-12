@@ -114,7 +114,8 @@ out:
 	/* A concurrent zap may remove the leaf, never the directory. */
 	if (!ret && aspace) {
 		spin_lock(&aspace->lock);
-		if (!gflux_shadow_share(aspace->root, guest->root, va, &vcpu->reserve))
+		if (!gflux_shadow_share(aspace->root, guest->root, va, va + PAGE_SIZE,
+					&vcpu->reserve))
 			ret = -ENOMEM;
 		spin_unlock(&aspace->lock);
 	}

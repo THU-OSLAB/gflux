@@ -49,6 +49,10 @@ static_assert(offsetof(struct gflux_root, key) == ROOT_KEY);
 static_assert((SW_ROOT_COUNT & (SW_ROOT_COUNT - 1)) == 0);
 #ifdef CONFIG_RING2
 static_assert(GFLUX_DEV_IO_PTE_BATCH == SW_PTE_BATCH);
+static_assert(GFLUX_DEV_IO_ASPACE_CREATE == SW_ASPACE_CREATE);
+static_assert(GFLUX_DEV_IO_ASPACE_DESTROY == SW_ASPACE_DESTROY);
+static_assert(GFLUX_DEV_IO_ASPACE_BIND == SW_ASPACE_BIND);
+static_assert(GFLUX_DEV_IO_TIMER == SW_TIMER);
 static_assert(offsetof(struct gflux_switcher_cpu, va_shift) == SW_VA_SHIFT);
 static_assert(offsetof(struct gflux_switcher_cpu, tramp) == SW_TRAMP);
 static_assert(offsetof(struct gflux_switcher_cpu, tramp_sp) == SW_TRAMP_SP);

@@ -189,20 +189,31 @@ pte_t *gflux_shadow_guest_pte(pgd_t *root, unsigned long va)
 	return table ? table + pte_index(va) : NULL;
 }
 
-/* The guest already owns the subtree. Its directory links never change.
- * On five-level hosts the containing P4D page also holds application links.
+/* The application borrows existing guest P4D links. No leaves are
+ * populated here. Guest directories are published once and never removed
+ * during the instance's lifetime. The caller holds the application lock.
  */
-bool gflux_shadow_share(pgd_t *root, pgd_t *guest, unsigned long va,
+bool gflux_shadow_share(pgd_t *root, pgd_t *guest, unsigned long start, unsigned long end,
 			struct gflux_shadow_reserve *reserve)
 {
-	unsigned long *table = shadow_descend(root, va, SHADOW_P4D_LEVEL, reserve);
-	unsigned long index = (va >> P4D_SHIFT) & (PTRS_PER_PTE - 1);
-	p4d_t *source = p4d_offset(pgd_offset_pgd(guest, va), va);
+	unsigned long va;
 
-	if (!table)
-		return false;
-	if (!table[index])
-		smp_store_release(&table[index], p4d_val(*source) & ~_PAGE_USER);
+	for (va = start & P4D_MASK; va < end; va += P4D_SIZE) {
+		unsigned long index = (va >> P4D_SHIFT) & (PTRS_PER_PTE - 1);
+		pgd_t *top = pgd_offset_pgd(guest, va);
+		unsigned long *table, entry;
+
+		if (pgd_none(READ_ONCE(*top)))
+			continue;
+		entry = p4d_val(READ_ONCE(*p4d_offset(top, va)));
+		if (!entry)
+			continue;
+		table = shadow_descend(root, va, SHADOW_P4D_LEVEL, reserve);
+		if (!table)
+			return false;
+		if (!table[index])
+			smp_store_release(&table[index], entry & ~_PAGE_USER);
+	}
 	return true;
 }
 #endif

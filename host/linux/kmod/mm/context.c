@@ -3,6 +3,7 @@
 #include <linux/fs.h>
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
+#include <gflux/linux/layout.h>
 
 #include "../mm.h"
 #include "../switcher.h"
@@ -98,6 +99,15 @@ int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id)
 		if (!aspace)
 			return -ENOENT;
 		gflux_shadow_reserve_fill(&vcpu->reserve);
+#ifdef CONFIG_RING2
+		/* The first instruction and stack access need the guest image
+		 * and RAM. Later additions and allocation misses fault normally.
+		 */
+		spin_lock(&aspace->lock);
+		gflux_shadow_share(aspace->root, ctx->guest->root, GFLUX_PHYS_BASE,
+				   GFLUX_IMAGE_END, &vcpu->reserve);
+		spin_unlock(&aspace->lock);
+#endif
 	}
 	old = gflux_vcpu_set_aspace(vcpu, aspace);
 	if (old)
