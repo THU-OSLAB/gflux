@@ -56,18 +56,6 @@ void gflux_aspace_put(struct gflux_aspace *aspace)
 	kref_put(&aspace->refs, aspace_release);
 }
 
-struct gflux_aspace *gflux_aspace_get(struct gflux_mm_ctx *ctx, u32 id)
-{
-	struct gflux_aspace *aspace;
-
-	xa_lock(&ctx->aspaces);
-	aspace = xa_load(&ctx->aspaces, id);
-	if (aspace)
-		kref_get(&aspace->refs);
-	xa_unlock(&ctx->aspaces);
-	return aspace;
-}
-
 struct gflux_aspace *gflux_aspace_alloc(void)
 {
 	struct gflux_aspace *aspace = kzalloc(sizeof(*aspace), GFP_KERNEL);
@@ -332,10 +320,10 @@ static void zap_local(pte_t *ptes, unsigned long start, unsigned long end, void 
 			invpcid_flush_one(pcid, va);
 }
 
-/* No new reference can be acquired under the context xarray lock.
- * Exactly two references (the context and our active slot) exclude
- * other CPUs and dormant PCIDs. Never wait for a lock or send an IPI
- * from the application root. All failures precede the first mutation.
+/* Two references exclude any other resident or sleeping binding. A
+ * concurrent lookup may pin the object, but a new CPL2 BIND must take
+ * aspace->lock before installing a slot. It will see the cleared PTEs.
+ * Never wait or send IPIs from the application root.
  */
 long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_root *root,
 			    unsigned long va, unsigned long nr, u64 epoch)
@@ -347,10 +335,8 @@ long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_root *root,
 	if (!cpu_feature_enabled(X86_FEATURE_INVPCID) || !(root->cr3 & X86_CR3_PCID_MASK))
 		return ret;
 	if (nr > GFLUX_LOCAL_REVOKE_PAGES || !range_valid(va, nr) ||
-	    !xa_trylock(&ctx->aspaces))
+	    !spin_trylock(&aspace->lock))
 		return ret;
-	if (!spin_trylock(&aspace->lock))
-		goto unlock;
 	if (kref_read(&aspace->refs) == 2 && !aspace->sealed && !aspace->destroyed &&
 	    !aspace->pending_flushes && !READ_ONCE(ctx->dead)) {
 		aspace->watermark = max(aspace->watermark, epoch);
@@ -358,8 +344,6 @@ long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_root *root,
 		ret = 0;
 	}
 	spin_unlock(&aspace->lock);
-unlock:
-	xa_unlock(&ctx->aspaces);
 	return ret;
 }
 #endif
@@ -664,7 +648,7 @@ static void aspace_release(struct kref *ref)
 	xa_destroy(&aspace->rmap);
 	if (aspace->key)
 		pr_debug("released aspace: key=%u\n", aspace->key);
-	kfree(aspace);
+	kfree_rcu(aspace, rcu);
 }
 
 /* Clear every leaf that translates guest RAM pages first..last. */
@@ -707,6 +691,24 @@ static void invalidate_end(struct gflux_mm_ctx *ctx)
 	spin_unlock(&ctx->invalidate_lock);
 }
 
+/* Take one live reference per iteration. A disappearing entry must
+ * not terminate an invalidation or skip the remaining application roots.
+ * All keys fit in INT_MAX. No RCU section spans an IPI or a put.
+ */
+struct gflux_aspace *gflux_aspace_next(struct gflux_mm_ctx *ctx, unsigned long *index)
+{
+	struct gflux_aspace *aspace;
+
+	rcu_read_lock();
+	while ((aspace = xa_find(&ctx->aspaces, index, INT_MAX, XA_PRESENT))) {
+		(*index)++;
+		if (kref_get_unless_zero(&aspace->refs))
+			break;
+	}
+	rcu_read_unlock();
+	return aspace;
+}
+
 static void invalidate_mappings(struct gflux_mm_ctx *ctx, unsigned long start, unsigned long end)
 {
 	struct gflux_aspace *aspace;
@@ -736,15 +738,7 @@ static void invalidate_mappings(struct gflux_mm_ctx *ctx, unsigned long start, u
 	end = min(end, smp_load_acquire(&ctx->ram_end));
 	if (start >= end)
 		return;
-	for (;;) {
-		xa_lock(&ctx->aspaces);
-		aspace = xa_find(&ctx->aspaces, &index, ULONG_MAX, XA_PRESENT);
-		if (aspace)
-			kref_get(&aspace->refs);
-		xa_unlock(&ctx->aspaces);
-		if (!aspace)
-			return;
-		index++;
+	while ((aspace = gflux_aspace_next(ctx, &index))) {
 		invalidate_aspace(aspace, ram_page(start), ram_page(end - 1));
 		gflux_aspace_put(aspace);
 	}

@@ -15,6 +15,7 @@
 #include "entry/cpu_regs.h"
 #include "entry/pks.h"
 #include "vcpu.h"
+#include "aspace.h"
 #include "entry/syscall.h"
 
 /* exit_mm() already dropped the running mm. The original control

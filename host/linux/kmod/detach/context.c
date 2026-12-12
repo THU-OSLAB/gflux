@@ -7,6 +7,7 @@
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include "vcpu.h"
+#include "aspace.h"
 
 int gflux_mm_open(struct inode *inode, struct file *file)
 {

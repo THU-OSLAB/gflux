@@ -170,7 +170,7 @@ int gflux_entry_map(struct gflux_mm_ctx *ctx)
  */
 int gflux_entry_map_state(struct gflux_mm_ctx *ctx, struct page *page)
 {
-	unsigned long va = (unsigned long)page_address(page), index;
+	unsigned long va = (unsigned long)page_address(page), index = 0;
 	unsigned int slot = pgd_index(va);
 	struct gflux_aspace *aspace;
 	int err;
@@ -178,10 +178,10 @@ int gflux_entry_map_state(struct gflux_mm_ctx *ctx, struct page *page)
 	mutex_lock(&ctx->entry_lock);
 	err = gflux_entry_page(ctx, va, __pa(page_address(page)), PAGE_KERNEL);
 	if (!err) {
-		xa_lock(&ctx->aspaces);
-		xa_for_each(&ctx->aspaces, index, aspace)
+		while ((aspace = gflux_aspace_next(ctx, &index))) {
 			set_pgd(&aspace->root[slot], ctx->guest->root[slot]);
-		xa_unlock(&ctx->aspaces);
+			gflux_aspace_put(aspace);
+		}
 	}
 	mutex_unlock(&ctx->entry_lock);
 	return err;

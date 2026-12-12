@@ -7,7 +7,7 @@
 #include <linux/mman.h>
 #include <linux/shmem_fs.h>
 #include <gflux/linux/layout.h>
-#include "mm.h"
+#include "aspace.h"
 #include "entry/pks.h"
 
 int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long bytes)
@@ -29,15 +29,15 @@ int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long bytes)
 	    i_size_read(file_inode(vma->vm_file)) < bytes)
 		goto out;
 
-	xa_lock(&ctx->aspaces);
-	if (!ctx->ram) {
-		ctx->bytes = bytes;
-		smp_store_release(&ctx->ram, get_file(vma->vm_file));
-		ret = 0;
-	} else {
+	/* Claim the size once. CREATE acquires the file pointer, so it
+	 * cannot see a partially initialized registration.
+	 */
+	if (cmpxchg(&ctx->bytes, 0, bytes)) {
 		ret = -EBUSY;
+		goto out;
 	}
-	xa_unlock(&ctx->aspaces);
+	smp_store_release(&ctx->ram, get_file(vma->vm_file));
+	ret = 0;
 out:
 	mmap_read_unlock(mm);
 	return ret;

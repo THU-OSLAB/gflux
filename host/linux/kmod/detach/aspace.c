@@ -4,7 +4,7 @@
 #include <linux/sched/mm.h>
 #include <linux/sched/task.h>
 #include <linux/slab.h>
-#include "mm.h"
+#include "aspace.h"
 
 /* Keep the creating task alive for the mm's memory accounting, even
  * when another host thread runs the last service or destroys the key.
@@ -15,7 +15,7 @@ static void aspace_release(struct kref *ref)
 
 	mmput(aspace->mm);
 	put_task_struct(aspace->owner);
-	kfree(aspace);
+	kfree_rcu(aspace, rcu);
 }
 
 void gflux_aspace_put(struct gflux_aspace *aspace)
@@ -58,26 +58,17 @@ int gflux_aspace_create(struct gflux_mm_ctx *ctx)
 	return key;
 }
 
-int gflux_aspace_destroy(struct gflux_mm_ctx *ctx, u32 key)
+int gflux_aspace_destroy(struct gflux_mm_ctx *ctx, unsigned long key)
 {
-	struct gflux_aspace *aspace = xa_erase(&ctx->aspaces, key);
+	struct gflux_aspace *aspace;
 
+	if (!key || key > INT_MAX)
+		return -EINVAL;
+	aspace = xa_erase(&ctx->aspaces, key);
 	if (!aspace)
 		return -ENOENT;
 	gflux_aspace_put(aspace);
 	return 0;
-}
-
-struct gflux_aspace *gflux_aspace_get(struct gflux_mm_ctx *ctx, u32 key)
-{
-	struct gflux_aspace *aspace;
-
-	xa_lock(&ctx->aspaces);
-	aspace = xa_load(&ctx->aspaces, key);
-	if (aspace)
-		kref_get(&aspace->refs);
-	xa_unlock(&ctx->aspaces);
-	return aspace;
 }
 
 void gflux_aspace_destroy_all(struct gflux_mm_ctx *ctx)

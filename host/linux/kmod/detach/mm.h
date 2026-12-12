@@ -3,11 +3,19 @@
 #define _GFLUX_DETACH_MM_H
 
 #include <linux/kref.h>
+#include <linux/rcupdate.h>
 #include <linux/mm_types.h>
 #include <linux/preempt.h>
 #include <linux/xarray.h>
 #include <gflux/linux/detach.h>
 #include "event.h"
+
+struct gflux_aspace {
+	struct kref refs;
+	struct mm_struct *mm;
+	struct task_struct *owner;
+	struct rcu_head rcu;
+};
 
 struct gflux_mm_ctx {
 	struct mm_struct *control_mm;
@@ -18,12 +26,6 @@ struct gflux_mm_ctx {
 	/* Registration publishes a stable reference to the RAM backing. */
 	struct file *ram;
 	unsigned long bytes;
-};
-
-struct gflux_aspace {
-	struct kref refs;
-	struct mm_struct *mm;
-	struct task_struct *owner;
 };
 
 /* Control operations briefly attach while constructing VMAs. A bound
@@ -53,13 +55,7 @@ void gflux_mm_detach(struct gflux_attachment *a);
 int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long bytes);
 int gflux_map_ram(struct gflux_mm_ctx *ctx);
 
-int gflux_aspace_create(struct gflux_mm_ctx *ctx);
-int gflux_aspace_destroy(struct gflux_mm_ctx *ctx, u32 key);
-void gflux_aspace_destroy_all(struct gflux_mm_ctx *ctx);
-struct gflux_aspace *gflux_aspace_get(struct gflux_mm_ctx *ctx, u32 key);
-void gflux_aspace_put(struct gflux_aspace *aspace);
+int gflux_aspace_bind(struct file *file, u32 key);
 int gflux_aspace_map(struct gflux_mm_ctx *ctx, unsigned int cmd,
 		     const struct gflux_detach_mapping *map);
-int gflux_aspace_bind(struct file *file, u32 key);
-
 #endif

@@ -98,6 +98,8 @@ int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id)
 #ifdef CONFIG_RING2
 		/* The first instruction and stack access need the guest image
 		 * and RAM. Later additions and allocation misses fault normally.
+		 * Taking this lock before installing the slot also serializes
+		 * a newly acquired reference with a PKS local revoke.
 		 */
 		spin_lock(&aspace->lock);
 		gflux_shadow_share(aspace->root, ctx->guest->root, GFLUX_PHYS_BASE,

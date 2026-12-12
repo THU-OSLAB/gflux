@@ -5,6 +5,7 @@
 #include <linux/module.h>
 #include <gflux/linux/abi.h>
 #include "vcpu.h"
+#include "aspace.h"
 #include "symbols.h"
 
 static long gflux_mm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
@@ -26,8 +27,6 @@ static long gflux_mm_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	case GFLUX_DEV_IO_ASPACE_CREATE:
 		return arg ? -EINVAL : gflux_aspace_create(ctx);
 	case GFLUX_DEV_IO_ASPACE_DESTROY:
-		if (!arg || arg > INT_MAX)
-			return -EINVAL;
 		return gflux_aspace_destroy(ctx, arg);
 	case GFLUX_DETACH_ASPACE_MAP:
 	case GFLUX_DETACH_ASPACE_UNMAP:
