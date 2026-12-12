@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Host side of the switcher: per-CPU loading of a host thread's switcher
- * state, guest events, and the lifetime of a host thread's switcher state.
+ * The host switcher owns vCPU lifetimes, event delivery and the active
+ * entry state on each host CPU.
  *
  * A registered host thread keeps the switcher's SYSCALL entry loaded
  * while it is scheduled; a preempt notifier restores the host entry
  * whenever another task runs. The guest kernel then enters and leaves its
- * application through switcher_entry.S without a host system call.
+ * application through the switcher without a host system call.
  *
  * Ownership: only the host thread itself writes its state page through the
  * switcher; other CPUs touch the page only through atomic bit operations on
@@ -37,14 +37,28 @@
 #include "switcher.h"
 #include "symbols.h"
 
+#ifdef CONFIG_RING2
+static_assert(offsetof(struct gflux_switcher_cpu, tramp) == SW_TRAMP);
+static_assert(offsetof(struct gflux_switcher_cpu, tramp_sp) == SW_TRAMP_SP);
+static_assert(offsetof(struct gflux_vcpu, irq) == VCPU_IRQ);
+static_assert(offsetof(struct gflux_vcpu, irq.trap.vector) == VCPU_IRQ_VECTOR);
+static_assert(sizeof_field(struct gflux_vcpu, irq) == TRAP_WORDS * 8);
+static_assert(offsetof(struct gflux_vcpu, host_call.sp) == VCPU_CALL_SP);
+static_assert(offsetof(struct gflux_vcpu, host_call.ip) == VCPU_CALL_IP);
+static_assert(offsetof(struct gflux_vcpu, host_call.flags) == VCPU_CALL_FLAGS);
+static_assert(offsetof(struct gflux_thread_state, in_app) == ST_IN_APP);
+#else
 static_assert(offsetof(struct gflux_switcher_cpu, in_app) == SW_IN_APP);
 static_assert(offsetof(struct gflux_switcher_cpu, flush) == SW_FLUSH);
-static_assert(offsetof(struct gflux_switcher_cpu, state) == SW_STATE);
 static_assert(offsetof(struct gflux_switcher_cpu, user_cr3) == SW_USER_CR3);
+#endif
+static_assert(offsetof(struct gflux_switcher_cpu, state) == SW_STATE);
 static_assert(offsetof(struct gflux_switcher_cpu, host_cr3) == SW_HOST_CR3);
+static_assert(offsetof(struct gflux_switcher_cpu, guest_cr3) == SW_GUEST_CR3);
 static_assert(offsetof(struct gflux_switcher_cpu, scratch) == SW_SCRATCH);
 static_assert(offsetof(struct gflux_switcher_cpu, self) == SW_SELF);
-static_assert(offsetof(struct gflux_switcher_cpu, iret) + sizeof_field(struct gflux_switcher_cpu, iret) == SW_IRET_END);
+static_assert(offsetof(struct gflux_switcher_cpu, iret) == SW_IRET);
+static_assert(offsetof(struct gflux_switcher_cpu, vcpu) == SW_VCPU);
 static_assert(offsetof(struct gflux_thread_state, frame.r11) == ST_R11);
 static_assert(offsetof(struct gflux_thread_state, frame.cx) == ST_CX);
 static_assert(offsetof(struct gflux_thread_state, frame.ip) == ST_IP);
@@ -78,7 +92,7 @@ static void gflux_host_syscall_default(void);
 /* Patched at init to the host SYSCALL entry: a direct jump, never a RET. */
 DEFINE_STATIC_CALL(gflux_host_syscall, gflux_host_syscall_default);
 
-/* Frees host threads; destroyed at module exit after the last one. */
+/* Deferred vCPU release. Drained at module exit. */
 static struct workqueue_struct *gflux_switcher_wq;
 /* The IDT page an application page table maps at the CPU entry area. */
 static gate_desc gflux_switcher_idt[256] __aligned(PAGE_SIZE);
@@ -393,23 +407,37 @@ void gflux_switcher_aspace_init(pgd_t *root)
 		native_make_pgd(gflux_switcher_idt_entry);
 }
 
-/* Point this CPU at thread's application page table. Interrupts disabled. */
-static void gflux_switcher_set_user(struct gflux_thread *thread)
+/* Refresh the CR3 used on the next entry or host call return. IRQs off. */
+static void gflux_switcher_bind(struct gflux_switcher_cpu *sw)
+{
+	struct gflux_vcpu *vcpu = sw->vcpu;
+	struct gflux_aspace *aspace = vcpu->aspace;
+
+	sw->aspace = aspace;
+#ifdef CONFIG_RING2
+	sw->guest_cr3 = __sme_pa(aspace ? aspace->root : sw->guest->root);
+#else
+	sw->user_cr3 = aspace ? __sme_pa(aspace->root) : 0;
+	/* PCID 0 may hold translations of another application page table. */
+	sw->flush = 1;
+#endif
+}
+
+/* Only the host mm is active when the scheduler loads a guest CPU. */
+static void gflux_switcher_load(struct gflux_vcpu *vcpu)
 {
 	struct gflux_switcher_cpu *sw = this_cpu_ptr(&gflux_switcher_cpu);
 
-	sw->user_cr3 = thread->user_cr3;
-	sw->aspace = thread->aspace;
-	/* PCID 0 may hold translations of another application page table. */
-	sw->flush = 1;
-}
-
-/* Make the loaded state of this CPU belong to thread. Interrupts disabled. */
-static void gflux_switcher_load(struct gflux_thread *thread)
-{
-	this_cpu_write(gflux_switcher_cpu.state, thread->state);
-	this_cpu_write(gflux_switcher_cpu.thread, thread);
-	gflux_switcher_set_user(thread);
+	sw->vcpu = vcpu;
+	sw->state = vcpu->state;
+#ifdef CONFIG_RING2
+	gflux_ring2_load_gdt(sw);
+	sw->guest = vcpu->ctx->guest;
+	sw->host_cr3 = __read_cr3();
+	sw->tramp = vcpu->ctx->ring2_tramp;
+	sw->tramp_sp = vcpu->ctx->ring2_tramp_sp;
+#endif
+	gflux_switcher_bind(sw);
 	wrmsrl(MSR_LSTAR, (unsigned long)gflux_switcher_syscall);
 }
 
@@ -418,146 +446,149 @@ static void gflux_switcher_unload(void)
 	struct gflux_switcher_cpu *sw = this_cpu_ptr(&gflux_switcher_cpu);
 
 	wrmsrl(MSR_LSTAR, gflux_host_lstar);
+#ifdef CONFIG_RING2
+	native_load_gdt(&sw->host_gdt);
+	sw->guest = NULL;
+#endif
 	sw->state = NULL;
-	sw->user_cr3 = 0;
 	sw->aspace = NULL;
-	sw->thread = NULL;
+	sw->vcpu = NULL;
 }
 
-static void gflux_thread_free(struct work_struct *work)
+static void gflux_vcpu_free(struct work_struct *work)
 {
-	struct gflux_thread *thread = container_of(work, struct gflux_thread, free);
+	struct gflux_vcpu *vcpu = container_of(work, struct gflux_vcpu, free);
 
 	/* irq_work touches its flags after the callback dropped a reference. */
-	irq_work_sync(&thread->dead);
-	put_task_struct(thread->task);
-	gflux_shadow_reserve_free(&thread->reserve);
-	unpin_user_page(thread->page);
-	kfree(thread);
+	irq_work_sync(&vcpu->dead);
+	put_task_struct(vcpu->task);
+	gflux_shadow_reserve_free(&vcpu->reserve);
+	unpin_user_page(vcpu->page);
+	kfree(vcpu);
 	/* Module exit waits for this work item before the text goes away. */
 	module_put(THIS_MODULE);
 }
 
-static void gflux_thread_put(struct gflux_thread *thread)
+static void gflux_vcpu_put(struct gflux_vcpu *vcpu)
 {
-	if (refcount_dec_and_test(&thread->refs))
-		queue_work(gflux_switcher_wq, &thread->free);
+	if (refcount_dec_and_test(&vcpu->refs))
+		queue_work(gflux_switcher_wq, &vcpu->free);
 }
 
 /* The scheduler holds its runqueue lock; drop the task's reference later. */
-static void gflux_thread_dead(struct irq_work *work)
+static void gflux_vcpu_dead(struct irq_work *work)
 {
-	gflux_thread_put(container_of(work, struct gflux_thread, dead));
+	gflux_vcpu_put(container_of(work, struct gflux_vcpu, dead));
 }
 
-static void gflux_thread_sched_in(struct preempt_notifier *notifier, int cpu)
+static void gflux_vcpu_sched_in(struct preempt_notifier *notifier, int cpu)
 {
-	struct gflux_thread *thread = container_of(notifier, struct gflux_thread, notifier);
+	struct gflux_vcpu *vcpu = container_of(notifier, struct gflux_vcpu, notifier);
 	unsigned long flags;
 
-	/* Release IPIs every CPU after setting released; see gflux_thread_release(). */
+	/* Release IPIs every CPU after setting released; see gflux_vcpu_release(). */
 	local_irq_save(flags);
-	if (!READ_ONCE(thread->released))
-		gflux_switcher_load(thread);
+	if (!READ_ONCE(vcpu->released))
+		gflux_switcher_load(vcpu);
 	local_irq_restore(flags);
 }
 
-static void gflux_thread_sched_out(struct preempt_notifier *notifier,
+static void gflux_vcpu_sched_out(struct preempt_notifier *notifier,
 				   struct task_struct *next)
 {
-	struct gflux_thread *thread = container_of(notifier, struct gflux_thread, notifier);
+	struct gflux_vcpu *vcpu = container_of(notifier, struct gflux_vcpu, notifier);
 
-	if (this_cpu_read(gflux_switcher_cpu.state) == thread->state)
+	if (this_cpu_read(gflux_switcher_cpu.vcpu) == vcpu)
 		gflux_switcher_unload();
 	if (READ_ONCE(current->__state) == TASK_DEAD)
-		irq_work_queue(&thread->dead);
+		irq_work_queue(&vcpu->dead);
 }
 
-static struct preempt_ops gflux_thread_preempt_ops = {
-	.sched_in = gflux_thread_sched_in,
-	.sched_out = gflux_thread_sched_out,
+static struct preempt_ops gflux_vcpu_preempt_ops = {
+	.sched_in = gflux_vcpu_sched_in,
+	.sched_out = gflux_vcpu_sched_out,
 };
 
 /*
  * Make the host thread notice a newly pending event: wake it from HALT, or
  * interrupt the CPU it runs on so that the application stops.
  */
-static void gflux_thread_kick(struct gflux_thread *thread)
+static void gflux_vcpu_kick(struct gflux_vcpu *vcpu)
 {
-	if (!wake_up_process(thread->task))
-		kick_process(thread->task);
+	if (!wake_up_process(vcpu->task))
+		kick_process(vcpu->task);
 }
 
-/* Raise vector on thread from any context and make its host thread notice. */
-void gflux_thread_raise(struct gflux_thread *thread, unsigned int vector)
+/* Raise vector on a guest CPU from any context and wake its host thread. */
+void gflux_vcpu_raise(struct gflux_vcpu *vcpu, unsigned int vector)
 {
-	set_bit(vector, (unsigned long *)&thread->state->pending);
-	gflux_thread_kick(thread);
+	set_bit(vector, (unsigned long *)&vcpu->state->pending);
+	gflux_vcpu_kick(vcpu);
 }
 
-static enum hrtimer_restart gflux_thread_timer(struct hrtimer *timer)
+static enum hrtimer_restart gflux_vcpu_timer(struct hrtimer *timer)
 {
-	struct gflux_thread *thread = container_of(timer, struct gflux_thread, timer);
+	struct gflux_vcpu *vcpu = container_of(timer, struct gflux_vcpu, timer);
 
-	gflux_thread_raise(thread, GFLUX_IRQ_VECTOR_TIMER);
+	gflux_vcpu_raise(vcpu, GFLUX_IRQ_VECTOR_TIMER);
 	return HRTIMER_NORESTART;
 }
 
-int gflux_thread_register(struct gflux_mm_ctx *ctx, unsigned long state)
+int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state)
 {
-	struct gflux_host_thread *host_thread = gflux_host_thread_register(ctx);
-	struct gflux_thread *thread;
+	struct gflux_vcpu *vcpu;
 	struct page *page;
 	int err;
 
-	if (IS_ERR(host_thread))
-		return PTR_ERR(host_thread);
-	if (host_thread->thread || !PAGE_ALIGNED(state))
+	if (!PAGE_ALIGNED(state))
 		return -EINVAL;
 	/* A task registers once, in one context: the loaded state would be its own. */
-	if (raw_cpu_read(gflux_switcher_cpu.state))
+	if (raw_cpu_read(gflux_switcher_cpu.vcpu))
 		return -EBUSY;
 	if (pin_user_pages_fast(state, 1, FOLL_WRITE | FOLL_LONGTERM, &page) != 1)
 		return -EFAULT;
-	thread = kzalloc(sizeof(*thread), GFP_KERNEL);
-	if (!thread) {
+	vcpu = kzalloc(sizeof(*vcpu), GFP_KERNEL);
+	if (!vcpu) {
 		unpin_user_page(page);
 		return -ENOMEM;
 	}
 	/* The preempt notifier outlives the context while the task lives. */
 	__module_get(THIS_MODULE);
 	/* One reference for the context, one for the host task. */
-	refcount_set(&thread->refs, 2);
-	thread->page = page;
-	thread->state = page_address(page);
-	thread->task = get_task_struct(current);
-	thread->ctx = ctx;
-	hrtimer_init(&thread->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL_PINNED_HARD);
-	thread->timer.function = gflux_thread_timer;
-	init_irq_work(&thread->dead, gflux_thread_dead);
-	INIT_WORK(&thread->free, gflux_thread_free);
-	preempt_notifier_init(&thread->notifier, &gflux_thread_preempt_ops);
-	err = xa_insert(&ctx->guest_cpus, thread->state->cpu, thread, GFP_KERNEL);
+	refcount_set(&vcpu->refs, 2);
+	vcpu->page = page;
+	vcpu->state = page_address(page);
+	vcpu->task = get_task_struct(current);
+	vcpu->ctx = ctx;
+#ifdef CONFIG_RING2
+	init_completion(&vcpu->trap_done);
+	complete(&vcpu->trap_done);
+#endif
+	hrtimer_init(&vcpu->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL_PINNED_HARD);
+	vcpu->timer.function = gflux_vcpu_timer;
+	init_irq_work(&vcpu->dead, gflux_vcpu_dead);
+	INIT_WORK(&vcpu->free, gflux_vcpu_free);
+	preempt_notifier_init(&vcpu->notifier, &gflux_vcpu_preempt_ops);
+	err = xa_insert(&ctx->vcpus, vcpu->state->cpu, vcpu, GFP_KERNEL);
 	if (err) {
-		put_task_struct(thread->task);
+		put_task_struct(vcpu->task);
 		unpin_user_page(page);
-		kfree(thread);
+		kfree(vcpu);
 		module_put(THIS_MODULE);
 		return err;
 	}
-	host_thread->thread = thread;
 	preempt_disable();
-	preempt_notifier_register(&thread->notifier);
+	preempt_notifier_register(&vcpu->notifier);
 	local_irq_disable();
-	gflux_switcher_load(thread);
+	gflux_switcher_load(vcpu);
 	local_irq_enable();
 	preempt_enable();
 	return 0;
 }
 
-static void gflux_thread_unload(void *state)
+static void gflux_vcpu_unload(void *vcpu)
 {
-	if (this_cpu_read(gflux_switcher_cpu.state) == state)
+	if (this_cpu_read(gflux_switcher_cpu.vcpu) == vcpu)
 		gflux_switcher_unload();
 }
 
@@ -567,38 +598,43 @@ static void gflux_thread_unload(void *state)
  * notifier stays registered until the task is dead, unless the thread
  * releases itself.
  */
-void gflux_thread_release(struct gflux_thread *thread)
+void gflux_vcpu_release(struct gflux_vcpu *vcpu)
 {
-	WRITE_ONCE(thread->released, true);
-	hrtimer_cancel(&thread->timer);
+	WRITE_ONCE(vcpu->released, true);
+	hrtimer_cancel(&vcpu->timer);
 	/*
 	 * A CPU in sched_in either saw released before loading, or loaded with
 	 * interrupts off and takes this IPI afterwards.
 	 */
-	on_each_cpu(gflux_thread_unload, thread->state, true);
-	if (thread->task == current) {
+	on_each_cpu(gflux_vcpu_unload, vcpu, true);
+#ifdef CONFIG_RING2
+	/* No new trap can start after unload. A sleeping fault may still
+	 * hold a pointer to the bound root or to the mm context.
+	 */
+	wait_for_completion(&vcpu->trap_done);
+#endif
+	if (vcpu->aspace)
+		gflux_aspace_put(vcpu->aspace);
+	if (vcpu->task == current) {
 		preempt_disable();
-		preempt_notifier_unregister(&thread->notifier);
+		preempt_notifier_unregister(&vcpu->notifier);
 		preempt_enable();
-		gflux_thread_put(thread);
+		gflux_vcpu_put(vcpu);
 	}
-	gflux_thread_put(thread);
+	gflux_vcpu_put(vcpu);
 }
 
-/*
- * Called by the host thread when it switches guest processes: the next entry
- * runs the application on aspace, which the caller keeps alive until the
- * next switch.
- */
-void gflux_thread_set_aspace(struct gflux_thread *thread, struct gflux_aspace *aspace)
+/* Transfer the new aspace reference to the current vCPU before the old one is dropped. */
+void gflux_vcpu_set_aspace(struct gflux_vcpu *vcpu, struct gflux_aspace *aspace)
 {
+	struct gflux_switcher_cpu *sw;
 	unsigned long flags;
 
-	thread->aspace = aspace;
-	thread->user_cr3 = aspace ? __sme_pa(aspace->root) : 0;
 	local_irq_save(flags);
-	if (this_cpu_read(gflux_switcher_cpu.state) == thread->state)
-		gflux_switcher_set_user(thread);
+	vcpu->aspace = aspace;
+	sw = this_cpu_ptr(&gflux_switcher_cpu);
+	if (sw->vcpu == vcpu)
+		gflux_switcher_bind(sw);
 	local_irq_restore(flags);
 }
 
@@ -608,13 +644,13 @@ void gflux_thread_set_aspace(struct gflux_thread *thread, struct gflux_aspace *a
 void noinstr gflux_switcher_publish(u32 count)
 {
 	struct gflux_switcher_cpu *sw = raw_cpu_ptr(&gflux_switcher_cpu);
-	struct gflux_thread *thread = sw->thread;
+	struct gflux_vcpu *vcpu = sw->vcpu;
 
 	lockdep_hardirqs_off(_RET_IP_);
 	user_exit_irqoff();
 	instrumentation_begin();
 	trace_hardirqs_off_finish();
-	gflux_pte_publish_run(thread->ctx, sw->aspace, &thread->reserve,
+	gflux_pte_publish_run(vcpu->ctx, sw->aspace, &vcpu->reserve,
 			      &sw->state->publish, count);
 	trace_hardirqs_on_prepare();
 	lockdep_hardirqs_on_prepare();
@@ -623,24 +659,24 @@ void noinstr gflux_switcher_publish(u32 count)
 	lockdep_hardirqs_on(_RET_IP_);
 }
 
-struct gflux_thread *gflux_current_thread(struct gflux_mm_ctx *ctx)
+struct gflux_vcpu *gflux_current_vcpu(struct gflux_mm_ctx *ctx)
 {
-	struct gflux_host_thread *host_thread =
-		xa_load(&ctx->host_threads, (unsigned long)task_pid(current));
+	/* The notifier reloads this task's vCPU on every schedule-in. */
+	struct gflux_vcpu *vcpu = raw_cpu_read(gflux_switcher_cpu.vcpu);
 
-	return host_thread ? host_thread->thread : NULL;
+	return vcpu && vcpu->ctx == ctx ? vcpu : NULL;
 }
 
 /* Wait in the host until a guest event is pending, like KVM's halt. */
-long gflux_thread_halt(struct gflux_mm_ctx *ctx)
+long gflux_vcpu_halt(struct gflux_mm_ctx *ctx)
 {
-	struct gflux_thread *thread = gflux_current_thread(ctx);
+	struct gflux_vcpu *vcpu = gflux_current_vcpu(ctx);
 
-	if (!thread)
+	if (!vcpu)
 		return -EINVAL;
 	for (;;) {
 		set_current_state(TASK_INTERRUPTIBLE);
-		if (READ_ONCE(thread->state->pending) || signal_pending(current))
+		if (READ_ONCE(vcpu->state->pending) || signal_pending(current))
 			break;
 		schedule();
 	}
@@ -649,46 +685,57 @@ long gflux_thread_halt(struct gflux_mm_ctx *ctx)
 }
 
 /* Post a guest vector to another guest CPU and make its host thread notice. */
-long gflux_thread_post(struct gflux_mm_ctx *ctx, unsigned long arg)
+long gflux_vcpu_post(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	struct gflux_thread *target = xa_load(&ctx->guest_cpus, (u32)arg);
+	struct gflux_vcpu *target = xa_load(&ctx->vcpus, (u32)arg);
 	unsigned int vector = arg >> 32;
 
 	if (!target || vector >= BITS_PER_LONG)
 		return -EINVAL;
-	gflux_thread_raise(target, vector);
+	gflux_vcpu_raise(target, vector);
 	return 0;
 }
 
 /* Arm the guest clock event of the calling host thread. */
-long gflux_thread_timer_set(struct gflux_mm_ctx *ctx, unsigned long ns)
+long gflux_vcpu_timer_set(struct gflux_mm_ctx *ctx, unsigned long ns)
 {
-	struct gflux_thread *thread = gflux_current_thread(ctx);
+	struct gflux_vcpu *vcpu = gflux_current_vcpu(ctx);
 
-	if (!thread)
+	if (!vcpu)
 		return -EINVAL;
 	if (ns)
-		hrtimer_start(&thread->timer, ns_to_ktime(ns), HRTIMER_MODE_REL_PINNED_HARD);
+		hrtimer_start(&vcpu->timer, ns_to_ktime(ns), HRTIMER_MODE_REL_PINNED_HARD);
 	else
-		hrtimer_try_to_cancel(&thread->timer);
+		hrtimer_try_to_cancel(&vcpu->timer);
 	return 0;
 }
 
 static bool gflux_switcher_uses(int cpu, void *aspace)
 {
-	return READ_ONCE(per_cpu(gflux_switcher_cpu, cpu).aspace) == aspace;
+	struct gflux_switcher_cpu *sw = per_cpu_ptr(&gflux_switcher_cpu, cpu);
+
+#ifdef CONFIG_RING2
+	if (READ_ONCE(sw->guest) == aspace)
+		return true;
+#endif
+	return READ_ONCE(sw->aspace) == aspace;
 }
 
 static void gflux_switcher_flush_local(void *unused)
 {
+#ifdef CONFIG_RING2
+	/* The shared guest root can still be active during an IPI. */
+	__flush_tlb_all();
+#else
 	this_cpu_write(gflux_switcher_cpu.flush, 1);
+#endif
 }
 
 /*
  * Host TLB shootdowns follow the host's loaded mm, which an application page
  * table never is. After revoking shadow PTEs, interrupt every CPU that may run
- * it and wait: the interrupt stops the application, and the next entry
- * flushes its PCID.
+ * it and wait. Ring3 flushes PCID 0 on the next RUN. Ring2 can resume on
+ * the same root, so it must invalidate before returning from the IPI.
  */
 void gflux_switcher_flush(struct gflux_aspace *aspace)
 {

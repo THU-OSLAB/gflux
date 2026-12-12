@@ -45,6 +45,17 @@ pgd_t *gflux_shadow_alloc_root(void)
 	return root;
 }
 
+enum { SHADOW_P4D_LEVEL = (P4D_SHIFT - PAGE_SHIFT) / 9 };
+
+/* Each private root borrows supervisor-only P4D links from the guest.
+ * The owner keeps ordinary table links, with U/S cleared at the leaves.
+ */
+static bool shadow_owns(unsigned long entry, unsigned int level)
+{
+	return entry && (!IS_ENABLED(CONFIG_RING2) || level != SHADOW_P4D_LEVEL ||
+			 (entry & _PAGE_USER));
+}
+
 static void shadow_free(unsigned long *table, unsigned int level, unsigned int nr)
 {
 	unsigned int i;
@@ -52,7 +63,7 @@ static void shadow_free(unsigned long *table, unsigned int level, unsigned int n
 	for (i = 0; i < nr; i++) {
 		unsigned long *child;
 
-		if (!table[i])
+		if (!shadow_owns(table[i], level))
 			continue;
 		child = shadow_child(table[i]);
 		if (level > 1) {
@@ -121,22 +132,51 @@ static unsigned long *shadow_link(unsigned long *slot, unsigned int level,
 	return table;
 }
 
-/* The slot for va, adding missing tables from reserve; NULL if it ran out. */
-struct gflux_shadow_slot *gflux_shadow_slot(pgd_t *root, unsigned long va,
-					    struct gflux_shadow_reserve *reserve)
+/* Descend to a PTE table or to the directory containing a shared link. */
+static unsigned long *shadow_descend(pgd_t *root, unsigned long va, unsigned int stop,
+				      struct gflux_shadow_reserve *reserve)
 {
 	unsigned long *table = (unsigned long *)root;
 	unsigned int level;
 
-	for (level = shadow_levels(); level; level--) {
+	for (level = shadow_levels(); level > stop; level--) {
 		unsigned long *slot = &table[(va >> shadow_shift(level)) & (PTRS_PER_PTE - 1)];
 
 		table = *slot ? shadow_child(*slot) : shadow_link(slot, level, va, reserve);
 		if (!table)
 			return NULL;
 	}
+	return table;
+}
+
+struct gflux_shadow_slot *gflux_shadow_slot(pgd_t *root, unsigned long va,
+					    struct gflux_shadow_reserve *reserve)
+{
+	unsigned long *table = shadow_descend(root, va, 0, reserve);
+
+	if (!table)
+		return NULL;
 	return &((struct gflux_shadow_meta *)virt_to_page(table)->private)->slot[pte_index(va)];
 }
+
+#ifdef CONFIG_RING2
+/* The guest already owns the subtree. Its directory links never change.
+ * On five-level hosts the containing P4D page also holds application links.
+ */
+bool gflux_shadow_share(pgd_t *root, pgd_t *guest, unsigned long va,
+			struct gflux_shadow_reserve *reserve)
+{
+	unsigned long *table = shadow_descend(root, va, SHADOW_P4D_LEVEL, reserve);
+	unsigned long index = (va >> P4D_SHIFT) & (PTRS_PER_PTE - 1);
+	p4d_t *source = p4d_offset(pgd_offset_pgd(guest, va), va);
+
+	if (!table)
+		return false;
+	if (!table[index])
+		smp_store_release(&table[index], p4d_val(*source) & ~_PAGE_USER);
+	return true;
+}
+#endif
 
 static void shadow_walk(unsigned long *table, unsigned int level, unsigned long base,
 			unsigned long start, unsigned long end,
@@ -150,7 +190,7 @@ static void shadow_walk(unsigned long *table, unsigned int level, unsigned long 
 		unsigned long entry = READ_ONCE(table[i]), lo = base + (i << shift);
 		unsigned long *child;
 
-		if (!entry)
+		if (!shadow_owns(entry, level))
 			continue;
 		child = shadow_child(entry);
 		if (level > 1)

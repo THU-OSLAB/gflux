@@ -26,11 +26,14 @@ struct gflux_aspace {
 	bool destroyed;
 };
 
+struct gflux_aspace *gflux_aspace_alloc(void);
 int gflux_aspace_create(struct gflux_mm_ctx *ctx);
 int gflux_aspace_destroy(struct gflux_mm_ctx *ctx, unsigned long id);
 void gflux_aspace_destroy_all(struct gflux_mm_ctx *ctx);
 struct gflux_aspace *gflux_aspace_get(struct gflux_mm_ctx *ctx, u32 id);
 void gflux_aspace_put(struct gflux_aspace *aspace);
+u64 gflux_invalidate_snapshot(struct gflux_mm_ctx *ctx);
+bool gflux_invalidate_retry(struct gflux_mm_ctx *ctx, u64 seq);
 int gflux_aspace_notifier_register(struct gflux_mm_ctx *ctx);
 int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size);
 int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg);

@@ -7,7 +7,7 @@ DEVICE_MODE ?= 666
 
 ccflags-y += -I$(src)/../../../abi/include
 ccflags-y += -I$(src) -I$(src)/arch/x86
-asflags-y += -I$(src)/../../../abi/include
+asflags-y += -I$(src) -I$(src)/arch/x86 -I$(src)/../../../abi/include
 
 ifneq ($(DEBUG),)
   KBUILD_CFLAGS += -DDEBUG
@@ -15,7 +15,14 @@ endif
 
 obj-m := $(module).o
 
-$(module)-y := chardev.o symbols.o switcher.o switcher_entry.o \
+ifneq ($(filter-out 0 n N no NO false FALSE,$(RING2)),)
+ccflags-y += -DCONFIG_RING2=1
+asflags-y += -DCONFIG_RING2=1
+$(module)-y := ring2/entry.o ring2/switcher.o
+else
+$(module)-y := ring3/entry.o
+endif
+$(module)-y += chardev.o symbols.o switcher.o \
 	mm/context.o mm/aspace.o mm/shadow.o mm/vmalloc.o event.o
 
 include $(gflux-kmod-dir)arch/x86/Build

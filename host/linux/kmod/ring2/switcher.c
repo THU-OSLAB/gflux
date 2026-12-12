@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Ring2 switcher: the guest kernel runs at CPL2 on the same page-table root as
+ * its application, so the direct switches write no CR3 and return to the guest
+ * with IRETQ to CPL2.
+ *
+ * Each guest root starts with an empty lower half. Application mappings
+ * come from the normal shadow publisher. The guest kernel's supervisor
+ * mappings are populated from the host mm on first touch.
+ */
+#include <linux/mm.h>
+#include <asm/desc.h>
+#include <asm/pgtable.h>
+#include <asm/trap_pf.h>
+#include <asm/trapnr.h>
+#include <gflux/linux/layout.h>
+
+#include "mm.h"
+#include "switcher.h"
+
+/* The selectors use the padding after Linux's 16 descriptors. */
+enum {
+	GDT_ENTRY_RING2_CS = GFLUX_RING2_CS >> 3,
+	GDT_ENTRY_RING2_DS = GFLUX_RING2_DS >> 3,
+};
+static_assert(GDT_ENTRY_RING2_CS >= GDT_ENTRIES);
+static_assert((GDT_ENTRY_RING2_DS + 1) * sizeof(struct desc_struct) <= sizeof(struct gdt_page));
+
+void gflux_ring2_load_gdt(struct gflux_switcher_cpu *sw)
+{
+	struct desc_ptr gdtr;
+	struct desc_struct *gdt = get_current_gdt_rw();
+	struct desc_struct cs = GDT_ENTRY_INIT(DESC_CODE64 | _DESC_DPL(2), 0, 0xfffff);
+	struct desc_struct ds = GDT_ENTRY_INIT(DESC_DATA64 | _DESC_DPL(2), 0, 0xfffff);
+
+	/* Keep the host's read-only alias, extending its limit only while
+	 * a vCPU is loaded. The scheduler restores host_gdt on switch-out.
+	 */
+	native_store_gdt(&sw->host_gdt);
+	gdtr = sw->host_gdt;
+	write_gdt_entry(gdt, GDT_ENTRY_RING2_CS, &cs, 0);
+	write_gdt_entry(gdt, GDT_ENTRY_RING2_DS, &ds, 0);
+	gdtr.size = (GDT_ENTRY_RING2_DS + 1) * sizeof(*gdt) - 1;
+	native_load_gdt(&gdtr);
+}
+
+/* The guest root owns the leaf. A private root only needs a directory
+ * link, so application switches never duplicate supervisor mappings.
+ */
+static int guest_install(struct gflux_vcpu *vcpu, unsigned long va, pte_t pte, u64 seq)
+{
+	struct gflux_mm_ctx *ctx = vcpu->ctx;
+	struct gflux_aspace *guest = ctx->guest, *aspace = vcpu->aspace;
+	struct gflux_shadow_slot *slot;
+	pte_t *leaf;
+	int ret = 0;
+
+	spin_lock(&guest->lock);
+	if (READ_ONCE(ctx->dead)) {
+		ret = -ESHUTDOWN;
+		goto out;
+	}
+	if (gflux_invalidate_retry(ctx, seq)) {
+		ret = -EAGAIN;
+		goto out;
+	}
+	slot = gflux_shadow_slot(guest->root, va, &vcpu->reserve);
+	if (!slot) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	leaf = gflux_shadow_slot_pte(slot);
+	if (!pte_present(*leaf))
+		set_pte(leaf, pte);
+out:
+	spin_unlock(&guest->lock);
+
+	/* A concurrent zap may remove the leaf, never the directory. */
+	if (!ret && aspace) {
+		spin_lock(&aspace->lock);
+		if (!gflux_shadow_share(aspace->root, guest->root, va, &vcpu->reserve))
+			ret = -ENOMEM;
+		spin_unlock(&aspace->lock);
+	}
+	return ret;
+}
+
+static bool guest_fault(struct gflux_vcpu *vcpu, unsigned long address, unsigned long error)
+{
+	struct gflux_mm_ctx *ctx = vcpu->ctx;
+	unsigned long va = address & PAGE_MASK;
+	struct vm_area_struct *vma;
+	unsigned long prot;
+	struct page *page;
+	int ret = -EFAULT;
+	u64 seq;
+
+	if (error & X86_PF_PROT)
+		return false;
+	if (!((va >= GFLUX_VMALLOC_START && va < GFLUX_VMALLOC_END) ||
+	      (va >= GFLUX_PHYS_BASE && va < smp_load_acquire(&ctx->ram_end)) ||
+	      (va >= GFLUX_IMAGE_BASE && va < GFLUX_IMAGE_END)))
+		return false;
+
+	gflux_shadow_reserve_fill(&vcpu->reserve);
+	mmap_read_lock(ctx->mm);
+	vma = vma_lookup(ctx->mm, va);
+	if (!vma || !(vma->vm_flags & VM_READ) ||
+	    ((error & X86_PF_WRITE) && !(vma->vm_flags & VM_WRITE)) ||
+	    ((error & X86_PF_INSTR) && !(vma->vm_flags & VM_EXEC)))
+		goto out;
+	prot = pgprot_val(PAGE_KERNEL) & ~(_PAGE_GLOBAL | _PAGE_DIRTY);
+	if (!(vma->vm_flags & VM_WRITE))
+		prot &= ~_PAGE_RW;
+	if (vma->vm_flags & VM_EXEC)
+		prot &= ~_PAGE_NX;
+	seq = gflux_invalidate_snapshot(ctx);
+	if (get_user_pages_remote(ctx->mm, va, 1, (prot & _PAGE_RW) ? FOLL_WRITE : 0,
+				  &page, NULL) != 1)
+		goto out;
+
+	ret = guest_install(vcpu, va, pfn_pte(page_to_pfn(page), __pgprot(prot)), seq);
+	put_page(page);
+out:
+	mmap_read_unlock(ctx->mm);
+	/* A racing invalidation requires a fresh fault, after dropping GUP. */
+	return !ret || ret == -EAGAIN;
+}
+
+/* The entry has switched to the host root and task stack with IRQs off.
+ * Unload can race only while IRQs are enabled around the blocking GUP.
+ */
+bool gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, const struct gflux_guest_trap *trap,
+				    unsigned long address)
+{
+	bool resume;
+
+	reinit_completion(&vcpu->trap_done);
+	local_irq_enable();
+	resume = trap->vector == X86_TRAP_PF && guest_fault(vcpu, address, trap->error);
+	if (!resume)
+		pr_err_ratelimited("gflux: guest exception vector=%lu error=%#lx ip=%#lx sp=%#lx address=%#lx\n",
+				   trap->vector, trap->error, trap->ip, trap->sp, address);
+	local_irq_disable();
+	complete(&vcpu->trap_done);
+	return resume && !READ_ONCE(vcpu->released);
+}

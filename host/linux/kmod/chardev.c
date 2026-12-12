@@ -101,17 +101,30 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case GFLUX_DEV_IO_MAP_VMALLOC:
 		err = gflux_map_vmalloc(ctx, arg);
 		break;
+#ifdef CONFIG_RING2
+	case GFLUX_DEV_IO_RING2_TRAMPOLINE: {
+		struct gflux_ring2_trampoline tramp;
+
+		if (copy_from_user(&tramp, (void __user *)arg, sizeof(tramp))) {
+			err = -EFAULT;
+			break;
+		}
+		ctx->ring2_tramp = tramp.code;
+		ctx->ring2_tramp_sp = tramp.stack;
+		break;
+	}
+#endif
 	case GFLUX_DEV_IO_THREAD_STATE:
-		err = gflux_thread_register(ctx, arg);
+		err = gflux_vcpu_register(ctx, arg);
 		break;
 	case GFLUX_DEV_IO_HALT:
-		err = gflux_thread_halt(ctx);
+		err = gflux_vcpu_halt(ctx);
 		break;
 	case GFLUX_DEV_IO_POST:
-		err = gflux_thread_post(ctx, arg);
+		err = gflux_vcpu_post(ctx, arg);
 		break;
 	case GFLUX_DEV_IO_TIMER:
-		err = gflux_thread_timer_set(ctx, arg);
+		err = gflux_vcpu_timer_set(ctx, arg);
 		break;
 	case GFLUX_DEV_IO_EVENT_BIND:
 		err = gflux_host_event_bind(ctx, arg);

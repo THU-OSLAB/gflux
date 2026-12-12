@@ -64,6 +64,10 @@ void gflux_shadow_reserve_fill(struct gflux_shadow_reserve *reserve);
 void gflux_shadow_reserve_free(struct gflux_shadow_reserve *reserve);
 struct gflux_shadow_slot *gflux_shadow_slot(pgd_t *root, unsigned long va,
 					    struct gflux_shadow_reserve *reserve);
+#ifdef CONFIG_RING2
+bool gflux_shadow_share(pgd_t *root, pgd_t *guest, unsigned long va,
+			struct gflux_shadow_reserve *reserve);
+#endif
 void gflux_shadow_walk(pgd_t *root, unsigned long start, unsigned long end,
 		       void (*fn)(struct gflux_shadow_meta *, unsigned long, unsigned long, void *),
 		       void *arg);

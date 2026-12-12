@@ -43,7 +43,7 @@ struct gflux_host_event_entry {
 	u32 fd;
 	u32 events;
 	unsigned int vector;
-	struct gflux_thread *thread;
+	struct gflux_vcpu *vcpu;
 	struct file *file;
 	poll_table pt;
 	unsigned int nr_queues;
@@ -98,7 +98,7 @@ static void gflux_host_event_post(struct gflux_host_event_entry *entry, __poll_t
 		if (!kick)
 			return;
 	}
-	gflux_thread_raise(entry->thread, entry->vector);
+	gflux_vcpu_raise(entry->vcpu, entry->vector);
 }
 
 static int gflux_host_event_wake(wait_queue_entry_t *wait, unsigned int mode,
@@ -191,7 +191,7 @@ int gflux_host_event_bind(struct gflux_mm_ctx *ctx, unsigned long arg)
 	struct gflux_host_event_entry *entry;
 	struct gflux_host_event_table *table = &ctx->host_events;
 	bool queued;
-	struct gflux_thread *thread;
+	struct gflux_vcpu *vcpu;
 	struct file *file;
 	__poll_t mask;
 	unsigned int i;
@@ -205,8 +205,8 @@ int gflux_host_event_bind(struct gflux_mm_ctx *ctx, unsigned long arg)
 	ret = gflux_host_event_validate(&event);
 	if (ret)
 		return ret;
-	thread = xa_load(&ctx->guest_cpus, event.cpu);
-	if (!thread)
+	vcpu = xa_load(&ctx->vcpus, event.cpu);
+	if (!vcpu)
 		return -EINVAL;
 
 	entry = kzalloc(sizeof(*entry), GFP_KERNEL_ACCOUNT);
@@ -218,7 +218,7 @@ int gflux_host_event_bind(struct gflux_mm_ctx *ctx, unsigned long arg)
 	entry->events = event.events;
 	entry->armed = event.events | EPOLLERR | EPOLLHUP;
 	entry->vector = event.vector;
-	entry->thread = thread;
+	entry->vcpu = vcpu;
 	init_poll_funcptr(&entry->pt, gflux_host_event_add_queue);
 	/* Drivers may register a queue only for the events the caller wants. */
 	entry->pt._key = event.events;
@@ -353,14 +353,14 @@ int gflux_host_event_take(struct gflux_mm_ctx *ctx, unsigned long arg)
 	struct gflux_host_event_entry *entry;
 	unsigned long flags;
 	unsigned int n = 0;
-	struct gflux_thread *next = NULL;
+	struct gflux_vcpu *next = NULL;
 	unsigned int vector = 0;
 
 	spin_lock_irqsave(&table->ready_lock, flags);
 	while (!list_empty(&table->ready)) {
 		entry = list_first_entry(&table->ready, struct gflux_host_event_entry, ready);
 		if (n == ARRAY_SIZE(batch.records)) {
-			next = entry->thread;
+			next = entry->vcpu;
 			vector = entry->vector;
 			break;
 		}
@@ -372,7 +372,7 @@ int gflux_host_event_take(struct gflux_mm_ctx *ctx, unsigned long arg)
 	}
 	spin_unlock_irqrestore(&table->ready_lock, flags);
 	if (next)
-		gflux_thread_raise(next, vector);
+		gflux_vcpu_raise(next, vector);
 	if (copy_to_user(out, &batch, n * sizeof(batch.records[0])))
 		return -EFAULT;
 	return n;

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Application address spaces: one shadow page table per guest process, kept
- * in step with the guest's own page table by guest-driven publish and revoke.
+ * Application roots track guest processes through publish and revoke.
+ * The ring2 guest kernel has one shared address space, without a user key.
+ * Its supervisor leaves translate host VAs directly and use the same
+ * invalidation sequence, dirty tracking and TLB shootdown as user leaves.
  *
  * A present shadow PTE is the whole state of one translation: it maps an
  * application VA page to a host page that GUP returned for the host process,
@@ -15,7 +17,7 @@
  * the page stays alive until then. Clearing a leaf therefore marks the page
  * dirty without a reference.
  *
- * To find the leaves of a host page, every slot links into the reverse map
+ * To find the user leaves of a host page, each slot links into the reverse map
  * chain of the guest RAM page it translates: rmap[page] points to the first
  * slot, and the slots of all VAs mapping that page (the guest ZERO_PAGE,
  * shared mappings) follow. Clearing a leaf unlinks its slot.
@@ -65,23 +67,32 @@ struct gflux_aspace *gflux_aspace_get(struct gflux_mm_ctx *ctx, u32 id)
 	return aspace;
 }
 
-int gflux_aspace_create(struct gflux_mm_ctx *ctx)
+struct gflux_aspace *gflux_aspace_alloc(void)
 {
 	struct gflux_aspace *aspace = kzalloc(sizeof(*aspace), GFP_KERNEL);
+
+	if (!aspace)
+		return NULL;
+	aspace->root = gflux_shadow_alloc_root();
+	if (!aspace->root) {
+		kfree(aspace);
+		return NULL;
+	}
+	kref_init(&aspace->refs);
+	spin_lock_init(&aspace->lock);
+	xa_init(&aspace->rmap);
+	return aspace;
+}
+
+int gflux_aspace_create(struct gflux_mm_ctx *ctx)
+{
+	struct gflux_aspace *aspace = gflux_aspace_alloc();
 	int ret;
 
 	if (!aspace)
 		return -ENOMEM;
-	aspace->root = gflux_shadow_alloc_root();
-	if (!aspace->root) {
-		kfree(aspace);
-		return -ENOMEM;
-	}
 	/* One reference for the context, one held until the key is returned. */
-	kref_init(&aspace->refs);
 	kref_get(&aspace->refs);
-	spin_lock_init(&aspace->lock);
-	xa_init(&aspace->rmap);
 	ret = xa_alloc_cyclic(&ctx->aspaces, &aspace->key, aspace, XA_LIMIT(1, INT_MAX),
 			      &ctx->next_aspace_id, GFP_KERNEL);
 	if (ret < 0) {
@@ -102,6 +113,8 @@ int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size)
 {
 	if (!size || !PAGE_ALIGNED(size) || size > TASK_SIZE - GFLUX_PHYS_BASE)
 		return -EINVAL;
+	if (IS_ENABLED(CONFIG_RING2) && size > GFLUX_IMAGE_BASE - GFLUX_PHYS_BASE)
+		return -EINVAL;
 	if (cmpxchg_release(&ctx->ram_end, 0, GFLUX_PHYS_BASE + size))
 		return -EBUSY;
 	return 0;
@@ -112,7 +125,7 @@ int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size)
  * lock only if no invalidation started or ran meanwhile: the host may have
  * removed the page from its mapping after GUP found it.
  */
-static u64 invalidate_snapshot(struct gflux_mm_ctx *ctx)
+u64 gflux_invalidate_snapshot(struct gflux_mm_ctx *ctx)
 {
 	u64 seq = READ_ONCE(ctx->invalidate_seq);
 
@@ -120,7 +133,7 @@ static u64 invalidate_snapshot(struct gflux_mm_ctx *ctx)
 	return seq;
 }
 
-static bool invalidate_retry(struct gflux_mm_ctx *ctx, u64 seq)
+bool gflux_invalidate_retry(struct gflux_mm_ctx *ctx, u64 seq)
 {
 	if (READ_ONCE(ctx->invalidate_in_progress))
 		return true;
@@ -179,6 +192,9 @@ static bool zap_slot(struct gflux_aspace *aspace, struct gflux_shadow_slot *slot
 	pte = native_ptep_get_and_clear(ptep);
 	if (pte_write(pte) && pte_dirty(pte))
 		folio_mark_dirty(page_folio(pfn_to_page(pte_pfn(pte))));
+	/* Supervisor leaves have a direct VA lookup and no user rmap. */
+	if (!(pte_val(pte) & _PAGE_USER))
+		return true;
 	rmap_unlink(aspace, slot);
 	pr_debug("aspace revoke: va=%#lx exec=%u write=%u key=%u\n",
 		 gflux_shadow_slot_va(slot), !!pte_exec(pte), !!pte_write(pte),
@@ -199,7 +215,7 @@ static int aspace_commit(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 
 	lockdep_assert_held(&aspace->lock);
 	if (READ_ONCE(ctx->dead) || aspace->sealed || epoch < aspace->watermark ||
-	    invalidate_retry(ctx, seq)) {
+	    gflux_invalidate_retry(ctx, seq)) {
 		pr_debug("aspace publish retry: va=%#lx key=%u\n", va, aspace->key);
 		return -EAGAIN;
 	}
@@ -259,7 +275,7 @@ static int publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 		nr = i;
 		goto release;
 	}
-	seq = invalidate_snapshot(ctx);
+	seq = gflux_invalidate_snapshot(ctx);
 	mmap_read_lock(ctx->mm);
 	got = get_user_pages_remote(ctx->mm, hva, nr,
 				    (e->prot & PROT_WRITE) ? FOLL_WRITE : 0, pages, &locked);
@@ -283,8 +299,11 @@ release:
 
 static bool range_valid(unsigned long va, unsigned long nr)
 {
-	return va >= PAGE_SIZE && va < GFLUX_PHYS_BASE && PAGE_ALIGNED(va) &&
-	       nr && nr <= (GFLUX_PHYS_BASE - va) >> PAGE_SHIFT;
+	if (va < PAGE_SIZE || va >= GFLUX_PHYS_BASE || !PAGE_ALIGNED(va) ||
+	    !nr || nr > (GFLUX_PHYS_BASE - va) >> PAGE_SHIFT)
+		return false;
+	return !IS_ENABLED(CONFIG_RING2) || va >= GFLUX_VMALLOC_END ||
+	       va + (nr << PAGE_SHIFT) <= GFLUX_VMALLOC_START;
 }
 
 static bool publish_valid(const struct gflux_pte_op *e, unsigned long ram_end)
@@ -313,7 +332,7 @@ static bool publish_fast(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 	if (READ_ONCE(ctx->dead) || current->mm != ctx->mm ||
 	    e->kind != GFLUX_PTE_OP_MODIFY || e->nr > ARRAY_SIZE(pages))
 		return false;
-	seq = invalidate_snapshot(ctx);
+	seq = gflux_invalidate_snapshot(ctx);
 	got = get_user_pages_fast_only(e->hva, e->nr,
 				      (e->prot & PROT_WRITE) ? FOLL_WRITE : 0, pages);
 	if (got == e->nr && spin_trylock(&aspace->lock)) {
@@ -424,7 +443,7 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 	unsigned long ram_end = smp_load_acquire(&ctx->ram_end);
 	struct gflux_pte_batch batch;
 	struct gflux_aspace *aspace;
-	struct gflux_thread *thread;
+	struct gflux_vcpu *vcpu;
 	struct gflux_pte_op *ops = NULL;
 	u64 watermark = 0;
 	struct zap zap;
@@ -478,9 +497,9 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 	/* A host thread keeps its reserve between calls, refilled here for
 	 * this call and for the next RUN, which cannot sleep.
 	 */
-	thread = gflux_current_thread(ctx);
-	if (thread)
-		reserve = &thread->reserve;
+	vcpu = gflux_current_vcpu(ctx);
+	if (vcpu)
+		reserve = &vcpu->reserve;
 	if (any_revoke) {
 		spin_lock(&aspace->lock);
 		aspace->watermark = max(aspace->watermark, watermark);
@@ -509,7 +528,7 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 	}
 	if (any_revoke)
 		flush_cleared(aspace, zap.counted);
-	if (!thread)
+	if (!vcpu)
 		gflux_shadow_reserve_free(&local);
 	if (copy_to_user(u64_to_user_ptr(batch.ops), ops,
 			 batch.count * sizeof(ops[0])))
@@ -574,7 +593,8 @@ static void aspace_release(struct kref *ref)
 	/* Destroying it cleared every leaf; no CPU has it loaded any more. */
 	gflux_shadow_free_root(aspace->root);
 	xa_destroy(&aspace->rmap);
-	pr_debug("released aspace: key=%u\n", aspace->key);
+	if (aspace->key)
+		pr_debug("released aspace: key=%u\n", aspace->key);
 	kfree(aspace);
 }
 
@@ -618,7 +638,7 @@ static void invalidate_end(struct gflux_mm_ctx *ctx)
 	spin_unlock(&ctx->invalidate_lock);
 }
 
-static void invalidate_ram(struct gflux_mm_ctx *ctx, unsigned long start, unsigned long end)
+static void invalidate_mappings(struct gflux_mm_ctx *ctx, unsigned long start, unsigned long end)
 {
 	struct gflux_aspace *aspace;
 	unsigned long index = 0;
@@ -629,6 +649,20 @@ static void invalidate_ram(struct gflux_mm_ctx *ctx, unsigned long start, unsign
 	 * comes later and its publishers see the invalidation in progress.
 	 */
 	smp_mb();
+#ifdef CONFIG_RING2
+	/* Supervisor VAs equal host VAs. One walk clears all their aliases,
+	 * including the root used before the first application is bound.
+	 */
+	if (start < GFLUX_IMAGE_END && end > GFLUX_VMALLOC_START) {
+		struct zap zap = { .aspace = ctx->guest };
+
+		gflux_shadow_walk(ctx->guest->root, max(start, GFLUX_VMALLOC_START),
+				  min(end, GFLUX_IMAGE_END), zap_table, &zap);
+		if (zap.counted)
+			pr_debug("guest invalidate: start=%#lx end=%#lx\n", start, end);
+		flush_cleared(ctx->guest, zap.counted);
+	}
+#endif
 	start = max(start, (unsigned long)GFLUX_PHYS_BASE);
 	end = min(end, smp_load_acquire(&ctx->ram_end));
 	if (start >= end)
@@ -664,7 +698,7 @@ static int mmu_invalidate_range_start(struct mmu_notifier *mn,
 	struct gflux_mm_ctx *ctx = container_of(mn, struct gflux_mm_ctx, notifier);
 
 	invalidate_begin(ctx);
-	invalidate_ram(ctx, range->start, range->end);
+	invalidate_mappings(ctx, range->start, range->end);
 	return 0;
 }
 
@@ -681,7 +715,7 @@ static void mmu_release(struct mmu_notifier *mn, struct mm_struct *mm)
 
 	WRITE_ONCE(ctx->dead, true);
 	invalidate_begin(ctx);
-	invalidate_ram(ctx, 0, ULONG_MAX);
+	invalidate_mappings(ctx, 0, ULONG_MAX);
 	invalidate_end(ctx);
 }
 

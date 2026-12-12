@@ -1,0 +1,127 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Macros shared by the ring3 and ring2 switcher entries. Include this after
+ * the asm headers (percpu, segment, processor-flags, nospec-branch); it only
+ * defines macros.
+ */
+#ifndef _GFLUX_KMOD_ENTRY_H
+#define _GFLUX_KMOD_ENTRY_H
+
+#define SW(field) PER_CPU_VAR(gflux_switcher_cpu + field)
+
+/* The application may set these flags; IF is always set, TF, IOPL and VM never. */
+#define USER_FLAGS (X86_EFLAGS_CF | X86_EFLAGS_PF | X86_EFLAGS_AF | \
+		    X86_EFLAGS_ZF | X86_EFLAGS_SF | X86_EFLAGS_DF | \
+		    X86_EFLAGS_OF | X86_EFLAGS_RF | X86_EFLAGS_AC | X86_EFLAGS_ID)
+
+/* The error-code vectors, matching the host's IDT entries. */
+#define SW_HAS_ERROR(vector) ((vector == 8) | (vector == 10) | (vector == 11) | \
+			      (vector == 12) | (vector == 13) | (vector == 14) | \
+			      (vector == 17) | (vector == 21) | (vector == 29) | \
+			      (vector == 30))
+
+/*
+ * The external module headers do not ship arch/x86/entry/calling.h, so the
+ * user entry macros used below live here verbatim from the 6.8 source. The
+ * module loader applies their alternatives to module text, as it does for the
+ * nospec-branch.h macros.
+ */
+#ifdef CONFIG_CPU_IBRS_ENTRY
+.macro IBRS_ENTER
+	ALTERNATIVE "jmp .Lend_\@", "", X86_FEATURE_KERNEL_IBRS
+	movl $MSR_IA32_SPEC_CTRL, %ecx
+	movq PER_CPU_VAR(x86_spec_ctrl_current), %rdx
+	movl %edx, %eax
+	shr $32, %rdx
+	wrmsr
+.Lend_\@:
+.endm
+
+.macro IBRS_EXIT
+	ALTERNATIVE "jmp .Lend_\@", "", X86_FEATURE_KERNEL_IBRS
+	movl $MSR_IA32_SPEC_CTRL, %ecx
+	movq PER_CPU_VAR(x86_spec_ctrl_current), %rdx
+	movl %edx, %eax
+	andl $(~SPEC_CTRL_IBRS), %eax
+	shr $32, %rdx
+	wrmsr
+.Lend_\@:
+.endm
+#else
+.macro IBRS_ENTER
+.endm
+.macro IBRS_EXIT
+.endm
+#endif
+
+/*
+ * Mitigate Spectre v1 for the conditional swapgs paths: a user entry may
+ * speculatively skip the swapgs and a kernel entry may speculatively perform
+ * one.
+ */
+.macro FENCE_SWAPGS_USER_ENTRY
+	ALTERNATIVE "", "lfence", X86_FEATURE_FENCE_SWAPGS_USER
+.endm
+
+/* The same entry and exit work entry_SYSCALL_64 does around its handler. */
+.macro SWITCHER_MITIGATION_ENTER
+	IBRS_ENTER
+	UNTRAIN_RET
+	CLEAR_BRANCH_HISTORY
+.endm
+
+.macro SWITCHER_MITIGATION_EXIT
+	IBRS_EXIT
+	CLEAR_CPU_BUFFERS
+.endm
+
+/*
+ * Sign-extend an address from the CPU's virtual address width, %cl = 64 minus
+ * that width: WRGSBASE and SYSRET fault in ring 0 otherwise.
+ */
+.macro CANONICAL reg
+	shlq %cl, \reg
+	sarq %cl, \reg
+.endm
+
+/* Host addresses must not reach ring 3: clear what the switcher used. */
+.macro CLEAR_SCRATCH
+	xorl %eax, %eax
+	xorl %ebx, %ebx
+	xorl %edx, %edx
+	xorl %r12d, %r12d
+.endm
+
+/* Push the application registers below ax, matching struct gflux_user_frame. */
+.macro PUSH_USER_REST
+	pushq %rdi
+	pushq %rsi
+	pushq %rdx
+	pushq %rcx
+	pushq %r8
+	pushq %r9
+	pushq %r10
+	pushq %r11
+	pushq %rbx
+	pushq %rbp
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+.endm
+
+/*
+ * Swap to the user GS and replace the application's base with the guest
+ * kernel's. No per-CPU access may follow. NMI and #MC entries load the kernel
+ * GS base themselves (FSGSBASE).
+ */
+.macro SWITCHER_GS_TO_GUEST
+	swapgs
+	rdgsbase %rax
+	movq %rax, ST_GSBASE(%rbx)
+	movq ST_KERNEL_GSBASE(%rbx), %rax
+	CANONICAL %rax
+	wrgsbase %rax
+.endm
+
+#endif /* _GFLUX_KMOD_ENTRY_H */
