@@ -99,8 +99,7 @@ int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id)
 			return -ENOENT;
 		gflux_shadow_reserve_fill(&vcpu->reserve);
 	}
-	old = vcpu->aspace;
-	gflux_vcpu_set_aspace(vcpu, aspace);
+	old = gflux_vcpu_set_aspace(vcpu, aspace);
 	if (old)
 		gflux_aspace_put(old);
 	return 0;

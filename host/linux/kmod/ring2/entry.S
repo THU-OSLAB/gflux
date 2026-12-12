@@ -2,7 +2,7 @@
 /*
  * Switcher entry for the ring2 model: the application runs at CPL3 and the
  * guest kernel at CPL2 on one page-table root. Only transitions between
- * guest and host change CR3.
+ * guest and host, or switches between application roots, change CR3.
  *
  *  - SYSCALL from the application (in_app set) saves its frame and returns
  *    directly to the guest kernel with IRETQ to CPL2. Both contexts run
@@ -41,16 +41,28 @@
 /* CPL2 with IOPL=0 cannot set IF when it executes IRETQ to CPL3. */
 #define R2_GUEST_FLAGS (X86_EFLAGS_FIXED | X86_EFLAGS_IF)
 
-/* Entry with the host root active, IRQs off. Remember PCID 0 only after
- * the first load on this CPU. Binding, migration and invalidation reset it.
+/* The low PCID bits identify a trusted CPU-local slot. The direct
+ * switch can run entirely on read-only entry data under the guest root.
+ * Recover the selected slot from hardware before touching host state.
  */
-.macro LOAD_GUEST_CR3 flush=0
-	movq	SW(SW_GUEST_CR3), %rax
-	.if \flush
-	btrq	$63, %rax
-	.endif
-	movq	SW(SW_RETAIN), %rcx
-	orq	%rcx, SW(SW_GUEST_CR3)
+.macro ENTER_HOST slot, tmp
+	movq	%cr3, \slot
+	movq	SW(SW_HOST_CR3), \tmp
+	movq	\tmp, %cr3
+	andq	$(SW_ROOT_COUNT - 1), \slot
+	shlq	$SW_ROOT_SHIFT, \slot
+	addq	SW(SW_SELF), \slot
+	addq	$SW_ROOTS, \slot
+	movq	\slot, SW(SW_ACTIVE)
+.endm
+
+.macro LOAD_GUEST_CR3
+	movq	SW(SW_ACTIVE), %rcx
+	movq	ROOT_CR3(%rcx), %rax
+	cmpq	$0, SW(SW_RETAIN)
+	je	.Lload_\@
+	btsq	$63, ROOT_CR3(%rcx)
+.Lload_\@:
 	movq	%rax, %cr3
 .endm
 
@@ -166,11 +178,37 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq	SW(SW_STATE), %rsp
 	cmpq	$0, ST_IN_APP(%rsp)
 	jne	.Lapp_syscall
+	cmpq	$GFLUX_HYPERCALL_BIND, %rax
+	je	.Lbind
 	cmpq	$GFLUX_HYPERCALL_RUN, %rax
 	jne	.Lhostcall
-	movq	SW(SW_HOST_CR3), %rsp
-	movq	%rsp, %cr3
+	ENTER_HOST %rax, %rsp
 	jmp	.Lrun
+
+.Lbind:
+	/* Only a host-installed key can select a root. Zero is the boot
+	 * binding. A miss takes the regular ioctl with fd, cmd and key.
+	 */
+	testq	%rdx, %rdx
+	jz	.Lbind_miss
+	movq	SW(SW_SELF), %r8
+	addq	$SW_ROOTS, %r8
+	movl	$SW_ROOT_COUNT, %r9d
+.Lfind_root:
+	cmpq	ROOT_KEY(%r8), %rdx
+	je	.Lbound
+	addq	$(1 << SW_ROOT_SHIFT), %r8
+	decl	%r9d
+	jnz	.Lfind_root
+.Lbind_miss:
+	movl	$__NR_ioctl, %eax
+	jmp	.Lhostcall
+.Lbound:
+	movq	ROOT_CR3(%r8), %rax
+	movq	%rax, %cr3
+	movq	SW(SW_SCRATCH), %rdx
+	xorl	%eax, %eax
+	jmp	.Lreturn_cpl2
 
 .Lon_host:
 	cmpq	$GFLUX_HYPERCALL_RUN, %rax
@@ -289,8 +327,30 @@ SYM_CODE_START(gflux_switcher_syscall)
 .Lhostcall:
 	cmpq	$GFLUX_HYPERCALL_LEAVE, %rax
 	je	.Lleave
-	movq	SW(SW_HOST_CR3), %rsp
-	movq	%rsp, %cr3
+	movq	%r11, SW(SW_IRET)
+	ENTER_HOST %r11, %rsp
+	/* These calls transfer data without editing either root. A notifier
+	 * or a migration still invalidates the PCID during the call.
+	 */
+	cmpq	$__NR_preadv, %rax
+	je	.Lhost_enter
+	cmpq	$__NR_pwritev2, %rax
+	je	.Lhost_enter
+	cmpq	$__NR_pread64, %rax
+	je	.Lhost_enter
+	cmpq	$__NR_pwrite64, %rax
+	je	.Lhost_enter
+	cmpq	$__NR_statx, %rax
+	je	.Lhost_enter
+	/* The batch itself invalidates revoked translations on every CPU. */
+	cmpq	$__NR_ioctl, %rax
+	jne	.Lhost_flush
+	cmpl	$SW_PTE_BATCH, %esi
+	je	.Lhost_enter
+.Lhost_flush:
+	btrq	$63, ROOT_CR3(%r11)
+.Lhost_enter:
+	movq	SW(SW_IRET), %r11
 	movq	SW(SW_VCPU), %rsp
 	movq	%rcx, VCPU_CALL_IP(%rsp)
 	movq	%r11, VCPU_CALL_FLAGS(%rsp)
@@ -313,13 +373,15 @@ SYM_CODE_START(gflux_switcher_syscall)
 1:	movq	VCPU_CALL_SP(%rsp), %rdx
 	movq	VCPU_CALL_IP(%rsp), %rdi
 	movq	VCPU_CALL_FLAGS(%rsp), %r11
-	/* A Linux syscall can change mappings or sleep before its CPL3
-	 * continuation runs. Reestablish PCID 0 at that boundary. */
-	LOAD_GUEST_CR3 flush=1
+	/* A bind, migration or shootdown has already cleared NOFLUSH on
+	 * the affected slots. Ordinary I/O leaves the guest mappings intact.
+	 */
+	LOAD_GUEST_CR3
 	movq	%rdi, %rcx
+	movq	%r10, %rax
+.Lreturn_cpl2:
 	movq	SW(SW_SELF), %rsp
 	leaq	SW_IRET_END(%rsp), %rsp
-	movq	%r10, %rax
 	swapgs
 	pushq	$GFLUX_RING2_DS
 	pushq	%rdx
@@ -334,8 +396,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	/* The guest image and stack are mapped at the same VA in the host mm.
 	 * Shutdown continues there even after close tears down the guest root.
 	 */
-	movq	SW(SW_HOST_CR3), %rax
-	movq	%rax, %cr3
+	ENTER_HOST %r11, %rax
 	movq	SW(SW_SCRATCH), %rsp
 	movq	$(X86_EFLAGS_IF | X86_EFLAGS_FIXED), %r11
 	xorl	%eax, %eax
@@ -413,8 +474,8 @@ SYM_CODE_START_LOCAL(gflux_ring2_app_trap)
 	movzbl	SW(SW_VA_SHIFT), %ecx
 	SWITCHER_GS_TO_GUEST
 	swapgs
-	movq	SW(SW_HOST_CR3), %rax
-	movq	%rax, %cr3
+	ENTER_HOST %rax, %rdi
+	btrq	$63, ROOT_CR3(%rax)
 	/* Resume at the guest event dispatcher after the host handles the IRQ. */
 	movq	SW(SW_VCPU), %rdi
 	movq	ST_KERNEL_ENTRY(%rbx), %rax
@@ -442,8 +503,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_guest_trap)
 	pushq	%rax
 	PUSH_USER_REST
 	movq	%rsp, %r13
-	movq	SW(SW_HOST_CR3), %rax
-	movq	%rax, %cr3
+	ENTER_HOST %rax, %rdi
 	cld
 	cmpq	$32, TRAP_GPRS*8(%r13)
 	jb	1f

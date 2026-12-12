@@ -59,10 +59,11 @@ void gflux_ring2_load_gdt(struct gflux_switcher_cpu *sw)
 /* The guest root owns the leaf. A private root only needs a directory
  * link, so application switches never duplicate supervisor mappings.
  */
-static int guest_install(struct gflux_vcpu *vcpu, unsigned long va, pte_t pte, u64 seq)
+static int guest_install(struct gflux_vcpu *vcpu, struct gflux_aspace *aspace,
+			 unsigned long va, pte_t pte, u64 seq)
 {
 	struct gflux_mm_ctx *ctx = vcpu->ctx;
-	struct gflux_aspace *guest = ctx->guest, *aspace = vcpu->aspace;
+	struct gflux_aspace *guest = ctx->guest;
 	pte_t *leaf = gflux_shadow_guest_pte(guest->root, va);
 	int ret = 0;
 
@@ -92,7 +93,8 @@ out:
 	return ret;
 }
 
-static bool guest_fault(struct gflux_vcpu *vcpu, unsigned long address, unsigned long error)
+static bool guest_fault(struct gflux_vcpu *vcpu, struct gflux_aspace *aspace,
+			unsigned long address, unsigned long error)
 {
 	struct gflux_mm_ctx *ctx = vcpu->ctx;
 	unsigned long va = address & PAGE_MASK;
@@ -125,7 +127,7 @@ static bool guest_fault(struct gflux_vcpu *vcpu, unsigned long address, unsigned
 				  &page, NULL) != 1)
 		goto out;
 
-	ret = guest_install(vcpu, va, pfn_pte(page_to_pfn(page), __pgprot(prot)), seq);
+	ret = guest_install(vcpu, aspace, va, pfn_pte(page_to_pfn(page), __pgprot(prot)), seq);
 	put_page(page);
 out:
 	mmap_read_unlock(ctx->mm);
@@ -139,6 +141,8 @@ out:
 bool noinstr gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, struct gflux_trap_frame *frame,
 				    unsigned long address)
 {
+	/* The active reference follows the vCPU if GUP sleeps. */
+	struct gflux_aspace *aspace = raw_cpu_read(gflux_switcher_cpu.active)->aspace;
 	struct gflux_guest_trap *trap = &frame->trap;
 	struct gflux_kernel_fault *fault = &vcpu->state->fault;
 	unsigned long entry = READ_ONCE(fault->entry);
@@ -150,7 +154,7 @@ bool noinstr gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, struct gflu
 	trace_hardirqs_off_finish();
 	reinit_completion(&vcpu->trap_done);
 	local_irq_enable();
-	resume = trap->vector == X86_TRAP_PF && guest_fault(vcpu, address, trap->error);
+	resume = trap->vector == X86_TRAP_PF && guest_fault(vcpu, aspace, address, trap->error);
 	/* Only the guest exception table knows which instructions can be
 	 * fixed up. Keep the application frame intact, including on nested
 	 * first touches while the guest reads its exception table.

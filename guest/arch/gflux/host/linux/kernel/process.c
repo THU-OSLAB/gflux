@@ -270,14 +270,18 @@ void start_thread(struct pt_regs *regs, unsigned long new_ip,
 	regs->orig_ax = -1;
 }
 
-/* A CPU retains only the current guest application's shadow root. */
+/* Threads sharing a guest mm need no root switch. */
 static void bind_aspace(struct mm_struct *mm)
 {
 	u32 id = mm ? mm->context.aspace_id : 0;
 
 	if (id == raw_cpu_read(tls_pcpu.aspace_id))
 		return;
+#ifdef CONFIG_RING2
+	BUG_ON(gflux_ring2_bind(gflux_host_dev_fd, GFLUX_DEV_IO_ASPACE_BIND, id));
+#else
 	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_ASPACE_BIND, id));
+#endif
 	raw_cpu_write(tls_pcpu.aspace_id, id);
 }
 

@@ -390,15 +390,22 @@ ack:
  * them first, flush before it returns: the guest may reuse a revoked VA and
  * the host may free an invalidated page as soon as it does.
  */
-static void flush_cleared(struct gflux_aspace *aspace, bool counted)
+static void flush_cleared(struct gflux_aspace *aspace, bool counted,
+			  unsigned long start, unsigned long end)
 {
-	bool flush;
+	unsigned int pending;
 
 	spin_lock(&aspace->lock);
-	flush = aspace->pending_flushes;
+	pending = aspace->pending_flushes;
+	/* A concurrent revoker may have cleared different pages. A zero end
+	 * requests a full flush, as do notifier callbacks and root teardown.
+	 */
+	if (!counted || pending != 1 || aspace->sealed ||
+	    end - start > 16 * PAGE_SIZE)
+		end = 0;
 	spin_unlock(&aspace->lock);
-	if (flush)
-		gflux_switcher_flush(aspace);
+	if (pending || (IS_ENABLED(CONFIG_RING2) && READ_ONCE(aspace->destroyed)))
+		gflux_switcher_flush(aspace, start, end);
 	if (counted) {
 		spin_lock(&aspace->lock);
 		aspace->pending_flushes--;
@@ -447,7 +454,7 @@ static void aspace_seal(struct gflux_aspace *aspace, u64 epoch)
 	spin_unlock(&aspace->lock);
 	gflux_shadow_walk(aspace->root, 0, GFLUX_PHYS_BASE, zap_table, &zap);
 	/* Empty page tables stay linked until the root is freed. */
-	flush_cleared(aspace, zap.counted);
+	flush_cleared(aspace, zap.counted, 0, 0);
 }
 
 int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
@@ -458,6 +465,7 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 	struct gflux_aspace *aspace;
 	struct gflux_vcpu *vcpu;
 	struct gflux_pte_op *ops = NULL;
+	unsigned long first = ULONG_MAX, end = 0;
 	u64 watermark = 0;
 	struct zap zap;
 	unsigned int i, skip, nr;
@@ -489,6 +497,9 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 					ret = -EINVAL;
 					goto free_ops;
 				}
+				first = min(first, (unsigned long)ops[i].va);
+				end = max(end, (unsigned long)ops[i].va +
+					  ((unsigned long)ops[i].nr << PAGE_SHIFT));
 				any_revoke = true;
 				if (ops[i].epoch > watermark)
 					watermark = ops[i].epoch;
@@ -540,7 +551,7 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 		}
 	}
 	if (any_revoke)
-		flush_cleared(aspace, zap.counted);
+		flush_cleared(aspace, zap.counted, first, end);
 	if (!vcpu)
 		gflux_shadow_reserve_free(&local);
 	if (copy_to_user(u64_to_user_ptr(batch.ops), ops,
@@ -631,7 +642,7 @@ static void invalidate_aspace(struct gflux_aspace *aspace, unsigned long first,
 	if (cleared)
 		pr_debug("aspace invalidate: first=%#lx last=%#lx cleared=%u key=%u\n",
 			 first, last, cleared, aspace->key);
-	flush_cleared(aspace, counted);
+	flush_cleared(aspace, counted, 0, 0);
 }
 
 static void invalidate_begin(struct gflux_mm_ctx *ctx)
@@ -673,7 +684,7 @@ static void invalidate_mappings(struct gflux_mm_ctx *ctx, unsigned long start, u
 				  min(end, GFLUX_IMAGE_END), zap_table, &zap);
 		if (zap.counted)
 			pr_debug("guest invalidate: start=%#lx end=%#lx\n", start, end);
-		flush_cleared(ctx->guest, zap.counted);
+		flush_cleared(ctx->guest, zap.counted, 0, 0);
 	}
 #endif
 	start = max(start, (unsigned long)GFLUX_PHYS_BASE);

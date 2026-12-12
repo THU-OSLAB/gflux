@@ -9,6 +9,7 @@
 #include <asm/page.h>
 #include <asm/thread_info.h>
 #include <asm/segment.h>
+#include <asm/unistd.h>
 #include <asm/processor-flags.h>
 #include <gflux/linux/switcher.h>
 
@@ -38,6 +39,19 @@ SYM_CODE_START(gflux_arch_start_secondary)
 	call start_secondary
 SYM_CODE_END(gflux_arch_start_secondary)
 #endif
+
+/* Bootstrap runs in the host mm. At CPL2 a miss enters that same ioctl
+ * with the original arguments, without an extra guest round trip.
+ */
+SYM_FUNC_START(gflux_ring2_bind)
+	movl %cs, %eax
+	testb $1, %al
+	movl $__NR_ioctl, %eax
+	jnz 1f
+	movl $GFLUX_HYPERCALL_BIND, %eax
+1:	syscall
+	ret
+SYM_FUNC_END(gflux_ring2_bind)
 
 /* A vCPU that never ran an application is still on the host mm. */
 SYM_FUNC_START(gflux_ring2_leave)

@@ -29,6 +29,8 @@
 #define GFLUX_HYPERCALL_KERNEL_RET 0x67660001
 /* Leave CPL2 for the host process before publishing status and closing the mm. */
 #define GFLUX_HYPERCALL_LEAVE 0x67660002
+/* CPL2 address-space switch. Arguments match ioctl(fd, ASPACE_BIND, key). */
+#define GFLUX_HYPERCALL_BIND 0x67660003
 
 /* Guest kernel segment selectors at CPL2; DPL=2 in the host GDT. */
 #define GFLUX_RING2_CS 0x92   /* host GDT entry 18, DPL=2, L=1, 64-bit code */

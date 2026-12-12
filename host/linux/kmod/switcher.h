@@ -13,6 +13,13 @@
 #define SW_VCPU		48
 #define SW_VA_SHIFT	64
 #define SW_RETAIN	72
+#define SW_ACTIVE	24
+#define SW_ROOTS	96
+#define SW_ROOT_COUNT	8
+#define SW_PTE_BATCH	0x100047
+#define SW_ROOT_SHIFT	5
+#define ROOT_CR3	0
+#define ROOT_KEY	8
 #else
 #define SW_IN_APP	0
 #define SW_FLUSH	1
@@ -22,9 +29,9 @@
 #define SW_SELF		40
 #define SW_IRET		48
 #define SW_VCPU		96
+#define SW_GUEST_CR3	24
 #endif
 #define SW_STATE	8
-#define SW_GUEST_CR3	24
 #define SW_IRET_END	(SW_IRET + 5 * 8)
 
 /* Offsets into struct gflux_thread_state. */
@@ -81,6 +88,13 @@
 struct gflux_mm_ctx;
 
 #ifdef CONFIG_RING2
+/* Immutable under the guest root. Only a loaded vCPU owns these slots. */
+struct gflux_root {
+	unsigned long cr3;
+	unsigned long key;
+	struct gflux_aspace *aspace;
+} __aligned(1 << SW_ROOT_SHIFT);
+
 DECLARE_PER_CPU(struct gflux_switcher_cpu, gflux_switcher_cpu);
 #else
 DECLARE_PER_CPU_ALIGNED(struct gflux_switcher_cpu, gflux_switcher_cpu);
@@ -95,8 +109,8 @@ struct gflux_switcher_cpu {
 	unsigned long tramp;
 	struct gflux_thread_state *state;
 	unsigned long host_cr3;
-	/* The guest kernel and its application share this root. */
-	unsigned long guest_cr3;
+	/* Recovered from hardware CR3 on each guest-to-host transition. */
+	struct gflux_root *active;
 #else
 	u8 in_app;
 	u8 flush;
@@ -110,19 +124,21 @@ struct gflux_switcher_cpu {
 	unsigned long scratch;
 	struct gflux_switcher_cpu *self;
 	unsigned long iret[5];
+	struct gflux_aspace *aspace;
 #endif
 #ifdef CONFIG_RING2
 	struct gflux_switcher_cpu *self;
+	struct gflux_aspace *guest;
 #endif
-	struct gflux_aspace *aspace;
 	struct gflux_vcpu *vcpu;
 #ifdef CONFIG_RING2
 	unsigned long tramp_sp;
 	u8 va_shift;
 	bool restore_pge;
+	u8 next_root;
 	unsigned long retain;
 	struct desc_ptr host_gdt;
-	struct gflux_aspace *guest;
+	struct gflux_root roots[SW_ROOT_COUNT];
 	/* Only this second page is writable under the guest root. */
 	unsigned long scratch __aligned(PAGE_SIZE);
 	unsigned long iret[5];
@@ -142,7 +158,8 @@ struct gflux_trap_frame {
 #endif
 
 /*
- * A vCPU owns its state page and aspace reference. Its host task holds a
+ * A vCPU owns its state page. In ring2 its aspace reference moves into
+ * the CPU's root slots while it runs and back on schedule-out. Its host task holds a
  * second reference to the vCPU for the lifetime of the preempt notifier.
  */
 struct gflux_vcpu {
@@ -194,13 +211,14 @@ void gflux_switcher_aspace_init(pgd_t *root);
 int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state);
 void gflux_vcpu_release(struct gflux_vcpu *vcpu);
 void gflux_vcpu_raise(struct gflux_vcpu *vcpu, unsigned int vector);
-void gflux_vcpu_set_aspace(struct gflux_vcpu *vcpu, struct gflux_aspace *aspace);
+struct gflux_aspace *gflux_vcpu_set_aspace(struct gflux_vcpu *vcpu,
+					 struct gflux_aspace *aspace);
 struct gflux_vcpu *gflux_current_vcpu(struct gflux_mm_ctx *ctx);
 void gflux_switcher_publish(u32 count);
 long gflux_vcpu_halt(struct gflux_mm_ctx *ctx);
 long gflux_vcpu_post(struct gflux_mm_ctx *ctx, unsigned long arg);
 long gflux_vcpu_timer_set(struct gflux_mm_ctx *ctx, unsigned long ns);
-void gflux_switcher_flush(struct gflux_aspace *aspace);
+void gflux_switcher_flush(struct gflux_aspace *aspace, unsigned long start, unsigned long end);
 #endif
 
 #endif
