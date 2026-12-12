@@ -2,9 +2,8 @@
 /*
  * Guest side of the host switcher, shared by host/linux and host/uos.
  *
- * The guest kernel runs at CPL3. Returning to the application stores its
- * registers in this CPU's thread state page and executes the RUN hypercall;
- * when the application stops, the switcher resumes the guest at
+ * Returning to the application stores its registers in this CPU's state
+ * page. When the application stops, the switcher resumes the guest at
  * gflux_kernel_entry with the page saying why (system call, exception, or an
  * interrupt) and holding its registers. Guest events (timer, IPIs, device
  * interrupts) arrive as bits in the same page; the guest takes them when the
@@ -237,10 +236,6 @@ asmlinkage struct gflux_thread_state *gflux_user_exit(struct pt_regs *regs,
 	struct gflux_thread_state *state = this_cpu_read(tls_pcpu.thread_state);
 	unsigned long exit = state->exit;
 
-	if (IS_ENABLED(CONFIG_RING2)) {
-		/* The guest has control until gflux_run_user(). */
-		state->in_app = 0;
-	}
 #if GFLUX_HOST_KERNEL_EXCEPTIONS
 	if (exit == GFLUX_EXIT_KERNEL_EXCEPTION) {
 		/* This continuation lives below the interrupted task's stack pointer. */

@@ -14,8 +14,8 @@
  *  - Exception or interrupt from the application: the frame goes to the state
  *    page. IRQs enter Linux on the host root and return through the same
  *    trampoline as a host call, even if they interrupted the guest kernel.
- *  - Guest kernel exceptions retry a first touch or terminate the host
- *    process after reporting the fault.
+ *  - Guest kernel exceptions retry a first touch or enter the guest
+ *    exception table handler on an independent frame.
  *  - Ring 0 events under the application root go to the host gate unchanged.
  *
  * The stubs keep the ring3 layout (SW_STUB_SIZE, SW_IRQ_LANDING, SW_IRQ_TRAMP)
@@ -44,8 +44,11 @@
 /* Entry with the host root active, IRQs off. Remember PCID 0 only after
  * the first load on this CPU. Binding, migration and invalidation reset it.
  */
-.macro LOAD_GUEST_CR3
+.macro LOAD_GUEST_CR3 flush=0
 	movq	SW(SW_GUEST_CR3), %rax
+	.if \flush
+	btrq	$63, %rax
+	.endif
 	movq	SW(SW_RETAIN), %rcx
 	orq	%rcx, SW(SW_GUEST_CR3)
 	movq	%rax, %cr3
@@ -190,6 +193,8 @@ SYM_CODE_START(gflux_switcher_syscall)
 	SWITCHER_MITIGATION_EXIT
 1:	UNWIND_HINT_UNDEFINED
 	LOAD_GUEST_CR3
+	cmpq	$0, ST_PENDING(%rbx)
+	jne	.Lpending
 	movq	$1, ST_IN_APP(%rbx)
 	/* The guest may rewrite the state page meanwhile; read each value once. */
 	movzbl	SW(SW_VA_SHIFT), %ecx
@@ -246,9 +251,19 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq	$SW_EXIT_EXCEPTION, ST_EXIT(%rbx)
 	movq	$0, ST_ERROR(%rbx)
 	movq	$0, ST_ADDRESS(%rbx)
+	jmp	.Lresume_guest
+.Lpending:
+	movq	$SW_EXIT_EVENT, ST_EXIT(%rbx)
+.Lresume_guest:
+	/* The application frame already contains its GS base. An IRQ may
+	 * have interrupted the guest on either side of WRGSBASE.
+	 */
 	movq	SW(SW_SELF), %rdi
 	movzbl	SW(SW_VA_SHIFT), %ecx
-	SWITCHER_GS_TO_GUEST
+	movq	ST_KERNEL_GSBASE(%rbx), %rax
+	CANONICAL %rax
+	swapgs
+	wrgsbase %rax
 	jmp	gflux_ring2_to_guest
 
 .Lapp_syscall:
@@ -298,7 +313,9 @@ SYM_CODE_START(gflux_switcher_syscall)
 1:	movq	VCPU_CALL_SP(%rsp), %rdx
 	movq	VCPU_CALL_IP(%rsp), %rdi
 	movq	VCPU_CALL_FLAGS(%rsp), %r11
-	LOAD_GUEST_CR3
+	/* A Linux syscall can change mappings or sleep before its CPL3
+	 * continuation runs. Reestablish PCID 0 at that boundary. */
+	LOAD_GUEST_CR3 flush=1
 	movq	%rdi, %rcx
 	movq	SW(SW_SELF), %rsp
 	leaq	SW_IRET_END(%rsp), %rsp
@@ -333,6 +350,7 @@ SYM_CODE_END(gflux_switcher_syscall)
  */
 SYM_CODE_START_LOCAL(gflux_ring2_to_guest)
 	UNWIND_HINT_UNDEFINED
+	movq	$0, ST_IN_APP(%rbx)
 	leaq	SW_IRET_END(%rdi), %rsp
 	movq	ST_KERNEL_SP(%rbx), %rdx
 	pushq	$GFLUX_RING2_DS
@@ -389,6 +407,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_app_trap)
 	jmp	gflux_ring2_to_guest
 
 .Ltrap_host:
+	movq	$0, ST_IN_APP(%rbx)
 	movq	$SW_EXIT_EVENT, ST_EXIT(%rbx)
 	movq	SW(SW_SELF), %rdi
 	movzbl	SW(SW_VA_SHIFT), %ecx
@@ -486,7 +505,15 @@ SYM_CODE_START_LOCAL(gflux_ring2_restore_trap)
 	cld
 	rep movsq
 	LOAD_GUEST_CR3
-	popq	%r15
+	/* An event arriving after the final guest check must be dispatched
+	 * before IRET. Only the application return has a complete saved frame.
+	 */
+	movq	SW(SW_STATE), %rbx
+	cmpq	$0, ST_IN_APP(%rbx)
+	je	1f
+	cmpq	$0, ST_PENDING(%rbx)
+	jne	.Lpending
+1:	popq	%r15
 	popq	%r14
 	popq	%r13
 	popq	%r12

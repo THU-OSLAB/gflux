@@ -12,6 +12,7 @@
 
 
 	DEFINE(REGS_SIZE, sizeof(struct pt_regs));
+	OFFSET(ST_pending, gflux_thread_state, pending);
 	OFFSET(ST_in_app, gflux_thread_state, in_app);
 	OFFSET(ST_publish_count, gflux_thread_state, publish.count);
 	OFFSET(ST_kernel_gsbase, gflux_thread_state, kernel_gsbase);

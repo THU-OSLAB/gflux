@@ -18,7 +18,7 @@
 			   X86_EFLAGS_OF | X86_EFLAGS_RF | X86_EFLAGS_AC | \
 			   X86_EFLAGS_ID)
 
-.pushsection .text, "ax"
+.pushsection .init.text, "ax"
 /*
  * The first schedule saves the idle task's stack. It must remain accessible
  * on guest_cr3 after RUN, when the host pthread stack is no longer mapped.
@@ -28,6 +28,8 @@ SYM_CODE_START(gflux_arch_start_kernel)
 	xorl %ebp, %ebp
 	call start_kernel
 SYM_CODE_END(gflux_arch_start_kernel)
+.popsection
+.pushsection .text, "ax"
 
 #ifdef CONFIG_SMP
 SYM_CODE_START(gflux_arch_start_secondary)
@@ -68,7 +70,12 @@ SYM_CODE_START(gflux_run_user)
 	 * the application in one transition. All other exits stay local. */
 	cmpl $0, ST_publish_count(%rdi)
 	jne .Lrun
+	/* An IRQ after this store can use the complete application frame.
+	 * Earlier posts are visible to the check here and at RUN.
+	 */
 	movq $1, ST_in_app(%rdi)
+	cmpq $0, ST_pending(%rdi)
+	jne .Lpending
 	/* Load the application GS base; no %gs access may follow wrgsbase. */
 	movq UF_GSBASE(%rdi), %rax
 	wrgsbase %rax
@@ -100,6 +107,8 @@ SYM_CODE_START(gflux_run_user)
 	movq UF_AX(%rdi), %rax
 	movq UF_DI(%rdi), %rdi
 	iretq
+.Lpending:
+	movq $0, ST_in_app(%rdi)
 .Lrun:
 	movl $GFLUX_HYPERCALL_RUN, %eax
 	syscall
