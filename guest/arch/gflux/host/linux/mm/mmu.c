@@ -245,8 +245,7 @@ static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,
 	if (entry.hva < memory_start || entry.hva >= memory_end)
 		return;
 
-	/* Direct IRETQ has no RUN to consume a state-page publication. */
-	if (!IS_ENABLED(CONFIG_RING2) && !slow && nr <= GFLUX_RUN_PUBLISH_MAX_PAGES) {
+	if (!slow && nr <= GFLUX_RUN_PUBLISH_MAX_PAGES) {
 		unsigned int i;
 
 		if (!run->count) {
