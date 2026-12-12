@@ -36,20 +36,19 @@
 #include <asm/invpcid.h>
 #include <gflux/linux/abi.h>
 
-#include "cpu_regs.h"
+#include "ring2/pks.h"
 #include "mm.h"
 #include "switcher.h"
 #include "symbols.h"
 
-#ifdef CONFIG_RING2
-static_assert(GFLUX_DEV_IO_PTE_BATCH == SW_PTE_BATCH);
 static_assert(offsetof(struct gflux_switcher_cpu, active) == SW_ACTIVE);
 static_assert(offsetof(struct gflux_switcher_cpu, roots) == SW_ROOTS);
 static_assert(sizeof(struct gflux_root) == (1 << SW_ROOT_SHIFT));
 static_assert(offsetof(struct gflux_root, cr3) == ROOT_CR3);
 static_assert(offsetof(struct gflux_root, key) == ROOT_KEY);
 static_assert((SW_ROOT_COUNT & (SW_ROOT_COUNT - 1)) == 0);
-static_assert(offsetof(struct gflux_switcher_cpu, retain) == SW_RETAIN);
+#ifdef CONFIG_RING2
+static_assert(GFLUX_DEV_IO_PTE_BATCH == SW_PTE_BATCH);
 static_assert(offsetof(struct gflux_switcher_cpu, va_shift) == SW_VA_SHIFT);
 static_assert(offsetof(struct gflux_switcher_cpu, tramp) == SW_TRAMP);
 static_assert(offsetof(struct gflux_switcher_cpu, tramp_sp) == SW_TRAMP_SP);
@@ -61,11 +60,9 @@ static_assert(offsetof(struct gflux_vcpu, host_call.ip) == VCPU_CALL_IP);
 static_assert(offsetof(struct gflux_vcpu, host_call.flags) == VCPU_CALL_FLAGS);
 static_assert(offsetof(struct gflux_thread_state, in_app) == ST_IN_APP);
 #else
-static_assert(offsetof(struct gflux_switcher_cpu, guest_cr3) == SW_GUEST_CR3);
 static_assert(offsetof(struct gflux_switcher_cpu, in_app) == SW_IN_APP);
-static_assert(offsetof(struct gflux_switcher_cpu, flush) == SW_FLUSH);
-static_assert(offsetof(struct gflux_switcher_cpu, user_cr3) == SW_USER_CR3);
 #endif
+static_assert(offsetof(struct gflux_switcher_cpu, retain) == SW_RETAIN);
 static_assert(offsetof(struct gflux_switcher_cpu, state) == SW_STATE);
 static_assert(offsetof(struct gflux_switcher_cpu, host_cr3) == SW_HOST_CR3);
 static_assert(offsetof(struct gflux_switcher_cpu, scratch) == SW_SCRATCH);
@@ -103,7 +100,7 @@ DEFINE_PER_CPU_ALIGNED(struct gflux_switcher_cpu, gflux_switcher_cpu);
 /* Host SYSCALL entry, the same on every CPU. */
 unsigned long gflux_host_lstar;
 /* CR3_NOFLUSH when the CPU uses PCIDs, else 0. */
-unsigned long gflux_switcher_noflush;
+static unsigned long gflux_switcher_noflush __ro_after_init;
 /* 64 minus the number of significant virtual address bits. */
 u8 gflux_switcher_va_shift;
 
@@ -381,11 +378,6 @@ int __init gflux_switcher_init(void)
 	err = gflux_ring2_init();
 	if (err)
 		return err;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
-	err = gflux_cr4_resolve();
-	if (err)
-		return err;
-#endif
 #else
 	err = gflux_clone_idt_path();
 	if (err) {
@@ -416,6 +408,8 @@ int __init gflux_switcher_init(void)
 		per_cpu(gflux_switcher_cpu, cpu).self = per_cpu_ptr(&gflux_switcher_cpu, cpu);
 	gflux_switcher_wq = alloc_workqueue("gflux_switcher", 0, 0);
 	if (!gflux_switcher_wq) {
+		if (IS_ENABLED(CONFIG_RING2_PKS))
+			gflux_pks_exit();
 #ifndef CONFIG_RING2
 		gflux_host_idt_global(gflux_idt_global_was_set);
 		gflux_switcher_idt_installed = false;
@@ -431,6 +425,8 @@ void gflux_switcher_exit(void)
 {
 	destroy_workqueue(gflux_switcher_wq);
 	preempt_notifier_dec();
+	if (IS_ENABLED(CONFIG_RING2_PKS))
+		gflux_pks_exit();
 #ifndef CONFIG_RING2
 	if (gflux_switcher_idt_installed) {
 		gflux_host_idt_global(gflux_idt_global_was_set);
@@ -450,7 +446,6 @@ void gflux_switcher_aspace_init(pgd_t *root)
 
 #endif
 
-#ifdef CONFIG_RING2
 /* Linux builds with PTI split the PCID space at bit 11 even with pti=off.
  * Only in this configuration is the upper half unused by the host. The
  * tags belong to the loaded vCPU until it leaves this CPU. A replacement
@@ -460,6 +455,7 @@ static struct gflux_aspace *gflux_switcher_bind(struct gflux_switcher_cpu *sw,
 						struct gflux_aspace *aspace)
 {
 	struct gflux_root *root = sw->roots;
+	struct gflux_aspace *target = aspace ?: sw->guest;
 	struct gflux_aspace *old;
 	unsigned long pcid = 0;
 
@@ -474,7 +470,7 @@ static struct gflux_aspace *gflux_switcher_bind(struct gflux_switcher_cpu *sw,
 #endif
 	old = root->aspace;
 	WRITE_ONCE(root->aspace, aspace);
-	root->cr3 = __sme_pa(aspace ? aspace->root : sw->guest->root) | pcid;
+	root->cr3 = target ? __sme_pa(target->root) | pcid : 0;
 	/* Pair with destruction before it scans the resident CPU slots. */
 	smp_mb();
 	root->key = aspace && !READ_ONCE(aspace->destroyed) ? aspace->key : 0;
@@ -500,19 +496,6 @@ static void gflux_drop_roots(struct gflux_switcher_cpu *sw)
 	sw->active = NULL;
 	sw->next_root = 0;
 }
-#else
-static struct gflux_aspace *gflux_switcher_bind(struct gflux_switcher_cpu *sw,
-						struct gflux_aspace *aspace)
-{
-	struct gflux_aspace *old = sw->aspace;
-
-	sw->aspace = aspace;
-	sw->vcpu->aspace = aspace;
-	sw->user_cr3 = aspace ? __sme_pa(aspace->root) : 0;
-	sw->flush = 1;
-	return old;
-}
-#endif
 
 /* Only the host mm is active when the scheduler loads a guest CPU. */
 static void gflux_switcher_load(struct gflux_vcpu *vcpu)
@@ -521,22 +504,17 @@ static void gflux_switcher_load(struct gflux_vcpu *vcpu)
 
 	sw->vcpu = vcpu;
 	sw->state = vcpu->state;
-#ifdef CONFIG_RING2
-	/* With pti=off Linux uses global translations. A CR3 write alone
-	 * would leave cached host kernel mappings accessible at CPL2.
+	/* Linux has installed this task's mm before sched_in. A migration
+	 * or reschedule obtains the new CPU's PCID here, never on RUN.
 	 */
-	if (gflux_cr4_read_shadow() & X86_CR4_PGE) {
-		sw->restore_pge = true;
-		gflux_cr4_clear_bits(X86_CR4_PGE);
-	}
-	gflux_ring2_load_gdt(sw);
-	sw->va_shift = gflux_switcher_va_shift;
-	sw->guest = vcpu->ctx->guest;
 	sw->host_cr3 = __read_cr3();
-	gflux_ist_cr3[smp_processor_id()] = sw->host_cr3;
-	/* Retention needs a PCID distinct from the host. */
 	sw->retain = (sw->host_cr3 & X86_CR3_PCID_MASK) ? gflux_switcher_noflush : 0;
 	sw->host_cr3 |= sw->retain;
+#ifdef CONFIG_RING2
+	gflux_ring2_load(sw);
+	sw->va_shift = gflux_switcher_va_shift;
+	sw->guest = vcpu->ctx->guest;
+	gflux_ist_cr3[smp_processor_id()] = sw->host_cr3 & ~X86_CR3_PCID_NOFLUSH;
 	sw->tramp = vcpu->state->host_entry;
 	sw->tramp_sp = vcpu->state->host_sp;
 #endif
@@ -560,13 +538,6 @@ static bool gflux_next_vcpu(struct task_struct *next)
 	return false;
 }
 
-static void gflux_restore_pge(struct gflux_switcher_cpu *sw)
-{
-	if (sw->restore_pge) {
-		gflux_cr4_set_bits(X86_CR4_PGE);
-		sw->restore_pge = false;
-	}
-}
 #endif
 
 static void gflux_switcher_unload(struct task_struct *next)
@@ -576,16 +547,14 @@ static void gflux_switcher_unload(struct task_struct *next)
 	wrmsrl(MSR_LSTAR, gflux_host_lstar);
 #ifdef CONFIG_RING2
 	native_load_gdt(&sw->host_gdt);
-	/* Carry only the PGE obligation across a direct vCPU switch.
+	/* Carry only the CR4 settings across a direct vCPU switch.
 	 * The next vCPU still reloads its GDT, roots and entry state.
 	 */
 	if (!next || !gflux_next_vcpu(next))
-		gflux_restore_pge(sw);
-	gflux_drop_roots(sw);
+		gflux_ring2_restore_cr4(sw);
 	sw->guest = NULL;
-#else
-	sw->aspace = NULL;
 #endif
+	gflux_drop_roots(sw);
 	sw->state = NULL;
 	sw->vcpu = NULL;
 }
@@ -628,7 +597,7 @@ static void gflux_vcpu_sched_in(struct preempt_notifier *notifier, int cpu)
 #ifdef CONFIG_RING2
 	else
 		/* Release may have raced the previous vCPU's sched_out. */
-		gflux_restore_pge(this_cpu_ptr(&gflux_switcher_cpu));
+		gflux_ring2_restore_cr4(this_cpu_ptr(&gflux_switcher_cpu));
 #endif
 	local_irq_restore(flags);
 }
@@ -796,10 +765,11 @@ void noinstr gflux_switcher_publish(u32 count)
 {
 	struct gflux_switcher_cpu *sw = raw_cpu_ptr(&gflux_switcher_cpu);
 	struct gflux_vcpu *vcpu = sw->vcpu;
-#ifdef CONFIG_RING2
-	struct gflux_aspace *aspace = sw->active->aspace;
+#ifdef CONFIG_RING2_PKS
+	/* Direct BIND can change slots without visiting the host mm. */
+	struct gflux_aspace *aspace = sw->roots[__read_cr3() & (SW_ROOT_COUNT - 1)].aspace;
 #else
-	struct gflux_aspace *aspace = sw->aspace;
+	struct gflux_aspace *aspace = sw->active->aspace;
 #endif
 
 	lockdep_hardirqs_off(_RET_IP_);
@@ -876,8 +846,6 @@ static bool gflux_switcher_uses(int cpu, void *data)
 	struct gflux_switcher_cpu *sw = per_cpu_ptr(&gflux_switcher_cpu, cpu);
 	struct gflux_flush *flush = data;
 	struct gflux_aspace *aspace = flush->aspace;
-
-#ifdef CONFIG_RING2
 	unsigned int i;
 
 	if (READ_ONCE(sw->guest) == aspace)
@@ -886,14 +854,26 @@ static bool gflux_switcher_uses(int cpu, void *data)
 		if (READ_ONCE(sw->roots[i].aspace) == aspace)
 			return true;
 	return false;
-#else
-	return READ_ONCE(sw->aspace) == aspace;
-#endif
+}
+
+/* A short revoke may keep the rest of a live tag. Do not revalidate
+ * a binding which already needs a full flush.
+ */
+static void gflux_flush_root(unsigned long *cr3, const struct gflux_flush *flush)
+{
+	unsigned long va;
+
+	if (flush->end && (*cr3 & X86_CR3_PCID_NOFLUSH) &&
+	    cpu_feature_enabled(X86_FEATURE_INVPCID) && !READ_ONCE(flush->aspace->destroyed)) {
+		for (va = flush->start; va < flush->end; va += PAGE_SIZE)
+			invpcid_flush_one(*cr3 & X86_CR3_PCID_MASK, va);
+	} else {
+		*cr3 &= ~X86_CR3_PCID_NOFLUSH;
+	}
 }
 
 static void gflux_switcher_flush_local(void *target)
 {
-#ifdef CONFIG_RING2
 	struct gflux_switcher_cpu *sw = this_cpu_ptr(&gflux_switcher_cpu);
 	const struct gflux_flush *flush = target;
 	struct gflux_aspace *aspace = flush->aspace;
@@ -907,18 +887,7 @@ static void gflux_switcher_flush_local(void *target)
 
 		if (sw->guest != aspace && root->aspace != aspace)
 			continue;
-		/* Small private revokes need not discard the guest kernel's
-		 * translations. Never upgrade a slot already marked for a flush.
-		 */
-		if (flush->end && (root->cr3 & X86_CR3_PCID_NOFLUSH) &&
-		    cpu_feature_enabled(X86_FEATURE_INVPCID) && !READ_ONCE(aspace->destroyed)) {
-			unsigned long va;
-
-			for (va = flush->start; va < flush->end; va += PAGE_SIZE)
-				invpcid_flush_one(root->cr3 & X86_CR3_PCID_MASK, va);
-			continue;
-		}
-		root->cr3 &= ~X86_CR3_PCID_NOFLUSH;
+		gflux_flush_root(&root->cr3, flush);
 		if (root->aspace == aspace && READ_ONCE(aspace->destroyed)) {
 			root->key = 0;
 			if (sw->active != root) {
@@ -927,16 +896,12 @@ static void gflux_switcher_flush_local(void *target)
 			}
 		}
 	}
-#else
-	this_cpu_write(gflux_switcher_cpu.flush, 1);
-#endif
 }
 
 /*
  * Host TLB shootdowns follow the host's loaded mm, which an application page
  * table never is. After revoking shadow PTEs, interrupt every CPU that may run
- * it and wait. Ring3 flushes PCID 0 on the next RUN. Ring2 also covers inactive
- * slots that the switcher could select without another host call.
+ * it and wait. Include inactive slots that BIND can select without an ioctl.
  */
 void gflux_switcher_flush(struct gflux_aspace *aspace, unsigned long start, unsigned long end)
 {

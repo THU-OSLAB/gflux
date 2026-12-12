@@ -404,7 +404,7 @@ static void flush_cleared(struct gflux_aspace *aspace, bool counted,
 	    end - start > 16 * PAGE_SIZE)
 		end = 0;
 	spin_unlock(&aspace->lock);
-	if (pending || (IS_ENABLED(CONFIG_RING2) && READ_ONCE(aspace->destroyed)))
+	if (pending || READ_ONCE(aspace->destroyed))
 		gflux_switcher_flush(aspace, start, end);
 	if (counted) {
 		spin_lock(&aspace->lock);

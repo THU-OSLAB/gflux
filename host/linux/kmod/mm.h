@@ -27,7 +27,7 @@ struct gflux_mm_ctx {
 	/* Owns the guest kernel mappings shared by every application root. */
 	struct gflux_aspace *guest;
 	struct mutex entry_lock;
-	struct list_head entry_tables;
+	struct list_head entry_pages;
 #endif
 	/*
 	 * Host invalidation of guest mappings. A publication snapshots

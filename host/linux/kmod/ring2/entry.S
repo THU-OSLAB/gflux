@@ -24,6 +24,7 @@
 #include <linux/linkage.h>
 #include <linux/errno.h>
 #include <asm/asm-offsets.h>
+#include <asm/frame.h>
 #include <asm/percpu.h>
 #include <asm/segment.h>
 #include <asm/processor-flags.h>
@@ -37,6 +38,11 @@
 #include <gflux/linux/switcher.h>
 #include "switcher.h"
 #include "entry.h"
+#ifdef CONFIG_RING2_PKS
+#include "pks_entry.h"
+#else
+#include "isolated_entry.h"
+#endif
 
 /* CPL2 with IOPL=0 cannot set IF when it executes IRETQ to CPL3. */
 #define R2_GUEST_FLAGS (X86_EFLAGS_FIXED | X86_EFLAGS_IF)
@@ -66,6 +72,24 @@
 	movq	%rax, %cr3
 .endm
 
+.macro SAVE_CALL
+	movq	SW(SW_VCPU), %rsp
+	movq	%rcx, VCPU_CALL_IP(%rsp)
+	movq	%r11, VCPU_CALL_FLAGS(%rsp)
+	movq	SW(SW_SCRATCH), %r11
+	movq	%r11, VCPU_CALL_SP(%rsp)
+.endm
+
+.macro COPY_TRAP
+	movq	%rsp, %rsi
+	movq	SW(SW_SELF), %rdi
+	addq	$(SW_SCRATCH + 64), %rdi
+	movq	%rdi, %rsp
+	movl	$TRAP_WORDS, %ecx
+	cld
+	rep movsq
+.endm
+
 /*
  * Application IDT stubs. The hardware frame's CS RPL selects the path:
  * 3 is the application, 2 the guest kernel, 0 is ring 0 under this root.
@@ -80,33 +104,7 @@
 gflux_stub_\@:
 	ENDBR
 	.if \vector == X86_TRAP_NMI || \vector == X86_TRAP_MC || \vector == X86_TRAP_DB || \vector == X86_TRAP_DF
-	/* IST can interrupt either side of SWAPGS. Recover the host root
-	 * through the kernel's CPUNODE descriptor without touching GS.
-	 */
-	pushq %rax
-	movq %cr3, %rax
-	pushq %rax
-	movl $__CPUNODE_SEG, %eax
-	lsll %eax, %eax
-	andl $VDSO_CPUNODE_MASK, %eax
-	movq gflux_ist_cr3(,%rax,8), %rax
-	movq %rax, %cr3
-	.if \vector == X86_TRAP_DF
-	addq $8, %rsp
-	popq %rax
-	.else
-	/* Let Linux's paranoid entry handle GS and return to a ring 0
-	 * continuation with the original hardware frame intact.
-	 */
-	movq %rsp, %rax
-	pushq $__KERNEL_DS
-	pushq %rax
-	pushq $X86_EFLAGS_FIXED
-	pushq $__KERNEL_CS
-	pushq $gflux_ring2_ist_return
-	movq 48(%rsp), %rax
-	.endif
-	jmp .Lgate_\@
+	SWITCHER_IST \vector, .Lgate_\@
 	.else
 	testb $1, sw_frame+8(%rsp)
 	jnz .Lapp_\@
@@ -156,7 +154,7 @@ gflux_entry_start:
 SYM_CODE_START_LOCAL(gflux_ring2_ist_return)
 	UNWIND_HINT_UNDEFINED
 	popq	%rax
-	movq	%rax, %cr3
+	RESTORE_IST
 	popq	%rax
 	iretq
 SYM_CODE_END(gflux_ring2_ist_return)
@@ -182,33 +180,25 @@ SYM_CODE_START(gflux_switcher_syscall)
 	je	.Lbind
 	cmpq	$GFLUX_HYPERCALL_RUN, %rax
 	jne	.Lhostcall
+#ifdef CONFIG_RING2_PKS
+	SET_PKRS 0
+	jmp	.Lpublish
+#else
 	ENTER_HOST %rax, %rsp
 	jmp	.Lrun
+#endif
 
 .Lbind:
-	/* Only a host-installed key can select a root. Zero is the boot
-	 * binding. A miss takes the regular ioctl with fd, cmd and key.
-	 */
-	testq	%rdx, %rdx
-	jz	.Lbind_miss
-	movq	SW(SW_SELF), %r8
-	addq	$SW_ROOTS, %r8
-	movl	$SW_ROOT_COUNT, %r9d
-.Lfind_root:
-	cmpq	ROOT_KEY(%r8), %rdx
-	je	.Lbound
-	addq	$(1 << SW_ROOT_SHIFT), %r8
-	decl	%r9d
-	jnz	.Lfind_root
-.Lbind_miss:
-	movl	$__NR_ioctl, %eax
-	jmp	.Lhostcall
-.Lbound:
+	FIND_ROOT .Lbind_miss
 	movq	ROOT_CR3(%r8), %rax
+	xorl	%r8d, %r8d
 	movq	%rax, %cr3
 	movq	SW(SW_SCRATCH), %rdx
 	xorl	%eax, %eax
 	jmp	.Lreturn_cpl2
+.Lbind_miss:
+	movl	$__NR_ioctl, %eax
+	jmp	.Lhostcall
 
 .Lon_host:
 	cmpq	$GFLUX_HYPERCALL_RUN, %rax
@@ -220,17 +210,33 @@ SYM_CODE_START(gflux_switcher_syscall)
 	jmp	__SCT__gflux_host_syscall
 
 .Lrun:
+#ifdef CONFIG_RING2_PKS
+	/* Bootstrap enters from the host mm. All subsequent RUN requests
+	 * already use the application root. Fast GUP walks current->mm
+	 * explicitly and publication cannot sleep or use user pointers.
+	 */
+	LOAD_GUEST_CR3
+.Lpublish:
+#endif
 	movq	SW(SW_STATE), %rbx
 	movl	ST_PUBLISH_COUNT(%rbx), %edi
 	testl	%edi, %edi
 	jz	1f
 	movq	PER_CPU_VAR(pcpu_hot + X86_top_of_stack), %rsp
 	UNWIND_HINT_END_OF_STACK
+	/* Keep the host task's pt_regs as the last userspace frame. */
+	subq	$PTREGS_SIZE, %rsp
+	ENCODE_FRAME_POINTER
 	SWITCHER_MITIGATION_ENTER
 	call	gflux_switcher_publish
 	SWITCHER_MITIGATION_EXIT
+	xorl	%ebp, %ebp
 1:	UNWIND_HINT_UNDEFINED
+#ifdef CONFIG_RING2_PKS
+	SET_PKRS GFLUX_PKRS_GUEST
+#else
 	LOAD_GUEST_CR3
+#endif
 	cmpq	$0, ST_PENDING(%rbx)
 	jne	.Lpending
 	movq	$1, ST_IN_APP(%rbx)
@@ -327,8 +333,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 .Lhostcall:
 	cmpq	$GFLUX_HYPERCALL_LEAVE, %rax
 	je	.Lleave
-	movq	%r11, SW(SW_IRET)
-	ENTER_HOST %r11, %rsp
+	ENTER_CALL
 	/* These calls transfer data without editing either root. A notifier
 	 * or a migration still invalidates the PCID during the call.
 	 */
@@ -350,12 +355,6 @@ SYM_CODE_START(gflux_switcher_syscall)
 .Lhost_flush:
 	btrq	$63, ROOT_CR3(%r11)
 .Lhost_enter:
-	movq	SW(SW_IRET), %r11
-	movq	SW(SW_VCPU), %rsp
-	movq	%rcx, VCPU_CALL_IP(%rsp)
-	movq	%r11, VCPU_CALL_FLAGS(%rsp)
-	movq	SW(SW_SCRATCH), %r11
-	movq	%r11, VCPU_CALL_SP(%rsp)
 	movq	SW(SW_TRAMP_SP), %rsp
 	movq	SW(SW_TRAMP), %rcx
 	movq	$(X86_EFLAGS_IF | X86_EFLAGS_FIXED), %r11
@@ -377,6 +376,11 @@ SYM_CODE_START(gflux_switcher_syscall)
 	 * the affected slots. Ordinary I/O leaves the guest mappings intact.
 	 */
 	LOAD_GUEST_CR3
+#ifdef CONFIG_RING2_PKS
+	movq	%rdx, %rsi
+	SET_PKRS GFLUX_PKRS_GUEST
+	movq	%rsi, %rdx
+#endif
 	movq	%rdi, %rcx
 	movq	%r10, %rax
 .Lreturn_cpl2:
@@ -396,8 +400,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	/* The guest image and stack are mapped at the same VA in the host mm.
 	 * Shutdown continues there even after close tears down the guest root.
 	 */
-	ENTER_HOST %r11, %rax
-	movq	SW(SW_SCRATCH), %rsp
+	LEAVE_ROOT
 	movq	$(X86_EFLAGS_IF | X86_EFLAGS_FIXED), %r11
 	xorl	%eax, %eax
 	swapgs
@@ -474,7 +477,8 @@ SYM_CODE_START_LOCAL(gflux_ring2_app_trap)
 	movzbl	SW(SW_VA_SHIFT), %ecx
 	SWITCHER_GS_TO_GUEST
 	swapgs
-	ENTER_HOST %rax, %rdi
+	ENTER_TRAP %r12, 7
+	movzbl	SW(SW_VA_SHIFT), %ecx
 	btrq	$63, ROOT_CR3(%rax)
 	/* Resume at the guest event dispatcher after the host handles the IRQ. */
 	movq	SW(SW_VCPU), %rdi
@@ -491,7 +495,7 @@ SYM_CODE_END(gflux_ring2_app_trap)
 
 /*
  * Exception from the guest kernel at CPL2. The hardware frame sits on the
- * CPU entry stack (TSS.RSP0). Save the registers below it, let C install a
+ * hardware entry stack (TSS.RSP0). Save the registers below it, let C install a
  * supervisor mapping for a first touch, then either retry the instruction or
  * report an unhandled fault.
  */
@@ -503,7 +507,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_guest_trap)
 	pushq	%rax
 	PUSH_USER_REST
 	movq	%rsp, %r13
-	ENTER_HOST %rax, %rdi
+	ENTER_TRAP %r13, TRAP_WORDS
 	cld
 	cmpq	$32, TRAP_GPRS*8(%r13)
 	jb	1f
@@ -524,6 +528,11 @@ SYM_CODE_START_LOCAL(gflux_ring2_guest_trap)
 1:
 	/* Move off the CPU entry stack before the fault handler can sleep. */
 	movq	PER_CPU_VAR(pcpu_hot + X86_top_of_stack), %rsp
+	/* The guest BP belongs to a different stack. Preserve the host
+	 * register frame for the Linux frame-pointer unwinder.
+	 */
+	subq	$PTREGS_SIZE, %rsp
+	ENCODE_FRAME_POINTER
 	subq	$TRAP_WORDS*8, %rsp
 	movq	%rsp, %rdi
 	movq	%r13, %rsi
@@ -556,15 +565,7 @@ SYM_CODE_END(gflux_ring2_guest_trap)
 /* Both a repaired fault and an interrupted CPL2 context have this frame. */
 SYM_CODE_START_LOCAL(gflux_ring2_restore_trap)
 	UNWIND_HINT_UNDEFINED
-	/* Neither the task stack nor the vCPU is mapped by the guest root. */
-	movq	%rsp, %rsi
-	movq	SW(SW_SELF), %rdi
-	addq	$(SW_SCRATCH + 64), %rdi
-	movq	%rdi, %rsp
-	movl	$TRAP_WORDS, %ecx
-	cld
-	rep movsq
-	LOAD_GUEST_CR3
+	RESUME_TRAP
 	/* An event arriving after the final guest check must be dispatched
 	 * before IRET. Only the application return has a complete saved frame.
 	 */

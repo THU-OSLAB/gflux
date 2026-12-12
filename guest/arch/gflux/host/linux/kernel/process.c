@@ -277,11 +277,7 @@ static void bind_aspace(struct mm_struct *mm)
 
 	if (id == raw_cpu_read(tls_pcpu.aspace_id))
 		return;
-#ifdef CONFIG_RING2
-	BUG_ON(gflux_ring2_bind(gflux_host_dev_fd, GFLUX_DEV_IO_ASPACE_BIND, id));
-#else
-	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_ASPACE_BIND, id));
-#endif
+	BUG_ON(gflux_bind_aspace(gflux_host_dev_fd, GFLUX_DEV_IO_ASPACE_BIND, id));
 	raw_cpu_write(tls_pcpu.aspace_id, id);
 }
 

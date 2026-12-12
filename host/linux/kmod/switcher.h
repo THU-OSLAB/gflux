@@ -3,35 +3,29 @@
 #define _GFLUX_KMOD_SWITCHER_H
 
 /* Offsets into the active switcher on this host CPU. */
-#ifdef CONFIG_RING2
+#define SW_STATE	8
 #define SW_HOST_CR3	16
-#define SW_TRAMP	0
-#define SW_TRAMP_SP	56
-#define SW_SCRATCH	4096
-#define SW_IRET		4104
+#define SW_ACTIVE	24
 #define SW_SELF		32
 #define SW_VCPU		48
-#define SW_VA_SHIFT	64
-#define SW_RETAIN	72
-#define SW_ACTIVE	24
 #define SW_ROOTS	96
 #define SW_ROOT_COUNT	8
-#define SW_PTE_BATCH	0x100047
 #define SW_ROOT_SHIFT	5
 #define ROOT_CR3	0
 #define ROOT_KEY	8
+#ifdef CONFIG_RING2
+#define SW_RETAIN	72
+#define SW_TRAMP	0
+#define SW_TRAMP_SP	56
+#define SW_VA_SHIFT	64
+#define SW_PTE_BATCH	0x100047
+#define SW_SCRATCH	4096
 #else
+#define SW_RETAIN	64
 #define SW_IN_APP	0
-#define SW_FLUSH	1
-#define SW_USER_CR3	16
-#define SW_HOST_CR3	24
-#define SW_SCRATCH	32
-#define SW_SELF		40
-#define SW_IRET		48
-#define SW_VCPU		96
-#define SW_GUEST_CR3	24
+#define SW_SCRATCH	(SW_ROOTS + (SW_ROOT_COUNT << SW_ROOT_SHIFT))
 #endif
-#define SW_STATE	8
+#define SW_IRET		(SW_SCRATCH + 8)
 #define SW_IRET_END	(SW_IRET + 5 * 8)
 
 /* Offsets into struct gflux_thread_state. */
@@ -87,14 +81,14 @@
 
 struct gflux_mm_ctx;
 
-#ifdef CONFIG_RING2
-/* Immutable under the guest root. Only a loaded vCPU owns these slots. */
+/* Only a loaded vCPU owns these slots. CPL2 can only read them. */
 struct gflux_root {
 	unsigned long cr3;
 	unsigned long key;
 	struct gflux_aspace *aspace;
 } __aligned(1 << SW_ROOT_SHIFT);
 
+#ifdef CONFIG_RING2
 DECLARE_PER_CPU(struct gflux_switcher_cpu, gflux_switcher_cpu);
 #else
 DECLARE_PER_CPU_ALIGNED(struct gflux_switcher_cpu, gflux_switcher_cpu);
@@ -107,42 +101,34 @@ DECLARE_PER_CPU_ALIGNED(struct gflux_switcher_cpu, gflux_switcher_cpu);
 struct gflux_switcher_cpu {
 #ifdef CONFIG_RING2
 	unsigned long tramp;
-	struct gflux_thread_state *state;
-	unsigned long host_cr3;
-	/* Recovered from hardware CR3 on each guest-to-host transition. */
-	struct gflux_root *active;
 #else
 	u8 in_app;
-	u8 flush;
+#endif
 	struct gflux_thread_state *state;
-	unsigned long user_cr3;
-	/* The guest kernel runs in the host mm. Save its return CR3 once. */
-	union {
-		unsigned long host_cr3;
-		unsigned long guest_cr3;
-	};
-	unsigned long scratch;
+	unsigned long host_cr3;
+	struct gflux_root *active;
 	struct gflux_switcher_cpu *self;
-	unsigned long iret[5];
-	struct gflux_aspace *aspace;
-#endif
-#ifdef CONFIG_RING2
-	struct gflux_switcher_cpu *self;
+	/* The supervisor tree shared by application roots, NULL at CPL3. */
 	struct gflux_aspace *guest;
-#endif
 	struct gflux_vcpu *vcpu;
 #ifdef CONFIG_RING2
 	unsigned long tramp_sp;
 	u8 va_shift;
 	bool restore_pge;
+#endif
 	u8 next_root;
 	unsigned long retain;
+#ifdef CONFIG_RING2
 	struct desc_ptr host_gdt;
+#endif
 	struct gflux_root roots[SW_ROOT_COUNT];
+#ifdef CONFIG_RING2
 	/* Only this second page is writable under the guest root. */
 	unsigned long scratch __aligned(PAGE_SIZE);
-	unsigned long iret[5];
+#else
+	unsigned long scratch;
 #endif
+	unsigned long iret[5];
 };
 
 #ifdef CONFIG_RING2
@@ -158,7 +144,7 @@ struct gflux_trap_frame {
 #endif
 
 /*
- * A vCPU owns its state page. In ring2 its aspace reference moves into
+ * A vCPU owns its state page. Its aspace reference moves into
  * the CPU's root slots while it runs and back on schedule-out. Its host task holds a
  * second reference to the vCPU for the lifetime of the preempt notifier.
  */
@@ -199,7 +185,8 @@ int gflux_ring2_init(void);
 int gflux_entry_map(struct gflux_mm_ctx *ctx);
 int gflux_entry_map_state(struct gflux_mm_ctx *ctx, struct page *page);
 void gflux_entry_unmap(struct gflux_mm_ctx *ctx);
-void gflux_ring2_load_gdt(struct gflux_switcher_cpu *sw);
+void gflux_ring2_load(struct gflux_switcher_cpu *sw);
+void gflux_ring2_restore_cr4(struct gflux_switcher_cpu *sw);
 bool gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, struct gflux_trap_frame *frame,
 				    unsigned long address);
 #endif

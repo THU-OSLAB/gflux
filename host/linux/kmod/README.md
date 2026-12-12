@@ -18,12 +18,23 @@ loads the vCPU into the local `gflux_switcher_cpu` and restores the host
 entry on switch-out. A host call can sleep or change the binding, so its
 return path uses the current CPU's freshly loaded root.
 
-By default the guest kernel runs on the host mm. The switcher saves
-`host_cr3` and restores it as `guest_cr3` when the application leaves
-`user_cr3`. With `RING2=1` the guest kernel and application share
-`guest_cr3` and the host runs on `host_cr3`. Build the module and the
-Linux guest and host binary with the same setting. The experimental
-ring2 guest root still includes the host kernel half.
+Build the module and guest with the same entry ABI.
+
+| RING2 | Guest kernel | Application root |
+| --- | --- | --- |
+| 0 (default) | CPL3 on the host mm | Linux upper half with switcher IDT |
+| 1 | CPL2 on the application root | Minimal supervisor entry mappings |
+| pks | Same CPL2 binary | Linux upper half with private entry mappings and supervisor keys |
+
+All three modes share the CPU-local root slots. BIND selects a resident
+root or delegates to the host ioctl. CPL3 loads the selected root at RUN.
+CPL2 can load it immediately. An invalidation covers inactive slots, too.
+Only the active reference follows a vCPU across a context switch.
+
+The experimental PKS module requires unused hardware PKS on every CPU.
+It keeps application syscalls and fast PTE publication on the application
+root. Linux I/O, blocking faults and IRQ handling still use the host mm.
+Entry aliases still require local PGE management in both CPL2 modes.
 
 The ring2 guest kernel owns one supervisor mapping tree per instance.
 Application roots borrow its P4D links. The host MMU notifier clears the

@@ -25,13 +25,11 @@
 /* Linux 6.19 restricts the CR4 exports to KVM modules. */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
 int gflux_cr4_resolve(void);
-unsigned long gflux_cr4_read_shadow(void);
-void gflux_cr4_set_bits(unsigned long mask);
-void gflux_cr4_clear_bits(unsigned long mask);
+extern unsigned long (*gflux_cr4_read_shadow)(void);
+extern void (*gflux_cr4_update_irqsoff)(unsigned long set, unsigned long clear);
 #else
 #define gflux_cr4_read_shadow cr4_read_shadow
-#define gflux_cr4_set_bits cr4_set_bits
-#define gflux_cr4_clear_bits cr4_clear_bits
+#define gflux_cr4_update_irqsoff cr4_update_irqsoff
 #endif
 
 static inline int gflux_rdmsr_safe(u32 msr, u64 *value)

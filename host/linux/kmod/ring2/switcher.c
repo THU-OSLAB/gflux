@@ -17,17 +17,27 @@
 #include <asm/trapnr.h>
 #include <gflux/linux/layout.h>
 
+#include "cpu_regs.h"
 #include "mm.h"
 #include "switcher.h"
 #include "symbols.h"
+#include "pks.h"
 
 static void (*restore_fpu)(void) __ro_after_init;
 
 int __init gflux_ring2_init(void)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
+	int err = gflux_cr4_resolve();
+
+	if (err)
+		return err;
+#endif
 	/* Newer host kernels restrict the direct export to KVM. */
 	restore_fpu = (void *)gflux_lookup_symbol("switch_fpu_return");
-	return restore_fpu ? 0 : -ENOENT;
+	if (!restore_fpu)
+		return -ENOENT;
+	return IS_ENABLED(CONFIG_RING2_PKS) ? gflux_pks_init() : 0;
 }
 
 /* The selectors use the padding after Linux's 16 descriptors. */
@@ -38,12 +48,30 @@ enum {
 static_assert(GDT_ENTRY_RING2_CS >= GDT_ENTRIES);
 static_assert((GDT_ENTRY_RING2_DS + 1) * sizeof(struct desc_struct) <= sizeof(struct gdt_page));
 
-void gflux_ring2_load_gdt(struct gflux_switcher_cpu *sw)
+/* The entry aliases differ from Linux even with PKS. Install both CR4
+ * changes in one write, keeping the original PGE across vCPU handoffs.
+ * The hotplug callback requires PKS to be unused on every host CPU.
+ */
+static const unsigned long cr4_pks = IS_ENABLED(CONFIG_RING2_PKS) ? GFLUX_CR4_PKS : 0;
+
+void gflux_ring2_restore_cr4(struct gflux_switcher_cpu *sw)
+{
+	if (sw->restore_pge || cr4_pks) {
+		gflux_cr4_update_irqsoff(sw->restore_pge ? X86_CR4_PGE : 0, cr4_pks);
+		sw->restore_pge = false;
+	}
+}
+
+void gflux_ring2_load(struct gflux_switcher_cpu *sw)
 {
 	struct desc_ptr gdtr;
 	struct desc_struct *gdt = get_current_gdt_rw();
 	struct desc_struct cs = GDT_ENTRY_INIT(DESC_CODE64 | _DESC_DPL(2), 0, 0xfffff);
 	struct desc_struct ds = GDT_ENTRY_INIT(DESC_DATA64 | _DESC_DPL(2), 0, 0xfffff);
+
+	if (gflux_cr4_read_shadow() & X86_CR4_PGE)
+		sw->restore_pge = true;
+	gflux_cr4_update_irqsoff(cr4_pks, X86_CR4_PGE);
 
 	/* Keep the host's read-only alias, extending its limit only while
 	 * a vCPU is loaded. The scheduler restores host_gdt on switch-out.
@@ -101,6 +129,7 @@ static bool guest_fault(struct gflux_vcpu *vcpu, struct gflux_aspace *aspace,
 	struct vm_area_struct *vma;
 	unsigned long prot;
 	struct page *page;
+	pte_t pte;
 	int ret = -EFAULT;
 	u64 seq;
 
@@ -127,7 +156,10 @@ static bool guest_fault(struct gflux_vcpu *vcpu, struct gflux_aspace *aspace,
 				  &page, NULL) != 1)
 		goto out;
 
-	ret = guest_install(vcpu, aspace, va, pfn_pte(page_to_pfn(page), __pgprot(prot)), seq);
+	pte = pfn_pte(page_to_pfn(page), __pgprot(prot));
+	if (IS_ENABLED(CONFIG_RING2_PKS))
+		pte = __pte(pte_val(pte) | GFLUX_KEY_GUEST);
+	ret = guest_install(vcpu, aspace, va, pte, seq);
 	put_page(page);
 out:
 	mmap_read_unlock(ctx->mm);

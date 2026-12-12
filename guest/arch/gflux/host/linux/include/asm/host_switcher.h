@@ -12,9 +12,7 @@
 
 #include <gflux/linux/switcher.h>
 
-#ifdef CONFIG_RING2
-long gflux_ring2_bind(int fd, unsigned int cmd, unsigned long key);
-#endif
+long gflux_bind_aspace(int fd, unsigned int cmd, unsigned long key);
 
 void gflux_defer_signal_delivery(int cpu);
 void gflux_timer_set(unsigned long long ns);

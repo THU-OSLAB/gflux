@@ -1,4 +1,8 @@
-# The same selection drives the guest, host binary and external module.
+# RING2=1 and RING2=pks use the same CPL2 guest and host process ABI.
+# Only the external module selects the supervisor protection mechanism.
+ifneq ($(filter-out 0 1 pks y Y yes YES true TRUE n N no NO false FALSE,$(RING2)),)
+$(error RING2 must be 0, 1 or pks)
+endif
 RING2 ?= $(if $(filter ring2_defconfig,$(KCONFIG)),1,0)
 export RING2
 

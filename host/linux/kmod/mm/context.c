@@ -22,7 +22,7 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 		return -ENOMEM;
 	}
 	mutex_init(&ctx->entry_lock);
-	INIT_LIST_HEAD(&ctx->entry_tables);
+	INIT_LIST_HEAD(&ctx->entry_pages);
 	ret = gflux_entry_map(ctx);
 	if (ret) {
 		gflux_entry_unmap(ctx);

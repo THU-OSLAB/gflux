@@ -41,11 +41,13 @@
 #include <linux/linkage.h>
 #include <linux/errno.h>
 #include <asm/asm-offsets.h>
+#include <asm/frame.h>
 #include <asm/percpu.h>
 #include <asm/segment.h>
 #include <asm/processor-flags.h>
 #include <asm/irq_vectors.h>
 #include <asm/trapnr.h>
+#include <asm/unistd.h>
 #include <asm/nospec-branch.h>
 #include <asm/msr.h>
 #include <asm/ibt.h>
@@ -61,7 +63,7 @@
  * in ring 0 there.
  */
 .macro SWITCHER_LEAVE_APP
-	movq SW(SW_GUEST_CR3), %rax
+	movq SW(SW_HOST_CR3), %rax
 	movq %rax, %cr3
 	movb $0, SW(SW_IN_APP)
 	movzbl gflux_switcher_va_shift(%rip), %ecx
@@ -138,6 +140,9 @@ SYM_CODE_START(gflux_switcher_syscall)
 	jnz .Lapp_syscall
 	cmpq $GFLUX_HYPERCALL_RUN, %rax
 	je .Lrun
+	cmpq $GFLUX_HYPERCALL_BIND, %rax
+	je .Lbind
+.Lhostcall:
 	/*
 	 * The guest kernel's own SYSCALL. This is the same shape as the first
 	 * instructions of the host's entry_SYSCALL_64: swapgs, a test and a
@@ -147,6 +152,18 @@ SYM_CODE_START(gflux_switcher_syscall)
 	 */
 	swapgs
 	jmp __SCT__gflux_host_syscall
+
+.Lbind:
+	/* The guest continues on the host mm. RUN loads the selected PCID. */
+	FIND_ROOT .Lbind_miss
+	movq %r8, SW(SW_ACTIVE)
+	xorl %r8d, %r8d
+	xorl %eax, %eax
+	swapgs
+	sysretq
+.Lbind_miss:
+	movl $__NR_ioctl, %eax
+	jmp .Lhostcall
 
 .Lapp_syscall:
 	movq %rsp, SW(SW_SCRATCH)
@@ -166,7 +183,8 @@ SYM_CODE_START(gflux_switcher_syscall)
 	jmp gflux_switcher_to_kernel
 
 .Lrun:
-	cmpq $0, SW(SW_USER_CR3)
+	movq SW(SW_ACTIVE), %rax
+	cmpq $0, ROOT_CR3(%rax)
 	je .Lno_app
 	movq SW(SW_STATE), %rbx
 	movl ST_PUBLISH_COUNT(%rbx), %edi
@@ -179,9 +197,13 @@ SYM_CODE_START(gflux_switcher_syscall)
 	 */
 	movq PER_CPU_VAR(pcpu_hot + X86_top_of_stack), %rsp
 	UNWIND_HINT_END_OF_STACK
+	/* Keep the host task's pt_regs as the last userspace frame. */
+	subq	$PTREGS_SIZE, %rsp
+	ENCODE_FRAME_POINTER
 	SWITCHER_MITIGATION_ENTER
 	call gflux_switcher_publish
 	SWITCHER_MITIGATION_EXIT
+	xorl	%ebp, %ebp
 	/* Do not expose the C ABI's scratch registers on a guest exit. */
 	xorl %edi, %edi
 	xorl %esi, %esi
@@ -210,23 +232,13 @@ SYM_CODE_START(gflux_switcher_syscall)
 	CANONICAL %rsi
 	movq SW(SW_SELF), %rdi
 
-	movq %cr3, %rax
-	/* Linux normally assigns user mms a nonzero PCID (kern_pcid).
-	 * If both roots use zero, both CR3 loads must invalidate it.
+	/* A new binding or shootdown leaves NOFLUSH clear for this load.
+	 * The CPU-local retain mask is zero if Linux also uses PCID 0.
 	 */
-	testl $0xfff, %eax
-	jz .Lshared_pcid
-	orq gflux_switcher_noflush(%rip), %rax
-	movq %rax, SW(SW_HOST_CR3)
-	movq SW(SW_USER_CR3), %rax
-	cmpb $0, SW(SW_FLUSH)
-	jne 1f
-	orq gflux_switcher_noflush(%rip), %rax
-	jmp 1f
-.Lshared_pcid:
-	movq %rax, SW(SW_HOST_CR3)
-	movq SW(SW_USER_CR3), %rax
-1:	movb $0, SW(SW_FLUSH)
+	movq SW(SW_ACTIVE), %rcx
+	movq ROOT_CR3(%rcx), %rax
+	movq SW(SW_RETAIN), %rdx
+	orq %rdx, ROOT_CR3(%rcx)
 	movq %rax, %cr3
 	movb $1, SW(SW_IN_APP)
 	/*

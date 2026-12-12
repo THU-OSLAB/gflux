@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Construct the guest's high half from an empty root. No host directory
- * is imported: the only common mappings are the pages used during entry.
+/* The upper half belongs to the instance. Only private pages go on
+ * entry_pages; application roots borrow the resulting PGD entries.
  */
 #include <linux/mem_encrypt.h>
 #include <linux/mm.h>
@@ -9,32 +9,78 @@
 
 #include "mm.h"
 #include "switcher.h"
+#include "symbols.h"
+#include "pks.h"
 
 extern char gflux_entry_start[], gflux_entry_end[];
 extern char gflux_switcher_stubs[], gflux_stubs_end[];
 extern unsigned long gflux_ist_cr3[NR_CPUS];
 
-static int entry_page(struct gflux_mm_ctx *ctx, unsigned long va,
-		      unsigned long pa, pgprot_t prot)
+/* Copy only the path to an entry leaf. When a direct-map huge page
+ * covers the requested address, preserve all sibling PFNs and attributes.
+ */
+static unsigned long *entry_child(struct gflux_mm_ctx *ctx, unsigned long *link,
+				  unsigned long source, int shift)
+{
+	unsigned long *table;
+	struct page *page;
+
+	/* Hardware may update the accessed bit on either path. Compare
+	 * directory PFNs, never the flags, to identify a borrowed table.
+	 */
+	if (*link && !(*link & _PAGE_PSE) && (!source || (source & _PAGE_PSE) ||
+					      ((*link ^ source) & PTE_PFN_MASK)))
+		return __va(__sme_clr(*link & PTE_PFN_MASK));
+	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+	if (!page)
+		return NULL;
+	list_add(&page->lru, &ctx->entry_pages);
+	table = page_address(page);
+	if (*link & _PAGE_PSE) {
+		unsigned long base = *link;
+		int i;
+
+		if (shift == PMD_SHIFT) {
+			base &= ~(_PAGE_PSE | _PAGE_PAT_LARGE);
+			if (*link & _PAGE_PAT_LARGE)
+				base |= _PAGE_PAT;
+		}
+		for (i = 0; i < PTRS_PER_PTE; i++)
+			table[i] = base + ((unsigned long)i << (shift - 9));
+	} else if (*link) {
+		memcpy(table, __va(__sme_clr(*link & PTE_PFN_MASK)), PAGE_SIZE);
+	}
+	smp_store_release(link, __pa(table) | _KERNPG_TABLE);
+	return table;
+}
+
+int gflux_entry_page(struct gflux_mm_ctx *ctx, unsigned long va,
+		     unsigned long pa, pgprot_t prot)
 {
 	unsigned long *table = (unsigned long *)ctx->guest->root;
+	unsigned long *host = IS_ENABLED(CONFIG_RING2_PKS) ? (void *)gflux_kernel_pgd : NULL;
+	unsigned long flags = pgprot_val(prot) & ~_PAGE_GLOBAL;
+	pte_t pte;
 	int shift;
 
 	for (shift = PGDIR_SHIFT; shift > PAGE_SHIFT; shift -= 9) {
-		unsigned long *link = &table[(va >> shift) & (PTRS_PER_PTE - 1)];
+		unsigned int index = (va >> shift) & (PTRS_PER_PTE - 1);
+		unsigned long source = host ? READ_ONCE(host[index]) : 0;
 
-		if (!*link) {
-			struct page *page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-
-			if (!page)
-				return -ENOMEM;
-			list_add(&page->lru, &ctx->entry_tables);
-			smp_store_release(link, __pa(page_address(page)) | _KERNPG_TABLE);
-		}
-		table = __va(__sme_clr(*link & PTE_PFN_MASK));
+		table = entry_child(ctx, &table[index], source, shift);
+		if (!table)
+			return -ENOMEM;
+		host = source && !(source & _PAGE_PSE) ?
+			__va(__sme_clr(source & PTE_PFN_MASK)) : NULL;
 	}
-	set_pte((pte_t *)&table[pte_index(va)],
-		pfn_pte(pa >> PAGE_SHIFT, __pgprot(pgprot_val(prot) & ~_PAGE_GLOBAL)));
+	pte = pfn_pte(pa >> PAGE_SHIFT, __pgprot(flags));
+	/* pfn_pte masks pkeys if the host disabled user protection keys. */
+	if (IS_ENABLED(CONFIG_RING2_PKS)) {
+		unsigned long key = flags & _PAGE_RW ? GFLUX_KEY_GUEST : GFLUX_KEY_SHARED_RO;
+
+		pte = __pte(pte_val(pte) | key);
+	}
+	set_pte((pte_t *)&table[pte_index(va)], pte);
 	return 0;
 }
 
@@ -44,7 +90,7 @@ static int entry_range(struct gflux_mm_ctx *ctx, void *start, size_t len, pgprot
 	int err;
 
 	for (va = (unsigned long)start & PAGE_MASK; va < end; va += PAGE_SIZE) {
-		err = entry_page(ctx, va, slow_virt_to_phys((void *)va), prot);
+		err = gflux_entry_page(ctx, va, slow_virt_to_phys((void *)va), prot);
 		if (err)
 			return err;
 	}
@@ -59,10 +105,12 @@ static int entry_cpu(struct gflux_mm_ctx *ctx, int cpu)
 	int err;
 
 	err = entry_range(ctx, sw, PAGE_SIZE, PAGE_KERNEL_RO);
-	if (!err)
+	if (!err && !IS_ENABLED(CONFIG_RING2_PKS))
 		err = entry_range(ctx, &sw->scratch, PAGE_SIZE, PAGE_KERNEL);
 	if (!err)
 		err = entry_range(ctx, &cea->gdt, sizeof(cea->gdt), PAGE_KERNEL_RO);
+	if (IS_ENABLED(CONFIG_RING2_PKS))
+		return err ?: gflux_pks_map_cpu(ctx, cpu);
 	if (!err)
 		err = entry_range(ctx, &cea->tss, sizeof(cea->tss), PAGE_KERNEL_RO);
 	if (!err)
@@ -89,16 +137,20 @@ int gflux_entry_map(struct gflux_mm_ctx *ctx)
 {
 	int cpu, err;
 
-	err = entry_page(ctx, CPU_ENTRY_AREA_RO_IDT, slow_virt_to_phys(gflux_switcher_idt),
+	if (IS_ENABLED(CONFIG_RING2_PKS))
+		clone_pgd_range(ctx->guest->root + PTRS_PER_PGD / 2,
+				gflux_kernel_pgd + PTRS_PER_PGD / 2, PTRS_PER_PGD / 2);
+	err = gflux_entry_page(ctx, CPU_ENTRY_AREA_RO_IDT, slow_virt_to_phys(gflux_switcher_idt),
 			 PAGE_KERNEL_RO);
-	if (!err)
+	if (!err && !IS_ENABLED(CONFIG_RING2_PKS)) {
 		err = entry_range(ctx, gflux_entry_start, gflux_entry_end - gflux_entry_start,
 				  PAGE_KERNEL_ROX);
-	if (!err)
-		err = entry_range(ctx, gflux_switcher_stubs, gflux_stubs_end - gflux_switcher_stubs,
-				  PAGE_KERNEL_ROX);
-	if (!err)
-		err = entry_range(ctx, gflux_ist_cr3, sizeof(gflux_ist_cr3), PAGE_KERNEL_RO);
+		if (!err)
+			err = entry_range(ctx, gflux_switcher_stubs,
+					  gflux_stubs_end - gflux_switcher_stubs, PAGE_KERNEL_ROX);
+		if (!err)
+			err = entry_range(ctx, gflux_ist_cr3, sizeof(gflux_ist_cr3), PAGE_KERNEL_RO);
+	}
 	if (err)
 		return err;
 	for_each_possible_cpu(cpu) {
@@ -120,7 +172,7 @@ int gflux_entry_map_state(struct gflux_mm_ctx *ctx, struct page *page)
 	int err;
 
 	mutex_lock(&ctx->entry_lock);
-	err = entry_page(ctx, va, __pa(page_address(page)), PAGE_KERNEL);
+	err = gflux_entry_page(ctx, va, __pa(page_address(page)), PAGE_KERNEL);
 	if (!err) {
 		xa_lock(&ctx->aspaces);
 		xa_for_each(&ctx->aspaces, index, aspace)
@@ -135,7 +187,7 @@ void gflux_entry_unmap(struct gflux_mm_ctx *ctx)
 {
 	struct page *page, *next;
 
-	list_for_each_entry_safe(page, next, &ctx->entry_tables, lru) {
+	list_for_each_entry_safe(page, next, &ctx->entry_pages, lru) {
 		list_del(&page->lru);
 		__free_page(page);
 	}
