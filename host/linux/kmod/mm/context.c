@@ -21,6 +21,15 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 		kfree(ctx);
 		return -ENOMEM;
 	}
+	mutex_init(&ctx->entry_lock);
+	INIT_LIST_HEAD(&ctx->entry_tables);
+	ret = gflux_entry_map(ctx);
+	if (ret) {
+		gflux_entry_unmap(ctx);
+		gflux_aspace_put(ctx->guest);
+		kfree(ctx);
+		return ret;
+	}
 #endif
 	/* The file may outlive the VMAs; it does not keep them alive. */
 	ctx->mm = current->mm;
@@ -37,6 +46,7 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 		xa_destroy(&ctx->vcpus);
 		xa_destroy(&ctx->aspaces);
 #ifdef CONFIG_RING2
+		gflux_entry_unmap(ctx);
 		gflux_aspace_put(ctx->guest);
 #endif
 		mmdrop(ctx->mm);
@@ -65,6 +75,7 @@ int gflux_mm_release(struct inode *inode, struct file *file)
 	mmu_notifier_unregister(&ctx->notifier, ctx->mm);
 #ifdef CONFIG_RING2
 	/* unregister calls release and waits for outstanding invalidations. */
+	gflux_entry_unmap(ctx);
 	gflux_aspace_put(ctx->guest);
 #endif
 	mmdrop(ctx->mm);

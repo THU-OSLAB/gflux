@@ -130,14 +130,36 @@ out:
 /* The entry has switched to the host root and task stack with IRQs off.
  * Unload can race only while IRQs are enabled around the blocking GUP.
  */
-bool gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, const struct gflux_guest_trap *trap,
+bool gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, struct gflux_trap_frame *frame,
 				    unsigned long address)
 {
+	struct gflux_guest_trap *trap = &frame->trap;
+	struct gflux_kernel_fault *fault = &vcpu->state->fault;
+	unsigned long entry = READ_ONCE(fault->entry);
 	bool resume;
 
 	reinit_completion(&vcpu->trap_done);
 	local_irq_enable();
 	resume = trap->vector == X86_TRAP_PF && guest_fault(vcpu, address, trap->error);
+	/* Only the guest exception table knows which instructions can be
+	 * fixed up. Keep the application frame intact, including on nested
+	 * first touches while the guest reads its exception table.
+	 */
+	if (!resume && !vcpu->state->in_app && !fault->exit &&
+	    entry >= GFLUX_IMAGE_BASE && entry < GFLUX_IMAGE_END) {
+		static_assert(sizeof(frame->gprs) == offsetof(struct gflux_user_frame, orig_ax));
+		memcpy(&fault->frame, frame->gprs, sizeof(frame->gprs));
+		fault->frame.ip = trap->ip;
+		fault->frame.sp = trap->sp;
+		fault->frame.flags = trap->flags;
+		fault->vector = trap->vector;
+		fault->error = trap->error;
+		fault->address = address;
+		fault->exit = GFLUX_EXIT_KERNEL_EXCEPTION;
+		trap->ip = entry;
+		trap->flags = X86_EFLAGS_FIXED | X86_EFLAGS_IF;
+		resume = true;
+	}
 	if (!resume)
 		pr_err_ratelimited("gflux: guest exception vector=%lu error=%#lx ip=%#lx sp=%#lx address=%#lx\n",
 				   trap->vector, trap->error, trap->ip, trap->sp, address);

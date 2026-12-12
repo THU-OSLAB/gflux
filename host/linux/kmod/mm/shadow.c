@@ -32,6 +32,7 @@ pgd_t *gflux_shadow_alloc_root(void)
 {
 	pgd_t *root = (pgd_t *)get_zeroed_page(GFP_KERNEL);
 
+#ifndef CONFIG_RING2
 	/* Like pgd_alloc(), share the host kernel's tables. The x86-64 kernel
 	 * preallocates the vmalloc top-level slots at boot; changes below them
 	 * are visible through both roots. Host memory hot-add into an unused
@@ -42,6 +43,7 @@ pgd_t *gflux_shadow_alloc_root(void)
 				gflux_kernel_pgd + PTRS_PER_PGD / 2, PTRS_PER_PGD / 2);
 		gflux_switcher_aspace_init(root);
 	}
+#endif
 	return root;
 }
 

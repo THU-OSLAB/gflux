@@ -219,10 +219,6 @@ static struct gflux_thread_state *gflux_user_resume(struct pt_regs *regs)
 	gflux_frame_store(&state->frame, regs);
 	state->frame.gsbase = current->thread.gsbase;
 	state->kernel_sp = this_cpu_read(tls_pcpu.stack_top) - sizeof(struct pt_regs);
-	if (IS_ENABLED(CONFIG_RING2)) {
-		/* The application runs until it traps back to the guest. */
-		state->in_app = 1;
-	}
 #if GFLUX_HOST_PUBLISHES
 	gflux_host_publish(state);
 #endif

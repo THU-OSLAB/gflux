@@ -24,10 +24,10 @@ struct gflux_mm_ctx {
 	u32 next_aspace_id;
 	unsigned long ram_end;
 #ifdef CONFIG_RING2
-	unsigned long ring2_tramp;
-	unsigned long ring2_tramp_sp;
 	/* Owns the guest kernel mappings shared by every application root. */
 	struct gflux_aspace *guest;
+	struct mutex entry_lock;
+	struct list_head entry_tables;
 #endif
 	/*
 	 * Host invalidation of guest mappings. A publication snapshots

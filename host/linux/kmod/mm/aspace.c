@@ -93,8 +93,17 @@ int gflux_aspace_create(struct gflux_mm_ctx *ctx)
 		return -ENOMEM;
 	/* One reference for the context, one held until the key is returned. */
 	kref_get(&aspace->refs);
+#ifdef CONFIG_RING2
+	/* Serialize with subsequent vCPU registrations adding a state page. */
+	mutex_lock(&ctx->entry_lock);
+	clone_pgd_range(aspace->root + PTRS_PER_PGD / 2,
+			ctx->guest->root + PTRS_PER_PGD / 2, PTRS_PER_PGD / 2);
+#endif
 	ret = xa_alloc_cyclic(&ctx->aspaces, &aspace->key, aspace, XA_LIMIT(1, INT_MAX),
 			      &ctx->next_aspace_id, GFP_KERNEL);
+#ifdef CONFIG_RING2
+	mutex_unlock(&ctx->entry_lock);
+#endif
 	if (ret < 0) {
 		gflux_aspace_put(aspace);
 	} else {

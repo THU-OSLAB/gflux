@@ -178,9 +178,6 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 		early_debug_buf[i] = (char *)gflux_ops_mem_alloc(4096);
 
 	gflux_host_dev_init();
-#ifdef CONFIG_RING2
-	gflux_ring2_tramp_init();
-#endif
 	gflux_thread_state_init(0);
 
 	/* init command line */

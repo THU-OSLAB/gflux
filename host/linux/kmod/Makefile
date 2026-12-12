@@ -18,7 +18,7 @@ obj-m := $(module).o
 ifneq ($(filter-out 0 n N no NO false FALSE,$(RING2)),)
 ccflags-y += -DCONFIG_RING2=1
 asflags-y += -DCONFIG_RING2=1
-$(module)-y := ring2/entry.o ring2/switcher.o
+$(module)-y := ring2/entry.o ring2/switcher.o ring2/mapping.o
 else
 $(module)-y := ring3/entry.o
 endif

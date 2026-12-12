@@ -48,7 +48,9 @@ void gflux_user_page_fault(struct pt_regs *regs, unsigned long address,
 __noreturn void gflux_run_user(struct gflux_thread_state *state);
 void gflux_kernel_entry(void);
 #ifdef CONFIG_RING2
-void gflux_ring2_tramp_init(void);
+void gflux_ring2_host_return(void);
+void gflux_ring2_exception_entry(void);
+struct gflux_user_frame *gflux_ring2_fixup(void);
 void gflux_ring2_leave(void);
 #endif
 

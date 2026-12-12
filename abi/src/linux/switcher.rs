@@ -72,6 +72,18 @@ pub struct UserFrame {
     pub gsbase: u64,
 }
 
+/// Interrupted guest kernel state, separate from the application frame.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KernelFault {
+    pub entry: u64,
+    pub exit: u64,
+    pub vector: u64,
+    pub error: u64,
+    pub address: u64,
+    pub frame: UserFrame,
+}
+
 /// Layout of the state at the start of each registered thread page.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -89,6 +101,9 @@ pub struct ThreadState {
     pub publish: RunPublish,
     /// Owned by the guest: nonzero while the application runs.
     pub in_app: u64,
+    pub host_entry: u64,
+    pub host_sp: u64,
+    pub fault: KernelFault,
 }
 
 const _: () = {
@@ -96,5 +111,5 @@ const _: () = {
     assert!(core::mem::offset_of!(RunPublish, count) == 12);
     assert!(core::mem::offset_of!(ThreadState, publish) == 240);
     assert!(core::mem::offset_of!(ThreadState, in_app) == 1032);
-    assert!(size_of::<ThreadState>() == 1040);
+    assert!(size_of::<ThreadState>() == 1264);
 };

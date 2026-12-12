@@ -41,6 +41,16 @@
 /* CPL2 with IOPL=0 cannot set IF when it executes IRETQ to CPL3. */
 #define R2_GUEST_FLAGS (X86_EFLAGS_FIXED | X86_EFLAGS_IF)
 
+/* Entry with the host root active, IRQs off. Remember PCID 0 only after
+ * the first load on this CPU. Binding, migration and invalidation reset it.
+ */
+.macro LOAD_GUEST_CR3
+	movq	SW(SW_GUEST_CR3), %rax
+	movq	SW(SW_RETAIN), %rcx
+	orq	%rcx, SW(SW_GUEST_CR3)
+	movq	%rax, %cr3
+.endm
+
 /*
  * Application IDT stubs. The hardware frame's CS RPL selects the path:
  * 3 is the application, 2 the guest kernel, 0 is ring 0 under this root.
@@ -54,6 +64,35 @@
 	.type gflux_stub_\@, @function
 gflux_stub_\@:
 	ENDBR
+	.if \vector == X86_TRAP_NMI || \vector == X86_TRAP_MC || \vector == X86_TRAP_DB || \vector == X86_TRAP_DF
+	/* IST can interrupt either side of SWAPGS. Recover the host root
+	 * through the kernel's CPUNODE descriptor without touching GS.
+	 */
+	pushq %rax
+	movq %cr3, %rax
+	pushq %rax
+	movl $__CPUNODE_SEG, %eax
+	lsll %eax, %eax
+	andl $VDSO_CPUNODE_MASK, %eax
+	movq gflux_ist_cr3(,%rax,8), %rax
+	movq %rax, %cr3
+	.if \vector == X86_TRAP_DF
+	addq $8, %rsp
+	popq %rax
+	.else
+	/* Let Linux's paranoid entry handle GS and return to a ring 0
+	 * continuation with the original hardware frame intact.
+	 */
+	movq %rsp, %rax
+	pushq $__KERNEL_DS
+	pushq %rax
+	pushq $X86_EFLAGS_FIXED
+	pushq $__KERNEL_CS
+	pushq $gflux_ring2_ist_return
+	movq 48(%rsp), %rax
+	.endif
+	jmp .Lgate_\@
+	.else
 	testb $1, sw_frame+8(%rsp)
 	jnz .Lapp_\@
 	testb $2, sw_frame+8(%rsp)
@@ -71,6 +110,7 @@ gflux_stub_\@:
 	.endif
 	pushq $\vector
 	jmp gflux_ring2_guest_trap
+	.endif
 	.size gflux_stub_\@, . - gflux_stub_\@
 	.if \vector >= 32
 	.fill SW_IRQ_LANDING - (. - gflux_stub_\@), 1, 0x90
@@ -94,7 +134,17 @@ gflux_host_gate_\@:
 	.fill SW_STUB_SIZE - (. - gflux_stub_\@), 1, 0x90
 	.size gflux_host_gate_\@, . - gflux_host_gate_\@
 .endm
-	.text
+	.pushsection .text.gflux_entry, "ax"
+	.balign 4096, 0xcc
+	.globl gflux_entry_start
+gflux_entry_start:
+SYM_CODE_START_LOCAL(gflux_ring2_ist_return)
+	UNWIND_HINT_UNDEFINED
+	popq	%rax
+	movq	%rax, %cr3
+	popq	%rax
+	iretq
+SYM_CODE_END(gflux_ring2_ist_return)
 
 SYM_CODE_START(gflux_switcher_syscall)
 	UNWIND_HINT_ENTRY
@@ -103,37 +153,46 @@ SYM_CODE_START(gflux_switcher_syscall)
 	FENCE_SWAPGS_USER_ENTRY
 	/* Preserve the syscall number and all six arguments during dispatch. */
 	movq	%rsp, SW(SW_SCRATCH)
-	movq	SW(SW_STATE), %rsp
-	cmpq	$GFLUX_HYPERCALL_RUN, %rax
-	je	.Lcheck_run
-	/* A hardware IRQ can reach the host while in_app is still set. */
-	cmpq	$GFLUX_HYPERCALL_KERNEL_RET, %rax
-	jne	1f
+	/* Linux can deliver a signal on the trampoline, even on the way
+	 * back from an application IRQ. Dispatch by root before in_app.
+	 */
 	movq	%cr3, %rsp
+	orq	SW(SW_RETAIN), %rsp
 	cmpq	SW(SW_HOST_CR3), %rsp
+	je	.Lon_host
 	movq	SW(SW_STATE), %rsp
-	je	.Lhost_return
-1:	cmpq	$0, ST_IN_APP(%rsp)
+	cmpq	$0, ST_IN_APP(%rsp)
 	jne	.Lapp_syscall
-	movq	%cr3, %rsp
-	cmpq	SW(SW_GUEST_CR3), %rsp
-	je	.Lhostcall
-	/* Ordinary bootstrap syscall on the host mm. */
+	cmpq	$GFLUX_HYPERCALL_RUN, %rax
+	jne	.Lhostcall
+	movq	SW(SW_HOST_CR3), %rsp
+	movq	%rsp, %cr3
+	jmp	.Lrun
+
+.Lon_host:
+	cmpq	$GFLUX_HYPERCALL_RUN, %rax
+	je	.Lrun
+	cmpq	$GFLUX_HYPERCALL_KERNEL_RET, %rax
+	je	.Lhost_return
 	movq	SW(SW_SCRATCH), %rsp
 	swapgs
 	jmp	__SCT__gflux_host_syscall
 
-.Lcheck_run:
-	/* Only the bootstrap can request RUN. An app may use the same number. */
-	movq	%cr3, %rsp
-	cmpq	SW(SW_HOST_CR3), %rsp
-	movq	SW(SW_STATE), %rsp
-	jne	.Lapp_syscall
-	movq	SW(SW_GUEST_CR3), %rax
-	movq	%rax, %cr3
+.Lrun:
 	movq	SW(SW_STATE), %rbx
+	movl	ST_PUBLISH_COUNT(%rbx), %edi
+	testl	%edi, %edi
+	jz	1f
+	movq	PER_CPU_VAR(pcpu_hot + X86_top_of_stack), %rsp
+	UNWIND_HINT_END_OF_STACK
+	SWITCHER_MITIGATION_ENTER
+	call	gflux_switcher_publish
+	SWITCHER_MITIGATION_EXIT
+1:	UNWIND_HINT_UNDEFINED
+	LOAD_GUEST_CR3
+	movq	$1, ST_IN_APP(%rbx)
 	/* The guest may rewrite the state page meanwhile; read each value once. */
-	movzbl	gflux_switcher_va_shift(%rip), %ecx
+	movzbl	SW(SW_VA_SHIFT), %ecx
 	movq	ST_IP(%rbx), %r8
 	movq	%r8, %rdx
 	CANONICAL %rdx
@@ -188,7 +247,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq	$0, ST_ERROR(%rbx)
 	movq	$0, ST_ADDRESS(%rbx)
 	movq	SW(SW_SELF), %rdi
-	movzbl	gflux_switcher_va_shift(%rip), %ecx
+	movzbl	SW(SW_VA_SHIFT), %ecx
 	SWITCHER_GS_TO_GUEST
 	jmp	gflux_ring2_to_guest
 
@@ -204,7 +263,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq	SW(SW_STATE), %rbx
 	movq	$SW_EXIT_SYSCALL, ST_EXIT(%rbx)
 	movq	SW(SW_SELF), %rdi
-	movzbl	gflux_switcher_va_shift(%rip), %ecx
+	movzbl	SW(SW_VA_SHIFT), %ecx
 	SWITCHER_GS_TO_GUEST
 	jmp	gflux_ring2_to_guest
 
@@ -215,13 +274,13 @@ SYM_CODE_START(gflux_switcher_syscall)
 .Lhostcall:
 	cmpq	$GFLUX_HYPERCALL_LEAVE, %rax
 	je	.Lleave
+	movq	SW(SW_HOST_CR3), %rsp
+	movq	%rsp, %cr3
 	movq	SW(SW_VCPU), %rsp
 	movq	%rcx, VCPU_CALL_IP(%rsp)
 	movq	%r11, VCPU_CALL_FLAGS(%rsp)
 	movq	SW(SW_SCRATCH), %r11
 	movq	%r11, VCPU_CALL_SP(%rsp)
-	movq	SW(SW_HOST_CR3), %r11
-	movq	%r11, %cr3
 	movq	SW(SW_TRAMP_SP), %rsp
 	movq	SW(SW_TRAMP), %rcx
 	movq	$(X86_EFLAGS_IF | X86_EFLAGS_FIXED), %r11
@@ -230,8 +289,6 @@ SYM_CODE_START(gflux_switcher_syscall)
 
 .Lhost_return:
 	/* ASPACE_BIND or migration may have changed the active guest root. */
-	movq	SW(SW_GUEST_CR3), %rax
-	movq	%rax, %cr3
 	movq	SW(SW_VCPU), %rsp
 	cmpq	$0, VCPU_IRQ_VECTOR(%rsp)
 	je	1f
@@ -239,8 +296,10 @@ SYM_CODE_START(gflux_switcher_syscall)
 	addq	$VCPU_IRQ, %rsp
 	jmp	gflux_ring2_restore_trap
 1:	movq	VCPU_CALL_SP(%rsp), %rdx
-	movq	VCPU_CALL_IP(%rsp), %rcx
+	movq	VCPU_CALL_IP(%rsp), %rdi
 	movq	VCPU_CALL_FLAGS(%rsp), %r11
+	LOAD_GUEST_CR3
+	movq	%rdi, %rcx
 	movq	SW(SW_SELF), %rsp
 	leaq	SW_IRET_END(%rsp), %rsp
 	movq	%r10, %rax
@@ -281,7 +340,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_to_guest)
 	pushq	$R2_GUEST_FLAGS
 	pushq	$GFLUX_RING2_CS
 	movq	ST_KERNEL_ENTRY(%rbx), %rax
-	movzbl	gflux_switcher_va_shift(%rip), %ecx
+	movzbl	SW_VA_SHIFT(%rdi), %ecx
 	CANONICAL %rax
 	pushq	%rax
 	CLEAR_SCRATCH
@@ -325,16 +384,18 @@ SYM_CODE_START_LOCAL(gflux_ring2_app_trap)
 1:	movq	%rax, ST_ADDRESS(%rbx)
 	movq	$SW_EXIT_EXCEPTION, ST_EXIT(%rbx)
 	movq	SW(SW_SELF), %rdi
-	movzbl	gflux_switcher_va_shift(%rip), %ecx
+	movzbl	SW(SW_VA_SHIFT), %ecx
 	SWITCHER_GS_TO_GUEST
 	jmp	gflux_ring2_to_guest
 
 .Ltrap_host:
 	movq	$SW_EXIT_EVENT, ST_EXIT(%rbx)
 	movq	SW(SW_SELF), %rdi
-	movzbl	gflux_switcher_va_shift(%rip), %ecx
+	movzbl	SW(SW_VA_SHIFT), %ecx
 	SWITCHER_GS_TO_GUEST
 	swapgs
+	movq	SW(SW_HOST_CR3), %rax
+	movq	%rax, %cr3
 	/* Resume at the guest event dispatcher after the host handles the IRQ. */
 	movq	SW(SW_VCPU), %rdi
 	movq	ST_KERNEL_ENTRY(%rbx), %rax
@@ -360,21 +421,10 @@ SYM_CODE_START_LOCAL(gflux_ring2_guest_trap)
 	FENCE_SWAPGS_USER_ENTRY
 	ASM_CLAC
 	pushq	%rax
-	pushq	%rbx
-	pushq	%rcx
-	pushq	%rdx
-	pushq	%rsi
-	pushq	%rdi
-	pushq	%rbp
-	pushq	%r8
-	pushq	%r9
-	pushq	%r10
-	pushq	%r11
-	pushq	%r12
-	pushq	%r13
-	pushq	%r14
-	pushq	%r15
+	PUSH_USER_REST
 	movq	%rsp, %r13
+	movq	SW(SW_HOST_CR3), %rax
+	movq	%rax, %cr3
 	cld
 	cmpq	$32, TRAP_GPRS*8(%r13)
 	jb	1f
@@ -393,8 +443,6 @@ SYM_CODE_START_LOCAL(gflux_ring2_guest_trap)
 	jne	1f
 	movq	%cr2, %r12
 1:
-	movq	SW(SW_HOST_CR3), %rax
-	movq	%rax, %cr3
 	/* Move off the CPU entry stack before the fault handler can sleep. */
 	movq	PER_CPU_VAR(pcpu_hot + X86_top_of_stack), %rsp
 	subq	$TRAP_WORDS*8, %rsp
@@ -404,14 +452,12 @@ SYM_CODE_START_LOCAL(gflux_ring2_guest_trap)
 	rep movsq
 	SWITCHER_MITIGATION_ENTER
 	movq	SW(SW_VCPU), %rdi
-	leaq	TRAP_GPRS*8(%rsp), %rsi
+	movq	%rsp, %rsi
 	movq	%r12, %rdx
 	call	gflux_ring2_guest_trap_handler
 	testb	%al, %al
 	jz	.Lguest_bad
 	SWITCHER_MITIGATION_EXIT
-	movq	SW(SW_GUEST_CR3), %rax
-	movq	%rax, %cr3
 	jmp	gflux_ring2_restore_trap
 
 .Lguest_bad:
@@ -431,20 +477,29 @@ SYM_CODE_END(gflux_ring2_guest_trap)
 /* Both a repaired fault and an interrupted CPL2 context have this frame. */
 SYM_CODE_START_LOCAL(gflux_ring2_restore_trap)
 	UNWIND_HINT_UNDEFINED
+	/* Neither the task stack nor the vCPU is mapped by the guest root. */
+	movq	%rsp, %rsi
+	movq	SW(SW_SELF), %rdi
+	addq	$(SW_SCRATCH + 64), %rdi
+	movq	%rdi, %rsp
+	movl	$TRAP_WORDS, %ecx
+	cld
+	rep movsq
+	LOAD_GUEST_CR3
 	popq	%r15
 	popq	%r14
 	popq	%r13
 	popq	%r12
+	popq	%rbp
+	popq	%rbx
 	popq	%r11
 	popq	%r10
 	popq	%r9
 	popq	%r8
-	popq	%rbp
-	popq	%rdi
-	popq	%rsi
-	popq	%rdx
 	popq	%rcx
-	popq	%rbx
+	popq	%rdx
+	popq	%rsi
+	popq	%rdi
 	popq	%rax
 	swapgs
 	/* Drop the vector and the error code the stub pushed. */
@@ -457,8 +512,6 @@ SYM_CODE_END(gflux_ring2_restore_trap)
  */
 SYM_CODE_START_LOCAL(gflux_ring2_forward_irq)
 	UNWIND_HINT_UNDEFINED
-	movq	SW(SW_HOST_CR3), %rax
-	movq	%rax, %cr3
 	SWITCHER_MITIGATION_ENTER
 	movq	SW(SW_TRAMP), %rax
 	movq	%rax, 2*8(%rsp)
@@ -476,8 +529,12 @@ SYM_CODE_START_LOCAL(gflux_ring2_forward_irq)
 	JMP_NOSPEC rax
 SYM_CODE_END(gflux_ring2_forward_irq)
 
+	.balign 4096, 0xcc
+	.globl gflux_entry_end
+gflux_entry_end:
+	.popsection
 	.pushsection .text.stubs, "ax"
-	.balign SW_STUB_SIZE
+	.balign 4096, 0xcc
 SYM_CODE_START(gflux_switcher_stubs)
 	UNWIND_HINT_UNDEFINED
 	vector = 0
@@ -486,6 +543,8 @@ SYM_CODE_START(gflux_switcher_stubs)
 	vector = vector + 1
 	.endr
 SYM_CODE_END(gflux_switcher_stubs)
+	.globl gflux_stubs_end
+gflux_stubs_end:
 SYM_CODE_START_LOCAL(gflux_uninstalled_gate)
 	UNWIND_HINT_UNDEFINED
 	ud2

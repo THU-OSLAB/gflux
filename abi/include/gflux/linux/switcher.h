@@ -93,7 +93,7 @@ enum gflux_exit {
 	/*
 	 * An exception interrupted the guest kernel. frame holds the kernel
 	 * context; the guest fixes it up and resumes with
-	 * GFLUX_HYPERCALL_KERNEL_RET. host/linux has no such path.
+	 * GFLUX_HYPERCALL_KERNEL_RET. Ring2 uses its own fault frame and IRETQ.
 	 */
 	GFLUX_EXIT_KERNEL_EXCEPTION = 4,
 };
@@ -104,6 +104,16 @@ enum {
 	GFLUX_IRQ_VECTOR_SIGNAL = 2,
 	/* IPI vectors start here and occupy the rest of the bitmap. */
 	GFLUX_IRQ_VECTOR_IPI = 3,
+};
+
+/* A kernel fault must not overwrite the interrupted application frame. */
+struct gflux_kernel_fault {
+	__u64 entry;
+	__u64 exit;
+	__u64 vector;
+	__u64 error;
+	__u64 address;
+	struct gflux_user_frame frame;
 };
 
 struct gflux_thread_state {
@@ -127,11 +137,15 @@ struct gflux_thread_state {
 	 * application cannot write it; ring3 hosts ignore it.
 	 */
 	__u64 in_app;
+	/* Host-mm return point for IRQs and Linux signal delivery. */
+	__u64 host_entry;
+	__u64 host_sp;
+	struct gflux_kernel_fault fault;
 };
 
 _Static_assert(__builtin_offsetof(struct gflux_thread_state, publish) == 240, "publish offset");
 _Static_assert(__builtin_offsetof(struct gflux_thread_state, in_app) == 1032, "in_app offset");
-_Static_assert(sizeof(struct gflux_thread_state) == 1040, "gflux_thread_state size");
+_Static_assert(sizeof(struct gflux_thread_state) == 1264, "gflux_thread_state size");
 
 
 #define GFLUX_DEV_IO_THREAD_STATE _IO(0x1000, 0x50)

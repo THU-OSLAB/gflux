@@ -31,15 +31,6 @@ enum {
 #define GFLUX_DEV_IO_ASPACE_BIND _IO(GFLUX_DEV_IO_BASE, 0x4b)
 #define GFLUX_DEV_IO_MAP_VMALLOC _IO(GFLUX_DEV_IO_BASE, 0x4c)
 
-/*
- * Ring2 host calls enter the host SYSCALL path through a CPL3 trampoline page
- * and stack the host process maps.
- */
-struct gflux_ring2_trampoline {
-	__u64 code;
-	__u64 stack;
-};
-#define GFLUX_DEV_IO_RING2_TRAMPOLINE _IOW(GFLUX_DEV_IO_BASE, 0x55, struct gflux_ring2_trampoline)
 /* REGISTER_RAM takes a byte size starting at GFLUX_PHYS_BASE. */
 #define GFLUX_DEV_IO_REGISTER_RAM _IO(GFLUX_DEV_IO_BASE, 0x46)
 /* Mixed modify/revoke PTE operation batch. */

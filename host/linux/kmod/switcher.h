@@ -6,20 +6,26 @@
 #ifdef CONFIG_RING2
 #define SW_HOST_CR3	16
 #define SW_TRAMP	0
-#define SW_TRAMP_SP	104
+#define SW_TRAMP_SP	56
+#define SW_SCRATCH	4096
+#define SW_IRET		4104
+#define SW_SELF		32
+#define SW_VCPU		48
+#define SW_VA_SHIFT	64
+#define SW_RETAIN	72
 #else
 #define SW_IN_APP	0
 #define SW_FLUSH	1
 #define SW_USER_CR3	16
 #define SW_HOST_CR3	24
-#endif
-#define SW_STATE	8
-#define SW_GUEST_CR3	24
 #define SW_SCRATCH	32
 #define SW_SELF		40
 #define SW_IRET		48
-#define SW_IRET_END	(SW_IRET + 5 * 8)
 #define SW_VCPU		96
+#endif
+#define SW_STATE	8
+#define SW_GUEST_CR3	24
+#define SW_IRET_END	(SW_IRET + 5 * 8)
 
 /* Offsets into struct gflux_thread_state. */
 #define ST_FRAME_TOP	160
@@ -74,7 +80,11 @@
 
 struct gflux_mm_ctx;
 
+#ifdef CONFIG_RING2
+DECLARE_PER_CPU(struct gflux_switcher_cpu, gflux_switcher_cpu);
+#else
 DECLARE_PER_CPU_ALIGNED(struct gflux_switcher_cpu, gflux_switcher_cpu);
+#endif
 
 /*
  * Host CPU register cache and entry scratch. Rebuilt on schedule-in and
@@ -97,16 +107,25 @@ struct gflux_switcher_cpu {
 		unsigned long host_cr3;
 		unsigned long guest_cr3;
 	};
-#endif
 	unsigned long scratch;
 	struct gflux_switcher_cpu *self;
 	unsigned long iret[5];
+#endif
+#ifdef CONFIG_RING2
+	struct gflux_switcher_cpu *self;
+#endif
 	struct gflux_aspace *aspace;
 	struct gflux_vcpu *vcpu;
 #ifdef CONFIG_RING2
 	unsigned long tramp_sp;
+	u8 va_shift;
+	bool host_pge;
+	unsigned long retain;
 	struct desc_ptr host_gdt;
 	struct gflux_aspace *guest;
+	/* Only this second page is writable under the guest root. */
+	unsigned long scratch __aligned(PAGE_SIZE);
+	unsigned long iret[5];
 #endif
 };
 
@@ -114,6 +133,11 @@ struct gflux_switcher_cpu {
 struct gflux_guest_trap {
 	unsigned long vector, error;
 	unsigned long ip, cs, flags, sp, ss;
+};
+
+struct gflux_trap_frame {
+	unsigned long gprs[TRAP_GPRS];
+	struct gflux_guest_trap trap;
 };
 #endif
 
@@ -132,10 +156,7 @@ struct gflux_vcpu {
 	/* An IRQ can interrupt CPL2 at any instruction, including the last
 	 * steps before IRETQ. The trampoline must restore every register.
 	 */
-	struct {
-		unsigned long gprs[TRAP_GPRS];
-		struct gflux_guest_trap trap;
-	} irq;
+	struct gflux_trap_frame irq;
 	struct completion trap_done;
 #endif
 	refcount_t refs;
@@ -156,8 +177,12 @@ int gflux_switcher_init(void);
 void gflux_switcher_exit(void);
 
 #ifdef CONFIG_RING2
+extern gate_desc gflux_switcher_idt[];
+int gflux_entry_map(struct gflux_mm_ctx *ctx);
+int gflux_entry_map_state(struct gflux_mm_ctx *ctx, struct page *page);
+void gflux_entry_unmap(struct gflux_mm_ctx *ctx);
 void gflux_ring2_load_gdt(struct gflux_switcher_cpu *sw);
-bool gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, const struct gflux_guest_trap *trap,
+bool gflux_ring2_guest_trap_handler(struct gflux_vcpu *vcpu, struct gflux_trap_frame *frame,
 				    unsigned long address);
 #endif
 /*

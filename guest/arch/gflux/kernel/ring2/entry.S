@@ -49,7 +49,7 @@ SYM_FUNC_END(gflux_ring2_leave)
 
 /*
  * Enter the application of the current task. %rdi: this CPU's thread state
- * page, with frame, kernel_sp and in_app already set. The guest kernel GS base
+ * page, with frame and kernel_sp already set. The guest kernel GS base
  * is the current one; the FS base already is the application's.
  */
 SYM_CODE_START(gflux_run_user)
@@ -63,7 +63,12 @@ SYM_CODE_START(gflux_run_user)
 	movl %cs, %eax
 	andl $3, %eax
 	cmpl $3, %eax
-	je .Lbootstrap
+	je .Lrun
+	/* A nonempty batch already needs ring 0. RUN publishes and enters
+	 * the application in one transition. All other exits stay local. */
+	cmpl $0, ST_publish_count(%rdi)
+	jne .Lrun
+	movq $1, ST_in_app(%rdi)
 	/* Load the application GS base; no %gs access may follow wrgsbase. */
 	movq UF_GSBASE(%rdi), %rax
 	wrgsbase %rax
@@ -77,6 +82,7 @@ SYM_CODE_START(gflux_run_user)
 	pushq %rax
 	pushq $__USER_CS
 	pushq UF_IP(%rdi)
+.Lrestore:
 	/* Restore the general registers; %rdi holds the frame base until last. */
 	movq UF_R15(%rdi), %r15
 	movq UF_R14(%rdi), %r14
@@ -94,9 +100,36 @@ SYM_CODE_START(gflux_run_user)
 	movq UF_AX(%rdi), %rax
 	movq UF_DI(%rdi), %rdi
 	iretq
-.Lbootstrap:
+.Lrun:
 	movl $GFLUX_HYPERCALL_RUN, %eax
 	syscall
 	ud2
 SYM_CODE_END(gflux_run_user)
+
+/* Keep a real SYSCALL directly before the landing point. Linux backs up
+ * RIP by two bytes when it restarts an interrupted host syscall. */
+	.balign 16
+	.fill 14, 1, 0x90
+	syscall
+SYM_CODE_START(gflux_ring2_host_return)
+	movq %rax, %r10
+	movl $GFLUX_HYPERCALL_KERNEL_RET, %eax
+	syscall
+	ud2
+SYM_CODE_END(gflux_ring2_host_return)
+
+/* Entered on the interrupted task's stack. All registers are already in
+ * the independent fault frame. A same-CPL IRETQ restores SS:RSP in long mode. */
+SYM_CODE_START(gflux_ring2_exception_entry)
+	cld
+	andq $-16, %rsp
+	call gflux_ring2_fixup
+	movq %rax, %rdi
+	pushq $GFLUX_RING2_DS
+	pushq UF_SP(%rdi)
+	pushq UF_FLAGS(%rdi)
+	pushq $GFLUX_RING2_CS
+	pushq UF_IP(%rdi)
+	jmp .Lrestore
+SYM_CODE_END(gflux_ring2_exception_entry)
 .popsection

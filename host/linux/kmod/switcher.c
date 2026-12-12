@@ -33,11 +33,14 @@
 #include <asm/tlbflush.h>
 #include <asm/trapnr.h>
 
+#include "cpu_regs.h"
 #include "mm.h"
 #include "switcher.h"
 #include "symbols.h"
 
 #ifdef CONFIG_RING2
+static_assert(offsetof(struct gflux_switcher_cpu, retain) == SW_RETAIN);
+static_assert(offsetof(struct gflux_switcher_cpu, va_shift) == SW_VA_SHIFT);
 static_assert(offsetof(struct gflux_switcher_cpu, tramp) == SW_TRAMP);
 static_assert(offsetof(struct gflux_switcher_cpu, tramp_sp) == SW_TRAMP_SP);
 static_assert(offsetof(struct gflux_vcpu, irq) == VCPU_IRQ);
@@ -80,7 +83,13 @@ static_assert(GFLUX_EXIT_SYSCALL == SW_EXIT_SYSCALL);
 static_assert(GFLUX_EXIT_EXCEPTION == SW_EXIT_EXCEPTION);
 static_assert(GFLUX_EXIT_EVENT == SW_EXIT_EVENT);
 
+#ifdef CONFIG_RING2
+DEFINE_PER_CPU(struct gflux_switcher_cpu, gflux_switcher_cpu);
+/* IST entry cannot assume that SWAPGS has completed. Indexed by CPUNODE. */
+unsigned long gflux_ist_cr3[NR_CPUS] __aligned(PAGE_SIZE);
+#else
 DEFINE_PER_CPU_ALIGNED(struct gflux_switcher_cpu, gflux_switcher_cpu);
+#endif
 /* Host SYSCALL entry, the same on every CPU. */
 unsigned long gflux_host_lstar;
 /* CR3_NOFLUSH when the CPU uses PCIDs, else 0. */
@@ -95,7 +104,8 @@ DEFINE_STATIC_CALL(gflux_host_syscall, gflux_host_syscall_default);
 /* Deferred vCPU release. Drained at module exit. */
 static struct workqueue_struct *gflux_switcher_wq;
 /* The IDT page an application page table maps at the CPU entry area. */
-static gate_desc gflux_switcher_idt[256] __aligned(PAGE_SIZE);
+gate_desc gflux_switcher_idt[256] __aligned(PAGE_SIZE);
+#ifndef CONFIG_RING2
 /* PGD entry of the cloned CPU entry area path, for application roots. */
 static unsigned long gflux_switcher_idt_entry;
 static unsigned long *gflux_idt_tables[4];
@@ -103,6 +113,7 @@ static unsigned int gflux_idt_tables_nr;
 static bool gflux_idt_global_was_set;
 static bool gflux_switcher_idt_installed;
 
+#endif
 extern const char gflux_switcher_stubs[];
 extern const char gflux_switcher_syscall[];
 
@@ -118,6 +129,7 @@ static void gate_set_offset(gate_desc *gate, unsigned long address)
 	gate->offset_high = (u32)(address >> 32);
 }
 
+#ifndef CONFIG_RING2
 /*
  * Helpers for the cloned CPU entry area path. One cloned path replaces the
  * read-only IDT PTE with the switcher's page; every application root points its
@@ -213,8 +225,12 @@ static int gflux_clone_idt_path(void)
 	return 0;
 }
 
+#endif
+
 static bool gflux_host_gate_kept(int vector)
 {
+	if (IS_ENABLED(CONFIG_RING2))
+		return false;
 	return vector == X86_TRAP_NMI || vector == X86_TRAP_DB ||
 	       vector == X86_TRAP_MC || vector == X86_TRAP_DF;
 }
@@ -352,6 +368,13 @@ int gflux_switcher_init(void)
 	err = gflux_build_idt(&host_desc);
 	if (err)
 		return err;
+#if defined(CONFIG_RING2)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
+	err = gflux_cr4_resolve();
+	if (err)
+		return err;
+#endif
+#else
 	err = gflux_clone_idt_path();
 	if (err) {
 		gflux_idt_free_tables();
@@ -376,13 +399,16 @@ int gflux_switcher_init(void)
 		pr_info("switcher: application IDT selected by CR3\n");
 	}
 
+#endif
 	for_each_possible_cpu(cpu)
 		per_cpu(gflux_switcher_cpu, cpu).self = per_cpu_ptr(&gflux_switcher_cpu, cpu);
 	gflux_switcher_wq = alloc_workqueue("gflux_switcher", 0, 0);
 	if (!gflux_switcher_wq) {
+#ifndef CONFIG_RING2
 		gflux_host_idt_global(gflux_idt_global_was_set);
 		gflux_switcher_idt_installed = false;
 		gflux_idt_free_tables();
+#endif
 		return -ENOMEM;
 	}
 	preempt_notifier_inc();
@@ -393,19 +419,24 @@ void gflux_switcher_exit(void)
 {
 	destroy_workqueue(gflux_switcher_wq);
 	preempt_notifier_dec();
+#ifndef CONFIG_RING2
 	if (gflux_switcher_idt_installed) {
 		gflux_host_idt_global(gflux_idt_global_was_set);
 		gflux_switcher_idt_installed = false;
 	}
 	gflux_idt_free_tables();
+#endif
 }
 
+#ifndef CONFIG_RING2
 /* Give an application root the cloned CPU entry area path with our IDT. */
 void gflux_switcher_aspace_init(pgd_t *root)
 {
 	root[pgd_index(CPU_ENTRY_AREA_RO_IDT)] =
 		native_make_pgd(gflux_switcher_idt_entry);
 }
+
+#endif
 
 /* Refresh the CR3 used on the next entry or host call return. IRQs off. */
 static void gflux_switcher_bind(struct gflux_switcher_cpu *sw)
@@ -431,11 +462,22 @@ static void gflux_switcher_load(struct gflux_vcpu *vcpu)
 	sw->vcpu = vcpu;
 	sw->state = vcpu->state;
 #ifdef CONFIG_RING2
+	/* With pti=off Linux uses global translations. A CR3 write alone
+	 * would leave cached host kernel mappings accessible at CPL2.
+	 */
+	sw->host_pge = gflux_cr4_read_shadow() & X86_CR4_PGE;
+	if (sw->host_pge)
+		gflux_cr4_clear_bits(X86_CR4_PGE);
 	gflux_ring2_load_gdt(sw);
+	sw->va_shift = gflux_switcher_va_shift;
 	sw->guest = vcpu->ctx->guest;
 	sw->host_cr3 = __read_cr3();
-	sw->tramp = vcpu->ctx->ring2_tramp;
-	sw->tramp_sp = vcpu->ctx->ring2_tramp_sp;
+	gflux_ist_cr3[smp_processor_id()] = sw->host_cr3;
+	/* PCID zero belongs to the guest only when Linux uses a distinct PCID. */
+	sw->retain = (sw->host_cr3 & X86_CR3_PCID_MASK) ? gflux_switcher_noflush : 0;
+	sw->host_cr3 |= sw->retain;
+	sw->tramp = vcpu->state->host_entry;
+	sw->tramp_sp = vcpu->state->host_sp;
 #endif
 	gflux_switcher_bind(sw);
 	wrmsrl(MSR_LSTAR, (unsigned long)gflux_switcher_syscall);
@@ -448,6 +490,8 @@ static void gflux_switcher_unload(void)
 	wrmsrl(MSR_LSTAR, gflux_host_lstar);
 #ifdef CONFIG_RING2
 	native_load_gdt(&sw->host_gdt);
+	if (sw->host_pge)
+		gflux_cr4_set_bits(X86_CR4_PGE);
 	sw->guest = NULL;
 #endif
 	sw->state = NULL;
@@ -570,6 +614,13 @@ int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state)
 	INIT_WORK(&vcpu->free, gflux_vcpu_free);
 	preempt_notifier_init(&vcpu->notifier, &gflux_vcpu_preempt_ops);
 	err = xa_insert(&ctx->vcpus, vcpu->state->cpu, vcpu, GFP_KERNEL);
+#ifdef CONFIG_RING2
+	if (!err) {
+		err = gflux_entry_map_state(ctx, page);
+		if (err)
+			xa_erase(&ctx->vcpus, vcpu->state->cpu);
+	}
+#endif
 	if (err) {
 		put_task_struct(vcpu->task);
 		unpin_user_page(page);
@@ -724,8 +775,9 @@ static bool gflux_switcher_uses(int cpu, void *aspace)
 static void gflux_switcher_flush_local(void *unused)
 {
 #ifdef CONFIG_RING2
-	/* The shared guest root can still be active during an IPI. */
-	__flush_tlb_all();
+	/* Our IRQ entry already loaded the host root. Invalidate guest PCID
+	 * zero on the next return to this root, including after a remote zap. */
+	this_cpu_and(gflux_switcher_cpu.guest_cr3, ~X86_CR3_PCID_NOFLUSH);
 #else
 	this_cpu_write(gflux_switcher_cpu.flush, 1);
 #endif
