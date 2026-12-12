@@ -41,7 +41,7 @@ endif
 include scripts/gflux-config.mk
 
 # Keep kernel .config as the merge base, but make each top-level build derive
-# its exported GFLUX_* knobs from the current invocation instead of reusing the
+# its exported configuration from the current invocation instead of reusing the
 # previously merged values. Preserve the imported values only for menuconfig.
 ifeq ($(filter menuconfig,$(MAKECMDGOALS)),)
 $(eval $(call gflux_reset_exported_config))
@@ -57,8 +57,8 @@ KERNEL_SYSCALL_DEFS := $(KERNEL_OUT)/arch/gflux/include/generated/uapi/asm/sysca
 INSTALL_STAMP := $(OUTPUT)include/kernel/.install.stamp
 
 $(eval $(call gflux_apply_build_config))
-export $(addprefix CONFIG_GFLUX_,$(CONFIG_EXPORTS))
-CONFIG_SIGNATURE := $(strip $(foreach name,$(CONFIG_EXPORTS),$(name)=$(strip $(CONFIG_GFLUX_$(name)));))
+export $(addprefix CONFIG_,$(CONFIG_EXPORTS))
+CONFIG_SIGNATURE := $(strip $(foreach name,$(CONFIG_EXPORTS),$(name)=$(strip $(CONFIG_$(name)));))
 
 
 # fixdep watches these split-config markers rather than generated autoconf.h.
@@ -68,16 +68,16 @@ tmp_autoconf=$$(mktemp); \
 tmp_config=$$(mktemp); \
 	changed=0; \
 	{ \
-	$(foreach name,$(CONFIG_EXPORTS),$(if $(strip $(CONFIG_GFLUX_$(name))),$(if $(call gflux_autoconf_line,$(name)),printf '%s\n' '$(call gflux_autoconf_line,$(name))';))) \
+	$(foreach name,$(CONFIG_EXPORTS),$(if $(strip $(CONFIG_$(name))),$(if $(call gflux_autoconf_line,$(name)),printf '%s\n' '$(call gflux_autoconf_line,$(name))';))) \
 	} > $$tmp_autoconf; \
 	{ \
-	$(foreach name,$(CONFIG_EXPORTS),$(if $(strip $(CONFIG_GFLUX_$(name))),$(if $(call gflux_kconfig_line,$(name)),printf '%s\n' '$(call gflux_kconfig_line,$(name))';))) \
+	$(foreach name,$(CONFIG_EXPORTS),$(if $(strip $(CONFIG_$(name))),$(if $(call gflux_kconfig_line,$(name)),printf '%s\n' '$(call gflux_kconfig_line,$(name))';))) \
 	} > $$tmp_config; \
 mkdir -p $(dir $(AUTOCONF_H)); \
 if ! cmp -s $$tmp_autoconf $(AUTOCONF_H) 2>/dev/null; then mv $$tmp_autoconf $(AUTOCONF_H); changed=1; else rm -f $$tmp_autoconf; fi; \
 if ! cmp -s $$tmp_config $(GFLUX_CONFIG) 2>/dev/null; then mv $$tmp_config $(GFLUX_CONFIG); changed=1; else rm -f $$tmp_config; fi; \
 if [ "$$changed" -eq 1 ] || [ ! -f $(CONFIG_STAMP) ] || [ "$$(cat $(CONFIG_STAMP) 2>/dev/null || true)" != '$(CONFIG_SIGNATURE)' ]; then \
-	$(RM) $(KERNEL_OUT)/include/config/GFLUX_*; \
+	$(RM) $(KERNEL_OUT)/include/config/GFLUX_* $(KERNEL_OUT)/include/config/RING2; \
 	printf '%s\n' '$(CONFIG_SIGNATURE)' > $(CONFIG_STAMP); \
 fi
 endef
@@ -95,7 +95,8 @@ TARGETS := $(EXEC_DIR)/gflux-host-linux $(EXEC_DIR)/libgflux-linux.so
 KALLSYMS_SYSMAP := $(EXEC_DIR)/libgflux-linux.so.sysmap
 KALLSYMS_PASSES := 3
 KALLSYMS_IMAGE_LINK = $(CC) -shared -Wl,-Bsymbolic -Wl,-z,noexecstack -Wl,-z,notext \
-	-Wl,-T,scripts/linux-library.lds -Wl,--no-undefined -o $@ $(KERNEL_GFLUX_O)
+	-Wl,-T,scripts/linux-library.lds \
+	-Wl,--no-undefined -o $@ $(KERNEL_GFLUX_O)
 
 .PHONY: all kernel-library
 all: $(TARGETS)
@@ -122,8 +123,17 @@ $(EXEC_DIR)/libgflux-linux.so: FORCE $(KERNEL_GFLUX_O) scripts/linux-library.lds
 	done; \
 	rm -f $$sysmap.next
 
-$(EXEC_DIR)/gflux-host-linux: $(RUST_SOURCES) | $(EXEC_DIR)
-	+cargo build --release -p gflux-host-linux --target $(RUST_TARGET)
+# The host crate compiles its ring2 paths only when the guest does; the stamp
+# makes a feature change rebuild the binary make would otherwise reuse.
+GFLUX_HOST_FEATURES := $(if $(filter y,$(CONFIG_RING2)),--features ring2,)
+HOST_FEATURES_STAMP := $(BUILD_DIR)/.host-features
+
+$(HOST_FEATURES_STAMP): FORCE | $(BUILD_DIR)
+	@printf '%s\n' '$(GFLUX_HOST_FEATURES)' | cmp -s - $@ || \
+		printf '%s\n' '$(GFLUX_HOST_FEATURES)' > $@
+
+$(EXEC_DIR)/gflux-host-linux: $(RUST_SOURCES) $(HOST_FEATURES_STAMP) | $(EXEC_DIR)
+	+cargo build --release -p gflux-host-linux --target $(RUST_TARGET) $(GFLUX_HOST_FEATURES)
 	install -m 0755 target/$(RUST_TARGET)/release/gflux-host-linux $@
 
 all compile-commands:

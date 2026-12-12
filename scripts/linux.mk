@@ -1,3 +1,7 @@
+# The same selection drives the guest, host binary and external module.
+RING2 ?= $(if $(filter ring2_defconfig,$(KCONFIG)),1,0)
+export RING2
+
 # Only host Linux builds mutate the guest tree. Running an existing binary
 # and building a host module against its own KDIR do not.
 .PHONY: run kmod

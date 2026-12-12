@@ -3,9 +3,6 @@
 
 #include <linux/linkage.h>
 #include <asm/asm-offsets.h>
-#include <asm/percpu.h>
-#include <asm/page.h>
-#include <gflux/linux/switcher.h>
 
 /* Save callee-saved registers */
 .macro PUSH_CALLEE
@@ -61,20 +58,6 @@ SYM_CODE_END(ret_from_fork_asm)
 .popsection
 
 .pushsection .text, "ax"
-/*
- * Enter the application of the current task. %rdi: this CPU's thread state
- * page, with frame and kernel_sp set. The guest kernel GS base is the current
- * one; the FS base already is the application's. Returns only if the host
- * thread runs no guest process.
- */
-SYM_CODE_START(gflux_run_user)
-	rdgsbase %rax
-	movq %rax, ST_kernel_gsbase(%rdi)
-	movl $GFLUX_HYPERCALL_RUN, %eax
-	syscall
-	ud2
-SYM_CODE_END(gflux_run_user)
-
 /*
  * The switcher resumes here when the application stops, with RSP at
  * kernel_sp: the pt_regs slot at the top of the current task's stack.

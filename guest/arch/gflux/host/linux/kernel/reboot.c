@@ -8,6 +8,7 @@
 #include <asm/smp.h>
 #include <asm/host_dev.h>
 #include <asm/host_ops.h>
+#include <asm/switcher.h>
 
 static atomic_t shutdown_cpu = ATOMIC_INIT(-1);
 static bool shutdown_cpu_done[NR_CPUS] = { false };
@@ -25,6 +26,10 @@ void gflux_cpu_exit(void)
 
 	local_irq_disable();
 
+#ifdef CONFIG_RING2
+	/* Leave before the leader can close the shared mm. */
+	gflux_ring2_leave();
+#endif
 	WRITE_ONCE(shutdown_cpu_done[cpu], true);
 
 	/* just exit and wait the leader */
@@ -55,6 +60,10 @@ void machine_halt(void)
 		while (!READ_ONCE(shutdown_cpu_done[i]))
 			cpu_relax();
 
+#ifdef CONFIG_RING2
+	/* An early halt may bypass the normal wait-status path. */
+	gflux_ring2_leave();
+#endif
 	gflux_host_dev_exit();
 
 	gflux_thread_longjmp_exit(cpu);
