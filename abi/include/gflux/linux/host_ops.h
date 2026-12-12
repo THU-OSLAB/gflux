@@ -37,6 +37,8 @@ enum gflux_prot {
  */
 struct gflux_host_operations {
 	int diagnostics_fd;
+	/* Borrowed nonblocking signalfd for manager requests. */
+	int control_fd;
 
 	void (*thread_longjmp)(int cpu);
 

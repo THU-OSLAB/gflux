@@ -3,7 +3,7 @@ use super::host_ops::Operations;
 use core::ffi::{c_char, c_int, c_void};
 
 pub const MAGIC: u32 = 0x4746_4e31;
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 pub const X86: u16 = 1;
 pub const SMP: u32 = 8;
 pub const POSIX_USER_RETURN: u32 = 256;

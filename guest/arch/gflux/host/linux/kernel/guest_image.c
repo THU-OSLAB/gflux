@@ -21,7 +21,7 @@ static void guest_main_task(void *argument)
 	bool entered;
 
 	/* Manager control targets the userspace init, not its kernel waiter. */
-	gflux_signal_register_init_task(current);
+	gflux_control_bind(gflux_ops->control_fd);
 	/* The bootstrap is host process code; a successful exec leaves it. */
 	entered = gflux_host_code_enter();
 	host_main(argument);

@@ -298,8 +298,6 @@ static int init(void *unused)
 	/* I'm not a kthread! */
 	current->flags &= ~PF_KTHREAD;
 
-	gflux_signal_register_init_task(current);
-
 	pid = kernel_thread(main_entry_wrapper, NULL, "main",
 			    CLONE_FS | CLONE_FILES | SIGCHLD);
 	if (pid < 0) {
@@ -325,7 +323,7 @@ static int init(void *unused)
 	ret = stat;
 
 out:
-	gflux_signal_unregister_init_task(NULL);
+	gflux_control_unbind();
 
 	return ret;
 }

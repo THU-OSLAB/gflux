@@ -10,8 +10,6 @@ struct pid;
 
 struct gflux_sig_entry {
 	int sig_nr;
-	int ctrl_op;
-	unsigned int ctrl_arg;
 	int sig_code;
 	unsigned long sig_addr;
 	bool sig_has_info;
@@ -27,7 +25,7 @@ struct gflux_sig_list {
 };
 
 struct llist_node *gflux_sig_take_batch(int cpu);
-void gflux_signal_register_init_task(struct task_struct *task);
-void gflux_signal_unregister_init_task(struct task_struct *task);
+void gflux_control_bind(int fd);
+void gflux_control_unbind(void);
 
 #endif /* _ASM_GFLUX_HOST_SIGNAL_H */

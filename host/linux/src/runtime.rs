@@ -184,7 +184,7 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
         #[cfg(feature = "ring2")]
         arena,
         host: UnsafeCell::new(guest_image::Host::default()),
-        operations: operations(diagnostics_fd),
+        operations: operations(diagnostics_fd, signals.control.as_raw_fd()),
         counter_hz: config.counter_hz,
         interpreter: CString::new(config.interpreter.as_str()).map_err(io::Error::other)?,
         command_line,
@@ -467,7 +467,6 @@ unsafe fn instance() -> &'static State<'static> {
 
 unsafe extern "C" fn main_task(_argument: *mut c_void) {
     let state = unsafe { instance() };
-    state.signals.mark_ready();
     if let Err(error) = unsafe { state.program.execute(state.kernel) } {
         let message = format!("[gflux-bootstrap] {error}\n");
         state.diagnose(message.as_bytes());
@@ -482,9 +481,10 @@ unsafe extern "C" fn main_task(_argument: *mut c_void) {
     }
 }
 
-fn operations(diagnostics_fd: i32) -> host_ops::Operations {
+fn operations(diagnostics_fd: i32, control_fd: i32) -> host_ops::Operations {
     host_ops::Operations {
         diagnostics_fd,
+        control_fd,
         leave: Some(leave),
         allocate: Some(allocate),
         free: Some(free),

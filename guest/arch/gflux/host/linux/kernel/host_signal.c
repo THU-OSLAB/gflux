@@ -17,6 +17,10 @@
 #include <linux/kernel.h>
 #include <linux/kstrtox.h>
 #include <linux/uaccess.h>
+#include <linux/poll.h>
+#include <uapi/linux/signalfd.h>
+#include <asm/event.h>
+#include <asm/host_call.h>
 #include <asm/extable.h>
 #include <asm/host_ops.h>
 #include <asm/host_signal.h>
@@ -35,8 +39,8 @@
 
 DEFINE_PER_CPU(struct gflux_sig_list, gflux_sig_lists);
 static bool gflux_sig_initialized = false;
-static struct pid *gflux_init_pid;
-static struct pid *gflux_sig_get_init_pid(void);
+static int control_fd;
+static struct pid *control_target;
 
 static __init int gflux_sig_init(void)
 {
@@ -155,105 +159,52 @@ static bool gflux_sig_try_fixup_fault(int sig, const siginfo_t *si,
 	return true;
 }
 
-static bool gflux_sig_parse_control_signal(int sig, const siginfo_t *si,
-					  struct gflux_sig_entry *entry)
+/* Process-directed requests stay queued until the workload has a PID.
+ * A host event wakes HALT or interrupts an application without running a
+ * signal handler on a partially restored guest register file.
+ */
+static void control_ready(void *data)
 {
-	unsigned int packed;
-	unsigned int op;
-	unsigned int signo;
+	struct signalfd_siginfo record;
+	struct pid *target = data;
+	long n;
 
-	if (!si || sig != GFLUX_SIGNAL_CTRL_DOORBELL || si->si_code != SI_QUEUE)
-		return false;
+	for (;;) {
+		kernel_siginfo_t info;
+		unsigned int signo;
 
-	packed = (unsigned int)si->si_value.sival_int;
-	op = gflux_signal_ctrl_op(packed);
-	signo = gflux_signal_ctrl_signo(packed);
-
-	if (op == GFLUX_SIGNAL_CTRL_NONE)
-		return false;
-
-	entry->ctrl_op = (int)op;
-	entry->ctrl_arg = gflux_signal_ctrl_arg(packed);
-
-	switch (op) {
-	case GFLUX_SIGNAL_CTRL_KILL:
-		if (!valid_signal((int)signo))
-			return false;
-		entry->sig_nr = (int)signo;
-		entry->sig_code = SI_QUEUE;
-		entry->sig_addr = 0;
-		entry->sig_info_errno = 0;
-		entry->sig_info_pid = 0;
-		entry->sig_info_uid = 0;
-		entry->sig_has_info = true;
-		entry->sig_pid = gflux_sig_get_init_pid();
-		return true;
-	default:
-		return false;
+		n = host_read(control_fd, &record, sizeof(record));
+		if (n == -EINTR)
+			continue;
+		if (n != sizeof(record))
+			break;
+		if (record.ssi_code != SI_QUEUE ||
+		    gflux_signal_ctrl_op(record.ssi_int) != GFLUX_SIGNAL_CTRL_KILL)
+			continue;
+		signo = gflux_signal_ctrl_signo(record.ssi_int);
+		if (!signo || !valid_signal(signo))
+			continue;
+		clear_siginfo(&info);
+		info.si_signo = signo;
+		info.si_code = SI_QUEUE;
+		kill_pid_info(signo, &info, target);
 	}
 }
 
-static struct pid *gflux_sig_get_init_pid(void)
+void gflux_control_bind(int fd)
 {
-	struct pid *pid;
-
-	pid = gflux_init_pid;
-	if (pid)
-		get_pid(pid);
-
-	return pid;
+	control_fd = fd;
+	control_target = get_task_pid(current, PIDTYPE_PID);
+	if (gflux_host_event_register(fd, POLLIN, control_ready, control_target) < 0)
+		panic("cannot bind manager control descriptor");
 }
 
-static struct pid *gflux_sig_get_current_task_pid(int gflux_cpu)
+void gflux_control_unbind(void)
 {
-	struct task_struct *target;
-
-	target = per_cpu(tls_pcpu.current_task, gflux_cpu);
-	if (!target)
-		return NULL;
-
-	return get_task_pid(target, PIDTYPE_PID);
-}
-
-void gflux_signal_register_init_task(struct task_struct *task)
-{
-	struct pid *old;
-	struct pid *new;
-
-	if (!task)
+	if (!control_target)
 		return;
-
-	new = get_task_pid(task, PIDTYPE_PID);
-	if (!new)
-		return;
-
-	old = gflux_init_pid;
-	gflux_init_pid = new;
-
-	if (old)
-		put_pid(old);
-
-	pr_info("registered init task pid %d\n", task_pid_nr(task));
-}
-
-void gflux_signal_unregister_init_task(struct task_struct *task)
-{
-	struct pid *old = NULL;
-	struct pid *task_pid = NULL;
-
-	if (task)
-		task_pid = get_task_pid(task, PIDTYPE_PID);
-
-	if (gflux_init_pid &&
-	    (!task_pid || gflux_init_pid == task_pid)) {
-		old = gflux_init_pid;
-		gflux_init_pid = NULL;
-	}
-
-	if (task_pid)
-		put_pid(task_pid);
-	if (old)
-		put_pid(old);
+	gflux_host_event_unbind(control_fd);
+	put_pid(control_target);
 }
 
 static void gflux_host_signal_unpin_no_resched(void)
@@ -321,8 +272,6 @@ int gflux_signal_handler(int sig, void *info, void *ucontext)
 		goto out_restore_tsc;
 
 	entry->sig_nr = sig;
-	entry->ctrl_op = GFLUX_SIGNAL_CTRL_NONE;
-	entry->ctrl_arg = 0;
 	entry->sig_code = 0;
 	entry->sig_addr = 0;
 	entry->sig_has_info = false;
@@ -330,9 +279,6 @@ int gflux_signal_handler(int sig, void *info, void *ucontext)
 	entry->sig_info_pid = 0;
 	entry->sig_info_uid = 0;
 	entry->sig_pid = NULL;
-
-	if (gflux_sig_parse_control_signal(sig, si, entry))
-		goto out_queue;
 
 	if (si && si->si_signo == sig) {
 		entry->sig_code = si->si_code;
@@ -353,19 +299,10 @@ int gflux_signal_handler(int sig, void *info, void *ucontext)
 		}
 	}
 
-	/*
-	 * Control signals parsed above are container/runtime requests and pick
-	 * their own target, normally init.  Ordinary host-delivered signals
-	 * target the gflux task that was running
-	 * on the interrupted gflux CPU instead of collapsing them onto init.
-	 */
-	entry->sig_pid = gflux_sig_get_current_task_pid(gflux_cpu);
-
 	target = per_cpu(tls_pcpu.current_task, gflux_cpu);
-	if (target && !entry->sig_pid)
+	if (target)
 		entry->sig_pid = get_task_pid(target, PIDTYPE_PID);
 
-out_queue:
 	list = &per_cpu(gflux_sig_lists, gflux_cpu);
 	llist_add(&entry->sig_node, &list->pending);
 	gflux_defer_signal_delivery(gflux_cpu);
