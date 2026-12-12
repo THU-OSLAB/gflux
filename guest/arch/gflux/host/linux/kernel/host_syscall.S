@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include <linux/linkage.h>
 #include <asm/unistd.h>
+#include <linux/errno.h>
 #include <gflux/linux/switcher.h>
 
 .text
@@ -16,6 +17,21 @@ SYM_FUNC_START(gflux_bind_aspace)
 1:	syscall
 	ret
 SYM_FUNC_END(gflux_bind_aspace)
+
+#ifdef CONFIG_RING2
+/* A vCPU may still be on the host mm before its first RUN. */
+SYM_FUNC_START(gflux_revoke_local)
+	movl %cs, %eax
+	testb $1, %al
+	jnz 1f
+	movq %rcx, %r10
+	movl $GFLUX_HYPERCALL_REVOKE, %eax
+	syscall
+	ret
+1:	movq $-EAGAIN, %rax
+	ret
+SYM_FUNC_END(gflux_revoke_local)
+#endif
 
 SYM_FUNC_START(host_syscall)
 	movq %rdi, %rax

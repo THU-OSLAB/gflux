@@ -9,6 +9,8 @@ pub struct VmallocMap {
     pub prot: u32,
 }
 
+pub const MM_FEATURE_LOCAL_REVOKE: u64 = 2;
+pub const LOCAL_REVOKE_PAGES: usize = 16;
 pub const PTE_MAX_ENTRIES: usize = 16;
 
 #[repr(C)]

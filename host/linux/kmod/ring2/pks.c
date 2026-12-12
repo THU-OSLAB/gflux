@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Supervisor protection for the CPL2 entry. */
 #include <linux/mm.h>
+#include <linux/context_tracking.h>
 #include <linux/cpuhotplug.h>
 #include <asm/cpu_entry_area.h>
 #include <asm/processor.h>
@@ -74,4 +75,29 @@ int gflux_pks_map_cpu(struct gflux_mm_ctx *ctx, int cpu)
 		tss->ist[i] = tss->sp0 + (i + 1) * 512;
 	return gflux_entry_page(ctx, (unsigned long)&cea->tss, __pa(page_address(page)),
 				PAGE_KERNEL_RO);
+}
+
+/* IRQs remain disabled. A direct BIND selects the active root in CR3
+ * without updating the host-mm copy of sw->active.
+ */
+long noinstr gflux_pks_revoke(u32 key, unsigned long va, unsigned long nr, u64 epoch)
+{
+	struct gflux_switcher_cpu *sw = raw_cpu_ptr(&gflux_switcher_cpu);
+	struct gflux_root *root = &sw->roots[__read_cr3() & (SW_ROOT_COUNT - 1)];
+	long ret;
+
+	if (!key || root->key != key)
+		return -EAGAIN;
+
+	lockdep_hardirqs_off(_RET_IP_);
+	user_exit_irqoff();
+	instrumentation_begin();
+	trace_hardirqs_off_finish();
+	ret = gflux_pte_revoke_local(sw->vcpu->ctx, root->aspace, va, nr, epoch);
+	trace_hardirqs_on_prepare();
+	lockdep_hardirqs_on_prepare();
+	instrumentation_end();
+	user_enter_irqoff();
+	lockdep_hardirqs_on(_RET_IP_);
+	return ret;
 }

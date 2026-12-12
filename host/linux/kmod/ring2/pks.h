@@ -20,6 +20,7 @@ enum {
 };
 
 int gflux_pks_init(void);
+long gflux_pks_revoke(u32 key, unsigned long va, unsigned long nr, u64 epoch);
 void gflux_pks_exit(void);
 int gflux_pks_map_cpu(struct gflux_mm_ctx *ctx, int cpu);
 int gflux_entry_page(struct gflux_mm_ctx *ctx, unsigned long va,

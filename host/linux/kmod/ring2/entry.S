@@ -178,6 +178,10 @@ SYM_CODE_START(gflux_switcher_syscall)
 	jne	.Lapp_syscall
 	cmpq	$GFLUX_HYPERCALL_BIND, %rax
 	je	.Lbind
+#ifdef CONFIG_RING2_PKS
+	cmpq	$GFLUX_HYPERCALL_REVOKE, %rax
+	je	gflux_pks_revoke_entry
+#endif
 	cmpq	$GFLUX_HYPERCALL_RUN, %rax
 	jne	.Lhostcall
 #ifdef CONFIG_RING2_PKS
@@ -628,6 +632,9 @@ SYM_CODE_START_LOCAL(gflux_ring2_forward_irq)
 	JMP_NOSPEC rax
 SYM_CODE_END(gflux_ring2_forward_irq)
 
+#ifdef CONFIG_RING2_PKS
+	PKS_SERVICE_ENTRY
+#endif
 	.balign 4096, 0xcc
 	.globl gflux_entry_end
 gflux_entry_end:

@@ -21,6 +21,9 @@
 #include <asm/tlbflush.h>
 
 int gflux_host_dev_fd = -1;
+#ifdef CONFIG_RING2
+static bool local_revoke __ro_after_init;
+#endif
 
 void gflux_host_dev_init(void)
 {
@@ -28,6 +31,13 @@ void gflux_host_dev_init(void)
 					O_RDWR | O_CLOEXEC, 0);
 	if (gflux_host_dev_fd < 0)
 		pr_err("failed to open " GFLUX_MM_DEV_PATH "\n");
+#ifdef CONFIG_RING2
+	else {
+		long features = gflux_host_dev_call_mm(GFLUX_DEV_IO_MM_FEATURES, 0);
+
+		local_revoke = features >= 0 && (features & GFLUX_MM_FEATURE_LOCAL_REVOKE);
+	}
+#endif
 }
 
 void gflux_host_dev_exit(void)
@@ -109,6 +119,18 @@ static u64 gflux_next_pte_epoch(struct mm_struct *mm, unsigned long addr)
 	return atomic64_inc_return(&mm->context.pte_epoch);
 }
 
+static long gflux_submit_pte_batch(struct gflux_pte_batch *batch,
+				   const struct gflux_pte_op *ops)
+{
+#ifdef CONFIG_RING2
+	if (local_revoke && batch->count == 1 && ops->kind == GFLUX_PTE_OP_REVOKE &&
+	    ops->nr <= GFLUX_LOCAL_REVOKE_PAGES &&
+	    !gflux_revoke_local(batch->aspace_id, ops->va, ops->nr, ops->epoch))
+		return 0;
+#endif
+	return gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_BATCH, (unsigned long)batch);
+}
+
 static long gflux_flush_pte_ops(void)
 {
 	struct thread_struct *thread = &current->thread;
@@ -126,8 +148,7 @@ static long gflux_flush_pte_ops(void)
 		return 0;
 	for (i = 0; i < thread->nr_pte_ops; i++)
 		revoke |= thread->pte_ops[i].kind == GFLUX_PTE_OP_REVOKE;
-	ret = gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_BATCH,
-				     (unsigned long)&batch);
+	ret = gflux_submit_pte_batch(&batch, thread->pte_ops);
 	if (ret) {
 		/* A rejected request with revokes is a guest bug; failed
 		 * publishes are resampled by the next fault.

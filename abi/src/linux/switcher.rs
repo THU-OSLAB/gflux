@@ -13,6 +13,8 @@ pub const HYPERCALL_KERNEL_RET: u64 = 0x6766_0001;
 pub const HYPERCALL_LEAVE: u64 = 0x6766_0002;
 /// Switch guest roots or delegate a cache miss to the host bind ioctl.
 pub const HYPERCALL_BIND: u64 = 0x6766_0003;
+/// Revoke a local range, or return -EAGAIN before changing any mapping.
+pub const HYPERCALL_REVOKE: u64 = 0x6766_0004;
 
 /// Guest kernel code segment selector at CPL2.
 pub const RING2_CS: u64 = 0x92;

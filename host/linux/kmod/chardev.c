@@ -88,6 +88,8 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 	case GFLUX_DEV_IO_MM_FEATURES:
 		err = IS_ENABLED(CONFIG_HUGETLB_PMD_PAGE_TABLE_SHARING) ?
 			GFLUX_MM_FEATURE_HUGETLB_PMD_SHARE : 0;
+		if (IS_ENABLED(CONFIG_RING2_PKS))
+			err |= GFLUX_MM_FEATURE_LOCAL_REVOKE;
 		break;
 	case GFLUX_DEV_IO_ASPACE_CREATE:
 		err = arg ? -EINVAL : gflux_aspace_create(ctx);

@@ -319,6 +319,46 @@ static bool range_valid(unsigned long va, unsigned long nr)
 	       va + (nr << PAGE_SHIFT) <= GFLUX_VMALLOC_START;
 }
 
+#ifdef CONFIG_RING2_PKS
+/* Only the current application PCID can contain these translations. */
+static void zap_local(pte_t *ptes, unsigned long start, unsigned long end, void *arg)
+{
+	struct gflux_aspace *aspace = arg;
+	unsigned long va;
+
+	for (va = start; va < end; va += PAGE_SIZE)
+		if (zap_pte(aspace, &ptes[pte_index(va)]))
+			asm volatile("invlpg (%0)" : : "r" (va) : "memory");
+}
+
+/* No new reference can be acquired under the context xarray lock.
+ * Exactly two references (the context and our active slot) exclude
+ * other CPUs and dormant PCIDs. Never wait for a lock or send an IPI
+ * from the application root. All failures precede the first mutation.
+ */
+long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
+			    unsigned long va, unsigned long nr, u64 epoch)
+{
+	long ret = -EAGAIN;
+
+	if (nr > GFLUX_LOCAL_REVOKE_PAGES || !range_valid(va, nr) ||
+	    !xa_trylock(&ctx->aspaces))
+		return ret;
+	if (!spin_trylock(&aspace->lock))
+		goto unlock;
+	if (kref_read(&aspace->refs) == 2 && !aspace->sealed && !aspace->destroyed &&
+	    !aspace->pending_flushes && !READ_ONCE(ctx->dead)) {
+		aspace->watermark = max(aspace->watermark, epoch);
+		gflux_shadow_walk(aspace->root, va, va + (nr << PAGE_SHIFT), zap_local, aspace);
+		ret = 0;
+	}
+	spin_unlock(&aspace->lock);
+unlock:
+	xa_unlock(&ctx->aspaces);
+	return ret;
+}
+#endif
+
 static bool publish_valid(const struct gflux_pte_op *e, unsigned long ram_end)
 {
 	return e->kind == GFLUX_PTE_OP_MODIFY &&

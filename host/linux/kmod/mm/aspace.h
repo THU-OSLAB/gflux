@@ -37,6 +37,10 @@ bool gflux_invalidate_retry(struct gflux_mm_ctx *ctx, u64 seq);
 int gflux_aspace_notifier_register(struct gflux_mm_ctx *ctx);
 int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size);
 int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg);
+#ifdef CONFIG_RING2_PKS
+long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
+			    unsigned long va, unsigned long nr, u64 epoch);
+#endif
 void gflux_pte_publish_run(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 			   struct gflux_shadow_reserve *reserve,
 			   struct gflux_run_publish *shared, u32 count);

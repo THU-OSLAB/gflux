@@ -31,6 +31,10 @@
 #define GFLUX_HYPERCALL_LEAVE 0x67660002
 /* Select a resident application address space. Arguments match ioctl(fd, ASPACE_BIND, key). */
 #define GFLUX_HYPERCALL_BIND 0x67660003
+/* Revoke a local range (aspace, va, pages, epoch). On -EAGAIN the
+ * caller still owns the full request and submits the regular batch.
+ */
+#define GFLUX_HYPERCALL_REVOKE 0x67660004
 
 /* Guest kernel segment selectors at CPL2; DPL=2 in the host GDT. */
 #define GFLUX_RING2_CS 0x92   /* host GDT entry 18, DPL=2, L=1, 64-bit code */
