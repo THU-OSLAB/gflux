@@ -55,21 +55,18 @@ SECTIONS
 	} :text
 	. = ALIGN(PAGE_SIZE);
 
-#ifdef CONFIG_GFLUX_DETACH
 	/* RO_DATA also collects tables with absolute pointers, including
 	 * scheduler classes and tracepoints. Keep pure constants in a
-	 * distinct ELF section so that Linux can share their file pages.
+	 * distinct ELF section so that the loader and supervisor faults
+	 * can use the same file pages without taking a private COW copy.
 	 */
 	.gflux.constants : ALIGN(PAGE_SIZE) {
 		__start_rodata = .;
 		*(.rodata) *(.rodata.*)
 	} :text
 #define __start_rodata __gflux_reloc_rodata
-#endif
 	RO_DATA(PAGE_SIZE)
-#ifdef CONFIG_GFLUX_DETACH
 #undef __start_rodata
-#endif
 	. = ALIGN(PAGE_SIZE);
 
 	/* Data */
