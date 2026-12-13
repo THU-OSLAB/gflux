@@ -1,5 +1,4 @@
 SMP_ORIGIN := $(origin SMP)
-RUNC_ORIGIN := $(origin RUNC)
 MAX_CPUS_ORIGIN := $(origin MAX_CPUS)
 gflux_input_origins := command line environment environment override
 
@@ -16,11 +15,6 @@ define gflux_int_gt_one
 $(strip $(shell [ "$(strip $(1))" -gt 1 ] 2>/dev/null && printf y))
 endef
 
-define gflux_find_include
-    $(eval include_paths := $(shell $(CC) -E -Wp,-v -xc /dev/null 2>&1 | grep '^ '))
-    $(foreach f,$(include_paths),$(wildcard $(f)/$(1)))
-endef
-
 define gflux_configure_gnu
     export CROSS_COMPILE := $(CROSS_COMPILE)
     export CC := $(CROSS_COMPILE)gcc
@@ -28,7 +22,6 @@ define gflux_configure_gnu
     export AR := $(CROSS_COMPILE)ar
     $(eval LD := $(CROSS_COMPILE)ld)
     $(eval CC := $(CROSS_COMPILE)gcc)
-    $(eval LD_FMT := $(shell $(LD) -r -print-output-format))
 endef
 
 define gflux_apply_build_config
@@ -45,17 +38,11 @@ define gflux_apply_build_config
             $(if $(call gflux_flag_enabled,$(SMP)),$(error SMP=1 requires MAX_CPUS>1),\
                 $(call gflux_set_config_var,SMP,n)),\
             $(call gflux_set_config_var,SMP,n)))
-    $(if $(filter $(gflux_input_origins),$(RUNC_ORIGIN)),\
-        $(if $(call gflux_flag_enabled,$(RUNC)),$(call gflux_set_config_var,RUNC,y),$(call gflux_set_config_var,RUNC,n)),\
-        $(if $(strip $(CONFIG_GFLUX_RUNC)),,$(call gflux_set_config_var,RUNC,y)))
     $(eval CONFIG_RING2 := $(if $(call gflux_flag_enabled,$(RING2)),y,n))
     $(eval CONFIG_GFLUX_DETACH := $(if $(filter detach,$(GFLUX_MM)),y,n))
-    $(eval EXEC_FMT := $(shell echo $(LD_FMT) | cut -d "-" -f1))
-
-    $(call gflux_host_configure)
 endef
 
-CONFIG_EXPORTS := $(addprefix GFLUX_,MAX_CPUS SMP RUNC POSIX JSMN DETACH) RING2
+CONFIG_EXPORTS := $(addprefix GFLUX_,MAX_CPUS SMP DETACH) RING2
 
 define gflux_reset_exported_config
 $(foreach name,$(CONFIG_EXPORTS),$(eval undefine CONFIG_$(name)))
@@ -67,15 +54,4 @@ endef
 
 define gflux_kconfig_line
 $(if $(and $(filter GFLUX_MAX_CPUS,$(1)),$(filter-out y,$(CONFIG_GFLUX_SMP))),,$(if $(filter y,$(CONFIG_$(1))),CONFIG_$(1)=y,$(if $(filter n,$(CONFIG_$(1))),# CONFIG_$(1) is not set,CONFIG_$(1)=$(CONFIG_$(1)))))
-endef
-
-define gflux_emit_config
-$(file >$(AUTOCONF_H),)
-$(file >$(GFLUX_CONFIG),)
-$(foreach name,$(CONFIG_EXPORTS),\
-  $(if $(strip $(CONFIG_$(name))),\
-    $(if $(call gflux_autoconf_line,$(name)),$(file >>$(AUTOCONF_H),$(call gflux_autoconf_line,$(name))))\
-    $(if $(call gflux_kconfig_line,$(name)),$(file >>$(GFLUX_CONFIG),$(call gflux_kconfig_line,$(name))))\
-  )\
-)
 endef

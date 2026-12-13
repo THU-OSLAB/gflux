@@ -230,13 +230,6 @@ static inline long host_accept4(int fd, int flags)
 	return host_syscall(__NR_accept4, fd, NULL, NULL, flags);
 }
 
-static inline long host_send(int fd, const void *buf, size_t len, int flags)
-{
-	return host_syscall(__NR_sendto, fd, buf, len, flags, NULL, 0);
-}
-
-
-/* Sockets. */
 static inline long host_socket(int domain, int type, int protocol)
 {
 	return host_syscall(__NR_socket, domain, type, protocol);
@@ -259,6 +252,11 @@ static inline long host_sendto(int fd, const void *buf, size_t len, int flags,
 	return host_syscall(__NR_sendto, fd, buf, len, flags, addr, addrlen);
 }
 
+static inline long host_send(int fd, const void *buf, size_t len, int flags)
+{
+	return host_sendto(fd, buf, len, flags, NULL, 0);
+}
+
 static inline long host_recvfrom(int fd, void *buf, size_t len, int flags,
 				 struct sockaddr *addr, int *addrlen)
 {
@@ -266,20 +264,9 @@ static inline long host_recvfrom(int fd, void *buf, size_t len, int flags,
 }
 
 /* Host mm. */
-static inline long host_mmap(unsigned long addr, unsigned long len, int prot,
-			     int flags, int fd, loff_t offset)
-{
-	return host_syscall(__NR_mmap, addr, len, prot, flags, fd, offset);
-}
-
 static inline long host_munmap(unsigned long addr, unsigned long len)
 {
 	return host_syscall(__NR_munmap, addr, len);
-}
-
-static inline long host_mprotect(unsigned long addr, unsigned long len, int prot)
-{
-	return host_syscall(__NR_mprotect, addr, len, prot);
 }
 
 static inline long host_madvise(unsigned long addr, unsigned long len, int advice)
@@ -288,16 +275,6 @@ static inline long host_madvise(unsigned long addr, unsigned long len, int advic
 }
 
 /* Process, CPU and time. */
-static inline long host_getpid(void)
-{
-	return host_syscall(__NR_getpid);
-}
-
-static inline long host_gettid(void)
-{
-	return host_syscall(__NR_gettid);
-}
-
 static inline long host_geteuid(void)
 {
 	return host_syscall(__NR_geteuid);

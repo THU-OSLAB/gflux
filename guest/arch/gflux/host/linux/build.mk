@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0
-include $(GFLUX_ROOT)/scripts/linux-host.mk
 # x86-64 ABI and compiler constraints for the userspace guest image.
 UTS_MACHINE := x86_64
 KBUILD_CFLAGS_MODULE += -fno-pic -fno-PIE -mcmodel=large

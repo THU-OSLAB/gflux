@@ -58,11 +58,8 @@ const HOST_CALLS: &[libc::c_long] = &[
     libc::SYS_bind,
     libc::SYS_setsockopt,
     libc::SYS_recvfrom,
-    libc::SYS_mmap,
     libc::SYS_munmap,
     libc::SYS_madvise, // release free guest RAM and unused libc heap pages
-    libc::SYS_getpid,
-    libc::SYS_gettid,
     libc::SYS_geteuid,
     libc::SYS_getegid,
     libc::SYS_prctl,
@@ -79,13 +76,16 @@ const RUNTIME_CALLS: &[libc::c_long] = &[
     libc::SYS_rt_sigprocmask,  // pthread_sigmask on host threads
     libc::SYS_rt_sigreturn,    // return from a host signal frame
     libc::SYS_sched_yield,     // yield in the host thread barriers
-    libc::SYS_tgkill,          // raise() when a fatal signal ends the process
-    libc::SYS_exit,            // host thread exit
-    libc::SYS_exit_group,      // process exit
-    libc::SYS_brk,             // glibc allocator
-    libc::SYS_mprotect,        // commit a new glibc arena heap
-    libc::SYS_memfd_create,    // back guest RAM with one memory file
-    libc::SYS_mremap,          // grow an mmap-backed allocation on realloc
+    libc::SYS_getpid,          // raise() when a fatal signal ends the process
+    libc::SYS_gettid,
+    libc::SYS_tgkill,
+    libc::SYS_exit,       // host thread exit
+    libc::SYS_exit_group, // process exit
+    libc::SYS_brk,        // glibc allocator
+    libc::SYS_mmap,
+    libc::SYS_mprotect,     // commit a new glibc arena heap
+    libc::SYS_memfd_create, // back guest RAM with one memory file
+    libc::SYS_mremap,       // grow an mmap-backed allocation on realloc
 ];
 
 /// One filter program that every host thread inherits.

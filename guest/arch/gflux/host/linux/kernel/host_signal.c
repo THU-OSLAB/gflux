@@ -71,9 +71,6 @@ struct llist_node *gflux_sig_take_batch(int cpu)
 	struct gflux_sig_list *list;
 	struct llist_node *batch;
 
-	if (cpu < 0 || cpu >= nr_cpu_ids)
-		return NULL;
-
 	list = &per_cpu(gflux_sig_lists, cpu);
 	batch = llist_del_all(&list->pending);
 	return batch ? llist_reverse_order(batch) : NULL;

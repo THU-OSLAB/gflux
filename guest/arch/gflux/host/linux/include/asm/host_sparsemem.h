@@ -5,7 +5,7 @@
 #ifdef CONFIG_SPARSEMEM
 #define MAX_PHYSMEM_BITS 57
 
-#if defined(CONFIG_SPARSEMEM_EXTREME) && !defined(CONFIG_MEMORY_HOTPLUG)
+#ifdef CONFIG_SPARSEMEM_EXTREME
 /*
  * RAM is registered once at boot; memory_end is its exclusive limit.
  * Size the first-level array for reachable PFNs, while retaining the

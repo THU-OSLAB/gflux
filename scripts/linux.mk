@@ -3,7 +3,7 @@
 ifneq ($(filter-out 0 1 pks y Y yes YES true TRUE n N no NO false FALSE,$(RING2)),)
 $(error RING2 must be 0, 1 or pks)
 endif
-RING2 ?= $(if $(filter ring2_defconfig,$(KCONFIG)),1,0)
+RING2 ?= 0
 GFLUX_MM ?= shadow
 ifeq ($(GFLUX_MM),detach)
 ifneq ($(RING2),pks)

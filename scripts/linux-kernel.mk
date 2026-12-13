@@ -13,11 +13,6 @@ ifneq ($(silent),1)
   endif
 endif
 
-PREFIX := /usr
-BINDIR := $(PREFIX)/bin
-INCDIR := $(PREFIX)/include
-LIBDIR := $(PREFIX)/lib
-
 ifeq (,$(srctree))
   srctree := $(KERNEL_DIR)
 endif
@@ -26,7 +21,6 @@ export srctree
 include $(srctree)/tools/scripts/Makefile.include
 include scripts/gflux-paths.mk
 include scripts/linux-x86.mk
-include scripts/linux-host.mk
 NO_CONFIG_GOALS := clean mrproper clean-conf compile-commands
 
 # Reuse an existing kernel .config as the base so top-level builds pick up
@@ -49,7 +43,7 @@ endif
 
 OUTPUT := $(OBJ_DIR)/
 export OUTPUT
-KERNEL_MAKE := $(MAKE) -C $(srctree) O=$(KERNEL_OUT) ARCH=gflux $(KOPT)
+KERNEL_MAKE := $(MAKE) -C $(srctree) O=$(KERNEL_OUT) ARCH=gflux
 BUILD_PATHS := $(sort $(BUILD_DIR) $(OUTPUT) $(EXEC_DIR) $(KERNEL_OUT))
 CONFIG_STAMP := $(CONFIG_DIR)/.config.stamp
 KERNEL_GFLUX_O := $(KERNEL_OUT)/gflux.o
