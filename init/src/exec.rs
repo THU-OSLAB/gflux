@@ -76,7 +76,6 @@ pub fn exec(
     }
     setsid().map_err(|error| io::Error::other(format!("application session: {error}")))?;
     if console.terminal() {
-        // SAFETY: file descriptor 0 is the open terminal and TIOCSCTTY takes an int argument.
         let result = unsafe { libc::ioctl(0, libc::TIOCSCTTY, 1) };
         check(result as _, "controlling tty")?;
         namespace::set_terminal_size(config.width as u16, config.height as u16)?;
@@ -89,8 +88,6 @@ pub fn exec(
     }
     fchdir(&cwd)?;
     drop(cwd);
-    // SAFETY: SIGPIPE is reset to the default disposition before exec; SIG_DFL
-    // is a valid handler value for libc's signal interface.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
@@ -110,7 +107,6 @@ pub fn exec(
         (handshake.as_raw_fd() as u32 + 1, u32::MAX),
     ] {
         if first <= last {
-            // SAFETY: close_range takes only integer arguments and no pointers.
             check(
                 unsafe { libc::syscall(libc::SYS_close_range, first, last, 0u32) },
                 "close inherited descriptors",
@@ -143,11 +139,9 @@ pub fn exec(
     if config.flags & launch::NO_NEW_PRIVILEGES != 0 {
         seccomp::install(&config.seccomp)?;
     }
-    // SAFETY: environment is a live NUL-terminated array of pointers to live C strings.
     unsafe {
         environ = environment.as_mut_ptr();
     }
-    // SAFETY: argv contains live C strings and pointers is a null-terminated argv array.
     unsafe {
         libc::execvp(argv[0].as_ptr(), pointers.as_ptr());
     }

@@ -48,12 +48,10 @@ impl SignalSet {
     }
 
     fn add(&mut self, signal: i32) {
-        // SAFETY: self owns an initialized sigset_t; callers pass libc signal constants.
         unsafe { libc::sigaddset(&mut self.0, signal) };
     }
 
     fn remove(&mut self, signal: i32) {
-        // SAFETY: self owns an initialized sigset_t; callers pass libc signal constants.
         unsafe { libc::sigdelset(&mut self.0, signal) };
     }
 
@@ -85,7 +83,6 @@ pub struct Actions<'a> {
     old_mask: SignalSet,
     _kernel: &'a Kernel,
 }
-// SAFETY: Actions and its Kernel outlive all registered threads per install's contract.
 unsafe impl Sync for Actions<'_> {}
 
 impl<'a> Actions<'a> {
@@ -95,7 +92,6 @@ impl<'a> Actions<'a> {
     pub unsafe fn install(kernel: &'a Kernel) -> io::Result<Self> {
         let mut control_set = SignalSet::empty();
         control_set.add(signal::SIGNAL_DOORBELL);
-        // SAFETY: control_set is an initialized SignalSet read by signalfd.
         let fd = unsafe {
             libc::signalfd(
                 -1,
@@ -148,7 +144,6 @@ impl<'a> Actions<'a> {
                 flags |= libc::SA_NODEFER;
             }
             let mut saved = std::mem::MaybeUninit::<libc::sigaction>::uninit();
-            // SAFETY: action is zero-initialized and filled before sigaction; saved is output.
             let result = unsafe {
                 let mut action: libc::sigaction = std::mem::zeroed();
                 action.sa_sigaction = entry_address();
@@ -159,7 +154,6 @@ impl<'a> Actions<'a> {
             if result != 0 {
                 return Err(io::Error::last_os_error());
             }
-            // SAFETY: sigaction returned 0 above, so saved is initialized.
             let saved = unsafe { saved.assume_init() };
             guard.saved.push((signal, saved));
         }
@@ -186,7 +180,6 @@ impl<'a> Actions<'a> {
 impl Drop for Actions<'_> {
     fn drop(&mut self) {
         for (signal, saved) in self.saved.iter().rev() {
-            // SAFETY: saved came from a successful sigaction installing this guard's handler.
             if unsafe { libc::sigaction(*signal, saved, ptr::null_mut()) } != 0 {
                 exit_now(1);
             }
@@ -198,7 +191,6 @@ impl Drop for Actions<'_> {
 
 fn mask(operation: i32, set: &SignalSet, old: Option<&mut SignalSet>) -> io::Result<()> {
     let old = old.map_or(ptr::null_mut(), |set| set.as_mut_ptr());
-    // SAFETY: set and old are owned initialized SignalSets valid for the call.
     let result = unsafe { libc::pthread_sigmask(operation, set.as_ptr(), old) };
     if result != 0 {
         return Err(io::Error::from_raw_os_error(result));
@@ -214,7 +206,6 @@ fn entry_address() -> usize {
 /// the parent's signal status and core-dump policy; exit_now is the fallback.
 fn exit_by_signal(signal: i32) -> ! {
     let action_mask = SignalSet::empty();
-    // SAFETY: action is zero-initialized and filled with SIG_DFL and an empty mask.
     if unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = libc::SIG_DFL;
@@ -226,23 +217,17 @@ fn exit_by_signal(signal: i32) -> ! {
     }
     let mut set = SignalSet::empty();
     set.add(signal);
-    // SAFETY: set owns an initialized sigset_t; old mask is null and SIG_UNBLOCK is valid.
     if unsafe { libc::sigprocmask(libc::SIG_UNBLOCK, set.as_ptr(), ptr::null_mut()) } != 0 {
         exit_now(128 + signal);
     }
-    // SAFETY: signal is the caught signal and its disposition is now SIG_DFL.
     unsafe { libc::raise(signal) };
     exit_now(128 + signal);
 }
 
 /// Runs with the interrupted FS base (application TLS), so it uses no TLS or glibc state;
 /// it reads statics and enters the guest, which finds its CPU through GS.
-///
-/// # Safety
-/// Called only by host signal delivery with the kernel-built siginfo and frame.
 unsafe extern "C" fn dispatch(signal: i32, info: *mut libc::siginfo_t, frame: *mut c_void) {
     let kernel_pointer = DISPATCH.load(Ordering::Acquire);
-    // SAFETY: DISPATCH points to the active Kernel; frame is writable by contract.
     let result = unsafe {
         let Some(target) = kernel_pointer.as_ref() else {
             exit_by_signal(signal)

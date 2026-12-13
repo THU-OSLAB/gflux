@@ -13,8 +13,6 @@ extern "C" fn forward(signal: i32) {
         let Some(pid) = Pid::from_raw(child) else {
             return;
         };
-        // SAFETY: installed handlers receive only forwarded nonzero signal
-        // numbers in the kernel range, which this process's libc does not use.
         let signal = unsafe { Signal::from_raw_unchecked(signal) };
         let _ = kill_process_group(pid, signal);
     }
@@ -46,11 +44,9 @@ pub fn install(child: i32, mode: crate::host::Host) -> io::Result<()> {
     }
     CHILD.store(child, Ordering::Relaxed);
     for signal in (1..=libc::SIGRTMAX()).filter(|&signal| forwarded(signal)) {
-        // SAFETY: libc::sigaction is a plain C struct with no invalid bit pattern.
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction = forward as *const () as usize;
         action.sa_flags = libc::SA_RESTART;
-        // SAFETY: action holds the live forwarding handler pointer and flags.
         check(
             unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } as _,
             "init signal forwarding",
@@ -87,7 +83,6 @@ pub fn signal(child: i32, value: u8) -> io::Result<()> {
     let Some(pid) = Pid::from_raw(child) else {
         return Err(io::Error::other("invalid application process"));
     };
-    // SAFETY: value was checked to be in 1..=64, a valid nonzero Linux signal.
     let signal = unsafe { Signal::from_raw_unchecked(value.into()) };
     match kill_process_group(pid, signal) {
         Ok(()) | Err(Errno::SRCH) => Ok(()),

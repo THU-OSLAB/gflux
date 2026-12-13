@@ -348,8 +348,6 @@ async fn run_qemu(
     if let Some(cpu) = manifest.host_cpu {
         // QEMU emulator/I/O threads remain off CPUs assigned to VM threads. Paused
         // VM CPU threads are repinned individually before the first instruction.
-        // SAFETY: the hook runs in the forked child before exec and only sets
-        // its CPU affinity with a plain syscall.
         unsafe {
             command.pre_exec(move || set_affinity(0, cpu));
         }

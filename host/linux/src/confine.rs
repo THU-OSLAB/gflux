@@ -83,11 +83,9 @@ pub fn install(config: &LinuxBoot) -> io::Result<()> {
 /// exports get the handled access set except execute.
 fn export_access(export: &HostExport, handled: u64) -> io::Result<u64> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: export.fd is an open boot descriptor; fstat fills the matching buffer.
     if unsafe { libc::fstat(export.fd, stat.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: fstat succeeded above.
     let stat = unsafe { stat.assume_init() };
     let directory = (stat.st_mode & libc::S_IFMT) == libc::S_IFDIR;
     let access = match (directory, export.readonly) {

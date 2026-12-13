@@ -83,7 +83,6 @@ impl Program {
             ("tmpfs", "/run", "tmpfs", "mode=0700"),
         ];
         for (source, target, kind, data) in roots {
-            // SAFETY: execute is the initialized guest main task in guest context.
             unsafe { mkdir(kernel, target) }?;
             let (source, target, kind, data) = (
                 cstring(source)?,
@@ -91,7 +90,6 @@ impl Program {
                 cstring(kind)?,
                 cstring(data)?,
             );
-            // SAFETY: execute is in guest context and the CStrings stay live.
             let result = unsafe {
                 kernel.syscall(
                     libc::SYS_mount,
@@ -110,16 +108,13 @@ impl Program {
             }
         }
         for export in &self.exports {
-            // SAFETY: execute is the initialized guest main task in guest context.
             unsafe { register(kernel, export) }?;
             let Some(target) = &export.target else {
                 continue;
             };
             let target_path = target.to_str().map_err(io::Error::other)?;
-            // SAFETY: execute is the initialized guest main task in guest context.
             unsafe { mkdir(kernel, target_path) }?;
             let flags = if export.readonly { libc::MS_RDONLY } else { 0 };
-            // SAFETY: execute is in guest context; self owns tag and target CStrings.
             let result = unsafe {
                 kernel.syscall(
                     libc::SYS_mount,
@@ -135,7 +130,6 @@ impl Program {
             };
             checked(result)?;
         }
-        // SAFETY: execute is the main task; self owns path and live NUL-terminated vectors.
         let result = unsafe {
             kernel.exec(
                 &self.path,
@@ -155,11 +149,7 @@ const FSCONFIG_SET_STRING: usize = 1;
 /// Register an export with the guest hostfs: its tag names the inherited
 /// descriptor of a detached host mount tree. Only the bootstrap, which is a
 /// guest kernel task, may bind a tag to a host descriptor.
-///
-/// # Safety
-/// Call only from the active guest main task in guest kernel context.
 unsafe fn register(kernel: &Kernel, export: &Export) -> io::Result<()> {
-    // SAFETY: caller guarantees guest context and the static C string.
     let context = unsafe {
         kernel.syscall(
             libc::SYS_fsopen,
@@ -176,7 +166,6 @@ unsafe fn register(kernel: &Kernel, export: &Export) -> io::Result<()> {
     }
     let mut result = 0;
     for (command, key, value) in parameters {
-        // SAFETY: caller guarantees guest context; context and key/value strings live.
         result = unsafe {
             kernel.syscall(
                 libc::SYS_fsconfig,
@@ -194,22 +183,18 @@ unsafe fn register(kernel: &Kernel, export: &Export) -> io::Result<()> {
             break;
         }
     }
-    // SAFETY: caller guarantees guest context; context is the open fscontext.
     unsafe {
         kernel.syscall(libc::SYS_close, [context as usize, 0, 0, 0, 0, 0]);
     }
     checked(result)
 }
 
-/// # Safety
-/// Call only from the active guest main task in guest kernel context.
 unsafe fn mkdir(kernel: &Kernel, path: &str) -> io::Result<()> {
     let mut full = String::new();
     for part in path.split('/').filter(|part| !part.is_empty()) {
         full.push('/');
         full.push_str(part);
         let value = cstring(&full)?;
-        // SAFETY: caller guarantees guest context; value is a live C string.
         let result = unsafe {
             kernel.syscall(
                 libc::SYS_mkdirat,

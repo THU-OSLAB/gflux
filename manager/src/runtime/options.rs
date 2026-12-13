@@ -65,7 +65,6 @@ impl Options {
             if unsafe { libc::gmtime_r(&seconds, tm.as_mut_ptr()) }.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            // SAFETY: gmtime_r returned non-null and initialized `tm`.
             let tm = unsafe { tm.assume_init() };
             let time = format!(
                 "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}Z",

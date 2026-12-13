@@ -44,9 +44,6 @@ pub fn detach(source: &Path, read_only: bool, recursive: bool) -> io::Result<Own
         userns_fd: 0,
     };
     let empty: &CStr = c"";
-    // SAFETY: `attributes` is a complete `mount_attr` with the kernel's C
-    // layout, the empty path addresses the detached tree root, and the syscall
-    // only reads the structure during this call.
     if unsafe {
         libc::syscall(
             libc::SYS_mount_setattr,

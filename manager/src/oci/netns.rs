@@ -99,8 +99,6 @@ impl Plan {
     pub(crate) fn enter(&self) -> io::Result<bool> {
         match self {
             Self::Create => {
-                // SAFETY: only the network namespace is unshared; no
-                // descriptor table is shared with another thread.
                 if let Err(error) = unsafe { unshare_unsafe(UnshareFlags::NEWNET) } {
                     let error = io::Error::from(error);
                     return Err(io::Error::new(
@@ -273,8 +271,6 @@ fn open_namespace(path: &Path) -> io::Result<fs::File> {
                 path.display()
             ))
         })?;
-    // SAFETY: NS_GET_NSTYPE takes no pointer argument and only returns the
-    // namespace type of the open descriptor.
     let kind = unsafe { libc::ioctl(file.as_raw_fd(), NS_GET_NSTYPE) };
     if kind < 0 {
         return Err(invalid(format!(

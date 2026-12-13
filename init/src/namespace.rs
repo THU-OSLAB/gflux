@@ -8,8 +8,6 @@ use rustix::thread::{UnshareFlags, unshare_unsafe};
 use std::io;
 
 fn unshare_namespaces(flags: UnshareFlags) -> io::Result<()> {
-    // SAFETY: init is single-threaded and the launch contract admits only
-    // namespace flags, never CLONE_FILES, CLONE_FS or CLONE_SYSVSEM.
     unsafe { unshare_unsafe(flags) }.map_err(Into::into)
 }
 

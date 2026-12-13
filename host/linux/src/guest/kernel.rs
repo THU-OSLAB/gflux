@@ -24,7 +24,6 @@ pub struct Kernel {
     _image: Image,
 }
 
-// SAFETY: CPU ownership and guest locks serialize entry calls while the image lives.
 unsafe impl Send for Kernel {}
 unsafe impl Sync for Kernel {}
 
@@ -32,9 +31,7 @@ impl Kernel {
     /// # Safety
     /// Load only a trusted local guest artifact; its executable segments map into this process.
     pub unsafe fn open(path: &Path) -> io::Result<Self> {
-        // SAFETY: caller guarantees a trusted local guest artifact for Image::open.
         let image = unsafe { Image::open(path) }?;
-        // SAFETY: the trusted ABI exports this describe entry returning its static Description.
         let pointer = unsafe {
             let describe: unsafe extern "C" fn() -> *const Description =
                 symbol(&image, c"gflux_guest_image_describe")?;
@@ -43,16 +40,13 @@ impl Kernel {
         if pointer.is_null() {
             return Err(invalid("guest returned no ABI description"));
         }
-        // SAFETY: pointer is non-null and points into the live image.
         let description = unsafe { pointer.read() };
         validate(&description)?;
         let secondary: Option<Secondary> = if description.features & guest_image::SMP != 0 {
-            // SAFETY: the SMP guest ABI exports this C entry in the trusted image.
             Some(unsafe { symbol(&image, c"gflux_start_kernel_secondary") }?)
         } else {
             None
         };
-        // SAFETY: the guest ABI exports these entries with matching C signatures.
         let (start, syscall, exec, signal): (Start, Syscall, Exec, Signal) = unsafe {
             (
                 symbol(&image, c"gflux_guest_image_start")?,
@@ -79,7 +73,6 @@ impl Kernel {
     /// # Safety
     /// Caller owns CPU zero and keeps Host pointers live until all guest CPUs retire.
     pub unsafe fn start(&self, host: &Host, command_line: &CStr) -> i32 {
-        // SAFETY: trusted entry; caller owns CPU zero and keeps Host/command_line live.
         unsafe { (self.start)(host, command_line.as_ptr()) }
     }
 
@@ -89,14 +82,12 @@ impl Kernel {
         let secondary = self
             .secondary
             .expect("SMP ABI admitted before CPU creation");
-        // SAFETY: secondary is the trusted image entry; caller owns this CPU's context.
         unsafe { secondary(cpu as c_int) };
     }
 
     /// # Safety
     /// Active guest context only; pointer arguments obey the Linux syscall's rules.
     pub unsafe fn syscall(&self, number: i64, arguments: [usize; 6]) -> i64 {
-        // SAFETY: trusted entry; caller guarantees guest context and syscall pointer rules.
         unsafe {
             (self.syscall)(
                 number as c_int,
@@ -113,20 +104,16 @@ impl Kernel {
     /// # Safety
     /// Init task only; strings and vectors live. Successful exec may leave via the host frame.
     pub unsafe fn exec(&self, path: &CStr, argv: *mut *mut c_char, env: *mut *mut c_char) -> i64 {
-        // SAFETY: trusted entry; caller owns the init task and keeps path, argv, env live.
         unsafe { (self.exec)(path.as_ptr(), argv, env) }
     }
 
     /// # Safety
     /// Host signal handler only, on the receiving thread, with a writable frame.
     pub unsafe fn signal(&self, signal: i32, info: *mut c_void, frame: *mut c_void) -> i32 {
-        // SAFETY: trusted entry; caller provides the writable frame from the signal handler.
         unsafe { (self.signal)(signal, info, frame) }
     }
 }
 
-/// # Safety
-/// `T` must be the exported pointer-sized C function pointer type for `name`.
 unsafe fn symbol<T: Copy>(image: &Image, name: &CStr) -> io::Result<T> {
     let address = image.resolve(name)?;
     assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<usize>());

@@ -84,8 +84,6 @@ fn own(command: &mut Command, process_group: bool, parent_death_signal: Signal) 
         }
         Ok(())
     };
-    // SAFETY: the hook runs in the forked child before exec and performs only
-    // async-signal-safe rustix syscalls.
     unsafe {
         command.pre_exec(hook);
     }
@@ -358,8 +356,6 @@ const _: () = assert!(size_of::<QueuedSignal>() == 128);
 fn send_pidfd_signal(pidfd: &OwnedFd, signal: i32, value: Option<usize>) -> io::Result<()> {
     match value {
         None => {
-            // SAFETY: callers pass a nonzero signal number from the runtime's
-            // parsed signal table or a named signal constant.
             let signal = unsafe { Signal::from_raw_unchecked(signal) };
             pidfd_send_signal(pidfd, signal)?;
         }
@@ -374,8 +370,6 @@ fn send_pidfd_signal(pidfd: &OwnedFd, signal: i32, value: Option<usize>) -> io::
                 value,
                 _rest: [0; 12],
             };
-            // SAFETY: `info` is a complete x86-64 siginfo with the queued
-            // layout, and pidfd_send_signal only reads it during this call.
             if unsafe {
                 libc::syscall(
                     libc::SYS_pidfd_send_signal,

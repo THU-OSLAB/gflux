@@ -23,8 +23,6 @@ pub fn check(value: libc::c_long, operation: &str) -> io::Result<libc::c_long> {
 
 pub fn fd(value: i32, operation: &str) -> io::Result<OwnedFd> {
     check(value as _, operation)?;
-    // SAFETY: value is a non-negative descriptor returned by a syscall that
-    // transfers ownership of a new descriptor to the caller.
     Ok(unsafe { OwnedFd::from_raw_fd(value) })
 }
 

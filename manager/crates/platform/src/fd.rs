@@ -161,9 +161,6 @@ pub(crate) fn dup_cloexec(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
 /// Install a pre-exec hook that clears close-on-exec on `fds` so the child
 /// inherits them. The descriptors stay open in the parent until spawn returns.
 pub fn inherit(command: &mut Command, fds: Vec<OwnedFd>) {
-    // SAFETY: the closure runs in the forked child before exec and performs
-    // only fcntl, which is async-signal-safe; the descriptors it names stay
-    // open in the parent until spawn returns.
     unsafe {
         command.pre_exec(move || {
             for fd in &fds {

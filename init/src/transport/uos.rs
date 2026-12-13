@@ -98,7 +98,6 @@ pub fn ports(names: &[&str], hello: u8) -> io::Result<Vec<OwnedFd>> {
 
 pub fn terminal_device() -> io::Result<OwnedFd> {
     let mut device = 0u32;
-    // SAFETY: file descriptor 0 is the console and TIOCGDEV writes one u32.
     let result = unsafe { libc::ioctl(0, libc::TIOCGDEV, &mut device) };
     check(result as _, "terminal identity")?;
     mknodat(
@@ -163,8 +162,6 @@ pub fn terminal_wait(child: i32, port: &OwnedFd, terminal: &OwnedFd) -> io::Resu
                     }
                     2 => {
                         if !hung_up {
-                            // SAFETY: terminal is the open terminal descriptor and
-                            // TIOCVHANGUP takes no argument.
                             let result =
                                 unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCVHANGUP) };
                             check(result as _, "terminal hangup")?;

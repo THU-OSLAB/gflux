@@ -331,7 +331,6 @@ fn wait_for_device(fd: BorrowedFd<'_>) -> io::Result<()> {
     let deadline = Instant::now() + DEVICE_WAIT;
     loop {
         let mut request = ifreq(DEVICE_NAME, IfReqData { raw: [0; 24] })?;
-        // SAFETY: request is a live ifreq for the duration of the ioctl call.
         let result = unsafe {
             libc::ioctl(
                 fd.as_raw_fd(),

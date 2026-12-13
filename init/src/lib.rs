@@ -110,8 +110,6 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
             )
         })
         .transpose()?;
-    // SAFETY: init is single-threaded; the forked child only runs
-    // async-signal-safe setup until it replaces itself with the workload.
     let raw_child = unsafe { libc::fork() };
     let child = syscall::check(raw_child as _, "application fork")? as i32;
     if child == 0 {
@@ -131,8 +129,6 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
                 let _ = rustix::io::write(handshake, b"E");
             }
         }
-        // SAFETY: terminate the forked child immediately without running
-        // parent atexit handlers or flushing inherited buffers.
         unsafe {
             libc::_exit(126);
         }

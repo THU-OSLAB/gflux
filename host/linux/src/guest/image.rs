@@ -217,7 +217,6 @@ impl Image {
         let symbols = parse_symbols(&file, &header, file_size)?;
         apply_relocations(&file, &headers, &loads, &symbols, file_size)?;
         for loaded in &mut mapped {
-            // SAFETY: open has not published the mappings; each Mapping owns its range.
             unsafe { loaded.mapping.protect(loaded.protection) }?;
         }
         Ok(Self {

@@ -45,7 +45,6 @@ pub fn prepare(policy: &Capabilities, uid: u32) -> io::Result<()> {
 
 /// Switch to the workload identity after capabilities were prepared.
 pub fn set_identity(uid: u32, gid: u32, groups: &[u32]) -> io::Result<()> {
-    // SAFETY: groups is a live slice of gid_t values for the duration of the call.
     let result = unsafe { libc::setgroups(groups.len(), groups.as_ptr()) };
     check(result as _, "supplementary groups")?;
     set_thread_gid(Gid::from_raw_unchecked(gid))

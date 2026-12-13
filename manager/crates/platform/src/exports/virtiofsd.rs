@@ -153,8 +153,6 @@ impl VirtiofsSession {
         let hook = move || -> io::Result<()> {
             // Only async-signal-safe syscalls here. The detached mount FD
             // stays open until spawn returns, then closes on exec.
-            // SAFETY: this forked child is single-threaded and only unshares
-            // its mount namespace; no descriptor table is shared.
             unsafe {
                 unshare_unsafe(UnshareFlags::NEWNS)?;
             }
@@ -190,9 +188,6 @@ impl VirtiofsSession {
             }
             Ok(())
         };
-        // SAFETY: the hook runs in the forked child before exec and performs
-        // only async-signal-safe syscalls on descriptors and names kept alive
-        // by this closure.
         unsafe {
             command.pre_exec(hook);
         }

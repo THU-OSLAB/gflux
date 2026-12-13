@@ -54,7 +54,6 @@ impl Mapping {
     /// # Safety
     /// No thread may use the range in a way the new protection forbids.
     pub unsafe fn protect(&self, protection: i32) -> io::Result<()> {
-        // SAFETY: self owns the mapping and the caller excludes forbidden uses.
         if unsafe { libc::mprotect(self.address as *mut _, self.length, protection) } != 0 {
             return Err(io::Error::last_os_error());
         }
