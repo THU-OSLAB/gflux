@@ -10,8 +10,8 @@
  *
  * The guest owns vector allocation and the descriptor: it unbinds before
  * closing the descriptor. Because the module holds its own file reference, a
- * descriptor closed while bound stays alive, with its wait queues, until the
- * guest unbinds it or the context is released.
+ * descriptor closed while bound stays alive until unbind or context release.
+ * Task-owned wait queues can disappear earlier and notify us via POLLFREE.
  *
  * A binding is keyed by the descriptor number the calling host process sees.
  * Dedicated vectors and queued readiness use the same wait-queue hooks.
@@ -107,6 +107,17 @@ static int gflux_host_event_wake(wait_queue_entry_t *wait, unsigned int mode,
 	struct gflux_host_event_entry *entry = wait->private;
 	__poll_t mask = key_to_poll(key);
 
+	/* signalfd waits on the polling task's sighand. Its wait queue
+	 * can disappear while the file is still open. The callback holds
+	 * the queue lock. Publish NULL only after the last entry access.
+	 */
+	if (mask & POLLFREE) {
+		unsigned int i = wait - entry->wait;
+
+		list_del_init(&wait->entry);
+		smp_store_release(&entry->queues[i], NULL);
+		return 0;
+	}
 	/* An unkeyed wake is a hint to retry the requested nonblocking I/O. */
 	gflux_host_event_post(entry, mask ? mask : entry->events);
 	return 0;
@@ -121,7 +132,7 @@ static void gflux_host_event_add_queue(struct file *file,
 	unsigned int i;
 
 	for (i = 0; i < entry->nr_queues; i++)
-		if (entry->queues[i] == queue)
+		if (READ_ONCE(entry->queues[i]) == queue)
 			return;
 	if (entry->nr_queues == GFLUX_HOST_EVENT_QUEUES) {
 		entry->queue_overflow = true;
@@ -136,8 +147,18 @@ static void gflux_host_event_remove_queues(struct gflux_host_event_entry *entry)
 {
 	unsigned int i;
 
-	for (i = 0; i < entry->nr_queues; i++)
-		remove_wait_queue(entry->queues[i], &entry->wait[i]);
+	/* wake_up_pollfree() requires an RCU grace period before freeing
+	 * the queue. If it races the load, remove_wait_queue serializes
+	 * with the callback and can remove an already empty list node.
+	 */
+	rcu_read_lock();
+	for (i = 0; i < entry->nr_queues; i++) {
+		wait_queue_head_t *queue = smp_load_acquire(&entry->queues[i]);
+
+		if (queue)
+			remove_wait_queue(queue, &entry->wait[i]);
+	}
+	rcu_read_unlock();
 	entry->nr_queues = 0;
 	if (entry->queue) {
 		unsigned long flags;
