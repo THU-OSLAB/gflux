@@ -45,7 +45,6 @@
 
 #ifdef CONFIG_GFLUX_PKS
 static_assert(offsetof(struct gflux_switcher_cpu, guest_tag) == SW_GUEST_TAG);
-static_assert(offsetof(struct gflux_switcher_cpu, shared_root) == SW_SHARED_ROOT);
 #endif
 static_assert(offsetof(struct gflux_thread_state, publish.switch_root) == ST_SWITCH_ROOT);
 static_assert(offsetof(struct gflux_switcher_cpu, active) == SW_ACTIVE);
@@ -231,10 +230,6 @@ static struct gflux_aspace *gflux_switcher_bind(struct gflux_switcher_cpu *sw,
 	smp_mb();
 	root->key = aspace && !READ_ONCE(aspace->destroyed) ? aspace->key : 0;
 	sw->active = root;
-#ifdef CONFIG_GFLUX_PKS
-	/* Reconsider only on binding changes, outside the syscall hot path. */
-	gflux_pks_select_root(sw);
-#endif
 	return old;
 }
 
@@ -318,7 +313,6 @@ static void gflux_vcpu_free(struct work_struct *work)
 
 	/* irq_work touches its flags after the callback dropped a reference. */
 	irq_work_sync(&vcpu->dead);
-	gflux_shadow_reserve_free(&vcpu->binding.reserve);
 	gflux_vcpu_free_state(vcpu);
 	/* Module exit waits for this work item before the text goes away. */
 	module_put(THIS_MODULE);
@@ -465,8 +459,7 @@ void noinstr gflux_switcher_publish(u32 count)
 	user_exit_irqoff();
 	instrumentation_begin();
 	trace_hardirqs_off_finish();
-	gflux_pte_publish_run(vcpu->ctx, aspace, &vcpu->binding.reserve,
-			      &sw->state->publish, count);
+	gflux_pte_publish_run(vcpu->ctx, aspace, &sw->state->publish, count);
 	trace_hardirqs_on_prepare();
 	lockdep_hardirqs_on_prepare();
 	instrumentation_end();
@@ -540,16 +533,16 @@ static void gflux_switcher_flush_local(void *target)
 		gflux_flush_root(&root->cr3, flush);
 		if (root->aspace == aspace && READ_ONCE(aspace->destroyed)) {
 			root->key = 0;
+			/* Reuse this invalid slot before evicting a live binding.
+			 * A replacement still starts with NOFLUSH clear.
+			 */
+			sw->next_root = i;
 			if (sw->active != root) {
 				WRITE_ONCE(root->aspace, NULL);
 				gflux_aspace_put(aspace);
 			}
 		}
 	}
-#ifdef CONFIG_GFLUX_PKS
-	if (READ_ONCE(aspace->destroyed))
-		gflux_pks_select_root(sw);
-#endif
 }
 
 /*

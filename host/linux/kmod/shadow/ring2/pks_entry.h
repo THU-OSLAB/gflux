@@ -10,19 +10,6 @@
 	wrmsr
 .endm
 
-/* A kernel-only root has no application translations. Hardware bit
- * SW_ROOT_COUNT distinguishes its PCID from every application slot.
- * Only the guest return hint lives on the guest-owned state page.
- */
-.macro PKS_ENTER_KERNEL
-	cmpb	$0, SW_SHARED_ROOT(%rdi)
-	je	.Lsingle_\@
-	movq	SW_GUEST_TAG(%rdi), %rax
-	movq	%rax, %cr3
-	movl	$1, ST_SWITCH_ROOT(%rbx)
-.Lsingle_\@:
-.endm
-
 /* Host IRQs and faults may have moved this vCPU. Restore the appropriate
  * root from this CPU's fresh binding. Never load a PCID across owners
  * with NOFLUSH set until the first flushing load has completed.

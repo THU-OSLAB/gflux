@@ -68,7 +68,9 @@ VA range selects one stripe. Its XArray lock protects the PTE table,
 presence bitmap and reverse map together.
 A revoke takes one stripe at a time. The notifier scans all stripes to
 find every alias of a host page. Only nonempty tables need draining on
-seal. The last reference frees the root's own table pages.
+seal. The last reference frees the root's own table pages. A missing
+directory or metadata block is allocated on demand. RUN can only try
+nonblocking allocation and delegates failures to the sleepable ioctl.
 
 Each host thread registers one `gflux_vcpu` with `THREAD_STATE`. The vCPU
 owns the pinned state page, timer and current address-space reference.
@@ -92,9 +94,10 @@ The experimental PKS module requires unused hardware PKS on every CPU.
 Build its matching CPL2 guest as well. The guest checks the switch_root
 hint before returning. On hosts with usable PCIDs the module assigns 16
 application slots and a separate tag to the existing supervisor root.
-With more than four live slots it switches to that root for guest kernel
-work and selects the application at RUN. Smaller working sets can use a
-direct IRET. Fast PTE publication runs on either root. Linux I/O, blocking
+Application syscalls and synchronous exceptions enter the guest on the
+interrupted root regardless of the syscall number and number of resident
+roots. An ioctl returning from Linux can resume on the supervisor root.
+Fast PTE publication runs on either root. Linux I/O, blocking
 faults and IRQ handling still use the host mm. Guest mappings stay
 non-global. Entry aliases require local PGE management in both CPL2 modes.
 

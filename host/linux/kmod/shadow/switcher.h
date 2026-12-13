@@ -14,7 +14,6 @@
 #ifdef CONFIG_GFLUX_PKS
 #define SW_ROOT_COUNT	16
 #define SW_GUEST_TAG	(SW_ROOTS + (SW_ROOT_COUNT << SW_ROOT_SHIFT))
-#define SW_SHARED_ROOT	67
 #else
 #define SW_ROOT_COUNT	8
 #endif
@@ -94,9 +93,6 @@ struct gflux_switcher_cpu {
 	bool restore_pge;
 #endif
 	u8 next_root;
-#ifdef CONFIG_GFLUX_PKS
-	bool shared_root;
-#endif
 	unsigned long retain;
 #ifdef CONFIG_RING2
 	struct desc_ptr host_gdt;

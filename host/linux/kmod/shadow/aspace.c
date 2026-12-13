@@ -250,17 +250,13 @@ static bool zap_pte(struct gflux_aspace *aspace, pte_t *ptep)
 static int aspace_commit(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 			 unsigned long va, unsigned long hva, struct page **pages,
 			 unsigned int nr, unsigned int prot, u64 epoch, u64 seq,
-			 struct gflux_shadow_reserve *reserve)
+			 struct gflux_shadow_slot *slot)
 {
 	struct gflux_pte_stripe *stripe = pte_stripe(aspace, va);
-	struct gflux_shadow_slot *slot;
 	u64 watermark;
 	unsigned int i;
 
 	lockdep_assert_held(&stripe->rmap.xa_lock);
-	slot = gflux_shadow_slot(aspace, va, reserve);
-	if (IS_ERR(slot))
-		return PTR_ERR(slot);
 
 	/* Check after the directory is visible to a racing revoke. */
 	watermark = READ_ONCE(aspace->watermark);
@@ -294,18 +290,21 @@ static int aspace_commit(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 
 static int publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 			 const struct gflux_pte_op *e, unsigned int skip,
-			 unsigned int nr, u64 epoch, struct gflux_shadow_reserve *reserve)
+			 unsigned int nr, u64 epoch)
 {
 	unsigned long va = e->va + ((unsigned long)skip << PAGE_SHIFT);
 	unsigned long hva = e->hva + ((unsigned long)skip << PAGE_SHIFT);
 	struct gflux_pte_stripe *stripe = pte_stripe(aspace, va);
+	struct gflux_shadow_slot *slot;
 	struct page *pages[GFLUX_PUBLISH_CHUNK];
 	unsigned int i;
 	int locked = 1, ret;
 	long got = 0;
 	u64 seq;
 
-	gflux_shadow_reserve_fill(reserve);
+	slot = gflux_shadow_slot(aspace, va, GFP_KERNEL);
+	if (!slot)
+		return -ENOMEM;
 	/*
 	 * Reserve the reverse map entries so that linking under the lock does
 	 * not allocate. A concurrent unlink may drop a reservation again; the
@@ -330,7 +329,7 @@ static int publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 	if (got == nr) {
 		xa_lock(&stripe->rmap);
 		ret = aspace_commit(ctx, aspace, va, hva, pages, nr, e->prot, epoch, seq,
-				    reserve);
+				    slot);
 		xa_unlock(&stripe->rmap);
 	} else {
 		ret = got < 0 ? got : -EFAULT;
@@ -409,12 +408,9 @@ static bool publish_valid(const struct gflux_pte_op *e, unsigned long ram_end)
 }
 
 /*
- * The RUN path: interrupts off, nothing may sleep or allocate beyond the
- * thread's reserve or allocate without sleeping. Anything it cannot commit
- * is left to the ioctl.
+ * RUN uses only nonblocking allocation and trylocks with IRQs off.
  */
 static bool publish_fast(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
-			 struct gflux_shadow_reserve *reserve,
 			 const struct gflux_pte_op *e, u64 epoch)
 {
 	struct page *pages[GFLUX_RUN_PUBLISH_MAX_PAGES];
@@ -434,12 +430,14 @@ static bool publish_fast(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 		unsigned long va = e->va + done * PAGE_SIZE;
 		struct gflux_pte_stripe *stripe = pte_stripe(aspace, va);
 		unsigned int nr = table_chunk(va, e->nr - done);
+		struct gflux_shadow_slot *slot;
 		int ret;
 
-		if (!xa_trylock(&stripe->rmap))
+		slot = gflux_shadow_slot(aspace, va, GFP_NOWAIT | __GFP_NOWARN);
+		if (!slot || !xa_trylock(&stripe->rmap))
 			break;
 		ret = aspace_commit(ctx, aspace, va, e->hva + done * PAGE_SIZE,
-				    pages + done, nr, e->prot, epoch, seq, reserve);
+				    pages + done, nr, e->prot, epoch, seq, slot);
 		xa_unlock(&stripe->rmap);
 		if (ret)
 			break;
@@ -451,7 +449,6 @@ static bool publish_fast(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 }
 
 void gflux_pte_publish_run(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
-			   struct gflux_shadow_reserve *reserve,
 			   struct gflux_run_publish *shared, u32 count)
 {
 	unsigned long ram_end = smp_load_acquire(&ctx->ram_end);
@@ -470,7 +467,7 @@ void gflux_pte_publish_run(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace
 
 		barrier();
 		if (!publish_valid(&op, ram_end) ||
-		    !publish_fast(ctx, aspace, reserve, &op, epoch))
+		    !publish_fast(ctx, aspace, &op, epoch))
 			retry |= BIT(i);
 	}
 ack:
@@ -571,11 +568,9 @@ static void aspace_seal(struct gflux_aspace *aspace, u64 epoch)
 
 int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
-	struct gflux_shadow_reserve local = {}, *reserve = &local;
 	unsigned long ram_end = smp_load_acquire(&ctx->ram_end);
 	struct gflux_pte_batch batch;
 	struct gflux_aspace *aspace;
-	struct gflux_vcpu *vcpu;
 	struct gflux_pte_op *ops = NULL;
 	unsigned long first = ULONG_MAX, end = 0;
 	u64 watermark = 0;
@@ -630,12 +625,6 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 		aspace_seal(aspace, batch.epoch);
 		goto put_aspace;
 	}
-	/* A host thread keeps its reserve between calls, refilled here for
-	 * this call and for the next RUN, which cannot sleep.
-	 */
-	vcpu = gflux_current_vcpu(ctx);
-	if (vcpu)
-		reserve = &vcpu->binding.reserve;
 	if (any_revoke) {
 		spin_lock(&aspace->root_lock);
 		WRITE_ONCE(aspace->watermark, max(aspace->watermark, watermark));
@@ -655,7 +644,7 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 		for (skip = 0; skip < op->nr; skip += nr) {
 			nr = min_t(unsigned int, op->nr - skip, GFLUX_PUBLISH_CHUNK);
 			nr = table_chunk(op->va + skip * PAGE_SIZE, nr);
-			err = publish_chunk(ctx, aspace, op, skip, nr, op->epoch, reserve);
+			err = publish_chunk(ctx, aspace, op, skip, nr, op->epoch);
 			if (err) {
 				op->status = err;
 				break;
@@ -664,8 +653,6 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 	}
 	if (any_revoke)
 		zap_flush(&zap, first, end);
-	if (!vcpu)
-		gflux_shadow_reserve_free(&local);
 	if (copy_to_user(u64_to_user_ptr(batch.ops), ops,
 			 batch.count * sizeof(ops[0])))
 		ret = -EFAULT;

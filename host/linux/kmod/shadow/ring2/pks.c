@@ -57,19 +57,6 @@ int gflux_pks_map_cpu(struct gflux_mm_ctx *ctx, int cpu)
 				slow_virt_to_phys(tss), PAGE_KERNEL_RO);
 }
 
-/* Small working sets keep the direct CPL2 return. With more than four
- * resident applications, share kernel translations across app PCIDs.
- * This is a performance policy only; both paths use non-global leaves.
- */
-void gflux_pks_select_root(struct gflux_switcher_cpu *sw)
-{
-	unsigned int i, live = 0;
-
-	for (i = 0; i < SW_ROOT_COUNT; i++)
-		live += !!sw->roots[i].key;
-	sw->shared_root = sw->guest_tag && live > 4;
-}
-
 /* IRQs stay disabled during the register-only service. */
 long noinstr gflux_pks_revoke(u32 key, unsigned long va, unsigned long nr, u64 epoch)
 {

@@ -7,8 +7,6 @@
 
 #ifndef __ASSEMBLY__
 struct gflux_mm_ctx;
-struct gflux_switcher_cpu;
-void gflux_pks_select_root(struct gflux_switcher_cpu *sw);
 
 int gflux_pks_init_tss(void);
 void gflux_pks_free_tss(void);

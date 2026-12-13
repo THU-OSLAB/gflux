@@ -411,9 +411,7 @@ SYM_CODE_END(gflux_switcher_syscall)
  */
 SYM_CODE_START_LOCAL(gflux_ring2_to_guest)
 	UNWIND_HINT_UNDEFINED
-#ifdef CONFIG_GFLUX_PKS
-	PKS_ENTER_KERNEL
-#endif
+	/* Application traps enter CPL2 on the interrupted root. */
 	movq	$0, ST_IN_APP(%rbx)
 	leaq	SW_IRET_END(%rdi), %rsp
 	movq	ST_KERNEL_SP(%rbx), %rdx
@@ -508,10 +506,24 @@ SYM_CODE_START_LOCAL(gflux_ring2_guest_trap)
 	pushq	%rax
 	PUSH_USER_REST
 	movq	%rsp, %r13
+#ifdef CONFIG_GFLUX_PKS
+	/* Synchronous exceptions use the pinned state page directly. Only
+	 * an IRQ needs a frame on the Linux entry stack for forwarding.
+	 */
+	cmpq	$32, TRAP_GPRS*8(%r13)
+	jae	.Lguest_irq
+	SET_PKRS 0
+	ENTER_HOST %rax, %rdi
+	movq	SW(SW_STATE), %r13
+	addq	$(ENTRY_RSP0 - TRAP_WORDS*8), %r13
+	cld
+	jmp	.Lguest_exception
+.Lguest_irq:
+#endif
 	ENTER_TRAP %r13, TRAP_WORDS
 	cld
 	cmpq	$32, TRAP_GPRS*8(%r13)
-	jb	1f
+	jb	.Lguest_exception
 	/* Linux may schedule another task on this CPU during IRQ exit. */
 	movq	SW(SW_VCPU), %rdi
 	addq	$VCPU_IRQ, %rdi
@@ -522,12 +534,14 @@ SYM_CODE_START_LOCAL(gflux_ring2_guest_trap)
 	xorl	%r13d, %r13d
 	xorl	%esi, %esi
 	jmp	gflux_ring2_forward_irq
-1:	xorl	%r12d, %r12d
+
+.Lguest_exception:
+	xorl	%r12d, %r12d
 	cmpq	$X86_TRAP_PF, TRAP_GPRS*8(%r13)
 	jne	1f
 	movq	%cr2, %r12
 1:
-	/* Move off the CPU entry stack before the fault handler can sleep. */
+	/* Copy the interrupted frame to the task stack before GUP can sleep. */
 	movq	PER_CPU_VAR(pcpu_hot + X86_top_of_stack), %rsp
 	/* The guest BP belongs to a different stack. Preserve the host
 	 * register frame for the Linux frame-pointer unwinder.

@@ -18,7 +18,6 @@
 struct gflux_vcpu_binding {
 	refcount_t refs;
 	bool released;
-	struct gflux_shadow_reserve reserve;
 };
 
 struct file;
@@ -99,6 +98,5 @@ long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_root *root,
 			    unsigned long va, unsigned long nr, u64 epoch);
 #endif
 void gflux_pte_publish_run(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
-			   struct gflux_shadow_reserve *reserve,
 			   struct gflux_run_publish *shared, u32 count);
 #endif
