@@ -149,6 +149,7 @@ impl Image {
                 // SAFETY: the descriptor has no other owner.
                 let backing = unsafe { File::from_raw_fd(fd) };
                 backing.set_len(total_len)?;
+                copy_image_data(&file, load.offset, &backing, filesz)?;
                 let mapping = map_fixed(
                     start,
                     total_len as usize,
@@ -157,10 +158,6 @@ impl Image {
                     backing.as_raw_fd(),
                     0,
                 )?;
-                // SAFETY: this newly mapped segment is writable and exclusively
-                // owned until relocation and publication finish.
-                let bytes = unsafe { std::slice::from_raw_parts_mut(start as *mut u8, filesz) };
-                file.read_exact_at(bytes, load.offset)?;
                 mapped.push(Loaded {
                     mapping,
                     protection,
@@ -245,6 +242,32 @@ impl Image {
         usize::try_from(IMAGE_BASE + symbol.value)
             .map_err(|_| invalid("guest symbol value overflow"))
     }
+}
+
+/// Retain holes in the new memfd even when the linker emitted zero pages
+/// inside p_filesz. Only the initialized runs need private storage.
+#[cfg(feature = "detach")]
+fn copy_image_data(file: &File, offset: u64, backing: &File, len: usize) -> io::Result<()> {
+    let mut block = [0u8; 16 * PAGE_SIZE as usize];
+    for base in (0..len).step_by(block.len()) {
+        let size = block.len().min(len - base);
+        file.read_exact_at(&mut block[..size], offset + base as u64)?;
+        let mut start = 0;
+        for (index, page) in block[..size].chunks(PAGE_SIZE as usize).enumerate() {
+            if page.iter().any(|&byte| byte != 0) {
+                continue;
+            }
+            let end = index * PAGE_SIZE as usize;
+            if start < end {
+                backing.write_all_at(&block[start..end], (base + start) as u64)?;
+            }
+            start = end + page.len();
+        }
+        if start < size {
+            backing.write_all_at(&block[start..size], (base + start) as u64)?;
+        }
+    }
+    Ok(())
 }
 
 fn validate_load(load: &ProgramHeader, file_size: u64) -> io::Result<()> {
@@ -542,10 +565,14 @@ fn write_image_u64(loads: &[ProgramHeader], address: u64, value: u64) -> io::Res
         let Some(load_end) = load.vaddr.checked_add(load.memsz) else {
             return false;
         };
-        address >= load.vaddr && end <= load_end
+        // Detach maps immutable segments directly from the ELF. A
+        // relocation in one would only update the control mm's COW page.
+        address >= load.vaddr
+            && end <= load_end
+            && (!cfg!(feature = "detach") || load.flags & PF_WRITE != 0)
     });
     if !mapped {
-        return Err(invalid("relocation outside load segments"));
+        return Err(invalid("relocation outside relocatable load segments"));
     }
     // SAFETY: the range lies in a mapped load segment, which stays writable
     // until the final protections are applied.

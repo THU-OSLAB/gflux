@@ -1,5 +1,11 @@
 SECTIONS
 {
+    .gflux.constants : ALIGN(4096) { *(.gflux.constants) }
+}
+INSERT BEFORE .rodata;
+
+SECTIONS
+{
     __ex_table : ALIGN(16)
     {
         __start___ex_table = .;
