@@ -1,51 +1,28 @@
-//! Fixed guest RAM window shared by the host and guest page tables.
-use crate::memory::{Mapping, PAGE_SIZE, PageSize};
+//! Guest RAM: one memory file mapped over the guest physical address window.
+use crate::memory::Mapping;
 use gflux_abi::linux::layout::PHYS_BASE;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
-}
-
-/// One shared memory file mapped over the guest physical address window.
-pub struct Arena {
-    mapping: Mapping,
-}
-
-impl Arena {
-    /// Create the backing memory file and map it at `GFLUX_PHYS_BASE`.
-    pub fn create(bytes: usize) -> io::Result<Self> {
-        let length = bytes
-            .checked_add(PAGE_SIZE - 1)
-            .map(|value| value & !(PAGE_SIZE - 1))
-            .filter(|&value| value != 0)
-            .ok_or_else(|| invalid("invalid RAM arena size"))?;
-        let raw = unsafe { libc::memfd_create(c"gflux-ram".as_ptr(), libc::MFD_CLOEXEC) };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        if unsafe { libc::ftruncate(fd.as_raw_fd(), length as libc::off_t) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let base = PHYS_BASE as usize;
-        let mapping = Mapping::device_at(base, length, fd.as_fd())?;
-        // The shared VMA keeps the file alive. The guest never uses its fd.
-        Ok(Self { mapping })
+/// Map `bytes` of fresh shared memory at `PHYS_BASE`. The mapping keeps the
+/// file alive; the guest reaches its RAM only through this window.
+pub fn map(bytes: u64) -> io::Result<Mapping> {
+    // SAFETY: the name is a valid C string.
+    let raw = unsafe { libc::memfd_create(c"gflux-ram".as_ptr(), libc::MFD_CLOEXEC) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
     }
-
-    /// Validate a boot allocation inside the existing RAM mapping.
-    pub fn chunk(&self, hint: usize, bytes: usize, pages: PageSize) -> io::Result<usize> {
-        let Some(offset) = hint.checked_sub(self.mapping.address()) else {
-            return Err(invalid("RAM chunk precedes the arena"));
-        };
-        let Some(end) = offset.checked_add(bytes) else {
-            return Err(invalid("RAM chunk range overflow"));
-        };
-        if bytes == 0 || !hint.is_multiple_of(pages.bytes()) || end > self.mapping.len() {
-            return Err(invalid("RAM chunk outside the arena"));
-        }
-        Ok(hint)
+    // SAFETY: memfd_create returned a new descriptor with no other owner.
+    let file = unsafe { OwnedFd::from_raw_fd(raw) };
+    if unsafe { libc::ftruncate(file.as_raw_fd(), bytes as libc::off_t) } != 0 {
+        return Err(io::Error::last_os_error());
     }
+    Mapping::map(
+        PHYS_BASE as usize,
+        bytes as usize,
+        libc::PROT_READ | libc::PROT_WRITE,
+        libc::MAP_SHARED | libc::MAP_FIXED_NOREPLACE,
+        file.as_raw_fd(),
+        0,
+    )
 }

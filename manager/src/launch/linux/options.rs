@@ -11,7 +11,6 @@ pub(super) struct Options {
     pub(super) kernel: PathBuf,
     pub(super) init: PathBuf,
     pub(super) cpus: Vec<u32>,
-    pub(super) timer_cpu: Option<u32>,
     pub(super) memory: u64,
     pub(super) counter_hz: u64,
     pub(super) console_log: Option<PathBuf>,
@@ -62,7 +61,6 @@ impl Options {
                 "--kernel",
                 "--init",
                 "--host-cpus",
-                "--timer-cpu",
                 "--memory",
                 "--counter-hz",
                 "--console-log",
@@ -132,10 +130,6 @@ impl Options {
             kernel,
             init: required("--init")?.into(),
             cpus,
-            timer_cpu: options
-                .get("--timer-cpu")
-                .map(|value| value.parse().map_err(|_| invalid("invalid timer CPU")))
-                .transpose()?,
             memory: number("--memory", 512 << 20)?,
             counter_hz: number("--counter-hz", 0)?,
             console_log: options.get("--console-log").map(PathBuf::from),

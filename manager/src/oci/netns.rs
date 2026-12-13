@@ -505,7 +505,6 @@ fn select(
             addresses: cidrs,
             gateway,
             arp,
-            dns: Vec::new(),
         },
         selected_addresses,
     ))
@@ -1118,7 +1117,6 @@ mod tests {
                 ip: "172.17.0.1".into(),
                 mac: "02:42:ac:11:00:01".into(),
             }],
-            dns: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&net).unwrap(),
@@ -1129,7 +1127,6 @@ mod tests {
                 "addresses": ["172.17.0.2/16"],
                 "gateway": "172.17.0.1",
                 "arp": [{"ip": "172.17.0.1", "mac": "02:42:ac:11:00:01"}],
-                "dns": [],
             })
         );
     }

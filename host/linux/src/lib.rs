@@ -7,7 +7,6 @@ pub mod confine;
 pub mod cpu;
 pub mod guest;
 pub mod memory;
-#[cfg(feature = "ring2")]
 mod ram;
 pub mod runtime;
 mod seccomp;

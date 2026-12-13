@@ -404,8 +404,6 @@ else:
                 root.join("init").display().to_string(),
                 "--host-cpus".into(),
                 "1,2".into(),
-                "--timer-cpu".into(),
-                "0".into(),
             ];
             let result = block_on(run_bundle(args));
             sender.join().unwrap();
@@ -460,8 +458,6 @@ else:
                 root.join("init").display().to_string(),
                 "--host-cpus".into(),
                 "1,2".into(),
-                "--timer-cpu".into(),
-                "0".into(),
             ];
             assert_eq!(block_on(run_bundle(args.clone())).unwrap(), 7);
             let control = fs::read_to_string(&control_record).unwrap();

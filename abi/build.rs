@@ -135,7 +135,6 @@ fn main() {
                 ("GFLUX_MAX_HOST_CPUS", "MAX_HOST_CPUS", "usize"),
                 ("GFLUX_MAX_PHYS_BITS", "MAX_PHYS_BITS", "u32"),
                 ("GFLUX_HOST_SYSCALL_TAG", "HOST_SYSCALL_TAG", "u64"),
-                ("GFLUX_GATE_SUCCESS", "GATE_SUCCESS", "i64"),
                 (
                     "GFLUX_GATE_PERMISSION_DENIED",
                     "GATE_PERMISSION_DENIED",

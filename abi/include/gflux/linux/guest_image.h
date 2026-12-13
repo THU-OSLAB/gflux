@@ -96,17 +96,12 @@ extern int gflux_signal_handler(int sig, void *info, void *ucontext);
 
 extern long gflux_kernel_exec(const char *path, char **argv, char **envp);
 
-typedef enum {
-	GFLUX_IPI_RESCHED = 0,
+enum {
+	GFLUX_IPI_RESCHED,
 	GFLUX_IPI_CALLFUNC,
 	GFLUX_IPI_TICKBC,
 	GFLUX_IPI_SHUTDOWN,
-	GFLUX_IPI_TLB,
-	GFLUX_IPI_LAST,
-	GFLUX_IPI_NR = GFLUX_IPI_LAST
-} gflux_ipi_type;
-
-
-#define GFLUX_FD_OFFSET (512)
+	GFLUX_IPI_NR,
+};
 
 #endif

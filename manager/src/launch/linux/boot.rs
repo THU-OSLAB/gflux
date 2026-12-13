@@ -165,7 +165,6 @@ pub(super) fn boot(
             program,
             environment: vec!["PATH=/bin:/usr/bin".into()],
             cpus: options.cpus.clone(),
-            timer_cpu: options.timer_cpu,
             memory_bytes: options.memory,
             oom_score_adj: launch.oom_score_adj,
             counter_hz: options.counter_hz,

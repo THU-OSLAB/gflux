@@ -1,15 +1,13 @@
 //! Fixed-base in-process ELF loader for the guest image shared object.
 use crate::memory::Mapping;
+use gflux_abi::linux::layout::{IMAGE_BASE, IMAGE_END};
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::ptr::NonNull;
 
-const IMAGE_BASE: u64 = 0x7400_0000_0000;
-const IMAGE_END: u64 = 0x7800_0000_0000;
 const PAGE_SIZE: u64 = 4096;
 const ELF_HEADER_SIZE: usize = 64;
 const PROGRAM_HEADER_SIZE: usize = 56;
@@ -150,7 +148,7 @@ impl Image {
                 let backing = unsafe { File::from_raw_fd(fd) };
                 backing.set_len(total_len)?;
                 copy_image_data(&file, load.offset, &backing, filesz)?;
-                let mapping = map_fixed(
+                let mapping = Mapping::map(
                     start,
                     total_len as usize,
                     libc::PROT_READ | libc::PROT_WRITE,
@@ -167,7 +165,7 @@ impl Image {
             if file_len != 0 {
                 let offset = libc::off_t::try_from(load.offset)
                     .map_err(|_| invalid("guest image file offset overflow"))?;
-                let mapping = map_fixed(
+                let mapping = Mapping::map(
                     start,
                     usize::try_from(file_len)
                         .map_err(|_| invalid("guest image segment exceeds address space"))?,
@@ -190,7 +188,7 @@ impl Image {
                     .ok_or_else(|| invalid("guest image segment address overflow"))?;
                 let length = usize::try_from(total_len - file_len)
                     .map_err(|_| invalid("guest image segment exceeds address space"))?;
-                let mapping = map_fixed(
+                let mapping = Mapping::map(
                     address,
                     length,
                     libc::PROT_READ | libc::PROT_WRITE,
@@ -317,39 +315,6 @@ fn round_up(value: u64, alignment: u64) -> io::Result<u64> {
         .checked_add(alignment - 1)
         .map(|sum| sum & !(alignment - 1))
         .ok_or_else(|| invalid("ELF segment size overflow"))
-}
-
-fn map_fixed(
-    address: usize,
-    length: usize,
-    protection: i32,
-    flags: i32,
-    fd: i32,
-    offset: libc::off_t,
-) -> io::Result<Mapping> {
-    let raw = unsafe {
-        libc::mmap(
-            address as *mut libc::c_void,
-            length,
-            protection,
-            flags,
-            fd,
-            offset,
-        )
-    };
-    if raw == libc::MAP_FAILED {
-        return Err(io::Error::last_os_error());
-    }
-    let pointer = NonNull::new(raw.cast::<u8>()).ok_or_else(|| invalid("mapping at zero"))?;
-    if raw as usize != address {
-        unsafe {
-            libc::munmap(raw, length);
-        }
-        return Err(io::Error::other(
-            "fixed mapping returned a different address",
-        ));
-    }
-    Ok(unsafe { Mapping::from_raw(pointer, length) })
 }
 
 fn read_file_at(file: &File, offset: u64, length: usize) -> io::Result<Vec<u8>> {

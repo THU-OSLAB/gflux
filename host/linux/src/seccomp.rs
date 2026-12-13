@@ -14,9 +14,6 @@ const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
 const NR_OFFSET: u32 = 0;
 const ARCH_OFFSET: u32 = 4;
 
-/// `PR_SET_NO_NEW_PRIVS` from `linux/prctl.h`; libc does not export it.
-const PR_SET_NO_NEW_PRIVS: libc::c_int = 38;
-
 /// Calls the guest kernel makes through `asm/host_call.h`. Keep this list in
 /// sync with that header; it is the complete host call ABI.
 const HOST_CALLS: &[libc::c_long] = &[
@@ -89,8 +86,6 @@ const RUNTIME_CALLS: &[libc::c_long] = &[
     libc::SYS_mprotect,        // commit a new glibc arena heap
     libc::SYS_memfd_create,    // back guest RAM with one memory file
     libc::SYS_mremap,          // grow an mmap-backed allocation on realloc
-    libc::SYS_mlock,           // lock huge-page-backed guest memory
-    libc::SYS_mincore,         // verify static huge pages are resident
 ];
 
 /// One filter program that every host thread inherits.
@@ -148,7 +143,7 @@ impl Filter {
             len: self.program.len() as libc::c_ushort,
             filter: self.program.as_ptr() as *mut libc::sock_filter,
         };
-        if unsafe { libc::syscall(libc::SYS_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+        if unsafe { libc::syscall(libc::SYS_prctl, libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
             let error = io::Error::last_os_error();
             return Err(io::Error::new(
                 error.kind(),

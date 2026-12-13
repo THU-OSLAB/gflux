@@ -10,8 +10,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-ring2 = []
-detach = ["ring2"]
+detach = []
 
 [dependencies]
 gflux-abi = { path = "../../abi", features = ["alloc", "serde"] }

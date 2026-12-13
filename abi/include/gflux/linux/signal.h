@@ -4,53 +4,23 @@
 
 #define GFLUX_SIGNAL_STACK_SLOTS 64
 
-enum gflux_signal_ctrl_op {
-	GFLUX_SIGNAL_CTRL_NONE = 0,
-	GFLUX_SIGNAL_CTRL_KILL = 1,
-	GFLUX_SIGNAL_CTRL_EXEC = 2,
-	GFLUX_SIGNAL_CTRL_RESOURCE = 3,
-};
-
 /*
- * Host-side runc/exec control uses a queued signal as a doorbell into gflux.
- * Keep it away from SIGUSR1/SIGUSR2: applications and tests legitimately use
- * those signals heavily, and mixing them with the control plane corrupts gflux
- * siginfo/targeting semantics under signal-flooding workloads.
+ * The manager queues this signal to the host process as a doorbell into the
+ * guest. It stays away from SIGUSR1/SIGUSR2, which applications use heavily.
+ * The queued value carries the operation in bits 0-7 and its signal number
+ * in bits 8-15.
  */
 #define GFLUX_SIGNAL_CTRL_DOORBELL 64
-#define GFLUX_SIGNAL_CTRL_DOORBELL_STR "64"
-
-#define GFLUX_SIGNAL_CTRL_OP_MASK 0xffu
-#define GFLUX_SIGNAL_CTRL_SIGNO_SHIFT 8
-#define GFLUX_SIGNAL_CTRL_SIGNO_MASK 0xffu
-#define GFLUX_SIGNAL_CTRL_ARG_SHIFT 16
-#define GFLUX_SIGNAL_CTRL_ARG_MASK 0xffffu
-
-static inline unsigned int
-gflux_signal_ctrl_pack(unsigned int op, unsigned int signo, unsigned int arg)
-{
-	return ((op & GFLUX_SIGNAL_CTRL_OP_MASK) |
-		((signo & GFLUX_SIGNAL_CTRL_SIGNO_MASK)
-		 << GFLUX_SIGNAL_CTRL_SIGNO_SHIFT) |
-		((arg & GFLUX_SIGNAL_CTRL_ARG_MASK)
-		 << GFLUX_SIGNAL_CTRL_ARG_SHIFT));
-}
+#define GFLUX_SIGNAL_CTRL_KILL 1
 
 static inline unsigned int gflux_signal_ctrl_op(unsigned int value)
 {
-	return value & GFLUX_SIGNAL_CTRL_OP_MASK;
+	return value & 0xff;
 }
 
 static inline unsigned int gflux_signal_ctrl_signo(unsigned int value)
 {
-	return (value >> GFLUX_SIGNAL_CTRL_SIGNO_SHIFT) &
-	       GFLUX_SIGNAL_CTRL_SIGNO_MASK;
-}
-
-static inline unsigned int gflux_signal_ctrl_arg(unsigned int value)
-{
-	return (value >> GFLUX_SIGNAL_CTRL_ARG_SHIFT) &
-	       GFLUX_SIGNAL_CTRL_ARG_MASK;
+	return (value >> 8) & 0xff;
 }
 
 #endif

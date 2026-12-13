@@ -547,8 +547,7 @@ mod tests {
     fn decodes_the_start_time_contract() {
         let document = br#"{"ifname":"eth0","mac":"02:42:ac:11:00:02",
             "mtu":1500,"addresses":["172.17.0.2/16"],"gateway":"172.17.0.1",
-            "arp":[{"ip":"172.17.0.1","mac":"02:42:ac:11:00:01"}],
-            "dns":["10.0.2.3"]}"#;
+            "arp":[{"ip":"172.17.0.1","mac":"02:42:ac:11:00:01"}]}"#;
         let net: LinuxNet = serde_json::from_slice(document).unwrap();
         let contract = parse_contract(&net).unwrap();
         assert_eq!(contract.addresses, [(Ipv4Addr::new(172, 17, 0, 2), 16)]);

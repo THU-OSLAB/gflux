@@ -6,7 +6,6 @@
 #include <linux/workqueue.h>
 #include <asm/host_call.h>
 #include <asm/host_dev.h>
-#include <asm/host_ops.h>
 #include <asm/numa.h>
 
 unsigned long memory_start;
@@ -17,80 +16,42 @@ EXPORT_SYMBOL(memory_end);
 void *empty_zero_page;
 EXPORT_SYMBOL(empty_zero_page);
 
-static unsigned long mem_size;
-
 #ifdef CONFIG_HAVE_ARCH_PFN_VALID
 unsigned long gflux_memmap_end_pfn __ro_after_init;
 EXPORT_SYMBOL(gflux_memmap_end_pfn);
 #endif
-/* Base-page MAP_SHARED anonymous regions support subrange hole punching.
- * Exclude an entire guest if any RAM mapping requested another backing.
- */
-static bool reportable_ram __initdata = true;
 
-static inline void update_max_low_pfn(phys_addr_t end)
+/* The host process mapped the whole RAM window before it started the guest. */
+static void __init bootmem_add_ram(unsigned long bytes)
 {
-	unsigned long end_pfn = end >> PAGE_SHIFT;
-
-	if (end_pfn > max_low_pfn)
-		max_low_pfn = end_pfn;
-}
-
-static void __init bootmem_alloc_region(unsigned long *base, unsigned long size,
-					unsigned long alloc_align,
-					unsigned long split_align,
-					unsigned int alloc_flags)
-{
+	int nr_nodes = IS_ENABLED(CONFIG_NUMA) ? gflux_max_nodes : 1;
+	unsigned long base = memory_start;
 	int nid;
-	int nr_nodes;
 
-	if (alloc_align != PAGE_SIZE || alloc_flags)
-		reportable_ram = false;
-
-#ifdef CONFIG_NUMA
-	nr_nodes = gflux_max_nodes;
-#else
-	nr_nodes = 1;
-#endif
 	for (nid = 0; nid < nr_nodes; nid++) {
-		unsigned long chunk_size;
-		phys_addr_t chunk_start;
-		unsigned long chunk_base = *base;
+		unsigned long size = gflux_numa_node_chunk(bytes, PAGE_SIZE, nid, nr_nodes);
 
-		chunk_size =
-			gflux_numa_node_chunk(size, split_align, nid, nr_nodes);
-		if (!chunk_size)
+		if (!size)
 			continue;
-
-		chunk_start = (phys_addr_t)gflux_ops_page_alloc(
-			(void *)chunk_base, chunk_size, alloc_align,
-			GFLUX_PAGE_ALLOC_MAKE_FLAGS(nid, alloc_flags));
-		if (chunk_start != chunk_base)
-			panic("cannot allocate guest RAM at 0x%lx", chunk_base);
-
-		memblock_add_node(chunk_start, chunk_size, nid, 0);
-		*base += chunk_size;
+		memblock_add_node(base, size, nid, 0);
+		base += size;
 	}
 }
 
-void __init bootmem_init(unsigned long mem_sz)
+void __init bootmem_init(unsigned long mem_size)
 {
-	unsigned long base_addr;
-
-	mem_size = ALIGN(mem_sz, PAGE_SIZE);
-	memory_start = GFLUX_MEMORY_ADDR;
+	mem_size = ALIGN(mem_size, PAGE_SIZE);
+	memory_start = GFLUX_PHYS_BASE;
 	memory_end = memory_start + mem_size;
 #ifdef CONFIG_HAVE_ARCH_PFN_VALID
 	gflux_memmap_end_pfn = pageblock_align(PFN_DOWN(memory_end));
 #endif
 
-	base_addr = memory_start;
-	bootmem_alloc_region(&base_addr, mem_size, PAGE_SIZE, PAGE_SIZE, 0);
-
+	bootmem_add_ram(mem_size);
 	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_REGISTER_RAM, mem_size))
 		panic("cannot register guest RAM");
 
-	update_max_low_pfn(memory_end);
+	max_low_pfn = PFN_DOWN(memory_end);
 	min_low_pfn = PFN_DOWN(memory_start);
 
 	empty_zero_page = memblock_alloc(PAGE_SIZE, PAGE_SIZE);
@@ -169,7 +130,7 @@ static int __init gflux_report_ram_init(void)
 {
 	int err;
 
-	if (!reportable_ram || page_poisoning_enabled_static())
+	if (page_poisoning_enabled_static())
 		return 0;
 	ram_reporter.report = report_free_ram;
 	ram_reporter.order = PAGE_REPORTING_ORDER_UNSPECIFIED;

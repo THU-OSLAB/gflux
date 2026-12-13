@@ -56,9 +56,6 @@ pub struct LinuxNet {
     /// Permanent neighbor entries to install on the guest netdev.
     #[serde(default)]
     pub arp: Vec<NetArp>,
-    /// Resolver addresses supplied by the deployment.
-    #[serde(default)]
-    pub dns: Vec<String>,
 }
 
 /// Resource controls for a container sharing its Pod's guest kernel. Init
@@ -83,8 +80,6 @@ pub struct LinuxBoot {
     pub arguments: Vec<String>,
     pub environment: Vec<String>,
     pub cpus: Vec<u32>,
-    /// Legacy boot field. Clock events are delivered to the owning host thread.
-    pub timer_cpu: Option<u32>,
     pub memory_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oom_score_adj: Option<i32>,
