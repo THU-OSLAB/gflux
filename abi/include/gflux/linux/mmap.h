@@ -4,7 +4,6 @@
 
 #include <linux/types.h>
 
-#define GFLUX_MM_FEATURE_HUGETLB_PMD_SHARE 1UL
 #define GFLUX_MM_FEATURE_LOCAL_REVOKE 2UL
 #define GFLUX_LOCAL_REVOKE_PAGES 16
 

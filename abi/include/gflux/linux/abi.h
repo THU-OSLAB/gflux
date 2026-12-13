@@ -18,18 +18,8 @@
 #include <gflux/linux/signal.h>
 #include <gflux/linux/mmap.h>
 
-/* Character devices are allocated dynamically at module init. */
-
-enum {
-	GFLUX_DEV = 0,
-	GFLUX_MM_DEV,
-	GFLUX_LAST_DEV,
-	GFLUX_NR_DEVS = GFLUX_LAST_DEV,
-};
-
 /* Successful MM_FEATURES returns a bit mask. */
 #define GFLUX_DEV_IO_MM_FEATURES _IO(GFLUX_DEV_IO_BASE, 0x1c)
-#define GFLUX_DEV_IO_POSSIBLE_CPUS _IO(GFLUX_DEV_IO_BASE, 0x43)
 
 /* Detach fork supplies the bound parent key. All other creates use zero. */
 #define GFLUX_DEV_IO_ASPACE_CREATE _IO(GFLUX_DEV_IO_BASE, 0x49)
@@ -73,15 +63,9 @@ struct gflux_ready_batch {
 
 #define GFLUX_DEV_IO_EVENT_ARM _IOW(GFLUX_DEV_IO_BASE, 0x51, struct gflux_ready_event)
 
+/* The shadow module's device. Each open file is one guest instance. */
 #define GFLUX_DEV_NAME "gflux"
-#define GFLUX_MM_DEV_NAME GFLUX_DEV_NAME "_mm"
 #define GFLUX_DEV_PATH "/dev/" GFLUX_DEV_NAME
-#define GFLUX_MM_DEV_PATH "/dev/" GFLUX_MM_DEV_NAME
-
-struct gflux_shm {
-	int nr_cpus;
-	int used_cpus;
-};
 
 #endif /* __ASSEMBLY__ */
 #endif /* _GFLUX_HOST_ABI_H */

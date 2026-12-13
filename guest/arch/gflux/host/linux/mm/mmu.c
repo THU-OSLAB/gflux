@@ -35,16 +35,12 @@ void gflux_host_dev_init(void)
 	if (gflux_host_dev_fd < 0 || gflux_host_dev_call_mm(GFLUX_DETACH_GUEST, (unsigned long)_end))
 		panic("cannot register Linux execution mm runtime");
 #else
-	gflux_host_dev_fd = host_openat(AT_FDCWD, GFLUX_MM_DEV_PATH,
-					O_RDWR | O_CLOEXEC, 0);
+	gflux_host_dev_fd = host_openat(AT_FDCWD, GFLUX_DEV_PATH, O_RDWR | O_CLOEXEC, 0);
 	if (gflux_host_dev_fd < 0)
-		pr_err("failed to open " GFLUX_MM_DEV_PATH "\n");
+		panic("cannot open " GFLUX_DEV_PATH);
 #ifdef CONFIG_RING2
-	else {
-		long features = gflux_host_dev_call_mm(GFLUX_DEV_IO_MM_FEATURES, 0);
-
-		local_revoke = features >= 0 && (features & GFLUX_MM_FEATURE_LOCAL_REVOKE);
-	}
+	local_revoke = gflux_host_dev_call_mm(GFLUX_DEV_IO_MM_FEATURES, 0) &
+		       GFLUX_MM_FEATURE_LOCAL_REVOKE;
 #endif
 #endif
 }

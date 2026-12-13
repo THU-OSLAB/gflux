@@ -2,11 +2,8 @@
 #ifndef _GFLUX_KMOD_CPU_REGS_H
 #define _GFLUX_KMOD_CPU_REGS_H
 
-#include <asm/extable.h>
-#include <asm/fpu/types.h>
 #include <asm/msr.h>
 #include <asm/tlbflush.h>
-#include <linux/thread_info.h>
 #include <linux/version.h>
 
 #if __has_include(<asm/cpuid/api.h>)
@@ -40,28 +37,5 @@ static inline int gflux_rdmsr_safe(u32 msr, u64 *value)
 	*value = (u64)high << 32 | low;
 	return ret;
 }
-
-#ifdef TIF_NOTIFY_SIGNAL
-#define GFLUX_TIF_NOTIFY_SIGNAL TIF_NOTIFY_SIGNAL
-#else
-#define GFLUX_TIF_NOTIFY_SIGNAL TIF_SIGPENDING
-#endif
-
-/* Older host headers expose XSTATE_OP through fpu/internal.h. */
-#if __has_include(<asm/fpu/internal.h>)
-#include <asm/fpu/internal.h>
-#endif
-#ifdef XSTATE_OP
-#define GFLUX_XSTATE_OP XSTATE_OP
-#else
-#define GFLUX_XSTATE_OP(op, st, lmask, hmask, err)                       \
-	asm volatile("1:" op "\n\t"                                     \
-		     "xor %[err], %[err]\n"                             \
-		     "2:\n\t" _ASM_EXTABLE_TYPE(1b, 2b,                 \
-						EX_TYPE_FAULT_MCE_SAFE) \
-		     : [err] "=a"(err)                                  \
-		     : "D"(st), "m"(*st), "a"(lmask), "d"(hmask)        \
-		     : "memory")
-#endif
 
 #endif /* _GFLUX_KMOD_CPU_REGS_H */

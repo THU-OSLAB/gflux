@@ -16,7 +16,6 @@ gflux-kmod-dir := $(dir $(lastword $(MAKEFILE_LIST)))
 
 KDIR ?= /lib/modules/$(shell uname -r)/build
 DEBUG ?=
-DEVICE_MODE ?= 666
 
 ccflags-y += -I$(src)/../../../abi/include
 ccflags-y += -I$(src) -I$(src)/$(GFLUX_MM)
@@ -47,20 +46,6 @@ clean:
 
 insmod: rmmod
 	sudo insmod $(module).ko
-ifeq ($(GFLUX_MM),shadow)
-	major=$$(awk '$$2 == "$(module)" {print $$1}' /proc/devices | tail -n1); \
-	if [ -z "$$major" ]; then \
-	echo "failed to resolve major number for $(module)"; \
-	exit 1; \
-	fi; \
-	sudo mknod /dev/$(module) c $$major 0; \
-	sudo chmod $(DEVICE_MODE) /dev/$(module); \
-	sudo mknod /dev/$(module)_mm c $$major 1; \
-	sudo chmod $(DEVICE_MODE) /dev/$(module)_mm
-endif
 
 rmmod:
-ifeq ($(GFLUX_MM),shadow)
-	sudo rm -f /dev/$(module) /dev/$(module)_mm
-endif
 	@if [ -d /sys/module/$(module) ]; then sudo rmmod $(module); fi

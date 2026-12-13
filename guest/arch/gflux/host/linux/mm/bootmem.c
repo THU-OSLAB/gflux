@@ -65,10 +65,8 @@ static void __init bootmem_alloc_region(unsigned long *base, unsigned long size,
 		chunk_start = (phys_addr_t)gflux_ops_page_alloc(
 			(void *)chunk_base, chunk_size, alloc_align,
 			GFLUX_PAGE_ALLOC_MAKE_FLAGS(nid, alloc_flags));
-		if (!chunk_start || chunk_start != chunk_base) {
-			gflux_debug("failed to allocate memory\n");
-			host_exit_group(1);
-		}
+		if (chunk_start != chunk_base)
+			panic("cannot allocate guest RAM at 0x%lx", chunk_base);
 
 		memblock_add_node(chunk_start, chunk_size, nid, 0);
 		*base += chunk_size;
@@ -88,19 +86,12 @@ void __init bootmem_init(unsigned long mem_sz)
 
 	base_addr = memory_start;
 	bootmem_alloc_region(&base_addr, mem_size, PAGE_SIZE, PAGE_SIZE, 0);
-	if (base_addr != memory_end) {
-		gflux_debug("bootmem layout mismatch: 0x%lx != 0x%lx\n",
-			   base_addr, memory_end);
-		host_exit_group(1);
-	}
 
 	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_REGISTER_RAM, mem_size))
 		panic("cannot register guest RAM");
 
 	update_max_low_pfn(memory_end);
 	min_low_pfn = PFN_DOWN(memory_start);
-
-	gflux_debug("kernel memory: 0x%lx - 0x%lx\n", memory_start, memory_end);
 
 	empty_zero_page = memblock_alloc(PAGE_SIZE, PAGE_SIZE);
 	memset(empty_zero_page, 0, PAGE_SIZE);

@@ -933,17 +933,13 @@ static struct console gflux_cons0 = {
 	.index = -1,
 };
 
-static int __init gflux_printk_init(void)
+/* Registered first in setup_arch(), so that an early panic reaches the host. */
+void __init gflux_cons_register(void)
 {
 	register_console(&gflux_cons0);
-	return 0;
 }
-console_initcall(gflux_printk_init);
 
-/*
- * TTY registration needs the character-device and TTY classes initialized.
- * The printk console is independent and already captures early diagnostics.
- */
+/* TTY registration needs the character-device and TTY classes initialized. */
 static int __init gflux_cons_init(void)
 {
 	int ret;

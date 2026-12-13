@@ -6,7 +6,9 @@
 
 #include <asm/current.h>
 
+#ifdef CONFIG_GFLUX_HOST_UOS
 #include <asm/host_smp.h>
+#endif
 
 #ifdef CONFIG_SMP
 

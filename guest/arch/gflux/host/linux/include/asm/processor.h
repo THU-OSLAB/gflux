@@ -162,14 +162,6 @@ static __always_inline void wrgsbase(u64 val)
 	asm volatile("wrgsbase %0" : : "r"(val));
 }
 
-/* read physical cpu id through rdtscp */
-static inline int get_host_cpu_id(void)
-{
-	unsigned int eax, ecx, edx;
-	asm volatile("rdtscp" : "=a"(eax), "=d"(edx), "=c"(ecx));
-	return ecx & 0xff;
-}
-
 static inline void wrfsbase(u64 val)
 {
 	asm volatile("wrfsbase %0" : : "r"(val));

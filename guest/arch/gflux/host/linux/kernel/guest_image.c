@@ -70,7 +70,6 @@ int __init gflux_guest_image_start(const struct gflux_guest_image_host *host, co
 	binding.ops = (struct gflux_host_operations *)host->operations;
 	host_main = host->main;
 	binding.main = guest_main_task;
-	binding.max_cpus = host->possible_cpus;
 	binding.nr_cpus = host->cpus;
 	binding.wait_status = host->wait_status;
 	binding.counter_hz = host->counter_hz;

@@ -98,40 +98,22 @@ static irqreturn_t gflux_timer_interrupt(int irq, void *dev_id)
 
 int __init gflux_host_timer_init(void)
 {
-	int ret = 0;
+	int ret;
 
 	gflux_timer_irq = irq_alloc_desc(NUMA_NO_NODE);
-	if (gflux_timer_irq < 0) {
-		gflux_debug("failed to allocate timer irq %d\n",
-			  gflux_timer_irq);
-		goto out;
-	}
+	if (gflux_timer_irq < 0)
+		return gflux_timer_irq;
 	irq_set_percpu_devid(gflux_timer_irq);
 	irq_set_chip_and_handler(gflux_timer_irq, &dummy_irq_chip,
 				 handle_percpu_irq);
 
 	ret = request_percpu_irq(gflux_timer_irq, gflux_timer_interrupt,
 				 "irq-timer", &irq_clock_event);
-	if (ret) {
-		gflux_debug("failed to register timer irq %d\n", ret);
-		goto out;
-	}
+	if (ret)
+		return ret;
 
-	ret = cpuhp_setup_state(CPUHP_AP_CLINT_TIMER_STARTING,
-				"clockevents/gflux/timer:starting",
-				irq_timer_starting_cpu,
-				irq_timer_dying_cpu);
-	if (ret) {
-		gflux_debug("cpuhp setup state failed %d\n", ret);
-		goto out_free_irq;
-	}
-
-	pr_info("timer initialized\n");
-
-	return 0;
-out_free_irq:
-	free_percpu_irq(gflux_timer_irq, &irq_clock_event);
-out:
-	gflux_debug("failed to init timer\n");
-	return ret;
+	return cpuhp_setup_state(CPUHP_AP_CLINT_TIMER_STARTING,
+				 "clockevents/gflux/timer:starting",
+				 irq_timer_starting_cpu,
+				 irq_timer_dying_cpu);
 }

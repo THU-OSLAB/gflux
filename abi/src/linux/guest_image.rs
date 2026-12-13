@@ -3,7 +3,7 @@ use super::host_ops::Operations;
 use core::ffi::{c_char, c_int, c_void};
 
 pub const MAGIC: u32 = 0x4746_4e31;
-pub const VERSION: u16 = 6;
+pub const VERSION: u16 = 7;
 pub const X86: u16 = 1;
 pub const SMP: u32 = 8;
 pub const POSIX_USER_RETURN: u32 = 256;
@@ -36,7 +36,6 @@ pub struct Host {
     pub operations: *const Operations,
     pub reserved: usize,
     pub main: Option<unsafe extern "C" fn(*mut c_void)>,
-    pub possible_cpus: c_int,
     pub cpus: c_int,
     pub wait_status: *mut c_int,
     pub counter_hz: u64,

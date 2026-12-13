@@ -17,8 +17,8 @@ through the versioned `gflux-abi` contract. Only register transitions and signal
 entry use assembly.
 
 The host process confines its own filesystem accesses with Landlock after it
-has opened the guest image, the control devices and the diagnostics file:
-only the inherited export trees and `/dev/gflux*` remain reachable by path.
+has opened the guest image and the diagnostics file: only the inherited
+export trees and the module's device node remain reachable by path.
 Set `GFLUX_HOST_FS_UNCONFINED=1` to disable this confinement while debugging.
 
 Build with the root Makefile:

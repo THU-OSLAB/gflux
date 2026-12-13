@@ -23,8 +23,6 @@ static long gflux_mm_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 			return -EXDEV;
 	}
 	switch (cmd) {
-	case GFLUX_DEV_IO_POSSIBLE_CPUS:
-		return nr_cpu_ids;
 	case GFLUX_DETACH_GUEST:
 		return current->mm == ctx->control_mm ? gflux_runtime_register(ctx, arg) : -EXDEV;
 	case GFLUX_DETACH_RUN:

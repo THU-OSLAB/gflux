@@ -70,18 +70,12 @@ pub fn install(config: &LinuxBoot) -> io::Result<()> {
             .map_err(|error| io::Error::other(format!("export {}: {error}", export.tag)))?;
     }
     #[cfg(feature = "detach")]
-    let devices = [gflux_abi::linux::detach::DEVICE_PATH];
+    let path = gflux_abi::linux::detach::DEVICE_PATH;
     #[cfg(not(feature = "detach"))]
-    let devices = [
-        gflux_abi::linux::abi::DEVICE_PATH,
-        gflux_abi::linux::abi::MM_DEVICE_PATH,
-    ];
-    for path in devices {
-        let device =
-            open_path(path).map_err(|error| io::Error::other(format!("{path}: {error}")))?;
-        add_rule(&ruleset, device.as_raw_fd(), FS_READ_FILE | FS_WRITE_FILE)
-            .map_err(|error| io::Error::other(format!("{path}: {error}")))?;
-    }
+    let path = gflux_abi::linux::abi::DEVICE_PATH;
+    let device = open_path(path).map_err(|error| io::Error::other(format!("{path}: {error}")))?;
+    add_rule(&ruleset, device.as_raw_fd(), FS_READ_FILE | FS_WRITE_FILE)
+        .map_err(|error| io::Error::other(format!("{path}: {error}")))?;
     restrict_self(&ruleset)
 }
 

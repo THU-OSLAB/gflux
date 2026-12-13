@@ -28,6 +28,7 @@
 #include <asm/vdso.h>
 
 #include <asm/boot.h>
+#include <asm/console.h>
 #include <asm/processor.h>
 
 
@@ -47,8 +48,6 @@ static int cmd_line_len __initdata = COMMAND_LINE_SIZE;
 
 DEFINE_EARLY_PER_CPU(bool, init_done, false);
 DEFINE_EARLY_PER_CPU(bool, boot_flag, false);
-
-char **early_debug_buf;
 
 /* Diagnostics can run on guest_cr3, where host callbacks are unmapped. */
 void gflux_print(const char *str, unsigned int len)
@@ -86,6 +85,7 @@ void __init setup_arch(char **cl)
 	*cl = cmd_line;
 
 	panic_blink = gflux_panic_blink;
+	gflux_cons_register();
 
 	fill_cpuinfo(&boot_cpu_data);
 
@@ -170,12 +170,6 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 	 * record their own on entry.
 	 */
 	this_cpu_write(tls_pcpu.host_fsbase, rdfsbase());
-
-	/* init early debug buffer */
-	early_debug_buf =
-		(char **)gflux_ops_mem_alloc(host->max_cpus * sizeof(char *));
-	for (i = 0; i < host->max_cpus; i++)
-		early_debug_buf[i] = (char *)gflux_ops_mem_alloc(4096);
 
 	gflux_host_dev_init();
 	gflux_thread_state_init(0);

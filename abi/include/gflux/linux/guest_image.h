@@ -6,7 +6,7 @@
 #include <gflux/linux/switcher.h>
 
 #define GFLUX_GUEST_IMAGE_MAGIC 0x47464e31U
-#define GFLUX_GUEST_IMAGE_VERSION 6
+#define GFLUX_GUEST_IMAGE_VERSION 7
 #define GFLUX_GUEST_IMAGE_X86 1
 #define GFLUX_GUEST_IMAGE_SMP 8U
 #define GFLUX_GUEST_IMAGE_POSIX_USER_RETURN 256U
@@ -36,7 +36,6 @@ struct gflux_guest_image_host {
 	const void *operations;
 	void *reserved;
 	void (*main)(void *);
-	int possible_cpus;
 	int cpus;
 	int *wait_status;
 	unsigned long counter_hz;

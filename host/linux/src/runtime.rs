@@ -6,7 +6,6 @@ use crate::{
     arch::x86 as arch,
     bootstrap::Program,
     confine, cpu,
-    device::Module,
     kernel::Kernel,
     memory::{Mapping, PageSize},
     seccomp::Filter,
@@ -54,7 +53,6 @@ unsafe impl Sync for HostThread {}
 
 struct State<'a> {
     kernel: &'a Kernel,
-    module: &'a Module,
     signals: &'a Actions<'a>,
     program: Program,
     diagnostics: Option<std::fs::File>,
@@ -140,7 +138,6 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
         usize::try_from(config.memory_bytes)
             .map_err(|_| invalid("guest RAM size exceeds the address space"))?,
     )?;
-    let module = Box::new(Module::open(config.cpus.len())?);
     let signals = Box::new(unsafe { Actions::install(&kernel)? });
     let mut host_threads = Vec::new();
     for (logical, physical) in placement.cpus().iter().copied().enumerate() {
@@ -171,7 +168,6 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
         .map_or(libc::STDERR_FILENO, AsRawFd::as_raw_fd);
     let state = Box::new(State {
         kernel: &kernel,
-        module: &module,
         signals: &signals,
         program: Program::prepare(&config)?,
         diagnostics,
@@ -441,7 +437,6 @@ unsafe extern "C" fn enter(argument: *mut c_void) {
             operations: &state.operations,
             reserved: 0,
             main: Some(main_task),
-            possible_cpus: state.module.possible_cpus() as i32,
             cpus: state.host_threads.len() as i32,
             wait_status: state.wait_status.get(),
             counter_hz: state.counter_hz,

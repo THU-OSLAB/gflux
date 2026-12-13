@@ -55,8 +55,7 @@ internals tested on Ubuntu 6.8.0-155-generic.
 
 ## Shadow
 
-`/dev/gflux` exposes the shared control page and host CPU count.
-`/dev/gflux_mm` belongs to one host mm. It owns guest RAM registration,
+Each open file of `/dev/gflux` belongs to one host mm. It owns guest RAM registration,
 application shadow roots, and registered vCPUs. A guest task
 switch binds a shadow root without changing the host mm. A published leaf
 holds no page reference. One MMU notifier per host mm clears leaves when the

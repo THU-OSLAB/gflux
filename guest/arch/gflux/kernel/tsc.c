@@ -438,7 +438,6 @@ void __init time_init(void)
 
 	clocksource_register_khz(&clocksource_tsc, tsc_khz);
 
-	gflux_host_timer_init();
-
-	return;
+	if (gflux_host_timer_init())
+		panic("cannot initialize the guest timer");
 }
