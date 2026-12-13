@@ -14,7 +14,6 @@ use gflux_abi::linux::agent::{DATA_MAX, MESSAGE_MAX, Message};
 use platform::console::pty;
 use platform::fd::AsyncFdIo;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{ioctl_tiocsctty, setsid};
 use rustix::termios::tcgetwinsize;
@@ -79,14 +78,7 @@ pub(super) async fn exec(state: &Path, options: &ExecOptions, guard: File) -> io
     if let Some(socket) = &options.console_socket {
         command.arg(socket);
     }
-    let fd = report_end.as_raw_fd();
-    // SAFETY: fcntl is async-signal-safe and report_end outlives spawn.
-    unsafe {
-        command.pre_exec(move || {
-            fcntl_setfd(BorrowedFd::borrow_raw(fd), FdFlags::empty())?;
-            Ok(())
-        });
-    }
+    platform::fd::inherit(command.as_std_mut(), vec![report_end]);
     // For --detach the shim is the subreaper. Tokio's Child::drop calls
     // try_wait and can consume a short-lived proxy's exit status before
     // reparenting. A std Child leaves that status for the shim.
@@ -98,7 +90,6 @@ pub(super) async fn exec(state: &Path, options: &ExecOptions, guard: File) -> io
         (child.id().expect("newly spawned exec proxy"), Some(child))
     };
     drop(command);
-    drop(report_end);
     set_nonblocking(&report)?;
     let report = AsyncFdIo::new(report)?;
     let mut reply = Vec::new();

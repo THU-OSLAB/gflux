@@ -2,12 +2,11 @@
 //! carries a signal to the guest init, and the signal descriptor an exec proxy
 //! relays from. The libc calls for signals of the runtime live here.
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, OwnedFd};
 
 use gflux_abi::linux::signal::{SIGNAL_DOORBELL, kill_signal};
 use platform::AsyncFdIo;
 use platform::process::ProcessIdentity;
-use rustix::process::{Pid, PidfdFlags, getpid, getuid, pidfd_open};
 
 const NAMES: [(&str, i32); 34] = [
     ("HUP", libc::SIGHUP),
@@ -77,53 +76,10 @@ pub(super) fn parse(name: &str) -> io::Result<i32> {
     Ok(signal)
 }
 
-/// The queued-signal (`SI_QUEUE`) layout of the 128-byte x86-64 siginfo.
-#[repr(C)]
-struct QueuedSignal {
-    signo: i32,
-    errno: i32,
-    code: i32,
-    _pad: i32,
-    pid: i32,
-    uid: u32,
-    value: usize,
-    _rest: [u64; 12],
-}
-
-const _: () = assert!(size_of::<QueuedSignal>() == 128);
-
 /// Queue `signal` for the guest init on the host process's doorbell; init
 /// passes it on to the workload.
 pub(super) fn forward(host: &ProcessIdentity, signal: i32) -> io::Result<()> {
-    let pid = Pid::from_raw(host.pid).ok_or_else(|| io::Error::other("invalid host PID"))?;
-    let pidfd = pidfd_open(pid, PidfdFlags::empty())?;
-    if !host.alive()? {
-        return Err(io::Error::other("container host process has exited"));
-    }
-    let info = QueuedSignal {
-        signo: SIGNAL_DOORBELL,
-        errno: 0,
-        code: libc::SI_QUEUE,
-        _pad: 0,
-        pid: getpid().as_raw_nonzero().get(),
-        uid: getuid().as_raw(),
-        value: kill_signal(signal) as usize,
-        _rest: [0; 12],
-    };
-    // SAFETY: info is a complete siginfo for this synchronous call.
-    if unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            pidfd.as_raw_fd(),
-            SIGNAL_DOORBELL,
-            &info,
-            0u32,
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    host.signal_queued(SIGNAL_DOORBELL, kill_signal(signal) as usize)
 }
 
 /// True for a signal an exec proxy relays to its guest process: every
@@ -152,7 +108,9 @@ pub(super) struct Relay(AsyncFdIo);
 
 impl Relay {
     pub(super) fn install() -> io::Result<Self> {
-        // SAFETY: set is plain storage that the sigset calls initialize.
+        // SAFETY: the sigset is zeroed and initialized by sigemptyset and
+        // sigaddset; signalfd reads the same libc sigset layout, and the mask
+        // applies to this single-threaded proxy.
         let fd = unsafe {
             let mut set = std::mem::zeroed();
             libc::sigemptyset(&mut set);

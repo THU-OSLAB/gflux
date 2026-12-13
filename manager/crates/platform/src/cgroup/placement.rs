@@ -3,11 +3,15 @@ use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+
+use rustix::fs::{
+    AtFlags, FlockOperation, Mode, OFlags, flock, fstatfs, mkdirat, openat, unlinkat,
+};
+use rustix::io::{Errno, write};
 
 const MOUNT: &str = "/sys/fs/cgroup";
 const RECORD: &str = "cgroups.json";
@@ -17,12 +21,7 @@ fn root() -> io::Result<File> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
         .open(MOUNT)?;
-    let mut stat = std::mem::MaybeUninit::uninit();
-    // SAFETY: fstatfs initializes stat on success.
-    if unsafe { libc::fstatfs(dir.as_raw_fd(), stat.as_mut_ptr()) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if unsafe { stat.assume_init().f_type } != libc::CGROUP2_SUPER_MAGIC {
+    if fstatfs(&dir)?.f_type as u64 != libc::CGROUP2_SUPER_MAGIC as u64 {
         return Err(io::Error::other("cgroupsPath requires a cgroup v2 mount"));
     }
     Ok(dir)
@@ -43,19 +42,13 @@ fn relative(path: &Path) -> io::Result<PathBuf> {
     Ok(result)
 }
 
-fn open_at(parent: &File, name: &CStr, flags: i32) -> io::Result<File> {
-    let fd = unsafe {
-        libc::openat(
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            flags | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: openat transferred a new descriptor.
-    Ok(unsafe { File::from_raw_fd(fd) })
+fn open_at(parent: &File, name: &CStr, flags: OFlags) -> io::Result<File> {
+    Ok(File::from(openat(
+        parent,
+        name,
+        flags | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -85,14 +78,12 @@ impl Placement {
             for part in path.iter() {
                 prefix.push(part);
                 let name = CString::new(part.as_encoded_bytes())?;
-                let fresh = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o755) } == 0;
-                if !fresh {
-                    let err = io::Error::last_os_error();
-                    if err.kind() != io::ErrorKind::AlreadyExists {
-                        return Err(err);
-                    }
-                }
-                parent = open_at(&parent, &name, libc::O_DIRECTORY | libc::O_RDONLY)?;
+                let fresh = match mkdirat(&parent, &name, Mode::from_raw_mode(0o755)) {
+                    Ok(()) => true,
+                    Err(Errno::EXIST) => false,
+                    Err(error) => return Err(error.into()),
+                };
+                parent = open_at(&parent, &name, OFlags::DIRECTORY | OFlags::RDONLY)?;
                 if fresh {
                     let meta = parent.metadata()?;
                     created.push(Created {
@@ -101,7 +92,7 @@ impl Placement {
                         ino: meta.ino(),
                     });
                     if cpu_weight.is_some() && prefix != path {
-                        open_at(&parent, c"cgroup.subtree_control", libc::O_WRONLY)?
+                        open_at(&parent, c"cgroup.subtree_control", OFlags::WRONLY)?
                             .write_all(b"+cpu")?;
                     }
                 }
@@ -109,10 +100,10 @@ impl Placement {
             if let Some(weight) = cpu_weight {
                 let value = weight.to_string();
                 if created.last().is_some_and(|node| node.path == path) {
-                    open_at(&parent, c"cpu.weight", libc::O_WRONLY)?.write_all(value.as_bytes())?;
+                    open_at(&parent, c"cpu.weight", OFlags::WRONLY)?.write_all(value.as_bytes())?;
                 } else {
                     let mut current = String::new();
-                    open_at(&parent, c"cpu.weight", libc::O_RDONLY)?
+                    open_at(&parent, c"cpu.weight", OFlags::RDONLY)?
                         .read_to_string(&mut current)?;
                     if current.trim() != value {
                         return Err(io::Error::other(
@@ -121,7 +112,7 @@ impl Placement {
                     }
                 }
             }
-            open_at(&parent, c"cgroup.procs", libc::O_WRONLY)
+            open_at(&parent, c"cgroup.procs", OFlags::WRONLY)
         })();
         match result {
             Ok(membership) => Ok(Self {
@@ -155,15 +146,17 @@ impl Placement {
     /// Foreground callers stay in their existing cgroup.
     pub fn place_child(&self, command: &mut Command) -> io::Result<()> {
         let fd = self.membership.try_clone()?;
-        // SAFETY: the closure retains fd through spawn and calls only write
-        // between fork and exec. "0" moves the calling child, including its threads.
+        let hook = move || -> io::Result<()> {
+            if write(&fd, b"0")? != 1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        };
+        // SAFETY: the hook retains fd through spawn and performs only write,
+        // which is async-signal-safe, between fork and exec. "0" moves the
+        // calling child, including its threads.
         unsafe {
-            command.pre_exec(move || {
-                if libc::write(fd.as_raw_fd(), b"0".as_ptr().cast(), 1) != 1 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
+            command.pre_exec(hook);
         }
         Ok(())
     }
@@ -174,24 +167,21 @@ fn remove_owned(nodes: &[Created]) -> io::Result<Vec<Created>> {
     for node in nodes.iter().rev() {
         let rel = relative(&node.path)?;
         let mut parent = root()?;
-        let result = (|| {
+        let result: io::Result<()> = (|| {
             for part in rel.parent().unwrap().iter() {
                 parent = open_at(
                     &parent,
                     &CString::new(part.as_encoded_bytes())?,
-                    libc::O_DIRECTORY | libc::O_RDONLY,
+                    OFlags::DIRECTORY | OFlags::RDONLY,
                 )?;
             }
             let name = CString::new(rel.file_name().unwrap().as_encoded_bytes())?;
-            let dir = open_at(&parent, &name, libc::O_DIRECTORY | libc::O_RDONLY)?;
+            let dir = open_at(&parent, &name, OFlags::DIRECTORY | OFlags::RDONLY)?;
             let m = dir.metadata()?;
             if (m.dev(), m.ino()) != (node.dev, node.ino) {
                 return Ok(());
             }
-            if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            unlinkat(&parent, &name, AtFlags::REMOVEDIR)?;
             Ok(())
         })();
         if let Err(e) = result {
@@ -221,9 +211,7 @@ pub fn lock_state_root(state: &Path) -> io::Result<File> {
             .parent()
             .ok_or_else(|| io::Error::other("missing runtime root"))?,
     )?;
-    if unsafe { libc::flock(root.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    flock(&root, FlockOperation::LockExclusive)?;
     Ok(root)
 }
 

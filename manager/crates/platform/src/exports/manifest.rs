@@ -6,6 +6,8 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
 
+use rustix::thread::CpuSet;
+
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -49,10 +51,7 @@ impl Manifest {
                 "hostfs requires version=1 and a bounded nonempty export list",
             ));
         }
-        if self
-            .host_cpu
-            .is_some_and(|cpu| cpu >= libc::CPU_SETSIZE as usize)
-        {
+        if self.host_cpu.is_some_and(|cpu| cpu >= CpuSet::MAX_CPU) {
             return Err(invalid("host_cpu exceeds Linux CPU set capacity"));
         }
         let mut tags = BTreeSet::new();

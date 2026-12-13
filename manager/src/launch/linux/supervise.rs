@@ -1,10 +1,8 @@
 //! Linux host process supervision: terminal handoff, signal forwarding and result.
 use std::fs;
 use std::io::{self, Write};
-use std::mem::zeroed;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -19,7 +17,8 @@ use platform::Watcher;
 use platform::cgroup;
 use platform::console::pty;
 use platform::process::{OwnedChild, ProcessIdentity, Signal, Signals};
-use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::stdio::stdin;
+use rustix::termios::{OptionalActions, Termios, tcgetattr, tcsetattr};
 use tokio::time::{Instant, sleep_until};
 
 use crate::launch::linux::{
@@ -29,34 +28,24 @@ use crate::launch::linux::{
     release_startup_heap,
 };
 use crate::oci;
-use platform::exports::tree;
 
-struct Terminal(Option<libc::termios>);
+struct Terminal(Option<Termios>);
 impl Terminal {
     fn acquire(enabled: bool) -> io::Result<Self> {
         if !enabled {
             return Ok(Self(None));
         }
-        let mut saved = unsafe { zeroed() };
-        if unsafe { libc::tcgetattr(0, &mut saved) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut raw = saved;
-        unsafe {
-            libc::cfmakeraw(&mut raw);
-        }
-        if unsafe { libc::tcsetattr(0, libc::TCSANOW, &raw) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let saved = tcgetattr(stdin())?;
+        let mut raw = saved.clone();
+        raw.make_raw();
+        tcsetattr(stdin(), OptionalActions::Now, &raw)?;
         Ok(Self(Some(saved)))
     }
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
         if let Some(saved) = &self.0 {
-            unsafe {
-                libc::tcsetattr(0, libc::TCSANOW, saved);
-            }
+            let _ = tcsetattr(stdin(), OptionalActions::Now, saved);
         }
     }
 }
@@ -98,7 +87,7 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             prepared.netns = None;
         }
     }
-    let agent = control
+    let mut agent = control
         .map(|control| {
             agent::listen(
                 control
@@ -132,16 +121,9 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         let (width, height) = prepared.console_size;
         pty::attach(&mut command, socket, width, height)?;
     }
-    tree::install(&mut command, trees);
-    if let Some(listener) = &agent {
-        let fd = listener.as_raw_fd();
-        // SAFETY: the listener remains alive until the child has been spawned.
-        unsafe {
-            command.pre_exec(move || {
-                fcntl_setfd(BorrowedFd::borrow_raw(fd), FdFlags::empty())?;
-                Ok(())
-            });
-        }
+    platform::fd::inherit(&mut command, trees);
+    if let Some(listener) = agent.take() {
+        platform::fd::inherit(&mut command, vec![listener]);
     }
     let cgroup_lock = match (
         prepared.cgroup_path.as_ref(),
@@ -173,7 +155,6 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         OwnedChild::spawn(&mut command, true)?
     };
     drop(command);
-    drop(agent);
     if let Some(control) = control {
         let host_process = ProcessIdentity::capture(child.id() as i32)?;
         let path = control
@@ -245,13 +226,12 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
                         "repeated supervisor signal",
                     ));
                 }
-                unsafe {
-                    let value = libc::sigval {
-                        sival_ptr: signal::kill_signal(signal.as_raw()) as usize as *mut libc::c_void,
-                    };
-                    if libc::sigqueue(child_pid as _, signal::SIGNAL_DOORBELL, value) != 0 {
-                        break Err(io::Error::last_os_error());
-                    }
+                if let Err(error) = platform::os::queue_signal(
+                    child_pid as i32,
+                    signal::SIGNAL_DOORBELL,
+                    signal::kill_signal(signal.as_raw()) as usize,
+                ) {
+                    break Err(error);
                 }
                 signal_deadline = Some(Instant::now() + Duration::from_secs(5));
             }

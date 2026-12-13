@@ -60,10 +60,12 @@ impl Options {
                 .map_err(io::Error::other)?;
             let seconds = now.as_secs() as libc::time_t;
             let mut tm = std::mem::MaybeUninit::uninit();
-            // SAFETY: both pointers refer to valid time_t/tm storage for this call.
+            // SAFETY: `seconds` and `tm` are valid storage, and gmtime_r
+            // initializes `tm` when it returns non-null.
             if unsafe { libc::gmtime_r(&seconds, tm.as_mut_ptr()) }.is_null() {
                 return Err(io::Error::last_os_error());
             }
+            // SAFETY: gmtime_r returned non-null and initialized `tm`.
             let tm = unsafe { tm.assume_init() };
             let time = format!(
                 "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}Z",

@@ -284,7 +284,7 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
         Err(e) => return Err(e),
     };
     let meta = fs::metadata(&root)?;
-    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+    if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
         return Err(error(
             "runtime root must be owned by the caller and protected from other writers",
         ));

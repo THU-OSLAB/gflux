@@ -1,20 +1,23 @@
 //! Interactive UART bytes plus a private virtio-port terminal control channel.
 //! The supervisor owns host terminal I/O; QEMU has no host TTY descriptors.
 use std::collections::VecDeque;
-use std::io::{self, Write};
-use std::mem::zeroed;
-use std::os::fd::{AsFd, AsRawFd};
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::net::{RecvFlags, recv};
+use rustix::termios::{
+    OptionalActions, Termios, Winsize, isatty, tcgetattr, tcgetwinsize, tcsetattr,
+};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::console::transport::{
-    accept, read_fd, read_retry, ready_fd, ready_raw, wait_ready, write_fd, write_retry,
+    HostFd, PendingBytes, accept_with_hello, host_fd, read_retry, ready_fd, wait_any, wait_ready,
+    write_retry,
 };
 use crate::fd::AsyncFdIo;
 use crate::process::OwnedChild;
@@ -46,7 +49,7 @@ fn enqueue_control(
     Ok(())
 }
 
-fn resize_frame(size: libc::winsize) -> [u8; FRAME] {
+fn resize_frame(size: Winsize) -> [u8; FRAME] {
     let mut frame = [0; FRAME];
     frame[0] = RESIZE;
     for (index, value) in [size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel]
@@ -58,37 +61,20 @@ fn resize_frame(size: libc::winsize) -> [u8; FRAME] {
     frame
 }
 
-#[derive(Default)]
-struct Buffer {
-    bytes: Vec<u8>,
-    sent: usize,
-}
-
-impl Buffer {
-    fn empty(&self) -> bool {
-        self.bytes.is_empty()
+fn drain(buffer: &mut PendingBytes, fd: BorrowedFd<'_>) -> io::Result<usize> {
+    if buffer.remaining().is_empty() {
+        return Ok(0);
     }
-
-    fn drain(&mut self, fd: i32) -> io::Result<usize> {
-        if self.empty() {
-            return Ok(0);
+    match write_retry(fd, buffer.remaining())? {
+        Some(0) => Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "terminal write made no progress",
+        )),
+        Some(count) => {
+            buffer.advance(count);
+            Ok(count)
         }
-        let left = &self.bytes[self.sent..];
-        match write_fd(fd, left)? {
-            Some(0) => Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "terminal write made no progress",
-            )),
-            Some(count) => {
-                self.sent += count;
-                if self.sent == self.bytes.len() {
-                    self.bytes.clear();
-                    self.sent = 0;
-                }
-                Ok(count)
-            }
-            None => Ok(0),
-        }
+        None => Ok(0),
     }
 }
 
@@ -97,13 +83,13 @@ pub struct Bridge {
     paths: [PathBuf; 2],
     sockets: Vec<UnixStream>,
     socket_ready: Vec<AsyncFdIo>,
-    input: Buffer,
-    output: Buffer,
+    input: PendingBytes,
+    output: PendingBytes,
     controls: VecDeque<[u8; FRAME]>,
     control_sent: usize,
-    flags: [Option<i32>; 2],
+    flags: [HostFd; 2],
     host_ready: [Option<AsyncFdIo>; 2],
-    termios: Option<libc::termios>,
+    termios: Option<Termios>,
     hung_up: bool,
     output_closed: bool,
     notify: Notify,
@@ -122,31 +108,23 @@ impl Bridge {
         for listener in &listeners {
             listener.set_nonblocking(true)?;
         }
-        let mut bridge = Self {
+        // Capture before changing shared open-file-description flags.
+        Ok(Self {
             listeners,
             paths,
             sockets: Vec::new(),
             socket_ready: Vec::new(),
-            input: Buffer::default(),
-            output: Buffer::default(),
+            input: PendingBytes::default(),
+            output: PendingBytes::default(),
             controls: VecDeque::new(),
             control_sent: 0,
-            flags: [None; 2],
+            flags: [HostFd::save(0)?, HostFd::save(1)?],
             host_ready: [None, None],
             termios: None,
             hung_up: false,
             output_closed: false,
             notify: Notify::new(),
-        };
-        // Capture before changing shared open-file-description flags.
-        for fd in 0..2 {
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-            if flags < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            bridge.flags[fd as usize] = Some(flags);
-        }
-        Ok(bridge)
+        })
     }
 
     pub fn serial_path(&self) -> &Path {
@@ -178,48 +156,32 @@ impl Bridge {
     pub async fn connect(&mut self, child: &mut OwnedChild) -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         for index in 0..2 {
-            let socket = {
-                let listener = &self.listeners[index];
-                let ready = ready_fd(listener.as_fd())?;
-                accept(
-                    listener,
-                    &ready,
-                    child,
-                    deadline,
-                    "terminal connection failed",
-                )
-                .await?
-            };
+            let socket = accept_with_hello(
+                &self.listeners[index],
+                child,
+                deadline,
+                "terminal connection failed",
+                (index == 1).then_some(HELLO),
+            )
+            .await?;
             self.sockets.push(socket);
         }
-        self.sockets[1].write_all(&[HELLO])?;
         let mut socket_ready = Vec::new();
         for socket in &self.sockets {
             socket.set_nonblocking(true)?;
             socket_ready.push(ready_fd(socket.as_fd())?);
         }
         self.socket_ready = socket_ready;
-        if unsafe { libc::isatty(0) } == 1 {
-            let mut saved = unsafe { zeroed() };
-            if unsafe { libc::tcgetattr(0, &mut saved) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
+        if isatty(host_fd(0)) {
+            let saved = tcgetattr(host_fd(0))?;
+            let mut raw = saved.clone();
+            raw.make_raw();
             self.termios = Some(saved);
-            let mut raw = saved;
-            unsafe {
-                libc::cfmakeraw(&mut raw);
-            }
-            if unsafe { libc::tcsetattr(0, libc::TCSANOW, &raw) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
+            tcsetattr(host_fd(0), OptionalActions::Now, &raw)?;
         }
-        for fd in 0..2 {
-            if let Some(flags) = self.flags[fd] {
-                if unsafe { libc::fcntl(fd as i32, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                self.host_ready[fd] = Some(ready_raw(fd as i32)?);
-            }
+        for (fd, saved) in self.flags.iter_mut().enumerate() {
+            saved.nonblocking()?;
+            self.host_ready[fd] = Some(ready_fd(host_fd(fd))?);
         }
         Ok(())
     }
@@ -234,13 +196,11 @@ impl Bridge {
         if self.hung_up || self.termios.is_none() {
             return Ok(());
         }
-        let mut size: libc::winsize = unsafe { zeroed() };
-        if unsafe { libc::ioctl(0, libc::TIOCGWINSZ, &mut size) } < 0 {
-            if io::Error::last_os_error().raw_os_error() == Some(libc::EIO) {
-                return self.hangup();
-            }
-            return Err(io::Error::last_os_error());
-        }
+        let size = match tcgetwinsize(host_fd(0)) {
+            Ok(size) => size,
+            Err(Errno::IO) => return self.hangup(),
+            Err(error) => return Err(error.into()),
+        };
         // A zero dimension from a disappearing/unconfigured host PTY is not a resize.
         if size.ws_row == 0 || size.ws_col == 0 {
             return Ok(());
@@ -254,7 +214,7 @@ impl Bridge {
             frame[0] = HANGUP;
             self.enqueue(frame)?;
             self.hung_up = true;
-            self.input = Buffer::default();
+            self.input = PendingBytes::default();
         }
         Ok(())
     }
@@ -280,7 +240,7 @@ impl Bridge {
         if self.output_closed {
             return Ok(false);
         }
-        if !self.output.empty() {
+        if !self.output.remaining().is_empty() {
             return Ok(true);
         }
         let mut byte = [0u8; 1];
@@ -303,34 +263,28 @@ impl Bridge {
             }
             let mut futures = Vec::new();
             if !self.hung_up
-                && self.input.empty()
+                && self.input.remaining().is_empty()
                 && let Some(ready) = &self.host_ready[0]
             {
                 futures.push(wait_ready(ready, false));
             }
             if !self.output_closed
-                && !self.output.empty()
+                && !self.output.remaining().is_empty()
                 && let Some(ready) = &self.host_ready[1]
             {
                 futures.push(wait_ready(ready, true));
             }
-            if self.output.empty() {
+            if self.output.remaining().is_empty() {
                 futures.push(wait_ready(&self.socket_ready[0], false));
             }
-            if !self.input.empty() {
+            if !self.input.remaining().is_empty() {
                 futures.push(wait_ready(&self.socket_ready[0], true));
             }
             futures.push(wait_ready(&self.socket_ready[1], false));
             if !self.controls.is_empty() {
                 futures.push(wait_ready(&self.socket_ready[1], true));
             }
-            futures.push(Box::pin(async {
-                self.notify.notified().await;
-                Ok(())
-            }));
-            let (result, _, remaining) = futures_util::future::select_all(futures).await;
-            drop(remaining);
-            result?;
+            wait_any(futures, &self.notify).await?;
         }
     }
 
@@ -339,64 +293,61 @@ impl Bridge {
         let mut any = false;
         loop {
             let mut worked = false;
-            if !self.hung_up && self.input.empty() {
+            if !self.hung_up && self.input.remaining().is_empty() {
                 let mut bytes = [0; CHUNK];
-                match read_fd(0, &mut bytes) {
+                match read_retry(host_fd(0), &mut bytes) {
                     Ok(Some(0)) => {
                         self.hangup()?;
                         worked = true;
                     }
                     Ok(Some(got)) => {
-                        self.input.bytes.extend_from_slice(&bytes[..got]);
+                        self.input.extend(&bytes[..got]);
                         worked = true;
                     }
                     Ok(None) => {}
-                    Err(error) if error.raw_os_error() == Some(libc::EIO) => {
+                    Err(error) if matches!(Errno::from_io_error(&error), Some(Errno::IO)) => {
                         self.hangup()?;
                         worked = true;
                     }
-                    Err(error) if error.raw_os_error() == Some(libc::EBADF) => {
+                    Err(error) if matches!(Errno::from_io_error(&error), Some(Errno::BADF)) => {
                         return Err(io::Error::other("invalid terminal input"));
                     }
                     Err(error) => return Err(error),
                 }
             }
-            if !self.output_closed && !self.output.empty() {
-                match self.output.drain(1) {
+            if !self.output_closed && !self.output.remaining().is_empty() {
+                match drain(&mut self.output, host_fd(1)) {
                     Ok(0) => {}
                     Ok(_) => worked = true,
                     Err(error)
                         if matches!(
-                            error.raw_os_error(),
-                            Some(libc::EIO | libc::EPIPE | libc::EBADF)
+                            Errno::from_io_error(&error),
+                            Some(Errno::IO | Errno::PIPE | Errno::BADF)
                         ) =>
                     {
                         self.output_closed = true;
-                        self.output = Buffer::default();
+                        self.output = PendingBytes::default();
                         self.hangup()?;
                         worked = true;
                     }
                     Err(error) => return Err(error),
                 }
             }
-            if self.output.empty() {
+            if self.output.remaining().is_empty() {
                 let mut bytes = [0; CHUNK];
                 match read_retry(&self.sockets[0], &mut bytes)? {
                     Some(0) => return Err(io::Error::other("terminal UART disconnected")),
                     Some(count) => {
                         if !self.output_closed {
-                            self.output.bytes.extend_from_slice(&bytes[..count]);
+                            self.output.extend(&bytes[..count]);
                         }
                         worked = true;
                     }
                     None => {}
                 }
             }
-            if !self.input.empty() {
-                let uart = self.sockets[0].as_raw_fd();
-                if self.input.drain(uart)? > 0 {
-                    worked = true;
-                }
+            if drain(&mut self.input, self.sockets[0].as_fd())? > 0 {
+                worked = true;
             }
             if let Some(frame) = self.controls.front().copied() {
                 let start = self.control_sent;
@@ -433,17 +384,8 @@ impl Bridge {
 
 impl Drop for Bridge {
     fn drop(&mut self) {
-        if let Some(saved) = self.termios {
-            unsafe {
-                libc::tcsetattr(0, libc::TCSANOW, &saved);
-            }
-        }
-        for (fd, flags) in self.flags.iter().enumerate() {
-            if let Some(flags) = flags {
-                unsafe {
-                    libc::fcntl(fd as i32, libc::F_SETFL, *flags);
-                }
-            }
+        if let Some(saved) = &self.termios {
+            let _ = tcsetattr(host_fd(0), OptionalActions::Now, saved);
         }
     }
 }
@@ -454,7 +396,7 @@ mod tests {
 
     #[test]
     fn resize_wire_layout() {
-        let frame = resize_frame(libc::winsize {
+        let frame = resize_frame(Winsize {
             ws_row: 41,
             ws_col: 117,
             ws_xpixel: 640,

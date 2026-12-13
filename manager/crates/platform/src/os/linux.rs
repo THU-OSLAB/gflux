@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
-use std::mem::{size_of, zeroed};
+use std::mem::size_of;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, id};
 use std::time::{Duration, Instant};
@@ -8,8 +9,10 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::process::{
-    Pid, PidfdFlags, Signal, kill_process, kill_process_group, pidfd_open, pidfd_send_signal,
+    Pid, PidfdFlags, Signal, getpid, getppid, getuid, kill_process, kill_process_group, pidfd_open,
+    pidfd_send_signal, set_parent_process_death_signal, setpgid,
 };
+use rustix::thread::{CpuSet, sched_setaffinity};
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{Signal as TokioSignal, SignalKind, signal as unix_signal};
 use tokio::time::timeout;
@@ -18,18 +21,22 @@ use crate::fd::AsyncFdIo;
 
 /// Pin a thread to one host CPU.
 pub fn pin_thread(tid: u32, cpu: usize) -> io::Result<()> {
-    if cpu >= libc::CPU_SETSIZE as usize || tid > i32::MAX as u32 {
+    if cpu >= CpuSet::MAX_CPU || tid > i32::MAX as u32 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "CPU or thread ID exceeds Linux affinity capacity",
         ));
     }
-    let mut set: libc::cpu_set_t = unsafe { zeroed() };
-    unsafe { libc::CPU_SET(cpu, &mut set) };
-    if unsafe { libc::sched_setaffinity(tid as i32, size_of::<libc::cpu_set_t>(), &set) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    let mut set = CpuSet::new();
+    set.set(cpu);
+    let pid = match tid {
+        0 => None,
+        tid => Some(
+            Pid::from_raw(tid as i32)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid thread ID"))?,
+        ),
+    };
+    Ok(sched_setaffinity(pid, &set)?)
 }
 
 /// Async host control signals and terminal resize notifications.
@@ -65,20 +72,22 @@ impl Signals {
 /// Host processes and bridged OCI terminal VMs get private process groups. Raw
 /// bring-up VMs may retain the foreground group for direct stdio. Both get a
 /// parent-death signal and a post-prctl check.
-fn own(command: &mut Command, process_group: bool, parent_death_signal: i32) {
-    let parent = id() as libc::pid_t;
+fn own(command: &mut Command, process_group: bool, parent_death_signal: Signal) {
+    let parent = id() as i32;
+    let hook = move || -> io::Result<()> {
+        if process_group {
+            setpgid(None, None)?;
+        }
+        set_parent_process_death_signal(Some(parent_death_signal))?;
+        if getppid().map(Pid::as_raw_pid) != Some(parent) {
+            return Err(io::Error::from_raw_os_error(libc::ECHILD));
+        }
+        Ok(())
+    };
+    // SAFETY: the hook runs in the forked child before exec and performs only
+    // async-signal-safe rustix syscalls.
     unsafe {
-        command.pre_exec(move || {
-            if (process_group && libc::setpgid(0, 0) != 0)
-                || libc::prctl(libc::PR_SET_PDEATHSIG, parent_death_signal, 0, 0, 0) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            if libc::getppid() != parent {
-                return Err(io::Error::from_raw_os_error(libc::ECHILD));
-            }
-            Ok(())
-        });
+        command.pre_exec(hook);
     }
 }
 
@@ -90,7 +99,7 @@ pub struct OwnedChild {
 
 impl OwnedChild {
     pub fn spawn(command: &mut Command, process_group: bool) -> io::Result<Self> {
-        Self::spawn_with_parent_signal(command, process_group, libc::SIGTERM)
+        Self::spawn_with_parent_signal(command, process_group, Signal::TERM)
     }
 
     /// The Linux host process runs the guest kernel and the container
@@ -101,13 +110,13 @@ impl OwnedChild {
     /// reap it. The supervisor itself is spawned without a parent-death signal
     /// because it outlives the short-lived `create` command.
     pub fn spawn_container(command: &mut Command) -> io::Result<Self> {
-        Self::spawn_with_parent_signal(command, true, libc::SIGKILL)
+        Self::spawn_with_parent_signal(command, true, Signal::KILL)
     }
 
     fn spawn_with_parent_signal(
         command: &mut Command,
         process_group: bool,
-        signal: i32,
+        signal: Signal,
     ) -> io::Result<Self> {
         own(command, process_group, signal);
         Ok(Self {
@@ -287,15 +296,101 @@ impl ProcessIdentity {
     }
     /// Send to the captured process after verifying the pidfd identity.
     pub fn signal(&self, signal: i32) -> io::Result<()> {
-        let pid = Pid::from_raw(self.pid).ok_or_else(|| io::Error::other("invalid process PID"))?;
+        self.send(
+            signal,
+            None,
+            "invalid process PID",
+            "container process has exited",
+        )
+    }
+
+    /// Queue `signal` carrying `value` for the captured process after
+    /// verifying the pidfd identity.
+    pub fn signal_queued(&self, signal: i32, value: usize) -> io::Result<()> {
+        self.send(
+            signal,
+            Some(value),
+            "invalid host PID",
+            "container host process has exited",
+        )
+    }
+
+    fn send(
+        &self,
+        signal: i32,
+        value: Option<usize>,
+        invalid_pid: &'static str,
+        exited: &'static str,
+    ) -> io::Result<()> {
+        let pid = Pid::from_raw(self.pid).ok_or_else(|| io::Error::other(invalid_pid))?;
         let fd = pidfd_open(pid, PidfdFlags::empty())?;
         if !self.alive()? {
-            return Err(io::Error::other("container process has exited"));
+            return Err(io::Error::other(exited));
         }
-        let signal = unsafe { Signal::from_raw_unchecked(signal) };
-        pidfd_send_signal(&fd, signal)?;
-        Ok(())
+        send_pidfd_signal(&fd, signal, value)
     }
+}
+
+/// Queue `signal` carrying `value` for `pid` through a pidfd.
+pub fn queue_signal(pid: i32, signal: i32, value: usize) -> io::Result<()> {
+    let pid = Pid::from_raw(pid).ok_or_else(|| io::Error::other("invalid process PID"))?;
+    let fd = pidfd_open(pid, PidfdFlags::empty())?;
+    send_pidfd_signal(&fd, signal, Some(value))
+}
+
+/// The queued-signal (`SI_QUEUE`) layout of the 128-byte x86-64 siginfo.
+#[repr(C)]
+struct QueuedSignal {
+    signo: i32,
+    errno: i32,
+    code: i32,
+    _pad: i32,
+    pid: i32,
+    uid: u32,
+    value: usize,
+    _rest: [u64; 12],
+}
+
+const _: () = assert!(size_of::<QueuedSignal>() == 128);
+
+/// Send `signal` through `pidfd`, queueing `value` as an `SI_QUEUE` payload
+/// when present.
+fn send_pidfd_signal(pidfd: &OwnedFd, signal: i32, value: Option<usize>) -> io::Result<()> {
+    match value {
+        None => {
+            // SAFETY: callers pass a nonzero signal number from the runtime's
+            // parsed signal table or a named signal constant.
+            let signal = unsafe { Signal::from_raw_unchecked(signal) };
+            pidfd_send_signal(pidfd, signal)?;
+        }
+        Some(value) => {
+            let info = QueuedSignal {
+                signo: signal,
+                errno: 0,
+                code: libc::SI_QUEUE,
+                _pad: 0,
+                pid: getpid().as_raw_nonzero().get(),
+                uid: getuid().as_raw(),
+                value,
+                _rest: [0; 12],
+            };
+            // SAFETY: `info` is a complete x86-64 siginfo with the queued
+            // layout, and pidfd_send_signal only reads it during this call.
+            if unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    pidfd.as_raw_fd(),
+                    signal,
+                    &info,
+                    0u32,
+                )
+            } < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Block until the process exits or the timeout elapses; true when it exited.

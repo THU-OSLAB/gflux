@@ -1,17 +1,22 @@
 //! Host virtiofsd supervision and QEMU wiring.
 use std::ffi::CString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io;
-use std::mem::{size_of_val, zeroed};
-use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::ptr::null;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, process};
+
+use rustix::fs::{CWD, OFlags};
+use rustix::mount::{
+    MountFlags, MountPropagationFlags, MoveMountFlags, OpenTreeFlags, mount_change, mount_remount,
+    move_mount, open_tree,
+};
+use rustix::process::geteuid;
+use rustix::thread::{UnshareFlags, unshare_unsafe};
 
 use tokio::time::{Instant, timeout_at};
 
@@ -42,7 +47,7 @@ impl VirtiofsSession {
     pub async fn start(manifest: &Manifest, executable: &Path, quiet: bool) -> io::Result<Self> {
         // Host mount namespaces provide read-only enforcement independent
         // of guest mount flags. No sandbox=none or silent writable fallback.
-        if unsafe { libc::geteuid() } != 0 {
+        if geteuid().as_raw() != 0 {
             return Err(invalid(
                 "hostfs mount isolation currently requires root/CAP_SYS_ADMIN",
             ));
@@ -95,31 +100,21 @@ impl VirtiofsSession {
     ) -> io::Result<()> {
         let source = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .custom_flags((OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW).bits() as i32)
             .open(&export.source)?;
         // A /proc/self/fd path refers to the old namespace's mount after
         // unshare. Clone a detached mount from the pinned inode, then attach
         // it only inside the child namespace (Linux >= 5.2).
         let recursive = export.recursive;
-        let tree_fd = unsafe {
-            libc::syscall(
-                libc::SYS_open_tree,
-                source.as_raw_fd(),
-                c"".as_ptr(),
-                libc::OPEN_TREE_CLONE
-                    | libc::OPEN_TREE_CLOEXEC
-                    | libc::AT_EMPTY_PATH as u32
-                    | if recursive {
-                        libc::AT_RECURSIVE as u32
-                    } else {
-                        0
-                    },
-            )
-        };
-        if tree_fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let tree = unsafe { File::from_raw_fd(tree_fd as i32) };
+        let flags = OpenTreeFlags::OPEN_TREE_CLONE
+            | OpenTreeFlags::OPEN_TREE_CLOEXEC
+            | OpenTreeFlags::AT_EMPTY_PATH
+            | if recursive {
+                OpenTreeFlags::AT_RECURSIVE
+            } else {
+                OpenTreeFlags::empty()
+            };
+        let tree = open_tree(&source, c"", flags)?;
         let mountpoint = self.runtime.join(format!("export-{index}"));
         fs::create_dir(&mountpoint)?;
         self.prepared = index + 1;
@@ -152,56 +147,54 @@ impl VirtiofsSession {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log);
-        let tree_fd = tree.as_raw_fd();
         let target = CString::new(mountpoint.as_os_str().as_bytes())
             .map_err(|_| invalid("NUL in runtime path"))?;
         let readonly = export.read_only;
+        let hook = move || -> io::Result<()> {
+            // Only async-signal-safe syscalls here. The detached mount FD
+            // stays open until spawn returns, then closes on exec.
+            // SAFETY: this forked child is single-threaded and only unshares
+            // its mount namespace; no descriptor table is shared.
+            unsafe {
+                unshare_unsafe(UnshareFlags::NEWNS)?;
+            }
+            mount_change(
+                c"/",
+                MountPropagationFlags::REC | MountPropagationFlags::PRIVATE,
+            )?;
+            // Deliberately not recursive: nested host mounts are not
+            // implicitly authorized by an exported directory.
+            move_mount(
+                &tree,
+                c"",
+                CWD,
+                target.as_c_str(),
+                MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH,
+            )?;
+            let flags = MountFlags::BIND
+                | if recursive {
+                    MountFlags::REC
+                } else {
+                    MountFlags::empty()
+                }
+                | MountFlags::NOSUID
+                | MountFlags::NODEV
+                | if readonly {
+                    MountFlags::RDONLY
+                } else {
+                    MountFlags::empty()
+                };
+            mount_remount(target.as_c_str(), flags, c"")?;
+            if let Some(cpu) = cpu {
+                crate::pin_thread(0, cpu)?;
+            }
+            Ok(())
+        };
+        // SAFETY: the hook runs in the forked child before exec and performs
+        // only async-signal-safe syscalls on descriptors and names kept alive
+        // by this closure.
         unsafe {
-            command.pre_exec(move || {
-                // Only async-signal-safe syscalls here. The detached mount FD
-                // stays open until spawn returns, then closes on exec.
-                if libc::unshare(libc::CLONE_NEWNS) != 0
-                    || libc::mount(
-                        null(),
-                        c"/".as_ptr(),
-                        null(),
-                        libc::MS_REC | libc::MS_PRIVATE,
-                        null(),
-                    ) != 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                // Deliberately not recursive: nested host mounts are not
-                // implicitly authorized by an exported directory.
-                if libc::syscall(
-                    libc::SYS_move_mount,
-                    tree_fd,
-                    c"".as_ptr(),
-                    libc::AT_FDCWD,
-                    target.as_ptr(),
-                    libc::MOVE_MOUNT_F_EMPTY_PATH,
-                ) != 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                let flags = libc::MS_BIND
-                    | libc::MS_REMOUNT
-                    | if recursive { libc::MS_REC } else { 0 }
-                    | libc::MS_NOSUID
-                    | libc::MS_NODEV
-                    | if readonly { libc::MS_RDONLY } else { 0 };
-                if libc::mount(null(), target.as_ptr(), null(), flags, null()) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if let Some(cpu) = cpu {
-                    let mut mask: libc::cpu_set_t = zeroed();
-                    libc::CPU_SET(cpu, &mut mask);
-                    if libc::sched_setaffinity(0, size_of_val(&mask), &mask) != 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            });
+            command.pre_exec(hook);
         }
         let process = OwnedChild::spawn(&mut command, true)?;
         if !quiet {

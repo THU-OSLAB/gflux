@@ -2,17 +2,20 @@
 //! EOF acknowledgement is a delivery barrier, not a timer-based drain guess.
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::io;
+use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rustix::io::Errno;
+use rustix::stdio::{dup2_stderr, dup2_stdin, dup2_stdout};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::console::transport::{
-    accept, read_fd, read_retry, ready_fd, ready_raw, wait_ready, write_fd, write_retry,
+    HostFd, PendingBytes, accept_with_hello, host_fd, read_retry, ready_fd, wait_any, wait_ready,
+    write_retry,
 };
 use crate::fd::AsyncFdIo;
 use crate::process::OwnedChild;
@@ -43,11 +46,10 @@ pub struct Bridge {
     paths: Vec<PathBuf>,
     input: Option<UnixStream>,
     input_ready: Option<AsyncFdIo>,
-    pending_input: Vec<u8>,
-    input_sent: usize,
+    pending_input: PendingBytes,
     input_eof: bool,
     outputs: Vec<Output>,
-    flags: [Option<i32>; 3],
+    flags: [Option<HostFd>; 3],
     host_ready: [Option<AsyncFdIo>; 3],
     null: File,
     signals: VecDeque<u8>,
@@ -61,11 +63,10 @@ impl Bridge {
             paths: Vec::new(),
             input: None,
             input_ready: None,
-            pending_input: Vec::new(),
-            input_sent: 0,
+            pending_input: PendingBytes::default(),
             input_eof: false,
             outputs: Vec::new(),
-            flags: [None; 3],
+            flags: [None, None, None],
             host_ready: [None, None, None],
             null: OpenOptions::new()
                 .read(true)
@@ -83,11 +84,7 @@ impl Bridge {
         }
         // Snapshot all originals before changing any potentially shared OFD.
         for fd in 0..3 {
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-            if flags < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            bridge.flags[fd as usize] = Some(flags);
+            bridge.flags[fd] = Some(HostFd::save(fd)?);
         }
         Ok(bridge)
     }
@@ -116,23 +113,18 @@ impl Bridge {
 
     pub async fn connect(&mut self, child: &mut OwnedChild) -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
-        for fd in 0..3 {
-            self.nonblocking(fd)?;
+        for flags in self.flags.iter_mut().flatten() {
+            flags.nonblocking()?;
         }
         for index in 0..3 {
-            let mut socket = {
-                let listener = &self.listeners[index];
-                let ready = ready_fd(listener.as_fd())?;
-                accept(
-                    listener,
-                    &ready,
-                    child,
-                    deadline,
-                    "virtio stdio connection failed",
-                )
-                .await?
-            };
-            socket.write_all(&[HELLO])?;
+            let socket = accept_with_hello(
+                &self.listeners[index],
+                child,
+                deadline,
+                "virtio stdio connection failed",
+                Some(HELLO),
+            )
+            .await?;
             socket.set_nonblocking(true)?;
             let ready = ready_fd(socket.as_fd())?;
             if index == 0 {
@@ -154,33 +146,24 @@ impl Bridge {
         }
         for fd in 0..3 {
             if self.flags[fd].is_some() {
-                self.host_ready[fd] = Some(ready_raw(fd as i32)?);
+                self.host_ready[fd] = Some(ready_fd(host_fd(fd))?);
             }
-        }
-        Ok(())
-    }
-
-    fn nonblocking(&self, fd: usize) -> io::Result<()> {
-        if let Some(flags) = self.flags[fd]
-            && unsafe { libc::fcntl(fd as i32, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-        {
-            return Err(io::Error::last_os_error());
         }
         Ok(())
     }
 
     fn close_host(&mut self, fd: usize) -> io::Result<()> {
-        if let Some(flags) = self.flags[fd] {
-            unsafe {
-                if libc::fcntl(fd as i32, libc::F_SETFL, flags) < 0
-                    || libc::dup2(self.null.as_raw_fd(), fd as i32) < 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            self.flags[fd] = None;
-            self.host_ready[fd] = None;
-        }
+        let Some(saved) = self.flags[fd].as_mut() else {
+            return Ok(());
+        };
+        saved.restore()?;
+        match fd {
+            0 => dup2_stdin(&self.null),
+            1 => dup2_stdout(&self.null),
+            _ => dup2_stderr(&self.null),
+        }?;
+        self.flags[fd] = None;
+        self.host_ready[fd] = None;
         Ok(())
     }
 
@@ -204,17 +187,17 @@ impl Bridge {
             }
             let mut futures = Vec::new();
             if !self.input_eof
-                && self.pending_input.is_empty()
+                && self.pending_input.remaining().is_empty()
                 && let Some(ready) = &self.host_ready[0]
             {
                 futures.push(wait_ready(ready, false));
             }
             if self.input.is_some()
-                && !(self.input_eof && self.pending_input.is_empty())
+                && !(self.input_eof && self.pending_input.remaining().is_empty())
                 && let Some(ready) = &self.input_ready
             {
                 futures.push(wait_ready(ready, false));
-                if self.input_sent < self.pending_input.len() {
+                if !self.pending_input.remaining().is_empty() {
                     futures.push(wait_ready(ready, true));
                 }
             }
@@ -237,13 +220,7 @@ impl Bridge {
                     futures.push(wait_ready(&output.ready, true));
                 }
             }
-            futures.push(Box::pin(async {
-                self.notify.notified().await;
-                Ok(())
-            }));
-            let (result, _, remaining) = futures_util::future::select_all(futures).await;
-            drop(remaining);
-            result?;
+            wait_any(futures, &self.notify).await?;
         }
     }
 
@@ -252,16 +229,15 @@ impl Bridge {
         let mut any = false;
         loop {
             let mut worked = false;
-            let input_active =
-                self.input.is_some() && !(self.input_eof && self.pending_input.is_empty());
+            let input_active = self.input.is_some()
+                && !(self.input_eof && self.pending_input.remaining().is_empty());
             if input_active {
                 let mut byte = [0u8];
                 let result = read_retry(self.input.as_ref().unwrap(), &mut byte)?;
                 match result {
                     Some(1) if byte[0] == CLOSED => {
                         self.input_eof = true;
-                        self.pending_input.clear();
-                        self.input_sent = 0;
+                        self.pending_input = PendingBytes::default();
                         self.close_host(0)?;
                         worked = true;
                     }
@@ -271,36 +247,31 @@ impl Bridge {
                     None => {}
                 }
             }
-            if !self.input_eof && self.pending_input.is_empty() {
+            if !self.input_eof && self.pending_input.remaining().is_empty() {
                 let mut bytes = [0; CHUNK];
-                match read_fd(0, &mut bytes) {
+                match read_retry(host_fd(0), &mut bytes) {
                     Ok(Some(count)) => {
-                        self.pending_input
-                            .extend_from_slice(&(count as u32).to_le_bytes());
-                        self.pending_input.extend_from_slice(&bytes[..count]);
+                        self.pending_input.extend(&(count as u32).to_le_bytes());
+                        self.pending_input.extend(&bytes[..count]);
                         self.input_eof = count == 0;
                         worked = true;
                     }
                     Ok(None) => {}
-                    Err(error) if error.raw_os_error() == Some(libc::EBADF) => {
+                    Err(error) if matches!(Errno::from_io_error(&error), Some(Errno::BADF)) => {
                         return Err(invalid("host stdin unavailable"));
                     }
                     Err(error) => return Err(error),
                 }
             }
-            if self.input_sent < self.pending_input.len() {
+            if !self.pending_input.remaining().is_empty() {
                 let result = {
                     let input = self.input.as_ref().unwrap();
-                    write_retry(input, &self.pending_input[self.input_sent..])?
+                    write_retry(input, self.pending_input.remaining())?
                 };
                 match result {
                     Some(0) => return Err(invalid("stdio input disconnected")),
                     Some(count) => {
-                        self.input_sent += count;
-                        if self.input_sent == self.pending_input.len() {
-                            self.pending_input.clear();
-                            self.input_sent = 0;
-                        }
+                        self.pending_input.advance(count);
                         worked = true;
                     }
                     None => {}
@@ -366,7 +337,7 @@ impl Bridge {
                         let start = output.sent;
                         let result = {
                             let slice = &output.bytes[start..];
-                            write_fd(fd as i32, slice)
+                            write_retry(host_fd(fd), slice)
                         };
                         match result {
                             Ok(Some(0)) => {
@@ -444,13 +415,7 @@ impl Bridge {
 
 impl Drop for Bridge {
     fn drop(&mut self) {
-        for (fd, flags) in self.flags.iter().enumerate() {
-            if let Some(flags) = flags {
-                unsafe {
-                    libc::fcntl(fd as i32, libc::F_SETFL, *flags);
-                }
-            }
-        }
+        self.flags = [None, None, None];
         for path in &self.paths {
             let _ = fs::remove_file(path);
         }

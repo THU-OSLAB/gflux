@@ -1,8 +1,10 @@
 //! Async readiness and nonblocking I/O on owned descriptors.
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 
-use rustix::io::{Errno, fcntl_dupfd_cloexec, read, write};
+use rustix::io::{Errno, FdFlags, fcntl_dupfd_cloexec, fcntl_setfd, read, write};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd as TokioAsyncFd;
 
@@ -154,4 +156,20 @@ fn write_once(fd: BorrowedFd<'_>, buf: &[u8]) -> io::Result<usize> {
 /// Duplicate a descriptor with close-on-exec for readiness-only handles.
 pub(crate) fn dup_cloexec(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     Ok(fcntl_dupfd_cloexec(fd, 0)?)
+}
+
+/// Install a pre-exec hook that clears close-on-exec on `fds` so the child
+/// inherits them. The descriptors stay open in the parent until spawn returns.
+pub fn inherit(command: &mut Command, fds: Vec<OwnedFd>) {
+    // SAFETY: the closure runs in the forked child before exec and performs
+    // only fcntl, which is async-signal-safe; the descriptors it names stay
+    // open in the parent until spawn returns.
+    unsafe {
+        command.pre_exec(move || {
+            for fd in &fds {
+                fcntl_setfd(fd.as_fd(), FdFlags::empty())?;
+            }
+            Ok(())
+        });
+    }
 }

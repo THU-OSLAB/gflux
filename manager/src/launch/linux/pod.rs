@@ -29,9 +29,9 @@ pub(super) fn create(control: &Path, namespaces: u32) -> io::Result<OwnedFd> {
     let state = control.parent().unwrap();
     let publish = state.join("publish");
     let view = state.join("view");
-    // SAFETY: this supervisor is single-threaded and owns its filesystem context.
     let private = namespaces & (libc::CLONE_NEWIPC | libc::CLONE_NEWUTS) as u32;
     let flags = rustix::thread::UnshareFlags::from_bits_retain(private | libc::CLONE_NEWNS as u32);
+    // SAFETY: this supervisor is single-threaded and owns its filesystem context.
     unsafe { rustix::thread::unshare_unsafe(flags)? };
     mount_change("/", Propagation::REC | Propagation::PRIVATE)?;
     fs::create_dir(&publish)?;

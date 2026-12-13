@@ -15,10 +15,17 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use rustix::io::Errno;
+use rustix::net::netlink::SocketAddrNetlink;
+use rustix::net::{
+    AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, bind, recv, send, socket_with,
+};
+use rustix::thread::{LinkNameSpaceType, UnshareFlags, move_into_link_name_space, unshare_unsafe};
 
 /// `_IO(0xb7, 0x3)`: the namespace type of an nsfs descriptor.
 const NS_GET_NSTYPE: libc::c_ulong = 0xb703;
@@ -92,8 +99,10 @@ impl Plan {
     pub(crate) fn enter(&self) -> io::Result<bool> {
         match self {
             Self::Create => {
-                if unsafe { libc::unshare(libc::CLONE_NEWNET) } != 0 {
-                    let error = io::Error::last_os_error();
+                // SAFETY: only the network namespace is unshared; no
+                // descriptor table is shared with another thread.
+                if let Err(error) = unsafe { unshare_unsafe(UnshareFlags::NEWNET) } {
+                    let error = io::Error::from(error);
                     return Err(io::Error::new(
                         error.kind(),
                         format!("create sandbox network namespace: {error}"),
@@ -106,8 +115,10 @@ impl Plan {
                 if same_namespace(&handle, Path::new("/proc/thread-self/ns/net"))? {
                     return Ok(false);
                 }
-                if unsafe { libc::setns(handle.as_raw_fd(), libc::CLONE_NEWNET) } != 0 {
-                    let error = io::Error::last_os_error();
+                if let Err(error) =
+                    move_into_link_name_space(handle.as_fd(), Some(LinkNameSpaceType::Network))
+                {
+                    let error = io::Error::from(error);
                     return Err(io::Error::new(
                         error.kind(),
                         format!("join network namespace {}: {error}", path.display()),
@@ -262,6 +273,8 @@ fn open_namespace(path: &Path) -> io::Result<fs::File> {
                 path.display()
             ))
         })?;
+    // SAFETY: NS_GET_NSTYPE takes no pointer argument and only returns the
+    // namespace type of the open descriptor.
     let kind = unsafe { libc::ioctl(file.as_raw_fd(), NS_GET_NSTYPE) };
     if kind < 0 {
         return Err(invalid(format!(
@@ -296,14 +309,15 @@ fn with_namespace<T>(
         .read(true)
         .custom_flags(libc::O_CLOEXEC)
         .open("/proc/thread-self/ns/net")?;
-    if unsafe { libc::setns(target.as_raw_fd(), libc::CLONE_NEWNET) } != 0 {
-        return Err(io::Error::last_os_error());
+    move_into_link_name_space(target.as_fd(), Some(LinkNameSpaceType::Network))?;
+    match (
+        operation(),
+        move_into_link_name_space(current.as_fd(), Some(LinkNameSpaceType::Network)),
+    ) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Ok(_), Err(error)) => Err(error.into()),
+        (Err(error), _) => Err(error),
     }
-    let result = operation();
-    if unsafe { libc::setns(current.as_raw_fd(), libc::CLONE_NEWNET) } != 0 && result.is_ok() {
-        return Err(io::Error::last_os_error());
-    }
-    result
 }
 
 struct Link {
@@ -511,31 +525,13 @@ fn select(
 }
 
 fn netlink_socket() -> io::Result<OwnedFd> {
-    let raw = unsafe {
-        libc::socket(
-            libc::AF_NETLINK,
-            libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-            libc::NETLINK_ROUTE,
-        )
-    };
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the socket returned a new descriptor owned by this process.
-    let socket = unsafe { OwnedFd::from_raw_fd(raw) };
-    // The padding field is private in libc; the kernel ignores it anyway.
-    let mut address: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-    address.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-    if unsafe {
-        libc::bind(
-            socket.as_raw_fd(),
-            (&address as *const libc::sockaddr_nl).cast(),
-            std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
+    let socket = socket_with(
+        AddressFamily::NETLINK,
+        SocketType::RAW,
+        SocketFlags::CLOEXEC,
+        None,
+    )?;
+    bind(&socket, &SocketAddrNetlink::new(0, 0))?;
     Ok(socket)
 }
 
@@ -560,49 +556,25 @@ fn request(
     message.extend_from_slice(&0u32.to_ne_bytes());
     message.extend_from_slice(payload);
     loop {
-        let sent = unsafe {
-            libc::send(
-                socket.as_raw_fd(),
-                message.as_ptr().cast(),
-                message.len(),
-                0,
-            )
-        };
-        if sent < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(error);
+        match send(socket, &message, SendFlags::empty()) {
+            Ok(sent) if sent == message.len() => break,
+            Ok(_) => return Err(io::Error::other("short netlink request")),
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
         }
-        if sent as usize != message.len() {
-            return Err(io::Error::other("short netlink request"));
-        }
-        break;
     }
     let mut buffer = vec![0u8; 128 << 10];
     loop {
         let received = loop {
-            let received = unsafe {
-                libc::recv(
-                    socket.as_raw_fd(),
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                    0,
-                )
-            };
-            if received < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
+            match recv(socket, &mut buffer[..], RecvFlags::empty()) {
+                Ok((_, received)) => break received,
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
             }
-            break received;
         };
-        if received < 0 {
-            return Err(io::Error::last_os_error());
-        }
         if received == 0 {
             return Err(io::Error::other("netlink socket closed"));
         }
-        let received = received as usize;
         let mut offset = 0;
         while offset + NLMSG_HDRLEN <= received {
             let length = u32_at(&buffer, offset)? as usize;
