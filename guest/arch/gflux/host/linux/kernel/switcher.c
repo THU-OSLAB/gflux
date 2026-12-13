@@ -95,6 +95,9 @@ void gflux_host_publish(struct gflux_thread_state *state)
 	struct gflux_run_publish *run = &current->thread.publish;
 
 	state->publish.retry = 0;
+#ifdef CONFIG_GFLUX_DETACH
+	state->publish.aspace_id = current->mm->context.aspace_id;
+#endif
 	if (run->count) {
 		state->publish.aspace_id = run->aspace_id;
 		state->publish.epoch = run->epoch;

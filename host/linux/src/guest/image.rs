@@ -133,6 +133,40 @@ impl Image {
             let file_len = round_up(load.filesz, PAGE_SIZE)?;
             let total_len = round_up(load.memsz, PAGE_SIZE)?;
             let protection = protection(load.flags);
+            // Writable segments and their relocations belong to one instance.
+            // Sparse shmem supplies zero BSS pages on demand in every mm.
+            #[cfg(feature = "detach")]
+            if protection & libc::PROT_WRITE != 0 {
+                use std::os::fd::FromRawFd;
+                if protection & libc::PROT_EXEC != 0 {
+                    return Err(invalid("writable executable image segment"));
+                }
+                // SAFETY: memfd_create returns a new descriptor on success.
+                let fd = unsafe { libc::memfd_create(c"gflux-image".as_ptr(), libc::MFD_CLOEXEC) };
+                if fd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // SAFETY: the descriptor has no other owner.
+                let backing = unsafe { File::from_raw_fd(fd) };
+                backing.set_len(total_len)?;
+                let mapping = map_fixed(
+                    start,
+                    total_len as usize,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED | libc::MAP_FIXED_NOREPLACE,
+                    backing.as_raw_fd(),
+                    0,
+                )?;
+                // SAFETY: this newly mapped segment is writable and exclusively
+                // owned until relocation and publication finish.
+                let bytes = unsafe { std::slice::from_raw_parts_mut(start as *mut u8, filesz) };
+                file.read_exact_at(bytes, load.offset)?;
+                mapped.push(Loaded {
+                    mapping,
+                    protection,
+                });
+                continue;
+            }
             if file_len != 0 {
                 let offset = libc::off_t::try_from(load.offset)
                     .map_err(|_| invalid("guest image file offset overflow"))?;
@@ -172,12 +206,15 @@ impl Image {
                     protection,
                 });
             }
-            if memsz > filesz {
-                // Zero the partial file page and any anonymous BSS pages.
+            // Anonymous BSS is already zero-filled. Only the last file page
+            // can contain bytes beyond the segment's initialized contents.
+            let tail = memsz.min(file_len as usize);
+            if tail > filesz {
+                // SAFETY: both offsets lie in the writable file mapping.
                 unsafe {
                     ((load.vaddr + IMAGE_BASE) as *mut u8)
                         .add(filesz)
-                        .write_bytes(0, memsz - filesz);
+                        .write_bytes(0, tail - filesz);
                 }
             }
         }

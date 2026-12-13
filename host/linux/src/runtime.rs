@@ -289,6 +289,11 @@ fn preflight(description: &guest_image::Description) -> io::Result<()> {
     if description.features & guest_image::POSIX_USER_RETURN == 0 {
         return Err(invalid("guest image lacks POSIX user return support"));
     }
+    if (description.features & guest_image::DETACH != 0) != cfg!(feature = "detach") {
+        return Err(invalid(
+            "guest image mm backend does not match the host build",
+        ));
+    }
     if (description.features & guest_image::RING2 != 0) != cfg!(feature = "ring2") {
         return Err(invalid(
             "guest image ring2 capability does not match the host build",

@@ -17,6 +17,7 @@
 #include "vcpu.h"
 #include "aspace.h"
 #include "entry/syscall.h"
+#include "entry/detach.h"
 
 /* exit_mm() already dropped the running mm. The original control
  * reference and the active aspace must outlive the final schedule-out.
@@ -42,12 +43,16 @@ static void vcpu_dead(struct irq_work *irq)
 void gflux_vcpu_load(struct gflux_vcpu *vcpu)
 {
 	gflux_cr4_update_irqsoff(GFLUX_CR4_PKS, 0);
+	if (vcpu->ctx->landing)
+		gflux_detach_load(vcpu);
 	gflux_syscall_load();
 }
 
 void gflux_vcpu_unload(struct gflux_vcpu *vcpu, struct task_struct *next)
 {
 	gflux_syscall_restore();
+	if (vcpu->ctx->landing)
+		gflux_detach_unload();
 	gflux_cr4_update_irqsoff(0, GFLUX_CR4_PKS);
 }
 
@@ -59,6 +64,10 @@ struct gflux_vcpu *gflux_current_vcpu(struct gflux_mm_ctx *ctx)
 	struct gflux_vcpu *vcpu;
 	unsigned long index;
 
+	/* The scheduler reloads the current binding on every migration. */
+	vcpu = raw_cpu_read(gflux_detach_cpu.vcpu);
+	if (vcpu && vcpu->ctx == ctx)
+		return vcpu;
 	xa_for_each(&ctx->vcpus, index, vcpu)
 		if (vcpu->task == current)
 			return vcpu;
@@ -77,6 +86,13 @@ int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state)
 	vcpu = gflux_vcpu_alloc(ctx, state);
 	if (IS_ERR(vcpu))
 		return PTR_ERR(vcpu);
+	if (ctx->landing) {
+		err = gflux_stack_register(vcpu);
+		if (err) {
+			gflux_vcpu_free_state(vcpu);
+			return err;
+		}
+	}
 	init_irq_work(&vcpu->dead, vcpu_dead);
 	INIT_WORK(&vcpu->free, release_vcpu);
 	err = xa_insert(&ctx->vcpus, vcpu->state->cpu, vcpu, GFP_KERNEL);

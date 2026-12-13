@@ -11,6 +11,7 @@
 #define GFLUX_GUEST_IMAGE_SMP 8U
 #define GFLUX_GUEST_IMAGE_POSIX_USER_RETURN 256U
 #define GFLUX_GUEST_IMAGE_RING2 512U
+#define GFLUX_GUEST_IMAGE_DETACH 1024U
 
 struct gflux_guest_image_description {
 	__u32 magic;

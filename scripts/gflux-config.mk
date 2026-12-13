@@ -49,12 +49,13 @@ define gflux_apply_build_config
         $(if $(call gflux_flag_enabled,$(RUNC)),$(call gflux_set_config_var,RUNC,y),$(call gflux_set_config_var,RUNC,n)),\
         $(if $(strip $(CONFIG_GFLUX_RUNC)),,$(call gflux_set_config_var,RUNC,y)))
     $(eval CONFIG_RING2 := $(if $(call gflux_flag_enabled,$(RING2)),y,n))
+    $(eval CONFIG_GFLUX_DETACH := $(if $(filter detach,$(GFLUX_MM)),y,n))
     $(eval EXEC_FMT := $(shell echo $(LD_FMT) | cut -d "-" -f1))
 
     $(call gflux_host_configure)
 endef
 
-CONFIG_EXPORTS := $(addprefix GFLUX_,MAX_CPUS SMP RUNC POSIX JSMN) RING2
+CONFIG_EXPORTS := $(addprefix GFLUX_,MAX_CPUS SMP RUNC POSIX JSMN DETACH) RING2
 
 define gflux_reset_exported_config
 $(foreach name,$(CONFIG_EXPORTS),$(eval undefine CONFIG_$(name)))

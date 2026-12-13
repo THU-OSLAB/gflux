@@ -154,4 +154,32 @@
 	sysretq
 .endm
 
+/* CPL3 IRET with the user GS installed. RSP must point to writable
+ * hardware frame storage. R8/R9 and AX hold the checked IP, SP and flags.
+ */
+.macro IRET_APP
+	pushq $__USER_DS
+	pushq %r9
+	pushq %rax
+	pushq $__USER_CS
+	pushq %r8
+	movq %rbx, %rax
+	movq 0*8(%rax), %r15
+	movq 1*8(%rax), %r14
+	movq 2*8(%rax), %r13
+	movq 3*8(%rax), %r12
+	movq 4*8(%rax), %rbp
+	movq 5*8(%rax), %rbx
+	movq 6*8(%rax), %r11
+	movq 7*8(%rax), %r10
+	movq 8*8(%rax), %r9
+	movq 9*8(%rax), %r8
+	movq 10*8(%rax), %rcx
+	movq 11*8(%rax), %rdx
+	movq 12*8(%rax), %rsi
+	movq 13*8(%rax), %rdi
+	movq 14*8(%rax), %rax
+	iretq
+.endm
+
 #endif /* _GFLUX_ENTRY_ASM_H */

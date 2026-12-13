@@ -2,15 +2,12 @@
 //!
 //! The guest kernel runs in this process and reaches the host through the
 //! host call ABI, so every path-based host access is confined here. Landlock
-//! allows the inherited export trees and the two gflux device nodes only; it
+//! allows the inherited export trees and the selected gflux device nodes only; it
 //! also rejects mount, move_mount, umount and pivot_root. Descriptors opened
 //! before enforcement (console, agent socket, control device) stay usable.
 //! The sandbox is installed before any host thread runs guest code.
 
-use gflux_abi::{
-    boot::{HostExport, LinuxBoot},
-    linux::abi as wire,
-};
+use gflux_abi::boot::{HostExport, LinuxBoot};
 use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -72,7 +69,14 @@ pub fn install(config: &LinuxBoot) -> io::Result<()> {
         add_rule(&ruleset, export.fd, access)
             .map_err(|error| io::Error::other(format!("export {}: {error}", export.tag)))?;
     }
-    for path in [wire::DEVICE_PATH, wire::MM_DEVICE_PATH] {
+    #[cfg(feature = "detach")]
+    let devices = [gflux_abi::linux::detach::DEVICE_PATH];
+    #[cfg(not(feature = "detach"))]
+    let devices = [
+        gflux_abi::linux::abi::DEVICE_PATH,
+        gflux_abi::linux::abi::MM_DEVICE_PATH,
+    ];
+    for path in devices {
         let device =
             open_path(path).map_err(|error| io::Error::other(format!("{path}: {error}")))?;
         add_rule(&ruleset, device.as_raw_fd(), FS_READ_FILE | FS_WRITE_FILE)

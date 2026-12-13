@@ -37,7 +37,8 @@ const struct gflux_guest_image_description *gflux_guest_image_describe(void)
 		.arch = GFLUX_GUEST_IMAGE_X86,
 		.features = GFLUX_GUEST_IMAGE_POSIX_USER_RETURN |
 			(IS_ENABLED(CONFIG_SMP) ? GFLUX_GUEST_IMAGE_SMP : 0) |
-			(IS_ENABLED(CONFIG_RING2) ? GFLUX_GUEST_IMAGE_RING2 : 0),
+			(IS_ENABLED(CONFIG_RING2) ? GFLUX_GUEST_IMAGE_RING2 : 0) |
+			(IS_ENABLED(CONFIG_GFLUX_DETACH) ? GFLUX_GUEST_IMAGE_DETACH : 0),
 		.max_cpus = NR_CPUS,
 		.host_bytes = sizeof(struct gflux_guest_image_host),
 		.ops_bytes = sizeof(struct gflux_host_operations),

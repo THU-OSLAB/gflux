@@ -102,63 +102,6 @@
 	rep movsq
 .endm
 
-/*
- * Application IDT stubs. The hardware frame's CS RPL selects the path:
- * 3 is the application, 2 the guest kernel, 0 is ring 0 under this root.
- */
-.macro SWITCHER_STUB vector
-	.if \vector < 32 && SW_HAS_ERROR(\vector)
-	sw_frame = 8
-	.else
-	sw_frame = 0
-	.endif
-	.type gflux_stub_\@, @function
-gflux_stub_\@:
-	ENDBR
-	.if \vector == X86_TRAP_NMI || \vector == X86_TRAP_MC || \vector == X86_TRAP_DB || \vector == X86_TRAP_DF
-	SWITCHER_IST \vector, .Lgate_\@
-	.else
-	testb $1, sw_frame+8(%rsp)
-	jnz .Lapp_\@
-	testb $2, sw_frame+8(%rsp)
-	jnz .Lguest_\@
-	jmp .Lgate_\@
-.Lapp_\@:
-	.if sw_frame == 0
-	pushq $0
-	.endif
-	pushq $\vector
-	jmp gflux_ring2_app_trap
-.Lguest_\@:
-	.if sw_frame == 0
-	pushq $0
-	.endif
-	pushq $\vector
-	jmp gflux_ring2_guest_trap
-	.endif
-	.size gflux_stub_\@, . - gflux_stub_\@
-	.if \vector >= 32
-	.fill SW_IRQ_LANDING - (. - gflux_stub_\@), 1, 0x90
-	.type gflux_irq_landing_\@, @notype
-gflux_irq_landing_\@:
-	UNWIND_HINT_IRET_REGS
-	ENDBR
-	xorl %eax, %eax
-	swapgs
-	.fill SW_IRQ_TRAMP - (. - gflux_stub_\@), 1, 0x90
-	.size gflux_irq_landing_\@, . - gflux_irq_landing_\@
-	.else
-	.fill SW_IRQ_TRAMP - (. - gflux_stub_\@), 1, 0x90
-	.endif
-	.type gflux_host_gate_\@, @notype
-gflux_host_gate_\@:
-.Lgate_\@:
-	UNWIND_HINT_IRET_REGS offset=sw_frame
-	.byte 0xe9
-	.long gflux_uninstalled_gate - (. + 4)
-	.fill SW_STUB_SIZE - (. - gflux_stub_\@), 1, 0x90
-	.size gflux_host_gate_\@, . - gflux_host_gate_\@
-.endm
 	.pushsection .text.gflux_entry, "ax"
 	.balign 4096, 0xcc
 	.globl gflux_entry_start
@@ -296,28 +239,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 .Liret_app:
 #endif
 	leaq	SW_IRET_END(%rdi), %rsp
-	pushq	$__USER_DS
-	pushq	%r9
-	pushq	%rax
-	pushq	$__USER_CS
-	pushq	%r8
-	movq	%rbx, %rax
-	movq	0*8(%rax), %r15
-	movq	1*8(%rax), %r14
-	movq	2*8(%rax), %r13
-	movq	3*8(%rax), %r12
-	movq	4*8(%rax), %rbp
-	movq	5*8(%rax), %rbx
-	movq	6*8(%rax), %r11
-	movq	7*8(%rax), %r10
-	movq	8*8(%rax), %r9
-	movq	9*8(%rax), %r8
-	movq	10*8(%rax), %rcx
-	movq	11*8(%rax), %rdx
-	movq	12*8(%rax), %rsi
-	movq	13*8(%rax), %rdi
-	movq	14*8(%rax), %rax
-	iretq
+	IRET_APP
 
 	/* IRET would fault in ring 0; report what the CPU would report. */
 .Lrun_bad_sp:
@@ -681,20 +603,5 @@ SYM_CODE_END(gflux_ring2_forward_irq)
 	.globl gflux_entry_end
 gflux_entry_end:
 	.popsection
-	.pushsection .text.stubs, "ax"
-	.balign 4096, 0xcc
-SYM_CODE_START(gflux_switcher_stubs)
-	UNWIND_HINT_UNDEFINED
-	vector = 0
-	.rept 256
-	SWITCHER_STUB vector
-	vector = vector + 1
-	.endr
-SYM_CODE_END(gflux_switcher_stubs)
-	.globl gflux_stubs_end
-gflux_stubs_end:
-SYM_CODE_START_LOCAL(gflux_uninstalled_gate)
-	UNWIND_HINT_UNDEFINED
-	ud2
-SYM_CODE_END(gflux_uninstalled_gate)
-	.popsection
+
+#include "entry/stubs.h"

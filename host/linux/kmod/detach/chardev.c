@@ -7,6 +7,7 @@
 #include "vcpu.h"
 #include "aspace.h"
 #include "symbols.h"
+#include "entry/detach.h"
 
 static long gflux_mm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
@@ -22,6 +23,19 @@ static long gflux_mm_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 			return -EXDEV;
 	}
 	switch (cmd) {
+	case GFLUX_DEV_IO_POSSIBLE_CPUS:
+		return nr_cpu_ids;
+	case GFLUX_DETACH_GUEST:
+		return current->mm == ctx->control_mm ? gflux_runtime_register(ctx, arg) : -EXDEV;
+	case GFLUX_DETACH_RUN:
+		return gflux_run(file);
+	case GFLUX_DETACH_LEAVE:
+		return gflux_leave(file);
+	case GFLUX_DEV_IO_MAP_VMALLOC:
+	case GFLUX_DETACH_VUNMAP:
+		return gflux_runtime_vmalloc(ctx, cmd, arg);
+	case GFLUX_DEV_IO_PTE_BATCH:
+		return gflux_pte_batch(ctx, arg);
 	case GFLUX_DEV_IO_REGISTER_RAM:
 		return current->mm == ctx->control_mm ? gflux_register_ram(ctx, arg) : -EXDEV;
 	case GFLUX_DEV_IO_ASPACE_CREATE:
@@ -64,9 +78,13 @@ static int __init detach_init(void)
 	ret = gflux_vcpu_init();
 	if (ret)
 		return ret;
-	ret = misc_register(&detach_device);
-	if (ret)
+	ret = gflux_detach_init();
+	if (!ret)
+		ret = misc_register(&detach_device);
+	if (ret) {
+		gflux_detach_exit();
 		gflux_vcpu_exit();
+	}
 	return ret;
 }
 
@@ -74,6 +92,7 @@ static void __exit detach_exit(void)
 {
 	misc_deregister(&detach_device);
 	gflux_vcpu_exit();
+	gflux_detach_exit();
 }
 
 module_init(detach_init);

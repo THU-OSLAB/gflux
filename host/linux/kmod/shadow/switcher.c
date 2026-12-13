@@ -41,6 +41,7 @@
 #include "switcher.h"
 #include "symbols.h"
 #include "entry/syscall.h"
+#include "entry/idt.h"
 
 #ifdef CONFIG_GFLUX_PKS
 static_assert(offsetof(struct gflux_switcher_cpu, guest_tag) == SW_GUEST_TAG);
@@ -115,58 +116,6 @@ u8 gflux_switcher_va_shift;
 
 /* The IDT page an application page table maps at the CPU entry area. */
 gate_desc gflux_switcher_idt[256] __aligned(PAGE_SIZE);
-extern const char gflux_switcher_stubs[];
-static void gate_set_offset(gate_desc *gate, unsigned long address)
-{
-	gate->offset_low = (u16)address;
-	gate->offset_middle = (u16)(address >> 16);
-	gate->offset_high = (u32)(address >> 32);
-}
-
-static bool gflux_host_gate_kept(int vector)
-{
-	if (IS_ENABLED(CONFIG_RING2))
-		return false;
-	return vector == X86_TRAP_NMI || vector == X86_TRAP_DB ||
-	       vector == X86_TRAP_MC || vector == X86_TRAP_DF;
-}
-
-/*
- * Copy the host IDT and point every vector that can be raised under an
- * application root at its stub; each stub's patched direct jump enters the
- * host gate for ring 0 events and host IRQs. Ring2 also redirects IST gates.
- */
-static int gflux_build_idt(struct desc_ptr *host_desc)
-{
-	const gate_desc *host = (const gate_desc *)host_desc->address;
-	unsigned long addr;
-	int i;
-
-	/* Every patched host gate jump is a five-byte near jump. */
-	for (i = 0; i < 256; i++) {
-		long displacement = gate_offset(&host[i]) -
-			((unsigned long)gflux_switcher_stubs + i * SW_STUB_SIZE + SW_IRQ_TRAMP + 5);
-
-		if (!gflux_host_gate_kept(i) && host[i].bits.p &&
-		    displacement != (s32)displacement)
-			return -ERANGE;
-	}
-	memcpy(gflux_switcher_idt, host, sizeof(gflux_switcher_idt));
-	cpus_read_lock();
-	for (i = 0; i < 256; i++) {
-		if (gflux_host_gate_kept(i))
-			continue;
-		addr = (unsigned long)gflux_switcher_stubs + i * SW_STUB_SIZE;
-		if (host[i].bits.p)
-			arch_static_call_transform((void *)(addr + SW_IRQ_TRAMP), NULL,
-						   (void *)gate_offset(&host[i]), true);
-		gate_set_offset(&gflux_switcher_idt[i], addr);
-		if (i != X86_TRAP_BP && i != X86_TRAP_OF)
-			gflux_switcher_idt[i].bits.dpl = 0;
-	}
-	cpus_read_unlock();
-	return 0;
-}
 
 /*
  * The switcher shares the host GDT and TSS at their CPU entry area VAs.
@@ -217,7 +166,7 @@ int __init gflux_switcher_init(void)
 			}
 		}
 	}
-	err = gflux_build_idt(&host_desc);
+	err = gflux_build_idt(&host_desc, gflux_switcher_idt);
 	if (err)
 		return err;
 #ifdef CONFIG_RING2

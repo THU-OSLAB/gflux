@@ -15,6 +15,11 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 
 	if (!ctx)
 		return -ENOMEM;
+	mutex_init(&ctx->runtime_lock);
+	INIT_LIST_HEAD(&ctx->images);
+	INIT_LIST_HEAD(&ctx->live);
+	xa_init(&ctx->vmalloc);
+	xa_init(&ctx->stacks);
 	ctx->control_mm = current->mm;
 	mmgrab(ctx->control_mm);
 	xa_init_flags(&ctx->aspaces, XA_FLAGS_ALLOC1);
@@ -34,6 +39,14 @@ int gflux_mm_release(struct inode *inode, struct file *file)
 		gflux_vcpu_free_state(vcpu);
 	xa_destroy(&ctx->vcpus);
 	gflux_aspace_destroy_all(ctx);
+	gflux_runtime_destroy(ctx);
+	{
+		struct page *page;
+
+		xa_for_each(&ctx->stacks, index, page)
+			__free_page(page);
+		xa_destroy(&ctx->stacks);
+	}
 	if (ctx->ram)
 		fput(ctx->ram);
 	mmdrop(ctx->control_mm);

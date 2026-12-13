@@ -43,41 +43,56 @@ out:
 	return ret;
 }
 
-/* The new mm is empty, has one owner and cannot run user code while
- * its VMA is being installed. No page is populated by registration.
+/* Only unpublished windows may have their VMA protection installed.
+ * Linux owns the leaves and creates them on first access.
  */
-int gflux_map_ram(struct gflux_mm_ctx *ctx)
+int gflux_map_supervisor(struct file *file, unsigned long va, unsigned long len,
+			 unsigned long offset, unsigned long prot, bool shared)
 {
 	struct mm_struct *mm = current->mm;
 	struct vm_area_struct *vma;
-	unsigned long addr, prot;
+	unsigned long addr, flags;
+	bool live = va >= GFLUX_VMALLOC_START && va < GFLUX_VMALLOC_END;
 	int ret = -EINVAL;
 
-	addr = vm_mmap(ctx->ram, GFLUX_PHYS_BASE, ctx->bytes,
-		       PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE, 0);
+	/* A running application must never observe a temporary U mapping
+	 * while another vCPU is installing a new supervisor vmalloc alias.
+	 */
+	addr = vm_mmap(file, va, len, live ? PROT_NONE : prot,
+		       (shared ? MAP_SHARED : MAP_PRIVATE) | MAP_FIXED_NOREPLACE, offset);
 	if (IS_ERR_VALUE(addr))
 		return (int)addr;
-
 	mmap_write_lock(mm);
 	vma = vma_lookup(mm, addr);
-	if (!vma || addr != GFLUX_PHYS_BASE || vma->vm_start != addr ||
-	    vma->vm_end - addr != ctx->bytes ||
-	    vma->vm_file != ctx->ram || !(vma->vm_flags & VM_SHARED))
+	if (!vma || addr != va || vma->vm_start != va || vma->vm_end - va != len ||
+	    vma->vm_file != file)
 		goto out;
-
-	/* Keep Linux's write-notify and dirty tracking. This is a supervisor
-	 * window in the low half. Never share its translations across mms.
-	 */
 	vm_flags_set(vma, VM_DONTDUMP | VM_DONTEXPAND | VM_NOHUGEPAGE);
-	vm_flags_clear(vma, VM_MAYEXEC);
-	prot = pgprot_val(vma->vm_page_prot);
-	prot &= ~(_PAGE_USER | _PAGE_GLOBAL | _PAGE_PKEY_MASK);
-	prot |= _PAGE_NX | GFLUX_KEY_GUEST;
-	WRITE_ONCE(vma->vm_page_prot, __pgprot(prot));
+	if (!(prot & PROT_EXEC))
+		vm_flags_clear(vma, VM_MAYEXEC);
+	if (!(prot & PROT_WRITE))
+		vm_flags_clear(vma, VM_MAYWRITE);
+	if (live) {
+		vm_flags_set(vma, VM_READ | (prot & PROT_WRITE ? VM_WRITE : 0) |
+				   (prot & PROT_EXEC ? VM_EXEC : 0));
+		flags = pgprot_val(vm_get_page_prot(vma->vm_flags));
+	} else {
+		flags = pgprot_val(vma->vm_page_prot);
+	}
+	flags &= ~(_PAGE_USER | _PAGE_GLOBAL | _PAGE_PKEY_MASK);
+	WRITE_ONCE(vma->vm_page_prot, __pgprot(flags | GFLUX_KEY_GUEST));
 	ret = 0;
 out:
 	mmap_write_unlock(mm);
+	if (ret)
+		vm_munmap(addr, len);
 	return ret;
+}
+
+int gflux_map_ram(struct gflux_mm_ctx *ctx)
+{
+	return gflux_map_supervisor(ctx->ram, GFLUX_PHYS_BASE, ctx->bytes, 0,
+				    PROT_READ | PROT_WRITE, true);
 }
 
 /* Guest MM selects the RAM offsets and supplies COW semantics. Linux

@@ -8,7 +8,7 @@ The module Makefile selects one entry and one mm backend at build time.
 | shadow (default) | 0 (default) | gflux.ko | CPL3 guest on the host mm |
 | shadow | 1 | gflux.ko | CPL2 guest with minimal supervisor mappings |
 | shadow | pks | gflux.ko | CPL2 guest with Linux upper half and private entry aliases |
-| detach | pks | gflux_detach.ko | Linux execution mms, trusted host thread only |
+| detach | pks | gflux_detach.ko | CPL2 guest and CPL3 applications on Linux execution mms |
 
 `entry/syscall.c` owns the Linux syscall target and LSTAR handoff.
 `entry/pks.c` checks hardware availability on all online and incoming CPUs.
@@ -18,19 +18,31 @@ translation ownership differ. Guest pages are never global.
 
 ## Detach
 
-A control thread opens `/dev/gflux_detach`, registers shared RAM and creates
-an aspace per independent execution mm. REGISTER_RAM and ASPACE_CREATE,
-ASPACE_DESTROY and ASPACE_BIND use the same commands as shadow. MAP and
-UNMAP project explicit shmem ranges. A registered thread binds a key,
-executes ordinary Linux syscalls and binds zero to return. Disable rseq
-before registration. The execution mm has no control TLS or libc stack.
-Linux owns the page tables and PCIDs. Local VMA edits keep the current mm.
-Edits to another aspace restore the caller before returning.
+Use the same configuration for the module, guest and Linux host process.
 
-This backend currently supports trusted CPL3 workers only. Its LSTAR entry
-handles BIND and forwards ordinary syscalls to Linux. It has no protected
-CPL2 guest return or application trap path yet. Do not run untrusted code
-on it. The full guest, its host process and the RUN protocol use shadow.
+```sh
+make kmod GFLUX_MM=detach RING2=pks KDIR=/usr/src/linux-headers-6.8.0-155-generic
+make -j24 build GFLUX_HOST=linux GFLUX_MM=detach RING2=pks KCONFIG=linux_full_defconfig SMP=1 MAX_CPUS=4
+```
+
+Load `gflux_detach.ko` on a PKS-capable x86-64 kernel with PTI, FRED and
+IA32 emulation disabled. The device is `/dev/gflux_detach`. The image feature
+bit must match the host executable. The loader shares writable ELF segments
+through instance memfds. Each execution mm gets the same supervisor image,
+RAM and vmalloc aliases, plus its own application VMAs.
+
+The first RUN binds the host thread. BIND between applications switches the
+Linux mm directly. A guest kernel thread can retain the previous binding.
+LEAVE restores the control mm, signal mask and control continuation before
+the external runtime is used. Host threads unregister rseq before entry.
+
+CPL3 SYSCALL and application faults enter the guest through the switcher.
+CPL2 calls use a DPL2 interrupt gate with the native Linux register ABI.
+Linux returns through a separate, immutable CPL3 instruction sequence.
+File I/O uses the Linux syscall table. Empty RUNs return in the switcher.
+Linux owns PCIDs, page tables, reclaim and TLB invalidation. The module
+leaves PGE unchanged. This backend is experimental and uses Linux mm
+internals tested on Ubuntu 6.8.0-155-generic.
 
 ## Shadow
 

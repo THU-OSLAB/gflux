@@ -13,6 +13,11 @@ static void aspace_release(struct kref *ref)
 {
 	struct gflux_aspace *aspace = container_of(ref, struct gflux_aspace, refs);
 
+	mutex_lock(&aspace->ctx->runtime_lock);
+	list_del(&aspace->runtime);
+	mutex_unlock(&aspace->ctx->runtime_lock);
+	if (aspace->key)
+		pr_debug("released aspace: key=%u\n", aspace->key);
 	mmput(aspace->mm);
 	put_task_struct(aspace->owner);
 	kfree_rcu(aspace, rcu);
@@ -29,7 +34,6 @@ int gflux_aspace_create(struct gflux_mm_ctx *ctx)
 	struct gflux_aspace *aspace;
 	struct gflux_attachment a = {};
 	struct mm_struct *mm;
-	u32 key;
 	int ret;
 
 	if (!smp_load_acquire(&ctx->ram))
@@ -42,20 +46,34 @@ int gflux_aspace_create(struct gflux_mm_ctx *ctx)
 		kfree(aspace);
 		return -ENOMEM;
 	}
+	aspace->ctx = ctx;
+	INIT_LIST_HEAD(&aspace->runtime);
+	mutex_init(&aspace->mappings);
 	aspace->owner = get_task_struct(current);
 	aspace->mm = mm;
 	kref_init(&aspace->refs);
+	mutex_lock(&ctx->runtime_lock);
 	gflux_mm_attach(&a, mm);
 	ret = gflux_map_ram(ctx);
+	if (!ret && ctx->landing)
+		ret = gflux_runtime_map(ctx);
 	gflux_mm_detach(&a);
 	if (!ret)
-		ret = xa_alloc_cyclic(&ctx->aspaces, &key, aspace, XA_LIMIT(1, INT_MAX),
+		list_add_tail(&aspace->runtime, &ctx->live);
+	mutex_unlock(&ctx->runtime_lock);
+	if (!ret) {
+		kref_get(&aspace->refs);
+		ret = xa_alloc_cyclic(&ctx->aspaces, &aspace->key, aspace, XA_LIMIT(1, INT_MAX),
 				      &ctx->next_aspace_id, GFP_KERNEL);
-	if (ret < 0) {
-		gflux_aspace_put(aspace);
-		return ret;
+		if (ret < 0)
+			gflux_aspace_put(aspace);
+		else {
+			ret = aspace->key;
+			pr_debug("created aspace: key=%u\n", ret);
+		}
 	}
-	return key;
+	gflux_aspace_put(aspace);
+	return ret;
 }
 
 int gflux_aspace_destroy(struct gflux_mm_ctx *ctx, unsigned long key)

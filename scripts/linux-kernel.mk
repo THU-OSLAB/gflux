@@ -125,7 +125,7 @@ $(EXEC_DIR)/libgflux-linux.so: FORCE $(KERNEL_GFLUX_O) scripts/linux-library.lds
 
 # The host crate compiles its ring2 paths only when the guest does; the stamp
 # makes a feature change rebuild the binary make would otherwise reuse.
-GFLUX_HOST_FEATURES := $(if $(filter y,$(CONFIG_RING2)),--features ring2,)
+GFLUX_HOST_FEATURES := $(if $(filter y,$(CONFIG_GFLUX_DETACH)),--features detach,$(if $(filter y,$(CONFIG_RING2)),--features ring2,))
 HOST_FEATURES_STAMP := $(BUILD_DIR)/.host-features
 
 $(HOST_FEATURES_STAMP): FORCE | $(BUILD_DIR)

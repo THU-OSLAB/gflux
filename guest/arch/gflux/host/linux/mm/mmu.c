@@ -10,8 +10,10 @@
 
 #include <gflux/linux/abi.h>
 #include <gflux/linux/layout.h>
+#include <gflux/linux/detach.h>
 
 #include <asm/host_dev.h>
+#include <asm/sections.h>
 #include <asm/host_ops.h>
 #include <asm/host_switcher.h>
 #include <asm/mmu.h>
@@ -28,6 +30,11 @@ static bool local_revoke __ro_after_init;
 
 void gflux_host_dev_init(void)
 {
+#ifdef CONFIG_GFLUX_DETACH
+	gflux_host_dev_fd = host_openat(AT_FDCWD, GFLUX_DETACH_PATH, O_RDWR | O_CLOEXEC, 0);
+	if (gflux_host_dev_fd < 0 || gflux_host_dev_call_mm(GFLUX_DETACH_GUEST, (unsigned long)_end))
+		panic("cannot register Linux execution mm runtime");
+#else
 	gflux_host_dev_fd = host_openat(AT_FDCWD, GFLUX_MM_DEV_PATH,
 					O_RDWR | O_CLOEXEC, 0);
 	if (gflux_host_dev_fd < 0)
@@ -38,6 +45,7 @@ void gflux_host_dev_init(void)
 
 		local_revoke = features >= 0 && (features & GFLUX_MM_FEATURE_LOCAL_REVOKE);
 	}
+#endif
 #endif
 }
 
@@ -336,6 +344,17 @@ static int gflux_map_vmalloc(unsigned long va, unsigned int nr, pte_t pte)
 	return gflux_host_dev_call_mm(GFLUX_DEV_IO_MAP_VMALLOC, (unsigned long)&args);
 }
 
+static void unmap_vmalloc(unsigned long va, unsigned long length)
+{
+#ifdef CONFIG_GFLUX_DETACH
+	struct gflux_vmalloc_map map = { .va = va, .nr = length >> PAGE_SHIFT };
+
+	BUG_ON(gflux_host_dev_call_mm(GFLUX_DETACH_VUNMAP, (unsigned long)&map));
+#else
+	BUG_ON(host_munmap(va, length));
+#endif
+}
+
 void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep)
 {
 	pte_t old = READ_ONCE(*ptep);
@@ -350,7 +369,7 @@ void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep)
 	}
 	if (pte_present(old) && mm == &init_mm &&
 	    addr >= VMALLOC_START && addr < VMALLOC_END)
-		BUG_ON(host_munmap(addr & PAGE_MASK, PAGE_SIZE));
+		unmap_vmalloc(addr & PAGE_MASK, PAGE_SIZE);
 }
 
 void set_ptes(struct mm_struct *mm, unsigned long addr, pte_t *ptep,
@@ -578,5 +597,5 @@ void gflux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end)
 
 	for (va = addr; va < end; va += PAGE_SIZE)
 		gflux_pte_clear_raw(ptep++);
-	BUG_ON(host_munmap(addr, end - addr));
+	unmap_vmalloc(addr, end - addr);
 }

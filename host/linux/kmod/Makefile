@@ -28,7 +28,7 @@ endif
 
 obj-m := $(module).o
 
-$(module)-y := symbols.o vcpu.o event.o entry/syscall.o entry/$(entry).o
+$(module)-y := symbols.o vcpu.o event.o entry/idt.o entry/syscall.o entry/$(entry).o
 ifneq ($(mode),0)
 $(module)-y += entry/cr4.o
 endif

@@ -11,6 +11,10 @@
 #include <asm/segment.h>
 #include <asm/processor-flags.h>
 #include <gflux/linux/switcher.h>
+#ifdef CONFIG_GFLUX_DETACH
+#include <asm/unistd.h>
+#include <gflux/linux/detach.h>
+#endif
 
 /* Flags the application may set; IOPL, TF, VM and NT are cleared. */
 #define GFLUX_USER_RFLAGS (X86_EFLAGS_CF | X86_EFLAGS_PF | X86_EFLAGS_AF | \
@@ -44,8 +48,16 @@ SYM_FUNC_START(gflux_ring2_leave)
 	movl %cs, %eax
 	testb $1, %al
 	jnz 1f
+#ifdef CONFIG_GFLUX_DETACH
+	movl gflux_host_dev_fd(%rip), %edi
+	movl $GFLUX_DETACH_LEAVE, %esi
+	xorl %edx, %edx
+	movl $__NR_ioctl, %eax
+	int $GFLUX_DETACH_GATE
+#else
 	movl $GFLUX_HYPERCALL_LEAVE, %eax
 	syscall
+#endif
 1:	ret
 SYM_FUNC_END(gflux_ring2_leave)
 
@@ -58,6 +70,29 @@ SYM_CODE_START(gflux_run_user)
 	/* Keep the guest kernel GS base in the state page for the host entry. */
 	rdgsbase %rax
 	movq %rax, ST_kernel_gsbase(%rdi)
+#ifdef CONFIG_GFLUX_DETACH
+	/* First RUN attaches the host task. Further RUNs can publish a
+	 * batch on its current Linux mm before re-entering the application.
+	 */
+	movl %cs, %ecx
+	testb $1, %cl
+	jnz 1f
+	cmpl $0, ST_publish_count(%rdi)
+	jne 1f
+	movl $GFLUX_HYPERCALL_RUN, %eax
+	int $GFLUX_DETACH_GATE
+	ud2
+1:	movl gflux_host_dev_fd(%rip), %edi
+	movl $GFLUX_DETACH_RUN, %esi
+	xorl %edx, %edx
+	movl $__NR_ioctl, %eax
+	testb $1, %cl
+	jnz 2f
+	int $GFLUX_DETACH_GATE
+	ud2
+2:	syscall
+	ud2
+#else
 	/*
 	 * The bootstrap still runs at CPL3 on the host mm: ask the switcher for
 	 * the shared guest root. It enters the application from the state page.
@@ -92,6 +127,7 @@ SYM_CODE_START(gflux_run_user)
 	pushq %rax
 	pushq $__USER_CS
 	pushq UF_IP(%rdi)
+#endif
 .Lrestore:
 	/* Restore the general registers; %rdi holds the frame base until last. */
 	movq UF_R15(%rdi), %r15
@@ -110,12 +146,14 @@ SYM_CODE_START(gflux_run_user)
 	movq UF_AX(%rdi), %rax
 	movq UF_DI(%rdi), %rdi
 	iretq
+#ifndef CONFIG_GFLUX_DETACH
 .Lpending:
 	movq $0, ST_in_app(%rdi)
 .Lrun:
 	movl $GFLUX_HYPERCALL_RUN, %eax
 	syscall
 	ud2
+#endif
 SYM_CODE_END(gflux_run_user)
 
 /* Keep a real SYSCALL directly before the landing point. Linux backs up
