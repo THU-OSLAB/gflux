@@ -4,6 +4,7 @@
  */
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/mm.h>
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include "vcpu.h"
@@ -35,16 +36,16 @@ int gflux_mm_release(struct inode *inode, struct file *file)
 	unsigned long index;
 
 	gflux_host_event_destroy(ctx);
+	gflux_aspace_destroy_all(ctx);
 	xa_for_each(&ctx->vcpus, index, vcpu)
 		gflux_vcpu_free_state(vcpu);
 	xa_destroy(&ctx->vcpus);
-	gflux_aspace_destroy_all(ctx);
 	gflux_runtime_destroy(ctx);
 	{
 		struct page *page;
 
 		xa_for_each(&ctx->stacks, index, page)
-			__free_page(page);
+			put_page(page);
 		xa_destroy(&ctx->stacks);
 	}
 	if (ctx->ram)

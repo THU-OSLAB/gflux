@@ -87,6 +87,8 @@ int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state)
 	if (IS_ERR(vcpu))
 		return PTR_ERR(vcpu);
 	if (ctx->landing) {
+		/* Both CPLs keep guest rights until Linux needs to run. */
+		vcpu->state->publish.switch_root = 0;
 		err = gflux_stack_register(vcpu);
 		if (err) {
 			gflux_vcpu_free_state(vcpu);

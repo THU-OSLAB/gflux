@@ -65,8 +65,11 @@ static int __init descriptor_pages(void)
 }
 struct gflux_detach_cpu *gflux_cpu_stacks[NR_CPUS] __ro_after_init;
 static void (*restore_fpu)(void) __ro_after_init;
-u8 gflux_detach_shift __ro_after_init;
 
+static_assert(sizeof(struct gflux_thread_state) <= DT_SAVE_SP);
+static_assert(DT_SAVE_SP + 8 + sizeof(struct gflux_trap_frame) <= DT_RSP0);
+static_assert(DT_RSP0 + 4 * 512 <= PAGE_SIZE);
+static_assert(offsetof(struct gflux_detach_cpu, host_gs) == DT_HOST_GS);
 static_assert(offsetof(struct gflux_detach_cpu, tss) == DT_TSS);
 static_assert(offsetof(struct gflux_detach_cpu, ist) == DT_IST);
 static_assert(offsetof(struct gflux_detach_cpu, sp0) == DT_SP0);
@@ -105,7 +108,6 @@ int __init gflux_detach_init(void)
 	call->bits.p = 1;
 	gflux_execution_idt.address = (unsigned long)execution_gates;
 	gflux_execution_idt.size = PAGE_SIZE - 1;
-	gflux_detach_shift = 64 - (__VIRTUAL_MASK_SHIFT + 1);
 	for_each_possible_cpu(cpu)
 		gflux_cpu_stacks[cpu] = per_cpu_ptr(&gflux_detach_cpu, cpu);
 	return 0;
@@ -123,6 +125,7 @@ void gflux_detach_load(struct gflux_vcpu *vcpu)
 	struct desc_struct ds = GDT_ENTRY_INIT(DESC_DATA64 | _DESC_DPL(2), 0, 0xfffff);
 	struct desc_ptr desc;
 
+	asm volatile("rdgsbase %0" : "=r" (cpu->host_gs));
 	cpu->vcpu = vcpu;
 	cpu->state = vcpu->state;
 	cpu->stack = vcpu->binding.stack;
@@ -187,8 +190,8 @@ struct file *gflux_landing_create(void)
 	return file;
 }
 
-/* Hardware must be able to push a frame before any instruction executes.
- * These pages contain no live data outside the transition itself.
+/* Map the registered state page at a stable K1 address. Its unused tail
+ * holds the hardware stacks. This alias cannot fault during entry.
  */
 static int map_stack(struct page *page, unsigned long index)
 {
@@ -228,13 +231,12 @@ int gflux_stack_register(struct gflux_vcpu *vcpu)
 
 	if (index >= nr_cpu_ids)
 		return -EINVAL;
-	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-	if (!page)
-		return -ENOMEM;
+	page = vcpu->page;
+	get_page(page);
 	mutex_lock(&ctx->runtime_lock);
 	ret = xa_insert(&ctx->stacks, index, page, GFP_KERNEL);
 	if (ret) {
-		__free_page(page);
+		put_page(page);
 		goto out;
 	}
 	vcpu->binding.stack = DT_LANDING + (index + 1) * PAGE_SIZE;

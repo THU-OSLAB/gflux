@@ -29,7 +29,11 @@ Load `gflux_detach.ko` on a PKS-capable x86-64 kernel with PTI, FRED and
 IA32 emulation disabled. The device is `/dev/gflux_detach`. The image feature
 bit must match the host executable. The loader shares writable ELF segments
 through instance memfds. Each execution mm gets the same supervisor image,
-RAM and vmalloc aliases, plus its own application VMAs.
+RAM and vmalloc aliases, plus its own application VMAs. Pure constants
+stay file-backed and zero blocks in writable segments stay sparse.
+A detach fork passes its bound parent key to ASPACE_CREATE. Where Linux
+provides copy_p4d_range, only matching supervisor image VMAs inherit
+present translations. Exec, RAM and application pages remain demand-driven.
 
 The first RUN binds the host thread. BIND between applications switches the
 Linux mm directly. A guest kernel thread can retain the previous binding.
@@ -39,7 +43,12 @@ the external runtime is used. Host threads unregister rseq before entry.
 CPL3 SYSCALL and application faults enter the guest through the switcher.
 CPL2 calls use a DPL2 interrupt gate with the native Linux register ABI.
 Linux returns through a separate, immutable CPL3 instruction sequence.
-File I/O uses the Linux syscall table. Empty RUNs return in the switcher.
+File I/O uses the Linux syscall table. The application and guest keep
+the same PKRS mask, IDT and hardware stacks. The guest can IRET directly
+when there is no pending event or publication. The pinned state page also
+holds the K1 entry stacks. SWAPGS selects its alias on application entry.
+The switcher restores Linux GS from CPU-local host metadata before calling
+Linux. The host GS and execution alias must be in opposite canonical halves.
 Linux owns PCIDs, page tables, reclaim and TLB invalidation. The module
 leaves PGE unchanged. This backend is experimental and uses Linux mm
 internals tested on Ubuntu 6.8.0-155-generic.

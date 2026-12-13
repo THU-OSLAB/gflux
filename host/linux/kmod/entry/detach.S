@@ -34,6 +34,29 @@
 	wrmsr
 .endm
 
+/* SWAPGS selects a trusted entry base. The same store saves SP in
+ * Linux per-CPU memory during Linux returns and in K1 during execution.
+ * Neither the user GS nor guest-writable memory selects Linux's base.
+ */
+.macro EXECUTION_GS
+	movq CPU(DT_STACK), %rax
+	subq $(gflux_detach_cpu + DT_SP - DT_SAVE_SP), %rax
+	wrgsbase %rax
+.endm
+
+.macro LINUX_GS
+	movl $__CPUNODE_SEG, %eax
+	lsll %eax, %eax
+	andl $VDSO_CPUNODE_MASK, %eax
+	movq gflux_cpu_stacks(,%rax,8), %rax
+	movq DT_HOST_GS(%rax), %rax
+	wrgsbase %rax
+.endm
+
+.macro VA_SHIFT
+	ALTERNATIVE "movl $16, %ecx", "movl $7, %ecx", X86_FEATURE_LA57
+.endm
+
 /* The private TSS mirrors Linux while on the host. Change it with IRQs
  * off. The execution IDT also recognizes a Linux IST during handover.
  */
@@ -41,7 +64,7 @@
 	movq CPU(DT_TSS), %rcx
 	lidt gflux_execution_idt(%rip)
 	movq CPU(DT_STACK), %rax
-	addq $1024, %rax
+	addq $DT_RSP0, %rax
 	movq %rax, TSS(4)
 	.irp i,0,1,2,3
 	addq $512, %rax
@@ -133,14 +156,18 @@ SYM_CODE_START_LOCAL(gflux_detach_call)
 	FENCE_SWAPGS_USER_ENTRY
 	ASM_CLAC
 	cld
-	pushq %rax
+	cmpq $GFLUX_HYPERCALL_RUN, %rax
+	jne 1f
+	movq %rsp, %rbx
+	andq $-4096, %rbx
+	jmp .Lrun
+1:	pushq %rax
 	pushq %rdx
 	PKRS 0
+	LINUX_GS
 	HOST_STACKS
 	popq %rdx
 	popq %rax
-	cmpq $GFLUX_HYPERCALL_RUN, %rax
-	je .Lrun
 	movq CPU(DT_VCPU), %rcx
 	movq 0(%rsp), %r11
 	movq %r11, VCPU_CALL_IP(%rcx)
@@ -162,11 +189,11 @@ SYM_CODE_START(gflux_switcher_syscall)
 	swapgs
 	FENCE_SWAPGS_USER_ENTRY
 	movq %rsp, CPU(DT_SP)
-	movq CPU(DT_STATE), %rsp
+	rdgsbase %rsp
 	testq %rsp, %rsp
-	jz .Lworker
-	cmpq $0, ST_IN_APP(%rsp)
-	jne .Lapp_call
+	jns .Lapp_call
+	cmpq $0, CPU(DT_STATE)
+	je .Lworker
 	cmpq $GFLUX_HYPERCALL_KERNEL_RET, %rax
 	je .Lreturn
 	jmp .Llinux
@@ -186,13 +213,13 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq $0, VCPU_IRQ_VECTOR(%rsp)
 	addq $VCPU_IRQ, %rsp
 	jmp gflux_detach_restore
-1:	cmpq $0, VCPU_CALL_IP(%rsp)
-	je .Lrun
+1:	GUEST_STACKS
+	cmpq $0, VCPU_CALL_IP(%rsp)
+	je .Lhost_run
 	/* Linux preserves the callee-saved registers across this call. */
 	movq %rsp, %rdi
-	GUEST_STACKS
 	movq CPU(DT_STACK), %rsp
-	addq $1024, %rsp
+	addq $DT_RSP0, %rsp
 	pushq $GFLUX_RING2_DS
 	pushq VCPU_CALL_SP(%rdi)
 	movq VCPU_CALL_FLAGS(%rdi), %r11
@@ -201,17 +228,21 @@ SYM_CODE_START(gflux_switcher_syscall)
 	pushq %r11
 	pushq $GFLUX_RING2_CS
 	pushq VCPU_CALL_IP(%rdi)
+	EXECUTION_GS
 	PKRS GFLUX_PKRS_GUEST
 	movq %r10, %rax
 	xorl %edi, %edi
 	swapgs
 	iretq
+.Lhost_run:
+	movq CPU(DT_STACK), %rbx
+	EXECUTION_GS
+	PKRS GFLUX_PKRS_GUEST
 .Lrun:
 	UNWIND_HINT_UNDEFINED
-	movq CPU(DT_STATE), %rbx
 	cmpq $0, ST_PENDING(%rbx)
 	jne .Lpending
-	movzbl gflux_detach_shift(%rip), %ecx
+	VA_SHIFT
 	movq ST_IP(%rbx), %r8
 	movq %r8, %rdx
 	CANONICAL %rdx
@@ -228,8 +259,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	andq $USER_FLAGS, %rax
 	orq $GUEST_FLAGS, %rax
 	movq $1, ST_IN_APP(%rbx)
-	lidt gflux_execution_idt(%rip)
-	movq CPU(DT_SP0), %rsp
+	leaq DT_RSP0(%rbx), %rsp
 	swapgs
 	wrgsbase %rsi
 	SYSRET_APP .Liret
@@ -243,12 +273,18 @@ SYM_CODE_START(gflux_switcher_syscall)
 .Lbad:
 	movq $SW_EXIT_EXCEPTION, ST_EXIT(%rbx)
 	movq $0, ST_ERROR(%rbx)
-	jmp gflux_detach_guest
+	jmp .Lguest_gs
 .Lpending:
 	movq $SW_EXIT_EVENT, ST_EXIT(%rbx)
+.Lguest_gs:
+	movq ST_KERNEL_GSBASE(%rbx), %rax
+	VA_SHIFT
+	CANONICAL %rax
+	swapgs
+	wrgsbase %rax
 	jmp gflux_detach_guest
 .Lapp_call:
-	addq $ST_FRAME_TOP, %rsp
+	addq $(gflux_detach_cpu + DT_SP - DT_SAVE_SP + ST_FRAME_TOP), %rsp
 	pushq CPU(DT_SP)
 	pushq %r11
 	pushq %rcx
@@ -256,28 +292,23 @@ SYM_CODE_START(gflux_switcher_syscall)
 	pushq %rax
 	pushq %rax
 	PUSH_USER_REST
-	movq CPU(DT_STATE), %rbx
+	movq %rsp, %rbx
 	movq $SW_EXIT_SYSCALL, ST_EXIT(%rbx)
-	movzbl gflux_detach_shift(%rip), %ecx
+	VA_SHIFT
 	SWITCHER_GS_TO_GUEST
-	swapgs
 	jmp gflux_detach_guest
 SYM_CODE_END(gflux_switcher_syscall)
 
 SYM_CODE_START_LOCAL(gflux_detach_guest)
 	UNWIND_HINT_UNDEFINED
 	movq $0, ST_IN_APP(%rbx)
-	GUEST_STACKS
-	movq CPU(DT_STACK), %rsp
-	addq $1024, %rsp
+	leaq DT_RSP0(%rbx), %rsp
 	pushq $GFLUX_RING2_DS
 	pushq ST_KERNEL_SP(%rbx)
 	pushq $GUEST_FLAGS
 	pushq $GFLUX_RING2_CS
 	pushq ST_KERNEL_ENTRY(%rbx)
-	PKRS GFLUX_PKRS_GUEST
 	CLEAR_SCRATCH
-	swapgs
 	iretq
 SYM_CODE_END(gflux_detach_guest)
 
@@ -288,7 +319,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_app_trap)
 	ASM_CLAC
 	movq %rax, CPU(DT_SP)
 	movq %rsp, %rax
-	movq CPU(DT_STATE), %rsp
+	andq $-4096, %rsp
 	addq $ST_FRAME_TOP, %rsp
 	pushq 5*8(%rax)
 	pushq 4*8(%rax)
@@ -297,7 +328,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_app_trap)
 	pushq $-1
 	pushq CPU(DT_SP)
 	PUSH_USER_REST
-	movq CPU(DT_STATE), %rbx
+	movq %rsp, %rbx
 	movq %rax, %r12
 	movq 0(%r12), %rcx
 	movq %rcx, ST_VECTOR(%rbx)
@@ -305,23 +336,25 @@ SYM_CODE_START_LOCAL(gflux_ring2_app_trap)
 	movq %rax, ST_ERROR(%rbx)
 	movq %cr2, %rax
 	movq %rax, ST_ADDRESS(%rbx)
-	movzbl gflux_detach_shift(%rip), %ecx
+	VA_SHIFT
 	SWITCHER_GS_TO_GUEST
-	swapgs
 	cmpq $32, ST_VECTOR(%rbx)
 	jae 1f
 	movq $SW_EXIT_EXCEPTION, ST_EXIT(%rbx)
 	jmp gflux_detach_guest
 1:	movq $0, ST_IN_APP(%rbx)
 	movq $SW_EXIT_EVENT, ST_EXIT(%rbx)
+	swapgs
+	PKRS 0
+	LINUX_GS
 	movq CPU(DT_VCPU), %rdi
 	movq ST_KERNEL_ENTRY(%rbx), %rax
 	movq %rax, VCPU_CALL_IP(%rdi)
 	movq ST_KERNEL_SP(%rbx), %rax
 	movq %rax, VCPU_CALL_SP(%rdi)
 	movq $GUEST_FLAGS, VCPU_CALL_FLAGS(%rdi)
-	movq %r12, %rsp
-	lidt gflux_linux_idt(%rip)
+	HOST_STACKS
+	movq %r12, %rsi
 	jmp gflux_detach_irq
 SYM_CODE_END(gflux_ring2_app_trap)
 
@@ -334,6 +367,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_guest_trap)
 	PUSH_USER_REST
 	movq %rsp, %r13
 	PKRS 0
+	LINUX_GS
 	HOST_STACKS
 	cld
 	cmpq $32, TRAP_GPRS*8(%r13)
@@ -343,12 +377,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_guest_trap)
 	movq %r13, %rsi
 	movl $TRAP_WORDS, %ecx
 	rep movsq
-	movq CPU(DT_SP0), %rdi
-	subq $56, %rdi
-	movq %rdi, %rsp
 	leaq TRAP_GPRS*8(%r13), %rsi
-	movl $7, %ecx
-	rep movsq
 	jmp gflux_detach_irq
 1:	movq %cr2, %r12
 	movq PER_CPU_VAR(pcpu_hot + X86_top_of_stack), %rsp
@@ -384,12 +413,21 @@ SYM_CODE_START_LOCAL(gflux_detach_restore)
 	cld
 	movq %rsp, %rsi
 	movq CPU(DT_STACK), %rdi
-	addq $1024-TRAP_WORDS*8, %rdi
+	addq $DT_RSP0-TRAP_WORDS*8, %rdi
 	movq %rdi, %rsp
 	movl $TRAP_WORDS, %ecx
 	rep movsq
+	movq CPU(DT_STACK), %rbx
+	EXECUTION_GS
 	PKRS GFLUX_PKRS_GUEST
-	popq %r15
+	/* An IRQ may have interrupted CPL2 between the final pending
+	 * check and IRET. The state page already has the full app frame.
+	 */
+	cmpq $0, ST_IN_APP(%rbx)
+	je 1f
+	cmpq $0, ST_PENDING(%rbx)
+	jne .Lpending
+1:	popq %r15
 	popq %r14
 	popq %r13
 	popq %r12
@@ -409,8 +447,17 @@ SYM_CODE_START_LOCAL(gflux_detach_restore)
 	iretq
 SYM_CODE_END(gflux_detach_restore)
 
+/* Both CPL3 and CPL2 take IRQs on the vCPU's scratch page. Transfer
+ * the frame to the Linux entry stack only when actually forwarding it.
+ */
 SYM_CODE_START_LOCAL(gflux_detach_irq)
 	UNWIND_HINT_UNDEFINED
+	cld
+	movq CPU(DT_SP0), %rdi
+	subq $56, %rdi
+	movq %rdi, %rsp
+	movl $7, %ecx
+	rep movsq
 	SWITCHER_MITIGATION_ENTER
 	movabsq $DT_RESUME, %rax
 	movq %rax, 16(%rsp)

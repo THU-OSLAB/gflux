@@ -12,6 +12,9 @@
 #define DT_SP0         32
 #define DT_IST         40
 #define DT_TSS         72
+#define DT_HOST_GS     80
+#define DT_SAVE_SP     1280
+#define DT_RSP0        2048
 #define DT_TSS_IST     36
 #define DT_LANDING     0x780000000000
 #define DT_RESUME      (DT_LANDING + 2)
@@ -25,6 +28,7 @@ struct gflux_detach_cpu {
 	struct gflux_thread_state *state;
 	unsigned long sp, stack, sp0, ist[4];
 	struct x86_hw_tss *tss;
+	unsigned long host_gs;
 	struct desc_ptr gdt;
 };
 
