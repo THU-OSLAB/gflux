@@ -5,8 +5,6 @@
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions, read_to_string};
 use std::io;
-use std::mem::zeroed;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -178,18 +176,19 @@ fn resolve_device_from(sys_root: &Path, dev_root: &Path, id: u32) -> io::Result<
         .map_err(|error| io::Error::other(format!("attachment device {name}: {error}")))?;
     let device = dev_root.join(&name);
     let path = syscall::string(device.to_string_lossy().as_ref())?;
-    let mut status: libc::stat = unsafe { zeroed() };
-    syscall::check(
-        unsafe { libc::stat(path.as_ptr(), &mut status) } as _,
-        &format!("stat attachment device {}", device.display()),
-    )?;
+    let status = rustix::fs::stat(&path).map_err(|error| {
+        io::Error::other(format!(
+            "stat attachment device {}: {error}",
+            device.display()
+        ))
+    })?;
     if status.st_mode & libc::S_IFMT != libc::S_IFBLK {
         return Err(io::Error::other(format!(
             "attachment device {} is not a block device",
             device.display()
         )));
     }
-    if status.st_rdev != libc::makedev(major, minor) {
+    if status.st_rdev != rustix::fs::makedev(major, minor) {
         return Err(io::Error::other(format!(
             "attachment device {} identity mismatch: expected {major}:{minor}",
             device.display()
@@ -271,28 +270,20 @@ fn mount_attachment(attachment: &Attachment, targets: &mut Vec<String>) -> io::R
 }
 
 fn unmount(target: &str) -> io::Result<()> {
-    let target = syscall::string(target)?;
-    syscall::check(
-        unsafe { libc::umount(target.as_ptr()) } as _,
-        "unmount attachment filesystem",
-    )?;
-    Ok(())
+    rustix::mount::unmount(target, rustix::mount::UnmountFlags::empty())
+        .map_err(|error| io::Error::other(format!("unmount attachment filesystem: {error}")))
 }
 
 fn flush_and_unmount(target: &str) -> io::Result<()> {
     let directory = File::open(target)
         .map_err(|error| io::Error::other(format!("open attachment target {target}: {error}")))?;
-    syscall::check(
-        unsafe { libc::syncfs(directory.as_raw_fd()) } as _,
-        &format!("sync attachment filesystem {target}"),
-    )?;
+    rustix::fs::syncfs(&directory).map_err(|error| {
+        io::Error::other(format!("sync attachment filesystem {target}: {error}"))
+    })?;
     drop(directory);
-    let path = syscall::string(target)?;
-    syscall::check(
-        unsafe { libc::umount(path.as_ptr()) } as _,
-        &format!("unmount attachment filesystem {target}"),
-    )?;
-    Ok(())
+    rustix::mount::unmount(target, rustix::mount::UnmountFlags::empty()).map_err(|error| {
+        io::Error::other(format!("unmount attachment filesystem {target}: {error}"))
+    })
 }
 
 #[cfg(test)]

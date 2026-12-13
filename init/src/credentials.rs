@@ -1,56 +1,24 @@
 //! Linux credentials are applied before resource ceilings and exec.
 use crate::syscall::check;
 use gflux_abi::launch::Capabilities;
+use rustix::thread::{
+    CapabilitySet, Gid, Uid, capabilities, capability_is_in_ambient_set,
+    capability_is_in_bounding_set, clear_ambient_capability_set,
+    configure_capability_in_ambient_set, remove_capability_from_bounding_set, set_capabilities,
+    set_keep_capabilities, set_thread_gid, set_thread_uid,
+};
 use std::io;
 
-#[repr(C)]
-struct Header {
-    version: u32,
-    pid: i32,
-}
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Data {
-    effective: u32,
-    permitted: u32,
-    inheritable: u32,
+fn capability(cap: u32) -> CapabilitySet {
+    CapabilitySet::from_bits_retain(1u64 << cap)
 }
 
-fn data(write: bool, value: &mut [Data; 2]) -> io::Result<()> {
-    let header = Header {
-        version: 0x20080522,
-        pid: 0,
-    };
-    check(
-        unsafe {
-            libc::syscall(
-                if write {
-                    libc::SYS_capset
-                } else {
-                    libc::SYS_capget
-                },
-                &header,
-                value.as_mut_ptr(),
-            )
-        },
-        "capability sets",
-    )?;
-    Ok(())
+fn sets_error(error: rustix::io::Errno) -> io::Error {
+    io::Error::other(format!("capability sets: {error}"))
 }
 
-fn prctl(option: i32, first: u64, second: u64) -> io::Result<i32> {
-    Ok(check(
-        unsafe {
-            libc::prctl(
-                option,
-                first as libc::c_ulong,
-                second as libc::c_ulong,
-                0u64,
-                0u64,
-            )
-        } as _,
-        "capability prctl",
-    )? as i32)
+fn prctl_error(error: rustix::io::Errno) -> io::Error {
+    io::Error::other(format!("capability prctl: {error}"))
 }
 
 pub fn prepare(policy: &Capabilities, uid: u32) -> io::Result<()> {
@@ -58,34 +26,32 @@ pub fn prepare(policy: &Capabilities, uid: u32) -> io::Result<()> {
         return Ok(());
     }
     if policy.present & (1 << 3) != 0 {
-        let mut value = [Data::default(); 2];
-        data(false, &mut value)?;
-        for (index, entry) in value.iter_mut().enumerate() {
-            entry.inheritable = (policy.masks[3] >> (index * 32)) as u32;
-        }
-        data(true, &mut value)?;
+        let mut value = capabilities(None).map_err(sets_error)?;
+        value.inheritable = CapabilitySet::from_bits_retain(policy.masks[3]);
+        set_capabilities(None, value).map_err(sets_error)?;
     }
     if policy.present & 1 != 0 {
         for cap in 0..=40 {
-            if policy.masks[0] & (1 << cap) == 0 {
-                prctl(libc::PR_CAPBSET_DROP, cap, 0)?;
+            if policy.masks[0] & (1u64 << cap) == 0 {
+                remove_capability_from_bounding_set(capability(cap)).map_err(prctl_error)?;
             }
         }
     }
     if uid != 0 {
-        prctl(libc::PR_SET_KEEPCAPS, 1, 0)?;
+        set_keep_capabilities(true).map_err(prctl_error)?;
     }
     Ok(())
 }
 
 /// Switch to the workload identity after capabilities were prepared.
 pub fn set_identity(uid: u32, gid: u32, groups: &[u32]) -> io::Result<()> {
-    check(
-        unsafe { libc::setgroups(groups.len(), groups.as_ptr()) } as _,
-        "supplementary groups",
-    )?;
-    check(unsafe { libc::setgid(gid) } as _, "application gid")?;
-    check(unsafe { libc::setuid(uid) } as _, "application uid")?;
+    // SAFETY: groups is a live slice of gid_t values for the duration of the call.
+    let result = unsafe { libc::setgroups(groups.len(), groups.as_ptr()) };
+    check(result as _, "supplementary groups")?;
+    set_thread_gid(Gid::from_raw_unchecked(gid))
+        .map_err(|error| io::Error::other(format!("application gid: {error}")))?;
+    set_thread_uid(Uid::from_raw_unchecked(uid))
+        .map_err(|error| io::Error::other(format!("application uid: {error}")))?;
     Ok(())
 }
 
@@ -93,45 +59,39 @@ pub fn apply(policy: &Capabilities, uid: u32) -> io::Result<()> {
     if policy.present == 0 {
         return Ok(());
     }
-    let mut value = [Data::default(); 2];
-    data(false, &mut value)?;
-    for (index, entry) in value.iter_mut().enumerate() {
-        let mask = |set| (policy.masks[set] >> (index * 32)) as u32;
-        if policy.present & (1 << 1) != 0 {
-            entry.permitted = mask(1);
-        }
-        if policy.present & (1 << 2) != 0 {
-            entry.effective = mask(2);
-        }
-        if policy.present & (1 << 3) != 0 {
-            entry.inheritable = mask(3);
-        }
+    let mut value = capabilities(None).map_err(sets_error)?;
+    if policy.present & (1 << 1) != 0 {
+        value.permitted = CapabilitySet::from_bits_retain(policy.masks[1]);
     }
-    data(true, &mut value)?;
+    if policy.present & (1 << 2) != 0 {
+        value.effective = CapabilitySet::from_bits_retain(policy.masks[2]);
+    }
+    if policy.present & (1 << 3) != 0 {
+        value.inheritable = CapabilitySet::from_bits_retain(policy.masks[3]);
+    }
+    set_capabilities(None, value).map_err(sets_error)?;
     if uid != 0 {
-        prctl(libc::PR_SET_KEEPCAPS, 0, 0)?;
+        set_keep_capabilities(false).map_err(prctl_error)?;
     }
     if policy.present & (1 << 4) != 0 {
-        prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL as _, 0)?;
+        clear_ambient_capability_set().map_err(prctl_error)?;
         for cap in 0..=40 {
-            if policy.masks[4] & (1 << cap) != 0 {
-                prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_RAISE as _, cap)?;
+            if policy.masks[4] & (1u64 << cap) != 0 {
+                configure_capability_in_ambient_set(capability(cap), true).map_err(prctl_error)?;
             }
         }
     }
-    data(false, &mut value)?;
+    let value = capabilities(None).map_err(sets_error)?;
     let mut observed = [0u64; 5];
-    for (index, entry) in value.iter().enumerate() {
-        observed[1] |= (entry.permitted as u64) << (index * 32);
-        observed[2] |= (entry.effective as u64) << (index * 32);
-        observed[3] |= (entry.inheritable as u64) << (index * 32);
-    }
+    observed[1] = value.permitted.bits();
+    observed[2] = value.effective.bits();
+    observed[3] = value.inheritable.bits();
     for cap in 0..=40 {
-        if prctl(libc::PR_CAPBSET_READ, cap, 0)? != 0 {
-            observed[0] |= 1 << cap;
+        if capability_is_in_bounding_set(capability(cap)).map_err(prctl_error)? {
+            observed[0] |= 1u64 << cap;
         }
-        if prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_IS_SET as _, cap)? != 0 {
-            observed[4] |= 1 << cap;
+        if capability_is_in_ambient_set(capability(cap)).map_err(prctl_error)? {
+            observed[4] |= 1u64 << cap;
         }
     }
     for (set, actual) in observed.iter().enumerate() {

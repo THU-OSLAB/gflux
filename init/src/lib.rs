@@ -20,7 +20,7 @@ mod transport;
 use control::CONTROL;
 use gflux_abi::launch;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 
 pub use agent::run as agent;
 pub use control::publish;
@@ -65,10 +65,8 @@ pub fn run_member(id: &str) -> io::Result<u8> {
 
 fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
     namespace::verify(mode)?;
-    let diagnostic = syscall::fd(
-        unsafe { libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3) },
-        "diagnostic descriptor",
-    )?;
+    let diagnostic = rustix::io::fcntl_dupfd_cloexec(std::io::stderr(), 3)
+        .map_err(|error| io::Error::other(format!("diagnostic descriptor: {error}")))?;
     mount::mkdir(CONTROL, 0o700)?;
     if mode == Host::Uos {
         mode.mount_export_node(
@@ -112,7 +110,10 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
             )
         })
         .transpose()?;
-    let child = syscall::check(unsafe { libc::fork() } as _, "application fork")? as i32;
+    // SAFETY: init is single-threaded; the forked child only runs
+    // async-signal-safe setup until it replaces itself with the workload.
+    let raw_child = unsafe { libc::fork() };
+    let child = syscall::check(raw_child as _, "application fork")? as i32;
     if child == 0 {
         console.close_child_read_end();
         if let Err(error) = exec::exec(
@@ -125,18 +126,13 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
         ) {
             let message = format!("[gflux-oci] failed: {error}\n");
             let _ = publish("failed", &message);
-            unsafe {
-                libc::write(
-                    diagnostic.as_raw_fd(),
-                    message.as_ptr().cast(),
-                    message.len(),
-                );
-                if let Some(handshake) = console.handshake_write() {
-                    libc::write(handshake, b"E".as_ptr().cast(), 1);
-                }
-                libc::_exit(126);
+            let _ = rustix::io::write(&diagnostic, message.as_bytes());
+            if let Some(handshake) = console.handshake_write() {
+                let _ = rustix::io::write(handshake, b"E");
             }
         }
+        // SAFETY: terminate the forked child immediately without running
+        // parent atexit handlers or flushing inherited buffers.
         unsafe {
             libc::_exit(126);
         }
@@ -145,7 +141,7 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
     console.close_child_ends();
     let handshake = console.take_handshake_read()?;
     if gated {
-        control::await_start(handshake.as_raw_fd())?;
+        control::await_start(handshake.as_fd())?;
         if member.is_none()
             && mode == Host::Linux
             && let Err(error) = net::configure()
@@ -155,14 +151,23 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
             let _ = control::publish("failed", &format!("{error}\n"));
             return Err(error);
         }
-        control::release_start(handshake.as_raw_fd())?;
+        control::release_start(handshake.as_fd())?;
     }
     control::await_exec(&handshake)?;
     let mut agent = agent.map(|agent| agent.attach(child)).transpose()?;
     publish("started", "started\n")?;
     let status = match mode {
         Host::Linux if console.terminal() => reaper::reap(child)?,
-        Host::Linux => transport::raw_wait(child, [0, 1, 2], console.pipes_mut())?,
+        Host::Linux => {
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            let stderr = std::io::stderr();
+            transport::raw_wait(
+                child,
+                [stdin.as_fd(), stdout.as_fd(), stderr.as_fd()],
+                console.pipes_mut(),
+            )?
+        }
         Host::Uos if console.terminal() => {
             transport::terminal_wait(child, &console.ports()[0], console.tty_ref().unwrap())?
         }
@@ -188,9 +193,7 @@ fn run_container(mode: Host, member: Option<&str>) -> io::Result<u8> {
         }
         filesystem::finish_attachments()?;
     }
-    unsafe {
-        libc::sync();
-    }
+    rustix::fs::sync();
     publish("result", &format!("exit {status}\n"))?;
     Ok(status)
 }

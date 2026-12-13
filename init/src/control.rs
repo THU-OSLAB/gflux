@@ -1,15 +1,16 @@
 //! The control directory is the only channel between the manager and init.
 //! Records are written atomically; the start gate is a one-byte protocol.
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{Mode, OFlags, fstat, open};
+use rustix::io::Errno;
+use rustix::net::{SendFlags, send};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::mem::zeroed;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use gflux_abi::launch::{self, Launch};
-
-use crate::syscall::check;
 
 pub const CONTROL: &str = "/gflux-control";
 
@@ -78,20 +79,17 @@ fn read_contract(
     maximum: u64,
     what: &str,
 ) -> io::Result<Option<Vec<u8>>> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    let file = match open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(file) => std::fs::File::from(file),
+        Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(io::Error::other(format!("open {what}: {error}"))),
     };
-    let mut status: libc::stat = unsafe { zeroed() };
-    check(
-        unsafe { libc::fstat(file.as_raw_fd(), &mut status) } as _,
-        &format!("{what} fstat"),
-    )?;
+    let status =
+        fstat(&file).map_err(|error| io::Error::other(format!("{what} fstat: {error}")))?;
     if status.st_mode & libc::S_IFMT != libc::S_IFREG
         || status.st_size < minimum as i64
         || status.st_size as u64 > maximum
@@ -155,63 +153,58 @@ pub fn publish(name: &str, contents: &str) -> io::Result<()> {
     fs::rename(temporary, format!("{CONTROL}/{name}"))
 }
 
-fn gate_byte(fd: i32, byte: u8, send: bool) -> io::Result<()> {
+fn gate_byte(fd: BorrowedFd<'_>, byte: u8, send_byte: bool) -> io::Result<()> {
     let mut value = byte;
     loop {
-        let n = unsafe {
-            if send {
-                libc::send(fd, (&value as *const u8).cast(), 1, libc::MSG_NOSIGNAL)
-            } else {
-                libc::read(fd, (&mut value as *mut u8).cast(), 1)
-            }
+        let result = if send_byte {
+            send(fd, &[value], SendFlags::NOSIGNAL)
+        } else {
+            rustix::io::read(fd, std::slice::from_mut(&mut value))
         };
-        if n == 1 && value == byte {
-            return Ok(());
-        }
-        if n >= 0 {
-            if let Ok(reason) = fs::read_to_string(format!("{CONTROL}/failed")) {
-                return Err(io::Error::other(reason));
+        match result {
+            Ok(1) if value == byte => return Ok(()),
+            Ok(_) => {
+                if let Ok(reason) = fs::read_to_string(format!("{CONTROL}/failed")) {
+                    return Err(io::Error::other(reason));
+                }
+                return Err(io::Error::other(format!(
+                    "incomplete application start handshake: expected {byte:#04x}, read {value:#04x}"
+                )));
             }
-            return Err(io::Error::other(format!(
-                "incomplete application start handshake: expected {byte:#04x}, read {value:#04x}"
-            )));
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
         }
     }
 }
 
 /// Acknowledge the created container, then wait for the manager's start gate.
 /// The workload stays blocked until `release_start` sends its acknowledgement.
-pub fn await_start(fd: i32) -> io::Result<()> {
+pub fn await_start(fd: BorrowedFd<'_>) -> io::Result<()> {
     gate_byte(fd, b'R', false)?;
     publish("created", "created\n")?;
-    let mut wait = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: 20_000_000,
     };
     while !Path::new("/gflux-control/start").try_exists()? {
-        let n = unsafe { libc::poll(&mut wait, 1, 20) };
-        if n > 0 {
-            return Err(io::Error::other("created process exited before start"));
-        }
-        if n < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            return Err(io::Error::last_os_error());
+        let mut wait = PollFd::from_borrowed_fd(fd, PollFlags::IN);
+        match poll(std::slice::from_mut(&mut wait), Some(&timeout)) {
+            Ok(0) => {}
+            Ok(_) => return Err(io::Error::other("created process exited before start")),
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(())
 }
 
 /// Release the workload after the start-time host resources are installed.
-pub fn release_start(fd: i32) -> io::Result<()> {
+pub fn release_start(fd: BorrowedFd<'_>) -> io::Result<()> {
     gate_byte(fd, b'S', true)
 }
 
 /// Release the application from the created gate and wait for the start gate.
-pub fn child_start(fd: i32) -> io::Result<()> {
+pub fn child_start(fd: BorrowedFd<'_>) -> io::Result<()> {
     gate_byte(fd, b'R', true)?;
     gate_byte(fd, b'S', false)
 }
@@ -219,17 +212,14 @@ pub fn child_start(fd: i32) -> io::Result<()> {
 /// Wait for the child's EOF acknowledgement of a successful exec.
 pub fn await_exec(fd: &OwnedFd) -> io::Result<()> {
     let mut byte = 0u8;
-    let got = loop {
-        let got = unsafe { libc::read(fd.as_raw_fd(), (&mut byte as *mut u8).cast(), 1) };
-        if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-            continue;
+    loop {
+        match rustix::io::read(fd, std::slice::from_mut(&mut byte)) {
+            Ok(0) => return Ok(()),
+            Ok(_) => return Err(io::Error::other("application setup or exec failed")),
+            Err(Errno::INTR) => continue,
+            Err(_) => return Err(io::Error::other("application setup or exec failed")),
         }
-        break got;
-    };
-    if got != 0 {
-        return Err(io::Error::other("application setup or exec failed"));
     }
-    Ok(())
 }
 
 #[cfg(test)]

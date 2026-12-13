@@ -7,6 +7,7 @@ mod mounts;
 mod overlay;
 mod policy;
 
+use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat2};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 
@@ -20,46 +21,24 @@ pub(crate) use attachments::{finish as finish_attachments, prepare as prepare_at
 
 pub const ROOT: &str = "/gflux-root";
 
-#[repr(C)]
-struct OpenHow {
-    flags: u64,
-    mode: u64,
-    resolve: u64,
-}
-
-pub(super) fn in_root(root: &OwnedFd, path: &str, flags: i32) -> io::Result<OwnedFd> {
-    let how = OpenHow {
-        flags: (flags | libc::O_CLOEXEC) as _,
-        mode: 0,
-        resolve: 0x10 | 0x02,
-    };
+pub(super) fn in_root(root: &OwnedFd, path: &str, flags: OFlags) -> io::Result<OwnedFd> {
     let path = syscall::string(path)?;
-    let raw = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            root.as_raw_fd(),
-            path.as_ptr(),
-            &how,
-            std::mem::size_of::<OpenHow>(),
-        )
-    };
-    // Keep the original errno for optional absent paths.
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    syscall::fd(raw as i32, "open root path")
+    Ok(openat2(
+        root,
+        &path,
+        flags | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_MAGICLINKS | ResolveFlags::IN_ROOT,
+    )?)
 }
 
 pub(super) fn open_root() -> io::Result<OwnedFd> {
-    syscall::fd(
-        unsafe {
-            libc::open(
-                c"/gflux-root".as_ptr(),
-                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        },
-        "root handle",
+    open(
+        c"/gflux-root",
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
     )
+    .map_err(|error| io::Error::other(format!("root handle: {error}")))
 }
 
 pub(super) fn fd_path(fd: &OwnedFd) -> std::ffi::CString {
@@ -130,5 +109,5 @@ pub fn setup(config: &Launch, host: Host, member: Option<&str>) -> io::Result<Ow
     policy::apply(&root, &config.masked_paths, true)?;
     policy::apply(&root, &config.readonly_paths, false)?;
     mounts::mkdir_tree(&root, &config.cwd)?;
-    in_root(&root, &config.cwd, libc::O_PATH | libc::O_DIRECTORY)
+    in_root(&root, &config.cwd, OFlags::PATH | OFlags::DIRECTORY)
 }

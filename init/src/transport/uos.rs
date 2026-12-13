@@ -1,9 +1,16 @@
 //! Guest uos ports: framed stdio, terminal control frames and terminal device.
 use crate::mount;
 use crate::reaper;
-use crate::syscall::{check, event, fd, retry, string};
+use crate::syscall::{check, disconnected, string, wait};
+use rustix::event::{PollFd, PollFlags};
+use rustix::fs::{CWD, FileType, Mode, OFlags, makedev, mknodat, open};
+use rustix::io::Errno;
+use rustix::mount::UnmountFlags;
+use rustix::termios::{Winsize, tcsetwinsize};
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+
+use super::{child_pidfd, nonblocking};
 
 pub fn ports(names: &[&str], hello: u8) -> io::Result<Vec<OwnedFd>> {
     mount::mkdir("/gflux-sys", 0o700)?;
@@ -42,25 +49,21 @@ pub fn ports(names: &[&str], hello: u8) -> io::Result<Vec<OwnedFd>> {
                     minor.parse().map_err(io::Error::other)?,
                 );
                 let node = string(&format!("/gflux-stream-{index}"))?;
-                check(
-                    unsafe {
-                        libc::mknod(
-                            node.as_ptr(),
-                            libc::S_IFCHR | 0o600,
-                            libc::makedev(major, minor),
-                        )
-                    } as _,
-                    "port device",
-                )?;
-                ports[index] = Some(fd(
-                    unsafe {
-                        libc::open(
-                            node.as_ptr(),
-                            libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-                        )
-                    },
-                    "port open",
-                )?);
+                mknodat(
+                    CWD,
+                    &node,
+                    FileType::CharacterDevice,
+                    Mode::from_bits_retain(0o600),
+                    makedev(major, minor),
+                )
+                .map_err(|error| io::Error::other(format!("port device: {error}")))?;
+                let port = open(
+                    &node,
+                    OFlags::RDWR | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                )
+                .map_err(|error| io::Error::other(format!("port open: {error}")))?;
+                ports[index] = Some(port);
             }
         }
         for index in 0..names.len() {
@@ -69,99 +72,81 @@ pub fn ports(names: &[&str], hello: u8) -> io::Result<Vec<OwnedFd>> {
             }
             if let Some(fd) = &ports[index] {
                 let mut byte = [0u8];
-                let got = unsafe { libc::read(fd.as_raw_fd(), byte.as_mut_ptr().cast(), 1) };
-                if got == 1 {
-                    if byte[0] != hello {
-                        return Err(io::Error::other("port protocol hello"));
+                match rustix::io::read(fd, &mut byte) {
+                    Ok(1) => {
+                        if byte[0] != hello {
+                            return Err(io::Error::other("port protocol hello"));
+                        }
+                        ready[index] = true;
                     }
-                    ready[index] = true;
-                } else if got < 0 && !retry() {
-                    return Err(io::Error::last_os_error());
+                    Ok(_) => {}
+                    Err(Errno::INTR | Errno::AGAIN) => {}
+                    Err(error) => return Err(error.into()),
                 }
             }
         }
         if ready.iter().all(|value| *value) {
-            check(
-                unsafe { libc::umount(c"/gflux-sys".as_ptr()) } as _,
-                "port sysfs unmount",
-            )?;
+            rustix::mount::unmount(c"/gflux-sys", UnmountFlags::empty())
+                .map_err(|error| io::Error::other(format!("port sysfs unmount: {error}")))?;
             std::fs::remove_dir("/gflux-sys")?;
             return Ok(ports.into_iter().map(Option::unwrap).collect());
         }
-        unsafe {
-            libc::usleep(1000);
-        }
+        std::thread::sleep(std::time::Duration::from_micros(1000));
     }
     Err(io::Error::other("virtio ports ready timeout"))
 }
 
 pub fn terminal_device() -> io::Result<OwnedFd> {
     let mut device = 0u32;
-    check(
-        unsafe { libc::ioctl(0, 0x80045432u64, &mut device) } as _,
-        "terminal identity",
-    )?;
-    check(
-        unsafe {
-            libc::mknod(
-                c"/gflux-terminal".as_ptr(),
-                libc::S_IFCHR | 0o600,
-                device as _,
-            )
-        } as _,
-        "terminal node",
-    )?;
-    let fd = fd(
-        unsafe {
-            libc::open(
-                c"/gflux-terminal".as_ptr(),
-                libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-            )
-        },
-        "terminal open",
-    )?;
+    // SAFETY: file descriptor 0 is the console and TIOCGDEV writes one u32.
+    let result = unsafe { libc::ioctl(0, libc::TIOCGDEV, &mut device) };
+    check(result as _, "terminal identity")?;
+    mknodat(
+        CWD,
+        c"/gflux-terminal",
+        FileType::CharacterDevice,
+        Mode::from_bits_retain(0o600),
+        device as u64,
+    )
+    .map_err(|error| io::Error::other(format!("terminal node: {error}")))?;
+    let fd = open(
+        c"/gflux-terminal",
+        OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .map_err(|error| io::Error::other(format!("terminal open: {error}")))?;
     std::fs::remove_file("/gflux-terminal")?;
     Ok(fd)
 }
 
 pub fn terminal_wait(child: i32, port: &OwnedFd, terminal: &OwnedFd) -> io::Result<i32> {
-    let pidfd = fd(
-        check(
-            unsafe { libc::syscall(libc::SYS_pidfd_open, child, 0) },
-            "child pidfd",
-        )? as _,
-        "pidfd",
-    )?;
+    let pidfd = child_pidfd(child)?;
     let mut frame = [0u8; 12];
     let mut have = 0;
     let mut hung_up = false;
     loop {
         let mut fds = [
-            event(port.as_raw_fd(), libc::POLLIN),
-            event(pidfd.as_raw_fd(), libc::POLLIN),
+            PollFd::new(port, PollFlags::IN),
+            PollFd::new(&pidfd, PollFlags::IN),
         ];
-        crate::syscall::wait(&mut fds)?;
-        if fds[1].revents & libc::POLLIN != 0 {
+        wait(&mut fds)?;
+        let port_events = fds[0].revents();
+        let pid_events = fds[1].revents();
+        if pid_events.contains(PollFlags::IN) {
             return reaper::reap(child);
         }
-        if fds[0].revents & libc::POLLIN != 0 {
-            let got = unsafe {
-                libc::read(
-                    port.as_raw_fd(),
-                    frame[have..].as_mut_ptr().cast(),
-                    12 - have,
-                )
-            };
-            if got > 0 {
-                have += got as usize;
-            } else if got == 0 || !retry() {
-                return Err(io::Error::other("terminal control read"));
+        if port_events.contains(PollFlags::IN) {
+            match rustix::io::read(port, &mut frame[have..]) {
+                Ok(0) => return Err(io::Error::other("terminal control read")),
+                Ok(count) => have += count,
+                Err(Errno::INTR | Errno::AGAIN) => {}
+                Err(_) => return Err(io::Error::other("terminal control read")),
             }
             if have == 12 {
                 match frame[0] {
                     1 => {
                         let word = |at| u16::from_le_bytes([frame[at], frame[at + 1]]);
-                        let size = libc::winsize {
+                        let size = Winsize {
                             ws_row: word(4),
                             ws_col: word(6),
                             ws_xpixel: word(8),
@@ -171,20 +156,18 @@ pub fn terminal_wait(child: i32, port: &OwnedFd, terminal: &OwnedFd) -> io::Resu
                             return Err(io::Error::other("terminal dimensions"));
                         }
                         if !hung_up {
-                            check(
-                                unsafe {
-                                    libc::ioctl(terminal.as_raw_fd(), libc::TIOCSWINSZ, &size)
-                                } as _,
-                                "terminal resize",
-                            )?;
+                            tcsetwinsize(terminal, size).map_err(|error| {
+                                io::Error::other(format!("terminal resize: {error}"))
+                            })?;
                         }
                     }
                     2 => {
                         if !hung_up {
-                            check(
-                                unsafe { libc::ioctl(terminal.as_raw_fd(), 0x5437u64) } as _,
-                                "terminal hangup",
-                            )?;
+                            // SAFETY: terminal is the open terminal descriptor and
+                            // TIOCVHANGUP takes no argument.
+                            let result =
+                                unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCVHANGUP) };
+                            check(result as _, "terminal hangup")?;
                         }
                         hung_up = true;
                     }
@@ -194,7 +177,7 @@ pub fn terminal_wait(child: i32, port: &OwnedFd, terminal: &OwnedFd) -> io::Resu
                 have = 0;
             }
         }
-        crate::syscall::disconnected(fds[0].revents)?;
+        disconnected(port_events)?;
     }
 }
 
@@ -206,24 +189,17 @@ struct Output {
     acknowledged: bool,
 }
 
-pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> io::Result<i32> {
-    let pidfd = fd(
-        check(
-            unsafe { libc::syscall(libc::SYS_pidfd_open, child, 0) },
-            "child pidfd",
-        )? as _,
-        "pidfd",
-    )?;
-    for index in 0..3 {
-        let fd = if index == 0 {
-            pipes[0][1]
-        } else {
-            pipes[index][0]
+pub fn stream_wait(
+    child: i32,
+    ports: &[OwnedFd],
+    pipes: &mut [[Option<OwnedFd>; 2]; 3],
+) -> io::Result<i32> {
+    let pidfd = child_pidfd(child)?;
+    for fd in [&pipes[0][1], &pipes[1][0], &pipes[2][0]] {
+        let Some(fd) = fd.as_ref() else {
+            return Err(io::Error::other("stdio nonblock: closed descriptor"));
         };
-        check(
-            unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } as _,
-            "stdio nonblock",
-        )?;
+        nonblocking(fd.as_fd(), "stdio nonblock", "stdio nonblock")?;
     }
     let mut output = [Output::default(), Output::default()];
     let mut header = [0u8; 4];
@@ -233,184 +209,185 @@ pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> 
     let mut notify_closed = false;
     let mut status = None;
     while status.is_none() || output.iter().any(|out| !out.acknowledged) || notify_closed {
-        let mut fds = vec![
-            event(
-                ports[0].as_raw_fd(),
-                if !input_closed && (size == 0 || have < size) {
-                    libc::POLLIN
-                } else {
-                    0
-                } | if notify_closed { libc::POLLOUT } else { 0 },
-            ),
-            event(
-                if input_closed { -1 } else { pipes[0][1] },
-                if size > 0 && have == size {
-                    libc::POLLOUT
-                } else {
-                    0
-                },
-            ),
-        ];
-        for (index, out) in output.iter().enumerate() {
-            fds.push(event(
-                if out.eof || out.sent != out.bytes.len() {
-                    -1
-                } else {
-                    pipes[index + 1][0]
-                },
-                libc::POLLIN,
-            ));
-        }
-        for (index, out) in output.iter().enumerate() {
-            fds.push(event(
-                if out.acknowledged && status.is_some() {
-                    -1
-                } else {
-                    ports[index + 1].as_raw_fd()
-                },
-                libc::POLLIN
-                    | if !out.acknowledged && out.sent < out.bytes.len() {
-                        libc::POLLOUT
-                    } else {
-                        0
-                    },
-            ));
-        }
-        fds.push(event(
-            if status.is_some() {
-                -1
+        let mut descriptors = Vec::new();
+        let mut slots = Vec::new();
+        let port0_flags = (if !input_closed && (size == 0 || have < size) {
+            PollFlags::IN
+        } else {
+            PollFlags::empty()
+        }) | (if notify_closed {
+            PollFlags::OUT
+        } else {
+            PollFlags::empty()
+        });
+        descriptors.push(PollFd::new(&ports[0], port0_flags));
+        slots.push(0usize);
+        if !input_closed && let Some(pipe) = pipes[0][1].as_ref() {
+            let flags = if size > 0 && have == size {
+                PollFlags::OUT
             } else {
-                pidfd.as_raw_fd()
-            },
-            libc::POLLIN,
-        ));
-        crate::syscall::wait(&mut fds)?;
-        if fds[0].revents & libc::POLLIN != 0 {
-            let buffer = if header_have < 4 {
+                PollFlags::empty()
+            };
+            descriptors.push(PollFd::new(pipe, flags));
+            slots.push(1);
+        }
+        for (index, out) in output.iter().enumerate() {
+            if !out.eof
+                && out.sent == out.bytes.len()
+                && let Some(pipe) = pipes[index + 1][0].as_ref()
+            {
+                descriptors.push(PollFd::new(pipe, PollFlags::IN));
+                slots.push(2 + index);
+            }
+        }
+        for (index, out) in output.iter().enumerate() {
+            if !(out.acknowledged && status.is_some()) {
+                let flags = PollFlags::IN
+                    | if !out.acknowledged && out.sent < out.bytes.len() {
+                        PollFlags::OUT
+                    } else {
+                        PollFlags::empty()
+                    };
+                descriptors.push(PollFd::new(&ports[index + 1], flags));
+                slots.push(4 + index);
+            }
+        }
+        if status.is_none() {
+            descriptors.push(PollFd::new(&pidfd, PollFlags::IN));
+            slots.push(6);
+        }
+        wait(&mut descriptors)?;
+        let mut revents = [PollFlags::empty(); 7];
+        for (descriptor, slot) in descriptors.iter().zip(slots) {
+            revents[slot] = descriptor.revents();
+        }
+        drop(descriptors);
+        if revents[0].contains(PollFlags::IN) {
+            let buffer: &mut [u8] = if header_have < 4 {
                 &mut header[header_have..]
             } else {
                 &mut input[have..size]
             };
-            let got = unsafe {
-                libc::read(
-                    ports[0].as_raw_fd(),
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                )
-            };
-            if got > 0 {
-                if header_have < 4 {
-                    header_have += got as usize;
-                    if header_have == 4 {
-                        size = u32::from_le_bytes(header) as usize;
-                        if size > 4096 {
-                            return Err(io::Error::other("stdio frame length"));
+            match rustix::io::read(&ports[0], buffer) {
+                Ok(0) => return Err(io::Error::other("stdio input frame")),
+                Ok(count) => {
+                    if header_have < 4 {
+                        header_have += count;
+                        if header_have == 4 {
+                            size = u32::from_le_bytes(header) as usize;
+                            if size > 4096 {
+                                return Err(io::Error::other("stdio frame length"));
+                            }
+                            if size == 0 {
+                                input_closed = true;
+                                pipes[0][1] = None;
+                            }
                         }
-                        if size == 0 {
-                            input_closed = true;
-                            crate::syscall::close(&mut pipes[0][1]);
-                        }
+                    } else {
+                        have += count;
                     }
-                } else {
-                    have += got as usize;
                 }
-            } else if got == 0 || !retry() {
-                return Err(io::Error::other("stdio input frame"));
+                Err(Errno::INTR | Errno::AGAIN) => {}
+                Err(_) => return Err(io::Error::other("stdio input frame")),
             }
         }
-        if fds[1].revents & libc::POLLOUT != 0 {
-            let wrote =
-                unsafe { libc::write(pipes[0][1], input[sent..size].as_ptr().cast(), size - sent) };
-            if wrote > 0 {
-                sent += wrote as usize;
-                if sent == size {
-                    header_have = 0;
-                    size = 0;
-                    have = 0;
-                    sent = 0;
+        if revents[1].contains(PollFlags::OUT) {
+            let result = match pipes[0][1].as_ref() {
+                Some(pipe) => rustix::io::write(pipe, &input[sent..size]),
+                None => Err(Errno::BADF),
+            };
+            match result {
+                Ok(0) => {}
+                Ok(count) => {
+                    sent += count;
+                    if sent == size {
+                        header_have = 0;
+                        size = 0;
+                        have = 0;
+                        sent = 0;
+                    }
                 }
-            } else if !retry() && io::Error::last_os_error().raw_os_error() != Some(libc::EPIPE) {
-                return Err(io::Error::last_os_error());
+                Err(Errno::INTR | Errno::AGAIN | Errno::PIPE) => {}
+                Err(error) => return Err(error.into()),
             }
         }
-        if !input_closed && fds[1].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
-            crate::syscall::close(&mut pipes[0][1]);
+        if !input_closed && revents[1].intersects(PollFlags::HUP | PollFlags::ERR) {
+            pipes[0][1] = None;
             input_closed = true;
             notify_closed = true;
         }
-        if notify_closed && fds[0].revents & libc::POLLOUT != 0 {
-            let wrote = unsafe { libc::write(ports[0].as_raw_fd(), [0xe1u8].as_ptr().cast(), 1) };
-            if wrote == 1 {
-                notify_closed = false;
-            } else if !retry() {
-                return Err(io::Error::last_os_error());
+        if notify_closed && revents[0].contains(PollFlags::OUT) {
+            match rustix::io::write(&ports[0], &[0xe1u8]) {
+                Ok(1) => notify_closed = false,
+                Ok(_) => return Err(io::Error::other("stdio closed notification")),
+                Err(Errno::INTR | Errno::AGAIN) => {}
+                Err(error) => return Err(error.into()),
             }
         }
-        crate::syscall::disconnected(fds[0].revents)?;
+        disconnected(revents[0])?;
         for (index, out) in output.iter_mut().enumerate() {
-            let port = ports[index + 1].as_raw_fd();
-            if fds[4 + index].revents & libc::POLLIN != 0 {
+            let port = &ports[index + 1];
+            if revents[4 + index].contains(PollFlags::IN) {
                 let mut reply = 0u8;
-                let got = unsafe { libc::read(port, (&mut reply as *mut u8).cast(), 1) };
-                if got == 1 {
-                    if (1..=64).contains(&reply) {
-                        if status.is_none() {
-                            reaper::signal(child, reply)?;
+                match rustix::io::read(port, std::slice::from_mut(&mut reply)) {
+                    Ok(1) => {
+                        if (1..=64).contains(&reply) {
+                            if status.is_none() {
+                                reaper::signal(child, reply)?;
+                            }
+                        } else {
+                            if reply != 0xe1
+                                && !(reply == 0xa5 && out.eof && out.sent == out.bytes.len())
+                            {
+                                return Err(io::Error::other("stdio output acknowledgement"));
+                            }
+                            pipes[index + 1][0] = None;
+                            out.eof = true;
+                            out.acknowledged = true;
                         }
-                    } else {
-                        if reply != 0xe1
-                            && !(reply == 0xa5 && out.eof && out.sent == out.bytes.len())
-                        {
-                            return Err(io::Error::other("stdio output acknowledgement"));
-                        }
-                        crate::syscall::close(&mut pipes[index + 1][0]);
-                        out.eof = true;
-                        out.acknowledged = true;
                     }
-                } else if got == 0 || !retry() {
-                    return Err(io::Error::other("stdio output reply"));
+                    Err(Errno::INTR | Errno::AGAIN) => {}
+                    Ok(_) | Err(_) => return Err(io::Error::other("stdio output reply")),
                 }
             }
             if out.acknowledged {
                 continue;
             }
-            if fds[2 + index].revents & (libc::POLLIN | libc::POLLHUP) != 0 {
+            if revents[2 + index].intersects(PollFlags::IN | PollFlags::HUP) {
                 let mut bytes = [0u8; 4096];
-                let got = unsafe {
-                    libc::read(pipes[index + 1][0], bytes.as_mut_ptr().cast(), bytes.len())
+                let result = match pipes[index + 1][0].as_ref() {
+                    Some(pipe) => rustix::io::read(pipe, &mut bytes),
+                    None => Err(Errno::BADF),
                 };
-                if got >= 0 {
-                    out.bytes = (got as u32).to_le_bytes().to_vec();
-                    out.bytes.extend_from_slice(&bytes[..got as usize]);
-                    out.sent = 0;
-                    if got == 0 {
-                        out.eof = true;
-                        crate::syscall::close(&mut pipes[index + 1][0]);
+                match result {
+                    Ok(count) => {
+                        out.bytes = (count as u32).to_le_bytes().to_vec();
+                        out.bytes.extend_from_slice(&bytes[..count]);
+                        out.sent = 0;
+                        if count == 0 {
+                            out.eof = true;
+                            pipes[index + 1][0] = None;
+                        }
                     }
-                } else if !retry() {
-                    return Err(io::Error::last_os_error());
+                    Err(Errno::INTR | Errno::AGAIN) => {}
+                    Err(error) => return Err(error.into()),
                 }
             }
-            if fds[4 + index].revents & libc::POLLOUT != 0 {
-                let wrote = unsafe {
-                    libc::write(
-                        port,
-                        out.bytes[out.sent..].as_ptr().cast(),
-                        out.bytes.len() - out.sent,
-                    )
-                };
-                if wrote > 0 {
-                    out.sent += wrote as usize;
-                } else if !retry() {
-                    return Err(io::Error::last_os_error());
+            if revents[4 + index].contains(PollFlags::OUT) {
+                let result = rustix::io::write(port, &out.bytes[out.sent..]);
+                match result {
+                    Ok(0) => {}
+                    Ok(count) => out.sent += count,
+                    Err(Errno::INTR | Errno::AGAIN) => {}
+                    Err(error) => return Err(error.into()),
                 }
             }
-            crate::syscall::disconnected(fds[4 + index].revents)?;
+            disconnected(revents[4 + index])?;
         }
-        if status.is_none() && fds[6].revents & libc::POLLIN != 0 {
+        if status.is_none() && revents[6].contains(PollFlags::IN) {
             status = Some(reaper::reap(child)?);
             if !input_closed {
-                crate::syscall::close(&mut pipes[0][1]);
+                pipes[0][1] = None;
                 input_closed = true;
                 notify_closed = true;
             }
@@ -422,37 +399,31 @@ pub fn stream_wait(child: i32, ports: &[OwnedFd], pipes: &mut [[i32; 2]; 3]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syscall::close;
     use std::io::{Read, Write};
-    use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+    use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
     use std::process::{Command, Stdio};
 
     #[test]
     fn framed_streams_drain_before_acknowledged_exit() {
-        let mut pipes = [[-1; 2]; 3];
+        let mut pipes: [[Option<OwnedFd>; 2]; 3] = [[None, None], [None, None], [None, None]];
         for pair in &mut pipes {
-            assert_eq!(
-                unsafe { libc::pipe2(pair.as_mut_ptr(), libc::O_CLOEXEC) },
-                0
-            );
+            let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
+            *pair = [Some(read), Some(write)];
         }
         let mut child = Command::new("sh")
             .args(["-c", "cat; printf diagnostic >&2; exit 7"])
-            .stdin(unsafe { Stdio::from_raw_fd(pipes[0][0]) })
-            .stdout(unsafe { Stdio::from_raw_fd(pipes[1][1]) })
-            .stderr(unsafe { Stdio::from_raw_fd(pipes[2][1]) })
+            .stdin(Stdio::from(pipes[0][0].take().unwrap()))
+            .stdout(Stdio::from(pipes[1][1].take().unwrap()))
+            .stderr(Stdio::from(pipes[2][1].take().unwrap()))
             .spawn()
             .unwrap();
-        pipes[0][0] = -1;
-        pipes[1][1] = -1;
-        pipes[2][1] = -1;
         let mut local = Vec::new();
         let mut remote = Vec::new();
         for _ in 0..3 {
             let (left, right) = UnixStream::pair().unwrap();
             left.set_nonblocking(true).unwrap();
-            local.push(unsafe { OwnedFd::from_raw_fd(left.into_raw_fd()) });
+            local.push(left.into());
             remote.push(right);
         }
         let mut input = remote.remove(0);
@@ -490,10 +461,5 @@ mod tests {
             .collect();
         assert_eq!(bytes[0], b"hello");
         assert_eq!(bytes[1], b"diagnostic");
-        for pair in &mut pipes {
-            for fd in pair {
-                close(fd);
-            }
-        }
     }
 }

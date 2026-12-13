@@ -1,21 +1,17 @@
 //! Masking and read-only path policies applied on top of the mount view.
 use crate::mount;
-use crate::syscall::{self, check};
+use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 use rustix::mount::{MountAttrFlags, MoveMountFlags, OpenTreeFlags, move_mount, open_tree};
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 
 fn path_policy(root: &OwnedFd, path: &str, masked: bool) -> io::Result<()> {
-    let fd = match super::in_root(root, path, libc::O_PATH) {
+    let fd = match super::in_root(root, path, OFlags::PATH) {
         Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Ok(()),
         result => result?,
     };
-    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-    check(
-        unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } as _,
-        "policy inode",
-    )?;
-    let directory = stat.st_mode & libc::S_IFMT == libc::S_IFDIR;
+    let stat = fstat(&fd).map_err(|error| io::Error::other(format!("policy inode: {error}")))?;
+    let directory = FileType::from_raw_mode(stat.st_mode).is_dir();
     if masked && directory {
         return mount::mount(
             Some(c"tmpfs"),
@@ -26,10 +22,14 @@ fn path_policy(root: &OwnedFd, path: &str, masked: bool) -> io::Result<()> {
         );
     }
     let empty = if masked {
-        Some(syscall::fd(
-            unsafe { libc::open(c"/gflux-mask-file".as_ptr(), libc::O_PATH | libc::O_CLOEXEC) },
-            "mask inode",
-        )?)
+        Some(
+            open(
+                c"/gflux-mask-file",
+                OFlags::PATH | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|error| io::Error::other(format!("mask inode: {error}")))?,
+        )
     } else {
         None
     };

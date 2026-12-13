@@ -1,11 +1,12 @@
 //! Mount installation used to assemble the workload's filesystem view.
+use rustix::fs::{Mode, mkdir as make_dir};
+use rustix::io::Errno;
 use rustix::mount::MountAttrFlags;
 use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::ptr::null;
 
-use crate::syscall::{check, string};
+use crate::syscall::check;
 
 pub fn mount(
     source: Option<&CStr>,
@@ -14,34 +15,39 @@ pub fn mount(
     flags: u64,
     data: Option<&CStr>,
 ) -> io::Result<()> {
-    check(
-        unsafe {
-            libc::mount(
-                source.map_or(null(), CStr::as_ptr),
-                target.as_ptr(),
-                kind.map_or(null(), CStr::as_ptr),
-                flags as _,
-                data.map_or(null(), |s| s.as_ptr().cast()),
-            )
-        } as _,
-        &format!(
+    let operation = || {
+        format!(
             "mount {} from {} (type {}, flags {flags:#x})",
             target.to_string_lossy(),
             source.map_or_else(|| "none".into(), CStr::to_string_lossy),
             kind.map_or_else(|| "bind".into(), CStr::to_string_lossy),
-        ),
-    )?;
-    Ok(())
+        )
+    };
+    let flags_arg = match u32::try_from(flags) {
+        Ok(flags) => flags,
+        Err(_) => {
+            return Err(io::Error::other(format!(
+                "{}: {}",
+                operation(),
+                rustix::io::Errno::INVAL
+            )));
+        }
+    };
+    rustix::mount::mount(
+        source.unwrap_or(c""),
+        target,
+        kind.unwrap_or(c""),
+        rustix::mount::MountFlags::from_bits_retain(flags_arg),
+        data,
+    )
+    .map_err(|error| io::Error::other(format!("{}: {error}", operation())))
 }
 
 pub fn mkdir(path: &str, mode: u32) -> io::Result<()> {
-    let path = string(path)?;
-    if unsafe { libc::mkdir(path.as_ptr(), mode) } != 0
-        && io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST)
-    {
-        return Err(io::Error::last_os_error());
+    match make_dir(path, Mode::from_bits_retain(mode)) {
+        Ok(()) | Err(Errno::EXIST) => Ok(()),
+        Err(error) => Err(error.into()),
     }
-    Ok(())
 }
 
 /// Change the attributes of the detached mount `tree`; rustix has no

@@ -5,6 +5,7 @@
 use super::{ROOT, in_root, open_root};
 use crate::mount;
 use gflux_abi::launch::{FILE_EXPORT, Mount};
+use rustix::fs::OFlags;
 use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -19,7 +20,7 @@ fn missing(root: &OwnedFd, target: &str) -> io::Result<Option<PathBuf>> {
     let mut parent = path;
     loop {
         let name = parent.to_str().unwrap();
-        match in_root(root, name, libc::O_PATH) {
+        match in_root(root, name, OFlags::PATH) {
             Ok(_) if parent == path => return Ok(None),
             Ok(fd) => {
                 let resolved = fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;

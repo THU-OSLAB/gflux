@@ -13,7 +13,14 @@ pub fn install(program: &[u64]) -> io::Result<()> {
     // SAFETY: the aligned program slice and filter descriptor remain live until
     // the guest kernel copies and verifies the entire classic BPF program.
     check(
-        unsafe { libc::syscall(libc::SYS_seccomp, 1u32, 0u32, &filter) },
+        unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0u32,
+                &filter,
+            )
+        },
         "install seccomp filter",
     )?;
     Ok(())

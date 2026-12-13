@@ -8,10 +8,11 @@
 
 use crate::{control, syscall};
 use gflux_abi::boot::LinuxNet;
+use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
 use std::ffi::CStr;
 use std::io;
 use std::net::Ipv4Addr;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 /// Device allocated by the guest `gflux%d` netdev driver.
@@ -108,7 +109,7 @@ struct CommandLine {
 /// A contract must take effect: a missing device, a malformed document or a
 /// refused request fails the container start.
 pub fn configure() -> io::Result<()> {
-    set_up(open_socket()?.as_raw_fd(), "lo")?;
+    set_up(open_socket()?.as_fd(), "lo")?;
     match control::net_contract()? {
         Some(bytes) => {
             let net: LinuxNet = serde_json::from_slice(&bytes).map_err(|error| {
@@ -131,7 +132,7 @@ fn configure_command_line() -> io::Result<()> {
     let (address, prefix) = parse_address(value)?;
     let gateway = line.gateway.as_deref().map(parse_ipv4).transpose()?;
     let socket = open_socket()?;
-    let fd = socket.as_raw_fd();
+    let fd = socket.as_fd();
     set_up(fd, DEVICE_NAME)?;
     set_address(fd, DEVICE_NAME, address, prefix)?;
     let mut message = format!("[gflux-oci] gflux0 {address}/{prefix}");
@@ -146,7 +147,7 @@ fn configure_command_line() -> io::Result<()> {
 fn configure_contract(net: &LinuxNet) -> io::Result<()> {
     let contract = parse_contract(net)?;
     let socket = open_socket()?;
-    let fd = socket.as_raw_fd();
+    let fd = socket.as_fd();
     wait_for_device(fd)?;
     std::fs::write("/sys/class/net/gflux0/host_ifname", &net.ifname)?;
     set_mtu(fd, contract.mtu)?;
@@ -270,21 +271,24 @@ fn invalid(message: impl Into<String>) -> io::Error {
 }
 
 fn open_socket() -> io::Result<OwnedFd> {
-    syscall::fd(
-        unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) },
-        "network socket",
+    socket_with(
+        AddressFamily::INET,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC,
+        None,
     )
+    .map_err(|error| io::Error::other(format!("network socket: {error}")))
 }
 
 fn ioctl(
-    fd: libc::c_int,
+    fd: BorrowedFd<'_>,
     request: libc::c_ulong,
     argument: *mut libc::c_void,
     operation: &str,
 ) -> io::Result<()> {
     // SAFETY: the caller passes a live ifreq, rtentry or arpreq for this call.
     syscall::check(
-        unsafe { libc::ioctl(fd, request, argument) } as libc::c_long,
+        unsafe { libc::ioctl(fd.as_raw_fd(), request, argument) } as libc::c_long,
         operation,
     )?;
     Ok(())
@@ -323,13 +327,14 @@ fn address_ifname(index: usize) -> io::Result<String> {
 /// The driver registers the device from its initcall, which can run after the
 /// first guest userspace; a device that never appears means the guest network
 /// driver failed or the workload was moved to a different namespace.
-fn wait_for_device(fd: libc::c_int) -> io::Result<()> {
+fn wait_for_device(fd: BorrowedFd<'_>) -> io::Result<()> {
     let deadline = Instant::now() + DEVICE_WAIT;
     loop {
         let mut request = ifreq(DEVICE_NAME, IfReqData { raw: [0; 24] })?;
+        // SAFETY: request is a live ifreq for the duration of the ioctl call.
         let result = unsafe {
             libc::ioctl(
-                fd,
+                fd.as_raw_fd(),
                 SIOCGIFFLAGS,
                 &mut request as *mut IfReq as *mut libc::c_void,
             )
@@ -354,7 +359,7 @@ fn wait_for_device(fd: libc::c_int) -> io::Result<()> {
     }
 }
 
-fn set_mtu(fd: libc::c_int, mtu: u32) -> io::Result<()> {
+fn set_mtu(fd: BorrowedFd<'_>, mtu: u32) -> io::Result<()> {
     if mtu == 0 {
         return Ok(());
     }
@@ -369,7 +374,7 @@ fn set_mtu(fd: libc::c_int, mtu: u32) -> io::Result<()> {
     )
 }
 
-fn set_up(fd: libc::c_int, name: &str) -> io::Result<()> {
+fn set_up(fd: BorrowedFd<'_>, name: &str) -> io::Result<()> {
     let mut request = ifreq(name, IfReqData { raw: [0; 24] })?;
     ioctl(
         fd,
@@ -388,7 +393,7 @@ fn set_up(fd: libc::c_int, name: &str) -> io::Result<()> {
     )
 }
 
-fn hardware_address(fd: libc::c_int) -> io::Result<[u8; 6]> {
+fn hardware_address(fd: BorrowedFd<'_>) -> io::Result<[u8; 6]> {
     let mut request = ifreq(DEVICE_NAME, IfReqData { raw: [0; 24] })?;
     ioctl(
         fd,
@@ -408,15 +413,17 @@ fn hardware_address(fd: libc::c_int) -> io::Result<[u8; 6]> {
 }
 
 fn hardware_sockaddr(address: [u8; 6]) -> libc::sockaddr {
-    let mut value: libc::sockaddr = unsafe { std::mem::zeroed() };
-    value.sa_family = ARPHRD_ETHER;
+    let mut value = libc::sockaddr {
+        sa_family: ARPHRD_ETHER,
+        sa_data: [0; 14],
+    };
     for (slot, byte) in value.sa_data.iter_mut().zip(address) {
         *slot = byte as libc::c_char;
     }
     value
 }
 
-fn set_address(fd: libc::c_int, name: &str, address: Ipv4Addr, prefix: u8) -> io::Result<()> {
+fn set_address(fd: BorrowedFd<'_>, name: &str, address: Ipv4Addr, prefix: u8) -> io::Result<()> {
     let mut request = ifreq(
         name,
         IfReqData {
@@ -443,7 +450,7 @@ fn set_address(fd: libc::c_int, name: &str, address: Ipv4Addr, prefix: u8) -> io
     )
 }
 
-fn set_default_route(fd: libc::c_int, gateway: Ipv4Addr) -> io::Result<()> {
+fn set_default_route(fd: BorrowedFd<'_>, gateway: Ipv4Addr) -> io::Result<()> {
     let mut route = RtEntry {
         pad1: 0,
         dst: sockaddr(Ipv4Addr::UNSPECIFIED),
@@ -467,13 +474,16 @@ fn set_default_route(fd: libc::c_int, gateway: Ipv4Addr) -> io::Result<()> {
     )
 }
 
-fn set_arp(fd: libc::c_int, ip: Ipv4Addr, mac: [u8; 6]) -> io::Result<()> {
+fn set_arp(fd: BorrowedFd<'_>, ip: Ipv4Addr, mac: [u8; 6]) -> io::Result<()> {
     let mut request = ArpReq {
         arp_pa: sockaddr(ip),
         arp_ha: hardware_sockaddr(mac),
         arp_flags: ATF_PERM | ATF_COM,
-        // SAFETY: a zeroed sockaddr is the "unspecified netmask" UAPI value.
-        arp_netmask: unsafe { std::mem::zeroed() },
+        // An all-zero sockaddr is the "unspecified netmask" UAPI value.
+        arp_netmask: libc::sockaddr {
+            sa_family: 0,
+            sa_data: [0; 14],
+        },
         arp_dev: [0; 16],
     };
     for (slot, byte) in request.arp_dev.iter_mut().zip(DEVICE.to_bytes()) {
@@ -499,9 +509,14 @@ fn inet_address(address: Ipv4Addr) -> libc::sockaddr_in {
 }
 
 fn sockaddr(address: Ipv4Addr) -> libc::sockaddr {
-    // SAFETY: sockaddr_in has the UNIX socket address size, and this route
-    // only uses AF_INET addresses, whose layout starts at sockaddr.
-    unsafe { std::mem::transmute(inet_address(address)) }
+    let mut value = libc::sockaddr {
+        sa_family: libc::AF_INET as libc::sa_family_t,
+        sa_data: [0; 14],
+    };
+    for (slot, byte) in value.sa_data[2..6].iter_mut().zip(address.octets()) {
+        *slot = byte as libc::c_char;
+    }
+    value
 }
 
 fn netmask(prefix: u8) -> Ipv4Addr {

@@ -1,12 +1,16 @@
 //! Minimal /dev nodes installed after the workload mounted a tmpfs there, and
 //! the device nodes the OCI configuration lists.
-use crate::syscall::{check, string};
+use crate::syscall::string;
 use gflux_abi::launch::DeviceNode;
+use rustix::fs::{
+    AtFlags, FileType, Gid, Mode, OFlags, Uid, chmodat, chownat, makedev, mknodat, symlinkat,
+};
+use rustix::io::Errno;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 
 pub(super) fn setup(root: &OwnedFd) -> io::Result<()> {
-    let directory = super::in_root(root, "/dev", libc::O_PATH | libc::O_DIRECTORY)?;
+    let directory = super::in_root(root, "/dev", OFlags::PATH | OFlags::DIRECTORY)?;
     for (name, major, minor) in [
         ("null", 1, 3),
         ("zero", 1, 5),
@@ -16,34 +20,30 @@ pub(super) fn setup(root: &OwnedFd) -> io::Result<()> {
         ("tty", 5, 0),
     ] {
         let name = string(name)?;
-        if unsafe {
-            libc::mknodat(
-                directory.as_raw_fd(),
-                name.as_ptr(),
-                libc::S_IFCHR | 0o666,
-                libc::makedev(major, minor),
-            )
-        } != 0
-            && io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST)
-        {
-            return Err(io::Error::last_os_error());
+        match mknodat(
+            &directory,
+            &name,
+            FileType::CharacterDevice,
+            Mode::from_bits_retain(0o666),
+            makedev(major, minor),
+        ) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
         }
-        check(
-            unsafe { libc::fchmodat(directory.as_raw_fd(), name.as_ptr(), 0o666, 0) } as _,
-            "device permissions",
-        )?;
+        chmodat(
+            &directory,
+            &name,
+            Mode::from_bits_retain(0o666),
+            AtFlags::empty(),
+        )
+        .map_err(|error| io::Error::other(format!("device permissions: {error}")))?;
     }
     for (name, target) in [("fd", "/proc/self/fd"), ("ptmx", "pts/ptmx")] {
-        if unsafe {
-            libc::symlinkat(
-                string(target)?.as_ptr(),
-                directory.as_raw_fd(),
-                string(name)?.as_ptr(),
-            )
-        } != 0
-            && io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST)
-        {
-            return Err(io::Error::last_os_error());
+        let target = string(target)?;
+        let link = string(name)?;
+        match symlinkat(&target, &directory, &link) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(())
@@ -56,34 +56,38 @@ pub(super) fn create_nodes(root: &OwnedFd, nodes: &[DeviceNode]) -> io::Result<(
         let (parent, name) = node.path.rsplit_once('/').unwrap();
         let parent = if parent.is_empty() { "/" } else { parent };
         super::mounts::mkdir_tree(root, parent)?;
-        let directory = super::in_root(root, parent, libc::O_PATH | libc::O_DIRECTORY)?;
+        let directory = super::in_root(root, parent, OFlags::PATH | OFlags::DIRECTORY)?;
         let name = string(name)?;
-        let device = libc::makedev(node.major, node.minor);
-        if unsafe { libc::mknodat(directory.as_raw_fd(), name.as_ptr(), node.mode, device) } != 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::EEXIST) {
-                continue;
+        let device = makedev(node.major, node.minor);
+        match mknodat(
+            &directory,
+            &name,
+            FileType::from_raw_mode(node.mode),
+            Mode::from_bits_retain(node.mode & 0o7777),
+            device,
+        ) {
+            Ok(()) => {}
+            Err(Errno::EXIST) => continue,
+            Err(error) => {
+                return Err(io::Error::other(format!("device {}: {error}", node.path)));
             }
-            return Err(io::Error::other(format!("device {}: {error}", node.path)));
         }
-        check(
-            unsafe {
-                libc::fchownat(
-                    directory.as_raw_fd(),
-                    name.as_ptr(),
-                    node.uid,
-                    node.gid,
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            } as _,
-            "device owner",
-        )?;
+        chownat(
+            &directory,
+            &name,
+            Some(Uid::from_raw_unchecked(node.uid)),
+            Some(Gid::from_raw_unchecked(node.gid)),
+            AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .map_err(|error| io::Error::other(format!("device owner: {error}")))?;
         // mknod applied the umask; set the requested permissions exactly.
-        check(
-            unsafe { libc::fchmodat(directory.as_raw_fd(), name.as_ptr(), node.mode & 0o7777, 0) }
-                as _,
-            "device permissions",
-        )?;
+        chmodat(
+            &directory,
+            &name,
+            Mode::from_bits_retain(node.mode & 0o7777),
+            AtFlags::empty(),
+        )
+        .map_err(|error| io::Error::other(format!("device permissions: {error}")))?;
     }
     Ok(())
 }

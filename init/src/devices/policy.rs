@@ -5,6 +5,7 @@ use gflux_abi::launch::DeviceRule;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::path::Path;
 
 const ROOT: &str = "/gflux-cgroup";
 const POLICY: &str = "/gflux-cgroup/policy";
@@ -18,24 +19,32 @@ const CGROUP_DEVICE_ATTACH: u32 = 6;
 /// Holds the policy cgroup open across the child's cgroup namespace transition.
 pub struct DeviceGroup(File);
 
+pub(crate) fn mount_cgroup() -> io::Result<()> {
+    mount::mkdir(ROOT, 0o700)?;
+    mount::mount(
+        Some(c"none"),
+        c"/gflux-cgroup",
+        Some(c"cgroup2"),
+        libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC,
+        None,
+    )
+}
+
+pub(crate) fn join_workload(directory: &Path) -> io::Result<File> {
+    let policy = File::open(directory)?;
+    fs::write(directory.join("workload/cgroup.procs"), b"0")?;
+    Ok(policy)
+}
+
 impl DeviceGroup {
     pub fn join(member: Option<&str>) -> io::Result<Self> {
         if let Some(id) = member {
             return crate::member::join_group(id).map(Self);
         }
-        mount::mkdir(ROOT, 0o700)?;
-        mount::mount(
-            Some(c"none"),
-            c"/gflux-cgroup",
-            Some(c"cgroup2"),
-            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
-            None,
-        )?;
+        mount_cgroup()?;
         fs::create_dir(POLICY)?;
         fs::create_dir(WORKLOAD)?;
-        let policy = File::open(POLICY)?;
-        fs::write(format!("{WORKLOAD}/cgroup.procs"), b"0")?;
-        Ok(Self(policy))
+        Ok(Self(join_workload(Path::new(POLICY))?))
     }
 
     /// Attach before exec, after the trusted init has prepared the device nodes.

@@ -196,16 +196,7 @@ impl Drop for Group {
 }
 
 pub(crate) fn join_group(id: &str) -> io::Result<File> {
-    mount::mkdir("/gflux-cgroup", 0o700)?;
-    mount::mount(
-        Some(c"none"),
-        c"/gflux-cgroup",
-        Some(c"cgroup2"),
-        libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC,
-        None,
-    )?;
+    crate::devices::mount_cgroup()?;
     let dir = Path::new("/gflux-cgroup").join(format!("member-{id}"));
-    let policy = File::open(&dir)?;
-    fs::write(dir.join("workload/cgroup.procs"), "0")?;
-    Ok(policy)
+    crate::devices::join_workload(&dir)
 }

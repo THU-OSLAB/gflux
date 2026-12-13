@@ -3,3 +3,4 @@ mod filter;
 mod policy;
 
 pub use policy::DeviceGroup;
+pub(crate) use policy::{join_workload, mount_cgroup};

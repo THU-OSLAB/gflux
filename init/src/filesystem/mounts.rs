@@ -1,17 +1,19 @@
 //! Mount table application inside the held root.
 use super::Exports;
 use crate::mount;
-use crate::syscall::{self, string};
+use crate::syscall::string;
 use gflux_abi::launch::Mount;
+use rustix::fs::{Mode, OFlags, mkdirat, openat};
+use rustix::io::Errno;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 
 pub(super) fn mkdir_tree(root: &OwnedFd, path: &str) -> io::Result<()> {
     let mut current = String::new();
     for part in path.split('/').filter(|part| !part.is_empty()) {
         let parent = if current.is_empty() { "/" } else { &current };
         let next = format!("{current}/{part}");
-        match super::in_root(root, &next, libc::O_PATH | libc::O_DIRECTORY) {
+        match super::in_root(root, &next, OFlags::PATH | OFlags::DIRECTORY) {
             Ok(_) => {
                 current = next;
                 continue;
@@ -19,22 +21,21 @@ pub(super) fn mkdir_tree(root: &OwnedFd, path: &str) -> io::Result<()> {
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => (),
             Err(e) => return Err(e),
         }
-        let directory = super::in_root(root, parent, libc::O_PATH | libc::O_DIRECTORY)?;
+        let directory = super::in_root(root, parent, OFlags::PATH | OFlags::DIRECTORY)?;
         let name = string(part)?;
-        if unsafe { libc::mkdirat(directory.as_raw_fd(), name.as_ptr(), 0o755) } != 0
-            && io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST)
-        {
-            return Err(io::Error::last_os_error());
+        match mkdirat(&directory, &name, Mode::from_bits_retain(0o755)) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
         }
         current.push('/');
         current.push_str(part);
-        let _ = super::in_root(root, &current, libc::O_PATH | libc::O_DIRECTORY)?;
+        let _ = super::in_root(root, &current, OFlags::PATH | OFlags::DIRECTORY)?;
     }
     Ok(())
 }
 
 fn file_target(root: &OwnedFd, path: &str) -> io::Result<OwnedFd> {
-    let fd = match super::in_root(root, path, libc::O_PATH) {
+    let fd = match super::in_root(root, path, OFlags::PATH) {
         Ok(fd) => fd,
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
             let (parent, base) = path
@@ -42,26 +43,19 @@ fn file_target(root: &OwnedFd, path: &str) -> io::Result<OwnedFd> {
                 .ok_or_else(|| io::Error::other("invalid file mount target"))?;
             let parent = if parent.is_empty() { "/" } else { parent };
             mkdir_tree(root, parent)?;
-            let dir = super::in_root(root, parent, libc::O_PATH | libc::O_DIRECTORY)?;
+            let dir = super::in_root(root, parent, OFlags::PATH | OFlags::DIRECTORY)?;
             let name = string(base)?;
-            let new = unsafe {
-                libc::openat(
-                    dir.as_raw_fd(),
-                    name.as_ptr(),
-                    libc::O_WRONLY
-                        | libc::O_CREAT
-                        | libc::O_EXCL
-                        | libc::O_NOFOLLOW
-                        | libc::O_CLOEXEC,
-                    0o644,
-                )
-            };
-            if new >= 0 {
-                drop(syscall::fd(new, "create file mountpoint")?);
-            } else if io::Error::last_os_error().kind() != io::ErrorKind::AlreadyExists {
-                return Err(io::Error::last_os_error());
+            match openat(
+                &dir,
+                &name,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::from_bits_retain(0o644),
+            ) {
+                Ok(new) => drop(new),
+                Err(Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
             }
-            super::in_root(root, path, libc::O_PATH)?
+            super::in_root(root, path, OFlags::PATH)?
         }
         Err(e) => return Err(e),
     };
@@ -78,7 +72,7 @@ fn mount_at(root: &OwnedFd, entry: &Mount, transport: &Exports) -> io::Result<()
         return transport.mount(&entry.source, &super::fd_path(&target), entry.flags, true);
     }
     mkdir_tree(root, &entry.target)?;
-    let target = super::in_root(root, &entry.target, libc::O_PATH | libc::O_DIRECTORY)?;
+    let target = super::in_root(root, &entry.target, OFlags::PATH | OFlags::DIRECTORY)?;
     if entry.kind == gflux_abi::launch::EXPORT_FILESYSTEM {
         transport.mount(&entry.source, &super::fd_path(&target), entry.flags, false)?;
     } else {

@@ -4,7 +4,7 @@ use gflux_init::{Host, run};
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let mode = match args.as_slice() {
-        [] if unsafe { libc::getpid() } == 1 => Host::Uos,
+        [] if rustix::process::getpid().is_init() => Host::Uos,
         [option, value] if option == "--transport" && value == "linux" => Host::Linux,
         [option, value, pod] if option == "--transport" && value == "linux" && pod == "--pod" => {
             if let Err(error) = gflux_init::pod_control() {
@@ -45,8 +45,6 @@ fn main() {
         }
     }
     loop {
-        unsafe {
-            libc::pause();
-        }
+        rustix::event::pause();
     }
 }
