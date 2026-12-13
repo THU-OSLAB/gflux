@@ -31,7 +31,8 @@
 #define SW_ASPACE_DESTROY 0x10004a
 #define SW_ASPACE_BIND	0x10004b
 #define SW_TIMER	0x100054
-#define SW_SCRATCH	4096
+#define SW_ENTRY_PAGE	4096
+#define SW_SCRATCH	(SW_ENTRY_PAGE + ENTRY_SAVE_SP)
 #else
 #define SW_RETAIN	64
 #define SW_IN_APP	0
@@ -106,8 +107,11 @@ struct gflux_switcher_cpu {
 	unsigned long guest_tag;
 #endif
 #ifdef CONFIG_RING2
-	/* Only this second page is writable under the guest root. */
-	unsigned long scratch __aligned(PAGE_SIZE);
+	/* Linux uses the second page as local scratch. Shadow roots map
+	 * the running vCPU's pinned state page over the same VA.
+	 */
+	u8 entry_page[ENTRY_SAVE_SP] __aligned(PAGE_SIZE);
+	unsigned long scratch;
 #else
 	unsigned long scratch;
 #endif
@@ -133,7 +137,7 @@ extern gate_desc gflux_switcher_idt[];
 #ifdef CONFIG_RING2
 int gflux_ring2_init(void);
 int gflux_entry_map(struct gflux_mm_ctx *ctx);
-int gflux_entry_map_state(struct gflux_mm_ctx *ctx, struct page *page);
+void gflux_entry_bind_state(struct gflux_vcpu *vcpu);
 void gflux_entry_unmap(struct gflux_mm_ctx *ctx);
 void gflux_ring2_load(struct gflux_switcher_cpu *sw);
 void gflux_ring2_restore_cr4(struct gflux_switcher_cpu *sw);

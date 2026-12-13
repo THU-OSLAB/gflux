@@ -84,11 +84,24 @@
 	movq	%rax, %cr3
 .endm
 
+/* The same state page has a CPU-local alias under any shadow root.
+ * SW_STATE is its direct-map address on the host root.
+ */
+.macro GUEST_STATE reg
+	movq	SW(SW_SELF), \reg
+	addq	$SW_ENTRY_PAGE, \reg
+.endm
+
 .macro SAVE_CALL
 	movq	SW(SW_VCPU), %rsp
 	movq	%rcx, VCPU_CALL_IP(%rsp)
 	movq	%r11, VCPU_CALL_FLAGS(%rsp)
+#ifdef CONFIG_GFLUX_PKS
 	movq	SW(SW_SCRATCH), %r11
+#else
+	movq	SW(SW_STATE), %r11
+	movq	ENTRY_SAVE_SP(%r11), %r11
+#endif
 	movq	%r11, VCPU_CALL_SP(%rsp)
 .endm
 
@@ -97,6 +110,11 @@
 	movq	SW(SW_SELF), %rdi
 	addq	$(SW_SCRATCH + 64), %rdi
 	movq	%rdi, %rsp
+#ifndef CONFIG_GFLUX_PKS
+	/* Copy on the host before loading the isolated root. */
+	movq	SW(SW_STATE), %rdi
+	addq	$(ENTRY_SAVE_SP + 64), %rdi
+#endif
 	movl	$TRAP_WORDS, %ecx
 	cld
 	rep movsq
@@ -128,7 +146,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	orq	SW(SW_RETAIN), %rsp
 	cmpq	SW(SW_HOST_CR3), %rsp
 	je	.Lon_host
-	movq	SW(SW_STATE), %rsp
+	GUEST_STATE %rsp
 	cmpq	$0, ST_IN_APP(%rsp)
 	jne	.Lapp_syscall
 	cmpq	$GFLUX_HYPERCALL_BIND, %rax
@@ -185,8 +203,10 @@ SYM_CODE_START(gflux_switcher_syscall)
 	 */
 	LOAD_GUEST_CR3
 .Lpublish:
-#endif
+	GUEST_STATE %rbx
+#else
 	movq	SW(SW_STATE), %rbx
+#endif
 	movl	ST_PUBLISH_COUNT(%rbx), %edi
 	testl	%edi, %edi
 	jz	1f
@@ -206,6 +226,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	UNWIND_HINT_UNDEFINED
 #else
 	LOAD_GUEST_CR3
+	GUEST_STATE %rbx
 #endif
 	cmpq	$0, ST_PENDING(%rbx)
 	jne	.Lpending
@@ -275,7 +296,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	pushq	%rax			/* orig_ax */
 	pushq	%rax			/* ax */
 	PUSH_USER_REST
-	movq	SW(SW_STATE), %rbx
+	movq	%rsp, %rbx
 	movq	$SW_EXIT_SYSCALL, ST_EXIT(%rbx)
 	movq	SW(SW_SELF), %rdi
 	movzbl	SW(SW_VA_SHIFT), %ecx
@@ -421,7 +442,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_app_trap)
 	ASM_CLAC
 	movq	%rax, SW(SW_SCRATCH)
 	movq	%rsp, %rax
-	movq	SW(SW_STATE), %rsp
+	GUEST_STATE %rsp
 	addq	$ST_FRAME_TOP, %rsp
 	pushq	5*8(%rax)		/* sp */
 	pushq	4*8(%rax)		/* flags */
@@ -430,7 +451,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_app_trap)
 	pushq	$-1			/* orig_ax */
 	pushq	SW(SW_SCRATCH)		/* ax */
 	PUSH_USER_REST
-	movq	SW(SW_STATE), %rbx
+	movq	%rsp, %rbx
 	movq	%rax, %r12
 	movq	0*8(%r12), %rcx
 	cmpq	$32, %rcx
@@ -457,6 +478,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_app_trap)
 	SWITCHER_GS_TO_GUEST
 	swapgs
 	ENTER_TRAP %r12, 7
+	movq	SW(SW_STATE), %rbx
 	movzbl	SW(SW_VA_SHIFT), %ecx
 	btrq	$63, ROOT_CR3(%rax)
 	/* Resume at the guest event dispatcher after the host handles the IRQ. */
@@ -548,7 +570,7 @@ SYM_CODE_START_LOCAL(gflux_ring2_restore_trap)
 	/* An event arriving after the final guest check must be dispatched
 	 * before IRET. Only the application return has a complete saved frame.
 	 */
-	movq	SW(SW_STATE), %rbx
+	GUEST_STATE %rbx
 	cmpq	$0, ST_IN_APP(%rbx)
 	je	1f
 	cmpq	$0, ST_PENDING(%rbx)

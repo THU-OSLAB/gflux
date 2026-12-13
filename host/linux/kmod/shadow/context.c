@@ -17,12 +17,11 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 	if (!ctx)
 		return -ENOMEM;
 #ifdef CONFIG_RING2
-	ctx->guest = gflux_aspace_alloc();
+	ctx->guest = gflux_aspace_alloc(0);
 	if (!ctx->guest) {
 		kfree(ctx);
 		return -ENOMEM;
 	}
-	mutex_init(&ctx->entry_lock);
 	INIT_LIST_HEAD(&ctx->entry_pages);
 	ret = gflux_entry_map(ctx);
 	if (ret) {
@@ -101,10 +100,10 @@ int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id)
 		 * Taking this lock before installing the slot also serializes
 		 * a newly acquired reference with a PKS local revoke.
 		 */
-		spin_lock(&aspace->lock);
-		gflux_shadow_share(aspace->root, ctx->guest->root, GFLUX_PHYS_BASE,
+		spin_lock(&aspace->root_lock);
+		gflux_shadow_share(aspace, ctx->guest->root, GFLUX_PHYS_BASE,
 				   GFLUX_IMAGE_END, &vcpu->binding.reserve);
-		spin_unlock(&aspace->lock);
+		spin_unlock(&aspace->root_lock);
 #endif
 	}
 	old = gflux_vcpu_set_aspace(vcpu, aspace);

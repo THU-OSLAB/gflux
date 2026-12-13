@@ -10,7 +10,8 @@ struct gflux_mm_ctx;
 struct gflux_switcher_cpu;
 void gflux_pks_select_root(struct gflux_switcher_cpu *sw);
 
-void gflux_pks_init_tss(void);
+int gflux_pks_init_tss(void);
+void gflux_pks_free_tss(void);
 long gflux_pks_revoke(u32 key, unsigned long va, unsigned long nr, u64 epoch);
 int gflux_pks_map_cpu(struct gflux_mm_ctx *ctx, int cpu);
 int gflux_entry_page(struct gflux_mm_ctx *ctx, unsigned long va,

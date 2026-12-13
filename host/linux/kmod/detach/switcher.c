@@ -66,9 +66,9 @@ static int __init descriptor_pages(void)
 struct gflux_detach_cpu *gflux_cpu_stacks[NR_CPUS] __ro_after_init;
 static void (*restore_fpu)(void) __ro_after_init;
 
-static_assert(sizeof(struct gflux_thread_state) <= DT_SAVE_SP);
-static_assert(DT_SAVE_SP + 8 + sizeof(struct gflux_trap_frame) <= DT_RSP0);
-static_assert(DT_RSP0 + 4 * 512 <= PAGE_SIZE);
+static_assert(sizeof(struct gflux_thread_state) <= ENTRY_SAVE_SP);
+static_assert(ENTRY_SAVE_SP + 8 + sizeof(struct gflux_trap_frame) <= ENTRY_RSP0);
+static_assert(ENTRY_RSP0 + 4 * ENTRY_IST_SIZE <= PAGE_SIZE);
 static_assert(offsetof(struct gflux_detach_cpu, host_gs) == DT_HOST_GS);
 static_assert(offsetof(struct gflux_detach_cpu, tss) == DT_TSS);
 static_assert(offsetof(struct gflux_detach_cpu, ist) == DT_IST);

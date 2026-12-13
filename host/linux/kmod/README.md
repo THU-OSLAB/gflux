@@ -62,9 +62,13 @@ switch binds a shadow root without changing the host mm. A published leaf
 holds no page reference. One MMU notifier per host mm clears leaves when the
 host removes or migrates a page. Each application PTE table has a metadata block
 that records, per slot, the guest RAM page it translates and its links in that
-page's reverse map chain; each aspace maps a guest RAM page to the first slot
-of its chain, so the notifier finds every VA of a page and a revoke unlinks
-exactly its own.
+page's reverse map chain. Each application root starts with one stripe, or five
+when at least two vCPUs are registered. The count stays fixed. A 2 MiB
+VA range selects one stripe. Its XArray lock protects the PTE table,
+presence bitmap and reverse map together.
+A revoke takes one stripe at a time. The notifier scans all stripes to
+find every alias of a host page. Only nonempty tables need draining on
+seal. The last reference frees the root's own table pages.
 
 Each host thread registers one `gflux_vcpu` with `THREAD_STATE`. The vCPU
 owns the pinned state page, timer and current address-space reference.
@@ -78,6 +82,11 @@ guest binary. All three modes share the CPU-local root slots. BIND selects a res
 root or delegates to the host ioctl. CPL3 loads the selected root at RUN.
 CPL2 can load it immediately. An invalidation covers inactive slots, too.
 Only the active reference follows a vCPU across a context switch.
+
+In both CPL2 modes each instance maps a CPU-local alias to the running
+vCPU's pinned state page on load and clears it on unload. With PKS, one
+read-only TSS per CPU points at these fixed virtual addresses across all
+instances. The actual entry stacks are private to each vCPU.
 
 The experimental PKS module requires unused hardware PKS on every CPU.
 Build its matching CPL2 guest as well. The guest checks the switch_root

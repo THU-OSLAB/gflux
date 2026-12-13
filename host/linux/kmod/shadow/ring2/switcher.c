@@ -32,7 +32,7 @@ int __init gflux_ring2_init(void)
 	if (!restore_fpu)
 		return -ENOENT;
 	if (IS_ENABLED(CONFIG_GFLUX_PKS))
-		gflux_pks_init_tss();
+		return gflux_pks_init_tss();
 	return 0;
 }
 
@@ -80,6 +80,17 @@ void gflux_ring2_load(struct gflux_switcher_cpu *sw)
 	native_load_gdt(&gdtr);
 }
 
+/* Supervisor links are published once and outlive every fault in
+ * this aspace. Only a missing link requires root_lock.
+ */
+static bool guest_linked(pgd_t *root, unsigned long va)
+{
+	pgd_t *top = pgd_offset_pgd(root, va);
+
+	return !pgd_none(smp_load_acquire(top)) &&
+	       p4d_present(READ_ONCE(*p4d_offset(top, va)));
+}
+
 /* The guest root owns the leaf. A private root only needs a directory
  * link, so application switches never duplicate supervisor mappings.
  */
@@ -88,12 +99,12 @@ static int guest_install(struct gflux_vcpu *vcpu, struct gflux_aspace *aspace,
 {
 	struct gflux_mm_ctx *ctx = vcpu->ctx;
 	struct gflux_aspace *guest = ctx->guest;
-	pte_t *leaf = gflux_shadow_guest_pte(guest->root, va);
+	pte_t *leaf = gflux_shadow_guest_pte(guest, va);
 	int ret = 0;
 
 	if (!leaf)
 		return -ENOMEM;
-	spin_lock(&guest->lock);
+	spin_lock(&guest->root_lock);
 	if (READ_ONCE(ctx->dead)) {
 		ret = -ESHUTDOWN;
 		goto out;
@@ -105,15 +116,15 @@ static int guest_install(struct gflux_vcpu *vcpu, struct gflux_aspace *aspace,
 	if (!pte_present(*leaf))
 		set_pte(leaf, pte);
 out:
-	spin_unlock(&guest->lock);
+	spin_unlock(&guest->root_lock);
 
 	/* A concurrent zap may remove the leaf, never the directory. */
-	if (!ret && aspace) {
-		spin_lock(&aspace->lock);
-		if (!gflux_shadow_share(aspace->root, guest->root, va, va + PAGE_SIZE,
+	if (!ret && aspace && !guest_linked(aspace->root, va)) {
+		spin_lock(&aspace->root_lock);
+		if (!gflux_shadow_share(aspace, guest->root, va, va + PAGE_SIZE,
 					&vcpu->binding.reserve))
 			ret = -ENOMEM;
-		spin_unlock(&aspace->lock);
+		spin_unlock(&aspace->root_lock);
 	}
 	return ret;
 }

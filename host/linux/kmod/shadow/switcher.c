@@ -55,6 +55,10 @@ static_assert(offsetof(struct gflux_root, cr3) == ROOT_CR3);
 static_assert(offsetof(struct gflux_root, key) == ROOT_KEY);
 static_assert((SW_ROOT_COUNT & (SW_ROOT_COUNT - 1)) == 0);
 #ifdef CONFIG_RING2
+static_assert(offsetof(struct gflux_switcher_cpu, entry_page) == SW_ENTRY_PAGE);
+static_assert(sizeof(struct gflux_thread_state) <= ENTRY_SAVE_SP);
+static_assert(ENTRY_SAVE_SP + 64 + 2 * sizeof(struct gflux_trap_frame) <= ENTRY_RSP0);
+static_assert(ENTRY_RSP0 + 4 * ENTRY_IST_SIZE <= PAGE_SIZE);
 static_assert(GFLUX_DEV_IO_PTE_BATCH == SW_PTE_BATCH);
 static_assert(GFLUX_DEV_IO_ASPACE_CREATE == SW_ASPACE_CREATE);
 static_assert(GFLUX_DEV_IO_ASPACE_DESTROY == SW_ASPACE_DESTROY);
@@ -179,6 +183,8 @@ int __init gflux_switcher_init(void)
 	for_each_possible_cpu(cpu)
 		per_cpu(gflux_switcher_cpu, cpu).self = per_cpu_ptr(&gflux_switcher_cpu, cpu);
 	err = gflux_vcpu_init();
+	if (err && IS_ENABLED(CONFIG_GFLUX_PKS))
+		gflux_pks_free_tss();
 #ifndef CONFIG_RING2
 	if (err)
 		gflux_ring3_exit();
@@ -189,6 +195,8 @@ int __init gflux_switcher_init(void)
 void gflux_switcher_exit(void)
 {
 	gflux_vcpu_exit();
+	if (IS_ENABLED(CONFIG_GFLUX_PKS))
+		gflux_pks_free_tss();
 #ifndef CONFIG_RING2
 	gflux_ring3_exit();
 #endif
@@ -263,6 +271,7 @@ static void gflux_switcher_load(struct gflux_vcpu *vcpu)
 	sw->retain = (sw->host_cr3 & X86_CR3_PCID_MASK) ? gflux_switcher_noflush : 0;
 	sw->host_cr3 |= sw->retain;
 #ifdef CONFIG_RING2
+	gflux_entry_bind_state(vcpu);
 	gflux_ring2_load(sw);
 	sw->va_shift = gflux_switcher_va_shift;
 	sw->guest = vcpu->ctx->guest;
@@ -288,6 +297,8 @@ static void gflux_switcher_unload(struct task_struct *next)
 
 	gflux_syscall_restore();
 #ifdef CONFIG_RING2
+	/* Linux is active and no more entries can use this binding. */
+	set_pte(sw->vcpu->ctx->state_ptes[smp_processor_id()], __pte(0));
 	native_load_gdt(&sw->host_gdt);
 	/* Carry only the CR4 settings across a direct vCPU switch.
 	 * The next vCPU still reloads its GDT, roots and entry state.
@@ -370,13 +381,6 @@ int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state)
 	init_irq_work(&vcpu->dead, gflux_vcpu_dead);
 	INIT_WORK(&vcpu->free, gflux_vcpu_free);
 	err = xa_insert(&ctx->vcpus, vcpu->state->cpu, vcpu, GFP_KERNEL);
-#ifdef CONFIG_RING2
-	if (!err) {
-		err = gflux_entry_map_state(ctx, vcpu->page);
-		if (err)
-			xa_erase(&ctx->vcpus, vcpu->state->cpu);
-	}
-#endif
 	if (err) {
 		gflux_vcpu_free_state(vcpu);
 		module_put(THIS_MODULE);

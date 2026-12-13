@@ -40,7 +40,7 @@
  */
 .macro EXECUTION_GS
 	movq CPU(DT_STACK), %rax
-	subq $(gflux_detach_cpu + DT_SP - DT_SAVE_SP), %rax
+	subq $(gflux_detach_cpu + DT_SP - ENTRY_SAVE_SP), %rax
 	wrgsbase %rax
 .endm
 
@@ -64,10 +64,10 @@
 	movq CPU(DT_TSS), %rcx
 	lidt gflux_execution_idt(%rip)
 	movq CPU(DT_STACK), %rax
-	addq $DT_RSP0, %rax
+	addq $ENTRY_RSP0, %rax
 	movq %rax, TSS(4)
 	.irp i,0,1,2,3
-	addq $512, %rax
+	addq $ENTRY_IST_SIZE, %rax
 	movq %rax, TSS(DT_TSS_IST + 8*\i)
 	.endr
 .endm
@@ -219,7 +219,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	/* Linux preserves the callee-saved registers across this call. */
 	movq %rsp, %rdi
 	movq CPU(DT_STACK), %rsp
-	addq $DT_RSP0, %rsp
+	addq $ENTRY_RSP0, %rsp
 	pushq $GFLUX_RING2_DS
 	pushq VCPU_CALL_SP(%rdi)
 	movq VCPU_CALL_FLAGS(%rdi), %r11
@@ -259,7 +259,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	andq $USER_FLAGS, %rax
 	orq $GUEST_FLAGS, %rax
 	movq $1, ST_IN_APP(%rbx)
-	leaq DT_RSP0(%rbx), %rsp
+	leaq ENTRY_RSP0(%rbx), %rsp
 	swapgs
 	wrgsbase %rsi
 	SYSRET_APP .Liret
@@ -284,7 +284,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	wrgsbase %rax
 	jmp gflux_detach_guest
 .Lapp_call:
-	addq $(gflux_detach_cpu + DT_SP - DT_SAVE_SP + ST_FRAME_TOP), %rsp
+	addq $(gflux_detach_cpu + DT_SP - ENTRY_SAVE_SP + ST_FRAME_TOP), %rsp
 	pushq CPU(DT_SP)
 	pushq %r11
 	pushq %rcx
@@ -302,7 +302,7 @@ SYM_CODE_END(gflux_switcher_syscall)
 SYM_CODE_START_LOCAL(gflux_detach_guest)
 	UNWIND_HINT_UNDEFINED
 	movq $0, ST_IN_APP(%rbx)
-	leaq DT_RSP0(%rbx), %rsp
+	leaq ENTRY_RSP0(%rbx), %rsp
 	pushq $GFLUX_RING2_DS
 	pushq ST_KERNEL_SP(%rbx)
 	pushq $GUEST_FLAGS
@@ -413,7 +413,7 @@ SYM_CODE_START_LOCAL(gflux_detach_restore)
 	cld
 	movq %rsp, %rsi
 	movq CPU(DT_STACK), %rdi
-	addq $DT_RSP0-TRAP_WORDS*8, %rdi
+	addq $ENTRY_RSP0-TRAP_WORDS*8, %rdi
 	movq %rdi, %rsp
 	movl $TRAP_WORDS, %ecx
 	rep movsq

@@ -2,6 +2,13 @@
 #ifndef _GFLUX_ENTRY_FRAME_H
 #define _GFLUX_ENTRY_FRAME_H
 
+/* Shared layout of a pinned CPL2 state page. The ABI frame occupies
+ * the beginning. Keep software scratch below the hardware entry stacks.
+ */
+#define ENTRY_SAVE_SP	1280
+#define ENTRY_RSP0	2048
+#define ENTRY_IST_SIZE	512
+
 /* Offsets into struct gflux_thread_state. */
 #define ST_FRAME_TOP	160
 #define ST_R11		48

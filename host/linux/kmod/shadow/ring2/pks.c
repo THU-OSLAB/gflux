@@ -12,46 +12,49 @@
 static_assert(offsetof(struct x86_hw_tss, ist) == PKS_TSS_IST);
 struct x86_hw_tss *gflux_host_tss[NR_CPUS] __ro_after_init;
 
-void __init gflux_pks_init_tss(void)
+/* Every instance uses the same CPU-local virtual addresses for its
+ * own state pages. The read-only TSS contains only those addresses.
+ * Keep the whole K2 page separate from unrelated per-CPU data.
+ */
+struct entry_tss {
+	struct x86_hw_tss hw;
+} __aligned(PAGE_SIZE);
+
+static struct entry_tss __percpu *gflux_entry_tss __ro_after_init;
+
+int __init gflux_pks_init_tss(void)
 {
 	int cpu;
 
-	/* Per-CPU storage survives offline/online transitions. */
-	for_each_possible_cpu(cpu)
+	gflux_entry_tss = alloc_percpu(struct entry_tss);
+	if (!gflux_entry_tss)
+		return -ENOMEM;
+	for_each_possible_cpu(cpu) {
+		struct x86_hw_tss *tss = &per_cpu_ptr(gflux_entry_tss, cpu)->hw;
+		struct gflux_switcher_cpu *sw = per_cpu_ptr(&gflux_switcher_cpu, cpu);
+		int i;
+
 		gflux_host_tss[cpu] = &per_cpu(cpu_tss_rw, cpu).x86_tss;
+		tss->io_bitmap_base = IO_BITMAP_OFFSET_INVALID;
+		tss->sp0 = (unsigned long)sw->entry_page + ENTRY_RSP0;
+		for (i = 0; i <= IST_INDEX_MCE; i++)
+			tss->ist[i] = tss->sp0 + (i + 1) * ENTRY_IST_SIZE;
+	}
+	return 0;
 }
 
-/* RSP0 and the four IST gates need writable hardware frames even before
- * the first instruction. A private TSS directs them to disjoint slices
- * of this instance's scratch page. Linux stacks remain at key zero.
- */
+void gflux_pks_free_tss(void)
+{
+	free_percpu(gflux_entry_tss);
+}
+
 int gflux_pks_map_cpu(struct gflux_mm_ctx *ctx, int cpu)
 {
-	struct gflux_switcher_cpu *sw = per_cpu_ptr(&gflux_switcher_cpu, cpu);
-	unsigned long scratch = (unsigned long)&sw->scratch;
 	struct cpu_entry_area *cea = get_cpu_entry_area(cpu);
-	struct x86_hw_tss *tss;
-	struct page *page;
-	int i, err;
+	struct entry_tss *tss = per_cpu_ptr(gflux_entry_tss, cpu);
 
-	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-	if (!page)
-		return -ENOMEM;
-	list_add(&page->lru, &ctx->entry_pages);
-	err = gflux_entry_page(ctx, scratch, __pa(page_address(page)), PAGE_KERNEL);
-	if (err)
-		return err;
-	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-	if (!page)
-		return -ENOMEM;
-	list_add(&page->lru, &ctx->entry_pages);
-	tss = page_address(page);
-	tss->io_bitmap_base = IO_BITMAP_OFFSET_INVALID;
-	tss->sp0 = scratch + 1024;
-	for (i = 0; i <= IST_INDEX_MCE; i++)
-		tss->ist[i] = tss->sp0 + (i + 1) * 512;
-	return gflux_entry_page(ctx, (unsigned long)&cea->tss, __pa(page_address(page)),
-				PAGE_KERNEL_RO);
+	return gflux_entry_page(ctx, (unsigned long)&cea->tss,
+				slow_virt_to_phys(tss), PAGE_KERNEL_RO);
 }
 
 /* Small working sets keep the direct CPL2 return. With more than four

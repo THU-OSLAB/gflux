@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Shadow page tables: the user half of an application root, built and walked
- * by the module. Application writers hold the owning aspace's lock.
+ * by the module. Application directories are installed under root_lock.
  * Supervisor faults install directory pages atomically before taking the
  * leaf lock. Tables are only added until the root is freed.
  */
@@ -50,30 +50,21 @@ static bool shadow_owns(unsigned long entry, unsigned int level)
 			 (entry & _PAGE_USER));
 }
 
-static void shadow_free(unsigned long *table, unsigned int level, unsigned int nr)
+/* All vCPUs have dropped this root. Free its own table pages without
+ * walking empty directories or following shared supervisor links.
+ */
+void gflux_shadow_free_root(struct gflux_aspace *aspace)
 {
-	unsigned int i;
+	struct page *page, *next;
 
-	for (i = 0; i < nr; i++) {
-		unsigned long *child;
-
-		if (!shadow_owns(table[i], level))
-			continue;
-		child = shadow_child(table[i]);
-		if (level > 1) {
-			shadow_free(child, level - 1, PTRS_PER_PTE);
-		} else {
-			if (virt_to_page(child)->private)
-				free_pages(virt_to_page(child)->private, GFLUX_SHADOW_META_ORDER);
-			free_page((unsigned long)child);
+	list_for_each_entry_safe(page, next, &aspace->table_pages, lru) {
+		if (page->private) {
+			free_pages(page->private, GFLUX_SHADOW_META_ORDER);
+			page->private = 0;
 		}
+		__free_page(page);
 	}
-	free_page((unsigned long)table);
-}
-
-void gflux_shadow_free_root(pgd_t *root)
-{
-	shadow_free((unsigned long *)root, shadow_levels(), PTRS_PER_PGD / 2);
+	free_page((unsigned long)aspace->root);
 }
 
 void gflux_shadow_reserve_fill(struct gflux_shadow_reserve *reserve)
@@ -108,7 +99,8 @@ void gflux_shadow_reserve_free(struct gflux_shadow_reserve *reserve)
  * Link a new table below slot from the reserve. A PTE table also takes its
  * metadata block, recorded in the table's struct page.
  */
-static unsigned long *shadow_link(unsigned long *slot, unsigned int level,
+static unsigned long *shadow_link(struct gflux_aspace *aspace, unsigned long *slot,
+				  unsigned int level,
 				  unsigned long va, struct gflux_shadow_reserve *reserve)
 {
 	unsigned long *table;
@@ -126,18 +118,29 @@ static unsigned long *shadow_link(unsigned long *slot, unsigned int level,
 		old = cmpxchg(slot, 0UL, __pa(table) | _PAGE_TABLE);
 		if (old) {
 			free_page((unsigned long)table);
-			table = shadow_child(old);
+			return shadow_child(old);
 		}
+		/* Only the CPU that installed this directory owns the page.
+		 * The caller retains a reference until bookkeeping completes.
+		 */
+		spin_lock(&aspace->root_lock);
+		list_add(&virt_to_page(table)->lru, &aspace->table_pages);
+		spin_unlock(&aspace->root_lock);
 		return table;
 	}
 	if (!reserve->tables_nr || (level == 1 && !reserve->metas_nr))
 		return NULL;
+	lockdep_assert_held(&aspace->root_lock);
 	table = reserve->tables[--reserve->tables_nr];
+	virt_to_page(table)->private = 0;
+	list_add(&virt_to_page(table)->lru, &aspace->table_pages);
 	if (level == 1) {
 		struct gflux_shadow_meta *meta = reserve->metas[--reserve->metas_nr];
 
 		meta->ptes = (pte_t *)table;
 		meta->va = va & PMD_MASK;
+		meta->nr_present = 0;
+		bitmap_zero(meta->present, PTRS_PER_PTE);
 		virt_to_page(table)->private = (unsigned long)meta;
 	}
 	smp_store_release(slot, __pa(table) | _PAGE_TABLE);
@@ -145,46 +148,64 @@ static unsigned long *shadow_link(unsigned long *slot, unsigned int level,
 }
 
 /* Descend to a PTE table or to the directory containing a shared link. */
-static unsigned long *shadow_descend(pgd_t *root, unsigned long va, unsigned int stop,
+static unsigned long *shadow_descend(struct gflux_aspace *aspace, unsigned long va,
+				      unsigned int stop, bool create,
 				      struct gflux_shadow_reserve *reserve)
 {
-	unsigned long *table = (unsigned long *)root;
+	unsigned long *table = (unsigned long *)aspace->root;
 	unsigned int level;
 
 	for (level = shadow_levels(); level > stop; level--) {
 		unsigned long *slot = &table[(va >> shadow_shift(level)) & (PTRS_PER_PTE - 1)];
 		unsigned long entry = smp_load_acquire(slot);
 
-		table = entry ? shadow_child(entry) : shadow_link(slot, level, va, reserve);
+		if (!entry && !create)
+			return NULL;
+		table = entry ? shadow_child(entry) : shadow_link(aspace, slot, level, va, reserve);
 		if (!table)
 			return NULL;
 	}
 	return table;
 }
 
-struct gflux_shadow_slot *gflux_shadow_slot(pgd_t *root, unsigned long va,
+struct gflux_shadow_slot *gflux_shadow_slot(struct gflux_aspace *aspace, unsigned long va,
 					    struct gflux_shadow_reserve *reserve)
 {
-	unsigned long *table = shadow_descend(root, va, 0, reserve);
+	unsigned long *table = shadow_descend(aspace, va, 0, false, NULL);
 
-	if (!table)
-		return NULL;
+	/* A revoke advances the watermark under root_lock before walking.
+	 * If it misses a new directory, the installer must see that watermark.
+	 * RUN executes with interrupts off and cannot wait for another CPU.
+	 */
+	if (!table) {
+		if (irqs_disabled()) {
+			if (!spin_trylock(&aspace->root_lock))
+				return ERR_PTR(-EAGAIN);
+		} else {
+			spin_lock(&aspace->root_lock);
+		}
+		table = shadow_descend(aspace, va, 0, true, reserve);
+		spin_unlock(&aspace->root_lock);
+		if (!table)
+			return ERR_PTR(-ENOMEM);
+	}
 	return &((struct gflux_shadow_meta *)virt_to_page(table)->private)->slot[pte_index(va)];
 }
 
 #ifdef CONFIG_RING2
-pte_t *gflux_shadow_guest_pte(pgd_t *root, unsigned long va)
+pte_t *gflux_shadow_guest_pte(struct gflux_aspace *aspace, unsigned long va)
 {
-	pte_t *table = (pte_t *)shadow_descend(root, va, 0, NULL);
+	pte_t *table = (pte_t *)shadow_descend(aspace, va, 0, true, NULL);
 
 	return table ? table + pte_index(va) : NULL;
 }
 
 /* The application borrows existing guest P4D links. No leaves are
  * populated here. Guest directories are published once and never removed
- * during the instance's lifetime. The caller holds the application lock.
+ * during the instance's lifetime. The caller holds root_lock.
  */
-bool gflux_shadow_share(pgd_t *root, pgd_t *guest, unsigned long start, unsigned long end,
+bool gflux_shadow_share(struct gflux_aspace *aspace, pgd_t *guest,
+			unsigned long start, unsigned long end,
 			struct gflux_shadow_reserve *reserve)
 {
 	unsigned long va;
@@ -199,7 +220,7 @@ bool gflux_shadow_share(pgd_t *root, pgd_t *guest, unsigned long start, unsigned
 		entry = p4d_val(READ_ONCE(*p4d_offset(top, va)));
 		if (!entry)
 			continue;
-		table = shadow_descend(root, va, SHADOW_P4D_LEVEL, reserve);
+		table = shadow_descend(aspace, va, SHADOW_P4D_LEVEL, true, reserve);
 		if (!table)
 			return false;
 		if (!table[index])
@@ -218,7 +239,7 @@ static void shadow_walk(unsigned long *table, unsigned int level, unsigned long 
 	unsigned long i;
 
 	for (i = (start - base) >> shift; i < PTRS_PER_PTE && base + (i << shift) < end; i++) {
-		unsigned long entry = READ_ONCE(table[i]), lo = base + (i << shift);
+		unsigned long entry = smp_load_acquire(&table[i]), lo = base + (i << shift);
 		unsigned long *child;
 
 		if (!shadow_owns(entry, level))

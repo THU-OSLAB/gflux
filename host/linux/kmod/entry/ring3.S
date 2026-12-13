@@ -177,7 +177,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	pushq %rax			/* orig_ax */
 	pushq %rax			/* ax */
 	PUSH_USER_REST
-	movq SW(SW_STATE), %rbx
+	movq %rsp, %rbx
 	movq $SW_EXIT_SYSCALL, ST_EXIT(%rbx)
 	SWITCHER_LEAVE_APP
 	SWITCHER_GS_TO_GUEST
@@ -324,7 +324,7 @@ SYM_CODE_START_LOCAL(gflux_switcher_trap)
 	pushq $-1			/* orig_ax */
 	pushq SW(SW_SCRATCH)		/* ax */
 	PUSH_USER_REST
-	movq SW(SW_STATE), %rbx
+	movq %rsp, %rbx
 	movq %rax, %r12
 	movq 0*8(%r12), %rcx
 	cmpq $32, %rcx

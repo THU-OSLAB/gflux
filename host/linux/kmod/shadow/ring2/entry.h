@@ -40,14 +40,16 @@
 .macro ENTER_CALL
 	movq	%r11, SW(SW_IRET)
 	ENTER_HOST %r11, %rsp
-	movq	SW(SW_IRET), %r11
+	movq	SW(SW_STATE), %r11
+	movq	(ENTRY_SAVE_SP + 8)(%r11), %r11
 	SAVE_CALL
 	movq	SW(SW_ACTIVE), %r11
 .endm
 
 .macro LEAVE_ROOT
 	ENTER_HOST %r11, %rax
-	movq	SW(SW_SCRATCH), %rsp
+	movq	SW(SW_STATE), %rsp
+	movq	ENTRY_SAVE_SP(%rsp), %rsp
 .endm
 
 .macro ENTER_TRAP frame, words

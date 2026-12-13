@@ -6,7 +6,6 @@
 #include <linux/rcupdate.h>
 #include <linux/list.h>
 #include <linux/mmu_notifier.h>
-#include <linux/mutex.h>
 #include <linux/refcount.h>
 #include <linux/types.h>
 #include <linux/xarray.h>
@@ -26,21 +25,32 @@ struct file;
 struct inode;
 struct mm_struct;
 
+/* A 2 MiB VA range belongs to one stripe. Its XArray lock also
+ * protects the PTEs, slot chains and nonempty tables in that stripe.
+ */
+struct gflux_pte_stripe {
+	struct xarray rmap;
+	struct list_head mapped_tables;
+} ____cacheline_aligned_in_smp;
+
 struct gflux_aspace {
 	pgd_t *root;
 	u32 key;
 	struct kref refs;
-	/* Shadow PTEs, their metadata, rmap, watermark and the flags below. */
-	spinlock_t lock;
-	/* Guest RAM page number to the first slot of its reverse map chain. */
-	struct xarray rmap;
+	/* Directory creation, BIND, lifecycle and supervisor leaves. */
+	spinlock_t root_lock;
+	unsigned int nr_stripes;
+	/* Lower-level pages allocated by this root. Excludes borrowed links. */
+	struct list_head table_pages;
 	u64 watermark;
 	/* Callers that cleared leaves and have not flushed yet. */
-	unsigned int pending_flushes;
+	atomic_t pending_flushes;
 	/* No publication succeeds any more. */
 	bool sealed;
 	bool destroyed;
 	struct rcu_head rcu;
+	/* Fixed at root creation, even when more vCPUs register later. */
+	struct gflux_pte_stripe stripes[];
 };
 
 struct gflux_mm_ctx {
@@ -55,7 +65,8 @@ struct gflux_mm_ctx {
 #ifdef CONFIG_RING2
 	/* Owns the guest kernel mappings shared by every application root. */
 	struct gflux_aspace *guest;
-	struct mutex entry_lock;
+	/* CPU-local state aliases in the instance's shared entry tables. */
+	pte_t **state_ptes;
 	struct list_head entry_pages;
 #endif
 	/*
@@ -76,8 +87,7 @@ int gflux_mm_release(struct inode *inode, struct file *file);
 int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id);
 int gflux_map_vmalloc(struct gflux_mm_ctx *ctx, unsigned long arg);
 
-struct gflux_aspace *gflux_aspace_alloc(void);
-struct gflux_aspace *gflux_aspace_next(struct gflux_mm_ctx *ctx, unsigned long *index);
+struct gflux_aspace *gflux_aspace_alloc(unsigned int nr_stripes);
 u64 gflux_invalidate_snapshot(struct gflux_mm_ctx *ctx);
 bool gflux_invalidate_retry(struct gflux_mm_ctx *ctx, u64 seq);
 int gflux_aspace_notifier_register(struct gflux_mm_ctx *ctx);

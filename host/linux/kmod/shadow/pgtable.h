@@ -4,6 +4,7 @@
 
 #include <linux/pgtable.h>
 
+struct gflux_aspace;
 extern pgd_t *gflux_kernel_pgd;
 
 /*
@@ -21,6 +22,12 @@ struct gflux_shadow_meta {
 	pte_t *ptes;
 	/* Application VA of slot 0. */
 	unsigned long va;
+	/* Index only populated application leaves. These fields fit in
+	 * the metadata allocation already required by the reverse map.
+	 */
+	struct list_head mapped;
+	unsigned int nr_present;
+	DECLARE_BITMAP(present, PTRS_PER_PTE);
 	struct gflux_shadow_slot slot[PTRS_PER_PTE];
 };
 
@@ -60,14 +67,16 @@ static inline unsigned long gflux_shadow_slot_va(struct gflux_shadow_slot *slot)
 }
 
 pgd_t *gflux_shadow_alloc_root(void);
-void gflux_shadow_free_root(pgd_t *root);
+void gflux_shadow_free_root(struct gflux_aspace *aspace);
 void gflux_shadow_reserve_fill(struct gflux_shadow_reserve *reserve);
 void gflux_shadow_reserve_free(struct gflux_shadow_reserve *reserve);
-struct gflux_shadow_slot *gflux_shadow_slot(pgd_t *root, unsigned long va,
+/* Caller holds the VA stripe. Returns ERR_PTR on contention or exhaustion. */
+struct gflux_shadow_slot *gflux_shadow_slot(struct gflux_aspace *aspace, unsigned long va,
 					    struct gflux_shadow_reserve *reserve);
 #ifdef CONFIG_RING2
-pte_t *gflux_shadow_guest_pte(pgd_t *root, unsigned long va);
-bool gflux_shadow_share(pgd_t *root, pgd_t *guest, unsigned long start, unsigned long end,
+pte_t *gflux_shadow_guest_pte(struct gflux_aspace *aspace, unsigned long va);
+bool gflux_shadow_share(struct gflux_aspace *aspace, pgd_t *guest,
+			unsigned long start, unsigned long end,
 			struct gflux_shadow_reserve *reserve);
 #endif
 void gflux_shadow_walk(pgd_t *root, unsigned long start, unsigned long end,

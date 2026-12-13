@@ -4,6 +4,7 @@
  */
 #include <linux/mem_encrypt.h>
 #include <linux/mm.h>
+#include <linux/slab.h>
 #include <asm/cpu_entry_area.h>
 #include <asm/pgtable.h>
 
@@ -53,13 +54,10 @@ static unsigned long *entry_child(struct gflux_mm_ctx *ctx, unsigned long *link,
 	return table;
 }
 
-int gflux_entry_page(struct gflux_mm_ctx *ctx, unsigned long va,
-		     unsigned long pa, pgprot_t prot)
+static pte_t *entry_pte(struct gflux_mm_ctx *ctx, unsigned long va)
 {
 	unsigned long *table = (unsigned long *)ctx->guest->root;
 	unsigned long *host = IS_ENABLED(CONFIG_GFLUX_PKS) ? (void *)gflux_kernel_pgd : NULL;
-	unsigned long flags = pgprot_val(prot) & ~_PAGE_GLOBAL;
-	pte_t pte;
 	int shift;
 
 	for (shift = PGDIR_SHIFT; shift > PAGE_SHIFT; shift -= 9) {
@@ -68,10 +66,22 @@ int gflux_entry_page(struct gflux_mm_ctx *ctx, unsigned long va,
 
 		table = entry_child(ctx, &table[index], source, shift);
 		if (!table)
-			return -ENOMEM;
+			return NULL;
 		host = source && !(source & _PAGE_PSE) ?
 			__va(__sme_clr(source & PTE_PFN_MASK)) : NULL;
 	}
+	return (pte_t *)&table[pte_index(va)];
+}
+
+int gflux_entry_page(struct gflux_mm_ctx *ctx, unsigned long va,
+		     unsigned long pa, pgprot_t prot)
+{
+	unsigned long flags = pgprot_val(prot) & ~_PAGE_GLOBAL;
+	pte_t *slot = entry_pte(ctx, va);
+	pte_t pte;
+
+	if (!slot)
+		return -ENOMEM;
 	pte = pfn_pte(pa >> PAGE_SHIFT, __pgprot(flags));
 	/* pfn_pte masks pkeys if the host disabled user protection keys. */
 	if (IS_ENABLED(CONFIG_GFLUX_PKS)) {
@@ -80,7 +90,7 @@ int gflux_entry_page(struct gflux_mm_ctx *ctx, unsigned long va,
 
 		pte = __pte(pte_val(pte) | key);
 	}
-	set_pte((pte_t *)&table[pte_index(va)], pte);
+	set_pte(slot, pte);
 	return 0;
 }
 
@@ -109,10 +119,13 @@ static int entry_cpu(struct gflux_mm_ctx *ctx, int cpu)
 	 */
 	err = entry_range(ctx, sw, PAGE_SIZE, IS_ENABLED(CONFIG_GFLUX_PKS) ?
 			  __pgprot(pgprot_val(PAGE_KERNEL) | GFLUX_KEY_SHARED_RO) : PAGE_KERNEL_RO);
-	if (!err && !IS_ENABLED(CONFIG_GFLUX_PKS))
-		err = entry_range(ctx, &sw->scratch, PAGE_SIZE, PAGE_KERNEL);
-	if (!err)
-		err = entry_range(ctx, &cea->gdt, sizeof(cea->gdt), PAGE_KERNEL_RO);
+	if (err)
+		return err;
+	ctx->state_ptes[cpu] = entry_pte(ctx, (unsigned long)sw->entry_page);
+	if (!ctx->state_ptes[cpu])
+		return -ENOMEM;
+	set_pte(ctx->state_ptes[cpu], __pte(0));
+	err = entry_range(ctx, &cea->gdt, sizeof(cea->gdt), PAGE_KERNEL_RO);
 	if (IS_ENABLED(CONFIG_GFLUX_PKS))
 		return err ?: gflux_pks_map_cpu(ctx, cpu);
 	if (!err)
@@ -141,6 +154,9 @@ int gflux_entry_map(struct gflux_mm_ctx *ctx)
 {
 	int cpu, err;
 
+	ctx->state_ptes = kcalloc(nr_cpu_ids, sizeof(*ctx->state_ptes), GFP_KERNEL);
+	if (!ctx->state_ptes)
+		return -ENOMEM;
 	if (IS_ENABLED(CONFIG_GFLUX_PKS))
 		clone_pgd_range(ctx->guest->root + PTRS_PER_PGD / 2,
 				gflux_kernel_pgd + PTRS_PER_PGD / 2, PTRS_PER_PGD / 2);
@@ -165,32 +181,25 @@ int gflux_entry_map(struct gflux_mm_ctx *ctx)
 	return 0;
 }
 
-/* Registration pins the state page for this instance. A new direct-map
- * PGD slot must also reach any application roots already constructed.
+/* Only this CPU uses its entry VA. All CPU-local root slots are
+ * dropped on unload and the first load of each PCID flushes it.
  */
-int gflux_entry_map_state(struct gflux_mm_ctx *ctx, struct page *page)
+void gflux_entry_bind_state(struct gflux_vcpu *vcpu)
 {
-	unsigned long va = (unsigned long)page_address(page), index = 0;
-	unsigned int slot = pgd_index(va);
-	struct gflux_aspace *aspace;
-	int err;
+	pte_t pte = pfn_pte(page_to_pfn(vcpu->page), PAGE_KERNEL);
 
-	mutex_lock(&ctx->entry_lock);
-	err = gflux_entry_page(ctx, va, __pa(page_address(page)), PAGE_KERNEL);
-	if (!err) {
-		while ((aspace = gflux_aspace_next(ctx, &index))) {
-			set_pgd(&aspace->root[slot], ctx->guest->root[slot]);
-			gflux_aspace_put(aspace);
-		}
-	}
-	mutex_unlock(&ctx->entry_lock);
-	return err;
+	lockdep_assert_irqs_disabled();
+	pte = __pte(pte_val(pte) & ~_PAGE_GLOBAL);
+	if (IS_ENABLED(CONFIG_GFLUX_PKS))
+		pte = __pte(pte_val(pte) | GFLUX_KEY_GUEST);
+	set_pte(vcpu->ctx->state_ptes[smp_processor_id()], pte);
 }
 
 void gflux_entry_unmap(struct gflux_mm_ctx *ctx)
 {
 	struct page *page, *next;
 
+	kfree(ctx->state_ptes);
 	list_for_each_entry_safe(page, next, &ctx->entry_pages, lru) {
 		list_del(&page->lru);
 		__free_page(page);
