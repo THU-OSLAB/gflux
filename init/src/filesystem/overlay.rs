@@ -1,14 +1,20 @@
 //! Assemble the read-only image and the attached writable layer into the
 //! workload's overlay root using directory descriptors and the new mount API.
 use std::io;
-use std::mem::zeroed;
-use std::os::fd::{AsRawFd, OwnedFd};
+
+use rustix::fs::{CWD, Mode, OFlags, open};
+use rustix::mount::{
+    FsMountFlags, FsOpenFlags, MountAttrFlags, MoveMountFlags, fsconfig_create, fsconfig_set_fd,
+    fsconfig_set_string, fsmount, fsopen, move_mount,
+};
 
 use crate::filesystem::{Exports, attachments};
-use crate::{mount, syscall};
+use crate::mount;
+
+const LOWER: &str = "/gflux-lower";
 
 pub(super) fn mount(exports: &Exports) -> io::Result<()> {
-    mount::mkdir("/gflux-lower", 0o700)?;
+    mount::mkdir(LOWER, 0o700)?;
     exports.mount(
         "gflux-root",
         c"/gflux-lower",
@@ -20,45 +26,36 @@ pub(super) fn mount(exports: &Exports) -> io::Result<()> {
     let work_dir = format!("{upper}/work");
     mount::mkdir(&upper_dir, 0o700)?;
     mount::mkdir(&work_dir, 0o700)?;
-    let lower_fd = open_directory("/gflux-lower")?;
-    let upper_fd = open_directory(&upper_dir)?;
-    let work_fd = open_directory(&work_dir)?;
-    let context = mount::fsopen(c"overlay", mount::FSOPEN_CLOEXEC)?;
-    mount::fsconfig_set_fd(&context, c"lowerdir+", &lower_fd)?;
-    mount::fsconfig_set_fd(&context, c"upperdir", &upper_fd)?;
-    mount::fsconfig_set_fd(&context, c"workdir", &work_fd)?;
-    mount::fsconfig_set_string(&context, c"index", c"off")?;
-    mount::fsconfig_set_string(&context, c"redirect_dir", c"off")?;
-    mount::fsconfig_set_string(&context, c"nfs_export", c"off")?;
-    mount::fsconfig_create(&context)?;
-    let root = mount::fsmount(&context, mount::FSMOUNT_CLOEXEC, mount::MOUNT_ATTR_NODEV)?;
-    mount::move_mount(
-        root.as_raw_fd(),
-        c"",
-        libc::AT_FDCWD,
-        c"/gflux-root",
-        mount::MOVE_MOUNT_F_EMPTY_PATH,
-    )
+    assemble(&upper_dir, &work_dir)
+        .map_err(|error| io::Error::other(format!("overlay root: {error}")))
 }
 
-fn open_directory(path: &str) -> io::Result<OwnedFd> {
-    let path_c = syscall::string(path)?;
-    let raw = unsafe {
-        libc::open(
-            path_c.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+fn assemble(upper: &str, work: &str) -> rustix::io::Result<()> {
+    let directory = |path: &str| {
+        open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
         )
     };
-    let fd = syscall::fd(raw, &format!("open overlay directory {path}"))?;
-    let mut status: libc::stat = unsafe { zeroed() };
-    syscall::check(
-        unsafe { libc::fstat(fd.as_raw_fd(), &mut status) } as _,
-        &format!("stat overlay directory {path}"),
+    let context = fsopen("overlay", FsOpenFlags::FSOPEN_CLOEXEC)?;
+    fsconfig_set_fd(&context, "lowerdir+", directory(LOWER)?)?;
+    fsconfig_set_fd(&context, "upperdir", directory(upper)?)?;
+    fsconfig_set_fd(&context, "workdir", directory(work)?)?;
+    fsconfig_set_string(&context, "index", "off")?;
+    fsconfig_set_string(&context, "redirect_dir", "off")?;
+    fsconfig_set_string(&context, "nfs_export", "off")?;
+    fsconfig_create(&context)?;
+    let root = fsmount(
+        &context,
+        FsMountFlags::FSMOUNT_CLOEXEC,
+        MountAttrFlags::MOUNT_ATTR_NODEV,
     )?;
-    if status.st_mode & libc::S_IFMT != libc::S_IFDIR {
-        return Err(io::Error::other(format!(
-            "overlay path is not a directory: {path}"
-        )));
-    }
-    Ok(fd)
+    move_mount(
+        &root,
+        "",
+        CWD,
+        "/gflux-root",
+        MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH,
+    )
 }

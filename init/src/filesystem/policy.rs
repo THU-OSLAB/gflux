@@ -1,6 +1,7 @@
 //! Masking and read-only path policies applied on top of the mount view.
-use crate::mount::{self, MountAttr};
+use crate::mount;
 use crate::syscall::{self, check};
+use rustix::mount::{MountAttrFlags, MoveMountFlags, OpenTreeFlags, move_mount, open_tree};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 
@@ -33,44 +34,26 @@ fn path_policy(root: &OwnedFd, path: &str, masked: bool) -> io::Result<()> {
         None
     };
     let source = empty.as_ref().unwrap_or(&fd);
-    let flags =
-        libc::AT_EMPTY_PATH | libc::O_CLOEXEC | 1 | if !masked && directory { 0x8000 } else { 0 };
-    let tree = syscall::fd(
-        check(
-            unsafe { libc::syscall(libc::SYS_open_tree, source.as_raw_fd(), c"".as_ptr(), flags) },
-            "clone policy mount",
-        )? as _,
-        "policy tree",
-    )?;
-    let attr = MountAttr {
-        set: 1 | if masked { 2 | 4 | 8 } else { 0 },
-        ..MountAttr::default()
-    };
-    check(
-        unsafe {
-            libc::syscall(
-                libc::SYS_mount_setattr,
-                tree.as_raw_fd(),
-                c"".as_ptr(),
-                libc::AT_EMPTY_PATH | 0x8000,
-                &attr,
-                std::mem::size_of::<MountAttr>(),
-            )
-        },
-        "policy attributes",
-    )?;
-    check(
-        unsafe {
-            libc::syscall(
-                libc::SYS_move_mount,
-                tree.as_raw_fd(),
-                c"".as_ptr(),
-                fd.as_raw_fd(),
-                c"".as_ptr(),
-                4 | 0x40,
-            )
-        },
-        "attach policy mount",
+    let mut flags = OpenTreeFlags::OPEN_TREE_CLONE
+        | OpenTreeFlags::OPEN_TREE_CLOEXEC
+        | OpenTreeFlags::AT_EMPTY_PATH;
+    if !masked && directory {
+        flags |= OpenTreeFlags::AT_RECURSIVE;
+    }
+    let tree = open_tree(source, "", flags)?;
+    let mut attributes = MountAttrFlags::MOUNT_ATTR_RDONLY;
+    if masked {
+        attributes |= MountAttrFlags::MOUNT_ATTR_NOSUID
+            | MountAttrFlags::MOUNT_ATTR_NODEV
+            | MountAttrFlags::MOUNT_ATTR_NOEXEC;
+    }
+    mount::set_attributes(&tree, attributes, MountAttrFlags::empty(), true)?;
+    move_mount(
+        &tree,
+        "",
+        &fd,
+        "",
+        MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH | MoveMountFlags::MOVE_MOUNT_T_EMPTY_PATH,
     )?;
     Ok(())
 }

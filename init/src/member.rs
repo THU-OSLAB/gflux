@@ -1,8 +1,8 @@
 //! Resources of one OCI member inside its Pod guest.
-use crate::{mount, syscall};
+use crate::mount;
 use gflux_abi::boot::MemberResources;
 use rustix::fs::CWD;
-use rustix::mount::{MoveMountFlags, OpenTreeFlags, move_mount, open_tree};
+use rustix::mount::{MountAttrFlags, MoveMountFlags, OpenTreeFlags, move_mount, open_tree};
 use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
@@ -38,35 +38,27 @@ pub(crate) fn bind(root: &Path, tag: &str, target: &CStr, flags: u64) -> io::Res
     if flags & !allowed != 0 {
         return Err(io::Error::other("unsupported member bind flags"));
     }
-    let mut attr = mount::MountAttr {
-        set: flags & (libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC),
-        ..Default::default()
-    };
-    if flags & (libc::MS_NOATIME | libc::MS_RELATIME | libc::MS_STRICTATIME) != 0 {
-        attr.clear = 0x70; // MOUNT_ATTR__ATIME
-        if flags & libc::MS_NOATIME != 0 {
-            attr.set |= 0x10;
-        } else if flags & libc::MS_STRICTATIME != 0 {
-            attr.set |= 0x20;
+    let mut set = MountAttrFlags::empty();
+    for (flag, attribute) in [
+        (libc::MS_RDONLY, MountAttrFlags::MOUNT_ATTR_RDONLY),
+        (libc::MS_NOSUID, MountAttrFlags::MOUNT_ATTR_NOSUID),
+        (libc::MS_NODEV, MountAttrFlags::MOUNT_ATTR_NODEV),
+        (libc::MS_NOEXEC, MountAttrFlags::MOUNT_ATTR_NOEXEC),
+        (libc::MS_NOATIME, MountAttrFlags::MOUNT_ATTR_NOATIME),
+        (libc::MS_STRICTATIME, MountAttrFlags::MOUNT_ATTR_STRICTATIME),
+        (libc::MS_NODIRATIME, MountAttrFlags::MOUNT_ATTR_NODIRATIME),
+    ] {
+        if flags & flag != 0 {
+            set |= attribute;
         }
     }
-    if flags & libc::MS_NODIRATIME != 0 {
-        attr.set |= 0x80;
-    }
-    // SAFETY: tree is owned and attr is the Linux mount_attr layout.
-    syscall::check(
-        unsafe {
-            libc::syscall(
-                libc::SYS_mount_setattr,
-                tree.as_raw_fd(),
-                c"".as_ptr(),
-                libc::AT_EMPTY_PATH,
-                &attr,
-                std::mem::size_of_val(&attr),
-            )
-        },
-        "set member mount attributes",
-    )?;
+    // Selecting an access-time mode replaces the previous one.
+    let clear = if flags & (libc::MS_NOATIME | libc::MS_RELATIME | libc::MS_STRICTATIME) != 0 {
+        MountAttrFlags::MOUNT_ATTR__ATIME
+    } else {
+        MountAttrFlags::empty()
+    };
+    mount::set_attributes(&tree, set, clear, false)?;
     move_mount(
         &tree,
         c"",
