@@ -39,7 +39,7 @@ static long gflux_mm_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	case GFLUX_DEV_IO_REGISTER_RAM:
 		return current->mm == ctx->control_mm ? gflux_register_ram(ctx, arg) : -EXDEV;
 	case GFLUX_DEV_IO_ASPACE_CREATE:
-		return arg ? -EINVAL : gflux_aspace_create(ctx);
+		return gflux_aspace_create(ctx, arg);
 	case GFLUX_DEV_IO_ASPACE_DESTROY:
 		return gflux_aspace_destroy(ctx, arg);
 	case GFLUX_DETACH_ASPACE_MAP:

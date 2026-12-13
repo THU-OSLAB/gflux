@@ -92,7 +92,7 @@ static long gflux_mm_ioctl(struct file *filp, unsigned int cmd,
 			err |= GFLUX_MM_FEATURE_LOCAL_REVOKE;
 		break;
 	case GFLUX_DEV_IO_ASPACE_CREATE:
-		err = arg ? -EINVAL : gflux_aspace_create(ctx);
+		err = gflux_aspace_create(ctx, arg);
 		break;
 	case GFLUX_DEV_IO_ASPACE_DESTROY:
 		err = gflux_aspace_destroy(ctx, arg);

@@ -68,6 +68,7 @@ int gflux_mm_open(struct inode *inode, struct file *file);
 int gflux_mm_release(struct inode *inode, struct file *file);
 
 int gflux_mm_init(void);
+int gflux_inherit_runtime(struct mm_struct *dst);
 struct mm_struct *gflux_mm_alloc(struct mm_struct *control_mm);
 void gflux_mm_switch(struct mm_struct *next, struct gflux_attachment *a);
 void gflux_mm_attach(struct gflux_attachment *a, struct mm_struct *mm);

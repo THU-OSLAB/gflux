@@ -5,6 +5,7 @@
 #include <linux/sched/task.h>
 #include <linux/slab.h>
 #include "aspace.h"
+#include "vcpu.h"
 
 /* Keep the creating task alive for the mm's memory accounting, even
  * when another host thread runs the last service or destroys the key.
@@ -28,7 +29,7 @@ void gflux_aspace_put(struct gflux_aspace *aspace)
 	kref_put(&aspace->refs, aspace_release);
 }
 
-int gflux_aspace_create(struct gflux_mm_ctx *ctx)
+int gflux_aspace_create(struct gflux_mm_ctx *ctx, unsigned long parent)
 {
 	struct mm_struct *control_mm = ctx->control_mm;
 	struct gflux_aspace *aspace;
@@ -36,6 +37,13 @@ int gflux_aspace_create(struct gflux_mm_ctx *ctx)
 	struct mm_struct *mm;
 	int ret;
 
+	if (parent) {
+		struct gflux_vcpu *vcpu = gflux_current_vcpu(ctx);
+
+		if (!ctx->landing || !vcpu || !vcpu->aspace ||
+		    vcpu->aspace->key != parent || vcpu->aspace->mm != current->mm)
+			return -EXDEV;
+	}
 	if (!smp_load_acquire(&ctx->ram))
 		return -ENXIO;
 	aspace = kzalloc(sizeof(*aspace), GFP_KERNEL);
@@ -58,6 +66,8 @@ int gflux_aspace_create(struct gflux_mm_ctx *ctx)
 	if (!ret && ctx->landing)
 		ret = gflux_runtime_map(ctx);
 	gflux_mm_detach(&a);
+	if (!ret && parent)
+		ret = gflux_inherit_runtime(mm);
 	if (!ret)
 		list_add_tail(&aspace->runtime, &ctx->live);
 	mutex_unlock(&ctx->runtime_lock);

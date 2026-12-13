@@ -73,11 +73,14 @@ struct gflux_aspace *gflux_aspace_alloc(void)
 	return aspace;
 }
 
-int gflux_aspace_create(struct gflux_mm_ctx *ctx)
+int gflux_aspace_create(struct gflux_mm_ctx *ctx, unsigned long parent)
 {
-	struct gflux_aspace *aspace = gflux_aspace_alloc();
+	struct gflux_aspace *aspace;
 	int ret;
 
+	if (parent)
+		return -EINVAL;
+	aspace = gflux_aspace_alloc();
 	if (!aspace)
 		return -ENOMEM;
 	/* One reference for the context, one held until the key is returned. */

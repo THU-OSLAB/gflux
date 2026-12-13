@@ -4,7 +4,7 @@
 
 #include "mm.h"
 
-int gflux_aspace_create(struct gflux_mm_ctx *ctx);
+int gflux_aspace_create(struct gflux_mm_ctx *ctx, unsigned long parent);
 int gflux_aspace_destroy(struct gflux_mm_ctx *ctx, unsigned long key);
 void gflux_aspace_destroy_all(struct gflux_mm_ctx *ctx);
 void gflux_aspace_put(struct gflux_aspace *aspace);

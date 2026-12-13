@@ -120,6 +120,7 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
 
 int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 {
+	unsigned long parent = 0;
 	long id;
 
 	mm->task_size = TASK_SIZE;
@@ -131,7 +132,12 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 	if (!test_tsk_thread_flag(tsk, TIF_USER) ||
 	    (tsk != current && !current->mm->context.aspace_id))
 		return 0;
-	id = gflux_host_dev_call_mm(GFLUX_DEV_IO_ASPACE_CREATE, 0);
+	/* exec builds a fresh view. Only fork can inherit the active
+	 * execution mm's shared kernel image translations.
+	 */
+	if (IS_ENABLED(CONFIG_GFLUX_DETACH) && tsk != current)
+		parent = current->mm->context.aspace_id;
+	id = gflux_host_dev_call_mm(GFLUX_DEV_IO_ASPACE_CREATE, parent);
 	if (id < 0)
 		return id;
 	mm->context.aspace_id = id;
