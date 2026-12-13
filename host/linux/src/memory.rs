@@ -20,7 +20,7 @@ impl Mapping {
         fd: RawFd,
         offset: libc::off_t,
     ) -> io::Result<Self> {
-        // SAFETY: the kernel either chooses a free range or refuses the request.
+        // SAFETY: mmap consumes no fd and returns MAP_FAILED or a mapping owned by Mapping.
         let raw = unsafe { libc::mmap(address as *mut _, length, protection, flags, fd, offset) };
         if raw == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
@@ -54,6 +54,7 @@ impl Mapping {
     /// # Safety
     /// No thread may use the range in a way the new protection forbids.
     pub unsafe fn protect(&self, protection: i32) -> io::Result<()> {
+        // SAFETY: self owns the mapping and the caller excludes forbidden uses.
         if unsafe { libc::mprotect(self.address as *mut _, self.length, protection) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -63,7 +64,7 @@ impl Mapping {
 
 impl Drop for Mapping {
     fn drop(&mut self) {
-        // SAFETY: this value owns the whole range.
+        // SAFETY: self owns the whole range and readers retired before drop.
         unsafe {
             libc::munmap(self.address as *mut _, self.length);
         }

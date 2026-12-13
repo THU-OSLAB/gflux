@@ -139,12 +139,12 @@ impl Image {
                 if protection & libc::PROT_EXEC != 0 {
                     return Err(invalid("writable executable image segment"));
                 }
-                // SAFETY: memfd_create returns a new descriptor on success.
+                // SAFETY: the static C string is NUL-terminated.
                 let fd = unsafe { libc::memfd_create(c"gflux-image".as_ptr(), libc::MFD_CLOEXEC) };
                 if fd < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                // SAFETY: the descriptor has no other owner.
+                // SAFETY: fd is the new descriptor from memfd_create; File takes it.
                 let backing = unsafe { File::from_raw_fd(fd) };
                 backing.set_len(total_len)?;
                 copy_image_data(&file, load.offset, &backing, filesz)?;
@@ -205,19 +205,20 @@ impl Image {
             // can contain bytes beyond the segment's initialized contents.
             let tail = memsz.min(file_len as usize);
             if tail > filesz {
-                // SAFETY: both offsets lie in the writable file mapping.
+                let base = (load.vaddr + IMAGE_BASE) as *mut u8;
+                let count = tail - filesz;
+                // SAFETY: [filesz, tail) lies inside the writable file-backed mapping
+                // of this segment, and open has not published the image.
                 unsafe {
-                    ((load.vaddr + IMAGE_BASE) as *mut u8)
-                        .add(filesz)
-                        .write_bytes(0, tail - filesz);
+                    base.add(filesz).write_bytes(0, count);
                 }
             }
         }
         let symbols = parse_symbols(&file, &header, file_size)?;
         apply_relocations(&file, &headers, &loads, &symbols, file_size)?;
         for loaded in &mut mapped {
-            // SAFETY: no other thread can reach the image before open returns.
-            unsafe { loaded.mapping.protect(loaded.protection)? };
+            // SAFETY: open has not published the mappings; each Mapping owns its range.
+            unsafe { loaded.mapping.protect(loaded.protection) }?;
         }
         Ok(Self {
             symbols,
@@ -460,7 +461,7 @@ fn apply_relocations(
         offset,
         usize::try_from(relasz).map_err(|_| invalid("relocation table too large"))?,
     )?;
-    for entry in table.chunks_exact(RELA_SIZE) {
+    for entry in table.as_chunks::<RELA_SIZE>().0 {
         let r_offset = u64_at(entry, 0);
         let r_info = u64_at(entry, 8);
         let r_addend = i64::from_le_bytes(entry[16..24].try_into().unwrap());
@@ -539,10 +540,10 @@ fn write_image_u64(loads: &[ProgramHeader], address: u64, value: u64) -> io::Res
     if !mapped {
         return Err(invalid("relocation outside relocatable load segments"));
     }
-    // SAFETY: the range lies in a mapped load segment, which stays writable
-    // until the final protections are applied.
+    let destination = (IMAGE_BASE + address) as *mut u64;
+    // SAFETY: the range lies in a mapped load segment, writable until protect.
     unsafe {
-        ((IMAGE_BASE + address) as *mut u64).write_unaligned(value);
+        destination.write_unaligned(value);
     }
     Ok(())
 }

@@ -7,13 +7,14 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 /// Map `bytes` of fresh shared memory at `PHYS_BASE`. The mapping keeps the
 /// file alive; the guest reaches its RAM only through this window.
 pub fn map(bytes: u64) -> io::Result<Mapping> {
-    // SAFETY: the name is a valid C string.
+    // SAFETY: c"gflux-ram" is a static NUL-terminated C string.
     let raw = unsafe { libc::memfd_create(c"gflux-ram".as_ptr(), libc::MFD_CLOEXEC) };
     if raw < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: memfd_create returned a new descriptor with no other owner.
+    // SAFETY: raw is the new descriptor from memfd_create; OwnedFd takes it.
     let file = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: file owns the live memfd descriptor.
     if unsafe { libc::ftruncate(file.as_raw_fd(), bytes as libc::off_t) } != 0 {
         return Err(io::Error::last_os_error());
     }

@@ -1,11 +1,8 @@
-//! Host faults reach the guest through a signal handler. Manager requests
-//! stay blocked on every host thread and wake the guest through a signalfd.
-//! Applications never raise host signals; their exceptions arrive through the
-//! switcher.
-//!
-//! Signal frames are built on the interrupted stack (no alternate stack), so a
-//! guest fault handler may sleep and its guest task may later resume on
+//! Host faults reach the guest through a signal handler; manager requests wake the
+//! guest through a signalfd. Signal frames are built on the interrupted stack (no
+//! alternate stack), so a guest fault handler may sleep and its task may resume on
 //! another host thread.
+use crate::exit_now;
 use crate::kernel::Kernel;
 use gflux_abi::linux::signal;
 use std::ffi::c_void;
@@ -23,8 +20,49 @@ pub struct BoundSignalHostThread<'a> {
 impl Drop for BoundSignalHostThread<'_> {
     fn drop(&mut self) {
         if self.actions.block_current().is_err() {
-            unsafe { libc::_exit(1) }
+            exit_now(1)
         }
+    }
+}
+
+/// Owned signal set; construction keeps the libc representation initialized.
+struct SignalSet(libc::sigset_t);
+
+impl SignalSet {
+    fn empty() -> Self {
+        // SAFETY: sigemptyset initializes the owned POD set.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            Self(set)
+        }
+    }
+
+    fn full() -> Self {
+        // SAFETY: sigfillset initializes the owned POD set.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigfillset(&mut set);
+            Self(set)
+        }
+    }
+
+    fn add(&mut self, signal: i32) {
+        // SAFETY: self owns an initialized sigset_t; callers pass libc signal constants.
+        unsafe { libc::sigaddset(&mut self.0, signal) };
+    }
+
+    fn remove(&mut self, signal: i32) {
+        // SAFETY: self owns an initialized sigset_t; callers pass libc signal constants.
+        unsafe { libc::sigdelset(&mut self.0, signal) };
+    }
+
+    fn as_ptr(&self) -> *const libc::sigset_t {
+        &self.0
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut libc::sigset_t {
+        &mut self.0
     }
 }
 
@@ -43,29 +81,32 @@ const SIGNALS: [i32; 7] = [
 pub struct Actions<'a> {
     pub control: OwnedFd,
     saved: Vec<(i32, libc::sigaction)>,
-    set: libc::sigset_t,
-    old_mask: libc::sigset_t,
+    set: SignalSet,
+    old_mask: SignalSet,
     _kernel: &'a Kernel,
 }
+// SAFETY: Actions and its Kernel outlive all registered threads per install's contract.
 unsafe impl Sync for Actions<'_> {}
 
 impl<'a> Actions<'a> {
     /// # Safety
-    /// One instance owns process signals. Its kernel and this guard outlive
-    /// every registered host thread, all of which must join before this guard
-    /// is dropped.
+    /// One instance owns process signals; kernel and guard outlive every host
+    /// thread, all of which join before drop.
     pub unsafe fn install(kernel: &'a Kernel) -> io::Result<Self> {
-        // SAFETY: the initialized set has only the process-directed control signal.
-        let mut control_set = unsafe { std::mem::zeroed() };
+        let mut control_set = SignalSet::empty();
+        control_set.add(signal::SIGNAL_DOORBELL);
+        // SAFETY: control_set is an initialized SignalSet read by signalfd.
         let fd = unsafe {
-            libc::sigemptyset(&mut control_set);
-            libc::sigaddset(&mut control_set, signal::SIGNAL_DOORBELL);
-            libc::signalfd(-1, &control_set, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC)
+            libc::signalfd(
+                -1,
+                control_set.as_ptr(),
+                libc::SFD_NONBLOCK | libc::SFD_CLOEXEC,
+            )
         };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: signalfd created a new descriptor owned by this instance.
+        // SAFETY: fd is the nonnegative new descriptor returned by signalfd.
         let control = unsafe { OwnedFd::from_raw_fd(fd) };
         DISPATCH
             .compare_exchange(
@@ -84,36 +125,42 @@ impl<'a> Actions<'a> {
             control,
             saved: Vec::new(),
             set: control_set,
-            old_mask: unsafe { std::mem::zeroed() },
+            old_mask: SignalSet::empty(),
             _kernel: kernel,
         };
         for signal in SIGNALS {
             // SIGSYS stays deliverable so seccomp failures remain visible.
             if signal != libc::SIGSYS {
-                unsafe { libc::sigaddset(&mut guard.set, signal) };
+                guard.set.add(signal);
             }
         }
-        mask(libc::SIG_BLOCK, &guard.set, &mut guard.old_mask)?;
+        mask(libc::SIG_BLOCK, &guard.set, Some(&mut guard.old_mask))?;
         // Host threads inherit the blocked mask. Their unblock set excludes control.
-        unsafe { libc::sigdelset(&mut guard.set, signal::SIGNAL_DOORBELL) };
+        guard.set.remove(signal::SIGNAL_DOORBELL);
         for signal in SIGNALS {
-            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-            action.sa_sigaction = entry_address();
-            action.sa_flags = libc::SA_SIGINFO;
+            let mut action_mask = SignalSet::full();
+            action_mask.remove(signal);
+            action_mask.remove(libc::SIGSEGV);
+            action_mask.remove(libc::SIGBUS);
+            let mut flags = libc::SA_SIGINFO;
             // A fault handler may fault again while resolving the first one.
             if signal == libc::SIGSEGV || signal == libc::SIGBUS {
-                action.sa_flags |= libc::SA_NODEFER;
+                flags |= libc::SA_NODEFER;
             }
-            unsafe {
-                libc::sigfillset(&mut action.sa_mask);
-                libc::sigdelset(&mut action.sa_mask, signal);
-                libc::sigdelset(&mut action.sa_mask, libc::SIGSEGV);
-                libc::sigdelset(&mut action.sa_mask, libc::SIGBUS);
-            }
-            let mut saved = unsafe { std::mem::zeroed() };
-            if unsafe { libc::sigaction(signal, &action, &mut saved) } != 0 {
+            let mut saved = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+            // SAFETY: action is zero-initialized and filled before sigaction; saved is output.
+            let result = unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = entry_address();
+                action.sa_mask = action_mask.0;
+                action.sa_flags = flags;
+                libc::sigaction(signal, &action, saved.as_mut_ptr())
+            };
+            if result != 0 {
                 return Err(io::Error::last_os_error());
             }
+            // SAFETY: sigaction returned 0 above, so saved is initialized.
+            let saved = unsafe { saved.assume_init() };
             guard.saved.push((signal, saved));
         }
         Ok(guard)
@@ -128,28 +175,31 @@ impl<'a> Actions<'a> {
     }
 
     pub fn block_current(&self) -> io::Result<()> {
-        mask(libc::SIG_BLOCK, &self.set, ptr::null_mut())
+        mask(libc::SIG_BLOCK, &self.set, None)
     }
 
     pub fn unblock_current(&self) -> io::Result<()> {
-        mask(libc::SIG_UNBLOCK, &self.set, ptr::null_mut())
+        mask(libc::SIG_UNBLOCK, &self.set, None)
     }
 }
 
 impl Drop for Actions<'_> {
     fn drop(&mut self) {
         for (signal, saved) in self.saved.iter().rev() {
+            // SAFETY: saved came from a successful sigaction installing this guard's handler.
             if unsafe { libc::sigaction(*signal, saved, ptr::null_mut()) } != 0 {
-                unsafe { libc::_exit(1) };
+                exit_now(1);
             }
         }
         DISPATCH.store(ptr::null_mut(), Ordering::Release);
-        let _ = mask(libc::SIG_SETMASK, &self.old_mask, ptr::null_mut());
+        let _ = mask(libc::SIG_SETMASK, &self.old_mask, None);
     }
 }
 
-fn mask(operation: i32, set: &libc::sigset_t, old: *mut libc::sigset_t) -> io::Result<()> {
-    let result = unsafe { libc::pthread_sigmask(operation, set, old) };
+fn mask(operation: i32, set: &SignalSet, old: Option<&mut SignalSet>) -> io::Result<()> {
+    let old = old.map_or(ptr::null_mut(), |set| set.as_mut_ptr());
+    // SAFETY: set and old are owned initialized SignalSets valid for the call.
+    let result = unsafe { libc::pthread_sigmask(operation, set.as_ptr(), old) };
     if result != 0 {
         return Err(io::Error::from_raw_os_error(result));
     }
@@ -160,46 +210,46 @@ fn entry_address() -> usize {
     dispatch as *const () as usize
 }
 
-/// Terminate the host process as the signal that made the guest fail.
-///
-/// Restoring the default disposition and raising the signal again
-/// preserves the parent process's signal status and leaves core-dump policy
-/// intact. The fallback is only used when the signal operations themselves
-/// fail.
+/// Terminate the host process as the signal that made the guest fail, preserving
+/// the parent's signal status and core-dump policy; exit_now is the fallback.
 fn exit_by_signal(signal: i32) -> ! {
-    // SAFETY: The helper runs only from the registered signal handler. All
-    // state passed to libc is stack-local and the operations do not borrow
-    // Rust-managed data across the signal boundary.
-    unsafe {
+    let action_mask = SignalSet::empty();
+    // SAFETY: action is zero-initialized and filled with SIG_DFL and an empty mask.
+    if unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = libc::SIG_DFL;
-        if libc::sigemptyset(&mut action.sa_mask) != 0
-            || libc::sigaction(signal, &action, ptr::null_mut()) != 0
-        {
-            libc::_exit(128 + signal);
-        }
-
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        if libc::sigemptyset(&mut set) != 0
-            || libc::sigaddset(&mut set, signal) != 0
-            || libc::sigprocmask(libc::SIG_UNBLOCK, &set, ptr::null_mut()) != 0
-            || libc::raise(signal) != 0
-        {
-            libc::_exit(128 + signal);
-        }
-        libc::_exit(128 + signal);
+        action.sa_mask = action_mask.0;
+        libc::sigaction(signal, &action, ptr::null_mut())
+    } != 0
+    {
+        exit_now(128 + signal);
     }
+    let mut set = SignalSet::empty();
+    set.add(signal);
+    // SAFETY: set owns an initialized sigset_t; old mask is null and SIG_UNBLOCK is valid.
+    if unsafe { libc::sigprocmask(libc::SIG_UNBLOCK, set.as_ptr(), ptr::null_mut()) } != 0 {
+        exit_now(128 + signal);
+    }
+    // SAFETY: signal is the caught signal and its disposition is now SIG_DFL.
+    unsafe { libc::raise(signal) };
+    exit_now(128 + signal);
 }
 
-/// Runs with whatever FS base the interrupted code had loaded: the guest
-/// kernel keeps the application's TLS in FS, so this handler must not use
-/// thread-local storage or anything in glibc that does. It reads only statics
-/// and enters the guest, which finds its CPU through GS.
+/// Runs with the interrupted FS base (application TLS), so it uses no TLS or glibc state;
+/// it reads statics and enters the guest, which finds its CPU through GS.
+///
+/// # Safety
+/// Called only by host signal delivery with the kernel-built siginfo and frame.
 unsafe extern "C" fn dispatch(signal: i32, info: *mut libc::siginfo_t, frame: *mut c_void) {
-    let Some(target) = (unsafe { DISPATCH.load(Ordering::Acquire).as_ref() }) else {
-        exit_by_signal(signal)
+    let kernel_pointer = DISPATCH.load(Ordering::Acquire);
+    // SAFETY: DISPATCH points to the active Kernel; frame is writable by contract.
+    let result = unsafe {
+        let Some(target) = kernel_pointer.as_ref() else {
+            exit_by_signal(signal)
+        };
+        target.signal(signal, info.cast(), frame)
     };
-    if unsafe { target.signal(signal, info.cast(), frame) } < 0 {
+    if result < 0 {
         exit_by_signal(signal)
     }
 }

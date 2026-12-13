@@ -82,11 +82,13 @@ pub fn install(config: &LinuxBoot) -> io::Result<()> {
 /// Rights granted to one export: read-only exports get read access, writable
 /// exports get the handled access set except execute.
 fn export_access(export: &HostExport, handled: u64) -> io::Result<u64> {
-    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: fstat writes only the provided stat buffer.
-    if unsafe { libc::fstat(export.fd, &mut stat) } != 0 {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: export.fd is an open boot descriptor; fstat fills the matching buffer.
+    if unsafe { libc::fstat(export.fd, stat.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: fstat succeeded above.
+    let stat = unsafe { stat.assume_init() };
     let directory = (stat.st_mode & libc::S_IFMT) == libc::S_IFDIR;
     let access = match (directory, export.readonly) {
         (true, true) => FS_READ_FILE | FS_READ_DIR,
@@ -99,7 +101,7 @@ fn export_access(export: &HostExport, handled: u64) -> io::Result<u64> {
 }
 
 fn abi_version() -> io::Result<u32> {
-    // SAFETY: a version query passes no ruleset attributes.
+    // SAFETY: a version query passes a null attr and size 0.
     let version = unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
@@ -119,7 +121,7 @@ fn create_ruleset(handled: u64) -> io::Result<OwnedFd> {
         handled_access_fs: handled,
         handled_access_net: 0,
     };
-    // SAFETY: attr is a valid ruleset description of the size passed.
+    // SAFETY: attr matches the repr(C) UAPI layout and size.
     let fd = unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
@@ -131,7 +133,7 @@ fn create_ruleset(handled: u64) -> io::Result<OwnedFd> {
     if fd < 0 {
         return Err(landlock_error(io::Error::last_os_error()));
     }
-    // SAFETY: a successful landlock_create_ruleset returns an owned fd.
+    // SAFETY: fd is the new descriptor returned by landlock_create_ruleset.
     Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
@@ -140,8 +142,7 @@ fn add_rule(ruleset: &OwnedFd, parent: i32, access: u64) -> io::Result<()> {
         allowed_access: access,
         parent_fd: parent,
     };
-    // SAFETY: rule is a valid path-beneath description of the size the
-    // kernel copies, and parent is an open descriptor owned by this process.
+    // SAFETY: rule is packed UAPI layout; ruleset and parent are live descriptors.
     let result = unsafe {
         libc::syscall(
             libc::SYS_landlock_add_rule,
@@ -158,11 +159,11 @@ fn add_rule(ruleset: &OwnedFd, parent: i32, access: u64) -> io::Result<()> {
 }
 
 fn restrict_self(ruleset: &OwnedFd) -> io::Result<()> {
-    // SAFETY: prctl with these arguments has no pointer inputs.
+    // SAFETY: prctl here takes only scalar arguments.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the ruleset fd is live and the flags argument is zero.
+    // SAFETY: ruleset is a live owned descriptor and flags is zero.
     let result = unsafe {
         libc::syscall(
             libc::SYS_landlock_restrict_self,
@@ -178,12 +179,12 @@ fn restrict_self(ruleset: &OwnedFd) -> io::Result<()> {
 
 fn open_path(path: &str) -> io::Result<OwnedFd> {
     let path = CString::new(path).map_err(io::Error::other)?;
-    // SAFETY: path is a valid C string and O_PATH needs no access mode.
+    // SAFETY: path is a live NUL-terminated CString; O_PATH needs no access mode.
     let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: open returns ownership of a new descriptor.
+    // SAFETY: fd is the new descriptor returned by open; OwnedFd takes it.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 

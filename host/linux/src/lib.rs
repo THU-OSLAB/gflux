@@ -13,3 +13,10 @@ mod seccomp;
 pub mod signal;
 
 pub use guest::{bootstrap, kernel};
+
+/// Terminate the process immediately, without unwinding or atexit handlers.
+/// Async-signal-safe.
+pub fn exit_now(code: i32) -> ! {
+    // SAFETY: _exit has no preconditions.
+    unsafe { libc::_exit(code) }
+}

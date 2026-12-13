@@ -24,34 +24,43 @@ pub struct Kernel {
     _image: Image,
 }
 
-// Entry calls are serialized by CPU ownership and the guest's own locks. The
-// image and its immutable function pointers remain alive until all CPUs join.
+// SAFETY: CPU ownership and guest locks serialize entry calls while the image lives.
 unsafe impl Send for Kernel {}
 unsafe impl Sync for Kernel {}
 
 impl Kernel {
     /// # Safety
-    /// Load only a trusted, locally built guest artifact. Its executable
-    /// segments become part of this address space.
+    /// Load only a trusted local guest artifact; its executable segments map into this process.
     pub unsafe fn open(path: &Path) -> io::Result<Self> {
-        let image = unsafe { Image::open(path)? };
-        let describe: unsafe extern "C" fn() -> *const Description =
-            unsafe { symbol(&image, c"gflux_guest_image_describe")? };
-        let pointer = unsafe { describe() };
+        // SAFETY: caller guarantees a trusted local guest artifact for Image::open.
+        let image = unsafe { Image::open(path) }?;
+        // SAFETY: the trusted ABI exports this describe entry returning its static Description.
+        let pointer = unsafe {
+            let describe: unsafe extern "C" fn() -> *const Description =
+                symbol(&image, c"gflux_guest_image_describe")?;
+            describe()
+        };
         if pointer.is_null() {
             return Err(invalid("guest returned no ABI description"));
         }
+        // SAFETY: pointer is non-null and points into the live image.
         let description = unsafe { pointer.read() };
         validate(&description)?;
         let secondary: Option<Secondary> = if description.features & guest_image::SMP != 0 {
-            Some(unsafe { symbol(&image, c"gflux_start_kernel_secondary")? })
+            // SAFETY: the SMP guest ABI exports this C entry in the trusted image.
+            Some(unsafe { symbol(&image, c"gflux_start_kernel_secondary") }?)
         } else {
             None
         };
-        let start: Start = unsafe { symbol(&image, c"gflux_guest_image_start")? };
-        let syscall: Syscall = unsafe { symbol(&image, c"gflux_syscall_env")? };
-        let exec: Exec = unsafe { symbol(&image, c"gflux_kernel_exec")? };
-        let signal: Signal = unsafe { symbol(&image, c"gflux_signal_handler")? };
+        // SAFETY: the guest ABI exports these entries with matching C signatures.
+        let (start, syscall, exec, signal): (Start, Syscall, Exec, Signal) = unsafe {
+            (
+                symbol(&image, c"gflux_guest_image_start")?,
+                symbol(&image, c"gflux_syscall_env")?,
+                symbol(&image, c"gflux_kernel_exec")?,
+                symbol(&image, c"gflux_signal_handler")?,
+            )
+        };
         Ok(Self {
             description,
             start,
@@ -68,26 +77,26 @@ impl Kernel {
     }
 
     /// # Safety
-    /// Caller owns CPU zero, registered its host thread context and retains every
-    /// pointer in Host until all guest CPUs and deferred entries have retired.
+    /// Caller owns CPU zero and keeps Host pointers live until all guest CPUs retire.
     pub unsafe fn start(&self, host: &Host, command_line: &CStr) -> i32 {
+        // SAFETY: trusted entry; caller owns CPU zero and keeps Host/command_line live.
         unsafe { (self.start)(host, command_line.as_ptr()) }
     }
 
     /// # Safety
-    /// The caller owns this logical CPU's registered context and saved exit
-    /// frame. CPU zero must be entering the same instance.
+    /// Caller owns this CPU's context and frame; CPU zero must enter the same instance.
     pub unsafe fn start_secondary(&self, cpu: usize) {
-        unsafe {
-            self.secondary
-                .expect("SMP ABI admitted before CPU creation")(cpu as c_int);
-        }
+        let secondary = self
+            .secondary
+            .expect("SMP ABI admitted before CPU creation");
+        // SAFETY: secondary is the trusted image entry; caller owns this CPU's context.
+        unsafe { secondary(cpu as c_int) };
     }
 
     /// # Safety
-    /// Call only from an active guest kernel context. Pointer arguments must
-    /// obey the specified Linux syscall's access and lifetime rules.
+    /// Active guest context only; pointer arguments obey the Linux syscall's rules.
     pub unsafe fn syscall(&self, number: i64, arguments: [usize; 6]) -> i64 {
+        // SAFETY: trusted entry; caller guarantees guest context and syscall pointer rules.
         unsafe {
             (self.syscall)(
                 number as c_int,
@@ -102,25 +111,26 @@ impl Kernel {
     }
 
     /// # Safety
-    /// The kernel init task owns this call and all strings and pointer vectors
-    /// remain live through exec. Successful exec may leave through the saved
-    /// host thread exit frame instead of returning along this stack.
+    /// Init task only; strings and vectors live. Successful exec may leave via the host frame.
     pub unsafe fn exec(&self, path: &CStr, argv: *mut *mut c_char, env: *mut *mut c_char) -> i64 {
+        // SAFETY: trusted entry; caller owns the init task and keeps path, argv, env live.
         unsafe { (self.exec)(path.as_ptr(), argv, env) }
     }
 
     /// # Safety
-    /// Called from the host signal handler on the host thread that received
-    /// the signal. The signal frame is writable for the whole call.
+    /// Host signal handler only, on the receiving thread, with a writable frame.
     pub unsafe fn signal(&self, signal: i32, info: *mut c_void, frame: *mut c_void) -> i32 {
+        // SAFETY: trusted entry; caller provides the writable frame from the signal handler.
         unsafe { (self.signal)(signal, info, frame) }
     }
 }
 
+/// # Safety
+/// `T` must be the exported pointer-sized C function pointer type for `name`.
 unsafe fn symbol<T: Copy>(image: &Image, name: &CStr) -> io::Result<T> {
     let address = image.resolve(name)?;
     assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<usize>());
-    // SAFETY: every exported entry is a function pointer of pointer size.
+    // SAFETY: caller guarantees T is the exported pointer-sized function pointer.
     Ok(unsafe { std::mem::transmute_copy(&address) })
 }
 

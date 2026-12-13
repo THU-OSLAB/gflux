@@ -143,6 +143,7 @@ impl Filter {
             len: self.program.len() as libc::c_ushort,
             filter: self.program.as_ptr() as *mut libc::sock_filter,
         };
+        // SAFETY: prctl here takes only scalar arguments.
         if unsafe { libc::syscall(libc::SYS_prctl, libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
             let error = io::Error::last_os_error();
             return Err(io::Error::new(
@@ -150,6 +151,7 @@ impl Filter {
                 format!("prctl(PR_SET_NO_NEW_PRIVS): {error}"),
             ));
         }
+        // SAFETY: filter points to self.program's live BPF array of matching length.
         let result = unsafe {
             libc::syscall(
                 libc::SYS_seccomp,
@@ -228,19 +230,24 @@ mod tests {
     fn installs_and_kills_an_unlisted_call() {
         let filter = Filter::new();
         for (call, killed) in [(libc::SYS_getpid, false), (libc::SYS_getppid, true)] {
+            // SAFETY: fork takes no pointers; the child issues only raw scalar syscalls.
             let child = unsafe { libc::fork() };
             assert!(child >= 0);
             if child == 0 {
                 // Only raw system calls run after install; every one of them
                 // must be in the allowlist.
                 if filter.install().is_ok() {
+                    // SAFETY: the tested calls take no pointers.
                     let result = unsafe { libc::syscall(call) };
                     let status = if result > 0 { 0 } else { 3 };
+                    // SAFETY: exit_group takes a scalar status.
                     unsafe { libc::syscall(libc::SYS_exit_group, status) };
                 }
+                // SAFETY: exit_group takes a scalar status.
                 unsafe { libc::syscall(libc::SYS_exit_group, 2) };
             }
             let mut status = 0;
+            // SAFETY: child is the pid from fork and status is a valid output.
             assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
             if killed {
                 assert!(libc::WIFSIGNALED(status), "{status}");

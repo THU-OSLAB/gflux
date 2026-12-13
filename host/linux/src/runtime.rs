@@ -1,5 +1,6 @@
 //! One isolated process owns one guest instance. CPU leases and register
 //! contexts are established before entry and retired before resource teardown.
+use crate::exit_now;
 use crate::{
     arch::x86 as arch, bootstrap::Program, confine, cpu, kernel::Kernel, memory::Mapping, ram,
     seccomp::Filter, signal::Actions,
@@ -94,8 +95,7 @@ fn kernel_command_line(config: &LinuxBoot) -> io::Result<CString> {
 }
 
 /// # Safety
-/// The kernel library is trusted code. Call at most once, before other threads
-/// or host signal registrations are created.
+/// The kernel is trusted code; call at most once before threads or signal registrations.
 ///
 /// When `seccomp` is true, install the host system-call allowlist after all
 /// host threads exist and before any of them enters the guest.
@@ -109,7 +109,8 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
         return Err(invalid("invalid Linux boot contract"));
     }
     let command_line = kernel_command_line(config)?;
-    let kernel = unsafe { Kernel::open(Path::new(&config.kernel))? };
+    // SAFETY: run's caller guarantees the boot config names a trusted local guest artifact.
+    let kernel = unsafe { Kernel::open(Path::new(&config.kernel)) }?;
     preflight(kernel.description())?;
     if config.cpus.len() > kernel.description().max_cpus as usize {
         return Err(invalid("CPU budget exceeds the guest build"));
@@ -117,7 +118,8 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
     cpu::validate(&config.cpus)?;
     let kernel = Box::new(kernel);
     let ram = ram::map(config.memory_bytes)?;
-    let signals = Box::new(unsafe { Actions::install(&kernel)? });
+    // SAFETY: one process signal instance; kernel outlives it and threads join first.
+    let signals = Box::new(unsafe { Actions::install(&kernel) }?);
     let mut host_threads = Vec::new();
     for (logical, physical) in config.cpus.iter().map(|&cpu| cpu as usize).enumerate() {
         host_threads.push(HostThread {
@@ -183,15 +185,14 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
     let filter = seccomp.then(Filter::new);
     let mut threads = Vec::new();
     for host_thread in &state.host_threads {
+        // SAFETY: state owns host_thread and stack until join; ACTIVE and instance published.
         match unsafe { Thread::spawn(host_thread) } {
             Ok(thread) => threads.push(thread),
             Err(error) => {
                 state.failed.store(true, Ordering::Release);
                 state.start.store(START_ABORT, Ordering::Release);
                 for thread in threads {
-                    unsafe {
-                        thread.join();
-                    }
+                    thread.join();
                 }
                 return Err(error);
             }
@@ -220,9 +221,7 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
         state.failed.store(true, Ordering::Release);
         state.start.store(START_ABORT, Ordering::Release);
         for thread in threads {
-            unsafe {
-                thread.join();
-            }
+            thread.join();
         }
         return Err(error);
     }
@@ -232,23 +231,21 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
             let deadline = Instant::now() + Duration::from_secs(20);
             while !state.host_threads[index].done.load(Ordering::Acquire) {
                 if Instant::now() >= deadline {
-                    unsafe {
-                        libc::_exit(1);
-                    }
+                    exit_now(1);
                 }
                 std::thread::yield_now();
             }
         }
-        unsafe {
-            thread.join();
-        }
+        thread.join();
     }
     // No CPU can enter these callbacks after its host thread registration retires.
     drop(active);
     if state.failed.load(Ordering::Acquire) {
         return Err(invalid("host thread startup or teardown failed"));
     }
-    let status = unsafe { state.wait_status.get().read() };
+    let wait_status = state.wait_status.get();
+    // SAFETY: all host threads joined, so wait_status is initialized and unshared.
+    let status = unsafe { wait_status.read() };
     if status < 0 {
         return Err(invalid("guest exited without a workload wait status"));
     }
@@ -270,6 +267,7 @@ fn preflight(description: &guest_image::Description) -> io::Result<()> {
     }
     // The kernel sets this bit only when user-mode FSGSBASE instructions work.
     const HWCAP2_FSGSBASE: u64 = 1 << 1;
+    // SAFETY: getauxval reads the loader-saved auxv for a constant tag.
     if unsafe { libc::getauxval(libc::AT_HWCAP2) } & HWCAP2_FSGSBASE == 0 {
         return Err(invalid("x86 Linux needs FSGSBASE for host thread TLS"));
     }
@@ -278,53 +276,61 @@ fn preflight(description: &guest_image::Description) -> io::Result<()> {
 
 struct Thread(libc::pthread_t);
 impl Thread {
+    /// # Safety
+    /// `host_thread` and its stack outlive the thread; active State stays published.
     unsafe fn spawn(host_thread: &HostThread) -> io::Result<Self> {
-        let mut attributes = unsafe { std::mem::zeroed() };
-        let mut id = unsafe { std::mem::zeroed() };
-        let init = unsafe { libc::pthread_attr_init(&mut attributes) };
+        let mut attributes = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+        let mut id = std::mem::MaybeUninit::<libc::pthread_t>::uninit();
+        // SAFETY: pthread_attr_init initializes the writable POD attributes.
+        let init = unsafe { libc::pthread_attr_init(attributes.as_mut_ptr()) };
         if init != 0 {
             return Err(io::Error::from_raw_os_error(init));
         }
+        // SAFETY: attributes is initialized; the stack mapping stays mapped until join.
         let stack = unsafe {
             libc::pthread_attr_setstack(
-                &mut attributes,
+                attributes.as_mut_ptr(),
                 host_thread.stack.address() as *mut c_void,
                 host_thread.stack.length(),
             )
         };
-        let result = if stack != 0 {
-            stack
-        } else {
-            unsafe {
-                libc::pthread_create(
-                    &mut id,
-                    &attributes,
-                    thread_entry,
-                    host_thread as *const HostThread as *mut c_void,
-                )
-            }
+        // SAFETY: attributes initialized; host_thread outlives the thread; id is output.
+        let result = unsafe {
+            libc::pthread_create(
+                id.as_mut_ptr(),
+                attributes.as_ptr(),
+                thread_entry,
+                host_thread as *const HostThread as *mut c_void,
+            )
         };
+        let result = if stack != 0 { stack } else { result };
+        // SAFETY: attributes was initialized above and is not used after destroy.
         unsafe {
-            libc::pthread_attr_destroy(&mut attributes);
+            libc::pthread_attr_destroy(attributes.as_mut_ptr());
         }
         if result != 0 {
             return Err(io::Error::from_raw_os_error(result));
         }
+        // SAFETY: pthread_create returned 0, so id is initialized.
+        let id = unsafe { id.assume_init() };
         Ok(Self(id))
     }
-    unsafe fn join(self) {
+    fn join(self) {
+        // SAFETY: self came from pthread_create and is consumed here, so joined once.
         if unsafe { libc::pthread_join(self.0, ptr::null_mut()) } != 0 {
-            unsafe {
-                libc::_exit(1);
-            }
+            exit_now(1);
         }
     }
 }
-
 extern "C" fn thread_entry(argument: *mut c_void) -> *mut c_void {
+    // SAFETY: argument is the HostThread passed by spawn, kept alive until join.
     let host_thread = unsafe { &*(argument as *const HostThread) };
-    let state = unsafe { &*(host_thread.instance.load(Ordering::Acquire) as *const State<'_>) };
-    let result = unsafe { run_cpu(host_thread, state) };
+    let instance_pointer = host_thread.instance.load(Ordering::Acquire);
+    // SAFETY: State is published and alive until join; this thread owns its context.
+    let (state, result) = unsafe {
+        let state = &*(instance_pointer as *const State<'_>);
+        (state, run_cpu(host_thread, state))
+    };
     if let Err(error) = result {
         host_thread
             .error
@@ -332,21 +338,26 @@ extern "C" fn thread_entry(argument: *mut c_void) -> *mut c_void {
         state.failed.store(true, Ordering::Release);
     }
     host_thread.done.store(true, Ordering::Release);
-    // The thread ran guest kernel code on guest stacks; leave without
-    // unwinding through glibc's thread cleanup. The kernel's
+    // The thread ran on guest stacks; leave without glibc cleanup, whose
     // CLONE_CHILD_CLEARTID still wakes the matching pthread_join.
+    // SAFETY: SYS_exit is allowlisted and exits this host thread without unwinding.
     unsafe {
         libc::syscall(libc::SYS_exit, 0);
-        libc::_exit(1);
     }
+    exit_now(1);
 }
 
+/// # Safety
+/// Each HostThread has one owning thread; state is the active instance with kernel/signals set.
 unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()> {
     cpu::bind_current(host_thread.physical)?;
     disable_host_rseq()?;
     let _signal_host_thread = state.signals.bind_host_thread();
+    let host_tls = arch::tls();
+    let context = host_thread.context.get();
+    // SAFETY: this thread owns host_thread.context and sets host_tls before entry.
     unsafe {
-        (*host_thread.context.get()).host_tls = arch::tls();
+        (*context).host_tls = host_tls;
     }
     state.signals.unblock_current()?;
     state.bound.fetch_add(1, Ordering::AcqRel);
@@ -363,6 +374,7 @@ unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()>
             _ => std::thread::yield_now(),
         }
     }
+    // SAFETY: context is set up above and lives until join; enter is its guest C entry.
     unsafe {
         arch::gflux_enter_kernel(
             host_thread.context.get(),
@@ -371,17 +383,13 @@ unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()>
         );
     }
     if !host_thread.exited.load(Ordering::Acquire) {
-        unsafe {
-            libc::_exit(1);
-        }
+        exit_now(1);
     }
     state.retired.fetch_add(1, Ordering::AcqRel);
     let deadline = Instant::now() + Duration::from_secs(5);
     while state.retired.load(Ordering::Acquire) != state.host_threads.len() {
         if Instant::now() >= deadline {
-            unsafe {
-                libc::_exit(1);
-            }
+            exit_now(1);
         }
         std::thread::yield_now();
     }
@@ -389,14 +397,23 @@ unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()>
     Ok(())
 }
 
+/// # Safety
+/// `argument` must point to the active State's HostThread for this CPU thread.
 unsafe extern "C" fn enter(argument: *mut c_void) {
-    let host_thread = unsafe { &*(argument as *const HostThread) };
-    let state = unsafe { instance() };
+    // SAFETY: argument is this thread's HostThread; ACTIVE publishes the active State.
+    let (host_thread, state) = unsafe { (&*(argument as *const HostThread), instance()) };
     if host_thread.logical == 0 {
+        // SAFETY: getauxval reads the loader-saved auxv for constant tags.
+        let (hwcap, hwcap2) = unsafe {
+            (
+                libc::getauxval(libc::AT_HWCAP),
+                libc::getauxval(libc::AT_HWCAP2),
+            )
+        };
         let host = guest_image::Host {
             interpreter: state.interpreter.as_ptr(),
-            hwcap: unsafe { libc::getauxval(libc::AT_HWCAP) },
-            hwcap2: unsafe { libc::getauxval(libc::AT_HWCAP2) },
+            hwcap,
+            hwcap2,
             operations: &state.operations,
             reserved: 0,
             main: Some(main_task),
@@ -404,46 +421,53 @@ unsafe extern "C" fn enter(argument: *mut c_void) {
             wait_status: state.wait_status.get(),
             counter_hz: state.counter_hz,
         };
+        let host_slot = state.host.get();
+        // SAFETY: CPU zero initializes state.host once; Host pointers outlive guest CPUs.
         unsafe {
-            state.host.get().write(host);
-            state.kernel.start(&*state.host.get(), &state.command_line);
+            host_slot.write(host);
+            state.kernel.start(&*host_slot, &state.command_line);
         }
     } else {
+        // SAFETY: this host thread is registered for host_thread.logical's CPU.
         unsafe {
             state.kernel.start_secondary(host_thread.logical);
         }
     }
-    unsafe {
-        libc::_exit(1);
-    }
+    exit_now(1);
 }
-
+/// # Safety
+/// Call only while run holds its Active guard; the reference must not outlive it.
 unsafe fn instance() -> &'static State<'static> {
     let pointer = ACTIVE.load(Ordering::Acquire);
     if pointer.is_null() {
-        unsafe {
-            libc::_exit(1);
-        }
+        exit_now(1);
     }
+    // SAFETY: pointer is the live Box<State> owned by the active run.
     unsafe { &*(pointer as *const State<'static>) }
 }
 
+/// # Safety
+/// Called by the guest ABI as the main task in active guest kernel context.
 unsafe extern "C" fn main_task(_argument: *mut c_void) {
-    let state = unsafe { instance() };
-    if let Err(error) = unsafe { state.program.execute(state.kernel) } {
+    // SAFETY: main_task runs under an active State whose Program::execute is valid.
+    let (state, result) = unsafe {
+        let state = instance();
+        (state, state.program.execute(state.kernel))
+    };
+    if let Err(error) = result {
         let message = format!("[gflux-bootstrap] {error}\n");
         state.diagnose(message.as_bytes());
     }
+    // SAFETY: still in active guest kernel context; both calls take scalar arguments.
     unsafe {
         state.kernel.syscall(libc::SYS_sync, [0; 6]);
         state.kernel.syscall(
             libc::SYS_reboot,
             [0xfee1dead, 0x28121969, 0x4321fedc, 0, 0, 0],
         );
-        libc::_exit(1);
     }
+    exit_now(1);
 }
-
 fn operations(diagnostics_fd: i32, control_fd: i32) -> host_ops::Operations {
     host_ops::Operations {
         diagnostics_fd,
@@ -451,15 +475,17 @@ fn operations(diagnostics_fd: i32, control_fd: i32) -> host_ops::Operations {
         leave: Some(leave),
     }
 }
+/// # Safety
+/// Called through the host-call ABI on the host thread owning `cpu` after entry.
 unsafe extern "C" fn leave(cpu: i32) {
+    // SAFETY: leave runs as a guest callback during an active run.
     let state = unsafe { instance() };
     if cpu < 0 || cpu as usize >= state.host_threads.len() {
-        unsafe {
-            libc::_exit(1);
-        }
+        exit_now(1);
     }
     let host_thread = &state.host_threads[cpu as usize];
     host_thread.exited.store(true, Ordering::Release);
+    // SAFETY: context was saved by gflux_enter_kernel on this host thread.
     unsafe {
         arch::gflux_leave_kernel(host_thread.context.get());
     }
@@ -469,17 +495,21 @@ fn disable_host_rseq() -> io::Result<()> {
         static __rseq_size: u32;
         static __rseq_offset: isize;
     }
-    let size = unsafe { __rseq_size };
+    // SAFETY: glibc defines both as plain statics describing the rseq area.
+    let (size, offset) = unsafe { (__rseq_size, __rseq_offset) };
     if size == 0 {
         return Ok(());
     }
-    let address = (arch::tls() as isize).wrapping_add(unsafe { __rseq_offset }) as usize;
+    let address = (arch::tls() as isize).wrapping_add(offset) as usize;
     let signature: u32 = 0x53053053;
+    // SAFETY: address is this thread's writable rseq area; remaining args are scalars.
     if unsafe { libc::syscall(libc::SYS_rseq, address, size, 1, signature) } < 0 {
         return Err(io::Error::last_os_error());
     }
+    let cpu_id = (address + 4) as *mut i32;
+    // SAFETY: offset 4 is cpu_id within this thread's registered rseq area.
     unsafe {
-        ((address + 4) as *mut i32).write_volatile(-2);
+        cpu_id.write_volatile(-2);
     }
     Ok(())
 }

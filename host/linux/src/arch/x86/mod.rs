@@ -18,16 +18,21 @@ pub struct ExitContext {
 }
 
 unsafe extern "C" {
+    /// # Safety
+    /// `context` must be writable and outlive the call; entry must leave with it.
     pub fn gflux_enter_kernel(
         context: *mut ExitContext,
         entry: unsafe extern "C" fn(*mut c_void),
         argument: *mut c_void,
     );
+    /// # Safety
+    /// `context` must hold the frame saved by gflux_enter_kernel on this stack.
     pub fn gflux_leave_kernel(context: *mut ExitContext) -> !;
 }
 
 pub fn tls() -> usize {
     let value;
+    // SAFETY: rdfsbase has no memory operands; preflight requires FSGSBASE.
     unsafe {
         asm!("rdfsbase {}", out(reg) value, options(nostack, preserves_flags));
     }
@@ -47,9 +52,14 @@ mod tests {
         progress: AtomicUsize,
     }
 
+    /// # Safety
+    /// `argument` must point to the live Call passed to gflux_enter_kernel.
     unsafe extern "C" fn leave(argument: *mut c_void) {
+        // SAFETY: argument is the live &Call passed to gflux_enter_kernel.
         let call = unsafe { &*(argument as *const Call) };
         call.progress.store(1, Ordering::Release);
+        // SAFETY: call.context was filled by gflux_enter_kernel on this stack;
+        // leave restores it without returning.
         unsafe {
             gflux_leave_kernel(call.context);
         }
@@ -62,6 +72,7 @@ mod tests {
             context: &mut context,
             progress: AtomicUsize::new(0),
         };
+        // SAFETY: context and call are live stack values; leave restores context here.
         unsafe {
             gflux_enter_kernel(&mut context, leave, &call as *const _ as *mut c_void);
         }
