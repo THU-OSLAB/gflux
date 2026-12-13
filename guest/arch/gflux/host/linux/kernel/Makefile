@@ -13,21 +13,7 @@ obj-y += host_syscall.o host_signal.o
 CFLAGS_console.o += -I$(srctree)
 
 obj-y += entry.o process.o syscall.o
-obj-y += ../vdso/
 
 obj-y += ../../../lib/
 
 obj-y += irq.o switcher.o ../../../kernel/
-
-# Reuse Linux 6.6's names, using the gflux copy of the feature definitions.
-obj-$(CONFIG_PROC_FS) += capflags.o
-CFLAGS_capflags.o += -include $(srctree)/arch/gflux/include/asm/cpufeatures.h
-
-quiet_cmd_gflux_mkcapflags = MKCAP   $@
-      cmd_gflux_mkcapflags = $(CONFIG_SHELL) $(GFLUX_ROOT)/guest/arch/gflux/scripts/mkcapflags.sh $@ $^
-
-$(obj)/capflags.c: $(srctree)/arch/gflux/include/asm/cpufeatures.h \
-		 $(srctree)/arch/x86/include/asm/vmxfeatures.h \
-		 $(GFLUX_ROOT)/guest/arch/gflux/scripts/mkcapflags.sh FORCE
-	$(call if_changed,gflux_mkcapflags)
-targets += capflags.c

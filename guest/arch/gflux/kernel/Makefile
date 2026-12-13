@@ -16,5 +16,18 @@ obj-y += ring3/entry.o
 endif
 obj-$(CONFIG_MODULES) += module.o
 obj-$(CONFIG_SMP) += percpu.o
-obj-$(CONFIG_PROC_FS) += cpuinfo.o
+obj-$(CONFIG_PROC_FS) += cpuinfo.o capflags.o
 obj-$(CONFIG_COREDUMP) += elfcore.o
+
+# /proc/cpuinfo flag names, generated from the gflux copy of the feature
+# definitions with the names Linux x86 uses.
+CFLAGS_capflags.o += -include $(srctree)/arch/gflux/include/asm/cpufeatures.h
+
+quiet_cmd_gflux_mkcapflags = MKCAP   $@
+      cmd_gflux_mkcapflags = $(CONFIG_SHELL) $(GFLUX_ROOT)/guest/arch/gflux/scripts/mkcapflags.sh $@ $^
+
+$(obj)/capflags.c: $(srctree)/arch/gflux/include/asm/cpufeatures.h \
+		 $(srctree)/arch/x86/include/asm/vmxfeatures.h \
+		 $(GFLUX_ROOT)/guest/arch/gflux/scripts/mkcapflags.sh FORCE
+	$(call if_changed,gflux_mkcapflags)
+targets += capflags.c

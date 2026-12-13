@@ -3,7 +3,7 @@
 	.balign 4096
 	.globl gflux_vdso_start, gflux_vdso_end
 gflux_vdso_start:
-	.incbin "arch/gflux/host/uos/vdso/vdso.so"
+	.incbin "arch/gflux/vdso/vdso.so"
 	.balign 4096
 gflux_vdso_end:
 	.section .note.GNU-stack,"",@progbits

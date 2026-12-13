@@ -21,7 +21,7 @@ GFLUX_INSTALL_JOBS = $(strip $(if $(GFLUX_INSTALL_JOB_FLAG),\
 LDFLAGS_vmlinux += -r
 GFLUX_ENTRY_POINTS := $(shell cat $(srctree)/arch/gflux/host/linux/export.syms)
 
-KBUILD_DEFCONFIG := linux_defconfig
+KBUILD_DEFCONFIG := linux_full_defconfig
 
 
 all: gflux.o arch/gflux/include/generated/uapi/asm/syscall_defs.h
