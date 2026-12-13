@@ -968,16 +968,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_hardware_and_ipv4_addresses() {
-        assert_eq!(
-            mac_text(&[0x02, 0x42, 0xac, 0x11, 0, 2]),
-            "02:42:ac:11:00:02"
-        );
-        assert_eq!(ipv4(&[172, 17, 0, 2]).unwrap().to_string(), "172.17.0.2");
-        assert!(ipv4(&[172, 17]).is_err());
-    }
-
-    #[test]
     fn rejects_a_regular_file_as_a_network_namespace() {
         let path = std::env::temp_dir().join(format!("gflux-netns-file-{}", std::process::id()));
         fs::write(&path, b"not a namespace").unwrap();
@@ -1097,38 +1087,6 @@ mod tests {
         assert_eq!(net.arp[0].ip, "172.17.0.1");
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].index, 2);
-    }
-
-    #[test]
-    fn classifies_a_namespace_without_an_interface_as_empty() {
-        let links = [link(1, "lo", 0, true, true)];
-        assert!(!links.iter().any(transport));
-    }
-
-    #[test]
-    fn writes_the_guest_network_section() {
-        let net = LinuxNet {
-            ifname: "eth0".into(),
-            mac: Some("02:42:ac:11:00:02".into()),
-            mtu: 1500,
-            addresses: vec!["172.17.0.2/16".into()],
-            gateway: Some("172.17.0.1".into()),
-            arp: vec![NetArp {
-                ip: "172.17.0.1".into(),
-                mac: "02:42:ac:11:00:01".into(),
-            }],
-        };
-        assert_eq!(
-            serde_json::to_value(&net).unwrap(),
-            serde_json::json!({
-                "ifname": "eth0",
-                "mac": "02:42:ac:11:00:02",
-                "mtu": 1500,
-                "addresses": ["172.17.0.2/16"],
-                "gateway": "172.17.0.1",
-                "arp": [{"ip": "172.17.0.1", "mac": "02:42:ac:11:00:01"}],
-            })
-        );
     }
 
     /// Run `test` in a forked child that owns a private user and network

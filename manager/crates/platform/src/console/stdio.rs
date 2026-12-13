@@ -15,7 +15,7 @@ use crate::console::transport::{
     accept, read_fd, read_retry, ready_fd, ready_raw, wait_ready, write_fd, write_retry,
 };
 use crate::fd::AsyncFdIo;
-use crate::process::ManagedProcess;
+use crate::process::OwnedChild;
 
 const CHUNK: usize = 4096;
 const HELLO: u8 = 0xa6;
@@ -114,7 +114,7 @@ impl Bridge {
         args
     }
 
-    pub async fn connect(&mut self, child: &mut dyn ManagedProcess) -> io::Result<()> {
+    pub async fn connect(&mut self, child: &mut OwnedChild) -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         for fd in 0..3 {
             self.nonblocking(fd)?;
@@ -203,17 +203,19 @@ impl Bridge {
                 return Ok(());
             }
             let mut futures = Vec::new();
-            if !self.input_eof && self.pending_input.is_empty() {
-                if let Some(ready) = &self.host_ready[0] {
-                    futures.push(wait_ready(ready, false));
-                }
+            if !self.input_eof
+                && self.pending_input.is_empty()
+                && let Some(ready) = &self.host_ready[0]
+            {
+                futures.push(wait_ready(ready, false));
             }
-            if self.input.is_some() && !(self.input_eof && self.pending_input.is_empty()) {
-                if let Some(ready) = &self.input_ready {
-                    futures.push(wait_ready(ready, false));
-                    if self.input_sent < self.pending_input.len() {
-                        futures.push(wait_ready(ready, true));
-                    }
+            if self.input.is_some()
+                && !(self.input_eof && self.pending_input.is_empty())
+                && let Some(ready) = &self.input_ready
+            {
+                futures.push(wait_ready(ready, false));
+                if self.input_sent < self.pending_input.len() {
+                    futures.push(wait_ready(ready, true));
                 }
             }
             for (index, output) in self.outputs.iter().enumerate() {
@@ -226,10 +228,9 @@ impl Bridge {
                     if output.reply.is_none()
                         && output.received == output.bytes.len()
                         && output.sent < output.bytes.len()
+                        && let Some(ready) = &self.host_ready[index + 1]
                     {
-                        if let Some(ready) = &self.host_ready[index + 1] {
-                            futures.push(wait_ready(ready, true));
-                        }
+                        futures.push(wait_ready(ready, true));
                     }
                 }
                 if output.reply.is_some() || (index == 0 && !self.signals.is_empty()) {

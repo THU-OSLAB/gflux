@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use platform::process::{ManagedProcess, OwnedChild};
+use platform::process::OwnedChild;
 use prost::Message;
 use rustix::pipe::{PipeFlags, pipe_with};
 use tokio::time::timeout;

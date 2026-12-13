@@ -1,19 +1,5 @@
-//! Command implementations shared by every host platform.
+//! Manager diagnostics and inspection commands.
 use std::process::{Command, ExitCode};
-
-use crate::launch::engine;
-
-pub async fn run(args: Vec<String>) -> ExitCode {
-    engine::run(args).await
-}
-
-pub fn print_command(args: Vec<String>) -> ExitCode {
-    engine::print_command(args)
-}
-
-pub async fn run_bundle(args: Vec<String>) -> ExitCode {
-    engine::run_bundle(args).await
-}
 
 pub fn inspect_linux(args: Vec<String>) -> ExitCode {
     use gflux_abi::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START};
@@ -51,31 +37,23 @@ pub fn inspect_linux(args: Vec<String>) -> ExitCode {
 
 /// Report host virtualization readiness for the QEMU VM and Linux host.
 pub fn doctor() -> ExitCode {
-    let host = platform::current();
-    let caps = host.capabilities();
-    let runtime_ready = match host.check_vm_support(caps.default_accelerator) {
-        Ok(()) => true,
-        Err(error) => {
-            eprintln!("gflux-manager: {error}");
-            false
-        }
-    };
-    println!("gflux host doctor: {:?}", host.os());
-    println!("  default accelerator: {}", caps.default_accelerator.name());
-    println!("  host accelerators: {:?}", caps.accelerators);
-    println!("  exact CPU binding: {}", caps.exact_cpu_affinity);
+    println!("gflux host doctor: linux");
     println!(
-        "  OCI / virtio-fs / bridged terminal: {} / {} / {}",
-        caps.oci, caps.virtiofs, caps.bridged_terminal
+        "  default accelerator: {}",
+        platform::Accelerator::Kvm.name()
     );
-    #[cfg(target_os = "linux")]
+    println!(
+        "  host accelerators: {:?}",
+        [platform::Accelerator::Kvm, platform::Accelerator::Tcg]
+    );
     let tools_ready = linux_tools();
-    #[cfg(not(target_os = "linux"))]
-    let tools_ready = true;
-    let qemu_ready = match Command::new(host.qemu_binary()).arg("--version").output() {
+    let qemu_ready = match Command::new(platform::QEMU_BINARY)
+        .arg("--version")
+        .output()
+    {
         Ok(output) if output.status.success() => {
             print!("{}", String::from_utf8_lossy(&output.stdout));
-            match Command::new(host.qemu_binary())
+            match Command::new(platform::QEMU_BINARY)
                 .args(["-accel", "help"])
                 .output()
             {
@@ -87,18 +65,17 @@ pub fn doctor() -> ExitCode {
             }
         }
         Ok(_) | Err(_) => {
-            eprintln!("gflux-manager: {} is unavailable", host.qemu_binary());
+            eprintln!("gflux-manager: {} is unavailable", platform::QEMU_BINARY);
             false
         }
     };
-    if runtime_ready && qemu_ready && tools_ready {
+    if qemu_ready && tools_ready {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
 }
 
-#[cfg(target_os = "linux")]
 fn linux_tools() -> bool {
     use std::os::unix::fs::PermissionsExt;
 
@@ -189,7 +166,7 @@ pub fn usage() {
          gflux-manager inspect-linux ELF_PATH\n  \
          gflux-manager qemu-command [OPTIONS]\n  \
          gflux-manager run-uos [--name NAME] [--image PATH] [--bios PATH] [--cpus N] [--memory SIZE] \
-         [--accel kvm|whpx|tcg] [--qemu PATH] [--cpu-model MODEL] [--host-cpus LIST] [--vfio BDF] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
+         [--accel kvm|tcg] [--qemu PATH] [--cpu-model MODEL] [--host-cpus LIST] [--vfio BDF] [--hostfs MANIFEST] [--virtiofsd PATH]\n  \
          gflux-manager run-bundle [--host uos] --bundle DIRECTORY --image OCI_BOOTSTRAP_ISO \
          [--host-cpu CPU] [--console-log NEW_PATH] [run-uos options, except --hostfs]\n\n\
          Linux: run-bundle --host linux --bundle DIRECTORY --kernel GUEST_SO --init INIT --host-cpus LIST [--counter-hz HZ] [--memory BYTES] [--host-executable EXECUTABLE] [--console-log NEW_PATH] [--net-ifname IFNAME] [--net-addr ADDR/PREFIX] [--net-gateway ADDR]"

@@ -1,8 +1,8 @@
 //! Async readiness and nonblocking I/O on owned descriptors.
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use rustix::io::{Errno, dup, fcntl_dupfd_cloexec, read, write};
+use rustix::io::{Errno, fcntl_dupfd_cloexec, read, write};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd as TokioAsyncFd;
 
@@ -41,19 +41,6 @@ impl AsyncFdIo {
         }
     }
 
-    /// Duplicate the descriptor; the copy shares the open file description and flags.
-    pub fn dup(&self) -> io::Result<Self> {
-        Self::new(dup(self.owned())?)
-    }
-
-    pub fn as_fd(&self) -> BorrowedFd<'_> {
-        self.owned().as_fd()
-    }
-
-    pub fn as_raw_fd(&self) -> RawFd {
-        self.owned().as_raw_fd()
-    }
-
     /// Wait until the descriptor is readable; readiness stays cached until
     /// a `try_io` operation reports WouldBlock.
     pub async fn readable(&self) -> io::Result<()> {
@@ -79,15 +66,6 @@ impl AsyncFdIo {
         Ok(())
     }
 
-    /// Wait until the descriptor is writable; readiness stays cached until
-    /// a `try_io` operation reports WouldBlock.
-    pub async fn writable(&self) -> io::Result<()> {
-        if let Registration::Poll(inner) = &self.0 {
-            let _ = inner.writable().await?;
-        }
-        Ok(())
-    }
-
     pub async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
         let Registration::Poll(inner) = &self.0 else {
             return read_once(self.owned().as_fd(), buf);
@@ -96,9 +74,8 @@ impl AsyncFdIo {
             let mut guard = inner.readable().await?;
             // try_io clears readiness only on WouldBlock; successful partial
             // reads keep it so the next read can continue.
-            match guard.try_io(|fd| read_once(fd.get_ref().as_fd(), buf)) {
-                Ok(result) => return result,
-                Err(_) => {}
+            if let Ok(result) = guard.try_io(|fd| read_once(fd.get_ref().as_fd(), buf)) {
+                return result;
             }
         }
     }
@@ -109,9 +86,8 @@ impl AsyncFdIo {
         };
         loop {
             let mut guard = inner.writable().await?;
-            match guard.try_io(|fd| write_once(fd.get_ref().as_fd(), buf)) {
-                Ok(result) => return result,
-                Err(_) => {}
+            if let Ok(result) = guard.try_io(|fd| write_once(fd.get_ref().as_fd(), buf)) {
+                return result;
             }
         }
     }
@@ -150,11 +126,6 @@ impl AsyncFdIo {
     /// Nonblocking read for state machines; returns `WouldBlock` when not ready.
     pub fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
         self.try_io(false, |fd| read_once(fd, buf))
-    }
-
-    /// Nonblocking write for state machines; returns `WouldBlock` when not ready.
-    pub fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
-        self.try_io(true, |fd| write_once(fd, buf))
     }
 }
 

@@ -7,7 +7,6 @@ pub(crate) mod pod;
 mod supervise;
 
 pub use supervise::run as supervise;
-pub use supervise::run_bundle;
 
 /// Return free allocator pages once the supervisor has finished OCI setup.
 pub(crate) fn release_startup_heap() {

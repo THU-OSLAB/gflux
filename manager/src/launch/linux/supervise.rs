@@ -18,7 +18,7 @@ use gflux_abi::linux::signal;
 use platform::Watcher;
 use platform::cgroup;
 use platform::console::pty;
-use platform::process::{ManagedProcess, OwnedChild, ProcessIdentity, Signal, Signals};
+use platform::process::{OwnedChild, ProcessIdentity, Signal, Signals};
 use rustix::io::{FdFlags, fcntl_setfd};
 use tokio::time::{Instant, sleep_until};
 
@@ -61,10 +61,6 @@ impl Drop for Terminal {
     }
 }
 
-pub async fn run_bundle(args: Vec<String>) -> io::Result<u8> {
-    run(args, None).await
-}
-
 /// Run the Linux host process under a supervisor that waits for OCI start.
 pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let options = Options::parse(args)?;
@@ -84,8 +80,10 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let description: Description =
         serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
     let mut prepared = match control {
-        Some(directory) => oci::prepare_linux_created(&options.bundle, directory)?,
-        None => oci::prepare_linux(&options.bundle)?,
+        Some(directory) => {
+            oci::prepare_resources(&options.bundle, None, false, Some(directory), None)?
+        }
+        None => oci::prepare_resources(&options.bundle, None, false, None, None)?,
     };
     // The supervisor is the process named by --pid-file. It creates or joins
     // the container network namespace before the host process starts, so the
@@ -405,7 +403,7 @@ else:
                 "--host-cpus".into(),
                 "1,2".into(),
             ];
-            let result = block_on(run_bundle(args));
+            let result = block_on(run(args, None));
             sender.join().unwrap();
             assert_eq!(result.unwrap(), 143);
             fs::remove_dir_all(fs::read_to_string(record).unwrap()).unwrap();
@@ -459,7 +457,7 @@ else:
                 "--host-cpus".into(),
                 "1,2".into(),
             ];
-            assert_eq!(block_on(run_bundle(args.clone())).unwrap(), 7);
+            assert_eq!(block_on(run(args.clone(), None)).unwrap(), 7);
             let control = fs::read_to_string(&control_record).unwrap();
             fs::remove_dir_all(control).unwrap();
             let script = fs::read_to_string(&executable)
@@ -467,7 +465,7 @@ else:
                 .replace("sys.exit(7)", "sys.exit(0)");
             fs::write(&executable, script).unwrap();
             assert!(
-                block_on(run_bundle(args))
+                block_on(run(args, None))
                     .unwrap_err()
                     .to_string()
                     .contains("matching workload result")

@@ -10,7 +10,7 @@ use tokio::select;
 use tokio::time::{Instant, timeout_at};
 
 use crate::fd::{AsyncFdIo, dup_cloexec};
-use crate::process::ManagedProcess;
+use crate::process::OwnedChild;
 
 pub(super) type ReadyFuture<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>>;
 
@@ -69,7 +69,7 @@ pub(super) fn ready_raw(fd: RawFd) -> io::Result<AsyncFdIo> {
 pub(super) async fn accept(
     listener: &UnixListener,
     ready: &AsyncFdIo,
-    child: &mut dyn ManagedProcess,
+    child: &mut OwnedChild,
     deadline: Instant,
     timeout_message: &'static str,
 ) -> io::Result<UnixStream> {

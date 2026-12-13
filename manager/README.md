@@ -34,7 +34,7 @@ gflux-manager doctor
 gflux-manager inspect-linux ELF_PATH
 gflux-manager qemu-command [OPTIONS]
 gflux-manager run-uos [--name NAME] [--image PATH] [--cpus N] [--memory SIZE] \
-    [--accel kvm|whpx|tcg] [--host-cpus LIST] [--host-cpu CPU]
+    [--accel kvm|tcg] [--host-cpus LIST] [--host-cpu CPU]
 gflux-manager run-bundle --host linux --bundle DIRECTORY --kernel GUEST_SO --init INIT --host-cpus LIST
 ```
 

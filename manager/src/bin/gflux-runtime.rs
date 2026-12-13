@@ -1,7 +1,6 @@
 //! OCI lifecycle entry point; the implementation lives in the manager library.
 use std::process::ExitCode;
 
-#[cfg(target_os = "linux")]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     match gflux_manager::runtime::run().await {
@@ -11,9 +10,4 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn main() -> ExitCode {
-    ExitCode::FAILURE
 }

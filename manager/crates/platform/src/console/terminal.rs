@@ -17,7 +17,7 @@ use crate::console::transport::{
     accept, read_fd, read_retry, ready_fd, ready_raw, wait_ready, write_fd, write_retry,
 };
 use crate::fd::AsyncFdIo;
-use crate::process::ManagedProcess;
+use crate::process::OwnedChild;
 
 const CHUNK: usize = 4096;
 const HELLO: u8 = 0xa7;
@@ -153,6 +153,13 @@ impl Bridge {
         &self.paths[0]
     }
 
+    pub fn serial_chardev(&self) -> String {
+        format!(
+            "socket,id=gflux-stdio,path={}",
+            self.serial_path().display()
+        )
+    }
+
     pub fn qemu_args(&self) -> Vec<String> {
         vec![
             "-device".into(),
@@ -168,7 +175,7 @@ impl Bridge {
         ]
     }
 
-    pub async fn connect(&mut self, child: &mut dyn ManagedProcess) -> io::Result<()> {
+    pub async fn connect(&mut self, child: &mut OwnedChild) -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         for index in 0..2 {
             let socket = {
@@ -185,7 +192,7 @@ impl Bridge {
             };
             self.sockets.push(socket);
         }
-        (&mut self.sockets[1]).write_all(&[HELLO])?;
+        self.sockets[1].write_all(&[HELLO])?;
         let mut socket_ready = Vec::new();
         for socket in &self.sockets {
             socket.set_nonblocking(true)?;
@@ -295,15 +302,17 @@ impl Bridge {
                 return Ok(());
             }
             let mut futures = Vec::new();
-            if !self.hung_up && self.input.empty() {
-                if let Some(ready) = &self.host_ready[0] {
-                    futures.push(wait_ready(ready, false));
-                }
+            if !self.hung_up
+                && self.input.empty()
+                && let Some(ready) = &self.host_ready[0]
+            {
+                futures.push(wait_ready(ready, false));
             }
-            if !self.output_closed && !self.output.empty() {
-                if let Some(ready) = &self.host_ready[1] {
-                    futures.push(wait_ready(ready, true));
-                }
+            if !self.output_closed
+                && !self.output.empty()
+                && let Some(ready) = &self.host_ready[1]
+            {
+                futures.push(wait_ready(ready, true));
             }
             if self.output.empty() {
                 futures.push(wait_ready(&self.socket_ready[0], false));

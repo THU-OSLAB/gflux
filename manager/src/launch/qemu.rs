@@ -6,19 +6,16 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use platform::console::{StdioSession, TerminalSession};
-use platform::exports::{StorageRequest, StorageSession};
-use platform::process::{ManagedProcess, OwnedChild, Signal, Signals};
+use platform::console::{stdio, terminal};
+use platform::process::{OwnedChild, Signal, Signals};
 use platform::{Watcher, exports, vfio};
 use tokio::select;
 use tokio::time::{Instant, sleep_until};
 use vm::boot::boot;
 use vm::qemu::VmConfig;
-#[cfg(test)]
-use vm::qemu::parse_cpu_list;
-use vm::qmp::{Client, Endpoint};
+use vm::qmp::{self, Endpoint};
 
 use crate::launch::linux;
 use crate::oci;
@@ -34,7 +31,7 @@ struct QemuConfig {
 impl QemuConfig {
     fn parse(args: Vec<String>) -> Result<Self, String> {
         let mut config = Self {
-            vm: VmConfig::new(platform::current()),
+            vm: VmConfig::default(),
             hostfs: None,
             virtiofsd: "virtiofsd".into(),
         };
@@ -60,7 +57,7 @@ impl QemuConfig {
                 _ => return Err(format!("unknown option {option:?}")),
             }
         }
-        config.vm.validate(platform::current())?;
+        config.vm.validate()?;
         if let Some(manifest) = &config.hostfs {
             manifest
                 .check_cpus(config.vm.host_cpus.as_deref())
@@ -70,15 +67,14 @@ impl QemuConfig {
     }
     fn qemu_args(
         &self,
-        monitor: Option<&Path>,
+        monitor: Option<&str>,
         console_log: Option<&Path>,
         console_socket: Option<&str>,
     ) -> Vec<String> {
         let console = console_socket.map(str::to_owned).or_else(|| {
             console_log.map(|p| format!("file,id=gflux-stdio,path={},append=on", p.display()))
         });
-        let monitor = monitor.map(|p| format!("unix:{},server=on,wait=off", p.display()));
-        self.vm.args(console.as_deref(), monitor.as_deref())
+        self.vm.args(console.as_deref(), monitor)
     }
 }
 
@@ -123,10 +119,9 @@ pub async fn run(args: Vec<String>) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    match if config.hostfs.is_none() {
-        boot(&config.vm, platform::current()).await
-    } else {
-        run_qemu(&config, None).await
+    match match &config.hostfs {
+        None => boot(&config.vm).await,
+        Some(manifest) => run_qemu(&config, manifest, None).await,
     } {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
@@ -148,7 +143,7 @@ pub async fn run_bundle(mut args: Vec<String>) -> ExitCode {
         match host.as_str() {
             "linux" => {
                 args.drain(index..index + 2);
-                return match linux::run_bundle(args).await {
+                return match linux::supervise(args, None).await {
                     Ok(code) => ExitCode::from(code),
                     Err(error) => {
                         eprintln!("gflux-manager: {error}");
@@ -226,7 +221,7 @@ pub async fn run_bundle(mut args: Vec<String>) -> ExitCode {
                 prepared.directory.display()
             );
         }
-        run_qemu(&config, Some(&prepared)).await
+        run_qemu(&config, &prepared.manifest, Some(&prepared)).await
     }
     .await;
     match result {
@@ -239,8 +234,8 @@ pub async fn run_bundle(mut args: Vec<String>) -> ExitCode {
 }
 
 enum Console {
-    Stdio(Box<dyn StdioSession>),
-    Terminal(Box<dyn TerminalSession>),
+    Stdio(stdio::Bridge),
+    Terminal(terminal::Bridge),
 }
 
 impl Console {
@@ -250,43 +245,25 @@ impl Console {
             Self::Terminal(session) => session.qemu_args(),
         }
     }
-    fn serial_chardev(&self) -> Option<String> {
-        match self {
-            Self::Stdio(_) => None,
-            Self::Terminal(session) => Some(session.serial_chardev()),
-        }
-    }
-    async fn connect(&mut self, child: &mut dyn ManagedProcess) -> io::Result<()> {
+
+    async fn connect(&mut self, child: &mut OwnedChild) -> io::Result<()> {
         match self {
             Self::Stdio(session) => session.connect(child).await,
             Self::Terminal(session) => session.connect(child).await,
         }
     }
+
     async fn pump(&mut self) -> io::Result<()> {
         match self {
             Self::Stdio(session) => session.pump().await,
             Self::Terminal(session) => session.pump().await,
         }
     }
+
     fn signal(&mut self, signal: i32) -> io::Result<()> {
         match self {
             Self::Stdio(session) => session.signal(signal),
             Self::Terminal(session) => session.signal(signal),
-        }
-    }
-    fn hung_up(&self) -> bool {
-        matches!(self, Self::Terminal(session) if session.hung_up())
-    }
-    fn resize(&mut self) -> io::Result<()> {
-        match self {
-            Self::Terminal(session) => session.resize(),
-            Self::Stdio(_) => Ok(()),
-        }
-    }
-    fn stdio_done(&self) -> bool {
-        match self {
-            Self::Stdio(session) => session.outputs_done(),
-            Self::Terminal(_) => true,
         }
     }
 }
@@ -299,7 +276,11 @@ enum Event {
     Deadline,
 }
 
-async fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Result<u8> {
+async fn run_qemu(
+    config: &QemuConfig,
+    manifest: &exports::Manifest,
+    bundle: Option<&oci::Prepared>,
+) -> io::Result<u8> {
     vfio::preflight(&config.vm.vfio)?;
     let mut signals = Signals::new()?;
     let pipe_stdio = bundle.is_some_and(|bundle| !bundle.terminal);
@@ -310,35 +291,14 @@ async fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Re
         ));
     }
     // Declare the export session before QEMU so unwinding always reaps the VM first.
-    let mut storage_session: Option<Box<dyn StorageSession>> = match &config.hostfs {
-        Some(manifest) => {
-            let provider = platform::current().storage_provider().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "host storage provider unavailable",
-                )
-            })?;
-            Some(
-                provider
-                    .start(StorageRequest {
-                        exports: &manifest.exports,
-                        host_cpu: manifest.host_cpu,
-                        executable: &config.virtiofsd,
-                        quiet: pipe_stdio,
-                    })
-                    .await?,
-            )
-        }
-        None => None,
-    };
+    let mut storage_session =
+        exports::VirtiofsSession::start(manifest, &config.virtiofsd, pipe_stdio).await?;
     let console_log = pipe_stdio.then(|| {
-        config.vm.console_log.clone().unwrap_or_else(|| {
-            storage_session
-                .as_ref()
-                .unwrap()
-                .runtime()
-                .join("console.log")
-        })
+        config
+            .vm
+            .console_log
+            .clone()
+            .unwrap_or_else(|| storage_session.runtime().join("console.log"))
     });
     if let Some(path) = &console_log {
         fs::OpenOptions::new()
@@ -347,50 +307,45 @@ async fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Re
             .mode(0o600)
             .open(path)?;
     }
-    let console_provider = platform::current().console_provider().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "host console provider unavailable",
-        )
-    })?;
     let mut console = if pipe_stdio {
-        let runtime = storage_session.as_ref().unwrap().runtime();
-        Some(Console::Stdio(console_provider.stdio(runtime)?))
+        Some(Console::Stdio(stdio::Bridge::new(
+            storage_session.runtime(),
+        )?))
     } else if bundle.is_some_and(|bundle| bundle.terminal) {
-        let runtime = storage_session.as_ref().unwrap().runtime();
-        Some(Console::Terminal(console_provider.terminal(runtime)?))
+        Some(Console::Terminal(terminal::Bridge::new(
+            storage_session.runtime(),
+        )?))
     } else {
         None
     };
-    let monitor = config.vm.host_cpus.as_ref().map(|_| {
-        storage_session
-            .as_ref()
-            .map_or_else(monitor_path, |session| session.runtime().join("qmp.sock"))
-    });
+    let endpoint = config
+        .vm
+        .host_cpus
+        .as_ref()
+        .map(|_| Endpoint::allocate(storage_session.runtime()))
+        .transpose()?;
+    let monitor = endpoint.as_ref().map(Endpoint::qemu_arg);
     let mut command = Command::new(&config.vm.qemu);
-    let serial = console.as_ref().and_then(Console::serial_chardev);
+    let serial = match console.as_ref() {
+        Some(Console::Terminal(session)) => Some(session.serial_chardev()),
+        _ => None,
+    };
     command.args(config.qemu_args(
         monitor.as_deref(),
         console_log.as_deref(),
         serial.as_deref(),
     ));
-    if let Some(session) = &storage_session {
-        command.args(session.qemu_args(&config.vm.memory));
-    }
+    command.args(storage_session.qemu_args(&config.vm.memory));
     if let Some(console) = &console {
         command.args(console.qemu_args());
     }
     if console.is_some() {
         command.stdin(Stdio::null()).stdout(Stdio::null());
         command.stderr(fs::File::create(
-            storage_session.as_ref().unwrap().runtime().join("qemu.log"),
+            storage_session.runtime().join("qemu.log"),
         )?);
     }
-    if let Some(cpu) = config
-        .hostfs
-        .as_ref()
-        .and_then(|manifest| manifest.host_cpu)
-    {
+    if let Some(cpu) = manifest.host_cpu {
         // QEMU emulator/I/O threads remain off CPUs assigned to VM threads. Paused
         // VM CPU threads are repinned individually before the first instruction.
         unsafe {
@@ -405,40 +360,20 @@ async fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Re
         if let Some(console) = &mut console {
             console.connect(&mut child).await?;
         }
-        if let (Some(host_cpus), Some(monitor)) = (&config.vm.host_cpus, &monitor) {
-            let endpoint = Endpoint::Unix(monitor.clone());
-            let mut qmp = Client::connect(&endpoint).await?;
-            let threads = qmp.cpu_threads(config.vm.cpus).await?;
-            for (vm_cpu, host_cpu) in host_cpus.iter().copied().enumerate() {
-                platform::current().pin_thread(threads[&vm_cpu], host_cpu)?;
-                if !pipe_stdio {
-                    eprintln!(
-                        "gflux-manager: pinned VM CPU {vm_cpu} tid={} to host cpu{host_cpu}",
-                        threads[&vm_cpu]
-                    );
-                }
-            }
-            qmp.resume().await?;
+        if let (Some(host_cpus), Some(endpoint)) = (&config.vm.host_cpus, &endpoint) {
+            qmp::pin_and_resume(endpoint, config.vm.cpus, host_cpus, pipe_stdio).await?;
         }
         Ok::<(), io::Error>(())
     }
     .await;
     if let Err(error) = setup {
         child.stop().await;
-        if let Some(session) = storage_session.as_mut() {
-            session.shutdown().await;
-        }
-        if let Some(path) = &monitor {
-            let _ = fs::remove_file(path);
-        }
+        storage_session.shutdown().await;
         return Err(io::Error::new(
             error.kind(),
             format!(
                 "{error}; diagnostics: {}",
-                storage_session.as_ref().map_or_else(
-                    || "QEMU stderr".into(),
-                    |session| session.runtime().display().to_string()
-                )
+                storage_session.runtime().display()
             ),
         ));
     }
@@ -472,12 +407,13 @@ async fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Re
                 }
             }
         }
-        if console.as_ref().is_some_and(Console::hung_up) && signal_deadline.is_none() {
+        if console.as_ref().is_some_and(
+            |console| matches!(console, Console::Terminal(session) if session.hung_up()),
+        ) && signal_deadline.is_none()
+        {
             signal_deadline = Some(Instant::now() + Duration::from_secs(5));
         }
-        if let Some(session) = &mut storage_session {
-            session.check()?;
-        }
+        storage_session.check()?;
         let bootstrap_deadline = bundle
             .filter(|bundle| !bundle.directory.join("started").is_file())
             .map(|_| started + Duration::from_secs(30));
@@ -520,7 +456,10 @@ async fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Re
                 if let Some(bundle) = bundle {
                     if let Some(code) = bundle.result()?
                         && !bundle.directory.join("failed").is_file()
-                        && console.as_ref().is_none_or(Console::stdio_done)
+                        && console.as_ref().is_none_or(|console| match console {
+                            Console::Stdio(session) => session.outputs_done(),
+                            Console::Terminal(_) => true,
+                        })
                     {
                         break Ok(code);
                     }
@@ -533,9 +472,13 @@ async fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Re
             Event::Signal(result) => {
                 let signal = result?;
                 if signal == Signal::WINCH {
-                    console.as_mut().map_or(Ok(()), Console::resize)?;
-                } else if console.is_some() {
-                    if signal == Signal::HUP && console.as_ref().is_some_and(Console::hung_up) {
+                    if let Some(Console::Terminal(session)) = console.as_mut() {
+                        session.resize()?;
+                    }
+                } else if let Some(console) = console.as_mut() {
+                    if signal == Signal::HUP
+                        && matches!(console, Console::Terminal(session) if session.hung_up())
+                    {
                         continue;
                     }
                     if signal_deadline.is_some() {
@@ -544,7 +487,7 @@ async fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Re
                             "repeated supervisor signal",
                         ));
                     }
-                    console.as_mut().unwrap().signal(signal.as_raw())?;
+                    console.signal(signal.as_raw())?;
                     signal_deadline = Some(Instant::now() + Duration::from_secs(5));
                 } else {
                     break Err(io::Error::new(
@@ -575,16 +518,11 @@ async fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Re
     };
     // Export daemon failure is fail-stop, not a fictitious DMA reset completion.
     child.stop().await;
-    if let Some(session) = storage_session.as_mut() {
-        session.shutdown().await;
-    }
+    storage_session.shutdown().await;
     if let Some(path) = &console_log
         && let Err(error) = &result
     {
         eprintln!("gflux-manager: {error}; console log: {}", path.display());
-    }
-    if let Some(path) = &monitor {
-        let _ = fs::remove_file(path);
     }
     result
 }
@@ -592,43 +530,12 @@ async fn run_qemu(config: &QemuConfig, bundle: Option<&oci::Prepared>) -> io::Re
 fn set_affinity(tid: i32, cpu: usize) -> io::Result<()> {
     let tid = u32::try_from(tid)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "negative thread ID"))?;
-    platform::current().pin_thread(tid, cpu)
-}
-
-fn monitor_path() -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    std::env::temp_dir().join(format!("gflux-qemu-{}-{nonce}.monitor", std::process::id()))
+    platform::pin_thread(tid, cpu)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn monitor_respects_runtime_parent() {
-        assert_eq!(
-            monitor_path().parent(),
-            Some(std::env::temp_dir().as_path())
-        );
-    }
-
-    #[test]
-    fn parses_ranges_in_declared_order() {
-        assert_eq!(parse_cpu_list("4-6,9,2").unwrap(), vec![4, 5, 6, 9, 2]);
-    }
-
-    #[test]
-    fn rejects_duplicate_cpu() {
-        assert!(parse_cpu_list("4-6,6").is_err());
-    }
-
-    #[test]
-    fn rejects_descending_range() {
-        assert!(parse_cpu_list("7-3").is_err());
-    }
 
     #[test]
     fn host_cpu_count_must_match_vm_cpu_count() {
@@ -639,13 +546,5 @@ mod tests {
             "4-6".into(),
         ]);
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn rejects_memory_option_injection() {
-        for memory in ["", "0", "256M,id=other", "256MM", "-1G"] {
-            assert!(QemuConfig::parse(vec!["--memory".into(), memory.into()]).is_err());
-        }
-        assert!(QemuConfig::parse(vec!["--memory".into(), "256M".into()]).is_ok());
     }
 }

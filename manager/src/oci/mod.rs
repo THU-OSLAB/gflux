@@ -15,6 +15,7 @@ pub(crate) use netns::{SANDBOX_NETNS, StartNet};
 use config::{Config, ConsoleSize};
 use gflux_abi::launch::{self, Launch};
 use platform::exports::{Cache, Export, Manifest};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -64,14 +65,15 @@ struct Admitted {
     port_start: Option<u16>,
     ping_group_range: Option<(u32, u32)>,
     cache: Cache,
+    mount_caches: BTreeMap<String, Cache>,
 }
 
 /// Validate a bundle's OCI document without creating any runtime state. The
 /// runtime shim calls this before it creates the runtime root or container dir.
-pub(crate) fn validate(bundle: &Path, uos: bool) -> io::Result<()> {
+pub(crate) fn validate(bundle: &Path) -> io::Result<()> {
     let base = fs::canonicalize(bundle)?;
     let config = Config::load(&base)?;
-    admit(&config, uos).map(|_| ())
+    admit(&config, false).map(|_| ())
 }
 
 fn admit_process(process: &config::Process) -> io::Result<AdmittedProcess> {
@@ -131,7 +133,6 @@ fn process_launch(mut process: config::Process, admitted: AdmittedProcess) -> La
         .iter()
         .any(|value| value.starts_with("LD_LIBRARY_PATH="))
     {
-        #[cfg(target_arch = "x86_64")]
         process.env.push("LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/lib64:/usr/lib64:/lib:/usr/lib".into());
     }
     let size = process.console_size.unwrap_or(ConsoleSize {
@@ -238,7 +239,7 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     if overlay && cache == Cache::Mutable {
         return Err(invalid("overlay requires a stable root image"));
     }
-    let _ = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
+    let mount_caches = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
     Ok(Admitted {
         overlay,
         attachment,
@@ -249,6 +250,7 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
         port_start,
         ping_group_range,
         cache,
+        mount_caches,
     })
 }
 
@@ -360,24 +362,7 @@ pub fn prepare(bundle: &Path, host_cpu: Option<usize>) -> io::Result<Prepared> {
     prepare_resources(bundle, host_cpu, true, None, None)
 }
 
-pub fn prepare_linux(bundle: &Path) -> io::Result<Prepared> {
-    prepare_resources(bundle, None, false, None, None)
-}
-
-pub(crate) fn prepare_linux_created(bundle: &Path, directory: &Path) -> io::Result<Prepared> {
-    prepare_resources(bundle, None, false, Some(directory), None)
-}
-
-pub(crate) fn prepare_member(
-    bundle: &Path,
-    directory: &Path,
-    sandbox: &str,
-    pid: i32,
-) -> io::Result<Prepared> {
-    prepare_resources(bundle, None, false, Some(directory), Some((sandbox, pid)))
-}
-
-fn prepare_resources(
+pub(crate) fn prepare_resources(
     bundle: &Path,
     host_cpu: Option<usize>,
     uos: bool,
@@ -452,7 +437,7 @@ fn prepare_resources(
         cache: root_cache,
         epoch: 1,
     }];
-    let mut caches = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
+    let mut caches = admitted.mount_caches;
     let mut mounts = Vec::new();
     for mount in config.mounts {
         let cache = caches.remove(&mount.destination).unwrap_or(if uos {
@@ -476,15 +461,11 @@ fn prepare_resources(
     {
         return Err(invalid("Pod export overlaps private runtime state"));
     }
-    platform::exports::validate_cache_aliases(&exports)?;
     if uos && exports.len() + 1 + usize::from(!terminal) > gflux_abi::platform::MAX_PCI_DEVICES {
         return Err(invalid("too many OCI host exports"));
     }
     if config.root.readonly {
         workload.flags |= FLAG_ROOT_RO;
-    }
-    if terminal {
-        workload.flags |= FLAG_TERMINAL;
     }
     if control.is_some() {
         workload.flags |= launch::WAIT_FOR_START;

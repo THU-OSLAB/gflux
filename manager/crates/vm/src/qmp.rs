@@ -1,23 +1,13 @@
-//! Bounded JSON QMP requests over host-specific transports.
+//! Bounded JSON QMP requests over a Unix socket.
 use std::collections::BTreeMap;
 use std::io;
-#[cfg(windows)]
-use std::net::{SocketAddr, TcpListener};
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
-use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{
-    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf,
-    ReadHalf, WriteHalf, split,
+    AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf, split,
 };
-#[cfg(windows)]
-use tokio::net::TcpStream;
-#[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::time::{Instant, sleep, timeout_at};
 
@@ -25,112 +15,26 @@ const MAX_MESSAGE: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_RETRY: Duration = Duration::from_millis(10);
 
-pub enum Endpoint {
-    #[cfg(unix)]
-    Unix(PathBuf),
-    #[cfg(windows)]
-    Tcp(SocketAddr),
-}
+/// The QMP socket of one VM; the file is removed when the endpoint drops.
+pub struct Endpoint(pub PathBuf);
 
 impl Endpoint {
     pub fn allocate(directory: &Path) -> io::Result<Self> {
-        #[cfg(unix)]
-        {
-            Ok(Self::Unix(directory.join("qmp.sock")))
-        }
-        #[cfg(windows)]
-        {
-            let listener = TcpListener::bind(("127.0.0.1", 0))?;
-            Ok(Self::Tcp(listener.local_addr()?))
-        }
+        Ok(Self(directory.join("qmp.sock")))
     }
 
     pub fn qemu_arg(&self) -> String {
-        match self {
-            #[cfg(unix)]
-            Self::Unix(path) => format!("unix:{},server=on,wait=off", path.display()),
-            #[cfg(windows)]
-            Self::Tcp(address) => format!("tcp:{address},server=on,wait=off"),
-        }
+        format!("unix:{},server=on,wait=off", self.0.display())
     }
 
-    async fn connect(&self) -> io::Result<Stream> {
-        match self {
-            #[cfg(unix)]
-            Self::Unix(path) => Ok(Stream::Unix(UnixStream::connect(path).await?)),
-            #[cfg(windows)]
-            Self::Tcp(address) => {
-                let stream = timeout(Duration::from_millis(100), TcpStream::connect(*address))
-                    .await
-                    .map_err(|_| {
-                        io::Error::new(io::ErrorKind::TimedOut, "QMP connect timed out")
-                    })??;
-                Ok(Stream::Tcp(stream))
-            }
-        }
+    async fn connect(&self) -> io::Result<UnixStream> {
+        UnixStream::connect(&self.0).await
     }
 }
 
 impl Drop for Endpoint {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            let Self::Unix(path) = self;
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-enum Stream {
-    #[cfg(unix)]
-    Unix(UnixStream),
-    #[cfg(windows)]
-    Tcp(TcpStream),
-}
-
-impl AsyncRead for Stream {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            #[cfg(unix)]
-            Self::Unix(stream) => Pin::new(stream).poll_read(cx, buf),
-            #[cfg(windows)]
-            Self::Tcp(stream) => Pin::new(stream).poll_read(cx, buf),
-        }
-    }
-}
-
-impl AsyncWrite for Stream {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        match self.get_mut() {
-            #[cfg(unix)]
-            Self::Unix(stream) => Pin::new(stream).poll_write(cx, buf),
-            #[cfg(windows)]
-            Self::Tcp(stream) => Pin::new(stream).poll_write(cx, buf),
-        }
-    }
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            #[cfg(unix)]
-            Self::Unix(stream) => Pin::new(stream).poll_flush(cx),
-            #[cfg(windows)]
-            Self::Tcp(stream) => Pin::new(stream).poll_flush(cx),
-        }
-    }
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            #[cfg(unix)]
-            Self::Unix(stream) => Pin::new(stream).poll_shutdown(cx),
-            #[cfg(windows)]
-            Self::Tcp(stream) => Pin::new(stream).poll_shutdown(cx),
-        }
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -178,8 +82,8 @@ async fn read_message<R: AsyncBufRead + Unpin>(
 }
 
 pub struct Client {
-    reader: BufReader<ReadHalf<Stream>>,
-    writer: WriteHalf<Stream>,
+    reader: BufReader<ReadHalf<UnixStream>>,
+    writer: WriteHalf<UnixStream>,
     next_id: u64,
 }
 
@@ -248,6 +152,27 @@ impl Client {
     pub async fn resume(&mut self) -> io::Result<()> {
         self.execute("cont").await.map(|_| ())
     }
+}
+
+/// Connect to a paused VM, pin each VM CPU thread to its host CPU, and resume.
+pub async fn pin_and_resume(
+    endpoint: &Endpoint,
+    cpus: usize,
+    host_cpus: &[usize],
+    quiet: bool,
+) -> io::Result<()> {
+    let mut qmp = Client::connect(endpoint).await?;
+    let threads = qmp.cpu_threads(cpus).await?;
+    for (index, cpu) in host_cpus.iter().copied().enumerate() {
+        platform::pin_thread(threads[&index], cpu)?;
+        if !quiet {
+            eprintln!(
+                "gflux-manager: pinned VM CPU {index} tid={} to host cpu{cpu}",
+                threads[&index]
+            );
+        }
+    }
+    qmp.resume().await
 }
 
 fn parse_cpu_threads(value: &Value, expected: usize) -> io::Result<BTreeMap<usize, u32>> {

@@ -29,12 +29,10 @@ impl Drop for Runtime {
         let _ = fs::remove_dir(&self.0);
     }
 }
-pub async fn boot(config: &VmConfig, platform: &dyn platform::Platform) -> io::Result<u8> {
+pub async fn boot(config: &VmConfig) -> io::Result<u8> {
     config
-        .validate(platform)
+        .validate()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    platform.check_vm_support(config.accelerator)?;
-    #[cfg(target_os = "linux")]
     platform::vfio::preflight(&config.vfio)?;
     if !config.image.is_file() {
         return Err(io::Error::new(
@@ -58,32 +56,21 @@ pub async fn boot(config: &VmConfig, platform: &dyn platform::Platform) -> io::R
     let monitor = endpoint.as_ref().map(qmp::Endpoint::qemu_arg);
     let mut command = Command::new(&config.qemu);
     command.args(config.args(None, monitor.as_deref()));
-    let mut child = platform.spawn(&mut command, false)?;
+    let mut child = platform::process::OwnedChild::spawn(&mut command, false)?;
     if let (Some(cpus), Some(endpoint)) = (&config.host_cpus, &endpoint) {
-        let mut monitor = qmp::Client::connect(endpoint).await?;
-        let threads = monitor.cpu_threads(config.cpus).await?;
-        for (index, cpu) in cpus.iter().enumerate() {
-            platform.pin_thread(threads[&index], *cpu)?;
-            eprintln!(
-                "gflux-manager: pinned VM CPU {index} tid={} to host cpu{cpu}",
-                threads[&index]
-            );
-        }
-        monitor.resume().await?;
+        qmp::pin_and_resume(endpoint, config.cpus, cpus, false).await?;
     }
-    loop {
-        tokio::select! {
-            signal = signals.next() => {
-                let signal = signal?;
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    format!("supervisor received signal {signal:?}"),
-                ));
-            }
-            status = child.wait_exit() => {
-                let status = status?;
-                return Ok(status.code().unwrap_or(1).clamp(0, 255) as u8);
-            }
+    tokio::select! {
+        signal = signals.next() => {
+            let signal = signal?;
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                format!("supervisor received signal {signal:?}"),
+            ))
+        }
+        status = child.wait_exit() => {
+            let status = status?;
+            Ok(status.code().unwrap_or(1).clamp(0, 255) as u8)
         }
     }
 }

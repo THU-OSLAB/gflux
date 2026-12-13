@@ -270,7 +270,7 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
     if let Some(options) = &creating {
         // Admission of the OCI document happens before any runtime directory,
         // lock or supervisor process is created.
-        validate(&options.bundle, false)?;
+        validate(&options.bundle)?;
     }
     if command == "create" {
         fs::DirBuilder::new()

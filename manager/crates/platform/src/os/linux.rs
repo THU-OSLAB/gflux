@@ -5,7 +5,6 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, id};
 use std::time::{Duration, Instant};
 
-use async_trait::async_trait;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::process::{
@@ -15,61 +14,22 @@ use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{Signal as TokioSignal, SignalKind, signal as unix_signal};
 use tokio::time::timeout;
 
-use crate::console::{ConsoleProvider, LinuxConsole};
-use crate::exports::{StorageProvider, VirtioFs};
 use crate::fd::AsyncFdIo;
-use crate::os::{Accelerator, Capabilities, Os, Platform};
-use crate::process::ManagedProcess;
 
-pub(super) struct Linux;
-pub(super) static PLATFORM: Linux = Linux;
-impl Platform for Linux {
-    fn os(&self) -> Os {
-        Os::Linux
+/// Pin a thread to one host CPU.
+pub fn pin_thread(tid: u32, cpu: usize) -> io::Result<()> {
+    if cpu >= libc::CPU_SETSIZE as usize || tid > i32::MAX as u32 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CPU or thread ID exceeds Linux affinity capacity",
+        ));
     }
-    fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            accelerators: &[Accelerator::Kvm, Accelerator::Tcg],
-            default_accelerator: Accelerator::Kvm,
-            exact_cpu_affinity: true,
-            oci: true,
-            virtiofs: true,
-            bridged_terminal: true,
-        }
+    let mut set: libc::cpu_set_t = unsafe { zeroed() };
+    unsafe { libc::CPU_SET(cpu, &mut set) };
+    if unsafe { libc::sched_setaffinity(tid as i32, size_of::<libc::cpu_set_t>(), &set) } != 0 {
+        return Err(io::Error::last_os_error());
     }
-    fn storage_provider(&self) -> Option<&dyn StorageProvider> {
-        Some(&VirtioFs)
-    }
-    fn console_provider(&self) -> Option<&dyn ConsoleProvider> {
-        Some(&LinuxConsole)
-    }
-    fn check_vm_support(&self, _: Accelerator) -> io::Result<()> {
-        Ok(())
-    }
-    fn qemu_binary(&self) -> &'static str {
-        "qemu-system-x86_64"
-    }
-    fn spawn(
-        &self,
-        command: &mut Command,
-        private_group: bool,
-    ) -> io::Result<Box<dyn ManagedProcess>> {
-        Ok(Box::new(OwnedChild::spawn(command, private_group)?))
-    }
-    fn pin_thread(&self, tid: u32, cpu: usize) -> io::Result<()> {
-        if cpu >= libc::CPU_SETSIZE as usize || tid > i32::MAX as u32 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "CPU or thread ID exceeds Linux affinity capacity",
-            ));
-        }
-        let mut set: libc::cpu_set_t = unsafe { zeroed() };
-        unsafe { libc::CPU_SET(cpu, &mut set) };
-        if unsafe { libc::sched_setaffinity(tid as i32, size_of::<libc::cpu_set_t>(), &set) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 /// Async host control signals and terminal resize notifications.
@@ -190,20 +150,9 @@ impl OwnedChild {
         }
         self.status = self.child.wait().ok();
     }
-}
-
-#[async_trait]
-impl ManagedProcess for OwnedChild {
-    fn id(&self) -> u32 {
-        self.child.id()
-    }
-
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        OwnedChild::try_wait(self)
-    }
 
     /// Wait until the child exits without polling.
-    async fn wait_exit(&mut self) -> io::Result<ExitStatus> {
+    pub async fn wait_exit(&mut self) -> io::Result<ExitStatus> {
         if let Some(status) = self.status {
             return Ok(status);
         }
@@ -220,7 +169,7 @@ impl ManagedProcess for OwnedChild {
     }
 
     /// Stop the process group: SIGTERM, then SIGKILL after two seconds.
-    async fn stop(&mut self) {
+    pub async fn stop(&mut self) {
         if self.status.is_some() {
             return;
         }
@@ -244,7 +193,6 @@ impl Drop for OwnedChild {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::ManagedProcess;
 
     #[tokio::test(flavor = "current_thread")]
     async fn stops_and_reaps_owned_child() {

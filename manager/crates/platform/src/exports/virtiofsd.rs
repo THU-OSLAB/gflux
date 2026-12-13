@@ -13,11 +13,10 @@ use std::ptr::null;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, process};
 
-use async_trait::async_trait;
 use tokio::time::{Instant, timeout_at};
 
-use crate::exports::{Cache, Export, Manifest, StorageProvider, StorageRequest, StorageSession};
-use crate::process::{ManagedProcess, OwnedChild};
+use crate::exports::{Cache, Export, Manifest};
+use crate::process::OwnedChild;
 use crate::watch::Watcher;
 
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
@@ -32,7 +31,7 @@ struct ExportDaemon {
     socket: PathBuf,
 }
 
-struct VirtiofsSession {
+pub struct VirtiofsSession {
     pub runtime: PathBuf,
     daemons: Vec<ExportDaemon>,
     prepared: usize,
@@ -223,6 +222,20 @@ impl VirtiofsSession {
         Ok(())
     }
 
+    pub fn runtime(&self) -> &Path {
+        &self.runtime
+    }
+
+    pub fn qemu_args(&self, memory: &str) -> Vec<String> {
+        self.manifest.qemu_args(&self.runtime, memory)
+    }
+
+    pub async fn shutdown(&mut self) {
+        for daemon in &mut self.daemons {
+            daemon.process.stop().await;
+        }
+    }
+
     pub fn check(&mut self) -> io::Result<()> {
         for daemon in &mut self.daemons {
             if let Some(status) = daemon.process.try_wait()? {
@@ -260,38 +273,4 @@ fn private_runtime() -> io::Result<PathBuf> {
     let path = env::temp_dir().join(format!("gflux-hostfs-{}-{nonce:x}", process::id()));
     fs::DirBuilder::new().mode(0o700).create(&path)?;
     Ok(path)
-}
-
-pub struct VirtioFs;
-
-#[async_trait]
-impl StorageProvider for VirtioFs {
-    async fn start(&self, request: StorageRequest<'_>) -> io::Result<Box<dyn StorageSession>> {
-        let manifest = Manifest {
-            version: 1,
-            exports: request.exports.to_vec(),
-            host_cpu: request.host_cpu,
-        };
-        Ok(Box::new(
-            VirtiofsSession::start(&manifest, request.executable, request.quiet).await?,
-        ))
-    }
-}
-
-#[async_trait]
-impl StorageSession for VirtiofsSession {
-    fn runtime(&self) -> &Path {
-        &self.runtime
-    }
-    fn qemu_args(&self, memory: &str) -> Vec<String> {
-        self.manifest.qemu_args(&self.runtime, memory)
-    }
-    fn check(&mut self) -> io::Result<()> {
-        self.check()
-    }
-    async fn shutdown(&mut self) {
-        for daemon in &mut self.daemons {
-            daemon.process.stop().await;
-        }
-    }
 }

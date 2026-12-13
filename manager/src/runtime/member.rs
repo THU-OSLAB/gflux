@@ -122,11 +122,12 @@ impl Owner {
         bundle: &Path,
         console: Option<&Path>,
     ) -> io::Result<u8> {
-        let prepared = oci::prepare_member(
+        let prepared = oci::prepare_resources(
             bundle,
-            &state.join("control"),
-            &self.sandbox,
-            self.process.pid,
+            None,
+            false,
+            Some(&state.join("control")),
+            Some((&self.sandbox, self.process.pid)),
         )?;
         let tree = stage(state, &prepared)?;
         let slot = self.slot(state);

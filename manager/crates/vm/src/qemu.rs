@@ -2,7 +2,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use platform::{self, Accelerator, Os, Platform};
+use platform::{self, Accelerator};
 
 #[derive(Clone, Debug)]
 pub struct VmConfig {
@@ -20,21 +20,6 @@ pub struct VmConfig {
     pub vfio: Vec<String>,
 }
 impl VmConfig {
-    pub fn new(host: &dyn Platform) -> Self {
-        Self {
-            name: "gflux".into(),
-            image: "build/gflux-uos.iso".into(),
-            bios: None,
-            cpus: 1,
-            memory: "256M".into(),
-            accelerator: host.capabilities().default_accelerator,
-            cpu_model: None,
-            qemu: host.qemu_binary().into(),
-            host_cpus: None,
-            console_log: None,
-            vfio: Vec::new(),
-        }
-    }
     /// Extension parsers use false to handle OCI or storage options.
     pub fn set_option(&mut self, option: &str, value: String) -> Result<bool, String> {
         match option {
@@ -53,8 +38,8 @@ impl VmConfig {
         }
         Ok(true)
     }
-    pub fn parse(host: &dyn Platform, args: Vec<String>) -> Result<Self, String> {
-        let mut config = Self::new(host);
+    pub fn parse(args: Vec<String>) -> Result<Self, String> {
+        let mut config = Self::default();
         let mut iter = args.into_iter();
         while let Some(option) = iter.next() {
             let value = iter
@@ -64,13 +49,13 @@ impl VmConfig {
                 return Err(format!("unknown option {option:?}"));
             }
         }
-        config.validate(host)?;
+        config.validate()?;
         Ok(config)
     }
-    pub fn validate(&self, host: &dyn Platform) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         if !self.vfio.is_empty() {
-            if host.os() != Os::Linux || self.accelerator != Accelerator::Kvm {
-                return Err("VFIO requires Linux with the KVM accelerator".into());
+            if self.accelerator != Accelerator::Kvm {
+                return Err("VFIO requires the KVM accelerator".into());
             }
             if self.vfio.len() > 8 {
                 return Err("at most eight VFIO functions are supported".into());
@@ -101,25 +86,12 @@ impl VmConfig {
         {
             return Err("guest name may contain only ASCII letters, digits, '-' and '_'".into());
         }
-        if !host.capabilities().accelerators.contains(&self.accelerator) {
-            return Err(format!(
-                "{} accelerator is not supported by {:?}",
-                self.accelerator.name(),
-                host.os()
-            ));
-        }
         if self
             .host_cpus
             .as_ref()
             .is_some_and(|cpus| cpus.len() != self.cpus)
         {
             return Err("host CPU count must match VM CPU count".into());
-        }
-        if self.host_cpus.is_some() && !host.capabilities().exact_cpu_affinity {
-            return Err(format!(
-                "{:?} does not support exact CPU binding",
-                host.os()
-            ));
         }
         if self
             .console_log
@@ -188,12 +160,30 @@ impl VmConfig {
         args
     }
 }
+
+impl Default for VmConfig {
+    fn default() -> Self {
+        Self {
+            name: "gflux".into(),
+            image: "build/gflux-uos.iso".into(),
+            bios: None,
+            cpus: 1,
+            memory: "256M".into(),
+            accelerator: Accelerator::Kvm,
+            cpu_model: None,
+            qemu: platform::QEMU_BINARY.into(),
+            host_cpus: None,
+            console_log: None,
+            vfio: Vec::new(),
+        }
+    }
+}
+
 /// QEMU CPU model implied by an accelerator when the caller names none.
 fn cpu_model(accelerator: Accelerator) -> Option<&'static str> {
     match accelerator {
         Accelerator::Kvm => Some("host"),
         Accelerator::Tcg => Some("max"),
-        Accelerator::Whpx => None,
     }
 }
 
@@ -261,26 +251,25 @@ mod tests {
         ] {
             assert!(parse_bdf(bdf).is_err());
         }
-        let mut config = VmConfig::new(platform::current());
-        config.vfio = vec!["0000:69:00.2".into()];
+        let mut config = VmConfig {
+            vfio: vec!["0000:69:00.2".into()],
+            ..Default::default()
+        };
         let args = config.args(None, None);
         assert!(args.iter().any(
             |a| a == "vfio-pci,host=0000:69:00.2,id=gflux-vfio0,bus=pcie.0,addr=0x10,rombar=0"
         ));
         config.vfio.push(config.vfio[0].clone());
-        assert!(config.validate(platform::current()).is_err());
+        assert!(config.validate().is_err());
         config.vfio.pop();
         config.accelerator = Accelerator::Tcg;
-        assert!(config.validate(platform::current()).is_err());
+        assert!(config.validate().is_err());
     }
 
     #[test]
     fn rejects_bad_sizes_and_ranges() {
         for memory in ["", "0", "256M,id=x", "256MM", "-1G"] {
-            assert!(
-                VmConfig::parse(platform::current(), vec!["--memory".into(), memory.into()])
-                    .is_err()
-            );
+            assert!(VmConfig::parse(vec!["--memory".into(), memory.into()]).is_err());
         }
         assert_eq!(parse_cpu_list("4-6,9,2").unwrap(), vec![4, 5, 6, 9, 2]);
         for list in ["", "4-6,6", "7-3", "0-18446744073709551615"] {
@@ -289,8 +278,10 @@ mod tests {
     }
     #[test]
     fn preserves_paths_in_argv() {
-        let mut config = VmConfig::new(platform::current());
-        config.image = "path with spaces/guest.iso".into();
+        let config = VmConfig {
+            image: "path with spaces/guest.iso".into(),
+            ..Default::default()
+        };
         assert_eq!(
             config.args(None, None).last().unwrap(),
             "path with spaces/guest.iso"
