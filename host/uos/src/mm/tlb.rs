@@ -136,16 +136,12 @@ fn with_cache<T>(
         .with_mut(|local| operation(&mut local.cache, 0))
 }
 
-fn with_local<T>(operation: impl FnOnce(&mut CpuTlb) -> T) -> T {
-    LOCAL_TLB.access().with_mut(operation)
-}
-
 pub fn init_cpu() {
     let caps = capabilities();
     if caps.pcid {
         enable_pcid();
     }
-    with_local(|local| {
+    LOCAL_TLB.access().with_mut(|local| {
         local.cache.clear();
         local.pcid = caps.pcid;
         local.invpcid = caps.invpcid;

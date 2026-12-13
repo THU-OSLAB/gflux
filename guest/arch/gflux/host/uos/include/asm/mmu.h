@@ -3,15 +3,8 @@
 #define _ASM_GFLUX_MMU_H
 
 #ifndef __ASSEMBLY__
-#include <linux/errno.h>
-#include <linux/mutex.h>
-#include <linux/seqlock.h>
+#include <linux/types.h>
 
-struct mm_struct;
-struct task_struct;
-struct srcu_struct;
-struct ida;
-struct page;
 int gflux_arch_mmap_check(unsigned long address, unsigned long length,
 			  unsigned long flags);
 #define arch_mmap_check gflux_arch_mmap_check

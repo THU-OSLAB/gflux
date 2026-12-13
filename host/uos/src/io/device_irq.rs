@@ -176,7 +176,7 @@ pub fn handles(vector: u8) -> bool {
     (HARD_VECTOR..HARD_VECTOR + SLOTS as u8).contains(&vector)
 }
 
-pub fn interrupt(vector: u8, _frame: &mut crate::entry::frame::InterruptFrame) {
+pub fn interrupt(vector: u8) {
     let slot = usize::from(vector - HARD_VECTOR);
     let target = TARGETS[slot].load(Ordering::Acquire);
     crate::cpu::lapic::LocalApic::current().eoi();

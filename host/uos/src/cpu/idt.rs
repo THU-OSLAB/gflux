@@ -181,7 +181,7 @@ extern "C" fn gflux_interrupt(vector: u64, frame: &mut crate::entry::frame::Inte
             NOTIFY_VECTOR => crate::entry::notify::handle_notify_interrupt(frame),
             SIDECAR_REQUEST_VECTOR => smp::handle_sidecar_request(frame),
             SPURIOUS_VECTOR => {}
-            vector if device_irq::handles(vector) => device_irq::interrupt(vector, frame),
+            vector if device_irq::handles(vector) => device_irq::interrupt(vector),
             _ => crate::halt(),
         }
     }

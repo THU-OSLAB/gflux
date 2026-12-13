@@ -4,7 +4,7 @@ use crate::boot::BootArena;
 use crate::mm::layout::physical_pointer;
 use core::alloc::Layout;
 use core::ptr::{copy_nonoverlapping, write_bytes};
-use gflux_abi::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START, LoadSegment, PF_WRITE};
+use gflux_abi::elf::{ElfImage, LINUX_IMAGE_END, LINUX_IMAGE_START, LoadSegment};
 use gflux_abi::uos::boot::SharedSegment;
 pub(crate) mod pages;
 
@@ -14,7 +14,6 @@ pub struct ImageSeed {
     pub image: u64,
     pub segments: [Option<LoadSegment>; MAX_SEGMENTS],
     pub segment_count: usize,
-    pub readonly_bytes: u64,
 }
 
 impl ImageSeed {
@@ -30,7 +29,6 @@ impl ImageSeed {
             false,
         );
         let mut segments = [None; MAX_SEGMENTS];
-        let mut readonly_bytes = 0;
         let mut segment_count = 0;
         for segment in elf.segments() {
             let bytes = (segment.memory_size + 4095) & !4095;
@@ -43,9 +41,6 @@ impl ImageSeed {
                     segment.file_size,
                 );
             }
-            if segment.flags & PF_WRITE == 0 {
-                readonly_bytes += bytes;
-            }
             segments[segment_count] = Some(segment);
             segment_count += 1;
         }
@@ -54,7 +49,6 @@ impl ImageSeed {
             image,
             segments,
             segment_count,
-            readonly_bytes,
         }
     }
 

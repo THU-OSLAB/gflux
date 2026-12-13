@@ -216,10 +216,9 @@ pub unsafe fn load(host_cpu_mask: u64) -> Option<u64> {
             }
         }
         crate::println!(
-            "[gflux-uos] instance {} ready: host_cpu_mask={:#x} seed_ro_bytes={} bias={:#x} root={:#x} RAM={:#x}+{:#x}",
+            "[gflux-uos] instance {} ready: host_cpu_mask={:#x} bias={:#x} root={:#x} RAM={:#x}+{:#x}",
             index + 1,
             assignment.host_cpu_mask,
-            seed.readonly_bytes,
             bias,
             pt_start,
             pool_start,

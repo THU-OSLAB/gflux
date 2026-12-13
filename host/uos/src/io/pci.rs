@@ -36,10 +36,6 @@ fn write32(devfn: u8, offset: usize, value: u32) {
     }
 }
 
-fn command(devfn: u8, value: u16) {
-    write16(devfn, 4, value);
-}
-
 fn write16(devfn: u8, offset: usize, value: u16) {
     select(devfn, offset);
     unsafe {
@@ -63,7 +59,7 @@ pub fn initialize() {
             continue;
         }
         // Firmware resources are frozen before any Linux DMA can start.
-        command(devfn, 0x400);
+        write16(devfn, 4, 0x400);
         config[1] = (config[1] & 0xffff_0000) | 0x400;
         let mut masks = [0; 6];
         for (bar, mask) in masks.iter_mut().enumerate() {

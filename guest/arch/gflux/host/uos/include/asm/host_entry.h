@@ -7,8 +7,6 @@
 #include <asm/fpu/sched.h>
 #include <asm/ptrace.h>
 
-#define ARCH_EXIT_TO_USER_MODE_WORK _TIF_GFLUX_RSEQ
-
 static __always_inline void gflux_restore_user_fpstate(unsigned long ti_work)
 {
 	if (unlikely(ti_work & (1 << TIF_NEED_FPU_LOAD))) {

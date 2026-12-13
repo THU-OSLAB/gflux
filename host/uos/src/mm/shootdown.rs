@@ -34,10 +34,6 @@ impl TlbMailbox {
 }
 const _: () = assert!(size_of::<TlbMailbox>() == 128);
 
-pub(crate) fn tlb_mailbox(cpu: usize) -> &'static TlbMailbox {
-    crate::sched::tlb_mailbox(cpu)
-}
-
 /// host control traffic is independent of guest's software IRQ-enable state.
 /// Snapshot the request before invalidation; never acknowledge a newer
 /// generation read only after the flush has already completed.
@@ -49,7 +45,7 @@ pub fn handle_tlb_interrupt() {
 /// A CPU spinning inside a CLI syscall must still retire private host TLB work.
 /// No guest handler or shared state is touched, and the later hardware IPI owns EOI.
 pub fn poll_tlb_request() {
-    let local = tlb_mailbox(local_state().id());
+    let local = crate::sched::tlb_mailbox(local_state().id());
     let generation = local.request.generation.load(Ordering::Acquire);
     if local.ack.load(Ordering::Acquire) == generation {
         return;
@@ -78,23 +74,16 @@ pub fn poll_tlb_request() {
 /// The loader reuses physical probe frames for Linux. Revoke the probe's
 /// user aliases and wait for every CPU's TLB before writing those frames.
 pub fn synchronize_loader_mappings() {
-    synchronize_mappings(online_mask());
-}
-
-pub(crate) static COORDINATOR: CacheAligned<crate::sync::lock::TargetLock> =
-    CacheAligned::new(crate::sync::lock::TargetLock::new());
-
-/// A permanently halted host_cpu cannot acknowledge future IPIs. Finish any
-/// earlier request and remove it from target snapshots under the same lock
-/// used by publishers. Its core assignment and Linux memory remain reserved.
-pub fn synchronize_mappings(mask: u64) {
     synchronize_tlb(
-        mask,
+        online_mask(),
         crate::mm::tlb::Invalidation::All {
             owner: crate::instance::current_owner(),
         },
     );
 }
+
+pub(crate) static COORDINATOR: CacheAligned<crate::sync::lock::TargetLock> =
+    CacheAligned::new(crate::sync::lock::TargetLock::new());
 
 pub fn synchronize_tlb(mask: u64, scope: crate::mm::tlb::Invalidation) {
     if mask == 0 {
@@ -135,7 +124,7 @@ pub fn synchronize_tlb(mask: u64, scope: crate::mm::tlb::Invalidation) {
         if id == current || online & (1_u64 << id) == 0 {
             continue;
         }
-        let remote = tlb_mailbox(id);
+        let remote = crate::sched::tlb_mailbox(id);
         let generation = remote
             .request
             .generation
@@ -165,7 +154,7 @@ pub fn synchronize_tlb(mask: u64, scope: crate::mm::tlb::Invalidation) {
         if generation == 0 {
             continue;
         }
-        while tlb_mailbox(id).ack.load(Ordering::Acquire) != generation {
+        while crate::sched::tlb_mailbox(id).ack.load(Ordering::Acquire) != generation {
             poll_tlb_request();
             core::hint::spin_loop();
         }

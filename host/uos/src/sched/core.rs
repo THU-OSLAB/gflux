@@ -65,7 +65,7 @@ pub(crate) fn install(arena: &mut BootArena, instances: &'static [crate::instanc
         while mask != 0 {
             let vm_cpu = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            let value = InstanceCpu::new(arena, instance, vm_cpu, slots[vm_cpu]);
+            let value = InstanceCpu::new(instance, vm_cpu, slots[vm_cpu]);
             let cpu = arena.value(value);
             unsafe {
                 pointers.add(logical).write(cpu);

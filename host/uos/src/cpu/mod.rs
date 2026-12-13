@@ -144,22 +144,3 @@ unsafe fn outb(port: u16, value: u8) {
         asm!("out dx, al", in("dx") port, in("al") value, options(nostack, nomem));
     }
 }
-
-const CPUID_APIC: u32 = 1 << 9;
-const CPUID_VMX: u32 = 1 << 5;
-const CPUID_X2APIC: u32 = 1 << 21;
-#[derive(Clone, Copy)]
-pub struct CpuFeatures {
-    pub apic: bool,
-    pub x2apic: bool,
-    pub vmx: bool,
-}
-
-pub fn cpu_features() -> CpuFeatures {
-    let leaf1 = core::arch::x86_64::__cpuid(1);
-    CpuFeatures {
-        apic: leaf1.edx & CPUID_APIC != 0,
-        x2apic: leaf1.ecx & CPUID_X2APIC != 0,
-        vmx: leaf1.ecx & CPUID_VMX != 0,
-    }
-}

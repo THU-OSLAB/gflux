@@ -103,11 +103,6 @@ pub extern "C" fn gflux_main(boot_magic: u32, boot_info: u32) -> ! {
 
     crate::cpu::idt::init_idt();
 
-    let features = crate::cpu::cpu_features();
-    println!(
-        "  cpu.apic={} cpu.x2apic={} cpu.vmx={}",
-        features.apic, features.x2apic, features.vmx
-    );
     unsafe {
         plan::stage(boot_info);
     }

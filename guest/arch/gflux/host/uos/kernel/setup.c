@@ -86,9 +86,6 @@ subsys_initcall(topology_init);
 
 void __init __noreturn gflux_start_kernel(const struct gflux_boot_info *boot)
 {
-	if (boot->cpu_count < 1 || boot->cpu_count > NR_CPUS)
-		panic("invalid gflux CPU count %u (expected 1..%d)",
-		      boot->cpu_count, NR_CPUS);
 	gflux_nr_cpus = boot->cpu_count;
 
 	scnprintf(boot_command_line, COMMAND_LINE_SIZE, "%s mem=%llu",

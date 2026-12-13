@@ -2,7 +2,6 @@
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 use crate::MAX_CPUS;
-use crate::boot::BootArena;
 use crate::boot::cpu_assignment::{CpuAssignment, UNASSIGNED_HOST_CPU};
 use crate::cpu::deadline::DeadlineTimer;
 use crate::cpu::percpu::{Affine, LocalGuard};
@@ -169,12 +168,7 @@ pub(crate) struct InstanceCpu {
 }
 
 impl InstanceCpu {
-    pub(crate) fn new(
-        _arena: &mut BootArena,
-        instance: &'static super::Instance,
-        vm_cpu: usize,
-        slot: usize,
-    ) -> Self {
+    pub(crate) fn new(instance: &'static super::Instance, vm_cpu: usize, slot: usize) -> Self {
         let state = Endpoint::new();
         state.bind_vm_cpu(vm_cpu);
         let logical = (instance.cpu_mask() & ((1_u64 << vm_cpu) - 1)).count_ones() as u8;
