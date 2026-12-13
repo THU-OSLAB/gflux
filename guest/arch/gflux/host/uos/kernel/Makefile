@@ -12,4 +12,4 @@ obj-y += platform.o irq.o ../../../kernel/
 obj-$(CONFIG_SMP) += smpboot.o topology.o
 
 obj-y += entry.o process.o ptrace.o
-obj-y += timer.o strlen_64.o
+obj-y += timer.o
