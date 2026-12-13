@@ -55,7 +55,8 @@ internals tested on Ubuntu 6.8.0-155-generic.
 
 ## Shadow
 
-Each open file of `/dev/gflux` belongs to one host mm. It owns guest RAM registration,
+The module registers the misc device `/dev/gflux` with mode 0600. Each open
+file belongs to one host mm. It owns guest RAM registration,
 application shadow roots, and registered vCPUs. A guest task
 switch binds a shadow root without changing the host mm. A published leaf
 holds no page reference. One MMU notifier per host mm clears leaves when the
