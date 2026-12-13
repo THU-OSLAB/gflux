@@ -121,12 +121,6 @@ impl TargetLock {
     }
 }
 
-impl Default for TargetLock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 pub struct TargetGuard<'a> {
     lock: &'a TargetLock,
     mask: u64,

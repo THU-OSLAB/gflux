@@ -10,7 +10,6 @@
 .set SIDECAR_REQUEST_VECTOR,    0xf7
 .set CONTROL_CPU_READY,      1
 .set BRINGUP_GFLUX_ID,          1
-.set CONTROL_HANDLER_STACK_OFFSET, 8
 
 /* Only this privilege-changing stub executes at CPL0. Keep it in the host
  * high-half text rather than exposing privileged entry code in the payload.

@@ -96,11 +96,6 @@ pub fn physical_pointer<T>(physical: u64) -> *mut T {
 
 #[cfg(test)]
 mod tests {
-    pub const fn linux_shared_address(address: u64) -> bool {
-        (address >= LINUX_SHARED_START && address < GUEST_DIRECT_BASE + LINUX_PHYSICAL_LIMIT)
-            || (address >= GUEST_DIRECT_BASE + MMIO_END && address < LINUX_SHARED_END)
-    }
-
     use super::*;
 
     #[test]
@@ -140,8 +135,11 @@ mod tests {
             assert!(range.end <= USER_END);
             assert!(range.start.is_multiple_of(PAGE_SIZE));
             assert!(range.end.is_multiple_of(PAGE_SIZE));
-            assert!(!user_range_valid(range.start, PAGE_SIZE));
-            assert!(!user_range_valid(range.end - PAGE_SIZE, PAGE_SIZE));
+            assert!(
+                USER_RESERVED
+                    .iter()
+                    .any(|reserved| range.start >= reserved.start && range.end <= reserved.end)
+            );
             previous = range.end;
         }
         for range in &boot.reserved[boot.reserved_count as usize..] {
@@ -165,12 +163,6 @@ mod tests {
             KERNEL_WINDOW - 1
         );
         assert_eq!(probe_physical(PROBE_END - 1), 8 * 1024 * 1024 - 1);
-        assert!(linux_shared_address(LINUX_SHARED_START));
-        assert!(linux_shared_address(LINUX_SHARED_END - 1));
-        assert!(!linux_shared_address(PROBE_START));
-        assert!(!linux_shared_address(PROBE_END - 1));
-        assert!(!linux_shared_address(GUEST_DIRECT_BASE + MMIO_START));
-        assert!(linux_shared_address(GUEST_DIRECT_BASE + MMIO_END));
     }
 
     #[test]
@@ -202,49 +194,5 @@ mod tests {
     #[should_panic]
     fn reject_unmapped_physical_address() {
         direct_address(DIRECT_SIZE);
-    }
-    /// A guest has no host VMA reservation to duplicate. Linux owns the VMA tree;
-    /// The host admits only ranges that cannot replace its mappings.
-    pub fn user_range_valid(address: u64, length: u64) -> bool {
-        let Some(end) = address.checked_add(length) else {
-            return false;
-        };
-        length != 0
-            && address.is_multiple_of(PAGE_SIZE)
-            && length.is_multiple_of(PAGE_SIZE)
-            && end <= USER_END
-            && USER_RESERVED
-                .iter()
-                .all(|range| address >= range.end || end <= range.start)
-    }
-
-    #[test]
-    fn accepts_only_nonoverlapping_application_intervals() {
-        assert!(user_range_valid(0, PAGE_SIZE));
-        assert!(user_range_valid(0x100000, PAGE_SIZE));
-        assert!(user_range_valid(0, PROBE_START));
-        assert!(user_range_valid(4 * 1024 * 1024, PAGE_SIZE));
-        assert!(user_range_valid(PROBE_END, PAGE_SIZE));
-        assert!(user_range_valid(IDENTITY_END, PAGE_SIZE));
-        assert!(user_range_valid(MMIO_START - PAGE_SIZE, 2 * PAGE_SIZE));
-        assert!(user_range_valid(MMIO_END - PMD_SIZE, PMD_SIZE));
-        assert!(user_range_valid(MMIO_END, PAGE_SIZE));
-        assert!(user_range_valid(USER_END - PAGE_SIZE, PAGE_SIZE));
-        for (address, length) in [
-            (LINUX_SHARED_START, PAGE_SIZE),
-            (LINUX_SHARED_START - PAGE_SIZE, 2 * PAGE_SIZE),
-            (LINUX_SHARED_END - PAGE_SIZE, 2 * PAGE_SIZE),
-            (PROBE_START, PAGE_SIZE),
-            (PROBE_START - PAGE_SIZE, 2 * PAGE_SIZE),
-            (PROBE_END - PAGE_SIZE, 2 * PAGE_SIZE),
-            (VMALLOC_START - PAGE_SIZE, 2 * PAGE_SIZE),
-            (USER_END, PAGE_SIZE),
-            (u64::MAX - PAGE_SIZE + 1, PAGE_SIZE),
-            (IDENTITY_END, 0),
-            (IDENTITY_END + 1, PAGE_SIZE),
-            (IDENTITY_END, PAGE_SIZE - 1),
-        ] {
-            assert!(!user_range_valid(address, length));
-        }
     }
 }

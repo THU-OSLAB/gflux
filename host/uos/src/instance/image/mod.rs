@@ -70,7 +70,7 @@ impl ImageSeed {
         }
     }
 
-    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
+    #[cfg(debug_assertions)]
     pub fn contains(&self, address: u64, end: u64) -> bool {
         self.segments[..self.segment_count]
             .iter()

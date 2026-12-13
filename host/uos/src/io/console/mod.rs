@@ -5,12 +5,9 @@ use gflux_abi::uos::syscall::Syscall;
 
 // Each guest uses the generic HVC polling task, driven by its Linux timers.
 // Console input requires no sidecar poll loop or global wakeup destination.
-pub fn syscall(operation: Syscall, address: u64, length: u64, _cpu: u8) -> i64 {
+pub fn syscall(operation: Syscall, address: u64, length: u64) -> i64 {
     match operation {
         Syscall::ConsoleRead => read(address, length),
-        // Reserved wire opcode; this transport no longer subscribes to a
-        // sidecar-generated console IRQ.
-        Syscall::ConsoleSubscribe => -95,
         _ => GATE_INVALID_ARGUMENT,
     }
 }

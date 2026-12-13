@@ -9,7 +9,6 @@
  */
 #define GFLUX_EVENT_TIMER 1
 #define GFLUX_EVENT_IPI_BASE 3
-#define GFLUX_EVENT_CONSOLE 7
 #define GFLUX_EVENT_DEVICE_BASE 8
 #define GFLUX_EVENT_DEVICE_COUNT 32
 #define GFLUX_EVENT_BITS 64
@@ -24,10 +23,8 @@ enum gflux_ipi_type {
 };
 
 _Static_assert(GFLUX_EVENT_TIMER < GFLUX_EVENT_IPI_BASE, "timer/IPI overlap");
-_Static_assert(GFLUX_EVENT_IPI_BASE + GFLUX_IPI_NR == GFLUX_EVENT_CONSOLE,
-	       "IPI/console boundary");
-_Static_assert(GFLUX_EVENT_CONSOLE + 1 == GFLUX_EVENT_DEVICE_BASE,
-	       "console/device boundary");
+_Static_assert(GFLUX_EVENT_IPI_BASE + GFLUX_IPI_NR <= GFLUX_EVENT_DEVICE_BASE,
+	       "IPI/device overlap");
 _Static_assert(GFLUX_EVENT_DEVICE_BASE + GFLUX_EVENT_DEVICE_COUNT <= GFLUX_EVENT_BITS,
 	       "event bits exhausted");
 #endif

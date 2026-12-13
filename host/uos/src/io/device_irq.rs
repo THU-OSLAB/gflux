@@ -27,7 +27,6 @@ static ROUTES: SpinLock<[Route; SLOTS]> = SpinLock::new(
     }; SLOTS],
 );
 static TARGETS: [AtomicU8; SLOTS] = [const { AtomicU8::new(NONE) }; SLOTS];
-static OWNERS: [AtomicU8; SLOTS] = [const { AtomicU8::new(0) }; SLOTS];
 
 fn read(address: u64) -> u32 {
     unsafe { read_volatile(crate::mm::layout::physical_pointer(address)) }
@@ -125,10 +124,6 @@ pub fn syscall(operation: Syscall, first: u64, second: u64, value: u64, logical:
                     identity: Some(identity),
                     table,
                 };
-                OWNERS[slot].store(
-                    crate::entry::notify::syscall_state().owner() as u8,
-                    Ordering::Relaxed,
-                );
                 TARGETS[slot].store(cpu, Ordering::Release);
                 write(table + CONTROL_OFFSET, control & MASKED);
             }

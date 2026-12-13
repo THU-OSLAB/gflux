@@ -73,12 +73,6 @@ impl<const SLOTS: usize> ControlMailbox<SLOTS> {
     }
 }
 
-impl<const SLOTS: usize> Default for ControlMailbox<SLOTS> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;

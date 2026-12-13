@@ -169,12 +169,6 @@ impl<const N: usize> PcidCache<N> {
     }
 }
 
-impl<const N: usize> Default for PcidCache<N> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

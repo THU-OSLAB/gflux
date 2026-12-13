@@ -93,9 +93,7 @@ fn dispatch_host_op(frame: &mut crate::entry::frame::GeneralRegisters, width: &A
     match operation {
         Syscall::ImagePrivate => {
             frame.rax = crate::instance::current().map_or(GATE_INVALID_ARGUMENT, |i| {
-                if frame.rdi == 0 {
-                    i.memory().image_pages().copied_pages() as i64
-                } else if frame.rdi < crate::mm::layout::GUEST_DIRECT_BASE {
+                if frame.rdi < crate::mm::layout::GUEST_DIRECT_BASE {
                     crate::instance::image::pages::seed_virtual(frame.rdi)
                         .map_or(GATE_INVALID_ARGUMENT, |p| p as i64)
                 } else {
@@ -141,10 +139,6 @@ fn dispatch_host_op(frame: &mut crate::entry::frame::GeneralRegisters, width: &A
             frame.rax =
                 crate::mm::syscall::switch(local.owner(), local.id() as u8, frame.rdi) as u64;
         }
-        Syscall::MmRoot => {
-            frame.rax =
-                crate::mm::syscall::current_root(local.owner(), local.id() as u8, frame.rdi) as u64;
-        }
         Syscall::MmInvalidate => {
             frame.rax = crate::mm::syscall::invalidate(
                 local.owner(),
@@ -179,10 +173,8 @@ fn dispatch_host_op(frame: &mut crate::entry::frame::GeneralRegisters, width: &A
                 frame.rdx,
             ) as u64;
         }
-        Syscall::ConsoleSubscribe | Syscall::ConsoleRead => {
-            frame.rax =
-                crate::io::console::syscall(operation, frame.rdi, frame.rsi, local.id() as u8)
-                    as u64;
+        Syscall::ConsoleRead => {
+            frame.rax = crate::io::console::syscall(operation, frame.rdi, frame.rsi) as u64;
         }
         Syscall::ConsoleWrite => {
             frame.rax = crate::io::console::write(frame.rdi, frame.rsi, frame.rdx) as u64

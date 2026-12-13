@@ -160,7 +160,6 @@ fn main() {
             &[
                 ("GFLUX_EVENT_TIMER", "EVENT_TIMER", "u8"),
                 ("GFLUX_EVENT_IPI_BASE", "EVENT_IPI_BASE", "u8"),
-                ("GFLUX_EVENT_CONSOLE", "EVENT_CONSOLE", "u8"),
                 ("GFLUX_EVENT_DEVICE_BASE", "EVENT_DEVICE_BASE", "u8"),
                 ("GFLUX_EVENT_DEVICE_COUNT", "EVENT_DEVICE_COUNT", "usize"),
                 ("GFLUX_EVENT_BITS", "EVENT_BITS", "usize"),

@@ -132,7 +132,7 @@ impl InstanceMemory {
                 || (physical >= self.ram_start && physical < self.ram_end))
     }
 
-    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
+    #[cfg(debug_assertions)]
     pub(crate) fn physical_span(&self, address: u64, end: u64) -> bool {
         if let Some(seed) = self.seed {
             (address >= self.bias + LINUX_IMAGE_START && end <= self.bias + self.size)

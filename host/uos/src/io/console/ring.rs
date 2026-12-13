@@ -58,12 +58,6 @@ impl<const N: usize> ConsoleRing<N> {
     }
 }
 
-impl<const N: usize> Default for ConsoleRing<N> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

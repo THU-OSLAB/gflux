@@ -20,7 +20,7 @@
 
 struct gflux_device_irq {
 	struct irq_desc *desc;
-	unsigned int irq, slot, cpu, bdf, entry;
+	unsigned int slot, bdf, entry;
 };
 static struct gflux_device_irq __rcu *routes[GFLUX_EVENT_DEVICE_COUNT];
 
@@ -40,7 +40,6 @@ static int gflux_msix_affinity(struct irq_data *data, const struct cpumask *mask
 		return ret;
 	if (WARN_ON_ONCE(ret != route->slot))
 		return -EINVAL;
-	WRITE_ONCE(route->cpu, cpu);
 	msg.address_lo = message.address_lo;
 	msg.address_hi = message.address_hi;
 	msg.data = message.data;
@@ -91,10 +90,8 @@ int arch_setup_msi_irq(struct pci_dev *dev, struct msi_desc *desc)
 		ret = -EINVAL;
 		goto unbind;
 	}
-	route->irq = irq;
 	route->desc = irq_to_desc(irq);
 	route->slot = slot;
-	route->cpu = cpu;
 	route->bdf = dev->bus->number << 8 | dev->devfn;
 	route->entry = desc->msi_index;
 	irq_set_chip_data(irq, route);

@@ -28,7 +28,6 @@
 static int gflux_timer_irq;
 struct irq_desc *gflux_timer_desc;
 static DEFINE_PER_CPU_SHARED_ALIGNED(struct gflux_timer_state, timer_state);
-static DEFINE_PER_CPU(bool, timer_logged);
 
 static int gflux_clock_next_event(unsigned long delta,
 				  struct clock_event_device *ce)
@@ -112,12 +111,6 @@ static irqreturn_t gflux_timer_interrupt(int irq, void *dev_id)
 	 */
 	if (!gflux_timer_claim(this_cpu_ptr(&timer_state)))
 		return IRQ_HANDLED;
-	if (!this_cpu_read(timer_logged)) {
-		this_cpu_write(timer_logged, true);
-		pr_info("gflux shared timer delivery: cpu=%u arm_claim_host_calls=0\n",
-			smp_processor_id());
-	}
-
 	dev->event_handler(dev);
 
 	return IRQ_HANDLED;

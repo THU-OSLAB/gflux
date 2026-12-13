@@ -10,7 +10,7 @@
  * these vectors is bit n of the switcher's 64-bit pending word, so the range
  * must avoid every fixed vector: the timer (1), queued host signals (2), the
  * IPI range (GFLUX_IRQ_VECTOR_IPI through GFLUX_IRQ_VECTOR_IPI + GFLUX_IPI_NR
- * - 1), the uos console vector (7) and the uos device range (8..39). Vectors
+ * - 1) and the uos device range (8..39). Vectors
  * 40..63 are unassigned on both hosts; the linux host reserves them for
  * descriptors bound at run time.
  */

@@ -9,10 +9,6 @@ pub struct DeadlineTimer(AtomicU64);
 const _: () = assert!(core::mem::size_of::<DeadlineTimer>() == 64);
 
 impl DeadlineTimer {
-    pub const fn new() -> Self {
-        Self(AtomicU64::new(0))
-    }
-
     pub fn arm(&self, now: u64, delta: u64) -> bool {
         let deadline = if delta == 0 {
             0
@@ -48,17 +44,15 @@ impl DeadlineTimer {
     }
 }
 
-impl Default for DeadlineTimer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
 
     // Helpers for the host model tests, absent from the host runtime API.
     impl DeadlineTimer {
+        pub const fn new() -> Self {
+            Self(AtomicU64::new(0))
+        }
+
         pub fn claim(&self) -> bool {
             self.0
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {

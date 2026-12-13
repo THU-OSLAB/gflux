@@ -27,14 +27,12 @@ fn mutable_segment(memory: &InstanceMemory, offset: u64) -> Option<&LoadSegment>
 
 pub(crate) struct ImagePages {
     lock: SpinLock<()>,
-    copied: AtomicU64,
 }
 
 impl ImagePages {
     pub(crate) const fn new() -> Self {
         Self {
             lock: SpinLock::new(()),
-            copied: AtomicU64::new(0),
         }
     }
 
@@ -93,12 +91,7 @@ impl ImagePages {
         unsafe {
             asm!("invlpg [{}]", in(reg) GUEST_DIRECT_BASE + page, options(nostack, preserves_flags));
         }
-        self.copied.fetch_add(1, Ordering::Relaxed);
         Some(target + (offset & (PAGE - 1)))
-    }
-
-    pub(crate) fn copied_pages(&self) -> u64 {
-        self.copied.load(Ordering::Relaxed)
     }
 }
 

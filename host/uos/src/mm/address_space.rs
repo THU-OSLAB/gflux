@@ -83,13 +83,6 @@ impl AuthorizedAddressSpace<'_> {
 }
 
 impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
-    pub const fn new() -> Self {
-        assert!(SLOTS <= u16::MAX as usize);
-        Self {
-            slots: [const { AddressSpaceSlot::new() }; SLOTS],
-        }
-    }
-
     /// Initialize a table in an aligned, supervisor-only physical reserve
     /// without constructing the whole table on a small boot stack.
     ///
@@ -228,12 +221,6 @@ impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
     }
 }
 
-impl<const SLOTS: usize> Default for AddressSpaceTable<SLOTS> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 // Slots are independently owned by different address spaces; the aligned
 // wrapper keeps distinct slot locks off one cache line.
 #[repr(transparent)]
@@ -330,6 +317,13 @@ mod tests {
 
     // Helpers for the host model tests, absent from the host runtime API.
     impl<const SLOTS: usize> AddressSpaceTable<SLOTS> {
+        pub const fn new() -> Self {
+            assert!(SLOTS <= u16::MAX as usize);
+            Self {
+                slots: [const { AddressSpaceSlot::new() }; SLOTS],
+            }
+        }
+
         /// Bind a handle to a pinned host_cpu and return the host-authorized CR3 frame.
         pub fn activate(
             &self,
@@ -369,18 +363,6 @@ mod tests {
             Ok(data.shootdown_pending)
         }
 
-        /// Create a distinct address-space object for a fork child. Page-table COW
-        /// construction happens before this call and supplies the new root frame.
-        pub fn clone_for_fork(
-            &self,
-            parent: AddressSpaceHandle,
-            child_owner: u64,
-            child_root_frame: u64,
-        ) -> Result<AddressSpaceHandle, AddressSpaceError> {
-            self.validate(parent)?;
-            self.create(child_owner, child_root_frame)
-        }
-
         pub fn active_host_cpus(
             &self,
             handle: AddressSpaceHandle,
@@ -396,12 +378,6 @@ mod tests {
             let data = slot.lock();
             validate_locked(&data, handle)?;
             Ok(data.tlb_generation)
-        }
-
-        fn validate(&self, handle: AddressSpaceHandle) -> Result<(), AddressSpaceError> {
-            let slot = self.slot(handle)?;
-            let data = slot.lock();
-            validate_locked(&data, handle)
         }
     }
 
@@ -494,18 +470,6 @@ mod tests {
             Err(AddressSpaceError::StaleHandle)
         );
         assert_eq!(table.owner(current), Ok(OWNER + 1));
-    }
-
-    #[test]
-    fn fork_child_has_distinct_identity_and_root() {
-        let table = AddressSpaceTable::<2>::new();
-        let parent = table.create(OWNER, ROOT).unwrap();
-        let child = table
-            .clone_for_fork(parent, OWNER + 1, ROOT + PAGE_SIZE)
-            .unwrap();
-        assert_ne!(parent, child);
-        assert_eq!(table.activate(parent, 0), Ok(ROOT));
-        assert_eq!(table.activate(child, 1), Ok(ROOT + PAGE_SIZE));
     }
 
     #[test]

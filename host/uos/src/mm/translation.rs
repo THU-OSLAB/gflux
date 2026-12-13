@@ -1,5 +1,5 @@
 //! Runtime page translation and authenticated guest buffers.
-#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+#[cfg(debug_assertions)]
 use core::ptr::read_unaligned;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -109,7 +109,7 @@ fn walk(mut table: u64, address: u64, allow: impl Fn(u64) -> bool) -> Option<(u6
     None
 }
 
-#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+#[cfg(debug_assertions)]
 fn kernel_buffer_range(address: u64, length: usize) -> bool {
     address.checked_add(length as u64).is_some_and(|end| {
         shared_span(address, end) || (address >= VMALLOC_START && end <= VMALLOC_END)
@@ -120,7 +120,7 @@ fn shared_span(address: u64, end: u64) -> bool {
     crate::instance::current().is_some_and(|i| i.memory().shared_span(address, end))
 }
 
-#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+#[cfg(debug_assertions)]
 fn physical_shared_range(address: u64, end: u64) -> bool {
     crate::instance::current().is_some_and(|i| i.memory().physical_span(address, end))
 }
@@ -134,12 +134,12 @@ fn physical_shared_range(address: u64, end: u64) -> bool {
 /// The destination must not overlap the source. Diagnostic builds retain the
 /// software walk; it is not a substitute for this lifetime contract.
 pub unsafe fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
-    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
+    #[cfg(debug_assertions)]
     {
         checked_copy_from_kernel_buffer(address, output)
     }
 
-    #[cfg(not(any(debug_assertions, feature = "trusted-checks")))]
+    #[cfg(not(debug_assertions))]
     {
         unsafe { copy_kernel_bytes(address as *const u8, output.as_mut_ptr(), output.len()) };
         true
@@ -152,19 +152,19 @@ pub unsafe fn copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
 /// The authenticated/registered destination must be writable, nonoverlapping
 /// with input and kept mapped/exclusively owned through this operation.
 pub unsafe fn copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
-    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
+    #[cfg(debug_assertions)]
     {
         checked_copy_to_kernel_buffer(address, input)
     }
 
-    #[cfg(not(any(debug_assertions, feature = "trusted-checks")))]
+    #[cfg(not(debug_assertions))]
     {
         unsafe { copy_kernel_bytes(input.as_ptr(), address as *mut u8, input.len()) };
         true
     }
 }
 
-#[cfg(not(any(debug_assertions, feature = "trusted-checks")))]
+#[cfg(not(debug_assertions))]
 unsafe fn copy_kernel_bytes(source: *const u8, destination: *mut u8, length: usize) {
     // Preserve explicit loads/stores of cross-domain memory. No software
     // translation is needed: kernel mappings are shared by all guest roots.
@@ -184,7 +184,7 @@ unsafe fn copy_kernel_bytes(source: *const u8, destination: *mut u8, length: usi
     }
 }
 
-#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+#[cfg(debug_assertions)]
 fn checked_copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
     if !kernel_buffer_range(address, output.len()) {
         return false;
@@ -218,7 +218,7 @@ fn checked_copy_from_kernel_buffer(address: u64, output: &mut [u8]) -> bool {
     true
 }
 
-#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+#[cfg(debug_assertions)]
 fn checked_copy_to_kernel_buffer(address: u64, input: &[u8]) -> bool {
     if !kernel_buffer_range(address, input.len()) {
         return false;

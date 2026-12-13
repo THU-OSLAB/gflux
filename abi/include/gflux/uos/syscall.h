@@ -22,7 +22,7 @@ enum gflux_abi_syscall_op {
 
 /* IMAGE_PRIVATE: a kernel image VA acquires stable private backing before
  * physical address export. A Seed GPA resolves only while mapped in this
- * instance; zero returns the number of image pages materialized so far.
+ * instance.
  */
 
 /* IRQ_BIND(bdf, table_entry, message_pointer, guest_cpu) creates or updates

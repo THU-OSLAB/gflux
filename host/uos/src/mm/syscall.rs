@@ -1,10 +1,10 @@
 //! Address-space operations requested by the guest.
 use core::ops::{Deref, DerefMut};
-#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+#[cfg(debug_assertions)]
 use core::ptr::read_volatile;
 
 use super::address_space::{AddressSpaceError, AddressSpaceHandle, AddressSpaceTable};
-#[cfg(any(debug_assertions, feature = "trusted-checks"))]
+#[cfg(debug_assertions)]
 use super::layout::PGD_SHIFT;
 use super::layout::{PAGE_SIZE, USER_END, physical_pointer};
 use crate::sync::lock::{CacheAligned, SpinLock, SpinLockGuard};
@@ -165,7 +165,7 @@ pub fn create(owner: u64, root: u64, kernel: u64) -> i64 {
     // The guest is part of the TCB and owns PGD construction and publication.
     // With debug assertions, verify that a fresh root has an empty user half
     // and, for an application root, the same kernel half as the template.
-    #[cfg(any(debug_assertions, feature = "trusted-checks"))]
+    #[cfg(debug_assertions)]
     for index in 0..512 {
         let entry = unsafe { read_volatile(physical_pointer::<u64>(root).add(index)) };
         if index < (USER_END >> PGD_SHIFT) as usize {
@@ -265,31 +265,6 @@ pub fn destroy(owner: u64, raw: u64) -> i64 {
         // guest owns/reclaims the root after this return, not a second host tree.
         Ok(())
     })())
-}
-
-/// Diagnostic: compare the actual CR3 with the registered guest PGD.
-pub fn current_root(owner: u64, host_cpu: u8, raw: u64) -> i64 {
-    if usize::from(host_cpu) >= crate::MAX_CPUS {
-        return EINVAL;
-    }
-    debug_assert_eq!(
-        usize::from(host_cpu),
-        crate::entry::notify::syscall_state().id()
-    );
-    let Ok(handle) = decode(raw) else {
-        return ESTALE;
-    };
-    let _guard =
-        locks()[usize::from(handle.slot)].lock_with(crate::mm::shootdown::poll_tlb_request);
-    if let Err(error) = authorize(owner, handle) {
-        return error;
-    }
-    if active().with(|active| *active) != raw {
-        return EBUSY;
-    }
-    let root = spaces().root(handle).expect("authorized root");
-    assert_eq!(crate::mm::tlb::current_root(), root);
-    root as i64
 }
 
 pub fn invalidate(owner: u64, host_cpu: u8, raw: u64, start: u64, end: u64) -> i64 {

@@ -56,12 +56,6 @@ impl<T> OnceValue<T> {
     }
 }
 
-impl<T> Default for OnceValue<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl<T> Drop for OnceValue<T> {
     fn drop(&mut self) {
         if *self.state.get_mut() == Publication::Ready as u8 {

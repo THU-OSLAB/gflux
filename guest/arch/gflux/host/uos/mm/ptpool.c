@@ -15,7 +15,6 @@
 struct pt_slot {
 	struct mm_struct *owner;
 	unsigned long address;
-	u64 generation;
 	u32 links;
 	/* Present child-table links, not huge leaves. Protected by pool_lock;
 	 * a zero count proves relocation has no descendant metadata to update.
@@ -28,7 +27,7 @@ struct pt_slot {
 	 */
 	bool clean;
 };
-static_assert(sizeof(struct pt_slot) == 32); /* Use existing metadata padding. */
+static_assert(sizeof(struct pt_slot) == 24);
 
 static unsigned long pool_start, pool_size, pool_pages, bootstrap_pages;
 static unsigned long *allocated;
@@ -87,7 +86,7 @@ static void __init register_boot_table(unsigned long physical, unsigned int leve
 	       test_bit(index, allocated));
 	__set_bit(index, allocated);
 	slots[index] = (struct pt_slot) {
-		.owner = &init_mm, .generation = 1, .address = address,
+		.owner = &init_mm, .address = address,
 		.level = level, .links = level == 4 ? 0 : 1,
 	};
 	if (level == 1)
@@ -132,7 +131,6 @@ static void *gflux_pt_alloc(struct mm_struct *mm, unsigned int level)
 	clean = slots[index].clean;
 	slots[index].clean = false;
 	slots[index].owner = mm;
-	slots[index].generation++;
 	slots[index].level = level;
 	slots[index].links = 0;
 	slots[index].children = 0;

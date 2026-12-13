@@ -235,41 +235,11 @@ impl<const CPUS: usize> HostCpuAllocator<CPUS> {
     }
 }
 
-impl<const CPUS: usize> Default for HostCpuAllocator<CPUS> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
 
     // Helpers for the host model tests, absent from the host runtime API.
     impl<const CPUS: usize> HostCpuAllocator<CPUS> {
-        pub fn release(&self, assignment: CpuAssignment) -> Result<(), HostCpuAllocError> {
-            if assignment.host_cpu_mask == 0
-                || assignment.owner == OWNER_FREE
-                || assignment.owner >= OWNER_OFFLINE
-                || (CPUS < 64 && assignment.host_cpu_mask >> CPUS != 0)
-            {
-                return Err(HostCpuAllocError::InvalidAssignment);
-            }
-            let mut state = self.state.lock();
-            for (host_cpu, current) in state.owners.iter().enumerate() {
-                if assignment.host_cpu_mask & (1_u64 << host_cpu) != 0
-                    && *current != assignment.owner
-                {
-                    return Err(HostCpuAllocError::InvalidAssignment);
-                }
-            }
-            for (host_cpu, current) in state.owners.iter_mut().enumerate() {
-                if assignment.host_cpu_mask & (1_u64 << host_cpu) != 0 {
-                    *current = OWNER_FREE;
-                }
-            }
-            Ok(())
-        }
-
         /// Atomically replace the temporary bring-up assignment with explicit
         /// boot grants. The caller has completed bring-up; VM CPUs remain in
         /// the parked context until their routes, private page tables and
@@ -456,22 +426,6 @@ mod tests {
     }
 
     #[test]
-    fn out_of_range_release_does_not_free_a_valid_subset() {
-        let allocator = HostCpuAllocator::<4>::new();
-        allocator.initialize(ONLINE_FOUR, 0).unwrap();
-        let assignment = allocator.allocate(1, 2).unwrap();
-        assert_eq!(
-            allocator.release(CpuAssignment {
-                host_cpu_mask: assignment.host_cpu_mask | (1 << 8),
-                ..assignment
-            }),
-            Err(HostCpuAllocError::InvalidAssignment)
-        );
-        assert_eq!(allocator.owner(1), Some(1));
-        assert_eq!(allocator.owner(2), Some(1));
-    }
-
-    #[test]
     fn reserves_sidecar_and_allocates_distinct_instances() {
         let allocator = HostCpuAllocator::<8>::new();
         allocator.initialize(ONLINE_FOUR, 0).unwrap();
@@ -510,21 +464,6 @@ mod tests {
             Err(HostCpuAllocError::InsufficientCpus)
         );
         assert_eq!(allocator.allocate(2, 1).unwrap().host_cpu_mask, 0b0010);
-    }
-
-    #[test]
-    fn rejects_cross_instance_release() {
-        let allocator = HostCpuAllocator::<4>::new();
-        allocator.initialize(ONLINE_FOUR, 0).unwrap();
-        let assignment = allocator.allocate(1, 2).unwrap();
-        assert_eq!(
-            allocator.release(CpuAssignment {
-                owner: 2,
-                host_cpu_mask: assignment.host_cpu_mask,
-            }),
-            Err(HostCpuAllocError::InvalidAssignment)
-        );
-        assert_eq!(allocator.release(assignment), Ok(()));
     }
 
     #[test]

@@ -38,7 +38,6 @@ u32 __init gflux_host_tsc_khz(bool *override)
 
 void gflux_console_write(const char *text, unsigned int len)
 {
-	unsigned int total = len;
 	while (len > 0) {
 		unsigned int bytes = min(len, 4096U);
 		if (gflux_abi_syscall3(GFLUX_HOST_SYSCALL_CONSOLE_WRITE,
