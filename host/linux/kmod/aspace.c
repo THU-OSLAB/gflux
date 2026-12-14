@@ -411,10 +411,11 @@ ack:
 struct zap {
 	struct gflux_aspace *aspace;
 	bool pending;
+	bool wrprotect;
 };
 
-/* Register once, under the lock guarding the first cleared leaf. A
- * concurrent revoke finding that leaf empty must still wait for a flush.
+/* Register under the lock guarding the first changed leaf. A concurrent
+ * restriction that finds nothing left to change must still wait for a flush.
  */
 static void zap_pending(struct zap *zap)
 {
@@ -441,18 +442,39 @@ static void zap_flush(struct zap *zap, unsigned long start, unsigned long end)
 		atomic_dec(&aspace->pending_flushes);
 }
 
+/* Keep the leaf and its reverse mapping. x86 updates the write and
+ * saved dirty bits atomically against hardware A/D updates. Account the
+ * dirty page now because a later zap will see a read-only PTE.
+ */
+static bool wrprotect_leaf(pte_t *ptep, unsigned long va)
+{
+	pte_t pte = READ_ONCE(*ptep);
+
+	if (!pte_present(pte) || !pte_write(pte))
+		return false;
+	/* The x86 helper needs no mm for a standalone shadow table. */
+	ptep_set_wrprotect(NULL, va, ptep);
+	pte = READ_ONCE(*ptep);
+	if (pte_dirty(pte))
+		folio_mark_dirty(page_folio(pfn_to_page(pte_pfn(pte))));
+	return true;
+}
+
 static void zap_table(pte_t *ptes, unsigned long start, unsigned long end, void *arg)
 {
 	struct zap *zap = arg;
 	struct gflux_aspace *aspace = zap->aspace;
 	spinlock_t *lock = &pte_stripe(aspace, start)->rmap.xa_lock;
 	unsigned long va;
-	bool cleared = false;
+	bool changed = false;
 
 	spin_lock(lock);
-	for (va = start; va < end; va += PAGE_SIZE)
-		cleared |= zap_pte(aspace, &ptes[pte_index(va)]);
-	if (cleared)
+	for (va = start; va < end; va += PAGE_SIZE) {
+		pte_t *ptep = &ptes[pte_index(va)];
+
+		changed |= zap->wrprotect ? wrprotect_leaf(ptep, va) : zap_pte(aspace, ptep);
+	}
+	if (changed)
 		zap_pending(zap);
 	spin_unlock(lock);
 }
@@ -490,7 +512,6 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 	u64 watermark = 0;
 	struct zap zap;
 	unsigned int i, skip, nr;
-	bool any_revoke = false;
 	int ret = 0, err;
 
 	if (copy_from_user(&batch, (void __user *)arg, sizeof(batch)))
@@ -512,7 +533,8 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 				ret = -EINVAL;
 				goto free_ops;
 			}
-		} else if (ops[i].kind == GFLUX_PTE_OP_REVOKE) {
+		} else if (ops[i].kind == GFLUX_PTE_OP_REVOKE ||
+			   ops[i].kind == GFLUX_PTE_OP_WRPROTECT) {
 			if (!range_valid(ops[i].va, ops[i].nr)) {
 				ret = -EINVAL;
 				goto free_ops;
@@ -520,7 +542,6 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 			first = min(first, (unsigned long)ops[i].va);
 			end = max(end, (unsigned long)ops[i].va +
 				  ((unsigned long)ops[i].nr << PAGE_SHIFT));
-			any_revoke = true;
 			if (ops[i].epoch > watermark)
 				watermark = ops[i].epoch;
 		} else {
@@ -533,7 +554,7 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 		ret = -ENOENT;
 		goto free_ops;
 	}
-	if (any_revoke) {
+	if (end) {
 		spin_lock(&aspace->root_lock);
 		WRITE_ONCE(aspace->watermark, max(aspace->watermark, watermark));
 		spin_unlock(&aspace->root_lock);
@@ -542,11 +563,11 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 	for (i = 0; i < batch.count; i++) {
 		struct gflux_pte_op *op = &ops[i];
 
-		if (op->kind == GFLUX_PTE_OP_REVOKE) {
+		if (op->kind != GFLUX_PTE_OP_MODIFY) {
+			zap.wrprotect = op->kind == GFLUX_PTE_OP_WRPROTECT;
 			gflux_shadow_walk(aspace->root, op->va,
 					  op->va + ((unsigned long)op->nr << PAGE_SHIFT),
 					  zap_table, &zap);
-			op->status = 0;
 			continue;
 		}
 		for (skip = 0; skip < op->nr; skip += nr) {
@@ -559,7 +580,7 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 			}
 		}
 	}
-	if (any_revoke)
+	if (end)
 		zap_flush(&zap, first, end);
 	if (copy_to_user(u64_to_user_ptr(batch.ops), ops,
 			 batch.count * sizeof(ops[0])))

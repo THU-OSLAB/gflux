@@ -103,9 +103,21 @@ void set_ptes(struct mm_struct *mm, unsigned long addr,
 	      pte_t *ptep, pte_t pte, unsigned int nr);
 #define set_ptes set_ptes
 
-void wrprotect_ptes(struct mm_struct *mm, unsigned long addr, pte_t *ptep,
-		    unsigned int nr);
-#define wrprotect_ptes wrprotect_ptes
+/* Hardware never updates the guest software PTE. Keep the old entry
+ * under the PTL so set_ptes can distinguish a downgrade from an unmap.
+ */
+#define __HAVE_ARCH_PTEP_MODIFY_PROT_TRANSACTION
+static inline pte_t ptep_modify_prot_start(struct vm_area_struct *vma,
+		unsigned long addr, pte_t *ptep)
+{
+	return READ_ONCE(*ptep);
+}
+
+static inline void ptep_modify_prot_commit(struct vm_area_struct *vma,
+		unsigned long addr, pte_t *ptep, pte_t old, pte_t pte)
+{
+	set_ptes(vma->vm_mm, addr, ptep, pte, 1);
+}
 
 /*
  * Access-flag faults make an existing PTE more permissive. Fault completion

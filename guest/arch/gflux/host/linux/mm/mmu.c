@@ -117,30 +117,18 @@ static long gflux_flush_pte_ops(void)
 		.aspace_id = thread->pte_aspace_id,
 	};
 	unsigned int i;
-	bool revoke = false;
 	long ret;
 
 	if (!thread->nr_pte_ops)
 		return 0;
-	for (i = 0; i < thread->nr_pte_ops; i++)
-		revoke |= thread->pte_ops[i].kind == GFLUX_PTE_OP_REVOKE;
 	ret = gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_BATCH, (unsigned long)&batch);
-	if (ret) {
-		/* A rejected request with revokes is a guest bug; failed
-		 * publishes are resampled by the next fault.
-		 */
-		BUG_ON(revoke);
-		for (i = 0; i < thread->nr_pte_ops; i++)
-			gflux_record_publish_retry_range(thread->pte_ops[i].va,
-							 thread->pte_ops[i].nr);
-	} else {
-		for (i = 0; i < thread->nr_pte_ops; i++) {
-			struct gflux_pte_op *op = &thread->pte_ops[i];
+	for (i = 0; i < thread->nr_pte_ops; i++) {
+		struct gflux_pte_op *op = &thread->pte_ops[i];
 
-			if (op->kind == GFLUX_PTE_OP_REVOKE)
-				BUG_ON(op->status != 0);
-			else if (op->status)
-				gflux_record_publish_retry_range(op->va, op->nr);
+		/* Only a failed publication may be retried on the next fault. */
+		if (ret || op->status) {
+			BUG_ON(op->kind != GFLUX_PTE_OP_MODIFY);
+			gflux_record_publish_retry_range(op->va, op->nr);
 		}
 	}
 	thread->nr_pte_ops = 0;
@@ -157,8 +145,8 @@ void gflux_flush_pending_pte_ops(void)
 }
 
 /*
- * Queue one PTE operation for the current address space. Adjacent revokes
- * merge; a full queue or a different address space flushes the batch first.
+ * Merge adjacent restrictions of the same kind. A full queue or a
+ * different address space flushes the batch first.
  */
 static void gflux_queue_pte_op(struct mm_struct *mm, u32 kind,
 			       unsigned long va, unsigned long nr,
@@ -171,8 +159,7 @@ static void gflux_queue_pte_op(struct mm_struct *mm, u32 kind,
 		gflux_flush_pte_ops();
 	if (thread->nr_pte_ops)
 		last = &thread->pte_ops[thread->nr_pte_ops - 1];
-	if (kind == GFLUX_PTE_OP_REVOKE && last &&
-	    last->kind == GFLUX_PTE_OP_REVOKE &&
+	if (kind != GFLUX_PTE_OP_MODIFY && last && last->kind == kind &&
 	    last->va + (last->nr << PAGE_SHIFT) == va) {
 		last->nr += nr;
 		if (epoch > last->epoch)
@@ -198,12 +185,12 @@ void arch_flush_lazy_mmu_mode(void)
 	gflux_flush_pte_ops();
 }
 
-static void gflux_revoke_ptes(struct mm_struct *mm, unsigned long addr,
-			      unsigned int nr, u64 epoch)
+static void gflux_restrict_ptes(struct mm_struct *mm, u32 kind, unsigned long addr,
+				unsigned int nr, u64 epoch)
 {
-	gflux_queue_pte_op(mm, GFLUX_PTE_OP_REVOKE, addr, nr, 0, 0, epoch);
+	gflux_queue_pte_op(mm, kind, addr, nr, 0, 0, epoch);
 	if (!is_lazy_mmu_mode_active())
-		arch_flush_lazy_mmu_mode();
+		gflux_flush_pte_ops();
 }
 
 static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,
@@ -308,9 +295,10 @@ void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep)
 	gflux_pte_clear_raw(ptep);
 	if (epoch) {
 		if (pte_huge(old))
-			gflux_revoke_ptes(mm, addr & PMD_MASK, PTRS_PER_PTE, epoch);
+			gflux_restrict_ptes(mm, GFLUX_PTE_OP_REVOKE, addr & PMD_MASK,
+					    PTRS_PER_PTE, epoch);
 		else
-			gflux_revoke_ptes(mm, addr & PAGE_MASK, 1, epoch);
+			gflux_restrict_ptes(mm, GFLUX_PTE_OP_REVOKE, addr & PAGE_MASK, 1, epoch);
 	}
 	if (pte_present(old) && mm == &init_mm &&
 	    addr >= VMALLOC_START && addr < VMALLOC_END)
@@ -324,12 +312,16 @@ void set_ptes(struct mm_struct *mm, unsigned long addr, pte_t *ptep,
 	u64 epoch = 0;
 	unsigned int i;
 	bool huge = pte_huge(pte);
+	u32 kind = GFLUX_PTE_OP_REVOKE;
 
 	for (i = 0; i < nr; i++, next = __pte_next_pfn(next)) {
 		pte_t old = READ_ONCE(ptep[i]);
 
 		if (gflux_pte_reduces(old, next)) {
 			huge |= pte_huge(old);
+			/* Keep the read mapping only for a pure write downgrade. */
+			if (nr == 1 && !huge && pte_same(pte_wrprotect(old), next))
+				kind = GFLUX_PTE_OP_WRPROTECT;
 			epoch = gflux_next_pte_epoch(mm, addr);
 			break;
 		}
@@ -338,32 +330,11 @@ void set_ptes(struct mm_struct *mm, unsigned long addr, pte_t *ptep,
 	for (i = 0; i < nr; i++, next = __pte_next_pfn(next))
 		__set_pte(ptep + i, next);
 
-	if (epoch) {
-		if (huge)
-			gflux_revoke_ptes(mm, addr & PMD_MASK, PTRS_PER_PTE, epoch);
-		else
-			gflux_revoke_ptes(mm, addr, nr, epoch);
-	}
+	if (epoch)
+		gflux_restrict_ptes(mm, kind, huge ? addr & PMD_MASK : addr,
+				    huge ? PTRS_PER_PTE : nr, epoch);
 	if (mm == &init_mm && addr >= VMALLOC_START && addr < VMALLOC_END)
 		BUG_ON(gflux_map_vmalloc(addr, nr, pte));
-}
-
-void wrprotect_ptes(struct mm_struct *mm, unsigned long addr, pte_t *ptep,
-		    unsigned int nr)
-{
-	u64 epoch = 0;
-	unsigned int i;
-
-	for (i = 0; i < nr; i++) {
-		if (gflux_pte_prot(READ_ONCE(ptep[i])) & PROT_WRITE) {
-			epoch = gflux_next_pte_epoch(mm, addr);
-			break;
-		}
-	}
-	for (i = 0; i < nr; i++)
-		__set_pte(ptep + i, pte_wrprotect(READ_ONCE(ptep[i])));
-	if (epoch)
-		gflux_revoke_ptes(mm, addr, nr, epoch);
 }
 
 void set_pmd_at(struct mm_struct *mm, unsigned long addr, pmd_t *pmdp, pmd_t pmd)
@@ -377,7 +348,7 @@ void set_pmd_at(struct mm_struct *mm, unsigned long addr, pmd_t *pmdp, pmd_t pmd
 		epoch = gflux_next_pte_epoch(mm, addr);
 	WRITE_ONCE(*pmdp, pmd);
 	if (epoch)
-		gflux_revoke_ptes(mm, addr, PTRS_PER_PTE, epoch);
+		gflux_restrict_ptes(mm, GFLUX_PTE_OP_REVOKE, addr, PTRS_PER_PTE, epoch);
 }
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
@@ -389,7 +360,8 @@ pmd_t pmdp_huge_get_and_clear(struct mm_struct *mm, unsigned long addr, pmd_t *p
 	/* Collapse can detach a populated base-page table as well as a huge leaf. */
 	pmd_clear(pmdp);
 	if (epoch)
-		gflux_revoke_ptes(mm, addr & PMD_MASK, PTRS_PER_PTE, epoch);
+		gflux_restrict_ptes(mm, GFLUX_PTE_OP_REVOKE, addr & PMD_MASK,
+				    PTRS_PER_PTE, epoch);
 	return old;
 }
 #endif

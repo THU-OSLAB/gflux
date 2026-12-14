@@ -15,14 +15,16 @@ struct gflux_vmalloc_map {
 #define GFLUX_PTE_MAX_ENTRIES 16
 
 /* One operation of a PTE batch with its own epoch. MODIFY publishes or
- * upgrades a range from the guest direct map (hva/prot); REVOKE clears a
- * range (hva/prot unused, epoch is the watermark floor). The host writes
+ * upgrades a range from the guest direct map (hva/prot). REVOKE removes
+ * mappings and WRPROTECT removes only write access. Both use epoch as
+ * the watermark floor and ignore hva/prot. The host writes
  * status for each op: 0 on success, negative errno when a modify entry
  * could not be committed (retry by resampling the guest PTE).
  */
 enum {
 	GFLUX_PTE_OP_MODIFY = 1,
 	GFLUX_PTE_OP_REVOKE = 2,
+	GFLUX_PTE_OP_WRPROTECT = 3,
 };
 
 struct gflux_pte_op {
