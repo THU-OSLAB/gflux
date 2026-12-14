@@ -22,7 +22,6 @@
 #include <asm/event.h>
 #include <asm/host_call.h>
 #include <asm/extable.h>
-#include <asm/host_ops.h>
 #include <asm/host_signal.h>
 #include <asm/mmu.h>
 #include <asm/processor.h>

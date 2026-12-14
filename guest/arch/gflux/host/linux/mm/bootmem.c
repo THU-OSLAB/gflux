@@ -7,6 +7,7 @@
 #include <asm/host_call.h>
 #include <asm/host_dev.h>
 #include <asm/numa.h>
+#include <asm/sections.h>
 
 unsigned long memory_start;
 unsigned long memory_end;
@@ -80,12 +81,12 @@ void __init misc_mem_init(void)
 	memblock_dump_all();
 }
 
-/*
- * In our case __init memory is not part of the page allocator so there is
- * nothing to free.
- */
 void free_initmem(void)
 {
+	/* The page-aligned init sections are private ELF mappings outside
+	 * guest RAM. Drop their backing while retaining the address range.
+	 */
+	host_madvise((unsigned long)__init_begin, __init_end - __init_begin, MADV_DONTNEED);
 }
 
 /* Cold pages belong to the buddy again before unregister waits for the
@@ -140,11 +141,11 @@ static int __init gflux_report_ram_init(void)
 	if (page_poisoning_enabled_static())
 		return 0;
 	ram_reporter.report = report_free_ram;
-	ram_reporter.order = PAGE_REPORTING_ORDER_UNSPECIFIED;
-	/* A host MADV_REMOVE takes one contiguous range. Isolate only one
-	 * block at a time, including on small guests with little free RAM.
+	/* Include sub-pageblock extents and let each reporting cycle drain
+	 * several ranges even when the guest has a short free list.
 	 */
-	ram_reporter.capacity = 1;
+	ram_reporter.order = 4;
+	ram_reporter.capacity = 8;
 	err = page_reporting_register(&ram_reporter);
 	if (err)
 		pr_warn("gflux: RAM reporting unavailable: %d\n", err);

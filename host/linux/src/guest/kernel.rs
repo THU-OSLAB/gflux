@@ -1,9 +1,6 @@
 //! One borrowed guest ABI, retained for the complete host process lifetime.
 use super::image::Image;
-use gflux_abi::linux::{
-    guest_image::{self, Description, Exports, Host},
-    host_ops::Operations,
-};
+use gflux_abi::linux::guest_image::{self, Description, Exports, HostInfo};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io;
 use std::path::Path;
@@ -25,9 +22,6 @@ impl Kernel {
         // The versioned description is the prefix of every entry table.
         validate(unsafe { &*exports.cast::<Description>() })?;
         let exports = unsafe { exports.read() };
-        if exports.secondary.is_some() != (exports.description.features & guest_image::SMP != 0) {
-            return Err(invalid("guest SMP entry does not match its features"));
-        }
         Ok(Self {
             exports,
             _image: image,
@@ -39,19 +33,9 @@ impl Kernel {
     }
 
     /// # Safety
-    /// Caller owns CPU zero and keeps Host pointers live until all guest CPUs retire.
-    pub unsafe fn start(&self, host: &Host, command_line: &CStr) -> i32 {
-        unsafe { (self.exports.start)(host, command_line.as_ptr()) }
-    }
-
-    /// # Safety
-    /// Caller owns this CPU's context and frame; CPU zero must enter the same instance.
-    pub unsafe fn start_secondary(&self, cpu: usize) {
-        let secondary = self
-            .exports
-            .secondary
-            .expect("SMP ABI admitted before CPU creation");
-        unsafe { secondary(cpu as c_int) };
+    /// Caller owns this CPU. All borrowed data must stay live until every CPU returns.
+    pub unsafe fn start(&self, host: &HostInfo, command_line: &CStr, cpu: u32) -> i32 {
+        unsafe { (self.exports.start)(host, command_line.as_ptr(), cpu) }
     }
 
     /// # Safety
@@ -90,9 +74,7 @@ fn validate(description: &Description) -> io::Result<()> {
         || description.arch != architecture
         || description.reserved != 0
         || description.bytes as usize != std::mem::size_of::<Description>()
-        || description.host_bytes as usize != std::mem::size_of::<Host>()
-        || description.ops_bytes as usize != std::mem::size_of::<Operations>()
-        || description.irq_bytes as usize != std::mem::size_of::<std::ffi::c_int>()
+        || description.host_bytes as usize != std::mem::size_of::<HostInfo>()
         || description.max_cpus == 0
         || description.max_cpus > 1024
         || description.physical_base & 4095 != 0

@@ -140,9 +140,6 @@ SYM_CODE_START(gflux_switcher_syscall)
 	jnz .Lapp_syscall
 	cmpq $GFLUX_HYPERCALL_RUN, %rax
 	je .Lrun
-	cmpq $GFLUX_HYPERCALL_BIND, %rax
-	je .Lbind
-.Lhostcall:
 	/*
 	 * The guest kernel's own SYSCALL. This is the same shape as the first
 	 * instructions of the host's entry_SYSCALL_64: swapgs, a test and a
@@ -152,18 +149,6 @@ SYM_CODE_START(gflux_switcher_syscall)
 	 */
 	swapgs
 	jmp __SCT__gflux_host_syscall
-
-.Lbind:
-	/* The guest continues on the host mm. RUN loads the selected PCID. */
-	FIND_ROOT .Lbind_miss
-	movq %r8, SW(SW_ACTIVE)
-	xorl %r8d, %r8d
-	xorl %eax, %eax
-	swapgs
-	sysretq
-.Lbind_miss:
-	movl $__NR_ioctl, %eax
-	jmp .Lhostcall
 
 .Lapp_syscall:
 	movq %rsp, SW(SW_SCRATCH)
@@ -183,25 +168,25 @@ SYM_CODE_START(gflux_switcher_syscall)
 	jmp gflux_switcher_to_kernel
 
 .Lrun:
-	movq SW(SW_ACTIVE), %rax
-	cmpq $0, ROOT_CR3(%rax)
-	je .Lno_app
-	movq SW(SW_STATE), %rbx
+	movq SW(SW_STATE), %rax
+	movl ST_ROOT_ID(%rax), %esi
+	testl %esi, %esi
+	jz .Lno_app
+	movq %rax, %rbx
 	movl ST_PUBLISH_COUNT(%rbx), %edi
 	testl %edi, %edi
-	jz .Lrun_enter
-	/*
-	 * Consuming the publish batch runs C, so take the host user-entry
-	 * mitigations on the host task's idle kernel stack and leave them before
-	 * the application starts.
-	 */
+	jnz .Lprepare
+	cmpl SW(SW_KEY), %esi
+	je .Lrun_enter
+.Lprepare:
+	/* Resolve a changed root and publish against that same reference. */
 	movq PER_CPU_VAR(pcpu_hot + X86_top_of_stack), %rsp
 	UNWIND_HINT_END_OF_STACK
 	/* Keep the host task's pt_regs as the last userspace frame. */
 	subq	$PTREGS_SIZE, %rsp
 	ENCODE_FRAME_POINTER
 	SWITCHER_MITIGATION_ENTER
-	call gflux_switcher_publish
+	call gflux_switcher_prepare
 	SWITCHER_MITIGATION_EXIT
 	xorl	%ebp, %ebp
 	/* Do not expose the C ABI's scratch registers on a guest exit. */
@@ -210,6 +195,9 @@ SYM_CODE_START(gflux_switcher_syscall)
 	xorl %r8d, %r8d
 	xorl %r9d, %r9d
 	xorl %r10d, %r10d
+	UNWIND_HINT_UNDEFINED
+	cmpl $0, SW(SW_KEY)
+	je .Lbad_ip
 .Lrun_enter:
 	UNWIND_HINT_UNDEFINED
 	/* An event posted since the guest last looked stops the application at once. */
@@ -232,13 +220,12 @@ SYM_CODE_START(gflux_switcher_syscall)
 	CANONICAL %rsi
 	movq SW(SW_SELF), %rdi
 
-	/* A new binding or shootdown leaves NOFLUSH clear for this load.
+	/* A new tag or shootdown leaves NOFLUSH clear for this load.
 	 * The CPU-local retain mask is zero if Linux also uses PCID 0.
 	 */
-	movq SW(SW_ACTIVE), %rcx
-	movq ROOT_CR3(%rcx), %rax
+	movq SW(SW_APP_CR3), %rax
 	movq SW(SW_RETAIN), %rdx
-	orq %rdx, ROOT_CR3(%rcx)
+	orq %rdx, SW(SW_APP_CR3)
 	movq %rax, %cr3
 	movb $1, SW(SW_IN_APP)
 	/*

@@ -17,9 +17,6 @@ extern void destroy_context(struct mm_struct *mm);
 
 #include <asm/host_mmu_context.h>
 
-void activate_mm(struct mm_struct *prev, struct mm_struct *next);
-#define activate_mm activate_mm
-
 #include <asm-generic/mmu_context.h>
 
 #endif /* _ASM_GFLUX_MMU_CONTEXT_H */

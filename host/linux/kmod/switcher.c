@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * The switcher owns root slots and the active binding on each host CPU.
+ * RUN selects the application root on the executing host CPU.
  *
  * A registered host thread keeps the switcher's SYSCALL entry loaded
  * while it is scheduled; a preempt notifier restores the host entry
@@ -29,12 +29,10 @@
 #include "entry/syscall.h"
 #include "entry/idt.h"
 
-static_assert(offsetof(struct gflux_switcher_cpu, active) == SW_ACTIVE);
-static_assert(offsetof(struct gflux_switcher_cpu, roots) == SW_ROOTS);
-static_assert(sizeof(struct gflux_root) == (1 << SW_ROOT_SHIFT));
-static_assert(offsetof(struct gflux_root, cr3) == ROOT_CR3);
-static_assert(offsetof(struct gflux_root, key) == ROOT_KEY);
-static_assert((SW_ROOT_COUNT & (SW_ROOT_COUNT - 1)) == 0);
+static_assert(ARRAY_SIZE(((struct gflux_switcher_cpu *)0)->tags) <= GFLUX_TAG_COUNT);
+static_assert(offsetof(struct gflux_switcher_cpu, app_cr3) == SW_APP_CR3);
+static_assert(offsetof(struct gflux_switcher_cpu, key) == SW_KEY);
+static_assert(offsetof(struct gflux_thread_state, root_id) == ST_ROOT_ID);
 static_assert(offsetof(struct gflux_switcher_cpu, in_app) == SW_IN_APP);
 static_assert(offsetof(struct gflux_switcher_cpu, retain) == SW_RETAIN);
 static_assert(offsetof(struct gflux_switcher_cpu, state) == SW_STATE);
@@ -73,8 +71,13 @@ int __init gflux_switcher_init(void)
 {
 	int cpu, err;
 
+#ifdef X86_CR3_PTI_PCID_USER_BIT
+	/* Linux reserves the upper half of the PCID space in PTI builds.
+	 * The module requires runtime PTI off. Otherwise use flushing loads.
+	 */
 	if (cpu_feature_enabled(X86_FEATURE_PCID))
 		gflux_switcher_noflush = X86_CR3_PCID_NOFLUSH;
+#endif
 	gflux_switcher_va_shift = 64 - (__VIRTUAL_MASK_SHIFT + 1);
 	err = gflux_idt_init();
 	if (err)
@@ -93,54 +96,57 @@ void gflux_switcher_exit(void)
 	gflux_idt_exit();
 }
 
-/* Linux builds with PTI split the PCID space at bit 11 even with pti=off.
- * Only in this configuration is the upper half unused by the host. The
- * tags belong to the loaded vCPU until it leaves this CPU. A replacement
- * always loads with NOFLUSH clear, even if it reuses the same physical page.
- */
-static struct gflux_aspace *gflux_switcher_bind(struct gflux_switcher_cpu *sw,
-						struct gflux_aspace *aspace)
+static void select_root(struct gflux_switcher_cpu *sw, u32 key)
 {
-	struct gflux_root *root = sw->roots;
-	struct gflux_aspace *old;
-	unsigned long pcid = 0;
+	unsigned int index = READ_ONCE(sw->state->tag_hint) % ARRAY_SIZE(sw->tags);
+	struct gflux_tag *tag = &sw->tags[index];
+	struct gflux_aspace *next;
+	bool hit;
+	u64 gen;
 
+	/* A pending event can stop RUN before the first CR3 load. Do not
+	 * retain that assignment, or one marked for a full shootdown.
+	 */
+	if (sw->active && !(sw->app_cr3 & X86_CR3_PCID_NOFLUSH))
+		WRITE_ONCE(sw->tags[sw->tag_index].aspace, NULL);
+
+	next = tag->aspace;
+	hit = next && next->key == key;
+	if (!hit)
+		next = xa_load(&sw->vcpu->ctx->aspaces, key);
+
+	sw->key = 0;
+	sw->app_cr3 = 0;
+	/* RCU protects a lookup until both pointers are visible. Destruction
+	 * marks the root dead before synchronously clearing every matching
+	 * tag. Either the IPI waits for this CPU or we see destroyed here.
+	 */
+	WRITE_ONCE(tag->aspace, next);
+	WRITE_ONCE(sw->active, next);
+	if (!next)
+		return;
+	smp_mb();
+	if (READ_ONCE(next->destroyed)) {
+		WRITE_ONCE(tag->aspace, NULL);
+		WRITE_ONCE(sw->active, NULL);
+		return;
+	}
+	gen = atomic64_read(&next->tlb_gen);
+	sw->key = key;
+	sw->tag_index = index;
+	sw->app_cr3 = __sme_pa(next->root);
 #ifdef X86_CR3_PTI_PCID_USER_BIT
 	if (sw->retain) {
-		unsigned int i = sw->next_root;
+		struct gflux_tag_hints *hints = sw->vcpu->hints;
 
-		sw->next_root = (i + 1) % SW_ROOT_COUNT;
-		root = &sw->roots[i];
-		pcid = BIT(X86_CR3_PTI_PCID_USER_BIT) | i;
+		sw->app_cr3 |= BIT(X86_CR3_PTI_PCID_USER_BIT) | index;
+		if (hit && tag->generation == gen)
+			sw->app_cr3 |= sw->retain;
+		WRITE_ONCE(hints->generation[index], gen);
+		WRITE_ONCE(hints->owner[index], key);
 	}
 #endif
-	old = root->aspace;
-	WRITE_ONCE(root->aspace, aspace);
-	root->cr3 = aspace ? __sme_pa(aspace->root) | pcid : 0;
-	/* Pair with destruction before it scans the resident CPU slots. */
-	smp_mb();
-	root->key = aspace && !READ_ONCE(aspace->destroyed) ? aspace->key : 0;
-	sw->active = root;
-	return old;
-}
-
-static void gflux_drop_roots(struct gflux_switcher_cpu *sw)
-{
-	unsigned int i;
-
-	/* Keep just the active reference while descheduled. */
-	sw->vcpu->aspace = sw->active->aspace;
-	for (i = 0; i < SW_ROOT_COUNT; i++) {
-		struct gflux_root *root = &sw->roots[i];
-		struct gflux_aspace *aspace = root->aspace;
-
-		root->key = 0;
-		WRITE_ONCE(root->aspace, NULL);
-		if (root != sw->active && aspace)
-			gflux_aspace_put(aspace);
-	}
-	sw->active = NULL;
-	sw->next_root = 0;
+	tag->generation = gen;
 }
 
 /* Only the host mm is active when the scheduler loads a guest CPU. */
@@ -150,15 +156,13 @@ void gflux_vcpu_load(struct gflux_vcpu *vcpu)
 
 	if (READ_ONCE(vcpu->released))
 		return;
-	sw->vcpu = vcpu;
+	WRITE_ONCE(sw->vcpu, vcpu);
 	sw->state = vcpu->state;
-	/* Linux has installed this task's mm before sched_in. A migration
-	 * or reschedule obtains the new CPU's PCID here, never on RUN.
-	 */
 	sw->host_cr3 = __read_cr3();
 	sw->retain = (sw->host_cr3 & X86_CR3_PCID_MASK) ? gflux_switcher_noflush : 0;
 	sw->host_cr3 |= sw->retain;
-	gflux_switcher_bind(sw, vcpu->aspace);
+	WRITE_ONCE(vcpu->hints->nr_tags, sw->retain ? ARRAY_SIZE(sw->tags) : 0);
+	vcpu->hints->epoch++;
 	gflux_syscall_load();
 }
 
@@ -169,43 +173,31 @@ void gflux_vcpu_unload(void *vcpu)
 	if (sw->vcpu != vcpu)
 		return;
 	gflux_syscall_restore();
-	gflux_drop_roots(sw);
+	WRITE_ONCE(sw->active, NULL);
+	sw->key = 0;
+	memset(sw->tags, 0, sizeof(sw->tags));
+	memset(sw->vcpu->hints->owner, 0,
+	       ARRAY_SIZE(sw->tags) * sizeof(sw->vcpu->hints->owner[0]));
 	sw->state = NULL;
-	sw->vcpu = NULL;
+	WRITE_ONCE(sw->vcpu, NULL);
 }
 
-/* Consume the incoming reference and return only the evicted one. */
-struct gflux_aspace *gflux_vcpu_set_aspace(struct gflux_vcpu *vcpu,
-					 struct gflux_aspace *aspace)
-{
-	struct gflux_switcher_cpu *sw;
-	struct gflux_aspace *old;
-	unsigned long flags;
-
-	local_irq_save(flags);
-	sw = this_cpu_ptr(&gflux_switcher_cpu);
-	if (sw->vcpu == vcpu)
-		old = gflux_switcher_bind(sw, aspace);
-	else
-		old = xchg(&vcpu->aspace, aspace);
-	local_irq_restore(flags);
-	return old;
-}
-
-/* SYSCALL left hardware IRQs disabled, but host entry bookkeeping still
- * describes userspace. Only the publication itself runs with RCU watching.
- */
-void noinstr gflux_switcher_publish(u32 count)
+/* A tag miss borrows the descriptor under RCU until select_root publishes it. */
+void noinstr gflux_switcher_prepare(u32 count, u32 key)
 {
 	struct gflux_switcher_cpu *sw = raw_cpu_ptr(&gflux_switcher_cpu);
-	struct gflux_vcpu *vcpu = sw->vcpu;
-	struct gflux_aspace *aspace = sw->active->aspace;
 
 	lockdep_hardirqs_off(_RET_IP_);
 	user_exit_irqoff();
 	instrumentation_begin();
 	trace_hardirqs_off_finish();
-	gflux_pte_publish_run(vcpu->ctx, aspace, &sw->state->publish, count);
+	if (sw->key != key) {
+		rcu_read_lock();
+		select_root(sw, key);
+		rcu_read_unlock();
+	}
+	if (count && sw->key)
+		gflux_pte_publish_run(sw->vcpu->ctx, sw->active, &sw->state->publish, count);
 	trace_hardirqs_on_prepare();
 	lockdep_hardirqs_on_prepare();
 	instrumentation_end();
@@ -224,17 +216,21 @@ struct gflux_vcpu *gflux_current_vcpu(struct gflux_mm_ctx *ctx)
 struct gflux_flush {
 	struct gflux_aspace *aspace;
 	unsigned long start, end;
+	bool destroy;
 };
 
 static bool gflux_switcher_uses(int cpu, void *data)
 {
 	struct gflux_switcher_cpu *sw = per_cpu_ptr(&gflux_switcher_cpu, cpu);
 	struct gflux_flush *flush = data;
-	struct gflux_aspace *aspace = flush->aspace;
 	unsigned int i;
 
-	for (i = 0; i < SW_ROOT_COUNT; i++)
-		if (READ_ONCE(sw->roots[i].aspace) == aspace)
+	if (READ_ONCE(sw->active) == flush->aspace)
+		return true;
+	if (!flush->destroy || !READ_ONCE(sw->vcpu))
+		return false;
+	for (i = 0; i < ARRAY_SIZE(sw->tags); i++)
+		if (READ_ONCE(sw->tags[i].aspace) == flush->aspace)
 			return true;
 	return false;
 }
@@ -247,7 +243,7 @@ static void gflux_flush_root(unsigned long *cr3, const struct gflux_flush *flush
 	unsigned long va;
 
 	if (flush->end && (*cr3 & X86_CR3_PCID_NOFLUSH) &&
-	    cpu_feature_enabled(X86_FEATURE_INVPCID) && !READ_ONCE(flush->aspace->destroyed)) {
+	    cpu_feature_enabled(X86_FEATURE_INVPCID)) {
 		for (va = flush->start; va < flush->end; va += PAGE_SIZE)
 			invpcid_flush_one(*cr3 & X86_CR3_PCID_MASK, va);
 	} else {
@@ -262,34 +258,37 @@ static void gflux_switcher_flush_local(void *target)
 	struct gflux_aspace *aspace = flush->aspace;
 	unsigned int i;
 
-	for (i = 0; i < SW_ROOT_COUNT; i++) {
-		struct gflux_root *root = &sw->roots[i];
+	if (!flush->destroy) {
+		if (sw->active != aspace)
+			return;
+		gflux_flush_root(&sw->app_cr3, flush);
+		if (sw->retain)
+			WRITE_ONCE(sw->vcpu->hints->generation[sw->tag_index],
+				   atomic64_read(&aspace->tlb_gen));
+		return;
+	}
 
-		if (root->aspace != aspace)
+	/* A subsequent assignment of any retired PCID must flush on load. */
+	if (sw->active == aspace) {
+		sw->key = 0;
+		sw->app_cr3 = 0;
+		WRITE_ONCE(sw->active, NULL);
+	}
+	/* The guest can suggest different tags for one root. */
+	for (i = 0; i < ARRAY_SIZE(sw->tags); i++) {
+		if (sw->tags[i].aspace != aspace)
 			continue;
-		gflux_flush_root(&root->cr3, flush);
-		if (READ_ONCE(aspace->destroyed)) {
-			root->key = 0;
-			/* Reuse this invalid slot before evicting a live binding.
-			 * A replacement still starts with NOFLUSH clear.
-			 */
-			sw->next_root = i;
-			if (sw->active != root) {
-				WRITE_ONCE(root->aspace, NULL);
-				gflux_aspace_put(aspace);
-			}
-		}
+		WRITE_ONCE(sw->tags[i].aspace, NULL);
+		WRITE_ONCE(sw->vcpu->hints->owner[i], 0);
 	}
 }
 
-/*
- * Host TLB shootdowns follow the host's loaded mm, which an application page
- * table never is. After revoking shadow PTEs, interrupt every CPU that may run
- * it and wait. Include inactive slots that BIND can select without an ioctl.
- */
+/* An inactive PCID cannot be loaded without comparing generations. */
 void gflux_switcher_flush(struct gflux_aspace *aspace, unsigned long start, unsigned long end)
 {
-	struct gflux_flush flush = { aspace, start, end };
+	struct gflux_flush flush = { aspace, start, end, READ_ONCE(aspace->destroyed) };
 
+	atomic64_inc(&aspace->tlb_gen);
+	smp_mb__after_atomic();
 	on_each_cpu_cond(gflux_switcher_uses, gflux_switcher_flush_local, &flush, true);
 }

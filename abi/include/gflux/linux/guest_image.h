@@ -6,7 +6,7 @@
 #include <gflux/linux/switcher.h>
 
 #define GFLUX_GUEST_IMAGE_MAGIC 0x47464e31U
-#define GFLUX_GUEST_IMAGE_VERSION 8
+#define GFLUX_GUEST_IMAGE_VERSION 9
 #define GFLUX_GUEST_IMAGE_X86 1
 #define GFLUX_GUEST_IMAGE_SMP 8U
 #define GFLUX_GUEST_IMAGE_POSIX_USER_RETURN 256U
@@ -19,62 +19,37 @@ struct gflux_guest_image_description {
 	__u32 features;
 	__u32 max_cpus;
 	__u32 host_bytes;
-	__u32 ops_bytes;
-	__u32 irq_bytes;
 	__u64 physical_base;
 	__u32 signal_slots;
 	__u32 reserved;
 };
 
-/* Fixed layout; optional features use NULL instead of removing members. */
-struct gflux_guest_image_host {
+/* Shared by all CPUs. Pointers and file descriptors are borrowed until
+ * all calls to start have returned. Only the init task writes wait_status.
+ */
+struct gflux_host_info {
 	const char *interpreter;
-	unsigned long hwcap;
-	unsigned long hwcap2;
-	const void *operations;
-	void *reserved;
+	unsigned long hwcap, hwcap2;
 	void (*main)(void *);
-	int cpus;
+	void *argument;
 	int *wait_status;
-	unsigned long counter_hz;
+	unsigned int cpus;
+	int diagnostics_fd;
+	int control_fd;
 };
 
 /* The ELF entry returns this table before the guest boots. */
 struct gflux_guest_exports {
 	struct gflux_guest_image_description description;
-	int (*start)(const struct gflux_guest_image_host *, const char *);
-	void (*secondary)(int);
+	int (*start)(const struct gflux_host_info *, const char *, unsigned int);
 	long (*syscall)(int, long, long, long, long, long, long);
 	long (*exec)(const char *, char **, char **);
 	int (*signal)(int, void *, void *);
 };
 
 const struct gflux_guest_exports *gflux_guest_exports(void);
-int gflux_guest_image_start(const struct gflux_guest_image_host *host, const char *command_line);
-
-struct gflux_host_info;
-
-/**
- * gflux_start_kernel - starts the kernel
- *
- * @host - host information including host operations
- * @cmd_line - format for command line string that is going to be used to
- * generate the Linux kernel command line
- */
-extern void gflux_start_kernel(struct gflux_host_info *host, const char *cmd_line,
-			      ...);
-
-#ifdef CONFIG_SMP
-/**
- * gflux_start_kernel_secondary - starts the kernel on a secondary CPU
- *
- * This function will wait for the primary CPU to finish initializing.
- *
- * @cpu - CPU number to start
- */
-extern void gflux_start_kernel_secondary(int cpu);
-#endif
-
+int gflux_guest_image_start(const struct gflux_host_info *host, const char *cmd_line,
+			    unsigned int cpu);
 
 /**
  * gflux_syscall_env - entry point for syscalls from user space already on kernel

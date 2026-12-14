@@ -29,6 +29,7 @@ struct gflux_pte_stripe {
 struct gflux_aspace {
 	pgd_t *root;
 	u32 key;
+	atomic64_t tlb_gen;
 	struct kref refs;
 	/* Directory creation and address space lifetime. */
 	spinlock_t root_lock;
@@ -39,7 +40,6 @@ struct gflux_aspace {
 	/* Callers that cleared leaves and have not flushed yet. */
 	atomic_t pending_flushes;
 	/* No publication succeeds any more. */
-	bool sealed;
 	bool destroyed;
 	struct rcu_head rcu;
 	/* Fixed at root creation, even when more vCPUs register later. */
@@ -70,7 +70,6 @@ struct gflux_mm_ctx {
 
 int gflux_mm_open(struct inode *inode, struct file *file);
 int gflux_mm_release(struct inode *inode, struct file *file);
-int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id);
 int gflux_map_vmalloc(struct gflux_mm_ctx *ctx, unsigned long arg);
 
 int gflux_aspace_notifier_register(struct gflux_mm_ctx *ctx);
@@ -84,9 +83,8 @@ int gflux_aspace_destroy(struct gflux_mm_ctx *ctx, unsigned long key);
 void gflux_aspace_destroy_all(struct gflux_mm_ctx *ctx);
 void gflux_aspace_put(struct gflux_aspace *aspace);
 
-/* The index holds a reference until erase. RCU protects the counter
- * across a concurrent last put. The tables remain live only after a
- * successful get.
+/* Sleepable users need their own reference. RUN instead publishes its
+ * selection with IRQs disabled and participates in synchronous teardown.
  */
 static inline struct gflux_aspace *gflux_aspace_get(struct gflux_mm_ctx *ctx, u32 key)
 {

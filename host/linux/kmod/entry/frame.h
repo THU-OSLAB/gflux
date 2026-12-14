@@ -18,7 +18,8 @@
 #define ST_KERNEL_ENTRY	216
 #define ST_KERNEL_SP	224
 #define ST_KERNEL_GSBASE 232
-#define ST_PUBLISH_COUNT 252
+#define ST_ROOT_ID	240
+#define ST_PUBLISH_COUNT 260
 
 /* Values of enum gflux_exit used by the switcher entries. */
 #define SW_EXIT_SYSCALL		1

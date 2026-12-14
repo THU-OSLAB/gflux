@@ -3,7 +3,6 @@ pub mod abi;
 #[cfg(feature = "alloc")]
 pub mod agent;
 pub mod guest_image;
-pub mod host_ops;
 pub mod layout;
 pub mod mmap;
 pub mod signal;

@@ -7,6 +7,7 @@
  */
 #include <linux/bitops.h>
 #include <linux/kernel.h>
+#include <linux/mm.h>
 #include <linux/percpu.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
@@ -21,11 +22,28 @@
 #include <asm/switcher.h>
 #include <gflux/linux/abi.h>
 
+static DEFINE_PER_CPU(const struct gflux_tag_hints *, tag_hints);
+
 void gflux_host_state_register(struct gflux_thread_state *state)
 {
+	long addr;
+
 	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_THREAD_STATE, (unsigned long)state))
 		panic("cannot register the thread state of CPU %d",
 		      (int)state->cpu);
+	addr = host_map_readonly(gflux_host_dev_fd, PAGE_SIZE);
+	if (IS_ERR_VALUE(addr))
+		panic("cannot map tag hints: %ld", addr);
+	per_cpu(tag_hints, state->cpu) = (const struct gflux_tag_hints *)addr;
+}
+
+void gflux_unmap_tag_hints(void)
+{
+	int cpu;
+
+	/* Drop the VMAs' device references after every CPU has stopped. */
+	for_each_online_cpu(cpu)
+		host_munmap((unsigned long)per_cpu(tag_hints, cpu), PAGE_SIZE);
 }
 
 void gflux_host_post(int cpu, unsigned int vector)
@@ -54,6 +72,27 @@ void gflux_defer_signal_delivery(int cpu)
 	gflux_host_post(cpu, GFLUX_IRQ_VECTOR_SIGNAL);
 }
 
+/* A collision with a long-lived address space can use a second tag.
+ * A stale snapshot only affects replacement, never translation validity.
+ */
+static u32 choose_tag(u32 key)
+{
+	const struct gflux_tag_hints *hints = this_cpu_read(tag_hints);
+	u32 nr = READ_ONCE(hints->nr_tags);
+	u32 primary, second, owner;
+
+	if (!nr)
+		return 0;
+	primary = key % nr;
+	owner = READ_ONCE(hints->owner[primary]);
+	if (owner == key)
+		return primary;
+	second = (primary + 1) % nr;
+	if (READ_ONCE(hints->owner[second]) == key || owner)
+		return second;
+	return primary;
+}
+
 /*
  * Save this CPU's acknowledgement before guest interrupts can migrate the
  * task, then hand the application's publication batch to the module.
@@ -61,7 +100,12 @@ void gflux_defer_signal_delivery(int cpu)
 void gflux_host_publish(struct gflux_thread_state *state)
 {
 	struct gflux_run_publish *run = &current->thread.publish;
+	u32 key = current->mm->context.aspace_id;
 
+	if (key != state->root_id) {
+		state->root_id = key;
+		state->tag_hint = choose_tag(key);
+	}
 	state->publish.retry = 0;
 	if (run->count) {
 		state->publish.aspace_id = run->aspace_id;

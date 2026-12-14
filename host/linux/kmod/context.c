@@ -53,24 +53,3 @@ int gflux_mm_release(struct inode *inode, struct file *file)
 	kfree(ctx);
 	return 0;
 }
-
-int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id)
-{
-	struct gflux_vcpu *vcpu;
-	struct gflux_aspace *old, *aspace = NULL;
-
-	if (id > U32_MAX)
-		return -EINVAL;
-	vcpu = gflux_current_vcpu(ctx);
-	if (!vcpu)
-		return -ENOENT;
-	if (id) {
-		aspace = gflux_aspace_get(ctx, id);
-		if (!aspace)
-			return -ENOENT;
-	}
-	old = gflux_vcpu_set_aspace(vcpu, aspace);
-	if (old)
-		gflux_aspace_put(old);
-	return 0;
-}

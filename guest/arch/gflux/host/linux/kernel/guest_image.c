@@ -1,32 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
-#include <linux/errno.h>
-#include <linux/init.h>
-#include <linux/limits.h>
-#include <linux/string.h>
-#include <linux/sched.h>
-#include <asm/host_ops.h>
-#include <asm/host_signal.h>
-#include <linux/threads.h>
 #include <linux/build_bug.h>
+#include <linux/init.h>
+#include <linux/threads.h>
+#include <gflux/linux/layout.h>
 #include <gflux/linux/guest_image.h>
 #include <gflux/linux/signal.h>
-
-extern void gflux_host_start_kernel(struct gflux_host_info *host, const char *format, ...)
-	__asm__("gflux_start_kernel");
-
-static void (*host_main)(void *);
-
-static void guest_main_task(void *argument)
-{
-	bool entered;
-
-	/* Manager control targets the userspace init, not its kernel waiter. */
-	gflux_control_bind(gflux_ops->control_fd);
-	/* The bootstrap is host process code; a successful exec leaves it. */
-	entered = gflux_host_code_enter();
-	host_main(argument);
-	gflux_host_code_leave(entered);
-}
 
 const struct gflux_guest_exports *__init gflux_guest_exports(void)
 {
@@ -39,46 +17,18 @@ const struct gflux_guest_exports *__init gflux_guest_exports(void)
 			.features = GFLUX_GUEST_IMAGE_POSIX_USER_RETURN |
 				(IS_ENABLED(CONFIG_SMP) ? GFLUX_GUEST_IMAGE_SMP : 0),
 			.max_cpus = NR_CPUS,
-			.host_bytes = sizeof(struct gflux_guest_image_host),
-			.ops_bytes = sizeof(struct gflux_host_operations),
-			.irq_bytes = sizeof(int),
+			.host_bytes = sizeof(struct gflux_host_info),
 			.physical_base = GFLUX_PHYS_BASE,
 			.signal_slots = GFLUX_SIGNAL_STACK_SLOTS,
 		},
 		.start = gflux_guest_image_start,
-#ifdef CONFIG_SMP
-		.secondary = gflux_start_kernel_secondary,
-#endif
 		.syscall = gflux_syscall_env,
 		.exec = gflux_kernel_exec,
 		.signal = gflux_signal_handler,
 	};
 
-	BUILD_BUG_ON(sizeof(struct gflux_guest_image_description) != 48);
-	BUILD_BUG_ON(sizeof(struct gflux_guest_image_host) != 72);
-	BUILD_BUG_ON(sizeof(struct gflux_guest_exports) != 88);
+	BUILD_BUG_ON(sizeof(struct gflux_guest_image_description) != 40);
+	BUILD_BUG_ON(sizeof(struct gflux_host_info) != 64);
+	BUILD_BUG_ON(sizeof(struct gflux_guest_exports) != 72);
 	return &exports;
-}
-
-int __init gflux_guest_image_start(const struct gflux_guest_image_host *host, const char *command_line)
-{
-	static struct gflux_host_info binding;
-
-	if (!host || !command_line || !host->operations || !host->main ||
-	    host->cpus < 1 || host->cpus > NR_CPUS || !host->wait_status)
-		return -EINVAL;
-
-	if (host->interpreter && strnlen(host->interpreter, PATH_MAX) == PATH_MAX)
-		return -ENAMETOOLONG;
-	binding.elf_interpreter = host->interpreter;
-	binding.hwcap = host->hwcap;
-	binding.hwcap2 = host->hwcap2;
-	binding.ops = (struct gflux_host_operations *)host->operations;
-	host_main = host->main;
-	binding.main = guest_main_task;
-	binding.nr_cpus = host->cpus;
-	binding.wait_status = host->wait_status;
-	binding.counter_hz = host->counter_hz;
-	gflux_host_start_kernel(&binding, "%s", command_line);
-	return -EIO;
 }

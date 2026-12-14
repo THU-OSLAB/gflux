@@ -34,7 +34,7 @@
 #include <linux/workqueue.h>
 #include "drivers/tty/tty.h"
 #include <asm/event.h>
-#include <asm/host_ops.h>
+#include <asm/host_entry.h>
 #include <asm/console.h>
 #include <asm/syscalls.h>
 #include <asm/unistd.h>

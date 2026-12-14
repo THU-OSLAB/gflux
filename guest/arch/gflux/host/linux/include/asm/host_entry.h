@@ -2,7 +2,21 @@
 #ifndef _ASM_GFLUX_HOST_ENTRY_H
 #define _ASM_GFLUX_HOST_ENTRY_H
 
-#include <asm/host_ops.h>
+#include <linux/thread_info.h>
+#include <asm/current.h>
+#include <asm/fpu.h>
+#include <asm/processor.h>
+#include <asm/smp.h>
+
+struct gflux_host_info;
+int gflux_start_kernel(const struct gflux_host_info *host, const char *cmd_line,
+		       unsigned int cpu, void *frame);
+extern void *gflux_host_frame[];
+void __noreturn gflux_return_to_host(void *frame);
+
+bool gflux_host_code_enter(void);
+void gflux_host_code_leave(bool entered);
+void gflux_print(const char *str, unsigned int len);
 
 void syscall_ret_to_env(struct pt_regs *regs);
 

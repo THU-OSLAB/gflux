@@ -1,5 +1,7 @@
 #include <asm/switcher.h>
 #include <linux/sizes.h>
+#include <linux/limits.h>
+#include <gflux/linux/guest_image.h>
 #include <linux/kernel.h>
 #include <linux/binfmts.h>
 #include <linux/coredump.h>
@@ -16,7 +18,7 @@
 #include <linux/device.h>
 #include <linux/tick.h>
 #include <linux/memblock.h>
-#include <asm/host_ops.h>
+#include <asm/host_entry.h>
 #include <asm/host_call.h>
 #include <asm/unistd.h>
 #include <asm/setup.h>
@@ -30,9 +32,8 @@
 #include <asm/console.h>
 #include <asm/processor.h>
 
-struct gflux_host_operations *gflux_ops __read_mostly;
-static void (*gflux_main_entry)(void *);
-static int *gflux_wait_status;
+static struct gflux_host_info host_info __ro_after_init;
+void *gflux_host_frame[NR_CPUS];
 const char *gflux_elf_interpreter;
 unsigned long gflux_elf_hwcap;
 unsigned long gflux_elf_hwcap2;
@@ -40,8 +41,6 @@ unsigned long gflux_elf_hwcap2;
 static unsigned int gflux_nr_cpus __initdata = NR_CPUS;
 
 static char cmd_line[COMMAND_LINE_SIZE];
-static char *cmd_line_ptr __initdata = boot_command_line;
-static int cmd_line_len __initdata = COMMAND_LINE_SIZE;
 
 DEFINE_EARLY_PER_CPU(bool, init_done, false);
 DEFINE_EARLY_PER_CPU(bool, boot_flag, false);
@@ -49,7 +48,7 @@ DEFINE_EARLY_PER_CPU(bool, boot_flag, false);
 void gflux_print(const char *str, unsigned int len)
 {
 	while (len) {
-		long written = host_write(gflux_ops->diagnostics_fd, str, len);
+		long written = host_write(host_info.diagnostics_fd, str, len);
 
 		if (written == -EINTR)
 			continue;
@@ -119,45 +118,30 @@ static int __init topology_init(void)
 subsys_initcall(topology_init);
 #endif
 
-static __init void cmd_line_append_va(const char *fmt, va_list ap)
+int __init gflux_start_kernel(const struct gflux_host_info *host, const char *command_line,
+			      unsigned int cpu, void *frame)
 {
-	int ret;
-
-	ret = vsnprintf(cmd_line_ptr, cmd_line_len, fmt, ap);
-
-	if (ret > 0) {
-		cmd_line_ptr += ret;
-		cmd_line_len -= ret;
+	if (!host || !command_line || !host->main || !host->wait_status ||
+	    cpu >= host->cpus || host->cpus > NR_CPUS)
+		return -EINVAL;
+	gflux_host_frame[cpu] = frame;
+#ifdef CONFIG_SMP
+	if (cpu) {
+		while (!smp_load_acquire(&early_per_cpu(init_done, 0)))
+			cpu_relax();
+		smp_store_release(&early_per_cpu(init_done, cpu), true);
+		while (!smp_load_acquire(&early_per_cpu(boot_flag, cpu)))
+			cpu_relax();
+		start_secondary(cpu);
 	}
-}
-
-static inline __init void cmd_line_append(const char *fmt, ...)
-{
-	va_list ap;
-
-	va_start(ap, fmt);
-	cmd_line_append_va(fmt, ap);
-	va_end(ap);
-}
-
-void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
-					 const char *fmt, ...)
-{
-	int i;
-	va_list ap;
-
-	/* init host ops */
-	gflux_ops = host->ops;
-	gflux_elf_interpreter = host->elf_interpreter;
+#endif
+	if (host->interpreter && strnlen(host->interpreter, PATH_MAX) == PATH_MAX)
+		return -ENAMETOOLONG;
+	host_info = *host;
+	gflux_elf_interpreter = host->interpreter;
 	gflux_elf_hwcap = host->hwcap;
 	gflux_elf_hwcap2 = host->hwcap2;
-	if (host->nr_cpus < 1 || host->nr_cpus > NR_CPUS)
-		panic("invalid gflux CPU count %d (expected 1..%d)",
-		      host->nr_cpus, NR_CPUS);
-	gflux_nr_cpus = host->nr_cpus;
-
-	gflux_main_entry = host->main;
-	gflux_wait_status = host->wait_status;
+	gflux_nr_cpus = host->cpus;
 	/*
 	 * The boot CPU entered from the host process with its TLS in FS. The
 	 * per-CPU template copied to every CPU's area carries it; secondaries
@@ -168,11 +152,8 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 	gflux_host_dev_init();
 	gflux_thread_state_init(0);
 
-	/* init command line */
-	cmd_line_append("%s ", CONFIG_BUILTIN_CMDLINE);
-	va_start(ap, fmt);
-	cmd_line_append_va(fmt, ap);
-	va_end(ap);
+	scnprintf(boot_command_line, COMMAND_LINE_SIZE, "%s %s",
+		  CONFIG_BUILTIN_CMDLINE, command_line);
 	memcpy(cmd_line, boot_command_line, COMMAND_LINE_SIZE);
 
 #ifndef CONFIG_SMP
@@ -181,7 +162,7 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 
 #ifdef CONFIG_SMP
 	smp_store_release(&early_per_cpu(init_done, 0), true);
-	for (i = 1; i < gflux_nr_cpus; i++) {
+	for (unsigned int i = 1; i < gflux_nr_cpus; i++) {
 		while (!smp_load_acquire(&early_per_cpu(init_done, i)))
 			cpu_relax();
 	}
@@ -191,21 +172,6 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 
 	start_kernel();
 }
-
-#ifdef CONFIG_SMP
-void __init __noreturn gflux_start_kernel_secondary(int cpu)
-{
-	while (!smp_load_acquire(&early_per_cpu(init_done, 0)))
-		cpu_relax();
-
-	smp_store_release(&early_per_cpu(init_done, cpu), true);
-
-	while (!smp_load_acquire(&early_per_cpu(boot_flag, cpu)))
-		cpu_relax();
-
-	start_secondary(cpu);
-}
-#endif
 
 static int gflux_run_init(struct linux_binprm *bprm);
 
@@ -219,6 +185,7 @@ static struct mm_struct *main_mm = NULL;
 static int main_entry_wrapper(void *unused)
 {
 	struct thread_info *ti = current_thread_info();
+	bool entered;
 
 	set_ti_thread_flag(ti, TIF_USER);
 	/* kernel_thread() marks the child even when its parent was normalized. */
@@ -236,7 +203,11 @@ static int main_entry_wrapper(void *unused)
 
 	pr_info("starting main entry\n");
 
-	gflux_main_entry(NULL);
+	/* Control targets the workload, not the kernel thread waiting for it. */
+	gflux_control_bind(host_info.control_fd);
+	entered = gflux_host_code_enter();
+	host_info.main(host_info.argument);
+	gflux_host_code_leave(entered);
 
 	return 0;
 }
@@ -248,9 +219,6 @@ static int init(void *unused)
 	pid_t pid;
 	int ret = 0;
 	int stat = 0;
-
-	if (!gflux_main_entry)
-		return -EINVAL;
 
 	main_mm = mm_alloc();
 	if (!main_mm)
@@ -364,8 +332,7 @@ static int gflux_run_init(struct linux_binprm *bprm)
 		machine_halt();
 	}
 
-	if (gflux_wait_status)
-		smp_store_release(gflux_wait_status, stat);
+	smp_store_release(host_info.wait_status, stat);
 	pr_info("init exited with %d\n", stat);
 
 	machine_halt();

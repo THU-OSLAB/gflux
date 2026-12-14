@@ -12,7 +12,6 @@
 #include <gflux/linux/layout.h>
 
 #include <asm/host_dev.h>
-#include <asm/host_ops.h>
 #include <asm/host_switcher.h>
 #include <asm/mmu.h>
 #include <asm/page.h>
@@ -121,7 +120,6 @@ static long gflux_flush_pte_ops(void)
 	bool revoke = false;
 	long ret;
 
-	/* A request without operations would seal the address space. */
 	if (!thread->nr_pte_ops)
 		return 0;
 	for (i = 0; i < thread->nr_pte_ops; i++)
@@ -206,17 +204,6 @@ static void gflux_revoke_ptes(struct mm_struct *mm, unsigned long addr,
 	gflux_queue_pte_op(mm, GFLUX_PTE_OP_REVOKE, addr, nr, 0, 0, epoch);
 	if (!is_lazy_mmu_mode_active())
 		arch_flush_lazy_mmu_mode();
-}
-
-void gflux_revoke_aspace(struct mm_struct *mm)
-{
-	struct gflux_pte_batch batch = {
-		.ops = 0,
-		.epoch = atomic64_inc_return(&mm->context.pte_epoch),
-		.aspace_id = mm->context.aspace_id,
-	};
-
-	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_BATCH, (unsigned long)&batch));
 }
 
 static void gflux_publish_pte(struct vm_area_struct *vma, unsigned long addr,

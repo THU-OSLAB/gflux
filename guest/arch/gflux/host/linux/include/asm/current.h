@@ -21,7 +21,6 @@ struct tls_pcpu {
 			unsigned long irq_stack_top;
 			int preempt_count;
 			int cpu_number;
-			u32 aspace_id;
 			/* FS base of this CPU's host thread, for host code. */
 			unsigned long host_fsbase;
 			u8 __reserved0;

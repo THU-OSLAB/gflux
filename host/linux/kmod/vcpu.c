@@ -121,6 +121,13 @@ static struct gflux_vcpu *gflux_vcpu_alloc(struct gflux_mm_ctx *ctx, unsigned lo
 		unpin_user_page(page);
 		return ERR_PTR(-ENOMEM);
 	}
+	BUILD_BUG_ON(sizeof(*vcpu->hints) > PAGE_SIZE);
+	vcpu->hints = (void *)get_zeroed_page(GFP_KERNEL);
+	if (!vcpu->hints) {
+		unpin_user_page(page);
+		kfree(vcpu);
+		return ERR_PTR(-ENOMEM);
+	}
 	vcpu->ctx = ctx;
 	vcpu->page = page;
 	vcpu->state = page_address(page);
@@ -136,6 +143,7 @@ static void gflux_vcpu_free_state(struct gflux_vcpu *vcpu)
 	hrtimer_cancel(&vcpu->timer);
 	put_task_struct(vcpu->task);
 	unpin_user_page(vcpu->page);
+	free_page((unsigned long)vcpu->hints);
 	kfree(vcpu);
 }
 
@@ -205,8 +213,6 @@ void gflux_vcpu_release(struct gflux_vcpu *vcpu)
 	 * interrupts off and takes this IPI afterwards.
 	 */
 	on_each_cpu(gflux_vcpu_unload, vcpu, true);
-	if (vcpu->aspace)
-		gflux_aspace_put(vcpu->aspace);
 	if (vcpu->task == current) {
 		preempt_disable();
 		gflux_vcpu_stop(vcpu);

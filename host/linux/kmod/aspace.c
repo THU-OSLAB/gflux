@@ -19,7 +19,7 @@
  * invalidation visits every stripe, including aliases of the ZERO_PAGE.
  *
  * Directory creation takes root_lock before the leaf stripe is locked.
- * Revokes and sealing drop root_lock before walking.
+ * Revokes and destruction drop root_lock before walking.
  * The context's invalidate_lock is never nested with either lock.
  */
 #define pr_fmt(fmt) "gflux_mm: " fmt
@@ -242,7 +242,7 @@ static int aspace_commit(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 
 	/* Check after the directory is visible to a racing revoke. */
 	watermark = READ_ONCE(aspace->watermark);
-	if (READ_ONCE(ctx->dead) || READ_ONCE(aspace->sealed) || epoch < watermark ||
+	if (READ_ONCE(ctx->dead) || READ_ONCE(aspace->destroyed) || epoch < watermark ||
 	    gflux_invalidate_retry(ctx, seq)) {
 		pr_debug("aspace publish retry: va=%#lx key=%u\n", va, aspace->key);
 		return -EAGAIN;
@@ -432,7 +432,7 @@ static void zap_flush(struct zap *zap, unsigned long start, unsigned long end)
 	/* Other revokers can cover different pages. A zero end requests
 	 * a full flush, as do notifier callbacks and root teardown.
 	 */
-	if (!zap->pending || pending != 1 || READ_ONCE(aspace->sealed) ||
+	if (!zap->pending || pending != 1 || READ_ONCE(aspace->destroyed) ||
 	    end - start > 16 * PAGE_SIZE)
 		end = 0;
 	if (pending || READ_ONCE(aspace->destroyed))
@@ -480,30 +480,12 @@ static void seal_stripe(struct zap *zap, struct gflux_pte_stripe *stripe)
 	xa_unlock(&stripe->rmap);
 }
 
-static void aspace_seal(struct gflux_aspace *aspace, u64 epoch)
-{
-	struct zap zap = { .aspace = aspace };
-	unsigned int i;
-
-	spin_lock(&aspace->root_lock);
-	WRITE_ONCE(aspace->watermark, max(aspace->watermark, epoch));
-	WRITE_ONCE(aspace->sealed, true);
-	spin_unlock(&aspace->root_lock);
-
-	/* Synchronize even with publishers that saw sealed == false but
-	 * have not linked their first leaf yet.
-	 */
-	for (i = 0; i < aspace->nr_stripes; i++)
-		seal_stripe(&zap, &aspace->stripes[i]);
-	zap_flush(&zap, 0, 0);
-}
-
 int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
 	unsigned long ram_end = smp_load_acquire(&ctx->ram_end);
 	struct gflux_pte_batch batch;
 	struct gflux_aspace *aspace;
-	struct gflux_pte_op *ops = NULL;
+	struct gflux_pte_op *ops;
 	unsigned long first = ULONG_MAX, end = 0;
 	u64 watermark = 0;
 	struct zap zap;
@@ -513,49 +495,43 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 
 	if (copy_from_user(&batch, (void __user *)arg, sizeof(batch)))
 		return -EFAULT;
-	if (batch.count > GFLUX_PTE_MAX_ENTRIES)
+	if (!batch.count || batch.count > GFLUX_PTE_MAX_ENTRIES)
 		return -EINVAL;
-	if (batch.count) {
-		ops = kcalloc(batch.count, sizeof(ops[0]), GFP_KERNEL);
-		if (!ops)
-			return -ENOMEM;
-		if (copy_from_user(ops, u64_to_user_ptr(batch.ops),
-				   batch.count * sizeof(ops[0]))) {
-			ret = -EFAULT;
-			goto free_ops;
-		}
-		for (i = 0; i < batch.count; i++) {
-			ops[i].status = 0;
-			if (ops[i].kind == GFLUX_PTE_OP_MODIFY) {
-				if (!publish_valid(&ops[i], ram_end)) {
-					ret = -EINVAL;
-					goto free_ops;
-				}
-			} else if (ops[i].kind == GFLUX_PTE_OP_REVOKE) {
-				if (!range_valid(ops[i].va, ops[i].nr)) {
-					ret = -EINVAL;
-					goto free_ops;
-				}
-				first = min(first, (unsigned long)ops[i].va);
-				end = max(end, (unsigned long)ops[i].va +
-					  ((unsigned long)ops[i].nr << PAGE_SHIFT));
-				any_revoke = true;
-				if (ops[i].epoch > watermark)
-					watermark = ops[i].epoch;
-			} else {
+	ops = kcalloc(batch.count, sizeof(ops[0]), GFP_KERNEL);
+	if (!ops)
+		return -ENOMEM;
+	if (copy_from_user(ops, u64_to_user_ptr(batch.ops),
+			   batch.count * sizeof(ops[0]))) {
+		ret = -EFAULT;
+		goto free_ops;
+	}
+	for (i = 0; i < batch.count; i++) {
+		ops[i].status = 0;
+		if (ops[i].kind == GFLUX_PTE_OP_MODIFY) {
+			if (!publish_valid(&ops[i], ram_end)) {
 				ret = -EINVAL;
 				goto free_ops;
 			}
+		} else if (ops[i].kind == GFLUX_PTE_OP_REVOKE) {
+			if (!range_valid(ops[i].va, ops[i].nr)) {
+				ret = -EINVAL;
+				goto free_ops;
+			}
+			first = min(first, (unsigned long)ops[i].va);
+			end = max(end, (unsigned long)ops[i].va +
+				  ((unsigned long)ops[i].nr << PAGE_SHIFT));
+			any_revoke = true;
+			if (ops[i].epoch > watermark)
+				watermark = ops[i].epoch;
+		} else {
+			ret = -EINVAL;
+			goto free_ops;
 		}
 	}
 	aspace = gflux_aspace_get(ctx, batch.aspace_id);
 	if (!aspace) {
 		ret = -ENOENT;
 		goto free_ops;
-	}
-	if (!batch.count) {
-		aspace_seal(aspace, batch.epoch);
-		goto put_aspace;
 	}
 	if (any_revoke) {
 		spin_lock(&aspace->root_lock);
@@ -588,7 +564,7 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 	if (copy_to_user(u64_to_user_ptr(batch.ops), ops,
 			 batch.count * sizeof(ops[0])))
 		ret = -EFAULT;
-put_aspace:
+
 	gflux_aspace_put(aspace);
 free_ops:
 	kfree(ops);
@@ -601,15 +577,23 @@ free_ops:
  */
 static int aspace_destroy(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace)
 {
-	bool first;
+	struct zap zap = { .aspace = aspace };
+	unsigned int i;
 
 	spin_lock(&aspace->root_lock);
-	first = !aspace->destroyed;
+	if (aspace->destroyed) {
+		spin_unlock(&aspace->root_lock);
+		return -ENOENT;
+	}
 	WRITE_ONCE(aspace->destroyed, true);
 	spin_unlock(&aspace->root_lock);
-	if (!first)
-		return -ENOENT;
-	aspace_seal(aspace, 0);
+
+	/* Synchronize with publishers that passed the lifetime check but
+	 * have not linked their first leaf yet. Flush before key reuse.
+	 */
+	for (i = 0; i < aspace->nr_stripes; i++)
+		seal_stripe(&zap, &aspace->stripes[i]);
+	zap_flush(&zap, 0, 0);
 	xa_erase(&ctx->aspaces, aspace->key);
 	/* The context's reference. */
 	gflux_aspace_put(aspace);

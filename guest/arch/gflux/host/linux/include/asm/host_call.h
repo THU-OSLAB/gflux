@@ -13,6 +13,7 @@
  */
 
 #include <linux/linkage.h>
+#include <uapi/linux/mman.h>
 #include <linux/types.h>
 #include <asm/unistd.h>
 
@@ -264,6 +265,11 @@ static inline long host_recvfrom(int fd, void *buf, size_t len, int flags,
 }
 
 /* Host mm. */
+static inline long host_map_readonly(int fd, unsigned long length)
+{
+	return host_syscall(__NR_mmap, 0UL, length, PROT_READ, MAP_SHARED, fd, 0UL);
+}
+
 static inline long host_munmap(unsigned long addr, unsigned long len)
 {
 	return host_syscall(__NR_munmap, addr, len);

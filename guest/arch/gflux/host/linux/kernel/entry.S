@@ -10,6 +10,44 @@
 #include <asm/page.h>
 #include <uapi/asm/unistd_64.h>
 
+/*
+ * All CPUs enter from an ordinary host call. Keep its callee-saved
+ * registers and FS base on that thread's stack. The seven pushes also
+ * align the stack for the call into C. Shutdown can run on a task stack.
+ */
+.pushsection .init.text, "ax"
+SYM_FUNC_START(gflux_guest_image_start)
+	pushq %rbp
+	pushq %rbx
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	rdfsbase %rax
+	pushq %rax
+	movq %rsp, %rcx
+	call gflux_start_kernel
+	/* Return an early boot error in EAX. */
+	jmp .Lrestore_host
+SYM_FUNC_END(gflux_guest_image_start)
+.popsection
+
+/* Keep the return path outside the discarded init sections. */
+SYM_FUNC_START(gflux_return_to_host)
+	movq %rdi, %rsp
+	xorl %eax, %eax
+.Lrestore_host:
+	popq %rcx
+	wrfsbase %rcx
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	popq %rbx
+	popq %rbp
+	ret
+SYM_FUNC_END(gflux_return_to_host)
+
 /* Save all registers except RSP */
 .macro PUSH_ALL
 	pushq %rax

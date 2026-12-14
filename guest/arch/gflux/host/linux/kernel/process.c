@@ -19,7 +19,7 @@
 #include <linux/binfmts.h>
 #include <linux/elf.h>
 #include <gflux/linux/guest_image.h>
-#include <asm/host_ops.h>
+#include <asm/host_entry.h>
 #include <asm/hostfs.h>
 #include <asm/vdso.h>
 #include <asm/syscalls.h>
@@ -140,9 +140,15 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 
 void destroy_context(struct mm_struct *mm)
 {
-	if (mm->context.aspace_id)
-		BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_ASPACE_DESTROY,
-					     mm->context.aspace_id));
+	u32 id = mm->context.aspace_id;
+
+	/* exit_mmap runs before the last mm_count reference is released.
+	 * Failed mm initialization may reach destroy_context directly.
+	 */
+	if (!id)
+		return;
+	BUG_ON(gflux_host_dev_call_mm(GFLUX_DEV_IO_ASPACE_DESTROY, id));
+	mm->context.aspace_id = 0;
 }
 
 int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
@@ -274,22 +280,6 @@ void start_thread(struct pt_regs *regs, unsigned long new_ip,
 	regs->orig_ax = -1;
 }
 
-/* Threads sharing a guest mm need no root switch. */
-static void bind_aspace(struct mm_struct *mm)
-{
-	u32 id = mm ? mm->context.aspace_id : 0;
-
-	if (id == raw_cpu_read(tls_pcpu.aspace_id))
-		return;
-	BUG_ON(gflux_bind_aspace(gflux_host_dev_fd, GFLUX_DEV_IO_ASPACE_BIND, id));
-	raw_cpu_write(tls_pcpu.aspace_id, id);
-}
-
-void activate_mm(struct mm_struct *prev, struct mm_struct *next)
-{
-	bind_aspace(next);
-}
-
 __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 						  struct task_struct *next_p)
 {
@@ -308,8 +298,6 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 	raw_cpu_write(tls_pcpu.current_task, next_p);
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));
 	raw_cpu_write(tls_pcpu.irq_stack_top, irq_stack_top(next_p));
-
-	bind_aspace(next_p->mm);
 
 	return prev_p;
 }

@@ -54,6 +54,17 @@ pub struct UserFrame {
     pub gsbase: u64,
 }
 
+pub const TAG_COUNT: usize = 256;
+
+/// Read-only assignments for the current host thread. RUN rechecks each hint.
+#[repr(C)]
+pub struct TagHints {
+    pub epoch: u64,
+    pub nr_tags: u32,
+    pub owner: [u32; TAG_COUNT],
+    pub generation: [u64; TAG_COUNT],
+}
+
 /// Layout of the state at the start of each registered thread page.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -68,12 +79,15 @@ pub struct ThreadState {
     pub kernel_entry: u64,
     pub kernel_sp: u64,
     pub kernel_gsbase: u64,
+    pub root_id: u32,
+    pub tag_hint: u32,
     pub publish: RunPublish,
 }
 
 const _: () = {
+    assert!(size_of::<TagHints>() == 3088);
     assert!(size_of::<RunPublish>() == 792);
     assert!(core::mem::offset_of!(RunPublish, count) == 12);
-    assert!(core::mem::offset_of!(ThreadState, publish) == 240);
-    assert!(size_of::<ThreadState>() == 1032);
+    assert!(core::mem::offset_of!(ThreadState, publish) == 248);
+    assert!(size_of::<ThreadState>() == 1040);
 };

@@ -12,10 +12,9 @@
 
 #include <gflux/linux/switcher.h>
 
-long gflux_bind_aspace(int fd, unsigned int cmd, unsigned long key);
-
 void gflux_defer_signal_delivery(int cpu);
 void gflux_timer_set(unsigned long long ns);
+void gflux_unmap_tag_hints(void);
 void gflux_host_publish(struct gflux_thread_state *state);
 void gflux_record_publish_retries(const struct gflux_run_publish *run);
 void gflux_record_publish_retry_range(unsigned long va, unsigned long nr);

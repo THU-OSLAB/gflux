@@ -12,7 +12,6 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/tick.h>
-#include <asm/host_ops.h>
 #include <asm/switcher.h>
 #include <asm/ptrace.h>
 #include <asm/irq.h>

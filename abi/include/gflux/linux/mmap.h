@@ -36,19 +36,15 @@ struct gflux_pte_op {
 	__u32 pad;
 };
 
-/* PTE requests process ops in order in one address space. batch.epoch is
- * used only by the zero-entry request, which revokes the whole address
- * space and seals it.
- */
+/* A nonempty batch processes operations in order in one address space. */
 struct gflux_pte_batch {
 	__u64 ops;
-	__u64 epoch;
 	__u32 count;
 	__u32 aspace_id;
 };
 
 _Static_assert(sizeof(struct gflux_pte_op) == 48, "gflux_pte_op size");
-_Static_assert(sizeof(struct gflux_pte_batch) == 24, "gflux_pte_batch size");
+_Static_assert(sizeof(struct gflux_pte_batch) == 16, "gflux_pte_batch size");
 _Static_assert(sizeof(struct gflux_vmalloc_map) == 24, "gflux_vmalloc_map size");
 
 #endif

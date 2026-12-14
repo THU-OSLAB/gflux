@@ -7,18 +7,11 @@
 #include <asm/current.h>
 #include <asm/smp.h>
 #include <asm/host_dev.h>
-#include <asm/host_ops.h>
+#include <asm/host_entry.h>
 #include <asm/switcher.h>
 
 static atomic_t shutdown_cpu = ATOMIC_INIT(-1);
 static bool shutdown_cpu_done[NR_CPUS] = { false };
-
-static __always_inline __noreturn void gflux_thread_longjmp_exit(int cpu)
-{
-	gflux_host_code_enter();
-	gflux_ops->thread_longjmp(cpu);
-	unreachable();
-}
 
 void gflux_cpu_exit(void)
 {
@@ -29,7 +22,7 @@ void gflux_cpu_exit(void)
 	WRITE_ONCE(shutdown_cpu_done[cpu], true);
 
 	/* just exit and wait the leader */
-	gflux_thread_longjmp_exit(cpu);
+	gflux_return_to_host(gflux_host_frame[cpu]);
 }
 
 void machine_halt(void)
@@ -56,9 +49,10 @@ void machine_halt(void)
 		while (!READ_ONCE(shutdown_cpu_done[i]))
 			cpu_relax();
 
+	gflux_unmap_tag_hints();
 	gflux_host_dev_exit();
 
-	gflux_thread_longjmp_exit(cpu);
+	gflux_return_to_host(gflux_host_frame[cpu]);
 }
 
 void machine_power_off(void)

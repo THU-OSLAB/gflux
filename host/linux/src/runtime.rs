@@ -1,14 +1,11 @@
-//! One isolated process owns one guest instance. CPU leases and register
-//! contexts are established before entry and retired before resource teardown.
+//! One isolated process owns one guest. Each host thread calls the guest
+//! entry once and retires before the process releases shared resources.
 use crate::exit_now;
 use crate::{
-    arch::x86 as arch, bootstrap::Program, confine, cpu, kernel::Kernel, memory::Mapping, ram,
-    seccomp::Filter, signal::Actions,
+    bootstrap::Program, confine, cpu, kernel::Kernel, memory::Mapping, ram, seccomp::Filter,
+    signal::Actions,
 };
-use gflux_abi::{
-    boot::LinuxBoot,
-    linux::{guest_image, host_ops},
-};
+use gflux_abi::{boot::LinuxBoot, linux::guest_image};
 use std::cell::UnsafeCell;
 use std::ffi::{CString, c_void};
 use std::io::{self, Write};
@@ -19,31 +16,19 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-static ACTIVE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-
 /// Host threads wait for the syscall filter before entering the guest.
 const START_HOLD: i32 = 0;
 const START_ENTER: i32 = 1;
 const START_ABORT: i32 = 2;
 
-struct Active;
-impl Drop for Active {
-    fn drop(&mut self) {
-        ACTIVE.store(ptr::null_mut(), Ordering::Release);
-    }
-}
-
 struct HostThread {
     instance: AtomicPtr<c_void>,
     logical: usize,
     physical: usize,
-    context: UnsafeCell<arch::ExitContext>,
     stack: Mapping,
-    exited: AtomicBool,
     done: AtomicBool,
     error: AtomicI32,
 }
-unsafe impl Sync for HostThread {}
 
 struct State<'a> {
     kernel: &'a Kernel,
@@ -57,11 +42,8 @@ struct State<'a> {
     retired: AtomicUsize,
     wait_status: UnsafeCell<i32>,
     _ram: Mapping,
-    host: UnsafeCell<guest_image::Host>,
-    operations: host_ops::Operations,
     command_line: CString,
     interpreter: CString,
-    counter_hz: u64,
 }
 unsafe impl Sync for State<'_> {}
 
@@ -76,7 +58,12 @@ impl State<'_> {
 }
 
 fn kernel_command_line(config: &LinuxBoot) -> io::Result<CString> {
-    let mut line = format!("{} mem={}", config.command_line, config.memory_bytes);
+    // Keep idle CPUs from holding large free lists outside the buddy
+    // allocator, where free page reporting cannot return them to the host.
+    let mut line = format!(
+        "sysctl.vm.percpu_pagelist_high_fraction=512 {} mem={}",
+        config.command_line, config.memory_bytes
+    );
     if config.counter_hz != 0 {
         // The x86 early boot ABI represents TSC frequency in whole kHz.
         let khz = u32::try_from(config.counter_hz / 1000)
@@ -124,9 +111,7 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
             instance: AtomicPtr::new(ptr::null_mut()),
             logical,
             physical,
-            context: UnsafeCell::new(arch::ExitContext::default()),
             stack: Mapping::stack(8 << 20)?,
-            exited: AtomicBool::new(false),
             done: AtomicBool::new(false),
             error: AtomicI32::new(0),
         });
@@ -142,9 +127,6 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
                 .open(path)
         })
         .transpose()?;
-    let diagnostics_fd = diagnostics
-        .as_ref()
-        .map_or(libc::STDERR_FILENO, AsRawFd::as_raw_fd);
     let state = Box::new(State {
         kernel: &kernel,
         signals: &signals,
@@ -157,26 +139,11 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
         retired: AtomicUsize::new(0),
         wait_status: UnsafeCell::new(-1),
         _ram: ram,
-        host: UnsafeCell::new(guest_image::Host::default()),
-        operations: operations(diagnostics_fd, signals.control.as_raw_fd()),
-        counter_hz: config.counter_hz,
         interpreter: CString::new(config.interpreter.as_str()).map_err(io::Error::other)?,
         command_line,
     });
     confine::install(config)?;
     let pointer = &*state as *const State<'_> as *mut c_void;
-    if ACTIVE
-        .compare_exchange(
-            ptr::null_mut(),
-            pointer,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
-        return Err(invalid("a guest instance is already active"));
-    }
-    let active = Active;
     for host_thread in &state.host_threads {
         host_thread.instance.store(pointer, Ordering::Release);
     }
@@ -235,8 +202,6 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
         }
         thread.join();
     }
-    // No CPU can enter these callbacks after its host thread registration retires.
-    drop(active);
     if state.failed.load(Ordering::Acquire) {
         return Err(invalid("host thread startup or teardown failed"));
     }
@@ -330,11 +295,6 @@ unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()>
     cpu::bind_current(host_thread.physical)?;
     disable_host_rseq()?;
     let _signal_host_thread = state.signals.bind_host_thread();
-    let host_tls = arch::tls();
-    let context = host_thread.context.get();
-    unsafe {
-        (*context).host_tls = host_tls;
-    }
     state.signals.unblock_current()?;
     state.bound.fetch_add(1, Ordering::AcqRel);
     while state.bound.load(Ordering::Acquire) != state.host_threads.len() {
@@ -350,14 +310,28 @@ unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()>
             _ => std::thread::yield_now(),
         }
     }
-    unsafe {
-        arch::gflux_enter_kernel(
-            host_thread.context.get(),
-            enter,
-            host_thread as *const HostThread as *mut c_void,
-        );
-    }
-    if !host_thread.exited.load(Ordering::Acquire) {
+    let host = guest_image::HostInfo {
+        interpreter: state.interpreter.as_ptr(),
+        hwcap: unsafe { libc::getauxval(libc::AT_HWCAP) },
+        hwcap2: unsafe { libc::getauxval(libc::AT_HWCAP2) },
+        main: Some(main_task),
+        argument: host_thread.instance.load(Ordering::Acquire),
+        wait_status: state.wait_status.get(),
+        cpus: state.host_threads.len() as u32,
+        diagnostics_fd: state
+            .diagnostics
+            .as_ref()
+            .map_or(libc::STDERR_FILENO, AsRawFd::as_raw_fd),
+        control_fd: state.signals.control.as_raw_fd(),
+    };
+    // The guest restores this thread's stack and TLS on shutdown. A boot
+    // error can leave secondary CPUs waiting for the boot CPU.
+    if unsafe {
+        state
+            .kernel
+            .start(&host, &state.command_line, host_thread.logical as u32)
+    } != 0
+    {
         exit_now(1);
     }
     state.retired.fetch_add(1, Ordering::AcqRel);
@@ -372,51 +346,10 @@ unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()>
     Ok(())
 }
 
-unsafe extern "C" fn enter(argument: *mut c_void) {
-    let (host_thread, state) = unsafe { (&*(argument as *const HostThread), instance()) };
-    if host_thread.logical == 0 {
-        let (hwcap, hwcap2) = unsafe {
-            (
-                libc::getauxval(libc::AT_HWCAP),
-                libc::getauxval(libc::AT_HWCAP2),
-            )
-        };
-        let host = guest_image::Host {
-            interpreter: state.interpreter.as_ptr(),
-            hwcap,
-            hwcap2,
-            operations: &state.operations,
-            reserved: 0,
-            main: Some(main_task),
-            cpus: state.host_threads.len() as i32,
-            wait_status: state.wait_status.get(),
-            counter_hz: state.counter_hz,
-        };
-        let host_slot = state.host.get();
-        unsafe {
-            host_slot.write(host);
-            state.kernel.start(&*host_slot, &state.command_line);
-        }
-    } else {
-        unsafe {
-            state.kernel.start_secondary(host_thread.logical);
-        }
-    }
-    exit_now(1);
-}
-unsafe fn instance() -> &'static State<'static> {
-    let pointer = ACTIVE.load(Ordering::Acquire);
-    if pointer.is_null() {
-        exit_now(1);
-    }
-    unsafe { &*(pointer as *const State<'static>) }
-}
-
-unsafe extern "C" fn main_task(_argument: *mut c_void) {
-    let (state, result) = unsafe {
-        let state = instance();
-        (state, state.program.execute(state.kernel))
-    };
+unsafe extern "C" fn main_task(argument: *mut c_void) {
+    // SAFETY: run keeps the boxed state alive until all host threads join.
+    let state = unsafe { &*argument.cast::<State<'_>>() };
+    let result = unsafe { state.program.execute(state.kernel) };
     if let Err(error) = result {
         let message = format!("[gflux-bootstrap] {error}\n");
         state.diagnose(message.as_bytes());
@@ -430,24 +363,7 @@ unsafe extern "C" fn main_task(_argument: *mut c_void) {
     }
     exit_now(1);
 }
-fn operations(diagnostics_fd: i32, control_fd: i32) -> host_ops::Operations {
-    host_ops::Operations {
-        diagnostics_fd,
-        control_fd,
-        leave: Some(leave),
-    }
-}
-unsafe extern "C" fn leave(cpu: i32) {
-    let state = unsafe { instance() };
-    if cpu < 0 || cpu as usize >= state.host_threads.len() {
-        exit_now(1);
-    }
-    let host_thread = &state.host_threads[cpu as usize];
-    host_thread.exited.store(true, Ordering::Release);
-    unsafe {
-        arch::gflux_leave_kernel(host_thread.context.get());
-    }
-}
+
 fn disable_host_rseq() -> io::Result<()> {
     unsafe extern "C" {
         static __rseq_size: u32;
@@ -457,7 +373,11 @@ fn disable_host_rseq() -> io::Result<()> {
     if size == 0 {
         return Ok(());
     }
-    let address = (arch::tls() as isize).wrapping_add(offset) as usize;
+    let tls: usize;
+    unsafe {
+        core::arch::asm!("rdfsbase {}", out(reg) tls, options(nostack, preserves_flags));
+    }
+    let address = (tls as isize).wrapping_add(offset) as usize;
     let signature: u32 = 0x53053053;
     if unsafe { libc::syscall(libc::SYS_rseq, address, size, 1, signature) } < 0 {
         return Err(io::Error::last_os_error());

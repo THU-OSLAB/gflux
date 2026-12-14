@@ -16,7 +16,7 @@ struct gflux_vcpu {
 	struct task_struct *task;
 	struct page *page;
 	struct gflux_thread_state *state;
-	struct gflux_aspace *aspace;
+	struct gflux_tag_hints *hints;
 	struct gflux_mm_ctx *ctx;
 	struct hrtimer timer;
 	struct preempt_notifier notifier;

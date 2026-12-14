@@ -14,8 +14,7 @@ static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 static inline void arch_exit_mmap(struct mm_struct *mm)
 {
 	/* Retire the application root before freeing its backing pages. */
-	if (mm->context.aspace_id)
-		gflux_revoke_aspace(mm);
+	destroy_context(mm);
 }
 
 /* The guest PTE has no protection keys. */

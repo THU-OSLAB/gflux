@@ -4,6 +4,9 @@
 
 #include <asm/aspace.h>
 
+void activate_mm(struct mm_struct *prev, struct mm_struct *next);
+#define activate_mm activate_mm
+
 static inline void switch_mm(struct mm_struct *prev,
 			     struct mm_struct *next,
 			     struct task_struct *tsk)

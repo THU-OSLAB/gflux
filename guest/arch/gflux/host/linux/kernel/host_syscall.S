@@ -1,14 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include <linux/linkage.h>
-#include <gflux/linux/switcher.h>
 
 .text
-SYM_FUNC_START(gflux_bind_aspace)
-	movl $GFLUX_HYPERCALL_BIND, %eax
-	syscall
-	ret
-SYM_FUNC_END(gflux_bind_aspace)
-
 SYM_FUNC_START(host_syscall)
 	movq %rdi, %rax
 	movq %rsi, %rdi
