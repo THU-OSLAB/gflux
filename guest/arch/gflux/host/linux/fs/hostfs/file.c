@@ -4,6 +4,7 @@
  * passthrough, the page cache of memory-mapped files, fsync and fallocate.
  */
 #include <asm/host_call.h>
+#include <asm/file_io.h>
 #include <linux/dcache.h>
 #include <linux/mm.h>
 #include <linux/falloc.h>
@@ -45,12 +46,12 @@ long gflux_hostfs_open_host(struct dentry *dentry, int flags)
 	if (IS_ROOT(dentry)) {
 		snprintf(proc, sizeof(proc), "/proc/self/fd/%d",
 			 gflux_hostfs_sb(dentry->d_sb)->fd);
-		return host_openat(AT_FDCWD, proc, flags, 0);
+		return gflux_io_openat(AT_FDCWD, proc, flags);
 	}
 	fd = gflux_hostfs_at_get(dentry, &at);
 	if (fd)
 		return fd;
-	fd = host_openat(at.dirfd, at.name, flags | O_NOFOLLOW, 0);
+	fd = gflux_io_openat(at.dirfd, at.name, flags | O_NOFOLLOW);
 	gflux_hostfs_at_put(&at);
 	return fd;
 }
@@ -143,8 +144,9 @@ static int gflux_hostfs_read_folio(struct file *file, struct folio *folio)
 	long ret = 0;
 
 	while (done < size) {
-		ret = host_pread(hi->read_fd,
-				   buf + done, size - done, pos + done);
+		struct iovec iov = { .iov_base = buf + done, .iov_len = size - done };
+
+		ret = gflux_io_readv(hi->read_fd, &iov, 1, pos + done);
 		if (ret <= 0)
 			break;
 		done += ret;
@@ -185,7 +187,7 @@ static void gflux_hostfs_readahead_batch(struct gflux_hostfs_inode *hi,
 	bool eof = false;
 
 	while (i < nr) {
-		long ret = host_preadv(hi->read_fd, iov + i, nr - i, pos);
+		long ret = gflux_io_readv(hi->read_fd, iov + i, nr - i, pos);
 
 		if (ret < 0)
 			break;
@@ -261,8 +263,10 @@ static int gflux_hostfs_writepages(struct address_space *mapping,
 
 		folio_start_writeback(folio);
 		while (done < len) {
-			ret = host_pwrite(gflux_hostfs_i(inode)->write_fd,
-					   buf + done, len - done, pos + done);
+			struct iovec iov = { .iov_base = buf + done, .iov_len = len - done };
+
+			ret = gflux_io_writev(gflux_hostfs_i(inode)->write_fd, &iov, 1,
+					      pos + done, 0);
 			if (ret <= 0) {
 				error = ret ?: -EIO;
 				mapping_set_error(mapping, error);
@@ -286,9 +290,13 @@ static int gflux_hostfs_writepages(struct address_space *mapping,
  * form the host iovec. A write at @pos -1 appends at the host's end of file.
  * The host decides alignment for O_DIRECT, end of file and short transfers.
  */
-static ssize_t gflux_hostfs_host_io(long fd, struct iov_iter *iter, loff_t pos,
+static ssize_t gflux_hostfs_host_io(struct file *file, struct iov_iter *iter, loff_t pos,
 				    bool write)
 {
+	struct inode *inode = file_inode(file);
+	u64 memory_mount = gflux_hostfs_sb(inode->i_sb)->memory_mount;
+	bool memory = memory_mount && gflux_hostfs_i(inode)->mnt_id == memory_mount;
+	long fd = gflux_hostfs_file_fd(file);
 	struct page *pages[GFLUX_HOSTFS_IO_PAGES];
 	struct iovec iov[GFLUX_HOSTFS_IO_PAGES];
 	bool pinned = iov_iter_extract_will_pin(iter);
@@ -319,9 +327,15 @@ static ssize_t gflux_hostfs_host_io(long fd, struct iov_iter *iter, loff_t pos,
 			left -= len;
 			offset = 0;
 		}
-		ret = write ? host_pwritev2(fd, iov, nr, pos,
-					    pos == -1 ? RWF_APPEND : 0) :
-			      host_preadv(fd, iov, nr, pos);
+		if (write) {
+			int flags = pos == -1 ? RWF_APPEND : 0;
+
+			ret = memory ? host_pwritev2(fd, iov, nr, pos, flags) :
+				       gflux_io_writev(fd, iov, nr, pos, flags);
+		} else {
+			ret = memory ? host_preadv2(fd, iov, nr, pos, 0) :
+				       gflux_io_readv(fd, iov, nr, pos);
+		}
 		if (pinned) {
 			if (write)
 				unpin_user_pages(pages, n);
@@ -353,8 +367,7 @@ static ssize_t gflux_hostfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 					   iocb->ki_pos + count - 1);
 	if (ret)
 		return ret;
-	ret = gflux_hostfs_host_io(gflux_hostfs_file_fd(iocb->ki_filp), to,
-				   iocb->ki_pos, false);
+	ret = gflux_hostfs_host_io(iocb->ki_filp, to, iocb->ki_pos, false);
 	if (ret > 0)
 		iocb->ki_pos += ret;
 	file_accessed(iocb->ki_filp);
@@ -391,7 +404,7 @@ static ssize_t gflux_hostfs_write_iter(struct kiocb *iocb, struct iov_iter *from
 	if (ret)
 		goto out;
 	task_io_account_write(iov_iter_count(from));
-	ret = gflux_hostfs_host_io(fd, from, append ? -1 : iocb->ki_pos, true);
+	ret = gflux_hostfs_host_io(file, from, append ? -1 : iocb->ki_pos, true);
 	if (ret <= 0)
 		goto out;
 	end = append ? host_lseek(fd, 0, SEEK_CUR) : iocb->ki_pos + ret;
@@ -439,7 +452,7 @@ int gflux_hostfs_fsync(struct file *file, loff_t start, loff_t end,
 		if (ret)
 			return ret;
 	}
-	return host_fsync(gflux_hostfs_file_fd(file), datasync);
+	return gflux_io_fsync(gflux_hostfs_file_fd(file), datasync);
 }
 
 /*
@@ -467,7 +480,7 @@ static long gflux_hostfs_fallocate(struct file *file, int mode, loff_t offset,
 		if (ret)
 			goto out;
 	}
-	ret = host_fallocate(fd, mode, offset, len);
+	ret = gflux_io_fallocate(fd, mode, offset, len);
 	if (ret)
 		goto out;
 	if (reshape)

@@ -7,6 +7,7 @@ pub mod cpu;
 pub mod guest;
 pub mod memory;
 mod ram;
+mod ring;
 pub mod runtime;
 mod seccomp;
 pub mod signal;

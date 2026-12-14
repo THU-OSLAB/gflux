@@ -6,7 +6,7 @@ obj-$(CONFIG_SMP) += smpboot.o
 
 obj-y += guest_image.o timer.o
 
-obj-y += console.o agent.o event.o
+obj-y += console.o agent.o event.o file_io.o
 obj-y += host_syscall.o host_signal.o
 
 # Private upstream headers belong to the selected kernel source tree.

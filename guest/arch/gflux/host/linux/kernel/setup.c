@@ -26,6 +26,7 @@
 #include <asm/smp.h>
 #include <gflux/linux/guest_image.h>
 #include <asm/host_dev.h>
+#include <asm/file_io.h>
 #include <asm/host_signal.h>
 #include <asm/vdso.h>
 
@@ -117,6 +118,13 @@ static int __init topology_init(void)
 }
 subsys_initcall(topology_init);
 #endif
+
+static int __init file_io_init(void)
+{
+	gflux_file_io_init(&host_info);
+	return 0;
+}
+subsys_initcall_sync(file_io_init);
 
 int __init gflux_start_kernel(const struct gflux_host_info *host, const char *command_line,
 			      unsigned int cpu, void *frame)

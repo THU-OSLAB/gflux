@@ -18,6 +18,7 @@
 #include <linux/slab.h>
 #include <linux/stat.h>
 #include <linux/statfs.h>
+#include <linux/magic.h>
 #include <linux/string.h>
 #include "hostfs.h"
 
@@ -110,6 +111,7 @@ static int gflux_hostfs_fill_super(struct super_block *sb, struct fs_context *fc
 {
 	struct gflux_hostfs_export *export = fc->fs_private;
 	struct gflux_hostfs_super *sbi;
+	struct statfs fs;
 	struct inode *inode;
 	struct statx stx;
 	int err;
@@ -156,6 +158,12 @@ static int gflux_hostfs_fill_super(struct super_block *sb, struct fs_context *fc
 	err = gflux_hostfs_statx(sbi->fd, "", AT_EMPTY_PATH, &stx);
 	if (err)
 		return err;
+	/* RAM exports have no filesystem device queue. Do not extend this
+	 * policy to a nested mount supplied by a recursive bind.
+	 */
+	if ((stx.stx_mask & STATX_MNT_ID) && !host_fstatfs(sbi->fd, &fs) &&
+	    (fs.f_type == RAMFS_MAGIC || fs.f_type == TMPFS_MAGIC))
+		sbi->memory_mount = stx.stx_mnt_id;
 	inode = gflux_hostfs_iget(sb, &stx);
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);

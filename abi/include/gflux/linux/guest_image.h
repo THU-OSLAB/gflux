@@ -6,7 +6,7 @@
 #include <gflux/linux/switcher.h>
 
 #define GFLUX_GUEST_IMAGE_MAGIC 0x47464e31U
-#define GFLUX_GUEST_IMAGE_VERSION 9
+#define GFLUX_GUEST_IMAGE_VERSION 10
 #define GFLUX_GUEST_IMAGE_X86 1
 #define GFLUX_GUEST_IMAGE_SMP 8U
 #define GFLUX_GUEST_IMAGE_POSIX_USER_RETURN 256U
@@ -24,6 +24,8 @@ struct gflux_guest_image_description {
 	__u32 reserved;
 };
 
+struct io_uring_params;
+
 /* Shared by all CPUs. Pointers and file descriptors are borrowed until
  * all calls to start have returned. Only the init task writes wait_status.
  */
@@ -36,6 +38,9 @@ struct gflux_host_info {
 	unsigned int cpus;
 	int diagnostics_fd;
 	int control_fd;
+	/* Borrowed restricted ring, or -1 and NULL if unavailable. */
+	int io_fd;
+	const struct io_uring_params *io_params;
 };
 
 /* The ELF entry returns this table before the guest boots. */

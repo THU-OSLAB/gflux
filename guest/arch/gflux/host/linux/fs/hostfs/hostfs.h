@@ -52,6 +52,7 @@ struct gflux_hostfs_super {
 	enum gflux_hostfs_cache cache;
 	uid_t host_uid;
 	gid_t host_gid;
+	u64 memory_mount;
 	/* Directory descriptors cached for this mount, least recently used first. */
 	spinlock_t dir_lock;
 	struct list_head dir_lru;

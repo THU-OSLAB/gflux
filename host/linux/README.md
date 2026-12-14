@@ -8,6 +8,7 @@ process on a Linux machine.
 | `src/main.rs` | `gflux-host-linux` CLI: no configuration parsing, only the boot description its caller prepared |
 | `src/lib.rs` | crate root that re-exports the runtime modules |
 | `src/{arena,cpu,device,irq,memory,runtime,signal,timer}.rs` | Linux host threads, memory, signals, timers and device control |
+| `src/ring.rs` | restricted host file I/O ring |
 | `src/signal.rs` | host signal delivery and the manager control descriptor |
 | `src/guest/` | guest kernel image admission, exec and bootstrap |
 | `kmod/` | the Linux kernel-side interface used by this runtime |
@@ -16,7 +17,7 @@ The guest kernel is a statically linked `ET_EXEC` image, `gflux-guest.elf`.
 The host maps its load segments privately at the linked addresses, starting
 at `0x740000000000`. The ELF entry returns the versioned guest ABI and
 function table. The host copies it before guest init memory is reclaimed.
-In ABI v9, the boot CPU and secondary CPUs call the same start function.
+In ABI v10, the boot CPU and secondary CPUs call the same start function.
 The guest saves a return frame on each host thread's stack. On shutdown it
 restores the stack, callee-saved registers and host TLS before returning.
 The host owns both the diagnostics and control descriptors until all
@@ -46,6 +47,18 @@ The module owns the hardware root and checks the identity and translation
 generation on the current CPU before reusing a tag. Each tag borrows its
 root from the instance registry. The module clears matching tags on root
 destruction and discards all local tags when the host thread schedules out.
+
+The host sets up one disabled io_uring after filesystem confinement. It
+restricts the ring to openat, vectored reads and writes, fsync and fallocate
+before enabling it. The syscall filter admits io_uring_enter only on that
+descriptor. Guest tasks wait for completions delivered by host events.
+Kernels without usable restricted rings retain synchronous file I/O.
+
+Regular-file data on a tmpfs or ramfs export uses direct host calls on
+that mount. A nested mount is handled separately. Storage reads first try
+RWF_NOWAIT. Buffered storage writes, page writeback and block I/O can pay
+extra scheduling costs to keep other guest tasks runnable. Attached disks
+still use a blocking blk-mq queue with one request in flight per disk.
 
 Existing build directories keep their kernel configuration. Use a fresh
 BUILD_DIR to pick up the new defaults.

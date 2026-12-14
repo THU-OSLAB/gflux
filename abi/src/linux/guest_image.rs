@@ -2,7 +2,7 @@
 use core::ffi::{c_char, c_int, c_void};
 
 pub const MAGIC: u32 = 0x4746_4e31;
-pub const VERSION: u16 = 9;
+pub const VERSION: u16 = 10;
 pub const X86: u16 = 1;
 pub const SMP: u32 = 8;
 pub const POSIX_USER_RETURN: u32 = 256;
@@ -47,7 +47,10 @@ pub struct HostInfo {
     pub cpus: u32,
     pub diagnostics_fd: c_int,
     pub control_fd: c_int,
+    pub io_fd: c_int,
+    /// Linux UAPI io_uring_params belonging to io_fd, or null.
+    pub io_params: *const c_void,
 }
 
 const _: () = assert!(size_of::<Description>() == 40);
-const _: () = assert!(size_of::<HostInfo>() == 64);
+const _: () = assert!(size_of::<HostInfo>() == 72);

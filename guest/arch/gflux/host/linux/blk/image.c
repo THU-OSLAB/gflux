@@ -5,6 +5,8 @@
  * lifetime. The guest never formats or resizes the image.
  */
 #include <asm/host_call.h>
+#include <asm/file_io.h>
+#include <linux/uio.h>
 #include <linux/blk-mq.h>
 #include <linux/highmem.h>
 #include <linux/init.h>
@@ -62,7 +64,7 @@ static blk_status_t transfer(struct attachment *att, struct request *rq)
 		long ret;
 
 		do {
-			ret = host_fsync(att->fd, true);
+			ret = gflux_io_fsync(att->fd, true);
 		} while (ret == -EINTR);
 		return ret < 0 ? errno_to_blk_status(ret) : BLK_STS_OK;
 	}
@@ -75,8 +77,9 @@ static blk_status_t transfer(struct attachment *att, struct request *rq)
 		while (done < bv.bv_len) {
 			void *buf = page + bv.bv_offset + done;
 			size_t len = bv.bv_len - done;
-			long ret = write ? host_pwrite(att->fd, buf, len, pos) :
-					   host_pread(att->fd, buf, len, pos);
+			struct iovec iov = { .iov_base = buf, .iov_len = len };
+			long ret = write ? gflux_io_writev(att->fd, &iov, 1, pos, 0) :
+					   gflux_io_readv(att->fd, &iov, 1, pos);
 
 			if (ret == -EINTR)
 				continue;

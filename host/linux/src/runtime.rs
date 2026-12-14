@@ -41,6 +41,7 @@ struct State<'a> {
     failed: AtomicBool,
     retired: AtomicUsize,
     wait_status: UnsafeCell<i32>,
+    ring: Option<crate::ring::Ring>,
     _ram: Mapping,
     command_line: CString,
     interpreter: CString,
@@ -127,7 +128,7 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
                 .open(path)
         })
         .transpose()?;
-    let state = Box::new(State {
+    let mut state = Box::new(State {
         kernel: &kernel,
         signals: &signals,
         program: Program::prepare(config)?,
@@ -138,16 +139,22 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
         failed: AtomicBool::new(false),
         retired: AtomicUsize::new(0),
         wait_status: UnsafeCell::new(-1),
+        ring: None,
         _ram: ram,
         interpreter: CString::new(config.interpreter.as_str()).map_err(io::Error::other)?,
         command_line,
     });
     confine::install(config)?;
+    state.ring = crate::ring::Ring::new()
+        .inspect_err(|error| {
+            eprintln!("gflux: synchronous file I/O ({error})");
+        })
+        .ok();
     let pointer = &*state as *const State<'_> as *mut c_void;
     for host_thread in &state.host_threads {
         host_thread.instance.store(pointer, Ordering::Release);
     }
-    let filter = seccomp.then(Filter::new);
+    let filter = seccomp.then(|| Filter::new(state.ring.as_ref().map(|r| r.fd.as_raw_fd())));
     let mut threads = Vec::new();
     for host_thread in &state.host_threads {
         match unsafe { Thread::spawn(host_thread) } {
@@ -323,6 +330,11 @@ unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()>
             .as_ref()
             .map_or(libc::STDERR_FILENO, AsRawFd::as_raw_fd),
         control_fd: state.signals.control.as_raw_fd(),
+        io_fd: state.ring.as_ref().map_or(-1, |r| r.fd.as_raw_fd()),
+        io_params: state
+            .ring
+            .as_ref()
+            .map_or(ptr::null(), |r| ptr::from_ref(&r.params).cast()),
     };
     // The guest restores this thread's stack and TLS on shutdown. A boot
     // error can leave secondary CPUs waiting for the boot CPU.

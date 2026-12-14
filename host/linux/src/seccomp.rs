@@ -20,9 +20,7 @@ const HOST_CALLS: &[libc::c_long] = &[
     libc::SYS_close,
     libc::SYS_read,
     libc::SYS_write,
-    libc::SYS_pread64,
-    libc::SYS_pwrite64,
-    libc::SYS_preadv,
+    libc::SYS_preadv2,
     libc::SYS_pwritev2,
     libc::SYS_lseek,
     libc::SYS_fdatasync,
@@ -94,7 +92,7 @@ pub struct Filter {
 }
 
 impl Filter {
-    pub fn new() -> Self {
+    pub fn new(ring: Option<libc::c_int>) -> Self {
         let count = HOST_CALLS.len() + RUNTIME_CALLS.len();
         let mut program = Vec::with_capacity(4 + count * 2 + 1);
         // Reject any syscall made under another ABI (for example x32) before
@@ -121,6 +119,27 @@ impl Filter {
             program.push(jump(
                 libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
                 call as u32,
+                0,
+                1,
+            ));
+            program.push(statement(
+                libc::BPF_RET | libc::BPF_K,
+                libc::SECCOMP_RET_ALLOW,
+            ));
+        }
+        // Admit enter only for the descriptor restricted before guest startup.
+        if let Some(fd) = ring {
+            let arg0 = std::mem::offset_of!(libc::seccomp_data, args) as u32;
+            program.push(jump(
+                libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+                libc::SYS_io_uring_enter as u32,
+                0,
+                3,
+            ));
+            program.push(statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, arg0));
+            program.push(jump(
+                libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+                fd as u32,
                 0,
                 1,
             ));
@@ -193,7 +212,7 @@ mod tests {
 
     #[test]
     fn program_covers_exactly_the_allowlist() {
-        let filter = Filter::new();
+        let filter = Filter::new(None);
         let calls = HOST_CALLS.len() + RUNTIME_CALLS.len();
         let program = &filter.program;
         assert_eq!(program.len(), 4 + calls * 2 + 1);
@@ -226,16 +245,30 @@ mod tests {
 
     #[test]
     fn installs_and_kills_an_unlisted_call() {
-        let filter = Filter::new();
-        for (call, killed) in [(libc::SYS_getpid, false), (libc::SYS_getppid, true)] {
+        // Use a closed descriptor so the allowed enter reaches the kernel
+        // without invoking any real ring operation.
+        let ring_fd = i32::MAX;
+        let filter = Filter::new(Some(ring_fd));
+        for (call, fd, killed) in [
+            (libc::SYS_getpid, 0, false),
+            (libc::SYS_getppid, 0, true),
+            (libc::SYS_io_uring_enter, ring_fd, false),
+            (libc::SYS_io_uring_enter, ring_fd - 1, true),
+            (libc::SYS_io_uring_setup, 0, true),
+            (libc::SYS_io_uring_register, ring_fd, true),
+        ] {
             let child = unsafe { libc::fork() };
             assert!(child >= 0);
             if child == 0 {
                 // Only raw system calls run after install; every one of them
                 // must be in the allowlist.
                 if filter.install().is_ok() {
-                    let result = unsafe { libc::syscall(call) };
-                    let status = if result > 0 { 0 } else { 3 };
+                    let result = unsafe { libc::syscall(call, fd, 0, 0, 0, 0, 0) };
+                    let status = if call == libc::SYS_io_uring_enter {
+                        i32::from(result != -1)
+                    } else {
+                        i32::from(result <= 0)
+                    };
                     unsafe { libc::syscall(libc::SYS_exit_group, status) };
                 }
                 unsafe { libc::syscall(libc::SYS_exit_group, 2) };

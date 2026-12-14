@@ -28,7 +28,7 @@ const struct gflux_guest_exports *__init gflux_guest_exports(void)
 	};
 
 	BUILD_BUG_ON(sizeof(struct gflux_guest_image_description) != 40);
-	BUILD_BUG_ON(sizeof(struct gflux_host_info) != 64);
+	BUILD_BUG_ON(sizeof(struct gflux_host_info) != 72);
 	BUILD_BUG_ON(sizeof(struct gflux_guest_exports) != 72);
 	return &exports;
 }

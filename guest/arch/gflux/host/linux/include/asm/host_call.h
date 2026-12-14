@@ -49,20 +49,10 @@ static inline long host_write(int fd, const void *buf, size_t len)
 	return host_syscall(__NR_write, fd, buf, len);
 }
 
-static inline long host_pread(int fd, void *buf, size_t len, loff_t pos)
+static inline long host_preadv2(int fd, const struct iovec *iov, int nr,
+				loff_t pos, int flags)
 {
-	return host_syscall(__NR_pread64, fd, buf, len, pos);
-}
-
-static inline long host_pwrite(int fd, const void *buf, size_t len, loff_t pos)
-{
-	return host_syscall(__NR_pwrite64, fd, buf, len, pos);
-}
-
-static inline long host_preadv(int fd, const struct iovec *iov, int nr,
-			       loff_t pos)
-{
-	return host_syscall(__NR_preadv, fd, iov, nr, pos, 0);
+	return host_syscall(__NR_preadv2, fd, iov, nr, pos, 0, flags);
 }
 
 /* @pos -1 writes at the descriptor's file position. */
@@ -264,7 +254,18 @@ static inline long host_recvfrom(int fd, void *buf, size_t len, int flags,
 	return host_syscall(__NR_recvfrom, fd, buf, len, flags, addr, addrlen);
 }
 
+static inline long host_ring_enter(int fd)
+{
+	return host_syscall(__NR_io_uring_enter, fd, 1, 0, 0, NULL, 0);
+}
+
 /* Host mm. */
+static inline void *host_map_ring(int fd, unsigned long bytes, unsigned long offset)
+{
+	return (void *)host_syscall(__NR_mmap, 0UL, bytes, PROT_READ | PROT_WRITE,
+				    MAP_SHARED, fd, offset);
+}
+
 static inline long host_map_readonly(int fd, unsigned long length)
 {
 	return host_syscall(__NR_mmap, 0UL, length, PROT_READ, MAP_SHARED, fd, 0UL);
