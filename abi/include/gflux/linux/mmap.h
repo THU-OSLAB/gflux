@@ -4,10 +4,7 @@
 
 #include <linux/types.h>
 
-#define GFLUX_MM_FEATURE_LOCAL_REVOKE 2UL
-#define GFLUX_LOCAL_REVOKE_PAGES 16
-
-/* Map guest RAM into the host execution mm's kernel vmalloc window. */
+/* Map guest RAM into the guest vmalloc window in the host mm. */
 struct gflux_vmalloc_map {
 	__u64 va;
 	__u64 hva;

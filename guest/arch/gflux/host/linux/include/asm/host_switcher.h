@@ -13,9 +13,6 @@
 #include <gflux/linux/switcher.h>
 
 long gflux_bind_aspace(int fd, unsigned int cmd, unsigned long key);
-#ifdef CONFIG_RING2
-long gflux_revoke_local(u32 key, unsigned long va, unsigned long pages, u64 epoch);
-#endif
 
 void gflux_defer_signal_delivery(int cpu);
 void gflux_timer_set(unsigned long long ns);

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Application roots track guest processes through publish and revoke.
- * The ring2 guest kernel has one shared address space, without a user key.
- * Its supervisor leaves translate host VAs directly and use the same
- * invalidation sequence, dirty tracking and TLB shootdown as user leaves.
  *
  * A present shadow PTE is the whole state of one translation: it maps an
  * application VA page to a host page that GUP returned for the host process,
@@ -21,8 +18,8 @@
  * XArray maps a guest RAM page to the head of its alias chain. A host
  * invalidation visits every stripe, including aliases of the ZERO_PAGE.
  *
- * Only directory creation and a PKS local revoke nest root_lock inside
- * a stripe. Global revokes and sealing drop root_lock before walking.
+ * Directory creation takes root_lock before the leaf stripe is locked.
+ * Revokes and sealing drop root_lock before walking.
  * The context's invalidate_lock is never nested with either lock.
  */
 #define pr_fmt(fmt) "gflux_mm: " fmt
@@ -34,7 +31,6 @@
 #include <asm/invpcid.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
-#include "aspace.h"
 #include "mm.h"
 #include "switcher.h"
 #include <gflux/linux/layout.h>
@@ -74,7 +70,7 @@ void gflux_aspace_put(struct gflux_aspace *aspace)
 	kref_put(&aspace->refs, aspace_release);
 }
 
-struct gflux_aspace *gflux_aspace_alloc(unsigned int nr_stripes)
+static struct gflux_aspace *gflux_aspace_alloc(unsigned int nr_stripes)
 {
 	struct gflux_aspace *aspace = kzalloc(struct_size(aspace, stripes, nr_stripes), GFP_KERNEL);
 	unsigned int i;
@@ -97,15 +93,13 @@ struct gflux_aspace *gflux_aspace_alloc(unsigned int nr_stripes)
 	return aspace;
 }
 
-int gflux_aspace_create(struct gflux_mm_ctx *ctx, unsigned long parent)
+int gflux_aspace_create(struct gflux_mm_ctx *ctx)
 {
 	struct gflux_aspace *aspace;
 	unsigned long index = 0;
 	bool parallel;
 	int ret;
 
-	if (parent)
-		return -EINVAL;
 	/* A second registered vCPU makes parallel publication possible.
 	 * This is only a sizing hint. A single stripe is always correct.
 	 */
@@ -116,13 +110,6 @@ int gflux_aspace_create(struct gflux_mm_ctx *ctx, unsigned long parent)
 		return -ENOMEM;
 	/* One reference for the context, one held until the key is returned. */
 	kref_get(&aspace->refs);
-#ifdef CONFIG_RING2
-	/* Entry directories are complete before the instance is published.
-	 * Scheduling only updates leaves in the shared tables.
-	 */
-	clone_pgd_range(aspace->root + PTRS_PER_PGD / 2,
-			ctx->guest->root + PTRS_PER_PGD / 2, PTRS_PER_PGD / 2);
-#endif
 	ret = xa_alloc_cyclic(&ctx->aspaces, &aspace->key, aspace, XA_LIMIT(1, INT_MAX),
 			      &ctx->next_aspace_id, GFP_KERNEL);
 	if (ret < 0) {
@@ -143,8 +130,6 @@ int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size)
 {
 	if (!size || !PAGE_ALIGNED(size) || size > TASK_SIZE - GFLUX_PHYS_BASE)
 		return -EINVAL;
-	if (IS_ENABLED(CONFIG_RING2) && size > GFLUX_IMAGE_BASE - GFLUX_PHYS_BASE)
-		return -EINVAL;
 	if (cmpxchg_release(&ctx->ram_end, 0, GFLUX_PHYS_BASE + size))
 		return -EBUSY;
 	return 0;
@@ -155,7 +140,7 @@ int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size)
  * lock only if no invalidation started or ran meanwhile: the host may have
  * removed the page from its mapping after GUP found it.
  */
-u64 gflux_invalidate_snapshot(struct gflux_mm_ctx *ctx)
+static u64 gflux_invalidate_snapshot(struct gflux_mm_ctx *ctx)
 {
 	u64 seq = READ_ONCE(ctx->invalidate_seq);
 
@@ -163,7 +148,7 @@ u64 gflux_invalidate_snapshot(struct gflux_mm_ctx *ctx)
 	return seq;
 }
 
-bool gflux_invalidate_retry(struct gflux_mm_ctx *ctx, u64 seq)
+static bool gflux_invalidate_retry(struct gflux_mm_ctx *ctx, u64 seq)
 {
 	if (READ_ONCE(ctx->invalidate_in_progress))
 		return true;
@@ -228,9 +213,6 @@ static bool zap_pte(struct gflux_aspace *aspace, pte_t *ptep)
 	pte = native_ptep_get_and_clear(ptep);
 	if (pte_write(pte) && pte_dirty(pte))
 		folio_mark_dirty(page_folio(pfn_to_page(pte_pfn(pte))));
-	/* Supervisor leaves have a direct VA lookup and no user rmap. */
-	if (!(pte_val(pte) & _PAGE_USER))
-		return true;
 	meta = (void *)virt_to_page(ptep)->private;
 	slot = &meta->slot[ptep - meta->ptes];
 	rmap_unlink(pte_stripe(aspace, meta->va), slot);
@@ -344,58 +326,9 @@ release:
 
 static bool range_valid(unsigned long va, unsigned long nr)
 {
-	if (va < PAGE_SIZE || va >= GFLUX_PHYS_BASE || !PAGE_ALIGNED(va) ||
-	    !nr || nr > (GFLUX_PHYS_BASE - va) >> PAGE_SHIFT)
-		return false;
-	return !IS_ENABLED(CONFIG_RING2) || va >= GFLUX_VMALLOC_END ||
-	       va + (nr << PAGE_SHIFT) <= GFLUX_VMALLOC_START;
+	return va >= PAGE_SIZE && va < GFLUX_PHYS_BASE && PAGE_ALIGNED(va) &&
+	       nr && nr <= (GFLUX_PHYS_BASE - va) >> PAGE_SHIFT;
 }
-
-#ifdef CONFIG_GFLUX_PKS
-/* Only the current application PCID can contain these translations. */
-static void zap_local(pte_t *ptes, unsigned long start, unsigned long end, void *arg)
-{
-	struct gflux_root *root = arg;
-	unsigned long va, pcid = root->cr3 & X86_CR3_PCID_MASK;
-
-	for (va = start; va < end; va += PAGE_SIZE)
-		if (zap_pte(root->aspace, &ptes[pte_index(va)]))
-			invpcid_flush_one(pcid, va);
-}
-
-/* Two references exclude any other resident or sleeping binding. A
- * concurrent lookup may pin the object, but a new CPL2 BIND must take
- * aspace->root_lock before installing a slot. It will see the cleared PTEs.
- * Never wait or send IPIs from the application root.
- */
-long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_root *root,
-			    unsigned long va, unsigned long nr, u64 epoch)
-{
-	struct gflux_aspace *aspace = root->aspace;
-	struct gflux_pte_stripe *stripe = pte_stripe(aspace, va);
-	long ret = -EAGAIN;
-
-	/* The service may be running on a different PCID from the app. */
-	if (!cpu_feature_enabled(X86_FEATURE_INVPCID) || !(root->cr3 & X86_CR3_PCID_MASK))
-		return ret;
-	/* Delegate cross-table requests intact before clearing any leaf. */
-	if (nr > GFLUX_LOCAL_REVOKE_PAGES || !range_valid(va, nr) ||
-	    table_chunk(va, nr) != nr || !xa_trylock(&stripe->rmap))
-		return ret;
-	if (!spin_trylock(&aspace->root_lock))
-		goto unlock;
-	if (kref_read(&aspace->refs) == 2 && !aspace->sealed && !aspace->destroyed &&
-	    !atomic_read(&aspace->pending_flushes) && !READ_ONCE(ctx->dead)) {
-		WRITE_ONCE(aspace->watermark, max(aspace->watermark, epoch));
-		gflux_shadow_walk(aspace->root, va, va + (nr << PAGE_SHIFT), zap_local, root);
-		ret = 0;
-	}
-	spin_unlock(&aspace->root_lock);
-unlock:
-	xa_unlock(&stripe->rmap);
-	return ret;
-}
-#endif
 
 static bool publish_valid(const struct gflux_pte_op *e, unsigned long ram_end)
 {
@@ -512,8 +445,7 @@ static void zap_table(pte_t *ptes, unsigned long start, unsigned long end, void 
 {
 	struct zap *zap = arg;
 	struct gflux_aspace *aspace = zap->aspace;
-	spinlock_t *lock = aspace->key ? &pte_stripe(aspace, start)->rmap.xa_lock :
-					&aspace->root_lock;
+	spinlock_t *lock = &pte_stripe(aspace, start)->rmap.xa_lock;
 	unsigned long va;
 	bool cleared = false;
 
@@ -804,20 +736,6 @@ static void invalidate_mappings(struct gflux_mm_ctx *ctx, unsigned long start, u
 	 * comes later and its publishers see the invalidation in progress.
 	 */
 	smp_mb();
-#ifdef CONFIG_RING2
-	/* Supervisor VAs equal host VAs. One walk clears all their aliases,
-	 * including the root used before the first application is bound.
-	 */
-	if (start < GFLUX_IMAGE_END && end > GFLUX_VMALLOC_START) {
-		struct zap zap = { .aspace = ctx->guest };
-
-		gflux_shadow_walk(ctx->guest->root, max(start, GFLUX_VMALLOC_START),
-				  min(end, GFLUX_IMAGE_END), zap_table, &zap);
-		if (zap.pending)
-			pr_debug("guest invalidate: start=%#lx end=%#lx\n", start, end);
-		zap_flush(&zap, 0, 0);
-	}
-#endif
 	start = max(start, (unsigned long)GFLUX_PHYS_BASE);
 	end = min(end, smp_load_acquire(&ctx->ram_end));
 	if (start >= end)

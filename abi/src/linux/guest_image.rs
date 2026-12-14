@@ -7,8 +7,6 @@ pub const VERSION: u16 = 7;
 pub const X86: u16 = 1;
 pub const SMP: u32 = 8;
 pub const POSIX_USER_RETURN: u32 = 256;
-pub const RING2: u32 = 512;
-pub const DETACH: u32 = 1024;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

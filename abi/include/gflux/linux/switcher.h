@@ -27,18 +27,8 @@
 #define GFLUX_HYPERCALL_RUN 0x67660000
 /* Resume the guest kernel context captured by GFLUX_EXIT_KERNEL_EXCEPTION. */
 #define GFLUX_HYPERCALL_KERNEL_RET 0x67660001
-/* Leave CPL2 for the host process before publishing status and closing the mm. */
-#define GFLUX_HYPERCALL_LEAVE 0x67660002
 /* Select a resident application address space. Arguments match ioctl(fd, ASPACE_BIND, key). */
 #define GFLUX_HYPERCALL_BIND 0x67660003
-/* Revoke a local range (aspace, va, pages, epoch). On -EAGAIN the
- * caller still owns the full request and submits the regular batch.
- */
-#define GFLUX_HYPERCALL_REVOKE 0x67660004
-
-/* Guest kernel segment selectors at CPL2; DPL=2 in the host GDT. */
-#define GFLUX_RING2_CS 0x92   /* host GDT entry 18, DPL=2, L=1, 64-bit code */
-#define GFLUX_RING2_DS 0x9a   /* host GDT entry 19, DPL=2, data/SS */
 
 #ifndef __ASSEMBLY__
 #include <linux/ioctl.h>
@@ -54,8 +44,6 @@ struct gflux_run_publish {
 	__u32 aspace_id;
 	__u32 count;
 	__u32 retry;
-	/* Set by the switcher when CPL2 must use RUN to select the app root. */
-	__u32 switch_root;
 	struct gflux_pte_op entries[GFLUX_PTE_MAX_ENTRIES];
 };
 
@@ -100,7 +88,7 @@ enum gflux_exit {
 	/*
 	 * An exception interrupted the guest kernel. frame holds the kernel
 	 * context; the guest fixes it up and resumes with
-	 * GFLUX_HYPERCALL_KERNEL_RET. Ring2 uses its own fault frame and IRETQ.
+	 * GFLUX_HYPERCALL_KERNEL_RET.
 	 */
 	GFLUX_EXIT_KERNEL_EXCEPTION = 4,
 };
@@ -111,16 +99,6 @@ enum {
 	GFLUX_IRQ_VECTOR_SIGNAL = 2,
 	/* IPI vectors start here and occupy the rest of the bitmap. */
 	GFLUX_IRQ_VECTOR_IPI = 3,
-};
-
-/* A kernel fault must not overwrite the interrupted application frame. */
-struct gflux_kernel_fault {
-	__u64 entry;
-	__u64 exit;
-	__u64 vector;
-	__u64 error;
-	__u64 address;
-	struct gflux_user_frame frame;
 };
 
 struct gflux_thread_state {
@@ -139,21 +117,10 @@ struct gflux_thread_state {
 	__u64 kernel_sp;
 	__u64 kernel_gsbase;
 	struct gflux_run_publish publish;
-	/*
-	 * Owned by the guest: set before IRETQ to the application. The
-	 * application cannot write it; ring3 hosts ignore it.
-	 */
-	__u64 in_app;
-	/* Host-mm return point for IRQs and Linux signal delivery. */
-	__u64 host_entry;
-	__u64 host_sp;
-	struct gflux_kernel_fault fault;
 };
 
 _Static_assert(__builtin_offsetof(struct gflux_thread_state, publish) == 240, "publish offset");
-_Static_assert(__builtin_offsetof(struct gflux_thread_state, in_app) == 1032, "in_app offset");
-_Static_assert(sizeof(struct gflux_thread_state) == 1264, "gflux_thread_state size");
-
+_Static_assert(sizeof(struct gflux_thread_state) == 1032, "gflux_thread_state size");
 
 #define GFLUX_DEV_IO_THREAD_STATE _IO(0x1000, 0x50)
 #define GFLUX_DEV_IO_HALT         _IO(0x1000, 0x52)

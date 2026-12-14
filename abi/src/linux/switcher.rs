@@ -24,8 +24,6 @@ pub struct RunPublish {
     pub aspace_id: u32,
     pub count: u32,
     pub retry: u32,
-    /// A CPL2 return must enter RUN to select the application root.
-    pub switch_root: u32,
     pub entries: [PteOp; PTE_MAX_ENTRIES],
 }
 
@@ -56,18 +54,6 @@ pub struct UserFrame {
     pub gsbase: u64,
 }
 
-/// Interrupted guest kernel state, separate from the application frame.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct KernelFault {
-    pub entry: u64,
-    pub exit: u64,
-    pub vector: u64,
-    pub error: u64,
-    pub address: u64,
-    pub frame: UserFrame,
-}
-
 /// Layout of the state at the start of each registered thread page.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -83,17 +69,11 @@ pub struct ThreadState {
     pub kernel_sp: u64,
     pub kernel_gsbase: u64,
     pub publish: RunPublish,
-    /// Owned by the guest: nonzero while the application runs.
-    pub in_app: u64,
-    pub host_entry: u64,
-    pub host_sp: u64,
-    pub fault: KernelFault,
 }
 
 const _: () = {
     assert!(size_of::<RunPublish>() == 792);
     assert!(core::mem::offset_of!(RunPublish, count) == 12);
     assert!(core::mem::offset_of!(ThreadState, publish) == 240);
-    assert!(core::mem::offset_of!(ThreadState, in_app) == 1032);
-    assert!(size_of::<ThreadState>() == 1264);
+    assert!(size_of::<ThreadState>() == 1032);
 };

@@ -10,10 +10,8 @@
 
 #include <gflux/linux/abi.h>
 #include <gflux/linux/layout.h>
-#include <gflux/linux/detach.h>
 
 #include <asm/host_dev.h>
-#include <asm/sections.h>
 #include <asm/host_ops.h>
 #include <asm/host_switcher.h>
 #include <asm/mmu.h>
@@ -24,25 +22,12 @@
 #include <asm/trap_pf.h>
 
 int gflux_host_dev_fd = -1;
-#ifdef CONFIG_RING2
-static bool local_revoke __ro_after_init;
-#endif
 
 void gflux_host_dev_init(void)
 {
-#ifdef CONFIG_GFLUX_DETACH
-	gflux_host_dev_fd = host_openat(AT_FDCWD, GFLUX_DETACH_PATH, O_RDWR | O_CLOEXEC, 0);
-	if (gflux_host_dev_fd < 0 || gflux_host_dev_call_mm(GFLUX_DETACH_GUEST, (unsigned long)_end))
-		panic("cannot register Linux execution mm runtime");
-#else
 	gflux_host_dev_fd = host_openat(AT_FDCWD, GFLUX_DEV_PATH, O_RDWR | O_CLOEXEC, 0);
 	if (gflux_host_dev_fd < 0)
 		panic("cannot open " GFLUX_DEV_PATH);
-#ifdef CONFIG_RING2
-	local_revoke = gflux_host_dev_call_mm(GFLUX_DEV_IO_MM_FEATURES, 0) &
-		       GFLUX_MM_FEATURE_LOCAL_REVOKE;
-#endif
-#endif
 }
 
 void gflux_host_dev_exit(void)
@@ -124,18 +109,6 @@ static u64 gflux_next_pte_epoch(struct mm_struct *mm, unsigned long addr)
 	return atomic64_inc_return(&mm->context.pte_epoch);
 }
 
-static long gflux_submit_pte_batch(struct gflux_pte_batch *batch,
-				   const struct gflux_pte_op *ops)
-{
-#ifdef CONFIG_RING2
-	if (local_revoke && batch->count == 1 && ops->kind == GFLUX_PTE_OP_REVOKE &&
-	    ops->nr <= GFLUX_LOCAL_REVOKE_PAGES &&
-	    !gflux_revoke_local(batch->aspace_id, ops->va, ops->nr, ops->epoch))
-		return 0;
-#endif
-	return gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_BATCH, (unsigned long)batch);
-}
-
 static long gflux_flush_pte_ops(void)
 {
 	struct thread_struct *thread = &current->thread;
@@ -153,7 +126,7 @@ static long gflux_flush_pte_ops(void)
 		return 0;
 	for (i = 0; i < thread->nr_pte_ops; i++)
 		revoke |= thread->pte_ops[i].kind == GFLUX_PTE_OP_REVOKE;
-	ret = gflux_submit_pte_batch(&batch, thread->pte_ops);
+	ret = gflux_host_dev_call_mm(GFLUX_DEV_IO_PTE_BATCH, (unsigned long)&batch);
 	if (ret) {
 		/* A rejected request with revokes is a guest bug; failed
 		 * publishes are resampled by the next fault.
@@ -340,17 +313,6 @@ static int gflux_map_vmalloc(unsigned long va, unsigned int nr, pte_t pte)
 	return gflux_host_dev_call_mm(GFLUX_DEV_IO_MAP_VMALLOC, (unsigned long)&args);
 }
 
-static void unmap_vmalloc(unsigned long va, unsigned long length)
-{
-#ifdef CONFIG_GFLUX_DETACH
-	struct gflux_vmalloc_map map = { .va = va, .nr = length >> PAGE_SHIFT };
-
-	BUG_ON(gflux_host_dev_call_mm(GFLUX_DETACH_VUNMAP, (unsigned long)&map));
-#else
-	BUG_ON(host_munmap(va, length));
-#endif
-}
-
 void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep)
 {
 	pte_t old = READ_ONCE(*ptep);
@@ -365,7 +327,7 @@ void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep)
 	}
 	if (pte_present(old) && mm == &init_mm &&
 	    addr >= VMALLOC_START && addr < VMALLOC_END)
-		unmap_vmalloc(addr & PAGE_MASK, PAGE_SIZE);
+		BUG_ON(host_munmap(addr & PAGE_MASK, PAGE_SIZE));
 }
 
 void set_ptes(struct mm_struct *mm, unsigned long addr, pte_t *ptep,
@@ -593,5 +555,5 @@ void gflux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end)
 
 	for (va = addr; va < end; va += PAGE_SIZE)
 		gflux_pte_clear_raw(ptep++);
-	unmap_vmalloc(addr, end - addr);
+	BUG_ON(host_munmap(addr, end - addr));
 }

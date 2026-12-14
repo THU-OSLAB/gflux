@@ -38,11 +38,9 @@ define gflux_apply_build_config
             $(if $(call gflux_flag_enabled,$(SMP)),$(error SMP=1 requires MAX_CPUS>1),\
                 $(call gflux_set_config_var,SMP,n)),\
             $(call gflux_set_config_var,SMP,n)))
-    $(eval CONFIG_RING2 := $(if $(call gflux_flag_enabled,$(RING2)),y,n))
-    $(eval CONFIG_GFLUX_DETACH := $(if $(filter detach,$(GFLUX_MM)),y,n))
 endef
 
-CONFIG_EXPORTS := $(addprefix GFLUX_,MAX_CPUS SMP DETACH) RING2
+CONFIG_EXPORTS := $(addprefix GFLUX_,MAX_CPUS SMP)
 
 define gflux_reset_exported_config
 $(foreach name,$(CONFIG_EXPORTS),$(eval undefine CONFIG_$(name)))

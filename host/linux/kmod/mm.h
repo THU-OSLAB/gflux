@@ -14,12 +14,6 @@
 #include "event.h"
 #include "pgtable.h"
 
-/* The task notifier and context hold independent references. */
-struct gflux_vcpu_binding {
-	refcount_t refs;
-	bool released;
-};
-
 struct file;
 struct inode;
 struct mm_struct;
@@ -36,10 +30,10 @@ struct gflux_aspace {
 	pgd_t *root;
 	u32 key;
 	struct kref refs;
-	/* Directory creation, BIND, lifecycle and supervisor leaves. */
+	/* Directory creation and address space lifetime. */
 	spinlock_t root_lock;
 	unsigned int nr_stripes;
-	/* Lower-level pages allocated by this root. Excludes borrowed links. */
+	/* Lower-level pages allocated by this root. */
 	struct list_head table_pages;
 	u64 watermark;
 	/* Callers that cleared leaves and have not flushed yet. */
@@ -61,13 +55,6 @@ struct gflux_mm_ctx {
 	struct gflux_host_event_table host_events;
 	u32 next_aspace_id;
 	unsigned long ram_end;
-#ifdef CONFIG_RING2
-	/* Owns the guest kernel mappings shared by every application root. */
-	struct gflux_aspace *guest;
-	/* CPU-local state aliases in the instance's shared entry tables. */
-	pte_t **state_ptes;
-	struct list_head entry_pages;
-#endif
 	/*
 	 * Host invalidation of guest mappings. A publication snapshots
 	 * invalidate_seq before GUP and commits only if neither the sequence nor
@@ -86,17 +73,31 @@ int gflux_mm_release(struct inode *inode, struct file *file);
 int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id);
 int gflux_map_vmalloc(struct gflux_mm_ctx *ctx, unsigned long arg);
 
-struct gflux_aspace *gflux_aspace_alloc(unsigned int nr_stripes);
-u64 gflux_invalidate_snapshot(struct gflux_mm_ctx *ctx);
-bool gflux_invalidate_retry(struct gflux_mm_ctx *ctx, u64 seq);
 int gflux_aspace_notifier_register(struct gflux_mm_ctx *ctx);
 int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size);
 int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg);
-#ifdef CONFIG_GFLUX_PKS
-struct gflux_root;
-long gflux_pte_revoke_local(struct gflux_mm_ctx *ctx, struct gflux_root *root,
-			    unsigned long va, unsigned long nr, u64 epoch);
-#endif
 void gflux_pte_publish_run(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 			   struct gflux_run_publish *shared, u32 count);
+
+int gflux_aspace_create(struct gflux_mm_ctx *ctx);
+int gflux_aspace_destroy(struct gflux_mm_ctx *ctx, unsigned long key);
+void gflux_aspace_destroy_all(struct gflux_mm_ctx *ctx);
+void gflux_aspace_put(struct gflux_aspace *aspace);
+
+/* The index holds a reference until erase. RCU protects the counter
+ * across a concurrent last put. The tables remain live only after a
+ * successful get.
+ */
+static inline struct gflux_aspace *gflux_aspace_get(struct gflux_mm_ctx *ctx, u32 key)
+{
+	struct gflux_aspace *aspace;
+
+	rcu_read_lock();
+	aspace = xa_load(&ctx->aspaces, key);
+	if (aspace && !kref_get_unless_zero(&aspace->refs))
+		aspace = NULL;
+	rcu_read_unlock();
+	return aspace;
+}
+
 #endif

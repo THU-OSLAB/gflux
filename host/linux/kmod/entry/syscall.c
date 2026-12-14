@@ -8,7 +8,15 @@
 #include <asm/processor.h>
 #include "symbols.h"
 #include "syscall.h"
-#include "cpu_regs.h"
+
+/* Linux 7.2 removed the old long-sized MSR aliases. */
+#ifdef rdmsrq
+#define gflux_rdmsr rdmsrq
+#define gflux_wrmsr wrmsrq
+#else
+#define gflux_rdmsr rdmsrl
+#define gflux_wrmsr wrmsrl
+#endif
 
 extern const char gflux_switcher_syscall[];
 static unsigned long gflux_host_lstar __ro_after_init;

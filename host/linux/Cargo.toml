@@ -8,10 +8,6 @@ publish = false
 name = "gflux-host-linux"
 path = "src/main.rs"
 
-[features]
-default = []
-detach = []
-
 [dependencies]
 gflux-abi = { path = "../../abi", features = ["alloc", "serde"] }
 libc = "0.2"

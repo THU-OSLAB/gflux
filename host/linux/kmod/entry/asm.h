@@ -154,32 +154,27 @@
 	sysretq
 .endm
 
-/* CPL3 IRET with the user GS installed. RSP must point to writable
- * hardware frame storage. R8/R9 and AX hold the checked IP, SP and flags.
- */
-.macro IRET_APP
-	pushq $__USER_DS
-	pushq %r9
-	pushq %rax
-	pushq $__USER_CS
-	pushq %r8
-	movq %rbx, %rax
-	movq 0*8(%rax), %r15
-	movq 1*8(%rax), %r14
-	movq 2*8(%rax), %r13
-	movq 3*8(%rax), %r12
-	movq 4*8(%rax), %rbp
-	movq 5*8(%rax), %rbx
-	movq 6*8(%rax), %r11
-	movq 7*8(%rax), %r10
-	movq 8*8(%rax), %r9
-	movq 9*8(%rax), %r8
-	movq 10*8(%rax), %rcx
-	movq 11*8(%rax), %rdx
-	movq 12*8(%rax), %rsi
-	movq 13*8(%rax), %rdi
-	movq 14*8(%rax), %rax
-	iretq
+#define SW(field) PER_CPU_VAR(gflux_switcher_cpu + field)
+
+/* Input: key in DX. Output: root in R8. Preserve the ioctl arguments. */
+.macro FIND_ROOT miss
+	/* Only a host-installed key can select a root. Zero is the boot
+	 * binding. A miss takes the regular ioctl with fd, cmd and key.
+	 */
+	testq	%rdx, %rdx
+	jz	\miss
+	movq	SW(SW_SELF), %r8
+	addq	$SW_ROOTS, %r8
+	movl	$SW_ROOT_COUNT, %r9d
+.Lfind_root_\@:
+	cmpq	ROOT_KEY(%r8), %rdx
+	je	.Lfound_\@
+	addq	$(1 << SW_ROOT_SHIFT), %r8
+	decl	%r9d
+	jnz	.Lfind_root_\@
+	xorl	%r8d, %r8d
+	jmp	\miss
+.Lfound_\@:
 .endm
 
 #endif /* _GFLUX_ENTRY_ASM_H */

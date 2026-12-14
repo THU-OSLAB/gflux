@@ -7,7 +7,7 @@
  * The application runs in ring 3 on its own page table, with in_app set. The
  * switcher's SYSCALL entry is loaded while the host thread is scheduled; the
  * switcher's IDT is mapped only by an application page table (see
- * gflux_ring3_map_root()), so the guest kernel and ring 0 keep the host
+ * gflux_map_kernel_half()), so the guest kernel and ring 0 keep the host
  * IDT for every exception and interrupt.
  *
  *  - SYSCALL from the application writes its registers into the state page and
@@ -55,7 +55,6 @@
 #include <gflux/linux/switcher.h>
 #include "switcher.h"
 #include "entry/asm.h"
-#include "roots.h"
 
 /*
  * Return to the guest kernel on the host page table. The FS base stays the application's: the
@@ -369,8 +368,8 @@ SYM_CODE_START_LOCAL(gflux_switcher_trap)
 SYM_CODE_END(gflux_switcher_trap)
 
 /*
- * App IDT stubs. gflux_ring3_map_root() maps this page only in
- * application page tables; the gate offsets are built in switcher.c.
+ * App IDT stubs. gflux_map_kernel_half() maps this page only in
+ * application page tables; the gate offsets are built in idt.c.
  */
 	.pushsection .text.stubs, "ax"
 	.balign SW_STUB_SIZE

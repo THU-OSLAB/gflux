@@ -7,13 +7,6 @@
 obj-y := switcher.o entry.o syscall.o stacktrace.o
 obj-y += signal.o extable.o exception.o
 obj-y += tsc.o time.o cpu.o fpu.o
-# The application return path: IRETQ from CPL2 under CONFIG_RING2,
-# otherwise the SYSCALL RUN hypercall from CPL3.
-ifeq ($(CONFIG_RING2),y)
-obj-y += ring2/entry.o
-else
-obj-y += ring3/entry.o
-endif
 obj-$(CONFIG_MODULES) += module.o
 obj-$(CONFIG_SMP) += percpu.o
 obj-$(CONFIG_PROC_FS) += cpuinfo.o capflags.o

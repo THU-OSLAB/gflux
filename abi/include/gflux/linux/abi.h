@@ -18,10 +18,6 @@
 #include <gflux/linux/signal.h>
 #include <gflux/linux/mmap.h>
 
-/* Successful MM_FEATURES returns a bit mask. */
-#define GFLUX_DEV_IO_MM_FEATURES _IO(GFLUX_DEV_IO_BASE, 0x1c)
-
-/* Detach fork supplies the bound parent key. All other creates use zero. */
 #define GFLUX_DEV_IO_ASPACE_CREATE _IO(GFLUX_DEV_IO_BASE, 0x49)
 #define GFLUX_DEV_IO_ASPACE_DESTROY _IO(GFLUX_DEV_IO_BASE, 0x4a)
 #define GFLUX_DEV_IO_MAP_VMALLOC _IO(GFLUX_DEV_IO_BASE, 0x4c)

@@ -71,7 +71,7 @@ mkdir -p $(dir $(AUTOCONF_H)); \
 if ! cmp -s $$tmp_autoconf $(AUTOCONF_H) 2>/dev/null; then mv $$tmp_autoconf $(AUTOCONF_H); changed=1; else rm -f $$tmp_autoconf; fi; \
 if ! cmp -s $$tmp_config $(GFLUX_CONFIG) 2>/dev/null; then mv $$tmp_config $(GFLUX_CONFIG); changed=1; else rm -f $$tmp_config; fi; \
 if [ "$$changed" -eq 1 ] || [ ! -f $(CONFIG_STAMP) ] || [ "$$(cat $(CONFIG_STAMP) 2>/dev/null || true)" != '$(CONFIG_SIGNATURE)' ]; then \
-	$(RM) $(KERNEL_OUT)/include/config/GFLUX_* $(KERNEL_OUT)/include/config/RING2; \
+	$(RM) $(KERNEL_OUT)/include/config/GFLUX_*; \
 	printf '%s\n' '$(CONFIG_SIGNATURE)' > $(CONFIG_STAMP); \
 fi
 endef
@@ -117,17 +117,8 @@ $(EXEC_DIR)/libgflux-linux.so: FORCE $(KERNEL_GFLUX_O) scripts/linux-library.lds
 	done; \
 	rm -f $$sysmap.next
 
-# The host crate has one build per mm backend; the stamp makes a feature
-# change rebuild the binary make would otherwise reuse.
-GFLUX_HOST_FEATURES := $(if $(filter y,$(CONFIG_GFLUX_DETACH)),--features detach,)
-HOST_FEATURES_STAMP := $(BUILD_DIR)/.host-features
-
-$(HOST_FEATURES_STAMP): FORCE | $(BUILD_DIR)
-	@printf '%s\n' '$(GFLUX_HOST_FEATURES)' | cmp -s - $@ || \
-		printf '%s\n' '$(GFLUX_HOST_FEATURES)' > $@
-
-$(EXEC_DIR)/gflux-host-linux: $(RUST_SOURCES) $(HOST_FEATURES_STAMP) | $(EXEC_DIR)
-	+cargo build --release -p gflux-host-linux --target $(RUST_TARGET) $(GFLUX_HOST_FEATURES)
+$(EXEC_DIR)/gflux-host-linux: $(RUST_SOURCES) | $(EXEC_DIR)
+	+cargo build --release -p gflux-host-linux --target $(RUST_TARGET)
 	install -m 0755 target/$(RUST_TARGET)/release/gflux-host-linux $@
 
 all compile-commands:

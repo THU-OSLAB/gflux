@@ -7,7 +7,8 @@
 #include <linux/mem_encrypt.h>
 #include <linux/mm.h>
 #include "pgtable.h"
-#include "switcher.h"
+#include "mm.h"
+#include "entry/idt.h"
 
 static_assert(sizeof(struct gflux_shadow_meta) <= GFLUX_SHADOW_META_SIZE);
 
@@ -31,27 +32,12 @@ pgd_t *gflux_shadow_alloc_root(void)
 {
 	pgd_t *root = (pgd_t *)get_zeroed_page(GFP_KERNEL);
 
-#ifndef CONFIG_RING2
 	if (root)
-		gflux_ring3_map_root(root);
-#endif
+		gflux_map_kernel_half(root);
 	return root;
 }
 
-enum { SHADOW_P4D_LEVEL = (P4D_SHIFT - PAGE_SHIFT) / 9 };
-
-/* Each private root borrows supervisor-only P4D links from the guest.
- * The owner keeps ordinary table links, with U/S cleared at the leaves.
- */
-static bool shadow_owns(unsigned long entry, unsigned int level)
-{
-	return entry && (!IS_ENABLED(CONFIG_RING2) || level != SHADOW_P4D_LEVEL ||
-			 (entry & _PAGE_USER));
-}
-
-/* All vCPUs have dropped this root. Free its own table pages without
- * walking empty directories or following shared supervisor links.
- */
+/* All vCPUs have dropped this root. Free its directory pages directly. */
 void gflux_shadow_free_root(struct gflux_aspace *aspace)
 {
 	struct page *page, *next;
@@ -78,7 +64,7 @@ static unsigned long *shadow_link(struct gflux_aspace *aspace, unsigned long *sl
 	table = (void *)get_zeroed_page(gfp);
 	if (!table)
 		return NULL;
-	if (level == 1 && aspace->key) {
+	if (level == 1) {
 		meta = (void *)__get_free_pages(gfp, GFLUX_SHADOW_META_ORDER);
 		if (!meta)
 			goto free_table;
@@ -110,12 +96,12 @@ free_table:
 
 /* Directories are installed once and live until the last root put. */
 static unsigned long *shadow_descend(struct gflux_aspace *aspace, unsigned long va,
-				      unsigned int stop, gfp_t gfp)
+				      gfp_t gfp)
 {
 	unsigned long *table = (unsigned long *)aspace->root;
 	unsigned int level;
 
-	for (level = shadow_levels(); level > stop; level--) {
+	for (level = shadow_levels(); level > 0; level--) {
 		unsigned long *slot = &table[(va >> shadow_shift(level)) & (PTRS_PER_PTE - 1)];
 		unsigned long entry = smp_load_acquire(slot);
 
@@ -129,49 +115,12 @@ static unsigned long *shadow_descend(struct gflux_aspace *aspace, unsigned long 
 struct gflux_shadow_slot *gflux_shadow_slot(struct gflux_aspace *aspace,
 					    unsigned long va, gfp_t gfp)
 {
-	unsigned long *table = shadow_descend(aspace, va, 0, gfp);
+	unsigned long *table = shadow_descend(aspace, va, gfp);
 
 	if (!table)
 		return NULL;
 	return &((struct gflux_shadow_meta *)virt_to_page(table)->private)->slot[pte_index(va)];
 }
-
-#ifdef CONFIG_RING2
-pte_t *gflux_shadow_guest_pte(struct gflux_aspace *aspace, unsigned long va)
-{
-	pte_t *table = (pte_t *)shadow_descend(aspace, va, 0, GFP_KERNEL);
-
-	return table ? table + pte_index(va) : NULL;
-}
-
-/* All guest windows lie within the first 256 TiB. Their P4D links
- * occupy a single directory, including on five-level hosts. Holding
- * root_lock here also orders a new BIND against a PKS local revoke.
- */
-bool gflux_shadow_share(struct gflux_aspace *aspace, pgd_t *guest,
-			unsigned long start, unsigned long end)
-{
-	unsigned long *table, va;
-
-	table = shadow_descend(aspace, start, SHADOW_P4D_LEVEL, GFP_KERNEL);
-	if (!table)
-		return false;
-	spin_lock(&aspace->root_lock);
-	for (va = start & P4D_MASK; va < end; va += P4D_SIZE) {
-		unsigned long index = (va >> P4D_SHIFT) & (PTRS_PER_PTE - 1);
-		pgd_t *top = pgd_offset_pgd(guest, va);
-		unsigned long entry;
-
-		if (table[index] || pgd_none(smp_load_acquire(top)))
-			continue;
-		entry = p4d_val(smp_load_acquire(p4d_offset(top, va)));
-		if (entry)
-			smp_store_release(&table[index], entry & ~_PAGE_USER);
-	}
-	spin_unlock(&aspace->root_lock);
-	return true;
-}
-#endif
 
 static void shadow_walk(unsigned long *table, unsigned int level, unsigned long base,
 			unsigned long start, unsigned long end,
@@ -185,7 +134,7 @@ static void shadow_walk(unsigned long *table, unsigned int level, unsigned long 
 		unsigned long entry = smp_load_acquire(&table[i]), lo = base + (i << shift);
 		unsigned long *child;
 
-		if (!shadow_owns(entry, level))
+		if (!entry)
 			continue;
 		child = shadow_child(entry);
 		if (level > 1)

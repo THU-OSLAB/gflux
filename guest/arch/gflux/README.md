@@ -2,8 +2,7 @@
 
 The Linux guest targets x86-64. Build with `ARCH=gflux` and select its host
 with `GFLUX_HOST=linux` or `GFLUX_HOST=uos`. The product builds use
-`linux_full_defconfig` and `uos_defconfig`; `RING2` and `GFLUX_MM` select the
-Linux host entry and mm backend on top of the same configuration.
+`linux_full_defconfig` and `uos_defconfig`.
 
 - `host/linux/` builds the guest for the Linux host process; `host/uos/`
   builds the guest for the uos kernel. Each owns its build rules, low-level

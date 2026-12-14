@@ -1,5 +1,0 @@
-# Linux owns all execution page tables. Never link the shadow MM or its PCID code.
-$(module)-y += detach/chardev.o detach/context.o detach/aspace.o detach/mapping.o \
-	detach/vcpu.o detach/mm.o detach/runtime.o detach/publish.o detach/switcher.o
-ccflags-y += -DCONFIG_RING2=1 -DCONFIG_GFLUX_DETACH=1
-asflags-y += -DCONFIG_RING2=1 -DCONFIG_GFLUX_DETACH=1

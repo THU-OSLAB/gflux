@@ -4,7 +4,7 @@ use core::ffi::c_int;
 #[repr(C)]
 #[derive(Default)]
 pub struct Operations {
-    /// Borrowed for the guest's lifetime, including execution on the guest root.
+    /// Borrowed for the guest's lifetime.
     pub diagnostics_fd: c_int,
     /// Borrowed nonblocking signalfd for manager requests.
     pub control_fd: c_int,

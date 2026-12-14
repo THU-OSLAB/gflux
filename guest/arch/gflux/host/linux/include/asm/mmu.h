@@ -17,11 +17,6 @@ typedef struct {
 
 #define INIT_MM_CONTEXT(name) .context.aspace_id = 0
 
-#ifdef CONFIG_RING2
-int gflux_arch_mmap_check(unsigned long addr, unsigned long len, unsigned long flags);
-#define arch_mmap_check gflux_arch_mmap_check
-#endif
-
 void gflux_publish_fault(struct vm_area_struct *vma, unsigned long addr,
 			 unsigned long error, bool slow);
 void gflux_revoke_aspace(struct mm_struct *mm);

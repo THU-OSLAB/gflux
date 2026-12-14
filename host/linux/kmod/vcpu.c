@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Shared thread-state page, pending vectors and host-event control. */
 #include <linux/mm.h>
+#include <linux/module.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/slab.h>
 #include <gflux/linux/abi.h>
-#include "vcpu.h"
-#include "entry/cpu_regs.h"
-#include "entry/pks.h"
+#include "switcher.h"
 #include "entry/syscall.h"
 
-/* Both backends defer the last task reference until after schedule-out. */
-struct workqueue_struct *gflux_vcpu_reaper;
+/* Defer the last task reference until after schedule-out. */
+static struct workqueue_struct *gflux_vcpu_reaper;
 
 int __init gflux_vcpu_init(void)
 {
@@ -19,24 +18,9 @@ int __init gflux_vcpu_init(void)
 
 	if (err)
 		return err;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
-	if (IS_ENABLED(CONFIG_RING2) || IS_ENABLED(CONFIG_GFLUX_PKS)) {
-		err = gflux_cr4_resolve();
-		if (err)
-			return err;
-	}
-#endif
-	if (IS_ENABLED(CONFIG_GFLUX_PKS)) {
-		err = gflux_pks_init();
-		if (err)
-			return err;
-	}
 	gflux_vcpu_reaper = alloc_workqueue("gflux_vcpu", WQ_MEM_RECLAIM, 0);
-	if (!gflux_vcpu_reaper) {
-		if (IS_ENABLED(CONFIG_GFLUX_PKS))
-			gflux_pks_exit();
+	if (!gflux_vcpu_reaper)
 		return -ENOMEM;
-	}
 	preempt_notifier_inc();
 	return 0;
 }
@@ -45,8 +29,6 @@ void gflux_vcpu_exit(void)
 {
 	destroy_workqueue(gflux_vcpu_reaper);
 	preempt_notifier_dec();
-	if (IS_ENABLED(CONFIG_GFLUX_PKS))
-		gflux_pks_exit();
 }
 
 static void vcpu_sched_in(struct preempt_notifier *notifier, int cpu)
@@ -63,7 +45,7 @@ static void vcpu_sched_out(struct preempt_notifier *notifier, struct task_struct
 {
 	struct gflux_vcpu *vcpu = container_of(notifier, struct gflux_vcpu, notifier);
 
-	gflux_vcpu_unload(vcpu, next);
+	gflux_vcpu_unload(vcpu);
 	if (READ_ONCE(current->__state) == TASK_DEAD)
 		irq_work_queue(&vcpu->dead);
 }
@@ -73,38 +55,23 @@ static struct preempt_ops gflux_vcpu_preempt_ops = {
 	.sched_out = vcpu_sched_out,
 };
 
-void gflux_vcpu_start(struct gflux_vcpu *vcpu)
+static void gflux_vcpu_start(struct gflux_vcpu *vcpu)
 {
 	lockdep_assert_preemption_disabled();
 	preempt_notifier_register(&vcpu->notifier);
 	vcpu_sched_in(&vcpu->notifier, smp_processor_id());
 }
 
-void gflux_vcpu_stop(struct gflux_vcpu *vcpu)
+static void gflux_vcpu_stop(struct gflux_vcpu *vcpu)
 {
 	unsigned long flags;
 
 	lockdep_assert_preemption_disabled();
 	local_irq_save(flags);
-	gflux_vcpu_unload(vcpu, NULL);
+	gflux_vcpu_unload(vcpu);
 	preempt_notifier_unregister(&vcpu->notifier);
 	local_irq_restore(flags);
 }
-
-#ifdef CONFIG_RING2
-/* The scheduler has selected next under the runqueue lock. Only the
- * task itself can register or unregister its preempt notifier.
- */
-bool gflux_next_vcpu(struct task_struct *next)
-{
-	struct preempt_notifier *notifier;
-
-	hlist_for_each_entry(notifier, &next->preempt_notifiers, link)
-		if (notifier->ops == &gflux_vcpu_preempt_ops)
-			return true;
-	return false;
-}
-#endif
 
 void gflux_vcpus_init(struct gflux_mm_ctx *ctx)
 {
@@ -140,7 +107,7 @@ static enum hrtimer_restart gflux_vcpu_timer(struct hrtimer *timer)
 	return HRTIMER_NORESTART;
 }
 
-struct gflux_vcpu *gflux_vcpu_alloc(struct gflux_mm_ctx *ctx, unsigned long state)
+static struct gflux_vcpu *gflux_vcpu_alloc(struct gflux_mm_ctx *ctx, unsigned long state)
 {
 	struct gflux_vcpu *vcpu;
 	struct page *page;
@@ -164,12 +131,89 @@ struct gflux_vcpu *gflux_vcpu_alloc(struct gflux_mm_ctx *ctx, unsigned long stat
 	return vcpu;
 }
 
-void gflux_vcpu_free_state(struct gflux_vcpu *vcpu)
+static void gflux_vcpu_free_state(struct gflux_vcpu *vcpu)
 {
 	hrtimer_cancel(&vcpu->timer);
 	put_task_struct(vcpu->task);
 	unpin_user_page(vcpu->page);
 	kfree(vcpu);
+}
+
+static void gflux_vcpu_free(struct work_struct *work)
+{
+	struct gflux_vcpu *vcpu = container_of(work, struct gflux_vcpu, free);
+
+	/* irq_work touches its flags after the callback dropped a reference. */
+	irq_work_sync(&vcpu->dead);
+	gflux_vcpu_free_state(vcpu);
+	/* Module exit waits for this work item before the text goes away. */
+	module_put(THIS_MODULE);
+}
+
+static void gflux_vcpu_put(struct gflux_vcpu *vcpu)
+{
+	if (refcount_dec_and_test(&vcpu->refs))
+		queue_work(gflux_vcpu_reaper, &vcpu->free);
+}
+
+/* The scheduler holds its runqueue lock; drop the task's reference later. */
+static void gflux_vcpu_dead(struct irq_work *work)
+{
+	gflux_vcpu_put(container_of(work, struct gflux_vcpu, dead));
+}
+
+static int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state)
+{
+	struct gflux_vcpu *vcpu;
+	int err;
+
+	if (raw_cpu_read(gflux_switcher_cpu.vcpu))
+		return -EBUSY;
+	vcpu = gflux_vcpu_alloc(ctx, state);
+	if (IS_ERR(vcpu))
+		return PTR_ERR(vcpu);
+	/* The preempt notifier outlives the context while the task lives. */
+	__module_get(THIS_MODULE);
+	/* One reference for the context, one for the host task. */
+	refcount_set(&vcpu->refs, 2);
+	init_irq_work(&vcpu->dead, gflux_vcpu_dead);
+	INIT_WORK(&vcpu->free, gflux_vcpu_free);
+	err = xa_insert(&ctx->vcpus, vcpu->state->cpu, vcpu, GFP_KERNEL);
+	if (err) {
+		gflux_vcpu_free_state(vcpu);
+		module_put(THIS_MODULE);
+		return err;
+	}
+	preempt_disable();
+	gflux_vcpu_start(vcpu);
+	preempt_enable();
+	return 0;
+}
+
+/*
+ * The context drops its reference before it releases the guest processes.
+ * The host thread stops using the switcher at once wherever it runs; its
+ * notifier stays registered until the task is dead, unless the thread
+ * releases itself.
+ */
+void gflux_vcpu_release(struct gflux_vcpu *vcpu)
+{
+	WRITE_ONCE(vcpu->released, true);
+	hrtimer_cancel(&vcpu->timer);
+	/*
+	 * A CPU in sched_in either saw released before loading, or loaded with
+	 * interrupts off and takes this IPI afterwards.
+	 */
+	on_each_cpu(gflux_vcpu_unload, vcpu, true);
+	if (vcpu->aspace)
+		gflux_aspace_put(vcpu->aspace);
+	if (vcpu->task == current) {
+		preempt_disable();
+		gflux_vcpu_stop(vcpu);
+		preempt_enable();
+		gflux_vcpu_put(vcpu);
+	}
+	gflux_vcpu_put(vcpu);
 }
 
 /* Wait in the host until a guest event is pending, like KVM's halt. */

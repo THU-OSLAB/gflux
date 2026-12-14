@@ -21,40 +21,8 @@
 #include <asm/switcher.h>
 #include <gflux/linux/abi.h>
 
-#ifdef CONFIG_RING2
-/* Linux may deliver a signal when an IRQ or a syscall returns to this
- * trampoline. Each vCPU has a private host-mm stack for that window. */
-static char host_stacks[NR_CPUS][4 * PAGE_SIZE] __page_aligned_bss;
-
-struct gflux_user_frame *gflux_ring2_fixup(void)
-{
-	struct gflux_kernel_fault *fault = &this_cpu_read(tls_pcpu.thread_state)->fault;
-	struct pt_regs regs;
-
-	/* Linux host uaccess resolves application pages through guest MM before
-	 * accessing RAM. Only an exception-table fixup may resume a kernel fault.
-	 */
-	memcpy(&regs, &fault->frame, sizeof(regs));
-	if (!fixup_exception(&regs, fault->vector, fault->error, fault->address)) {
-		pr_emerg("unhandled guest exception %llu at %#llx error=%#llx address=%#llx\n",
-			 fault->vector, regs.ip, fault->error, fault->address);
-		host_exit_group(1);
-	}
-	memcpy(&fault->frame, &regs, sizeof(regs));
-	WRITE_ONCE(fault->exit, 0);
-	return &fault->frame;
-}
-#endif
-
 void gflux_host_state_register(struct gflux_thread_state *state)
 {
-#ifdef CONFIG_RING2
-	/* Advertise that this guest observes the switcher's return contract. */
-	state->publish.switch_root = 1;
-	state->host_entry = (unsigned long)gflux_ring2_host_return;
-	state->host_sp = (unsigned long)&host_stacks[state->cpu][sizeof(host_stacks[0])];
-	state->fault.entry = (unsigned long)gflux_ring2_exception_entry;
-#endif
 	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_THREAD_STATE, (unsigned long)state))
 		panic("cannot register the thread state of CPU %d",
 		      (int)state->cpu);
@@ -95,9 +63,6 @@ void gflux_host_publish(struct gflux_thread_state *state)
 	struct gflux_run_publish *run = &current->thread.publish;
 
 	state->publish.retry = 0;
-#ifdef CONFIG_GFLUX_DETACH
-	state->publish.aspace_id = current->mm->context.aspace_id;
-#endif
 	if (run->count) {
 		state->publish.aspace_id = run->aspace_id;
 		state->publish.epoch = run->epoch;

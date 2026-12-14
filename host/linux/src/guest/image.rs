@@ -131,37 +131,6 @@ impl Image {
             let file_len = round_up(load.filesz, PAGE_SIZE)?;
             let total_len = round_up(load.memsz, PAGE_SIZE)?;
             let protection = protection(load.flags);
-            // Writable segments and their relocations belong to one instance.
-            // Sparse shmem supplies zero BSS pages on demand in every mm.
-            #[cfg(feature = "detach")]
-            if protection & libc::PROT_WRITE != 0 {
-                use std::os::fd::FromRawFd;
-                if protection & libc::PROT_EXEC != 0 {
-                    return Err(invalid("writable executable image segment"));
-                }
-                // SAFETY: the static C string is NUL-terminated.
-                let fd = unsafe { libc::memfd_create(c"gflux-image".as_ptr(), libc::MFD_CLOEXEC) };
-                if fd < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                // SAFETY: fd is the new descriptor from memfd_create; File takes it.
-                let backing = unsafe { File::from_raw_fd(fd) };
-                backing.set_len(total_len)?;
-                copy_image_data(&file, load.offset, &backing, filesz)?;
-                let mapping = Mapping::map(
-                    start,
-                    total_len as usize,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_SHARED | libc::MAP_FIXED_NOREPLACE,
-                    backing.as_raw_fd(),
-                    0,
-                )?;
-                mapped.push(Loaded {
-                    mapping,
-                    protection,
-                });
-                continue;
-            }
             if file_len != 0 {
                 let offset = libc::off_t::try_from(load.offset)
                     .map_err(|_| invalid("guest image file offset overflow"))?;
@@ -240,32 +209,6 @@ impl Image {
         usize::try_from(IMAGE_BASE + symbol.value)
             .map_err(|_| invalid("guest symbol value overflow"))
     }
-}
-
-/// Retain holes in the new memfd even when the linker emitted zero pages
-/// inside p_filesz. Only the initialized runs need private storage.
-#[cfg(feature = "detach")]
-fn copy_image_data(file: &File, offset: u64, backing: &File, len: usize) -> io::Result<()> {
-    let mut block = [0u8; 16 * PAGE_SIZE as usize];
-    for base in (0..len).step_by(block.len()) {
-        let size = block.len().min(len - base);
-        file.read_exact_at(&mut block[..size], offset + base as u64)?;
-        let mut start = 0;
-        for (index, page) in block[..size].chunks(PAGE_SIZE as usize).enumerate() {
-            if page.iter().any(|&byte| byte != 0) {
-                continue;
-            }
-            let end = index * PAGE_SIZE as usize;
-            if start < end {
-                backing.write_all_at(&block[start..end], (base + start) as u64)?;
-            }
-            start = end + page.len();
-        }
-        if start < size {
-            backing.write_all_at(&block[start..size], (base + start) as u64)?;
-        }
-    }
-    Ok(())
 }
 
 fn validate_load(load: &ProgramHeader, file_size: u64) -> io::Result<()> {
@@ -530,11 +473,7 @@ fn write_image_u64(loads: &[ProgramHeader], address: u64, value: u64) -> io::Res
         let Some(load_end) = load.vaddr.checked_add(load.memsz) else {
             return false;
         };
-        // Detach maps immutable segments directly from the ELF. A
-        // relocation in one would only update the control mm's COW page.
-        address >= load.vaddr
-            && end <= load_end
-            && (!cfg!(feature = "detach") || load.flags & PF_WRITE != 0)
+        address >= load.vaddr && end <= load_end
     });
     if !mapped {
         return Err(invalid("relocation outside relocatable load segments"));

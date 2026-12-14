@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Control operations and module lifetime for the shadow mm backend. */
+/* Control operations and module lifetime for the host process. */
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <gflux/linux/abi.h>
 
-#include "aspace.h"
 #include "switcher.h"
 #include "symbols.h"
 
@@ -21,10 +20,8 @@ static long gflux_mm_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		return gflux_register_ram(ctx, arg);
 	case GFLUX_DEV_IO_PTE_BATCH:
 		return gflux_pte_batch(ctx, arg);
-	case GFLUX_DEV_IO_MM_FEATURES:
-		return IS_ENABLED(CONFIG_GFLUX_PKS) ? GFLUX_MM_FEATURE_LOCAL_REVOKE : 0;
 	case GFLUX_DEV_IO_ASPACE_CREATE:
-		return gflux_aspace_create(ctx, arg);
+		return arg ? -EINVAL : gflux_aspace_create(ctx);
 	case GFLUX_DEV_IO_ASPACE_DESTROY:
 		return gflux_aspace_destroy(ctx, arg);
 	case GFLUX_DEV_IO_ASPACE_BIND:

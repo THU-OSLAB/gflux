@@ -58,20 +58,6 @@ config GFLUX_HOST_LINUX
 
 menu "gflux Linux host configuration"
 
-config RING2
-	bool "Run the guest kernel at CPL2 on the application page table"
-	depends on X86_64 && GFLUX_HOST_LINUX
-	default n
-	help
-	  Enter the guest kernel at CPL2 and the application at CPL3 with two
-	  IRETQ transitions. The guest kernel and application share a root
-	  with supervisor and user mappings respectively.
-
-config GFLUX_DETACH
-	bool "Use a Linux execution mm per application"
-	depends on RING2
-	default n
-
 config GFLUX_NET
 	bool "gflux network device over a host packet socket"
 	depends on NET && NETDEVICES

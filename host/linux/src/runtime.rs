@@ -256,11 +256,6 @@ fn preflight(description: &guest_image::Description) -> io::Result<()> {
     if description.features & guest_image::POSIX_USER_RETURN == 0 {
         return Err(invalid("guest image lacks POSIX user return support"));
     }
-    if (description.features & guest_image::DETACH != 0) != cfg!(feature = "detach") {
-        return Err(invalid(
-            "guest image mm backend does not match the host build",
-        ));
-    }
     // The kernel sets this bit only when user-mode FSGSBASE instructions work.
     const HWCAP2_FSGSBASE: u64 = 1 << 1;
     if unsafe { libc::getauxval(libc::AT_HWCAP2) } & HWCAP2_FSGSBASE == 0 {

@@ -27,13 +27,10 @@
 #include <asm/host_signal.h>
 #include <asm/vdso.h>
 
-#include <asm/boot.h>
 #include <asm/console.h>
 #include <asm/processor.h>
 
-
 struct gflux_host_operations *gflux_ops __read_mostly;
-static int diagnostics_fd __ro_after_init;
 static void (*gflux_main_entry)(void *);
 static int *gflux_wait_status;
 const char *gflux_elf_interpreter;
@@ -49,11 +46,10 @@ static int cmd_line_len __initdata = COMMAND_LINE_SIZE;
 DEFINE_EARLY_PER_CPU(bool, init_done, false);
 DEFINE_EARLY_PER_CPU(bool, boot_flag, false);
 
-/* Diagnostics can run on guest_cr3, where host callbacks are unmapped. */
 void gflux_print(const char *str, unsigned int len)
 {
 	while (len) {
-		long written = host_write(diagnostics_fd, str, len);
+		long written = host_write(gflux_ops->diagnostics_fd, str, len);
 
 		if (written == -EINTR)
 			continue;
@@ -150,10 +146,8 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 	int i;
 	va_list ap;
 
-
 	/* init host ops */
 	gflux_ops = host->ops;
-	diagnostics_fd = host->ops->diagnostics_fd;
 	gflux_elf_interpreter = host->elf_interpreter;
 	gflux_elf_hwcap = host->hwcap;
 	gflux_elf_hwcap2 = host->hwcap2;
@@ -195,27 +189,21 @@ void __init __noreturn gflux_start_kernel(struct gflux_host_info *host,
 	smp_store_release(&early_per_cpu(init_done, 0), true);
 #endif
 
-	gflux_arch_start_kernel();
+	start_kernel();
 }
 
 #ifdef CONFIG_SMP
-void __init gflux_arch_setup_secondary(int cpu)
+void __init __noreturn gflux_start_kernel_secondary(int cpu)
 {
 	while (!smp_load_acquire(&early_per_cpu(init_done, 0)))
 		cpu_relax();
-}
-
-void __init __noreturn gflux_start_kernel_secondary(int cpu)
-{
-	gflux_arch_setup_secondary(cpu);
 
 	smp_store_release(&early_per_cpu(init_done, cpu), true);
 
 	while (!smp_load_acquire(&early_per_cpu(boot_flag, cpu)))
 		cpu_relax();
 
-
-	gflux_arch_start_secondary(cpu, per_cpu(tls_pcpu.stack_top, cpu));
+	start_secondary(cpu);
 }
 #endif
 
@@ -372,10 +360,6 @@ static int gflux_run_init(struct linux_binprm *bprm)
 		machine_halt();
 	}
 
-#ifdef CONFIG_RING2
-	/* The status belongs to the host runtime, outside the guest root. */
-	gflux_ring2_leave();
-#endif
 	if (gflux_wait_status)
 		smp_store_release(gflux_wait_status, stat);
 	pr_info("init exited with %d\n", stat);

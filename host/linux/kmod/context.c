@@ -7,7 +7,6 @@
 
 #include "mm.h"
 #include "switcher.h"
-#include "aspace.h"
 
 int gflux_mm_open(struct inode *inode, struct file *file)
 {
@@ -16,21 +15,6 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 
 	if (!ctx)
 		return -ENOMEM;
-#ifdef CONFIG_RING2
-	ctx->guest = gflux_aspace_alloc(0);
-	if (!ctx->guest) {
-		kfree(ctx);
-		return -ENOMEM;
-	}
-	INIT_LIST_HEAD(&ctx->entry_pages);
-	ret = gflux_entry_map(ctx);
-	if (ret) {
-		gflux_entry_unmap(ctx);
-		gflux_aspace_put(ctx->guest);
-		kfree(ctx);
-		return ret;
-	}
-#endif
 	/* The file may outlive the VMAs; it does not keep them alive. */
 	ctx->mm = current->mm;
 	mmgrab(ctx->mm);
@@ -41,10 +25,6 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 	if (ret) {
 		xa_destroy(&ctx->vcpus);
 		xa_destroy(&ctx->aspaces);
-#ifdef CONFIG_RING2
-		gflux_entry_unmap(ctx);
-		gflux_aspace_put(ctx->guest);
-#endif
 		mmdrop(ctx->mm);
 		kfree(ctx);
 		return ret;
@@ -69,11 +49,6 @@ int gflux_mm_release(struct inode *inode, struct file *file)
 	/* Clear and flush every leaf while the notifier is still registered. */
 	gflux_aspace_destroy_all(ctx);
 	mmu_notifier_unregister(&ctx->notifier, ctx->mm);
-#ifdef CONFIG_RING2
-	/* unregister calls release and waits for outstanding invalidations. */
-	gflux_entry_unmap(ctx);
-	gflux_aspace_put(ctx->guest);
-#endif
 	mmdrop(ctx->mm);
 	kfree(ctx);
 	return 0;
@@ -93,13 +68,6 @@ int gflux_aspace_bind(struct gflux_mm_ctx *ctx, unsigned long id)
 		aspace = gflux_aspace_get(ctx, id);
 		if (!aspace)
 			return -ENOENT;
-#ifdef CONFIG_RING2
-		if (!gflux_shadow_share(aspace, ctx->guest->root, GFLUX_PHYS_BASE,
-					GFLUX_IMAGE_END)) {
-			gflux_aspace_put(aspace);
-			return -ENOMEM;
-		}
-#endif
 	}
 	old = gflux_vcpu_set_aspace(vcpu, aspace);
 	if (old)

@@ -5,7 +5,6 @@
 #include <linux/pgtable.h>
 
 struct gflux_aspace;
-extern pgd_t *gflux_kernel_pgd;
 
 /*
  * Shadow tables cover the low half. Only an application PTE table needs
@@ -59,11 +58,6 @@ void gflux_shadow_free_root(struct gflux_aspace *aspace);
 /* Prepare the directory before locking the leaf and checking its epoch. */
 struct gflux_shadow_slot *gflux_shadow_slot(struct gflux_aspace *aspace,
 					    unsigned long va, gfp_t gfp);
-#ifdef CONFIG_RING2
-pte_t *gflux_shadow_guest_pte(struct gflux_aspace *aspace, unsigned long va);
-bool gflux_shadow_share(struct gflux_aspace *aspace, pgd_t *guest,
-			unsigned long start, unsigned long end);
-#endif
 void gflux_shadow_walk(pgd_t *root, unsigned long start, unsigned long end,
 		       void (*fn)(pte_t *, unsigned long, unsigned long, void *),
 		       void *arg);

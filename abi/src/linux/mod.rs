@@ -2,7 +2,6 @@
 pub mod abi;
 #[cfg(feature = "alloc")]
 pub mod agent;
-pub mod detach;
 pub mod guest_image;
 pub mod host_ops;
 pub mod layout;
