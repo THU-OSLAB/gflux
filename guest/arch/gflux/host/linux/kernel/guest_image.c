@@ -28,26 +28,36 @@ static void guest_main_task(void *argument)
 	gflux_host_code_leave(entered);
 }
 
-const struct gflux_guest_image_description *gflux_guest_image_describe(void)
+const struct gflux_guest_exports *__init gflux_guest_exports(void)
 {
-	static const struct gflux_guest_image_description description = {
-		.magic = GFLUX_GUEST_IMAGE_MAGIC,
-		.version = GFLUX_GUEST_IMAGE_VERSION,
-		.bytes = sizeof(struct gflux_guest_image_description),
-		.arch = GFLUX_GUEST_IMAGE_X86,
-		.features = GFLUX_GUEST_IMAGE_POSIX_USER_RETURN |
-			(IS_ENABLED(CONFIG_SMP) ? GFLUX_GUEST_IMAGE_SMP : 0),
-		.max_cpus = NR_CPUS,
-		.host_bytes = sizeof(struct gflux_guest_image_host),
-		.ops_bytes = sizeof(struct gflux_host_operations),
-		.irq_bytes = sizeof(int),
-		.physical_base = GFLUX_PHYS_BASE,
-		.signal_slots = GFLUX_SIGNAL_STACK_SLOTS,
+	static const struct gflux_guest_exports exports __initconst = {
+		.description = {
+			.magic = GFLUX_GUEST_IMAGE_MAGIC,
+			.version = GFLUX_GUEST_IMAGE_VERSION,
+			.bytes = sizeof(struct gflux_guest_image_description),
+			.arch = GFLUX_GUEST_IMAGE_X86,
+			.features = GFLUX_GUEST_IMAGE_POSIX_USER_RETURN |
+				(IS_ENABLED(CONFIG_SMP) ? GFLUX_GUEST_IMAGE_SMP : 0),
+			.max_cpus = NR_CPUS,
+			.host_bytes = sizeof(struct gflux_guest_image_host),
+			.ops_bytes = sizeof(struct gflux_host_operations),
+			.irq_bytes = sizeof(int),
+			.physical_base = GFLUX_PHYS_BASE,
+			.signal_slots = GFLUX_SIGNAL_STACK_SLOTS,
+		},
+		.start = gflux_guest_image_start,
+#ifdef CONFIG_SMP
+		.secondary = gflux_start_kernel_secondary,
+#endif
+		.syscall = gflux_syscall_env,
+		.exec = gflux_kernel_exec,
+		.signal = gflux_signal_handler,
 	};
 
 	BUILD_BUG_ON(sizeof(struct gflux_guest_image_description) != 48);
 	BUILD_BUG_ON(sizeof(struct gflux_guest_image_host) != 72);
-	return &description;
+	BUILD_BUG_ON(sizeof(struct gflux_guest_exports) != 88);
+	return &exports;
 }
 
 int __init gflux_guest_image_start(const struct gflux_guest_image_host *host, const char *command_line)

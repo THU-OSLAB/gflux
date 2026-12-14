@@ -1,7 +1,0 @@
-gflux_start_kernel
-gflux_start_kernel_secondary
-gflux_syscall_env
-gflux_signal_handler
-gflux_kernel_exec
-gflux_guest_image_describe
-gflux_guest_image_start

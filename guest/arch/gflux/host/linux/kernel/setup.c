@@ -1,5 +1,5 @@
 #include <asm/switcher.h>
-#include <linux/memory.h>
+#include <linux/sizes.h>
 #include <linux/kernel.h>
 #include <linux/binfmts.h>
 #include <linux/coredump.h>
@@ -65,7 +65,7 @@ static long gflux_panic_blink(int state)
 	host_exit_group(1);
 }
 
-static unsigned long mem_size = MIN_MEMORY_BLOCK_SIZE;
+static unsigned long mem_size = SZ_256M;
 
 static int __init setup_mem_size(char *str)
 {
@@ -327,6 +327,10 @@ static int gflux_run_init(struct linux_binprm *bprm)
 	set_personality(PER_LINUX);
 	setup_new_exec(bprm);
 	set_binfmt(&gflux_run_init_binfmt);
+
+	ret = gflux_cons_install_boot_stdio();
+	if (ret < 0)
+		return ret;
 
 	/* run init as a daemon */
 	set_cpus_allowed_ptr(current, cpumask_of(0));

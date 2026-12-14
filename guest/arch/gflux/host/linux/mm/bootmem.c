@@ -10,16 +10,26 @@
 
 unsigned long memory_start;
 unsigned long memory_end;
-/* Inline sparsemem lookups in loadable modules use this bound too. */
 EXPORT_SYMBOL(memory_end);
 
 void *empty_zero_page;
 EXPORT_SYMBOL(empty_zero_page);
 
-#ifdef CONFIG_HAVE_ARCH_PFN_VALID
-unsigned long gflux_memmap_end_pfn __ro_after_init;
-EXPORT_SYMBOL(gflux_memmap_end_pfn);
-#endif
+/* The RAM memfd reads as zero after a hole punch. Kernel threads often
+ * allocate zeroed ranges (notably task stacks) that are only partly used.
+ * Keep ordinary process allocations and atomic contexts on the local path.
+ */
+void gflux_clear_pages(void *ptr, unsigned int npages)
+{
+	unsigned long addr = (unsigned long)ptr;
+	unsigned long bytes = (unsigned long)npages << PAGE_SHIFT;
+
+	if ((current->flags & PF_KTHREAD) && !in_atomic() && !irqs_disabled() &&
+	    addr >= memory_start && addr < memory_end && bytes <= memory_end - addr &&
+	    !host_madvise(addr, bytes, MADV_REMOVE))
+		return;
+	memset(ptr, 0, bytes);
+}
 
 /* The host process mapped the whole RAM window before it started the guest. */
 static void __init bootmem_add_ram(unsigned long bytes)
@@ -43,9 +53,6 @@ void __init bootmem_init(unsigned long mem_size)
 	mem_size = ALIGN(mem_size, PAGE_SIZE);
 	memory_start = GFLUX_PHYS_BASE;
 	memory_end = memory_start + mem_size;
-#ifdef CONFIG_HAVE_ARCH_PFN_VALID
-	gflux_memmap_end_pfn = pageblock_align(PFN_DOWN(memory_end));
-#endif
 
 	bootmem_add_ram(mem_size);
 	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_REGISTER_RAM, mem_size))

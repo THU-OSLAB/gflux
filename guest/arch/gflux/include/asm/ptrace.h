@@ -4,6 +4,7 @@
 #define _ASM_GFLUX_PTRACE_H
 
 #include <asm/thread_info.h>
+#include <uapi/asm/ptrace.h>
 
 #ifndef __ASSEMBLY__
 

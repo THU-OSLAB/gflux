@@ -6,26 +6,16 @@
 #define VMA_DATA_DEFAULT_FLAGS VMA_DATA_FLAGS_TSK_EXEC
 
 #ifndef __ASSEMBLY__
-#ifdef CONFIG_HAVE_ARCH_PFN_VALID
-#include <gflux/linux/layout.h>
-
-/* bootmem registers one contiguous bank, possibly split between NUMA nodes.
- * The final partial pageblock keeps its descriptors when free_unused_memmap()
- * releases the tail. A future discontiguous layout must describe its holes.
- */
-#define GFLUX_FIRST_PFN (GFLUX_PHYS_BASE >> PAGE_SHIFT)
-extern unsigned long gflux_memmap_end_pfn;
-static inline int pfn_valid(unsigned long pfn)
+/* Keep single-page clears, including page tables, on the inline path. */
+void gflux_clear_pages(void *addr, unsigned int npages);
+static inline void clear_pages(void *addr, unsigned int npages)
 {
-	return pfn >= GFLUX_FIRST_PFN && pfn < gflux_memmap_end_pfn;
+	if (npages == 1)
+		__builtin_memset(addr, 0, PAGE_SIZE);
+	else
+		gflux_clear_pages(addr, npages);
 }
-#define pfn_valid pfn_valid
-
-/* Skip the 112 TiB virtual hole below the first physical page. */
-#define for_each_valid_pfn(pfn, start, end) \
-	for ((pfn) = max_t(unsigned long, (start), GFLUX_FIRST_PFN); \
-	     (pfn) < min_t(unsigned long, (end), gflux_memmap_end_pfn); (pfn)++)
-#endif
+#define clear_pages clear_pages
 
 #define PAGE_OFFSET (memory_start)
 

@@ -50,15 +50,6 @@ impl Mapping {
     pub fn length(&self) -> usize {
         self.length
     }
-
-    /// # Safety
-    /// No thread may use the range in a way the new protection forbids.
-    pub unsafe fn protect(&self, protection: i32) -> io::Result<()> {
-        if unsafe { libc::mprotect(self.address as *mut _, self.length, protection) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
 }
 
 impl Drop for Mapping {

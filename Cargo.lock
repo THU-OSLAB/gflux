@@ -91,7 +91,6 @@ version = "0.1.0"
 dependencies = [
  "gflux-abi",
  "libc",
- "libloading",
  "serde_json",
 ]
 

@@ -24,4 +24,4 @@ generic-y += bitsperlong.h
 generic-y += spinlock_types.h
 
 # The shared include order supplies these mandatory headers from x86.
-fallback-y += atomic.h bitops.h
+generated-y += atomic.h bitops.h

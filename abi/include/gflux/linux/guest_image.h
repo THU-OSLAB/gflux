@@ -6,7 +6,7 @@
 #include <gflux/linux/switcher.h>
 
 #define GFLUX_GUEST_IMAGE_MAGIC 0x47464e31U
-#define GFLUX_GUEST_IMAGE_VERSION 7
+#define GFLUX_GUEST_IMAGE_VERSION 8
 #define GFLUX_GUEST_IMAGE_X86 1
 #define GFLUX_GUEST_IMAGE_SMP 8U
 #define GFLUX_GUEST_IMAGE_POSIX_USER_RETURN 256U
@@ -39,7 +39,17 @@ struct gflux_guest_image_host {
 	unsigned long counter_hz;
 };
 
-const struct gflux_guest_image_description *gflux_guest_image_describe(void);
+/* The ELF entry returns this table before the guest boots. */
+struct gflux_guest_exports {
+	struct gflux_guest_image_description description;
+	int (*start)(const struct gflux_guest_image_host *, const char *);
+	void (*secondary)(int);
+	long (*syscall)(int, long, long, long, long, long, long);
+	long (*exec)(const char *, char **, char **);
+	int (*signal)(int, void *, void *);
+};
+
+const struct gflux_guest_exports *gflux_guest_exports(void);
 int gflux_guest_image_start(const struct gflux_guest_image_host *host, const char *command_line);
 
 struct gflux_host_info;
@@ -54,7 +64,7 @@ struct gflux_host_info;
 extern void gflux_start_kernel(struct gflux_host_info *host, const char *cmd_line,
 			      ...);
 
-#ifdef CONFIG_GFLUX_SMP
+#ifdef CONFIG_SMP
 /**
  * gflux_start_kernel_secondary - starts the kernel on a secondary CPU
  *

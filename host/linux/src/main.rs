@@ -41,7 +41,7 @@ fn command() -> io::Result<i32> {
         }
         [] => {
             println!(
-                "gflux-host-linux describe --kernel LIBRARY\ngflux-host-linux run --config BOOT_JSON"
+                "gflux-host-linux describe --kernel GUEST_ELF\ngflux-host-linux run --config BOOT_JSON"
             );
             Ok(0)
         }

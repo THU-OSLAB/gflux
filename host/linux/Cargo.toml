@@ -11,5 +11,4 @@ path = "src/main.rs"
 [dependencies]
 gflux-abi = { path = "../../abi", features = ["alloc", "serde"] }
 libc = "0.2"
-libloading = "0.8.9"
 serde_json = "1"

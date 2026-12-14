@@ -21,7 +21,6 @@ class Installer:
         self.srctree = os.environ["srctree"]
         self.objtree = os.environ["objtree"]
         self.project = os.environ["GFLUX_ROOT"]
-        self.linux = os.environ["GFLUX_HOST"] == "linux"
         self.prefix = "gflux"
         self.additional_headers = self.prefix.upper() + "_INSTALL_ADDITIONAL_HEADERS"
         self.header_paths = [
@@ -32,10 +31,6 @@ class Installer:
             "include/uapi/",
             "include/generated/",
         ]
-        with open(os.path.join(self.objtree, "include/generated/autoconf.h")) as config:
-            self.gflux_config = dict(re.findall(
-                r"^#define (CONFIG_GFLUX_\w+) (.+)$", config.read(), re.MULTILINE
-            ))
         self.headers = set()
         self.includes = set()
         self.defines = set()
@@ -160,10 +155,6 @@ class Installer:
         return r
 
     def install_headers(self):
-        if self.linux:
-            guest_syscalls = "abi/include/gflux/linux/guest_syscalls.h"
-            self.find_headers(guest_syscalls)
-            self.headers.remove(guest_syscalls)
         self.find_headers("include/uapi/linux/android/binder.h")
         self.find_headers("include/uapi/linux/uhid.h")
         self.find_headers("include/uapi/linux/mman.h")
@@ -195,21 +186,6 @@ class Installer:
             src_header = self.relpath2abspath(h)
             stage_header = os.path.join(stage_dir, os.path.basename(h))
             final_header = os.path.join(out_dir, os.path.basename(h))
-            # The exported host structures must match this kernel's layout.
-            # Resolve port-specific conditionals before the UAPI leak check.
-            if self.linux and h.startswith("arch/gflux/"):
-                guards = sorted(set(re.findall(r"\bCONFIG_GFLUX_\w+", self.read_content(src_header))))
-                if guards:
-                    switches = [f"-D{name}={self.gflux_config[name]}" if name in self.gflux_config
-                                else f"-U{name}" for name in guards]
-                    configured = stage_header + ".configured"
-                    with open(configured, "wb") as output:
-                        rc = subprocess.run([os.path.join(self.objtree, "scripts/unifdef"),
-                                             *switches, src_header], stdout=output).returncode
-                    # unifdef returns 1 when it removed a conditional.
-                    if rc not in (0, 1):
-                        raise RuntimeError(f"cannot configure {src_header} (unifdef exited {rc})")
-                    src_header = configured
             subprocess.run(
                 [os.path.join(self.srctree, "scripts/headers_install.sh"), src_header, stage_header],
                 check=True,

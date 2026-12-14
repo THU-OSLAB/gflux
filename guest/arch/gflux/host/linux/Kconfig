@@ -32,7 +32,6 @@ config GFLUX_HOST_LINUX
 	select HAVE_ARCH_MMAP_RND_BITS	if MMU
 	select HAVE_ARCH_SECCOMP_FILTER
 	select HAVE_MEMBLOCK
-	select HAVE_ARCH_PFN_VALID
 	select HAVE_REGS_AND_STACK_ACCESS_API
 	select HAVE_PERF_EVENTS
 	select HAVE_ARCH_TRANSPARENT_HUGEPAGE if MMU
@@ -52,6 +51,7 @@ config GFLUX_HOST_LINUX
 	select ARCH_SUPPORTS_HUGETLBFS	if MMU
 	select ARCH_WANT_GENERAL_HUGETLB	if MMU
 	select ARCH_SUPPORTS_MEMORY_FAILURE if MMU
+	select NEED_PER_CPU_PAGE_FIRST_CHUNK if SMP
 	select NEED_PER_CPU_EMBED_FIRST_CHUNK
 	select THREAD_INFO_IN_TASK
 	select TRACING
@@ -88,10 +88,6 @@ config X86_UMIP
 	  gflux user instructions execute on the x86 host. Enable this only when
 	  the host kernel enforces User-Mode Instruction Prevention so userspace
 	  and capability probes observe the effective execution environment.
-
-config OUTPUT_FORMAT
-       string "Output format"
-       default ""
 
 config NO_IOMEM
 	def_bool y

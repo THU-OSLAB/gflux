@@ -1,4 +1,4 @@
-//! Bounded ELF64 executable loading for the actual linux Linux image.
+//! Bounded ELF64 executable loading for both guest image layouts.
 //! Validation completes before any destination bytes or permissions change.
 mod segment;
 
@@ -43,6 +43,21 @@ impl<'a> ElfImage<'a> {
     /// zero-VMA per-CPU template is copied to its nonzero physical load address;
     /// the GS bias selects it, without creating a user mapping at address zero.
     pub fn parse(bytes: &'a [u8], arena_start: u64, arena_end: u64) -> Result<Self, ElfError> {
+        Self::parse_loads(bytes, arena_start, arena_end, LINUX_DIRECT_BASE)
+    }
+
+    /// The Linux host maps the guest directly at its linked addresses.
+    pub fn parse_fixed(bytes: &'a [u8]) -> Result<Self, ElfError> {
+        use crate::linux::layout::{IMAGE_BASE, IMAGE_END};
+        Self::parse_loads(bytes, IMAGE_BASE, IMAGE_END, 0)
+    }
+
+    fn parse_loads(
+        bytes: &'a [u8],
+        arena_start: u64,
+        arena_end: u64,
+        bias: u64,
+    ) -> Result<Self, ElfError> {
         if bytes.len() < ELF_HEADER_SIZE
             || &bytes[..7] != b"\x7fELF\x02\x01\x01"
             || u16_at(bytes, 16) != ET_EXEC
@@ -123,15 +138,17 @@ impl<'a> ElfImage<'a> {
             {
                 return Err(ElfError::Alignment);
             }
-            let mapped_start = LINUX_DIRECT_BASE
+            let mapped_start = bias
                 .checked_add(segment.physical_address)
                 .ok_or(ElfError::VirtualAddress)?;
-            let mapped_end = LINUX_DIRECT_BASE
+            let mapped_end = bias
                 .checked_add(memory_end)
                 .filter(|end| *end <= 1 << 47)
                 .ok_or(ElfError::VirtualAddress)?;
             if segment.virtual_address != mapped_start
-                && !(segment.virtual_address == 0 && segment.flags == PF_READ | PF_WRITE)
+                && !(bias != 0
+                    && segment.virtual_address == 0
+                    && segment.flags == PF_READ | PF_WRITE)
             {
                 return Err(ElfError::VirtualAddress);
             }
@@ -150,7 +167,8 @@ impl<'a> ElfImage<'a> {
             entry_valid |= segment.flags & PF_EXECUTE != 0
                 && segment.virtual_address == mapped_start
                 && image.entry >= segment.virtual_address
-                && image.entry < mapped_end;
+                && image.entry < mapped_end
+                && (bias != 0 || image.entry - mapped_start < segment.file_size as u64);
         }
         if !entry_valid {
             return Err(ElfError::Entry);
@@ -214,6 +232,23 @@ mod tests {
         put64(&mut bytes, 104, 4096);
         put64(&mut bytes, 112, 4096);
         bytes
+    }
+
+    #[test]
+    fn fixed_entry_must_be_file_backed_and_in_the_image_window() {
+        use crate::linux::layout::IMAGE_BASE;
+        let mut data = fixture();
+        for at in [24, 80, 88] {
+            put64(&mut data, at, IMAGE_BASE);
+        }
+        assert_eq!(ElfImage::parse_fixed(&data).unwrap().entry(), IMAGE_BASE);
+        put64(&mut data, 24, IMAGE_BASE + 16);
+        assert!(matches!(ElfImage::parse_fixed(&data), Err(ElfError::Entry)));
+        put64(&mut data, 88, BASE);
+        assert!(matches!(
+            ElfImage::parse_fixed(&data),
+            Err(ElfError::MemoryRange)
+        ));
     }
 
     #[test]

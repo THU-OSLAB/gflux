@@ -46,10 +46,6 @@ define gflux_reset_exported_config
 $(foreach name,$(CONFIG_EXPORTS),$(eval undefine CONFIG_$(name)))
 endef
 
-define gflux_autoconf_line
-$(if $(filter y,$(CONFIG_$(1))),#define CONFIG_$(1) 1,$(if $(filter n,$(CONFIG_$(1))),,#define CONFIG_$(1) $(CONFIG_$(1))))
-endef
-
 define gflux_kconfig_line
 $(if $(and $(filter GFLUX_MAX_CPUS,$(1)),$(filter-out y,$(CONFIG_GFLUX_SMP))),,$(if $(filter y,$(CONFIG_$(1))),CONFIG_$(1)=y,$(if $(filter n,$(CONFIG_$(1))),# CONFIG_$(1) is not set,CONFIG_$(1)=$(CONFIG_$(1)))))
 endef

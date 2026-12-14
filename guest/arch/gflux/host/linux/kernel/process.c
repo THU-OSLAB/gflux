@@ -154,8 +154,6 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	struct fork_frame *fork_frame;
 	struct inactive_task_frame *frame;
 
-
-
 	regs = p->thread.regs = task_sys_regs(p);
 	fork_frame = container_of(regs, struct fork_frame, regs);
 	frame = &fork_frame->frame;
@@ -171,7 +169,13 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	p->thread.nr_pte_ops = 0;
 	p->thread.pte_aspace_id = 0;
 
-	copy_fpstate(p);
+	/* Kernel threads have no inherited user FPU state. An exec initializes
+	 * the task's xstate in flush_thread() before its first user return.
+	 */
+	if (args->kthread)
+		set_tsk_thread_flag(p, TIF_NEED_FPU_LOAD);
+	else
+		copy_fpstate(p);
 
 	if (likely(args->fn)) {
 		if (unlikely(args->idle))

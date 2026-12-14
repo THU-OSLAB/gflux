@@ -7,39 +7,21 @@
 
 #define RO_EXCEPTION_TABLE_ALIGN	16
 
-OUTPUT_FORMAT(CONFIG_OUTPUT_FORMAT)
-
+OUTPUT_FORMAT("elf64-x86-64")
+ENTRY(gflux_guest_exports)
 jiffies = jiffies_64;
 
-/* FIXME: symbols defined here outside individual sections don't have a final
- * address assigned because vmlinux is linked incrementally. In the final
- * linking step (when linked against an application) they can be rearranged away
- * from the other adjacent symbols or sections in this file which makes them
- * bogus.
- *
- * Fortunatelly, in most cases their are used for informational purposes only,
- * e.g. printing the init/code/data size early during boot.
- */
 PHDRS {
-	text PT_LOAD FLAGS(5);          /* R_E */
-	data PT_LOAD FLAGS(6);          /* RW_ */
-#if defined(CONFIG_X86_64)
-#ifdef CONFIG_SMP
-	percpu PT_LOAD FLAGS(6);        /* RW_ */
-#endif
-	init PT_LOAD FLAGS(7);          /* RWE */
-#endif
-	note PT_NOTE FLAGS(0);          /* ___ */
+	text PT_LOAD FLAGS(5);
+	rodata PT_LOAD FLAGS(4);
+	data PT_LOAD FLAGS(6);
+	init PT_LOAD FLAGS(5);
+	initdata PT_LOAD FLAGS(6);
 }
 
 SECTIONS
 {
-	/*
-	 * Keep all text symbols in the same section, including init, to keep
-	 * kallsyms partially working - at least for functions. This
-	 * allows us to get non-bogus stack traces.
-	 */
-	/* Text and read-only data */
+	. = 0x740000000000;
 	.text : AT(ADDR(.text) - LOAD_OFFSET) ALIGN(PAGE_SIZE) {
 		_text = . ;
 		_stext = .;
@@ -55,22 +37,22 @@ SECTIONS
 	} :text
 	. = ALIGN(PAGE_SIZE);
 
-	/* RO_DATA also collects tables with absolute pointers, including
-	 * scheduler classes and tracepoints. Keep pure constants in a
-	 * distinct ELF section so that the loader and supervisor faults
-	 * can use the same file pages without taking a private COW copy.
+	/* Constant pages are shared. Linux updates some of the tables
+	 * collected by RO_DATA during initialization, including __ex_table.
 	 */
-	.gflux.constants : ALIGN(PAGE_SIZE) {
+	.gflux.constants : {
 		__start_rodata = .;
 		*(.rodata) *(.rodata.*)
-	} :text
+		*(.data.rel.ro.local*) *(.data.rel.ro*)
+	} :rodata
+	. = ALIGN(PAGE_SIZE);
+	.got : { *(.got) *(.got.plt) } :data
 #define __start_rodata __gflux_reloc_rodata
 	RO_DATA(PAGE_SIZE)
 #undef __start_rodata
 	. = ALIGN(PAGE_SIZE);
 
 	/* Data */
-	/* Carry stack/page alignment into the final link of this ET_REL kernel. */
 	.data : AT(ADDR(.data) - LOAD_OFFSET) ALIGN(THREAD_SIZE) {
 		/* Start of data section */
 		_sdata = .;
@@ -93,35 +75,18 @@ SECTIONS
 		_edata = .;
 	} :data
 
-	/* Init code and data - will be freed after init */
+#ifdef CONFIG_SMP
 	. = ALIGN(PAGE_SIZE);
-	.init.begin : AT(ADDR(.init.begin) - LOAD_OFFSET) {
-		__init_begin = .; /* paired with __init_end */
-	}
-
-#if (defined(CONFIG_X86_64)) && defined(CONFIG_SMP)
-	/*
-	 * percpu offsets are zero-based on SMP.  PERCPU_VADDR() changes the
-	 * output PHDR, so the next output section - .init.text - should
-	 * start another segment - init.
-	 */
-	. = ALIGN(PAGE_SIZE);
-	GFLUX_PERCPU_SECTION(L1_CACHE_BYTES, , :percpu)
+	GFLUX_PERCPU_SECTION(L1_CACHE_BYTES, , :data)
 #endif
 
-	INIT_TEXT_SECTION(PAGE_SIZE)
-#if defined(CONFIG_X86_64)
-	:init
-#endif
-
-	INIT_DATA_SECTION(16)
-
 	. = ALIGN(PAGE_SIZE);
-
-	/* freed after init ends here */
-	.init.end : AT(ADDR(.init.end) - LOAD_OFFSET) {
-		__init_end = .;
-	}
+	__init_begin = .;
+	INIT_TEXT_SECTION(PAGE_SIZE) :init
+	. = ALIGN(PAGE_SIZE);
+	INIT_DATA_SECTION(16) :initdata
+	. = ALIGN(PAGE_SIZE);
+	__init_end = .;
 
 	BSS_SECTION(0, 0, 0)
 

@@ -22,7 +22,7 @@ config ARCH_DMA_ADDR_T_64BIT
 	def_bool 64BIT
 
 config ARCH_SPARSEMEM_ENABLE
-	def_bool y
+	def_bool GFLUX_HOST_UOS || NUMA
 	select SPARSEMEM
 
 config PHYS_ADDR_T_64BIT
@@ -123,11 +123,13 @@ endif
 
 config ARCH_FORCE_MAX_ORDER
 	int "Maximum order of the buddy allocator"
+	default 9 if GFLUX_HOST_LINUX
 	default 16
 
-# Every SMP gflux guest needs NUMA nodes and per-CPU area state.
 config NUMA
-	def_bool SMP
+	bool "NUMA support" if GFLUX_HOST_LINUX
+	depends on SMP
+	default y if GFLUX_HOST_UOS
 	select HAVE_SETUP_PER_CPU_AREA
 	select MMU
 	select NEED_PER_CPU_EMBED_FIRST_CHUNK
@@ -202,6 +204,7 @@ config RAID6_PQ_ARCH
 	def_bool RAID6_PQ
 
 config KALLSYMS_USE_DATA_SECTION
+	depends on GFLUX_HOST_UOS
 	bool "Use writable kallsyms storage for library relocation"
 	depends on KALLSYMS
 	default n

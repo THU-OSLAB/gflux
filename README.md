@@ -54,7 +54,7 @@ Build on a Linux machine with Rust, a C toolchain, QEMU/KVM and the GRUB BIOS
 tools (`grub-mkrescue`, `xorriso`, `mtools`). `make doctor` checks the machine.
 
 The `linux` host implementation builds the guest image as
-`libgflux-linux.so`, the host runtime and the kernel module:
+`gflux-guest.elf`, the host runtime and the kernel module:
 
 ```sh
 make -j24 build GFLUX_HOST=linux KCONFIG=linux_full_defconfig SMP=1 MAX_CPUS=4
@@ -76,7 +76,7 @@ names one.
 | Output | Purpose |
 | --- | --- |
 | `build/linux/gflux-host-linux` | host Linux runtime process |
-| `build/linux/libgflux-linux.so` | guest image loaded by the host Linux runtime |
+| `build/linux/gflux-guest.elf` | guest image loaded by the host Linux runtime |
 | `build/uos/gflux-uos.iso` | uos kernel image |
 | `build/uos/gflux-uos-guest.iso` | uos kernel with a guest module |
 | `target/release/gflux-manager` | lifecycle CLI |
@@ -87,7 +87,7 @@ source. Build output defaults to `build/<host>`; `BUILD_DIR` overrides it.
 ## Manager CLI
 
 ```sh
-gflux-manager run-bundle --host linux --bundle DIR --kernel GUEST_SO --init INIT \
+gflux-manager run-bundle --host linux --bundle DIR --kernel GUEST_ELF --init INIT \
     --host-cpus LIST
 gflux-manager run-uos --image build/uos/gflux-uos.iso --cpus N --memory SIZE
 gflux-manager doctor

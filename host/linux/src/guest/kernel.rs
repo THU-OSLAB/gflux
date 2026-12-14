@@ -1,85 +1,54 @@
 //! One borrowed guest ABI, retained for the complete host process lifetime.
 use super::image::Image;
 use gflux_abi::linux::{
-    guest_image::{self, Description, Host},
+    guest_image::{self, Description, Exports, Host},
     host_ops::Operations,
 };
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io;
 use std::path::Path;
 
-type Start = unsafe extern "C" fn(*const Host, *const c_char) -> c_int;
-type Secondary = unsafe extern "C" fn(c_int);
-type Syscall = unsafe extern "C" fn(c_int, i64, i64, i64, i64, i64, i64) -> i64;
-type Exec = unsafe extern "C" fn(*const c_char, *mut *mut c_char, *mut *mut c_char) -> i64;
-type Signal = unsafe extern "C" fn(c_int, *mut c_void, *mut c_void) -> c_int;
-
 pub struct Kernel {
-    description: Description,
-    start: Start,
-    secondary: Option<Secondary>,
-    syscall: Syscall,
-    exec: Exec,
-    signal: Signal,
+    exports: Exports,
     _image: Image,
 }
-
-unsafe impl Send for Kernel {}
-unsafe impl Sync for Kernel {}
 
 impl Kernel {
     /// # Safety
     /// Load only a trusted local guest artifact; its executable segments map into this process.
     pub unsafe fn open(path: &Path) -> io::Result<Self> {
-        let image = unsafe { Image::open(path) }?;
-        let pointer = unsafe {
-            let describe: unsafe extern "C" fn() -> *const Description =
-                symbol(&image, c"gflux_guest_image_describe")?;
-            describe()
-        };
-        if pointer.is_null() {
-            return Err(invalid("guest returned no ABI description"));
+        let (image, entry) = unsafe { Image::open(path) }?;
+        let exports = unsafe { entry() };
+        if exports.is_null() {
+            return Err(invalid("guest returned no ABI table"));
         }
-        let description = unsafe { pointer.read() };
-        validate(&description)?;
-        let secondary: Option<Secondary> = if description.features & guest_image::SMP != 0 {
-            Some(unsafe { symbol(&image, c"gflux_start_kernel_secondary") }?)
-        } else {
-            None
-        };
-        let (start, syscall, exec, signal): (Start, Syscall, Exec, Signal) = unsafe {
-            (
-                symbol(&image, c"gflux_guest_image_start")?,
-                symbol(&image, c"gflux_syscall_env")?,
-                symbol(&image, c"gflux_kernel_exec")?,
-                symbol(&image, c"gflux_signal_handler")?,
-            )
-        };
+        // The versioned description is the prefix of every entry table.
+        validate(unsafe { &*exports.cast::<Description>() })?;
+        let exports = unsafe { exports.read() };
+        if exports.secondary.is_some() != (exports.description.features & guest_image::SMP != 0) {
+            return Err(invalid("guest SMP entry does not match its features"));
+        }
         Ok(Self {
-            description,
-            start,
-            secondary,
-            syscall,
-            exec,
-            signal,
+            exports,
             _image: image,
         })
     }
 
     pub fn description(&self) -> &Description {
-        &self.description
+        &self.exports.description
     }
 
     /// # Safety
     /// Caller owns CPU zero and keeps Host pointers live until all guest CPUs retire.
     pub unsafe fn start(&self, host: &Host, command_line: &CStr) -> i32 {
-        unsafe { (self.start)(host, command_line.as_ptr()) }
+        unsafe { (self.exports.start)(host, command_line.as_ptr()) }
     }
 
     /// # Safety
     /// Caller owns this CPU's context and frame; CPU zero must enter the same instance.
     pub unsafe fn start_secondary(&self, cpu: usize) {
         let secondary = self
+            .exports
             .secondary
             .expect("SMP ABI admitted before CPU creation");
         unsafe { secondary(cpu as c_int) };
@@ -89,7 +58,7 @@ impl Kernel {
     /// Active guest context only; pointer arguments obey the Linux syscall's rules.
     pub unsafe fn syscall(&self, number: i64, arguments: [usize; 6]) -> i64 {
         unsafe {
-            (self.syscall)(
+            (self.exports.syscall)(
                 number as c_int,
                 arguments[0] as i64,
                 arguments[1] as i64,
@@ -104,21 +73,14 @@ impl Kernel {
     /// # Safety
     /// Init task only; strings and vectors live. Successful exec may leave via the host frame.
     pub unsafe fn exec(&self, path: &CStr, argv: *mut *mut c_char, env: *mut *mut c_char) -> i64 {
-        unsafe { (self.exec)(path.as_ptr(), argv, env) }
+        unsafe { (self.exports.exec)(path.as_ptr(), argv, env) }
     }
 
     /// # Safety
     /// Host signal handler only, on the receiving thread, with a writable frame.
     pub unsafe fn signal(&self, signal: i32, info: *mut c_void, frame: *mut c_void) -> i32 {
-        unsafe { (self.signal)(signal, info, frame) }
+        unsafe { (self.exports.signal)(signal, info, frame) }
     }
-}
-
-unsafe fn symbol<T: Copy>(image: &Image, name: &CStr) -> io::Result<T> {
-    let address = image.resolve(name)?;
-    assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<usize>());
-    // SAFETY: caller guarantees T is the exported pointer-sized function pointer.
-    Ok(unsafe { std::mem::transmute_copy(&address) })
 }
 
 fn validate(description: &Description) -> io::Result<()> {

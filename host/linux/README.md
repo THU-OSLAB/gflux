@@ -12,9 +12,25 @@ process on a Linux machine.
 | `src/guest/` | guest kernel image admission, exec and bootstrap |
 | `kmod/` | the Linux kernel-side interface used by this runtime |
 
-The guest kernel is linked separately as `libgflux-linux.so` and admitted
-through the versioned `gflux-abi` contract. Only register transitions and signal
-entry use assembly.
+The guest kernel is a statically linked `ET_EXEC` image, `gflux-guest.elf`.
+The host maps its load segments privately at the linked addresses, starting
+at `0x740000000000`. The ELF entry returns the versioned guest ABI and
+function table. The host copies it before guest init memory is reclaimed.
+The host executable remains a separate PIE. Build the guest and host
+together and use the ELF path for `GFLUX_KERNEL`.
+
+The default Linux guest uses 16 KiB task stacks, a single memory node
+with FLATMEM and a maximum buddy order of 9 (2 MiB). SMP does not require
+NUMA. Enable CONFIG_NUMA to build a multi-node guest with SPARSEMEM.
+IPv4, IPv6, ext4 and OverlayFS are enabled. XFS and Btrfs are disabled.
+The guest uses SLUB_TINY and disables guest swap, KSM, memory failure
+handling, transparent huge pages and compaction. Explicit 2 MiB hugetlb
+pages still work when a contiguous block is available. Fragmentation can
+prevent large allocations even with ample free memory. Use CONFIG_COMPACTION
+for workloads that need to recover fragmented blocks.
+
+Existing build directories keep their kernel configuration. Use a fresh
+BUILD_DIR to pick up the new defaults.
 
 The host process confines its own filesystem accesses with Landlock after it
 has opened the guest image and the diagnostics file: only the inherited

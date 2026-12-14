@@ -10,43 +10,9 @@ KBUILD_CFLAGS += -fno-builtin
 
 KBUILD_CFLAGS += -fPIC
 
-NPROC=$(shell nproc)
-
-GFLUX_INSTALL_JOB_FLAG = $(lastword $(filter -j% --jobs=%,$(MAKEFLAGS)))
-GFLUX_INSTALL_JOBS = $(strip $(if $(GFLUX_INSTALL_JOB_FLAG),\
-	$(if $(filter -j --jobs,$(GFLUX_INSTALL_JOB_FLAG)),$(NPROC),\
-	$(patsubst --jobs=%,%,$(patsubst -j%,%,$(GFLUX_INSTALL_JOB_FLAG)))),\
-	1))
-
-LDFLAGS_vmlinux += -r
-GFLUX_ENTRY_POINTS := $(shell cat $(srctree)/arch/gflux/host/linux/export.syms)
-
+# The guest runs in the host's high user window. Keep GOT references
+# relative to the image even when the final link can resolve them.
+LDFLAGS_vmlinux += -static --no-relax
 KBUILD_DEFCONFIG := linux_full_defconfig
 
-
-all: gflux.o arch/gflux/include/generated/uapi/asm/syscall_defs.h
-
-gflux.o: vmlinux
-	$(OBJCOPY) $(if $(KEEP_EH_FRAMES),,-R .eh_frame) \
-		$(GFLUX_OBJCOPY_ALIGN_FLAGS) \
-		-R .syscall_defs $(foreach sym,$(GFLUX_ENTRY_POINTS),-G$(prefix)$(sym)) --prefix-symbols=$(prefix) \
-		vmlinux gflux.o
-
-arch/gflux/include/generated/uapi/asm/syscall_defs.h: vmlinux
-	$(OBJCOPY) -j .syscall_defs -O binary --set-section-flags .syscall_defs=alloc $< $@
-	$(Q) export tmpfile=$(shell mktemp); \
-	sed 's/\x0//g' $@ > $$tmpfile; mv $$tmpfile $@ ; rm -f $$tmpfile
-
-install: scripts_unifdef
-	@mkdir -p $(INSTALL_PATH)/lib/
-	@if [ ! -r $(INSTALL_PATH)/lib/gflux.o ] || ! cmp -s gflux.o $(INSTALL_PATH)/lib/gflux.o; then \
-		echo "  INSTALL	$(INSTALL_PATH)/lib/gflux.o"; \
-		cp gflux.o $(INSTALL_PATH)/lib/gflux.o; \
-	fi
-	@$(srctree)/arch/gflux/scripts/headers_install.py \
-		-j$(GFLUX_INSTALL_JOBS) \
-		$(INSTALL_PATH)/include
-
-define archhelp
-  echo '  install	- Install library and headers to INSTALL_PATH/{lib,include}'
-endef
+all: vmlinux
