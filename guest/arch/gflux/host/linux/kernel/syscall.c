@@ -76,7 +76,6 @@ asmlinkage void syscall_entry_env(struct pt_regs *regs, int nr)
 
 	current->thread.regs = old_regs;
 
-
 	/*
 	 * Env syscalls return to gflux runtime C code, not directly to gflux
 	 * userspace.  Running the full syscall_exit_to_user_mode() path here can
