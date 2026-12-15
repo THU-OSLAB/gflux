@@ -22,6 +22,8 @@ const FS_EXECUTE: u64 = 1 << 0;
 const FS_WRITE_FILE: u64 = 1 << 1;
 const FS_READ_FILE: u64 = 1 << 2;
 const FS_READ_DIR: u64 = 1 << 3;
+const FS_MAKE_CHAR: u64 = 1 << 6;
+const FS_MAKE_BLOCK: u64 = 1 << 11;
 const FS_REFER: u64 = 1 << 13;
 const FS_TRUNCATE: u64 = 1 << 14;
 const FS_IOCTL_DEV: u64 = 1 << 15;
@@ -60,8 +62,7 @@ fn limit_capabilities(packet_network: bool) -> io::Result<()> {
     let mut keep = (1 << linux::CAP_CHOWN)
         | (1 << linux::CAP_DAC_OVERRIDE)
         | (1 << linux::CAP_FOWNER)
-        | (1 << linux::CAP_FSETID)
-        | (1 << linux::CAP_MKNOD);
+        | (1 << linux::CAP_FSETID);
     if packet_network {
         keep |= 1 << linux::CAP_NET_RAW;
     }
@@ -111,7 +112,7 @@ pub fn install(config: &LinuxBoot) -> io::Result<()> {
 }
 
 /// Rights granted to one export: read-only exports get read access, writable
-/// exports never grant execute or device ioctl rights.
+/// exports never grant execute, device creation or device ioctl rights.
 fn export_access(export: &HostExport, handled: u64) -> io::Result<u64> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
     if unsafe { libc::fstat(export.fd, stat.as_mut_ptr()) } != 0 {
@@ -121,7 +122,9 @@ fn export_access(export: &HostExport, handled: u64) -> io::Result<u64> {
     let directory = (stat.st_mode & libc::S_IFMT) == libc::S_IFDIR;
     let access = match (directory, export.readonly) {
         (true, true) => FS_READ_FILE | FS_READ_DIR,
-        (true, false) => handled & !FS_EXECUTE,
+        // Device nodes belong to the guest's /dev, not the host's backing
+        // store. Keep these rights handled but grant them to no directory.
+        (true, false) => handled & !(FS_EXECUTE | FS_MAKE_CHAR | FS_MAKE_BLOCK),
         (false, true) => FS_READ_FILE,
         // No host exec is part of the runtime; do not grant FS_EXECUTE.
         (false, false) => FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE,
@@ -214,4 +217,35 @@ fn landlock_error(error: io::Error) -> io::Error {
              (set {UNCONFINED}=1 to run unconfined for debugging)"
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+
+    #[test]
+    fn writable_trees_never_grant_device_creation() {
+        let root = File::open(".").unwrap();
+        let mut export = HostExport {
+            tag: "root".into(),
+            fd: root.as_raw_fd(),
+            target: None,
+            readonly: false,
+            shared: false,
+        };
+        for handled in [FS_V1, FS_V1 | FS_REFER | FS_TRUNCATE | FS_IOCTL_DEV] {
+            let granted = export_access(&export, handled).unwrap();
+            assert_eq!(
+                granted & (FS_MAKE_BLOCK | FS_MAKE_CHAR | FS_IOCTL_DEV | FS_EXECUTE),
+                0
+            );
+            assert_eq!(granted & FS_WRITE_FILE, FS_WRITE_FILE);
+        }
+        export.readonly = true;
+        assert_eq!(
+            export_access(&export, FS_V1).unwrap(),
+            FS_READ_FILE | FS_READ_DIR
+        );
+    }
 }

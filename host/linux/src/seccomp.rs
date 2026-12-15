@@ -38,7 +38,6 @@ const HOST_CALLS: &[libc::c_long] = &[
     libc::SYS_openat2,
     libc::SYS_statx,
     libc::SYS_mkdirat,
-    libc::SYS_mknodat,
     libc::SYS_symlinkat,
     libc::SYS_linkat,
     libc::SYS_unlinkat,
@@ -102,11 +101,18 @@ impl Filter {
             program.push(equal(call as u32, 0, 1));
             program.push(ret(libc::SECCOMP_RET_ALLOW));
         }
-        // This descriptor stays open until process exit. No descriptor
-        // replacement or close_range syscall is admitted by this filter.
-        conditional(&mut program, libc::SYS_close, |p| {
+        // Numeric fd checks rely on stable ownership. Neither close_range
+        // nor descriptor replacement is admitted. Keep both control fds out
+        // of close and fcntl, including duplication and flag changes.
+        let ordinary_fd = |p: &mut Vec<libc::sock_filter>| {
             p.push(argument(0));
-            p.push(equal(device as u32, 1, 0));
+            for fd in [Some(device), ring].into_iter().flatten() {
+                p.push(equal(fd as u32, 0, 1));
+                p.push(ret(DENY));
+            }
+        };
+        conditional(&mut program, libc::SYS_close, |p| {
+            ordinary_fd(p);
             p.push(ret(libc::SECCOMP_RET_ALLOW));
         });
         conditional(&mut program, libc::SYS_ioctl, |p| {
@@ -135,7 +141,17 @@ impl Filter {
                 allow_values(p, &[libc::SIOCGIFINDEX as u32, libc::SIOCGIFHWADDR as u32]);
             }
         });
+        // hostfs uses mknodat for regular files, FIFOs and socket inodes.
+        conditional(&mut program, libc::SYS_mknodat, |p| {
+            p.push(argument(2));
+            p.push(statement(
+                libc::BPF_ALU | libc::BPF_AND | libc::BPF_K,
+                libc::S_IFMT,
+            ));
+            allow_values(p, &[libc::S_IFREG, libc::S_IFIFO, libc::S_IFSOCK]);
+        });
         conditional(&mut program, libc::SYS_fcntl, |p| {
+            ordinary_fd(p);
             p.push(argument(1));
             allow_values(
                 p,
@@ -177,12 +193,18 @@ impl Filter {
                 );
             });
         }
-        // Admit enter only for the descriptor restricted before guest startup.
+        // host_ring_enter submits one request. Completion is delivered
+        // by the host event binding, never by waiting in io_uring_enter.
         if let Some(fd) = ring {
-            program.push(equal(libc::SYS_io_uring_enter as u32, 0, 3));
-            program.push(argument(0));
-            program.push(equal(fd as u32, 0, 1));
-            program.push(ret(libc::SECCOMP_RET_ALLOW));
+            conditional(&mut program, libc::SYS_io_uring_enter, |p| {
+                p.push(argument(0));
+                p.push(equal(fd as u32, 1, 0));
+                p.push(ret(libc::SECCOMP_RET_KILL_PROCESS));
+                require(p, 1, 1);
+                require(p, 2, 0);
+                require(p, 3, 0);
+                p.push(ret(libc::SECCOMP_RET_ALLOW));
+            });
         }
         program.push(ret(libc::SECCOMP_RET_KILL_PROCESS));
         Self { program }
@@ -296,6 +318,7 @@ mod tests {
         let calls = HOST_CALLS.len() + RUNTIME_CALLS.len();
         for call in [
             libc::SYS_ioctl,
+            libc::SYS_mknodat,
             libc::SYS_iopl,
             libc::SYS_ioperm,
             libc::SYS_socket,
@@ -365,6 +388,7 @@ mod tests {
                     && ioctl(other, libc::TCGETS as u32) == libc::EBADF
                     && ioctl(other, libc::SIOCGIFINDEX as u32)
                         == if network { libc::EBADF } else { libc::EPERM }
+                    && error(libc::SYS_fcntl, device, libc::F_DUPFD_CLOEXEC as u32) == libc::EPERM
                     && error(libc::SYS_close, device, 0) == libc::EPERM
                     && error(libc::SYS_close, other, 0) == libc::EBADF
                     && error(libc::SYS_socket, libc::AF_INET, libc::SOCK_STREAM as u32)
@@ -380,6 +404,36 @@ mod tests {
     }
 
     #[test]
+    fn ring_and_device_node_policy() {
+        let ring = i32::MAX;
+        let filter = Filter::new(10, Some(ring), false);
+        // SAFETY: the child checks the filter on closed fds and a null
+        // pathname. No real device, file or ring is used.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            if filter.install().is_err() {
+                unsafe { libc::_exit(1) };
+            }
+            let error = |nr: libc::c_long, a: u32, b: u32, c: u32| unsafe {
+                libc::syscall(nr, ring, a, b, c, 0, 0);
+                *libc::__errno_location()
+            };
+            let ok = error(libc::SYS_close, 0, 0, 0) == libc::EPERM
+                && error(libc::SYS_fcntl, libc::F_SETFL as u32, 0, 0) == libc::EPERM
+                && error(libc::SYS_io_uring_enter, 2, 0, 0) == libc::EPERM
+                && error(libc::SYS_io_uring_enter, 1, 1, 0) == libc::EPERM
+                && error(libc::SYS_io_uring_enter, 1, 0, 1) == libc::EPERM
+                && error(libc::SYS_mknodat, 0, libc::S_IFCHR | 0o600, 0) == libc::EPERM
+                && error(libc::SYS_mknodat, 0, libc::S_IFBLK | 0o600, 0) == libc::EPERM;
+            unsafe { libc::_exit(i32::from(!ok)) };
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert_eq!(status, 0);
+    }
+
+    #[test]
     fn installs_and_kills_an_unlisted_call() {
         // Use a closed descriptor so the allowed enter reaches the kernel
         // without invoking any real ring operation.
@@ -388,6 +442,8 @@ mod tests {
         for (call, fd, killed) in [
             (libc::SYS_getpid, 0, false),
             (libc::SYS_getppid, 0, true),
+            // Guest cgroup device policy never needs the host BPF syscall.
+            (libc::SYS_bpf, 0, true),
             (libc::SYS_io_uring_enter, ring_fd, false),
             (libc::SYS_io_uring_enter, ring_fd - 1, true),
             (libc::SYS_io_uring_setup, 0, true),
@@ -399,7 +455,7 @@ mod tests {
                 // Only raw system calls run after install; every one of them
                 // must be in the allowlist.
                 if filter.install().is_ok() {
-                    let result = unsafe { libc::syscall(call, fd, 0, 0, 0, 0, 0) };
+                    let result = unsafe { libc::syscall(call, fd, 1, 0, 0, 0, 0) };
                     let status = if call == libc::SYS_io_uring_enter {
                         i32::from(result != -1)
                     } else {

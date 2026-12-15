@@ -238,6 +238,13 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
         }
         thread.join();
     }
+    // No host thread can still borrow the ring. As with the device fd,
+    // only process teardown may release a descriptor pinned by seccomp.
+    if filter.is_some()
+        && let Some(ring) = state.ring.take()
+    {
+        let _ = ring.fd.into_raw_fd();
+    }
     if state.failed.load(Ordering::Acquire) {
         return Err(invalid("host thread startup or teardown failed"));
     }

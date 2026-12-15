@@ -53,7 +53,9 @@ destruction and discards all local tags when the host thread schedules out.
 The host sets up one disabled io_uring after filesystem confinement. It
 restricts the ring to openat, vectored reads and writes, fsync and fallocate
 before enabling it. The syscall filter admits io_uring_enter only on that
-descriptor. Guest tasks wait for completions delivered by host events.
+descriptor, with one submission, no waits and no flags. The filter denies
+close and fcntl on the device and ring descriptors until process exit.
+Guest tasks wait for completions delivered by host events.
 Kernels without usable restricted rings retain synchronous file I/O.
 
 Regular-file data on a tmpfs or ramfs export uses direct host calls on
@@ -65,9 +67,16 @@ still use a blocking blk-mq queue with one request in flight per disk.
 Existing build directories keep their kernel configuration. Use a fresh
 BUILD_DIR to pick up the new defaults.
 
+The default Linux guest enables cgroup BPF for OCI device policies. It
+disables unprivileged BPF by default and keeps loadable modules disabled.
+This does not authorize bpf on the host. A guest with sufficient privileges
+can still use its own bpf syscall.
+
 The host drops capabilities before creating the I/O ring and host threads.
 It retains a subset for hostfs and, only with explicit packet networking,
-CAP_NET_RAW. Guest port I/O calls return ENOSYS. Guest file capabilities
+CAP_NET_RAW. The host drops CAP_MKNOD and denies creating character and
+block device nodes in exports. Device nodes must live in guest storage.
+Guest port I/O calls return ENOSYS. Guest file capabilities
 cannot be set on hostfs exports. Landlock grants paths in the export trees
 and no longer grants a separate path to the control device. Landlock ABI 5
 or later also restricts device ioctls on files opened after confinement.
