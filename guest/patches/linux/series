@@ -1,1 +1,2 @@
 0001-gflux-integration.patch
+0002-vsock-ignore-empty-child-ns-mode-writes.patch

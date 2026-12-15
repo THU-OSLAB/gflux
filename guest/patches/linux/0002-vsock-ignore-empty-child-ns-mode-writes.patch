@@ -1,0 +1,36 @@
+Subject: [PATCH] vsock: ignore empty child namespace mode writes
+
+__vsock_net_mode_string() returns success without updating new_mode when
+the write length is zero.  vsock_net_child_mode_string() then reads the
+uninitialized enum and may permanently store a stack-derived value in the
+write-once child mode; a later read warns in the default case.
+
+Return before calling the helper when *lenp is zero so that the helper is
+never invoked with nothing to parse, and do not warn on an invalid stored
+mode.
+
+Fixes: eafb64f40ca4 ("vsock: add netns to vsock core")
+Cc: stable@vger.kernel.org
+---
+ net/vmw_vsock/af_vsock.c | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+--- a/net/vmw_vsock/af_vsock.c
++++ b/net/vmw_vsock/af_vsock.c
+@@ -2830,7 +2830,6 @@ static int __vsock_net_mode_string(const struct ctl_table *table, int write,
+ 			p = VSOCK_NET_MODE_STR_LOCAL;
+ 			break;
+ 		default:
+-			WARN_ONCE(true, "netns has invalid vsock mode");
+ 			*lenp = 0;
+ 			return 0;
+ 		}
+@@ -2881,7 +2880,7 @@ static int vsock_net_child_mode_string(const struct ctl_table *table, int write,
+
+ 	ret = __vsock_net_mode_string(table, write, buffer, lenp, ppos,
+ 				      vsock_net_child_mode(net), &new_mode);
+-	if (ret)
++	if (ret || !*lenp)
+ 		return ret;
+
+ 	if (write) {
