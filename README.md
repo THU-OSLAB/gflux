@@ -1,119 +1,80 @@
 # gflux
 
-A secure container that runs inside one VM, comparable to gVisor in a VM.
-gflux runs a Linux guest kernel in a deprivileged domain and delegates
-privileged CPU and memory operations to one of two **host** implementations.
+gflux is an application kernel for x86-64 Linux containers. Like gVisor, it
+isolates each container behind its own user-space kernel and runs on bare metal
+or inside a VM without nested virtualization. Rather than reimplementing a
+subset of the Linux syscall surface, gflux runs a complete Linux 7.2 kernel per
+sandbox, avoiding gVisor's compatibility gaps and syscall interception overhead.
 
-## Layers
+<p align="center">
+  <a href="playground/assets/gnome.png"><img src="playground/assets/gnome.png" width="49%" alt="Debian 13 GNOME Activities with Files and Terminal"></a>
+  <a href="playground/assets/firefox.png"><img src="playground/assets/firefox.png" width="49%" alt="Firefox ESR About window next to GNOME Terminal"></a>
+</p>
 
-| Layer | Implementation | Responsibility |
-| --- | --- | --- |
-| **host `linux`** | `host/linux` (guest process and kernel module) | Linux host thread threads, shared memory, signals, timers and the kernel-module interface. |
-| **host `uos`** | `host/uos` (privileged kernel) | Boot, page tables, PCID handling, faults, interrupts and host calls for the guest. |
-| **guest** | `guest/arch/gflux` on `guest/linux` (Linux 7.2) | Scheduling, memory management, filesystems, syscalls and device drivers of the guest kernel. |
-| **manager** | `manager` | OCI preparation, resource admission and instance lifecycle. |
-| **init** | `init` | Namespace, mount, identity, limit and terminal setup inside the guest, then exec. |
+A Debian 13 container booting `systemd` as PID 1 inside gflux, running a
+Wayland GNOME desktop over RDP and Firefox ESR.
 
-`host` is the privileged layer under the guest. `GFLUX_HOST=linux|uos` selects
-its implementation. The guest is one Linux tree (`guest/linux`) with the gflux
-architecture at `guest/arch/gflux`, which the source tree reaches through the
-`arch/gflux` symlink. The architecture has a single Kconfig, a single Makefile
-and one `guest/arch/gflux/host/<implementation>` directory per host
-implementation.
+## Architecture
 
-gflux does not use user interrupts, protection keys or binary rewriting for
-isolation. Application isolation is provided by the host switcher: each
-application runs on its own page tables and every application entry (syscall,
-fault, interrupt) goes through the switcher. The switcher is being implemented
-for `host/linux` first and for `host/uos` afterwards. Until it lands, `uos` is
-only a trusted bring-up target and does not isolate an application from the
-guest kernel: the application page table copies the guest kernel half and
-those kernel PTEs remain user-accessible.
+![gflux application kernel architecture](playground/assets/architecture.png)
 
-## Source layout
+Each sandbox runs a complete [Linux 7.2 guest kernel](guest/arch/gflux/README.md)
+inside a confined [host process](host/linux/README.md) using the host's own
+page tables (`Host PT`), while each container application runs on a private
+hardware page table (`App PT`) with strict `W^X` owned by the
+[kernel module](host/linux/kmod/README.md) (`gflux.ko`).
 
-```text
-abi/                shared boot, image and launch contracts
-  include/gflux/      C ABI headers for the linux and uos hosts
-init/               container initialization, stdio/tty and exec
-manager/            OCI preparation and instance lifecycle
-  crates/platform/    platform adaptation (process, console, storage)
-  crates/vm/          QEMU lifecycle and QMP
-host/linux/         host Linux: src/ (host process and guest loader) and kmod/
-host/uos/           host uos: privileged kernel
-guest/arch/gflux/   guest architecture: Kconfig, host/{linux,uos}, include/
-guest/linux/        Linux 7.2 source tree
-guest/patches/      downstream patch series: linux/ and uos/
-scripts/            build, patch and image entry points
-playground/         Docker/OCI playground notes and assets
-```
+On a syscall, page fault, or interrupt, the module's switcher swaps `CR3`
+directly between the application and the guest kernel using hardware PCID tags
+(`NOFLUSH`), bypassing the host Linux syscall and scheduler path. The guest
+kernel publishes application PTE updates in explicit batches rather than
+relying on host `mmap` calls or shadow page-table write traps, and uses a
+restricted `io_uring` plus host-event IRQs for asynchronous I/O.
 
-## Build
+Even if a guest kernel is compromised, the host process stays confined from the
+outside by a seccomp allowlist, Landlock, and dropped capabilities: host `bpf`,
+device creation on exports, and closing or repurposing the reserved control and
+`io_uring` descriptors are all denied. In the kernel, `gflux.ko` validates
+every published PTE against the sandbox's RAM window and `W^X` rules. Outside
+the sandbox, [gflux-manager](manager/README.md) handles OCI setup and container
+lifecycle.
 
-Build on a Linux machine with Rust, a C toolchain, QEMU/KVM and the GRUB BIOS
-tools (`grub-mkrescue`, `xorriso`, `mtools`). `make doctor` checks the machine.
+## Performance
 
-The `linux` host implementation builds the guest image as
-`gflux-guest.elf`, the host runtime and the kernel module:
+| Benchmark | gflux | runc | gVisor | Kata-PVM | UML |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `getppid` (µs) ↓ | **0.227** | 0.065 | 3.075 | 0.214 | 3.506 |
+| Fork + exit (µs) ↓ | **81.70** | 53.15 | 450.08 | 625.00 | 747.50 |
+| Pipe round trip (µs) ↓ | **2.32** | 2.43 | 16.59 | 12.28 | 16.68 |
+| `fluidanimate` (4 sandboxes, jobs/s) ↑ | **2.239** | 2.317 | 2.200 | 1.639 | 1.352 |
+| Memory (128 instances, MiB/instance) ↓ | **17.13** | 6.22 | 19.11 | 116.98 | 10.43 |
 
-```sh
-make -j24 build GFLUX_HOST=linux KCONFIG=linux_full_defconfig SMP=1 MAX_CPUS=4
-make kmod GFLUX_HOST=linux                   # against the running kernel
-./scripts/build-init.sh                     # statically linked OCI init
-```
+All numbers were measured on the same AMD EPYC 9B45 (three-run medians for
+latency and throughput). `runc`, gVisor (`systrap`), and Kata-PVM are from
+Dec 11, 2026; gflux (`b8fce907f3`) and User-Mode Linux (UML) are from
+Dec 14, 2026. `fluidanimate` is from PARSEC, run across four single-core
+sandboxes. Memory is the drop in available host RAM divided by 128 running
+instances (Docker + gflux and standalone UML each had 128 MiB of guest RAM;
+Kata-PVM had 256 MiB).
 
-The `uos` host implementation builds the guest image and the uos Multiboot
-kernel, and packages them into an ISO:
+## Build and run
 
-```sh
-make build-guest-image GFLUX_HOST=uos        # guest: build/uos/guest-image/gflux.elf
-make build-uos GFLUX_HOST=uos                # uos: build/uos/gflux-uos.iso
-```
-
-`build-guest-image` embeds an initramfs only when `GFLUX_INITRAMFS_SOURCE`
-names one.
-
-| Output | Purpose |
-| --- | --- |
-| `build/linux/gflux-host-linux` | host Linux runtime process |
-| `build/linux/gflux-guest.elf` | guest image loaded by the host Linux runtime |
-| `build/uos/gflux-uos.iso` | uos kernel image |
-| `build/uos/gflux-uos-guest.iso` | uos kernel with a guest module |
-| `target/release/gflux-manager` | lifecycle CLI |
-
-`make info` prints the selected host implementation, build directory and guest
-source. Build output defaults to `build/<host>`; `BUILD_DIR` overrides it.
-
-## Manager CLI
+Requirements: a dedicated x86-64 test VM with FSGSBASE, an IDT-based kernel
+(not FRED), `pti=off`, and `ia32_emulation=0`. Tested on Ubuntu
+`6.8.0-155-generic`. You also need matching kernel headers, standard Linux
+kernel build tools, Python 3, and Rust.
 
 ```sh
-gflux-manager run-bundle --host linux --bundle DIR --kernel GUEST_ELF --init INIT \
-    --host-cpus LIST
-gflux-manager run-uos --image build/uos/gflux-uos.iso --cpus N --memory SIZE
-gflux-manager doctor
+make -j"$(nproc)" build SMP=1 MAX_CPUS=4
+make kmod
+cargo build --release -p gflux-manager
+./scripts/build-init.sh
 ```
 
-OCI bundles run on `--host linux`; applications use the image's own libc.
-Running OCI bundles on `uos` requires the uos switcher. A container's OCI
-lifecycle (`create`, `start`, `state`, `kill`, `delete`) is served by
-`gflux-runtime`, implemented in `manager/src/runtime/`.
+Load the module and run an OCI bundle (`config.json` + `rootfs/`):
 
-## Patch series
-
-`guest/patches/linux` and `guest/patches/uos` hold the downstream series for the
-two host implementations. `scripts/gflux-kernel-patches.sh` applies them in a
-reversible transaction that also locks the source tree; builds enter that
-transaction automatically and restore the base tree afterwards.
-
-## Tests
-
-All tests except inline Rust unit tests live in the separate repository
-`~/gflux-project/tests` on oslab.
-
-## Reference
-
-- `guest/arch/gflux/README.md`: guest architecture layout.
-- `host/linux/README.md`: host Linux runtime.
-- `host/linux/kmod/README.md`: host Linux kernel module.
-- `manager/README.md`: manager and OCI lifecycle.
-- `playground/docker.md`: Docker/OCI bash playground.
+```sh
+sudo insmod host/linux/kmod/gflux.ko
+sudo target/release/gflux-manager run-bundle --host linux --bundle ./bundle \
+    --kernel build/linux/gflux-guest.elf --init build/init-x86/init --host-cpus 0
+```
