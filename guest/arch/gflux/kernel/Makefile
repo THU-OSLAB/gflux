@@ -4,7 +4,7 @@
 # clocksource, delay), per-CPU setup, CPU identification, /proc/cpuinfo, FPU
 # state and ELF core registers shared by both host implementations. The
 # host-specific halves live in host/<host>/kernel.
-obj-y := switcher.o entry.o syscall.o stacktrace.o
+obj-y := switcher.o entry.o syscall.o stacktrace.o bug.o
 obj-y += signal.o extable.o exception.o
 obj-y += tsc.o time.o cpu.o fpu.o
 obj-$(CONFIG_MODULES) += module.o
