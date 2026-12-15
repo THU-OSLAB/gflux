@@ -10,9 +10,13 @@
 
 int gflux_mm_open(struct inode *inode, struct file *file)
 {
-	struct gflux_mm_ctx *ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+	struct gflux_mm_ctx *ctx;
 	int ret;
 
+	/* A registered host thread already belongs to a guest instance. */
+	if (raw_cpu_read(gflux_switcher_cpu.vcpu))
+		return -EBUSY;
+	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
 	if (!ctx)
 		return -ENOMEM;
 	/* The file may outlive the VMAs; it does not keep them alive. */

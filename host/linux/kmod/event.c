@@ -169,28 +169,13 @@ static void gflux_host_event_remove_queues(struct gflux_host_event_entry *entry)
 	}
 }
 
-/*
- * The argument points into host-process memory: the guest kernel and this
- * process share an address space, so the pointer needs no user range check.
- * The access still has to be SMAP-safe and must report a bad pointer instead
- * of oopsing, which is what __get_user provides.
- */
 static int gflux_host_event_from_arg(struct gflux_host_event *event,
 				     unsigned long arg)
 {
-	const struct gflux_host_event __user *user =
-		(const struct gflux_host_event __user *)arg;
-	u32 fd, events, cpu, vector;
-
 	if (!arg)
 		return -EINVAL;
-	if (__get_user(fd, &user->fd) || __get_user(events, &user->events) ||
-	    __get_user(cpu, &user->cpu) || __get_user(vector, &user->vector))
+	if (copy_from_user(event, (const void __user *)arg, sizeof(*event)))
 		return -EFAULT;
-	event->fd = fd;
-	event->events = events;
-	event->cpu = cpu;
-	event->vector = vector;
 	return 0;
 }
 
@@ -396,6 +381,8 @@ int gflux_host_event_take(struct gflux_mm_ctx *ctx, unsigned long arg)
 	spin_unlock_irqrestore(&table->ready_lock, flags);
 	if (next)
 		gflux_vcpu_raise(next, vector);
+	if (!n)
+		return 0;
 	if (copy_to_user(out, &batch, n * sizeof(batch.records[0])))
 		return -EFAULT;
 	return n;

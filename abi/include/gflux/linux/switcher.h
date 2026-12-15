@@ -138,7 +138,9 @@ _Static_assert(sizeof(struct gflux_thread_state) == 1040, "gflux_thread_state si
 #define GFLUX_DEV_IO_HALT         _IO(0x1000, 0x52)
 /* Post guest vector (arg >> 32) to the host thread of guest CPU (arg & 0xffffffff). */
 #define GFLUX_DEV_IO_POST         _IO(0x1000, 0x53)
-/* Raise the timer vector on the calling host thread after arg ns; 0 cancels. */
+/* Relative clock event in nanoseconds. Zero shuts the clock event down. */
+#define GFLUX_TIMER_MIN_NS 50000UL
+#define GFLUX_TIMER_MAX_NS 0x7fffffffUL
 #define GFLUX_DEV_IO_TIMER        _IO(0x1000, 0x54)
 #endif /* __ASSEMBLY__ */
 

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-#include <linux/capability.h>
 #include <linux/entry-common.h>
 #include <linux/err.h>
 #include <linux/linkage.h>
@@ -10,12 +9,10 @@
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
-#include <linux/security.h>
 #include <linux/string.h>
 #include <linux/syscalls.h>
 
 #include <asm/current.h>
-#include <asm/host_call.h>
 #include <asm/mmu.h>
 #include <asm/processor-flags.h>
 #include <asm/processor.h>
@@ -24,8 +21,6 @@
 #include <asm/syscalls.h>
 
 typedef long (*syscall_ptr_t)(long a1, ...);
-
-#define GFLUX_IOPORT_COUNT 65536UL
 
 /* The application syscall table is owned by the shared arch/gflux/kernel/. */
 extern const void *syscall_table[];
@@ -87,41 +82,6 @@ asmlinkage void syscall_entry_env(struct pt_regs *regs, int nr)
 	exit_to_user_mode();
 	enter_from_user_mode(regs);
 	syscall_ret_to_env(regs);
-}
-
-SYSCALL_DEFINE1(gflux_iopl, unsigned int, level)
-{
-	unsigned long old;
-	long ret;
-
-	if (level > 3)
-		return -EINVAL;
-
-	old = current->thread.iopl_emul;
-	if (level > old) {
-		if (!capable(CAP_SYS_RAWIO) ||
-		    security_locked_down(LOCKDOWN_IOPORT))
-			return -EPERM;
-	}
-
-	ret = host_iopl(level);
-	if (!ret)
-		current->thread.iopl_emul = level;
-	return ret;
-}
-
-SYSCALL_DEFINE3(gflux_ioperm, unsigned long, from, unsigned long, num, int,
-		turn_on)
-{
-	if ((from + num <= from) || (from + num > GFLUX_IOPORT_COUNT))
-		return -EINVAL;
-
-	if (turn_on &&
-	    (!capable(CAP_SYS_RAWIO) ||
-	     security_locked_down(LOCKDOWN_IOPORT)))
-		return -EPERM;
-
-	return host_ioperm(from, num, turn_on);
 }
 
 SYSCALL_DEFINE6(mmap, unsigned long, addr, unsigned long, len,

@@ -15,9 +15,8 @@ const NR_OFFSET: u32 = 0;
 const ARCH_OFFSET: u32 = 4;
 
 /// Calls the guest kernel makes through `asm/host_call.h`. Keep this list in
-/// sync with that header; it is the complete host call ABI.
+/// sync with that header. Argument-filtered calls are handled below.
 const HOST_CALLS: &[libc::c_long] = &[
-    libc::SYS_close,
     libc::SYS_read,
     libc::SYS_write,
     libc::SYS_preadv2,
@@ -27,8 +26,6 @@ const HOST_CALLS: &[libc::c_long] = &[
     libc::SYS_fsync,
     libc::SYS_ftruncate,
     libc::SYS_fallocate,
-    libc::SYS_ioctl,
-    libc::SYS_fcntl,
     libc::SYS_poll,
     libc::SYS_getdents64,
     libc::SYS_fstatfs,
@@ -52,17 +49,11 @@ const HOST_CALLS: &[libc::c_long] = &[
     libc::SYS_utimensat,
     libc::SYS_accept4,
     libc::SYS_sendto,
-    libc::SYS_socket,
-    libc::SYS_bind,
-    libc::SYS_setsockopt,
     libc::SYS_recvfrom,
     libc::SYS_munmap,
     libc::SYS_madvise, // release free guest RAM and unused libc heap pages
     libc::SYS_geteuid,
     libc::SYS_getegid,
-    libc::SYS_prctl,
-    libc::SYS_iopl,
-    libc::SYS_ioperm,
     libc::SYS_clock_gettime,
 ];
 
@@ -92,7 +83,7 @@ pub struct Filter {
 }
 
 impl Filter {
-    pub fn new(ring: Option<libc::c_int>) -> Self {
+    pub fn new(device: libc::c_int, ring: Option<libc::c_int>, packet_network: bool) -> Self {
         let count = HOST_CALLS.len() + RUNTIME_CALLS.len();
         let mut program = Vec::with_capacity(4 + count * 2 + 1);
         // Reject any syscall made under another ABI (for example x32) before
@@ -101,57 +92,99 @@ impl Filter {
             libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
             ARCH_OFFSET,
         ));
-        program.push(jump(
-            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-            AUDIT_ARCH_X86_64,
-            1,
-            0,
-        ));
-        program.push(statement(
-            libc::BPF_RET | libc::BPF_K,
-            libc::SECCOMP_RET_KILL_PROCESS,
-        ));
+        program.push(equal(AUDIT_ARCH_X86_64, 1, 0));
+        program.push(ret(libc::SECCOMP_RET_KILL_PROCESS));
         program.push(statement(
             libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
             NR_OFFSET,
         ));
         for &call in HOST_CALLS.iter().chain(RUNTIME_CALLS) {
-            program.push(jump(
-                libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-                call as u32,
-                0,
-                1,
-            ));
-            program.push(statement(
-                libc::BPF_RET | libc::BPF_K,
-                libc::SECCOMP_RET_ALLOW,
-            ));
+            program.push(equal(call as u32, 0, 1));
+            program.push(ret(libc::SECCOMP_RET_ALLOW));
+        }
+        // This descriptor stays open until process exit. No descriptor
+        // replacement or close_range syscall is admitted by this filter.
+        conditional(&mut program, libc::SYS_close, |p| {
+            p.push(argument(0));
+            p.push(equal(device as u32, 1, 0));
+            p.push(ret(libc::SECCOMP_RET_ALLOW));
+        });
+        conditional(&mut program, libc::SYS_ioctl, |p| {
+            // Select the file first. Device requests cannot target a different
+            // fd, and REGISTER_RAM is never available after bootstrap.
+            p.push(argument(0));
+            conditional(p, device.into(), |p| {
+                p.push(argument(1));
+                allow_values(p, gflux_abi::linux::abi::GUEST_REQUESTS);
+            });
+
+            p.push(argument(1));
+            allow_values(
+                p,
+                &[
+                    libc::FIONREAD as u32,
+                    libc::TCGETS as u32,
+                    libc::TCSETS as u32,
+                    libc::TCSETSW as u32,
+                    libc::TCSETSF as u32,
+                    libc::TIOCGWINSZ as u32,
+                    libc::TIOCSWINSZ as u32,
+                ],
+            );
+            if packet_network {
+                allow_values(p, &[libc::SIOCGIFINDEX as u32, libc::SIOCGIFHWADDR as u32]);
+            }
+        });
+        conditional(&mut program, libc::SYS_fcntl, |p| {
+            p.push(argument(1));
+            allow_values(
+                p,
+                &[
+                    libc::F_GETFL as u32,
+                    libc::F_SETFL as u32,
+                    libc::F_DUPFD_CLOEXEC as u32,
+                ],
+            );
+        });
+        conditional(&mut program, libc::SYS_prctl, |p| {
+            p.push(argument(0));
+            allow_values(p, &[libc::PR_SET_TSC as u32]);
+        });
+        // Packet networking is an explicit grant over the launch netns.
+        // cBPF cannot examine the interface named by a sockaddr_ll.
+        conditional(&mut program, libc::SYS_socket, |p| {
+            if packet_network {
+                require(p, 0, libc::AF_PACKET as u32);
+                require(p, 1, libc::SOCK_RAW as u32);
+                require(p, 2, 0);
+                p.push(ret(libc::SECCOMP_RET_ALLOW));
+            }
+        });
+        if packet_network {
+            conditional(&mut program, libc::SYS_bind, |p| {
+                require(p, 2, size_of::<libc::sockaddr_ll>() as u32);
+                p.push(ret(libc::SECCOMP_RET_ALLOW));
+            });
+            conditional(&mut program, libc::SYS_setsockopt, |p| {
+                require(p, 1, libc::SOL_PACKET as u32);
+                p.push(argument(2));
+                allow_values(
+                    p,
+                    &[
+                        libc::PACKET_VNET_HDR as u32,
+                        libc::PACKET_ADD_MEMBERSHIP as u32,
+                    ],
+                );
+            });
         }
         // Admit enter only for the descriptor restricted before guest startup.
         if let Some(fd) = ring {
-            let arg0 = std::mem::offset_of!(libc::seccomp_data, args) as u32;
-            program.push(jump(
-                libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-                libc::SYS_io_uring_enter as u32,
-                0,
-                3,
-            ));
-            program.push(statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, arg0));
-            program.push(jump(
-                libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-                fd as u32,
-                0,
-                1,
-            ));
-            program.push(statement(
-                libc::BPF_RET | libc::BPF_K,
-                libc::SECCOMP_RET_ALLOW,
-            ));
+            program.push(equal(libc::SYS_io_uring_enter as u32, 0, 3));
+            program.push(argument(0));
+            program.push(equal(fd as u32, 0, 1));
+            program.push(ret(libc::SECCOMP_RET_ALLOW));
         }
-        program.push(statement(
-            libc::BPF_RET | libc::BPF_K,
-            libc::SECCOMP_RET_KILL_PROCESS,
-        ));
+        program.push(ret(libc::SECCOMP_RET_KILL_PROCESS));
         Self { program }
     }
 
@@ -188,6 +221,53 @@ impl Filter {
     }
 }
 
+const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+
+// Only int, unsigned int and fd arguments are checked here. Linux consumes
+// their low 32 bits on x86-64. Do not use this for pointers or 64-bit values.
+fn argument(index: u32) -> libc::sock_filter {
+    let offset = std::mem::offset_of!(libc::seccomp_data, args) as u32;
+    statement(
+        libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+        offset + index * 8,
+    )
+}
+
+fn equal(value: u32, yes: u8, no: u8) -> libc::sock_filter {
+    jump(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, value, yes, no)
+}
+
+fn ret(action: u32) -> libc::sock_filter {
+    statement(libc::BPF_RET | libc::BPF_K, action)
+}
+
+// On a miss the accumulator is unchanged. A match
+// always terminates in the body or its final EPERM.
+fn conditional(
+    p: &mut Vec<libc::sock_filter>,
+    value: libc::c_long,
+    body: impl FnOnce(&mut Vec<libc::sock_filter>),
+) {
+    let branch = p.len();
+    p.push(equal(value as u32, 0, 0));
+    body(p);
+    p.push(ret(DENY));
+    p[branch].jf = u8::try_from(p.len() - branch - 1).unwrap();
+}
+
+fn require(p: &mut Vec<libc::sock_filter>, index: u32, value: u32) {
+    p.push(argument(index));
+    p.push(equal(value, 1, 0));
+    p.push(ret(DENY));
+}
+
+fn allow_values(p: &mut Vec<libc::sock_filter>, values: &[u32]) {
+    for &value in values {
+        p.push(equal(value, 0, 1));
+        p.push(ret(libc::SECCOMP_RET_ALLOW));
+    }
+}
+
 fn statement(code: u32, k: u32) -> libc::sock_filter {
     libc::sock_filter {
         code: code as u16,
@@ -211,11 +291,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn program_covers_exactly_the_allowlist() {
-        let filter = Filter::new(None);
+    fn unconditional_calls_do_not_include_privileged_operations() {
+        let filter = Filter::new(10, None, false);
         let calls = HOST_CALLS.len() + RUNTIME_CALLS.len();
+        for call in [
+            libc::SYS_ioctl,
+            libc::SYS_iopl,
+            libc::SYS_ioperm,
+            libc::SYS_socket,
+            libc::SYS_bind,
+            libc::SYS_setsockopt,
+            libc::SYS_close,
+            libc::SYS_fcntl,
+        ] {
+            assert!(!HOST_CALLS.contains(&call) && !RUNTIME_CALLS.contains(&call));
+        }
         let program = &filter.program;
-        assert_eq!(program.len(), 4 + calls * 2 + 1);
+        assert!(program.len() > 4 + calls * 2 + 1);
         assert_eq!(
             program[0].code as u32,
             libc::BPF_LD | libc::BPF_W | libc::BPF_ABS
@@ -244,11 +336,55 @@ mod tests {
     }
 
     #[test]
+    fn ioctl_scope_and_packet_opt_in() {
+        use gflux_abi::linux::abi::{GUEST_REQUESTS, REGISTER_RAM};
+
+        // Closed fds distinguish a policy rejection from kernel dispatch
+        // without opening any real device or requesting network privileges.
+        let device = i32::MAX;
+        let other = device - 1;
+        for network in [false, true] {
+            let filter = Filter::new(device, None, network);
+            // SAFETY: the child installs the real filter and exits without
+            // running the test harness or touching any shared test state.
+            let child = unsafe { libc::fork() };
+            assert!(child >= 0);
+            if child == 0 {
+                if filter.install().is_err() {
+                    unsafe { libc::_exit(1) };
+                }
+                let error = |nr: libc::c_long, fd: i32, arg: u32| unsafe {
+                    libc::syscall(nr, fd, arg, 0, 0, 0, 0);
+                    *libc::__errno_location()
+                };
+                let ioctl = |fd, cmd| error(libc::SYS_ioctl, fd, cmd);
+                let ok = GUEST_REQUESTS.iter().all(|&cmd| {
+                    ioctl(device, cmd) == libc::EBADF && ioctl(other, cmd) == libc::EPERM
+                }) && ioctl(device, REGISTER_RAM) == libc::EPERM
+                    && ioctl(device, libc::TCGETS as u32) == libc::EPERM
+                    && ioctl(other, libc::TCGETS as u32) == libc::EBADF
+                    && ioctl(other, libc::SIOCGIFINDEX as u32)
+                        == if network { libc::EBADF } else { libc::EPERM }
+                    && error(libc::SYS_close, device, 0) == libc::EPERM
+                    && error(libc::SYS_close, other, 0) == libc::EBADF
+                    && error(libc::SYS_socket, libc::AF_INET, libc::SOCK_STREAM as u32)
+                        == libc::EPERM
+                    && error(libc::SYS_socket, libc::AF_PACKET, libc::SOCK_DGRAM as u32)
+                        == libc::EPERM;
+                unsafe { libc::_exit(i32::from(!ok)) };
+            }
+            let mut status = 0;
+            assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+            assert_eq!(status, 0, "packet_network={network}");
+        }
+    }
+
+    #[test]
     fn installs_and_kills_an_unlisted_call() {
         // Use a closed descriptor so the allowed enter reaches the kernel
         // without invoking any real ring operation.
         let ring_fd = i32::MAX;
-        let filter = Filter::new(Some(ring_fd));
+        let filter = Filter::new(10, Some(ring_fd), false);
         for (call, fd, killed) in [
             (libc::SYS_getpid, 0, false),
             (libc::SYS_getppid, 0, true),

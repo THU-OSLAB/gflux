@@ -235,7 +235,8 @@ static int gflux_net_open(struct net_device *dev)
 	int vnet_hdr = 1;
 	long fd, err;
 
-	fd = host_socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+	/* Do not start receiving until bind selects the transport interface. */
+	fd = host_socket(AF_PACKET, SOCK_RAW, 0);
 	if (fd < 0)
 		return fd;
 	err = host_setsockopt(fd, SOL_PACKET, PACKET_VNET_HDR, &vnet_hdr, sizeof(vnet_hdr));

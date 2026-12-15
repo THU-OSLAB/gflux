@@ -13,7 +13,4 @@ static inline long gflux_host_dev_call_mm(unsigned int cmd, unsigned long arg)
 	return host_ioctl(gflux_host_dev_fd, cmd, arg);
 }
 
-void gflux_host_dev_init(void);
-void gflux_host_dev_exit(void);
-
 #endif

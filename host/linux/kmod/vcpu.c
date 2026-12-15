@@ -258,6 +258,8 @@ static long gflux_vcpu_timer_set(struct gflux_mm_ctx *ctx, unsigned long ns)
 
 	if (!vcpu)
 		return -EINVAL;
+	if (ns && (ns < GFLUX_TIMER_MIN_NS || ns > GFLUX_TIMER_MAX_NS))
+		return -ERANGE;
 	if (ns)
 		hrtimer_start(&vcpu->timer, ns_to_ktime(ns), HRTIMER_MODE_REL_PINNED_HARD);
 	else

@@ -297,16 +297,6 @@ static inline long host_prctl(int option, unsigned long arg)
 	return host_syscall(__NR_prctl, option, arg, 0, 0, 0);
 }
 
-static inline long host_iopl(unsigned int level)
-{
-	return host_syscall(__NR_iopl, level);
-}
-
-static inline long host_ioperm(unsigned long from, unsigned long nr, int on)
-{
-	return host_syscall(__NR_ioperm, from, nr, on);
-}
-
 static inline long host_clock_gettime(clockid_t clock, struct timespec64 *ts)
 {
 	return host_syscall(__NR_clock_gettime, clock, ts);

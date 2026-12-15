@@ -2,13 +2,12 @@
 //!
 //! The guest kernel runs in this process and reaches the host through the
 //! host call ABI, so every path-based host access is confined here. Landlock
-//! allows the inherited export trees and the selected gflux device nodes only; it
-//! also rejects mount, move_mount, umount and pivot_root. Descriptors opened
+//! allows only the inherited export trees and rejects mount, move_mount,
+//! umount and pivot_root. Descriptors opened
 //! before enforcement (console, agent socket, control device) stay usable.
 //! The sandbox is installed before any host thread runs guest code.
 
 use gflux_abi::boot::{HostExport, LinuxBoot};
-use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -25,6 +24,7 @@ const FS_READ_FILE: u64 = 1 << 2;
 const FS_READ_DIR: u64 = 1 << 3;
 const FS_REFER: u64 = 1 << 13;
 const FS_TRUNCATE: u64 = 1 << 14;
+const FS_IOCTL_DEV: u64 = 1 << 15;
 /* Rights handled by Landlock 5.13: everything through MAKE_SYM. */
 const FS_V1: u64 = (1 << 13) - 1;
 
@@ -40,21 +40,54 @@ struct PathBeneathAttr {
     parent_fd: i32,
 }
 
-/// Confine this process to the export trees and gflux device nodes.
+/// Retain only capabilities used for hostfs and the optional packet backend.
+/// Apply before creating any guest threads or asynchronous I/O workers.
+fn limit_capabilities(packet_network: bool) -> io::Result<()> {
+    use linux_raw_sys::general as linux;
+    let mut header = linux::__user_cap_header_struct {
+        version: linux::_LINUX_CAPABILITY_VERSION_3,
+        pid: 0,
+    };
+    let mut data = [linux::__user_cap_data_struct {
+        effective: 0,
+        permitted: 0,
+        inheritable: 0,
+    }; 2];
+    // SAFETY: v3 uses two 32-bit capability words for the calling thread.
+    if unsafe { libc::syscall(libc::SYS_capget, &mut header, data.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut keep = (1 << linux::CAP_CHOWN)
+        | (1 << linux::CAP_DAC_OVERRIDE)
+        | (1 << linux::CAP_FOWNER)
+        | (1 << linux::CAP_FSETID)
+        | (1 << linux::CAP_MKNOD);
+    if packet_network {
+        keep |= 1 << linux::CAP_NET_RAW;
+    }
+    for (word, mask) in data.iter_mut().zip([keep, 0]) {
+        word.effective &= mask;
+        word.permitted &= mask;
+        word.inheritable = 0;
+    }
+    // SAFETY: same v3 layout as capget. No capability is added.
+    if unsafe { libc::syscall(libc::SYS_capset, &header, data.as_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Reduce host privileges and confine future path lookups to the export trees.
 ///
 /// Must run after all host-side setup opens (guest image, control device,
 /// diagnostics) and before any host thread enters guest code. On kernels
 /// without Landlock this fails unless `GFLUX_HOST_FS_UNCONFINED=1` is set.
 pub fn install(config: &LinuxBoot) -> io::Result<()> {
+    limit_capabilities(config.packet_network)?;
     if std::env::var(UNCONFINED).is_ok_and(|value| value == "1") {
         eprintln!("gflux-host-linux: filesystem confinement disabled by {UNCONFINED}");
         return Ok(());
     }
-    /*
-     * IOCTL_DEV is left unhandled: it does not affect path confinement, the
-     * guest ioctls the gflux device descriptors, and seccomp owns the host
-     * ioctl surface.
-     */
     let abi = abi_version()?;
     let mut handled = FS_V1;
     if abi >= 2 {
@@ -63,21 +96,22 @@ pub fn install(config: &LinuxBoot) -> io::Result<()> {
     if abi >= 3 {
         handled |= FS_TRUNCATE;
     }
+    // ABI 5 can deny device ioctls on newly opened files. The pre-opened
+    // control device and inherited console handles keep their existing rights.
+    if abi >= 5 {
+        handled |= FS_IOCTL_DEV;
+    }
     let ruleset = create_ruleset(handled)?;
     for export in &config.exports {
         let access = export_access(export, handled)?;
         add_rule(&ruleset, export.fd, access)
             .map_err(|error| io::Error::other(format!("export {}: {error}", export.tag)))?;
     }
-    let path = gflux_abi::linux::abi::DEVICE_PATH;
-    let device = open_path(path).map_err(|error| io::Error::other(format!("{path}: {error}")))?;
-    add_rule(&ruleset, device.as_raw_fd(), FS_READ_FILE | FS_WRITE_FILE)
-        .map_err(|error| io::Error::other(format!("{path}: {error}")))?;
     restrict_self(&ruleset)
 }
 
 /// Rights granted to one export: read-only exports get read access, writable
-/// exports get the handled access set except execute.
+/// exports never grant execute or device ioctl rights.
 fn export_access(export: &HostExport, handled: u64) -> io::Result<u64> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
     if unsafe { libc::fstat(export.fd, stat.as_mut_ptr()) } != 0 {
@@ -92,7 +126,7 @@ fn export_access(export: &HostExport, handled: u64) -> io::Result<u64> {
         // No host exec is part of the runtime; do not grant FS_EXECUTE.
         (false, false) => FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE,
     };
-    Ok(access & handled)
+    Ok(access & handled & !FS_IOCTL_DEV)
 }
 
 fn abi_version() -> io::Result<u32> {
@@ -170,17 +204,6 @@ fn restrict_self(ruleset: &OwnedFd) -> io::Result<()> {
         return Err(landlock_error(io::Error::last_os_error()));
     }
     Ok(())
-}
-
-fn open_path(path: &str) -> io::Result<OwnedFd> {
-    let path = CString::new(path).map_err(io::Error::other)?;
-    // SAFETY: path is a live NUL-terminated CString; O_PATH needs no access mode.
-    let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: fd is the new descriptor returned by open; OwnedFd takes it.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 fn landlock_error(error: io::Error) -> io::Error {

@@ -17,11 +17,13 @@ The guest kernel is a statically linked `ET_EXEC` image, `gflux-guest.elf`.
 The host maps its load segments privately at the linked addresses, starting
 at `0x740000000000`. The ELF entry returns the versioned guest ABI and
 function table. The host copies it before guest init memory is reclaimed.
-In ABI v10, the boot CPU and secondary CPUs call the same start function.
+In ABI v11, the boot CPU and secondary CPUs call the same start function.
 The guest saves a return frame on each host thread's stack. On shutdown it
 restores the stack, callee-saved registers and host TLS before returning.
-The host owns both the diagnostics and control descriptors until all
-threads join. Rebuild the host, guest and OCI runtime together.
+The host opens the control device and registers the RAM window before
+starting the guest. The guest borrows the device fd. With filtering enabled
+the descriptor stays reserved until process exit. Rebuild the host, guest,
+kernel module and OCI runtime together.
 The host executable remains a separate PIE. Build the guest and host
 together and use the ELF path for `GFLUX_KERNEL`.
 
@@ -63,10 +65,19 @@ still use a blocking blk-mq queue with one request in flight per disk.
 Existing build directories keep their kernel configuration. Use a fresh
 BUILD_DIR to pick up the new defaults.
 
-The host process confines its own filesystem accesses with Landlock after it
-has opened the guest image and the diagnostics file: only the inherited
-export trees and the module's device node remain reachable by path.
-Set `GFLUX_HOST_FS_UNCONFINED=1` to disable this confinement while debugging.
+The host drops capabilities before creating the I/O ring and host threads.
+It retains a subset for hostfs and, only with explicit packet networking,
+CAP_NET_RAW. Guest port I/O calls return ENOSYS. Guest file capabilities
+cannot be set on hostfs exports. Landlock grants paths in the export trees
+and no longer grants a separate path to the control device. Landlock ABI 5
+or later also restricts device ioctls on files opened after confinement.
+Set `GFLUX_HOST_FS_UNCONFINED=1` only for debugging filesystem confinement.
+
+The Linux boot field `packet_network` defaults to false. The manager enables
+it for a sandbox network namespace or an explicitly selected static
+interface. Treat it as raw packet access in the entire launch namespace.
+Only grant it in a dedicated namespace or a dedicated VM. An interface name
+selects a transport and does not restrict the guest to that interface.
 
 Build with the root Makefile:
 

@@ -9,7 +9,7 @@ use gflux_abi::{boot::LinuxBoot, linux::guest_image};
 use std::cell::UnsafeCell;
 use std::ffi::{CString, c_void};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::ptr;
@@ -35,6 +35,7 @@ struct State<'a> {
     signals: &'a Actions<'a>,
     program: Program,
     diagnostics: Option<std::fs::File>,
+    device_fd: RawFd,
     host_threads: Box<[HostThread]>,
     bound: AtomicUsize,
     start: AtomicI32,
@@ -128,7 +129,24 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
                 .open(path)
         })
         .transpose()?;
+    let device = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(gflux_abi::linux::abi::DEVICE_PATH)?;
+    // SAFETY: REGISTER_RAM takes the length of the live fixed RAM mapping
+    // by value. Registration belongs to setup, before guest code can run.
+    if unsafe {
+        libc::ioctl(
+            device.as_raw_fd(),
+            gflux_abi::linux::abi::REGISTER_RAM as libc::c_ulong,
+            config.memory_bytes,
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
     let mut state = Box::new(State {
+        device_fd: device.as_raw_fd(),
         kernel: &kernel,
         signals: &signals,
         program: Program::prepare(config)?,
@@ -154,7 +172,13 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
     for host_thread in &state.host_threads {
         host_thread.instance.store(pointer, Ordering::Release);
     }
-    let filter = seccomp.then(|| Filter::new(state.ring.as_ref().map(|r| r.fd.as_raw_fd())));
+    let filter = seccomp.then(|| {
+        Filter::new(
+            state.device_fd,
+            state.ring.as_ref().map(|r| r.fd.as_raw_fd()),
+            config.packet_network,
+        )
+    });
     let mut threads = Vec::new();
     for host_thread in &state.host_threads {
         match unsafe { Thread::spawn(host_thread) } {
@@ -195,6 +219,11 @@ pub unsafe fn run(config: &LinuxBoot, seccomp: bool) -> io::Result<i32> {
             thread.join();
         }
         return Err(error);
+    }
+    if filter.is_some() {
+        // The filter pins this descriptor number by denying close. Leave the
+        // file to process exit, including when the guest fails to shut down.
+        let _ = device.into_raw_fd();
     }
     state.start.store(START_ENTER, Ordering::Release);
     for (index, thread) in threads.into_iter().enumerate() {
@@ -330,6 +359,7 @@ unsafe fn run_cpu(host_thread: &HostThread, state: &State<'_>) -> io::Result<()>
             .as_ref()
             .map_or(libc::STDERR_FILENO, AsRawFd::as_raw_fd),
         control_fd: state.signals.control.as_raw_fd(),
+        device_fd: state.device_fd,
         io_fd: state.ring.as_ref().map_or(-1, |r| r.fd.as_raw_fd()),
         io_params: state
             .ring

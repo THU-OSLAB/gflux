@@ -6,7 +6,6 @@
 #include <linux/compiler.h>
 #include <asm/current.h>
 #include <asm/smp.h>
-#include <asm/host_dev.h>
 #include <asm/file_io.h>
 #include <asm/host_entry.h>
 #include <asm/switcher.h>
@@ -51,7 +50,6 @@ void machine_halt(void)
 			cpu_relax();
 
 	gflux_unmap_tag_hints();
-	gflux_host_dev_exit();
 	gflux_file_io_exit();
 
 	gflux_return_to_host(gflux_host_frame[cpu]);

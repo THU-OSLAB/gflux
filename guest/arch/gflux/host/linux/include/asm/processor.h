@@ -110,7 +110,6 @@ struct thread_struct {
 	 */
 	bool host_code;
 	struct pt_regs *regs;
-	unsigned int iopl_emul;
 	bool host_uaccess; /* Host input pointers in the bootstrap call. */
 	/* Keep the queue lengths together on the user return path. */
 	unsigned int nr_publish_retries;
@@ -143,7 +142,6 @@ extern unsigned long __end_init_task[];
 		      sizeof(struct pt_regs),                              \
 		.fsbase = 0,                                               \
 		.regs = (void *)&__end_init_task - sizeof(struct pt_regs), \
-		.iopl_emul = 0,                                            \
 	}
 
 extern void fill_cpuinfo(struct cpuinfo_x86 *c);

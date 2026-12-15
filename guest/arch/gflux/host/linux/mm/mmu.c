@@ -3,7 +3,6 @@
 #include <linux/hugetlb.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
-#include <linux/fcntl.h>
 #include <linux/pgtable.h>
 #include <linux/printk.h>
 #include <asm/pgalloc.h>
@@ -20,22 +19,7 @@
 #include <asm/tlbflush.h>
 #include <asm/trap_pf.h>
 
-int gflux_host_dev_fd = -1;
-
-void gflux_host_dev_init(void)
-{
-	gflux_host_dev_fd = host_openat(AT_FDCWD, GFLUX_DEV_PATH, O_RDWR | O_CLOEXEC, 0);
-	if (gflux_host_dev_fd < 0)
-		panic("cannot open " GFLUX_DEV_PATH);
-}
-
-void gflux_host_dev_exit(void)
-{
-	if (gflux_host_dev_fd >= 0) {
-		host_close(gflux_host_dev_fd);
-		gflux_host_dev_fd = -1;
-	}
-}
+int gflux_host_dev_fd __ro_after_init = -1;
 
 pgd_t swapper_pg_dir[PTRS_PER_PGD];
 

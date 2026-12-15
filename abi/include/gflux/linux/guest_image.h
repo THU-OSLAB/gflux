@@ -6,7 +6,7 @@
 #include <gflux/linux/switcher.h>
 
 #define GFLUX_GUEST_IMAGE_MAGIC 0x47464e31U
-#define GFLUX_GUEST_IMAGE_VERSION 10
+#define GFLUX_GUEST_IMAGE_VERSION 11
 #define GFLUX_GUEST_IMAGE_X86 1
 #define GFLUX_GUEST_IMAGE_SMP 8U
 #define GFLUX_GUEST_IMAGE_POSIX_USER_RETURN 256U
@@ -38,6 +38,8 @@ struct gflux_host_info {
 	unsigned int cpus;
 	int diagnostics_fd;
 	int control_fd;
+	/* Sole control device, opened by the host before confinement. */
+	int device_fd;
 	/* Borrowed restricted ring, or -1 and NULL if unavailable. */
 	int io_fd;
 	const struct io_uring_params *io_params;

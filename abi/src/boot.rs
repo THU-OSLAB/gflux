@@ -87,6 +87,9 @@ pub struct LinuxBoot {
     pub counter_hz: u64,
     #[serde(default)]
     pub command_line: String,
+    /// Authorize the packet backend in the network namespace chosen at launch.
+    #[serde(default)]
+    pub packet_network: bool,
     #[serde(default)]
     pub diagnostics: Option<String>,
     #[serde(default)]

@@ -13,8 +13,4 @@ asmlinkage long sys_gflux_perf_event_open(
 		struct perf_event_attr __user *attr_uptr, pid_t pid, int cpu,
 		int group_fd, unsigned long flags);
 
-asmlinkage long sys_gflux_iopl(unsigned int level);
-asmlinkage long sys_gflux_ioperm(unsigned long from, unsigned long num,
-				int turn_on);
-
 #endif /* _ASM_GFLUX_SYSCALLS_H */

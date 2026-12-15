@@ -33,12 +33,6 @@ SYSCALL_DEFINE5(gflux_perf_event_open,
 	return -ENODEV;
 }
 
-/* Only the linux host delegates port I/O; without a definition the system
- * calls resolve to sys_ni_syscall.
- */
-cond_syscall(sys_gflux_iopl);
-cond_syscall(sys_gflux_ioperm);
-
 #define __SYSCALL(nr, sym) [nr] = sym,
 asmlinkage const void *syscall_table[] __read_mostly = {
 #include <asm/syscalls_64.h>

@@ -130,6 +130,7 @@ int __init gflux_start_kernel(const struct gflux_host_info *host, const char *co
 			      unsigned int cpu, void *frame)
 {
 	if (!host || !command_line || !host->main || !host->wait_status ||
+	    host->device_fd < 0 ||
 	    cpu >= host->cpus || host->cpus > NR_CPUS)
 		return -EINVAL;
 	gflux_host_frame[cpu] = frame;
@@ -157,7 +158,7 @@ int __init gflux_start_kernel(const struct gflux_host_info *host, const char *co
 	 */
 	this_cpu_write(tls_pcpu.host_fsbase, rdfsbase());
 
-	gflux_host_dev_init();
+	gflux_host_dev_fd = host->device_fd;
 	gflux_thread_state_init(0);
 
 	scnprintf(boot_command_line, COMMAND_LINE_SIZE, "%s %s",

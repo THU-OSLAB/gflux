@@ -5,7 +5,7 @@
 #include <linux/page_reporting.h>
 #include <linux/workqueue.h>
 #include <asm/host_call.h>
-#include <asm/host_dev.h>
+#include <gflux/linux/layout.h>
 #include <asm/numa.h>
 #include <asm/sections.h>
 
@@ -56,8 +56,6 @@ void __init bootmem_init(unsigned long mem_size)
 	memory_end = memory_start + mem_size;
 
 	bootmem_add_ram(mem_size);
-	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_REGISTER_RAM, mem_size))
-		panic("cannot register guest RAM");
 
 	max_low_pfn = PFN_DOWN(memory_end);
 	min_low_pfn = PFN_DOWN(memory_start);

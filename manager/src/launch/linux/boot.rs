@@ -169,6 +169,7 @@ pub(super) fn boot(
             oom_score_adj: launch.oom_score_adj,
             counter_hz: options.counter_hz,
             command_line,
+            packet_network: prepared.netns.is_some() || options.net_ifname.is_some(),
             diagnostics: Some(
                 options
                     .console_log

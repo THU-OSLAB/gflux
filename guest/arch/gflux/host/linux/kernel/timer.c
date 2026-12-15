@@ -12,6 +12,7 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/tick.h>
+#include <gflux/linux/switcher.h>
 #include <asm/switcher.h>
 #include <asm/ptrace.h>
 #include <asm/irq.h>
@@ -73,7 +74,8 @@ static int irq_timer_starting_cpu(unsigned int cpu)
 	ce->cpumask = cpumask_of(cpu);
 	ce->irq = gflux_timer_irq;
 
-	clockevents_config_and_register(ce, NSEC_PER_SEC, 50000, 0x7fffffff);
+	clockevents_config_and_register(ce, NSEC_PER_SEC, GFLUX_TIMER_MIN_NS,
+				       GFLUX_TIMER_MAX_NS);
 
 	enable_percpu_irq(gflux_timer_irq,
 			  irq_get_trigger_type(gflux_timer_irq));
