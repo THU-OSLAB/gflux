@@ -8,6 +8,7 @@ mod containerd;
 mod exec;
 mod member;
 mod options;
+mod recovery;
 mod signal;
 mod state;
 

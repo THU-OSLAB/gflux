@@ -29,7 +29,7 @@ pub(super) struct Owner {
 impl Owner {
     /// Called with the sandbox directory locked across the whole create.
     pub(super) fn running(sandbox: &Path) -> io::Result<Self> {
-        let p: Process = serde_json::from_reader(File::open(sandbox.join("process.json"))?)?;
+        let p = Process::load(sandbox)?;
         if p.identity
             .annotations
             .get("io.kubernetes.cri.container-type")

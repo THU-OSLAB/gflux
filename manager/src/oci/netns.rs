@@ -11,6 +11,7 @@
 use super::invalid;
 use gflux_abi::boot::{LinuxNet, NetArp};
 use platform::process::ProcessIdentity;
+use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
@@ -30,8 +31,7 @@ use rustix::thread::{LinkNameSpaceType, UnshareFlags, move_into_link_name_space,
 /// `_IO(0xb7, 0x3)`: the namespace type of an nsfs descriptor.
 const NS_GET_NSTYPE: libc::c_ulong = 0xb703;
 
-/// Control record that marks a container whose supervisor lives in its own
-/// network namespace. Start reads it before it touches any addresses.
+/// Private record of the namespace selected by the supervisor.
 pub(crate) const SANDBOX_NETNS: &str = "sandbox-netns";
 
 /// Time the start command waits for the caller to finish configuring the
@@ -82,6 +82,7 @@ const NLMSG_HDRLEN: usize = 16;
 const NLA_TYPE_MASK: u16 = 0x3fff;
 
 /// How the OCI document realizes the container network namespace.
+#[derive(Serialize, Deserialize)]
 pub(crate) enum Plan {
     /// The document has a network namespace entry without a path: the
     /// runtime creates the namespace.
@@ -128,22 +129,28 @@ impl Plan {
     }
 }
 
-/// Start-time network transaction: the configuration collected from the
-/// sandbox namespace, plus the addresses this transaction removed from it.
+const ROLLBACK: &str = "network-rollback.json";
+
+/// Write the complete undo record before the first deletion. The kernel
+/// may remove additional addresses, routes and neighbours in one operation.
+#[derive(Serialize, Deserialize)]
+struct Rollback {
+    namespace: (u64, u64),
+    config: Option<LinuxNet>,
+    addresses: Vec<LinkAddress>,
+    entries: Vec<(u16, Vec<u8>)>,
+}
+
+/// A socket pinned to the namespace, including across supervisor exit.
 pub(crate) struct StartNet {
     /// rtnetlink socket bound to the sandbox namespace; later requests reach
     /// that namespace while the calling thread is back in its own.
     socket: OwnedFd,
-    config: Option<LinuxNet>,
-    addresses: Vec<LinkAddress>,
-    removed: Vec<LinkAddress>,
-    restore_entries: Vec<(u16, Vec<u8>)>,
+    rollback: Rollback,
 }
 
 impl StartNet {
-    /// Open the supervisor's network namespace and collect its
-    /// network configuration. The calling thread returns to its namespace.
-    pub(crate) fn open(owner: &ProcessIdentity) -> io::Result<Self> {
+    fn namespace(owner: &ProcessIdentity) -> io::Result<fs::File> {
         let path = PathBuf::from(format!("/proc/{}/ns/net", owner.pid));
         let handle = open_namespace(&path)?;
         // Verify the process generation after pinning its namespace.
@@ -157,14 +164,47 @@ impl StartNet {
                 "container network namespace is the runtime's namespace",
             ));
         }
+        Ok(handle)
+    }
+
+    pub(crate) fn open(owner: &ProcessIdentity) -> io::Result<Self> {
+        let handle = Self::namespace(owner)?;
+        let meta = handle.metadata()?;
         let (socket, config, addresses) = with_namespace(&handle, collect)?;
         Ok(Self {
             socket,
-            config,
-            addresses,
-            removed: Vec::new(),
-            restore_entries: Vec::new(),
+            rollback: Rollback {
+                namespace: (meta.dev(), meta.ino()),
+                config,
+                addresses,
+                entries: Vec::new(),
+            },
         })
+    }
+
+    /// Pin the original namespace before stopping a surviving supervisor.
+    /// After its death only a caller-supplied namespace has a stable path.
+    pub(crate) fn pending(dir: &Path, owner: &ProcessIdentity) -> io::Result<Option<Self>> {
+        let path = dir.join(ROLLBACK);
+        if !path.try_exists()? || dir.join("control/started").try_exists()? {
+            return Ok(None);
+        }
+        let rollback: Rollback = serde_json::from_reader(fs::File::open(path)?)?;
+        let handle = if owner.alive()? {
+            Self::namespace(owner)?
+        } else {
+            let plan: Plan = serde_json::from_reader(fs::File::open(dir.join(SANDBOX_NETNS))?)?;
+            match plan {
+                Plan::Create => return Ok(None),
+                Plan::Join(path) => open_namespace(&path)?,
+            }
+        };
+        let meta = handle.metadata()?;
+        if (meta.dev(), meta.ino()) != rollback.namespace {
+            return Err(invalid("network namespace changed during start recovery"));
+        }
+        let socket = with_namespace(&handle, netlink_socket)?;
+        Ok(Some(Self { socket, rollback }))
     }
 
     /// Publish the collected section to the guest control directory. A
@@ -172,7 +212,7 @@ impl StartNet {
     /// which keeps init on its zero-impact path.
     pub(crate) fn publish(&self, control: &Path) -> io::Result<()> {
         let path = control.join("net.json");
-        let Some(config) = &self.config else {
+        let Some(config) = &self.rollback.config else {
             return match fs::remove_file(&path) {
                 Ok(()) => Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -197,8 +237,8 @@ impl StartNet {
     /// Remove the copied addresses from the host interface. On failure the
     /// addresses removed so far are put back and the container must not
     /// start.
-    pub(crate) fn remove_addresses(&mut self) -> io::Result<()> {
-        let Some(first) = self.addresses.first() else {
+    pub(crate) fn remove_addresses(&mut self, dir: &Path) -> io::Result<()> {
+        let Some(first) = self.rollback.addresses.first() else {
             return Ok(());
         };
         // Linux flushes routes and ARP entries when the last IPv4 address
@@ -217,33 +257,51 @@ impl StartNet {
                     _ => false,
                 };
                 if save {
-                    self.restore_entries.push((kind, body.to_vec()));
+                    self.rollback.entries.push((kind, body.to_vec()));
                 }
                 Ok(())
             })?;
         }
         // Deleting a primary address can implicitly remove its secondaries.
         // Remove secondaries first and restore primaries first on rollback.
-        self.addresses
+        self.rollback
+            .addresses
             .sort_by_key(|addr| addr.flags & libc::IFA_F_SECONDARY);
-        while let Some(address) = self.addresses.pop() {
-            delete_address(&self.socket, &address).map_err(|error| {
-                io::Error::other(format!("remove {}: {error}", address_text(&address)))
+        let tmp = dir.join("network-rollback.tmp");
+        fs::write(&tmp, serde_json::to_vec(&self.rollback)?)?;
+        fs::rename(tmp, dir.join(ROLLBACK))?;
+        for address in self.rollback.addresses.iter().rev() {
+            delete_address(&self.socket, address).map_err(|error| {
+                io::Error::other(format!("remove {}: {error}", address_text(address)))
             })?;
-            self.removed.push(address);
         }
         Ok(())
     }
 
-    /// Put back the addresses removed by [`Self::remove_addresses`]. Used
-    /// when the container fails after the addresses were moved.
-    pub(crate) fn restore_addresses(&mut self) -> io::Result<()> {
-        if self.removed.is_empty() {
+    /// Exclusive adds tolerate a partial removal or an interrupted restore.
+    /// A published started marker commits the transfer to the workload.
+    pub(crate) fn restore_addresses(&self, dir: &Path) -> io::Result<()> {
+        let path = dir.join(ROLLBACK);
+        if !path.try_exists()? || dir.join("control/started").try_exists()? {
             return Ok(());
         }
-        self.removed.reverse();
-        add_all(&self.socket, &self.removed)?;
-        for (kind, body) in &self.restore_entries {
+        let undo = &self.rollback;
+        let config = undo
+            .config
+            .as_ref()
+            .ok_or_else(|| invalid("missing network configuration"))?;
+        if !dump_links(&self.socket)?.iter().any(|link| {
+            link.name == config.ifname
+                && config.mac.as_deref() == Some(&mac_text(&link.mac))
+                && undo
+                    .addresses
+                    .first()
+                    .is_some_and(|a| a.index == link.index)
+        }) {
+            return Err(invalid("network interface changed during start recovery"));
+        }
+        add_all(&self.socket, &undo.addresses)?;
+        for (kind, body) in &undo.entries {
             match request(
                 &self.socket,
                 *kind,
@@ -255,7 +313,7 @@ impl StartNet {
                 result => result?,
             }
         }
-        Ok(())
+        fs::remove_file(path)
     }
 }
 
@@ -326,7 +384,7 @@ struct Link {
     loopback: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct LinkAddress {
     index: u32,
     prefix: u8,

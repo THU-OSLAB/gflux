@@ -55,7 +55,29 @@ hooks together under the container lock. The state command and runtime hooks
 use the supervisor PID. Container hooks see the workload PID in its own PID
 namespace. Stopped state omits the PID. If startup fails after releasing the
 start gate, the runtime tears down that generation before returning the error.
-The caller can repeat `delete --force` without repeating poststop.
+
+#### Interrupted commands
+
+Use the same runtime root for recovery. The runtime publishes a complete
+directory before the supervisor may acquire resources. A later create or
+delete discards any unpublished staging directory. For a published container,
+check `state` and use `delete --force ID` to abandon that generation. This
+also resumes a deletion interrupted after the public state disappeared.
+The ID remains reserved until cleanup and poststop processing finish.
+
+Before the start gate opens, another start can undo an interrupted IPv4
+handoff and collect the configuration again. Once the gate opens, never
+issue a second start for that generation. The guest's started marker commits
+the handoff. Keep a joined namespace accessible at its original path through
+cleanup. If the namespace or interface changed, restore access to the
+original resource and retry deletion. A runtime-created namespace has no
+reopen path once its supervisor exits.
+
+The runtime records each completed poststop attempt, including a hook error.
+A crash between an external side effect and its acknowledgement can cause
+that hook to run again. Use idempotent hooks. Recovery requires another CLI
+operation and intact runtime state. It does not replay poststart or provide
+power-loss recovery.
 
 `gflux-runtime features` reports recognized Linux namespaces, capabilities,
 cgroup v2, ID-mapped mounts, seccomp and guest security module support. Its
@@ -96,7 +118,7 @@ The lifecycle CLI snapshots the hook lists at create. The one-shot
 | `startContainer` | Workload root at start, before application exec |
 | `poststart`, `poststop` | Runtime after start and after removal, respectively |
 
-Hooks receive JSON state on stdin. A failed create or start hook blocks
+Hooks receive JSON state on stdin and send output to stderr. A failed create or start hook blocks
 startup. Errors in post hooks are logged and the remaining hooks continue.
 Keep hook execution within the runtime's existing launch deadlines.
 

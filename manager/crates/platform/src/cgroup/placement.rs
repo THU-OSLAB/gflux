@@ -69,7 +69,10 @@ impl Placement {
     /// Create the container cgroup below a delegated hierarchy. Enable the CPU
     /// controller in intermediate groups created here. An existing leaf can
     /// be joined if its weight already matches the requested policy.
-    pub fn prepare(path: &Path, cpu_weight: Option<u32>) -> io::Result<Self> {
+    /// With an OCI state directory, journal each owned node and move the
+    /// supervisor into the leaf before returning. Foreground callers pass None.
+    pub fn prepare(path: &Path, cpu_weight: Option<u32>, state: Option<&Path>) -> io::Result<Self> {
+        let _lock = state.map(lock_state_root).transpose()?;
         let path = relative(path)?;
         let mut parent = root()?;
         let mut prefix = PathBuf::new();
@@ -91,6 +94,19 @@ impl Placement {
                         dev: meta.dev(),
                         ino: meta.ino(),
                     });
+                    // A supervisor may die while configuring controllers or
+                    // creating a deeper leaf. Record ownership before either.
+                    if let Some(state) = state {
+                        let temp = state.join("cgroups.tmp");
+                        let record = OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .mode(0o600)
+                            .open(&temp)?;
+                        serde_json::to_writer(&record, &created)?;
+                        record.sync_all()?;
+                        fs::rename(temp, state.join(RECORD))?;
+                    }
                     if cpu_weight.is_some() && prefix != path {
                         open_at(&parent, c"cgroup.subtree_control", OFlags::WRONLY)?
                             .write_all(b"+cpu")?;
@@ -112,7 +128,13 @@ impl Placement {
                     }
                 }
             }
-            open_at(&parent, c"cgroup.procs", OFlags::WRONLY)
+            let mut membership = open_at(&parent, c"cgroup.procs", OFlags::WRONLY)?;
+            if state.is_some() {
+                membership.write_all(b"0")?;
+                // The runtime CLI now owns cleanup after both processes exit.
+                created.clear();
+            }
+            Ok(membership)
         })();
         match result {
             Ok(membership) => Ok(Self {
@@ -124,23 +146,6 @@ impl Placement {
                 Err(err)
             }
         }
-    }
-
-    /// The detached supervisor joins before spawning its host process. The runtime
-    /// CLI retains the ownership record until both processes have exited.
-    pub fn enter_supervisor(&mut self, state: &Path) -> io::Result<()> {
-        let temp = state.join("cgroups.tmp");
-        let record = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
-        serde_json::to_writer(&record, &self.created)?;
-        record.sync_all()?;
-        fs::rename(temp, state.join(RECORD))?;
-        self.membership.write_all(b"0")?;
-        self.created.clear();
-        Ok(())
     }
 
     /// Foreground callers stay in their existing cgroup.

@@ -242,19 +242,26 @@ impl ProcessIdentity {
         })
     }
 
-    /// Wait until the captured process is gone, driven by its pidfd.
-    pub async fn wait_exit(&self) -> io::Result<()> {
-        if !self.alive()? {
-            return Ok(());
+    /// Return the leader's liveness only for this generation. A task may
+    /// disappear between opening its procfs file and reading the contents.
+    fn leader(&self) -> io::Result<Option<bool>> {
+        match stat(self.pid) {
+            Ok((up, ticks)) => Ok((ticks == self.start_ticks).then_some(up)),
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => Ok(None),
+            Err(e) => Err(e),
         }
+    }
+
+    /// Wait for the entire thread group. A zombie leader may still have
+    /// host threads running in the container cgroup.
+    pub async fn wait_exit(&self) -> io::Result<()> {
         let Some(pidfd) = open_pidfd(self.pid)? else {
             return Ok(());
         };
-        // The pid may have been reused between alive() and pidfd_open().
-        if !self.alive()? {
-            return Ok(());
+        // Check the generation after pinning the PID, including zombies.
+        if self.leader()?.is_some() {
+            pidfd.readable().await?;
         }
-        pidfd.readable().await?;
         Ok(())
     }
 
@@ -267,12 +274,9 @@ impl ProcessIdentity {
 
     /// True while the original process is live and has not become a zombie.
     pub fn alive(&self) -> io::Result<bool> {
-        match stat(self.pid) {
-            Ok((up, n)) => Ok(up && n == self.start_ticks),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
-        }
+        Ok(self.leader()? == Some(true))
     }
+
     /// Send to the captured process after verifying the pidfd identity.
     pub fn signal(&self, signal: i32) -> io::Result<()> {
         self.send(

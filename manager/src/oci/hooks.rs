@@ -1,6 +1,6 @@
 //! Freeze the runtime and container hook lists from the admitted bundle.
 use super::invalid;
-use gflux_hooks::{ContainerHooks, Hook, Identity, Phase, State};
+use gflux_hooks::{ContainerHooks, Hook, Identity, State};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
@@ -108,17 +108,29 @@ impl Hooks {
     }
 }
 
+fn notify(hook: &Hook, state: &State<'_>) {
+    if let Err(e) = hook.run(state) {
+        eprintln!("gflux-runtime: warning: {e}");
+    }
+}
+
 impl PostHooks {
-    pub(crate) fn notify(&self, state: &State<'_>) {
-        let list = if state.status == Phase::Running {
-            &self.poststart
-        } else {
-            &self.poststop
-        };
-        for hook in list {
-            if let Err(e) = hook.run(state) {
-                eprintln!("gflux-runtime: warning: {e}");
+    pub(crate) fn poststart(&self, state: &State<'_>) {
+        for hook in &self.poststart {
+            notify(hook, state);
+        }
+    }
+
+    pub(crate) fn poststop(&self, state: &State<'_>, pending: &Path) -> io::Result<()> {
+        for (index, hook) in self.poststop.iter().enumerate() {
+            let done = pending.join(format!("poststop-{index}"));
+            if !done.try_exists()? {
+                notify(hook, state);
+                // OCI treats a hook error as a warning. Only an interrupted
+                // attempt lacks acknowledgement and may run again on retry.
+                File::create_new(done)?;
             }
         }
+        Ok(())
     }
 }

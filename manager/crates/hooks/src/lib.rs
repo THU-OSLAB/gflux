@@ -5,7 +5,7 @@ use std::io::{self, Seek};
 use std::os::fd::FromRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// One hook invocation. The path is independent of argv[0].
@@ -102,7 +102,9 @@ impl Hook {
         input.rewind()?;
         let mut cmd = Command::new(&self.path);
         cmd.stdin(input)
-            .stdout(Stdio::null())
+            // Keep stdout off the runtime protocol even in a minimal
+            // container root that has no /dev/null.
+            .stdout(io::stderr())
             .env_clear()
             .process_group(0);
         if let Some((arg0, args)) = self.args.split_first() {
@@ -113,6 +115,21 @@ impl Hook {
                 .split_once('=')
                 .ok_or_else(|| io::Error::other("invalid hook environment"))?;
             cmd.env(key, val);
+        }
+        // A killed lifecycle command cannot enforce its hook deadline.
+        // Tie the direct child to that command, including the fork/prctl race.
+        let parent = std::process::id() as i32;
+        // SAFETY: the pre-exec hook uses only raw process syscalls.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    return Err(io::Error::from_raw_os_error(libc::ECHILD));
+                }
+                Ok(())
+            });
         }
         let mut child = cmd
             .spawn()

@@ -15,10 +15,10 @@ use platform::process::ProcessIdentity;
 use crate::launch::{self, agent};
 use crate::oci::{Creation, SANDBOX_NETNS, StartNet, pod};
 use crate::runtime::exec::{self, ExecOptions};
-use crate::runtime::member;
 use crate::runtime::options::Options;
 use crate::runtime::signal;
 use crate::runtime::state::{Process, await_marker, error, lock, status};
+use crate::runtime::{member, recovery};
 
 struct CreateOptions {
     bundle: PathBuf,
@@ -119,46 +119,12 @@ async fn create_container(
             _ => {}
         }
     }
-    fs::DirBuilder::new().mode(0o700).create(dir)?;
-    let _guard = lock(dir).inspect_err(|_| {
-        let _ = fs::remove_dir(dir);
-    })?;
     if member.is_none() || options.console_socket.is_none() {
         cmd.process_group(0);
     }
-    let mut child = match (|| {
-        plan.stage(dir)?;
-        if let Some(owner) = member {
-            owner.save(dir)?;
-        }
-        cmd.spawn()
-    })() {
-        Ok(c) => c,
-        Err(e) => {
-            fs::remove_dir_all(dir)?;
-            return Err(e);
-        }
-    };
-    let pid = child.id() as i32;
-    let owner = match ProcessIdentity::capture(pid) {
-        Ok(owner) => owner,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            fs::remove_dir_all(dir)?;
-            return Err(e);
-        }
-    };
-    let mut hooks = plan.hooks.unwrap_or_default();
-    let p = Process {
-        identity: plan.identity,
-        post_hooks: hooks.take_post(),
-        owner,
-    };
+    let (_guard, mut child, p, hooks) = recovery::publish(dir, plan, member, &mut cmd)?;
+    let pid = p.owner.pid;
     let result: io::Result<()> = async {
-        let tmp = dir.join("process.tmp");
-        fs::write(&tmp, serde_json::to_vec(&p)?)?;
-        fs::rename(tmp, dir.join("process.json"))?;
         if hooks.needs_gate() {
             await_marker(&control, "hooks-ready", &p).await?;
             hooks.create(&p.state(Phase::Creating))?;
@@ -193,7 +159,7 @@ async fn remove_container(
     dir: &Path,
     p: &Process,
     member: Option<&member::Owner>,
-    network: Option<&mut StartNet>,
+    network: Option<&StartNet>,
 ) -> io::Result<()> {
     if let Some(owner) = member {
         owner.withdraw(dir)?;
@@ -207,13 +173,12 @@ async fn remove_container(
             Err(e) => return Err(e),
         }
     }
-    let restored = network.map(|n| n.restore_addresses()).transpose();
+    let restored = network.map(|n| n.restore_addresses(dir)).transpose();
     if member.is_none() {
         cgroup::cleanup(dir)?;
     }
-    fs::remove_dir_all(dir)?;
-    p.post_hooks.notify(&p.state(Phase::Stopped));
-    restored.map(|_| ())
+    restored?;
+    recovery::retire(dir, p)
 }
 
 /// Run one lifecycle command using the options the shim passed.
@@ -228,6 +193,7 @@ pub async fn run() -> io::Result<u8> {
         let dir = control
             .parent()
             .ok_or_else(|| error("missing member state directory"))?;
+        recovery::await_publication(dir)?;
         let args: Vec<_> = args.collect();
         let result = {
             let options = CreateOptions::parse(&args)?;
@@ -245,6 +211,11 @@ pub async fn run() -> io::Result<u8> {
         args.next();
         let control = args.next().ok_or_else(|| error("missing control path"))?;
         let control = Path::new(&control);
+        recovery::await_publication(
+            control
+                .parent()
+                .ok_or_else(|| error("missing state directory"))?,
+        )?;
         let result = launch::supervise(args.collect(), Some(control)).await;
         if let (Err(reason), Some(dir)) = (&result, control.parent()) {
             let mut message = reason.to_string();
@@ -335,14 +306,15 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
         }
         return Ok(0);
     }
-    // containerd deletes the task and then repeats `delete --force` while it
-    // cleans up the dead shim. The task delete removes this directory, so a
-    // repeated delete is a no-op instead of "No such file or directory".
-    if delete && !dir.try_exists()? {
-        return Ok(0);
-    }
-    let guard = lock(&dir)?;
-    let p: Process = serde_json::from_slice(&fs::read(dir.join("process.json"))?)?;
+    let guard = if delete {
+        let Some(guard) = recovery::lock_delete(&dir)? else {
+            return Ok(0);
+        };
+        guard
+    } else {
+        lock(&dir)?
+    };
+    let p = Process::load(&dir)?;
     let member = member::Owner::load(&dir)?;
     let phase = status(&control, &p)?;
     match command.as_str() {
@@ -357,10 +329,13 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
             println!("{}", serde_json::to_string(&p.state(phase))?);
         }
         "start" if rest.is_empty() => {
-            if phase != Phase::Created {
+            if phase != Phase::Created || control.join("start").try_exists()? {
                 return Err(error("start requires a created container"));
             }
-            let mut network = if control.join(SANDBOX_NETNS).try_exists()? {
+            let mut network = if dir.join(SANDBOX_NETNS).try_exists()? {
+                if let Some(pending) = StartNet::pending(&dir, &p.owner)? {
+                    pending.restore_addresses(&dir)?;
+                }
                 Some(StartNet::open(&p.owner)?)
             } else {
                 None
@@ -369,7 +344,7 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
             let result = async {
                 if let Some(network) = network.as_mut() {
                     network.publish(&control)?;
-                    network.remove_addresses()?;
+                    network.remove_addresses(&dir)?;
                 }
                 OpenOptions::new()
                     .write(true)
@@ -392,9 +367,9 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
                     p.owner.wait_for_exit(Duration::from_secs(5)).await?;
                 }
                 let rollback = if released {
-                    remove_container(&dir, &p, member.as_ref(), network.as_mut()).await
-                } else if let Some(network) = network.as_mut() {
-                    network.restore_addresses()
+                    remove_container(&dir, &p, member.as_ref(), network.as_ref()).await
+                } else if let Some(network) = &network {
+                    network.restore_addresses(&dir)
                 } else {
                     Ok(())
                 };
@@ -405,7 +380,7 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
                 }
                 return Err(reason);
             }
-            p.post_hooks.notify(&p.state(Phase::Running));
+            p.post_hooks.poststart(&p.state(Phase::Running));
         }
         "kill" => {
             let sig = signal::parse(signal.as_deref().unwrap())?;
@@ -420,14 +395,20 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
             }
         }
         "delete" if delete => {
+            if phase != Phase::Stopped && phase != Phase::Created && rest.is_empty() {
+                return Err(error("cannot delete a running container"));
+            }
+            let network = StartNet::pending(&dir, &p.owner);
             if phase != Phase::Stopped {
-                if phase != Phase::Created && rest.is_empty() {
-                    return Err(error("cannot delete a running container"));
+                if let Err(e) =
+                    kill_container(&dir, &p, phase == Phase::Running && member.is_none()).await
+                    && p.owner.alive()?
+                {
+                    return Err(e);
                 }
-                kill_container(&dir, &p, phase == Phase::Running && member.is_none()).await?;
                 p.owner.wait_for_exit(Duration::from_secs(5)).await?;
             }
-            remove_container(&dir, &p, member.as_ref(), None).await?;
+            remove_container(&dir, &p, member.as_ref(), network?.as_ref()).await?;
         }
         _ => return Err(error("unsupported command or arguments")),
     }

@@ -78,7 +78,10 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     // the guest netdev will use.
     if let (Some(plan), Some(control)) = (&prepared.netns, control) {
         if plan.enter()? {
-            fs::File::create_new(control.join(oci::SANDBOX_NETNS))?;
+            serde_json::to_writer(
+                fs::File::create_new(control.parent().unwrap().join(oci::SANDBOX_NETNS))?,
+                plan,
+            )?;
         } else {
             // The explicit path names the host network. Keep its static
             // launch configuration and never transfer its addresses.
@@ -123,30 +126,18 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     if let Some(listener) = agent.take() {
         platform::fd::inherit(&mut command, vec![listener]);
     }
-    let cgroup_lock = match (
-        prepared.cgroup_path.as_ref(),
-        control.and_then(Path::parent),
-    ) {
-        (Some(_), Some(state)) => Some(cgroup::lock_state_root(state)?),
-        _ => None,
-    };
-    let mut placement = prepared
+    let placement = prepared
         .cgroup_path
         .as_deref()
-        .map(|path| cgroup::Placement::prepare(path, prepared.cpu_weight))
+        .map(|path| {
+            cgroup::Placement::prepare(path, prepared.cpu_weight, control.and_then(Path::parent))
+        })
         .transpose()?;
-    if let Some(group) = &mut placement {
-        if let Some(control) = control {
-            group.enter_supervisor(
-                control
-                    .parent()
-                    .ok_or_else(|| invalid("missing container directory"))?,
-            )?;
-        } else {
-            group.place_child(&mut command)?;
-        }
+    if control.is_none()
+        && let Some(group) = &placement
+    {
+        group.place_child(&mut command)?;
     }
-    drop(cgroup_lock);
     let mut child = if control.is_some() {
         OwnedChild::spawn_container(&mut command)?
     } else {
@@ -163,8 +154,9 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(path)?;
+            .open(path.with_extension("tmp"))?;
         serde_json::to_writer(fd, &host_process)?;
+        fs::rename(path.with_extension("tmp"), path)?;
     }
     release_startup_heap();
     let child_pid = child.id();

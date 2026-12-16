@@ -22,6 +22,12 @@ pub(super) struct Process {
 }
 
 impl Process {
+    pub(super) fn load(dir: &Path) -> io::Result<Self> {
+        Ok(serde_json::from_reader(File::open(
+            dir.join("process.json"),
+        )?)?)
+    }
+
     pub(super) fn state(&self, phase: Phase) -> State<'_> {
         self.identity.state(phase, self.owner.pid)
     }
@@ -82,15 +88,26 @@ pub(super) async fn await_marker(control: &Path, name: &str, p: &Process) -> io:
     }
 }
 
-pub(super) fn lock(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
+pub(super) fn open_directory(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(path)?;
-    flock(&file, FlockOperation::LockExclusive)?;
+        .open(path)
+}
+
+pub(super) fn matches_directory(file: &File, path: &Path) -> io::Result<bool> {
     let a = file.metadata()?;
-    let b = fs::symlink_metadata(path)?;
-    if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+    match fs::symlink_metadata(path) {
+        Ok(b) => Ok((a.dev(), a.ino()) == (b.dev(), b.ino())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn lock(path: &Path) -> io::Result<File> {
+    let file = open_directory(path)?;
+    flock(&file, FlockOperation::LockExclusive)?;
+    if !matches_directory(&file, path)? {
         return Err(error("container directory was replaced"));
     }
     Ok(file)
