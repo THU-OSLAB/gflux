@@ -14,6 +14,24 @@ sandbox, avoiding gVisor's compatibility gaps and syscall interception overhead.
 A Debian 13 container booting `systemd` as PID 1 inside gflux, running a
 Wayland GNOME desktop over RDP and Firefox ESR.
 
+## OCI runtime compatibility
+
+Current status across 39 tracked Linux x86-64 OCI runtime features
+(**30 verified**, **9 open**):
+
+| Area | Verified | Open |
+| --- | --- | --- |
+| Lifecycle (5/6) | Create, start, state, kill, delete | Lifecycle hooks |
+| Process (5/7) | UID/GID, supplementary groups, umask, rlimits, terminal I/O | Scheduler policy, I/O priority |
+| Security (4/6) | Capabilities, no new privileges, seccomp, device rules | AppArmor profiles, SELinux labels |
+| Mounts (4/5) | Read-only root, bind mounts, tmpfs, mount propagation | ID-mapped mounts |
+| Namespaces (7/8) | PID, mount, network, IPC, UTS, cgroup, time | User namespaces |
+| Resources (5/7) | CPU quota, CPU weight, cpusets, memory limits, PID limits | Huge page limits, block I/O limits |
+
+Verified items have passed integration tests on Linux x86-64. See
+[OCI resource limits](manager/README.md#oci-resource-limits) for the
+supported cgroup v2 settings.
+
 ## Application compatibility
 
 **All eight workloads below passed** on x86-64 with Docker 29.10.2 and
@@ -39,12 +57,12 @@ Compiler logs confirmed JIT compilation in both V8 and HotSpot.
 | Docker bridge | Nginx proxied requests to Python in a separate container across 50 start and stop cycles. Both services exited cleanly and Docker removed their network endpoints each time. |
 | Database clients | A Python client used four threads to write 24 rows to PostgreSQL and cache their IDs in Redis. Each ran in a separate container. Counts and sums matched. |
 | Docker exec | Four sandboxes ran 140 concurrent exec sessions. An 8 MiB transfer across a paused and resumed reader passed a SHA-256 check. |
-| OCI resource limits | The initial process and `exec` saw the same CPU and memory limits. Crossing `memory.high` triggered throttling, and a fork at `pids.max` returned `EAGAIN`. |
+| OCI resource limits | Structured and `unified` settings gave the initial process and `exec` matching [CPU and memory limits](manager/README.md#oci-resource-limits). Crossing `memory.high` triggered throttling, and a fork at `pids.max` returned `EAGAIN`. |
 | Pod JVMs | Two OpenJDK 21 instances in one Pod detected their own limits (1 CPU and 192 MiB, 2 CPUs and 384 MiB). Java processes started via `exec` reported the same values. |
 | Kubernetes | Two containers in one Pod ran with separate CPU and memory limits. After one exceeded its memory limit, kubelet restarted it while its peer kept running. |
 
-At the syscall level, **304 distinct Linux Test Project (LTP) cases** have
-passed across 11 selected test groups.
+At the syscall level, **389 distinct Linux Test Project (LTP) cases** have
+passed across 14 selected test groups, including scheduling, socket I/O and timers.
 
 ## Architecture
 
