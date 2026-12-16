@@ -204,10 +204,18 @@ pub(crate) fn exec_request(path: &Path) -> io::Result<ExecRequest> {
 /// Every check and derived value that depends only on the OCI document.
 fn admit(config: &Config) -> io::Result<Admitted> {
     admission::validate_device_rules(config)?;
-    let resources = limits::cgroup(&config.linux.resources)?;
+    let mut resources = limits::cgroup(&config.linux.resources)?;
     let cpu_weight = limits::cpu_weight(config.linux.resources.cpu.shares)?;
     if cpu_weight.is_some() && config.linux.cgroups_path.is_none() {
         return Err(invalid("cpu.shares requires a cgroupsPath"));
+    }
+    if let (Some(weight), Some(unified)) = (cpu_weight, resources.cpu_weight)
+        && weight != unified
+    {
+        return Err(invalid("conflicting cpu.shares and cpu.weight"));
+    }
+    if pod::is_member(config) {
+        resources.cpu_weight = resources.cpu_weight.or(cpu_weight);
     }
     let process = admit_process(&config.process)?;
     if config.mounts.len() > MAX_MOUNTS {
@@ -362,10 +370,7 @@ pub(crate) fn prepare_resources(
     let admitted = admit(&config)?;
     let overlay = admitted.overlay;
     let attachments: Vec<_> = admitted.attachment.into_iter().collect();
-    let mut resources = admitted.resources;
-    if member.is_some() {
-        resources.cpu_weight = admitted.cpu_weight;
-    }
+    let resources = admitted.resources;
     let pod_sandbox = control.is_some()
         && config
             .annotations

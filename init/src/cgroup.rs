@@ -16,6 +16,8 @@ pub(crate) fn enable(dir: &Path, r: &CgroupResources, monitor_oom: bool) -> io::
     let cpu = r.cpu_weight.is_some() || r.cpu_quota.is_some() || r.cpu_period.is_some();
     // Even an unlimited Pod member can lose a process to an ancestor's OOM.
     let memory = r.memory_limit.is_some()
+        || r.memory_min.is_some()
+        || r.memory_low.is_some()
         || r.memory_high.is_some()
         || r.oom_group.is_some()
         || (monitor_oom
@@ -59,6 +61,8 @@ pub(crate) fn configure(parent: &Path, r: &CgroupResources) -> io::Result<()> {
         }
         for (file, limit) in [
             ("memory.max", r.memory_limit),
+            ("memory.min", r.memory_min),
+            ("memory.low", r.memory_low),
             ("memory.high", r.memory_high),
             ("pids.max", r.pids_limit),
         ] {

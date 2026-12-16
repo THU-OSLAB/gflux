@@ -28,19 +28,26 @@ pub(super) fn cpu_weight(shares: u64) -> io::Result<Option<u32>> {
     }
 }
 
-fn limit(key: &str, value: &str, field: &mut Option<i64>) -> io::Result<()> {
-    let n = match value {
-        "max" => -1,
-        s if s.bytes().all(|b| b.is_ascii_digit()) => {
-            s.parse().map_err(|_| invalid(format!("invalid {key}")))?
-        }
-        _ => return Err(invalid(format!("invalid {key}"))),
-    };
-    if field.is_some_and(|old| old != n) {
-        return Err(invalid(format!("conflicting {key} limits")));
+fn merge<T: PartialEq>(key: &str, field: &mut Option<T>, value: T) -> io::Result<()> {
+    if field.as_ref().is_some_and(|old| *old != value) {
+        return Err(invalid(format!("conflicting {key} settings")));
     }
-    *field = Some(n);
+    *field = Some(value);
     Ok(())
+}
+
+fn number<T: std::str::FromStr>(key: &str, value: &str) -> io::Result<T> {
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid(format!("invalid {key}")));
+    }
+    value.parse().map_err(|_| invalid(format!("invalid {key}")))
+}
+
+fn limit(key: &str, value: &str) -> io::Result<i64> {
+    match value {
+        "max" => Ok(-1),
+        s => number(key, s),
+    }
 }
 
 fn id_list(value: Option<&str>) -> io::Result<Option<String>> {
@@ -71,28 +78,59 @@ pub(super) fn cgroup(r: &Resources) -> io::Result<CgroupResources> {
         cpus: id_list(r.cpu.cpus.as_deref())?,
         mems: id_list(r.cpu.mems.as_deref())?,
         memory_limit: r.memory.limit,
+        memory_low: r.memory.reservation,
         pids_limit: r.pids.limit,
         ..Default::default()
     };
-    if policy
-        .cpu_period
-        .is_some_and(|n| !(1000..=1000000).contains(&n))
-        || policy.cpu_quota.is_some_and(|n| n != -1 && n < 1000)
-        || policy.memory_limit.is_some_and(|n| n < -1)
-        || policy.pids_limit.is_some_and(|n| n < -1)
-    {
-        return Err(invalid("invalid CPU, memory or PID limit"));
-    }
     for (key, value) in &r.unified {
         match key.as_str() {
             "memory.oom.group" if value == "0" || value == "1" => {
                 policy.oom_group = Some(value == "1")
             }
-            "memory.high" => limit(key, value, &mut policy.memory_high)?,
-            "memory.max" => limit(key, value, &mut policy.memory_limit)?,
-            "pids.max" => limit(key, value, &mut policy.pids_limit)?,
+            "cpu.max" => {
+                let mut parts = value.split_ascii_whitespace();
+                let quota = limit(key, parts.next().unwrap_or_default())?;
+                merge(key, &mut policy.cpu_quota, quota)?;
+                if let Some(period) = parts.next() {
+                    merge(key, &mut policy.cpu_period, number(key, period)?)?;
+                }
+                if parts.next().is_some() {
+                    return Err(invalid("cpu.max takes a quota and optional period"));
+                }
+            }
+            "cpu.weight" => {
+                let weight = number(key, value)?;
+                if !(1..=10000).contains(&weight) {
+                    return Err(invalid("cpu.weight must be within 1..=10000"));
+                }
+                policy.cpu_weight = Some(weight);
+            }
+            "cpuset.cpus" | "cpuset.mems" => {
+                let list = id_list(Some(value))?.ok_or_else(|| invalid("empty cpuset list"))?;
+                let field = if key == "cpuset.cpus" {
+                    &mut policy.cpus
+                } else {
+                    &mut policy.mems
+                };
+                merge(key, field, list)?;
+            }
+            "memory.min" => policy.memory_min = Some(limit(key, value)?),
+            "memory.low" => merge(key, &mut policy.memory_low, limit(key, value)?)?,
+            "memory.high" => policy.memory_high = Some(limit(key, value)?),
+            "memory.max" => merge(key, &mut policy.memory_limit, limit(key, value)?)?,
+            "pids.max" => merge(key, &mut policy.pids_limit, limit(key, value)?)?,
             _ => return Err(invalid(format!("unsupported cgroup policy {key}={value}"))),
         }
+    }
+    if policy
+        .cpu_period
+        .is_some_and(|n| !(1000..=1000000).contains(&n))
+        || policy.cpu_quota.is_some_and(|n| n != -1 && n < 1000)
+        || r.memory.reservation.is_some_and(|n| n < 0)
+        || policy.memory_limit.is_some_and(|n| n < -1)
+        || policy.pids_limit.is_some_and(|n| n < -1)
+    {
+        return Err(invalid("invalid CPU, memory or PID limit"));
     }
     Ok(policy)
 }
@@ -175,8 +213,41 @@ mod tests {
     }
 
     #[test]
+    fn unified_limits_match_structured_fields() {
+        let structured = policy(
+            r#"{"cpu":{"quota":50000,"period":100000,"cpus":"1","mems":"0"},
+            "memory":{"reservation":4194304}}"#,
+        )
+        .unwrap();
+        let unified = policy(
+            r#"{"unified":{"cpu.max":"50000 100000","cpuset.cpus":"1",
+            "cpuset.mems":"0","memory.low":"4194304"}}"#,
+        )
+        .unwrap();
+        assert_eq!(structured, unified);
+        let mixed = policy(
+            r#"{"cpu":{"period":20000},"unified":{"cpu.max":"max",
+            "cpu.weight":"250","memory.min":"4096","memory.low":"max"}}"#,
+        )
+        .unwrap();
+        assert_eq!(mixed.cpu_period, Some(20000));
+        assert_eq!(mixed.cpu_quota, Some(-1));
+        assert_eq!(mixed.cpu_weight, Some(250));
+        assert_eq!(mixed.memory_min, Some(4096));
+        assert_eq!(mixed.memory_low, Some(-1));
+    }
+
+    #[test]
     fn rejects_invalid_or_conflicting_cgroup_limits() {
         for json in [
+            r#"{"unified":{"cpu.max":"0"}}"#,
+            r#"{"unified":{"cpu.max":"max 100000 extra"}}"#,
+            r#"{"unified":{"cpu.max":"max 999"}}"#,
+            r#"{"unified":{"cpu.weight":"10001"}}"#,
+            r#"{"cpu":{"quota":20000},"unified":{"cpu.max":"30000"}}"#,
+            r#"{"cpu":{"cpus":"1"},"unified":{"cpuset.cpus":"0"}}"#,
+            r#"{"memory":{"reservation":-1}}"#,
+            r#"{"memory":{"reservation":1024},"unified":{"memory.low":"2048"}}"#,
             r#"{"pids":{"limit":-2}}"#,
             r#"{"pids":{"limit":3},"unified":{"pids.max":"5"}}"#,
             r#"{"memory":{"limit":4096},"unified":{"memory.max":"max"}}"#,

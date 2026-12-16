@@ -46,13 +46,35 @@ settings for standalone containers and Pod members.
 | `cpu.quota`, `cpu.period` | `cpu.max` (microseconds) |
 | `cpu.cpus`, `cpu.mems` | `cpuset.cpus`, `cpuset.mems` (guest CPU and NUMA IDs) |
 | `memory.limit` | `memory.max` (bytes) |
+| `memory.reservation` | `memory.low` (best-effort memory protection, bytes) |
 | `pids.limit` | `pids.max` (tasks, including threads) |
-| `unified` | `memory.high`, `memory.max`, `memory.oom.group`, `pids.max` |
+| `unified` CPU controls | `cpu.max`, `cpu.weight`, `cpuset.cpus`, `cpuset.mems` |
+| `unified` memory and task controls | `memory.min`, `memory.low`, `memory.high`, `memory.max`, `memory.oom.group`, `pids.max` |
 
 For memory and task ceilings, use `-1` in structured fields or `"max"` in
 `unified` for an unlimited setting. Zero is a real PID limit. Conflicting
 structured and unified limits and unsupported unified keys are rejected.
 Guest limits operate within the CPUs and RAM assigned to the sandbox.
+
+`cpu.max` accepts a quota or `max`, optionally followed by the period in
+microseconds. An omitted period retains the configured period or defaults
+to 100000. `cpu.weight` accepts 1 through 10000. When `cpu.shares` is also
+set, the converted weights must agree. CPU and NUMA lists use guest IDs
+and must match exactly when supplied through both interfaces.
+
+For example, the following OCI fragment sets a half-CPU quota, a weight of
+250, 4 MiB of best-effort memory protection and a 64 MiB memory limit.
+
+```json
+{
+  "linux": {
+    "resources": {
+      "memory": {"reservation": 4194304, "limit": 67108864},
+      "unified": {"cpu.max": "50000 100000", "cpu.weight": "250"}
+    }
+  }
+}
+```
 
 The manager and guest init must be built together. Init applies the policy
 before starting the workload. An application with a private cgroup namespace

@@ -99,7 +99,7 @@ pub(super) struct Resources {
     #[serde(default)]
     pub(super) cpu: Cpu,
     #[serde(default)]
-    pub(super) memory: Limit,
+    pub(super) memory: Memory,
     #[serde(default)]
     pub(super) pids: Limit,
     #[serde(default)]
@@ -119,6 +119,13 @@ pub(super) struct Cpu {
     pub(super) quota: Option<i64>,
     pub(super) cpus: Option<String>,
     pub(super) mems: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Memory {
+    pub(super) limit: Option<i64>,
+    pub(super) reservation: Option<i64>,
 }
 
 #[derive(Default, Deserialize)]

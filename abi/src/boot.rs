@@ -69,6 +69,8 @@ pub struct CgroupResources {
     pub cpus: Option<String>,
     pub mems: Option<String>,
     pub memory_limit: Option<i64>,
+    pub memory_min: Option<i64>,
+    pub memory_low: Option<i64>,
     pub memory_high: Option<i64>,
     pub pids_limit: Option<i64>,
     pub oom_group: Option<bool>,
