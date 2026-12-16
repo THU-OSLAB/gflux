@@ -146,6 +146,7 @@ pub(crate) struct StartNet {
     /// rtnetlink socket bound to the sandbox namespace; later requests reach
     /// that namespace while the calling thread is back in its own.
     socket: OwnedFd,
+    handle: fs::File,
     rollback: Rollback,
 }
 
@@ -173,6 +174,7 @@ impl StartNet {
         let (socket, config, addresses) = with_namespace(&handle, collect)?;
         Ok(Self {
             socket,
+            handle,
             rollback: Rollback {
                 namespace: (meta.dev(), meta.ino()),
                 config,
@@ -182,15 +184,26 @@ impl StartNet {
         })
     }
 
-    /// Pin the original namespace before stopping a surviving supervisor.
-    /// After its death only a caller-supplied namespace has a stable path.
-    pub(crate) fn pending(dir: &Path, owner: &ProcessIdentity) -> io::Result<Option<Self>> {
+    pub(crate) fn namespace_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.handle.as_fd()
+    }
+
+    /// Reopen a fresh socket in the pinned namespace, never consuming
+    /// replies to a previous command. Without a pin, use a live supervisor
+    /// or the caller's original join path and verify namespace identity.
+    pub(crate) fn pending(
+        dir: &Path,
+        owner: &ProcessIdentity,
+        pinned: Option<fs::File>,
+    ) -> io::Result<Option<Self>> {
         let path = dir.join(ROLLBACK);
         if !path.try_exists()? || dir.join("control/started").try_exists()? {
             return Ok(None);
         }
         let rollback: Rollback = serde_json::from_reader(fs::File::open(path)?)?;
-        let handle = if owner.alive()? {
+        let handle = if let Some(handle) = pinned {
+            handle
+        } else if owner.alive()? {
             Self::namespace(owner)?
         } else {
             let plan: Plan = serde_json::from_reader(fs::File::open(dir.join(SANDBOX_NETNS))?)?;
@@ -204,7 +217,11 @@ impl StartNet {
             return Err(invalid("network namespace changed during start recovery"));
         }
         let socket = with_namespace(&handle, netlink_socket)?;
-        Ok(Some(Self { socket, rollback }))
+        Ok(Some(Self {
+            socket,
+            handle,
+            rollback,
+        }))
     }
 
     /// Publish the collected section to the guest control directory. A

@@ -18,7 +18,8 @@ use crate::runtime::exec::{self, ExecOptions};
 use crate::runtime::options::Options;
 use crate::runtime::signal;
 use crate::runtime::state::{Process, await_marker, error, lock, status};
-use crate::runtime::{member, recovery};
+use crate::runtime::transition::{self, Transition};
+use crate::runtime::{member, ownership, recovery};
 
 struct CreateOptions {
     bundle: PathBuf,
@@ -181,9 +182,63 @@ async fn remove_container(
     recovery::retire(dir, p)
 }
 
+async fn stop_and_remove(
+    dir: &Path,
+    p: &Process,
+    member: Option<&member::Owner>,
+    phase: Phase,
+    network: io::Result<Option<StartNet>>,
+) -> io::Result<()> {
+    if phase != Phase::Stopped {
+        if let Err(e) = kill_container(dir, p, phase == Phase::Running && member.is_none()).await
+            && p.owner.alive()?
+        {
+            return Err(e);
+        }
+        p.owner.wait_for_exit(Duration::from_secs(5)).await?;
+    }
+    remove_container(dir, p, member, network?.as_ref()).await
+}
+
+/// Called only for the generation whose command disappeared. Never undo a
+/// successful exec, even when its poststart callback has not returned.
+async fn resume(dir: &Path, interrupted: transition::Interrupted) -> io::Result<()> {
+    let action = interrupted.action;
+    if !recovery::published(dir, &interrupted.guard, action == transition::CREATE)? {
+        return Ok(());
+    }
+    let control = dir.join("control");
+    let p = Process::load(dir)?;
+    let network = StartNet::pending(dir, &p.owner, interrupted.namespace);
+    let member = member::Owner::load(dir)?;
+    let phase = status(&control, &p)?;
+    match action {
+        transition::START if control.join("started").try_exists()? => return Ok(()),
+        transition::START if !control.join("start").try_exists()? => {
+            if let Some(network) = network? {
+                network.restore_addresses(dir)?;
+            }
+            return Ok(());
+        }
+        transition::CREATE | transition::START | transition::DELETE => (),
+        _ => return Err(error("invalid interrupted command")),
+    }
+    stop_and_remove(dir, &p, member.as_ref(), phase, network).await
+}
+
 /// Run one lifecycle command using the options the shim passed.
 pub async fn run() -> io::Result<u8> {
     let mut args = env::args().skip(1).peekable();
+    if args.peek().is_some_and(|s| s == "__recover") {
+        args.next();
+        let dir = args
+            .next()
+            .ok_or_else(|| error("missing recovery directory"))?;
+        if let Some(interrupted) = transition::watch()? {
+            resume(Path::new(&dir), interrupted).await?;
+        }
+        return Ok(0);
+    }
     if args.peek().is_some_and(|s| s == "__member") {
         args.next();
         let control = PathBuf::from(
@@ -242,7 +297,7 @@ pub async fn run() -> io::Result<u8> {
 async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8> {
     let command = args
         .next()
-        .ok_or_else(|| error("expected create, start, state, exec, kill or delete"))?;
+        .ok_or_else(|| error("expected create, start, state, exec, kill, delete or reconcile"))?;
     let mut rest: Vec<_> = args.collect();
     if command == "features" && rest.is_empty() {
         println!("{}", crate::oci::features());
@@ -333,13 +388,14 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
                 return Err(error("start requires a created container"));
             }
             let mut network = if dir.join(SANDBOX_NETNS).try_exists()? {
-                if let Some(pending) = StartNet::pending(&dir, &p.owner)? {
+                if let Some(pending) = StartNet::pending(&dir, &p.owner, None)? {
                     pending.restore_addresses(&dir)?;
                 }
                 Some(StartNet::open(&p.owner)?)
             } else {
                 None
             };
+            let _transition = Transition::arm(&dir, guard, transition::START, network.as_ref())?;
             let mut released = false;
             let result = async {
                 if let Some(network) = network.as_mut() {
@@ -356,18 +412,8 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
             }
             .await;
             if let Err(reason) = result {
-                // Once start has been released, this generation cannot be
-                // retried. Stop it before handing the interface back.
-                if released {
-                    if let Err(e) = p.owner.signal(libc::SIGKILL)
-                        && p.owner.alive()?
-                    {
-                        return Err(e);
-                    }
-                    p.owner.wait_for_exit(Duration::from_secs(5)).await?;
-                }
                 let rollback = if released {
-                    remove_container(&dir, &p, member.as_ref(), network.as_ref()).await
+                    stop_and_remove(&dir, &p, member.as_ref(), phase, Ok(network)).await
                 } else if let Some(network) = &network {
                     network.restore_addresses(&dir)
                 } else {
@@ -394,21 +440,32 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
                 signal::forward(&host_process, sig)?;
             }
         }
-        "delete" if delete => {
-            if phase != Phase::Stopped && phase != Phase::Created && rest.is_empty() {
+        "delete" | "reconcile" => {
+            if command == "reconcile" {
+                let report = ownership::Report::inspect(&dir, &guard, &p, phase)?;
+                match rest.as_slice() {
+                    [] => {
+                        println!("{}", serde_json::to_string(&report)?);
+                        return Ok(0);
+                    }
+                    [flag, generation] if flag == "--remove" => {
+                        report.require_orphan(generation)?
+                    }
+                    _ => return Err(error("expected reconcile [--remove GENERATION] ID")),
+                }
+            } else if !delete {
+                return Err(error("expected delete [--force] ID"));
+            } else if phase != Phase::Stopped && phase != Phase::Created && rest.is_empty() {
                 return Err(error("cannot delete a running container"));
             }
-            let network = StartNet::pending(&dir, &p.owner);
-            if phase != Phase::Stopped {
-                if let Err(e) =
-                    kill_container(&dir, &p, phase == Phase::Running && member.is_none()).await
-                    && p.owner.alive()?
-                {
-                    return Err(e);
-                }
-                p.owner.wait_for_exit(Duration::from_secs(5)).await?;
-            }
-            remove_container(&dir, &p, member.as_ref(), network?.as_ref()).await?;
+            let network = StartNet::pending(&dir, &p.owner, None);
+            let _transition = Transition::arm(
+                &dir,
+                guard,
+                transition::DELETE,
+                network.as_ref().ok().and_then(Option::as_ref),
+            )?;
+            stop_and_remove(&dir, &p, member.as_ref(), phase, network).await?;
         }
         _ => return Err(error("unsupported command or arguments")),
     }

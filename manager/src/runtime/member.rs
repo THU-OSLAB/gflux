@@ -26,17 +26,39 @@ pub(super) struct Owner {
     process: ProcessIdentity,
 }
 
+fn is_sandbox(process: &Process) -> bool {
+    process
+        .identity
+        .annotations
+        .get("io.kubernetes.cri.container-type")
+        .is_some_and(|kind| kind == "sandbox")
+}
+
+/// The sandbox lock excludes publication of a new member while checking
+/// its dependants. A concurrently retiring member can only leave this set.
+pub(super) fn has_members(dir: &Path, sandbox: &Process) -> io::Result<bool> {
+    if !is_sandbox(sandbox) {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(dir.parent().unwrap())? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(oci::pod::valid_id)
+            && entry.file_type()?.is_dir()
+            && let Some(owner) = Owner::load(&entry.path())?
+            && owner.sandbox == sandbox.identity.id
+            && owner.process == sandbox.owner
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Owner {
     /// Called with the sandbox directory locked across the whole create.
     pub(super) fn running(sandbox: &Path) -> io::Result<Self> {
         let p = Process::load(sandbox)?;
-        if p.identity
-            .annotations
-            .get("io.kubernetes.cri.container-type")
-            .map(String::as_str)
-            != Some("sandbox")
-            || status(&sandbox.join("control"), &p)? != gflux_hooks::Phase::Running
-        {
+        if !is_sandbox(&p) || status(&sandbox.join("control"), &p)? != gflux_hooks::Phase::Running {
             return Err(error("member requires a running CRI sandbox"));
         }
         Ok(Self {

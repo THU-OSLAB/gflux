@@ -13,6 +13,7 @@ use rustix::fs::{CWD, FlockOperation, RenameFlags, flock, renameat_with};
 
 use super::member::Owner;
 use super::state::{Process, error, lock, matches_directory, open_directory};
+use super::transition::{self, Transition};
 use crate::oci::{Creation, hooks::Hooks};
 
 fn retired(dir: &Path) -> PathBuf {
@@ -41,7 +42,7 @@ pub(super) fn publish(
     plan: Creation,
     member: Option<&Owner>,
     cmd: &mut Command,
-) -> io::Result<(File, Child, Process, Hooks)> {
+) -> io::Result<(Transition, Child, Process, Hooks)> {
     let _root = lock_state_root(dir)?;
     let stage = discard_stage(dir)?;
     if dir.try_exists()? || retired(dir).try_exists()? {
@@ -49,7 +50,7 @@ pub(super) fn publish(
     }
     fs::DirBuilder::new().mode(0o700).create(&stage)?;
     let result = (|| {
-        let guard = lock(&stage)?;
+        let guard = Transition::arm(dir, lock(&stage)?, transition::CREATE, None)?;
         plan.stage(&stage)?;
         if let Some(owner) = member {
             owner.save(&stage)?;
@@ -58,6 +59,7 @@ pub(super) fn publish(
         let mut hooks = plan.hooks.unwrap_or_default();
         let record = (|| -> io::Result<Process> {
             let p = Process {
+                task: super::ownership::Task::capture(&plan.identity),
                 identity: plan.identity,
                 post_hooks: hooks.take_post(),
                 owner: ProcessIdentity::capture(child.id() as i32)?,
@@ -134,11 +136,37 @@ pub(super) fn lock_delete(dir: &Path) -> io::Result<Option<File>> {
         return Ok(Some(guard));
     }
     if matches_directory(&guard, &pending)? {
-        match Process::load(&pending) {
-            Ok(p) => finish(&pending, &p)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::remove_dir_all(pending)?,
-            Err(e) => return Err(e),
-        }
+        let _transition = Transition::arm(dir, guard, transition::DELETE, None)?;
+        resume_retired(&pending)?;
     }
     Ok(None)
+}
+
+/// The peer already shares the original lock. Never reopen an ID and act
+/// on a later generation just because its predecessor disappeared.
+pub(super) fn published(dir: &Path, guard: &File, creating: bool) -> io::Result<bool> {
+    if creating {
+        let _root = lock_state_root(dir)?;
+        let stage = dir.parent().unwrap().join(".creating+");
+        if matches_directory(guard, &stage)? {
+            fs::remove_dir_all(stage)?;
+            return Ok(false);
+        }
+    }
+    if matches_directory(guard, dir)? {
+        return Ok(true);
+    }
+    let pending = retired(dir);
+    if matches_directory(guard, &pending)? {
+        resume_retired(&pending)?;
+    }
+    Ok(false)
+}
+
+fn resume_retired(pending: &Path) -> io::Result<()> {
+    match Process::load(pending) {
+        Ok(p) => finish(pending, &p),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::remove_dir_all(pending),
+        Err(e) => Err(e),
+    }
 }

@@ -212,10 +212,11 @@ fn open_pidfd(pid: i32) -> io::Result<Option<AsyncFdIo>> {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: i32,
-    start_ticks: u64,
+    /// Start time in clock ticks since boot, from Linux procfs.
+    pub start_ticks: u64,
 }
 
 fn stat(pid: i32) -> io::Result<(bool, u64)> {

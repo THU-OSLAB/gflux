@@ -8,8 +8,10 @@ mod containerd;
 mod exec;
 mod member;
 mod options;
+mod ownership;
 mod recovery;
 mod signal;
 mod state;
+mod transition;
 
 pub use commands::run;

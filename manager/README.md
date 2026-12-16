@@ -18,7 +18,7 @@ instance's lifecycle. It launches the host process through its CLI.
 | `cli` | Every command implementation and host diagnostics |
 | `oci` | Snapshot OCI input, admit resource policy and prepare exports and the launch contract |
 | `launch` | Supervise the host Linux runtime process and its workload result |
-| `runtime` | OCI runtime commands (`create`, `start`, `state`, `exec`, `kill`, `delete`) used by the container shim |
+| `runtime` | OCI runtime commands (`create`, `start`, `state`, `exec`, `kill`, `delete`) used by the container shim and operator-driven task reconciliation |
 | `crates/platform/src/` | `process`, `pty`, `exports`, `cgroup` providers |
 
 `src/bin/gflux-runtime.rs` is a thin entry point: the lifecycle implementation
@@ -58,26 +58,30 @@ start gate, the runtime tears down that generation before returning the error.
 
 #### Interrupted commands
 
-Use the same runtime root for recovery. The runtime publishes a complete
-directory before the supervisor may acquire resources. A later create or
-delete discards any unpublished staging directory. For a published container,
-check `state` and use `delete --force ID` to abandon that generation. This
-also resumes a deletion interrupted after the public state disappeared.
-The ID remains reserved until cleanup and poststop processing finish.
+Each create, start and delete arms a short-lived recovery process before
+changing resources. It shares the instance lock and, during IPv4 handoff,
+holds a descriptor for the original network namespace. The CLI waits for
+the peer to acknowledge these descriptors. On normal return the peer exits.
+It does not run alongside the application after the command ends.
 
-Before the start gate opens, another start can undo an interrupted IPv4
-handoff and collect the configuration again. Once the gate opens, never
-issue a second start for that generation. The guest's started marker commits
-the handoff. Keep a joined namespace accessible at its original path through
-cleanup. If the namespace or interface changed, restore access to the
-original resource and retry deletion. A runtime-created namespace has no
-reopen path once its supervisor exits.
+| Interrupted command | If the CLI disappears without reporting completion |
+| --- | --- |
+| Create | Discard unpublished state or stop and remove the published generation. A completed create leaves the container available for start. |
+| Start before release | Restore the network and leave the container available for another start. |
+| Start after release | Stop and remove an uncommitted generation. If the guest has published `started`, preserve the workload even during a poststart hook. |
+| Delete | Finish resource cleanup and resume poststop from the first unacknowledged callback. The ID remains reserved until this finishes. |
 
-The runtime records each completed poststop attempt, including a hook error.
-A crash between an external side effect and its acknowledgement can cause
-that hook to run again. Use idempotent hooks. Recovery requires another CLI
-operation and intact runtime state. It does not replay poststart or provide
-power-loss recovery.
+Normal errors still go back to the caller. If automatic cleanup fails or
+the recovery process also dies, use the same runtime root and retry
+`delete --force ID`. This also works after public state has disappeared.
+Keep the original join path available for retries. With no live namespace
+descriptor or supervisor, the runtime can only reopen a joined namespace
+after checking its identity. A runtime-created namespace has no such path.
+
+Poststop errors count as completed attempts. Use idempotent hooks because
+a crash between an external side effect and its acknowledgement can cause
+a retry. Recovery requires intact runtime state. It does not replay
+poststart, monitor completed commands or provide power-loss recovery.
 
 `gflux-runtime features` reports recognized Linux namespaces, capabilities,
 cgroup v2, ID-mapped mounts, seccomp and guest security module support. Its
@@ -87,6 +91,42 @@ kernel, controllers and policies.
 
 The private state format has changed. Stop and delete containers with their
 original runtime before replacing it. There is no live migration of state.
+
+### Containerd ownership and recovery
+
+Let containerd reconnect to its shim or run its own cleanup first. For an
+unresolved task, inspect one ID from the original runtime root and PID
+namespace. This gflux extension leaves the OCI state response unchanged.
+
+```sh
+gflux-runtime --root ROOT reconcile ID
+```
+
+The JSON report separates OCI `status` from `ownership`. It includes an opaque
+`generation` for the locked instance and, when recorded, the original
+containerd `namespace` and `shimPid`.
+
+| Ownership | Meaning |
+| --- | --- |
+| `untracked` | No verified direct runc-v2 shim at create. Standalone OCI containers stay under their caller's control. |
+| `managed` | The original shim process is live, including while containerd restarts. |
+| `pending` | The shim exited and the original task bundle still exists. Allow containerd to recover it. |
+| `replaced` | The task directory or its parent changed identity. Investigate the replacement. |
+| `hasMembers` | An otherwise abandoned sandbox still has published members. Resolve those first. |
+| `orphaned` | The original shim exited, the original namespace directory is intact, the task entry is absent and no members depend on this generation. |
+
+A missing task entry can also mean that an operator moved it. Only after
+confirming abandonment, pass the generation from that report to stop and
+remove the instance. The runtime checks eligibility again under the lock.
+
+```sh
+gflux-runtime --root ROOT reconcile --remove GENERATION ID
+```
+
+This operation uses the normal teardown and poststop path. It leaves
+containerd metadata, snapshot management and CNI leases to their owners.
+No elapsed timeout triggers automatic removal. Unknown launchers and
+records without shim metadata are ineligible.
 
 ### Process and namespace settings
 

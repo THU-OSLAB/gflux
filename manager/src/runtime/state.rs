@@ -17,6 +17,8 @@ use tokio::time::{Instant, timeout_at};
 pub(super) struct Process {
     pub(super) identity: gflux_hooks::Identity,
     pub(super) post_hooks: crate::oci::hooks::PostHooks,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) task: Option<super::ownership::Task>,
     #[serde(flatten)]
     pub(super) owner: ProcessIdentity,
 }
