@@ -2,6 +2,9 @@
 resolver = "3"
 members = ["abi", "init", "manager", "manager/crates/platform", "host"]
 
+[workspace.package]
+license = "GPL-2.0-only"
+
 [profile.dev]
 panic = "abort"
 
