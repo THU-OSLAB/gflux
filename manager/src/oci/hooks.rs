@@ -1,6 +1,6 @@
 //! Freeze the runtime and container hook lists from the admitted bundle.
 use super::invalid;
-use gflux_hooks::{ContainerHooks, Hook, Identity, State};
+use gflux_hooks::{ContainerHooks, Hook, Identity, Phase, State};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
@@ -108,28 +108,30 @@ impl Hooks {
     }
 }
 
-fn notify(hook: &Hook, state: &State<'_>) {
-    if let Err(e) = hook.run(state) {
-        eprintln!("gflux-runtime: warning: {e}");
-    }
-}
-
 impl PostHooks {
-    pub(crate) fn poststart(&self, state: &State<'_>) {
-        for hook in &self.poststart {
-            notify(hook, state);
-        }
-    }
-
-    pub(crate) fn poststop(&self, state: &State<'_>, pending: &Path) -> io::Result<()> {
-        for (index, hook) in self.poststop.iter().enumerate() {
-            let done = pending.join(format!("poststop-{index}"));
-            if !done.try_exists()? {
-                notify(hook, state);
-                // OCI treats a hook error as a warning. Only an interrupted
-                // attempt lacks acknowledgement and may run again on retry.
-                File::create_new(done)?;
+    /// Acknowledge each completed attempt, including OCI warning-only errors.
+    /// An interrupted hook may run again, so its effects must be idempotent.
+    pub(crate) fn notify(&self, state: &State<'_>, dir: &Path, recovering: bool) -> io::Result<()> {
+        let (stage, hooks) = match state.status {
+            Phase::Running => ("poststart", &self.poststart),
+            Phase::Stopped => ("poststop", &self.poststop),
+            _ => unreachable!(),
+        };
+        for (index, hook) in hooks.iter().enumerate() {
+            let done = dir.join(format!("{stage}-{index}"));
+            if done.try_exists()? {
+                continue;
             }
+            if recovering && !trusted() {
+                return Err(invalid(
+                    "recovering pending hooks requires GFLUX_TRUSTED_HOOKS=1",
+                ));
+            }
+            if let Err(e) = hook.run(state) {
+                eprintln!("gflux-runtime: warning: {e}");
+            }
+            File::create_new(done)?.sync_all()?;
+            File::open(dir)?.sync_all()?;
         }
         Ok(())
     }

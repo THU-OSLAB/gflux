@@ -143,7 +143,8 @@ impl<'a> Report<'a> {
     ) -> io::Result<Self> {
         let meta = guard.metadata()?;
         let generation = format!(
-            "{}-{}-{}-{}",
+            "{}-{}-{}-{}-{}",
+            p.boot_id,
             meta.dev(),
             meta.ino(),
             p.owner.pid,

@@ -176,10 +176,10 @@ async fn remove_container(
     }
     let restored = network.map(|n| n.restore_addresses(dir)).transpose();
     if member.is_none() {
-        cgroup::cleanup(dir)?;
+        cgroup::cleanup(dir, &p.boot_id)?;
     }
     restored?;
-    recovery::retire(dir, p)
+    recovery::retire(dir, p, false)
 }
 
 async fn stop_and_remove(
@@ -213,7 +213,14 @@ async fn resume(dir: &Path, interrupted: transition::Interrupted) -> io::Result<
     let member = member::Owner::load(dir)?;
     let phase = status(&control, &p)?;
     match action {
-        transition::START if control.join("started").try_exists()? => return Ok(()),
+        transition::START if control.join("started").try_exists()? => {
+            // The marker can be published after the earlier status sample.
+            // Recheck liveness after observing it before sending a PID.
+            if p.owner.alive()? {
+                p.post_hooks.notify(&p.state(Phase::Running), dir, false)?;
+            }
+            return Ok(());
+        }
         transition::START if !control.join("start").try_exists()? => {
             if let Some(network) = network? {
                 network.restore_addresses(dir)?;
@@ -294,10 +301,21 @@ pub async fn run() -> io::Result<u8> {
     result
 }
 
+fn runtime_root(path: &Path) -> io::Result<PathBuf> {
+    let root = fs::canonicalize(path)?;
+    let meta = fs::metadata(&root)?;
+    if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
+        return Err(error(
+            "runtime root must be owned by the caller and protected from other writers",
+        ));
+    }
+    Ok(root)
+}
+
 async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Result<u8> {
-    let command = args
-        .next()
-        .ok_or_else(|| error("expected create, start, state, exec, kill, delete or reconcile"))?;
+    let command = args.next().ok_or_else(|| {
+        error("expected create, start, state, exec, kill, delete, recover or reconcile")
+    })?;
     let mut rest: Vec<_> = args.collect();
     if command == "features" && rest.is_empty() {
         println!("{}", crate::oci::features());
@@ -305,6 +323,15 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
     }
     if command == "--version" && rest.is_empty() {
         println!("gflux-runtime {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
+    if command == "recover" {
+        let id = match rest.as_slice() {
+            [] => None,
+            [id] if pod::valid_id(id) => Some(id.as_str()),
+            _ => return Err(error("expected recover [ID]")),
+        };
+        recovery::recover(&runtime_root(root)?, id)?;
         return Ok(0);
     }
     let (id, signal) = if command == "kill" {
@@ -337,17 +364,11 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
     } else {
         None
     };
-    let root = match fs::canonicalize(root) {
+    let root = match runtime_root(root) {
         Ok(root) => root,
         Err(e) if delete && e.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e),
     };
-    let meta = fs::metadata(&root)?;
-    if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
-        return Err(error(
-            "runtime root must be owned by the caller and protected from other writers",
-        ));
-    }
     let dir = root.join(&id);
     let control = dir.join("control");
     if let Some((options, mut plan)) = creating {
@@ -426,7 +447,10 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
                 }
                 return Err(reason);
             }
-            p.post_hooks.poststart(&p.state(Phase::Running));
+            // An acknowledgement failure after exec cannot roll back start.
+            if let Err(e) = p.post_hooks.notify(&p.state(Phase::Running), &dir, false) {
+                eprintln!("gflux-runtime: warning: poststart progress: {e}");
+            }
         }
         "kill" => {
             let sig = signal::parse(signal.as_deref().unwrap())?;

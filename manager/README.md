@@ -68,20 +68,45 @@ It does not run alongside the application after the command ends.
 | --- | --- |
 | Create | Discard unpublished state or stop and remove the published generation. A completed create leaves the container available for start. |
 | Start before release | Restore the network and leave the container available for another start. |
-| Start after release | Stop and remove an uncommitted generation. If the guest has published `started`, preserve the workload even during a poststart hook. |
+| Start after release | Stop and remove an uncommitted generation. If the guest has published `started`, preserve the workload and resume unacknowledged poststart callbacks while it is running. |
 | Delete | Finish resource cleanup and resume poststop from the first unacknowledged callback. The ID remains reserved until this finishes. |
 
-Normal errors still go back to the caller. If automatic cleanup fails or
-the recovery process also dies, use the same runtime root and retry
-`delete --force ID`. This also works after public state has disappeared.
-Keep the original join path available for retries. With no live namespace
-descriptor or supervisor, the runtime can only reopen a joined namespace
-after checking its identity. A runtime-created namespace has no such path.
+If both the CLI and recovery peer die, keep the same runtime root. Use
+`recover ID` to finish pending poststart hooks for a running container or
+poststop hooks for a retiring one. Use `delete --force ID` to abandon an
+instance. Keep the original network join path available for retries.
+Without a namespace descriptor or supervisor the runtime can only reopen
+a joined namespace after checking its identity.
 
-Poststop errors count as completed attempts. Use idempotent hooks because
-a crash between an external side effect and its acknowledgement can cause
-a retry. Recovery requires intact runtime state. It does not replay
-poststart, monitor completed commands or provide power-loss recovery.
+Poststart and poststop share per-hook completion records. A warning-only
+hook failure counts as a completed attempt. A crash between an external
+effect and its acknowledgement can repeat the effect. Use idempotent hooks.
+Explicit recovery requires `GFLUX_TRUSTED_HOOKS=1` before executing any
+pending callback. Enable this only for trusted state and executables.
+
+#### Recovery after a host reboot
+
+Provision a dedicated, protected local state directory on persistent
+storage and use the same `--root` for all commands. The default
+`/run/gflux` is normally volatile. Records lost with a tmpfs cannot be
+recovered. Run the following after mounting the state filesystem, before
+starting new tasks. Substitute the actual runtime root.
+
+```sh
+gflux-runtime --root /var/lib/gflux/runtime recover
+```
+
+With no ID, `recover` retires previous-boot generations and resumes their
+poststop callbacks. It drops old cgroup bookkeeping without removing any
+current kernel objects. It leaves current-boot instances alone. A malformed
+instance record causes a reported error and remains available for inspection.
+Fix the reported issue and rerun recovery. A named `recover ID` can also
+retire a single previous-boot instance.
+
+The runtime binds kernel identities to the Linux boot ID. It never replays
+poststart for a previous boot or signals an old PID during recovery. This
+restores runtime bookkeeping only. The engine and storage providers remain
+responsible for restarting workloads, snapshot recovery and CNI allocation.
 
 `gflux-runtime features` reports recognized Linux namespaces, capabilities,
 cgroup v2, ID-mapped mounts, seccomp and guest security module support. Its

@@ -228,13 +228,46 @@ fn records(path: &Path) -> io::Result<Vec<Created>> {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct Retired {
+    boot_id: String,
+    nodes: Vec<Created>,
+}
+
+impl Retired {
+    fn read(path: &Path) -> io::Result<Option<Self>> {
+        match File::open(path) {
+            Ok(fd) => Ok(Some(serde_json::from_reader(fd)?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Discard a prior boot's journal and any unpublished temporary file.
+/// The caller holds the state root lock across journal access.
+pub fn discard_previous(root: &Path, boot: &str) -> io::Result<()> {
+    let path = root.join(".cgroups+retired");
+    if Retired::read(&path)?.is_some_and(|r| r.boot_id != boot) {
+        fs::remove_file(path)?;
+    }
+    let temp = root.join(".cgroups+retired.tmp");
+    if temp.try_exists()? {
+        fs::remove_file(temp)?;
+    }
+    Ok(())
+}
+
 /// Keep busy runtime-created ancestors for the last container sharing them.
 /// The '+' in the journal name is outside the container ID alphabet.
-pub fn cleanup(state: &Path) -> io::Result<()> {
-    let _lock = lock_state_root(state)?;
+pub fn cleanup(state: &Path, boot: &str) -> io::Result<()> {
+    let root_lock = lock_state_root(state)?;
     let root = state.parent().unwrap();
     let journal = root.join(".cgroups+retired");
-    let mut nodes = records(&journal)?;
+    let mut nodes = Retired::read(&journal)?
+        .filter(|r| r.boot_id == boot)
+        .map(|r| r.nodes)
+        .unwrap_or_default();
     nodes.extend(records(&state.join(RECORD))?);
     nodes.sort_by(|a, b| {
         (a.path.components().count(), &a.path, a.dev, a.ino).cmp(&(
@@ -263,11 +296,19 @@ pub fn cleanup(state: &Path) -> io::Result<()> {
             .custom_flags(libc::O_NOFOLLOW)
             .mode(0o600)
             .open(&temp)?;
-        serde_json::to_writer(&fd, &busy)?;
+        serde_json::to_writer(
+            &fd,
+            &Retired {
+                boot_id: boot.to_owned(),
+                nodes: busy,
+            },
+        )?;
         fd.sync_all()?;
         fs::rename(temp, journal)?;
+        root_lock.sync_all()?;
     } else if journal.try_exists()? {
         fs::remove_file(journal)?;
+        root_lock.sync_all()?;
     }
     Ok(())
 }

@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
 use gflux_hooks::Phase;
-use platform::cgroup::lock_state_root;
+use platform::cgroup::{self, lock_state_root};
 use platform::process::ProcessIdentity;
 use rustix::fs::{CWD, FlockOperation, RenameFlags, flock, renameat_with};
 
 use super::member::Owner;
-use super::state::{Process, error, lock, matches_directory, open_directory};
+use super::state::{Process, boot_id, error, lock, matches_directory, open_directory, status};
 use super::transition::{self, Transition};
 use crate::oci::{Creation, hooks::Hooks};
 
@@ -25,8 +25,8 @@ fn retired(dir: &Path) -> PathBuf {
 
 /// Only one publisher can own the staging directory. No supervisor may
 /// consume its contents until publication, so a leftover is disposable.
-fn discard_stage(dir: &Path) -> io::Result<PathBuf> {
-    let stage = dir.parent().unwrap().join(".creating+");
+fn discard_stage(root: &Path) -> io::Result<PathBuf> {
+    let stage = root.join(".creating+");
     match fs::remove_dir_all(&stage) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -43,8 +43,8 @@ pub(super) fn publish(
     member: Option<&Owner>,
     cmd: &mut Command,
 ) -> io::Result<(Transition, Child, Process, Hooks)> {
-    let _root = lock_state_root(dir)?;
-    let stage = discard_stage(dir)?;
+    let root = lock_state_root(dir)?;
+    let stage = discard_stage(dir.parent().unwrap())?;
     if dir.try_exists()? || retired(dir).try_exists()? {
         return Err(error("container already exists or deletion is incomplete"));
     }
@@ -59,13 +59,25 @@ pub(super) fn publish(
         let mut hooks = plan.hooks.unwrap_or_default();
         let record = (|| -> io::Result<Process> {
             let p = Process {
+                boot_id: boot_id()?,
                 task: super::ownership::Task::capture(&plan.identity),
                 identity: plan.identity,
                 post_hooks: hooks.take_post(),
                 owner: ProcessIdentity::capture(child.id() as i32)?,
             };
-            serde_json::to_writer(File::create_new(stage.join("process.json"))?, &p)?;
+            // The supervisor is still behind the root lock. Make its
+            // recovery record durable before it can acquire resources.
+            let record = File::create_new(stage.join("process.json"))?;
+            serde_json::to_writer(&record, &p)?;
+            record.sync_all()?;
+            open_directory(&stage)?.sync_all()?;
             renameat_with(CWD, &stage, CWD, dir, RenameFlags::NOREPLACE)?;
+            if let Err(e) = root.sync_all() {
+                // Still behind the publication barrier. Withdraw the ID
+                // before reporting failure to the creator.
+                fs::rename(dir, &stage)?;
+                return Err(e);
+            }
             Ok(p)
         })();
         match record {
@@ -77,7 +89,7 @@ pub(super) fn publish(
             }
         }
     })();
-    if result.is_err() {
+    if result.is_err() && stage.try_exists()? {
         fs::remove_dir_all(stage)?;
     }
     result
@@ -96,22 +108,32 @@ pub(super) fn await_publication(dir: &Path) -> io::Result<()> {
 
 /// The directory lock follows the inode across rename. Keep the ID
 /// reserved until every poststop attempt has been acknowledged.
-pub(super) fn retire(dir: &Path, p: &Process) -> io::Result<()> {
+pub(super) fn retire(dir: &Path, p: &Process, recovering: bool) -> io::Result<()> {
     let pending = retired(dir);
     fs::DirBuilder::new()
         .mode(0o700)
         .recursive(true)
         .create(pending.parent().unwrap())?;
     renameat_with(CWD, dir, CWD, &pending, RenameFlags::NOREPLACE)?;
-    finish(&pending, p)
+    finish(&pending, p, recovering)
 }
 
-fn finish(pending: &Path, p: &Process) -> io::Result<()> {
-    p.post_hooks.poststop(&p.state(Phase::Stopped), pending)?;
-    // Remove the record first. A crash during recursive removal must
-    // never replay hooks whose acknowledgements have already disappeared.
+fn finish(pending: &Path, p: &Process, recovering: bool) -> io::Result<()> {
+    // Also cover a retry after an interrupted rename, before callbacks.
+    let retired = pending.parent().unwrap();
+    open_directory(retired)?.sync_all()?;
+    open_directory(retired.parent().unwrap())?.sync_all()?;
+    p.post_hooks
+        .notify(&p.state(Phase::Stopped), pending, recovering)?;
+    // Persist removal of the record before dropping acknowledgements.
     fs::remove_file(pending.join("process.json"))?;
-    fs::remove_dir_all(pending)
+    prune(pending)
+}
+
+fn prune(pending: &Path) -> io::Result<()> {
+    open_directory(pending)?.sync_all()?;
+    fs::remove_dir_all(pending)?;
+    open_directory(pending.parent().unwrap())?.sync_all()
 }
 
 /// Pin one generation before waiting for a concurrent operation. Its
@@ -120,7 +142,7 @@ pub(super) fn lock_delete(dir: &Path) -> io::Result<Option<File>> {
     let pending = retired(dir);
     let guard = {
         let _root = lock_state_root(dir)?;
-        discard_stage(dir)?;
+        discard_stage(dir.parent().unwrap())?;
         match open_directory(dir) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => match open_directory(&pending) {
@@ -137,7 +159,7 @@ pub(super) fn lock_delete(dir: &Path) -> io::Result<Option<File>> {
     }
     if matches_directory(&guard, &pending)? {
         let _transition = Transition::arm(dir, guard, transition::DELETE, None)?;
-        resume_retired(&pending)?;
+        resume_retired(&pending, false)?;
     }
     Ok(None)
 }
@@ -158,15 +180,111 @@ pub(super) fn published(dir: &Path, guard: &File, creating: bool) -> io::Result<
     }
     let pending = retired(dir);
     if matches_directory(guard, &pending)? {
-        resume_retired(&pending)?;
+        resume_retired(&pending, false)?;
     }
     Ok(false)
 }
 
-fn resume_retired(pending: &Path) -> io::Result<()> {
-    match Process::load(pending) {
-        Ok(p) => finish(pending, &p),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::remove_dir_all(pending),
+fn resume_retired(pending: &Path, recovering: bool) -> io::Result<()> {
+    let record = if recovering {
+        Process::record(pending)
+    } else {
+        Process::load(pending)
+    };
+    match record {
+        Ok(p) => finish(pending, &p, recovering),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => prune(pending),
         Err(e) => Err(e),
+    }
+}
+
+/// Restart recovery never uses a previous boot's PIDs, namespace paths,
+/// cgroup inodes or shim identity. A named recovery can also finish
+/// poststart for a live generation when both the CLI and its peer died.
+pub(super) fn recover(root: &Path, id: Option<&str>) -> io::Result<()> {
+    let boot = boot_id()?;
+    if let Some(id) = id {
+        let dir = root.join(id);
+        let _guard = match lock(&dir) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let pending = retired(&dir);
+                let _guard = lock(&pending)?;
+                return resume_retired(&pending, true);
+            }
+            Err(e) => return Err(e),
+        };
+        let p = Process::record(&dir)?;
+        if p.boot_id != boot {
+            return retire(&dir, &p, true);
+        }
+        if status(&dir.join("control"), &p)? != Phase::Running {
+            return Err(error("poststart recovery requires a running container"));
+        }
+        return p.post_hooks.notify(&p.state(Phase::Running), &dir, true);
+    }
+    {
+        let guard = lock(root)?;
+        discard_stage(root)?;
+        cgroup::discard_previous(root, &boot)?;
+        guard.sync_all()?;
+    }
+    // Collect retired entries first. Never revisit an instance which
+    // failed midway through retirement during this invocation.
+    let pending = root.join(".deleting+");
+    let mut failures = 0;
+    for parent in [&pending, root] {
+        if !parent.try_exists()? {
+            continue;
+        }
+        // Snapshot names before renaming entries out of this directory.
+        let entries = fs::read_dir(parent)?.collect::<io::Result<Vec<_>>>()?;
+        for entry in entries {
+            if !entry
+                .file_name()
+                .to_str()
+                .is_some_and(crate::oci::pod::valid_id)
+                || !entry.file_type()?.is_dir()
+            {
+                continue;
+            }
+            let dir = entry.path();
+            if let Err(e) = recover_previous(&dir, parent == pending, &boot) {
+                eprintln!("gflux-runtime: recover {}: {e}", dir.display());
+                failures += 1;
+            }
+        }
+    }
+    if failures > 0 {
+        return Err(io::Error::other(format!(
+            "{failures} container recovery failures"
+        )));
+    }
+    Ok(())
+}
+
+fn recover_previous(dir: &Path, pending: bool, boot: &str) -> io::Result<()> {
+    let guard = match open_directory(dir) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    flock(&guard, FlockOperation::LockExclusive)?;
+    if !matches_directory(&guard, dir)? {
+        return Ok(());
+    }
+    let p = match Process::record(dir) {
+        Ok(p) => p,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && pending => return prune(dir),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if p.boot_id == boot {
+        return Ok(());
+    }
+    if pending {
+        finish(dir, &p, true)
+    } else {
+        retire(dir, &p, true)
     }
 }

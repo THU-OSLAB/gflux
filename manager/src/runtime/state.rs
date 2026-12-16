@@ -15,6 +15,7 @@ use tokio::time::{Instant, timeout_at};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Process {
+    pub(super) boot_id: String,
     pub(super) identity: gflux_hooks::Identity,
     pub(super) post_hooks: crate::oci::hooks::PostHooks,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -23,11 +24,37 @@ pub(super) struct Process {
     pub(super) owner: ProcessIdentity,
 }
 
+pub(super) fn boot_id() -> io::Result<String> {
+    // A missing procfs must never be mistaken for an absent process record.
+    Ok(fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map_err(|e| io::Error::other(format!("read kernel boot ID: {e}")))?
+        .trim()
+        .to_owned())
+}
+
 impl Process {
     pub(super) fn load(dir: &Path) -> io::Result<Self> {
-        Ok(serde_json::from_reader(File::open(
-            dir.join("process.json"),
-        )?)?)
+        let p = Self::record(dir)?;
+        if p.boot_id != boot_id()? {
+            return Err(error(
+                "container belongs to a previous boot, run recover first",
+            ));
+        }
+        Ok(p)
+    }
+
+    /// Only restart recovery may consume a record without a matching boot.
+    pub(super) fn record(dir: &Path) -> io::Result<Self> {
+        let p: Self = serde_json::from_reader(File::open(dir.join("process.json"))?)?;
+        let uuid = p.boot_id.len() == 36
+            && p.boot_id.bytes().enumerate().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => c == b'-',
+                _ => c.is_ascii_hexdigit(),
+            });
+        if dir.file_name() != Some(p.identity.id.as_ref()) || !uuid {
+            return Err(error("invalid container identity or boot ID"));
+        }
+        Ok(p)
     }
 
     pub(super) fn state(&self, phase: Phase) -> State<'_> {
