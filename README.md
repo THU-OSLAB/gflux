@@ -14,6 +14,28 @@ sandbox, avoiding gVisor's compatibility gaps and syscall interception overhead.
 A Debian 13 container booting `systemd` as PID 1 inside gflux, running a
 Wayland GNOME desktop over RDP and Firefox ESR.
 
+## Application compatibility
+
+**All eight workloads below passed** on x86-64 with Docker 29.10.2 and
+gflux. Each ran as a non-root user with all Linux capabilities dropped
+and `no-new-privileges` enabled.
+
+| Application or runtime | Version tested | Verified behavior |
+| --- | --- | --- |
+| PostgreSQL | 16.16 | Role permissions, transaction isolation, crash recovery and offline page checksums |
+| Redis | 7.0.15 | Concurrent clients, key expiry, background saves and recovery from RDB and AOF files |
+| SQLite | 3.45.1 | Reader snapshots, writer contention and WAL recovery after an unclean exit |
+| Nginx | 1.24.0 | Static files, worker replacement on reload and graceful shutdown |
+| Python | 3.12.3 | Multiprocessing with `fork` and `spawn`, `ctypes` callbacks and `asyncio` subprocesses |
+| Node.js | 18.19.1 | V8 TurboFan compilation, worker threads, asynchronous file I/O and HTTP |
+| OpenJDK | 21.0.13.1 | HotSpot JIT compilation, virtual threads, memory-mapped files and full GC |
+| Go | 1.22.2 | Goroutines on distinct OS threads and 24 concurrent HTTP requests |
+
+The database tests reopened the same data volume in a fresh container.
+Compiler logs confirmed JIT compilation in both V8 and HotSpot.
+At the syscall level, **304 distinct Linux Test Project (LTP) cases** have
+passed across 11 selected test groups.
+
 ## Architecture
 
 ![gflux application kernel architecture](playground/assets/architecture.png)
