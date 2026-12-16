@@ -58,7 +58,7 @@ pub(crate) fn bind(root: &Path, tag: &str, target: &CStr, flags: u64) -> io::Res
     } else {
         MountAttrFlags::empty()
     };
-    mount::set_attributes(&tree, set, clear, false)?;
+    mount::set_attributes(&tree, set, clear, false, None)?;
     move_mount(
         &tree,
         c"",

@@ -47,7 +47,7 @@ fn path_policy(root: &OwnedFd, path: &str, masked: bool) -> io::Result<()> {
             | MountAttrFlags::MOUNT_ATTR_NODEV
             | MountAttrFlags::MOUNT_ATTR_NOEXEC;
     }
-    mount::set_attributes(&tree, attributes, MountAttrFlags::empty(), true)?;
+    mount::set_attributes(&tree, attributes, MountAttrFlags::empty(), true, None)?;
     move_mount(
         &tree,
         "",

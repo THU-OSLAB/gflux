@@ -5,10 +5,14 @@ pub(crate) mod attachments;
 mod capabilities;
 mod config;
 mod devices;
+pub(crate) mod hooks;
+mod idmap;
 mod limits;
 mod mounts;
 mod netns;
 pub(crate) mod pod;
+mod scheduling;
+mod storage;
 
 pub(crate) use netns::{SANDBOX_NETNS, StartNet};
 
@@ -50,6 +54,8 @@ pub struct Prepared {
 
 /// Process policy checks and derived values, shared by the workload and exec.
 struct AdmittedProcess {
+    scheduler: Option<launch::Scheduler>,
+    io_priority: Option<u32>,
     rlimits: Vec<(u32, u64, u64)>,
     capabilities: (u32, [u64; launch::CAP_SETS]),
     umask: u32,
@@ -62,6 +68,7 @@ struct Admitted {
     resources: gflux_abi::boot::CgroupResources,
     process: AdmittedProcess,
     namespaces: u32,
+    user_maps: Option<(String, String)>,
     netns: Option<netns::Plan>,
     port_start: Option<u16>,
     ping_group_range: Option<(u32, u32)>,
@@ -69,12 +76,54 @@ struct Admitted {
     mount_caches: BTreeMap<String, Cache>,
 }
 
-/// Validate a bundle's OCI document without creating any runtime state. The
-/// runtime shim calls this before it creates the runtime root or container dir.
-pub(crate) fn validate(bundle: &Path) -> io::Result<()> {
-    let base = fs::canonicalize(bundle)?;
-    let config = Config::load(&base)?;
-    admit(&config).map(|_| ())
+/// One bounded read of config.json serves admission, Pod selection and the
+/// supervisor. The private handoff is consumed before publishing any export.
+pub(crate) struct Creation {
+    pub(crate) sandbox: Option<String>,
+    pub(crate) identity: gflux_hooks::Identity,
+    pub(crate) hooks: Option<hooks::Hooks>,
+    document: Vec<u8>,
+}
+
+impl Creation {
+    pub(crate) fn read(bundle: &Path, id: &str) -> io::Result<Self> {
+        let document = config::read(&bundle.join("config.json"))?;
+        let config = Config::parse(&document)?;
+        admit(&config)?;
+        Ok(Self {
+            sandbox: pod::owner(&config, id)?,
+            identity: gflux_hooks::Identity {
+                oci_version: config.oci_version,
+                id: id.to_owned(),
+                bundle: bundle.to_owned(),
+                annotations: config.annotations,
+            },
+            hooks: config.hooks,
+            document,
+        })
+    }
+
+    pub(crate) fn stage(&self, dir: &Path) -> io::Result<()> {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o400)
+            .open(dir.join("create.json"))?
+            .write_all(&self.document)
+    }
+}
+
+fn launch_config(base: &Path, control: Option<&Path>) -> io::Result<Config> {
+    let Some(control) = control else {
+        return Config::parse(&config::read(&base.join("config.json"))?);
+    };
+    let path = control
+        .parent()
+        .ok_or_else(|| invalid("missing runtime state directory"))?
+        .join("create.json");
+    let bytes = config::read(&path)?;
+    fs::remove_file(path)?;
+    Config::parse(&bytes)
 }
 
 fn admit_process(process: &config::Process) -> io::Result<AdmittedProcess> {
@@ -120,7 +169,40 @@ fn admit_process(process: &config::Process) -> io::Result<AdmittedProcess> {
     if umask > 0o777 {
         return Err(invalid("invalid process user umask"));
     }
+    for value in process
+        .apparmor_profile
+        .iter()
+        .chain(&process.selinux_label)
+    {
+        admission::valid_string(value)?;
+        if value.contains(['\n', '\r']) {
+            return Err(invalid("invalid security label"));
+        }
+    }
+    if process
+        .apparmor_profile
+        .as_ref()
+        .is_some_and(|s| !s.is_empty())
+        && process
+            .selinux_label
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
+    {
+        return Err(invalid(
+            "AppArmor and SELinux require separate guest security modules",
+        ));
+    }
     Ok(AdmittedProcess {
+        scheduler: process
+            .scheduler
+            .as_ref()
+            .map(scheduling::Schedule::normalize)
+            .transpose()?,
+        io_priority: process
+            .io_priority
+            .as_ref()
+            .map(scheduling::IoPriority::normalize)
+            .transpose()?,
         rlimits,
         capabilities,
         umask,
@@ -147,6 +229,10 @@ fn process_launch(mut process: config::Process, admitted: AdmittedProcess) -> La
             } else {
                 0
             },
+        scheduler: admitted.scheduler,
+        io_priority: admitted.io_priority,
+        apparmor_profile: process.apparmor_profile.filter(|s| !s.is_empty()),
+        selinux_label: process.selinux_label.filter(|s| !s.is_empty()),
         oom_score_adj: process.oom_score_adj,
         uid: process.user.uid,
         gid: process.user.gid,
@@ -203,6 +289,9 @@ pub(crate) fn exec_request(path: &Path) -> io::Result<ExecRequest> {
 
 /// Every check and derived value that depends only on the OCI document.
 fn admit(config: &Config) -> io::Result<Admitted> {
+    if let Some(hooks) = &config.hooks {
+        hooks.validate()?;
+    }
     admission::validate_device_rules(config)?;
     let mut resources = limits::cgroup(&config.linux.resources)?;
     let cpu_weight = limits::cpu_weight(config.linux.resources.cpu.shares)?;
@@ -226,6 +315,12 @@ fn admit(config: &Config) -> io::Result<Admitted> {
     } else {
         namespaces(&config.linux.namespaces)?
     };
+    let user_maps = idmap::maps(&config.linux.uid_mappings, &config.linux.gid_mappings)?;
+    if (namespace_mask & launch::NEWUSER != 0) != user_maps.is_some() {
+        return Err(invalid(
+            "private user namespace requires UID and GID mappings",
+        ));
+    }
     let (port_start, ping_group_range) = sysctls(&config.linux.sysctl, namespace_mask)?;
     admission::validate_policy_paths(&config.linux.masked_paths)?;
     admission::validate_policy_paths(&config.linux.readonly_paths)?;
@@ -246,6 +341,7 @@ fn admit(config: &Config) -> io::Result<Admitted> {
         resources,
         process,
         namespaces: namespace_mask,
+        user_maps,
         netns,
         port_start,
         ping_group_range,
@@ -275,6 +371,46 @@ fn root_propagation(value: Option<&str>) -> io::Result<u64> {
     Ok(flag | recursive)
 }
 
+const NAMESPACES: &[(&str, i32)] = &[
+    ("mount", libc::CLONE_NEWNS),
+    ("pid", libc::CLONE_NEWPID),
+    ("user", libc::CLONE_NEWUSER),
+    ("uts", libc::CLONE_NEWUTS),
+    ("ipc", libc::CLONE_NEWIPC),
+    ("network", libc::CLONE_NEWNET),
+    ("cgroup", libc::CLONE_NEWCGROUP),
+    ("time", libc::CLONE_NEWTIME),
+];
+
+/// Describe supported OCI inputs. Hook admission depends on operator policy.
+pub(crate) fn features() -> serde_json::Value {
+    let hooks: &[&str] = if hooks::trusted() {
+        &[
+            "prestart",
+            "createRuntime",
+            "createContainer",
+            "startContainer",
+            "poststart",
+            "poststop",
+        ]
+    } else {
+        &[]
+    };
+    serde_json::json!({
+        "ociVersionMin":"1.0.0","ociVersionMax":"1.2.0",
+        "hooks":hooks,
+        "linux":{
+            "namespaces":NAMESPACES.iter().map(|(name,_)| name).collect::<Vec<_>>(),
+            "capabilities":capabilities::CAPABILITY_NAMES,
+            "cgroup":{"v1":false,"v2":true,"systemd":false,"systemdUser":false},
+            "mountExtensions":{"idmap":{"enabled":true}},
+            "seccomp":{"enabled":true},
+            "apparmor":{"enabled":true},
+            "selinux":{"enabled":true}
+        }
+    })
+}
+
 /// Namespace set to create in the guest, plus how the OCI network namespace
 /// is realized by the host process.
 fn namespaces(entries: &[config::Namespace]) -> io::Result<(u32, Option<netns::Plan>)> {
@@ -297,16 +433,11 @@ fn namespaces(entries: &[config::Namespace]) -> io::Result<(u32, Option<netns::P
         } else if namespace.kind == "network" {
             plan = Some(netns::Plan::Create);
         }
-        namespaces |= match namespace.kind.as_str() {
-            "mount" => libc::CLONE_NEWNS,
-            "pid" => libc::CLONE_NEWPID,
-            "uts" => libc::CLONE_NEWUTS,
-            "ipc" => libc::CLONE_NEWIPC,
-            "network" => libc::CLONE_NEWNET,
-            "cgroup" => libc::CLONE_NEWCGROUP,
-            "time" => libc::CLONE_NEWTIME,
-            _ => return Err(invalid(format!("unsupported namespace {}", namespace.kind))),
-        } as u32;
+        let (_, flag) = NAMESPACES
+            .iter()
+            .find(|(name, _)| *name == namespace.kind)
+            .ok_or_else(|| invalid(format!("unsupported namespace {}", namespace.kind)))?;
+        namespaces |= *flag as u32;
     }
     Ok((namespaces, plan))
 }
@@ -360,7 +491,7 @@ pub(crate) fn prepare_resources(
     member: Option<(&str, i32)>,
 ) -> io::Result<Prepared> {
     let base = fs::canonicalize(bundle)?;
-    let config = Config::load(&base)?;
+    let config = launch_config(&base, control)?;
     if pod::is_member(&config) != member.is_some() {
         return Err(invalid("CRI member must use its owning Pod guest"));
     }
@@ -430,7 +561,13 @@ pub(crate) fn prepare_resources(
         let cache = caches
             .remove(&mount.destination)
             .unwrap_or(Cache::Exclusive);
-        mounts.push(mounts::normalize_mount(mount, &base, &mut exports, cache)?);
+        mounts.push(mounts::normalize_mount(
+            mount,
+            &base,
+            &mut exports,
+            cache,
+            admitted.user_maps.as_ref(),
+        )?);
     }
     if (member.is_some() || pod_sandbox)
         && let Some(runtime) = control.and_then(Path::parent).and_then(Path::parent)
@@ -449,7 +586,19 @@ pub(crate) fn prepare_resources(
     if member.is_none() && resources != Default::default() {
         workload.flags |= launch::GUEST_LIMITS;
     }
+    if let Some(hooks) = &config.hooks {
+        if control.is_none() {
+            return Err(invalid("hooks require OCI create/start"));
+        }
+        if hooks.needs_gate() {
+            workload.flags |= launch::HOOKS;
+        }
+    }
     workload.namespaces = namespaces;
+    if let Some((uid, gid)) = admitted.user_maps {
+        workload.uid_map = uid;
+        workload.gid_map = gid;
+    }
     workload.seccomp = config
         .linux
         .seccomp
@@ -516,16 +665,23 @@ pub(crate) fn prepare_resources(
     manifest.validate_resources(MAX_MOUNTS + 2)?;
     platform::exports::validate_cache_aliases(&manifest.exports)?;
     fs::DirBuilder::new().mode(0o700).create(&directory)?;
-    if let Some(control) = control {
-        let state = control
+    if let Some(hooks) = config.hooks
+        && hooks.needs_gate()
+    {
+        let id = directory
             .parent()
-            .ok_or_else(|| invalid("missing runtime state directory"))?;
-        let mut metadata = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o400)
-            .open(state.join("annotations.json"))?;
-        serde_json::to_writer(&mut metadata, &config.annotations)?;
+            .and_then(Path::file_name)
+            .and_then(|id| id.to_str())
+            .ok_or_else(|| invalid("missing runtime container ID"))?;
+        hooks.stage(
+            &directory,
+            gflux_hooks::Identity {
+                oci_version: config.oci_version,
+                id: id.to_owned(),
+                bundle: base,
+                annotations: config.annotations,
+            },
+        )?;
     }
     if member.is_some() || workload.flags & launch::GUEST_LIMITS != 0 {
         let file = OpenOptions::new()

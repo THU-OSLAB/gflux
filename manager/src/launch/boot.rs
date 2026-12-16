@@ -109,6 +109,31 @@ pub(super) fn boot(
         Some(fd) => format!("console=gflux_cons0 gflux.agent={fd}"),
         None => "console=gflux_cons0".into(),
     };
+    // Only the runtime operator selects and supplies the guest policy. An OCI
+    // process may request a profile or context, never a host policy file.
+    let policy = match (
+        std::env::var_os("GFLUX_APPARMOR_POLICY"),
+        std::env::var_os("GFLUX_SELINUX_POLICY"),
+    ) {
+        (Some(path), None) => Some(("apparmor", path)),
+        (None, Some(path)) => Some(("selinux", path)),
+        (None, None) => None,
+        _ => return Err(invalid("select one guest policy module")),
+    };
+    if let Some((name, source)) = policy {
+        let mut dest = fs::File::create_new(prepared.directory.join(format!("{name}.policy")))?;
+        let mut input = fs::File::open(source)?;
+        let meta = input.metadata()?;
+        if !meta.is_file() || !(1..=64 * 1024 * 1024).contains(&meta.len()) {
+            return Err(invalid(
+                "expected a compiled guest policy file of at most 64 MiB",
+            ));
+        }
+        io::copy(&mut input, &mut dest)?;
+        command_line.push_str(&format!(
+            " lsm=landlock,lockdown,yama,loadpin,safesetid,{name},bpf"
+        ));
+    }
     let mut attachments = Vec::new();
     for (index, request) in prepared.attachments.iter().enumerate() {
         let file = oci::attachments::open(&request.source)?;

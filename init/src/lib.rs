@@ -12,9 +12,11 @@ mod namespace;
 mod net;
 mod reaper;
 mod seccomp;
+mod security;
 mod stdio;
 mod syscall;
 mod transport;
+mod userns;
 
 use control::CONTROL;
 use gflux_abi::launch;
@@ -61,6 +63,9 @@ pub fn run_member(id: &str) -> io::Result<u8> {
 
 fn run_container(member: Option<&str>) -> io::Result<u8> {
     namespace::verify()?;
+    if member.is_none() {
+        security::load()?;
+    }
     let diagnostic = rustix::io::fcntl_dupfd_cloexec(std::io::stderr(), 3)
         .map_err(|error| io::Error::other(format!("diagnostic descriptor: {error}")))?;
     mount::mkdir(CONTROL, 0o700)?;
@@ -83,6 +88,12 @@ fn run_container(member: Option<&str>) -> io::Result<u8> {
     let agent = (member.is_none() && gated)
         .then(agent::Agent::spawn)
         .transpose()?;
+    // The map helper must not become PID 1 in the new application namespace.
+    let userns = if config.namespaces & launch::NEWUSER != 0 {
+        Some(userns::create(&config.uid_map, &config.gid_map)?)
+    } else {
+        None
+    };
     namespace::enter(&config, member.is_some())?;
     let has_upper = config.flags & launch::ROOT_OVERLAY != 0;
     filesystem::prepare_attachments(has_upper)?;
@@ -105,6 +116,7 @@ fn run_container(member: Option<&str>) -> io::Result<u8> {
             diagnostic.as_raw_fd(),
             member,
             parent.as_ref(),
+            userns.as_ref(),
         ) {
             let message = format!("[gflux-oci] failed: {error}\n");
             let _ = publish("failed", &message);

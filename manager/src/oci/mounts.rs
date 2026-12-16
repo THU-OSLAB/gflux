@@ -15,6 +15,10 @@ pub(super) const BIND_CACHE_ANNOTATION: &str = "org.gflux.hostfs.bind-cache";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Mount {
+    #[serde(default, rename = "uidMappings")]
+    pub(super) uid_mappings: Vec<super::idmap::Range>,
+    #[serde(default, rename = "gidMappings")]
+    pub(super) gid_mappings: Vec<super::idmap::Range>,
     pub(super) destination: String,
     pub(super) source: Option<String>,
     #[serde(rename = "type", default)]
@@ -72,6 +76,7 @@ pub(super) fn normalize_mount(
     base: &Path,
     exports: &mut Vec<Export>,
     cache: Cache,
+    user_maps: Option<&(String, String)>,
 ) -> io::Result<LaunchMount> {
     container_path(&mount.destination)?;
     if mount.destination == "/" {
@@ -80,6 +85,8 @@ pub(super) fn normalize_mount(
     let mut flags = 0;
     let mut data = Vec::new();
     let mut bind = mount.kind == "bind";
+    let maps = super::idmap::maps(&mount.uid_mappings, &mount.gid_mappings)?;
+    let mut idmap = None;
     let mut recursive = false;
     for option in mount.options {
         valid_string(&option)?;
@@ -112,14 +119,30 @@ pub(super) fn normalize_mount(
             "async" => flags &= !libc::MS_SYNCHRONOUS,
             "defaults" => (),
             "private" | "rprivate" => (), // whole guest mount namespace is private
+            "idmap" | "ridmap" => idmap = Some(option == "ridmap"),
             "shared" | "rshared" | "slave" | "rslave" | "unbindable" | "runbindable"
-            | "remount" | "idmap" | "ridmap" => {
+            | "remount" => {
                 return Err(invalid(format!("unsupported mount option {option}")));
             }
             _ if option.contains(',') => return Err(invalid("comma inside one mount option")),
             _ => data.push(option),
         }
     }
+    let idmap = if maps.is_some() || idmap.is_some() {
+        if !bind {
+            return Err(invalid("ID mapping requires a bind mount"));
+        }
+        let (uid, gid) = maps
+            .or_else(|| user_maps.cloned())
+            .ok_or_else(|| invalid("idmap requires UID and GID mappings"))?;
+        Some(launch::IdMap {
+            uid,
+            gid,
+            recursive: idmap.unwrap_or(false),
+        })
+    } else {
+        None
+    };
     let (source, kind) = if bind {
         if cache == Cache::Immutable && flags & libc::MS_RDONLY == 0 {
             return Err(invalid("immutable bind exports require ro"));
@@ -170,6 +193,7 @@ pub(super) fn normalize_mount(
         (mount.source.unwrap_or_else(|| kind.clone()), kind)
     };
     Ok(LaunchMount {
+        idmap,
         target: mount.destination,
         source,
         kind,
@@ -212,6 +236,7 @@ mod tests {
             Path::new("/"),
             &mut exports,
             policies["/scratch"],
+            None,
         )
         .unwrap();
         assert_eq!(guest.kind, launch::EXPORT_FILESYSTEM);
@@ -224,12 +249,13 @@ mod tests {
                 Path::new("/"),
                 &mut Vec::new(),
                 Cache::Immutable,
+                None,
             )
             .is_err()
         );
         let mut ro = cache_mounts().remove(0);
         ro.options.push("ro".into());
-        normalize_mount(ro, Path::new("/"), &mut exports, Cache::Immutable).unwrap();
+        normalize_mount(ro, Path::new("/"), &mut exports, Cache::Immutable, None).unwrap();
         assert!(exports[1].read_only);
     }
 

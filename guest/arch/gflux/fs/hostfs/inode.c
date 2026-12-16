@@ -183,7 +183,7 @@ int gflux_hostfs_getattr(struct mnt_idmap *idmap, const struct path *path,
 	else if (sbi->cache == GFLUX_HOSTFS_CACHE_EXCLUSIVE &&
 		 sync != AT_STATX_DONT_SYNC && !gflux_hostfs_attr_valid(inode))
 		gflux_hostfs_refresh(path->dentry);
-	generic_fillattr(&nop_mnt_idmap, request_mask, inode, stat);
+	generic_fillattr(idmap, request_mask, inode, stat);
 	return 0;
 }
 
@@ -195,7 +195,7 @@ int gflux_hostfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 	struct gflux_hostfs_at at;
 	long err;
 
-	err = setattr_prepare(&nop_mnt_idmap, dentry, attr);
+	err = setattr_prepare(idmap, dentry, attr);
 	if (err)
 		return err;
 	err = gflux_hostfs_at_get(dentry, &at);
@@ -214,10 +214,16 @@ int gflux_hostfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 			goto out;
 	}
 	if (valid & (ATTR_UID | ATTR_GID)) {
-		uid_t uid = valid & ATTR_UID ?
-				    from_kuid(&init_user_ns, attr->ia_uid) : -1;
-		gid_t gid = valid & ATTR_GID ?
-				    from_kgid(&init_user_ns, attr->ia_gid) : -1;
+		struct user_namespace *ns = i_user_ns(inode);
+		uid_t uid = (uid_t)-1;
+		gid_t gid = (gid_t)-1;
+
+		if (valid & ATTR_UID)
+			uid = from_kuid(&init_user_ns,
+					from_vfsuid(idmap, ns, attr->ia_vfsuid));
+		if (valid & ATTR_GID)
+			gid = from_kgid(&init_user_ns,
+					from_vfsgid(idmap, ns, attr->ia_vfsgid));
 
 		err = host_fchownat(at.dirfd, at.name, uid, gid,
 				   AT_SYMLINK_NOFOLLOW | at.empty);
@@ -258,7 +264,7 @@ int gflux_hostfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		if (err)
 			goto out;
 	}
-	setattr_copy(&nop_mnt_idmap, inode, attr);
+	setattr_copy(idmap, inode, attr);
 	/* chmod also rewrites the mask of a host ACL. */
 	if (valid & ATTR_MODE)
 		forget_all_cached_acls(inode);

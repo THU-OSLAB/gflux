@@ -20,14 +20,27 @@ pub const ROOT_OVERLAY: u32 = 1 << 11;
 pub const GUEST_LIMITS: u32 = 1 << 12;
 pub const MAX_SECCOMP_INSNS: usize = 4096;
 pub const MAX_DEVICE_RULES: usize = 256;
-const ALL_FLAGS: u32 =
-    ROOT_READONLY | TERMINAL | NO_NEW_PRIVILEGES | WAIT_FOR_START | ROOT_OVERLAY | GUEST_LIMITS;
+pub const HOOKS: u32 = 1 << 18;
+const ALL_FLAGS: u32 = HOOKS
+    | ROOT_READONLY
+    | TERMINAL
+    | NO_NEW_PRIVILEGES
+    | WAIT_FOR_START
+    | ROOT_OVERLAY
+    | GUEST_LIMITS;
 const NEWNET: u32 = 0x4000_0000;
 const MS_REC: u64 = 0x4000;
 /// MS_UNBINDABLE, MS_PRIVATE, MS_SLAVE and MS_SHARED.
 const PROPAGATIONS: [u64; 4] = [1 << 17, 1 << 18, 1 << 19, 1 << 20];
-const NAMESPACES: u32 =
-    0x80 | 0x0200_0000 | 0x0002_0000 | 0x0400_0000 | 0x0800_0000 | 0x2000_0000 | 0x4000_0000;
+pub const NEWUSER: u32 = 0x1000_0000;
+const NAMESPACES: u32 = NEWUSER
+    | 0x80
+    | 0x0200_0000
+    | 0x0002_0000
+    | 0x0400_0000
+    | 0x0800_0000
+    | 0x2000_0000
+    | 0x4000_0000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -55,7 +68,15 @@ impl core::fmt::Display for Error {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct IdMap {
+    pub uid: String,
+    pub gid: String,
+    pub recursive: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Mount {
+    pub idmap: Option<IdMap>,
     pub target: String,
     pub source: String,
     pub kind: String,
@@ -123,10 +144,28 @@ pub struct DeviceNode {
 const S_IFMT: u32 = 0o170_000;
 const NODE_TYPES: [u32; 3] = [0o020_000, 0o060_000, 0o010_000];
 
+/// Linux sched_setattr parameters. Times are in nanoseconds.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Scheduler {
+    pub policy: u32,
+    pub flags: u64,
+    pub nice: i32,
+    pub priority: u32,
+    pub runtime: u64,
+    pub deadline: u64,
+    pub period: u64,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Launch {
+    pub scheduler: Option<Scheduler>,
+    pub io_priority: Option<u32>,
+    pub apparmor_profile: Option<String>,
+    pub selinux_label: Option<String>,
     pub flags: u32,
     pub namespaces: u32,
+    pub uid_map: String,
+    pub gid_map: String,
     pub port_start: Option<u16>,
     pub ping_group_range: Option<(u32, u32)>,
     pub devices: Vec<DeviceRule>,

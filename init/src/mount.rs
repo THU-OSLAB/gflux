@@ -57,6 +57,7 @@ pub fn set_attributes(
     set: MountAttrFlags,
     clear: MountAttrFlags,
     recursive: bool,
+    userns: Option<&std::fs::File>,
 ) -> io::Result<()> {
     #[repr(C)]
     struct MountAttr {
@@ -66,10 +67,15 @@ pub fn set_attributes(
         userns_fd: u64,
     }
     let attr = MountAttr {
-        set: set.bits().into(),
+        set: u64::from(set.bits())
+            | if userns.is_some() {
+                libc::MOUNT_ATTR_IDMAP
+            } else {
+                0
+            },
         clear: clear.bits().into(),
         propagation: 0,
-        userns_fd: 0,
+        userns_fd: userns.map_or(0, |f| f.as_raw_fd() as u64),
     };
     let flags = libc::AT_EMPTY_PATH | if recursive { libc::AT_RECURSIVE } else { 0 };
     // SAFETY: attr has the layout and size of the kernel's struct mount_attr.

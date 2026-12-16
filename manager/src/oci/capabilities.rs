@@ -14,7 +14,7 @@ pub(super) struct Capabilities {
 }
 
 // Linux uapi capability bit order (CAP_CHOWN=0 through CAP_CHECKPOINT_RESTORE=40).
-const CAPABILITY_NAMES: &[&str] = &[
+pub(super) const CAPABILITY_NAMES: &[&str] = &[
     "CAP_CHOWN",
     "CAP_DAC_OVERRIDE",
     "CAP_DAC_READ_SEARCH",

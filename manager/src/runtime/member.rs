@@ -1,5 +1,4 @@
 //! OCI member lifetime in an existing Linux Pod guest.
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -31,13 +30,12 @@ impl Owner {
     /// Called with the sandbox directory locked across the whole create.
     pub(super) fn running(sandbox: &Path) -> io::Result<Self> {
         let p: Process = serde_json::from_reader(File::open(sandbox.join("process.json"))?)?;
-        let annotations: BTreeMap<String, String> =
-            serde_json::from_reader(File::open(sandbox.join("annotations.json"))?)?;
-        if annotations
+        if p.identity
+            .annotations
             .get("io.kubernetes.cri.container-type")
             .map(String::as_str)
             != Some("sandbox")
-            || status(&sandbox.join("control"), &p)? != "running"
+            || status(&sandbox.join("control"), &p)? != gflux_hooks::Phase::Running
         {
             return Err(error("member requires a running CRI sandbox"));
         }

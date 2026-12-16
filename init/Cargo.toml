@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+gflux-hooks = { path = "../manager/crates/hooks" }
 gflux-abi = { path = "../abi", features = ["serde"] }
 libc = "0.2"
 rustix = { version = "1.1", features = ["event", "fs", "mount", "net", "pipe", "process", "pty", "stdio", "system", "termios", "thread"] }

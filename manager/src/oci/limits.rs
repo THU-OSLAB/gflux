@@ -132,6 +132,7 @@ pub(super) fn cgroup(r: &Resources) -> io::Result<CgroupResources> {
     {
         return Err(invalid("invalid CPU, memory or PID limit"));
     }
+    super::storage::apply(r, &mut policy)?;
     Ok(policy)
 }
 

@@ -2,9 +2,10 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
+use gflux_hooks::{Phase, State};
 use platform::process::ProcessIdentity;
 use platform::watch::Watcher;
 use rustix::fs::{FlockOperation, flock};
@@ -14,24 +15,31 @@ use tokio::time::{Instant, timeout_at};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Process {
-    pub(super) bundle: PathBuf,
+    pub(super) identity: gflux_hooks::Identity,
+    pub(super) post_hooks: crate::oci::hooks::PostHooks,
     #[serde(flatten)]
     pub(super) owner: ProcessIdentity,
+}
+
+impl Process {
+    pub(super) fn state(&self, phase: Phase) -> State<'_> {
+        self.identity.state(phase, self.owner.pid)
+    }
 }
 
 pub(super) fn error(s: &str) -> io::Error {
     io::Error::other(s)
 }
 
-pub(super) fn status(control: &Path, p: &Process) -> io::Result<&'static str> {
+pub(super) fn status(control: &Path, p: &Process) -> io::Result<Phase> {
     if !p.owner.alive()? {
-        Ok("stopped")
+        Ok(Phase::Stopped)
     } else if control.join("started").try_exists()? {
-        Ok("running")
+        Ok(Phase::Running)
     } else if control.join("created").try_exists()? {
-        Ok("created")
+        Ok(Phase::Created)
     } else {
-        Ok("creating")
+        Ok(Phase::Creating)
     }
 }
 
@@ -44,6 +52,12 @@ pub(super) async fn await_marker(control: &Path, name: &str, p: &Process) -> io:
     let wait = async {
         let mut watched_control = false;
         loop {
+            // Subscribe before sampling the marker. A guest can publish it
+            // immediately after creating the directory and never write again.
+            if !watched_control && control.is_dir() {
+                watch.add(control)?;
+                watched_control = true;
+            }
             if control.join(name).try_exists()? {
                 return Ok(());
             }
@@ -55,10 +69,6 @@ pub(super) async fn await_marker(control: &Path, name: &str, p: &Process) -> io:
             }
             if !p.owner.alive()? {
                 return Err(error("container exited during lifecycle transition"));
-            }
-            if !watched_control && control.is_dir() {
-                watch.add(control)?;
-                watched_control = true;
             }
             select! {
                 changed = watch.changed() => changed?,

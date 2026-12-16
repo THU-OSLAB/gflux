@@ -16,21 +16,24 @@ Wayland GNOME desktop over RDP and Firefox ESR.
 
 ## OCI runtime compatibility
 
-Current status across 39 tracked Linux x86-64 OCI runtime features
-(**30 verified**, **9 open**):
+The Linux x86-64 integration suite covers **39 selected OCI runtime
+features**. Each entry has a passing scenario. Full OCI conformance remains
+unverified. Run `gflux-runtime features` to inspect the runtime's declared
+support.
 
-| Area | Verified | Open |
-| --- | --- | --- |
-| Lifecycle (5/6) | Create, start, state, kill, delete | Lifecycle hooks |
-| Process (5/7) | UID/GID, supplementary groups, umask, rlimits, terminal I/O | Scheduler policy, I/O priority |
-| Security (4/6) | Capabilities, no new privileges, seccomp, device rules | AppArmor profiles, SELinux labels |
-| Mounts (4/5) | Read-only root, bind mounts, tmpfs, mount propagation | ID-mapped mounts |
-| Namespaces (7/8) | PID, mount, network, IPC, UTS, cgroup, time | User namespaces |
-| Resources (5/7) | CPU quota, CPU weight, cpusets, memory limits, PID limits | Huge page limits, block I/O limits |
+| Area | Verified | Integration coverage |
+| --- | ---: | --- |
+| Lifecycle | 6/6 | Create, start, state, kill, delete and six lifecycle hook stages |
+| Process | 7/7 | UID/GID, supplementary groups, umask, rlimits, terminal I/O, scheduler policy and I/O priority |
+| Security | 6/6 | Capabilities, no new privileges, seccomp, device rules, AppArmor profiles and SELinux process labels |
+| Mounts | 5/5 | Read-only root, bind mounts, tmpfs, mount propagation and ID-mapped binds |
+| Namespaces | 8/8 | PID, mount, network, IPC, UTS, cgroup, time and private user namespaces |
+| Resources | 7/7 | CPU quota, CPU weight, cpusets, memory limits, PID limits, HugeTLB and block I/O limits |
 
-Verified items have passed integration tests on Linux x86-64. See
-[OCI resource limits](manager/README.md#oci-resource-limits) for the
-supported cgroup v2 settings.
+Hooks require explicit operator approval for trusted bundles. AppArmor and
+SELinux use separate guest boots with an operator-supplied policy. See
+[OCI setup and scope](manager/README.md#oci-runtime-features) and
+[resource controls](manager/README.md#oci-resource-limits).
 
 ## Application compatibility
 

@@ -6,6 +6,11 @@ use super::types::{
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+const WIRE_IDMAP: u32 = 1 << 17;
+const WIRE_SCHEDULER: u32 = 1 << 13;
+const WIRE_IO_PRIORITY: u32 = 1 << 14;
+const WIRE_APPARMOR: u32 = 1 << 15;
+const WIRE_SELINUX: u32 = 1 << 16;
 const WIRE_OOM_SCORE_ADJ: u32 = 32;
 const WIRE_PORT_START: u32 = 64;
 const WIRE_PING_GROUP_RANGE: u32 = 128;
@@ -21,6 +26,21 @@ impl Launch {
         );
         let mut writer = Writer(MAGIC.to_vec());
         let mut wire_flags = self.flags;
+        if self.mounts.iter().any(|m| m.idmap.is_some()) {
+            wire_flags |= WIRE_IDMAP;
+        }
+        if self.scheduler.is_some() {
+            wire_flags |= WIRE_SCHEDULER;
+        }
+        if self.io_priority.is_some() {
+            wire_flags |= WIRE_IO_PRIORITY;
+        }
+        if self.apparmor_profile.is_some() {
+            wire_flags |= WIRE_APPARMOR;
+        }
+        if self.selinux_label.is_some() {
+            wire_flags |= WIRE_SELINUX;
+        }
         if !self.seccomp.is_empty() {
             wire_flags |= WIRE_SECCOMP;
         }
@@ -57,6 +77,10 @@ impl Launch {
         }
         writer.string(&self.cwd)?;
         writer.string(&self.hostname)?;
+        if self.namespaces & super::NEWUSER != 0 {
+            writer.string(&self.uid_map)?;
+            writer.string(&self.gid_map)?;
+        }
         for value in self.argv.iter().chain(&self.env) {
             writer.string(value)?;
         }
@@ -65,6 +89,15 @@ impl Launch {
         }
         for mount in &self.mounts {
             writer.wide(mount.flags);
+            if wire_flags & WIRE_IDMAP != 0 {
+                if let Some(m) = &mount.idmap {
+                    writer.word(if m.recursive { 2 } else { 1 });
+                    writer.string(&m.uid)?;
+                    writer.string(&m.gid)?;
+                } else {
+                    writer.word(0);
+                }
+            }
             for value in [&mount.target, &mount.source, &mount.kind, &mount.data] {
                 writer.string(value)?;
             }
@@ -84,6 +117,24 @@ impl Launch {
             writer.string(path)?;
         }
         writer.wide(self.root_propagation);
+        if let Some(s) = &self.scheduler {
+            writer.word(s.policy);
+            writer.wide(s.flags);
+            writer.word(s.nice as u32);
+            writer.word(s.priority);
+            writer.wide(s.runtime);
+            writer.wide(s.deadline);
+            writer.wide(s.period);
+        }
+        if let Some(priority) = self.io_priority {
+            writer.word(priority);
+        }
+        if let Some(profile) = &self.apparmor_profile {
+            writer.string(profile)?;
+        }
+        if let Some(label) = &self.selinux_label {
+            writer.string(label)?;
+        }
         if let Some(score) = self.oom_score_adj {
             writer.word(score as u32);
         }
@@ -141,7 +192,12 @@ impl Launch {
                     | WIRE_PING_GROUP_RANGE
                     | WIRE_DEVICES
                     | WIRE_SECCOMP
-                    | WIRE_DEVICE_NODES),
+                    | WIRE_DEVICE_NODES
+                    | WIRE_SCHEDULER
+                    | WIRE_IO_PRIORITY
+                    | WIRE_APPARMOR
+                    | WIRE_SELINUX
+                    | WIRE_IDMAP),
             namespaces: reader.word()?,
             uid: reader.word()?,
             gid: reader.word()?,
@@ -157,6 +213,10 @@ impl Launch {
         let nlimits = reader.count(16)?;
         launch.cwd = reader.string()?;
         launch.hostname = reader.string()?;
+        if launch.namespaces & super::NEWUSER != 0 {
+            launch.uid_map = reader.string()?;
+            launch.gid_map = reader.string()?;
+        }
         for _ in 0..argc {
             launch.argv.push(reader.string()?);
         }
@@ -169,6 +229,19 @@ impl Launch {
         for _ in 0..nmounts {
             launch.mounts.push(Mount {
                 flags: reader.wide()?,
+                idmap: match if flags & WIRE_IDMAP == 0 {
+                    0
+                } else {
+                    reader.word()?
+                } {
+                    0 => None,
+                    mode @ (1 | 2) => Some(super::IdMap {
+                        uid: reader.string()?,
+                        gid: reader.string()?,
+                        recursive: mode == 2,
+                    }),
+                    _ => return Err(Error::Policy),
+                },
                 target: reader.string()?,
                 source: reader.string()?,
                 kind: reader.string()?,
@@ -195,6 +268,26 @@ impl Launch {
             launch.readonly_paths.push(reader.string()?);
         }
         launch.root_propagation = reader.wide()?;
+        if flags & WIRE_SCHEDULER != 0 {
+            launch.scheduler = Some(super::Scheduler {
+                policy: reader.word()?,
+                flags: reader.wide()?,
+                nice: reader.word()? as i32,
+                priority: reader.word()?,
+                runtime: reader.wide()?,
+                deadline: reader.wide()?,
+                period: reader.wide()?,
+            });
+        }
+        if flags & WIRE_IO_PRIORITY != 0 {
+            launch.io_priority = Some(reader.word()?);
+        }
+        if flags & WIRE_APPARMOR != 0 {
+            launch.apparmor_profile = Some(reader.string()?);
+        }
+        if flags & WIRE_SELINUX != 0 {
+            launch.selinux_label = Some(reader.string()?);
+        }
         if flags & WIRE_OOM_SCORE_ADJ != 0 {
             launch.oom_score_adj = Some(reader.word()? as i32);
         }
@@ -334,6 +427,26 @@ mod tests {
             argv: vec!["/bin/echo".into(), "hello".into()],
             env: vec!["LANG=C".into()],
             umask: 0o022,
+            scheduler: Some(super::super::Scheduler {
+                policy: 3,
+                nice: -3,
+                flags: 1,
+                ..Default::default()
+            }),
+            io_priority: Some(16388),
+            apparmor_profile: Some("example".into()),
+            namespaces: super::super::NEWUSER,
+            uid_map: "0 100000 1\n".into(),
+            gid_map: "0 100000 1\n".into(),
+            mounts: vec![Mount {
+                target: "/mapped".into(),
+                idmap: Some(super::super::IdMap {
+                    uid: "0 100000 1\n".into(),
+                    gid: "0 100000 1\n".into(),
+                    recursive: true,
+                }),
+                ..Mount::default()
+            }],
             root_propagation: 0x4000 | 1 << 19,
             device_nodes: vec![DeviceNode {
                 path: "/dev/net/tun".into(),

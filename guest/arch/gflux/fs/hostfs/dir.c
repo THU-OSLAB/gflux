@@ -268,13 +268,13 @@ const struct dentry_operations gflux_hostfs_mutable_dops = {
  * process already is that owner. Under a set-group-ID directory the host gave
  * it the directory's group.
  */
-static long gflux_hostfs_chown_new(struct inode *dir, long fd, long dirfd,
-				   const char *name)
+static long gflux_hostfs_chown_new(struct mnt_idmap *idmap, struct inode *dir,
+				   long fd, long dirfd, const char *name)
 {
 	struct gflux_hostfs_super *sbi = gflux_hostfs_sb(dir->i_sb);
-	uid_t uid = from_kuid(&init_user_ns, current_fsuid());
+	uid_t uid = from_kuid(&init_user_ns, mapped_fsuid(idmap, i_user_ns(dir)));
 	gid_t gid = dir->i_mode & S_ISGID ? (gid_t)-1 :
-		    from_kgid(&init_user_ns, current_fsgid());
+		    from_kgid(&init_user_ns, mapped_fsgid(idmap, i_user_ns(dir)));
 
 	if (uid == sbi->host_uid && (gid == (gid_t)-1 || gid == sbi->host_gid))
 		return 0;
@@ -289,15 +289,15 @@ static long gflux_hostfs_chown_new(struct inode *dir, long fd, long dirfd,
  * attributes from @fd when the creation opened it, else by name, and
  * instantiate it. The parent's times and link count change on the host.
  */
-static int gflux_hostfs_instantiate(struct inode *dir, struct dentry *dentry,
-				    long dirfd, long fd)
+static int gflux_hostfs_instantiate(struct mnt_idmap *idmap, struct inode *dir,
+				    struct dentry *dentry, long dirfd, long fd)
 {
 	const char *name = dentry->d_name.name;
 	struct inode *inode;
 	struct statx stx;
 	long err;
 
-	err = gflux_hostfs_chown_new(dir, fd, dirfd, name);
+	err = gflux_hostfs_chown_new(idmap, dir, fd, dirfd, name);
 	if (!err)
 		err = fd >= 0 ? gflux_hostfs_statx(fd, "", AT_EMPTY_PATH, &stx) :
 				gflux_hostfs_statx(dirfd, name, 0, &stx);
@@ -345,7 +345,7 @@ static int gflux_hostfs_atomic_open(struct inode *dir, struct dentry *dentry,
 		err = fd;
 		goto put;
 	}
-	err = gflux_hostfs_instantiate(dir, dentry, dirfd, fd);
+	err = gflux_hostfs_instantiate(file_mnt_idmap(file), dir, dentry, dirfd, fd);
 	if (err) {
 		host_close(fd);
 		goto put;
@@ -367,7 +367,7 @@ enum gflux_hostfs_node {
 };
 
 /* Create @dentry in @dir on the host, then instantiate it. */
-static int gflux_hostfs_make(struct inode *dir, struct dentry *dentry,
+static int gflux_hostfs_make(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry,
 			     enum gflux_hostfs_node node, umode_t mode, dev_t dev,
 			     const char *target)
 {
@@ -395,7 +395,7 @@ static int gflux_hostfs_make(struct inode *dir, struct dentry *dentry,
 		break;
 	}
 	if (!err)
-		err = gflux_hostfs_instantiate(dir, dentry, dirfd, -1);
+		err = gflux_hostfs_instantiate(idmap, dir, dentry, dirfd, -1);
 	gflux_hostfs_dir_put(dentry->d_parent);
 	return err;
 }
@@ -403,13 +403,13 @@ static int gflux_hostfs_make(struct inode *dir, struct dentry *dentry,
 static int gflux_hostfs_mknod(struct mnt_idmap *idmap, struct inode *dir,
 			     struct dentry *dentry, umode_t mode, dev_t dev)
 {
-	return gflux_hostfs_make(dir, dentry, GFLUX_HOSTFS_MKNOD, mode, dev, NULL);
+	return gflux_hostfs_make(idmap, dir, dentry, GFLUX_HOSTFS_MKNOD, mode, dev, NULL);
 }
 
 static int gflux_hostfs_create(struct mnt_idmap *idmap, struct inode *dir,
 			      struct dentry *dentry, umode_t mode, bool excl)
 {
-	return gflux_hostfs_make(dir, dentry, GFLUX_HOSTFS_MKNOD, mode | S_IFREG,
+	return gflux_hostfs_make(idmap, dir, dentry, GFLUX_HOSTFS_MKNOD, mode | S_IFREG,
 				 0, NULL);
 }
 
@@ -417,14 +417,14 @@ static struct dentry *gflux_hostfs_mkdir(struct mnt_idmap *idmap,
 					struct inode *dir, struct dentry *dentry,
 					umode_t mode)
 {
-	return ERR_PTR(gflux_hostfs_make(dir, dentry, GFLUX_HOSTFS_MKDIR, mode,
+	return ERR_PTR(gflux_hostfs_make(idmap, dir, dentry, GFLUX_HOSTFS_MKDIR, mode,
 					 0, NULL));
 }
 
 static int gflux_hostfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 			       struct dentry *dentry, const char *target)
 {
-	return gflux_hostfs_make(dir, dentry, GFLUX_HOSTFS_SYMLINK, 0, 0, target);
+	return gflux_hostfs_make(idmap, dir, dentry, GFLUX_HOSTFS_SYMLINK, 0, 0, target);
 }
 
 static int gflux_hostfs_link(struct dentry *old_dentry, struct inode *dir,

@@ -110,6 +110,37 @@ fn read_contract(
     Ok(Some(bytes))
 }
 
+pub(crate) fn security_policy(kind: &str) -> io::Result<Option<Vec<u8>>> {
+    read_contract(
+        &Path::new(CONTROL).join(format!("{kind}.policy")),
+        1,
+        64 * 1024 * 1024,
+        "security policy",
+    )
+}
+
+pub(crate) fn create_hooks() -> io::Result<gflux_hooks::ContainerHooks> {
+    let bytes = read_contract(
+        Path::new("/gflux-control/container-hooks.json"),
+        2,
+        2 * launch::MAX_BYTES as u64,
+        "container hooks",
+    )?
+    .ok_or_else(|| io::Error::other("missing container hooks"))?;
+    let hooks: gflux_hooks::ContainerHooks = serde_json::from_slice(&bytes)?;
+    publish("hooks-ready", "ready")?;
+    while !Path::new("/gflux-control/hooks-done").try_exists()? {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let state = hooks
+        .identity
+        .state(gflux_hooks::Phase::Creating, std::process::id() as i32);
+    for hook in &hooks.create_container {
+        hook.run(&state)?;
+    }
+    Ok(hooks)
+}
+
 /// Read the resource contract required by a standalone launch.
 pub(crate) fn resources() -> io::Result<gflux_abi::boot::CgroupResources> {
     let bytes = read_contract(

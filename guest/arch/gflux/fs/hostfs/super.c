@@ -289,6 +289,7 @@ static void gflux_hostfs_kill_sb(struct super_block *sb)
 static struct file_system_type gflux_hostfs_type = {
 	.owner = THIS_MODULE,
 	.name = GFLUX_HOSTFS_NAME,
+	.fs_flags = FS_ALLOW_IDMAP,
 	.init_fs_context = gflux_hostfs_init_context,
 	.kill_sb = gflux_hostfs_kill_sb,
 };

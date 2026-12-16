@@ -74,6 +74,15 @@ pub struct CgroupResources {
     pub memory_high: Option<i64>,
     pub pids_limit: Option<i64>,
     pub oom_group: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "alloc::collections::BTreeMap::is_empty"
+    )]
+    pub hugepages: alloc::collections::BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub io_max: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub io_weight: Vec<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

@@ -16,8 +16,7 @@ pub(super) fn is_member(config: &Config) -> bool {
 }
 
 /// Return the sandbox a member must join. A sandbox must name itself.
-pub(crate) fn owner(bundle: &Path, id: &str) -> io::Result<Option<String>> {
-    let config = Config::load(bundle)?;
+pub(super) fn owner(config: &Config, id: &str) -> io::Result<Option<String>> {
     match config.annotations.get(KIND).map(String::as_str) {
         None => Ok(None),
         Some(kind) => {
@@ -46,6 +45,7 @@ pub(super) fn member_namespaces(config: &Config) -> io::Result<u32> {
         let flag = match (ns.kind.as_str(), shared) {
             ("network" | "ipc" | "uts" | "pid", true) => 0,
             ("pid", false) => libc::CLONE_NEWPID,
+            ("user", false) => libc::CLONE_NEWUSER,
             ("mount", false) => libc::CLONE_NEWNS,
             ("cgroup", false) => libc::CLONE_NEWCGROUP,
             ("time", false) => libc::CLONE_NEWTIME,

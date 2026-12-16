@@ -36,8 +36,10 @@ pub fn enter(config: &Launch, member: bool) -> io::Result<()> {
     } else {
         config.namespaces & !UnshareFlags::NEWCGROUP.bits()
     };
-    unshare_namespaces(UnshareFlags::from_bits_retain(initial_namespaces))
-        .map_err(|error| io::Error::other(format!("workload namespaces: {error}")))?;
+    unshare_namespaces(UnshareFlags::from_bits_retain(
+        initial_namespaces & !gflux_abi::launch::NEWUSER,
+    ))
+    .map_err(|error| io::Error::other(format!("workload namespaces: {error}")))?;
     if let Some(port) = config.port_start {
         std::fs::write(
             "/proc/sys/net/ipv4/ip_unprivileged_port_start",

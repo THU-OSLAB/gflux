@@ -1,5 +1,4 @@
 //! Container lifecycle commands: create, start, state, exec, kill and delete.
-use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -9,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use gflux_hooks::Phase;
 use platform::cgroup;
 use platform::process::ProcessIdentity;
-use serde_json::json;
 
 use crate::launch::{self, agent};
-use crate::oci::{SANDBOX_NETNS, StartNet, pod, validate};
+use crate::oci::{Creation, SANDBOX_NETNS, StartNet, pod};
 use crate::runtime::exec::{self, ExecOptions};
 use crate::runtime::member;
 use crate::runtime::options::Options;
@@ -76,6 +75,7 @@ async fn kill_container(dir: &Path, process: &Process, running: bool) -> io::Res
 async fn create_container(
     dir: &Path,
     options: &CreateOptions,
+    plan: Creation,
     member: Option<&member::Owner>,
 ) -> io::Result<()> {
     let control = dir.join("control");
@@ -120,32 +120,50 @@ async fn create_container(
         }
     }
     fs::DirBuilder::new().mode(0o700).create(dir)?;
-    let _guard = lock(dir)?;
-    if let Some(owner) = member
-        && let Err(e) = owner.save(dir)
-    {
-        fs::remove_dir_all(dir)?;
-        return Err(e);
-    }
+    let _guard = lock(dir).inspect_err(|_| {
+        let _ = fs::remove_dir(dir);
+    })?;
     if member.is_none() || options.console_socket.is_none() {
         cmd.process_group(0);
     }
-    let mut child = match cmd.spawn() {
+    let mut child = match (|| {
+        plan.stage(dir)?;
+        if let Some(owner) = member {
+            owner.save(dir)?;
+        }
+        cmd.spawn()
+    })() {
         Ok(c) => c,
         Err(e) => {
             fs::remove_dir_all(dir)?;
             return Err(e);
         }
     };
+    let pid = child.id() as i32;
+    let owner = match ProcessIdentity::capture(pid) {
+        Ok(owner) => owner,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            fs::remove_dir_all(dir)?;
+            return Err(e);
+        }
+    };
+    let mut hooks = plan.hooks.unwrap_or_default();
+    let p = Process {
+        identity: plan.identity,
+        post_hooks: hooks.take_post(),
+        owner,
+    };
     let result: io::Result<()> = async {
-        let pid = child.id() as i32;
-        let p = Process {
-            bundle: options.bundle.clone(),
-            owner: ProcessIdentity::capture(pid)?,
-        };
         let tmp = dir.join("process.tmp");
         fs::write(&tmp, serde_json::to_vec(&p)?)?;
         fs::rename(tmp, dir.join("process.json"))?;
+        if hooks.needs_gate() {
+            await_marker(&control, "hooks-ready", &p).await?;
+            hooks.create(&p.state(Phase::Creating))?;
+            File::create_new(control.join("hooks-done"))?;
+        }
         await_marker(&control, "created", &p).await?;
         if let Some(file) = &options.pidfile {
             let mut fd = OpenOptions::new()
@@ -164,17 +182,38 @@ async fn create_container(
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
-        if let Ok(fd) = File::open(dir.join("host-process.json")) {
-            let host_process: ProcessIdentity = serde_json::from_reader(fd)?;
-            host_process.wait_for_exit(Duration::from_secs(5)).await?;
-        }
-        if let Some(owner) = member {
-            owner.withdraw(dir)?;
-        }
-        cgroup::cleanup(dir)?;
-        fs::remove_dir_all(dir)?;
+        remove_container(dir, &p, member, None).await?;
     }
     result
+}
+
+/// Called under the directory lock after the owner has exited. A failed
+/// create may not yet have published the host process record.
+async fn remove_container(
+    dir: &Path,
+    p: &Process,
+    member: Option<&member::Owner>,
+    network: Option<&mut StartNet>,
+) -> io::Result<()> {
+    if let Some(owner) = member {
+        owner.withdraw(dir)?;
+    } else {
+        match File::open(dir.join("host-process.json")) {
+            Ok(fd) => {
+                let host: ProcessIdentity = serde_json::from_reader(fd)?;
+                host.wait_for_exit(Duration::from_secs(5)).await?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+    }
+    let restored = network.map(|n| n.restore_addresses()).transpose();
+    if member.is_none() {
+        cgroup::cleanup(dir)?;
+    }
+    fs::remove_dir_all(dir)?;
+    p.post_hooks.notify(&p.state(Phase::Stopped));
+    restored.map(|_| ())
 }
 
 /// Run one lifecycle command using the options the shim passed.
@@ -235,10 +274,7 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
         .ok_or_else(|| error("expected create, start, state, exec, kill or delete"))?;
     let mut rest: Vec<_> = args.collect();
     if command == "features" && rest.is_empty() {
-        println!(
-            "{}",
-            json!({"ociVersionMin":"1.0.0","ociVersionMax":"1.2.0","hooks":[]})
-        );
+        println!("{}", crate::oci::features());
         return Ok(0);
     }
     if command == "--version" && rest.is_empty() {
@@ -264,20 +300,17 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
         return Err(error("invalid container id"));
     }
     let delete = command == "delete" && (rest.is_empty() || rest == ["--force"] || rest == ["-f"]);
-    let creating = (command == "create")
-        .then(|| CreateOptions::parse(&rest))
-        .transpose()?;
-    if let Some(options) = &creating {
-        // Admission of the OCI document happens before any runtime directory,
-        // lock or supervisor process is created.
-        validate(&options.bundle)?;
-    }
-    if command == "create" {
+    let creating = if command == "create" {
+        let options = CreateOptions::parse(&rest)?;
+        let plan = Creation::read(&options.bundle, &id)?;
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(root)?;
-    }
+        Some((options, plan))
+    } else {
+        None
+    };
     let root = match fs::canonicalize(root) {
         Ok(root) => root,
         Err(e) if delete && e.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -291,14 +324,14 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
     }
     let dir = root.join(&id);
     let control = dir.join("control");
-    if let Some(options) = &creating {
-        if let Some(id) = pod::owner(&options.bundle, &id)? {
+    if let Some((options, mut plan)) = creating {
+        if let Some(id) = plan.sandbox.take() {
             let sandbox = root.join(id);
             let _pod_guard = lock(&sandbox)?;
             let owner = member::Owner::running(&sandbox)?;
-            create_container(&dir, options, Some(&owner)).await?;
+            create_container(&dir, &options, plan, Some(&owner)).await?;
         } else {
-            create_container(&dir, options, None).await?;
+            create_container(&dir, &options, plan, None).await?;
         }
         return Ok(0);
     }
@@ -315,28 +348,16 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
     match command.as_str() {
         "exec" => {
             let options = ExecOptions::parse(&rest)?;
-            if phase != "running" {
+            if phase != Phase::Running {
                 return Err(error("exec requires a running container"));
             }
             return exec::exec(&dir, &options, guard).await;
         }
         "state" if rest.is_empty() => {
-            let mut state = json!({"ociVersion":"1.2.0","id":id,"status":phase,"bundle":p.bundle});
-            if phase != "stopped" {
-                state["pid"] = json!(p.owner.pid);
-            }
-            let metadata = dir.join("annotations.json");
-            if metadata.try_exists()? {
-                let annotations: BTreeMap<String, String> =
-                    serde_json::from_reader(File::open(metadata)?)?;
-                if !annotations.is_empty() {
-                    state["annotations"] = json!(annotations);
-                }
-            }
-            println!("{state}");
+            println!("{}", serde_json::to_string(&p.state(phase))?);
         }
         "start" if rest.is_empty() => {
-            if phase != "created" {
+            if phase != Phase::Created {
                 return Err(error("start requires a created container"));
             }
             let mut network = if control.join(SANDBOX_NETNS).try_exists()? {
@@ -360,34 +381,36 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
             }
             .await;
             if let Err(reason) = result {
+                // Once start has been released, this generation cannot be
+                // retried. Stop it before handing the interface back.
                 if released {
-                    // A timed-out init must lose access to the veth before
-                    // we restore its addresses to the host namespace.
-                    if let Err(error) = p.owner.signal(libc::SIGKILL)
+                    if let Err(e) = p.owner.signal(libc::SIGKILL)
                         && p.owner.alive()?
                     {
-                        return Err(error);
+                        return Err(e);
                     }
-                    if member.is_none() {
-                        let host: ProcessIdentity =
-                            serde_json::from_reader(File::open(dir.join("host-process.json"))?)?;
-                        host.wait_for_exit(Duration::from_secs(5)).await?;
-                    }
+                    p.owner.wait_for_exit(Duration::from_secs(5)).await?;
                 }
-                if let Some(network) = network.as_mut()
-                    && let Err(restore) = network.restore_addresses()
-                {
+                let rollback = if released {
+                    remove_container(&dir, &p, member.as_ref(), network.as_mut()).await
+                } else if let Some(network) = network.as_mut() {
+                    network.restore_addresses()
+                } else {
+                    Ok(())
+                };
+                if let Err(e) = rollback {
                     return Err(io::Error::other(format!(
-                        "{reason}; restoring the container network addresses failed: {restore}"
+                        "{reason}; start rollback failed: {e}"
                     )));
                 }
                 return Err(reason);
             }
+            p.post_hooks.notify(&p.state(Phase::Running));
         }
         "kill" => {
             let sig = signal::parse(signal.as_deref().unwrap())?;
             if sig == libc::SIGKILL {
-                kill_container(&dir, &p, phase == "running" && member.is_none()).await?;
+                kill_container(&dir, &p, phase == Phase::Running && member.is_none()).await?;
             } else if member.is_some() {
                 p.owner.signal(sig)?;
             } else {
@@ -397,22 +420,14 @@ async fn execute(root: &Path, mut args: impl Iterator<Item = String>) -> io::Res
             }
         }
         "delete" if delete => {
-            if phase != "stopped" {
-                if phase != "created" && rest.is_empty() {
+            if phase != Phase::Stopped {
+                if phase != Phase::Created && rest.is_empty() {
                     return Err(error("cannot delete a running container"));
                 }
-                kill_container(&dir, &p, phase == "running" && member.is_none()).await?;
+                kill_container(&dir, &p, phase == Phase::Running && member.is_none()).await?;
                 p.owner.wait_for_exit(Duration::from_secs(5)).await?;
             }
-            if let Some(owner) = member {
-                owner.withdraw(&dir)?;
-            } else {
-                let host_process: ProcessIdentity =
-                    serde_json::from_reader(File::open(dir.join("host-process.json"))?)?;
-                host_process.wait_for_exit(Duration::from_secs(5)).await?;
-                cgroup::cleanup(&dir)?;
-            }
-            fs::remove_dir_all(dir)?;
+            remove_container(&dir, &p, member.as_ref(), None).await?;
         }
         _ => return Err(error("unsupported command or arguments")),
     }

@@ -154,6 +154,20 @@ pub fn raw_wait(
     Ok(status.unwrap())
 }
 
+fn child_pidfd(child: i32) -> io::Result<OwnedFd> {
+    let pid = Pid::from_raw(child)
+        .ok_or_else(|| io::Error::other("child pidfd: invalid child process"))?;
+    pidfd_open(pid, PidfdFlags::empty())
+        .map_err(|error| io::Error::other(format!("child pidfd: {error}")))
+}
+
+fn nonblocking(fd: BorrowedFd<'_>, get_operation: &str, set_operation: &str) -> io::Result<()> {
+    let flags =
+        fcntl_getfl(fd).map_err(|error| io::Error::other(format!("{get_operation}: {error}")))?;
+    fcntl_setfl(fd, flags | OFlags::NONBLOCK)
+        .map_err(|error| io::Error::other(format!("{set_operation}: {error}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,18 +228,4 @@ mod tests {
         assert_eq!(bytes[0], payload);
         assert_eq!(bytes[1], b"diagnostic");
     }
-}
-
-fn child_pidfd(child: i32) -> io::Result<OwnedFd> {
-    let pid = Pid::from_raw(child)
-        .ok_or_else(|| io::Error::other("child pidfd: invalid child process"))?;
-    pidfd_open(pid, PidfdFlags::empty())
-        .map_err(|error| io::Error::other(format!("child pidfd: {error}")))
-}
-
-fn nonblocking(fd: BorrowedFd<'_>, get_operation: &str, set_operation: &str) -> io::Result<()> {
-    let flags =
-        fcntl_getfl(fd).map_err(|error| io::Error::other(format!("{get_operation}: {error}")))?;
-    fcntl_setfl(fd, flags | OFlags::NONBLOCK)
-        .map_err(|error| io::Error::other(format!("{set_operation}: {error}")))
 }

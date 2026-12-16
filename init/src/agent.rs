@@ -365,6 +365,7 @@ impl Entry {
         }
         // SAFETY: see the struct.
         let workload = self.pidfd.as_fd();
+        crate::security::on_exec(&self.process)?;
         // Enter the workload namespaces, then its root. The workload already
         // moved its root mount over / in its mount namespace and chrooted
         // there, so this process ends up with the same root.

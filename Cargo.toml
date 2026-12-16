@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["abi", "init", "manager", "manager/crates/platform", "host"]
+members = ["abi", "init", "manager", "manager/crates/platform", "manager/crates/hooks", "host"]
 
 [workspace.package]
 license = "GPL-2.0-only"

@@ -42,6 +42,7 @@ pub fn exec(
     diagnostic: i32,
     member: Option<&str>,
     parent: Option<&std::os::fd::OwnedFd>,
+    userns: Option<&std::fs::File>,
 ) -> io::Result<()> {
     if let Some(score) = config.oom_score_adj {
         std::fs::write("/proc/self/oom_score_adj", score.to_string())?;
@@ -75,6 +76,10 @@ pub fn exec(
     {
         group.enforce(&config.devices)?;
     }
+    let hooks = (config.flags & launch::HOOKS != 0)
+        .then(control::create_hooks)
+        .transpose()?;
+    crate::security::on_exec(config)?;
     setsid().map_err(|error| io::Error::other(format!("application session: {error}")))?;
     if console.terminal() {
         let result = unsafe { libc::ioctl(0, libc::TIOCSCTTY, 1) };
@@ -91,6 +96,13 @@ pub fn exec(
     drop(cwd);
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+    if let Some(ns) = userns {
+        // SAFETY: the mapped namespace FD stays open until setns returns.
+        check(
+            unsafe { libc::setns(ns.as_raw_fd(), libc::CLONE_NEWUSER) } as _,
+            "join workload user namespace",
+        )?;
     }
     restrict(config, &config.seccomp)?;
     if let Some(parent) = parent {
@@ -136,6 +148,14 @@ pub fn exec(
     }
     if config.flags & launch::WAIT_FOR_START != 0 {
         control::child_start(handshake)?;
+        if let Some(hooks) = hooks {
+            let state = hooks
+                .identity
+                .state(gflux_hooks::Phase::Created, std::process::id() as i32);
+            for hook in &hooks.start_container {
+                hook.run(&state)?;
+            }
+        }
     }
     if config.flags & launch::NO_NEW_PRIVILEGES != 0 {
         seccomp::install(&config.seccomp)?;
@@ -153,6 +173,30 @@ pub fn exec(
 /// every exec process use this same sequence so their limits, identity,
 /// capabilities, umask and seccomp state agree.
 pub fn restrict(process: &Launch, seccomp_program: &[u64]) -> io::Result<()> {
+    if let Some(s) = &process.scheduler {
+        let attr = libc::sched_attr {
+            size: std::mem::size_of::<libc::sched_attr>() as u32,
+            sched_policy: s.policy,
+            sched_flags: s.flags,
+            sched_nice: s.nice,
+            sched_priority: s.priority,
+            sched_runtime: s.runtime,
+            sched_deadline: s.deadline,
+            sched_period: s.period,
+        };
+        // SAFETY: the kernel copies attr synchronously for the calling thread.
+        check(
+            unsafe { libc::syscall(libc::SYS_sched_setattr, 0, &attr, 0) },
+            "sched_setattr",
+        )?;
+    }
+    if let Some(priority) = process.io_priority {
+        // IOPRIO_WHO_PROCESS, pid 0 selects this task and its future children.
+        check(
+            unsafe { libc::syscall(libc::SYS_ioprio_set, 1, 0, priority) },
+            "ioprio_set",
+        )?;
+    }
     // Resource ceilings precede any OCI seccomp program on both paths, so the
     // external policy cannot block the limits the manager admitted.
     for limit in &process.limits {

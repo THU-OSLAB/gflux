@@ -1,6 +1,5 @@
 //! OCI runtime config schema and bounded config.json loading.
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
@@ -16,6 +15,7 @@ const CONFIG_LIMIT: u64 = 1024 * 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Config {
+    pub(super) hooks: Option<super::hooks::Hooks>,
     pub(super) oci_version: String,
     pub(super) root: Root,
     pub(super) process: Process,
@@ -50,6 +50,10 @@ pub(super) struct Process {
     #[serde(default)]
     pub(super) no_new_privileges: bool,
     pub(super) oom_score_adj: Option<i32>,
+    pub(super) scheduler: Option<super::scheduling::Schedule>,
+    pub(super) io_priority: Option<super::scheduling::IoPriority>,
+    pub(super) apparmor_profile: Option<String>,
+    pub(super) selinux_label: Option<String>,
     pub(super) console_size: Option<ConsoleSize>,
     #[serde(default)]
     pub(super) rlimits: Vec<ResourceLimit>,
@@ -76,6 +80,10 @@ pub(super) struct ConsoleSize {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Linux {
+    #[serde(default, rename = "uidMappings")]
+    pub(super) uid_mappings: Vec<super::idmap::Range>,
+    #[serde(default, rename = "gidMappings")]
+    pub(super) gid_mappings: Vec<super::idmap::Range>,
     pub(super) seccomp: Option<crate::seccomp::Policy>,
     pub(super) cgroups_path: Option<PathBuf>,
     #[serde(default)]
@@ -107,7 +115,9 @@ pub(super) struct Resources {
     #[serde(default)]
     pub(super) devices: Vec<DevicePolicy>,
     #[serde(rename = "blockIO")]
-    pub(super) _block_io: Option<EmptyResource>,
+    pub(super) block_io: Option<super::storage::BlockIo>,
+    #[serde(default)]
+    pub(super) hugepage_limits: Vec<super::storage::HugePage>,
 }
 
 #[derive(Default, Deserialize)]
@@ -136,17 +146,13 @@ pub(super) struct Limit {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct EmptyResource {}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Namespace {
     #[serde(rename = "type")]
     pub(super) kind: String,
     pub(super) path: Option<String>,
 }
 
-fn load<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
+pub(super) fn read(path: &Path) -> io::Result<Vec<u8>> {
     let mut json = Vec::new();
     File::open(path)?
         .take(CONFIG_LIMIT + 1)
@@ -154,20 +160,21 @@ fn load<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
     if json.len() as u64 > CONFIG_LIMIT {
         return Err(super::invalid("OCI document exceeds 1 MiB"));
     }
-    serde_json::from_slice(&json).map_err(|error| super::invalid(format!("OCI JSON: {error}")))
+    Ok(json)
 }
 
 impl Process {
     /// Read the process description named by `runtime exec --process`.
     pub(super) fn load(path: &Path) -> io::Result<Self> {
-        load(path)
+        serde_json::from_slice(&read(path)?)
+            .map_err(|e| super::invalid(format!("OCI process: {e}")))
     }
 }
 
 impl Config {
-    /// Read the OCI document from a canonicalized bundle directory.
-    pub(super) fn load(base: &Path) -> io::Result<Self> {
-        let config: Self = load(&base.join("config.json"))?;
+    pub(super) fn parse(bytes: &[u8]) -> io::Result<Self> {
+        let config: Self =
+            serde_json::from_slice(bytes).map_err(|e| super::invalid(format!("OCI JSON: {e}")))?;
         let version: Vec<_> = config.oci_version.split('.').collect();
         if version.len() != 3
             || version[0] != "1"

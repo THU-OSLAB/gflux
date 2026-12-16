@@ -8,6 +8,7 @@ instance's lifecycle. It launches the host process through its CLI.
 | Path | Crate | Owns |
 | --- | --- | --- |
 | `src/` | `gflux-manager` | CLI, OCI preparation, instance supervision, OCI runtime lifecycle |
+| `crates/hooks/` | `gflux-hooks` | OCI hook validation, state input and execution deadlines |
 | `crates/platform/` | `gflux-manager-platform` | platform adaptation: OS contract, process, console, exports, cgroup |
 
 ## Modules
@@ -15,9 +16,9 @@ instance's lifecycle. It launches the host process through its CLI.
 | Module | Responsibility |
 | --- | --- |
 | `cli` | Every command implementation and host diagnostics |
-| `oci` | Parse OCI configuration once, authorize exports and emit the launch contract |
+| `oci` | Snapshot OCI input, admit resource policy and prepare exports and the launch contract |
 | `launch` | Supervise the host Linux runtime process and its workload result |
-| `runtime` | OCI runtime commands (`create`, `start`, `state`, `kill`, `delete`) used by the container shim |
+| `runtime` | OCI runtime commands (`create`, `start`, `state`, `exec`, `kill`, `delete`) used by the container shim |
 | `crates/platform/src/` | `process`, `pty`, `exports`, `cgroup` providers |
 
 `src/bin/gflux-runtime.rs` is a thin entry point: the lifecycle implementation
@@ -36,6 +37,79 @@ gflux-manager run-bundle --bundle DIRECTORY --kernel GUEST_ELF --init INIT --hos
 any loader and libc supplied by their own image. The guest `--memory` is a byte
 count.
 
+## OCI runtime features
+
+Rebuild the manager, init and guest together. Existing build directories reuse
+their kernel configuration. For the new controllers and security modules,
+build from the updated guest defconfig in a fresh output directory.
+
+### Lifecycle and state
+
+`gflux-runtime create` reads the bundle configuration once. Admission and Pod
+selection use those bytes. The supervisor reads a private copy from the
+runtime directory and removes it before publishing exports. File contents,
+mount sources and the network namespace remain live resources.
+
+The runtime publishes the container identity, supervisor identity and post
+hooks together under the container lock. The state command and runtime hooks
+use the supervisor PID. Container hooks see the workload PID in its own PID
+namespace. Stopped state omits the PID. If startup fails after releasing the
+start gate, the runtime tears down that generation before returning the error.
+The caller can repeat `delete --force` without repeating poststop.
+
+`gflux-runtime features` reports recognized Linux namespaces, capabilities,
+cgroup v2, ID-mapped mounts, seccomp and guest security module support. Its
+hook list follows the operator setting below. Feature discovery describes
+runtime support. A specific deployment still needs the matching guest
+kernel, controllers and policies.
+
+The private state format has changed. Stop and delete containers with their
+original runtime before replacing it. There is no live migration of state.
+
+### Process and namespace settings
+
+The initial workload and `exec` accept `process.scheduler` and
+`process.ioPriority`. Linux applies OTHER, BATCH, IDLE, FIFO, RR and DEADLINE
+policies subject to kernel admission. I/O classes are RT, BE and IDLE with
+priority 0–7. Scheduling applies inside the guest.
+
+For a private user namespace, supply `linux.uidMappings` and
+`linux.gidMappings` with the `user` namespace entry. Both maps must be
+nonempty. The outer IDs are guest IDs as seen by hostfs. Joining an existing
+user namespace by host path is unsupported. A bind with `idmap` or `ridmap`
+uses the container mappings unless the mount supplies its own pair. Guest
+VFS applies the mapping to a detached hostfs mount. Source ownership is
+preserved. Recursive mapping applies to the guest mount tree.
+
+### Hooks
+
+Runtime-side hooks execute programs with the runtime's authority. Leave
+`GFLUX_TRUSTED_HOOKS` unset for untrusted OCI input. Only set it to `1`
+in the runtime operator's environment for trusted bundles and hook programs.
+The lifecycle CLI snapshots the hook lists at create. The one-shot
+`run-bundle` command does not implement the create/start hook protocol.
+
+| Stage | Execution context |
+| --- | --- |
+| `prestart`, `createRuntime` | Runtime, after guest mount setup and before the root switch |
+| `createContainer` | Guest before the root switch, using a static executable copied from the runtime path |
+| `startContainer` | Workload root at start, before application exec |
+| `poststart`, `poststop` | Runtime after start and after removal, respectively |
+
+Hooks receive JSON state on stdin. A failed create or start hook blocks
+startup. Errors in post hooks are logged and the remaining hooks continue.
+Keep hook execution within the runtime's existing launch deadlines.
+
+### Guest security policy
+
+The operator can supply one compiled policy per sandbox using
+`GFLUX_APPARMOR_POLICY` or `GFLUX_SELINUX_POLICY` in the manager's environment.
+The value is a file path on the runtime machine. Init loads the policy in
+the guest before starting workloads. Pod members share that guest policy.
+Use `process.apparmorProfile` or `process.selinuxLabel` to request a process
+transition. Missing policy and conflicting requests fail startup. These
+options do not load policy on the host or relabel the image filesystem.
+
 ## OCI resource limits
 
 The manager translates these `linux.resources` fields into guest cgroup v2
@@ -47,13 +121,22 @@ settings for standalone containers and Pod members.
 | `cpu.cpus`, `cpu.mems` | `cpuset.cpus`, `cpuset.mems` (guest CPU and NUMA IDs) |
 | `memory.limit` | `memory.max` (bytes) |
 | `memory.reservation` | `memory.low` (best-effort memory protection, bytes) |
+| `hugepageLimits` | `hugetlb.<size>.max` and reservation limits where available |
+| `blockIO` | `io.weight` and per-device `io.max` for read/write BPS and IOPS |
 | `pids.limit` | `pids.max` (tasks, including threads) |
 | `unified` CPU controls | `cpu.max`, `cpu.weight`, `cpuset.cpus`, `cpuset.mems` |
 | `unified` memory and task controls | `memory.min`, `memory.low`, `memory.high`, `memory.max`, `memory.oom.group`, `pids.max` |
 
+Use guest block device numbers and supported page sizes (for example,
+`2MB`). A HugeTLB limit caps an existing pool. Block throttles apply to
+guest block devices. Hostfs bind mounts use a different I/O path. The v1
+`leafWeight` controls are unsupported.
+
 For memory and task ceilings, use `-1` in structured fields or `"max"` in
 `unified` for an unlimited setting. Zero is a real PID limit. Conflicting
 structured and unified limits and unsupported unified keys are rejected.
+This allowlist limits compatibility with OCI's [unified setting](https://github.com/opencontainers/runtime-spec/blob/v1.2.1/config-linux.md#unified),
+which also requires attempting writes for unknown controller settings.
 Guest limits operate within the CPUs and RAM assigned to the sandbox.
 
 `cpu.max` accepts a quota or `max`, optionally followed by the period in
