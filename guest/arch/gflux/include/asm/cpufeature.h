@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Adapted from Linux v6.6 x86. Feature masks are the subset exposed by the selected host. */
+/* Adapted from Linux v6.6 x86. Feature masks are the subset exposed by the host. */
 #ifndef _ASM_X86_CPUFEATURE_H
 #define _ASM_X86_CPUFEATURE_H
 

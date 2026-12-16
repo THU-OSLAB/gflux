@@ -1,5 +1,5 @@
 //! Thin wrappers over the raw syscalls init issues.
-use rustix::event::{PollFd, PollFlags};
+use rustix::event::PollFd;
 use rustix::io::Errno;
 use std::ffi::CString;
 use std::io;
@@ -33,13 +33,5 @@ pub fn wait(fds: &mut [PollFd<'_>]) -> io::Result<()> {
             Err(Errno::INTR) => continue,
             Err(error) => return Err(error.into()),
         }
-    }
-}
-
-pub fn disconnected(events: PollFlags) -> io::Result<()> {
-    if events.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
-        Err(io::Error::other("control port disconnected"))
-    } else {
-        Ok(())
     }
 }

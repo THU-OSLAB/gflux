@@ -3,11 +3,16 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+pub mod abi;
+#[cfg(feature = "alloc")]
+pub mod agent;
 #[cfg(feature = "serde")]
 pub mod boot;
 pub mod elf;
+pub mod guest_image;
 #[cfg(feature = "alloc")]
 pub mod launch;
-pub mod linux;
-pub mod platform;
-pub mod uos;
+pub mod layout;
+pub mod mmap;
+pub mod signal;
+pub mod switcher;

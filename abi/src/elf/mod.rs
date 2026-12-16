@@ -1,6 +1,7 @@
-//! Bounded ELF64 executable loading for both guest image layouts.
+//! Bounded ELF64 executable loading for the guest image.
 //! Validation completes before any destination bytes or permissions change.
 mod segment;
+use crate::layout::{IMAGE_BASE, IMAGE_END};
 
 pub use segment::LoadSegment;
 use segment::{
@@ -9,13 +10,10 @@ use segment::{
 };
 
 const ELF_HEADER_SIZE: usize = 64;
-pub const LINUX_DIRECT_BASE: u64 = 0x7000_0000_0000;
 pub const PF_EXECUTE: u32 = 1;
 pub const PF_WRITE: u32 = 2;
 pub const PF_READ: u32 = 4;
 pub const PAGE_SIZE: u64 = 4096;
-pub const LINUX_IMAGE_START: u64 = 64 * 1024 * 1024;
-pub const LINUX_IMAGE_END: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ElfError {
@@ -39,25 +37,8 @@ pub struct ElfImage<'a> {
 }
 
 impl<'a> ElfImage<'a> {
-    /// Ordinary segments use the guest direct-map bias over a physical arena. Linux's
-    /// zero-VMA per-CPU template is copied to its nonzero physical load address;
-    /// the GS bias selects it, without creating a user mapping at address zero.
-    pub fn parse(bytes: &'a [u8], arena_start: u64, arena_end: u64) -> Result<Self, ElfError> {
-        Self::parse_loads(bytes, arena_start, arena_end, LINUX_DIRECT_BASE)
-    }
-
-    /// The Linux host maps the guest directly at its linked addresses.
-    pub fn parse_fixed(bytes: &'a [u8]) -> Result<Self, ElfError> {
-        use crate::linux::layout::{IMAGE_BASE, IMAGE_END};
-        Self::parse_loads(bytes, IMAGE_BASE, IMAGE_END, 0)
-    }
-
-    fn parse_loads(
-        bytes: &'a [u8],
-        arena_start: u64,
-        arena_end: u64,
-        bias: u64,
-    ) -> Result<Self, ElfError> {
+    /// Validate a guest linked at its load addresses in the host image window.
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, ElfError> {
         if bytes.len() < ELF_HEADER_SIZE
             || &bytes[..7] != b"\x7fELF\x02\x01\x01"
             || u16_at(bytes, 16) != ET_EXEC
@@ -117,10 +98,7 @@ impl<'a> ElfImage<'a> {
                 .checked_add(PAGE_SIZE - 1)
                 .ok_or(ElfError::MemoryRange)?
                 & !(PAGE_SIZE - 1);
-            if segment.physical_address < arena_start
-                || page_end > arena_end
-                || arena_start >= arena_end
-            {
+            if segment.physical_address < IMAGE_BASE || page_end > IMAGE_END {
                 return Err(ElfError::MemoryRange);
             }
             if segment.flags & PF_READ == 0
@@ -138,18 +116,7 @@ impl<'a> ElfImage<'a> {
             {
                 return Err(ElfError::Alignment);
             }
-            let mapped_start = bias
-                .checked_add(segment.physical_address)
-                .ok_or(ElfError::VirtualAddress)?;
-            let mapped_end = bias
-                .checked_add(memory_end)
-                .filter(|end| *end <= 1 << 47)
-                .ok_or(ElfError::VirtualAddress)?;
-            if segment.virtual_address != mapped_start
-                && !(bias != 0
-                    && segment.virtual_address == 0
-                    && segment.flags == PF_READ | PF_WRITE)
-            {
+            if segment.virtual_address != segment.physical_address {
                 return Err(ElfError::VirtualAddress);
             }
             for earlier in 0..index {
@@ -165,10 +132,8 @@ impl<'a> ElfImage<'a> {
                 }
             }
             entry_valid |= segment.flags & PF_EXECUTE != 0
-                && segment.virtual_address == mapped_start
                 && image.entry >= segment.virtual_address
-                && image.entry < mapped_end
-                && (bias != 0 || image.entry - mapped_start < segment.file_size as u64);
+                && image.entry - segment.virtual_address < segment.file_size as u64;
         }
         if !entry_valid {
             return Err(ElfError::Entry);
@@ -206,8 +171,6 @@ mod tests {
     use super::segment::PT_LOAD;
     use super::*;
     use std::{vec, vec::Vec};
-    const BASE: u64 = 64 * 1024 * 1024;
-    const LIMIT: u64 = 128 * 1024 * 1024;
     fn put64(bytes: &mut [u8], at: usize, value: u64) {
         bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
     }
@@ -218,7 +181,7 @@ mod tests {
         bytes[16..18].copy_from_slice(&2_u16.to_le_bytes());
         bytes[18..20].copy_from_slice(&62_u16.to_le_bytes());
         bytes[20..24].copy_from_slice(&1_u32.to_le_bytes());
-        put64(&mut bytes, 24, LINUX_DIRECT_BASE + BASE);
+        put64(&mut bytes, 24, IMAGE_BASE);
         put64(&mut bytes, 32, 64);
         bytes[52..54].copy_from_slice(&64_u16.to_le_bytes());
         bytes[54..56].copy_from_slice(&56_u16.to_le_bytes());
@@ -226,8 +189,8 @@ mod tests {
         bytes[64..68].copy_from_slice(&PT_LOAD.to_le_bytes());
         bytes[68..72].copy_from_slice(&(PF_READ | PF_EXECUTE).to_le_bytes());
         put64(&mut bytes, 72, 4096);
-        put64(&mut bytes, 80, LINUX_DIRECT_BASE + BASE);
-        put64(&mut bytes, 88, BASE);
+        put64(&mut bytes, 80, IMAGE_BASE);
+        put64(&mut bytes, 88, IMAGE_BASE);
         put64(&mut bytes, 96, 16);
         put64(&mut bytes, 104, 4096);
         put64(&mut bytes, 112, 4096);
@@ -236,26 +199,19 @@ mod tests {
 
     #[test]
     fn fixed_entry_must_be_file_backed_and_in_the_image_window() {
-        use crate::linux::layout::IMAGE_BASE;
         let mut data = fixture();
-        for at in [24, 80, 88] {
-            put64(&mut data, at, IMAGE_BASE);
-        }
-        assert_eq!(ElfImage::parse_fixed(&data).unwrap().entry(), IMAGE_BASE);
+        assert_eq!(ElfImage::parse(&data).unwrap().entry(), IMAGE_BASE);
         put64(&mut data, 24, IMAGE_BASE + 16);
-        assert!(matches!(ElfImage::parse_fixed(&data), Err(ElfError::Entry)));
-        put64(&mut data, 88, BASE);
-        assert!(matches!(
-            ElfImage::parse_fixed(&data),
-            Err(ElfError::MemoryRange)
-        ));
+        assert!(matches!(ElfImage::parse(&data), Err(ElfError::Entry)));
+        put64(&mut data, 88, IMAGE_END);
+        assert!(matches!(ElfImage::parse(&data), Err(ElfError::MemoryRange)));
     }
 
     #[test]
     fn accepts_bss_and_valid_entry() {
         let data = fixture();
-        let image = ElfImage::parse(&data, BASE, LIMIT).unwrap();
-        assert_eq!(image.entry(), LINUX_DIRECT_BASE + BASE);
+        let image = ElfImage::parse(&data).unwrap();
+        assert_eq!(image.entry(), IMAGE_BASE);
         let segment = image.segments().next().unwrap();
         assert_eq!(image.segment_bytes(&segment).len(), 16);
         assert_eq!(segment.memory_size, 4096);
@@ -265,89 +221,56 @@ mod tests {
     fn rejects_writable_code_and_foreign_load_addresses() {
         let mut data = fixture();
         data[68] |= PF_WRITE as u8;
-        assert!(matches!(
-            ElfImage::parse(&data, BASE, LIMIT),
-            Err(ElfError::Permissions)
-        ));
+        assert!(matches!(ElfImage::parse(&data), Err(ElfError::Permissions)));
         data = fixture();
-        put64(&mut data, 88, BASE - 4096);
-        assert!(matches!(
-            ElfImage::parse(&data, BASE, LIMIT),
-            Err(ElfError::MemoryRange)
-        ));
+        put64(&mut data, 88, IMAGE_BASE - 4096);
+        assert!(matches!(ElfImage::parse(&data), Err(ElfError::MemoryRange)));
     }
 
     #[test]
     fn rejects_truncated_overflow_and_dynamic_images() {
-        assert!(matches!(
-            ElfImage::parse(&[0; 12], BASE, LIMIT),
-            Err(ElfError::Header)
-        ));
+        assert!(matches!(ElfImage::parse(&[0; 12]), Err(ElfError::Header)));
         let mut data = fixture();
         put64(&mut data, 72, u64::MAX);
-        assert!(matches!(
-            ElfImage::parse(&data, BASE, LIMIT),
-            Err(ElfError::FileRange)
-        ));
+        assert!(matches!(ElfImage::parse(&data), Err(ElfError::FileRange)));
         data = fixture();
         put64(&mut data, 104, u64::MAX);
-        assert!(matches!(
-            ElfImage::parse(&data, BASE, LIMIT),
-            Err(ElfError::MemoryRange)
-        ));
+        assert!(matches!(ElfImage::parse(&data), Err(ElfError::MemoryRange)));
         data = fixture();
         data[64] = PT_DYNAMIC as u8;
         assert!(matches!(
-            ElfImage::parse(&data, BASE, LIMIT),
+            ElfImage::parse(&data),
             Err(ElfError::DynamicImage)
         ));
     }
 
     #[test]
-    fn accepts_zero_vma_percpu_but_rejects_aliases_and_overlap() {
+    fn rejects_zero_vma_aliases_and_overlap() {
         let mut data = fixture();
         data[56] = 2;
         let header = data[64..120].to_vec();
         data[120..176].copy_from_slice(&header);
         data[124] = (PF_READ | PF_WRITE) as u8;
         put64(&mut data, 136, 0);
-        put64(&mut data, 144, BASE + 4096);
-        assert!(ElfImage::parse(&data, BASE, LIMIT).is_ok());
-        put64(&mut data, 136, BASE + 8192);
+        put64(&mut data, 144, IMAGE_BASE + 4096);
         assert!(matches!(
-            ElfImage::parse(&data, BASE, LIMIT),
+            ElfImage::parse(&data),
             Err(ElfError::VirtualAddress)
         ));
-        put64(&mut data, 136, 0);
-        put64(&mut data, 144, BASE);
+        put64(&mut data, 136, IMAGE_BASE + 8192);
         assert!(matches!(
-            ElfImage::parse(&data, BASE, LIMIT),
-            Err(ElfError::Overlap)
+            ElfImage::parse(&data),
+            Err(ElfError::VirtualAddress)
         ));
+        put64(&mut data, 136, IMAGE_BASE);
+        put64(&mut data, 144, IMAGE_BASE);
+        assert!(matches!(ElfImage::parse(&data), Err(ElfError::Overlap)));
     }
 
     #[test]
     fn entry_must_be_executable() {
         let mut data = fixture();
-        put64(&mut data, 24, LINUX_DIRECT_BASE + BASE + 4096);
-        assert!(matches!(
-            ElfImage::parse(&data, BASE, LIMIT),
-            Err(ElfError::Entry)
-        ));
-    }
-
-    #[test]
-    fn rejects_old_identity_image_and_keeps_physical_backing_distinct() {
-        let mut data = fixture();
-        let image = ElfImage::parse(&data, BASE, LIMIT).unwrap();
-        let segment = image.segments().next().unwrap();
-        assert_eq!(segment.physical_address, BASE);
-        assert_eq!(segment.virtual_address, LINUX_DIRECT_BASE + BASE);
-        put64(&mut data, 80, BASE);
-        put64(&mut data, 24, BASE);
-        assert!(matches!(
-            ElfImage::parse(&data, BASE, LIMIT),
-            Err(ElfError::VirtualAddress)
-        ));
+        put64(&mut data, 24, IMAGE_BASE + 4096);
+        assert!(matches!(ElfImage::parse(&data), Err(ElfError::Entry)));
     }
 }

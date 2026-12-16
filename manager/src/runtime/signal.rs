@@ -4,7 +4,7 @@
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd};
 
-use gflux_abi::linux::signal::{SIGNAL_DOORBELL, kill_signal};
+use gflux_abi::signal::{SIGNAL_DOORBELL, kill_signal};
 use platform::AsyncFdIo;
 use platform::process::ProcessIdentity;
 

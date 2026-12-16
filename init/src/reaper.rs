@@ -38,10 +38,7 @@ fn forwarded(signal: i32) -> bool {
 }
 
 /// Install the manager-to-workload signal path; Linux owns job control itself.
-pub fn install(child: i32, mode: crate::host::Host) -> io::Result<()> {
-    if mode != crate::host::Host::Linux {
-        return Ok(());
-    }
+pub fn install(child: i32) -> io::Result<()> {
     CHILD.store(child, Ordering::Relaxed);
     for signal in (1..=libc::SIGRTMAX()).filter(|&signal| forwarded(signal)) {
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -72,20 +69,5 @@ pub fn reap(child: i32) -> io::Result<i32> {
             Err(Errno::INTR) => continue,
             Err(error) => return Err(error.into()),
         }
-    }
-}
-
-/// Signal the application's process group; an already-empty group is not an error.
-pub fn signal(child: i32, value: u8) -> io::Result<()> {
-    if !(1..=64).contains(&value) {
-        return Err(io::Error::other("invalid application signal"));
-    }
-    let Some(pid) = Pid::from_raw(child) else {
-        return Err(io::Error::other("invalid application process"));
-    };
-    let signal = unsafe { Signal::from_raw_unchecked(value.into()) };
-    match kill_process_group(pid, signal) {
-        Ok(()) | Err(Errno::SRCH) => Ok(()),
-        Err(error) => Err(error.into()),
     }
 }

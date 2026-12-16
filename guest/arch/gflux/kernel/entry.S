@@ -3,7 +3,7 @@
 
 #include <linux/linkage.h>
 #include <asm/asm-offsets.h>
-#include <gflux/linux/switcher.h>
+#include <gflux/switcher.h>
 
 /* Save callee-saved registers */
 .macro PUSH_CALLEE

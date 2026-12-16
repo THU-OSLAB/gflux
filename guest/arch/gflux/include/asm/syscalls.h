@@ -8,6 +8,7 @@
 struct pt_regs;
 struct perf_event_attr;
 
+asmlinkage void syscall_entry_env(struct pt_regs *regs, int nr);
 asmlinkage long sys_arch_prctl(int option, unsigned long arg2);
 asmlinkage long sys_gflux_perf_event_open(
 		struct perf_event_attr __user *attr_uptr, pid_t pid, int cpu,

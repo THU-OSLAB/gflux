@@ -19,10 +19,10 @@ Wayland GNOME desktop over RDP and Firefox ESR.
 ![gflux application kernel architecture](playground/assets/architecture.png)
 
 Each sandbox runs a complete [Linux 7.2 guest kernel](guest/arch/gflux/README.md)
-inside a confined [host process](host/linux/README.md) using the host's own
+inside a confined [host process](host/README.md) using the host's own
 page tables (`Host PT`), while each container application runs on a private
 hardware page table (`App PT`) with strict `W^X` owned by the
-[kernel module](host/linux/kmod/README.md) (`gflux.ko`).
+[kernel module](host/kmod/README.md) (`gflux.ko`).
 
 On a syscall, page fault, or interrupt, the module's switcher swaps `CR3`
 directly between the application and the guest kernel using hardware PCID tags
@@ -74,7 +74,7 @@ cargo build --release -p gflux-manager
 Load the module and run an OCI bundle (`config.json` + `rootfs/`):
 
 ```sh
-sudo insmod host/linux/kmod/gflux.ko
-sudo target/release/gflux-manager run-bundle --host linux --bundle ./bundle \
+sudo insmod host/kmod/gflux.ko
+sudo target/release/gflux-manager run-bundle --bundle ./bundle \
     --kernel build/linux/gflux-guest.elf --init build/init-x86/init --host-cpus 0
 ```

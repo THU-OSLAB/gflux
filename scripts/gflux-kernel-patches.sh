@@ -19,5 +19,5 @@ case "$mode" in
 esac
 exec python3 "$repo_root/scripts/linux-patches.py" \
     --source "$GFLUX_LINUX_SOURCE" \
-    --patch-dir "$GFLUX_KERNEL_PATCHES/linux" \
+    --patch-dir "$GFLUX_KERNEL_PATCHES" \
     --cwd "$repo_root" --expect "$expect" "$mode" "$@"

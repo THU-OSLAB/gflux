@@ -3,7 +3,8 @@
 #define _ASM_GFLUX_SPARSEMEM_H
 
 #include <linux/types.h>
-#include <asm/host_sparsemem.h>
+/* The host maps all guest RAM below the 47-bit user address limit. */
+#define MAX_PHYSMEM_BITS 47
 
 #ifdef CONFIG_SPARSEMEM
 /*

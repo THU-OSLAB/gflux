@@ -216,6 +216,29 @@ static inline unsigned long regs_get_kernel_argument(struct pt_regs *regs,
 
 #endif /* !__ASSEMBLY__ */
 
-#include <asm/host_ptrace.h>
+#include <linux/errno.h>
+
+#ifndef __ASSEMBLY__
+static __always_inline bool regs_irqs_disabled(struct pt_regs *regs)
+{
+	/* Delivered guest events always capture an enabled IRQ mask. */
+	(void)regs;
+	return false;
+}
+
+struct task_struct;
+int ptrace_request(struct task_struct *child, long request,
+		   unsigned long addr, unsigned long data);
+
+static inline long arch_ptrace(struct task_struct *child, long request,
+			       unsigned long addr, unsigned long data)
+{
+	return ptrace_request(child, request, addr, data);
+}
+
+static inline void ptrace_disable(struct task_struct *child)
+{
+}
+#endif
 
 #endif /* _ASM_GFLUX_PTRACE_H */

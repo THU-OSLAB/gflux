@@ -10,7 +10,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 pub(crate) fn exports(id: &str) -> io::Result<PathBuf> {
-    if !gflux_abi::linux::agent::valid_id(id) {
+    if !gflux_abi::agent::valid_id(id) {
         return Err(io::Error::other("invalid member ID"));
     }
     Ok(Path::new("/gflux-pod/members").join(id))
@@ -19,7 +19,7 @@ pub(crate) fn exports(id: &str) -> io::Result<PathBuf> {
 /// Clone an admitted subtree in the guest, set VFS flags before publishing it,
 /// and attach it at the already resolved mountpoint.
 pub(crate) fn bind(root: &Path, tag: &str, target: &CStr, flags: u64) -> io::Result<()> {
-    if !gflux_abi::linux::agent::valid_id(tag) {
+    if !gflux_abi::agent::valid_id(tag) {
         return Err(io::Error::other("invalid member export tag"));
     }
     let tree = open_tree(

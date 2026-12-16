@@ -10,7 +10,7 @@ use std::{fs, io, path::Path};
 const KIND: &str = "io.kubernetes.cri.container-type";
 const SANDBOX: &str = "io.kubernetes.cri.sandbox-id";
 
-pub(crate) use gflux_abi::linux::agent::valid_id;
+pub(crate) use gflux_abi::agent::valid_id;
 
 pub(super) fn is_member(config: &Config) -> bool {
     config

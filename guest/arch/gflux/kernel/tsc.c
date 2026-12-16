@@ -2,6 +2,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/kernel.h>
+#include <linux/kstrtox.h>
 #include <linux/init.h>
 #include <linux/sched.h>
 #include <linux/sched/clock.h>
@@ -12,6 +13,24 @@
 #include <asm/cpufeatures.h>
 #include <asm/time.h>
 #include <asm/tsc.h>
+
+/*
+ * TSC can be unstable due to cpufreq or due to unsynced TSCs. Virtual
+ * machines may omit CPUID leaves 0x15 and 0x16, so the manager passes the
+ * frequency on the command line when it knows it.
+ */
+static unsigned int __initdata tsc_early_khz;
+
+static int __init setup_tsc_early_khz(char *arg)
+{
+	unsigned int khz;
+
+	if (!arg || kstrtouint(arg, 0, &khz) || !khz)
+		return -EINVAL;
+	tsc_early_khz = khz;
+	return 0;
+}
+early_param("tsc_early_khz", setup_tsc_early_khz);
 
 unsigned int __read_mostly cpu_khz; /* TSC clocks / usec, not used here */
 EXPORT_SYMBOL(cpu_khz);
@@ -231,20 +250,12 @@ static unsigned long tsc_khz_from_cpuid(void)
 
 static bool __init determine_cpu_tsc_frequencies(void)
 {
-	bool host_override;
-	u32 host_khz;
 
 	/* Make sure that cpu and tsc are not already calibrated */
 	WARN_ON(cpu_khz || tsc_khz);
 
 	cpu_khz = cpu_khz_from_cpuid();
-	host_khz = gflux_host_tsc_khz(&host_override);
-	if (host_override && host_khz)
-		tsc_khz = host_khz;
-	else
-		tsc_khz = tsc_khz_from_cpuid();
-	if (!tsc_khz)
-		tsc_khz = host_khz;
+	tsc_khz = tsc_early_khz ?: tsc_khz_from_cpuid();
 
 	/*
 	 * Trust non-zero tsc_khz as authoritative,

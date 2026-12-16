@@ -10,7 +10,7 @@ import tempfile
 
 HEADER_INCLUDE_RE = re.compile(r'#include <([^>]+)>')
 HEADER_REL_DIR_RE = re.compile(
-    r"(arch/gflux/include/uapi/|arch/gflux/host/(?:linux|uos)/include/uapi/|arch/gflux/include/generated/uapi/|arch/x86/include/uapi/|include/uapi/|include/generated/uapi/|include/generated)(.*)"
+    r"(arch/gflux/include/uapi/|arch/gflux/include/generated/uapi/|arch/x86/include/uapi/|include/uapi/|include/generated/uapi/|include/generated)(.*)"
 )
 COMMENT_RE = re.compile(r"(\/\*(\*(?!\/)|[^*])*\*\/)", re.S | re.M)
 PREPROCESSOR_RE = re.compile(r"\s*#")
@@ -24,7 +24,6 @@ class Installer:
         self.prefix = "gflux"
         self.additional_headers = self.prefix.upper() + "_INSTALL_ADDITIONAL_HEADERS"
         self.header_paths = [
-            f"arch/gflux/host/{os.environ['GFLUX_HOST']}/include/uapi/",
             "arch/gflux/include/uapi/",
             "arch/gflux/include/generated/uapi/",
             "arch/x86/include/uapi/",

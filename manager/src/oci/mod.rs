@@ -73,7 +73,7 @@ struct Admitted {
 pub(crate) fn validate(bundle: &Path) -> io::Result<()> {
     let base = fs::canonicalize(bundle)?;
     let config = Config::load(&base)?;
-    admit(&config, false).map(|_| ())
+    admit(&config).map(|_| ())
 }
 
 fn admit_process(process: &config::Process) -> io::Result<AdmittedProcess> {
@@ -190,7 +190,7 @@ pub(crate) fn exec_request(path: &Path) -> io::Result<ExecRequest> {
     let bytes = launch
         .encode()
         .map_err(|error| invalid(error.to_string()))?;
-    if bytes.len() >= gflux_abi::linux::agent::MESSAGE_MAX {
+    if bytes.len() >= gflux_abi::agent::MESSAGE_MAX {
         return Err(invalid("exec process description exceeds 32 KiB"));
     }
     Ok(ExecRequest {
@@ -201,11 +201,8 @@ pub(crate) fn exec_request(path: &Path) -> io::Result<ExecRequest> {
 }
 
 /// Every check and derived value that depends only on the OCI document.
-fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
+fn admit(config: &Config) -> io::Result<Admitted> {
     admission::validate_device_rules(config)?;
-    if uos && config.linux.cgroups_path.is_some() {
-        return Err(invalid("cgroupsPath is available on the Linux host"));
-    }
     if !pod::is_member(config)
         && (config.linux.resources.cpu.period.is_some()
             || config.linux.resources.cpu.quota.is_some()
@@ -225,7 +222,7 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     let (namespace_mask, netns) = if pod::is_member(config) {
         (pod::member_namespaces(config)?, None)
     } else {
-        namespaces(&config.linux.namespaces, !uos)?
+        namespaces(&config.linux.namespaces)?
     };
     let (port_start, ping_group_range) = sysctls(&config.linux.sysctl, namespace_mask)?;
     admission::validate_policy_paths(&config.linux.masked_paths)?;
@@ -233,7 +230,7 @@ fn admit(config: &Config, uos: bool) -> io::Result<Admitted> {
     if !config.hostname.is_empty() && namespace_mask & libc::CLONE_NEWUTS as u32 == 0 {
         return Err(invalid("hostname requires a UTS namespace"));
     }
-    let attachment = attachments::requested(config, uos)?;
+    let attachment = attachments::requested(config)?;
     let overlay = attachment.is_some();
     let cache = admission::root_cache(&config.annotations, config.root.readonly || overlay)?;
     if overlay && cache == Cache::Mutable {
@@ -276,12 +273,8 @@ fn root_propagation(value: Option<&str>) -> io::Result<u64> {
 }
 
 /// Namespace set to create in the guest, plus how the OCI network namespace
-/// is realized on the host. Only the Linux host has a host process that can
-/// join a namespace; the uos host keeps the network namespace in the guest.
-fn namespaces(
-    entries: &[config::Namespace],
-    allow_netns: bool,
-) -> io::Result<(u32, Option<netns::Plan>)> {
+/// is realized by the host process.
+fn namespaces(entries: &[config::Namespace]) -> io::Result<(u32, Option<netns::Plan>)> {
     let mut namespaces: u32 = libc::CLONE_NEWNS as u32;
     let mut seen = std::collections::BTreeSet::new();
     let mut plan = None;
@@ -290,7 +283,7 @@ fn namespaces(
             return Err(invalid("duplicate namespace entries are unsupported"));
         }
         if let Some(path) = &namespace.path {
-            if namespace.kind != "network" || !allow_netns {
+            if namespace.kind != "network" {
                 return Err(invalid("namespace joining is unsupported"));
             }
             admission::valid_string(path)?;
@@ -298,7 +291,7 @@ fn namespaces(
                 return Err(invalid("network namespace path must be absolute"));
             }
             plan = Some(netns::Plan::Join(PathBuf::from(path)));
-        } else if namespace.kind == "network" && allow_netns {
+        } else if namespace.kind == "network" {
             plan = Some(netns::Plan::Create);
         }
         namespaces |= match namespace.kind.as_str() {
@@ -358,14 +351,8 @@ fn sysctls(
     Ok((port_start, ping_group_range))
 }
 
-pub fn prepare(bundle: &Path, host_cpu: Option<usize>) -> io::Result<Prepared> {
-    prepare_resources(bundle, host_cpu, true, None, None)
-}
-
 pub(crate) fn prepare_resources(
     bundle: &Path,
-    host_cpu: Option<usize>,
-    uos: bool,
     control: Option<&Path>,
     member: Option<(&str, i32)>,
 ) -> io::Result<Prepared> {
@@ -377,14 +364,13 @@ pub(crate) fn prepare_resources(
     if let Some((sandbox, pid)) = member {
         pod::check_joins(&config, sandbox, pid)?;
     }
-    let admitted = admit(&config, uos)?;
+    let admitted = admit(&config)?;
     let overlay = admitted.overlay;
     let attachments: Vec<_> = admitted.attachment.into_iter().collect();
     let member_resources = pod::is_member(&config)
         .then(|| pod::resources(&config.linux.resources))
         .transpose()?;
-    let pod_sandbox = !uos
-        && control.is_some()
+    let pod_sandbox = control.is_some()
         && config
             .annotations
             .get("io.kubernetes.cri.container-type")
@@ -440,18 +426,10 @@ pub(crate) fn prepare_resources(
     let mut caches = admitted.mount_caches;
     let mut mounts = Vec::new();
     for mount in config.mounts {
-        let cache = caches.remove(&mount.destination).unwrap_or(if uos {
-            Cache::Mutable
-        } else {
-            Cache::Exclusive
-        });
-        mounts.push(mounts::normalize_mount(
-            mount,
-            &base,
-            &mut exports,
-            cache,
-            uos,
-        )?);
+        let cache = caches
+            .remove(&mount.destination)
+            .unwrap_or(Cache::Exclusive);
+        mounts.push(mounts::normalize_mount(mount, &base, &mut exports, cache)?);
     }
     if (member.is_some() || pod_sandbox)
         && let Some(runtime) = control.and_then(Path::parent).and_then(Path::parent)
@@ -460,9 +438,6 @@ pub(crate) fn prepare_resources(
             .any(|e| e.source.starts_with(runtime) || runtime.starts_with(&e.source))
     {
         return Err(invalid("Pod export overlaps private runtime state"));
-    }
-    if uos && exports.len() + 1 + usize::from(!terminal) > gflux_abi::platform::MAX_PCI_DEVICES {
-        return Err(invalid("too many OCI host exports"));
     }
     if config.root.readonly {
         workload.flags |= FLAG_ROOT_RO;
@@ -533,13 +508,8 @@ pub(crate) fn prepare_resources(
     let manifest = Manifest {
         version: 1,
         exports,
-        host_cpu,
     };
-    manifest.validate_resources(if uos {
-        gflux_abi::platform::MAX_PCI_DEVICES
-    } else {
-        MAX_MOUNTS + 2
-    })?;
+    manifest.validate_resources(MAX_MOUNTS + 2)?;
     platform::exports::validate_cache_aliases(&manifest.exports)?;
     fs::DirBuilder::new().mode(0o700).create(&directory)?;
     if let Some(control) = control {
@@ -634,8 +604,7 @@ mod tests {
 
     #[test]
     fn admits_a_network_namespace_path() {
-        let (mask, plan) =
-            namespaces(&[namespace("network", Some("/run/netns/test"))], true).unwrap();
+        let (mask, plan) = namespaces(&[namespace("network", Some("/run/netns/test"))]).unwrap();
         assert_ne!(mask & libc::CLONE_NEWNET as u32, 0);
         assert!(
             matches!(plan, Some(netns::Plan::Join(path)) if path.as_path() == Path::new("/run/netns/test"))
@@ -644,29 +613,15 @@ mod tests {
 
     #[test]
     fn a_network_namespace_without_a_path_is_created() {
-        let (mask, plan) = namespaces(&[namespace("network", None)], true).unwrap();
+        let (mask, plan) = namespaces(&[namespace("network", None)]).unwrap();
         assert_ne!(mask & libc::CLONE_NEWNET as u32, 0);
         assert!(matches!(plan, Some(netns::Plan::Create)));
     }
 
     #[test]
-    fn the_uos_host_keeps_the_namespace_in_the_guest() {
-        let (mask, plan) = namespaces(&[namespace("network", None)], false).unwrap();
-        assert_ne!(mask & libc::CLONE_NEWNET as u32, 0);
-        assert!(plan.is_none());
-    }
-
-    #[test]
     fn rejects_joining_other_namespaces_and_relative_paths() {
-        assert!(namespaces(&[namespace("mount", Some("/run/netns/test"))], true).is_err());
-        assert!(namespaces(&[namespace("network", Some("run/netns/test"))], true).is_err());
-        assert!(namespaces(&[namespace("network", Some("/run/netns/test"))], false).is_err());
-        assert!(
-            namespaces(
-                &[namespace("network", None), namespace("network", None)],
-                true
-            )
-            .is_err()
-        );
+        assert!(namespaces(&[namespace("mount", Some("/run/netns/test"))]).is_err());
+        assert!(namespaces(&[namespace("network", Some("run/netns/test"))]).is_err());
+        assert!(namespaces(&[namespace("network", None), namespace("network", None)]).is_err());
     }
 }

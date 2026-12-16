@@ -3,7 +3,16 @@
 
 #include <asm/page.h>
 
-#include <asm/host_thread_info.h>
+/* Thread information allocation.  */
+#define THREAD_SIZE_ORDER 2
+#define THREAD_SIZE (PAGE_SIZE << THREAD_SIZE_ORDER)
+
+#define TIF_NOTSC			21	/* RDTSC should fault in userspace */
+
+#ifndef __ASSEMBLY__
+void disable_TSC(void);
+void enable_TSC(void);
+#endif
 
 #ifndef __ASSEMBLY__
 

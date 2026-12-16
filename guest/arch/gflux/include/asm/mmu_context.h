@@ -15,7 +15,10 @@ extern void destroy_context(struct mm_struct *mm);
 
 #include <asm/mm_hooks.h>
 
-#include <asm/host_mmu_context.h>
+static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
+			     struct task_struct *tsk)
+{
+}
 
 #include <asm-generic/mmu_context.h>
 

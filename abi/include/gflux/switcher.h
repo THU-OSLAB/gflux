@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+#ifndef _GFLUX_LINUX_SWITCHER_H
+#define _GFLUX_LINUX_SWITCHER_H
+
+/*
+ * Contract between the guest kernel and the host module's switcher.
+ *
+ * Each host thread owns one page-aligned struct gflux_thread_state in the host
+ * process, registered once with GFLUX_DEV_IO_THREAD_STATE. To run the
+ * application the guest writes its registers into frame, sets the kernel_*
+ * fields and root_id and executes SYSCALL with RAX = GFLUX_HYPERCALL_RUN.
+ * The module resolves root_id in this instance. When the application traps, the
+ * switcher stores its registers in frame and the reason in exit, vector,
+ * error_code and address, and resumes the guest kernel at kernel_entry with
+ * RSP = kernel_sp and the kernel_* TLS bases; all other registers are
+ * undefined. The hypercall returns only if the host thread runs no guest
+ * process, with RAX = -ENOEXEC.
+ *
+ * Guest events (timer, IPIs, queued host signals) are bits in pending. The
+ * module never interrupts guest kernel code: the guest takes events when it
+ * enables interrupts, when the application stops with GFLUX_EXIT_EVENT, and
+ * when HALT returns.
+ */
+
+/* Low 32 bits are not a host system call number. */
+#define GFLUX_HYPERCALL_RUN 0x67660000
+
+#ifndef __ASSEMBLY__
+#include <linux/ioctl.h>
+#include <linux/types.h>
+
+#include <gflux/mmap.h>
+
+#define GFLUX_RUN_PUBLISH_MAX_PAGES 16
+
+/* Guest input until RUN; the host clears count and marks failed entries. */
+struct gflux_run_publish {
+	__u64 epoch;
+	__u32 aspace_id;
+	__u32 count;
+	__u32 retry;
+	struct gflux_pte_op entries[GFLUX_PTE_MAX_ENTRIES];
+};
+
+_Static_assert(sizeof(struct gflux_run_publish) == 792, "gflux_run_publish size");
+
+/*
+ * Register layout of struct pt_regs in the guest, followed by the application
+ * GS base. The FS base is not part of the frame: the guest kernel keeps the
+ * running task's application FS base loaded and the switcher never switches it.
+ */
+struct gflux_user_frame {
+	__u64 r15;
+	__u64 r14;
+	__u64 r13;
+	__u64 r12;
+	__u64 bp;
+	__u64 bx;
+	__u64 r11;
+	__u64 r10;
+	__u64 r9;
+	__u64 r8;
+	__u64 cx;
+	__u64 dx;
+	__u64 si;
+	__u64 di;
+	__u64 ax;
+	__u64 orig_ax;
+	__u64 irq_vector;
+	__u64 ip;
+	__u64 flags;
+	__u64 sp;
+	__u64 gsbase;
+};
+
+enum gflux_exit {
+	/* The application executed SYSCALL; frame.ax holds the number. */
+	GFLUX_EXIT_SYSCALL = 1,
+	/* The application raised exception vector with error_code; address is CR2. */
+	GFLUX_EXIT_EXCEPTION = 2,
+	/* Guest events are pending; frame holds the interrupted application. */
+	GFLUX_EXIT_EVENT = 3,
+};
+
+/* Guest vectors; bit n of struct gflux_thread_state.pending is vector n. */
+enum {
+	GFLUX_IRQ_VECTOR_TIMER = 1,
+	GFLUX_IRQ_VECTOR_SIGNAL = 2,
+	/* IPI vectors start here and occupy the rest of the bitmap. */
+	GFLUX_IRQ_VECTOR_IPI = 3,
+};
+
+/* Read-only mapping of the current host thread's tag assignments. The
+ * generation is the last translation version sampled for this tag. A
+ * reschedule or revoke may invalidate a hint before RUN consumes it.
+ */
+#define GFLUX_TAG_COUNT 256
+struct gflux_tag_hints {
+	__u64 epoch;
+	__u32 nr_tags;
+	__u32 owner[GFLUX_TAG_COUNT];
+	__u64 generation[GFLUX_TAG_COUNT];
+};
+
+struct gflux_thread_state {
+	struct gflux_user_frame frame;
+	/* Why the application stopped; written by the switcher. */
+	__u64 exit;
+	__u64 vector;
+	__u64 error_code;
+	__u64 address;
+	/* Bit n set means guest vector n is pending; the guest clears with xchg. */
+	__u64 pending;
+	/* Guest CPU served by this host thread; set before registration. */
+	__u64 cpu;
+	/* Where the guest kernel resumes when the application stops. */
+	__u64 kernel_entry;
+	__u64 kernel_sp;
+	__u64 kernel_gsbase;
+	/* Target of RUN, including returns without pending PTE updates. */
+	__u32 root_id;
+	__u32 tag_hint;
+	struct gflux_run_publish publish;
+};
+
+_Static_assert(__builtin_offsetof(struct gflux_thread_state, publish) == 248, "publish offset");
+_Static_assert(sizeof(struct gflux_thread_state) == 1040, "gflux_thread_state size");
+
+#define GFLUX_DEV_IO_THREAD_STATE _IOW(0x1000, 0x50, struct gflux_thread_state)
+#define GFLUX_DEV_IO_HALT         _IO(0x1000, 0x52)
+/* Post guest vector (arg >> 32) to the host thread of guest CPU (arg & 0xffffffff). */
+#define GFLUX_DEV_IO_POST         _IO(0x1000, 0x53)
+/* Relative clock event in nanoseconds. Zero shuts the clock event down. */
+#define GFLUX_TIMER_MIN_NS 50000UL
+#define GFLUX_TIMER_MAX_NS 0x7fffffffUL
+#define GFLUX_DEV_IO_TIMER        _IO(0x1000, 0x54)
+#endif /* __ASSEMBLY__ */
+
+#endif

@@ -3,7 +3,6 @@ use crate::control;
 use crate::credentials;
 use crate::devices;
 use crate::filesystem;
-use crate::host::Host;
 use crate::namespace;
 use crate::seccomp;
 use crate::stdio::Console;
@@ -39,7 +38,6 @@ const RESOURCES: [Resource; 16] = [
 
 pub fn exec(
     config: &Launch,
-    mode: Host,
     console: &Console,
     diagnostic: i32,
     member: Option<&str>,
@@ -68,7 +66,7 @@ pub fn exec(
         }
         Some(group)
     };
-    let cwd = filesystem::setup(config, mode, member)?;
+    let cwd = filesystem::setup(config, member)?;
     if let Some(group) = device_group
         && !config.devices.is_empty()
     {

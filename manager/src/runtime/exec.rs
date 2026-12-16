@@ -10,9 +10,9 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use gflux_abi::linux::agent::{DATA_MAX, MESSAGE_MAX, Message};
-use platform::console::pty;
+use gflux_abi::agent::{DATA_MAX, MESSAGE_MAX, Message};
 use platform::fd::AsyncFdIo;
+use platform::pty;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{ioctl_tiocsctty, setsid};
@@ -20,7 +20,7 @@ use rustix::termios::tcgetwinsize;
 use tokio::process::Command;
 use tokio::select;
 
-use crate::launch::linux::agent;
+use crate::launch::agent;
 use crate::oci::exec_request;
 use crate::runtime::containerd;
 use crate::runtime::member;

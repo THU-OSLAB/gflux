@@ -1,0 +1,372 @@
+#include <asm/switcher.h>
+#include <linux/sizes.h>
+#include <linux/limits.h>
+#include <gflux/guest_image.h>
+#include <linux/kernel.h>
+#include <linux/binfmts.h>
+#include <linux/coredump.h>
+#include <linux/sched/coredump.h>
+#include <linux/init.h>
+#include <linux/init_task.h>
+#include <linux/personality.h>
+#include <linux/fs.h>
+#include <linux/reboot.h>
+#include <linux/start_kernel.h>
+#include <linux/sched.h>
+#include <linux/signal.h>
+#include <linux/syscalls.h>
+#include <linux/device.h>
+#include <linux/tick.h>
+#include <linux/memblock.h>
+#include <asm/host_entry.h>
+#include <asm/host_call.h>
+#include <asm/unistd.h>
+#include <asm/setup.h>
+#include <asm/syscalls.h>
+#include <asm/smp.h>
+#include <gflux/guest_image.h>
+#include <asm/host_dev.h>
+#include <asm/file_io.h>
+#include <asm/host_signal.h>
+#include <asm/vdso.h>
+
+#include <asm/console.h>
+#include <asm/processor.h>
+
+static struct gflux_host_info host_info __ro_after_init;
+void *gflux_host_frame[NR_CPUS];
+const char *gflux_elf_interpreter;
+unsigned long gflux_elf_hwcap;
+unsigned long gflux_elf_hwcap2;
+
+static unsigned int gflux_nr_cpus __initdata = NR_CPUS;
+
+static char cmd_line[COMMAND_LINE_SIZE];
+
+DEFINE_EARLY_PER_CPU(bool, init_done, false);
+DEFINE_EARLY_PER_CPU(bool, boot_flag, false);
+
+void gflux_print(const char *str, unsigned int len)
+{
+	while (len) {
+		long written = host_write(host_info.diagnostics_fd, str, len);
+
+		if (written == -EINTR)
+			continue;
+		if (written <= 0)
+			break;
+		str += written;
+		len -= written;
+	}
+}
+
+static long gflux_panic_blink(int state)
+{
+	host_exit_group(1);
+}
+
+static unsigned long mem_size = SZ_256M;
+
+static int __init setup_mem_size(char *str)
+{
+	mem_size = memparse(str, NULL);
+	return 0;
+}
+early_param("mem", setup_mem_size);
+
+void __init setup_arch(char **cl)
+{
+	int i;
+
+	*cl = cmd_line;
+
+	panic_blink = gflux_panic_blink;
+	gflux_cons_register();
+
+	fill_cpuinfo(&boot_cpu_data);
+
+	parse_early_param();
+
+	init_cpu_possible(cpu_none_mask);
+	for (i = 0; i < gflux_nr_cpus; i++)
+		set_cpu_possible(i, true);
+
+	bootmem_init(mem_size);
+	gflux_vdso_init();
+	misc_mem_init();
+}
+
+#ifdef CONFIG_SMP
+static DEFINE_PER_CPU(struct cpu, cpu_devices);
+
+static int __init topology_init(void)
+{
+	int i;
+	int ret;
+
+	for_each_possible_cpu(i) {
+		struct cpu *cpu = &per_cpu(cpu_devices, i);
+
+		cpu->hotpluggable = false;
+		ret = register_cpu(cpu, i);
+		if (unlikely(ret))
+			pr_warn("%s: register_cpu %d failed (%d)\n", __func__,
+				i, ret);
+	}
+
+	return 0;
+}
+subsys_initcall(topology_init);
+#endif
+
+static int __init file_io_init(void)
+{
+	gflux_file_io_init(&host_info);
+	return 0;
+}
+subsys_initcall_sync(file_io_init);
+
+int __init gflux_start_kernel(const struct gflux_host_info *host, const char *command_line,
+			      unsigned int cpu, void *frame)
+{
+	if (!host || !command_line || !host->main || !host->wait_status ||
+	    host->device_fd < 0 ||
+	    cpu >= host->cpus || host->cpus > NR_CPUS)
+		return -EINVAL;
+	gflux_host_frame[cpu] = frame;
+#ifdef CONFIG_SMP
+	if (cpu) {
+		while (!smp_load_acquire(&early_per_cpu(init_done, 0)))
+			cpu_relax();
+		smp_store_release(&early_per_cpu(init_done, cpu), true);
+		while (!smp_load_acquire(&early_per_cpu(boot_flag, cpu)))
+			cpu_relax();
+		start_secondary(cpu);
+	}
+#endif
+	if (host->interpreter && strnlen(host->interpreter, PATH_MAX) == PATH_MAX)
+		return -ENAMETOOLONG;
+	host_info = *host;
+	gflux_elf_interpreter = host->interpreter;
+	gflux_elf_hwcap = host->hwcap;
+	gflux_elf_hwcap2 = host->hwcap2;
+	gflux_nr_cpus = host->cpus;
+	/*
+	 * The boot CPU entered from the host process with its TLS in FS. The
+	 * per-CPU template copied to every CPU's area carries it; secondaries
+	 * record their own on entry.
+	 */
+	this_cpu_write(tls_pcpu.host_fsbase, rdfsbase());
+
+	gflux_host_dev_fd = host->device_fd;
+	gflux_thread_state_init(0);
+
+	scnprintf(boot_command_line, COMMAND_LINE_SIZE, "%s %s",
+		  CONFIG_BUILTIN_CMDLINE, command_line);
+	memcpy(cmd_line, boot_command_line, COMMAND_LINE_SIZE);
+
+#ifndef CONFIG_SMP
+	tls_pcpu.cpu_number = 0;
+#endif
+
+#ifdef CONFIG_SMP
+	smp_store_release(&early_per_cpu(init_done, 0), true);
+	for (unsigned int i = 1; i < gflux_nr_cpus; i++) {
+		while (!smp_load_acquire(&early_per_cpu(init_done, i)))
+			cpu_relax();
+	}
+#else
+	smp_store_release(&early_per_cpu(init_done, 0), true);
+#endif
+
+	start_kernel();
+}
+
+static int gflux_run_init(struct linux_binprm *bprm);
+
+static struct linux_binfmt gflux_run_init_binfmt = {
+	.module = THIS_MODULE,
+	.load_binary = gflux_run_init,
+};
+
+static struct mm_struct *main_mm = NULL;
+
+static int main_entry_wrapper(void *unused)
+{
+	struct thread_info *ti = current_thread_info();
+	bool entered;
+
+	set_ti_thread_flag(ti, TIF_USER);
+	/* kernel_thread() marks the child even when its parent was normalized. */
+	current->flags &= ~PF_KTHREAD;
+
+	/*
+	 * host->main runs the env entry code with the userspace ABI.
+	 * Keep IRQ disabled through runtime setup. gflux_kernel_exec() enters
+	 * Linux exec and completes the transition through the arch return path.
+	 */
+	arch_local_irq_disable();
+
+	/* Runtime setup uses the environment syscall entry convention. */
+	this_cpu_write(tls_pcpu.in_kernel, false);
+
+	pr_info("starting main entry\n");
+
+	/* Control targets the workload, not the kernel thread waiting for it. */
+	gflux_control_bind(host_info.control_fd);
+	entered = gflux_host_code_enter();
+	host_info.main(host_info.argument);
+	gflux_host_code_leave(entered);
+
+	return 0;
+}
+
+static int init(void *unused)
+{
+	struct thread_info *ti = current_thread_info();
+	struct task_struct *tsk = current;
+	pid_t pid;
+	int ret = 0;
+	int stat = 0;
+
+	main_mm = mm_alloc();
+	if (!main_mm)
+		return -ENOMEM;
+
+	arch_pick_mmap_layout(main_mm, &tsk->signal->rlim[RLIMIT_STACK]);
+
+	tsk->min_flt = tsk->maj_flt = 0;
+	tsk->nvcsw = tsk->nivcsw = 0;
+
+	mmget(main_mm);
+	tsk->mm = main_mm;
+	tsk->active_mm = main_mm;
+	set_binfmt(&gflux_run_init_binfmt);
+	BUG_ON(main_mm != current->mm);
+	task_exec_state_set_dumpable(TASK_DUMPABLE_OWNER);
+
+	/* set flag for interrupt handler */
+	set_ti_thread_flag(ti, TIF_USER);
+
+	/* Publish the initial limit before creating any of the guest tasks. */
+	tsk->signal->rlim[RLIMIT_NOFILE] = (struct rlimit) { 1048575, 1048575 };
+
+	/* we should set following threads back to normal affinity */
+	set_cpus_allowed_ptr(current, cpu_possible_mask);
+
+	/* I'm not a kthread! */
+	current->flags &= ~PF_KTHREAD;
+
+	pid = kernel_thread(main_entry_wrapper, NULL, "main",
+			    CLONE_FS | CLONE_FILES | SIGCHLD);
+	if (pid < 0) {
+		pr_err("failed to create main: %d\n", pid);
+		ret = pid;
+		goto out;
+	}
+
+	/* wait task exit */
+	ret = kernel_wait(pid, &stat);
+	if (ret < 0) {
+		/*
+		 * A terminating signal aimed at init can interrupt the blocking
+		 * wait on the main task. That returns -ERESTARTSYS here and the
+		 * signal will still determine init's final exit status, so avoid
+		 * logging it as an unexpected wait failure.
+		 */
+		if (ret != -ERESTARTSYS)
+			pr_err("wait main failed: %d\n", ret);
+		goto out;
+	}
+
+	ret = stat;
+
+out:
+	gflux_control_unbind();
+
+	return ret;
+}
+
+static int gflux_run_init(struct linux_binprm *bprm)
+{
+	struct ksignal ksig;
+	int ret;
+	int stat = 0;
+	pid_t pid;
+
+	if (strcmp("/init", bprm->filename) != 0)
+		return -ENOEXEC;
+
+	ret = begin_new_exec(bprm);
+	if (ret)
+		return ret;
+
+	set_personality(PER_LINUX);
+	setup_new_exec(bprm);
+	set_binfmt(&gflux_run_init_binfmt);
+
+	ret = gflux_cons_install_boot_stdio();
+	if (ret < 0)
+		return ret;
+
+	/* run init as a daemon */
+	set_cpus_allowed_ptr(current, cpumask_of(0));
+	snprintf(current->comm, sizeof(current->comm), "gflux_idle/0");
+
+	pid = kernel_thread(init, NULL, "init",
+			    CLONE_FS | CLONE_FILES | SIGCHLD);
+	if (pid < 0) {
+		pr_err("failed to create init: %d\n", pid);
+		machine_halt();
+	}
+
+	/*
+	 * This is the global PID 1 task and never returns to userspace after the
+	 * gflux binfmt takes over.  Service ptrace/job-control state explicitly
+	 * when its wait is interrupted, then resume waiting for the gflux init
+	 * task.  Fatal default actions are handled inside get_signal().
+	 */
+	for (;;) {
+		ret = kernel_wait(pid, &stat);
+		if (ret != -ERESTARTSYS)
+			break;
+		if (get_signal(&ksig)) {
+			ret = -EINTR;
+			break;
+		}
+	}
+
+	if (ret < 0) {
+		pr_err("wait init failed: %d\n", ret);
+		machine_halt();
+	}
+
+	smp_store_release(host_info.wait_status, stat);
+	pr_info("init exited with %d\n", stat);
+
+	machine_halt();
+
+	/* init should never return */
+	return 0;
+}
+
+/* skip mounting the "real" rootfs. ramfs is good enough. */
+static int __init fs_setup(void)
+{
+	struct file *file;
+	int ret;
+
+	file = filp_open("/init", O_CREAT, 0700);
+	if (IS_ERR(file))
+		return PTR_ERR(file);
+	filp_close(file, NULL);
+
+	ret = devtmpfs_mount();
+	if (ret && ret != -EINVAL)
+		pr_warn("failed to mount devtmpfs: %d\n", ret);
+
+	register_binfmt(&gflux_run_init_binfmt);
+
+	return 0;
+}
+late_initcall(fs_setup);

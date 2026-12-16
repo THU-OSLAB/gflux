@@ -7,8 +7,8 @@
 //! The agent is single-threaded: it moved its PID namespace for children into
 //! the workload's, and Linux refuses new threads in that state.
 use crate::{control, exec, seccomp};
+use gflux_abi::agent::{ACCEPT, DATA_MAX, DEVICE, MESSAGE_MAX, Message};
 use gflux_abi::launch::{self, Launch};
-use gflux_abi::linux::agent::{ACCEPT, DATA_MAX, DEVICE, MESSAGE_MAX, Message};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;

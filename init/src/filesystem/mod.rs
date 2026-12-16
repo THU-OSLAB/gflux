@@ -13,7 +13,6 @@ use std::os::fd::{AsRawFd, OwnedFd};
 
 use gflux_abi::launch::{Launch, ROOT_READONLY};
 
-use crate::host::Host;
 use crate::mount;
 use crate::syscall;
 
@@ -46,23 +45,38 @@ pub(super) fn fd_path(fd: &OwnedFd) -> std::ffi::CString {
 }
 
 pub(super) enum Exports {
-    Registered(Host),
+    Registered,
     Published(PathBuf),
 }
 
 use std::path::PathBuf;
 impl Exports {
-    fn mount(&self, tag: &str, target: &std::ffi::CStr, flags: u64, file: bool) -> io::Result<()> {
+    fn mount(&self, tag: &str, target: &std::ffi::CStr, flags: u64) -> io::Result<()> {
         match self {
-            Self::Registered(host) => host.mount_export_node(tag, target, flags, file),
+            Self::Registered => {
+                if tag.is_empty()
+                    || !tag
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+                {
+                    return Err(io::Error::other("invalid export identifier"));
+                }
+                mount::mount(
+                    Some(&syscall::string(tag)?),
+                    target,
+                    Some(c"gflux_hostfs"),
+                    flags,
+                    None,
+                )
+            }
             Self::Published(root) => crate::member::bind(root, tag, target, flags),
         }
     }
 }
-pub fn setup(config: &Launch, host: Host, member: Option<&str>) -> io::Result<OwnedFd> {
+pub fn setup(config: &Launch, member: Option<&str>) -> io::Result<OwnedFd> {
     let exports = match member {
         Some(id) => Exports::Published(crate::member::exports(id)?),
-        None => Exports::Registered(host),
+        None => Exports::Registered,
     };
     mount::mkdir("/proc", 0o555)?;
     mount::mount(
@@ -87,11 +101,10 @@ pub fn setup(config: &Launch, host: Host, member: Option<&str>) -> io::Result<Ow
                 } else {
                     0
                 },
-            false,
         )?;
     }
     let mut root = open_root()?;
-    if host == Host::Linux && config.flags & ROOT_READONLY != 0 {
+    if config.flags & ROOT_READONLY != 0 {
         root = mountpoints::prepare(root, &config.mounts)?;
     }
     mounts::apply(&root, config, &exports)?;

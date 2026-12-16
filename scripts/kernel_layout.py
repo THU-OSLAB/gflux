@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve the single guest source tree and its host patch directories."""
+"""Resolve the single guest source tree and its patch series."""
 import argparse
 from pathlib import Path
 import re
@@ -14,11 +14,6 @@ class Layout:
         self.source = self.root / "guest/linux"
         self.arch = self.root / "guest/arch/gflux"
         self.patches = self.root / "guest/patches"
-
-    def patch_dir(self, host):
-        if host not in ("linux", "uos"):
-            raise ValueError("patch directory must be linux or uos")
-        return self.patches / host
 
     def validate_source(self):
         text = (self.source / "Makefile").read_text()
@@ -35,7 +30,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--source", action="store_true")
     mode.add_argument("--arch", action="store_true")
-    mode.add_argument("--patch-dir", choices=("linux", "uos"))
+    mode.add_argument("--patch-dir", action="store_true")
     mode.add_argument("--shell", action="store_true")
     args = parser.parse_args()
     try:
@@ -53,7 +48,7 @@ def main():
     elif args.arch:
         print(layout.arch)
     else:
-        print(layout.patch_dir(args.patch_dir))
+        print(layout.patches)
 
 
 if __name__ == "__main__":

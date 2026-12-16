@@ -40,12 +40,4 @@ struct pt_regs;
 extern int fixup_exception(struct pt_regs *regs, int trapnr,
 			   unsigned long error_code, unsigned long fault_addr);
 
-/*
- * Handle an exception-table type that only this host defines. Returns true
- * when the type was recognized; the shared handler then applies the common
- * fixup.
- */
-bool gflux_host_ex_handler(int type, struct pt_regs *regs, int trapnr,
-			   unsigned long error_code, unsigned long fault_addr);
-
 #endif

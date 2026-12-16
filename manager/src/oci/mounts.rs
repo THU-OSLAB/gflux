@@ -72,7 +72,6 @@ pub(super) fn normalize_mount(
     base: &Path,
     exports: &mut Vec<Export>,
     cache: Cache,
-    uos: bool,
 ) -> io::Result<LaunchMount> {
     container_path(&mount.destination)?;
     if mount.destination == "/" {
@@ -131,7 +130,7 @@ pub(super) fn normalize_mount(
                 .ok_or_else(|| invalid("bind mount requires source"))?,
         );
         let canonical = fs::canonicalize(requested)?;
-        let file = !uos && canonical.is_file();
+        let file = canonical.is_file();
         let source = if file {
             canonical
         } else {
@@ -157,7 +156,7 @@ pub(super) fn normalize_mount(
             .into(),
         )
     } else {
-        let kind = if !uos && mount.kind == "cgroup" {
+        let kind = if mount.kind == "cgroup" {
             "cgroup2".to_owned()
         } else {
             mount.kind
@@ -213,7 +212,6 @@ mod tests {
             Path::new("/"),
             &mut exports,
             policies["/scratch"],
-            false,
         )
         .unwrap();
         assert_eq!(guest.kind, launch::EXPORT_FILESYSTEM);
@@ -226,13 +224,12 @@ mod tests {
                 Path::new("/"),
                 &mut Vec::new(),
                 Cache::Immutable,
-                false
             )
             .is_err()
         );
         let mut ro = cache_mounts().remove(0);
         ro.options.push("ro".into());
-        normalize_mount(ro, Path::new("/"), &mut exports, Cache::Immutable, false).unwrap();
+        normalize_mount(ro, Path::new("/"), &mut exports, Cache::Immutable).unwrap();
         assert!(exports[1].read_only);
     }
 

@@ -1,6 +1,4 @@
 //! Stdio assembly: host streams, private pipes and the start-gate socket.
-use crate::host::Host;
-use crate::transport;
 use gflux_abi::launch::{self, Launch};
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::termios::OptionalActions;
@@ -50,37 +48,19 @@ pub struct Console {
     handshake: [Option<OwnedFd>; 2],
     pipes: Pipes,
     terminal: bool,
-    tty: Option<OwnedFd>,
-    ports: Vec<OwnedFd>,
 }
 
 impl Console {
-    pub fn prepare(config: &Launch, mode: Host) -> io::Result<Self> {
+    pub fn prepare(config: &Launch) -> io::Result<Self> {
         let handshake = handshake_pair(config.flags & launch::WAIT_FOR_START != 0)?.map(Some);
         let terminal = config.flags & launch::TERMINAL != 0;
-        let ports = if mode == Host::Uos {
-            if terminal {
-                transport::ports(&["gflux.terminal"], 0xa7)
-                    .map_err(|error| io::Error::other(format!("terminal ports: {error}")))?
-            } else {
-                transport::ports(&["gflux.stdin", "gflux.stdout", "gflux.stderr"], 0xa6)
-                    .map_err(|error| io::Error::other(format!("stdio ports: {error}")))?
-            }
-        } else {
-            Vec::new()
-        };
-        if mode == Host::Linux && !terminal && rustix::termios::isatty(std::io::stdin()) {
+        if !terminal && rustix::termios::isatty(std::io::stdin()) {
             let mut attributes = rustix::termios::tcgetattr(std::io::stdin())
                 .map_err(|error| io::Error::other(format!("bootstrap tty attributes: {error}")))?;
             attributes.make_raw();
             rustix::termios::tcsetattr(std::io::stdin(), OptionalActions::Now, &attributes)
                 .map_err(|error| io::Error::other(format!("bootstrap byte streams: {error}")))?;
         }
-        let tty = if terminal && mode == Host::Uos {
-            Some(transport::terminal_device()?)
-        } else {
-            None
-        };
         let pipes = if terminal {
             Pipes::empty()
         } else {
@@ -90,8 +70,6 @@ impl Console {
             handshake,
             pipes,
             terminal,
-            tty,
-            ports,
         })
     }
 
@@ -99,21 +77,8 @@ impl Console {
         self.terminal
     }
 
-    pub fn ports(&self) -> &[OwnedFd] {
-        &self.ports
-    }
-
-    pub fn tty_ref(&self) -> Option<&OwnedFd> {
-        self.tty.as_ref()
-    }
-
     pub fn pipes_mut(&mut self) -> &mut [[Option<OwnedFd>; 2]; 3] {
         &mut self.pipes.0
-    }
-
-    /// Borrow the uos port and pipe sets together for the stream pump.
-    pub fn stream_parts(&mut self) -> (&[OwnedFd], &mut [[Option<OwnedFd>; 2]; 3]) {
-        (&self.ports, &mut self.pipes.0)
     }
 
     /// Descriptor the child writes to acknowledge setup.
@@ -130,11 +95,7 @@ impl Console {
 
     /// Install the descriptors the application receives as stdin, stdout and stderr.
     pub fn dup_child_descriptors(&self) -> io::Result<()> {
-        if let Some(tty) = &self.tty {
-            rustix::stdio::dup2_stdin(tty).map_err(stdio_error)?;
-            rustix::stdio::dup2_stdout(tty).map_err(stdio_error)?;
-            rustix::stdio::dup2_stderr(tty).map_err(stdio_error)?;
-        } else if self.terminal {
+        if self.terminal {
             // Linux installed the guest terminal files at bootstrap. Keep their
             // distinct read and write modes when handing them to the workload.
             rustix::stdio::dup2_stdin(std::io::stdin()).map_err(stdio_error)?;

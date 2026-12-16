@@ -19,7 +19,6 @@ pub(super) fn mount(exports: &Exports) -> io::Result<()> {
         "gflux-root",
         c"/gflux-lower",
         libc::MS_RDONLY | libc::MS_NODEV,
-        false,
     )?;
     let upper = attachments::upper_target()?;
     let upper_dir = format!("{upper}/upper");

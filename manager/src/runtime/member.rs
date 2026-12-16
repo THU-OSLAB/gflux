@@ -16,7 +16,7 @@ use rustix::thread::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::launch::linux::{agent, pod, release_startup_heap};
+use crate::launch::{agent, pod, release_startup_heap};
 use crate::oci;
 use crate::runtime::exec;
 use crate::runtime::state::{Process, error, status};
@@ -124,8 +124,6 @@ impl Owner {
     ) -> io::Result<u8> {
         let prepared = oci::prepare_resources(
             bundle,
-            None,
-            false,
             Some(&state.join("control")),
             Some((&self.sandbox, self.process.pid)),
         )?;

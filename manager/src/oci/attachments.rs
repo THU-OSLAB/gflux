@@ -14,11 +14,10 @@ pub(crate) struct AttachmentRequest {
     pub(crate) fstype: String,
 }
 
-pub(super) fn requested(config: &Config, uos: bool) -> io::Result<Option<AttachmentRequest>> {
-    let standalone = !uos
-        && !config
-            .annotations
-            .contains_key("io.kubernetes.cri.container-type");
+pub(super) fn requested(config: &Config) -> io::Result<Option<AttachmentRequest>> {
+    let standalone = !config
+        .annotations
+        .contains_key("io.kubernetes.cri.container-type");
     let Some(mode) = config.annotations.get("org.gflux.rootfs") else {
         return Ok(None);
     };

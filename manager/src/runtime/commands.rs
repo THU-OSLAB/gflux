@@ -13,7 +13,7 @@ use platform::cgroup;
 use platform::process::ProcessIdentity;
 use serde_json::json;
 
-use crate::launch::linux::{self, agent};
+use crate::launch::{self, agent};
 use crate::oci::{SANDBOX_NETNS, StartNet, pod, validate};
 use crate::runtime::exec::{self, ExecOptions};
 use crate::runtime::member;
@@ -206,7 +206,7 @@ pub async fn run() -> io::Result<u8> {
         args.next();
         let control = args.next().ok_or_else(|| error("missing control path"))?;
         let control = Path::new(&control);
-        let result = linux::supervise(args.collect(), Some(control)).await;
+        let result = launch::supervise(args.collect(), Some(control)).await;
         if let (Err(reason), Some(dir)) = (&result, control.parent()) {
             let mut message = reason.to_string();
             if let Ok(console) = fs::read_to_string(dir.join("console.log")) {

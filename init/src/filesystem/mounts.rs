@@ -69,12 +69,12 @@ fn file_target(root: &OwnedFd, path: &str) -> io::Result<OwnedFd> {
 fn mount_at(root: &OwnedFd, entry: &Mount, transport: &Exports) -> io::Result<()> {
     if entry.kind == gflux_abi::launch::FILE_EXPORT {
         let target = file_target(root, &entry.target)?;
-        return transport.mount(&entry.source, &super::fd_path(&target), entry.flags, true);
+        return transport.mount(&entry.source, &super::fd_path(&target), entry.flags);
     }
     mkdir_tree(root, &entry.target)?;
     let target = super::in_root(root, &entry.target, OFlags::PATH | OFlags::DIRECTORY)?;
     if entry.kind == gflux_abi::launch::EXPORT_FILESYSTEM {
-        transport.mount(&entry.source, &super::fd_path(&target), entry.flags, false)?;
+        transport.mount(&entry.source, &super::fd_path(&target), entry.flags)?;
     } else {
         let (source, kind, data) = (
             string(&entry.source)?,

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* System calls use the guest register frame and the selected host entry path. */
+/* System calls use the guest register frame and the host entry path. */
 /*
  * Access to user system call parameters and results
  *

@@ -11,13 +11,7 @@
 #include <asm/switcher.h>
 #include <asm/trap_pf.h>
 
-/*
- * The linux host's shadow page table must learn about each resolved fault; the
- * uos application runs on its own page table, so there is nothing to publish.
- */
-#if GFLUX_HOST_PUBLISHES
 #include <asm/mmu.h>
-#endif
 
 /* Does the VMA permit the access that faulted? */
 bool gflux_bad_area(struct vm_area_struct *vma, unsigned long error)
@@ -59,10 +53,8 @@ retry:
 		flags |= FAULT_FLAG_TRIED;
 		goto retry;
 	}
-#if GFLUX_HOST_PUBLISHES
 	if (!(fault & VM_FAULT_ERROR))
 		gflux_publish_fault(vma, address, error, publish_slow);
-#endif
 	mmap_read_unlock(mm);
 	if (fault & VM_FAULT_OOM) {
 		pagefault_out_of_memory();

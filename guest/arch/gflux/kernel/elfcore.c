@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* ELF core dump register capture, shared by both host implementations. */
+/* ELF core dump register capture. */
 #include <linux/elfcore.h>
 #include <linux/kernel.h>
 #include <linux/preempt.h>

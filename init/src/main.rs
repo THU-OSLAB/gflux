@@ -1,17 +1,13 @@
-//! Entry point: an argv-derived host mode, then the init exit status.
-use gflux_init::{Host, run};
-
+//! Dispatch guest init, Pod member and agent invocations.
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let mode = match args.as_slice() {
-        [] if rustix::process::getpid().is_init() => Host::Uos,
-        [option, value] if option == "--transport" && value == "linux" => Host::Linux,
-        [option, value, pod] if option == "--transport" && value == "linux" && pod == "--pod" => {
+    match args.as_slice() {
+        [] => (),
+        [option] if option == "--pod" => {
             if let Err(error) = gflux_init::pod_control() {
                 eprintln!("gflux-init: mount Pod control: {error}");
                 std::process::exit(126);
             }
-            Host::Linux
         }
         [option, id] if option == "--member" => match gflux_init::run_member(id) {
             Ok(status) => std::process::exit(status.into()),
@@ -32,19 +28,13 @@ fn main() {
             std::process::exit(2);
         }
     };
-    match run(mode) {
-        Ok(status) if mode == Host::Linux => std::process::exit(status as _),
-        Ok(status) => eprintln!("[gflux-oci] application exit={status}"),
+    match gflux_init::run() {
+        Ok(status) => std::process::exit(status.into()),
         Err(error) => {
             eprintln!("[gflux-oci] failed: {error}");
             let _ = gflux_init::publish("failed", &format!("{error}\n"));
             let _ = gflux_init::publish("result", "exit 126\n");
-            if mode == Host::Linux {
-                std::process::exit(126);
-            }
+            std::process::exit(126);
         }
-    }
-    loop {
-        rustix::event::pause();
     }
 }

@@ -1,6 +1,5 @@
 //! Namespace, hostname and sysctl setup performed by the trusted init.
 use crate::control::CONTROL;
-use crate::host::Host;
 use crate::mount;
 use gflux_abi::launch::Launch;
 use rustix::termios::{Winsize, tcsetwinsize};
@@ -12,16 +11,12 @@ fn unshare_namespaces(flags: UnshareFlags) -> io::Result<()> {
 }
 
 /// Reject a process that was not started in the environment its host prepared.
-pub fn verify(mode: Host) -> io::Result<()> {
-    if mode == Host::Uos && !rustix::process::getpid().is_init() {
-        return Err(io::Error::other("uos init requires PID 1"));
-    }
-    if mode == Host::Linux
-        && !std::fs::read_to_string("/proc/self/mountinfo")?
-            .lines()
-            .any(|line| {
-                line.split_whitespace().nth(4) == Some(CONTROL) && line.contains(" - gflux_hostfs ")
-            })
+pub fn verify() -> io::Result<()> {
+    if !std::fs::read_to_string("/proc/self/mountinfo")?
+        .lines()
+        .any(|line| {
+            line.split_whitespace().nth(4) == Some(CONTROL) && line.contains(" - gflux_hostfs ")
+        })
     {
         return Err(io::Error::other(
             "Linux init requires its host control mount",

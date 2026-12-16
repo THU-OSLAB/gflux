@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Kernel-mode SIMD on both hosts. The application's FPU registers stay live
+ * Kernel-mode SIMD. The application's FPU registers stay live
  * while the guest kernel runs; kernel_fpu_begin() stores them into the task,
  * which reloads them on return to the application, and then hands the
  * registers to the caller until kernel_fpu_end().

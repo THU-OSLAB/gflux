@@ -384,7 +384,7 @@ def execute(args, series, before, state_name, alternative):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Layout(ROOT).source)
-    parser.add_argument("--patch-dir", type=Path, default=Layout(ROOT).patch_dir("uos"))
+    parser.add_argument("--patch-dir", type=Path, default=Layout(ROOT).patches)
     parser.add_argument("--cwd", type=Path, default=ROOT)
     parser.add_argument("--expect", choices=("base", "applied", "any"), default="applied")
     parser.add_argument("--config", type=Path)

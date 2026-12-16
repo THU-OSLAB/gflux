@@ -19,8 +19,10 @@ endif
 export srctree
 
 include $(srctree)/tools/scripts/Makefile.include
-include scripts/gflux-paths.mk
-include scripts/linux-x86.mk
+OBJ_DIR := $(BUILD_DIR)/obj
+EXEC_DIR := $(BUILD_DIR)
+KERNEL_OUT := $(BUILD_DIR)/kernel
+GFLUX_CONFIG := $(OBJ_DIR)/.config
 NO_CONFIG_GOALS := clean mrproper clean-conf compile-commands
 
 # Reuse an existing kernel .config as the base so top-level builds pick up
@@ -52,7 +54,7 @@ $(eval $(call gflux_apply_build_config))
 export $(addprefix CONFIG_,$(CONFIG_EXPORTS))
 
 RUST_TARGET := x86_64-unknown-linux-gnu
-RUST_SOURCES := $(shell find host/linux/src abi/src abi/include -type f) host/linux/Cargo.toml abi/Cargo.toml abi/build.rs Cargo.lock
+RUST_SOURCES := $(shell find host/src abi/src abi/include -type f) host/Cargo.toml abi/Cargo.toml Cargo.lock
 TARGETS := $(EXEC_DIR)/gflux-host-linux $(EXEC_DIR)/gflux-guest.elf
 
 .PHONY: all kernel-image

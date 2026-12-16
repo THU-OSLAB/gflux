@@ -152,7 +152,7 @@ __unsafe_setup_sigcontext(struct sigcontext __user *sc, void __user *fpstate,
 
 	/*
 	 * Signals carry no hardware trap context: the switcher saved the
-	 * application frame before entering the guest kernel on both hosts.
+	 * application frame before entering the guest kernel.
 	 */
 	unsafe_put_user(0, &sc->trapno, efault);
 	unsafe_put_user(0, &sc->err, efault);
@@ -242,7 +242,8 @@ fault:
 static void gflux_restart_syscall(struct pt_regs *regs, unsigned long nr)
 {
 	regs->ax = nr;
-	regs->ip -= gflux_host_restart_syscall_ip(regs);
+	/* Rewind the interrupt instruction or the raw syscall sequence. */
+	regs->ip -= regs->irq_vector ? 2 : 7;
 }
 
 static bool handle_signal(struct ksignal *ksig, struct pt_regs *regs)

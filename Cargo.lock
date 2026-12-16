@@ -96,13 +96,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gflux-host-uos"
-version = "0.1.0"
-dependencies = [
- "gflux-abi",
-]
-
-[[package]]
 name = "gflux-init"
 version = "0.1.0"
 dependencies = [
@@ -119,7 +112,6 @@ version = "0.1.0"
 dependencies = [
  "gflux-abi",
  "gflux-manager-platform",
- "gflux-manager-vm",
  "libc",
  "libloading",
  "prost",
@@ -134,21 +126,10 @@ dependencies = [
 name = "gflux-manager-platform"
 version = "0.1.0"
 dependencies = [
- "futures-util",
- "gflux-abi",
  "inotify",
  "libc",
  "rustix",
  "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "gflux-manager-vm"
-version = "0.1.0"
-dependencies = [
- "gflux-manager-platform",
  "serde_json",
  "tokio",
 ]

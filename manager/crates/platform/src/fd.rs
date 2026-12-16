@@ -4,7 +4,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
-use rustix::io::{Errno, FdFlags, fcntl_dupfd_cloexec, fcntl_setfd, read, write};
+use rustix::io::{Errno, FdFlags, fcntl_setfd, read, write};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd as TokioAsyncFd;
 
@@ -151,11 +151,6 @@ fn write_once(fd: BorrowedFd<'_>, buf: &[u8]) -> io::Result<usize> {
             Err(error) => return Err(error.into()),
         }
     }
-}
-
-/// Duplicate a descriptor with close-on-exec for readiness-only handles.
-pub(crate) fn dup_cloexec(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
-    Ok(fcntl_dupfd_cloexec(fd, 0)?)
 }
 
 /// Install a pre-exec hook that clears close-on-exec on `fds` so the child
