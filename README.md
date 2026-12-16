@@ -21,7 +21,7 @@ Wayland GNOME desktop over RDP and Firefox ESR.
 Each sandbox runs a complete [Linux 7.2 guest kernel](guest/arch/gflux/README.md)
 inside a confined [host process](host/README.md) using the host's own
 page tables (`Host PT`), while each container application runs on a private
-hardware page table (`App PT`) with strict `W^X` owned by the
+hardware page table (`App PT`) owned by the
 [kernel module](host/kmod/README.md) (`gflux.ko`).
 
 On a syscall, page fault, or interrupt, the module's switcher swaps `CR3`
@@ -35,9 +35,10 @@ Even if a guest kernel is compromised, the host process stays confined from the
 outside by a seccomp allowlist, Landlock, and dropped capabilities: host `bpf`,
 device creation on exports, and closing or repurposing the reserved control and
 `io_uring` descriptors are all denied. In the kernel, `gflux.ko` validates
-every published PTE against the sandbox's RAM window and `W^X` rules. Outside
-the sandbox, [gflux-manager](manager/README.md) handles OCI setup and container
-lifecycle.
+the address range, RAM backing and permission bits of every published PTE.
+The guest follows Linux mapping permissions. Applications can opt into
+Memory-Deny-Write-Execute (MDWE) with `PR_SET_MDWE`. Outside the sandbox,
+[gflux-manager](manager/README.md) handles OCI setup and container lifecycle.
 
 ## Performance
 

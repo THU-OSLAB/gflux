@@ -93,8 +93,7 @@ static int user_page_lookup(struct mm_struct *mm, unsigned long addr,
 		offset = offset_in_page(addr);
 	}
 
-	if (!pte_present(pte) || !pte_read(pte) ||
-	    (write && (!pte_write(pte) || pte_exec(pte))))
+	if (!pte_present(pte) || !pte_read(pte) || (write && !pte_write(pte)))
 		goto unlock;
 
 	phys = (pte_pfn(pte) << PAGE_SHIFT) + offset;
@@ -144,8 +143,7 @@ static bool user_page_lock(unsigned long addr, bool write, bool nofault,
 		vma = lock_mm_and_find_vma(mm, addr, NULL);
 		if (!vma)
 			return false;
-		if (write ? (!(vma->vm_flags & VM_WRITE) || (vma->vm_flags & VM_EXEC)) :
-		    !(vma->vm_flags & VM_ACCESS_FLAGS)) {
+		if (!(vma->vm_flags & (write ? VM_WRITE : VM_ACCESS_FLAGS))) {
 			mmap_read_unlock(mm);
 			return false;
 		}

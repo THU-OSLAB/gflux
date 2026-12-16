@@ -17,7 +17,7 @@
 bool gflux_bad_area(struct vm_area_struct *vma, unsigned long error)
 {
 	if (error & X86_PF_WRITE)
-		return !(vma->vm_flags & VM_WRITE) || (vma->vm_flags & VM_EXEC);
+		return !(vma->vm_flags & VM_WRITE);
 	if (error & X86_PF_INSTR)
 		return !(vma->vm_flags & VM_EXEC);
 	return !(vma->vm_flags & (VM_READ | VM_WRITE | VM_EXEC));

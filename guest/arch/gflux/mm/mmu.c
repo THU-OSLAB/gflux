@@ -63,11 +63,8 @@ static unsigned int gflux_pte_prot(pte_t pte)
 {
 	if (!pte_present(pte) || !pte_read(pte))
 		return 0;
-	if (pte_exec(pte))
-		return PROT_READ | PROT_EXEC;
-	if (pte_write(pte) && pte_dirty(pte))
-		return PROT_READ | PROT_WRITE;
-	return PROT_READ;
+	return PROT_READ | (pte_exec(pte) ? PROT_EXEC : 0) |
+	       (pte_write(pte) && pte_dirty(pte) ? PROT_WRITE : 0);
 }
 
 static bool gflux_pte_reduces(pte_t old, pte_t new)

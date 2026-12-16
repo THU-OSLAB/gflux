@@ -189,10 +189,14 @@ static void rmap_unlink(struct gflux_pte_stripe *stripe, struct gflux_shadow_slo
 
 static pte_t leaf_pte(struct page *page, unsigned int prot)
 {
+	pgprot_t flags;
+
+	if (prot & PROT_WRITE)
+		flags = (prot & PROT_EXEC) ? PAGE_SHARED_EXEC : PAGE_SHARED;
+	else
+		flags = (prot & PROT_EXEC) ? PAGE_READONLY_EXEC : PAGE_READONLY;
 	/* RAM is mapped encrypted, like any user page, when SME is active. */
-	return pfn_pte(page_to_pfn(page), __pgprot(__sme_set(pgprot_val(
-		       (prot & PROT_WRITE) ? PAGE_SHARED :
-		       ((prot & PROT_EXEC) ? PAGE_READONLY_EXEC : PAGE_READONLY)))));
+	return pfn_pte(page_to_pfn(page), __pgprot(__sme_set(pgprot_val(flags))));
 }
 
 static unsigned int leaf_prot(pte_t pte)
@@ -334,8 +338,7 @@ static bool publish_valid(const struct gflux_pte_op *e, unsigned long ram_end)
 {
 	return e->kind == GFLUX_PTE_OP_MODIFY &&
 	       range_valid(e->va, e->nr) && e->nr <= PTRS_PER_PTE &&
-	       (e->prot == PROT_READ || e->prot == (PROT_READ | PROT_WRITE) ||
-		e->prot == (PROT_READ | PROT_EXEC)) &&
+	       (e->prot & PROT_READ) && !(e->prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) &&
 	       e->hva >= GFLUX_PHYS_BASE && e->hva < ram_end &&
 	       PAGE_ALIGNED(e->hva) && e->nr <= (ram_end - e->hva) >> PAGE_SHIFT;
 }
