@@ -94,6 +94,11 @@ pub(super) fn normalize_capabilities(
             }
         }
     }
+    // Docker serializes --cap-drop ALL as an empty capabilities object.
+    // Only an omitted object leaves the whole policy unspecified.
+    if present == 0 {
+        return Ok(((1 << CAP_SET_COUNT) - 1, masks));
+    }
     if present & (1 << CAP_PERMITTED | 1 << CAP_EFFECTIVE)
         == (1 << CAP_PERMITTED | 1 << CAP_EFFECTIVE)
         && masks[CAP_EFFECTIVE] & !masks[CAP_PERMITTED] != 0
@@ -123,6 +128,11 @@ mod tests {
         assert_eq!(
             normalize_capabilities(None).unwrap(),
             (0, [0; CAP_SET_COUNT])
+        );
+        let drop_all: Capabilities = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            normalize_capabilities(Some(&drop_all)).unwrap(),
+            (31, [0; CAP_SET_COUNT])
         );
         let empty: Capabilities =
             serde_json::from_str(r#"{"bounding":[],"effective":[]}"#).unwrap();
