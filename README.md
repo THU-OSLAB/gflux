@@ -28,7 +28,7 @@ and `no-new-privileges` enabled.
 | Nginx | 1.24.0 | Static files, worker replacement on reload and graceful shutdown |
 | Python | 3.12.3 | Multiprocessing with `fork` and `spawn`, `ctypes` callbacks and `asyncio` subprocesses |
 | Node.js | 18.19.1 | V8 TurboFan compilation, worker threads, asynchronous file I/O and HTTP |
-| OpenJDK | 21.0.13.1 | HotSpot JIT compilation, virtual threads, memory-mapped files and full GC |
+| OpenJDK | 21.0.13.1 | HotSpot JIT compilation, virtual threads, mapped files, full GC and guest CPU and memory detection |
 | Go | 1.22.2 | Goroutines on distinct OS threads and 24 concurrent HTTP requests |
 
 The database tests reopened the same data volume in a fresh container.
@@ -36,8 +36,11 @@ Compiler logs confirmed JIT compilation in both V8 and HotSpot.
 
 | Integration | Verified behavior |
 | --- | --- |
-| Docker bridge | Nginx proxied requests to Python in a separate container across 10 start and stop cycles. Both services exited cleanly and Docker removed their network endpoints each time. |
+| Docker bridge | Nginx proxied requests to Python in a separate container across 50 start and stop cycles. Both services exited cleanly and Docker removed their network endpoints each time. |
+| Database clients | A Python client used four threads to write 24 rows to PostgreSQL and cache their IDs in Redis. Each ran in a separate container. Counts and sums matched. |
 | Docker exec | Four sandboxes ran 140 concurrent exec sessions. An 8 MiB transfer across a paused and resumed reader passed a SHA-256 check. |
+| OCI resource limits | The initial process and `exec` saw the same CPU and memory limits. Crossing `memory.high` triggered throttling, and a fork at `pids.max` returned `EAGAIN`. |
+| Pod JVMs | Two OpenJDK 21 instances in one Pod detected their own limits (1 CPU and 192 MiB, 2 CPUs and 384 MiB). Java processes started via `exec` reported the same values. |
 | Kubernetes | Two containers in one Pod ran with separate CPU and memory limits. After one exceeded its memory limit, kubelet restarted it while its peer kept running. |
 
 At the syscall level, **304 distinct Linux Test Project (LTP) cases** have

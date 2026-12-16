@@ -1,5 +1,6 @@
 //! Apply the launch policy prepared by the manager inside the guest.
 mod agent;
+mod cgroup;
 mod control;
 mod credentials;
 mod devices;

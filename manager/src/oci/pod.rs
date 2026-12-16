@@ -1,9 +1,5 @@
-//! CRI identities, requested namespace joins and member cgroup policy.
-use super::{
-    config::{Config, Resources},
-    invalid, limits,
-};
-use gflux_abi::boot::MemberResources;
+//! CRI identities and requested namespace joins.
+use super::{config::Config, invalid};
 use std::os::unix::fs::MetadataExt;
 use std::{fs, io, path::Path};
 
@@ -111,34 +107,4 @@ pub(super) fn check_joins(config: &Config, sandbox: &str, pid: i32) -> io::Resul
         }
     }
     Ok(())
-}
-
-pub(super) fn resources(r: &Resources) -> io::Result<MemberResources> {
-    let cpu_period = r.cpu.period.filter(|n| *n != 0);
-    let cpu_quota = r.cpu.quota.filter(|n| *n != 0);
-    if cpu_period.is_some_and(|n| !(1000..=1000000).contains(&n))
-        || cpu_quota.is_some_and(|n| n != -1 && n < 1000)
-        || r.memory.limit.is_some_and(|n| n < -1)
-    {
-        return Err(invalid("invalid Pod member CPU or memory limit"));
-    }
-    let mut oom_group = None;
-    for (key, value) in &r.unified {
-        oom_group = match (key.as_str(), value.as_str()) {
-            ("memory.oom.group", "0") => Some(false),
-            ("memory.oom.group", "1") => Some(true),
-            _ => {
-                return Err(invalid(format!(
-                    "unsupported member cgroup policy {key}={value}"
-                )));
-            }
-        };
-    }
-    Ok(MemberResources {
-        cpu_weight: limits::cpu_weight(r.cpu.shares)?,
-        cpu_period,
-        cpu_quota,
-        memory_limit: r.memory.limit,
-        oom_group,
-    })
 }

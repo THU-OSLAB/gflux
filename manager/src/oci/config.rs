@@ -99,7 +99,9 @@ pub(super) struct Resources {
     #[serde(default)]
     pub(super) cpu: Cpu,
     #[serde(default)]
-    pub(super) memory: Memory,
+    pub(super) memory: Limit,
+    #[serde(default)]
+    pub(super) pids: Limit,
     #[serde(default)]
     pub(super) unified: BTreeMap<String, String>,
     #[serde(default)]
@@ -115,11 +117,13 @@ pub(super) struct Cpu {
     pub(super) shares: u64,
     pub(super) period: Option<u64>,
     pub(super) quota: Option<i64>,
+    pub(super) cpus: Option<String>,
+    pub(super) mems: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Memory {
+pub(super) struct Limit {
     pub(super) limit: Option<i64>,
 }
 

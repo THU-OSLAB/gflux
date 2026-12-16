@@ -28,7 +28,10 @@ pub fn verify() -> io::Result<()> {
 /// Enter the workload's initial namespaces and finalize the private mount view.
 pub fn enter(config: &Launch, member: bool) -> io::Result<()> {
     // Root the workload's cgroup namespace at its final membership.
-    let initial_namespaces = if config.devices.is_empty() && !member {
+    let initial_namespaces = if config.devices.is_empty()
+        && !member
+        && config.flags & gflux_abi::launch::GUEST_LIMITS == 0
+    {
         config.namespaces
     } else {
         config.namespaces & !UnshareFlags::NEWCGROUP.bits()

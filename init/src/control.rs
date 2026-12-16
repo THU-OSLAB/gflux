@@ -110,6 +110,18 @@ fn read_contract(
     Ok(Some(bytes))
 }
 
+/// Read the resource contract required by a standalone launch.
+pub(crate) fn resources() -> io::Result<gflux_abi::boot::CgroupResources> {
+    let bytes = read_contract(
+        Path::new("/gflux-control/resources.json"),
+        2,
+        65536,
+        "resources",
+    )?
+    .ok_or_else(|| io::Error::other("resource policy is missing"))?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 /// Read the start-time network contract as raw JSON.
 ///
 /// The manager creates the file after `created` and before the start gate, so

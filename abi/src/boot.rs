@@ -58,15 +58,19 @@ pub struct LinuxNet {
     pub arp: Vec<NetArp>,
 }
 
-/// Resource controls for a container sharing its Pod's guest kernel. Init
-/// applies these to a fresh member cgroup before allowing the workload to run.
+/// Guest cgroup v2 settings applied before the workload starts.
+/// Limits use -1 for unlimited. CPU and NUMA lists use guest IDs.
 #[derive(Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MemberResources {
+pub struct CgroupResources {
     pub cpu_weight: Option<u32>,
     pub cpu_period: Option<u64>,
     pub cpu_quota: Option<i64>,
+    pub cpus: Option<String>,
+    pub mems: Option<String>,
     pub memory_limit: Option<i64>,
+    pub memory_high: Option<i64>,
+    pub pids_limit: Option<i64>,
     pub oom_group: Option<bool>,
 }
 

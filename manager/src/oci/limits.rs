@@ -1,5 +1,6 @@
-//! Process resource limits as named by the OCI runtime configuration.
-use super::invalid;
+//! OCI process limits and guest cgroup v2 resource policy.
+use super::{config::Resources, invalid};
+use gflux_abi::boot::CgroupResources;
 use serde::Deserialize;
 use std::io;
 
@@ -25,6 +26,75 @@ pub(super) fn cpu_weight(shares: u64) -> io::Result<Option<u32>> {
         }
         _ => Err(invalid("cpu.shares must be zero or within 2..=262144")),
     }
+}
+
+fn limit(key: &str, value: &str, field: &mut Option<i64>) -> io::Result<()> {
+    let n = match value {
+        "max" => -1,
+        s if s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse().map_err(|_| invalid(format!("invalid {key}")))?
+        }
+        _ => return Err(invalid(format!("invalid {key}"))),
+    };
+    if field.is_some_and(|old| old != n) {
+        return Err(invalid(format!("conflicting {key} limits")));
+    }
+    *field = Some(n);
+    Ok(())
+}
+
+fn id_list(value: Option<&str>) -> io::Result<Option<String>> {
+    let Some(value) = value.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if value.len() > 4095
+        || !value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b',' | b'-'))
+    {
+        return Err(invalid("invalid cpuset list"));
+    }
+    for range in value.split(',') {
+        let (first, last) = range.split_once('-').unwrap_or((range, range));
+        let parse = |s: &str| s.parse::<u32>().map_err(|_| invalid("invalid cpuset ID"));
+        if parse(first)? > parse(last)? {
+            return Err(invalid("descending cpuset range"));
+        }
+    }
+    Ok(Some(value.to_owned()))
+}
+
+pub(super) fn cgroup(r: &Resources) -> io::Result<CgroupResources> {
+    let mut policy = CgroupResources {
+        cpu_period: r.cpu.period.filter(|n| *n != 0),
+        cpu_quota: r.cpu.quota.filter(|n| *n != 0),
+        cpus: id_list(r.cpu.cpus.as_deref())?,
+        mems: id_list(r.cpu.mems.as_deref())?,
+        memory_limit: r.memory.limit,
+        pids_limit: r.pids.limit,
+        ..Default::default()
+    };
+    if policy
+        .cpu_period
+        .is_some_and(|n| !(1000..=1000000).contains(&n))
+        || policy.cpu_quota.is_some_and(|n| n != -1 && n < 1000)
+        || policy.memory_limit.is_some_and(|n| n < -1)
+        || policy.pids_limit.is_some_and(|n| n < -1)
+    {
+        return Err(invalid("invalid CPU, memory or PID limit"));
+    }
+    for (key, value) in &r.unified {
+        match key.as_str() {
+            "memory.oom.group" if value == "0" || value == "1" => {
+                policy.oom_group = Some(value == "1")
+            }
+            "memory.high" => limit(key, value, &mut policy.memory_high)?,
+            "memory.max" => limit(key, value, &mut policy.memory_limit)?,
+            "pids.max" => limit(key, value, &mut policy.pids_limit)?,
+            _ => return Err(invalid(format!("unsupported cgroup policy {key}={value}"))),
+        }
+    }
+    Ok(policy)
 }
 
 const RESOURCE_LIMITS: &[(&str, u32)] = &[
@@ -75,6 +145,53 @@ pub(super) fn normalize_rlimits(limits: &[ResourceLimit]) -> io::Result<Vec<(u32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn policy(json: &str) -> io::Result<CgroupResources> {
+        cgroup(&serde_json::from_str(json)?)
+    }
+
+    #[test]
+    fn cgroup_limits_distinguish_absent_zero_and_unlimited() {
+        assert_eq!(policy("{}").unwrap(), CgroupResources::default());
+        assert_eq!(
+            policy(r#"{"pids":{"limit":0}}"#).unwrap().pids_limit,
+            Some(0)
+        );
+        let p = policy(
+            r#"{"cpu":{"cpus":"0,2-3","mems":"0"},"pids":{"limit":-1},
+            "memory":{"limit":67108864},"unified":{"memory.high":"12582912",
+            "memory.max":"67108864","memory.oom.group":"1","pids.max":"max"}}"#,
+        )
+        .unwrap();
+        assert_eq!(p.cpus.as_deref(), Some("0,2-3"));
+        assert_eq!(p.mems.as_deref(), Some("0"));
+        assert_eq!(p.pids_limit, Some(-1));
+        assert_eq!(p.memory_high, Some(12582912));
+        assert_eq!(p.memory_limit, Some(67108864));
+        assert_eq!(p.oom_group, Some(true));
+        let p = policy(r#"{"unified":{"memory.high":"max","pids.max":"64"}}"#).unwrap();
+        assert_eq!(p.memory_high, Some(-1));
+        assert_eq!(p.pids_limit, Some(64));
+    }
+
+    #[test]
+    fn rejects_invalid_or_conflicting_cgroup_limits() {
+        for json in [
+            r#"{"pids":{"limit":-2}}"#,
+            r#"{"pids":{"limit":3},"unified":{"pids.max":"5"}}"#,
+            r#"{"memory":{"limit":4096},"unified":{"memory.max":"max"}}"#,
+            r#"{"unified":{"memory.high":"-1"}}"#,
+            r#"{"unified":{"memory.high":"9223372036854775808"}}"#,
+            r#"{"unified":{"pids.max":"4 5"}}"#,
+            r#"{"unified":{"memory.oom.group":"2"}}"#,
+            r#"{"unified":{"unknown":"1"}}"#,
+            r#"{"cpu":{"period":999}}"#,
+            r#"{"cpu":{"cpus":"3-1"}}"#,
+            r#"{"cpu":{"mems":"0,,1"}}"#,
+        ] {
+            assert!(policy(json).is_err(), "{json}");
+        }
+    }
 
     #[test]
     fn translates_cpu_shares() {

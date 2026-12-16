@@ -16,9 +16,12 @@ pub const TERMINAL: u32 = 2;
 pub const NO_NEW_PRIVILEGES: u32 = 4;
 pub const WAIT_FOR_START: u32 = 16;
 pub const ROOT_OVERLAY: u32 = 1 << 11;
+/// A standalone workload must apply its resources.json before exec.
+pub const GUEST_LIMITS: u32 = 1 << 12;
 pub const MAX_SECCOMP_INSNS: usize = 4096;
 pub const MAX_DEVICE_RULES: usize = 256;
-const ALL_FLAGS: u32 = ROOT_READONLY | TERMINAL | NO_NEW_PRIVILEGES | WAIT_FOR_START | ROOT_OVERLAY;
+const ALL_FLAGS: u32 =
+    ROOT_READONLY | TERMINAL | NO_NEW_PRIVILEGES | WAIT_FOR_START | ROOT_OVERLAY | GUEST_LIMITS;
 const NEWNET: u32 = 0x4000_0000;
 const MS_REC: u64 = 0x4000;
 /// MS_UNBINDABLE, MS_PRIVATE, MS_SLAVE and MS_SHARED.

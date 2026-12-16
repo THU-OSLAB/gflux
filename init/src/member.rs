@@ -1,6 +1,6 @@
 //! Resources of one OCI member inside its Pod guest.
 use crate::mount;
-use gflux_abi::boot::MemberResources;
+use gflux_abi::boot::CgroupResources;
 use rustix::fs::CWD;
 use rustix::mount::{MountAttrFlags, MoveMountFlags, OpenTreeFlags, move_mount, open_tree};
 use std::ffi::CStr;
@@ -81,24 +81,11 @@ impl Group {
     pub(crate) fn create(
         cgroups: &OwnedFd,
         id: &str,
-        resources: &MemberResources,
+        resources: &CgroupResources,
     ) -> io::Result<Self> {
         let root = cgroups.try_clone()?;
         let dir = PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
-        let cpu = resources.cpu_weight.is_some()
-            || resources.cpu_quota.is_some()
-            || resources.cpu_period.is_some();
-        // An unlimited member can also lose a process to an ancestor's OOM.
-        let mem = resources.oom_group.is_some()
-            || resources.memory_limit.is_some()
-            || fs::read_to_string(dir.join("cgroup.controllers"))?
-                .split_whitespace()
-                .any(|name| name == "memory");
-        for (enable, controller) in [(cpu, "+cpu"), (mem, "+memory")] {
-            if enable {
-                fs::write(dir.join("cgroup.subtree_control"), controller)?;
-            }
-        }
+        let memory = crate::cgroup::enable(&dir, resources, true)?;
         let name = format!("member-{id}");
         let path = dir.join(&name);
         fs::create_dir(&path)?;
@@ -108,37 +95,11 @@ impl Group {
             memory_events: None,
             oom_kills: 0,
         };
-        if mem {
+        if memory {
             group.memory_events = Some(File::open(path.join("memory.events"))?);
             group.take_oom()?;
         }
-        if let Some(weight) = resources.cpu_weight {
-            fs::write(path.join("cpu.weight"), weight.to_string())?;
-        }
-        if resources.cpu_quota.is_some() || resources.cpu_period.is_some() {
-            let quota = resources
-                .cpu_quota
-                .filter(|q| *q > 0)
-                .map_or("max".to_owned(), |n| n.to_string());
-            fs::write(
-                path.join("cpu.max"),
-                format!("{quota} {}", resources.cpu_period.unwrap_or(100000)),
-            )?;
-        }
-        if let Some(limit) = resources.memory_limit {
-            fs::write(
-                path.join("memory.max"),
-                if limit < 0 {
-                    "max".into()
-                } else {
-                    limit.to_string()
-                },
-            )?;
-        }
-        if let Some(group) = resources.oom_group {
-            fs::write(path.join("memory.oom.group"), if group { "1" } else { "0" })?;
-        }
-        fs::create_dir(path.join("workload"))?;
+        crate::cgroup::configure(&path, resources)?;
         Ok(group)
     }
     /// Reading the hierarchical counter also rearms kernfs poll notifications.

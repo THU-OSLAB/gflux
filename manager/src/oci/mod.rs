@@ -59,6 +59,7 @@ struct Admitted {
     overlay: bool,
     attachment: Option<attachments::AttachmentRequest>,
     cpu_weight: Option<u32>,
+    resources: gflux_abi::boot::CgroupResources,
     process: AdmittedProcess,
     namespaces: u32,
     netns: Option<netns::Plan>,
@@ -203,14 +204,7 @@ pub(crate) fn exec_request(path: &Path) -> io::Result<ExecRequest> {
 /// Every check and derived value that depends only on the OCI document.
 fn admit(config: &Config) -> io::Result<Admitted> {
     admission::validate_device_rules(config)?;
-    if !pod::is_member(config)
-        && (config.linux.resources.cpu.period.is_some()
-            || config.linux.resources.cpu.quota.is_some()
-            || config.linux.resources.memory.limit.is_some()
-            || !config.linux.resources.unified.is_empty())
-    {
-        return Err(invalid("per-member resource controls require a Pod member"));
-    }
+    let resources = limits::cgroup(&config.linux.resources)?;
     let cpu_weight = limits::cpu_weight(config.linux.resources.cpu.shares)?;
     if cpu_weight.is_some() && config.linux.cgroups_path.is_none() {
         return Err(invalid("cpu.shares requires a cgroupsPath"));
@@ -241,6 +235,7 @@ fn admit(config: &Config) -> io::Result<Admitted> {
         overlay,
         attachment,
         cpu_weight,
+        resources,
         process,
         namespaces: namespace_mask,
         netns,
@@ -367,9 +362,10 @@ pub(crate) fn prepare_resources(
     let admitted = admit(&config)?;
     let overlay = admitted.overlay;
     let attachments: Vec<_> = admitted.attachment.into_iter().collect();
-    let member_resources = pod::is_member(&config)
-        .then(|| pod::resources(&config.linux.resources))
-        .transpose()?;
+    let mut resources = admitted.resources;
+    if member.is_some() {
+        resources.cpu_weight = admitted.cpu_weight;
+    }
     let pod_sandbox = control.is_some()
         && config
             .annotations
@@ -444,6 +440,9 @@ pub(crate) fn prepare_resources(
     }
     if control.is_some() {
         workload.flags |= launch::WAIT_FOR_START;
+    }
+    if member.is_none() && resources != Default::default() {
+        workload.flags |= launch::GUEST_LIMITS;
     }
     workload.namespaces = namespaces;
     workload.seccomp = config
@@ -523,7 +522,7 @@ pub(crate) fn prepare_resources(
             .open(state.join("annotations.json"))?;
         serde_json::to_writer(&mut metadata, &config.annotations)?;
     }
-    if let Some(resources) = member_resources {
+    if member.is_some() || workload.flags & launch::GUEST_LIMITS != 0 {
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)

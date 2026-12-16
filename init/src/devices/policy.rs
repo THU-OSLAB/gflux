@@ -9,7 +9,6 @@ use std::path::Path;
 
 const ROOT: &str = "/gflux-cgroup";
 const POLICY: &str = "/gflux-cgroup/policy";
-const WORKLOAD: &str = "/gflux-cgroup/policy/workload";
 
 const PROG_LOAD: u32 = 5;
 const PROG_ATTACH: u32 = 8;
@@ -37,13 +36,23 @@ pub(crate) fn join_workload(directory: &Path) -> io::Result<File> {
 }
 
 impl DeviceGroup {
-    pub fn join(member: Option<&str>) -> io::Result<Self> {
+    pub fn join(
+        member: Option<&str>,
+        limits: Option<&gflux_abi::boot::CgroupResources>,
+    ) -> io::Result<Self> {
         if let Some(id) = member {
             return crate::member::join_group(id).map(Self);
         }
         mount_cgroup()?;
+        if let Some(resources) = limits {
+            crate::cgroup::enable(Path::new(ROOT), resources, false)?;
+        }
         fs::create_dir(POLICY)?;
-        fs::create_dir(WORKLOAD)?;
+        if let Some(resources) = limits {
+            crate::cgroup::configure(Path::new(POLICY), resources)?;
+        } else {
+            fs::create_dir(Path::new(POLICY).join("workload"))?;
+        }
         Ok(Self(join_workload(Path::new(POLICY))?))
     }
 

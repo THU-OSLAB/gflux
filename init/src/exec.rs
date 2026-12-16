@@ -57,10 +57,13 @@ pub fn exec(
             &std::fs::read_link("/proc/self")?.to_string_lossy(),
         )?;
     }
-    let device_group = if config.devices.is_empty() && member.is_none() {
+    let limits = (config.flags & launch::GUEST_LIMITS != 0)
+        .then(control::resources)
+        .transpose()?;
+    let device_group = if config.devices.is_empty() && member.is_none() && limits.is_none() {
         None
     } else {
-        let group = devices::DeviceGroup::join(member)?;
+        let group = devices::DeviceGroup::join(member, limits.as_ref())?;
         if config.namespaces & libc::CLONE_NEWCGROUP as u32 != 0 {
             namespace::enter_cgroup_namespace()?;
         }
