@@ -33,6 +33,13 @@ and `no-new-privileges` enabled.
 
 The database tests reopened the same data volume in a fresh container.
 Compiler logs confirmed JIT compilation in both V8 and HotSpot.
+
+| Integration | Verified behavior |
+| --- | --- |
+| Docker bridge | Nginx proxied requests to Python in a separate container across 10 start and stop cycles. Both services exited cleanly and Docker removed their network endpoints each time. |
+| Docker exec | Four sandboxes ran 140 concurrent exec sessions. An 8 MiB transfer across a paused and resumed reader passed a SHA-256 check. |
+| Kubernetes | Two containers in one Pod ran with separate CPU and memory limits. After one exceeded its memory limit, kubelet restarted it while its peer kept running. |
+
 At the syscall level, **304 distinct Linux Test Project (LTP) cases** have
 passed across 11 selected test groups.
 
