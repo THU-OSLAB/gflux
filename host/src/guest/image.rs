@@ -23,6 +23,7 @@ impl Image {
         let fd = file.as_raw_fd();
         let size = file.metadata()?.len() as usize;
         let source = Mapping::map(0, size, libc::PROT_READ, libc::MAP_PRIVATE, fd, 0)?;
+        // SAFETY: `source` maps `size` readable bytes for the duration of ELF parsing.
         let bytes = unsafe { std::slice::from_raw_parts(source.address() as *const u8, size) };
         let elf = ElfImage::parse(bytes)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("guest ELF: {e:?}")))?;
@@ -58,6 +59,7 @@ impl Image {
                             "read-only guest BSS tail",
                         ));
                     }
+                    // SAFETY: writable segment has `tail` mapped bytes after `file_size`.
                     unsafe { ((mapping.address() + file_size) as *mut u8).write_bytes(0, tail) };
                 }
                 mappings.push(mapping);
@@ -73,7 +75,7 @@ impl Image {
                 )?);
             }
         }
-        // parse verified that e_entry lies in executable file bytes.
+        // SAFETY: `ElfImage::parse` verified `e_entry` lies in an executable mapped segment.
         let entry = unsafe { std::mem::transmute::<usize, Entry>(elf.entry() as usize) };
         Ok((
             Self {

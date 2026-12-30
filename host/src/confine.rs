@@ -7,12 +7,10 @@
 //! before enforcement (console, agent socket, control device) stay usable.
 //! The sandbox is installed before any host thread runs guest code.
 
+use crate::runtime::FS_UNCONFINED_ENV as UNCONFINED;
 use gflux_abi::boot::{HostExport, LinuxBoot};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-
-/// Name of the debug switch that runs the host process without Landlock.
-const UNCONFINED: &str = "GFLUX_HOST_FS_UNCONFINED";
 
 /* Landlock UAPI from linux/landlock.h. */
 const CREATE_RULESET_VERSION: u32 = 1;
@@ -81,11 +79,11 @@ fn limit_capabilities(packet_network: bool) -> io::Result<()> {
 /// Reduce host privileges and confine future path lookups to the export trees.
 ///
 /// Must run after all host-side setup opens (guest image, control device,
-/// diagnostics) and before any host thread enters guest code. On kernels
-/// without Landlock this fails unless `GFLUX_HOST_FS_UNCONFINED=1` is set.
-pub fn install(config: &LinuxBoot) -> io::Result<()> {
+/// diagnostics) and before any host thread enters guest code. When `filesystem`
+/// is true, kernels without Landlock return an error.
+pub(crate) fn install(config: &LinuxBoot, filesystem: bool) -> io::Result<()> {
     limit_capabilities(config.packet_network)?;
-    if std::env::var(UNCONFINED).is_ok_and(|value| value == "1") {
+    if !filesystem {
         eprintln!("gflux-host-linux: filesystem confinement disabled by {UNCONFINED}");
         return Ok(());
     }
@@ -115,9 +113,11 @@ pub fn install(config: &LinuxBoot) -> io::Result<()> {
 /// exports never grant execute, device creation or device ioctl rights.
 fn export_access(export: &HostExport, handled: u64) -> io::Result<u64> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `stat` points to writable uninitialized memory of size `libc::stat`.
     if unsafe { libc::fstat(export.fd, stat.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: `fstat` succeeded and initialized the full `libc::stat` struct.
     let stat = unsafe { stat.assume_init() };
     let directory = (stat.st_mode & libc::S_IFMT) == libc::S_IFDIR;
     let access = match (directory, export.readonly) {

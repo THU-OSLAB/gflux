@@ -3,12 +3,12 @@
  * Switch between the guest kernel and its application without leaving
  * either for the host.
  *
- * The guest kernel runs in ring 3 of the host process on the host page table.
- * The application runs in ring 3 on its own page table, with in_app set. The
- * switcher's SYSCALL entry is loaded while the host thread is scheduled; the
- * switcher's IDT is mapped only by an application page table (see
- * gflux_map_kernel_half()), so the guest kernel and ring 0 keep the host
- * IDT for every exception and interrupt.
+ * The guest kernel runs unprivileged in the host process on the host page
+ * table. The application runs unprivileged on its own page table, with in_app
+ * set. The switcher's SYSCALL entry is loaded while the host thread is
+ * scheduled; the switcher's IDT is mapped only by an application page table
+ * (see gflux_map_kernel_half()), so the guest kernel and host kernel keep the
+ * host IDT for every exception and interrupt.
  *
  *  - SYSCALL from the application writes its registers into the state page and
  *    returns directly to the guest kernel exit point.
@@ -19,22 +19,22 @@
  *  - An external interrupt in the application stops it and enters the host
  *    handler as if it had interrupted the guest kernel at its exit point.
  *  - NMI, #DB, #MC and #DF keep the host IDT gates.
- *  - An exception from ring 0 under the application root (host code in an NMI
- *    handler) takes the host gate unchanged.
+ *  - An exception from the host kernel under the application root (for example
+ *    host code in an NMI handler) takes the host gate unchanged.
  *
  * The direct switch paths keep the application registers in the state page and
- * use straight-line code only: no RET and no indirect branch runs in ring 0 on
- * them. Application and guest kernel isolation against branch prediction
- * attacks is therefore left to the guest kernel (IBPB, RSB and VERW are not
- * issued on those switches).
+ * use straight-line code only: no RET and no indirect branch runs in the host
+ * kernel on them. Application and guest kernel isolation against branch
+ * prediction attacks is therefore left to the guest kernel (IBPB, RSB and VERW
+ * are not issued on those switches).
  *
- * Paths that do run C or an indirect branch in ring 0 - consuming the publish
- * batch in RUN and forwarding an application interrupt to the host - first run
- * the host user-entry mitigations (IBRS_ENTER, UNTRAIN_RET,
+ * Paths that do run C or an indirect branch in the host kernel - consuming the
+ * publish batch in RUN and forwarding an application interrupt to the host -
+ * first run the host user-entry mitigations (IBRS_ENTER, UNTRAIN_RET,
  * CLEAR_BRANCH_HISTORY). RUN applies IBRS_EXIT and CLEAR_CPU_BUFFERS before
- * returning. The forwarded IRQ keeps entry protection until Linux returns. The host handler is entered with
- * JMP_NOSPEC, and the static call below is a direct jump, so no unprotected
- * indirect branch exists on the forwarding path.
+ * returning. The forwarded IRQ keeps entry protection until Linux returns. The
+ * host handler is entered with JMP_NOSPEC, and the static call below is a
+ * direct jump, so no unprotected indirect branch exists on the forwarding path.
  *
  * Interrupts stay disabled from entry until the final IRETQ or SYSRETQ.
  */
@@ -57,10 +57,10 @@
 #include "entry/asm.h"
 
 /*
- * Return to the guest kernel on the host page table. The FS base stays the application's: the
- * guest kernel runs with it loaded. In: kernel GS. Out: %ecx = CANONICAL
- * shift. Clobbers %rax. Inlined into every direct switch path: no RET may run
- * in ring 0 there.
+ * Return to the guest kernel on the host page table. The FS base stays the
+ * application's: the guest kernel runs with it loaded. In: host kernel GS.
+ * Out: %ecx = CANONICAL shift. Clobbers %rax. Inlined into every direct switch
+ * path so no RET executes in the host kernel there.
  */
 .macro SWITCHER_LEAVE_APP
 	movq SW(SW_HOST_CR3), %rax
@@ -70,13 +70,16 @@
 .endm
 
 /*
- * Application IDT stubs. The switcher IDT is only mapped by an application page
- * table. A ring 3 event there comes from the application. A ring 0 event comes
- * from host code that runs while the application root is loaded: NMI handlers
- * that read the application stack (perf callchains) or hit WARN, and int3 text
- * patching. It goes unchanged to the host's own gate through the stub's direct
- * jump; treating it as an application event would never return to the
- * interrupted handler. NMI/#DB/#MC/#DF keep their host gates.
+ * Application IDT stubs (one 64-byte cache line per vector). The switcher IDT
+ * is only mapped by an application page table. A user-mode event there comes
+ * from the application. A host-kernel event comes from host code running while
+ * the application root is loaded (NMI handlers reading the application stack
+ * for perf callchains, WARN, or int3 text patching) and goes unchanged to the
+ * host's own gate through the stub's direct jump. NMI/#DB/#MC/#DF keep their
+ * host gates.
+ *
+ * `.org` enforces every sub-region bound at assembly time (overflowing any
+ * slot fails the build with "attempt to move .org backwards").
  */
 .macro SWITCHER_STUB vector
 	.if \vector < 32 && SW_HAS_ERROR(\vector)
@@ -100,24 +103,25 @@ gflux_stub_\@:
 	jmp gflux_switcher_trap
 	.size gflux_stub_\@, . - gflux_stub_\@
 	.if \vector >= 32
-	/* Each host IRQ has a direct tail jump. Its landing pad clears the
+	/*
+	 * Each host IRQ has a direct tail jump. Its landing pad clears the
 	 * module address used for JMP_NOSPEC before Linux saves pt_regs.
 	 */
-	.fill SW_IRQ_LANDING - (. - gflux_stub_\@), 1, 0x90
+	.org gflux_stub_\@ + SW_IRQ_LANDING, 0x90
 	.type gflux_irq_landing_\@, @notype
 gflux_irq_landing_\@:
 	UNWIND_HINT_IRET_REGS
 	ENDBR
 	xorl %eax, %eax
 	swapgs
-	.fill SW_IRQ_TRAMP - (. - gflux_stub_\@), 1, 0x90
+	.org gflux_stub_\@ + SW_IRQ_TRAMP, 0x90
 	.size gflux_irq_landing_\@, . - gflux_irq_landing_\@
 	.else
-	.fill SW_IRQ_TRAMP - (. - gflux_stub_\@), 1, 0x90
+	.org gflux_stub_\@ + SW_IRQ_TRAMP, 0x90
 	.endif
 	/*
 	 * The direct jump to this vector's host gate, patched at load as a
-	 * static call site. Ring 0 events take it with the hardware frame
+	 * static call site. Host-kernel events take it with the hardware frame
 	 * unchanged; host IRQs reach it through the landing pad.
 	 */
 	.type gflux_host_gate_\@, @notype
@@ -126,7 +130,7 @@ gflux_host_gate_\@:
 	UNWIND_HINT_IRET_REGS offset=sw_frame
 	.byte 0xe9
 	.long gflux_uninstalled_gate - (. + 4)
-	.fill SW_STUB_SIZE - (. - gflux_stub_\@), 1, 0x90
+	.org gflux_stub_\@ + SW_STUB_SIZE, 0x90
 	.size gflux_host_gate_\@, . - gflux_host_gate_\@
 .endm
 	.text
@@ -157,7 +161,6 @@ SYM_CODE_START(gflux_switcher_syscall)
 	pushq SW(SW_SCRATCH)		/* sp */
 	pushq %r11			/* flags */
 	pushq %rcx			/* ip */
-	pushq $0			/* irq_vector */
 	pushq %rax			/* orig_ax */
 	pushq %rax			/* ax */
 	PUSH_USER_REST
@@ -264,7 +267,7 @@ SYM_CODE_START(gflux_switcher_syscall)
 	movq 14*8(%rax), %rax
 	iretq
 
-	/* IRET would fault in ring 0; report what the CPU reports. */
+	/* IRET would fault in the host kernel; report what the CPU reports. */
 .Lbad_sp:
 	movq $12, ST_VECTOR(%rbx)
 	jmp .Lbad_state
@@ -289,10 +292,10 @@ SYM_CODE_END(gflux_switcher_syscall)
 
 /*
  * Application exception or external interrupt. Stack: vector, error (0 for an
- * interrupt), hardware frame. The stub sent ring 0 events to the host gate, so
- * this is a ring 3 event of the application. Exceptions return to the guest kernel; interrupts stop the
- * application and enter the host handler as if it had interrupted the guest
- * kernel at its exit point.
+ * interrupt), hardware frame. The stub forwarded host-kernel events to the host
+ * gate, so this is always an application event. Exceptions return to the guest
+ * kernel; interrupts stop the application and enter the host handler as if it
+ * had interrupted the guest kernel at its exit point.
  */
 SYM_CODE_START_LOCAL(gflux_switcher_trap)
 	UNWIND_HINT_UNDEFINED
@@ -306,7 +309,6 @@ SYM_CODE_START_LOCAL(gflux_switcher_trap)
 	pushq 5*8(%rax)			/* sp */
 	pushq 4*8(%rax)			/* flags */
 	pushq 2*8(%rax)			/* ip */
-	pushq $0			/* irq_vector */
 	pushq $-1			/* orig_ax */
 	pushq SW(SW_SCRATCH)		/* ax */
 	PUSH_USER_REST
@@ -334,7 +336,7 @@ SYM_CODE_START_LOCAL(gflux_switcher_trap)
 	SWITCHER_GS_TO_GUEST
 	/* The host entry below runs on the switcher GS; its landing pad swaps back. */
 	swapgs
-	/* Ring 0 work below uses the host user-entry mitigations. */
+	/* Host-kernel work below uses the host user-entry mitigations (clobbers %ecx). */
 	movq %r12, %rsp
 	SWITCHER_MITIGATION_ENTER
 	movq ST_KERNEL_ENTRY(%rbx), %rax
@@ -355,8 +357,9 @@ SYM_CODE_START_LOCAL(gflux_switcher_trap)
 SYM_CODE_END(gflux_switcher_trap)
 
 /*
- * App IDT stubs. gflux_map_kernel_half() maps this page only in
- * application page tables; the gate offsets are built in idt.c.
+ * Application IDT stubs (one 64-byte cache line per vector, 4 pages total).
+ * Only the cloned application IDT page in gflux_map_kernel_half() points at
+ * these stubs; gate offsets and host-gate jumps are populated in idt.c.
  */
 	.pushsection .text.stubs, "ax"
 	.balign SW_STUB_SIZE
@@ -375,19 +378,22 @@ SYM_CODE_END(gflux_uninstalled_gate)
 	.popsection
 
 /*
- * Resume the guest kernel at its exit point. In: %rbx = state page.
- * gflux_switcher_resume_kernel is entered with the switcher GS and the guest
- * kernel's base in the user GS slot; gflux_switcher_to_kernel with the guest
- * kernel's base already loaded. SYSRET to a non-canonical RIP faults in ring
- * 0, so the entry point is made canonical first.
+ * Resume the guest kernel at its exit point.
+ * In: %rbx = state page.
+ *  - gflux_switcher_resume_kernel: entered on the switcher GS (with the guest
+ *    kernel's base in the user GS slot); swaps GS and loads va_shift into %ecx.
+ *  - gflux_switcher_to_kernel: entered with the guest kernel's GS already
+ *    loaded and %ecx = gflux_switcher_va_shift (from SWITCHER_LEAVE_APP).
+ * SYSRET to a non-canonical RIP faults in the host kernel, so the entry point
+ * is made canonical first.
  */
 SYM_CODE_START_LOCAL(gflux_switcher_resume_kernel)
 	UNWIND_HINT_UNDEFINED
 	swapgs
+	movzbl gflux_switcher_va_shift(%rip), %ecx
 SYM_INNER_LABEL(gflux_switcher_to_kernel, SYM_L_LOCAL)
 	UNWIND_HINT_UNDEFINED
 	movq ST_KERNEL_ENTRY(%rbx), %rax
-	movzbl gflux_switcher_va_shift(%rip), %ecx
 	CANONICAL %rax
 	movq %rax, %rcx
 	movq $(X86_EFLAGS_IF | X86_EFLAGS_FIXED), %r11

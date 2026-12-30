@@ -50,7 +50,7 @@ struct gflux_host_event_cpu {
 		*slots[GFLUX_HOST_EVENT_VECTOR_COUNT];
 };
 
-static DEFINE_PER_CPU(struct gflux_host_event_cpu, gflux_host_event_cpus);
+static DEFINE_PER_CPU_ALIGNED(struct gflux_host_event_cpu, gflux_host_event_cpus);
 
 /* The first dynamic vector on CPU 0 carries coalesced, fd-tagged events. */
 static DEFINE_XARRAY_FLAGS(gflux_host_watches, XA_FLAGS_LOCK_IRQ);
@@ -80,8 +80,17 @@ arch_initcall(gflux_host_event_init);
  * to poll @host_fd. The slot is visible before the module call, so a dispatch
  * that arrives as the ioctl returns already finds its handler.
  */
-static int gflux_host_event_install(int host_fd, unsigned int events,
-				    void (*handler)(void *), void *data)
+/**
+ * gflux_host_event_register - bind @host_fd and dispatch @handler
+ * @host_fd: host process descriptor, non-blocking
+ * @events: poll events that post the vector
+ * @handler: interrupt-context callback; must not sleep
+ * @data: argument passed to @handler
+ *
+ * Returns the allocated vector, or a negative errno.
+ */
+int gflux_host_event_register(int host_fd, unsigned int events,
+			      void (*handler)(void *), void *data)
 {
 	struct gflux_host_event_slot *slot;
 	struct gflux_host_event_cpu *cpu_events;
@@ -90,7 +99,7 @@ static int gflux_host_event_install(int host_fd, unsigned int events,
 	int cpu, index, vector;
 	long ret;
 
-	if (host_fd < 0 || !events)
+	if (host_fd < 0 || !events || !handler)
 		return -EINVAL;
 
 	slot = kzalloc(sizeof(*slot), GFP_KERNEL);
@@ -136,38 +145,8 @@ static int gflux_host_event_install(int host_fd, unsigned int events,
 }
 
 /**
- * gflux_host_event_bind - bind @host_fd readiness to a dynamic guest vector
- * @host_fd: host process descriptor, non-blocking
- * @events: poll events that post the vector
- *
- * Returns the allocated vector, or a negative errno.
- */
-int gflux_host_event_bind(int host_fd, unsigned int events)
-{
-	return gflux_host_event_install(host_fd, events, NULL, NULL);
-}
-
-/**
- * gflux_host_event_register - bind @host_fd and dispatch @handler
- * @host_fd: host process descriptor, non-blocking
- * @events: poll events that post the vector
- * @handler: interrupt-context callback; must not sleep
- * @data: argument passed to @handler
- *
- * Returns the allocated vector, or a negative errno.
- */
-int gflux_host_event_register(int host_fd, unsigned int events,
-			      void (*handler)(void *), void *data)
-{
-	if (!handler)
-		return -EINVAL;
-
-	return gflux_host_event_install(host_fd, events, handler, data);
-}
-
-/**
  * gflux_host_event_unbind - stop events for @host_fd and free its vector
- * @host_fd: descriptor passed to gflux_host_event_bind()
+ * @host_fd: descriptor passed to gflux_host_event_register()
  *
  * Runs in process context. Withdrawing the slot and waiting for
  * synchronize_rcu() guarantees that no handler still runs when the module

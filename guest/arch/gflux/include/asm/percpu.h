@@ -7,19 +7,10 @@
 
 #ifndef __ASSEMBLY__
 
-/* Small PIC may address ordinary image-local symbols relative to RIP, but
- * the SMP per-CPU template has VMA zero. Force even static per-CPU symbols
- * through the GOT using the generic kernel's scope/uniqueness-checked form.
- */
-#if defined(CONFIG_GFLUX_COMPACT_CODE) && defined(CONFIG_SMP) && !defined(MODULE)
-#define ARCH_NEEDS_WEAK_PER_CPU
-#endif
-
 #define ARCH_PERCPU_INIT_SOURCE __per_cpu_load
 #include <linux/kernel.h>
 #include <linux/stringify.h>
 
-// #define PER_CPU_ATTRIBUTES __seg_gs
 
 #ifdef CONFIG_SMP
 #define __percpu_prefix "%%" __stringify(__percpu_seg) ":"
@@ -189,7 +180,6 @@
 		(typeof(_var))(unsigned long)pco_old__;                   \
 	})
 
-#ifdef CONFIG_X86_64
 #define raw_cpu_cmpxchg64(pcp, oval, nval) \
 	percpu_cmpxchg_op(8, , pcp, oval, nval);
 #define this_cpu_cmpxchg64(pcp, oval, nval) \
@@ -219,7 +209,6 @@
 	percpu_cmpxchg128_op(16, , pcp, oval, nval)
 #define this_cpu_cmpxchg128(pcp, oval, nval) \
 	percpu_cmpxchg128_op(16, volatile, pcp, oval, nval)
-#endif
 
 /*
  * this_cpu_read() makes gcc load the percpu variable every time it is
@@ -311,11 +300,6 @@
 #define this_cpu_cmpxchg_4(pcp, oval, nval) \
 	percpu_cmpxchg_op(4, volatile, pcp, oval, nval)
 
-/*
- * Per cpu atomic 64 bit operations are only available under 64 bit.
- * 32 bit must fall back to generic operations.
- */
-#ifdef CONFIG_X86_64
 #define raw_cpu_read_8(pcp) percpu_from_op(8, , "mov", pcp)
 #define raw_cpu_write_8(pcp, val) percpu_to_op(8, , "mov", (pcp), val)
 #define raw_cpu_add_8(pcp, val) percpu_add_op(8, , (pcp), val)
@@ -336,7 +320,6 @@
 #define this_cpu_xchg_8(pcp, nval) percpu_xchg_op(8, volatile, pcp, nval)
 #define this_cpu_cmpxchg_8(pcp, oval, nval) \
 	percpu_cmpxchg_op(8, volatile, pcp, oval, nval)
-#endif
 
 static __always_inline bool
 x86_this_cpu_constant_test_bit(unsigned int nr,
@@ -345,11 +328,7 @@ x86_this_cpu_constant_test_bit(unsigned int nr,
 	unsigned long __percpu *a =
 		(unsigned long __percpu *)addr + nr / BITS_PER_LONG;
 
-#ifdef CONFIG_X86_64
 	return ((1UL << (nr % BITS_PER_LONG)) & raw_cpu_read_8(*a)) != 0;
-#else
-	return ((1UL << (nr % BITS_PER_LONG)) & raw_cpu_read_4(*a)) != 0;
-#endif
 }
 
 static inline bool

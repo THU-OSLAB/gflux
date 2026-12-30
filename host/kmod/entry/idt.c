@@ -36,7 +36,7 @@ static bool gflux_host_gate_kept(int vector)
 /*
  * Copy the host IDT and point every vector that can be raised under an
  * application root at its stub; each stub's patched direct jump enters the
- * host gate for ring 0 events and host IRQs.
+ * host gate for host-kernel events and host IRQs.
  */
 static int __init gflux_build_idt(struct desc_ptr *host_desc, gate_desc *idt)
 {
@@ -180,7 +180,7 @@ void gflux_idt_exit(void)
 int __init gflux_idt_init(void)
 {
 	struct mm_struct *kernel_mm = (void *)gflux_lookup_symbol("init_mm");
-	struct desc_ptr host_desc, after;
+	struct desc_ptr host_desc;
 	int cpu, err;
 
 	if (!kernel_mm)
@@ -226,12 +226,6 @@ int __init gflux_idt_init(void)
 		return err;
 	}
 	gflux_idt_global_was_set = gflux_host_idt_global(false);
-	/* Only the page tables change. Linux keeps its own IDTR. */
-	store_idt(&after);
-	if (WARN_ON_ONCE(after.address != host_desc.address || after.size != host_desc.size)) {
-		gflux_idt_exit();
-		return -EIO;
-	}
 	pr_info("switcher: application IDT selected by CR3\n");
 	return 0;
 }

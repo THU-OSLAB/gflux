@@ -17,6 +17,7 @@ impl Ring {
         // SAFETY: The kernel UAPI structures contain only integers and unions of integers.
         let mut params: io_uring_params = unsafe { std::mem::zeroed() };
         params.flags = IORING_SETUP_R_DISABLED;
+        // SAFETY: `params` is a valid writable `io_uring_params` UAPI struct.
         let raw = unsafe { libc::syscall(libc::SYS_io_uring_setup, 32, &mut params) };
         if raw < 0 {
             return Err(io::Error::last_os_error());
@@ -36,6 +37,7 @@ impl Ring {
             IORING_OP_FSYNC,
             IORING_OP_FALLOCATE,
         ];
+        // SAFETY: `io_uring_restriction` is a POD UAPI struct of integer fields/unions.
         let mut rules: [io_uring_restriction; OPS.len() + 1] = unsafe { std::mem::zeroed() };
         rules[0].opcode = IORING_RESTRICTION_SQE_FLAGS_ALLOWED as u16;
         rules[0].__bindgen_anon_1.sqe_flags = 1 << IOSQE_ASYNC_BIT as u8;
@@ -47,6 +49,7 @@ impl Ring {
             (IORING_REGISTER_RESTRICTIONS, rules.as_ptr(), rules.len()),
             (IORING_REGISTER_ENABLE_RINGS, std::ptr::null(), 0),
         ] {
+            // SAFETY: `fd` is a live io_uring fd and `(arg, count)` match `op`.
             if unsafe {
                 libc::syscall(
                     libc::SYS_io_uring_register,

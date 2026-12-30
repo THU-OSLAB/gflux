@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
+/* Per-instance context lifecycle for one host mm. */
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/sched/mm.h>
@@ -24,9 +25,11 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 	mmgrab(ctx->mm);
 	xa_init_flags(&ctx->aspaces, XA_FLAGS_ALLOC);
 	gflux_vcpus_init(ctx);
+	gflux_host_events_init(ctx);
 	/* The host mapping of guest RAM can be invalidated at any time. */
 	ret = gflux_aspace_notifier_register(ctx);
 	if (ret) {
+		xa_destroy(&ctx->host_events.bindings);
 		xa_destroy(&ctx->vcpus);
 		xa_destroy(&ctx->aspaces);
 		mmdrop(ctx->mm);
@@ -37,20 +40,25 @@ int gflux_mm_open(struct inode *inode, struct file *file)
 	return 0;
 }
 
+/*
+ * Teardown order:
+ *  1. Mark ctx->dead so new publications fail.
+ *  2. Remove host event bindings while target vCPUs are still live.
+ *  3. Release every vCPU (unloading switcher state on all CPUs via IPI).
+ *  4. Destroy all application roots while the mmu_notifier is still active.
+ *  5. Unregister the mmu_notifier and drop the mm reference.
+ */
 int gflux_mm_release(struct inode *inode, struct file *file)
 {
 	struct gflux_mm_ctx *ctx = file->private_data;
 	struct gflux_vcpu *vcpu;
 	unsigned long index;
 
-	/* Freeze publications and stop RUN on every CPU first. */
 	WRITE_ONCE(ctx->dead, true);
-	/* Drop wait entries while the threads they name are still referenced. */
 	gflux_host_event_destroy(ctx);
 	xa_for_each(&ctx->vcpus, index, vcpu)
 		gflux_vcpu_release(vcpu);
 	xa_destroy(&ctx->vcpus);
-	/* Clear and flush every leaf while the notifier is still registered. */
 	gflux_aspace_destroy_all(ctx);
 	mmu_notifier_unregister(&ctx->notifier, ctx->mm);
 	mmdrop(ctx->mm);

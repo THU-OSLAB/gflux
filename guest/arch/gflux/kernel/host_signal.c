@@ -8,7 +8,7 @@
 #include <linux/mm.h>
 #include <linux/mm_types.h>
 #include <linux/fs.h>
-#include <linux/slab.h>
+#include <linux/bitops.h>
 #include <linux/signal.h>
 #include <linux/percpu.h>
 #include <linux/cpumask.h>
@@ -36,10 +36,12 @@
 #include <gflux/guest_image.h>
 
 
-DEFINE_PER_CPU(struct gflux_sig_list, gflux_sig_lists);
+DEFINE_PER_CPU_ALIGNED(struct gflux_sig_list, gflux_sig_lists);
 static bool gflux_sig_initialized = false;
 static int control_fd;
 static struct pid *control_target;
+
+static_assert(GFLUX_SIGNAL_STACK_SLOTS == 64);
 
 static __init int gflux_sig_init(void)
 {
@@ -49,15 +51,46 @@ static __init int gflux_sig_init(void)
 		struct gflux_sig_list *list = &per_cpu(gflux_sig_lists, cpu);
 
 		init_llist_head(&list->pending);
+		atomic64_set(&list->in_use, 0);
 	}
 
-	gflux_sig_initialized = true;
+	smp_store_release(&gflux_sig_initialized, true);
 
 	pr_info("signal lists initialized\n");
 
 	return 0;
 }
 late_initcall(gflux_sig_init);
+
+/*
+ * Lock-free, async-signal-safe per-CPU slot allocator. The host signal
+ * handler may interrupt SLUB, RCU, or handle_signals() on the same CPU,
+ * so it must never touch any allocator or lock.
+ */
+static struct gflux_sig_entry *gflux_sig_alloc(struct gflux_sig_list *list)
+{
+	s64 mask = atomic64_read(&list->in_use);
+
+	while ((u64)mask != ~0ULL) {
+		unsigned int idx = __ffs64(~(u64)mask);
+		s64 next = (s64)((u64)mask | BIT_ULL(idx));
+
+		if (atomic64_try_cmpxchg(&list->in_use, &mask, next))
+			return &list->slots[idx];
+	}
+	return NULL;
+}
+
+void gflux_sig_free(int cpu, struct gflux_sig_entry *entry)
+{
+	struct gflux_sig_list *list = &per_cpu(gflux_sig_lists, cpu);
+	unsigned int idx = entry - list->slots;
+
+	if (WARN_ON_ONCE(idx >= GFLUX_SIGNAL_STACK_SLOTS))
+		return;
+	smp_mb__before_atomic();
+	atomic64_andnot((s64)BIT_ULL(idx), &list->in_use);
+}
 
 /*
  * Host signal entry always touches only the atomic pending head. A real or
@@ -209,7 +242,7 @@ static void gflux_host_signal_unpin_no_resched(void)
 	 * The Linux signal frame is still live until libc invokes rt_sigreturn.
 	 * The outermost migrate_enable() ends with preempt_enable(), which may
 	 * otherwise schedule here and move the suspended gflux task away from
-	 * the host thread that owns the signal frame and kmod record.
+	 * the host thread that owns the host signal frame.
 	 *
 	 * Hold one outer preemption reference while ending the migration pin,
 	 * then drop it without scheduling.  IRQ mask remains clear across the
@@ -257,13 +290,26 @@ int gflux_signal_handler(int sig, void *info, void *ucontext)
 	if (!valid_signal(sig))
 		goto out_restore_tsc;
 
-	if (gflux_sig_try_fixup_fault(sig, si, ucontext))
+	if (gflux_sig_try_fixup_fault(sig, si, ucontext)) {
+		handled = 1;
+		goto out_restore_tsc;
+	}
+
+	/*
+	 * An unhandled synchronous fault in guest kernel context cannot be
+	 * resumed: returning >= 0 would re-execute the faulting instruction
+	 * forever. Return -1 so the host terminates via exit_by_signal().
+	 */
+	if (gflux_sig_is_sync_fault(sig, si)) {
+		handled = -1;
+		goto out_restore_tsc;
+	}
+
+	if (!smp_load_acquire(&gflux_sig_initialized))
 		goto out_restore_tsc;
 
-	if (!gflux_sig_initialized)
-		goto out_restore_tsc;
-
-	entry = kmalloc(sizeof(*entry), GFP_ATOMIC);
+	list = &per_cpu(gflux_sig_lists, gflux_cpu);
+	entry = gflux_sig_alloc(list);
 	if (!entry)
 		goto out_restore_tsc;
 
@@ -274,7 +320,7 @@ int gflux_signal_handler(int sig, void *info, void *ucontext)
 	entry->sig_info_errno = 0;
 	entry->sig_info_pid = 0;
 	entry->sig_info_uid = 0;
-	entry->sig_pid = NULL;
+	entry->sig_target_pid = 0;
 
 	if (si && si->si_signo == sig) {
 		entry->sig_code = si->si_code;
@@ -295,13 +341,13 @@ int gflux_signal_handler(int sig, void *info, void *ucontext)
 		}
 	}
 
-	target = per_cpu(tls_pcpu.current_task, gflux_cpu);
+	target = READ_ONCE(per_cpu(tls_pcpu.current_task, gflux_cpu));
 	if (target)
-		entry->sig_pid = get_task_pid(target, PIDTYPE_PID);
+		entry->sig_target_pid = READ_ONCE(target->pid);
 
-	list = &per_cpu(gflux_sig_lists, gflux_cpu);
 	llist_add(&entry->sig_node, &list->pending);
 	gflux_defer_signal_delivery(gflux_cpu);
+	handled = 1;
 
 out_restore_tsc:
 	gflux_tsc_restore_user_mode(restore_tsc);

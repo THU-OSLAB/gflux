@@ -4,6 +4,12 @@
 //! `asm/host_call.h`; after installation the runtime itself also makes libc
 //! and pthread calls. The classic BPF program admits exactly those calls and
 //! kills the process for every other number.
+//!
+//! Argument-filtered syscalls (`ioctl`, `io_uring_enter`, `close`, `fcntl`,
+//! etc.) are placed first in hotness order because Linux's seccomp bitmap
+//! cache cannot cache argument-dependent decisions. The unconditional allowlist
+//! (`HOST_CALLS` + `RUNTIME_CALLS`) follows so Linux caches it once at install
+//! time for O(1) runtime dispatch without running the filter.
 
 use std::io;
 
@@ -71,10 +77,37 @@ const RUNTIME_CALLS: &[libc::c_long] = &[
     libc::SYS_exit_group, // process exit
     libc::SYS_brk,        // glibc allocator
     libc::SYS_mmap,
-    libc::SYS_mprotect,     // commit a new glibc arena heap
-    libc::SYS_memfd_create, // back guest RAM with one memory file
-    libc::SYS_mremap,       // grow an mmap-backed allocation on realloc
+    libc::SYS_mprotect, // commit a new glibc arena heap
+    libc::SYS_mremap,   // grow an mmap-backed allocation on realloc
 ];
+
+/// Order `GUEST_REQUESTS` from hottest runtime ioctl to one-shot boot ioctl,
+/// keeping `gflux_abi::abi::GUEST_REQUESTS` as the single source of truth.
+fn ordered_guest_requests() -> Vec<u32> {
+    const HOT_ORDER: &[u8] = &[
+        0x47, // PTE_BATCH
+        0x53, // POST
+        0x54, // TIMER
+        0x52, // HALT
+        0x4f, // EVENT_TAKE
+        0x51, // EVENT_ARM
+        0x49, // ASPACE_CREATE
+        0x4a, // ASPACE_DESTROY
+        0x4d, // EVENT_BIND
+        0x4e, // EVENT_UNBIND
+        0x4c, // MAP_VMALLOC
+        0x50, // THREAD_STATE
+    ];
+    let mut requests = gflux_abi::abi::GUEST_REQUESTS.to_vec();
+    requests.sort_by_key(|&cmd| {
+        let nr = (cmd & 0xff) as u8;
+        HOT_ORDER
+            .iter()
+            .position(|&hot| hot == nr)
+            .unwrap_or(HOT_ORDER.len())
+    });
+    requests
+}
 
 /// One filter program that every host thread inherits.
 pub struct Filter {
@@ -84,7 +117,8 @@ pub struct Filter {
 impl Filter {
     pub fn new(device: libc::c_int, ring: Option<libc::c_int>, packet_network: bool) -> Self {
         let count = HOST_CALLS.len() + RUNTIME_CALLS.len();
-        let mut program = Vec::with_capacity(4 + count * 2 + 1);
+        let guest_requests = ordered_guest_requests();
+        let mut program = Vec::with_capacity(64 + count * 2);
         // Reject any syscall made under another ABI (for example x32) before
         // looking at its number.
         program.push(statement(
@@ -97,10 +131,6 @@ impl Filter {
             libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
             NR_OFFSET,
         ));
-        for &call in HOST_CALLS.iter().chain(RUNTIME_CALLS) {
-            program.push(equal(call as u32, 0, 1));
-            program.push(ret(libc::SECCOMP_RET_ALLOW));
-        }
         // Numeric fd checks rely on stable ownership. Neither close_range
         // nor descriptor replacement is admitted. Keep both control fds out
         // of close and fcntl, including duplication and flag changes.
@@ -111,17 +141,15 @@ impl Filter {
                 p.push(ret(DENY));
             }
         };
-        conditional(&mut program, libc::SYS_close, |p| {
-            ordinary_fd(p);
-            p.push(ret(libc::SECCOMP_RET_ALLOW));
-        });
+        // Argument-filtered syscalls come first in hotness order because they
+        // run the BPF program on every call (not cached by seccomp's bitmap).
         conditional(&mut program, libc::SYS_ioctl, |p| {
             // Select the file first. Device requests cannot target a different
             // fd, and REGISTER_RAM is never available after bootstrap.
             p.push(argument(0));
             conditional(p, device.into(), |p| {
                 p.push(argument(1));
-                allow_values(p, gflux_abi::abi::GUEST_REQUESTS);
+                allow_values(p, &guest_requests);
             });
 
             p.push(argument(1));
@@ -141,14 +169,22 @@ impl Filter {
                 allow_values(p, &[libc::SIOCGIFINDEX as u32, libc::SIOCGIFHWADDR as u32]);
             }
         });
-        // hostfs uses mknodat for regular files, FIFOs and socket inodes.
-        conditional(&mut program, libc::SYS_mknodat, |p| {
-            p.push(argument(2));
-            p.push(statement(
-                libc::BPF_ALU | libc::BPF_AND | libc::BPF_K,
-                libc::S_IFMT,
-            ));
-            allow_values(p, &[libc::S_IFREG, libc::S_IFIFO, libc::S_IFSOCK]);
+        // host_ring_enter submits one request. Completion is delivered
+        // by the host event binding, never by waiting in io_uring_enter.
+        if let Some(fd) = ring {
+            conditional(&mut program, libc::SYS_io_uring_enter, |p| {
+                p.push(argument(0));
+                p.push(equal(fd as u32, 1, 0));
+                p.push(ret(libc::SECCOMP_RET_KILL_PROCESS));
+                require(p, 1, 1);
+                require(p, 2, 0);
+                require(p, 3, 0);
+                p.push(ret(libc::SECCOMP_RET_ALLOW));
+            });
+        }
+        conditional(&mut program, libc::SYS_close, |p| {
+            ordinary_fd(p);
+            p.push(ret(libc::SECCOMP_RET_ALLOW));
         });
         conditional(&mut program, libc::SYS_fcntl, |p| {
             ordinary_fd(p);
@@ -161,6 +197,15 @@ impl Filter {
                     libc::F_DUPFD_CLOEXEC as u32,
                 ],
             );
+        });
+        // hostfs uses mknodat for regular files, FIFOs and socket inodes.
+        conditional(&mut program, libc::SYS_mknodat, |p| {
+            p.push(argument(2));
+            p.push(statement(
+                libc::BPF_ALU | libc::BPF_AND | libc::BPF_K,
+                libc::S_IFMT,
+            ));
+            allow_values(p, &[libc::S_IFREG, libc::S_IFIFO, libc::S_IFSOCK]);
         });
         conditional(&mut program, libc::SYS_prctl, |p| {
             p.push(argument(0));
@@ -193,18 +238,11 @@ impl Filter {
                 );
             });
         }
-        // host_ring_enter submits one request. Completion is delivered
-        // by the host event binding, never by waiting in io_uring_enter.
-        if let Some(fd) = ring {
-            conditional(&mut program, libc::SYS_io_uring_enter, |p| {
-                p.push(argument(0));
-                p.push(equal(fd as u32, 1, 0));
-                p.push(ret(libc::SECCOMP_RET_KILL_PROCESS));
-                require(p, 1, 1);
-                require(p, 2, 0);
-                require(p, 3, 0);
-                p.push(ret(libc::SECCOMP_RET_ALLOW));
-            });
+        // Unconditional allowlist: non-matching conditionals above never read
+        // `args`, so Linux caches all of these in its constant-allow bitmap.
+        for &call in HOST_CALLS.iter().chain(RUNTIME_CALLS) {
+            program.push(equal(call as u32, 0, 1));
+            program.push(ret(libc::SECCOMP_RET_ALLOW));
         }
         program.push(ret(libc::SECCOMP_RET_KILL_PROCESS));
         Self { program }
@@ -217,6 +255,7 @@ impl Filter {
             len: self.program.len() as libc::c_ushort,
             filter: self.program.as_ptr() as *mut libc::sock_filter,
         };
+        // SAFETY: `PR_SET_NO_NEW_PRIVS` takes only scalar arguments.
         if unsafe { libc::syscall(libc::SYS_prctl, libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
             let error = io::Error::last_os_error();
             return Err(io::Error::new(
@@ -224,6 +263,7 @@ impl Filter {
                 format!("prctl(PR_SET_NO_NEW_PRIVS): {error}"),
             ));
         }
+        // SAFETY: `filter` points to `self.program` with its exact instruction count.
         let result = unsafe {
             libc::syscall(
                 libc::SYS_seccomp,
@@ -344,9 +384,13 @@ mod tests {
         assert_eq!((program[1].jt, program[1].jf), (1, 0));
         assert_eq!(program[2].k, libc::SECCOMP_RET_KILL_PROCESS);
         assert_eq!(program[3].k, NR_OFFSET);
+        // Hot argument-filtered dispatch begins immediately with SYS_ioctl.
+        assert_eq!(program[4].k, libc::SYS_ioctl as u32);
+        let unconditional_start = program.len() - 1 - calls * 2;
+        assert!(unconditional_start > 4);
         for (index, &call) in HOST_CALLS.iter().chain(RUNTIME_CALLS).enumerate() {
-            let compare = &program[4 + index * 2];
-            let allow = &program[5 + index * 2];
+            let compare = &program[unconditional_start + index * 2];
+            let allow = &program[unconditional_start + index * 2 + 1];
             assert_eq!(
                 compare.code as u32,
                 libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K

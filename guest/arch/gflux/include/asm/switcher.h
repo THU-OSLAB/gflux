@@ -21,7 +21,6 @@ union gflux_thread_page {
 extern union gflux_thread_page gflux_thread_pages[];
 
 void gflux_defer_signal_delivery(int cpu);
-void gflux_unmap_tag_hints(void);
 void gflux_record_publish_retry_range(unsigned long va, unsigned long nr);
 void gflux_thread_state_attach(int cpu);
 void gflux_relax_events(void);
@@ -31,7 +30,6 @@ void gflux_dispatch_vector(struct pt_regs *regs, unsigned int vector);
 void gflux_user_syscall(struct pt_regs *regs);
 struct gflux_thread_state *gflux_user_exit(struct pt_regs *regs);
 void gflux_host_boot_cpu_init(int cpu);
-bool gflux_bad_area(struct vm_area_struct *vma, unsigned long error);
 void gflux_user_page_fault(struct pt_regs *regs, unsigned long address,
 			   unsigned long error, bool publish_slow);
 __noreturn void gflux_run_user(struct gflux_thread_state *state);

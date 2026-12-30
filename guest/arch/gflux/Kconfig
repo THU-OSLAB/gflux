@@ -58,7 +58,7 @@ config GFLUX
 	select THREAD_INFO_IN_TASK
 	select TRACING
 
-menu "gflux Linux host configuration"
+menu "gflux guest configuration"
 
 config GFLUX_NET
 	bool "gflux network device over a host packet socket"
@@ -80,8 +80,7 @@ config GFLUX_BLOCK
 	  no disk is registered.
 
 config 64BIT
-	bool "64-bit kernel"
-	default y
+	def_bool y
 
 config X86_UMIP
 	bool "Expose host x86 UMIP capability"
@@ -174,11 +173,6 @@ config CONSOLE_LOGLEVEL_QUIET
 	  When "quiet" is passed on the kernel commandline this loglevel
 	  will be used as the loglevel. IOW passing "quiet" will be the
 	  equivalent of passing "loglevel=<CONSOLE_LOGLEVEL_QUIET>"
-
-config PCI
-	bool "PCI support"
-	select GENERIC_PCI_IOMAP
-	default n
 
 config STACKTRACE_SUPPORT
        def_bool y

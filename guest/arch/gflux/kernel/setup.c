@@ -35,7 +35,6 @@
 
 static struct gflux_host_info host_info __ro_after_init;
 void *gflux_host_frame[NR_CPUS];
-const char *gflux_elf_interpreter;
 unsigned long gflux_elf_hwcap;
 unsigned long gflux_elf_hwcap2;
 
@@ -144,10 +143,7 @@ int __init gflux_start_kernel(const struct gflux_host_info *host, const char *co
 		start_secondary(cpu);
 	}
 #endif
-	if (host->interpreter && strnlen(host->interpreter, PATH_MAX) == PATH_MAX)
-		return -ENAMETOOLONG;
 	host_info = *host;
-	gflux_elf_interpreter = host->interpreter;
 	gflux_elf_hwcap = host->hwcap;
 	gflux_elf_hwcap2 = host->hwcap2;
 	gflux_nr_cpus = host->cpus;
@@ -206,9 +202,6 @@ static int main_entry_wrapper(void *unused)
 	 * Linux exec and completes the transition through the arch return path.
 	 */
 	arch_local_irq_disable();
-
-	/* Runtime setup uses the environment syscall entry convention. */
-	this_cpu_write(tls_pcpu.in_kernel, false);
 
 	pr_info("starting main entry\n");
 

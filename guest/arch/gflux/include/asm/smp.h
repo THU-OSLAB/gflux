@@ -26,7 +26,6 @@ extern void arch_smp_send_reschedule(int cpu);
 extern void arch_send_call_function_single_ipi(int cpu);
 extern void arch_send_call_function_ipi_mask(const struct cpumask *mask);
 
-extern int gflux_ipi_init(void);
 
 /*
  * This function is needed by all SMP systems. It must _always_ be valid

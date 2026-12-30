@@ -29,6 +29,7 @@
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
+#include <gflux/abi.h>
 #include <gflux/mmap.h>
 
 #define GFLUX_RUN_PUBLISH_MAX_PAGES 16
@@ -43,6 +44,8 @@ struct gflux_run_publish {
 };
 
 _Static_assert(sizeof(struct gflux_run_publish) == 792, "gflux_run_publish size");
+_Static_assert(__builtin_offsetof(struct gflux_run_publish, count) == 12,
+	       "run_publish count offset");
 
 /*
  * Register layout of struct pt_regs in the guest, followed by the application
@@ -66,7 +69,6 @@ struct gflux_user_frame {
 	__u64 di;
 	__u64 ax;
 	__u64 orig_ax;
-	__u64 irq_vector;
 	__u64 ip;
 	__u64 flags;
 	__u64 sp;
@@ -90,18 +92,6 @@ enum {
 	GFLUX_IRQ_VECTOR_IPI = 3,
 };
 
-/* Read-only mapping of the current host thread's tag assignments. The
- * generation is the last translation version sampled for this tag. A
- * reschedule or revoke may invalidate a hint before RUN consumes it.
- */
-#define GFLUX_TAG_COUNT 256
-struct gflux_tag_hints {
-	__u64 epoch;
-	__u32 nr_tags;
-	__u32 owner[GFLUX_TAG_COUNT];
-	__u64 generation[GFLUX_TAG_COUNT];
-};
-
 struct gflux_thread_state {
 	struct gflux_user_frame frame;
 	/* Why the application stopped; written by the switcher. */
@@ -119,21 +109,21 @@ struct gflux_thread_state {
 	__u64 kernel_gsbase;
 	/* Target of RUN, including returns without pending PTE updates. */
 	__u32 root_id;
-	__u32 tag_hint;
 	struct gflux_run_publish publish;
 };
 
-_Static_assert(__builtin_offsetof(struct gflux_thread_state, publish) == 248, "publish offset");
-_Static_assert(sizeof(struct gflux_thread_state) == 1040, "gflux_thread_state size");
+_Static_assert(sizeof(struct gflux_user_frame) == 160, "gflux_user_frame size");
+_Static_assert(__builtin_offsetof(struct gflux_thread_state, publish) == 240, "publish offset");
+_Static_assert(sizeof(struct gflux_thread_state) == 1032, "gflux_thread_state size");
 
-#define GFLUX_DEV_IO_THREAD_STATE _IOW(0x1000, 0x50, struct gflux_thread_state)
-#define GFLUX_DEV_IO_HALT         _IO(0x1000, 0x52)
+#define GFLUX_DEV_IO_THREAD_STATE _IOW(GFLUX_DEV_IO_BASE, 0x50, struct gflux_thread_state)
+#define GFLUX_DEV_IO_HALT         _IO(GFLUX_DEV_IO_BASE, 0x52)
 /* Post guest vector (arg >> 32) to the host thread of guest CPU (arg & 0xffffffff). */
-#define GFLUX_DEV_IO_POST         _IO(0x1000, 0x53)
+#define GFLUX_DEV_IO_POST         _IO(GFLUX_DEV_IO_BASE, 0x53)
 /* Relative clock event in nanoseconds. Zero shuts the clock event down. */
 #define GFLUX_TIMER_MIN_NS 50000UL
 #define GFLUX_TIMER_MAX_NS 0x7fffffffUL
-#define GFLUX_DEV_IO_TIMER        _IO(0x1000, 0x54)
+#define GFLUX_DEV_IO_TIMER        _IO(GFLUX_DEV_IO_BASE, 0x54)
 #endif /* __ASSEMBLY__ */
 
 #endif

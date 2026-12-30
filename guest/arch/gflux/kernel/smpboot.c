@@ -16,9 +16,6 @@ void smp_prepare_cpus(unsigned int max_cpus)
 {
 	int cpu;
 
-	if (gflux_ipi_init())
-		panic("gflux: failed to initialize IPIs\n");
-
 	cpu = smp_processor_id();
 	numa_store_cpu_info(cpu);
 	numa_add_cpu(cpu);
@@ -41,7 +38,6 @@ int __cpu_up(unsigned int cpu, struct task_struct *idle)
 	/* set current task for AP */
 	per_cpu(tls_pcpu.current_task, cpu) = idle;
 	per_cpu(tls_pcpu.stack_top, cpu) = task_stack_top(idle);
-	per_cpu(tls_pcpu.irq_stack_top, cpu) = irq_stack_top(idle);
 
 	/* wake up AP pthreads */
 	smp_store_release(&early_per_cpu(boot_flag, cpu), true);

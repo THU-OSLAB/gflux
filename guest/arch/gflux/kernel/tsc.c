@@ -98,22 +98,13 @@ static __always_inline unsigned long long __cycles_2_ns(unsigned long long cyc)
 	return ns;
 }
 
-static __always_inline unsigned long long cycles_2_ns(unsigned long long cyc)
-{
-	unsigned long long ns;
-	preempt_disable_notrace();
-	ns = __cycles_2_ns(cyc);
-	preempt_enable_notrace();
-	return ns;
-}
-
 static void __init gflux_init_cyc2ns(unsigned long khz,
 			       unsigned long long tsc_now)
 {
 	unsigned long long ns_now;
 	struct cyc2ns_data data;
 
-	ns_now = cycles_2_ns(tsc_now);
+	ns_now = __cycles_2_ns(tsc_now);
 
 	/* Preserve continuity with the pre-calibration (zero) clock. */
 	clocks_calc_mult_shift(&data.cyc2ns_mul, &data.cyc2ns_shift, khz,
@@ -163,14 +154,10 @@ noinstr u64 gflux_tsc_sched_clock(void)
 
 u64 sched_clock_noinstr(void) __attribute__((alias("gflux_tsc_sched_clock")));
 
+/* gflux_cyc2ns is immutable __ro_after_init, so no preempt guard is needed. */
 notrace u64 sched_clock(void)
 {
-	u64 now;
-
-	preempt_disable_notrace();
-	now = sched_clock_noinstr();
-	preempt_enable_notrace();
-	return now;
+	return sched_clock_noinstr();
 }
 
 static unsigned long __init get_loops_per_jiffy(void)

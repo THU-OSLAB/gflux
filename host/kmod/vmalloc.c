@@ -90,7 +90,7 @@ int gflux_map_vmalloc(struct gflux_mm_ctx *ctx, unsigned long arg)
 
 	if (copy_from_user(&map, (void __user *)arg, sizeof(map)))
 		return -EFAULT;
-	if (!map.nr || map.nr > 32 || !PAGE_ALIGNED(map.va) ||
+	if (!map.nr || map.nr > GFLUX_VMALLOC_MAX_PAGES || !PAGE_ALIGNED(map.va) ||
 	    map.va < GFLUX_VMALLOC_START || map.va >= GFLUX_VMALLOC_END ||
 	    map.nr > (GFLUX_VMALLOC_END - map.va) >> PAGE_SHIFT ||
 	    !PAGE_ALIGNED(map.hva) || map.hva < GFLUX_PHYS_BASE || map.hva >= end ||

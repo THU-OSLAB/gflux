@@ -31,13 +31,12 @@
 
 #include <gflux/switcher.h>
 
-static DEFINE_PER_CPU(const struct gflux_tag_hints *, tag_hints);
 union gflux_thread_page gflux_thread_pages[NR_CPUS] __page_aligned_bss;
 
 static_assert(sizeof(struct pt_regs) == offsetof(struct gflux_user_frame, gsbase));
 
 /*
- * The frame is 21 words, copied on every application entry and exit. Word
+ * The frame is 20 words, copied on every application entry and exit. Word
  * moves avoid a string instruction's startup cost; the single-copy accesses
  * keep the compiler from turning the loop back into a memcpy() call.
  */
@@ -71,29 +70,15 @@ void gflux_thread_state_attach(int cpu)
 	this_cpu_write(tls_pcpu.thread_state, &gflux_thread_pages[cpu].state);
 }
 
-/* Register this CPU's state page and map the module's tag hints. */
+/* Register this CPU's state page with the host module. */
 void gflux_thread_state_init(int cpu)
 {
 	struct gflux_thread_state *state = &gflux_thread_pages[cpu].state;
-	long addr;
 
 	state->cpu = cpu;
 	state->kernel_entry = (unsigned long)gflux_kernel_entry;
 	if (gflux_host_dev_call_mm(GFLUX_DEV_IO_THREAD_STATE, (unsigned long)state))
 		panic("cannot register the thread state of CPU %d", cpu);
-	addr = host_map_readonly(gflux_host_dev_fd, PAGE_SIZE);
-	if (IS_ERR_VALUE(addr))
-		panic("cannot map tag hints: %ld", addr);
-	per_cpu(tag_hints, cpu) = (const struct gflux_tag_hints *)addr;
-}
-
-void gflux_unmap_tag_hints(void)
-{
-	int cpu;
-
-	/* Drop the VMAs' device references after every CPU has stopped. */
-	for_each_online_cpu(cpu)
-		host_munmap((unsigned long)per_cpu(tag_hints, cpu), PAGE_SIZE);
 }
 
 static void post_vector(int cpu, unsigned int vector)
@@ -188,16 +173,6 @@ void arch_cpu_idle(void)
 	raw_local_irq_enable();
 }
 
-/* The FPU registers hold the application's state until guest code needs them. */
-void gflux_fpu_save(struct task_struct *task)
-{
-	if (!test_ti_thread_flag(task_thread_info(task), TIF_NEED_FPU_LOAD) &&
-	    test_ti_thread_flag(task_thread_info(task), TIF_USER)) {
-		save_xstate_full(task_xstate(task));
-		set_ti_thread_flag(task_thread_info(task), TIF_NEED_FPU_LOAD);
-	}
-}
-
 static void gflux_user_trap(struct pt_regs *regs, unsigned long vector,
 			    unsigned long error)
 {
@@ -234,40 +209,15 @@ static void gflux_user_trap(struct pt_regs *regs, unsigned long vector,
 	}
 }
 
-/* A collision with a long-lived address space can use a second tag.
- * A stale snapshot only affects replacement, never translation validity.
- */
-static u32 choose_tag(u32 key)
-{
-	const struct gflux_tag_hints *hints = this_cpu_read(tag_hints);
-	u32 nr = READ_ONCE(hints->nr_tags);
-	u32 primary, second, owner;
-
-	if (!nr)
-		return 0;
-	primary = key % nr;
-	owner = READ_ONCE(hints->owner[primary]);
-	if (owner == key)
-		return primary;
-	second = (primary + 1) % nr;
-	if (READ_ONCE(hints->owner[second]) == key || owner)
-		return second;
-	return primary;
-}
-
 /*
- * Save this CPU's acknowledgement before guest interrupts can migrate the
- * task, then hand the application's publication batch to the module.
+ * Publish the target address space and any pending PTE batch into the state
+ * page before entering the application.
  */
 static void publish_mappings(struct gflux_thread_state *state)
 {
 	struct gflux_run_publish *run = &current->thread.publish;
-	u32 key = current->mm->context.aspace_id;
 
-	if (key != state->root_id) {
-		state->root_id = key;
-		state->tag_hint = choose_tag(key);
-	}
+	state->root_id = current->mm->context.aspace_id;
 	state->publish.retry = 0;
 	if (run->count) {
 		state->publish.aspace_id = run->aspace_id;
@@ -318,6 +268,17 @@ static bool take_publish_retry(unsigned long address)
 		}
 	}
 	return false;
+}
+
+static __always_inline void gflux_restore_user_fpstate(unsigned long ti_work)
+{
+	if (unlikely(ti_work & (1 << TIF_NEED_FPU_LOAD))) {
+		if (unlikely(restore_xstate(task_xstate(current)))) {
+			memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
+			WARN_ON_ONCE(restore_xstate(task_xstate(current)));
+		}
+		clear_thread_flag(TIF_NEED_FPU_LOAD);
+	}
 }
 
 /*

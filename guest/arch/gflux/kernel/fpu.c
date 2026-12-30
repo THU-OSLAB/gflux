@@ -14,43 +14,56 @@
 #include <asm/fpu/xcr.h>
 #include <asm/processor.h>
 
-/* Only use modified optimization for an initialized task-owned image.
- * Signal import and kernel-FPU users mark NEED_FPU_LOAD before changing it;
- * hardware XRSTOR_INFO also prevents elision for a different restore area.
- * Temporary/nested exception frames continue to use self-contained XSAVE.
+/*
+ * Save task's live hardware FPU registers into task_xstate and mark them
+ * needing reload on the next return to user mode. Used when hardware
+ * registers are about to be repurposed (context switch, kernel SIMD).
  */
-void gflux_save_task_xstate(struct task_struct *task)
+void gflux_fpu_save(struct task_struct *task)
 {
-	struct xregs_state *xstate = task_xstate(task);
-	u64 mask = GFLUX_XSAVE_MASK;
-	int error;
-
-	if (!boot_cpu_has(X86_FEATURE_XSAVEOPT)) {
-		save_xstate_full(xstate);
-		return;
+	preempt_disable();
+	if (!test_tsk_thread_flag(task, TIF_NEED_FPU_LOAD) &&
+	    test_tsk_thread_flag(task, TIF_USER)) {
+		save_xstate_full(task_xstate(task));
+		set_tsk_thread_flag(task, TIF_NEED_FPU_LOAD);
 	}
-	XSTATE_OP(XSAVEOPT, xstate, (u32)mask, (u32)(mask >> 32), error);
-	WARN_ON_ONCE(error);
+	preempt_enable();
 }
 
-DEFINE_PER_CPU(bool, in_kernel_fpu);
+/*
+ * Snapshot current's live hardware FPU registers into task_xstate without
+ * invalidating hardware ownership, avoiding an extra XRSTOR on user return.
+ */
+void gflux_fpu_sync(void)
+{
+	preempt_disable();
+	if (!test_thread_flag(TIF_NEED_FPU_LOAD) &&
+	    test_thread_flag(TIF_USER))
+		save_xstate_full(task_xstate(current));
+	preempt_enable();
+}
+
+DEFINE_PER_CPU(enum gflux_kfpu_state, gflux_kfpu_state);
 
 /*
  * Softirqs stay disabled in task context, so none can run at an
  * interrupt-enable point inside the section and reuse the registers; a hard
- * interrupt taken there sees in_kernel_fpu through irq_fpu_usable().
+ * interrupt taken there sees gflux_kfpu_state != GFLUX_KFPU_NONE via
+ * irq_fpu_usable().
  */
 void kernel_fpu_begin_mask(unsigned int kfpu_mask)
 {
-	if (!irqs_disabled())
-		local_bh_disable();
-	this_cpu_write(in_kernel_fpu, true);
+	enum gflux_kfpu_state state = irqs_disabled() ? GFLUX_KFPU_PREEMPT_OFF :
+							GFLUX_KFPU_BH_OFF;
 
-	if (!test_thread_flag(TIF_NEED_FPU_LOAD) &&
-	    test_thread_flag(TIF_USER)) {
-		save_xstate_full(task_xstate(current));
-		set_thread_flag(TIF_NEED_FPU_LOAD);
-	}
+	if (state == GFLUX_KFPU_BH_OFF)
+		local_bh_disable();
+	else
+		preempt_disable();
+	WARN_ON_ONCE(this_cpu_read(gflux_kfpu_state) != GFLUX_KFPU_NONE);
+	this_cpu_write(gflux_kfpu_state, state);
+
+	gflux_fpu_save(current);
 	/* The saved application controls may unmask exceptions or change rounding. */
 	if (likely(kfpu_mask & KFPU_MXCSR)) {
 		u32 mxcsr = MXCSR_DEFAULT;
@@ -64,23 +77,22 @@ EXPORT_SYMBOL_GPL(kernel_fpu_begin_mask);
 
 void kernel_fpu_end(void)
 {
-	this_cpu_write(in_kernel_fpu, false);
-	if (!irqs_disabled())
+	enum gflux_kfpu_state state = this_cpu_read(gflux_kfpu_state);
+
+	WARN_ON_ONCE(state == GFLUX_KFPU_NONE);
+	this_cpu_write(gflux_kfpu_state, GFLUX_KFPU_NONE);
+	if (state == GFLUX_KFPU_BH_OFF)
 		local_bh_enable();
+	else
+		preempt_enable();
 }
 EXPORT_SYMBOL_GPL(kernel_fpu_end);
 
 int copy_fpstate(struct task_struct *p)
 {
-	struct xregs_state *child_xstate = task_xstate(p);
-	struct xregs_state *current_xstate = task_xstate(current);
-
 	/* Materialize live user state before copying it into the child. */
-	if (!test_thread_flag(TIF_NEED_FPU_LOAD)) {
-		save_xstate_full(current_xstate);
-		set_thread_flag(TIF_NEED_FPU_LOAD);
-	}
-	memcpy(child_xstate, current_xstate, gflux_xstate_copy_size);
+	gflux_fpu_sync();
+	memcpy(task_xstate(p), task_xstate(current), gflux_xstate_copy_size);
 	set_tsk_thread_flag(p, TIF_NEED_FPU_LOAD);
 	return 0;
 }

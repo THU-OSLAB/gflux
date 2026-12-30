@@ -96,8 +96,8 @@ SYM_FUNC_END(gflux_return_to_host)
 SYM_CODE_START(syscall_ret_to_env)
 	movq %rdi, %rsp
 	POP_ALL
-	movq 0x10(%rsp), %r11 /* saved user ip */
-	movq 0x20(%rsp), %rsp /* saved user sp, already past call return addr */
+	movq 0x08(%rsp), %r11 /* saved user ip */
+	movq 0x18(%rsp), %rsp /* saved user sp, already past call return addr */
 	subq $0x8, %rsp
 	movq %r11, (%rsp)
 	ret
@@ -107,7 +107,7 @@ SYM_CODE_END(syscall_ret_to_env)
 .macro SYSCALL_PUSH_REGS
 	pushq %rsp
 	pushfq /* save rflags */
-	subq $0x18, %rsp /* skip ip, irq_vector and orig_ax */
+	subq $0x10, %rsp /* skip ip and orig_ax */
 	PUSH_ALL
 .endm
 

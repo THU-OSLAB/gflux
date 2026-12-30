@@ -14,7 +14,7 @@
 #include <asm/mmu.h>
 
 /* Does the VMA permit the access that faulted? */
-bool gflux_bad_area(struct vm_area_struct *vma, unsigned long error)
+static bool bad_area(struct vm_area_struct *vma, unsigned long error)
 {
 	if (error & X86_PF_WRITE)
 		return !(vma->vm_flags & VM_WRITE);
@@ -41,7 +41,7 @@ retry:
 	vma = lock_mm_and_find_vma(mm, address, regs);
 	if (!vma)
 		goto signal;
-	if (gflux_bad_area(vma, error)) {
+	if (bad_area(vma, error)) {
 		mmap_read_unlock(mm);
 		code = SEGV_ACCERR;
 		goto signal;

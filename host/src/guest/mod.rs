@@ -1,3 +1,3 @@
-pub mod bootstrap;
-pub mod image;
+pub(crate) mod bootstrap;
+pub(crate) mod image;
 pub mod kernel;

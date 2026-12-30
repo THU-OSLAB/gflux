@@ -40,9 +40,7 @@
 DEFINE_PER_CPU_ALIGNED(struct tls_pcpu, tls_pcpu) = {
 	.current_task = &init_task,
 	.stack_top = (unsigned long)init_stack + THREAD_SIZE,
-	.irq_stack_top = (unsigned long)init_stack + (THREAD_SIZE / 2),
 	.preempt_count = INIT_PREEMPT_COUNT,
-	.in_kernel = true,
 	/* The boot CPU's page; secondary CPUs attach their own when they start. */
 	.thread_state = &gflux_thread_pages[0].state,
 };
@@ -227,9 +225,11 @@ bool gflux_host_code_enter(void)
 
 	if (thread->host_code)
 		return false;
+	preempt_disable();
 	thread->fsbase = rdfsbase();
 	thread->host_code = true;
 	wrfsbase(this_cpu_read(tls_pcpu.host_fsbase));
+	preempt_enable();
 	return true;
 }
 
@@ -239,8 +239,10 @@ void gflux_host_code_leave(bool entered)
 
 	if (!entered)
 		return;
-	thread->host_code = false;
+	preempt_disable();
 	wrfsbase(thread->fsbase);
+	thread->host_code = false;
+	preempt_enable();
 }
 
 /* The application FS base of task, which the register holds while it runs guest code. */
@@ -253,17 +255,19 @@ unsigned long gflux_task_fsbase(struct task_struct *task)
 
 void flush_thread(void)
 {
+	preempt_disable();
 	current->thread.fsbase = 0;
 	/* The bootstrap exec keeps the host TLS until it leaves host code. */
 	if (!current->thread.host_code)
 		wrfsbase(0);
+	preempt_enable();
 	current->thread.gsbase = 0;
 	current->thread.publish.count = 0;
 	current->thread.nr_publish_retries = 0;
 	current->thread.nr_pte_ops = 0;
 	current->thread.pte_aspace_id = 0;
-	memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
 	set_thread_flag(TIF_NEED_FPU_LOAD);
+	memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
 }
 
 void start_thread(struct pt_regs *regs, unsigned long new_ip,
@@ -297,7 +301,6 @@ __no_kmsan_checks struct task_struct *__switch_to(struct task_struct *prev_p,
 					   next_p->thread.fsbase);
 	raw_cpu_write(tls_pcpu.current_task, next_p);
 	raw_cpu_write(tls_pcpu.stack_top, task_stack_top(next_p));
-	raw_cpu_write(tls_pcpu.irq_stack_top, irq_stack_top(next_p));
 
 	return prev_p;
 }
@@ -336,8 +339,10 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 	case ARCH_SET_FS:
 		if (arg2 >= TASK_SIZE_MAX)
 			return -EPERM;
+		preempt_disable();
 		current->thread.fsbase = arg2;
 		wrfsbase(arg2);
+		preempt_enable();
 		break;
 	case ARCH_GET_FS:
 		ret = put_user(rdfsbase(), (unsigned long __user *)arg2);

@@ -18,6 +18,7 @@
 #include <linux/user-return-notifier.h>
 #include <linux/wait.h>
 
+#include <asm/fpu.h>
 #include <asm/processor.h>
 #include <asm/sigframe.h>
 #include <asm/sighandling.h>
@@ -101,15 +102,8 @@ void __user *get_sigframe(struct ksignal *ksig, struct pt_regs *regs,
 	if (!access_ok(*fpstate, math_size))
 		return (void __user *)-1L;
 
-	/*
-	 * Keep the task image authoritative across user copies that may fault or
-	 * schedule. IRQ and raw-syscall entry already saved it; a C-call syscall may
-	 * still have live state. Never restore registers just to save them again.
-	 */
-	if (!test_thread_flag(TIF_NEED_FPU_LOAD)) {
-		save_xstate_full(task_xstate(current));
-		set_thread_flag(TIF_NEED_FPU_LOAD);
-	}
+	/* Materialize live FPU state before user copies that may fault or schedule. */
+	gflux_fpu_sync();
 	if (copy_to_user(xbuf, task_xstate(current), gflux_xstate_copy_size))
 		return (void __user *)-1L;
 
@@ -157,7 +151,7 @@ __unsafe_setup_sigcontext(struct sigcontext __user *sc, void __user *fpstate,
 	unsafe_put_user(0, &sc->trapno, efault);
 	unsafe_put_user(0, &sc->err, efault);
 	unsafe_put_user(regs->ip, &sc->ip, efault);
-	/* The upper half also carries gflux software mode, not user RFLAGS. */
+	/* Only the architectural 32-bit EFLAGS belong in sigcontext.flags. */
 	unsafe_put_user((unsigned long)regs->eflags, &sc->flags, efault);
 	unsafe_put_user(0x33, &sc->cs, efault);
 	unsafe_put_user(0, &sc->gs, efault);
@@ -242,8 +236,8 @@ fault:
 static void gflux_restart_syscall(struct pt_regs *regs, unsigned long nr)
 {
 	regs->ax = nr;
-	/* Rewind the interrupt instruction or the raw syscall sequence. */
-	regs->ip -= regs->irq_vector ? 2 : 7;
+	/* Rewind the two-byte x86-64 syscall instruction. */
+	regs->ip -= 2;
 }
 
 static bool handle_signal(struct ksignal *ksig, struct pt_regs *regs)
@@ -288,10 +282,12 @@ static bool handle_signal(struct ksignal *ksig, struct pt_regs *regs)
 
 	if (!failed) {
 		/*
-		 * Ensure the signal handler starts with the new fpu state.
+		 * Ensure the signal handler starts with clean FPU state.
+		 * Set NEED_FPU_LOAD first so preemption cannot save stale
+		 * hardware registers over the fresh image.
 		 */
-		memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
 		set_thread_flag(TIF_NEED_FPU_LOAD);
+		memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
 	}
 	signal_setup_done(failed, ksig, false);
 
@@ -358,27 +354,22 @@ void signal_fault(struct pt_regs *regs, void __user *frame, char *where)
  */
 static bool restore_fpstate(void __user *buf)
 {
-	bool success = false;
-	unsigned int size = PAGE_SIZE;
+	unsigned int size = gflux_xstate_copy_size;
 
 	if (!access_ok(buf, size))
-		goto out;
+		goto fail;
 
-	if (!test_thread_flag(TIF_NEED_FPU_LOAD))
-		set_thread_flag(TIF_NEED_FPU_LOAD);
-
+	set_thread_flag(TIF_NEED_FPU_LOAD);
 	if (copy_from_user(task_xstate(current), buf, size))
-		goto out;
+		goto fail;
 	if (!xstate_header_valid(task_xstate(current)))
-		goto out;
+		goto fail;
 
 	return true;
-out:
-	if (unlikely(!success)) {
-		memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
-		set_thread_flag(TIF_NEED_FPU_LOAD);
-	}
-	return success;
+fail:
+	set_thread_flag(TIF_NEED_FPU_LOAD);
+	memcpy(task_xstate(current), &init_task_xstate, PAGE_SIZE);
+	return false;
 }
 
 static bool restore_sigcontext(struct pt_regs *regs,

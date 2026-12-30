@@ -1,7 +1,5 @@
 //! Linux switcher state page shared by the guest kernel and host module.
 
-use super::mmap::{PTE_MAX_ENTRIES, PteOp};
-
 /// Enter the application recorded in the state page.
 pub const HYPERCALL_RUN: u64 = 0x6766_0000;
 
@@ -11,6 +9,23 @@ pub const EXIT_SYSCALL: u64 = 1;
 pub const EXIT_EXCEPTION: u64 = 2;
 /// Guest events are pending; `frame` holds the interrupted application.
 pub const EXIT_EVENT: u64 = 3;
+
+/// Maximum PTE operations carried in one [`RunPublish`] batch (`GFLUX_PTE_MAX_ENTRIES`).
+pub const PTE_MAX_ENTRIES: usize = 16;
+
+/// Wire layout of `struct gflux_pte_op` in `gflux/mmap.h`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PteOp {
+    pub va: u64,
+    pub nr: u64,
+    pub hva: u64,
+    pub epoch: u64,
+    pub prot: u32,
+    pub kind: u32,
+    pub status: i32,
+    pub pad: u32,
+}
 
 /// The guest submits entries at one epoch; RUN clears `count` and sets `retry` bits.
 #[repr(C)]
@@ -23,7 +38,7 @@ pub struct RunPublish {
     pub entries: [PteOp; PTE_MAX_ENTRIES],
 }
 
-/// Saved application registers, in guest `pt_regs` order, followed by TLS bases.
+/// Saved application registers, in guest `pt_regs` order, followed by the application GS base.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UserFrame {
@@ -43,22 +58,10 @@ pub struct UserFrame {
     pub di: u64,
     pub ax: u64,
     pub orig_ax: u64,
-    pub irq_vector: u64,
     pub ip: u64,
     pub flags: u64,
     pub sp: u64,
     pub gsbase: u64,
-}
-
-pub const TAG_COUNT: usize = 256;
-
-/// Read-only assignments for the current host thread. RUN rechecks each hint.
-#[repr(C)]
-pub struct TagHints {
-    pub epoch: u64,
-    pub nr_tags: u32,
-    pub owner: [u32; TAG_COUNT],
-    pub generation: [u64; TAG_COUNT],
 }
 
 /// Layout of the state at the start of each registered thread page.
@@ -76,14 +79,14 @@ pub struct ThreadState {
     pub kernel_sp: u64,
     pub kernel_gsbase: u64,
     pub root_id: u32,
-    pub tag_hint: u32,
     pub publish: RunPublish,
 }
 
 const _: () = {
-    assert!(size_of::<TagHints>() == 3088);
+    assert!(size_of::<PteOp>() == 48);
+    assert!(size_of::<UserFrame>() == 160);
     assert!(size_of::<RunPublish>() == 792);
     assert!(core::mem::offset_of!(RunPublish, count) == 12);
-    assert!(core::mem::offset_of!(ThreadState, publish) == 248);
-    assert!(size_of::<ThreadState>() == 1040);
+    assert!(core::mem::offset_of!(ThreadState, publish) == 240);
+    assert!(size_of::<ThreadState>() == 1032);
 };

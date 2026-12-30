@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Each attached host file descriptor gets its own blocking blk-mq disk named
- * by the attachment ID. The manager attaches a locked, preformatted block
- * image; the inherited fd belongs to the host process for the guest's entire
+/*
+ * Blocking blk-mq disk over an attached host file descriptor.
+ *
+ * The manager attaches a locked, preformatted block image via gflux.attach=
+ * tokens; each inherited fd belongs to the host process for the guest's
  * lifetime. The guest never formats or resizes the image.
  */
-#include <asm/host_call.h>
-#include <asm/file_io.h>
-#include <linux/uio.h>
 #include <linux/blk-mq.h>
-#include <linux/highmem.h>
 #include <linux/init.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/printk.h>
 #include <linux/sprintf.h>
 #include <linux/string.h>
+#include <linux/uio.h>
+#include <asm/file_io.h>
+#include <asm/host_call.h>
 
-#define GFLUX_BLK_MAX_ATTACH 8
+#define GFLUX_BLK_MAX_ATTACH	8
+#define GFLUX_BLK_MAX_IOV	32
 
+/* Immutable after late_initcall; queue_depth == 1 serializes request I/O. */
 struct attachment {
 	u32 id;
 	int fd;
@@ -53,12 +57,50 @@ static int __init attach_setup(char *value)
 }
 __setup("gflux.attach=", attach_setup);
 
+/*
+ * Submit @iov[0..@count-1] at *@pos, advancing through partial transfers and
+ * retrying -EINTR until every byte completes or an error occurs.
+ */
+static blk_status_t submit_iov(int fd, struct iovec *iov, unsigned int count,
+			       loff_t *pos, bool write)
+{
+	while (count) {
+		long ret = write ? gflux_io_writev(fd, iov, count, *pos, 0) :
+				   gflux_io_readv(fd, iov, count, *pos);
+
+		if (ret == -EINTR)
+			continue;
+		if (ret <= 0)
+			return ret ? errno_to_blk_status(ret) : BLK_STS_IOERR;
+
+		*pos += ret;
+		while (count && (size_t)ret >= iov->iov_len) {
+			ret -= iov->iov_len;
+			iov++;
+			count--;
+		}
+		if (count && ret) {
+			iov->iov_base += ret;
+			iov->iov_len -= ret;
+		}
+	}
+	return BLK_STS_OK;
+}
+
+/*
+ * Runs in blocking kworker context (BLK_MQ_F_BLOCKING). Batches bio segments
+ * into stack iovecs (coalescing adjacent direct-mapped ranges) to amortize
+ * host preadv/pwritev transitions.
+ */
 static blk_status_t transfer(struct attachment *att, struct request *rq)
 {
+	struct iovec iov[GFLUX_BLK_MAX_IOV];
 	struct req_iterator iter;
 	struct bio_vec bv;
 	loff_t pos = (loff_t)blk_rq_pos(rq) << SECTOR_SHIFT;
 	bool write = req_op(rq) == REQ_OP_WRITE;
+	unsigned int count = 0;
+	blk_status_t status;
 
 	if (req_op(rq) == REQ_OP_FLUSH) {
 		long ret;
@@ -70,28 +112,27 @@ static blk_status_t transfer(struct attachment *att, struct request *rq)
 	}
 	if (!write && req_op(rq) != REQ_OP_READ)
 		return BLK_STS_NOTSUPP;
+
 	rq_for_each_segment(bv, rq, iter) {
-		void *page = kmap_local_page(bv.bv_page);
-		unsigned int done = 0;
+		void *buf = page_address(bv.bv_page) + bv.bv_offset;
 
-		while (done < bv.bv_len) {
-			void *buf = page + bv.bv_offset + done;
-			size_t len = bv.bv_len - done;
-			struct iovec iov = { .iov_base = buf, .iov_len = len };
-			long ret = write ? gflux_io_writev(att->fd, &iov, 1, pos, 0) :
-					   gflux_io_readv(att->fd, &iov, 1, pos);
-
-			if (ret == -EINTR)
-				continue;
-			if (ret <= 0) {
-				kunmap_local(page);
-				return ret ? errno_to_blk_status(ret) : BLK_STS_IOERR;
-			}
-			done += ret;
-			pos += ret;
+		if (count > 0 &&
+		    iov[count - 1].iov_base + iov[count - 1].iov_len == buf) {
+			iov[count - 1].iov_len += bv.bv_len;
+			continue;
 		}
-		kunmap_local(page);
+		if (count == GFLUX_BLK_MAX_IOV) {
+			status = submit_iov(att->fd, iov, count, &pos, write);
+			if (status != BLK_STS_OK)
+				return status;
+			count = 0;
+		}
+		iov[count].iov_base = buf;
+		iov[count].iov_len = bv.bv_len;
+		count++;
 	}
+	if (count)
+		return submit_iov(att->fd, iov, count, &pos, write);
 	return BLK_STS_OK;
 }
 

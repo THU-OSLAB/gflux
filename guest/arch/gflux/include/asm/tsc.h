@@ -61,22 +61,6 @@ static __always_inline unsigned long long rdtsc_ordered(void)
 	return EAX_EDX_VAL(val, low, high);
 }
 
-static inline void _umonitor(volatile u64 *addr)
-{
-	asm volatile(".byte 0xf3, 0x0f, 0xae, 0xf7" : : "D"(addr));
-}
-
-static inline void _umwait(const u64 timeout)
-{
-	const u32 tsc_l = (u32)timeout;
-	const u32 tsc_h = (u32)(timeout >> 32);
-
-	asm volatile(".byte 0xf2, 0x0f, 0xae, 0xf7"
-		     : /* ignore rflags */
-		     : "D"(0), /* enter C0.2 */
-		       "a"(tsc_l), "d"(tsc_h));
-}
-
 #define TPAUSE_C01_STATE 1
 #define TPAUSE_C02_STATE 0
 

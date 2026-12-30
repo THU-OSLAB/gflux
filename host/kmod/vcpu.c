@@ -21,6 +21,7 @@ int __init gflux_vcpu_init(void)
 	gflux_vcpu_reaper = alloc_workqueue("gflux_vcpu", WQ_MEM_RECLAIM, 0);
 	if (!gflux_vcpu_reaper)
 		return -ENOMEM;
+	gflux_aspace_init();
 	preempt_notifier_inc();
 	return 0;
 }
@@ -28,6 +29,7 @@ int __init gflux_vcpu_init(void)
 void gflux_vcpu_exit(void)
 {
 	destroy_workqueue(gflux_vcpu_reaper);
+	gflux_aspace_exit();
 	preempt_notifier_dec();
 }
 
@@ -76,10 +78,6 @@ static void gflux_vcpu_stop(struct gflux_vcpu *vcpu)
 void gflux_vcpus_init(struct gflux_mm_ctx *ctx)
 {
 	xa_init(&ctx->vcpus);
-	mutex_init(&ctx->host_events.lock);
-	xa_init(&ctx->host_events.bindings);
-	INIT_LIST_HEAD(&ctx->host_events.ready);
-	spin_lock_init(&ctx->host_events.ready_lock);
 }
 
 /*
@@ -121,13 +119,6 @@ static struct gflux_vcpu *gflux_vcpu_alloc(struct gflux_mm_ctx *ctx, unsigned lo
 		unpin_user_page(page);
 		return ERR_PTR(-ENOMEM);
 	}
-	BUILD_BUG_ON(sizeof(*vcpu->hints) > PAGE_SIZE);
-	vcpu->hints = (void *)get_zeroed_page(GFP_KERNEL);
-	if (!vcpu->hints) {
-		unpin_user_page(page);
-		kfree(vcpu);
-		return ERR_PTR(-ENOMEM);
-	}
 	vcpu->ctx = ctx;
 	vcpu->page = page;
 	vcpu->state = page_address(page);
@@ -142,8 +133,7 @@ static void gflux_vcpu_free_state(struct gflux_vcpu *vcpu)
 {
 	hrtimer_cancel(&vcpu->timer);
 	put_task_struct(vcpu->task);
-	unpin_user_page(vcpu->page);
-	free_page((unsigned long)vcpu->hints);
+	unpin_user_pages_dirty_lock(&vcpu->page, 1, true);
 	kfree(vcpu);
 }
 
@@ -173,6 +163,7 @@ static void gflux_vcpu_dead(struct irq_work *work)
 static int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state)
 {
 	struct gflux_vcpu *vcpu;
+	u64 cpu;
 	int err;
 
 	if (raw_cpu_read(gflux_switcher_cpu.vcpu))
@@ -180,13 +171,18 @@ static int gflux_vcpu_register(struct gflux_mm_ctx *ctx, unsigned long state)
 	vcpu = gflux_vcpu_alloc(ctx, state);
 	if (IS_ERR(vcpu))
 		return PTR_ERR(vcpu);
+	cpu = READ_ONCE(vcpu->state->cpu);
+	if (cpu > U32_MAX) {
+		gflux_vcpu_free_state(vcpu);
+		return -EINVAL;
+	}
 	/* The preempt notifier outlives the context while the task lives. */
 	__module_get(THIS_MODULE);
 	/* One reference for the context, one for the host task. */
 	refcount_set(&vcpu->refs, 2);
 	init_irq_work(&vcpu->dead, gflux_vcpu_dead);
 	INIT_WORK(&vcpu->free, gflux_vcpu_free);
-	err = xa_insert(&ctx->vcpus, vcpu->state->cpu, vcpu, GFP_KERNEL);
+	err = xa_insert(&ctx->vcpus, cpu, vcpu, GFP_KERNEL);
 	if (err) {
 		gflux_vcpu_free_state(vcpu);
 		module_put(THIS_MODULE);
@@ -263,7 +259,7 @@ static long gflux_vcpu_timer_set(struct gflux_mm_ctx *ctx, unsigned long ns)
 	if (ns)
 		hrtimer_start(&vcpu->timer, ns_to_ktime(ns), HRTIMER_MODE_REL_PINNED_HARD);
 	else
-		hrtimer_try_to_cancel(&vcpu->timer);
+		hrtimer_cancel(&vcpu->timer);
 	return 0;
 }
 

@@ -20,13 +20,12 @@
  * its poll callback and @handler runs in guest interrupt context, so it must
  * not sleep: drain the descriptor until EAGAIN and wake the waiters.
  *
- * bind() and register() return the allocated vector or a negative errno.
- * register() installs @handler before the module accepts the vector, so no
- * event is lost between binding and the first dispatch. The caller serialises
- * bind() and unbind() of one descriptor; the handler must not call back into
+ * register() returns the allocated vector or a negative errno. It publishes
+ * @handler before asking the host module to poll @host_fd, so no event is
+ * lost between binding and the first dispatch. The caller serializes
+ * register() and unbind() of one descriptor; @handler must not call back into
  * this layer.
  */
-int gflux_host_event_bind(int host_fd, unsigned int events);
 int gflux_host_event_register(int host_fd, unsigned int events,
 			      void (*handler)(void *), void *data);
 void gflux_host_event_unbind(int host_fd);

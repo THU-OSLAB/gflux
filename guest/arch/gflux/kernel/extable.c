@@ -34,15 +34,13 @@ int fixup_exception(struct pt_regs *regs, int trapnr, unsigned long error_code,
 		    unsigned long fault_addr)
 {
 	const struct exception_table_entry *e;
-	int type, reg, imm;
+	int type;
 
 	e = search_exception_tables(regs->ip);
 	if (!e)
 		return 0;
 
 	type = FIELD_GET(EX_DATA_TYPE_MASK, e->data);
-	reg = FIELD_GET(EX_DATA_REG_MASK, e->data);
-	imm = FIELD_GET(EX_DATA_IMM_MASK, e->data);
 
 	switch (type) {
 	case EX_TYPE_DEFAULT:

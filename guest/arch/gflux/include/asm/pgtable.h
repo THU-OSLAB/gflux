@@ -1,44 +1,539 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * 4-level guest page tables (PGD -> PUD -> PMD -> PTE; P4D folded).
+ *
+ * Guest PTEs are software entries owned by Linux mm and mirrored into the
+ * host address space via set_ptes()/pte_clear()/update_mmu_cache_range().
+ * Hardware never sets accessed/dirty bits in these tables.
+ */
 #ifndef _ASM_GFLUX_PGTABLE_H
 #define _ASM_GFLUX_PGTABLE_H
 
 #include <asm/page.h>
-
-/* ---- Real MMU 4-level page tables (P4D folded, real PUD) ---- */
 #include <asm-generic/pgtable-nop4d.h>
-#include <asm/pgtable-mmu.h>
-#include <asm/processor.h>
+#include <linux/mm_types.h>
 #include <asm/io.h>
+#include <asm/processor.h>
 
-#ifndef PFN_PTE_SHIFT
 #define PFN_PTE_SHIFT		PAGE_SHIFT
-#endif
+#define FIRST_USER_ADDRESS	0UL
 
-extern void *empty_zero_page;
-void paging_init(void);
+#define PGDIR_SHIFT		39
+#define PGDIR_SIZE		(1UL << PGDIR_SHIFT)
+#define PGDIR_MASK		(~(PGDIR_SIZE - 1))
 
-static inline void set_pte(pte_t *pteptr, pte_t pteval)
+#define PUD_SHIFT		30
+#define PUD_SIZE		(1UL << PUD_SHIFT)
+#define PUD_MASK		(~(PUD_SIZE - 1))
+
+#define PMD_SHIFT		21
+#define PMD_SIZE		(1UL << PMD_SHIFT)
+#define PMD_MASK		(~(PMD_SIZE - 1))
+
+#define PTRS_PER_PTE		512
+#define PTRS_PER_PMD		512
+#define PTRS_PER_PUD		512
+#define PTRS_PER_PGD		512
+#define USER_PTRS_PER_PGD	256
+
+#define pte_ERROR(e) \
+	pr_err("%s:%d: bad pte %p(%016lx).\n", __FILE__, __LINE__, &(e), pte_val(e))
+#define pmd_ERROR(e) \
+	pr_err("%s:%d: bad pmd %p(%016lx).\n", __FILE__, __LINE__, &(e), pmd_val(e))
+#define pud_ERROR(e) \
+	pr_err("%s:%d: bad pud %p(%016lx).\n", __FILE__, __LINE__, &(e), pud_val(e))
+#define pgd_ERROR(e) \
+	pr_err("%s:%d: bad pgd %p(%016lx).\n", __FILE__, __LINE__, &(e), pgd_val(e))
+
+#define _PAGE_PRESENT		0x001
+#define _PAGE_RW		0x020
+#define _PAGE_USER		0x040
+#define _PAGE_ACCESSED		0x080
+#define _PAGE_DIRTY		0x100
+#define _PAGE_UFFD_WP		0x200 /* userfaultfd write-protected present entry */
+#define _PAGE_EXEC		0x800 /* executable present PTE; swap uses as offset */
+
+/* Bits used when _PAGE_PRESENT is clear (or PMD huge marker). */
+#define _PAGE_SWP_UFFD_WP	0x008 /* userfaultfd write-protected swap entry */
+#define _PAGE_PSE		0x008 /* huge (2MB PMD) leaf page */
+#define _PAGE_PROTNONE		0x010 /* PROT_NONE mapping; pte_present() is true */
+#define _PAGE_SWP_EXCLUSIVE	0x400
+
+#define GFLUX_PFN_MASK		PAGE_MASK
+
+#define _PAGE_TABLE \
+	(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED | _PAGE_DIRTY)
+#define _KERNPG_TABLE \
+	(_PAGE_PRESENT | _PAGE_RW | _PAGE_ACCESSED | _PAGE_DIRTY)
+
+#define _PAGE_CHG_MASK \
+	(PAGE_MASK | _PAGE_ACCESSED | _PAGE_DIRTY | _PAGE_UFFD_WP)
+#define _HPAGE_CHG_MASK \
+	(PAGE_MASK | _PAGE_ACCESSED | _PAGE_DIRTY | _PAGE_PSE | _PAGE_UFFD_WP)
+#define __PAGE_KERNEL_EXEC \
+	(_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY | _PAGE_ACCESSED | _PAGE_EXEC)
+
+#define PAGE_NONE		__pgprot(_PAGE_PROTNONE | _PAGE_ACCESSED)
+#define PAGE_SHARED \
+	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED)
+#define PAGE_COPY		__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED)
+#define PAGE_READONLY		__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED)
+#define PAGE_SHARED_EXEC \
+	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED | _PAGE_EXEC)
+#define PAGE_COPY_EXEC \
+	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED | _PAGE_EXEC)
+#define PAGE_READONLY_EXEC \
+	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED | _PAGE_EXEC)
+#define PAGE_KERNEL \
+	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY | _PAGE_ACCESSED)
+#define PAGE_KERNEL_EXEC	__pgprot(__PAGE_KERNEL_EXEC)
+
+#define pte_flags(pte)		(pte_val(pte) & ~GFLUX_PFN_MASK)
+#define pte_pgprot(pte)		__pgprot(pte_flags(pte))
+#define pte_present(x)		pte_get_bits(x, (_PAGE_PRESENT | _PAGE_PROTNONE))
+
+static inline pte_t __pte_next_pfn(pte_t pte)
 {
-	__set_pte(pteptr, pteval);
+	return __pte(pte_val(pte) + (1UL << PFN_PTE_SHIFT));
 }
 
-#define pte_flags(pte) (pte_val(pte) & ~GFLUX_PFN_MASK)
-#define pte_pgprot(pte) __pgprot(pte_flags(pte))
+#define __HAVE_ARCH_PTE_SAME
+static inline int pte_same(pte_t pte_a, pte_t pte_b)
+{
+	return pte_val(pte_a) == pte_val(pte_b);
+}
+
+/* P4D is folded into PGD; each entry points at a real PUD page. */
+#define p4d_none(x)		(!p4d_val(x))
+#define p4d_present(x)		(p4d_val(x) & _PAGE_PRESENT)
+#define p4d_bad(x)		((p4d_val(x) & (~PAGE_MASK & ~_PAGE_USER)) != _KERNPG_TABLE)
+#define set_p4d(p4dptr, p4dval)	(*(p4dptr) = (p4dval))
+
+#define pud_none(x)		(!pud_val(x))
+#define pud_present(x)		(pud_val(x) & _PAGE_PRESENT)
+#define pud_bad(x)		((pud_val(x) & (~PAGE_MASK & ~_PAGE_USER)) != _KERNPG_TABLE)
+#define pud_populate(mm, pud, pmd) set_pud(pud, __pud(_PAGE_TABLE + __pa(pmd)))
+#define set_pud(pudptr, pudval)	(*(pudptr) = (pudval))
+
+#define pmd_none(x)		(!pmd_val(x))
+#define pmd_present(x)		(pmd_val(x) & _PAGE_PRESENT)
+#define pmd_bad(x)		((pmd_val(x) & (~PAGE_MASK & ~_PAGE_USER)) != _KERNPG_TABLE)
+#define set_pmd(pmdptr, pmdval)	(*(pmdptr) = (pmdval))
+#define pmd_clear(xp)		do { pmd_val(*(xp)) = 0; } while (0)
+
+int gflux_vmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end,
+			 pgprot_t prot, struct page **pages, int *index);
+#define arch_vmap_pte_range gflux_vmap_pte_range
+void gflux_vunmap_pte_range(pte_t *ptep, unsigned long addr, unsigned long end);
+#define arch_vunmap_pte_range gflux_vunmap_pte_range
+
+void set_pmd_at(struct mm_struct *mm, unsigned long addr, pmd_t *pmdp, pmd_t pmd);
+
+/* Clear the gflux software PTE without issuing a host revoke. */
+static inline void gflux_pte_clear_raw(pte_t *xp)
+{
+	WRITE_ONCE(*xp, __pte(0));
+}
+
+void pte_clear(struct mm_struct *mm, unsigned long addr, pte_t *ptep);
+
+/* A lazy MMU section batches revokes and flushes them in one host call. */
+static inline void arch_enter_lazy_mmu_mode(void)
+{
+}
+
+void arch_flush_lazy_mmu_mode(void);
+
+static inline void arch_leave_lazy_mmu_mode(void)
+{
+	arch_flush_lazy_mmu_mode();
+}
+
+static inline int pmd_leaf(pmd_t pmd)
+{
+	return (pmd_val(pmd) & (_PAGE_PRESENT | _PAGE_PSE)) ==
+	       (_PAGE_PRESENT | _PAGE_PSE);
+}
+#define pmd_leaf pmd_leaf
+
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+static inline int pmd_trans_huge(pmd_t pmd)
+{
+	return pmd_leaf(pmd);
+}
+#define pmd_trans_huge pmd_trans_huge
+#define pmdp_establish generic_pmdp_establish
+#define __HAVE_ARCH_PMDP_HUGE_GET_AND_CLEAR
+pmd_t pmdp_huge_get_and_clear(struct mm_struct *mm, unsigned long addr, pmd_t *pmdp);
+#endif
+
+#ifdef CONFIG_HUGETLB_PAGE
+static inline int pmd_huge(pmd_t pmd)
+{
+	return pmd_leaf(pmd);
+}
+
+static inline int pud_huge(pud_t pud)
+{
+	return 0; /* 1GB PUD huge pages are not supported. */
+}
+#endif
+
+static inline void __set_pte(pte_t *pteptr, pte_t pteval)
+{
+	WRITE_ONCE(*pteptr, pteval);
+}
+
+void set_ptes(struct mm_struct *mm, unsigned long addr,
+	      pte_t *ptep, pte_t pte, unsigned int nr);
+#define set_ptes set_ptes
+
+/*
+ * Keep the old software PTE across a protection change so set_ptes() can
+ * distinguish a downgrade (requiring host revoke) from a fresh mapping.
+ */
+#define __HAVE_ARCH_PTEP_MODIFY_PROT_TRANSACTION
+static inline pte_t ptep_modify_prot_start(struct vm_area_struct *vma,
+					   unsigned long addr, pte_t *ptep)
+{
+	return READ_ONCE(*ptep);
+}
+
+static inline void ptep_modify_prot_commit(struct vm_area_struct *vma,
+					   unsigned long addr, pte_t *ptep,
+					   pte_t old, pte_t pte)
+{
+	set_ptes(vma->vm_mm, addr, ptep, pte, 1);
+}
+
+/*
+ * Access-flag faults only widen permissions; fault completion publishes the
+ * updated PTE, so a spurious TLB flush is redundant.
+ */
+#define flush_tlb_fix_spurious_fault(vma, address, ptep) do { } while (0)
+
+static inline pte_t pte_modify(pte_t pte, pgprot_t newprot)
+{
+	pte_set_val(pte, (pte_val(pte) & _PAGE_CHG_MASK), newprot);
+	return pte;
+}
+
+/* Encode and decode a swap entry. */
+#define __swp_type(x)			(((x).val >> 5) & 0x1f)
+#define __swp_offset(x)			((x).val >> 11)
+#define __swp_entry(type, offset)	((swp_entry_t){ ((type) << 5) | ((offset) << 11) })
+#define __pte_to_swp_entry(pte)		((swp_entry_t){ pte_val(pte) })
+#define __swp_entry_to_pte(x)		((pte_t){ (x).val })
+
+#define HAVE_ARCH_UNMAPPED_AREA
+
+struct vm_fault;
+void update_mmu_cache_range(struct vm_fault *vmf, struct vm_area_struct *vma,
+			    unsigned long addr, pte_t *ptep, unsigned int nr);
+#define update_mmu_cache_range update_mmu_cache_range
+#define update_mmu_cache(vma, address, ptep) \
+	update_mmu_cache_range(NULL, vma, address, ptep, 1)
+
+static inline void update_mmu_cache_pmd(struct vm_area_struct *vma,
+					unsigned long address, pmd_t *pmdp)
+{
+}
+
+#define p4d_page(p4d)		phys_to_page(p4d_val(p4d) & GFLUX_PFN_MASK)
+#define p4d_pgtable(p4d)	((pud_t *)__va(p4d_val(p4d) & GFLUX_PFN_MASK))
+#define pud_page(pud)		phys_to_page(pud_val(pud) & GFLUX_PFN_MASK)
+#define pud_pgtable(pud)	((pmd_t *)__va(pud_val(pud) & GFLUX_PFN_MASK))
+#define pmd_page(pmd)		phys_to_page(pmd_val(pmd) & GFLUX_PFN_MASK)
+#define pmd_page_vaddr(pmd)	((unsigned long)__va(pmd_val(pmd) & GFLUX_PFN_MASK))
+#define pmd_pfn(pmd)		((pmd_val(pmd) & GFLUX_PFN_MASK) >> PAGE_SHIFT)
+
+static inline unsigned long pte_pfn(pte_t pte)
+{
+	return phys_to_pfn(pte_val(pte) & GFLUX_PFN_MASK);
+}
+
+static inline pte_t pfn_pte(unsigned long page_nr, pgprot_t pgprot)
+{
+	pte_t pte;
+	phys_t phys = pfn_to_phys(page_nr);
+
+	pte_set_val(pte, phys, pgprot);
+	return pte;
+}
+
+static inline pmd_t pfn_pmd(unsigned long page_nr, pgprot_t pgprot)
+{
+	return __pmd((page_nr << PAGE_SHIFT) | pgprot_val(pgprot));
+}
+
+static inline void p4d_clear(p4d_t *p4d)
+{
+	set_p4d(p4d, __p4d(0));
+}
+
+static inline void pud_clear(pud_t *pud)
+{
+	set_pud(pud, __pud(0));
+}
+
+extern pgd_t swapper_pg_dir[PTRS_PER_PGD];
+extern unsigned long memory_end;
+extern void *empty_zero_page;
+
+/* The zero page must reside in guest RAM, outside the host ELF's BSS. */
+#define __HAVE_COLOR_ZERO_PAGE
+extern unsigned long zero_page_mask;
+#define ZERO_PAGE(vaddr)	virt_to_page(empty_zero_page)
+
+#define pte_page(x)		pfn_to_page(pte_pfn(x))
+
+/* PTE/PMD flag accessors (only defined for present entries). */
+static inline int pte_none(pte_t pte)
+{
+	return pte_is_zero(pte);
+}
+
+static inline int pte_read(pte_t pte)
+{
+	return pte_get_bits(pte, _PAGE_USER) && !pte_get_bits(pte, _PAGE_PROTNONE);
+}
+
+static inline int pte_exec(pte_t pte)
+{
+	return pte_get_bits(pte, _PAGE_EXEC) && !pte_get_bits(pte, _PAGE_PROTNONE);
+}
+
+static inline int pte_write(pte_t pte)
+{
+	return pte_get_bits(pte, _PAGE_RW) && !pte_get_bits(pte, _PAGE_PROTNONE);
+}
+
+static inline int pte_dirty(pte_t pte)
+{
+	return pte_get_bits(pte, _PAGE_DIRTY);
+}
+
+static inline int pte_young(pte_t pte)
+{
+	return pte_get_bits(pte, _PAGE_ACCESSED);
+}
+
+static inline int pmd_write(pmd_t pmd)
+{
+	return (pmd_val(pmd) & _PAGE_RW) && !(pmd_val(pmd) & _PAGE_PROTNONE);
+}
+#define pmd_write pmd_write
+
+static inline int pmd_dirty(pmd_t pmd)
+{
+	return pmd_val(pmd) & _PAGE_DIRTY;
+}
+#define pmd_dirty pmd_dirty
+
+static inline int pmd_young(pmd_t pmd)
+{
+	return pmd_val(pmd) & _PAGE_ACCESSED;
+}
+#define pmd_young pmd_young
+
+static inline pte_t pte_mkclean(pte_t pte)
+{
+	pte_clear_bits(pte, _PAGE_DIRTY);
+	return pte;
+}
+
+static inline pte_t pte_mkold(pte_t pte)
+{
+	pte_clear_bits(pte, _PAGE_ACCESSED);
+	return pte;
+}
+
+static inline pte_t pte_wrprotect(pte_t pte)
+{
+	pte_clear_bits(pte, _PAGE_RW);
+	return pte;
+}
+
+static inline pmd_t pmd_mkold(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) & ~_PAGE_ACCESSED);
+}
+
+static inline pmd_t pmd_mkclean(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) & ~_PAGE_DIRTY);
+}
+
+static inline pmd_t pmd_mkdirty(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) | _PAGE_DIRTY);
+}
+
+static inline pmd_t pmd_mkyoung(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) | _PAGE_ACCESSED);
+}
+
+static inline pmd_t pmd_wrprotect(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) & ~_PAGE_RW);
+}
+
+static inline pmd_t pmd_mkwrite_novma(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) | _PAGE_RW);
+}
+
+static inline pmd_t pmd_mkhuge(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) | _PAGE_PSE);
+}
+
+static inline pmd_t pmd_mkinvalid(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) & ~(_PAGE_PRESENT | _PAGE_PROTNONE));
+}
+
+#ifdef CONFIG_HAVE_ARCH_USERFAULTFD_WP
+static inline int pte_uffd_wp(pte_t pte)
+{
+	return pte_get_bits(pte, _PAGE_UFFD_WP);
+}
+
+static inline pte_t pte_mkuffd_wp(pte_t pte)
+{
+	pte = pte_wrprotect(pte);
+	pte_set_bits(pte, _PAGE_UFFD_WP);
+	return pte;
+}
+
+static inline pte_t pte_clear_uffd_wp(pte_t pte)
+{
+	pte_clear_bits(pte, _PAGE_UFFD_WP);
+	return pte;
+}
+
+static inline int pmd_uffd_wp(pmd_t pmd)
+{
+	return pmd_val(pmd) & _PAGE_UFFD_WP;
+}
+
+static inline pmd_t pmd_mkuffd_wp(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd_wrprotect(pmd)) | _PAGE_UFFD_WP);
+}
+
+static inline pmd_t pmd_clear_uffd_wp(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) & ~_PAGE_UFFD_WP);
+}
+#endif
+
+static inline pte_t pte_mkdirty(pte_t pte)
+{
+	pte_set_bits(pte, _PAGE_DIRTY);
+	return pte;
+}
+
+static inline pte_t pte_mkyoung(pte_t pte)
+{
+	pte_set_bits(pte, _PAGE_ACCESSED);
+	return pte;
+}
+
+static inline pte_t pte_mkwrite_novma(pte_t pte)
+{
+	if (unlikely(pte_get_bits(pte, _PAGE_RW)))
+		return pte;
+	pte_set_bits(pte, _PAGE_RW);
+	return pte;
+}
+
+static inline int pte_swp_exclusive(pte_t pte)
+{
+	return pte_get_bits(pte, _PAGE_SWP_EXCLUSIVE);
+}
+
+static inline pte_t pte_swp_mkexclusive(pte_t pte)
+{
+	pte_set_bits(pte, _PAGE_SWP_EXCLUSIVE);
+	return pte;
+}
+
+static inline pte_t pte_swp_clear_exclusive(pte_t pte)
+{
+	pte_clear_bits(pte, _PAGE_SWP_EXCLUSIVE);
+	return pte;
+}
+
+#ifdef CONFIG_HAVE_ARCH_USERFAULTFD_WP
+static inline pte_t pte_swp_mkuffd_wp(pte_t pte)
+{
+	pte_set_bits(pte, _PAGE_SWP_UFFD_WP);
+	return pte;
+}
+
+static inline int pte_swp_uffd_wp(pte_t pte)
+{
+	return pte_get_bits(pte, _PAGE_SWP_UFFD_WP);
+}
+
+static inline pte_t pte_swp_clear_uffd_wp(pte_t pte)
+{
+	pte_clear_bits(pte, _PAGE_SWP_UFFD_WP);
+	return pte;
+}
+
+static inline pmd_t pmd_swp_mkuffd_wp(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) | _PAGE_SWP_UFFD_WP);
+}
+
+static inline int pmd_swp_uffd_wp(pmd_t pmd)
+{
+	return pmd_val(pmd) & _PAGE_SWP_UFFD_WP;
+}
+
+static inline pmd_t pmd_swp_clear_uffd_wp(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) & ~_PAGE_SWP_UFFD_WP);
+}
+#endif
+
+static inline pte_t pte_mkhuge(pte_t pte)
+{
+	pte_set_bits(pte, _PAGE_PSE);
+	return pte;
+}
+
+static inline int pte_huge(pte_t pte)
+{
+	return pte_get_bits(pte, _PAGE_PSE);
+}
+
+#ifndef phys_to_page
+#define phys_to_page(phys)	pfn_to_page(phys_to_pfn(phys))
+#endif
+#define __virt_to_page(virt)	phys_to_page(__pa(virt))
+#ifndef page_to_phys
+#define page_to_phys(page)	pfn_to_phys(page_to_pfn(page))
+#endif
+#define virt_to_page(addr)	__virt_to_page((const unsigned long)addr)
+#define mk_pmd(page, pgprot)	pfn_pmd(page_to_pfn(page), (pgprot))
+
+static inline pmd_t pmd_modify(pmd_t pmd, pgprot_t newprot)
+{
+	unsigned long val = pmd_val(pmd);
+
+	val &= _HPAGE_CHG_MASK;
+	val |= pgprot_val(newprot) & ~_HPAGE_CHG_MASK;
+	return __pmd(val);
+}
 
 #define arch_supports_memmap_on_memory arch_supports_memmap_on_memory
 static inline bool arch_supports_memmap_on_memory(unsigned long vmemmap_size)
 {
 	return false;
 }
-
-#define ZERO_PAGE(vaddr) virt_to_page(empty_zero_page)
-
-/* The zero page must reside in guest RAM, outside the host ELF's BSS. */
-#define __HAVE_COLOR_ZERO_PAGE
-extern unsigned long zero_page_mask;
-
-/* Linux 7.2 supplies mk_pte() and tests architecture capability markers. */
-#undef mk_pte
-#define pmd_dirty pmd_dirty
 
 #endif /* _ASM_GFLUX_PGTABLE_H */

@@ -20,7 +20,20 @@ impl Mapping {
         fd: RawFd,
         offset: libc::off_t,
     ) -> io::Result<Self> {
-        // SAFETY: mmap consumes no fd and returns MAP_FAILED or a mapping owned by Mapping.
+        if flags & libc::MAP_FIXED != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "MAP_FIXED is not allowed; use MAP_FIXED_NOREPLACE",
+            ));
+        }
+        if address != 0 && flags & libc::MAP_FIXED_NOREPLACE == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "nonzero mapping address requires MAP_FIXED_NOREPLACE",
+            ));
+        }
+        // SAFETY: MAP_FIXED is rejected above and nonzero addresses require
+        // MAP_FIXED_NOREPLACE, so mmap never replaces a live mapping.
         let raw = unsafe { libc::mmap(address as *mut _, length, protection, flags, fd, offset) };
         if raw == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());

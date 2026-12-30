@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* The guest gets the current task from its own per-CPU layout. */
+/* Per-CPU execution state accessed through GS. */
 #ifndef _ASM_X86_CURRENT_H
 #define _ASM_X86_CURRENT_H
 
@@ -10,21 +10,24 @@
 #include <linux/cache.h>
 #include <asm/percpu.h>
 
+struct gflux_thread_state;
 struct task_struct;
-struct thread_struct;
 
+/*
+ * Two cachelines per guest CPU (CPU-private; only modified by the owning host
+ * thread or during CPU bring-up before the secondary starts):
+ *   line 0: task/scheduler hot fields updated on context switch and preempt ops
+ *   line 1: host switcher state page pointer and guest IRQ enable flag
+ */
 struct tls_pcpu {
 	union {
 		struct {
 			struct task_struct *current_task;
 			unsigned long stack_top;
-			unsigned long irq_stack_top;
 			int preempt_count;
 			int cpu_number;
 			/* FS base of this CPU's host thread, for host code. */
 			unsigned long host_fsbase;
-			u8 __reserved0;
-			bool in_kernel;
 		};
 		u8 pad0[64];
 	};
@@ -32,7 +35,7 @@ struct tls_pcpu {
 		struct {
 			/* State page shared with the host module's switcher. */
 			struct gflux_thread_state *thread_state;
-			/* Guest interrupt flag; pending events wait while it is clear. */
+			/* Guest interrupt flag; pending events wait while clear. */
 			unsigned long irq_enabled;
 		};
 		u8 pad1[64];
@@ -48,7 +51,6 @@ static __always_inline struct task_struct *get_current(void)
 }
 
 #define current get_current()
-
 
 #endif /* __ASSEMBLY__ */
 

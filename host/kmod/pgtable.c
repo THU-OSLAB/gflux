@@ -81,7 +81,7 @@ static unsigned long *shadow_link(struct gflux_aspace *aspace, unsigned long *sl
 	if (!*slot) {
 		virt_to_page(table)->private = (unsigned long)meta;
 		list_add(&virt_to_page(table)->lru, &aspace->table_pages);
-		smp_store_release(slot, __pa(table) | _PAGE_TABLE);
+		smp_store_release(slot, __sme_pa(table) | _PAGE_TABLE);
 		spin_unlock(&aspace->root_lock);
 		return table;
 	}
@@ -119,7 +119,7 @@ struct gflux_shadow_slot *gflux_shadow_slot(struct gflux_aspace *aspace,
 
 	if (!table)
 		return NULL;
-	return &((struct gflux_shadow_meta *)virt_to_page(table)->private)->slot[pte_index(va)];
+	return &gflux_shadow_pte_meta((const pte_t *)table)->slot[pte_index(va)];
 }
 
 static void shadow_walk(unsigned long *table, unsigned int level, unsigned long base,

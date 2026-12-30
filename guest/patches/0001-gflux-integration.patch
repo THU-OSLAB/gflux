@@ -1,4 +1,4 @@
-Subject: [PATCH] Linux 7.2: integrate the gflux Linux host
+Subject: [PATCH] Linux 7.2: integrate the gflux guest architecture
 
 --- a/crypto/Kconfig
 +++ b/crypto/Kconfig
@@ -11,28 +11,6 @@ Subject: [PATCH] Linux 7.2: integrate the gflux Linux host
  source "arch/x86/crypto/Kconfig"
  endif
  endif
---- a/fs/binfmt_elf.c
-+++ b/fs/binfmt_elf.c
-@@ -65,6 +65,10 @@
- /* That's for binfmt_elf_fdpic to deal with */
- #ifndef elf_check_fdpic
- #define elf_check_fdpic(ex) false
-+#endif
-+
-+#ifndef arch_elf_interpreter
-+#define arch_elf_interpreter(path) (path)
- #endif
- 
- static int load_elf_binary(struct linux_binprm *bprm);
-@@ -904,7 +908,7 @@
- 		if (elf_interpreter[elf_ppnt->p_filesz - 1] != '\0')
- 			goto out_free_interp;
- 
--		interpreter = open_exec(elf_interpreter);
-+		interpreter = open_exec(arch_elf_interpreter(elf_interpreter));
- 		kfree(elf_interpreter);
- 		retval = PTR_ERR(interpreter);
- 		if (IS_ERR(interpreter))
 --- a/include/crypto/gf128hash.h
 +++ b/include/crypto/gf128hash.h
 @@ -64,7 +64,7 @@
@@ -86,43 +64,48 @@ Subject: [PATCH] Linux 7.2: integrate the gflux Linux host
  quiet_cmd_perlasm = PERLASM $@
 --- a/mm/vmalloc.c
 +++ b/mm/vmalloc.c
-@@ -394,7 +394,11 @@
- 
- 	pte = pte_offset_kernel(pmd, addr);
- 	lazy_mmu_mode_enable();
+@@ -389,11 +389,14 @@
+ 			     pgtbl_mod_mask *mask)
+ {
+ 	pte_t *pte;
++
++	pte = pte_offset_kernel(pmd, addr);
++	lazy_mmu_mode_enable();
 +#ifdef arch_vunmap_pte_range
 +	arch_vunmap_pte_range(pte, addr, end);
 +#else
+ 	pte_t ptent;
+ 	unsigned long size = PAGE_SIZE;
+-
+-	pte = pte_offset_kernel(pmd, addr);
+-	lazy_mmu_mode_enable();
  
-+
  	do {
  #ifdef CONFIG_HUGETLB_PAGE
- 		size = arch_vmap_pte_range_unmap_size(addr, pte);
-@@ -412,6 +416,7 @@
+@@ -411,6 +414,7 @@
+ 			ptent = ptep_get_and_clear(&init_mm, addr, pte);
  		WARN_ON(!pte_none(ptent) && !pte_present(ptent));
  	} while (pte += (size >> PAGE_SHIFT), addr += size, addr != end);
- 
 +#endif
+ 
  	lazy_mmu_mode_disable();
  	*mask |= PGTBL_PTE_MODIFIED;
- }
-@@ -561,7 +566,11 @@
+@@ -561,7 +565,9 @@
  		return -ENOMEM;
  
  	lazy_mmu_mode_enable();
+-
 +#ifdef arch_vmap_pte_range
 +	err = arch_vmap_pte_range(pte, addr, end, prot, pages, nr);
 +#else
- 
-+
  	do {
  		struct page *page = pages[*nr];
  
-@@ -582,6 +591,7 @@
+@@ -581,6 +587,7 @@
+ 		set_pte_at(&init_mm, addr, pte, mk_pte(page, prot));
  		(*nr)++;
  	} while (pte++, addr += PAGE_SIZE, addr != end);
- 
 +#endif
+ 
  	lazy_mmu_mode_disable();
  	*mask |= PGTBL_PTE_MODIFIED;
- 

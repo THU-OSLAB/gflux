@@ -1,118 +1,59 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* The guest stores xstate in its own task-owned allocation rather than the x86 kernel fpstate. */
 /*
- * FPU data structures:
+ * Task-owned x86-64 XSAVE state.
+ *
+ * The guest keeps one PAGE_SIZE-aligned xstate image at the top of each
+ * task stack (task_xstate(task)) rather than using upstream fpstate buffers.
+ * Application FPU registers remain live while the guest kernel runs;
+ * gflux_fpu_save() spills them on context switch or kernel SIMD entry and
+ * sets TIF_NEED_FPU_LOAD for the next user return.
  */
-#ifndef _ASM_X86_FPU_H
-#define _ASM_X86_FPU_H
+#ifndef _ASM_GFLUX_FPU_H
+#define _ASM_GFLUX_FPU_H
 
 #include <linux/bug.h>
-#include <linux/types.h>
 #include <linux/kernel.h>
-#include <asm/page.h>
+#include <linux/types.h>
 #include <asm/extable.h>
+#include <asm/page.h>
 
 /*
- * The legacy x87 FPU state format, as saved by FSAVE and
- * restored by the FRSTOR instructions:
- */
-struct fregs_state {
-	u32 cwd; /* FPU Control Word		*/
-	u32 swd; /* FPU Status Word		*/
-	u32 twd; /* FPU Tag Word			*/
-	u32 fip; /* FPU IP Offset		*/
-	u32 fcs; /* FPU IP Selector		*/
-	u32 foo; /* FPU Operand Pointer Offset	*/
-	u32 fos; /* FPU Operand Pointer Selector	*/
-
-	/* 8*10 bytes for each FP-reg = 80 bytes:			*/
-	u32 st_space[20];
-
-	/* Software status information [not touched by FSAVE]:		*/
-	u32 status;
-};
-
-/*
- * The legacy fx SSE/MMX FPU state format, as saved by FXSAVE and
- * restored by the FXRSTOR instructions. It's similar to the FSAVE
- * format, but differs in some areas, plus has extensions at
- * the end for the XMM registers.
+ * Legacy x87/SSE save area (first 512 bytes of XSAVE).
  */
 struct fxregs_state {
-	u16 cwd; /* Control Word			*/
-	u16 swd; /* Status Word			*/
-	u16 twd; /* Tag Word			*/
-	u16 fop; /* Last Instruction Opcode		*/
+	u16 cwd; /* Control Word */
+	u16 swd; /* Status Word */
+	u16 twd; /* Tag Word */
+	u16 fop; /* Last Instruction Opcode */
 	union {
 		struct {
-			u64 rip; /* Instruction Pointer		*/
-			u64 rdp; /* Data Pointer			*/
+			u64 rip; /* Instruction Pointer */
+			u64 rdp; /* Data Pointer */
 		};
 		struct {
-			u32 fip; /* FPU IP Offset			*/
-			u32 fcs; /* FPU IP Selector			*/
-			u32 foo; /* FPU Operand Offset		*/
-			u32 fos; /* FPU Operand Selector		*/
+			u32 fip; /* FPU IP Offset */
+			u32 fcs; /* FPU IP Selector */
+			u32 foo; /* FPU Operand Offset */
+			u32 fos; /* FPU Operand Selector */
 		};
 	};
-	u32 mxcsr; /* MXCSR Register State */
-	u32 mxcsr_mask; /* MXCSR Mask		*/
-
-	/* 8*16 bytes for each FP-reg = 128 bytes:			*/
-	u32 st_space[32];
-
-	/* 16*16 bytes for each XMM-reg = 256 bytes:			*/
-	u32 xmm_space[64];
-
+	u32 mxcsr;      /* MXCSR Register State */
+	u32 mxcsr_mask; /* MXCSR Mask */
+	u32 st_space[32];  /* 8x16 bytes for x87/MMX registers */
+	u32 xmm_space[64]; /* 16x16 bytes for XMM registers */
 	u32 padding[12];
-
 	union {
 		u32 padding1[12];
 		u32 sw_reserved[12];
 	};
+} __aligned(16);
 
-} __attribute__((aligned(16)));
-
-/* Default value for fxregs_state.mxcsr: */
 #define MXCSR_DEFAULT 0x1f80
 
-/* Copy both mxcsr & mxcsr_flags with a single u64 memcpy: */
-#define MXCSR_AND_FLAGS_SIZE sizeof(u64)
-
-/*
- * Software based FPU emulation state. This is arbitrary really,
- * it matches the x87 format to make it easier to understand:
- */
-struct swregs_state {
-	u32 cwd;
-	u32 swd;
-	u32 twd;
-	u32 fip;
-	u32 fcs;
-	u32 foo;
-	u32 fos;
-	/* 8*10 bytes for each FP-reg = 80 bytes: */
-	u32 st_space[20];
-	u8 ftop;
-	u8 changed;
-	u8 lookahead;
-	u8 no_update;
-	u8 rm;
-	u8 alimit;
-	struct math_emu_info *info;
-	u32 entry_eip;
-};
-
-/*
- * List of XSAVE features Linux knows about:
- */
+/* Architectural XSAVE component indices. */
 enum xfeature {
 	XFEATURE_FP,
 	XFEATURE_SSE,
-	/*
-	 * Values above here are "legacy states".
-	 * Those below are "extended states".
-	 */
 	XFEATURE_YMM,
 	XFEATURE_BNDREGS,
 	XFEATURE_BNDCSR,
@@ -135,262 +76,74 @@ enum xfeature {
 	XFEATURE_MAX,
 };
 
-#define XFEATURE_MASK_FP (1 << XFEATURE_FP)
-#define XFEATURE_MASK_SSE (1 << XFEATURE_SSE)
-#define XFEATURE_MASK_YMM (1 << XFEATURE_YMM)
-#define XFEATURE_MASK_BNDREGS (1 << XFEATURE_BNDREGS)
-#define XFEATURE_MASK_BNDCSR (1 << XFEATURE_BNDCSR)
-#define XFEATURE_MASK_OPMASK (1 << XFEATURE_OPMASK)
-#define XFEATURE_MASK_ZMM_Hi256 (1 << XFEATURE_ZMM_Hi256)
-#define XFEATURE_MASK_Hi16_ZMM (1 << XFEATURE_Hi16_ZMM)
-#define XFEATURE_MASK_PT (1 << XFEATURE_PT_UNIMPLEMENTED_SO_FAR)
-#define XFEATURE_MASK_PKRU (1 << XFEATURE_PKRU)
-#define XFEATURE_MASK_PASID (1 << XFEATURE_PASID)
-#define XFEATURE_MASK_CET_USER (1 << XFEATURE_CET_USER)
-#define XFEATURE_MASK_CET_KERNEL (1 << XFEATURE_CET_KERNEL)
-#define XFEATURE_MASK_LBR (1 << XFEATURE_LBR)
-#define XFEATURE_MASK_XTILE_CFG (1 << XFEATURE_XTILE_CFG)
-#define XFEATURE_MASK_XTILE_DATA (1 << XFEATURE_XTILE_DATA)
-#define XFEATURE_MASK_APX (1 << XFEATURE_APX)
+#define XFEATURE_MASK_FP		(1 << XFEATURE_FP)
+#define XFEATURE_MASK_SSE		(1 << XFEATURE_SSE)
+#define XFEATURE_MASK_YMM		(1 << XFEATURE_YMM)
+#define XFEATURE_MASK_BNDREGS		(1 << XFEATURE_BNDREGS)
+#define XFEATURE_MASK_BNDCSR		(1 << XFEATURE_BNDCSR)
+#define XFEATURE_MASK_OPMASK		(1 << XFEATURE_OPMASK)
+#define XFEATURE_MASK_ZMM_Hi256		(1 << XFEATURE_ZMM_Hi256)
+#define XFEATURE_MASK_Hi16_ZMM		(1 << XFEATURE_Hi16_ZMM)
+#define XFEATURE_MASK_PT		(1 << XFEATURE_PT_UNIMPLEMENTED_SO_FAR)
+#define XFEATURE_MASK_PKRU		(1 << XFEATURE_PKRU)
+#define XFEATURE_MASK_PASID		(1 << XFEATURE_PASID)
+#define XFEATURE_MASK_CET_USER		(1 << XFEATURE_CET_USER)
+#define XFEATURE_MASK_CET_KERNEL	(1 << XFEATURE_CET_KERNEL)
+#define XFEATURE_MASK_LBR		(1 << XFEATURE_LBR)
+#define XFEATURE_MASK_XTILE_CFG		(1 << XFEATURE_XTILE_CFG)
+#define XFEATURE_MASK_XTILE_DATA	(1 << XFEATURE_XTILE_DATA)
+#define XFEATURE_MASK_APX		(1 << XFEATURE_APX)
 
-#define XFEATURE_MASK_FPSSE (XFEATURE_MASK_FP | XFEATURE_MASK_SSE)
-#define XFEATURE_MASK_AVX512                              \
-	(XFEATURE_MASK_OPMASK | XFEATURE_MASK_ZMM_Hi256 | \
-	 XFEATURE_MASK_Hi16_ZMM)
-
-#ifdef CONFIG_X86_64
-#define XFEATURE_MASK_XTILE (XFEATURE_MASK_XTILE_DATA | XFEATURE_MASK_XTILE_CFG)
-#else
-#define XFEATURE_MASK_XTILE (0)
-#endif
+#define XFEATURE_MASK_FPSSE		(XFEATURE_MASK_FP | XFEATURE_MASK_SSE)
+#define XFEATURE_MASK_AVX512 \
+	(XFEATURE_MASK_OPMASK | XFEATURE_MASK_ZMM_Hi256 | XFEATURE_MASK_Hi16_ZMM)
+#define XFEATURE_MASK_XTILE		(XFEATURE_MASK_XTILE_DATA | XFEATURE_MASK_XTILE_CFG)
 
 #define GFLUX_XSAVE_MASK \
 	(XFEATURE_MASK_FPSSE | XFEATURE_MASK_YMM | XFEATURE_MASK_AVX512)
-#define FIRST_EXTENDED_XFEATURE XFEATURE_YMM
-
-struct reg_128_bit {
-	u8 regbytes[128 / 8];
-};
-struct reg_256_bit {
-	u8 regbytes[256 / 8];
-};
-struct reg_512_bit {
-	u8 regbytes[512 / 8];
-};
-struct reg_1024_byte {
-	u8 regbytes[1024];
-};
-
-/*
- * State component 2:
- *
- * There are 16x 256-bit AVX registers named YMM0-YMM15.
- * The low 128 bits are aliased to the 16 SSE registers (XMM0-XMM15)
- * and are stored in 'struct fxregs_state::xmm_space[]' in the
- * "legacy" area.
- *
- * The high 128 bits are stored here.
- */
-struct ymmh_struct {
-	struct reg_128_bit hi_ymm[16];
-} __packed;
-
-/* Intel MPX support: */
-
-struct mpx_bndreg {
-	u64 lower_bound;
-	u64 upper_bound;
-} __packed;
-/*
- * State component 3 is used for the 4 128-bit bounds registers
- */
-struct mpx_bndreg_state {
-	struct mpx_bndreg bndreg[4];
-} __packed;
-
-/*
- * State component 4 is used for the 64-bit user-mode MPX
- * configuration register BNDCFGU and the 64-bit MPX status
- * register BNDSTATUS.  We call the pair "BNDCSR".
- */
-struct mpx_bndcsr {
-	u64 bndcfgu;
-	u64 bndstatus;
-} __packed;
-
-/*
- * The BNDCSR state is padded out to be 64-bytes in size.
- */
-struct mpx_bndcsr_state {
-	union {
-		struct mpx_bndcsr bndcsr;
-		u8 pad_to_64_bytes[64];
-	};
-} __packed;
-
-/* AVX-512 Components: */
-
-/*
- * State component 5 is used for the 8 64-bit opmask registers
- * k0-k7 (opmask state).
- */
-struct avx_512_opmask_state {
-	u64 opmask_reg[8];
-} __packed;
-
-/*
- * State component 6 is used for the upper 256 bits of the
- * registers ZMM0-ZMM15. These 16 256-bit values are denoted
- * ZMM0_H-ZMM15_H (ZMM_Hi256 state).
- */
-struct avx_512_zmm_uppers_state {
-	struct reg_256_bit zmm_upper[16];
-} __packed;
-
-/*
- * State component 7 is used for the 16 512-bit registers
- * ZMM16-ZMM31 (Hi16_ZMM state).
- */
-struct avx_512_hi16_state {
-	struct reg_512_bit hi16_zmm[16];
-} __packed;
-
-/*
- * State component 11 is Control-flow Enforcement user states
- */
-struct cet_user_state {
-	/* user control-flow settings */
-	u64 user_cet;
-	/* user shadow stack pointer */
-	u64 user_ssp;
-};
-
-/*
- * State component 15: Architectural LBR configuration state.
- * The size of Arch LBR state depends on the number of LBRs (lbr_depth).
- */
-
-struct lbr_entry {
-	u64 from;
-	u64 to;
-	u64 info;
-};
-
-struct arch_lbr_state {
-	u64 lbr_ctl;
-	u64 lbr_depth;
-	u64 ler_from;
-	u64 ler_to;
-	u64 ler_info;
-	struct lbr_entry entries[];
-};
-
-/*
- * State component 17: 64-byte tile configuration register.
- */
-struct xtile_cfg {
-	u64 tcfg[8];
-} __packed;
-
-/*
- * State component 18: 1KB tile data register.
- * Each register represents 16 64-byte rows of the matrix
- * data. But the number of registers depends on the actual
- * implementation.
- */
-struct xtile_data {
-	struct reg_1024_byte tmm;
-} __packed;
-
-/*
- * State component 10 is supervisor state used for context-switching the
- * PASID state.
- */
-struct ia32_pasid_state {
-	u64 pasid;
-} __packed;
+#define FIRST_EXTENDED_XFEATURE		XFEATURE_YMM
 
 struct xstate_header {
 	u64 xfeatures;
 	u64 xcomp_bv;
 	u64 reserved[6];
-} __attribute__((packed));
+} __packed;
 
-/*
- * xstate_header.xcomp_bv[63] indicates that the extended_state_area
- * is in compacted format.
- */
-#define XCOMP_BV_COMPACTED_FORMAT ((u64)1 << 63)
-
-/*
- * This is our most modern FPU state format, as saved by the XSAVE
- * and restored by the XRSTOR instructions.
- *
- * It consists of a legacy fxregs portion, an xstate header and
- * subsequent areas as defined by the xstate header.  Not all CPUs
- * support all the extensions, so the size of the extended area
- * can vary quite a bit between CPUs.
- */
 struct xregs_state {
 	struct fxregs_state i387;
 	struct xstate_header header;
 	u8 extended_state_area[];
-} __attribute__((packed, aligned(64)));
+} __packed __aligned(64);
 
-/*
- * This is a union of all the possible FPU state formats
- * put together, so that we can pick the right one runtime.
- *
- * The size of the structure is determined by the largest
- * member - which is the xsave area.  The padding is there
- * to ensure that statically-allocated task_structs (just
- * the init_task today) have enough space.
- */
+/* Sized to PAGE_SIZE to match the task-stack xstate slot and init_task_xstate. */
 union fpregs_state {
-	struct fregs_state fsave;
 	struct fxregs_state fxsave;
-	struct swregs_state soft;
 	struct xregs_state xsave;
 	u8 __padding[PAGE_SIZE];
 };
 
-struct fpstate {
-	/* @regs: The register state union for all supported formats */
-	union fpregs_state regs;
-} __aligned(64);
-
 extern union fpregs_state init_task_xstate;
 extern unsigned int gflux_xstate_copy_size;
 
-/* XSAVE/XRSTOR wrapper functions */
-
-#ifdef CONFIG_X86_64
-#define REX_PREFIX "0x48, "
-#else
-#define REX_PREFIX
-#endif
-
-/* These macros all use (%edi)/(%rdi) as the single memory argument. */
-#define XSAVE ".byte " REX_PREFIX "0x0f,0xae,0x27"
-#define XSAVEOPT ".byte " REX_PREFIX "0x0f,0xae,0x37"
-#define XRSTOR ".byte " REX_PREFIX "0x0f,0xae,0x2f"
+/* 64-bit XSAVE64/XRSTOR64 using (%rdi) as the memory operand. */
+#define XSAVE  ".byte 0x48, 0x0f, 0xae, 0x27"
+#define XRSTOR ".byte 0x48, 0x0f, 0xae, 0x2f"
 
 /*
- * @result contains 0 on success or the trap number on an exception.
- * The operand label stays fixed regardless of the caller's variable name.
+ * @result receives 0 on success or the trap number on exception-table fixup.
  */
-#define XSTATE_OP(op, st, lmask, hmask, result)                         \
-	asm volatile("1:" op "\n\t"                                     \
-		     "xor %[err], %[err]\n"                             \
-		     "2:\n\t" _ASM_EXTABLE_TYPE(1b, 2b,                 \
-						EX_TYPE_FAULT_MCE_SAFE) \
-		     : [err] "=a"(result)                               \
-		     : "D"(st), "m"(*st), "a"(lmask), "d"(hmask)        \
+#define XSTATE_OP(op, st, lmask, hmask, result)				\
+	asm volatile("1:" op "\n\t"					\
+		     "xor %[err], %[err]\n"				\
+		     "2:\n\t" _ASM_EXTABLE_TYPE(1b, 2b,			\
+						EX_TYPE_FAULT_MCE_SAFE)	\
+		     : [err] "=a"(result)				\
+		     : "D"(st), "m"(*st), "a"(lmask), "d"(hmask)	\
 		     : "memory")
 
 /*
- * Save a self-contained image when there is no guarantee that the destination
- * contains the previous state associated with the live hardware registers.
+ * Save a self-contained XSAVE image into @xstate. Caller must disable
+ * preemption if @xstate is task-owned.
  */
 static __always_inline void save_xstate_full(struct xregs_state *xstate)
 {
@@ -418,6 +171,11 @@ static __always_inline bool xstate_header_valid(const struct xregs_state *xstate
 	return true;
 }
 
+/*
+ * Restore @xstate into hardware registers. Returns -1 if the header is
+ * rejected or XRSTOR faults (e.g., malformed MXCSR from sigreturn), so
+ * callers can fall back to init_task_xstate.
+ */
 static __always_inline int restore_xstate(struct xregs_state *xstate)
 {
 	int err;
@@ -426,11 +184,6 @@ static __always_inline int restore_xstate(struct xregs_state *xstate)
 	if (unlikely(!xstate_header_valid(xstate)))
 		return -1;
 
-	/*
-	 * XRSTOR raises #GP for malformed MXCSR or component data. The fault
-	 * must be handled by the exception table so callers can fall back to
-	 * the clean initial state.
-	 */
 	XSTATE_OP(XRSTOR, xstate, (u32)mask, (u32)(mask >> 32), err);
 	return err ? -1 : 0;
 }
@@ -439,8 +192,8 @@ struct task_struct;
 struct cpuinfo_x86;
 
 void gflux_fpu_save(struct task_struct *task);
-void gflux_save_task_xstate(struct task_struct *task);
+void gflux_fpu_sync(void);
 int copy_fpstate(struct task_struct *task);
 void gflux_fpu_init_cpu(struct cpuinfo_x86 *cpu);
 
-#endif /* _ASM_X86_FPU_H */
+#endif /* _ASM_GFLUX_FPU_H */

@@ -24,8 +24,10 @@
  */
 #define pr_fmt(fmt) "gflux_mm: " fmt
 
+#include <linux/irq_work.h>
 #include <linux/mem_encrypt.h>
 #include <linux/mm.h>
+#include <linux/workqueue.h>
 #include <linux/mman.h>
 #include <linux/nospec.h>
 #include <asm/invpcid.h>
@@ -48,9 +50,9 @@ enum { GFLUX_PTE_STRIPES = 5 };
 /* Keep every PTE table, including its presence bitmap, in one stripe. */
 static struct gflux_pte_stripe *pte_stripe(struct gflux_aspace *aspace, unsigned long va)
 {
-	unsigned int index = (va >> PMD_SHIFT) % GFLUX_PTE_STRIPES;
-
-	return &aspace->stripes[aspace->nr_stripes == 1 ? 0 : index];
+	if (aspace->nr_stripes == 1)
+		return &aspace->stripes[0];
+	return &aspace->stripes[(va >> PMD_SHIFT) % GFLUX_PTE_STRIPES];
 }
 
 static unsigned int table_chunk(unsigned long va, unsigned int nr)
@@ -217,7 +219,7 @@ static bool zap_pte(struct gflux_aspace *aspace, pte_t *ptep)
 	pte = native_ptep_get_and_clear(ptep);
 	if (pte_write(pte) && pte_dirty(pte))
 		folio_mark_dirty(page_folio(pfn_to_page(pte_pfn(pte))));
-	meta = (void *)virt_to_page(ptep)->private;
+	meta = gflux_shadow_pte_meta(ptep);
 	slot = &meta->slot[ptep - meta->ptes];
 	rmap_unlink(pte_stripe(aspace, meta->va), slot);
 	__clear_bit(slot - meta->slot, meta->present);
@@ -254,6 +256,7 @@ static int aspace_commit(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 	for (i = 0; i < nr; i++, slot++) {
 		pte_t *ptep = gflux_shadow_slot_pte(slot);
 		pte_t old = *ptep;
+		pte_t pte;
 
 		if (pte_present(old)) {
 			if (slot->ram != ram_page(hva + i * PAGE_SIZE) ||
@@ -264,28 +267,40 @@ static int aspace_commit(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 		} else if (rmap_link(stripe, slot, ram_page(hva + i * PAGE_SIZE))) {
 			return -ENOMEM;
 		}
+		pte = leaf_pte(pages[i], prot);
+		/*
+		 * Keep a writable leaf dirty on in-place upgrade (RW -> RWX)
+		 * so concurrent hardware dirty-bit updates are never wiped.
+		 */
+		if (pte_present(old) && pte_write(old))
+			pte = pte_mkdirty(pte);
 		/* An upgrade may leave the old, stricter entry in a TLB; the
 		 * application's #PF drops it.
 		 */
-		native_set_pte(ptep, leaf_pte(pages[i], prot));
+		native_set_pte(ptep, pte);
 		pr_debug("aspace publish: va=%#lx exec=%u write=%u key=%u\n", va + i * PAGE_SIZE,
 			 !!(prot & PROT_EXEC), !!(prot & PROT_WRITE), aspace->key);
 	}
 	return 0;
 }
 
-static int publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
-			 const struct gflux_pte_op *e, unsigned int skip,
-			 unsigned int nr, u64 epoch)
+/*
+ * Resolve and commit one within-table chunk for gflux_pte_batch().
+ * noinline keeps the page pointer array off gflux_pte_batch()'s stack frame.
+ */
+static noinline int publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
+				  const struct gflux_pte_op *e, unsigned int skip,
+				  unsigned int nr, u64 epoch)
 {
 	unsigned long va = e->va + ((unsigned long)skip << PAGE_SHIFT);
 	unsigned long hva = e->hva + ((unsigned long)skip << PAGE_SHIFT);
 	struct gflux_pte_stripe *stripe = pte_stripe(aspace, va);
+	unsigned int gup_flags = (e->prot & PROT_WRITE) ? FOLL_WRITE : 0;
 	struct gflux_shadow_slot *slot;
 	struct page *pages[GFLUX_PUBLISH_CHUNK];
 	unsigned int i;
-	int locked = 1, ret;
-	long got = 0;
+	int ret;
+	long got;
 	u64 seq;
 
 	slot = gflux_shadow_slot(aspace, va, GFP_KERNEL);
@@ -306,12 +321,20 @@ static int publish_chunk(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 		nr = i;
 		goto release;
 	}
+	/* chardev.c guarantees current->mm == ctx->mm, so try lockless GUP first. */
 	seq = gflux_invalidate_snapshot(ctx);
-	mmap_read_lock(ctx->mm);
-	got = get_user_pages_remote(ctx->mm, hva, nr,
-				    (e->prot & PROT_WRITE) ? FOLL_WRITE : 0, pages, &locked);
-	if (locked)
-		mmap_read_unlock(ctx->mm);
+	got = get_user_pages_fast_only(hva, nr, gup_flags, pages);
+	if (got != nr) {
+		int locked = 1;
+
+		if (got > 0)
+			release_pages(pages, got);
+		seq = gflux_invalidate_snapshot(ctx);
+		mmap_read_lock(ctx->mm);
+		got = get_user_pages_remote(ctx->mm, hva, nr, gup_flags, pages, &locked);
+		if (locked)
+			mmap_read_unlock(ctx->mm);
+	}
 	if (got == nr) {
 		xa_lock(&stripe->rmap);
 		ret = aspace_commit(ctx, aspace, va, hva, pages, nr, e->prot, epoch, seq,
@@ -344,17 +367,74 @@ static bool publish_valid(const struct gflux_pte_op *e, unsigned long ram_end)
 }
 
 /*
+ * Defer any final page put from hard-IRQs-off publish_fast() to process context:
+ * __folio_put() can take IRQ-unsafe locks or re-enable interrupts.
+ */
+struct gflux_cpu_put {
+	struct irq_work irq_work;
+	struct work_struct work;
+	unsigned int nr;
+	struct page *pages[GFLUX_RUN_PUBLISH_MAX_PAGES];
+} ____cacheline_aligned_in_smp;
+
+static DEFINE_PER_CPU_ALIGNED(struct gflux_cpu_put, gflux_cpu_puts);
+
+static void deferred_put_work(struct work_struct *work)
+{
+	struct gflux_cpu_put *cpu_put = container_of(work, struct gflux_cpu_put, work);
+	unsigned int nr = smp_load_acquire(&cpu_put->nr);
+
+	release_pages(cpu_put->pages, nr);
+	smp_store_release(&cpu_put->nr, 0);
+}
+
+static void deferred_put_irq_work(struct irq_work *iw)
+{
+	struct gflux_cpu_put *cpu_put = container_of(iw, struct gflux_cpu_put, irq_work);
+
+	schedule_work(&cpu_put->work);
+}
+
+void __init gflux_aspace_init(void)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu) {
+		struct gflux_cpu_put *cpu_put = per_cpu_ptr(&gflux_cpu_puts, cpu);
+
+		init_irq_work(&cpu_put->irq_work, deferred_put_irq_work);
+		INIT_WORK(&cpu_put->work, deferred_put_work);
+	}
+}
+
+void gflux_aspace_exit(void)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu) {
+		struct gflux_cpu_put *cpu_put = per_cpu_ptr(&gflux_cpu_puts, cpu);
+
+		irq_work_sync(&cpu_put->irq_work);
+		flush_work(&cpu_put->work);
+	}
+}
+
+/*
  * RUN uses only nonblocking allocation and trylocks with IRQs off.
  */
 static bool publish_fast(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 			 const struct gflux_pte_op *e, u64 epoch)
 {
+	struct gflux_cpu_put *cpu_put = this_cpu_ptr(&gflux_cpu_puts);
 	struct page *pages[GFLUX_RUN_PUBLISH_MAX_PAGES];
-	unsigned int done = 0;
+	unsigned int done = 0, defer = 0;
 	long got;
 	u64 seq;
 
-	if (READ_ONCE(ctx->dead) || current->mm != ctx->mm || e->nr > ARRAY_SIZE(pages))
+	/* RUN runs only on a registered host thread (current->mm == ctx->mm);
+	 * aspace_commit() checks ctx->dead under the stripe lock.
+	 */
+	if (e->nr > ARRAY_SIZE(pages) || smp_load_acquire(&cpu_put->nr))
 		return false;
 	seq = gflux_invalidate_snapshot(ctx);
 	got = get_user_pages_fast_only(e->hva, e->nr,
@@ -379,8 +459,18 @@ static bool publish_fast(struct gflux_mm_ctx *ctx, struct gflux_aspace *aspace,
 			break;
 		done += nr;
 	}
-	while (got > 0)
-		put_page(pages[--got]);
+	while (got > 0) {
+		struct page *page = pages[--got];
+		struct folio *folio = page_folio(page);
+
+		if (folio_is_zone_device(folio) ||
+		    !atomic_add_unless(&folio->_refcount, -1, 1))
+			cpu_put->pages[defer++] = page;
+	}
+	if (defer) {
+		smp_store_release(&cpu_put->nr, defer);
+		irq_work_queue(&cpu_put->irq_work);
+	}
 	return done == e->nr;
 }
 
@@ -509,10 +599,9 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 {
 	unsigned long ram_end = smp_load_acquire(&ctx->ram_end);
 	struct gflux_pte_batch batch;
+	struct gflux_pte_op ops[GFLUX_PTE_MAX_ENTRIES];
 	struct gflux_aspace *aspace;
-	struct gflux_pte_op *ops;
 	unsigned long first = ULONG_MAX, end = 0;
-	u64 watermark = 0;
 	struct zap zap;
 	unsigned int i, skip, nr;
 	int ret = 0, err;
@@ -521,57 +610,49 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 		return -EFAULT;
 	if (!batch.count || batch.count > GFLUX_PTE_MAX_ENTRIES)
 		return -EINVAL;
-	ops = kcalloc(batch.count, sizeof(ops[0]), GFP_KERNEL);
-	if (!ops)
-		return -ENOMEM;
 	if (copy_from_user(ops, u64_to_user_ptr(batch.ops),
-			   batch.count * sizeof(ops[0]))) {
-		ret = -EFAULT;
-		goto free_ops;
-	}
+			   batch.count * sizeof(ops[0])))
+		return -EFAULT;
 	for (i = 0; i < batch.count; i++) {
 		ops[i].status = 0;
 		if (ops[i].kind == GFLUX_PTE_OP_MODIFY) {
-			if (!publish_valid(&ops[i], ram_end)) {
-				ret = -EINVAL;
-				goto free_ops;
-			}
+			if (!publish_valid(&ops[i], ram_end))
+				return -EINVAL;
 		} else if (ops[i].kind == GFLUX_PTE_OP_REVOKE ||
 			   ops[i].kind == GFLUX_PTE_OP_WRPROTECT) {
-			if (!range_valid(ops[i].va, ops[i].nr)) {
-				ret = -EINVAL;
-				goto free_ops;
-			}
-			first = min(first, (unsigned long)ops[i].va);
-			end = max(end, (unsigned long)ops[i].va +
-				  ((unsigned long)ops[i].nr << PAGE_SHIFT));
-			if (ops[i].epoch > watermark)
-				watermark = ops[i].epoch;
+			if (!range_valid(ops[i].va, ops[i].nr))
+				return -EINVAL;
 		} else {
-			ret = -EINVAL;
-			goto free_ops;
+			return -EINVAL;
 		}
 	}
 	aspace = gflux_aspace_get(ctx, batch.aspace_id);
-	if (!aspace) {
-		ret = -ENOENT;
-		goto free_ops;
-	}
-	if (end) {
-		spin_lock(&aspace->root_lock);
-		WRITE_ONCE(aspace->watermark, max(aspace->watermark, watermark));
-		spin_unlock(&aspace->root_lock);
-	}
+	if (!aspace)
+		return -ENOENT;
 	zap = (struct zap){ .aspace = aspace };
 	for (i = 0; i < batch.count; i++) {
 		struct gflux_pte_op *op = &ops[i];
 
 		if (op->kind != GFLUX_PTE_OP_MODIFY) {
+			unsigned long op_end = op->va + ((unsigned long)op->nr << PAGE_SHIFT);
+
+			spin_lock(&aspace->root_lock);
+			WRITE_ONCE(aspace->watermark, max(aspace->watermark, op->epoch));
+			spin_unlock(&aspace->root_lock);
+			first = min(first, (unsigned long)op->va);
+			end = max(end, op_end);
 			zap.wrprotect = op->kind == GFLUX_PTE_OP_WRPROTECT;
-			gflux_shadow_walk(aspace->root, op->va,
-					  op->va + ((unsigned long)op->nr << PAGE_SHIFT),
-					  zap_table, &zap);
+			gflux_shadow_walk(aspace->root, op->va, op_end, zap_table, &zap);
 			continue;
+		}
+		/* Flush prior zaps before installing replacements so no vCPU
+		 * observes a split-brain TLB view across the same VA.
+		 */
+		if (end) {
+			zap_flush(&zap, first, end);
+			zap = (struct zap){ .aspace = aspace };
+			first = ULONG_MAX;
+			end = 0;
 		}
 		for (skip = 0; skip < op->nr; skip += nr) {
 			nr = min_t(unsigned int, op->nr - skip, GFLUX_PUBLISH_CHUNK);
@@ -590,8 +671,6 @@ int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg)
 		ret = -EFAULT;
 
 	gflux_aspace_put(aspace);
-free_ops:
-	kfree(ops);
 	return ret;
 }
 

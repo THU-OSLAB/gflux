@@ -14,6 +14,7 @@ pub fn map(bytes: u64) -> io::Result<Mapping> {
     }
     // SAFETY: raw is the new descriptor from memfd_create; OwnedFd takes it.
     let file = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: `file` is a live memfd owned by this function.
     if unsafe { libc::ftruncate(file.as_raw_fd(), bytes as libc::off_t) } != 0 {
         return Err(io::Error::last_os_error());
     }

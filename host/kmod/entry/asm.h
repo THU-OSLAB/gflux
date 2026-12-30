@@ -75,14 +75,14 @@
 
 /*
  * Sign-extend an address from the CPU's virtual address width, %cl = 64 minus
- * that width: WRGSBASE and SYSRET fault in ring 0 otherwise.
+ * that width: WRGSBASE and SYSRET fault in the host kernel otherwise.
  */
 .macro CANONICAL reg
 	shlq %cl, \reg
 	sarq %cl, \reg
 .endm
 
-/* Host addresses must not reach ring 3: clear what the switcher used. */
+/* Host addresses must not leak to user mode: clear switcher scratch regs. */
 .macro CLEAR_SCRATCH
 	xorl %eax, %eax
 	xorl %ebx, %ebx

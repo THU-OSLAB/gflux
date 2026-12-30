@@ -54,6 +54,11 @@ struct gflux_guest_exports {
 	int (*signal)(int, void *, void *);
 };
 
+_Static_assert(sizeof(struct gflux_guest_image_description) == 40,
+	       "gflux_guest_image_description size");
+_Static_assert(sizeof(struct gflux_host_info) == 80, "gflux_host_info size");
+_Static_assert(sizeof(struct gflux_guest_exports) == 72, "gflux_guest_exports size");
+
 const struct gflux_guest_exports *gflux_guest_exports(void);
 int gflux_guest_image_start(const struct gflux_host_info *host, const char *cmd_line,
 			    unsigned int cpu);

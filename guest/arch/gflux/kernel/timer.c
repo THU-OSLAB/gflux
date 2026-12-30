@@ -29,9 +29,7 @@ static void gflux_timer_set(u64 ns)
 }
 
 struct irq_timer {
-	int cpu;
-	char name[64];
-	struct clock_event_device *ce;
+	char name[32];
 };
 
 static int irq_clock_next_event(unsigned long delta,
@@ -74,9 +72,7 @@ static int irq_timer_starting_cpu(unsigned int cpu)
 	struct clock_event_device *ce = per_cpu_ptr(&irq_clock_event, cpu);
 	struct irq_timer *timer = per_cpu_ptr(&irq_timer, cpu);
 
-	snprintf(timer->name, sizeof(timer->name), "irq_timer%d", cpu);
-	timer->ce = ce;
-	timer->cpu = cpu;
+	snprintf(timer->name, sizeof(timer->name), "irq_timer%u", cpu);
 	ce->name = timer->name;
 	ce->cpumask = cpumask_of(cpu);
 	ce->irq = gflux_timer_irq;

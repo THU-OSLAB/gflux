@@ -15,7 +15,8 @@
 #include <linux/tick.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task_stack.h>
-#include <linux/slab.h>
+#include <linux/pid_namespace.h>
+#include <linux/rcupdate.h>
 #include <asm/irq.h>
 #include <asm/irq_regs.h>
 #include <asm/event.h>
@@ -25,42 +26,9 @@
 
 extern int gflux_timer_irq;
 
-static irqreturn_t ipi_handler(int irq, void *dev_id)
-{
-	return IRQ_HANDLED;
-}
-
-/* IPIs go to their explicit target; accept any affinity policy. */
-static int gflux_ipi_set_affinity(struct irq_data *data,
-				  const struct cpumask *dest, bool force)
-{
-	return IRQ_SET_MASK_OK;
-}
-
-static struct irq_chip gflux_ipi_irq_chip;
-
-int gflux_ipi_init(void)
-{
-	int ret = request_irq(GFLUX_IRQ_IPI, ipi_handler, IRQF_NO_THREAD,
-			      "gflux_ipi", NULL);
-
-	if (ret < 0)
-		pr_err("failed to register IPI irq %d\n", ret);
-	return ret;
-}
-
 void init_IRQ(void)
 {
-	/* The IPI has a fixed Linux IRQ number; timer IRQs allocate on demand. */
-	int ret = irq_alloc_desc_at(GFLUX_IRQ_IPI, NUMA_NO_NODE);
-
-	if (ret < 0)
-		panic("cannot allocate gflux IPI descriptor %d: %d", GFLUX_IRQ_IPI, ret);
-	gflux_ipi_irq_chip = dummy_irq_chip;
-	gflux_ipi_irq_chip.name = "gflux-ipi";
-	gflux_ipi_irq_chip.irq_set_affinity = gflux_ipi_set_affinity;
-	irq_set_chip_and_handler(GFLUX_IRQ_IPI, &gflux_ipi_irq_chip,
-				 handle_simple_irq);
+	/* Timer IRQs allocate dynamically; IPIs and host events dispatch by vector. */
 }
 
 #ifdef CONFIG_SMP
@@ -117,8 +85,14 @@ static void deliver_signal(struct gflux_sig_entry *entry)
 	kernel_siginfo_t info;
 	int ret;
 
-	/* A queued signal keeps its original PID even if that task exits. */
-	target = get_pid_task(entry->sig_pid, PIDTYPE_PID);
+	if (entry->sig_target_pid <= 0)
+		return;
+
+	rcu_read_lock();
+	target = find_task_by_pid_ns(entry->sig_target_pid, &init_pid_ns);
+	if (target)
+		get_task_struct(target);
+	rcu_read_unlock();
 	if (!target)
 		return;
 	switch (entry->sig_nr) {
@@ -152,15 +126,14 @@ static void deliver_signal(struct gflux_sig_entry *entry)
 /* Deliver the host signals queued for this CPU to their guest tasks. */
 static void handle_signals(void)
 {
+	int cpu = raw_smp_processor_id();
 	struct llist_node *node;
 	struct gflux_sig_entry *entry, *next;
 
-	while ((node = gflux_sig_take_batch(raw_smp_processor_id()))) {
+	while ((node = gflux_sig_take_batch(cpu))) {
 		llist_for_each_entry_safe(entry, next, node, sig_node) {
 			deliver_signal(entry);
-			if (entry->sig_pid)
-				put_pid(entry->sig_pid);
-			kfree(entry);
+			gflux_sig_free(cpu, entry);
 		}
 	}
 }

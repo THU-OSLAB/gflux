@@ -5,6 +5,8 @@
 #include <linux/types.h>
 
 /* Map guest RAM into the guest vmalloc window in the host mm. */
+#define GFLUX_VMALLOC_MAX_PAGES 32
+
 struct gflux_vmalloc_map {
 	__u64 va;
 	__u64 hva;

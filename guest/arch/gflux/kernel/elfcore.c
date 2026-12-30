@@ -2,7 +2,6 @@
 /* ELF core dump register capture. */
 #include <linux/elfcore.h>
 #include <linux/kernel.h>
-#include <linux/preempt.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
 
@@ -19,11 +18,8 @@ int gflux_elf_core_copy_task_regs(struct task_struct *task, elf_gregset_t *regs)
 
 int elf_core_copy_task_fpregs(struct task_struct *task, elf_fpregset_t *fp)
 {
-	if (task == current && !test_thread_flag(TIF_NEED_FPU_LOAD)) {
-		preempt_disable();
-		save_xstate_full(task_xstate(task));
-		preempt_enable();
-	}
+	if (task == current)
+		gflux_fpu_sync();
 	memcpy(fp, task_xstate(task), sizeof(*fp));
 	return 1;
 }

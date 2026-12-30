@@ -3,13 +3,11 @@
  * net: a netdev whose frames travel through an AF_PACKET socket of the
  * host process.
  *
- * The guest kernel is code inside the host process, so the host's socket API
- * is this same kernel's: open, bind and send/recv are host system calls, and
- * the socket's readiness reaches the driver as a guest event vector. The
- * driver copies once between the skb and a flat buffer in each direction,
- * which is the one copy the design budgets for; a ring backend replaces the
- * buffer later without changing this interface.
+ * The guest kernel runs inside the host process, so open, bind, send and recv
+ * are host syscalls and socket readiness arrives as a guest event vector.
+ * Each direction copies once between an skb and a preallocated flat buffer.
  */
+#include <linux/cache.h>
 #include <linux/etherdevice.h>
 #include <linux/if.h>
 #include <linux/if_packet.h>
@@ -30,15 +28,32 @@
 #include <asm/host_call.h>
 
 /* TX uses ordinary Ethernet frames. Veth can deliver a full GSO skb on RX. */
-#define GFLUX_NET_RX_MAX (sizeof(struct virtio_net_hdr) + GSO_LEGACY_MAX_SIZE + VLAN_ETH_HLEN)
+#define GFLUX_NET_RX_MAX \
+	(sizeof(struct virtio_net_hdr) + GSO_LEGACY_MAX_SIZE + VLAN_ETH_HLEN)
+#define GFLUX_NET_TX_MAX \
+	(sizeof(struct virtio_net_hdr) + ETH_MAX_MTU + VLAN_ETH_HLEN)
 #define GFLUX_NET_NAME "gflux%d"
 
+/*
+ * Per-interface state. Read-mostly control fields, RX NAPI state, and TX
+ * scratch buffer are placed on separate cachelines to avoid false sharing
+ * when RX poll and ndo_start_xmit run concurrently on different CPUs.
+ *
+ * Ownership invariants:
+ *   - @host_fd, @rx_buf, @tx_buf are initialized in ndo_open() before NAPI
+ *     and TX queue start, and torn down in ndo_stop() after both stop.
+ *   - @rx_buf is exclusively owned by gflux_net_rx_poll() (serialized by NAPI).
+ *   - @tx_buf is exclusively owned by gflux_net_xmit() (serialized by the
+ *     single netdev TX queue HARD_TX_LOCK).
+ */
 struct gflux_net {
 	struct net_device *dev;
-	struct napi_struct napi;
-	struct net_device_stats stats;
 	int host_fd;
+
+	struct napi_struct napi ____cacheline_aligned_in_smp;
 	u8 *rx_buf;
+
+	u8 *tx_buf ____cacheline_aligned_in_smp;
 };
 
 /* Host interface the packet socket binds to, set from the guest command line. */
@@ -51,9 +66,9 @@ static int __init gflux_net_host_if_setup(char *str)
 }
 __setup("gflux_net.ifname=", gflux_net_host_if_setup);
 
-/* An empty boot-time name defers selection until OCI start, when the
- * runtime knows which interface Docker or CNI configured in this netns.
- * Static launches have no writable backend selector.
+/*
+ * An empty boot-time name defers selection until OCI start, when the runtime
+ * knows which interface Docker or CNI configured in this netns.
  */
 static ssize_t host_ifname_store(struct device *dev, struct device_attribute *attr,
 				 const char *buf, size_t len)
@@ -99,43 +114,45 @@ static int gflux_net_rx_poll(struct napi_struct *napi, int budget)
 		long len;
 
 		len = host_recvfrom(gn->host_fd, gn->rx_buf,
-				    GFLUX_NET_RX_MAX, MSG_DONTWAIT | MSG_TRUNC, NULL, NULL);
+				    GFLUX_NET_RX_MAX, MSG_DONTWAIT | MSG_TRUNC,
+				    NULL, NULL);
 		if (len < 0) {
 			if (len != -EAGAIN && len != -EINTR)
-				gn->stats.rx_errors++;
+				dev->stats.rx_errors++;
 			break;
 		}
 		work++;
 		if (len < sizeof(*hdr) + ETH_HLEN || len > GFLUX_NET_RX_MAX) {
-			gn->stats.rx_length_errors++;
+			dev->stats.rx_length_errors++;
 			continue;
 		}
 		len -= sizeof(*hdr);
 		if (!hdr->gso_type && len > dev->mtu + VLAN_ETH_HLEN) {
-			gn->stats.rx_length_errors++;
+			dev->stats.rx_length_errors++;
 			continue;
 		}
 		skb = netdev_alloc_skb_ip_align(dev, len);
 		if (!skb) {
-			gn->stats.rx_dropped++;
+			dev->stats.rx_dropped++;
 			continue;
 		}
 		skb_put_data(skb, hdr + 1, len);
-		/* The veth peer may hand us an skb before its checksum has
-		 * been filled in, or before TCP segmentation. Preserve the
-		 * packet socket's metadata while offsets still include L2.
+		/*
+		 * The veth peer may hand us an skb before checksum completion or
+		 * TCP segmentation. Preserve packet-socket metadata while
+		 * offsets still include L2.
 		 */
 		skb_reset_network_header(skb);
 		if (virtio_net_hdr_to_skb(skb, hdr, true)) {
-			gn->stats.rx_errors++;
+			dev->stats.rx_errors++;
 			dev_kfree_skb_any(skb);
 			continue;
 		}
 		if (hdr->flags & VIRTIO_NET_HDR_F_DATA_VALID)
 			skb->ip_summed = CHECKSUM_UNNECESSARY;
 		skb->protocol = eth_type_trans(skb, dev);
-		gn->stats.rx_packets++;
-		gn->stats.rx_bytes += len;
+		dev->stats.rx_packets++;
+		dev->stats.rx_bytes += len;
 		napi_gro_receive(napi, skb);
 	}
 	if (work < budget)
@@ -143,11 +160,7 @@ static int gflux_net_rx_poll(struct napi_struct *napi, int budget)
 	return work;
 }
 
-/*
- * The socket is ready for reading or writing. Both are handled by resuming
- * work that was stopped earlier, so nothing is drained here: the poll runs in
- * interrupt context and must not sleep.
- */
+/* Guest IRQ context: wake NAPI and stopped TX queue without blocking. */
 static void gflux_net_event(void *data)
 {
 	struct gflux_net *gn = data;
@@ -161,27 +174,21 @@ static netdev_tx_t gflux_net_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	struct gflux_net *gn = netdev_priv(dev);
 	unsigned int len = skb->len;
-	struct virtio_net_hdr *hdr;
+	struct virtio_net_hdr *hdr = (void *)gn->tx_buf;
 	long ret;
 
 	if (unlikely(gn->host_fd < 0 || len > dev->mtu + VLAN_ETH_HLEN)) {
-		gn->stats.tx_dropped++;
-		dev_kfree_skb_any(skb);
-		return NETDEV_TX_OK;
-	}
-	hdr = kmalloc(sizeof(*hdr) + len, GFP_ATOMIC);
-	if (unlikely(!hdr)) {
-		gn->stats.tx_dropped++;
+		dev->stats.tx_dropped++;
 		dev_kfree_skb_any(skb);
 		return NETDEV_TX_OK;
 	}
 	memset(hdr, 0, sizeof(*hdr));
 	skb_copy_bits(skb, 0, hdr + 1, len);
-	ret = host_sendto(gn->host_fd, hdr, sizeof(*hdr) + len, MSG_DONTWAIT, NULL, 0);
-	kfree(hdr);
+	ret = host_sendto(gn->host_fd, hdr, sizeof(*hdr) + len, MSG_DONTWAIT,
+			  NULL, 0);
 	if (ret == -ENOBUFS) {
-		/* Allocation failure in the host; no wake follows, so drop. */
-		gn->stats.tx_dropped++;
+		/* Host allocation failure; no wake follows, so drop. */
+		dev->stats.tx_dropped++;
 		dev_kfree_skb_any(skb);
 		return NETDEV_TX_OK;
 	}
@@ -190,37 +197,21 @@ static netdev_tx_t gflux_net_xmit(struct sk_buff *skb, struct net_device *dev)
 
 		netif_stop_queue(dev);
 		/*
-		 * The readiness event is edge triggered: a wake that arrived
-		 * before the queue stopped would be lost. Ask once.
+		 * Readiness is edge-triggered: probe once so a wake that
+		 * arrived before netif_stop_queue() is not lost.
 		 */
 		if (host_poll(&pfd, 1, 0) > 0)
 			netif_wake_queue(dev);
 		return NETDEV_TX_BUSY;
 	}
 	if (ret != sizeof(*hdr) + len) {
-		gn->stats.tx_errors++;
+		dev->stats.tx_errors++;
 	} else {
-		gn->stats.tx_packets++;
-		gn->stats.tx_bytes += len;
+		dev->stats.tx_packets++;
+		dev->stats.tx_bytes += len;
 	}
 	dev_kfree_skb_any(skb);
 	return NETDEV_TX_OK;
-}
-
-static void gflux_net_get_stats64(struct net_device *dev,
-				  struct rtnl_link_stats64 *stats)
-{
-	struct gflux_net *gn = netdev_priv(dev);
-
-	stats->rx_packets = gn->stats.rx_packets;
-	stats->tx_packets = gn->stats.tx_packets;
-	stats->rx_bytes = gn->stats.rx_bytes;
-	stats->tx_bytes = gn->stats.tx_bytes;
-	stats->rx_errors = gn->stats.rx_errors;
-	stats->tx_errors = gn->stats.tx_errors;
-	stats->rx_dropped = gn->stats.rx_dropped;
-	stats->tx_dropped = gn->stats.tx_dropped;
-	stats->rx_length_errors = gn->stats.rx_length_errors;
 }
 
 static int gflux_net_open(struct net_device *dev)
@@ -239,7 +230,8 @@ static int gflux_net_open(struct net_device *dev)
 	fd = host_socket(AF_PACKET, SOCK_RAW, 0);
 	if (fd < 0)
 		return fd;
-	err = host_setsockopt(fd, SOL_PACKET, PACKET_VNET_HDR, &vnet_hdr, sizeof(vnet_hdr));
+	err = host_setsockopt(fd, SOL_PACKET, PACKET_VNET_HDR, &vnet_hdr,
+			      sizeof(vnet_hdr));
 	if (err < 0)
 		goto close;
 	strscpy(ifr.ifr_name, gflux_net_host_if, IFNAMSIZ);
@@ -250,7 +242,7 @@ static int gflux_net_open(struct net_device *dev)
 	err = host_bind(fd, (struct sockaddr *)&sll, sizeof(sll));
 	if (err < 0)
 		goto close;
-	/* Frames of this interface reach the socket even if not addressed to us. */
+	/* Deliver all frames on the host interface regardless of MAC. */
 	mreq.mr_ifindex = sll.sll_ifindex;
 	mreq.mr_type = PACKET_MR_PROMISC;
 	err = host_setsockopt(fd, SOL_PACKET, PACKET_ADD_MEMBERSHIP, &mreq,
@@ -258,29 +250,32 @@ static int gflux_net_open(struct net_device *dev)
 	if (err < 0)
 		goto close;
 
-	/* The guest stack builds frames from dev_addr: take the host's. */
+	/* The guest stack builds frames from dev_addr: inherit the host's MAC. */
 	err = host_ioctl(fd, SIOCGIFHWADDR, (unsigned long)&ifr);
 	if (err < 0)
 		goto close;
 	eth_hw_addr_set(dev, ifr.ifr_hwaddr.sa_data);
 
 	gn->rx_buf = kvmalloc(GFLUX_NET_RX_MAX, GFP_KERNEL);
-	if (!gn->rx_buf) {
+	gn->tx_buf = kvmalloc(GFLUX_NET_TX_MAX, GFP_KERNEL);
+	if (!gn->rx_buf || !gn->tx_buf) {
 		err = -ENOMEM;
-		goto close;
+		goto free_bufs;
 	}
 	err = gflux_host_event_register(fd, POLLIN | POLLOUT | POLLERR | POLLHUP,
 					gflux_net_event, gn);
 	if (err < 0)
-		goto free_buf;
+		goto free_bufs;
 	gn->host_fd = fd;
 	napi_enable(&gn->napi);
 	netif_start_queue(dev);
 	netif_carrier_on(dev);
 	return 0;
 
-free_buf:
+free_bufs:
+	kvfree(gn->tx_buf);
 	kvfree(gn->rx_buf);
+	gn->tx_buf = NULL;
 	gn->rx_buf = NULL;
 close:
 	host_close(fd);
@@ -302,7 +297,9 @@ static int gflux_net_stop(struct net_device *dev)
 		gn->host_fd = -1;
 		host_close(fd);
 	}
+	kvfree(gn->tx_buf);
 	kvfree(gn->rx_buf);
+	gn->tx_buf = NULL;
 	gn->rx_buf = NULL;
 	return 0;
 }
@@ -311,7 +308,6 @@ static const struct net_device_ops gflux_net_ops = {
 	.ndo_open = gflux_net_open,
 	.ndo_stop = gflux_net_stop,
 	.ndo_start_xmit = gflux_net_xmit,
-	.ndo_get_stats64 = gflux_net_get_stats64,
 };
 
 static void gflux_net_setup(struct net_device *dev)

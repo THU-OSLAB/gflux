@@ -221,45 +221,58 @@ unsigned long __clear_user(void __user *addr, unsigned long size)
 }
 EXPORT_SYMBOL(__clear_user);
 
-/* The host bootstrap passes input strings, never an application pointer. */
+/*
+ * Copy or measure a NUL-terminated string across user pages.
+ *
+ * For application memory, each page is scanned with strnlen() and copied with
+ * memcpy() under the leaf PTL; writing an explicit NUL when len < n ensures
+ * termination even if a concurrent user thread mutates the page after strnlen.
+ * Returns length including NUL (up to @size + 1 if unterminated), or 0 on fault.
+ */
 static unsigned long user_string(char *dst, unsigned long addr, unsigned long size)
 {
 	unsigned long done = 0;
-	bool host = current->thread.host_uaccess;
+
+	if (unlikely(current->thread.host_uaccess)) {
+		while (done < size) {
+			unsigned long n = min(size - done,
+					      PAGE_SIZE - offset_in_page(addr));
+			unsigned long i;
+
+			if (!access_ok((void __user *)addr, n))
+				return 0;
+			for (i = 0; i < n; i++) {
+				char c;
+
+				if (gflux_copy_host(&c, (const char *)addr + i, 1))
+					return 0;
+				if (dst)
+					dst[done + i] = c;
+				if (!c)
+					return done + i + 1;
+			}
+			done += n;
+			addr += n;
+		}
+		return size + 1;
+	}
 
 	while (done < size) {
 		struct gflux_user_page page;
 		unsigned long n = min(size - done, PAGE_SIZE - offset_in_page(addr));
-		const char *src;
-		unsigned long i;
+		unsigned long len;
 
-		if (host) {
-			if (!access_ok((void __user *)addr, n))
-				return 0;
-			src = (const char *)addr;
-		} else {
-			if (!user_page_lock(addr, false, false, &page))
-				return 0;
-			src = page.addr;
+		if (!user_page_lock(addr, false, false, &page))
+			return 0;
+		len = strnlen(page.addr, n);
+		if (dst) {
+			memcpy(dst + done, page.addr, len);
+			if (len < n)
+				dst[done + len] = '\0';
 		}
-		for (i = 0; i < n; i++) {
-			char c;
-
-			if (host) {
-				if (gflux_copy_host(&c, src + i, 1))
-					return 0;
-			} else {
-				c = READ_ONCE(src[i]);
-			}
-			if (dst)
-				dst[done + i] = c;
-			if (!c)
-				break;
-		}
-		if (!host)
-			user_page_unlock(&page);
-		if (i < n)
-			return done + i + 1;
+		user_page_unlock(&page);
+		if (len < n)
+			return done + len + 1;
 		done += n;
 		addr += n;
 	}

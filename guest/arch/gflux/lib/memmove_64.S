@@ -41,54 +41,8 @@ SYM_FUNC_START(__memmove)
 .Lmemmove_begin_forward:
 	movq %rdx, %rcx
 	rep movsb
-	ret
+	RET
 
-	/*
-	 * movsq instruction have many startup latency
-	 * so we handle small size by general register.
-	 */
-	cmp  $680, %rdx
-	jb	3f
-	/*
-	 * movsq instruction is only good for aligned case.
-	 */
-
-	cmpb %dil, %sil
-	je 4f
-3:
-	sub $0x20, %rdx
-	/*
-	 * We gobble 32 bytes forward in each loop.
-	 */
-5:
-	sub $0x20, %rdx
-	movq 0*8(%rsi), %r11
-	movq 1*8(%rsi), %r10
-	movq 2*8(%rsi), %r9
-	movq 3*8(%rsi), %r8
-	leaq 4*8(%rsi), %rsi
-
-	movq %r11, 0*8(%rdi)
-	movq %r10, 1*8(%rdi)
-	movq %r9, 2*8(%rdi)
-	movq %r8, 3*8(%rdi)
-	leaq 4*8(%rdi), %rdi
-	jae 5b
-	addq $0x20, %rdx
-	jmp 1f
-	/*
-	 * Handle data forward by movsq.
-	 */
-	.p2align 4
-4:
-	movq %rdx, %rcx
-	movq -8(%rsi, %rdx), %r11
-	lea -8(%rdi, %rdx), %r10
-	shrq $3, %rcx
-	rep movsq
-	movq %r11, (%r10)
-	jmp 13f
-.Lmemmove_end_forward:
 
 	/*
 	 * Handle data backward by movsq.

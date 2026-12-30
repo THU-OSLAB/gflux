@@ -9,7 +9,7 @@
  */
 #include <linux/ioctl.h>
 
-#define GFLUX_DEV_IO_BASE 0x1000
+#define GFLUX_DEV_IO_BASE 'G'
 #ifndef __ASSEMBLY__
 #include <linux/types.h>
 #include <gflux/signal.h>
@@ -17,7 +17,7 @@
 
 #define GFLUX_DEV_IO_ASPACE_CREATE _IO(GFLUX_DEV_IO_BASE, 0x49)
 #define GFLUX_DEV_IO_ASPACE_DESTROY _IO(GFLUX_DEV_IO_BASE, 0x4a)
-#define GFLUX_DEV_IO_MAP_VMALLOC _IO(GFLUX_DEV_IO_BASE, 0x4c)
+#define GFLUX_DEV_IO_MAP_VMALLOC _IOW(GFLUX_DEV_IO_BASE, 0x4c, struct gflux_vmalloc_map)
 
 /* REGISTER_RAM takes a byte size starting at GFLUX_PHYS_BASE. */
 #define GFLUX_DEV_IO_REGISTER_RAM _IO(GFLUX_DEV_IO_BASE, 0x46)
@@ -55,6 +55,10 @@ struct gflux_ready_batch {
 #define GFLUX_DEV_IO_EVENT_TAKE _IOR(GFLUX_DEV_IO_BASE, 0x4f, struct gflux_ready_batch)
 
 #define GFLUX_DEV_IO_EVENT_ARM _IOW(GFLUX_DEV_IO_BASE, 0x51, struct gflux_ready_event)
+
+_Static_assert(sizeof(struct gflux_host_event) == 16, "gflux_host_event size");
+_Static_assert(sizeof(struct gflux_ready_event) == 8, "gflux_ready_event size");
+_Static_assert(sizeof(struct gflux_ready_batch) == 128, "gflux_ready_batch size");
 
 /* The shadow module's device. Each open file is one guest instance. */
 #define GFLUX_DEV_NAME "gflux"

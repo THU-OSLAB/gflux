@@ -2,10 +2,11 @@
 #ifndef _GFLUX_KMOD_MM_H
 #define _GFLUX_KMOD_MM_H
 
+#include <linux/cache.h>
 #include <linux/kref.h>
-#include <linux/rcupdate.h>
 #include <linux/list.h>
 #include <linux/mmu_notifier.h>
+#include <linux/rcupdate.h>
 #include <linux/refcount.h>
 #include <linux/types.h>
 #include <linux/xarray.h>
@@ -18,60 +19,82 @@ struct file;
 struct inode;
 struct mm_struct;
 
-/* A 2 MiB VA range belongs to one stripe. Its XArray lock also
- * protects the PTEs, slot chains and nonempty tables in that stripe.
+/*
+ * One 2 MiB VA stripe of an application address space. Its XArray lock also
+ * serializes shadow PTEs, reverse-map chains, and mapped_tables in the stripe.
+ * Cacheline-aligned so concurrent faults on distinct stripes never false-share.
  */
 struct gflux_pte_stripe {
 	struct xarray rmap;
 	struct list_head mapped_tables;
 } ____cacheline_aligned_in_smp;
 
+/*
+ * Shadow page-table root for one guest address space.
+ *
+ * Lock ordering: root_lock (directory install, watermark update, destroy flag)
+ * is acquired before any stripe rmap lock; revokes and destruction drop
+ * root_lock before walking leaves. Never nested with ctx->invalidate_lock.
+ */
 struct gflux_aspace {
+	/* Read-mostly fields set at creation (destroyed flips once at teardown). */
 	pgd_t *root;
 	u32 key;
-	atomic64_t tlb_gen;
-	struct kref refs;
-	/* Directory creation and address space lifetime. */
-	spinlock_t root_lock;
 	unsigned int nr_stripes;
-	/* Lower-level pages allocated by this root. */
-	struct list_head table_pages;
+	bool destroyed;
+
+	/* Hot mutable state separated from read-mostly lookup fields. */
+	atomic64_t tlb_gen ____cacheline_aligned_in_smp;
 	u64 watermark;
 	/* Callers that cleared leaves and have not flushed yet. */
 	atomic_t pending_flushes;
-	/* No publication succeeds any more. */
-	bool destroyed;
+	struct kref refs;
+	/* Directory creation, watermark monotonic updates, and teardown flag. */
+	spinlock_t root_lock;
+	/* Lower-level pages allocated by this root; freed on last kref put. */
+	struct list_head table_pages;
 	struct rcu_head rcu;
+
 	/* Fixed at root creation, even when more vCPUs register later. */
 	struct gflux_pte_stripe stripes[];
 };
 
+/*
+ * Per-guest-instance kernel state tied to one open /dev/gflux file and host mm.
+ * Read-mostly registries sit apart from mmu_notifier invalidation state and
+ * the host-event readiness table to prevent cross-CPU cacheline bouncing.
+ */
 struct gflux_mm_ctx {
+	/* Read-mostly metadata and RCU-readable registries. */
 	struct mm_struct *mm;
+	unsigned long ram_end;
+	/* Set for the rest of the context lifetime before teardown starts. */
+	bool dead;
 	struct xarray aspaces;
 	/* vCPU number to registered vCPU, for posting guest vectors. */
 	struct xarray vcpus;
-	/* Host descriptor readiness bound to guest event vectors. */
-	struct gflux_host_event_table host_events;
 	u32 next_aspace_id;
-	unsigned long ram_end;
+	struct mmu_notifier notifier;
+
 	/*
 	 * Host invalidation of guest mappings. A publication snapshots
 	 * invalidate_seq before GUP and commits only if neither the sequence nor
 	 * the in-progress count changed; see aspace.c.
 	 */
-	struct mmu_notifier notifier;
-	spinlock_t invalidate_lock;
+	spinlock_t invalidate_lock ____cacheline_aligned_in_smp;
 	u64 invalidate_seq;
 	unsigned int invalidate_in_progress;
-	/* Set for the rest of the context lifetime before teardown starts. */
-	bool dead;
+
+	/* Host descriptor readiness bound to guest event vectors. */
+	struct gflux_host_event_table host_events ____cacheline_aligned_in_smp;
 };
 
 int gflux_mm_open(struct inode *inode, struct file *file);
 int gflux_mm_release(struct inode *inode, struct file *file);
 int gflux_map_vmalloc(struct gflux_mm_ctx *ctx, unsigned long arg);
 
+void gflux_aspace_init(void);
+void gflux_aspace_exit(void);
 int gflux_aspace_notifier_register(struct gflux_mm_ctx *ctx);
 int gflux_register_ram(struct gflux_mm_ctx *ctx, unsigned long size);
 int gflux_pte_batch(struct gflux_mm_ctx *ctx, unsigned long arg);

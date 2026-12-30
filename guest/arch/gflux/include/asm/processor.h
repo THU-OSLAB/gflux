@@ -149,8 +149,6 @@ extern void fill_cpuinfo(struct cpuinfo_x86 *c);
 /* The top stack page holds xstate; the saved user registers sit below it. */
 #define task_xstate(p) (task_stack_page(p) + THREAD_SIZE - PAGE_SIZE)
 #define task_stack_top(p) ((unsigned long)(task_xstate(p)))
-#define irq_stack_top(p) \
-	((unsigned long)(task_stack_page(p) + (THREAD_SIZE / 2)))
 #define task_sys_regs(p) ((void *)task_stack_top(p) - sizeof(struct pt_regs))
 #define task_pt_regs(p) (p->thread.regs)
 
@@ -185,13 +183,11 @@ struct mm_struct;
 #define STACK_TOP 			0x400000000000
 #define STACK_TOP_MAX 		STACK_TOP
 
-#define KERNEL_UNMAPPED_BASE 	0x80000000000UL
 #define VMALLOC_START 		GFLUX_VMALLOC_START
-#define PKMAP_BASE 			(((VMALLOC_START - 2 * PAGE_SIZE) - LAST_PKMAP * PAGE_SIZE) & PMD_MASK)
 #define VMALLOC_END			GFLUX_VMALLOC_END
 #define MODULES_VADDR		VMALLOC_START
 #define MODULES_END			VMALLOC_END
-#define MODULES_LEN			(MODULES_VADDR - MODULES_END)
+#define MODULES_LEN			(MODULES_END - MODULES_VADDR)
 
 void start_thread(struct pt_regs *regs, unsigned long new_ip,
 		  unsigned long new_sp);

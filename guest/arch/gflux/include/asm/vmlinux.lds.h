@@ -4,10 +4,6 @@
 /* we encode our own __ro_after_init section */
 #define RO_AFTER_INIT_DATA
 
-#ifdef __MINGW32__
-#define RODATA_SECTION .rdata
-#endif
-
 #include <asm-generic/vmlinux.lds.h>
 /* Keep the guest load image and its explicit per-CPU program header. */
 #define GFLUX_PERCPU_SECTION(cacheline, vaddr, phdr) \

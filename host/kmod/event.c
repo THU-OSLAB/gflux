@@ -13,9 +13,16 @@
  * descriptor closed while bound stays alive until unbind or context release.
  * Task-owned wait queues can disappear earlier and notify us via POLLFREE.
  *
- * A binding is keyed by the descriptor number the calling host process sees.
- * Dedicated vectors and queued readiness use the same wait-queue hooks.
+ * Locking and lifetime:
+ * - table->lock serializes bind, unbind, and table counters.
+ * - table->ready_lock (IRQ-safe) serializes queued readiness masks and the
+ *   table->ready list; it nests inside table->lock and wait-queue locks.
+ * - gflux_host_event_arm() looks up entries in table->bindings under RCU;
+ *   unbind removes wait queues, transitions state to UNBOUND under ready_lock,
+ *   and frees the entry via kfree_rcu().
  */
+#include <linux/atomic.h>
+#include <linux/bits.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/limits.h>
@@ -34,11 +41,26 @@
 #define GFLUX_HOST_EVENT_QUEUES 4
 
 /* Bit n of struct gflux_thread_state.pending is guest vector n. */
-#define GFLUX_HOST_EVENT_VECTORS 64
+#define GFLUX_HOST_EVENT_VECTORS BITS_PER_LONG
+
+/*
+ * Binding lifecycle state (stored in entry->state):
+ *   BINDING    - vfs_poll() in progress; wakes must not raise the vCPU yet.
+ *   EARLY_WAKE - dedicated wake arrived during vfs_poll(); bind replays it.
+ *   ACTIVE     - bound and eligible for wakes and arming.
+ *   UNBOUND    - detached from wait queues; no further wakes or arming allowed.
+ */
+enum gflux_event_state {
+	GFLUX_EVENT_BINDING = 0,
+	GFLUX_EVENT_EARLY_WAKE,
+	GFLUX_EVENT_ACTIVE,
+	GFLUX_EVENT_UNBOUND,
+};
 
 struct gflux_host_event_entry {
 	struct gflux_host_event_table *queue;
 	struct list_head ready;
+	/* Queued-mode per-event-bit state; protected by queue->ready_lock. */
 	__poll_t pending, armed, deferred;
 	u32 fd;
 	u32 events;
@@ -48,9 +70,19 @@ struct gflux_host_event_entry {
 	poll_table pt;
 	unsigned int nr_queues;
 	bool queue_overflow;
+	atomic_t state;
 	wait_queue_head_t *queues[GFLUX_HOST_EVENT_QUEUES];
 	wait_queue_entry_t wait[GFLUX_HOST_EVENT_QUEUES];
+	struct rcu_head rcu;
 };
+
+void gflux_host_events_init(struct gflux_mm_ctx *ctx)
+{
+	mutex_init(&ctx->host_events.lock);
+	xa_init(&ctx->host_events.bindings);
+	INIT_LIST_HEAD(&ctx->host_events.ready);
+	spin_lock_init(&ctx->host_events.ready_lock);
+}
 
 /*
  * POLLIN and POLLOUT are also woken through their normal-data bits, and ERR
@@ -67,6 +99,31 @@ static __poll_t gflux_host_event_wake_mask(u32 events)
 	return mask;
 }
 
+static bool gflux_host_event_queue_locked(struct gflux_host_event_entry *entry,
+					  __poll_t mask)
+{
+	struct gflux_host_event_table *queue = entry->queue;
+	bool kick;
+
+	lockdep_assert_held(&queue->ready_lock);
+	if (mask & EPOLLRDNORM)
+		mask |= EPOLLIN;
+	if (mask & EPOLLWRNORM)
+		mask |= EPOLLOUT;
+	mask &= entry->events | EPOLLERR | EPOLLHUP;
+	/* Keep an edge that races the guest's EAGAIN and rearm. */
+	entry->deferred |= mask & ~entry->armed;
+	mask &= entry->armed;
+	kick = mask && list_empty(&queue->ready);
+	if (mask) {
+		entry->armed &= ~mask;
+		if (!entry->pending)
+			list_add_tail(&entry->ready, &queue->ready);
+		entry->pending |= mask;
+	}
+	return kick;
+}
+
 static void gflux_host_event_post(struct gflux_host_event_entry *entry, __poll_t mask)
 {
 	struct gflux_host_event_table *queue = entry->queue;
@@ -78,25 +135,25 @@ static void gflux_host_event_post(struct gflux_host_event_entry *entry, __poll_t
 	if (queue) {
 		bool kick;
 
-		if (mask & EPOLLRDNORM)
-			mask |= EPOLLIN;
-		if (mask & EPOLLWRNORM)
-			mask |= EPOLLOUT;
-		mask &= entry->events | EPOLLERR | EPOLLHUP;
 		spin_lock_irqsave(&queue->ready_lock, flags);
-		/* Keep an edge that races the guest's EAGAIN and rearm. */
-		entry->deferred |= mask & ~entry->armed;
-		mask &= entry->armed;
-		kick = mask && list_empty(&queue->ready);
-		if (mask) {
-			entry->armed &= ~mask;
-			if (!entry->pending)
-				list_add_tail(&entry->ready, &queue->ready);
-			entry->pending |= mask;
-		}
+		kick = gflux_host_event_queue_locked(entry, mask);
 		spin_unlock_irqrestore(&queue->ready_lock, flags);
 		if (!kick)
 			return;
+	} else {
+		int state = atomic_read(&entry->state);
+
+		if (unlikely(state != GFLUX_EVENT_ACTIVE)) {
+			/*
+			 * Suppress wakes during vfs_poll() and record that one
+			 * fired so bind replays it. If bind activated the entry
+			 * concurrently, cmpxchg returns ACTIVE and we raise now.
+			 */
+			if (state != GFLUX_EVENT_BINDING ||
+			    atomic_cmpxchg(&entry->state, GFLUX_EVENT_BINDING,
+					   GFLUX_EVENT_EARLY_WAKE) != GFLUX_EVENT_ACTIVE)
+				return;
+		}
 	}
 	gflux_vcpu_raise(entry->vcpu, entry->vector);
 }
@@ -107,9 +164,10 @@ static int gflux_host_event_wake(wait_queue_entry_t *wait, unsigned int mode,
 	struct gflux_host_event_entry *entry = wait->private;
 	__poll_t mask = key_to_poll(key);
 
-	/* signalfd waits on the polling task's sighand. Its wait queue
-	 * can disappear while the file is still open. The callback holds
-	 * the queue lock. Publish NULL only after the last entry access.
+	/*
+	 * signalfd waits on the polling task's sighand. Its wait queue can
+	 * disappear while the file is still open. The callback holds the queue
+	 * lock; publish NULL only after the last entry access.
 	 */
 	if (mask & POLLFREE) {
 		unsigned int i = wait - entry->wait;
@@ -147,9 +205,10 @@ static void gflux_host_event_remove_queues(struct gflux_host_event_entry *entry)
 {
 	unsigned int i;
 
-	/* wake_up_pollfree() requires an RCU grace period before freeing
-	 * the queue. If it races the load, remove_wait_queue serializes
-	 * with the callback and can remove an already empty list node.
+	/*
+	 * wake_up_pollfree() requires an RCU grace period before freeing the
+	 * queue. If it races the load, remove_wait_queue() serializes with the
+	 * callback and safely handles an already empty list node.
 	 */
 	rcu_read_lock();
 	for (i = 0; i < entry->nr_queues; i++) {
@@ -164,16 +223,19 @@ static void gflux_host_event_remove_queues(struct gflux_host_event_entry *entry)
 		unsigned long flags;
 
 		spin_lock_irqsave(&entry->queue->ready_lock, flags);
+		atomic_set(&entry->state, GFLUX_EVENT_UNBOUND);
+		entry->armed = 0;
+		entry->pending = 0;
 		list_del_init(&entry->ready);
 		spin_unlock_irqrestore(&entry->queue->ready_lock, flags);
+	} else {
+		atomic_set(&entry->state, GFLUX_EVENT_UNBOUND);
 	}
 }
 
 static int gflux_host_event_from_arg(struct gflux_host_event *event,
 				     unsigned long arg)
 {
-	if (!arg)
-		return -EINVAL;
 	if (copy_from_user(event, (const void __user *)arg, sizeof(*event)))
 		return -EFAULT;
 	return 0;
@@ -185,8 +247,7 @@ static int gflux_host_event_validate(const struct gflux_host_event *event)
 	if (!event->events ||
 	    (event->events & ~(u32)(POLLIN | POLLOUT | POLLPRI | POLLERR | POLLHUP)))
 		return -EINVAL;
-	if (event->fd > INT_MAX || event->cpu >= nr_cpu_ids ||
-	    event->vector >= GFLUX_HOST_EVENT_VECTORS)
+	if (event->fd > INT_MAX || event->vector >= GFLUX_HOST_EVENT_VECTORS)
 		return -EINVAL;
 	return 0;
 }
@@ -219,10 +280,10 @@ int gflux_host_event_bind(struct gflux_mm_ctx *ctx, unsigned long arg)
 	if (!entry)
 		return -ENOMEM;
 	INIT_LIST_HEAD(&entry->ready);
+	atomic_set(&entry->state, GFLUX_EVENT_BINDING);
 	entry->queue = queued ? table : NULL;
 	entry->fd = event.fd;
 	entry->events = event.events;
-	entry->armed = event.events | EPOLLERR | EPOLLHUP;
 	entry->vector = event.vector;
 	entry->vcpu = vcpu;
 	init_poll_funcptr(&entry->pt, gflux_host_event_add_queue);
@@ -257,6 +318,9 @@ int gflux_host_event_bind(struct gflux_mm_ctx *ctx, unsigned long arg)
 		ret = -EINVAL;
 		goto out_file;
 	}
+	ret = xa_reserve(&table->bindings, entry->fd, GFP_KERNEL_ACCOUNT);
+	if (ret)
+		goto out_file;
 	entry->file = file;
 	mask = vfs_poll(file, &entry->pt);
 	if (entry->queue_overflow) {
@@ -268,26 +332,40 @@ int gflux_host_event_bind(struct gflux_mm_ctx *ctx, unsigned long arg)
 		ret = -EINVAL;
 		goto out_queues;
 	}
-	ret = xa_insert(&table->bindings, entry->fd, entry, GFP_KERNEL_ACCOUNT);
-	if (ret)
-		goto out_queues;
+	/* Reservation holds the slot under table->lock, so store cannot allocate. */
+	WARN_ON_ONCE(xa_is_err(xa_store(&table->bindings, entry->fd, entry, GFP_NOWAIT)));
 	if (queued) {
+		unsigned long flags;
+		bool kick;
+
 		table->cpu = event.cpu;
 		table->vector = event.vector;
 		table->queued++;
+		spin_lock_irqsave(&table->ready_lock, flags);
+		atomic_set(&entry->state, GFLUX_EVENT_ACTIVE);
+		entry->armed = entry->events | EPOLLERR | EPOLLHUP;
+		mask = (mask & gflux_host_event_wake_mask(entry->events)) | entry->deferred;
+		entry->deferred = 0;
+		kick = mask && gflux_host_event_queue_locked(entry, mask);
+		spin_unlock_irqrestore(&table->ready_lock, flags);
+		if (kick)
+			gflux_vcpu_raise(entry->vcpu, entry->vector);
 	} else {
 		table->dedicated++;
+		if (atomic_xchg(&entry->state, GFLUX_EVENT_ACTIVE) == GFLUX_EVENT_EARLY_WAKE)
+			mask |= entry->events;
+		gflux_host_event_post(entry, mask);
 	}
-	gflux_host_event_post(entry, mask);
 	mutex_unlock(&table->lock);
 	return 0;
 
 out_queues:
+	xa_release(&table->bindings, entry->fd);
 	gflux_host_event_remove_queues(entry);
 out_file:
 	fput(file);
 out:
-	mutex_unlock(&ctx->host_events.lock);
+	mutex_unlock(&table->lock);
 	kfree(entry);
 	return ret;
 }
@@ -297,19 +375,13 @@ int gflux_host_event_unbind(struct gflux_mm_ctx *ctx, unsigned long arg)
 	struct gflux_host_event event;
 	struct gflux_host_event_entry *entry;
 	struct gflux_host_event_table *table = &ctx->host_events;
-	unsigned long flags;
 	int ret;
 
 	ret = gflux_host_event_from_arg(&event, arg);
 	if (ret)
 		return ret;
 	mutex_lock(&table->lock);
-	/* Serialize with ARM's lookup. Drop the lock before removing
-	 * wait entries because poll callbacks acquire it under queue locks.
-	 */
-	spin_lock_irqsave(&table->ready_lock, flags);
 	entry = xa_erase(&table->bindings, event.fd);
-	spin_unlock_irqrestore(&table->ready_lock, flags);
 	if (entry) {
 		gflux_host_event_remove_queues(entry);
 		if (entry->queue)
@@ -321,11 +393,12 @@ int gflux_host_event_unbind(struct gflux_mm_ctx *ctx, unsigned long arg)
 	if (!entry)
 		return -ENOENT;
 	fput(entry->file);
-	kfree(entry);
+	kfree_rcu(entry, rcu);
 	return 0;
 }
 
-/* An edge while disarmed is returned directly to the caller. Otherwise
+/*
+ * An edge while disarmed is returned directly to the caller. Otherwise
  * the next matching wake enqueues the fd and posts the interrupt.
  */
 int gflux_host_event_arm(struct gflux_mm_ctx *ctx, unsigned long arg)
@@ -338,19 +411,24 @@ int gflux_host_event_arm(struct gflux_mm_ctx *ctx, unsigned long arg)
 
 	if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
 		return -EFAULT;
-	/* UNBIND erases under the same lock before releasing the entry. */
-	spin_lock_irqsave(&table->ready_lock, flags);
+	/* RCU keeps entry alive across concurrent unbind until ready_lock sees UNBOUND. */
+	rcu_read_lock();
 	entry = xa_load(&table->bindings, req.fd);
 	if (entry && entry->queue && !(req.events & ~entry->events)) {
-		ret = entry->deferred & req.events;
-		entry->deferred &= ~req.events;
-		entry->armed |= req.events & ~ret;
+		spin_lock_irqsave(&table->ready_lock, flags);
+		if (atomic_read(&entry->state) == GFLUX_EVENT_ACTIVE) {
+			ret = entry->deferred & req.events;
+			entry->deferred &= ~req.events;
+			entry->armed |= req.events & ~ret;
+		}
+		spin_unlock_irqrestore(&table->ready_lock, flags);
 	}
-	spin_unlock_irqrestore(&table->ready_lock, flags);
+	rcu_read_unlock();
 	return ret;
 }
 
-/* Consume one batch per interrupt. If more records remain, post their
+/*
+ * Consume one batch per interrupt. If more records remain, post their
  * vector again rather than monopolising the guest CPU in its IRQ handler.
  */
 int gflux_host_event_take(struct gflux_mm_ctx *ctx, unsigned long arg)

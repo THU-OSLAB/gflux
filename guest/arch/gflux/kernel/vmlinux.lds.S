@@ -1,3 +1,4 @@
+#include <gflux/layout.h>
 /* SPDX-License-Identifier: GPL-2.0 */
 #include <asm/vmlinux.lds.h>
 #include <asm/thread_info.h>
@@ -21,7 +22,7 @@ PHDRS {
 
 SECTIONS
 {
-	. = 0x740000000000;
+		. = GFLUX_IMAGE_BASE;
 	.text : AT(ADDR(.text) - LOAD_OFFSET) ALIGN(PAGE_SIZE) {
 		_text = . ;
 		_stext = .;

@@ -1,5 +1,6 @@
 #![no_std]
-//! Runtime-independent boot image and launch contracts.
+//! Runtime-independent boot image, switcher, and launch ABI contracts.
+
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
@@ -13,6 +14,5 @@ pub mod guest_image;
 #[cfg(feature = "alloc")]
 pub mod launch;
 pub mod layout;
-pub mod mmap;
 pub mod signal;
 pub mod switcher;

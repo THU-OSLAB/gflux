@@ -30,7 +30,6 @@ struct pt_regs {
 	u64 di;
 	u64 ax;
 	u64 orig_ax; /* syscall */
-	u64 irq_vector; /* guest interrupt vector */
 	u64 ip;
 	union {
 		u64 flags;
