@@ -6,12 +6,12 @@
 #include <asm/host_call.h>
 #include <asm/file_io.h>
 #include <linux/dcache.h>
-#include <linux/mm.h>
 #include <linux/falloc.h>
 #include <linux/fcntl.h>
 #include <linux/fs.h>
 #include <linux/highmem.h>
 #include <linux/limits.h>
+#include <linux/mm.h>
 #include <linux/pagemap.h>
 #include <linux/slab.h>
 #include <linux/sprintf.h>
@@ -76,7 +76,7 @@ static int gflux_hostfs_cache_file_fd(struct file *file, fmode_t mode)
 			ret = dup;
 			goto out;
 		}
-		hi->read_fd = dup;
+		WRITE_ONCE(hi->read_fd, dup);
 	}
 	if ((mode & FMODE_WRITE) && hi->write_fd < 0) {
 		dup = host_fcntl(fd, F_DUPFD_CLOEXEC, 0);
@@ -84,7 +84,7 @@ static int gflux_hostfs_cache_file_fd(struct file *file, fmode_t mode)
 			ret = dup;
 			goto out;
 		}
-		hi->write_fd = dup;
+		WRITE_ONCE(hi->write_fd, dup);
 	}
 out:
 	mutex_unlock(&hi->open_lock);
@@ -103,29 +103,31 @@ int gflux_hostfs_open(struct inode *inode, struct file *file)
 
 	if (fd < 0) {
 		fd = gflux_hostfs_open_host(file->f_path.dentry, file->f_flags &
-					    ~(O_CREAT | O_EXCL | O_TRUNC | O_NOCTTY | O_APPEND));
+					    ~(O_CREAT | O_EXCL | O_TRUNC |
+					      O_NOCTTY | O_APPEND));
 		if (fd < 0)
 			return fd;
 	}
 	if (S_ISREG(inode->i_mode) && !gflux_hostfs_attr_valid(inode)) {
 		struct statx stx;
+		u64 seq = gflux_hostfs_attr_seq(inode);
 
 		if (!gflux_hostfs_statx(fd, "", AT_EMPTY_PATH, &stx))
-			gflux_hostfs_set_attr(inode, &stx);
+			gflux_hostfs_set_attr_seq(inode, &stx, seq);
 	}
-	gflux_hostfs_set_file_fd(file, fd);
-	if (file->f_mode & FMODE_READ)
-		file->f_mode |= FMODE_CAN_READ;
-	if (file->f_mode & FMODE_WRITE)
-		file->f_mode |= FMODE_CAN_WRITE;
-	if (file->f_flags & O_DIRECT)
+	if (S_ISDIR(inode->i_mode))
+		gflux_hostfs_set_dir_fresh(file, fd);
+	else
+		gflux_hostfs_set_file_fd(file, fd);
+	if (S_ISREG(inode->i_mode))
 		file->f_mode |= FMODE_CAN_ODIRECT;
 	return 0;
 }
 
 int gflux_hostfs_release(struct inode *inode, struct file *file)
 {
-	/* A writable shared mapping holds its file until the last unmap.
+	/*
+	 * A writable shared mapping holds its file until the last unmap.
 	 * Finish writeback before eviction can discard the guest page cache,
 	 * including when only a host descriptor still names the inode.
 	 */
@@ -160,13 +162,6 @@ static int gflux_hostfs_read_folio(struct file *file, struct folio *folio)
 	folio_end_read(folio, ret == 0);
 	return ret;
 }
-
-/*
- * The default readahead window is 32 pages, so one batch fills it with one
- * host call while keeping the iovec and kmap arrays small enough for the
- * kernel stack.
- */
-#define GFLUX_HOSTFS_READAHEAD_FOLIOS 32
 
 /*
  * A readahead request covers consecutive folios, so the batch is one host
@@ -219,16 +214,16 @@ static void gflux_hostfs_readahead_batch(struct gflux_hostfs_inode *hi,
 }
 
 /*
- * One preadv fills a batch, so a sequential read costs one host call per
- * readahead window instead of one per folio. Each folio contributes one
- * iovec of its own size, which also covers folios larger than a page.
+ * One preadv fills a batch of up to GFLUX_HOSTFS_IO_PAGES folios, so a
+ * sequential read costs one host call per readahead window instead of one per
+ * folio.  Each folio contributes one iovec of its own size.
  */
 static void gflux_hostfs_readahead(struct readahead_control *rac)
 {
 	struct gflux_hostfs_inode *hi = gflux_hostfs_i(rac->mapping->host);
-	struct folio *folios[GFLUX_HOSTFS_READAHEAD_FOLIOS];
-	struct iovec iov[GFLUX_HOSTFS_READAHEAD_FOLIOS];
-	void *kmap[GFLUX_HOSTFS_READAHEAD_FOLIOS];
+	struct folio *folios[GFLUX_HOSTFS_IO_PAGES];
+	struct iovec iov[GFLUX_HOSTFS_IO_PAGES];
+	void *kmap[GFLUX_HOSTFS_IO_PAGES];
 	unsigned int nr = 0;
 	struct folio *folio;
 
@@ -237,7 +232,7 @@ static void gflux_hostfs_readahead(struct readahead_control *rac)
 		folios[nr] = folio;
 		iov[nr].iov_base = kmap[nr];
 		iov[nr].iov_len = folio_size(folio);
-		if (++nr == GFLUX_HOSTFS_READAHEAD_FOLIOS) {
+		if (++nr == GFLUX_HOSTFS_IO_PAGES) {
 			gflux_hostfs_readahead_batch(hi, folios, iov, kmap, nr);
 			nr = 0;
 		}
@@ -246,40 +241,117 @@ static void gflux_hostfs_readahead(struct readahead_control *rac)
 		gflux_hostfs_readahead_batch(hi, folios, iov, kmap, nr);
 }
 
+/*
+ * Submit one contiguous run of folios already marked PG_writeback (and
+ * unlocked) with a single host pwritev2, retrying short writes.  PG_writeback
+ * pins every folio in @mapping until folio_end_writeback() completes, so
+ * unwritten folios can be redirtied before clearing PG_writeback.
+ */
+static int gflux_hostfs_writepages_batch(struct address_space *mapping,
+					 struct writeback_control *wbc,
+					 struct folio **folios,
+					 struct iovec *iov, unsigned int nr,
+					 bool *written)
+{
+	struct gflux_hostfs_inode *hi = gflux_hostfs_i(mapping->host);
+	void *kmap[GFLUX_HOSTFS_IO_PAGES];
+	loff_t pos = folio_pos(folios[0]);
+	unsigned int i = 0, j;
+	int error = 0;
+
+	for (j = 0; j < nr; j++) {
+		kmap[j] = kmap_local_folio(folios[j], 0);
+		iov[j].iov_base = kmap[j];
+	}
+
+	while (i < nr) {
+		long ret = gflux_io_writev(hi->write_fd, iov + i, nr - i, pos, 0);
+
+		if (ret <= 0) {
+			error = ret ?: -EIO;
+			mapping_set_error(mapping, error);
+			break;
+		}
+		*written = true;
+		while (i < nr && ret >= (long)iov[i].iov_len) {
+			ret -= (long)iov[i].iov_len;
+			pos += iov[i].iov_len;
+			i++;
+		}
+		if (i < nr) {
+			iov[i].iov_base += ret;
+			iov[i].iov_len -= ret;
+			pos += ret;
+		}
+	}
+
+	for (j = nr; j-- > 0;) {
+		kunmap_local(kmap[j]);
+		if (j >= i)
+			folio_redirty_for_writepage(wbc, folios[j]);
+		folio_end_writeback(folios[j]);
+	}
+	return error;
+}
+
 static int gflux_hostfs_writepages(struct address_space *mapping,
-				  struct writeback_control *wbc)
+				   struct writeback_control *wbc)
 {
 	struct inode *inode = mapping->host;
+	struct folio *folios[GFLUX_HOSTFS_IO_PAGES];
+	struct iovec iov[GFLUX_HOSTFS_IO_PAGES];
 	struct folio *folio = NULL;
+	loff_t batch_end = 0;
+	unsigned int nr = 0;
+	bool written = false;
 	int error = 0;
 
 	while ((folio = writeback_iter(mapping, wbc, folio, &error))) {
 		loff_t pos = folio_pos(folio);
 		loff_t size = i_size_read(inode);
-		size_t len = size > pos ? min_t(loff_t, folio_size(folio), size - pos) : 0;
-		size_t done = 0;
-		void *buf = kmap_local_folio(folio, 0);
-		long ret = 0;
+		size_t len = size > pos ?
+			     min_t(loff_t, folio_size(folio), size - pos) : 0;
 
-		folio_start_writeback(folio);
-		while (done < len) {
-			struct iovec iov = { .iov_base = buf + done, .iov_len = len - done };
-
-			ret = gflux_io_writev(gflux_hostfs_i(inode)->write_fd, &iov, 1,
-					      pos + done, 0);
-			if (ret <= 0) {
-				error = ret ?: -EIO;
-				mapping_set_error(mapping, error);
-				folio_redirty_for_writepage(wbc, folio);
-				break;
-			}
-			done += ret;
+		error = 0;
+		if (!len) {
+			folio_unlock(folio);
+			continue;
 		}
-		kunmap_local(buf);
-		folio_end_writeback(folio);
+		if (nr && pos != batch_end) {
+			error = gflux_hostfs_writepages_batch(mapping, wbc,
+							      folios, iov, nr,
+							      &written);
+			nr = 0;
+			if (error && wbc->sync_mode != WB_SYNC_ALL) {
+				folio_redirty_for_writepage(wbc, folio);
+				folio_unlock(folio);
+				continue;
+			}
+		}
+		folio_start_writeback(folio);
 		folio_unlock(folio);
+		folios[nr] = folio;
+		iov[nr].iov_len = len;
+		batch_end = pos + len;
+		if (++nr == GFLUX_HOSTFS_IO_PAGES) {
+			int ret = gflux_hostfs_writepages_batch(mapping, wbc,
+								folios, iov, nr,
+								&written);
+
+			if (ret && !error)
+				error = ret;
+			nr = 0;
+		}
 	}
-	WRITE_ONCE(gflux_hostfs_i(inode)->attr_stale, true);
+	if (nr) {
+		int ret = gflux_hostfs_writepages_batch(mapping, wbc, folios,
+							iov, nr, &written);
+
+		if (ret && !error)
+			error = ret;
+	}
+	if (written)
+		gflux_hostfs_attr_invalidate(inode);
 	return error;
 }
 
@@ -290,8 +362,8 @@ static int gflux_hostfs_writepages(struct address_space *mapping,
  * form the host iovec. A write at @pos -1 appends at the host's end of file.
  * The host decides alignment for O_DIRECT, end of file and short transfers.
  */
-static ssize_t gflux_hostfs_host_io(struct file *file, struct iov_iter *iter, loff_t pos,
-				    bool write)
+static ssize_t gflux_hostfs_host_io(struct file *file, struct iov_iter *iter,
+				    loff_t pos, bool write)
 {
 	struct inode *inode = file_inode(file);
 	u64 memory_mount = gflux_hostfs_sb(inode->i_sb)->memory_mount;
@@ -377,15 +449,21 @@ static ssize_t gflux_hostfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
 /*
  * Write through the open's host descriptor, as direct I/O does: dirty mapped
  * pages are written back first and the written range of the page cache is
- * invalidated after. RWF_APPEND appends on this open file description, even
- * after unlink or rename. Its position then reports the actual end offset.
+ * invalidated after.  On MUTABLE exports, IOCB_APPEND delegates to host
+ * RWF_APPEND + lseek(SEEK_CUR) because an external host writer may extend the
+ * file concurrently.  On EXCLUSIVE exports, inode_lock() serializes all
+ * writers and generic_write_checks() sets ki_pos to i_size, so we write
+ * directly at ki_pos without RWF_APPEND or a trailing lseek().
  */
 static ssize_t gflux_hostfs_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct file *file = iocb->ki_filp;
 	struct inode *inode = file_inode(file);
+	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
 	long fd = gflux_hostfs_file_fd(file);
-	bool append = iocb->ki_flags & IOCB_APPEND;
+	bool host_append = (iocb->ki_flags & IOCB_APPEND) &&
+			   gflux_hostfs_sb(inode->i_sb)->cache ==
+			   GFLUX_HOSTFS_CACHE_MUTABLE;
 	loff_t end;
 	ssize_t ret;
 
@@ -396,25 +474,44 @@ static ssize_t gflux_hostfs_write_iter(struct kiocb *iocb, struct iov_iter *from
 	ret = file_remove_privs(file);
 	if (ret)
 		goto out;
-	/* Write back and drop cached pages of the range, as direct I/O does. */
-	ret = kiocb_invalidate_pages(iocb, iov_iter_count(from));
-	/* A page dirtied again under us only moves the write to the host. */
-	if (ret == -EBUSY)
-		ret = 0;
+	if (host_append) {
+		/* Host EOF may differ from cached i_size; flush dirty mapped pages first. */
+		ret = filemap_write_and_wait(inode->i_mapping);
+	} else {
+		/* Write back and drop cached pages of the range, as direct I/O does. */
+		ret = kiocb_invalidate_pages(iocb, iov_iter_count(from));
+		/* A page dirtied again under us only moves the write to the host. */
+		if (ret == -EBUSY)
+			ret = 0;
+	}
 	if (ret)
 		goto out;
-	task_io_account_write(iov_iter_count(from));
-	ret = gflux_hostfs_host_io(file, from, append ? -1 : iocb->ki_pos, true);
+	ret = gflux_hostfs_host_io(file, from, host_append ? -1 : iocb->ki_pos, true);
 	if (ret <= 0)
 		goto out;
-	end = append ? host_lseek(fd, 0, SEEK_CUR) : iocb->ki_pos + ret;
-	iocb->ki_pos = end - ret;
-	kiocb_invalidate_post_direct_write(iocb, ret);
+	task_io_account_write(ret);
+	end = host_append ? host_lseek(fd, 0, SEEK_CUR) : iocb->ki_pos + ret;
+	if (end < 0) {
+		if (inode->i_mapping->nrpages)
+			invalidate_inode_pages2(inode->i_mapping);
+		gflux_hostfs_attr_invalidate(inode);
+		ret = end;
+		goto out;
+	}
+	if (end >= ret) {
+		iocb->ki_pos = end - ret;
+		kiocb_invalidate_post_direct_write(iocb, ret);
+	} else if (inode->i_mapping->nrpages) {
+		invalidate_inode_pages2(inode->i_mapping);
+	}
 	iocb->ki_pos = end;
+	/* The host stamped mtime and ctime; update size and attr_seq atomically. */
+	spin_lock(&inode->i_lock);
 	if (end > i_size_read(inode))
 		i_size_write(inode, end);
-	/* The host stamped mtime and ctime. */
-	WRITE_ONCE(gflux_hostfs_i(inode)->attr_stale, true);
+	WRITE_ONCE(hi->attr_seq, hi->attr_seq + 1);
+	WRITE_ONCE(hi->attr_stale, true);
+	spin_unlock(&inode->i_lock);
 out:
 	inode_unlock(inode);
 	return ret > 0 ? generic_write_sync(iocb, ret) : ret;
@@ -444,7 +541,7 @@ const struct address_space_operations gflux_hostfs_aops = {
 };
 
 int gflux_hostfs_fsync(struct file *file, loff_t start, loff_t end,
-			     int datasync)
+		       int datasync)
 {
 	if (S_ISREG(file_inode(file)->i_mode)) {
 		int ret = file_write_and_wait_range(file, start, end);
@@ -461,7 +558,7 @@ int gflux_hostfs_fsync(struct file *file, loff_t start, loff_t end,
  * drop the affected cached range while page faults are held off.
  */
 static long gflux_hostfs_fallocate(struct file *file, int mode, loff_t offset,
-				  loff_t len)
+				   loff_t len)
 {
 	struct inode *inode = file_inode(file);
 	struct address_space *mapping = inode->i_mapping;
@@ -486,9 +583,10 @@ static long gflux_hostfs_fallocate(struct file *file, int mode, loff_t offset,
 	if (reshape)
 		truncate_pagecache_range(inode, offset, end);
 	ret = gflux_hostfs_statx(fd, "", AT_EMPTY_PATH, &stx);
-	if (!ret) {
+	if (!ret)
 		gflux_hostfs_set_attr(inode, &stx);
-	}
+	else
+		gflux_hostfs_attr_invalidate(inode);
 out:
 	if (reshape)
 		filemap_invalidate_unlock(mapping);

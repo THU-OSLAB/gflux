@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * gflux_hostfs extended attributes: a pass-through handler for every
- * namespace, the POSIX ACL inode operations, and the per-inode facts that
- * keep overlayfs's private-xattr probes off the host.
+ * namespace, the POSIX ACL inode operations, and the per-mount / per-inode
+ * negative caches that keep overlayfs's xattr probes off the host.
  */
 #include <asm/host_call.h>
 #include <linux/capability.h>
@@ -19,17 +19,14 @@
 #include "hostfs.h"
 
 /*
- * The VFS applies the per-namespace access rules (user.*, trusted.*,
- * security.* and the file-type limits) before calling a handler, so one
- * handler matching every name forwards the host filesystem's own view of
- * which attributes it stores.
- */
-
-/*
- * Namespaces whose absence the host reports per name.  A rejection is
- * remembered on the inode so overlayfs's trusted.overlay.* probes, issued
- * for every lower lookup, do not repeat the host call.  Other names are
- * not cached.
+ * The VFS applies per-namespace access rules (user.*, trusted.*, security.*
+ * and file-type limits) before invoking a handler, so one catch-all handler
+ * forwards the host filesystem's view of stored attributes.
+ *
+ * Host EOPNOTSUPP rejections (e.g. trusted.* without host CAP_SYS_ADMIN, or a
+ * host filesystem without xattr support) are cached per superblock in
+ * sbi->xattr_unsupported so overlayfs's trusted.overlay.* probes do not incur
+ * an openat+fgetxattr+close storm on every lower inode.
  */
 enum gflux_hostfs_xattr_class {
 	GFLUX_HOSTFS_XATTR_USER,
@@ -39,6 +36,7 @@ enum gflux_hostfs_xattr_class {
 };
 
 #define GFLUX_HOSTFS_XATTR_ALL ((1u << GFLUX_HOSTFS_XATTR_CLASSES) - 1)
+#define GFLUX_HOSTFS_XATTR_RETRIES 4
 
 static unsigned int gflux_hostfs_xattr_class(const char *name)
 {
@@ -52,11 +50,11 @@ static unsigned int gflux_hostfs_xattr_class(const char *name)
 }
 
 /*
- * A descriptor for f*xattr(2), which rejects O_PATH descriptors.  Regular
- * files reuse the descriptors opened for data I/O; everything else is
- * opened for the call.  Objects a descriptor cannot be obtained for
- * (symbolic links, sockets, and objects the host refuses to reopen) report
- * xattrs as unsupported: a failed lookup probe must not fail the lookup.
+ * Obtain a host descriptor usable with f*xattr(2) (which rejects O_PATH fds).
+ * Regular files reuse cached mmap backing descriptors when available; other
+ * objects are opened for the call (sets *@owned = true so caller closes it).
+ * Objects that cannot be opened (symlinks, sockets, devices under NODEV, or
+ * mode-000 files) report -EOPNOTSUPP so overlayfs lower probes never fail.
  */
 static long gflux_hostfs_xattr_fd(struct dentry *dentry, bool *owned)
 {
@@ -68,22 +66,12 @@ static long gflux_hostfs_xattr_fd(struct dentry *dentry, bool *owned)
 	if (S_ISLNK(inode->i_mode))
 		return -EOPNOTSUPP;
 	if (S_ISREG(inode->i_mode)) {
-		fd = READ_ONCE(hi->read_fd);
-		if (fd >= 0)
-			return fd;
-		fd = READ_ONCE(hi->write_fd);
+		fd = gflux_hostfs_inode_fd(hi);
 		if (fd >= 0)
 			return fd;
 	}
 	*owned = true;
 	fd = gflux_hostfs_open_host(dentry, O_RDONLY | O_NONBLOCK | O_NOCTTY);
-	/*
-	 * A descriptor may be impossible to get: the host mounts the export
-	 * with NODEV, so a device node fails with EACCES, a socket with
-	 * ENXIO, a link with ELOOP, and a mode-000 file may deny read. Report
-	 * no xattrs instead: overlayfs probes xattrs on every lower lookup and
-	 * an error here would fail the lookup or a copy-up.
-	 */
 	if (fd == -EACCES || fd == -EPERM || fd == -ENODEV || fd == -ENXIO ||
 	    fd == -ELOOP)
 		return -EOPNOTSUPP;
@@ -91,27 +79,60 @@ static long gflux_hostfs_xattr_fd(struct dentry *dentry, bool *owned)
 }
 
 /*
- * On an export only this guest writes, an empty host list is authoritative:
- * remember it so later getxattr(2) probes, including the private ones
- * overlayfs issues for every lower lookup, fail locally.  The caller's set
- * handler holds the same lock across its host call, so the cached fact
- * cannot miss a concurrent write.
+ * Probe and allocate a buffer for host_flistxattr() (@name == NULL) or
+ * host_fgetxattr() (@name != NULL), retrying on -ERANGE if the attribute grows
+ * between the size probe and the read.  Caller holds hi->xattr_lock.
+ * Returns > 0 with a caller-owned buffer in *@out, 0 if empty (*@out NULL),
+ * or a negative errno (*@out NULL).
  */
-static void gflux_hostfs_xattr_learn_empty(struct dentry *dentry, long fd)
+static ssize_t gflux_hostfs_xattr_read_alloc(long fd, const char *name,
+					     void **out)
 {
-	struct inode *inode = d_inode(dentry);
+	unsigned int tries;
+	long len = -ERANGE;
+
+	*out = NULL;
+	for (tries = 0; tries < GFLUX_HOSTFS_XATTR_RETRIES; tries++) {
+		void *buf;
+
+		len = name ? host_fgetxattr(fd, name, NULL, 0) :
+			     host_flistxattr(fd, NULL, 0);
+		if (len <= 0)
+			return len;
+		buf = kmalloc(len, GFP_KERNEL);
+		if (!buf)
+			return -ENOMEM;
+		len = name ? host_fgetxattr(fd, name, buf, len) :
+			     host_flistxattr(fd, buf, len);
+		if (len > 0) {
+			*out = buf;
+			return len;
+		}
+		kfree(buf);
+		if (len != -ERANGE)
+			return len;
+	}
+	return len;
+}
+
+/*
+ * On EXCLUSIVE and IMMUTABLE exports, an empty host xattr list is
+ * authoritative until this guest writes an xattr (serialized by xattr_lock).
+ */
+static void gflux_hostfs_xattr_learn_empty(struct inode *inode, long fd)
+{
 	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
 	long len;
 
 	if (gflux_hostfs_sb(inode->i_sb)->cache == GFLUX_HOSTFS_CACHE_MUTABLE)
 		return;
 	mutex_lock(&hi->xattr_lock);
-	if (!READ_ONCE(hi->xattr_empty) && !READ_ONCE(hi->xattr_nonempty)) {
+	if (READ_ONCE(hi->xattr_state) == GFLUX_XATTR_UNKNOWN) {
 		len = host_flistxattr(fd, NULL, 0);
 		if (len > 0)
-			WRITE_ONCE(hi->xattr_nonempty, true);
+			WRITE_ONCE(hi->xattr_state, GFLUX_XATTR_NONEMPTY);
 		else if (len == 0)
-			WRITE_ONCE(hi->xattr_empty, true);
+			WRITE_ONCE(hi->xattr_state, GFLUX_XATTR_EMPTY);
 	}
 	mutex_unlock(&hi->xattr_lock);
 }
@@ -121,24 +142,24 @@ static int gflux_hostfs_xattr_get(const struct xattr_handler *handler,
 				  const char *name, void *buffer, size_t size)
 {
 	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
+	struct gflux_hostfs_super *sbi = gflux_hostfs_sb(inode->i_sb);
 	unsigned int class = gflux_hostfs_xattr_class(name);
 	long fd, ret;
 	bool owned;
 
-	if (READ_ONCE(hi->xattr_empty))
-		return -ENODATA;
 	if (class < GFLUX_HOSTFS_XATTR_CLASSES &&
-	    (READ_ONCE(hi->xattr_unsupported) & (1u << class)))
+	    (atomic_read(&sbi->xattr_unsupported) & (1u << class)))
 		return -EOPNOTSUPP;
+	if (READ_ONCE(hi->xattr_state) == GFLUX_XATTR_EMPTY)
+		return -ENODATA;
 	fd = gflux_hostfs_xattr_fd(dentry, &owned);
 	if (fd < 0)
 		return fd;
 	ret = host_fgetxattr(fd, name, buffer, size);
 	if (ret == -EOPNOTSUPP && class < GFLUX_HOSTFS_XATTR_CLASSES)
-		WRITE_ONCE(hi->xattr_unsupported,
-			   READ_ONCE(hi->xattr_unsupported) | (1u << class));
+		atomic_or(1u << class, &sbi->xattr_unsupported);
 	else if (ret == -ENODATA)
-		gflux_hostfs_xattr_learn_empty(dentry, fd);
+		gflux_hostfs_xattr_learn_empty(inode, fd);
 	if (owned)
 		host_close(fd);
 	return ret;
@@ -151,12 +172,13 @@ static int gflux_hostfs_xattr_set(const struct xattr_handler *handler,
 				  size_t size, int flags)
 {
 	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
+	struct gflux_hostfs_super *sbi = gflux_hostfs_sb(inode->i_sb);
 	unsigned int class = gflux_hostfs_xattr_class(name);
 	long fd, ret;
 	bool owned;
 
-	/* The VFS removes an attribute by calling the set handler. */
-	if (!value && READ_ONCE(hi->xattr_empty))
+	/* The VFS removes an attribute by calling the set handler with NULL. */
+	if (!value && READ_ONCE(hi->xattr_state) == GFLUX_XATTR_EMPTY)
 		return -ENODATA;
 	fd = gflux_hostfs_xattr_fd(dentry, &owned);
 	if (fd < 0)
@@ -168,21 +190,18 @@ static int gflux_hostfs_xattr_set(const struct xattr_handler *handler,
 		ret = host_fremovexattr(fd, name);
 	if (!ret) {
 		if (value && class < GFLUX_HOSTFS_XATTR_CLASSES)
-			WRITE_ONCE(hi->xattr_unsupported,
-				   READ_ONCE(hi->xattr_unsupported) &
-				   ~(1u << class));
-		if (gflux_hostfs_sb(inode->i_sb)->cache != GFLUX_HOSTFS_CACHE_MUTABLE) {
-			WRITE_ONCE(hi->xattr_empty, false);
-			/* After a removal the list may have become empty. */
-			WRITE_ONCE(hi->xattr_nonempty, !!value);
-		}
+			atomic_andnot(1u << class, &sbi->xattr_unsupported);
+		if (sbi->cache != GFLUX_HOSTFS_CACHE_MUTABLE)
+			/* Removal may leave the object with no xattrs. */
+			WRITE_ONCE(hi->xattr_state, value ?
+				   GFLUX_XATTR_NONEMPTY : GFLUX_XATTR_UNKNOWN);
 	}
 	mutex_unlock(&hi->xattr_lock);
 	if (owned)
 		host_close(fd);
 	if (ret)
 		return ret;
-	WRITE_ONCE(hi->attr_stale, true);
+	gflux_hostfs_attr_invalidate(inode);
 	return 0;
 }
 
@@ -222,54 +241,31 @@ ssize_t gflux_hostfs_listxattr(struct dentry *dentry, char *list, size_t size)
 	struct inode *inode = d_inode(dentry);
 	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
 	struct gflux_hostfs_super *sbi = gflux_hostfs_sb(inode->i_sb);
-	char *names = NULL;
-	long fd, len;
-	ssize_t ret;
+	void *names;
+	ssize_t len;
+	long fd;
 	bool owned;
 
-	if (READ_ONCE(hi->xattr_empty))
+	if (READ_ONCE(hi->xattr_state) == GFLUX_XATTR_EMPTY)
 		return 0;
 	fd = gflux_hostfs_xattr_fd(dentry, &owned);
 	if (fd < 0)
 		return fd;
 	mutex_lock(&hi->xattr_lock);
-	len = host_flistxattr(fd, NULL, 0);
-	if (len < 0) {
-		if (len == -EOPNOTSUPP)
-			WRITE_ONCE(hi->xattr_unsupported,
-				   GFLUX_HOSTFS_XATTR_ALL);
-		mutex_unlock(&hi->xattr_lock);
-		ret = len;
-		goto out;
-	}
-	if (sbi->cache != GFLUX_HOSTFS_CACHE_MUTABLE) {
-		if (len > 0)
-			WRITE_ONCE(hi->xattr_nonempty, true);
-		else
-			WRITE_ONCE(hi->xattr_empty, true);
-	}
-	if (len > 0) {
-		names = kmalloc(len, GFP_KERNEL);
-		if (!names) {
-			mutex_unlock(&hi->xattr_lock);
-			ret = -ENOMEM;
-			goto out;
-		}
-		len = host_flistxattr(fd, names, len);
-		if (len < 0) {
-			mutex_unlock(&hi->xattr_lock);
-			ret = len;
-			goto out_free;
-		}
-	}
+	len = gflux_hostfs_xattr_read_alloc(fd, NULL, &names);
+	if (len == -EOPNOTSUPP)
+		atomic_or(GFLUX_HOSTFS_XATTR_ALL, &sbi->xattr_unsupported);
+	else if (len >= 0 && sbi->cache != GFLUX_HOSTFS_CACHE_MUTABLE)
+		WRITE_ONCE(hi->xattr_state,
+			   len > 0 ? GFLUX_XATTR_NONEMPTY : GFLUX_XATTR_EMPTY);
 	mutex_unlock(&hi->xattr_lock);
-	ret = gflux_hostfs_xattr_list_copy(names, len, list, size);
-out_free:
-	kfree(names);
-out:
 	if (owned)
 		host_close(fd);
-	return ret;
+	if (len > 0) {
+		len = gflux_hostfs_xattr_list_copy(names, len, list, size);
+		kfree(names);
+	}
+	return len;
 }
 
 /*
@@ -293,81 +289,64 @@ int gflux_hostfs_prepare_mode(struct inode *dir, umode_t *mode)
 	return 0;
 }
 
-#ifdef CONFIG_FS_POSIX_ACL
 /*
- * Read one POSIX ACL from the host.  ENODATA and EOPNOTSUPP both mean the
- * host object has no such ACL; the VFS rejects ACLs on symbolic links
- * before this point.
+ * Read one POSIX ACL from host descriptor @fd.  ENODATA and EOPNOTSUPP both
+ * mean the object has no such ACL.
  */
-static struct posix_acl *gflux_hostfs_acl_read(struct dentry *dentry, int type)
+static struct posix_acl *gflux_hostfs_acl_read_fd(struct inode *inode, long fd,
+						  int type)
 {
-	struct inode *inode = d_inode(dentry);
 	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
-	const char *name = posix_acl_xattr_name(type);
 	struct posix_acl *acl;
 	void *value;
-	long fd, len;
-	bool owned;
+	ssize_t len;
 
-	if (READ_ONCE(hi->xattr_empty))
-		return NULL;
-	fd = gflux_hostfs_xattr_fd(dentry, &owned);
-	if (fd < 0)
-		return fd == -EOPNOTSUPP ? NULL : ERR_PTR(fd);
 	/* The two host calls must see one value; set_acl() takes this lock. */
 	mutex_lock(&hi->xattr_lock);
-	len = host_fgetxattr(fd, name, NULL, 0);
-	if (len > 0) {
-		value = kmalloc(len, GFP_KERNEL);
-		if (!value) {
-			acl = ERR_PTR(-ENOMEM);
-		} else {
-			len = host_fgetxattr(fd, name, value, len);
-			if (len < 0)
-				acl = (len == -ENODATA ||
-				       len == -EOPNOTSUPP) ? NULL : ERR_PTR(len);
-			else if (len == 0)
-				acl = NULL;
-			else
-				acl = posix_acl_from_xattr(&init_user_ns,
-							   value, len);
-			kfree(value);
-		}
-	} else if (len == 0 || len == -ENODATA || len == -EOPNOTSUPP) {
-		acl = NULL;
-	} else {
-		acl = ERR_PTR(len);
-	}
+	len = gflux_hostfs_xattr_read_alloc(fd, posix_acl_xattr_name(type), &value);
 	mutex_unlock(&hi->xattr_lock);
-	if (owned)
-		host_close(fd);
-	return acl;
-}
-
-struct posix_acl *gflux_hostfs_get_acl(struct mnt_idmap *idmap,
-				       struct dentry *dentry, int type)
-{
-	return gflux_hostfs_acl_read(dentry, type);
+	if (len > 0) {
+		acl = posix_acl_from_xattr(&init_user_ns, value, len);
+		kfree(value);
+		return acl;
+	}
+	if (len == 0 || len == -ENODATA || len == -EOPNOTSUPP)
+		return NULL;
+	return ERR_PTR(len);
 }
 
 /*
- * The permission path has an inode but no dentry; any alias locates the
- * host object.  Without one (an unlinked inode) report no ACL and let the
- * mode bits decide, as the file no longer has a host name.
+ * Fetch POSIX ACL @type for @inode.  Any alias dentry locates the host object;
+ * if the inode is unlinked, fall back to a cached backing fd if open, else
+ * report no ACL and let the mode bits decide.
  */
 struct posix_acl *gflux_hostfs_get_inode_acl(struct inode *inode, int type,
 					     bool rcu)
 {
+	struct gflux_hostfs_inode *hi = gflux_hostfs_i(inode);
 	struct posix_acl *acl;
 	struct dentry *dentry;
+	bool owned = false;
+	long fd;
 
 	if (rcu)
 		return ERR_PTR(-ECHILD);
-	dentry = d_find_alias(inode);
-	if (!dentry)
+	if (READ_ONCE(hi->xattr_state) == GFLUX_XATTR_EMPTY)
 		return NULL;
-	acl = gflux_hostfs_acl_read(dentry, type);
-	dput(dentry);
+	dentry = d_find_alias(inode);
+	if (dentry) {
+		fd = gflux_hostfs_xattr_fd(dentry, &owned);
+		dput(dentry);
+		if (fd < 0)
+			return fd == -EOPNOTSUPP ? NULL : ERR_PTR(fd);
+	} else {
+		fd = gflux_hostfs_inode_fd(hi);
+		if (fd < 0)
+			return NULL;
+	}
+	acl = gflux_hostfs_acl_read_fd(inode, fd, type);
+	if (owned)
+		host_close(fd);
 	return acl;
 }
 
@@ -402,11 +381,9 @@ int gflux_hostfs_set_acl(struct mnt_idmap *idmap, struct dentry *dentry,
 		if (err == -ENODATA)
 			err = 0;
 	}
-	if (!err && gflux_hostfs_sb(inode->i_sb)->cache != GFLUX_HOSTFS_CACHE_MUTABLE) {
+	if (!err && gflux_hostfs_sb(inode->i_sb)->cache != GFLUX_HOSTFS_CACHE_MUTABLE)
 		/* The host may have dropped a redundant ACL. */
-		WRITE_ONCE(hi->xattr_empty, false);
-		WRITE_ONCE(hi->xattr_nonempty, false);
-	}
+		WRITE_ONCE(hi->xattr_state, GFLUX_XATTR_UNKNOWN);
 	mutex_unlock(&hi->xattr_lock);
 	if (!err) {
 		struct statx stx;
@@ -414,6 +391,8 @@ int gflux_hostfs_set_acl(struct mnt_idmap *idmap, struct dentry *dentry,
 		/* The host may have folded the ACL into the mode bits. */
 		if (!gflux_hostfs_statx(fd, "", AT_EMPTY_PATH, &stx))
 			gflux_hostfs_set_attr(inode, &stx);
+		else
+			gflux_hostfs_attr_invalidate(inode);
 		set_cached_acl(inode, type, acl);
 	}
 	if (owned)
@@ -422,7 +401,6 @@ out:
 	kfree(value);
 	return err;
 }
-#endif /* CONFIG_FS_POSIX_ACL */
 
 static const struct xattr_handler gflux_hostfs_xattr_handler = {
 	.prefix = "",	/* match any name; the VFS checks the namespaces */

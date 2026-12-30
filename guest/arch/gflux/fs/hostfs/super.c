@@ -18,15 +18,15 @@
 #include <linux/slab.h>
 #include <linux/stat.h>
 #include <linux/statfs.h>
-#include <linux/magic.h>
 #include <linux/string.h>
 #include "hostfs.h"
 
 /*
- * Exports the bootstrap registered: each tag names the inherited host
- * descriptor of a detached mount tree. Each export is mounted once, by the
- * bootstrap or by init; afterwards no task reaches the descriptor through a
- * mount, so a workload with CAP_SYS_ADMIN cannot mount host files.
+ * Exports registered during bootstrap: each tag names the inherited host
+ * descriptor of a detached mount tree.  Each export is mounted at most once
+ * (enforced by @mounted under gflux_hostfs_exports_lock) and registration is
+ * closed once gflux_hostfs_seal() runs, so a workload with CAP_SYS_ADMIN
+ * cannot register or remount host files.
  */
 struct gflux_hostfs_export {
 	char tag[GFLUX_HOSTFS_TAG_MAX];
@@ -121,10 +121,10 @@ static int gflux_hostfs_fill_super(struct super_block *sb, struct fs_context *fc
 		return -ENOMEM;
 	sbi->fd = export->fd;
 	/*
-	 * The existing "shared" option selects mutable caching.  A read-only
-	 * export of the tree is immutable: this guest cannot write it and the
+	 * The "shared" mount option selects mutable caching.  A read-only
+	 * export without it is immutable: this guest cannot write it and the
 	 * export contract promises the host leaves it unchanged.  Any other
-	 * export is changed only by this guest.
+	 * export is exclusive to this guest.
 	 */
 	if (export->shared)
 		sbi->cache = GFLUX_HOSTFS_CACHE_MUTABLE;
@@ -132,8 +132,6 @@ static int gflux_hostfs_fill_super(struct super_block *sb, struct fs_context *fc
 		sbi->cache = GFLUX_HOSTFS_CACHE_IMMUTABLE;
 	else
 		sbi->cache = GFLUX_HOSTFS_CACHE_EXCLUSIVE;
-	spin_lock_init(&sbi->dir_lock);
-	INIT_LIST_HEAD(&sbi->dir_lru);
 	sbi->host_uid = host_geteuid();
 	sbi->host_gid = host_getegid();
 	sb->s_fs_info = sbi;
@@ -143,12 +141,11 @@ static int gflux_hostfs_fill_super(struct super_block *sb, struct fs_context *fc
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_op = &gflux_hostfs_sb_ops;
 	sb->s_xattr = gflux_hostfs_xattr_handlers;
-#ifdef CONFIG_FS_POSIX_ACL
 	sb->s_flags |= SB_POSIXACL;
-#endif
 	if (sbi->cache == GFLUX_HOSTFS_CACHE_MUTABLE)
 		set_default_d_op(sb, &gflux_hostfs_mutable_dops);
-	/* Writeback needs a real BDI: the noop BDI has no writeback capability,
+	/*
+	 * Writeback needs a real BDI: the noop BDI has no writeback capability,
 	 * so dirty shared mappings would never reach the host and sync() would
 	 * skip this superblock.
 	 */
@@ -158,7 +155,8 @@ static int gflux_hostfs_fill_super(struct super_block *sb, struct fs_context *fc
 	err = gflux_hostfs_statx(sbi->fd, "", AT_EMPTY_PATH, &stx);
 	if (err)
 		return err;
-	/* RAM exports have no filesystem device queue. Do not extend this
+	/*
+	 * RAM exports have no filesystem device queue. Do not extend this
 	 * policy to a nested mount supplied by a recursive bind.
 	 */
 	if ((stx.stx_mask & STATX_MNT_ID) && !host_fstatfs(sbi->fd, &fs) &&
@@ -190,8 +188,8 @@ static const struct fs_parameter_spec gflux_hostfs_params[] = {
 /*
  * "fd" registers the context's source tag for an inherited host descriptor;
  * "shared" selects mutable caching for an export the host may change.  A
- * read-only mount selects immutable caching among the rest.  Both are
- * bootstrap-only.
+ * read-only mount selects immutable caching among the rest.  Both options are
+ * bootstrap-only and rejected once gflux_hostfs_seal() has run.
  */
 static int gflux_hostfs_parse_param(struct fs_context *fc,
 				    struct fs_parameter *param)
@@ -200,9 +198,11 @@ static int gflux_hostfs_parse_param(struct fs_context *fc,
 	struct fs_parse_result result;
 	int opt, err = 0;
 
-	/* The VFS normally consumes "source" before this callback.  Kernels
+	/*
+	 * The VFS normally consumes "source" before this callback.  Kernels
 	 * using the fsconfig compatibility path may pass it through instead.
-	 * Keep source-only mounts usable after bootstrap sealing. */
+	 * Keep source-only mounts usable after bootstrap sealing.
+	 */
 	if (READ_ONCE(gflux_hostfs_sealed) && !strcmp(param->key, "source")) {
 		if (!fc->source) {
 			fc->source = kstrdup(param->string, GFP_KERNEL);
@@ -216,29 +216,24 @@ static int gflux_hostfs_parse_param(struct fs_context *fc,
 		return opt;
 	if (!fc->source || strlen(fc->source) >= GFLUX_HOSTFS_TAG_MAX)
 		return invalf(fc, "gflux_hostfs: export needs a tag");
+	if (READ_ONCE(gflux_hostfs_sealed))
+		return -EPERM;
+
 	mutex_lock(&gflux_hostfs_exports_lock);
 	export = gflux_hostfs_find(fc->source);
 	if (opt == Opt_shared) {
-		if (READ_ONCE(gflux_hostfs_sealed))
-			err = -EPERM;
-		else if (export)
+		if (export)
 			export->shared = true;
 		else
 			err = -ENOENT;
-	} else if (opt == Opt_fd) {
-		if (READ_ONCE(gflux_hostfs_sealed))
-			err = -EPERM;
-		else if (export)
-			err = -EEXIST;
-		else if (gflux_hostfs_nr_exports == GFLUX_HOSTFS_MAX_EXPORTS)
-			err = -ENOSPC;
-		else {
-			export = &gflux_hostfs_exports[gflux_hostfs_nr_exports++];
-			strscpy(export->tag, fc->source);
-			export->fd = result.uint_32;
-		}
+	} else if (export) {
+		err = -EEXIST;
+	} else if (gflux_hostfs_nr_exports == GFLUX_HOSTFS_MAX_EXPORTS) {
+		err = -ENOSPC;
 	} else {
-		err = export ? 0 : -ENOENT;
+		export = &gflux_hostfs_exports[gflux_hostfs_nr_exports++];
+		strscpy(export->tag, fc->source);
+		export->fd = result.uint_32;
 	}
 	mutex_unlock(&gflux_hostfs_exports_lock);
 	return err;
