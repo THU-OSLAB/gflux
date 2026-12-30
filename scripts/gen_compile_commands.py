@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Generate Linux/kmod C compilation commands; Rust uses Cargo metadata."""
+"""Generate compile_commands.json from Kbuild .*.cmd files under <build-dir>/kernel.
+
+Rust crates use Cargo metadata; host/kmod is built separately via `make kmod`.
+"""
 
 import argparse
 import json
@@ -9,7 +12,7 @@ import re
 import tempfile
 
 
-# Kbuild uses savedcmd_, while tools/build uses cmd_ (often after dependencies).
+# Kbuild uses savedcmd_, while some rules use cmd_ (often after dependencies).
 # Like the kernel's gen_compile_commands.py, omit post-compile shell commands.
 COMMAND = re.compile(r"^(?:savedcmd|cmd)_[^ ]*\.o := (.* )([^ ]*\.[cS]) *(?:;|$)")
 
@@ -37,15 +40,13 @@ def collect(command_dir, working_dir):
 def main():
     root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build-dir", type=Path, default=root / "build")
+    parser.add_argument("--build-dir", type=Path, default=root / "build/linux")
     parser.add_argument("--output", type=Path, default=root / "compile_commands.json")
     args = parser.parse_args()
-    build = args.build_dir.resolve()
-    runtime = collect(build / "obj", root)
-    kernel = collect(build / "kernel", build / "kernel")
-    entries = runtime + kernel
+    kernel_dir = args.build_dir.resolve() / "kernel"
+    entries = collect(kernel_dir, kernel_dir)
     if not entries:
-        parser.error("no saved compile commands found; build gflux first")
+        parser.error("no saved compile commands found; build the guest kernel first")
     entries.sort(key=lambda entry: (entry["file"], entry["directory"], entry["command"]))
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +62,7 @@ def main():
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    print(f"  COMPDB  {output} ({len(runtime)} runtime, {len(kernel)} kernel entries)")
+    print(f"  COMPDB  {output} ({len(entries)} kernel entries)")
 
 
 if __name__ == "__main__":

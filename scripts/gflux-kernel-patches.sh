@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Use the same transaction engine and source lock as the guest port.
+# Run guest Linux patch operations under the shared transaction engine and lock.
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source "$repo_root/scripts/kernel-paths.sh"
 mode=${1:-check}
 if (($#)); then
     shift
@@ -18,6 +17,4 @@ case "$mode" in
         ;;
 esac
 exec python3 "$repo_root/scripts/linux-patches.py" \
-    --source "$GFLUX_LINUX_SOURCE" \
-    --patch-dir "$GFLUX_KERNEL_PATCHES" \
     --cwd "$repo_root" --expect "$expect" "$mode" "$@"

@@ -7,7 +7,7 @@ KCONFIG ?= defconfig
 
 .PHONY: help info
 help:
-	@echo 'gflux: make [build|check|run|kmod]'
+	@echo 'gflux: make [build|check|run|kmod|compile-commands]'
 	@echo 'Build output: $(BUILD_DIR); override BUILD_DIR if needed.'
 	@echo 'Run: make run ... RUN_ARGS="run --config BOOT_JSON"'
 

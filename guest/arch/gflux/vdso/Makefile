@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0
-include $(GFLUX_ROOT)/scripts/vdso-rules.mk
 
 obj-y += image.o blob.o
 targets += vclock_gettime.o gate.o vdso.so
@@ -18,6 +17,10 @@ $(obj)/vclock_gettime.o: $(GFLUX_VDSO_CLOCK_SOURCE) FORCE
 	$(call if_changed_rule,cc_o_c)
 
 $(obj)/blob.o: $(obj)/vdso.so
+
+# The vDSO must be self-contained without dynamic relocations.
+cmd_vdso_check = if $(READELF) -rW $@ | grep -v _NONE | grep -q " R_\w*_"; \
+	then (echo >&2 "$@: dynamic relocations are not supported"; rm -f $@; /bin/false); fi
 
 quiet_cmd_gflux_vdso = VDSOLD  $@
       cmd_gflux_vdso = $(LD) -shared --hash-style=both -Bsymbolic --no-undefined \

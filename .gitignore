@@ -10,12 +10,6 @@ build/
 __pycache__/
 .cache/
 
-# Project designs and experiment notes are maintained outside this repository.
-/docs/
-/host-call-interface-proposal.md
-/core-leasing-design.md
-/linux/GFLUX.md
-
 # Host runtime/module build products and cross-libc staging.
 /host/kmod/**/*.o
 /host/kmod/**/*.ko

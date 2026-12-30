@@ -8,7 +8,7 @@ $(shell mkdir -p $(out) $(uapi))
 syscall64 := $(src)/syscall_64.tbl
 
 syshdr := $(srctree)/scripts/syscallhdr.sh
-systbl := $(src)/syscalltbl.sh
+systbl := $(srctree)/scripts/syscalltbl.sh
 offset :=
 prefix :=
 

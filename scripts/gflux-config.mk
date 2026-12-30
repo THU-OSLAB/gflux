@@ -1,51 +1,47 @@
-SMP_ORIGIN := $(origin SMP)
-MAX_CPUS_ORIGIN := $(origin MAX_CPUS)
+export CROSS_COMPILE := $(CROSS_COMPILE)
+export CC := $(CROSS_COMPILE)gcc
+export LD := $(CROSS_COMPILE)ld
+export AR := $(CROSS_COMPILE)ar
+
 gflux_input_origins := command line environment environment override
+gflux_smp_given := $(filter $(gflux_input_origins),$(origin SMP))
+gflux_max_cpus_given := $(filter $(gflux_input_origins),$(origin MAX_CPUS))
 
-define gflux_set_config_var
-$(eval CONFIG_GFLUX_$(1) := $(2))
-$(eval export CONFIG_GFLUX_$(1))
-endef
+gflux_flag_enabled = $(if $(filter-out 0 n N no NO false FALSE,$(strip $(1))),y,)
+gflux_int_ge = $(strip $(shell [ "$(strip $(1))" -ge "$(2)" ] 2>/dev/null && printf y))
 
-define gflux_flag_enabled
-$(if $(filter-out 0 n N no NO false FALSE,$(strip $(1))),y,)
-endef
+CONFIG_EXPORTS := GFLUX_MAX_CPUS GFLUX_SMP
 
-define gflux_int_gt_one
-$(strip $(shell [ "$(strip $(1))" -gt 1 ] 2>/dev/null && printf y))
-endef
-
-define gflux_configure_gnu
-    export CROSS_COMPILE := $(CROSS_COMPILE)
-    export CC := $(CROSS_COMPILE)gcc
-    export LD := $(CROSS_COMPILE)ld
-    export AR := $(CROSS_COMPILE)ar
-    $(eval LD := $(CROSS_COMPILE)ld)
-    $(eval CC := $(CROSS_COMPILE)gcc)
-endef
-
-define gflux_apply_build_config
-	$(call gflux_configure_gnu)
-    $(if $(filter $(gflux_input_origins),$(MAX_CPUS_ORIGIN)),\
-        $(call gflux_set_config_var,MAX_CPUS,$(MAX_CPUS)),\
-        $(if $(strip $(CONFIG_GFLUX_MAX_CPUS)),,$(call gflux_set_config_var,MAX_CPUS,1)))
-    $(if $(call gflux_int_gt_one,$(CONFIG_GFLUX_MAX_CPUS)),\
-        $(if $(filter $(gflux_input_origins),$(SMP_ORIGIN)),\
-            $(if $(call gflux_flag_enabled,$(SMP)),$(call gflux_set_config_var,SMP,y),\
-                $(error MAX_CPUS=$(CONFIG_GFLUX_MAX_CPUS) requires SMP=1)),\
-            $(error MAX_CPUS=$(CONFIG_GFLUX_MAX_CPUS) requires SMP=1)),\
-        $(if $(filter $(gflux_input_origins),$(SMP_ORIGIN)),\
-            $(if $(call gflux_flag_enabled,$(SMP)),$(error SMP=1 requires MAX_CPUS>1),\
-                $(call gflux_set_config_var,SMP,n)),\
-            $(call gflux_set_config_var,SMP,n)))
-endef
-
-CONFIG_EXPORTS := $(addprefix GFLUX_,MAX_CPUS SMP)
-
-define gflux_reset_exported_config
-$(foreach name,$(CONFIG_EXPORTS),$(eval undefine CONFIG_$(name)))
-endef
+# Only override CONFIG_GFLUX_SMP / CONFIG_GFLUX_MAX_CPUS when the caller
+# explicitly provides SMP or MAX_CPUS; otherwise preserve defconfig / .config.
+ifneq ($(gflux_max_cpus_given),)
+  ifeq ($(call gflux_int_ge,$(MAX_CPUS),1),)
+    $(error invalid MAX_CPUS=$(MAX_CPUS); expected an integer >= 1)
+  endif
+  ifneq ($(call gflux_int_ge,$(MAX_CPUS),2),)
+    ifneq ($(gflux_smp_given),)
+      ifeq ($(call gflux_flag_enabled,$(SMP)),)
+        $(error MAX_CPUS=$(MAX_CPUS) requires SMP=1)
+      endif
+    endif
+    export CONFIG_GFLUX_SMP := y
+    export CONFIG_GFLUX_MAX_CPUS := $(strip $(MAX_CPUS))
+  else
+    ifneq ($(gflux_smp_given),)
+      ifneq ($(call gflux_flag_enabled,$(SMP)),)
+        $(error SMP=1 requires MAX_CPUS>1)
+      endif
+    endif
+    export CONFIG_GFLUX_SMP := n
+  endif
+else ifneq ($(gflux_smp_given),)
+  ifneq ($(call gflux_flag_enabled,$(SMP)),)
+    export CONFIG_GFLUX_SMP := y
+  else
+    export CONFIG_GFLUX_SMP := n
+  endif
+endif
 
 define gflux_kconfig_line
-$(if $(and $(filter GFLUX_MAX_CPUS,$(1)),$(filter-out y,$(CONFIG_GFLUX_SMP))),,$(if $(filter y,$(CONFIG_$(1))),CONFIG_$(1)=y,$(if $(filter n,$(CONFIG_$(1))),# CONFIG_$(1) is not set,CONFIG_$(1)=$(CONFIG_$(1)))))
+$(if $(strip $(CONFIG_$(1))),$(if $(filter y,$(CONFIG_$(1))),CONFIG_$(1)=y,$(if $(filter n,$(CONFIG_$(1))),# CONFIG_$(1) is not set,CONFIG_$(1)=$(CONFIG_$(1)))),)
 endef
