@@ -90,8 +90,7 @@ pub(super) async fn exec(state: &Path, options: &ExecOptions, guard: File) -> io
         (child.id().expect("newly spawned exec proxy"), Some(child))
     };
     drop(command);
-    set_nonblocking(&report)?;
-    let report = AsyncFdIo::new(report)?;
+    let report = nonblocking(report)?;
     let mut reply = Vec::new();
     let mut buffer = [0u8; 4096];
     loop {
@@ -141,7 +140,13 @@ pub(super) async fn proxy(args: Vec<String>) -> io::Result<u8> {
         .map_err(|_| error("malformed report descriptor"))?;
     // SAFETY: the runtime passed this inherited descriptor to this process alone.
     let mut report = unsafe { File::from_raw_fd(report) };
-    match Session::start(Path::new(state), Path::new(process), socket.first()).await {
+    match Session::start(
+        Path::new(state),
+        Path::new(process),
+        socket.first().map(Path::new),
+    )
+    .await
+    {
         Ok(session) => {
             report.write_all(&[0])?;
             drop(report);
@@ -193,62 +198,44 @@ enum Ready {
 }
 
 impl Session {
-    async fn start(state: &Path, process: &Path, socket: Option<&String>) -> io::Result<Self> {
+    async fn start(state: &Path, process: &Path, socket: Option<&Path>) -> io::Result<Self> {
         let request = exec_request(process)?;
         let connection = match member::Owner::load(state)? {
             Some(owner) => {
-                let fd = owner.connect(state)?;
-                set_nonblocking(&fd)?;
-                let connection = AsyncFdIo::new(fd)?;
-                send(
-                    &connection,
-                    Message::Target(state.file_name().unwrap().to_str().unwrap()),
-                )
-                .await?;
+                let connection = nonblocking(owner.connect(state)?)?;
+                let id = state.file_name().unwrap().to_str().unwrap();
+                send(&connection, Message::Target(id)).await?;
                 connection
             }
-            None => {
-                let fd = agent::connect(state)?;
-                set_nonblocking(&fd)?;
-                AsyncFdIo::new(fd)?
-            }
+            None => nonblocking(agent::connect(state)?)?,
         };
         Self::handshake(
             connection,
             Message::Request(&request.bytes),
-            request.terminal,
             request.console_size,
-            socket.map(Path::new),
+            socket,
         )
         .await
-    }
-
-    async fn open(
-        connection: OwnedFd,
-        first: Message<'_>,
-        tty: bool,
-        size: (u16, u16),
-        socket: Option<&Path>,
-    ) -> io::Result<Self> {
-        set_nonblocking(&connection)?;
-        Self::handshake(AsyncFdIo::new(connection)?, first, tty, size, socket).await
     }
 
     async fn handshake(
         connection: AsyncFdIo,
         first: Message<'_>,
-        tty: bool,
-        size: (u16, u16),
+        size: Option<(u16, u16)>,
         socket: Option<&Path>,
     ) -> io::Result<Self> {
-        let terminal = if tty {
-            let socket = socket.ok_or_else(|| error("terminal needs --console-socket"))?;
-            let slave = pty::open(socket, size.0, size.1)?;
-            setsid()?;
-            ioctl_tiocsctty(&slave)?;
-            Some(slave)
-        } else {
-            None
+        let terminal = match (size, socket) {
+            (Some((width, height)), Some(socket)) => {
+                let slave = pty::open(socket, width, height)?;
+                setsid()?;
+                ioctl_tiocsctty(&slave)?;
+                Some(slave)
+            }
+            (Some(_), None) => return Err(error("terminal needs --console-socket")),
+            (None, Some(_)) => {
+                return Err(error("--console-socket requires process.terminal=true"));
+            }
+            (None, None) => None,
         };
         let signals = Relay::install()?;
         send(&connection, first).await?;
@@ -271,11 +258,7 @@ impl Session {
             signals,
             terminal,
         } = self;
-        let stream = |fd: BorrowedFd<'_>| -> io::Result<AsyncFdIo> {
-            let owned = fd.try_clone_to_owned()?;
-            set_nonblocking(&owned)?;
-            AsyncFdIo::new(owned)
-        };
+        let stream = |fd: BorrowedFd<'_>| nonblocking(fd.try_clone_to_owned()?);
         let (input, stdout, stderr) = match &terminal {
             Some(terminal) => (
                 stream(terminal.as_fd())?,
@@ -334,7 +317,7 @@ impl Session {
                     let Some(signal) = signals.try_take()? else {
                         continue;
                     };
-                    let sent = match &terminal {
+                    writable = match &terminal {
                         Some(terminal) if signal == libc::SIGWINCH => {
                             let size = tcgetwinsize(terminal)?;
                             relay_send(
@@ -348,31 +331,21 @@ impl Session {
                         }
                         _ => relay_send(&connection, Message::Signal(signal as u8)).await?,
                     };
-                    if !sent {
-                        writable = false;
-                        input_open = false;
-                    }
                 }
                 Ready::Input => {
-                    let sent = match input.try_read(&mut data) {
-                        Ok(0) => {
-                            input_open = false;
-                            relay_send(&connection, Message::InputClosed).await?
-                        }
-                        Ok(length) => {
-                            relay_send(&connection, Message::Input(&data[..length])).await?
-                        }
+                    let length = match input.try_read(&mut data) {
+                        Ok(length) => length,
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                        Err(error) if error.raw_os_error() == Some(libc::EIO) => {
-                            input_open = false;
-                            relay_send(&connection, Message::InputClosed).await?
-                        }
+                        Err(error) if error.raw_os_error() == Some(libc::EIO) => 0,
                         Err(error) => return Err(error),
                     };
-                    if !sent {
-                        writable = false;
-                        input_open = false;
-                    }
+                    input_open = length != 0;
+                    let message = if input_open {
+                        Message::Input(&data[..length])
+                    } else {
+                        Message::InputClosed
+                    };
+                    writable = relay_send(&connection, message).await?;
                 }
             }
         }
@@ -383,18 +356,17 @@ impl Session {
 pub(super) async fn member(
     channel: OwnedFd,
     id: &str,
-    tty: bool,
-    size: (u16, u16),
+    size: Option<(u16, u16)>,
     socket: Option<&Path>,
 ) -> io::Result<u8> {
-    Session::open(channel, Message::Member(id), tty, size, socket)
+    Session::handshake(nonblocking(channel)?, Message::Member(id), size, socket)
         .await?
         .relay(Some(id))
         .await
 }
 
-fn set_nonblocking(fd: &impl AsFd) -> io::Result<()> {
-    let flags = fcntl_getfl(fd)?;
-    fcntl_setfl(fd, flags | OFlags::NONBLOCK)?;
-    Ok(())
+fn nonblocking(fd: OwnedFd) -> io::Result<AsyncFdIo> {
+    let flags = fcntl_getfl(&fd)?;
+    fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
+    AsyncFdIo::new(fd)
 }

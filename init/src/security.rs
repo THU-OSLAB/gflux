@@ -1,4 +1,4 @@
-//! Load the operator's compiled policy into the private guest kernel once.
+//! Load the configured policy into the private guest kernel once.
 use crate::mount;
 use rustix::mount::{UnmountFlags, unmount};
 use std::{fs, io};

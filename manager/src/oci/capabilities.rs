@@ -1,5 +1,6 @@
 //! Linux capability sets as named by the OCI runtime configuration.
 use super::invalid;
+use gflux_abi::launch::{CAP_COUNT, Capabilities as Sets};
 use serde::Deserialize;
 use std::io;
 
@@ -14,7 +15,7 @@ pub(super) struct Capabilities {
 }
 
 // Linux uapi capability bit order (CAP_CHOWN=0 through CAP_CHECKPOINT_RESTORE=40).
-pub(super) const CAPABILITY_NAMES: &[&str] = &[
+pub(super) const CAPABILITY_NAMES: [&str; CAP_COUNT] = [
     "CAP_CHOWN",
     "CAP_DAC_OVERRIDE",
     "CAP_DAC_READ_SEARCH",
@@ -57,106 +58,85 @@ pub(super) const CAPABILITY_NAMES: &[&str] = &[
     "CAP_BPF",
     "CAP_CHECKPOINT_RESTORE",
 ];
-const CAP_BOUNDING: usize = 0;
-const CAP_PERMITTED: usize = 1;
-const CAP_EFFECTIVE: usize = 2;
-const CAP_INHERITABLE: usize = 3;
-const CAP_AMBIENT: usize = 4;
-const CAP_SET_COUNT: usize = 5;
 
-pub(super) fn normalize_capabilities(
-    policy: Option<&Capabilities>,
-) -> io::Result<(u32, [u64; CAP_SET_COUNT])> {
+pub(super) fn normalize_capabilities(policy: Option<&Capabilities>) -> io::Result<Sets> {
+    let mut sets = Sets::default();
     let Some(policy) = policy else {
-        return Ok((0, [0; CAP_SET_COUNT]));
+        return Ok(sets);
     };
-    let mut present = 0;
-    let mut masks = [0; CAP_SET_COUNT];
     for (set, names) in [
-        (CAP_BOUNDING, &policy.bounding),
-        (CAP_PERMITTED, &policy.permitted),
-        (CAP_EFFECTIVE, &policy.effective),
-        (CAP_INHERITABLE, &policy.inheritable),
-        (CAP_AMBIENT, &policy.ambient),
+        (Sets::BOUNDING, &policy.bounding),
+        (Sets::PERMITTED, &policy.permitted),
+        (Sets::EFFECTIVE, &policy.effective),
+        (Sets::INHERITABLE, &policy.inheritable),
+        (Sets::AMBIENT, &policy.ambient),
     ] {
-        if let Some(names) = names {
-            present |= 1 << set;
-            for name in names {
-                let bit = CAPABILITY_NAMES
-                    .iter()
-                    .position(|known| known == name)
-                    .ok_or_else(|| {
-                        invalid(format!(
-                            "unknown capability {name}; refusing an unapplied policy"
-                        ))
-                    })?;
-                masks[set] |= 1u64 << bit;
-            }
+        let Some(names) = names else { continue };
+        sets.present |= 1 << set;
+        for name in names {
+            let bit = CAPABILITY_NAMES
+                .iter()
+                .position(|known| known == name)
+                .ok_or_else(|| invalid(format!("unknown capability {name}")))?;
+            sets.masks[set] |= 1u64 << bit;
         }
     }
-    // Docker serializes --cap-drop ALL as an empty capabilities object.
-    // Only an omitted object leaves the whole policy unspecified.
-    if present == 0 {
-        return Ok(((1 << CAP_SET_COUNT) - 1, masks));
+    // Docker serializes --cap-drop ALL as {}. Only omission leaves the policy unset.
+    if sets.present == 0 {
+        sets.present = Sets::ALL;
     }
-    if present & (1 << CAP_PERMITTED | 1 << CAP_EFFECTIVE)
-        == (1 << CAP_PERMITTED | 1 << CAP_EFFECTIVE)
-        && masks[CAP_EFFECTIVE] & !masks[CAP_PERMITTED] != 0
-    {
-        return Err(invalid(
-            "effective capabilities must be a subset of permitted",
-        ));
-    }
-    for required in [CAP_PERMITTED, CAP_INHERITABLE] {
-        if present & (1 << CAP_AMBIENT | 1 << required) == (1 << CAP_AMBIENT | 1 << required)
-            && masks[CAP_AMBIENT] & !masks[required] != 0
-        {
-            return Err(invalid(
-                "ambient capabilities must be permitted and inheritable",
-            ));
-        }
-    }
-    Ok((present, masks))
+    sets.validate().map_err(|_| {
+        invalid("effective and ambient capabilities must be permitted. Ambient capabilities must also be inheritable")
+    })?;
+    Ok(sets)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn parse(json: &str) -> io::Result<Sets> {
+        normalize_capabilities(serde_json::from_str::<Option<Capabilities>>(json)?.as_ref())
+    }
+
     #[test]
-    fn capability_fields_preserve_absent_versus_empty_and_validate_subsets() {
+    fn missing_empty_and_partial_capabilities_are_distinct() {
+        assert_eq!(normalize_capabilities(None).unwrap(), Sets::default());
         assert_eq!(
-            normalize_capabilities(None).unwrap(),
-            (0, [0; CAP_SET_COUNT])
+            parse("{}").unwrap(),
+            Sets {
+                present: 0b11111,
+                masks: [0; 5]
+            }
         );
-        let drop_all: Capabilities = serde_json::from_str("{}").unwrap();
-        assert_eq!(
-            normalize_capabilities(Some(&drop_all)).unwrap(),
-            (31, [0; CAP_SET_COUNT])
-        );
-        let empty: Capabilities =
-            serde_json::from_str(r#"{"bounding":[],"effective":[]}"#).unwrap();
-        assert_eq!(
-            normalize_capabilities(Some(&empty)).unwrap().0,
-            (1 << CAP_BOUNDING) | (1 << CAP_EFFECTIVE)
-        );
-        let cap: Capabilities = serde_json::from_str(r#"{"bounding":["CAP_SYS_NICE"],"permitted":["CAP_SYS_NICE"],"effective":["CAP_SYS_NICE"],"inheritable":["CAP_SYS_NICE"],"ambient":["CAP_SYS_NICE"]}"#).unwrap();
-        assert_eq!(
-            normalize_capabilities(Some(&cap)).unwrap(),
-            (31, [1 << 23; CAP_SET_COUNT])
-        );
-        let high: Capabilities =
-            serde_json::from_str(r#"{"bounding":["CAP_CHECKPOINT_RESTORE"]}"#).unwrap();
-        assert_eq!(
-            normalize_capabilities(Some(&high)).unwrap().1[CAP_BOUNDING],
-            1 << 40
-        );
+        let partial = parse(r#"{"bounding":[],"effective":[]}"#).unwrap();
+        assert_eq!(partial.present, 0b00101);
+        assert_eq!(partial.mask(Sets::BOUNDING), Some(0));
+        assert_eq!(partial.mask(Sets::PERMITTED), None);
+    }
+
+    #[test]
+    fn capability_masks_follow_wire_order_and_enforce_subsets() {
+        let sets = parse(
+            r#"{
+            "bounding":["CAP_CHECKPOINT_RESTORE"],
+            "permitted":["CAP_SYS_NICE","CAP_KILL"],
+            "effective":["CAP_SYS_NICE"],
+            "inheritable":["CAP_CHOWN","CAP_KILL"],
+            "ambient":["CAP_KILL"]
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(sets.present, 0b11111);
+        let (chown, kill, nice, restore) = (1, 1 << 5, 1 << 23, 1 << 40);
+        assert_eq!(sets.masks, [restore, nice | kill, nice, chown | kill, kill]);
         for json in [
             r#"{"effective":["CAP_KILL"],"permitted":[]}"#,
             r#"{"ambient":["CAP_CHOWN"],"inheritable":[]}"#,
+            r#"{"ambient":["CAP_CHOWN"],"permitted":[]}"#,
             r#"{"permitted":["CAP_UNKNOWN"]}"#,
         ] {
-            assert!(normalize_capabilities(Some(&serde_json::from_str(json).unwrap())).is_err());
+            assert!(parse(json).is_err(), "{json}");
         }
     }
 }

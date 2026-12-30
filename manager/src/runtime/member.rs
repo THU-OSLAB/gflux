@@ -30,7 +30,7 @@ fn is_sandbox(process: &Process) -> bool {
     process
         .identity
         .annotations
-        .get("io.kubernetes.cri.container-type")
+        .get(oci::pod::CONTAINER_TYPE)
         .is_some_and(|kind| kind == "sandbox")
 }
 
@@ -166,7 +166,6 @@ impl Owner {
             exec::member(
                 channel,
                 state.file_name().unwrap().to_str().unwrap(),
-                prepared.terminal,
                 prepared.console_size,
                 console,
             )

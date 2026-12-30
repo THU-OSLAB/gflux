@@ -8,19 +8,18 @@ use rustix::mount::{
     fsconfig_set_string, fsmount, fsopen, move_mount,
 };
 
-use crate::filesystem::{Exports, attachments};
+use crate::filesystem::Exports;
 use crate::mount;
 
 const LOWER: &str = "/gflux-lower";
 
-pub(super) fn mount(exports: &Exports) -> io::Result<()> {
+pub(super) fn mount(exports: &Exports, upper: &str) -> io::Result<()> {
     mount::mkdir(LOWER, 0o700)?;
     exports.mount(
         "gflux-root",
         c"/gflux-lower",
         libc::MS_RDONLY | libc::MS_NODEV,
     )?;
-    let upper = attachments::upper_target()?;
     let upper_dir = format!("{upper}/upper");
     let work_dir = format!("{upper}/work");
     mount::mkdir(&upper_dir, 0o700)?;

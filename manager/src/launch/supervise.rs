@@ -68,10 +68,7 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     }
     let description: Description =
         serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
-    let mut prepared = match control {
-        Some(directory) => oci::prepare_resources(&options.bundle, Some(directory), None)?,
-        None => oci::prepare_resources(&options.bundle, None, None)?,
-    };
+    let mut prepared = oci::prepare_resources(&options.bundle, control, None)?;
     // The supervisor is the process named by --pid-file. It creates or joins
     // the container network namespace before the host process starts, so the
     // caller that adopts /proc/<pid>/ns/net configures the same namespace
@@ -112,14 +109,14 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     file.write_all(&serde_json::to_vec(&config)?)?;
     file.sync_all()?;
     drop(file);
-    let _terminal = Terminal::acquire(prepared.terminal && options.console_socket.is_none())?;
+    let _terminal =
+        Terminal::acquire(prepared.console_size.is_some() && options.console_socket.is_none())?;
     let mut command = Command::new(executable);
     command.arg("run").arg("--config").arg(&config_path);
     if let Some(socket) = &options.console_socket {
-        if !prepared.terminal {
-            return Err(invalid("--console-socket requires process.terminal"));
-        }
-        let (width, height) = prepared.console_size;
+        let (width, height) = prepared
+            .console_size
+            .ok_or_else(|| invalid("--console-socket requires process.terminal=true"))?;
         pty::attach(&mut command, socket, width, height)?;
     }
     platform::fd::inherit(&mut command, trees);
@@ -274,7 +271,18 @@ mod tests {
             fs::create_dir(root.join("rootfs")).unwrap();
             fs::write(root.join("init"), b"fixture").unwrap();
             fs::write(root.join("kernel"), b"fixture").unwrap();
-            fs::write(root.join("config.json"),r#"{"ociVersion":"1.2.0","root":{"path":"rootfs"},"process":{"args":["/bin/true"],"env":["PATH=/bin"],"cwd":"/","terminal":false,"user":{"uid":0,"gid":0}},"linux":{"namespaces":[{"type":"mount"}]}}"#).unwrap();
+            fs::write(
+                root.join("config.json"),
+                r#"{
+                    "ociVersion":"1.2.0", "root":{"path":"rootfs"},
+                    "process":{
+                        "args":["/bin/true"], "env":["PATH=/bin"], "cwd":"/",
+                        "terminal":false, "oomScoreAdj":17, "user":{"uid":0,"gid":0}
+                    },
+                    "linux":{"namespaces":[{"type":"mount"}]}
+                }"#,
+            )
+            .unwrap();
             Self(root)
         }
     }
@@ -404,6 +412,7 @@ if sys.argv[1]=='describe':
 else:
     boot=json.loads(pathlib.Path(sys.argv[3]).read_text())
     assert len(boot['arguments'])==1
+    assert boot['oom_score_adj']==17
     control=pathlib.Path(sys.argv[3]).parent
     assert (control/'launch.bin').read_bytes().startswith(b'GFLXOCI8')
     pathlib.Path({record:?}).write_text(str(control))

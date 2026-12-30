@@ -1,6 +1,7 @@
 //! OCI process limits and guest cgroup v2 resource policy.
 use super::{config::Resources, invalid};
 use gflux_abi::boot::CgroupResources;
+use gflux_abi::launch;
 use serde::Deserialize;
 use std::io;
 
@@ -136,7 +137,7 @@ pub(super) fn cgroup(r: &Resources) -> io::Result<CgroupResources> {
     Ok(policy)
 }
 
-const RESOURCE_LIMITS: &[(&str, u32)] = &[
+const RESOURCE_LIMITS: [(&str, u32); launch::MAX_RLIMITS] = [
     ("RLIMIT_CPU", libc::RLIMIT_CPU),
     ("RLIMIT_FSIZE", libc::RLIMIT_FSIZE),
     ("RLIMIT_DATA", libc::RLIMIT_DATA),
@@ -155,28 +156,35 @@ const RESOURCE_LIMITS: &[(&str, u32)] = &[
     ("RLIMIT_RTTIME", libc::RLIMIT_RTTIME),
 ];
 
-pub(super) fn normalize_rlimits(limits: &[ResourceLimit]) -> io::Result<Vec<(u32, u64, u64)>> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut result = Vec::new();
+pub(super) fn normalize_rlimits(
+    limits: &[ResourceLimit],
+) -> io::Result<Vec<launch::ResourceLimit>> {
     if limits.len() > RESOURCE_LIMITS.len() {
         return Err(invalid("too many process resource limits"));
     }
+    let mut result = Vec::with_capacity(limits.len());
+    let mut seen = 0u32;
     for limit in limits {
         let resource = RESOURCE_LIMITS
             .iter()
             .find(|(name, _)| *name == limit.kind)
             .map(|(_, value)| *value)
             .ok_or_else(|| invalid(format!("unknown rlimit {}", limit.kind)))?;
-        if !seen.insert(resource) {
+        if seen & (1 << resource) != 0 {
             return Err(invalid(format!("duplicate rlimit {}", limit.kind)));
         }
         if limit.soft > limit.hard {
             return Err(invalid(format!(
-                "{} soft limit exceeds hard limit",
-                limit.kind
+                "{} soft limit {} exceeds hard limit {}",
+                limit.kind, limit.soft, limit.hard
             )));
         }
-        result.push((resource, limit.soft, limit.hard));
+        seen |= 1 << resource;
+        result.push(launch::ResourceLimit {
+            resource,
+            soft: limit.soft,
+            hard: limit.hard,
+        });
     }
     Ok(result)
 }
@@ -288,8 +296,16 @@ mod tests {
         assert_eq!(
             normalize_rlimits(&limits).unwrap(),
             vec![
-                (libc::RLIMIT_NOFILE, 24, 40),
-                (libc::RLIMIT_AS, u64::MAX, u64::MAX)
+                launch::ResourceLimit {
+                    resource: libc::RLIMIT_NOFILE,
+                    soft: 24,
+                    hard: 40
+                },
+                launch::ResourceLimit {
+                    resource: libc::RLIMIT_AS,
+                    soft: u64::MAX,
+                    hard: u64::MAX
+                },
             ]
         );
         for text in [

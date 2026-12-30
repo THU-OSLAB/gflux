@@ -15,9 +15,9 @@ use rustix::process::{
 };
 use rustix::thread::set_no_new_privs;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 
-const RESOURCES: [Resource; 16] = [
+const RESOURCES: [Resource; launch::MAX_RLIMITS] = [
     Resource::Cpu,
     Resource::Fsize,
     Resource::Data,
@@ -43,6 +43,7 @@ pub fn exec(
     member: Option<&str>,
     parent: Option<&std::os::fd::OwnedFd>,
     userns: Option<&std::fs::File>,
+    upper: Option<&str>,
 ) -> io::Result<()> {
     if let Some(score) = config.oom_score_adj {
         std::fs::write("/proc/self/oom_score_adj", score.to_string())?;
@@ -70,7 +71,7 @@ pub fn exec(
         }
         Some(group)
     };
-    let cwd = filesystem::setup(config, member)?;
+    let cwd = filesystem::setup(config, member, upper)?;
     if let Some(group) = device_group
         && !config.devices.is_empty()
     {
@@ -81,10 +82,10 @@ pub fn exec(
         .transpose()?;
     crate::security::on_exec(config)?;
     setsid().map_err(|error| io::Error::other(format!("application session: {error}")))?;
-    if console.terminal() {
+    if console.pipes.is_none() {
         let result = unsafe { libc::ioctl(0, libc::TIOCSCTTY, 1) };
         check(result as _, "controlling tty")?;
-        namespace::set_terminal_size(config.width as u16, config.height as u16)?;
+        namespace::set_terminal_size(config.width, config.height)?;
     }
     chdir(c"/gflux-root").map_err(|error| io::Error::other(format!("root cwd: {error}")))?;
     crate::mount::mount(Some(c"."), c"/", None, libc::MS_MOVE, None)?;
@@ -108,9 +109,7 @@ pub fn exec(
     if let Some(parent) = parent {
         arm_parent_death(parent)?;
     }
-    let handshake = console
-        .handshake_write()
-        .ok_or_else(|| io::Error::other("handshake write end is missing"))?;
+    let handshake = console.handshake.as_fd();
     if diagnostic < 3 || diagnostic >= handshake.as_raw_fd() {
         return Err(io::Error::other("bootstrap descriptor order"));
     }

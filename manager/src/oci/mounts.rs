@@ -1,6 +1,6 @@
 //! OCI mount normalization into the launch mount table.
 use super::admission::{authorized_source, container_path, valid_string};
-use super::{MAX_MOUNTS, invalid};
+use super::invalid;
 use gflux_abi::launch;
 use gflux_abi::launch::Mount as LaunchMount;
 use platform::exports::{Cache, Export};
@@ -44,7 +44,7 @@ pub(super) fn bind_cache_policies(
     };
     let entries: Vec<BindCache> = serde_json::from_str(json)
         .map_err(|error| invalid(format!("{BIND_CACHE_ANNOTATION}: {error}")))?;
-    if entries.len() > MAX_MOUNTS {
+    if entries.len() > launch::MAX_MOUNTS {
         return Err(invalid("too many bind cache policies"));
     }
     for entry in entries {

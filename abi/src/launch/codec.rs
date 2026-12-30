@@ -1,7 +1,7 @@
 //! Wire encoding and decoding of the bounded launch description.
 use super::types::{
     DeviceNode, DeviceRule, Error, Launch, MAGIC, MAX_BYTES, MAX_DEVICE_RULES, MAX_MOUNTS,
-    MAX_SECCOMP_INSNS, MAX_STRING_BYTES, MAX_STRINGS, Mount, ResourceLimit,
+    MAX_RLIMITS, MAX_SECCOMP_INSNS, MAX_STRING_BYTES, MAX_STRINGS, Mount, ResourceLimit,
 };
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -19,11 +19,9 @@ const WIRE_SECCOMP: u32 = 512;
 const WIRE_DEVICE_NODES: u32 = 1024;
 
 impl Launch {
+    /// Reject inconsistent policy before publishing the launch description.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        debug_assert!(
-            self.validate().is_ok(),
-            "launch policy is checked by decode and by external-input preparation"
-        );
+        self.validate()?;
         let mut writer = Writer(MAGIC.to_vec());
         let mut wire_flags = self.flags;
         if self.mounts.iter().any(|m| m.idmap.is_some()) {
@@ -65,8 +63,8 @@ impl Launch {
             self.uid,
             self.gid,
             self.umask,
-            self.width,
-            self.height,
+            u32::from(self.width),
+            u32::from(self.height),
             self.argv.len() as u32,
             self.env.len() as u32,
             self.groups.len() as u32,
@@ -181,7 +179,7 @@ impl Launch {
             return Err(Error::Bounds);
         }
         let mut reader = Reader(bytes);
-        if reader.take(8)? != MAGIC {
+        if reader.take(MAGIC.len())? != MAGIC {
             return Err(Error::Version);
         }
         let flags = reader.word()?;
@@ -202,15 +200,15 @@ impl Launch {
             uid: reader.word()?,
             gid: reader.word()?,
             umask: reader.word()?,
-            width: reader.word()?,
-            height: reader.word()?,
+            width: reader.word()?.try_into().map_err(|_| Error::Bounds)?,
+            height: reader.word()?.try_into().map_err(|_| Error::Bounds)?,
             ..Self::default()
         };
         let argc = reader.count(MAX_STRINGS)?;
         let envc = reader.count(MAX_STRINGS)?;
         let ngroups = reader.count(MAX_STRINGS)?;
         let nmounts = reader.count(MAX_MOUNTS)?;
-        let nlimits = reader.count(16)?;
+        let nlimits = reader.count(MAX_RLIMITS)?;
         launch.cwd = reader.string()?;
         launch.hostname = reader.string()?;
         if launch.namespaces & super::NEWUSER != 0 {
@@ -484,6 +482,41 @@ mod tests {
     }
 
     #[test]
+    fn terminal_dimensions_must_fit_linux_winsize() {
+        let mut launch = example();
+        assert_eq!(launch.console_size(), None);
+        launch.flags = super::super::TERMINAL;
+        assert_eq!(launch.console_size(), Some((0, 0)));
+        launch.width = 65535;
+        launch.height = 0;
+        let bytes = launch.encode().unwrap();
+        assert_eq!(Launch::decode(&bytes).unwrap(), launch);
+        // GFLXOCI8 stores each dimension in a little-endian 32-bit word.
+        assert_eq!(&bytes[28..36], &[255, 255, 0, 0, 0, 0, 0, 0]);
+        for offset in [28, 32] {
+            let mut invalid = bytes.clone();
+            invalid[offset..offset + 4].copy_from_slice(&65536u32.to_le_bytes());
+            assert_eq!(Launch::decode(&invalid), Err(Error::Bounds));
+        }
+    }
+
+    #[test]
+    fn user_maps_require_a_private_namespace_and_both_maps() {
+        let mut launch = example();
+        launch.namespaces = 0;
+        assert_eq!(launch.encode(), Err(Error::Policy));
+        launch.namespaces = super::super::NEWUSER;
+        launch.gid_map.clear();
+        assert_eq!(launch.encode(), Err(Error::Policy));
+        launch.uid_map.clear();
+        assert_eq!(launch.encode(), Err(Error::Policy));
+        launch.namespaces = 0;
+        assert_eq!(Launch::decode(&launch.encode().unwrap()).unwrap(), launch);
+        launch.mounts[0].idmap.as_mut().unwrap().uid.clear();
+        assert_eq!(launch.encode(), Err(Error::Policy));
+    }
+
+    #[test]
     fn rejects_corrupt_lengths_and_policy_escalation() {
         let mut bytes = example().encode().unwrap();
         bytes[36..40].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -491,17 +524,19 @@ mod tests {
         let mut plan = example();
         plan.cwd = "relative".into();
         assert_eq!(plan.validate(), Err(Error::Policy));
+        plan.cwd = "/work/../outside".into();
+        assert_eq!(plan.encode(), Err(Error::Policy));
         plan.cwd = "/".into();
         plan.device_nodes[0].mode = 0o100_644;
         assert_eq!(plan.validate(), Err(Error::Policy));
         plan.device_nodes.clear();
         plan.root_propagation = 1 << 19 | 1 << 20;
-        assert_eq!(plan.validate(), Err(Error::Bounds));
+        assert_eq!(plan.encode(), Err(Error::Bounds));
         plan.root_propagation = 0;
         plan.capabilities = Capabilities {
             present: 0b00110,
             masks: [0, 0, 1, 0, 0],
         };
-        assert_eq!(plan.validate(), Err(Error::Policy));
+        assert_eq!(plan.encode(), Err(Error::Policy));
     }
 }

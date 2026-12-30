@@ -95,9 +95,8 @@ fn run_container(member: Option<&str>) -> io::Result<u8> {
         None
     };
     namespace::enter(&config, member.is_some())?;
-    let has_upper = config.flags & launch::ROOT_OVERLAY != 0;
-    filesystem::prepare_attachments(has_upper)?;
-    let mut console = stdio::Console::prepare(&config)?;
+    let upper = filesystem::prepare_upper(config.flags & launch::ROOT_OVERLAY != 0)?;
+    let (console, child_console) = stdio::Console::prepare(&config)?;
     let parent = member
         .map(|_| {
             rustix::process::pidfd_open(
@@ -109,29 +108,28 @@ fn run_container(member: Option<&str>) -> io::Result<u8> {
     let raw_child = unsafe { libc::fork() };
     let child = syscall::check(raw_child as _, "application fork")? as i32;
     if child == 0 {
-        console.close_child_read_end();
+        drop(console);
         if let Err(error) = exec::exec(
             &config,
-            &console,
+            &child_console,
             diagnostic.as_raw_fd(),
             member,
             parent.as_ref(),
             userns.as_ref(),
+            upper.as_deref(),
         ) {
             let message = format!("[gflux-oci] failed: {error}\n");
             let _ = publish("failed", &message);
             let _ = rustix::io::write(&diagnostic, message.as_bytes());
-            if let Some(handshake) = console.handshake_write() {
-                let _ = rustix::io::write(handshake, b"E");
-            }
+            let _ = rustix::io::write(&child_console.handshake, b"E");
         }
         unsafe {
             libc::_exit(126);
         }
     }
     reaper::install(child)?;
-    console.close_child_ends();
-    let handshake = console.take_handshake_read()?;
+    drop((child_console, diagnostic, parent, userns));
+    let handshake = console.handshake;
     if gated {
         control::await_start(handshake.as_fd())?;
         if member.is_none()
@@ -144,20 +142,21 @@ fn run_container(member: Option<&str>) -> io::Result<u8> {
         }
         control::release_start(handshake.as_fd())?;
     }
-    control::await_exec(&handshake)?;
+    control::await_exec(handshake)?;
     let mut agent = agent.map(|agent| agent.attach(child)).transpose()?;
     publish("started", "started\n")?;
-    let status = if console.terminal() {
-        reaper::reap(child)?
-    } else {
-        let stdin = std::io::stdin();
-        let stdout = std::io::stdout();
-        let stderr = std::io::stderr();
-        transport::raw_wait(
+    let status = if let Some(pipes) = console.pipes {
+        transport::relay_and_wait(
             child,
-            [stdin.as_fd(), stdout.as_fd(), stderr.as_fd()],
-            console.pipes_mut(),
+            [
+                std::io::stdin().as_fd(),
+                std::io::stdout().as_fd(),
+                std::io::stderr().as_fd(),
+            ],
+            pipes,
         )?
+    } else {
+        reaper::reap(child)?
     };
     reaper::release(child);
     let status = if libc::WIFEXITED(status) {
@@ -165,7 +164,7 @@ fn run_container(member: Option<&str>) -> io::Result<u8> {
     } else {
         128 + libc::WTERMSIG(status)
     } as u8;
-    if has_upper {
+    if let Some(target) = upper {
         // Once the workload has stopped, a slow filesystem flush must be
         // allowed to finish even if the runtime's signal deadline expires.
         publish("flushing", "flushing\n")?;
@@ -174,7 +173,7 @@ fn run_container(member: Option<&str>) -> io::Result<u8> {
             agent.kill()?;
             agent.wait()?;
         }
-        filesystem::finish_attachments()?;
+        filesystem::finish_upper(&target)?;
     }
     rustix::fs::sync();
     publish("result", &format!("exit {status}\n"))?;

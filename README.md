@@ -1,10 +1,9 @@
 # gflux
 
-gflux is an application kernel for x86-64 Linux containers. Like gVisor, it
-isolates each container behind its own user-space kernel and runs on bare metal
-or inside a VM without nested virtualization. Rather than reimplementing a
-subset of the Linux syscall surface, gflux runs a complete Linux 7.2 kernel per
-sandbox, avoiding gVisor's compatibility gaps and syscall interception overhead.
+gflux runs a Linux 7.2 kernel in a host process for each sandbox on x86-64
+Linux. A standalone container gets its own sandbox. Containers in a Kubernetes
+Pod share one guest kernel. Both configurations run on bare metal or in a VM
+without nested virtualization.
 
 <p align="center">
   <a href="playground/assets/gnome.png"><img src="playground/assets/gnome.png" width="49%" alt="Debian 13 GNOME Activities with Files and Terminal"></a>
@@ -30,8 +29,8 @@ support.
 | Namespaces | 8/8 | PID, mount, network, IPC, UTS, cgroup, time and private user namespaces |
 | Resources | 7/7 | CPU quota, CPU weight, cpusets, memory limits, PID limits, HugeTLB and block I/O limits |
 
-Hooks require explicit operator approval for trusted bundles. AppArmor and
-SELinux use separate guest boots with an operator-supplied policy. See
+Hooks are opt-in for trusted bundles. A sandbox can load one AppArmor
+or SELinux policy. See
 [OCI setup and scope](manager/README.md#oci-runtime-features) and
 [resource controls](manager/README.md#oci-resource-limits).
 
@@ -49,7 +48,7 @@ and `no-new-privileges` enabled.
 | Nginx | 1.24.0 | Static files, worker replacement on reload and graceful shutdown |
 | Python | 3.12.3 | Multiprocessing with `fork` and `spawn`, `ctypes` callbacks and `asyncio` subprocesses |
 | Node.js | 18.19.1 | V8 TurboFan compilation, worker threads, asynchronous file I/O and HTTP |
-| OpenJDK | 21.0.13.1 | HotSpot JIT compilation, virtual threads, mapped files, full GC and guest CPU and memory detection |
+| OpenJDK | 21 | HotSpot JIT compilation, virtual threads, mapped files, full GC and guest CPU and memory detection |
 | Go | 1.22.2 | Goroutines on distinct OS threads and 24 concurrent HTTP requests |
 
 The database tests reopened the same data volume in a fresh container.
@@ -77,21 +76,16 @@ page tables (`Host PT`), while each container application runs on a private
 hardware page table (`App PT`) owned by the
 [kernel module](host/kmod/README.md) (`gflux.ko`).
 
-On a syscall, page fault, or interrupt, the module's switcher swaps `CR3`
-directly between the application and the guest kernel using hardware PCID tags
-(`NOFLUSH`), bypassing the host Linux syscall and scheduler path. The guest
-kernel publishes application PTE updates in explicit batches rather than
-relying on host `mmap` calls or shadow page-table write traps, and uses a
-restricted `io_uring` plus host-event IRQs for asynchronous I/O.
+The switcher routes application syscalls and faults to the guest and
+changes `CR3` on entry and return. It reuses PCID tags when their translations
+are current. The guest publishes page-table updates in batches. The module
+checks the range, RAM backing and permissions of each mapping.
 
-Even if a guest kernel is compromised, the host process stays confined from the
-outside by a seccomp allowlist, Landlock, and dropped capabilities: host `bpf`,
-device creation on exports, and closing or repurposing the reserved control and
-`io_uring` descriptors are all denied. In the kernel, `gflux.ko` validates
-the address range, RAM backing and permission bits of every published PTE.
-The guest follows Linux mapping permissions. Applications can opt into
-Memory-Deny-Write-Execute (MDWE) with `PR_SET_MDWE`. Outside the sandbox,
-[gflux-manager](manager/README.md) handles OCI setup and container lifecycle.
+The host process confines filesystem access with Landlock, restricts system
+calls with seccomp and drops capabilities. The guest enforces Linux mapping
+permissions and supports `PR_SET_MDWE`. Outside the sandbox,
+[gflux-manager](manager/README.md) prepares OCI resources and supervises the
+host process.
 
 ## Performance
 
@@ -113,10 +107,11 @@ Kata-PVM had 256 MiB).
 
 ## Build and run
 
-Requirements: a dedicated x86-64 test VM with FSGSBASE, an IDT-based kernel
-(not FRED), `pti=off`, and `ia32_emulation=0`. Tested on Ubuntu
-`6.8.0-155-generic`. You also need matching kernel headers, standard Linux
-kernel build tools, Python 3, and Rust.
+Use a dedicated x86-64 test VM with FSGSBASE, an IDT-based kernel (FRED
+disabled), `pti=off` and `ia32_emulation=0`. The reference VM runs Ubuntu
+`6.8.0-155-generic`. Install the matching kernel headers, Linux kernel build
+tools, Python 3 and Rust. Use a fresh `BUILD_DIR` to pick up guest defaults
+when upgrading.
 
 ```sh
 make -j"$(nproc)" build SMP=1 MAX_CPUS=4
@@ -125,7 +120,7 @@ cargo build --release -p gflux-manager
 ./scripts/build-init.sh
 ```
 
-Load the module and run an OCI bundle (`config.json` + `rootfs/`):
+Load the module and run an OCI bundle containing `config.json` and `rootfs/`.
 
 ```sh
 sudo insmod host/kmod/gflux.ko

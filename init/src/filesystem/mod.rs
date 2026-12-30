@@ -16,7 +16,7 @@ use gflux_abi::launch::{Launch, ROOT_READONLY};
 use crate::mount;
 use crate::syscall;
 
-pub(crate) use attachments::{finish as finish_attachments, prepare as prepare_attachments};
+pub(crate) use attachments::{finish as finish_upper, prepare as prepare_upper};
 
 pub const ROOT: &str = "/gflux-root";
 
@@ -73,7 +73,8 @@ impl Exports {
         }
     }
 }
-pub fn setup(config: &Launch, member: Option<&str>) -> io::Result<OwnedFd> {
+
+pub fn setup(config: &Launch, member: Option<&str>, upper: Option<&str>) -> io::Result<OwnedFd> {
     let exports = match member {
         Some(id) => Exports::Published(crate::member::exports(id)?),
         None => Exports::Registered,
@@ -89,8 +90,8 @@ pub fn setup(config: &Launch, member: Option<&str>) -> io::Result<OwnedFd> {
     mount::mkdir(ROOT, 0o700)?;
     // The root honors set-user-ID binaries, as an OCI root filesystem does;
     // noNewPrivileges and the capability sets bound what they gain.
-    if config.flags & gflux_abi::launch::ROOT_OVERLAY != 0 {
-        overlay::mount(&exports)?;
+    if let Some(upper) = upper {
+        overlay::mount(&exports, upper)?;
     } else {
         exports.mount(
             "gflux-root",

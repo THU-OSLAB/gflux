@@ -1,13 +1,11 @@
 //! Authority admission for host paths and export caching policies.
 use super::invalid;
-use gflux_abi::launch::MAX_DEVICE_RULES;
+use gflux_abi::launch::{MAX_STRING_BYTES, MAX_STRINGS};
 use platform::exports::Cache;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-
-use super::MAX_STRINGS;
 
 pub(super) const ROOT_CACHE_ANNOTATION: &str = "org.gflux.hostfs.root-cache";
 
@@ -44,16 +42,25 @@ pub(super) fn root_cache(
     Ok(policy)
 }
 
-pub(super) fn validate_device_rules(config: &super::config::Config) -> io::Result<()> {
-    if config.linux.resources.devices.len() > MAX_DEVICE_RULES {
-        return Err(invalid("OCI device rules exceed the launch limit"));
+pub(super) fn check_count(field: &str, count: usize, max: usize) -> io::Result<()> {
+    if count > max {
+        return Err(invalid(format!(
+            "{field} has {count} entries, maximum is {max}"
+        )));
     }
     Ok(())
 }
 
 pub(super) fn valid_string(value: &str) -> io::Result<()> {
-    if value.len() > 4095 || value.as_bytes().contains(&0) {
-        return Err(invalid("OCI string exceeds 4095 bytes or contains NUL"));
+    if value.len() >= MAX_STRING_BYTES {
+        return Err(invalid(format!(
+            "OCI string is {} bytes, maximum is {}",
+            value.len(),
+            MAX_STRING_BYTES - 1
+        )));
+    }
+    if value.as_bytes().contains(&0) {
+        return Err(invalid("OCI strings cannot contain NUL"));
     }
     Ok(())
 }
@@ -73,9 +80,7 @@ pub(super) fn container_path(value: &str) -> io::Result<()> {
 }
 
 pub(super) fn validate_policy_paths(paths: &[String]) -> io::Result<()> {
-    if paths.len() > MAX_STRINGS {
-        return Err(invalid("too many OCI path policies"));
-    }
+    check_count("OCI path policy", paths.len(), MAX_STRINGS)?;
     for path in paths {
         container_path(path)?;
     }

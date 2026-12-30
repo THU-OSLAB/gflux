@@ -34,7 +34,7 @@ pub(super) fn trusted() -> bool {
 impl Hooks {
     pub(super) fn validate(&self) -> io::Result<()> {
         // Runtime hooks have the authority of the manager. A bundle alone
-        // cannot opt the operator into running external programs.
+        // cannot authorize execution of external programs.
         let trusted = trusted();
         for list in [
             &self.prestart,
@@ -46,7 +46,7 @@ impl Hooks {
         ] {
             if !trusted && !list.is_empty() {
                 return Err(invalid(
-                    "OCI hooks require GFLUX_TRUSTED_HOOKS=1 from the runtime operator",
+                    "OCI hooks require GFLUX_TRUSTED_HOOKS=1 in the runtime environment",
                 ));
             }
             for hook in list {

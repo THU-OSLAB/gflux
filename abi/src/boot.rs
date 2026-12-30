@@ -20,6 +20,32 @@ pub struct HostExport {
     pub shared: bool,
 }
 
+/// Version of the manager-to-init attachments.json contract.
+pub const ATTACHMENTS_VERSION: u32 = 1;
+/// Only ext4 upper layers are supported by guest init.
+pub const UPPER_FSTYPE: &str = "ext4";
+
+/// An ID names a registered block device in the guest. The backing path
+/// stays with the manager.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attachment {
+    pub id: u32,
+    pub role: String,
+    pub target: String,
+    pub kind: String,
+    pub fstype: String,
+    pub readonly: bool,
+}
+
+/// The overlay launch carries exactly one writable upper attachment.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentDocument {
+    pub version: u32,
+    pub attachments: Vec<Attachment>,
+}
+
 /// A permanent neighbor from the OCI network namespace's ARP table.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

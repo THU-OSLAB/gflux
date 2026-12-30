@@ -10,6 +10,7 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use gflux_abi::boot::{ATTACHMENTS_VERSION, Attachment, AttachmentDocument};
 use gflux_abi::launch::{self, Launch};
 
 pub const CONTROL: &str = "/gflux-control";
@@ -21,41 +22,6 @@ const NET_MAX_BYTES: u64 = 64 * 1024;
 /// The resource attachment contract written before an overlay root starts.
 const ATTACHMENTS: &str = "/gflux-control/attachments.json";
 const ATTACHMENTS_MAX_BYTES: u64 = 64 * 1024;
-const ATTACHMENTS_VERSION: u32 = 1;
-
-/// One resource attachment declared by the manager. The attachment ID resolves
-/// to a block device registered in this guest; no host identity crosses the
-/// control file.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Attachment {
-    pub id: u32,
-    pub role: String,
-    pub target: String,
-    pub kind: String,
-    pub fstype: String,
-    pub readonly: bool,
-}
-
-/// The parsed `/gflux-control/attachments.json` document.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AttachmentDocument {
-    pub(crate) version: u32,
-    pub(crate) attachments: Vec<Attachment>,
-}
-
-impl AttachmentDocument {
-    fn into_attachments(self) -> io::Result<Vec<Attachment>> {
-        if self.version != ATTACHMENTS_VERSION {
-            return Err(io::Error::other(format!(
-                "unsupported attachments contract version: {}",
-                self.version
-            )));
-        }
-        Ok(self.attachments)
-    }
-}
 
 /// Read and decode the bounded launch description published by the manager.
 pub fn load() -> io::Result<Launch> {
@@ -64,7 +30,7 @@ pub fn load() -> io::Result<Launch> {
 pub(crate) fn load_from(dir: &Path) -> io::Result<Launch> {
     let bytes = read_contract(
         &dir.join("launch.bin"),
-        8,
+        launch::MAGIC.len() as u64,
         launch::MAX_BYTES as u64,
         "launch",
     )?
@@ -173,14 +139,19 @@ pub fn attachments() -> io::Result<Vec<Attachment>> {
     else {
         return Ok(Vec::new());
     };
-    parse_document(&bytes)?.into_attachments()
+    parse_attachments(&bytes)
 }
 
-/// Decode the strict attachment document schema. Unknown or missing fields are
-/// rejected before any resource is mounted.
-pub(crate) fn parse_document(bytes: &[u8]) -> io::Result<AttachmentDocument> {
-    serde_json::from_slice(bytes)
-        .map_err(|error| io::Error::other(format!("parse attachments contract: {error}")))
+fn parse_attachments(bytes: &[u8]) -> io::Result<Vec<Attachment>> {
+    let document: AttachmentDocument = serde_json::from_slice(bytes)
+        .map_err(|error| io::Error::other(format!("parse attachments contract: {error}")))?;
+    if document.version != ATTACHMENTS_VERSION {
+        return Err(io::Error::other(format!(
+            "unsupported attachments contract version: {}",
+            document.version
+        )));
+    }
+    Ok(document.attachments)
 }
 
 pub fn publish(name: &str, contents: &str) -> io::Result<()> {
@@ -253,10 +224,10 @@ pub fn child_start(fd: BorrowedFd<'_>) -> io::Result<()> {
 }
 
 /// Wait for the child's EOF acknowledgement of a successful exec.
-pub fn await_exec(fd: &OwnedFd) -> io::Result<()> {
+pub fn await_exec(fd: OwnedFd) -> io::Result<()> {
     let mut byte = 0u8;
     loop {
-        match rustix::io::read(fd, std::slice::from_mut(&mut byte)) {
+        match rustix::io::read(&fd, std::slice::from_mut(&mut byte)) {
             Ok(0) => return Ok(()),
             Ok(_) => return Err(io::Error::other("application setup or exec failed")),
             Err(Errno::INTR) => continue,
@@ -274,10 +245,8 @@ mod tests {
 
     #[test]
     fn parses_attachment_document() {
-        let document = parse_document(VALID).unwrap();
-        assert_eq!(document.version, 1);
         assert_eq!(
-            document.attachments,
+            parse_attachments(VALID).unwrap(),
             [Attachment {
                 id: 1,
                 role: "upper".into(),
@@ -287,7 +256,6 @@ mod tests {
                 readonly: false,
             }]
         );
-        assert_eq!(document.into_attachments().unwrap().len(), 1);
     }
 
     #[test]
@@ -295,19 +263,18 @@ mod tests {
         let unknown = br#"{"version":1,"attachments":[{"id":1,"role":"upper",
             "target":"/gflux-upper","kind":"block","fstype":"ext4",
             "readonly":false,"device":8}]}"#;
-        assert!(parse_document(unknown).is_err());
+        assert!(parse_attachments(unknown).is_err());
         let missing = br#"{"version":1,"attachments":[{"id":1,"role":"upper",
             "target":"/gflux-upper","kind":"block","fstype":"ext4"}]}"#;
-        assert!(parse_document(missing).is_err());
+        assert!(parse_attachments(missing).is_err());
         let mistyped = br#"{"version":1,"attachments":[{"id":1,"role":"upper",
             "target":"/gflux-upper","kind":"block","fstype":"ext4",
             "readonly":"false"}]}"#;
-        assert!(parse_document(mistyped).is_err());
+        assert!(parse_attachments(mistyped).is_err());
     }
 
     #[test]
     fn rejects_unsupported_attachment_versions() {
-        let document = parse_document(br#"{"version":2,"attachments":[]}"#).unwrap();
-        assert!(document.into_attachments().is_err());
+        assert!(parse_attachments(br#"{"version":2,"attachments":[]}"#).is_err());
     }
 }

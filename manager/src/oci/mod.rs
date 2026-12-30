@@ -16,8 +16,9 @@ mod storage;
 
 pub(crate) use netns::{SANDBOX_NETNS, StartNet};
 
+use admission::check_count;
 use config::{Config, ConsoleSize};
-use gflux_abi::launch::{self, Launch};
+use gflux_abi::launch::{self, Launch, MAX_MOUNTS, MAX_STRINGS};
 use platform::exports::{Cache, Export, Manifest};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -26,12 +27,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_STRINGS: usize = 1024;
-pub(super) const MAX_MOUNTS: usize = 64;
-const FLAG_ROOT_RO: u32 = 1;
-const FLAG_TERMINAL: u32 = 2;
-const FLAG_NO_NEW_PRIVS: u32 = 4;
-
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
@@ -39,34 +34,23 @@ fn invalid(message: impl Into<String>) -> io::Error {
 /// Resources prepared for one launch; the control directory holds the wire
 /// description and the guest results.
 pub struct Prepared {
-    pub(crate) pod_sandbox: bool,
+    pub(crate) pod_namespaces: Option<u32>,
+    pub(crate) oom_score_adj: Option<i32>,
     pub cgroup_path: Option<PathBuf>,
     pub(crate) cpu_weight: Option<u32>,
     pub manifest: Manifest,
     pub directory: PathBuf,
-    pub terminal: bool,
     /// How the container network namespace is realized; at start the manager
     /// copies its configuration into the guest.
     pub(crate) netns: Option<netns::Plan>,
-    pub(crate) console_size: (u16, u16),
-    pub(crate) attachments: Vec<attachments::AttachmentRequest>,
-}
-
-/// Process policy checks and derived values, shared by the workload and exec.
-struct AdmittedProcess {
-    scheduler: Option<launch::Scheduler>,
-    io_priority: Option<u32>,
-    rlimits: Vec<(u32, u64, u64)>,
-    capabilities: (u32, [u64; launch::CAP_SETS]),
-    umask: u32,
+    pub(crate) console_size: Option<(u16, u16)>,
+    pub(crate) upper: Option<PathBuf>,
 }
 
 struct Admitted {
-    overlay: bool,
-    attachment: Option<attachments::AttachmentRequest>,
+    upper: Option<PathBuf>,
     cpu_weight: Option<u32>,
     resources: gflux_abi::boot::CgroupResources,
-    process: AdmittedProcess,
     namespaces: u32,
     user_maps: Option<(String, String)>,
     netns: Option<netns::Plan>,
@@ -89,9 +73,11 @@ impl Creation {
     pub(crate) fn read(bundle: &Path, id: &str) -> io::Result<Self> {
         let document = config::read(&bundle.join("config.json"))?;
         let config = Config::parse(&document)?;
-        admit(&config)?;
+        admit_container(&config)?;
+        let sandbox = pod::owner(&config, id)?;
+        admit_process(config.process)?;
         Ok(Self {
-            sandbox: pod::owner(&config, id)?,
+            sandbox,
             identity: gflux_hooks::Identity {
                 oci_version: config.oci_version,
                 id: id.to_owned(),
@@ -126,73 +112,82 @@ fn launch_config(base: &Path, control: Option<&Path>) -> io::Result<Config> {
     Config::parse(&bytes)
 }
 
-fn admit_process(process: &config::Process) -> io::Result<AdmittedProcess> {
-    if process
-        .oom_score_adj
-        .is_some_and(|score| !(-1000..=1000).contains(&score))
+/// Create and exec use the same process policy and launch defaults.
+fn admit_process(mut process: config::Process) -> io::Result<Launch> {
+    if let Some(score) = process.oom_score_adj
+        && !(-1000..=1000).contains(&score)
     {
-        return Err(invalid("process.oomScoreAdj must be within -1000..=1000"));
+        return Err(invalid(format!(
+            "process.oomScoreAdj {score} must be within -1000..=1000"
+        )));
     }
-    let rlimits = limits::normalize_rlimits(&process.rlimits)?;
-    let capabilities = capabilities::normalize_capabilities(process.capabilities.as_ref())?;
-    if process.args.is_empty()
-        || process.args[0].is_empty()
-        || process.args.len() > MAX_STRINGS
-        || process.env.len() > MAX_STRINGS
-        || process.user.additional_gids.len() > MAX_STRINGS
-    {
-        return Err(invalid("OCI argument/environment/group limits exceeded"));
+    if process.args.first().is_none_or(String::is_empty) {
+        return Err(invalid(
+            "process.args must start with a nonempty executable name",
+        ));
     }
+    check_count("process.args", process.args.len(), MAX_STRINGS)?;
+    check_count("process.env", process.env.len(), MAX_STRINGS)?;
+    check_count(
+        "process.user.additionalGids",
+        process.user.additional_gids.len(),
+        MAX_STRINGS,
+    )?;
     admission::container_path(&process.cwd)?;
-    for value in process.args.iter().chain(&process.env) {
-        admission::valid_string(value)?;
+    for arg in &process.args {
+        admission::valid_string(arg)?;
     }
-    for value in &process.env {
-        if !value
-            .split_once('=')
-            .is_some_and(|(name, _)| !name.is_empty())
-        {
-            return Err(invalid("OCI environment entries must be NAME=value"));
+    let mut has_library_path = false;
+    for (index, entry) in process.env.iter().enumerate() {
+        admission::valid_string(entry)?;
+        let Some((name, _)) = entry.split_once('=').filter(|(key, _)| !key.is_empty()) else {
+            return Err(invalid(format!("process.env[{index}] must be NAME=value")));
+        };
+        has_library_path |= name == "LD_LIBRARY_PATH";
+    }
+    if !has_library_path {
+        if process.env.len() == MAX_STRINGS {
+            return Err(invalid(format!(
+                "process.env has {MAX_STRINGS} entries, set LD_LIBRARY_PATH or leave one slot for it"
+            )));
         }
-    }
-    let has_library_path = process
-        .env
-        .iter()
-        .any(|value| value.starts_with("LD_LIBRARY_PATH="));
-    if !has_library_path && process.env.len() == MAX_STRINGS {
-        return Err(invalid("no room for runtime library path"));
+        process.env.push("LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/lib64:/usr/lib64:/lib:/usr/lib".into());
     }
     if process.console_size.is_some() && !process.terminal {
         return Err(invalid("consoleSize requires terminal=true"));
     }
+    let size = process.console_size.unwrap_or(ConsoleSize {
+        width: 80,
+        height: 24,
+    });
     let umask = process.user.umask.unwrap_or(0o022);
     if umask > 0o777 {
-        return Err(invalid("invalid process user umask"));
+        return Err(invalid(format!(
+            "process.user.umask {umask:#o} exceeds 0o777"
+        )));
     }
-    for value in process
-        .apparmor_profile
-        .iter()
-        .chain(&process.selinux_label)
-    {
-        admission::valid_string(value)?;
-        if value.contains(['\n', '\r']) {
-            return Err(invalid("invalid security label"));
-        }
-    }
-    if process
-        .apparmor_profile
-        .as_ref()
-        .is_some_and(|s| !s.is_empty())
-        && process
-            .selinux_label
-            .as_ref()
-            .is_some_and(|s| !s.is_empty())
-    {
+    let apparmor_profile = process.apparmor_profile.filter(|s| !s.is_empty());
+    let selinux_label = process.selinux_label.filter(|s| !s.is_empty());
+    if apparmor_profile.is_some() && selinux_label.is_some() {
         return Err(invalid(
             "AppArmor and SELinux require separate guest security modules",
         ));
     }
-    Ok(AdmittedProcess {
+    if let Some(label) = apparmor_profile.as_ref().or(selinux_label.as_ref()) {
+        admission::valid_string(label)?;
+        if label.contains(['\n', '\r']) {
+            return Err(invalid("security labels cannot contain line breaks"));
+        }
+    }
+    let mut flags = 0;
+    if process.terminal {
+        flags |= launch::TERMINAL;
+    }
+    if process.no_new_privileges {
+        flags |= launch::NO_NEW_PRIVILEGES;
+    }
+    Ok(Launch {
+        flags,
         scheduler: process
             .scheduler
             .as_ref()
@@ -203,96 +198,62 @@ fn admit_process(process: &config::Process) -> io::Result<AdmittedProcess> {
             .as_ref()
             .map(scheduling::IoPriority::normalize)
             .transpose()?,
-        rlimits,
-        capabilities,
-        umask,
-    })
-}
-
-/// Encode only one process for the resident guest exec agent.
-fn process_launch(mut process: config::Process, admitted: AdmittedProcess) -> Launch {
-    if !process
-        .env
-        .iter()
-        .any(|value| value.starts_with("LD_LIBRARY_PATH="))
-    {
-        process.env.push("LD_LIBRARY_PATH=/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/lib64:/usr/lib64:/lib:/usr/lib".into());
-    }
-    let size = process.console_size.unwrap_or(ConsoleSize {
-        width: 80,
-        height: 24,
-    });
-    Launch {
-        flags: (if process.terminal { FLAG_TERMINAL } else { 0 })
-            | if process.no_new_privileges {
-                FLAG_NO_NEW_PRIVS
-            } else {
-                0
-            },
-        scheduler: admitted.scheduler,
-        io_priority: admitted.io_priority,
-        apparmor_profile: process.apparmor_profile.filter(|s| !s.is_empty()),
-        selinux_label: process.selinux_label.filter(|s| !s.is_empty()),
+        apparmor_profile,
+        selinux_label,
         oom_score_adj: process.oom_score_adj,
         uid: process.user.uid,
         gid: process.user.gid,
-        umask: admitted.umask,
-        width: size.width as u32,
-        height: size.height as u32,
+        umask,
+        width: size.width,
+        height: size.height,
         cwd: process.cwd,
         argv: process.args,
         env: process.env,
         groups: process.user.additional_gids,
-        limits: admitted
-            .rlimits
-            .into_iter()
-            .map(|(resource, soft, hard)| launch::ResourceLimit {
-                resource,
-                soft,
-                hard,
-            })
-            .collect(),
-        capabilities: launch::Capabilities {
-            present: admitted.capabilities.0,
-            masks: admitted.capabilities.1,
-        },
+        limits: limits::normalize_rlimits(&process.rlimits)?,
+        capabilities: capabilities::normalize_capabilities(process.capabilities.as_ref())?,
         ..Launch::default()
-    }
+    })
 }
 
 pub(crate) struct ExecRequest {
     pub(crate) bytes: Vec<u8>,
-    pub(crate) terminal: bool,
-    pub(crate) console_size: (u16, u16),
+    pub(crate) console_size: Option<(u16, u16)>,
 }
 
 /// Read and encode an OCI `runtime exec` process description. Container-wide
 /// namespace and mount fields stay empty because the guest agent obtains them
 /// from the running workload.
 pub(crate) fn exec_request(path: &Path) -> io::Result<ExecRequest> {
-    let process = config::Process::load(path)?;
-    let admitted = admit_process(&process)?;
-    let terminal = process.terminal;
-    let launch = process_launch(process, admitted);
+    let launch = admit_process(config::Process::load(path)?)?;
     let bytes = launch
         .encode()
         .map_err(|error| invalid(error.to_string()))?;
-    if bytes.len() >= gflux_abi::agent::MESSAGE_MAX {
-        return Err(invalid("exec process description exceeds 32 KiB"));
+    if bytes.len() > gflux_abi::agent::DATA_MAX {
+        return Err(invalid(format!(
+            "exec process description is {} bytes, maximum is {}",
+            bytes.len(),
+            gflux_abi::agent::DATA_MAX
+        )));
     }
     Ok(ExecRequest {
         bytes,
-        terminal,
-        console_size: (launch.width as u16, launch.height as u16),
+        console_size: launch.console_size(),
     })
 }
 
-/// Every check and derived value that depends only on the OCI document.
-fn admit(config: &Config) -> io::Result<Admitted> {
+/// Container-wide policy shared by create and supervisor preparation.
+fn admit_container(config: &Config) -> io::Result<Admitted> {
     if let Some(hooks) = &config.hooks {
         hooks.validate()?;
     }
-    admission::validate_device_rules(config)?;
+    check_count(
+        "linux.resources.devices",
+        config.linux.resources.devices.len(),
+        launch::MAX_DEVICE_RULES,
+    )?;
+    check_count("linux.devices", config.linux.devices.len(), MAX_STRINGS)?;
+    check_count("mounts", config.mounts.len(), MAX_MOUNTS)?;
     let mut resources = limits::cgroup(&config.linux.resources)?;
     let cpu_weight = limits::cpu_weight(config.linux.resources.cpu.shares)?;
     if cpu_weight.is_some() && config.linux.cgroups_path.is_none() {
@@ -303,14 +264,8 @@ fn admit(config: &Config) -> io::Result<Admitted> {
     {
         return Err(invalid("conflicting cpu.shares and cpu.weight"));
     }
-    if pod::is_member(config) {
-        resources.cpu_weight = resources.cpu_weight.or(cpu_weight);
-    }
-    let process = admit_process(&config.process)?;
-    if config.mounts.len() > MAX_MOUNTS {
-        return Err(invalid("OCI mount limit exceeded"));
-    }
     let (namespace_mask, netns) = if pod::is_member(config) {
+        resources.cpu_weight = resources.cpu_weight.or(cpu_weight);
         (pod::member_namespaces(config)?, None)
     } else {
         namespaces(&config.linux.namespaces)?
@@ -327,19 +282,17 @@ fn admit(config: &Config) -> io::Result<Admitted> {
     if !config.hostname.is_empty() && namespace_mask & libc::CLONE_NEWUTS as u32 == 0 {
         return Err(invalid("hostname requires a UTS namespace"));
     }
-    let attachment = attachments::requested(config)?;
-    let overlay = attachment.is_some();
+    let upper = attachments::requested(config)?;
+    let overlay = upper.is_some();
     let cache = admission::root_cache(&config.annotations, config.root.readonly || overlay)?;
     if overlay && cache == Cache::Mutable {
         return Err(invalid("overlay requires a stable root image"));
     }
     let mount_caches = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
     Ok(Admitted {
-        overlay,
-        attachment,
+        upper,
         cpu_weight,
         resources,
-        process,
         namespaces: namespace_mask,
         user_maps,
         netns,
@@ -382,7 +335,7 @@ const NAMESPACES: &[(&str, i32)] = &[
     ("time", libc::CLONE_NEWTIME),
 ];
 
-/// Describe supported OCI inputs. Hook admission depends on operator policy.
+/// Advertise hooks only when the runtime is configured to trust them.
 pub(crate) fn features() -> serde_json::Value {
     let hooks: &[&str] = if hooks::trusted() {
         &[
@@ -401,7 +354,7 @@ pub(crate) fn features() -> serde_json::Value {
         "hooks":hooks,
         "linux":{
             "namespaces":NAMESPACES.iter().map(|(name,_)| name).collect::<Vec<_>>(),
-            "capabilities":capabilities::CAPABILITY_NAMES,
+            "capabilities":capabilities::CAPABILITY_NAMES.as_slice(),
             "cgroup":{"v1":false,"v2":true,"systemd":false,"systemdUser":false},
             "mountExtensions":{"idmap":{"enabled":true}},
             "seccomp":{"enabled":true},
@@ -418,7 +371,7 @@ fn namespaces(entries: &[config::Namespace]) -> io::Result<(u32, Option<netns::P
     let mut seen = std::collections::BTreeSet::new();
     let mut plan = None;
     for namespace in entries {
-        if !seen.insert(namespace.kind.clone()) {
+        if !seen.insert(&namespace.kind) {
             return Err(invalid("duplicate namespace entries are unsupported"));
         }
         if let Some(path) = &namespace.path {
@@ -498,24 +451,20 @@ pub(crate) fn prepare_resources(
     if let Some((sandbox, pid)) = member {
         pod::check_joins(&config, sandbox, pid)?;
     }
-    let admitted = admit(&config)?;
-    let overlay = admitted.overlay;
-    let attachments: Vec<_> = admitted.attachment.into_iter().collect();
+    let admitted = admit_container(&config)?;
+    let mut workload = admit_process(config.process)?;
     let resources = admitted.resources;
     let pod_sandbox = control.is_some()
         && config
             .annotations
-            .get("io.kubernetes.cri.container-type")
+            .get(pod::CONTAINER_TYPE)
             .is_some_and(|kind| kind == "sandbox");
     if pod_sandbox
         && control
             .and_then(Path::parent)
             .and_then(Path::file_name)
             .and_then(|id| id.to_str())
-            != config
-                .annotations
-                .get("io.kubernetes.cri.sandbox-id")
-                .map(String::as_str)
+            != config.annotations.get(pod::SANDBOX_ID).map(String::as_str)
     {
         return Err(invalid("CRI sandbox ID does not match the OCI container"));
     }
@@ -531,11 +480,7 @@ pub(crate) fn prepare_resources(
         }
         None
     };
-    let terminal = config.process.terminal;
-    let mut workload = process_launch(config.process, admitted.process);
-    let namespaces = admitted.namespaces;
-    let cache = admitted.cache;
-    let root_cache = if overlay {
+    let root_cache = if admitted.upper.is_some() {
         if control.is_none() {
             return Err(invalid("persistent overlay requires OCI create"));
         }
@@ -544,24 +489,23 @@ pub(crate) fn prepare_resources(
     } else if control.is_some() {
         Cache::Mutable
     } else {
-        cache
+        admitted.cache
     };
     let root = admission::authorized_source(&base.join(config.root.path))?;
     let mut exports = vec![Export {
         tag: "gflux-root".into(),
         source: root,
-        read_only: config.root.readonly || overlay,
+        read_only: config.root.readonly || admitted.upper.is_some(),
         recursive: false,
         cache: root_cache,
         epoch: 1,
     }];
     let mut caches = admitted.mount_caches;
-    let mut mounts = Vec::new();
     for mount in config.mounts {
         let cache = caches
             .remove(&mount.destination)
             .unwrap_or(Cache::Exclusive);
-        mounts.push(mounts::normalize_mount(
+        workload.mounts.push(mounts::normalize_mount(
             mount,
             &base,
             &mut exports,
@@ -578,7 +522,7 @@ pub(crate) fn prepare_resources(
         return Err(invalid("Pod export overlaps private runtime state"));
     }
     if config.root.readonly {
-        workload.flags |= FLAG_ROOT_RO;
+        workload.flags |= launch::ROOT_READONLY;
     }
     if control.is_some() {
         workload.flags |= launch::WAIT_FOR_START;
@@ -594,7 +538,7 @@ pub(crate) fn prepare_resources(
             workload.flags |= launch::HOOKS;
         }
     }
-    workload.namespaces = namespaces;
+    workload.namespaces = admitted.namespaces;
     if let Some((uid, gid)) = admitted.user_maps {
         workload.uid_map = uid;
         workload.gid_map = gid;
@@ -622,14 +566,12 @@ pub(crate) fn prepare_resources(
     workload.port_start = admitted.port_start;
     workload.ping_group_range = admitted.ping_group_range;
     workload.hostname = config.hostname;
-    workload.mounts = mounts;
     workload.masked_paths = config.linux.masked_paths;
     workload.readonly_paths = config.linux.readonly_paths;
     workload.root_propagation = root_propagation(config.linux.rootfs_propagation.as_deref())?;
     let bytes = workload
         .encode()
         .map_err(|error| invalid(error.to_string()))?;
-    // Other annotations remain metadata, never host command execution/hooks.
     let directory = match control {
         Some(path) => path.to_owned(),
         None => {
@@ -650,13 +592,12 @@ pub(crate) fn prepare_resources(
         cache: Cache::Mutable,
         epoch: 1,
     });
-    for attachment in &attachments {
-        if exports.iter().any(|export| {
-            attachment.source.starts_with(&export.source)
-                || export.source.starts_with(&attachment.source)
-        }) {
-            return Err(invalid("rootfs upper overlaps a workload export"));
-        }
+    if let Some(upper) = &admitted.upper
+        && exports
+            .iter()
+            .any(|export| upper.starts_with(&export.source) || export.source.starts_with(upper))
+    {
+        return Err(invalid("rootfs upper overlaps a workload export"));
     }
     let manifest = Manifest {
         version: 1,
@@ -699,15 +640,15 @@ pub(crate) fn prepare_resources(
     launch.write_all(&bytes)?;
     launch.sync_all()?;
     Ok(Prepared {
-        pod_sandbox,
+        pod_namespaces: pod_sandbox.then_some(workload.namespaces),
+        oom_score_adj: workload.oom_score_adj,
         cgroup_path: config.linux.cgroups_path,
         cpu_weight: admitted.cpu_weight,
         manifest,
         directory,
-        terminal,
         netns,
-        console_size: (workload.width as u16, workload.height as u16),
-        attachments,
+        console_size: workload.console_size(),
+        upper: admitted.upper,
     })
 }
 
@@ -754,6 +695,50 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn process() -> config::Process {
+        serde_json::from_str(r#"{"args":["/bin/true"],"cwd":"/","user":{"uid":1,"gid":2}}"#)
+            .unwrap()
+    }
+
+    #[test]
+    fn library_path_uses_one_free_slot_and_respects_explicit_empty_values() {
+        let mut input = process();
+        input.env = vec!["X=LD_LIBRARY_PATH=".into(); MAX_STRINGS - 1];
+        let launch = admit_process(input).unwrap();
+        assert_eq!(launch.env.len(), MAX_STRINGS);
+        assert!(launch.env.last().unwrap().starts_with("LD_LIBRARY_PATH=/"));
+
+        let mut full = process();
+        full.env = vec!["X=1".into(); MAX_STRINGS];
+        assert!(admit_process(full).is_err());
+
+        let mut explicit = process();
+        explicit.env = vec!["X=1".into(); MAX_STRINGS];
+        explicit.env[0] = "LD_LIBRARY_PATH=".into();
+        let launch = admit_process(explicit).unwrap();
+        assert_eq!(launch.env.len(), MAX_STRINGS);
+        assert_eq!(launch.env[0], "LD_LIBRARY_PATH=");
+    }
+
+    #[test]
+    fn process_preserves_zero_and_ignores_empty_labels() {
+        let mut input = process();
+        input.user.umask = Some(0);
+        input.oom_score_adj = Some(0);
+        input.apparmor_profile = Some(String::new());
+        input.selinux_label = Some("app_t".into());
+        input.terminal = true;
+        input.no_new_privileges = true;
+        let launch = admit_process(input).unwrap();
+        assert_eq!(launch.flags, launch::TERMINAL | launch::NO_NEW_PRIVILEGES);
+        assert_eq!(launch.console_size(), Some((80, 24)));
+        assert_eq!(launch.umask, 0);
+        assert_eq!(launch.oom_score_adj, Some(0));
+        assert_eq!(launch.apparmor_profile, None);
+        assert_eq!(launch.selinux_label.as_deref(), Some("app_t"));
+        assert_eq!(Launch::decode(&launch.encode().unwrap()).unwrap(), launch);
+    }
 
     fn namespace(kind: &str, path: Option<&str>) -> config::Namespace {
         config::Namespace {

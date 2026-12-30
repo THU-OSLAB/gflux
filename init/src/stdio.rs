@@ -3,133 +3,75 @@ use gflux_abi::launch::{self, Launch};
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::termios::OptionalActions;
 use std::io;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-
-pub struct Pipes([[Option<OwnedFd>; 2]; 3]);
-
-impl Pipes {
-    fn empty() -> Self {
-        Self([[None, None], [None, None], [None, None]])
-    }
-
-    fn new() -> io::Result<Self> {
-        let mut pipes = Self::empty();
-        for pair in &mut pipes.0 {
-            let (read, write) = pipe_with(PipeFlags::CLOEXEC)
-                .map_err(|error| io::Error::other(format!("pipe: {error}")))?;
-            *pair = [Some(read), Some(write)];
-        }
-        Ok(pipes)
-    }
-}
+use std::os::fd::OwnedFd;
 
 fn stdio_error(error: rustix::io::Errno) -> io::Error {
     io::Error::other(format!("application stdio: {error}"))
 }
 
-/// Create the gate pair as owned descriptors so every early return closes it.
-fn handshake_pair(wait: bool) -> io::Result<[OwnedFd; 2]> {
-    let (first, second) = if wait {
-        rustix::net::socketpair(
-            rustix::net::AddressFamily::UNIX,
-            rustix::net::SocketType::STREAM,
-            rustix::net::SocketFlags::CLOEXEC,
-            None,
-        )
-        .map_err(|error| io::Error::other(format!("start handshake: {error}")))?
-    } else {
-        pipe_with(PipeFlags::CLOEXEC).map_err(|error| io::Error::other(format!("pipe: {error}")))?
-    };
-    Ok([first, second])
+/// Return the init and workload ends of the three unidirectional pipes.
+pub(super) fn pipe_ends() -> io::Result<([OwnedFd; 3], [OwnedFd; 3])> {
+    let pipe = || pipe_with(PipeFlags::CLOEXEC).map_err(stdio_error);
+    let (stdin, input) = pipe()?;
+    let (output, stdout) = pipe()?;
+    let (error, stderr) = pipe()?;
+    Ok(([input, output, error], [stdin, stdout, stderr]))
 }
 
-/// Everything the trusted init holds for the application's stdio and start gate.
+/// Each process keeps one side of the start gate and, in pipe mode, one
+/// descriptor per stream in stdin, stdout, stderr order.
 pub struct Console {
-    handshake: [Option<OwnedFd>; 2],
-    pipes: Pipes,
-    terminal: bool,
+    pub handshake: OwnedFd,
+    pub pipes: Option<[OwnedFd; 3]>,
 }
 
 impl Console {
-    pub fn prepare(config: &Launch) -> io::Result<Self> {
-        let handshake = handshake_pair(config.flags & launch::WAIT_FOR_START != 0)?.map(Some);
-        let terminal = config.flags & launch::TERMINAL != 0;
-        if !terminal && rustix::termios::isatty(std::io::stdin()) {
+    /// Return the init and workload endpoints. Each side must drop its peer
+    /// after fork so EOF still signals exec and end of input.
+    pub fn prepare(config: &Launch) -> io::Result<(Self, Self)> {
+        let (init, child) = if config.flags & launch::WAIT_FOR_START != 0 {
+            rustix::net::socketpair(
+                rustix::net::AddressFamily::UNIX,
+                rustix::net::SocketType::STREAM,
+                rustix::net::SocketFlags::CLOEXEC,
+                None,
+            )
+        } else {
+            pipe_with(PipeFlags::CLOEXEC)
+        }
+        .map_err(|error| io::Error::other(format!("start handshake: {error}")))?;
+
+        let mut init = Self {
+            handshake: init,
+            pipes: None,
+        };
+        let mut child = Self {
+            handshake: child,
+            pipes: None,
+        };
+        if config.flags & launch::TERMINAL != 0 {
+            return Ok((init, child));
+        }
+        if rustix::termios::isatty(std::io::stdin()) {
             let mut attributes = rustix::termios::tcgetattr(std::io::stdin())
                 .map_err(|error| io::Error::other(format!("bootstrap tty attributes: {error}")))?;
             attributes.make_raw();
             rustix::termios::tcsetattr(std::io::stdin(), OptionalActions::Now, &attributes)
                 .map_err(|error| io::Error::other(format!("bootstrap byte streams: {error}")))?;
         }
-        let pipes = if terminal {
-            Pipes::empty()
-        } else {
-            Pipes::new()?
-        };
-        Ok(Self {
-            handshake,
-            pipes,
-            terminal,
-        })
-    }
-
-    pub fn terminal(&self) -> bool {
-        self.terminal
-    }
-
-    pub fn pipes_mut(&mut self) -> &mut [[Option<OwnedFd>; 2]; 3] {
-        &mut self.pipes.0
-    }
-
-    /// Descriptor the child writes to acknowledge setup.
-    pub fn handshake_write(&self) -> Option<BorrowedFd<'_>> {
-        self.handshake[1].as_ref().map(AsFd::as_fd)
-    }
-
-    /// Take the gate's read end so dropping the owner closes it on every path.
-    pub fn take_handshake_read(&mut self) -> io::Result<OwnedFd> {
-        self.handshake[0]
-            .take()
-            .ok_or_else(|| io::Error::other("handshake read end was already released"))
+        let (parent_fds, child_fds) = pipe_ends()?;
+        init.pipes = Some(parent_fds);
+        child.pipes = Some(child_fds);
+        Ok((init, child))
     }
 
     /// Install the descriptors the application receives as stdin, stdout and stderr.
     pub fn dup_child_descriptors(&self) -> io::Result<()> {
-        if self.terminal {
-            // Linux installed the guest terminal files at bootstrap. Keep their
-            // distinct read and write modes when handing them to the workload.
-            rustix::stdio::dup2_stdin(std::io::stdin()).map_err(stdio_error)?;
-            rustix::stdio::dup2_stdout(std::io::stdout()).map_err(stdio_error)?;
-            rustix::stdio::dup2_stderr(std::io::stderr()).map_err(stdio_error)?;
-        } else {
-            let input = self.pipes.0[0][0]
-                .as_ref()
-                .ok_or_else(|| io::Error::other("application stdio: closed input"))?;
-            let output = self.pipes.0[1][1]
-                .as_ref()
-                .ok_or_else(|| io::Error::other("application stdio: closed output"))?;
-            let error = self.pipes.0[2][1]
-                .as_ref()
-                .ok_or_else(|| io::Error::other("application stdio: closed error"))?;
-            rustix::stdio::dup2_stdin(input).map_err(stdio_error)?;
-            rustix::stdio::dup2_stdout(output).map_err(stdio_error)?;
-            rustix::stdio::dup2_stderr(error).map_err(stdio_error)?;
+        if let Some([stdin, stdout, stderr]) = &self.pipes {
+            rustix::stdio::dup2_stdin(stdin).map_err(stdio_error)?;
+            rustix::stdio::dup2_stdout(stdout).map_err(stdio_error)?;
+            rustix::stdio::dup2_stderr(stderr).map_err(stdio_error)?;
         }
         Ok(())
-    }
-
-    /// Drop the gate's read end in the child; it only acknowledges exec.
-    pub fn close_child_read_end(&mut self) {
-        self.handshake[0] = None;
-    }
-
-    /// Drop the gate's write end and the child's pipe ends in the parent.
-    pub fn close_child_ends(&mut self) {
-        self.handshake[1] = None;
-        if !self.terminal {
-            for (stream, end) in [(0, 0), (1, 1), (2, 1)] {
-                self.pipes.0[stream][end] = None;
-            }
-        }
     }
 }

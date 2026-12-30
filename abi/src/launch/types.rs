@@ -10,7 +10,12 @@ pub const MAX_BYTES: usize = 1024 * 1024;
 pub const MAX_STRINGS: usize = 1024;
 pub const MAX_MOUNTS: usize = 64;
 pub const MAX_STRING_BYTES: usize = 4096;
+/// Number of Linux capabilities through CAP_CHECKPOINT_RESTORE, inclusive.
+pub const CAP_COUNT: usize = 41;
+/// Capability sets in launch wire order.
 pub const CAP_SETS: usize = 5;
+/// Linux resource IDs run from RLIMIT_CPU through RLIMIT_RTTIME.
+pub const MAX_RLIMITS: usize = 16;
 pub const ROOT_READONLY: u32 = 1;
 pub const TERMINAL: u32 = 2;
 pub const NO_NEW_PRIVILEGES: u32 = 4;
@@ -33,14 +38,8 @@ const MS_REC: u64 = 0x4000;
 /// MS_UNBINDABLE, MS_PRIVATE, MS_SLAVE and MS_SHARED.
 const PROPAGATIONS: [u64; 4] = [1 << 17, 1 << 18, 1 << 19, 1 << 20];
 pub const NEWUSER: u32 = 0x1000_0000;
-const NAMESPACES: u32 = NEWUSER
-    | 0x80
-    | 0x0200_0000
-    | 0x0002_0000
-    | 0x0400_0000
-    | 0x0800_0000
-    | 0x2000_0000
-    | 0x4000_0000;
+const NAMESPACES: u32 =
+    NEWUSER | 0x80 | 0x0200_0000 | 0x0002_0000 | 0x0400_0000 | 0x0800_0000 | 0x2000_0000 | NEWNET;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -98,18 +97,42 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    /// Indices into the presence bitmap and masks, in wire order.
+    pub const BOUNDING: usize = 0;
+    pub const PERMITTED: usize = 1;
+    pub const EFFECTIVE: usize = 2;
+    pub const INHERITABLE: usize = 3;
+    pub const AMBIENT: usize = 4;
+    /// All five sets were specified, even if their masks are empty.
+    pub const ALL: u32 = (1 << CAP_SETS) - 1;
+
+    /// Return the requested mask for a set index in 0..CAP_SETS.
+    /// An omitted set leaves the existing credentials unchanged.
+    pub fn mask(&self, set: usize) -> Option<u64> {
+        self.masks
+            .get(set)
+            .copied()
+            .filter(|_| self.present & (1 << set) != 0)
+    }
+
+    /// Validate the encoded masks and the relationships between explicit sets.
     pub fn validate(&self) -> Result<(), Error> {
-        if self.present & !0x1f != 0 || self.masks.iter().any(|mask| mask >> 41 != 0) {
+        if self.present & !Self::ALL != 0 {
             return Err(Error::Policy);
         }
-        for index in 0..CAP_SETS {
-            if self.present & (1 << index) == 0 && self.masks[index] != 0 {
+        for (set, &mask) in self.masks.iter().enumerate() {
+            if mask >> CAP_COUNT != 0 || (mask != 0 && self.mask(set).is_none()) {
                 return Err(Error::Policy);
             }
         }
-        for (subset, superset) in [(2, 1), (4, 1), (4, 3)] {
-            let both = (1 << subset) | (1 << superset);
-            if self.present & both == both && self.masks[subset] & !self.masks[superset] != 0 {
+        for (subset, superset) in [
+            (Self::EFFECTIVE, Self::PERMITTED),
+            (Self::AMBIENT, Self::PERMITTED),
+            (Self::AMBIENT, Self::INHERITABLE),
+        ] {
+            if let (Some(requested), Some(allowed)) = (self.mask(subset), self.mask(superset))
+                && requested & !allowed != 0
+            {
                 return Err(Error::Policy);
             }
         }
@@ -176,8 +199,9 @@ pub struct Launch {
     pub uid: u32,
     pub gid: u32,
     pub umask: u32,
-    pub width: u32,
-    pub height: u32,
+    /// Terminal columns and rows use the Linux winsize range.
+    pub width: u16,
+    pub height: u16,
     pub cwd: String,
     pub hostname: String,
     pub argv: Vec<String>,
@@ -194,6 +218,12 @@ pub struct Launch {
 }
 
 impl Launch {
+    /// A terminal with zero columns or rows is distinct from pipe mode.
+    pub fn console_size(&self) -> Option<(u16, u16)> {
+        (self.flags & TERMINAL != 0).then_some((self.width, self.height))
+    }
+
+    /// Check the policy shared by the manager and guest init.
     pub fn validate(&self) -> Result<(), Error> {
         if self
             .oom_score_adj
@@ -219,7 +249,7 @@ impl Launch {
             || self.env.len() > MAX_STRINGS
             || self.groups.len() > MAX_STRINGS
             || self.mounts.len() > MAX_MOUNTS
-            || self.limits.len() > 16
+            || self.limits.len() > MAX_RLIMITS
             || self.masked_paths.len() > MAX_STRINGS
             || self.readonly_paths.len() > MAX_STRINGS
             || (self.root_propagation != 0
@@ -227,7 +257,10 @@ impl Launch {
         {
             return Err(Error::Bounds);
         }
-        if !self.cwd.starts_with('/') {
+        // The wire format carries both maps only for a private user namespace.
+        let private_user = self.namespaces & NEWUSER != 0;
+        let maps = (!self.uid_map.is_empty(), !self.gid_map.is_empty());
+        if maps != (private_user, private_user) || !valid_path(&self.cwd) {
             return Err(Error::Policy);
         }
         for entry in &self.env {
@@ -239,7 +272,12 @@ impl Launch {
             }
         }
         for mount in &self.mounts {
-            if !valid_path(&mount.target) {
+            if !valid_path(&mount.target)
+                || mount
+                    .idmap
+                    .as_ref()
+                    .is_some_and(|map| map.uid.is_empty() || map.gid.is_empty())
+            {
                 return Err(Error::Policy);
             }
         }
@@ -258,7 +296,7 @@ impl Launch {
         }
         let mut resources = 0u32;
         for limit in &self.limits {
-            if limit.resource >= 16
+            if limit.resource as usize >= MAX_RLIMITS
                 || limit.soft > limit.hard
                 || resources & (1 << limit.resource) != 0
             {

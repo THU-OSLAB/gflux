@@ -4,29 +4,14 @@ use std::io::{self, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 
-use gflux_abi::boot::{HostExport, LinuxBoot};
+use gflux_abi::boot::{
+    ATTACHMENTS_VERSION, Attachment, AttachmentDocument, HostExport, LinuxBoot, UPPER_FSTYPE,
+};
 use gflux_abi::guest_image::Description;
 use platform::exports::{Cache, tree};
-use serde::Serialize;
 
 use crate::launch::options::{Options, invalid, path};
 use crate::oci;
-
-#[derive(Serialize)]
-struct AttachmentsFile {
-    version: u32,
-    attachments: Vec<AttachmentRecord>,
-}
-
-#[derive(Serialize)]
-struct AttachmentRecord {
-    id: u32,
-    role: &'static str,
-    target: &'static str,
-    kind: &'static str,
-    fstype: String,
-    readonly: bool,
-}
 
 /// Describe the host boot and open the detached tree of every export; the
 /// trees must reach the host process with their descriptor numbers intact.
@@ -39,9 +24,6 @@ pub(super) fn boot(
     if options.cpus.is_empty() || options.cpus.len() > description.max_cpus as usize {
         return Err(invalid("invalid Linux CPU placement"));
     }
-    let launch =
-        gflux_abi::launch::Launch::decode(&fs::read(prepared.directory.join("launch.bin"))?)
-            .map_err(|error| invalid(&error.to_string()))?;
     let mut exports = Vec::new();
     let mut trees = Vec::new();
     let mut add = |tag: &str,
@@ -62,7 +44,7 @@ pub(super) fn boot(
         io::Result::Ok(())
     };
     for export in &prepared.manifest.exports {
-        if prepared.pod_sandbox && export.tag == "gflux-control" {
+        if prepared.pod_namespaces.is_some() && export.tag == "gflux-control" {
             continue;
         }
         let target = (export.tag == "gflux-control").then_some("/gflux-control");
@@ -87,8 +69,8 @@ pub(super) fn boot(
         false,
         Some("/gflux-bootstrap"),
     )?;
-    if prepared.pod_sandbox {
-        let view = super::pod::create(&prepared.directory, launch.namespaces)?;
+    if let Some(namespaces) = prepared.pod_namespaces {
+        let view = super::pod::create(&prepared.directory, namespaces)?;
         exports.push(HostExport {
             tag: "gflux-pod".into(),
             fd: view.as_raw_fd(),
@@ -109,8 +91,7 @@ pub(super) fn boot(
         Some(fd) => format!("console=gflux_cons0 gflux.agent={fd}"),
         None => "console=gflux_cons0".into(),
     };
-    // Only the runtime operator selects and supplies the guest policy. An OCI
-    // process may request a profile or context, never a host policy file.
+    // OCI names a profile or label. The runtime supplies the policy file.
     let policy = match (
         std::env::var_os("GFLUX_APPARMOR_POLICY"),
         std::env::var_os("GFLUX_SELINUX_POLICY"),
@@ -134,30 +115,30 @@ pub(super) fn boot(
             " lsm=landlock,lockdown,yama,loadpin,safesetid,{name},bpf"
         ));
     }
-    let mut attachments = Vec::new();
-    for (index, request) in prepared.attachments.iter().enumerate() {
-        let file = oci::attachments::open(&request.source)?;
-        let id = index as u32 + 1;
-        command_line.push_str(&format!(" gflux.attach={id}:{}", file.as_raw_fd()));
-        trees.push(file.into());
-        attachments.push(AttachmentRecord {
-            id,
-            role: oci::attachments::ROLE_UPPER,
-            target: oci::attachments::TARGET_UPPER,
-            kind: "block",
-            fstype: request.fstype.clone(),
+    if let Some(upper) = &prepared.upper {
+        let device = oci::attachments::open(upper)?;
+        let attachment = Attachment {
+            id: 1,
+            role: "upper".into(),
+            target: "/gflux-upper".into(),
+            kind: "block".into(),
+            fstype: UPPER_FSTYPE.into(),
             readonly: false,
-        });
-    }
-    if !attachments.is_empty() {
+        };
+        command_line.push_str(&format!(
+            " gflux.attach={}:{}",
+            attachment.id,
+            device.as_raw_fd()
+        ));
+        trees.push(device.into());
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o400)
             .open(prepared.directory.join("attachments.json"))?;
-        file.write_all(&serde_json::to_vec(&AttachmentsFile {
-            version: 1,
-            attachments,
+        file.write_all(&serde_json::to_vec(&AttachmentDocument {
+            version: ATTACHMENTS_VERSION,
+            attachments: vec![attachment],
         })?)?;
         file.sync_all()?;
     }
@@ -178,7 +159,7 @@ pub(super) fn boot(
         }
     }
     let mut arguments = vec![program.clone()];
-    if prepared.pod_sandbox {
+    if prepared.pod_namespaces.is_some() {
         arguments.push("--pod".into());
     }
     Ok((
@@ -191,7 +172,7 @@ pub(super) fn boot(
             environment: vec!["PATH=/bin:/usr/bin".into()],
             cpus: options.cpus.clone(),
             memory_bytes: options.memory,
-            oom_score_adj: launch.oom_score_adj,
+            oom_score_adj: prepared.oom_score_adj,
             counter_hz: options.counter_hz,
             command_line,
             packet_network: prepared.netns.is_some() || options.net_ifname.is_some(),

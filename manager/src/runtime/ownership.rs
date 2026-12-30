@@ -52,7 +52,7 @@ impl Task {
         };
         let group = identity
             .annotations
-            .get("io.kubernetes.cri.sandbox-id")
+            .get(crate::oci::pod::SANDBOX_ID)
             .unwrap_or(&identity.id);
         if !matches("-namespace", &namespace)
             || !matches("-address", &address)

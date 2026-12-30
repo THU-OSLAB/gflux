@@ -188,7 +188,7 @@ impl Workload {
         )?))
     }
 
-    fn spawn(&self, request: &Launch, member: Option<&str>) -> io::Result<Process> {
+    fn spawn(&self, request: Launch, member: Option<&str>) -> io::Result<Process> {
         // Name a missing working directory before it turns into an exec error.
         let cwd = request.cwd.strip_prefix('/').unwrap_or(&request.cwd);
         let cwd = if cwd.is_empty() { "." } else { cwd };
@@ -206,8 +206,8 @@ impl Workload {
                 request.cwd
             )));
         }
-        let terminal = request.flags & launch::TERMINAL != 0;
-        let (stdio, input, outputs) = if terminal {
+        let console_size = request.console_size();
+        let (stdio, input, outputs) = if let Some((width, height)) = console_size {
             // The workload's devpts instance, so the process sees its own /dev/pts.
             let master = rustix::fs::open(
                 format!("/proc/{}/root/dev/ptmx", self.pid),
@@ -218,8 +218,8 @@ impl Workload {
             rustix::termios::tcsetwinsize(
                 &master,
                 Winsize {
-                    ws_row: request.height as u16,
-                    ws_col: request.width as u16,
+                    ws_row: height,
+                    ws_col: width,
                     ws_xpixel: 0,
                     ws_ypixel: 0,
                 },
@@ -234,18 +234,12 @@ impl Workload {
                 [Some(master), None],
             )
         } else {
-            let pipe = || rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC);
-            let (stdin, input) = pipe()?;
-            let (stdout_read, stdout) = pipe()?;
-            let (stderr_read, stderr) = pipe()?;
-            for end in [&input, &stdout_read, &stderr_read] {
+            let (pipes, stdio) = crate::stdio::pipe_ends()?;
+            for end in &pipes {
                 rustix::fs::fcntl_setfl(end, OFlags::NONBLOCK)?;
             }
-            (
-                [stdin, stdout, stderr],
-                input,
-                [Some(stdout_read), Some(stderr_read)],
-            )
+            let [input, output, error] = pipes;
+            (stdio, input, [Some(output), Some(error)])
         };
         let [stdin, stdout, stderr] = stdio;
         let mut group = None;
@@ -278,21 +272,20 @@ impl Workload {
                 });
             }
         } else {
+            command = Command::new(&request.argv[0]);
+            command
+                .args(&request.argv[1..])
+                .env_clear()
+                .envs(request.env.iter().filter_map(|entry| entry.split_once('=')));
             let entry = Entry {
                 pidfd: self.pidfd.try_clone()?,
                 root: self.root.try_clone()?,
                 cgroup: self.cgroup()?,
                 namespaces: self.namespaces,
                 cwd: CString::new(request.cwd.as_str())?,
-                terminal,
-                process: request.clone(),
+                process: request,
                 seccomp: self.seccomp.clone(),
             };
-            command = Command::new(&request.argv[0]);
-            command
-                .args(&request.argv[1..])
-                .env_clear()
-                .envs(request.env.iter().filter_map(|entry| entry.split_once('=')));
             // SAFETY: the agent is single-threaded and entry owns its descriptors.
             unsafe {
                 command.pre_exec(move || entry.enter());
@@ -315,7 +308,7 @@ impl Workload {
         }
         let child = command
             .spawn()
-            .map_err(|error| describe(&request.argv[0], error))?;
+            .map_err(|error| describe(&command.get_program().to_string_lossy(), error))?;
         drop(command);
         Ok(Process {
             member_group: group,
@@ -323,7 +316,7 @@ impl Workload {
             child,
             input: Some(input),
             outputs,
-            terminal,
+            terminal: console_size.is_some(),
         })
     }
 }
@@ -347,7 +340,6 @@ struct Entry {
     cgroup: Option<OwnedFd>,
     namespaces: ThreadNameSpaceType,
     cwd: CString,
-    terminal: bool,
     process: Launch,
     seccomp: Vec<u64>,
 }
@@ -373,7 +365,7 @@ impl Entry {
         rustix::process::fchdir(&self.root)?;
         rustix::process::chroot(c".")?;
         rustix::process::setsid()?;
-        if self.terminal {
+        if self.process.console_size().is_some() {
             rustix::process::ioctl_tiocsctty(io::stdin())?;
         }
         rustix::process::chdir(self.cwd.as_c_str())?;
@@ -597,9 +589,9 @@ impl Session {
                                     .filter_map(|session| session.process.as_ref())
                                     .find(|p| p.member_group.as_ref().is_some_and(|g| g.id() == id))
                                     .ok_or_else(|| io::Error::other("member is not running"))?;
-                                workload.member(id, init.child.id())?.spawn(&request, None)
+                                workload.member(id, init.child.id())?.spawn(request, None)
                             } else {
-                                workload.spawn(&request, None)
+                                workload.spawn(request, None)
                             }
                         }),
                 );
@@ -608,7 +600,7 @@ impl Session {
                 self.started(
                     crate::member::exports(id)
                         .and_then(|root| control::load_from(&root.join("gflux-control")))
-                        .and_then(|request| workload.spawn(&request, Some(id))),
+                        .and_then(|request| workload.spawn(request, Some(id))),
                 );
             }
             (Ok(Message::Input(bytes)), Some(_)) => {
