@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-/// One hook invocation. The path is independent of argv[0].
+/// One OCI hook invocation. `path` is executed independently of `args[0]`.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hook {
@@ -20,8 +20,8 @@ pub struct Hook {
     pub timeout: Option<u32>,
 }
 
-/// Immutable identity shared by the state command and both hook contexts.
-#[derive(Serialize, Deserialize)]
+/// Immutable container identity shared by `state` and both host/guest hook contexts.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Identity {
     pub oci_version: String,
@@ -31,7 +31,7 @@ pub struct Identity {
     pub annotations: std::collections::BTreeMap<String, String>,
 }
 
-/// Observable OCI phases. The runtime owns transitions between them.
+/// Observable OCI lifecycle phases. The runtime owns transitions between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Phase {
@@ -41,7 +41,7 @@ pub enum Phase {
     Stopped,
 }
 
-/// OCI state for one observer, without internal process and hook metadata.
+/// OCI state document rendered for one observer, without internal runtime metadata.
 #[derive(Serialize)]
 pub struct State<'a> {
     #[serde(flatten)]
@@ -52,7 +52,8 @@ pub struct State<'a> {
 }
 
 impl Identity {
-    /// Supply the workload PID as seen in the consumer's namespace.
+    /// Build an OCI state view with `pid` as seen in the consumer's namespace.
+    /// `pid` is omitted when `status == Phase::Stopped`.
     pub fn state(&self, status: Phase, pid: i32) -> State<'_> {
         State {
             identity: self,
@@ -62,7 +63,7 @@ impl Identity {
     }
 }
 
-/// Only these hooks and the immutable identity enter the guest.
+/// Container-namespace hooks and immutable identity passed into the guest.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ContainerHooks {
@@ -72,31 +73,48 @@ pub struct ContainerHooks {
 }
 
 impl Hook {
-    /// Validate the external document before starting the container.
+    /// Validate external OCI hook fields at the admission boundary.
     pub fn validate(&self) -> io::Result<()> {
-        if !Path::new(&self.path).is_absolute()
-            || self.path.contains('\0')
-            || self.timeout == Some(0)
-            || self.args.iter().any(|a| a.contains('\0'))
-            || self
-                .env
-                .iter()
-                .any(|s| s.contains('\0') || !s.split_once('=').is_some_and(|(k, _)| !k.is_empty()))
+        if !Path::new(&self.path).is_absolute() || self.path.contains('\0') {
+            return Err(io::Error::other(format!(
+                "OCI hook path {:?} must be absolute without NUL bytes",
+                self.path
+            )));
+        }
+        if self.timeout == Some(0) {
+            return Err(io::Error::other(format!(
+                "OCI hook {:?} timeout must be positive, got 0",
+                self.path
+            )));
+        }
+        if let Some(arg) = self.args.iter().find(|a| a.contains('\0')) {
+            return Err(io::Error::other(format!(
+                "OCI hook {:?} argument {:?} contains a NUL byte",
+                self.path, arg
+            )));
+        }
+        if let Some(entry) = self
+            .env
+            .iter()
+            .find(|s| s.contains('\0') || !s.split_once('=').is_some_and(|(k, _)| !k.is_empty()))
         {
-            return Err(io::Error::other(
-                "invalid OCI hook path, timeout, arguments or environment",
-            ));
+            return Err(io::Error::other(format!(
+                "OCI hook {:?} environment entry {:?} must be KEY=VALUE with a non-empty key",
+                self.path, entry
+            )));
         }
         Ok(())
     }
 
-    /// Feed the state via stdin without blocking on hooks that never read it.
+    /// Execute the validated hook, feeding serialized `state` via a memfd stdin
+    /// so hooks that never read stdin cannot block.
     pub fn run(&self, state: &State<'_>) -> io::Result<()> {
         // SAFETY: memfd_create returns a fresh descriptor on success.
         let raw = unsafe { libc::memfd_create(c"oci-state".as_ptr(), libc::MFD_CLOEXEC) };
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: `raw` is a newly created, uniquely owned descriptor.
         let mut input = unsafe { File::from_raw_fd(raw) };
         serde_json::to_writer(&input, state)?;
         input.rewind()?;
@@ -113,13 +131,14 @@ impl Hook {
         for entry in &self.env {
             let (key, val) = entry
                 .split_once('=')
-                .ok_or_else(|| io::Error::other("invalid hook environment"))?;
+                .expect("hook env validated at OCI admission");
+            debug_assert!(!key.is_empty());
             cmd.env(key, val);
         }
         // A killed lifecycle command cannot enforce its hook deadline.
         // Tie the direct child to that command, including the fork/prctl race.
         let parent = std::process::id() as i32;
-        // SAFETY: the pre-exec hook uses only raw process syscalls.
+        // SAFETY: the pre-exec hook uses only async-signal-safe raw syscalls.
         unsafe {
             cmd.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0 {

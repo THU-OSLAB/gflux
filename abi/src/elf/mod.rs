@@ -1,20 +1,38 @@
 //! Bounded ELF64 executable loading for the guest image.
 //! Validation completes before any destination bytes or permissions change.
-mod segment;
 use crate::layout::{IMAGE_BASE, IMAGE_END};
 
-pub use segment::LoadSegment;
-use segment::{
-    EM_X86_64, ET_EXEC, MAX_PROGRAM_HEADERS, PROGRAM_HEADER_SIZE, PT_DYNAMIC, PT_INTERP,
-    header_offset, load_segment, u16_at, u32_at, u64_at,
-};
-
 const ELF_HEADER_SIZE: usize = 64;
+const PROGRAM_HEADER_SIZE: usize = 56;
+const MAX_PROGRAM_HEADERS: usize = 32;
+const PT_LOAD: u32 = 1;
+const PT_DYNAMIC: u32 = 2;
+const PT_INTERP: u32 = 3;
+const ET_EXEC: u16 = 2;
+const EM_X86_64: u16 = 62;
+
+/// ELF segment executable permission flag (`PF_X`).
 pub const PF_EXECUTE: u32 = 1;
+/// ELF segment writable permission flag (`PF_W`).
 pub const PF_WRITE: u32 = 2;
+/// ELF segment readable permission flag (`PF_R`).
 pub const PF_READ: u32 = 4;
+/// Page size used for segment mapping and alignment checks.
 pub const PAGE_SIZE: u64 = 4096;
 
+const _: () = assert!(size_of::<usize>() == size_of::<u64>());
+
+/// One validated `PT_LOAD` segment of a guest ELF image.
+#[derive(Clone, Copy, Debug)]
+pub struct LoadSegment {
+    pub virtual_address: u64,
+    pub memory_size: u64,
+    pub file_offset: usize,
+    pub file_size: usize,
+    pub flags: u32,
+}
+
+/// Reason a candidate guest ELF image was rejected during parsing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ElfError {
     Header,
@@ -29,6 +47,7 @@ pub enum ElfError {
     Entry,
 }
 
+/// Validated statically linked x86-64 guest ELF64 image.
 pub struct ElfImage<'a> {
     bytes: &'a [u8],
     ph_offset: usize,
@@ -48,7 +67,7 @@ impl<'a> ElfImage<'a> {
         {
             return Err(ElfError::Header);
         }
-        let ph_offset = usize::try_from(u64_at(bytes, 32)).map_err(|_| ElfError::ProgramHeaders)?;
+        let ph_offset = u64_at(bytes, 32) as usize;
         let ph_count = usize::from(u16_at(bytes, 56));
         if u16_at(bytes, 54) != PROGRAM_HEADER_SIZE as u16
             || ph_count == 0
@@ -71,9 +90,6 @@ impl<'a> ElfImage<'a> {
             if matches!(u32_at(header, 0), PT_DYNAMIC | PT_INTERP) {
                 return Err(ElfError::DynamicImage);
             }
-            if u64_at(header, 8) > usize::MAX as u64 || u64_at(header, 32) > usize::MAX as u64 {
-                return Err(ElfError::FileRange);
-            }
             let Some(segment) = image.segment(index) else {
                 continue;
             };
@@ -90,15 +106,15 @@ impl<'a> ElfImage<'a> {
             if file_end > bytes.len() || segment.file_size as u64 > segment.memory_size {
                 return Err(ElfError::FileRange);
             }
-            let memory_end = segment
-                .physical_address
+            let physical_address = u64_at(header, 24);
+            let memory_end = physical_address
                 .checked_add(segment.memory_size)
                 .ok_or(ElfError::MemoryRange)?;
             let page_end = memory_end
                 .checked_add(PAGE_SIZE - 1)
                 .ok_or(ElfError::MemoryRange)?
                 & !(PAGE_SIZE - 1);
-            if segment.physical_address < IMAGE_BASE || page_end > IMAGE_END {
+            if physical_address < IMAGE_BASE || page_end > IMAGE_END {
                 return Err(ElfError::MemoryRange);
             }
             if segment.flags & PF_READ == 0
@@ -108,7 +124,7 @@ impl<'a> ElfImage<'a> {
                 return Err(ElfError::Permissions);
             }
             let alignment = u64_at(header, 48);
-            if !segment.physical_address.is_multiple_of(PAGE_SIZE)
+            if !physical_address.is_multiple_of(PAGE_SIZE)
                 || !segment.virtual_address.is_multiple_of(PAGE_SIZE)
                 || alignment < PAGE_SIZE
                 || !alignment.is_power_of_two()
@@ -116,7 +132,7 @@ impl<'a> ElfImage<'a> {
             {
                 return Err(ElfError::Alignment);
             }
-            if segment.virtual_address != segment.physical_address {
+            if segment.virtual_address != physical_address {
                 return Err(ElfError::VirtualAddress);
             }
             for earlier in 0..index {
@@ -124,9 +140,9 @@ impl<'a> ElfImage<'a> {
                     if other.memory_size == 0 {
                         continue;
                     }
-                    let other_end = (other.physical_address + other.memory_size + PAGE_SIZE - 1)
+                    let other_end = (other.virtual_address + other.memory_size + PAGE_SIZE - 1)
                         & !(PAGE_SIZE - 1);
-                    if segment.physical_address < other_end && other.physical_address < page_end {
+                    if segment.virtual_address < other_end && other.virtual_address < page_end {
                         return Err(ElfError::Overlap);
                     }
                 }
@@ -141,36 +157,53 @@ impl<'a> ElfImage<'a> {
         Ok(image)
     }
 
+    /// Virtual address of the ELF entry point (`e_entry`).
     pub fn entry(&self) -> u64 {
         self.entry
     }
 
+    /// Iterate over all non-empty validated `PT_LOAD` segments in header order.
     pub fn segments(&self) -> impl Iterator<Item = LoadSegment> + '_ {
         (0..self.ph_count)
             .filter_map(|index| self.segment(index))
             .filter(|segment| segment.memory_size != 0)
     }
 
-    pub fn segment_bytes(&self, segment: &LoadSegment) -> &'a [u8] {
-        &self.bytes[segment.file_offset..segment.file_offset + segment.file_size]
-    }
-
     fn header(&self, index: usize) -> &[u8] {
-        let offset = header_offset(self.ph_offset, index);
+        let offset = self.ph_offset + index * PROGRAM_HEADER_SIZE;
         &self.bytes[offset..offset + PROGRAM_HEADER_SIZE]
     }
 
     fn segment(&self, index: usize) -> Option<LoadSegment> {
-        load_segment(self.header(index))
+        let header = self.header(index);
+        (u32_at(header, 0) == PT_LOAD).then(|| LoadSegment {
+            flags: u32_at(header, 4),
+            file_offset: u64_at(header, 8) as usize,
+            virtual_address: u64_at(header, 16),
+            file_size: u64_at(header, 32) as usize,
+            memory_size: u64_at(header, 40),
+        })
     }
+}
+
+fn u16_at(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn u64_at(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
 #[cfg(test)]
 mod tests {
     extern crate std;
-    use super::segment::PT_LOAD;
     use super::*;
     use std::{vec, vec::Vec};
+
     fn put64(bytes: &mut [u8], at: usize, value: u64) {
         bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
     }
@@ -178,8 +211,8 @@ mod tests {
     fn fixture() -> Vec<u8> {
         let mut bytes = vec![0_u8; 8192];
         bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-        bytes[16..18].copy_from_slice(&2_u16.to_le_bytes());
-        bytes[18..20].copy_from_slice(&62_u16.to_le_bytes());
+        bytes[16..18].copy_from_slice(&ET_EXEC.to_le_bytes());
+        bytes[18..20].copy_from_slice(&EM_X86_64.to_le_bytes());
         bytes[20..24].copy_from_slice(&1_u32.to_le_bytes());
         put64(&mut bytes, 24, IMAGE_BASE);
         put64(&mut bytes, 32, 64);
@@ -213,7 +246,7 @@ mod tests {
         let image = ElfImage::parse(&data).unwrap();
         assert_eq!(image.entry(), IMAGE_BASE);
         let segment = image.segments().next().unwrap();
-        assert_eq!(image.segment_bytes(&segment).len(), 16);
+        assert_eq!(segment.file_size, 16);
         assert_eq!(segment.memory_size, 4096);
     }
 

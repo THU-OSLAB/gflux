@@ -21,8 +21,16 @@ pub fn check(value: libc::c_long, operation: &str) -> io::Result<libc::c_long> {
     }
 }
 
-pub fn fd(value: i32, operation: &str) -> io::Result<OwnedFd> {
+/// Wrap a raw file descriptor returned by a syscall, returning an error if
+/// `value` is negative.
+///
+/// # Safety
+///
+/// If `value` is non-negative, it must be an open file descriptor freshly
+/// acquired by the caller with no other owner.
+pub unsafe fn fd(value: i32, operation: &str) -> io::Result<OwnedFd> {
     check(value as _, operation)?;
+    // SAFETY: `check` verified `value >= 0`, and the caller guarantees exclusive ownership.
     Ok(unsafe { OwnedFd::from_raw_fd(value) })
 }
 

@@ -8,6 +8,8 @@ use gflux_abi::boot::UPPER_FSTYPE;
 
 use super::{config::Config, invalid};
 
+/// Resolve the optional writable overlay upper block device or image file from
+/// OCI annotations.
 pub(super) fn requested(config: &Config) -> io::Result<Option<PathBuf>> {
     let annotations = &config.annotations;
     match annotations.get("org.gflux.rootfs").map(String::as_str) {
@@ -21,9 +23,7 @@ pub(super) fn requested(config: &Config) -> io::Result<Option<PathBuf>> {
         }
     }
     if annotations.contains_key(super::pod::CONTAINER_TYPE) {
-        return Err(invalid(
-            "writable overlay requires a standalone Linux container",
-        ));
+        return Err(invalid("writable overlay requires a standalone container"));
     }
     let raw = annotations
         .get("org.gflux.rootfs.upper")

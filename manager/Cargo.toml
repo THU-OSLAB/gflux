@@ -1,20 +1,18 @@
 [package]
 name = "gflux-manager"
 default-run = "gflux-manager"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 license.workspace = true
-publish = false
+publish.workspace = true
 
 [dependencies]
 gflux-hooks = { path = "crates/hooks" }
 gflux-abi = { path = "../abi", features = ["alloc", "serde"] }
-libc = "0.2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["rt", "macros", "time", "process"] }
-platform = { package = "gflux-manager-platform", path = "crates/platform" }
-prost = "0.13"
-prost-types = "0.13"
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "time", "process", "net", "sync", "signal"] }
+inotify = "0.11"
 libloading = "0.8.9"
-rustix = { version = "1.1", features = ["fs", "mount", "thread", "net", "pipe", "process", "stdio", "termios"] }
+rustix = { workspace = true, features = ["event", "fs", "mount", "net", "pipe", "process", "pty", "stdio", "termios", "thread"] }

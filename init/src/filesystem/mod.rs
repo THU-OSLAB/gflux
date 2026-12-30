@@ -7,18 +7,15 @@ mod mounts;
 mod overlay;
 mod policy;
 
+use crate::{mount, syscall};
+use gflux_abi::boot::control::{HOSTFS_FSTYPE, ROOT_EXPORT, ROOT_MOUNT};
+use gflux_abi::launch::{Launch, ROOT_READONLY};
 use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat2};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
-
-use gflux_abi::launch::{Launch, ROOT_READONLY};
-
-use crate::mount;
-use crate::syscall;
+use std::path::PathBuf;
 
 pub(crate) use attachments::{finish as finish_upper, prepare as prepare_upper};
-
-pub const ROOT: &str = "/gflux-root";
 
 pub(super) fn in_root(root: &OwnedFd, path: &str, flags: OFlags) -> io::Result<OwnedFd> {
     let path = syscall::string(path)?;
@@ -33,7 +30,7 @@ pub(super) fn in_root(root: &OwnedFd, path: &str, flags: OFlags) -> io::Result<O
 
 pub(super) fn open_root() -> io::Result<OwnedFd> {
     open(
-        c"/gflux-root",
+        ROOT_MOUNT,
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
@@ -49,31 +46,24 @@ pub(super) enum Exports {
     Published(PathBuf),
 }
 
-use std::path::PathBuf;
 impl Exports {
     fn mount(&self, tag: &str, target: &std::ffi::CStr, flags: u64) -> io::Result<()> {
         match self {
             Self::Registered => {
-                if tag.is_empty()
-                    || !tag
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-                {
+                if !gflux_abi::agent::valid_id(tag) {
                     return Err(io::Error::other("invalid export identifier"));
                 }
-                mount::mount(
-                    Some(&syscall::string(tag)?),
-                    target,
-                    Some(c"gflux_hostfs"),
-                    flags,
-                    None,
-                )
+                let source = syscall::string(tag)?;
+                let fstype = syscall::string(HOSTFS_FSTYPE)?;
+                mount::mount(Some(&source), target, Some(&fstype), flags, None)
             }
             Self::Published(root) => crate::member::bind(root, tag, target, flags),
         }
     }
 }
 
+/// Assemble the workload root filesystem, OCI mounts, device nodes, and path
+/// policies, returning an open descriptor for `config.cwd` inside the new root.
 pub fn setup(config: &Launch, member: Option<&str>, upper: Option<&str>) -> io::Result<OwnedFd> {
     let exports = match member {
         Some(id) => Exports::Published(crate::member::exports(id)?),
@@ -87,15 +77,16 @@ pub fn setup(config: &Launch, member: Option<&str>, upper: Option<&str>) -> io::
         libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC,
         None,
     )?;
-    mount::mkdir(ROOT, 0o700)?;
+    mount::mkdir(ROOT_MOUNT, 0o700)?;
     // The root honors set-user-ID binaries, as an OCI root filesystem does;
     // noNewPrivileges and the capability sets bound what they gain.
     if let Some(upper) = upper {
         overlay::mount(&exports, upper)?;
     } else {
+        let root_target = syscall::string(ROOT_MOUNT)?;
         exports.mount(
-            "gflux-root",
-            c"/gflux-root",
+            ROOT_EXPORT,
+            &root_target,
             libc::MS_NODEV
                 | if config.flags & ROOT_READONLY != 0 {
                     libc::MS_RDONLY
@@ -120,8 +111,8 @@ pub fn setup(config: &Launch, member: Option<&str>, upper: Option<&str>) -> io::
             .truncate(false)
             .open("/gflux-mask-file")?;
     }
-    policy::apply(&root, &config.masked_paths, true)?;
-    policy::apply(&root, &config.readonly_paths, false)?;
+    policy::apply(&root, &config.masked_paths, policy::PathPolicy::Masked)?;
+    policy::apply(&root, &config.readonly_paths, policy::PathPolicy::ReadOnly)?;
     mounts::mkdir_tree(&root, &config.cwd)?;
     in_root(&root, &config.cwd, OFlags::PATH | OFlags::DIRECTORY)
 }

@@ -1,14 +1,11 @@
 //! cgroup placement of the workload and attachment of its compiled device filter.
-use crate::mount;
+use crate::cgroup;
 use crate::syscall::{check, fd};
 use gflux_abi::launch::DeviceRule;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
-
-const ROOT: &str = "/gflux-cgroup";
-const POLICY: &str = "/gflux-cgroup/policy";
 
 const PROG_LOAD: u32 = 5;
 const PROG_ATTACH: u32 = 8;
@@ -18,24 +15,9 @@ const CGROUP_DEVICE_ATTACH: u32 = 6;
 /// Holds the policy cgroup open across the child's cgroup namespace transition.
 pub struct DeviceGroup(File);
 
-pub(crate) fn mount_cgroup() -> io::Result<()> {
-    mount::mkdir(ROOT, 0o700)?;
-    mount::mount(
-        Some(c"none"),
-        c"/gflux-cgroup",
-        Some(c"cgroup2"),
-        libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC,
-        None,
-    )
-}
-
-pub(crate) fn join_workload(directory: &Path) -> io::Result<File> {
-    let policy = File::open(directory)?;
-    fs::write(directory.join("workload/cgroup.procs"), b"0")?;
-    Ok(policy)
-}
-
 impl DeviceGroup {
+    /// Place the calling workload process in its policy cgroup leaf and return
+    /// a handle to the ancestor directory where device rules are attached.
     pub fn join(
         member: Option<&str>,
         limits: Option<&gflux_abi::boot::CgroupResources>,
@@ -43,20 +25,23 @@ impl DeviceGroup {
         if let Some(id) = member {
             return crate::member::join_group(id).map(Self);
         }
-        mount_cgroup()?;
+        cgroup::mount()?;
+        let root = Path::new(cgroup::MOUNT);
         if let Some(resources) = limits {
-            crate::cgroup::enable(Path::new(ROOT), resources, false)?;
+            cgroup::enable(root, resources, false)?;
         }
-        fs::create_dir(POLICY)?;
+        let policy = root.join("policy");
+        fs::create_dir(&policy)?;
         if let Some(resources) = limits {
-            crate::cgroup::configure(Path::new(POLICY), resources)?;
+            cgroup::configure(&policy, resources)?;
         } else {
-            fs::create_dir(Path::new(POLICY).join("workload"))?;
+            fs::create_dir(policy.join("workload"))?;
         }
-        Ok(Self(join_workload(Path::new(POLICY))?))
+        Ok(Self(cgroup::join_workload(&policy)?))
     }
 
-    /// Attach before exec, after the trusted init has prepared the device nodes.
+    /// Attach the compiled eBPF device filter before exec, after the trusted
+    /// init has prepared the device nodes.
     pub fn enforce(&self, rules: &[DeviceRule]) -> io::Result<()> {
         let insns = super::filter::compile(rules);
         let attr = Load {
@@ -65,12 +50,15 @@ impl DeviceGroup {
             instructions: insns.as_ptr() as u64,
             license: c"GPL".as_ptr() as u64,
         };
-        // SAFETY: attr is the aligned Linux bpf_attr load prefix. Both buffers
-        // remain live for the synchronous verifier call.
-        let program: OwnedFd = fd(
-            unsafe { libc::syscall(libc::SYS_bpf, PROG_LOAD, &attr, size_of::<Load>()) as i32 },
-            "load device policy",
-        )?;
+        // SAFETY: attr is the aligned Linux bpf_attr load prefix whose buffers
+        // remain live for the synchronous verifier call; on success BPF_PROG_LOAD
+        // returns a freshly acquired owned BPF program descriptor.
+        let program: OwnedFd = unsafe {
+            fd(
+                libc::syscall(libc::SYS_bpf, PROG_LOAD, &attr, size_of::<Load>()) as i32,
+                "load device policy",
+            )
+        }?;
         let attach = Attach {
             target: self.0.as_raw_fd() as u32,
             program: program.as_raw_fd() as u32,

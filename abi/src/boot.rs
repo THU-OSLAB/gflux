@@ -1,5 +1,73 @@
-//! Host boot inputs, distinct from the workload's OCI-derived launch data.
+//! Host boot inputs and shared manager/init control contracts, distinct from
+//! the workload's OCI-derived launch data.
 use alloc::{string::String, vec::Vec};
+
+/// Shared export tags, guest mountpoints, control-directory file names, and
+/// lifecycle marker names agreed on by the manager and guest init.
+pub mod control {
+    // Export tags and guest mountpoints.
+
+    /// Hostfs export tag for the workload root filesystem.
+    pub const ROOT_EXPORT: &str = "gflux-root";
+    /// Guest mountpoint for the workload root filesystem.
+    pub const ROOT_MOUNT: &str = "/gflux-root";
+    /// Hostfs export tag for the manager-to-init control directory.
+    pub const CONTROL_EXPORT: &str = "gflux-control";
+    /// Guest mountpoint for the manager-to-init control directory.
+    pub const CONTROL_MOUNT: &str = "/gflux-control";
+    /// Hostfs export tag for the shared pod root directory.
+    pub const POD_EXPORT: &str = "gflux-pod";
+    /// Guest mountpoint for the shared pod root directory.
+    pub const POD_MOUNT: &str = "/gflux-pod";
+    /// Guest mountpoint for the writable overlay upper filesystem.
+    pub const UPPER_MOUNT: &str = "/gflux-upper";
+    /// Hostfs export tag for the read-only bootstrap init binary directory.
+    pub const BOOTSTRAP_EXPORT: &str = "gflux-bootstrap";
+    /// Guest mountpoint for the read-only bootstrap init binary directory.
+    pub const BOOTSTRAP_MOUNT: &str = "/gflux-bootstrap";
+    /// Guest network device name bound to the OCI transport interface.
+    pub const NET_DEVICE: &str = "gflux0";
+    /// Guest kernel filesystem type for hostfs exports.
+    pub const HOSTFS_FSTYPE: &str = "gflux_hostfs";
+
+    // Control directory contract files.
+
+    /// Serialized [`crate::launch::Launch`] contract written by the manager.
+    pub const LAUNCH_FILE: &str = "launch.json";
+    /// Block attachment contract ([`super::AttachmentDocument`]).
+    pub const ATTACHMENTS_FILE: &str = "attachments.json";
+    /// Start-time network contract ([`super::LinuxNet`]).
+    pub const NET_FILE: &str = "net.json";
+    /// Guest cgroup resource policy ([`super::CgroupResources`]).
+    pub const RESOURCES_FILE: &str = "resources.json";
+    /// Container-namespace hook specification written by the manager.
+    pub const HOOKS_FILE: &str = "container-hooks.json";
+    /// Guest PID of the container's workload process.
+    pub const WORKLOAD_PID_FILE: &str = "workload.pid";
+    /// Guest kernel and init console log written by the host process.
+    pub const CONSOLE_LOG_FILE: &str = "console.log";
+    /// Fatal supervisor error written by the manager outside the guest.
+    pub const SUPERVISOR_ERROR_FILE: &str = "supervisor-error";
+
+    // Lifecycle marker files in the control directory.
+
+    /// Published by init once the container is prepared and waiting at the start gate.
+    pub const MARKER_CREATED: &str = "created";
+    /// Created by the manager to release init past the start gate.
+    pub const MARKER_START: &str = "start";
+    /// Published by init immediately before execing the workload.
+    pub const MARKER_STARTED: &str = "started";
+    /// Published by init when container setup or exec fails.
+    pub const MARKER_FAILED: &str = "failed";
+    /// Published by init while flushing writable storage during shutdown.
+    pub const MARKER_FLUSHING: &str = "flushing";
+    /// Published by init with the final workload exit status.
+    pub const MARKER_RESULT: &str = "result";
+    /// Published by init after loading container hooks and before waiting for host hooks.
+    pub const MARKER_HOOKS_READY: &str = "hooks-ready";
+    /// Created by the manager after host-side createRuntime hooks complete.
+    pub const MARKER_HOOKS_DONE: &str = "hooks-done";
+}
 
 /// One export the host process hands to the guest: an inherited descriptor
 /// for the root of a detached host mount tree, registered under `tag`.
@@ -111,6 +179,7 @@ pub struct CgroupResources {
     pub io_weight: Vec<String>,
 }
 
+/// Host process startup specification handed from the manager to `gflux-host-linux`.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinuxBoot {

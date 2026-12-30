@@ -1,5 +1,5 @@
 //! OCI preparation and authority admission. The guest init consumes a bounded,
-//! versioned launch description and uses normal Linux syscalls.
+//! JSON launch description and uses normal Linux syscalls.
 pub mod admission;
 pub(crate) mod attachments;
 mod capabilities;
@@ -18,14 +18,17 @@ pub(crate) use netns::{SANDBOX_NETNS, StartNet};
 
 use admission::check_count;
 use config::{Config, ConsoleSize};
+use gflux_abi::boot::{CgroupResources, control};
 use gflux_abi::launch::{self, Launch, MAX_MOUNTS, MAX_STRINGS};
-use platform::exports::{Cache, Export, Manifest};
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::platform::exports::{Cache, Export, validate_cache_aliases};
+use crate::platform::fs::atomic_write;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
@@ -33,13 +36,13 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 /// Resources prepared for one launch; the control directory holds the wire
 /// description and the guest results.
-pub struct Prepared {
+pub(crate) struct Prepared {
     pub(crate) pod_namespaces: Option<u32>,
     pub(crate) oom_score_adj: Option<i32>,
-    pub cgroup_path: Option<PathBuf>,
+    pub(crate) cgroup_path: Option<PathBuf>,
     pub(crate) cpu_weight: Option<u32>,
-    pub manifest: Manifest,
-    pub directory: PathBuf,
+    pub(crate) exports: Vec<Export>,
+    pub(crate) directory: PathBuf,
     /// How the container network namespace is realized; at start the manager
     /// copies its configuration into the guest.
     pub(crate) netns: Option<netns::Plan>,
@@ -47,69 +50,86 @@ pub struct Prepared {
     pub(crate) upper: Option<PathBuf>,
 }
 
-struct Admitted {
-    upper: Option<PathBuf>,
-    cpu_weight: Option<u32>,
-    resources: gflux_abi::boot::CgroupResources,
-    namespaces: u32,
-    user_maps: Option<(String, String)>,
-    netns: Option<netns::Plan>,
-    port_start: Option<u16>,
-    ping_group_range: Option<(u32, u32)>,
+/// Serialized representation of one admitted export passed from `create` to
+/// the supervisor via `create.json`.
+#[derive(Serialize, Deserialize)]
+struct StagedExport {
+    tag: String,
+    source: PathBuf,
+    read_only: bool,
+    recursive: bool,
     cache: Cache,
-    mount_caches: BTreeMap<String, Cache>,
 }
 
-/// One bounded read of config.json serves admission, Pod selection and the
-/// supervisor. The private handoff is consumed before publishing any export.
+impl From<Export> for StagedExport {
+    fn from(export: Export) -> Self {
+        Self {
+            tag: export.tag,
+            source: export.source,
+            read_only: export.read_only,
+            recursive: export.recursive,
+            cache: export.cache,
+        }
+    }
+}
+
+impl From<StagedExport> for Export {
+    fn from(export: StagedExport) -> Self {
+        Self {
+            tag: export.tag,
+            source: export.source,
+            read_only: export.read_only,
+            recursive: export.recursive,
+            cache: export.cache,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+enum ContainerRole {
+    Standalone,
+    PodSandbox,
+    PodMember { joins: Vec<pod::PodJoin> },
+}
+
+/// Single-pass admitted container specification persisted as `create.json`
+/// between `gflux-runtime create` and the spawned supervisor.
+#[derive(Serialize, Deserialize)]
+struct StagedCreate {
+    role: ContainerRole,
+    workload: Launch,
+    resources: CgroupResources,
+    exports: Vec<StagedExport>,
+    netns: Option<netns::Plan>,
+    upper: Option<PathBuf>,
+    cgroup_path: Option<PathBuf>,
+    cpu_weight: Option<u32>,
+    container_hooks: Option<gflux_hooks::ContainerHooks>,
+}
+
+/// One bounded read and single-pass admission of `config.json` serving
+/// `create`, Pod selection, and the supervisor handoff.
 pub(crate) struct Creation {
     pub(crate) sandbox: Option<String>,
     pub(crate) identity: gflux_hooks::Identity,
     pub(crate) hooks: Option<hooks::Hooks>,
-    document: Vec<u8>,
+    staged: StagedCreate,
 }
 
 impl Creation {
+    /// Read and admit `bundle/config.json` once for container `id`.
     pub(crate) fn read(bundle: &Path, id: &str) -> io::Result<Self> {
-        let document = config::read(&bundle.join("config.json"))?;
+        let base = fs::canonicalize(bundle)?;
+        let document = config::read(&base.join("config.json"))?;
         let config = Config::parse(&document)?;
-        admit_container(&config)?;
-        let sandbox = pod::owner(&config, id)?;
-        admit_process(config.process)?;
-        Ok(Self {
-            sandbox,
-            identity: gflux_hooks::Identity {
-                oci_version: config.oci_version,
-                id: id.to_owned(),
-                bundle: bundle.to_owned(),
-                annotations: config.annotations,
-            },
-            hooks: config.hooks,
-            document,
-        })
+        admit_bundle(&base, config, Some(id))
     }
 
+    /// Persist the admitted creation snapshot into the staging directory.
     pub(crate) fn stage(&self, dir: &Path) -> io::Result<()> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o400)
-            .open(dir.join("create.json"))?
-            .write_all(&self.document)
+        let bytes = serde_json::to_vec(&self.staged)?;
+        atomic_write(&dir.join("create.json"), 0o400, &bytes, false)
     }
-}
-
-fn launch_config(base: &Path, control: Option<&Path>) -> io::Result<Config> {
-    let Some(control) = control else {
-        return Config::parse(&config::read(&base.join("config.json"))?);
-    };
-    let path = control
-        .parent()
-        .ok_or_else(|| invalid("missing runtime state directory"))?
-        .join("create.json");
-    let bytes = config::read(&path)?;
-    fs::remove_file(path)?;
-    Config::parse(&bytes)
 }
 
 /// Create and exec use the same process policy and launch defaults.
@@ -140,9 +160,12 @@ fn admit_process(mut process: config::Process) -> io::Result<Launch> {
     let mut has_library_path = false;
     for (index, entry) in process.env.iter().enumerate() {
         admission::valid_string(entry)?;
-        let Some((name, _)) = entry.split_once('=').filter(|(key, _)| !key.is_empty()) else {
-            return Err(invalid(format!("process.env[{index}] must be NAME=value")));
+        let Some((name, _)) = entry.split_once('=') else {
+            return Err(invalid(format!("process.env[{index}] must be NAME=VALUE")));
         };
+        if name.is_empty() {
+            return Err(invalid(format!("process.env[{index}] has an empty name")));
+        }
         has_library_path |= name == "LD_LIBRARY_PATH";
     }
     if !has_library_path {
@@ -242,11 +265,23 @@ pub(crate) fn exec_request(path: &Path) -> io::Result<ExecRequest> {
     })
 }
 
-/// Container-wide policy shared by create and supervisor preparation.
-fn admit_container(config: &Config) -> io::Result<Admitted> {
+/// Single-pass OCI admission shared by `Creation::read` (`id = Some(...)`) and
+/// foreground `run-bundle` (`id = None`).
+fn admit_bundle(base: &Path, mut config: Config, id: Option<&str>) -> io::Result<Creation> {
+    let managed = id.is_some();
     if let Some(hooks) = &config.hooks {
         hooks.validate()?;
+        if !managed {
+            return Err(invalid("hooks require OCI create/start"));
+        }
     }
+    let sandbox = match id {
+        Some(id) => pod::owner(&config, id)?,
+        None if pod::is_member(&config) => {
+            return Err(invalid("CRI member must use its owning Pod guest"));
+        }
+        None => None,
+    };
     check_count(
         "linux.resources.devices",
         config.linux.resources.devices.len(),
@@ -264,11 +299,24 @@ fn admit_container(config: &Config) -> io::Result<Admitted> {
     {
         return Err(invalid("conflicting cpu.shares and cpu.weight"));
     }
-    let (namespace_mask, netns) = if pod::is_member(config) {
+    let is_member = pod::is_member(&config);
+    let pod_sandbox = managed
+        && config
+            .annotations
+            .get(pod::CONTAINER_TYPE)
+            .is_some_and(|kind| kind == "sandbox");
+    let (namespace_mask, netns, role) = if is_member {
         resources.cpu_weight = resources.cpu_weight.or(cpu_weight);
-        (pod::member_namespaces(config)?, None)
+        let (mask, joins) = pod::member_namespaces(&config)?;
+        (mask, None, ContainerRole::PodMember { joins })
     } else {
-        namespaces(&config.linux.namespaces)?
+        let (mask, plan) = namespaces(&config.linux.namespaces)?;
+        let role = if pod_sandbox {
+            ContainerRole::PodSandbox
+        } else {
+            ContainerRole::Standalone
+        };
+        (mask, plan, role)
     };
     let user_maps = idmap::maps(&config.linux.uid_mappings, &config.linux.gid_mappings)?;
     if (namespace_mask & launch::NEWUSER != 0) != user_maps.is_some() {
@@ -282,25 +330,141 @@ fn admit_container(config: &Config) -> io::Result<Admitted> {
     if !config.hostname.is_empty() && namespace_mask & libc::CLONE_NEWUTS as u32 == 0 {
         return Err(invalid("hostname requires a UTS namespace"));
     }
-    let upper = attachments::requested(config)?;
+    let upper = attachments::requested(&config)?;
     let overlay = upper.is_some();
-    let cache = admission::root_cache(&config.annotations, config.root.readonly || overlay)?;
-    if overlay && cache == Cache::Mutable {
+    if overlay && !managed {
+        return Err(invalid("persistent overlay requires OCI create"));
+    }
+    let explicit_cache =
+        admission::root_cache(&config.annotations, config.root.readonly || overlay)?;
+    if overlay && explicit_cache == Some(Cache::Mutable) {
         return Err(invalid("overlay requires a stable root image"));
     }
-    let mount_caches = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
-    Ok(Admitted {
-        upper,
-        cpu_weight,
-        resources,
-        namespaces: namespace_mask,
-        user_maps,
-        netns,
-        port_start,
-        ping_group_range,
-        cache,
-        mount_caches,
+    let mut mount_caches = mounts::bind_cache_policies(&config.annotations, &config.mounts)?;
+    // An ungated foreground run-bundle has no caller to configure a new sandbox
+    // between create and start. Keep its workload-private guest namespace.
+    let netns = if managed {
+        netns
+    } else {
+        if matches!(netns, Some(netns::Plan::Join(_))) {
+            return Err(invalid(
+                "joining a network namespace requires OCI create/start",
+            ));
+        }
+        None
+    };
+
+    let mut workload = admit_process(config.process)?;
+    let root_cache = resolve_root_cache(explicit_cache, overlay, managed);
+    let root = admission::authorized_source(&base.join(&config.root.path))?;
+    let mut exports = vec![Export {
+        tag: control::ROOT_EXPORT.into(),
+        source: root,
+        read_only: config.root.readonly || overlay,
+        recursive: false,
+        cache: root_cache,
+    }];
+    for mount in config.mounts {
+        let cache = mount_caches
+            .remove(&mount.destination)
+            .unwrap_or(Cache::Exclusive);
+        workload.mounts.push(mounts::normalize_mount(
+            mount,
+            base,
+            &mut exports,
+            cache,
+            user_maps.as_ref(),
+        )?);
+    }
+    if config.root.readonly {
+        workload.flags |= launch::ROOT_READONLY;
+    }
+    if overlay {
+        workload.flags |= launch::ROOT_OVERLAY;
+    }
+    if managed {
+        workload.flags |= launch::WAIT_FOR_START;
+    }
+    if !is_member && resources != Default::default() {
+        workload.flags |= launch::GUEST_LIMITS;
+    }
+    let identity = gflux_hooks::Identity {
+        oci_version: config.oci_version,
+        id: id.unwrap_or_default().to_owned(),
+        bundle: base.to_owned(),
+        annotations: config.annotations,
+    };
+    let container_hooks = config
+        .hooks
+        .as_mut()
+        .and_then(|hooks| hooks.take_container(identity.clone()));
+    if container_hooks.is_some() {
+        workload.flags |= launch::HOOKS;
+    }
+    workload.namespaces = namespace_mask;
+    if let Some((uid, gid)) = user_maps {
+        workload.uid_map = uid;
+        workload.gid_map = gid;
+    }
+    workload.seccomp = config
+        .linux
+        .seccomp
+        .as_ref()
+        .map(|policy| policy.compile())
+        .transpose()?
+        .unwrap_or_default();
+    workload.devices = config
+        .linux
+        .resources
+        .devices
+        .into_iter()
+        .map(devices::DevicePolicy::normalize)
+        .collect::<io::Result<_>>()?;
+    workload.device_nodes = config
+        .linux
+        .devices
+        .into_iter()
+        .map(devices::DeviceNode::normalize)
+        .collect::<io::Result<_>>()?;
+    workload.port_start = port_start;
+    workload.ping_group_range = ping_group_range;
+    workload.hostname = config.hostname;
+    workload.masked_paths = config.linux.masked_paths;
+    workload.readonly_paths = config.linux.readonly_paths;
+    workload.root_propagation = root_propagation(config.linux.rootfs_propagation.as_deref())?;
+    workload
+        .validate()
+        .map_err(|error| invalid(error.to_string()))?;
+
+    Ok(Creation {
+        sandbox,
+        identity,
+        hooks: config.hooks,
+        staged: StagedCreate {
+            role,
+            workload,
+            resources,
+            exports: exports.into_iter().map(StagedExport::from).collect(),
+            netns,
+            upper,
+            cgroup_path: config.linux.cgroups_path,
+            cpu_weight,
+            container_hooks,
+        },
     })
+}
+
+fn resolve_root_cache(explicit: Option<Cache>, overlay: bool, managed: bool) -> Cache {
+    if let Some(cache) = explicit {
+        return cache;
+    }
+    if overlay {
+        Cache::Immutable
+    } else if managed {
+        Cache::Mutable
+    } else {
+        Cache::Exclusive
+    }
 }
 
 /// Map OCI `linux.rootfsPropagation` to mount(2) flags. The guest mount
@@ -438,82 +602,49 @@ fn sysctls(
     Ok((port_start, ping_group_range))
 }
 
+/// Load the single-pass admitted spec (consuming `create.json` under OCI
+/// runtime control, or admitting `bundle/config.json` once for foreground
+/// `run-bundle`) and publish the guest control directory.
 pub(crate) fn prepare_resources(
     bundle: &Path,
     control: Option<&Path>,
-    member: Option<(&str, i32)>,
+    member_pid: Option<i32>,
 ) -> io::Result<Prepared> {
-    let base = fs::canonicalize(bundle)?;
-    let config = launch_config(&base, control)?;
-    if pod::is_member(&config) != member.is_some() {
-        return Err(invalid("CRI member must use its owning Pod guest"));
-    }
-    if let Some((sandbox, pid)) = member {
-        pod::check_joins(&config, sandbox, pid)?;
-    }
-    let admitted = admit_container(&config)?;
-    let mut workload = admit_process(config.process)?;
-    let resources = admitted.resources;
-    let pod_sandbox = control.is_some()
-        && config
-            .annotations
-            .get(pod::CONTAINER_TYPE)
-            .is_some_and(|kind| kind == "sandbox");
-    if pod_sandbox
-        && control
-            .and_then(Path::parent)
-            .and_then(Path::file_name)
-            .and_then(|id| id.to_str())
-            != config.annotations.get(pod::SANDBOX_ID).map(String::as_str)
-    {
-        return Err(invalid("CRI sandbox ID does not match the OCI container"));
-    }
-    // An ungated Linux run-bundle has no caller to configure a new sandbox
-    // between create and start. Keep its workload-private guest namespace.
-    let netns = if control.is_some() {
-        admitted.netns
-    } else {
-        if matches!(admitted.netns, Some(netns::Plan::Join(_))) {
+    let staged = match control {
+        Some(control) => {
+            let path = control
+                .parent()
+                .ok_or_else(|| invalid("missing runtime state directory"))?
+                .join("create.json");
+            let bytes = fs::read(&path)?;
+            fs::remove_file(path)?;
+            serde_json::from_slice::<StagedCreate>(&bytes)
+                .map_err(|error| invalid(format!("staged create.json: {error}")))?
+        }
+        None => {
+            let base = fs::canonicalize(bundle)?;
+            let config = Config::parse(&config::read(&base.join("config.json"))?)?;
+            admit_bundle(&base, config, None)?.staged
+        }
+    };
+    let pod_sandbox = matches!(staged.role, ContainerRole::PodSandbox);
+    let is_member = match (&staged.role, member_pid) {
+        (ContainerRole::PodMember { joins }, Some(pid)) => {
+            pod::check_joins(joins, pid)?;
+            true
+        }
+        (ContainerRole::PodMember { .. }, None) => {
+            return Err(invalid("CRI member must use its owning Pod guest"));
+        }
+        (_, Some(_)) => {
             return Err(invalid(
-                "joining a network namespace requires OCI create/start",
+                "non-member container launched under Pod member supervisor",
             ));
         }
-        None
+        (_, None) => false,
     };
-    let root_cache = if admitted.upper.is_some() {
-        if control.is_none() {
-            return Err(invalid("persistent overlay requires OCI create"));
-        }
-        workload.flags |= launch::ROOT_OVERLAY;
-        Cache::Immutable
-    } else if control.is_some() {
-        Cache::Mutable
-    } else {
-        admitted.cache
-    };
-    let root = admission::authorized_source(&base.join(config.root.path))?;
-    let mut exports = vec![Export {
-        tag: "gflux-root".into(),
-        source: root,
-        read_only: config.root.readonly || admitted.upper.is_some(),
-        recursive: false,
-        cache: root_cache,
-        epoch: 1,
-    }];
-    let mut caches = admitted.mount_caches;
-    for mount in config.mounts {
-        let cache = caches
-            .remove(&mount.destination)
-            .unwrap_or(Cache::Exclusive);
-        workload.mounts.push(mounts::normalize_mount(
-            mount,
-            &base,
-            &mut exports,
-            cache,
-            admitted.user_maps.as_ref(),
-        )?);
-    }
-    if (member.is_some() || pod_sandbox)
+    let mut exports: Vec<Export> = staged.exports.into_iter().map(Export::from).collect();
+    if (is_member || pod_sandbox)
         && let Some(runtime) = control.and_then(Path::parent).and_then(Path::parent)
         && exports
             .iter()
@@ -521,55 +652,8 @@ pub(crate) fn prepare_resources(
     {
         return Err(invalid("Pod export overlaps private runtime state"));
     }
-    if config.root.readonly {
-        workload.flags |= launch::ROOT_READONLY;
-    }
-    if control.is_some() {
-        workload.flags |= launch::WAIT_FOR_START;
-    }
-    if member.is_none() && resources != Default::default() {
-        workload.flags |= launch::GUEST_LIMITS;
-    }
-    if let Some(hooks) = &config.hooks {
-        if control.is_none() {
-            return Err(invalid("hooks require OCI create/start"));
-        }
-        if hooks.needs_gate() {
-            workload.flags |= launch::HOOKS;
-        }
-    }
-    workload.namespaces = admitted.namespaces;
-    if let Some((uid, gid)) = admitted.user_maps {
-        workload.uid_map = uid;
-        workload.gid_map = gid;
-    }
-    workload.seccomp = config
-        .linux
-        .seccomp
-        .as_ref()
-        .map(|policy| policy.compile())
-        .transpose()?
-        .unwrap_or_default();
-    workload.devices = config
-        .linux
-        .resources
-        .devices
-        .into_iter()
-        .map(devices::DevicePolicy::normalize)
-        .collect::<io::Result<_>>()?;
-    workload.device_nodes = config
-        .linux
-        .devices
-        .into_iter()
-        .map(devices::DeviceNode::normalize)
-        .collect::<io::Result<_>>()?;
-    workload.port_start = admitted.port_start;
-    workload.ping_group_range = admitted.ping_group_range;
-    workload.hostname = config.hostname;
-    workload.masked_paths = config.linux.masked_paths;
-    workload.readonly_paths = config.linux.readonly_paths;
-    workload.root_propagation = root_propagation(config.linux.rootfs_propagation.as_deref())?;
-    let bytes = workload
+    let bytes = staged
+        .workload
         .encode()
         .map_err(|error| invalid(error.to_string()))?;
     let directory = match control {
@@ -585,70 +669,44 @@ pub(crate) fn prepare_resources(
     // This private control export is writable only for PID-1's atomic result
     // publication. It never grants access to a caller's parent directory.
     exports.push(Export {
-        tag: "gflux-control".into(),
+        tag: control::CONTROL_EXPORT.into(),
         source: directory.clone(),
         read_only: false,
         recursive: false,
         cache: Cache::Mutable,
-        epoch: 1,
     });
-    if let Some(upper) = &admitted.upper
+    if let Some(upper) = &staged.upper
         && exports
             .iter()
             .any(|export| upper.starts_with(&export.source) || export.source.starts_with(upper))
     {
         return Err(invalid("rootfs upper overlaps a workload export"));
     }
-    let manifest = Manifest {
-        version: 1,
-        exports,
-    };
-    manifest.validate_resources(MAX_MOUNTS + 2)?;
-    platform::exports::validate_cache_aliases(&manifest.exports)?;
+    validate_cache_aliases(&exports)?;
     fs::DirBuilder::new().mode(0o700).create(&directory)?;
-    if let Some(hooks) = config.hooks
-        && hooks.needs_gate()
-    {
-        let id = directory
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|id| id.to_str())
-            .ok_or_else(|| invalid("missing runtime container ID"))?;
-        hooks.stage(
-            &directory,
-            gflux_hooks::Identity {
-                oci_version: config.oci_version,
-                id: id.to_owned(),
-                bundle: base,
-                annotations: config.annotations,
-            },
+    if let Some(container_hooks) = staged.container_hooks {
+        hooks::stage_container(&directory, container_hooks)?;
+    }
+    if is_member || staged.workload.flags & launch::GUEST_LIMITS != 0 {
+        let resource_bytes = serde_json::to_vec(&staged.resources)?;
+        atomic_write(
+            &directory.join(control::RESOURCES_FILE),
+            0o400,
+            &resource_bytes,
+            false,
         )?;
     }
-    if member.is_some() || workload.flags & launch::GUEST_LIMITS != 0 {
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o400)
-            .open(directory.join("resources.json"))?;
-        serde_json::to_writer(file, &resources)?;
-    }
-    let mut launch = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o400)
-        .open(directory.join("launch.bin"))?;
-    launch.write_all(&bytes)?;
-    launch.sync_all()?;
+    atomic_write(&directory.join(control::LAUNCH_FILE), 0o400, &bytes, true)?;
     Ok(Prepared {
-        pod_namespaces: pod_sandbox.then_some(workload.namespaces),
-        oom_score_adj: workload.oom_score_adj,
-        cgroup_path: config.linux.cgroups_path,
-        cpu_weight: admitted.cpu_weight,
-        manifest,
+        pod_namespaces: pod_sandbox.then_some(staged.workload.namespaces),
+        oom_score_adj: staged.workload.oom_score_adj,
+        cgroup_path: staged.cgroup_path,
+        cpu_weight: staged.cpu_weight,
+        exports,
         directory,
-        netns,
-        console_size: workload.console_size(),
-        upper: admitted.upper,
+        netns: staged.netns,
+        console_size: staged.workload.console_size(),
+        upper: staged.upper,
     })
 }
 
@@ -675,12 +733,12 @@ impl Prepared {
         Ok(Some(value))
     }
 
-    pub fn failure(&self) -> io::Result<Option<String>> {
-        self.read_control("failed", 4096)
+    pub(crate) fn failure(&self) -> io::Result<Option<String>> {
+        self.read_control(control::MARKER_FAILED, 4096)
     }
 
-    pub fn result(&self) -> io::Result<Option<u8>> {
-        self.read_control("result", 64)?
+    pub(crate) fn result(&self) -> io::Result<Option<u8>> {
+        self.read_control(control::MARKER_RESULT, 64)?
             .map(|result| {
                 result
                     .strip_prefix("exit ")
@@ -768,5 +826,24 @@ mod tests {
         assert!(namespaces(&[namespace("mount", Some("/run/netns/test"))]).is_err());
         assert!(namespaces(&[namespace("network", Some("run/netns/test"))]).is_err());
         assert!(namespaces(&[namespace("network", None), namespace("network", None)]).is_err());
+    }
+
+    #[test]
+    fn preserves_explicit_root_cache_and_applies_context_defaults() {
+        assert_eq!(resolve_root_cache(None, false, true), Cache::Mutable);
+        assert_eq!(resolve_root_cache(None, false, false), Cache::Exclusive);
+        assert_eq!(resolve_root_cache(None, true, true), Cache::Immutable);
+        assert_eq!(
+            resolve_root_cache(Some(Cache::Immutable), false, true),
+            Cache::Immutable
+        );
+        assert_eq!(
+            resolve_root_cache(Some(Cache::Exclusive), false, true),
+            Cache::Exclusive
+        );
+        assert_eq!(
+            resolve_root_cache(Some(Cache::Exclusive), true, true),
+            Cache::Exclusive
+        );
     }
 }

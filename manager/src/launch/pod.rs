@@ -4,12 +4,13 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use platform::exports::tree;
 use rustix::fs::CWD;
 use rustix::mount::{
     MountFlags, MountPropagationFlags as Propagation, MoveMountFlags, mount, mount_bind_recursive,
     mount_change, move_mount,
 };
+
+use crate::platform::exports::tree;
 
 /// Attach a previously admitted tree. Its host-side mount attributes travel with it.
 pub(crate) fn attach(tree: &OwnedFd, target: &Path) -> io::Result<()> {
@@ -23,8 +24,8 @@ pub(crate) fn attach(tree: &OwnedFd, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The publisher is shared only with the slave view inherited by the host
-/// process. The runtime and unrelated containers retain their own mount tables.
+/// Create the pod mount publisher (`publish`) and slave `view` inherited by the
+/// host process. The runtime and unrelated containers retain their own mount tables.
 pub(super) fn create(control: &Path, namespaces: u32) -> io::Result<OwnedFd> {
     let state = control.parent().unwrap();
     let publish = state.join("publish");

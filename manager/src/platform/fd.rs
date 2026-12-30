@@ -16,11 +16,11 @@ enum Registration {
 
 /// A registered descriptor with async readiness and nonblocking I/O helpers.
 /// Pollable descriptors must already be nonblocking.
-pub struct AsyncFdIo(Registration);
+pub(crate) struct AsyncFdIo(Registration);
 
 impl AsyncFdIo {
     /// Register `fd` with the current Tokio reactor; ownership moves into the wrapper.
-    pub fn new(fd: OwnedFd) -> io::Result<Self> {
+    pub(crate) fn new(fd: OwnedFd) -> io::Result<Self> {
         // SAFETY: the owned descriptor stays open and unchanged for the
         // lifetime of the registration.
         match unsafe { TokioAsyncFd::register(fd) } {
@@ -44,31 +44,16 @@ impl AsyncFdIo {
     }
 
     /// Wait until the descriptor is readable; readiness stays cached until
-    /// a `try_io` operation reports WouldBlock.
-    pub async fn readable(&self) -> io::Result<()> {
+    /// `try_read` reports `WouldBlock`.
+    pub(crate) async fn readable(&self) -> io::Result<()> {
         if let Registration::Poll(inner) = &self.0 {
             let _ = inner.readable().await?;
         }
         Ok(())
     }
 
-    /// Wait for readiness and consume it; for state-machine pumps that
-    /// drain every ready operation nonblockingly before waiting again.
-    pub async fn wait_ready(&self, write: bool) -> io::Result<()> {
-        let Registration::Poll(inner) = &self.0 else {
-            return Ok(());
-        };
-        if write {
-            let mut guard = inner.writable().await?;
-            guard.clear_ready();
-        } else {
-            let mut guard = inner.readable().await?;
-            guard.clear_ready();
-        }
-        Ok(())
-    }
-
-    pub async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+    /// Read at least one byte (or EOF) once the descriptor becomes readable.
+    pub(crate) async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
         let Registration::Poll(inner) = &self.0 else {
             return read_once(self.owned().as_fd(), buf);
         };
@@ -82,7 +67,8 @@ impl AsyncFdIo {
         }
     }
 
-    pub async fn write(&self, buf: &[u8]) -> io::Result<usize> {
+    /// Write at least one byte once the descriptor becomes writable.
+    pub(crate) async fn write(&self, buf: &[u8]) -> io::Result<usize> {
         let Registration::Poll(inner) = &self.0 else {
             return write_once(self.owned().as_fd(), buf);
         };
@@ -94,7 +80,8 @@ impl AsyncFdIo {
         }
     }
 
-    pub async fn write_all(&self, mut buf: &[u8]) -> io::Result<()> {
+    /// Write the entire slice, returning `WriteZero` if the peer stops accepting bytes.
+    pub(crate) async fn write_all(&self, mut buf: &[u8]) -> io::Result<()> {
         while !buf.is_empty() {
             let count = self.write(buf).await?;
             if count == 0 {
@@ -105,29 +92,21 @@ impl AsyncFdIo {
         Ok(())
     }
 
-    /// Run a nonblocking operation tied to readiness bookkeeping. A
-    /// WouldBlock result clears the cached readiness so the next wait re-arms.
-    pub fn try_io<R>(
-        &self,
-        write: bool,
-        op: impl FnOnce(BorrowedFd<'_>) -> io::Result<R>,
-    ) -> io::Result<R> {
+    /// Nonblocking read for state machines; returns `WouldBlock` when not ready
+    /// and clears cached readiness so the next `readable().await` re-arms.
+    pub(crate) fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
         match &self.0 {
             Registration::Poll(inner) => {
-                let interest = if write {
-                    Interest::WRITABLE
-                } else {
-                    Interest::READABLE
-                };
-                inner.try_io(interest, |fd| op(fd.as_fd()))
+                inner.try_io(Interest::READABLE, |fd| read_once(fd.as_fd(), buf))
             }
-            Registration::Direct(fd) => op(fd.as_fd()),
+            Registration::Direct(fd) => read_once(fd.as_fd(), buf),
         }
     }
+}
 
-    /// Nonblocking read for state machines; returns `WouldBlock` when not ready.
-    pub fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
-        self.try_io(false, |fd| read_once(fd, buf))
+impl AsFd for AsyncFdIo {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.owned().as_fd()
     }
 }
 
@@ -155,7 +134,8 @@ fn write_once(fd: BorrowedFd<'_>, buf: &[u8]) -> io::Result<usize> {
 
 /// Install a pre-exec hook that clears close-on-exec on `fds` so the child
 /// inherits them. The descriptors stay open in the parent until spawn returns.
-pub fn inherit(command: &mut Command, fds: Vec<OwnedFd>) {
+pub(crate) fn inherit(command: &mut Command, fds: Vec<OwnedFd>) {
+    // SAFETY: the pre-exec closure calls only async-signal-safe `fcntl(F_SETFD)`.
     unsafe {
         command.pre_exec(move || {
             for fd in &fds {

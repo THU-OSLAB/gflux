@@ -1,20 +1,22 @@
 //! Identify the containerd task that requested a detached OCI generation.
 //! Losing a daemon connection or an ancestor alone never authorizes cleanup.
-use std::env;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use gflux_hooks::{Identity, Phase};
-use platform::process::ProcessIdentity;
 use rustix::fs::{AtFlags, statat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use super::member;
 use super::state::{Process, error, open_directory};
+use crate::platform::env::containerd_endpoint_utf8;
+use crate::platform::fs::inode_id;
+use crate::platform::process::ProcessIdentity;
 
+/// Captured containerd-shim-runc-v2 task provenance for orphan reconciliation.
 #[derive(Deserialize, Serialize)]
 pub(super) struct Task {
     shim: ProcessIdentity,
@@ -28,8 +30,7 @@ impl Task {
     /// Only a direct runc-v2 shim invocation with matching task layout can
     /// opt a generation into reconciliation. Unknown launchers stay detached.
     pub(super) fn capture(identity: &Identity) -> Option<Self> {
-        let namespace = env::var("NAMESPACE").ok()?;
-        let address = env::var("GRPC_ADDRESS").ok()?;
+        let (address, namespace) = containerd_endpoint_utf8()?;
         let bundle = &identity.bundle;
         let parent = bundle.parent()?;
         if bundle.file_name()? != identity.id.as_str()
@@ -61,14 +62,14 @@ impl Task {
         {
             return None;
         }
-        let parent = open_directory(parent).ok()?.metadata().ok()?;
-        let bundle = open_directory(bundle).ok()?.metadata().ok()?;
+        let parent = inode_id(&open_directory(parent).ok()?.metadata().ok()?);
+        let bundle = inode_id(&open_directory(bundle).ok()?.metadata().ok()?);
         Some(Self {
             shim,
             namespace,
             pid_namespace: fs::metadata("/proc/self/ns/pid").ok()?.ino(),
-            parent: (parent.dev(), parent.ino()),
-            bundle: (bundle.dev(), bundle.ino()),
+            parent,
+            bundle,
         })
     }
 
@@ -90,8 +91,7 @@ impl Task {
                 .parent()
                 .ok_or_else(|| error("missing task parent"))?,
         )?;
-        let meta = parent.metadata()?;
-        if (meta.dev(), meta.ino()) != self.parent {
+        if inode_id(&parent.metadata()?) != self.parent {
             return Ok(Ownership::Replaced);
         }
         match statat(&parent, identity.id.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
@@ -109,7 +109,7 @@ impl Task {
     }
 }
 
-#[derive(Serialize, PartialEq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Ownership {
     Untracked,
@@ -141,14 +141,10 @@ impl<'a> Report<'a> {
         p: &'a Process,
         status: Phase,
     ) -> io::Result<Self> {
-        let meta = guard.metadata()?;
+        let (dev, ino) = inode_id(&guard.metadata()?);
         let generation = format!(
             "{}-{}-{}-{}-{}",
-            p.boot_id,
-            meta.dev(),
-            meta.ino(),
-            p.owner.pid,
-            p.owner.start_ticks
+            p.boot_id, dev, ino, p.owner.pid, p.owner.start_ticks
         );
         let ownership = match &p.task {
             Some(task) => task.ownership(dir, p)?,
@@ -172,5 +168,151 @@ impl<'a> Report<'a> {
             return Err(error("container is not an abandoned containerd task"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oci::hooks::PostHooks;
+    use crate::runtime::state::boot_id;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "gflux-ownership-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn process(id: &str, bundle: PathBuf, task: Option<Task>, sandbox: bool) -> Process {
+        let mut annotations = BTreeMap::new();
+        if sandbox {
+            annotations.insert(crate::oci::pod::CONTAINER_TYPE.into(), "sandbox".into());
+            annotations.insert(crate::oci::pod::SANDBOX_ID.into(), id.into());
+        }
+        Process {
+            boot_id: boot_id().unwrap(),
+            identity: Identity {
+                oci_version: "1.2.0".into(),
+                id: id.into(),
+                bundle,
+                annotations,
+            },
+            post_hooks: PostHooks::default(),
+            task,
+            owner: ProcessIdentity::capture(std::process::id() as i32).unwrap(),
+        }
+    }
+
+    #[test]
+    fn classifies_all_ownership_states_and_gates_orphan_removal() {
+        let root = TempDir::new();
+        let state_dir = root.0.join("alpha");
+        fs::create_dir(&state_dir).unwrap();
+        let guard = open_directory(&state_dir).unwrap();
+
+        let task_parent = root.0.join("ns");
+        let bundle = task_parent.join("alpha");
+        fs::create_dir_all(&bundle).unwrap();
+
+        let live_shim = ProcessIdentity::capture(std::process::id() as i32).unwrap();
+        let dead_shim = ProcessIdentity {
+            pid: live_shim.pid,
+            start_ticks: live_shim.start_ticks.wrapping_add(1),
+        };
+        let pid_ns = fs::metadata("/proc/self/ns/pid").unwrap().ino();
+        let parent_id = inode_id(&fs::metadata(&task_parent).unwrap());
+        let bundle_id = inode_id(&fs::metadata(&bundle).unwrap());
+
+        // 1. Untracked (no containerd task recorded).
+        let p = process("alpha", bundle.clone(), None, false);
+        let report = Report::inspect(&state_dir, &guard, &p, Phase::Running).unwrap();
+        assert_eq!(report.ownership, Ownership::Untracked);
+        assert!(report.require_orphan(&report.generation).is_err());
+
+        // 2. Managed (original shim process is still alive).
+        let p = process(
+            "alpha",
+            bundle.clone(),
+            Some(Task {
+                shim: live_shim,
+                namespace: "default".into(),
+                pid_namespace: pid_ns,
+                parent: parent_id,
+                bundle: bundle_id,
+            }),
+            false,
+        );
+        let report = Report::inspect(&state_dir, &guard, &p, Phase::Running).unwrap();
+        assert_eq!(report.ownership, Ownership::Managed);
+        assert!(report.require_orphan(&report.generation).is_err());
+
+        // 3. Pending (shim exited, original bundle still present at parent/id).
+        let dead_task = || Task {
+            shim: dead_shim.clone(),
+            namespace: "default".into(),
+            pid_namespace: pid_ns,
+            parent: parent_id,
+            bundle: bundle_id,
+        };
+        let p = process("alpha", bundle.clone(), Some(dead_task()), false);
+        let report = Report::inspect(&state_dir, &guard, &p, Phase::Running).unwrap();
+        assert_eq!(report.ownership, Ownership::Pending);
+        assert!(report.require_orphan(&report.generation).is_err());
+
+        // 4. Replaced (bundle directory inode replaced at same path; rename keeps old inode live).
+        let old_bundle = root.0.join("old-bundle");
+        fs::rename(&bundle, &old_bundle).unwrap();
+        fs::create_dir(&bundle).unwrap();
+        let report = Report::inspect(&state_dir, &guard, &p, Phase::Running).unwrap();
+        assert_eq!(report.ownership, Ownership::Replaced);
+
+        // 5. Orphaned (bundle removed, no members).
+        fs::remove_dir(&bundle).unwrap();
+        let report = Report::inspect(&state_dir, &guard, &p, Phase::Stopped).unwrap();
+        assert_eq!(report.ownership, Ownership::Orphaned);
+        assert!(report.require_orphan(&report.generation).is_ok());
+        assert!(report.require_orphan("wrong-generation").is_err());
+
+        // 6. HasMembers (sandbox with a dependent member referencing it).
+        let sandbox = process("alpha", bundle.clone(), Some(dead_task()), true);
+        let member_dir = root.0.join("beta");
+        fs::create_dir(&member_dir).unwrap();
+        fs::write(
+            member_dir.join("pod.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "sandbox": "alpha",
+                "process": sandbox.owner,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let report = Report::inspect(&state_dir, &guard, &sandbox, Phase::Running).unwrap();
+        assert_eq!(report.ownership, Ownership::HasMembers);
+        assert!(report.require_orphan(&report.generation).is_err());
+        fs::remove_dir_all(&member_dir).unwrap();
+
+        // 7. Replaced parent directory inode (rename keeps old inode live).
+        let old_parent = root.0.join("old-ns");
+        fs::rename(&task_parent, &old_parent).unwrap();
+        fs::create_dir(&task_parent).unwrap();
+        let report = Report::inspect(&state_dir, &guard, &p, Phase::Stopped).unwrap();
+        assert_eq!(report.ownership, Ownership::Replaced);
     }
 }

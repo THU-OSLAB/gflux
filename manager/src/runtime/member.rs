@@ -1,22 +1,21 @@
-//! OCI member lifetime in an existing Linux Pod guest.
+//! OCI member lifetime in an existing Pod guest.
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
-use platform::exports::tree;
-use platform::process::ProcessIdentity;
 use rustix::io::Errno;
 use rustix::mount::{
     MountFlags, MountPropagationFlags as Propagation, UnmountFlags, mount, mount_change, unmount,
 };
-use rustix::thread::{
-    ThreadNameSpaceType as Ns, UnshareFlags, move_into_thread_name_spaces, unshare_unsafe,
-};
+use rustix::thread::{LinkNameSpaceType, UnshareFlags, move_into_link_name_space, unshare_unsafe};
 use serde::{Deserialize, Serialize};
 
 use crate::launch::{agent, pod, release_startup_heap};
 use crate::oci;
+use crate::platform::exports::tree;
+use crate::platform::ns::{Namespace, with_thread_ns};
+use crate::platform::process::ProcessIdentity;
 use crate::runtime::exec;
 use crate::runtime::state::{Process, error, status};
 
@@ -108,27 +107,19 @@ impl Owner {
         Ok(fd)
     }
 
-    fn in_mount_namespace<T>(&self, op: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-        let original = File::open("/proc/thread-self/ns/mnt")?;
-        let pod = self.namespace("mnt")?;
-        move_into_thread_name_spaces(pod.as_fd(), Ns::MOUNT)?;
-        let result = op();
-        move_into_thread_name_spaces(original.as_fd(), Ns::MOUNT)?;
-        result
-    }
-
     pub(super) fn withdraw(&self, state: &Path) -> io::Result<()> {
         if !self.process.alive()? {
             return Ok(());
         }
         let slot = self.slot(state);
-        let result = self.in_mount_namespace(|| {
+        let pod_mnt = self.namespace("mnt")?;
+        let result = with_thread_ns(pod_mnt.as_fd(), Namespace::Mount, || {
             match unmount(&slot, UnmountFlags::DETACH) {
                 Ok(()) | Err(Errno::INVAL) => (),
                 Err(Errno::NOENT) => return Ok(()),
                 Err(e) => return Err(e.into()),
             }
-            fs::remove_dir(slot)
+            fs::remove_dir(&slot)
         });
         if result.is_err() && !self.process.alive()? {
             return Ok(());
@@ -142,17 +133,15 @@ impl Owner {
         bundle: &Path,
         console: Option<&Path>,
     ) -> io::Result<u8> {
-        let prepared = oci::prepare_resources(
-            bundle,
-            Some(&state.join("control")),
-            Some((&self.sandbox, self.process.pid)),
-        )?;
+        let prepared =
+            oci::prepare_resources(bundle, Some(&state.join("control")), Some(self.process.pid))?;
         let tree = stage(state, &prepared)?;
         let slot = self.slot(state);
-        self.in_mount_namespace(|| {
+        let pod_mnt = self.namespace("mnt")?;
+        with_thread_ns(pod_mnt.as_fd(), Namespace::Mount, || {
             fs::create_dir(&slot)?;
             if let Err(e) = pod::attach(&tree, &slot) {
-                fs::remove_dir(&slot)?;
+                let _ = fs::remove_dir(&slot);
                 return Err(e);
             }
             Ok(())
@@ -160,7 +149,7 @@ impl Owner {
         drop(tree);
         let result = async {
             let net = self.namespace("net")?;
-            move_into_thread_name_spaces(net.as_fd(), Ns::NETWORK)?;
+            move_into_link_name_space(net.as_fd(), Some(LinkNameSpaceType::Network))?;
             let channel = self.connect(state)?;
             release_startup_heap();
             exec::member(
@@ -172,13 +161,21 @@ impl Owner {
             .await
         }
         .await;
-        self.withdraw(state)?;
+        if let Err(e) = self.withdraw(state) {
+            return match result {
+                Ok(_) => Err(e),
+                Err(reason) => Err(io::Error::new(
+                    reason.kind(),
+                    format!("{reason}; member withdraw failed: {e}"),
+                )),
+            };
+        }
         result
     }
 }
 
 /// Assemble a whole generation of exports in a private staging mount. The
-/// sandbox sees all tags together in a single move_mount.
+/// sandbox sees all tags together in a single `move_mount`.
 fn stage(state: &Path, prepared: &oci::Prepared) -> io::Result<OwnedFd> {
     // SAFETY: each member supervisor owns its single thread and filesystem context.
     unsafe { unshare_unsafe(UnshareFlags::NEWNS)? };
@@ -192,7 +189,7 @@ fn stage(state: &Path, prepared: &oci::Prepared) -> io::Result<OwnedFd> {
         MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
         c"mode=0700",
     )?;
-    for export in &prepared.manifest.exports {
+    for export in &prepared.exports {
         let fd = tree::detach(&export.source, export.read_only, export.recursive)?;
         let target = stage.join(&export.tag);
         if File::from(fd.try_clone()?).metadata()?.is_dir() {

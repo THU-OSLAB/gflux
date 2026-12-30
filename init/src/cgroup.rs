@@ -1,7 +1,49 @@
-//! Apply OCI limits in the guest before any application task joins the group.
+//! Guest cgroup v2 mounts, controller delegation, workload placement, and OCI limits.
+use crate::{mount, syscall};
 use gflux_abi::boot::CgroupResources;
+use rustix::mount::{FsMountFlags, FsOpenFlags, MountAttrFlags, fsconfig_create, fsmount, fsopen};
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::OwnedFd;
 use std::path::Path;
-use std::{fs, io};
+
+/// Mountpoint for the private guest cgroup v2 hierarchy used by init and members.
+pub(crate) const MOUNT: &str = "/gflux-cgroup";
+
+/// Mount the guest cgroup v2 hierarchy at [`MOUNT`].
+pub(crate) fn mount() -> io::Result<()> {
+    mount::mkdir(MOUNT, 0o700)?;
+    let target = syscall::string(MOUNT)?;
+    mount::mount(
+        Some(c"none"),
+        &target,
+        Some(c"cgroup2"),
+        libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC,
+        None,
+    )
+}
+
+/// Open a detached cgroup v2 superblock mount so the exec agent can traverse
+/// member and workload cgroups without exposing a global mountpoint.
+pub(crate) fn mount_detached() -> io::Result<OwnedFd> {
+    let context = fsopen("cgroup2", FsOpenFlags::FSOPEN_CLOEXEC)?;
+    fsconfig_create(&context)?;
+    Ok(fsmount(
+        &context,
+        FsMountFlags::FSMOUNT_CLOEXEC,
+        MountAttrFlags::MOUNT_ATTR_NOSUID
+            | MountAttrFlags::MOUNT_ATTR_NODEV
+            | MountAttrFlags::MOUNT_ATTR_NOEXEC,
+    )?)
+}
+
+/// Open `directory` (pinning the policy ancestor across `CLONE_NEWCGROUP`) and
+/// move the calling process into its `workload` leaf.
+pub(crate) fn join_workload(directory: &Path) -> io::Result<File> {
+    let policy = File::open(directory)?;
+    fs::write(directory.join("workload/cgroup.procs"), b"0")?;
+    Ok(policy)
+}
 
 fn maximum(limit: i64) -> String {
     if limit == -1 {
@@ -11,7 +53,8 @@ fn maximum(limit: i64) -> String {
     }
 }
 
-/// Enable the requested controllers for new children of this directory.
+/// Enable the requested controllers in `dir/cgroup.subtree_control` for new
+/// children. Returns `true` when the `memory` controller was enabled.
 pub(crate) fn enable(dir: &Path, r: &CgroupResources, monitor_oom: bool) -> io::Result<bool> {
     let cpu = r.cpu_weight.is_some() || r.cpu_quota.is_some() || r.cpu_period.is_some();
     // Even an unlimited Pod member can lose a process to an ancestor's OOM.
@@ -39,8 +82,11 @@ pub(crate) fn enable(dir: &Path, r: &CgroupResources, monitor_oom: bool) -> io::
     Ok(memory)
 }
 
-/// The parent retains the ceilings even when the workload manages its subtree.
-/// A private cgroup namespace exposes only the leaf to runtimes such as HotSpot.
+/// Create `parent/workload` and apply OCI limits to both `parent` and the leaf.
+///
+/// Keeping ceilings on `parent` prevents a workload that delegates its own
+/// subtree from escaping them; a private cgroup namespace roots the workload at
+/// `leaf` so runtimes such as HotSpot observe the exact limits directly.
 pub(crate) fn configure(parent: &Path, r: &CgroupResources) -> io::Result<()> {
     let leaf = parent.join("workload");
     enable(parent, r, false)?;

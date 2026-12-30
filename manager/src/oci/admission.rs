@@ -1,7 +1,7 @@
 //! Authority admission for host paths and export caching policies.
 use super::invalid;
+use crate::platform::exports::Cache;
 use gflux_abi::launch::{MAX_STRING_BYTES, MAX_STRINGS};
-use platform::exports::Cache;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -9,7 +9,8 @@ use std::path::{Component, Path, PathBuf};
 
 pub(super) const ROOT_CACHE_ANNOTATION: &str = "org.gflux.hostfs.root-cache";
 
-/// A host directory may be exported only when it is not an ambient host root.
+/// Canonicalize `path` and admit it as a host export source only when it is a
+/// directory that is not an ambient host root (`/`, `/proc`, `/sys`, `/dev`).
 pub fn authorized_source(path: &Path) -> io::Result<PathBuf> {
     let path = fs::canonicalize(path)?;
     if !path.is_dir()
@@ -25,21 +26,22 @@ pub fn authorized_source(path: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Resolve a read-only root cache policy; execution images are gone, so the
-/// default for an unspecified policy is exclusive caching.
+/// Parse an optional `org.gflux.hostfs.root-cache` annotation and enforce its
+/// read-only constraint. Returns `None` when unspecified so callers can apply
+/// their context-specific default.
 pub(super) fn root_cache(
     annotations: &BTreeMap<String, String>,
     readonly: bool,
-) -> io::Result<Cache> {
-    let policy = match annotations.get(ROOT_CACHE_ANNOTATION) {
-        Some(value) => serde_json::from_value(serde_json::Value::String(value.clone()))
-            .map_err(|error| invalid(format!("invalid root cache policy: {error}")))?,
-        None => Cache::Exclusive,
+) -> io::Result<Option<Cache>> {
+    let Some(value) = annotations.get(ROOT_CACHE_ANNOTATION) else {
+        return Ok(None);
     };
+    let policy: Cache = serde_json::from_value(serde_json::Value::String(value.clone()))
+        .map_err(|error| invalid(format!("invalid root cache policy: {error}")))?;
     if policy == Cache::Immutable && !readonly {
         return Err(invalid("immutable root caching requires root.readonly"));
     }
-    Ok(policy)
+    Ok(Some(policy))
 }
 
 pub(super) fn check_count(field: &str, count: usize, max: usize) -> io::Result<()> {
@@ -110,12 +112,20 @@ mod tests {
     }
 
     #[test]
-    fn root_cache_defaults_to_exclusive_and_requires_readonly() {
+    fn root_cache_parses_annotation_and_requires_readonly() {
         let mut annotations = BTreeMap::new();
-        assert_eq!(root_cache(&annotations, false).unwrap(), Cache::Exclusive);
+        assert_eq!(root_cache(&annotations, false).unwrap(), None);
         annotations.insert(ROOT_CACHE_ANNOTATION.into(), "immutable".into());
-        assert_eq!(root_cache(&annotations, true).unwrap(), Cache::Immutable);
+        assert_eq!(
+            root_cache(&annotations, true).unwrap(),
+            Some(Cache::Immutable)
+        );
         assert!(root_cache(&annotations, false).is_err());
+        annotations.insert(ROOT_CACHE_ANNOTATION.into(), "exclusive".into());
+        assert_eq!(
+            root_cache(&annotations, false).unwrap(),
+            Some(Cache::Exclusive)
+        );
         annotations.insert(ROOT_CACHE_ANNOTATION.into(), "unknown".into());
         assert!(root_cache(&annotations, true).is_err());
     }

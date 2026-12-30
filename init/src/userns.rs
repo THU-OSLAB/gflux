@@ -15,6 +15,8 @@ pub(crate) fn create(uid: &str, gid: &str) -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     if pid == 0 {
+        // SAFETY: post-fork child invokes only async-signal-safe raw syscalls
+        // on its own descriptors and stack buffers before _exit.
         unsafe {
             libc::close(parent.as_raw_fd());
             let result = if libc::unshare(libc::CLONE_NEWUSER) == 0 {
@@ -43,6 +45,7 @@ pub(crate) fn create(uid: &str, gid: &str) -> io::Result<File> {
         File::open(format!("/proc/{pid}/ns/user"))
     })();
     drop(parent);
+    // SAFETY: `pid` is the live helper child forked above and a null status pointer discards its status.
     while unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) } < 0 {
         let e = io::Error::last_os_error();
         if e.kind() != io::ErrorKind::Interrupted {

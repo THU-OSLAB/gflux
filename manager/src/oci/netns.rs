@@ -9,15 +9,18 @@
 //! the only owner.
 
 use super::invalid;
-use gflux_abi::boot::{LinuxNet, NetArp};
-use platform::process::ProcessIdentity;
+use crate::platform::fs::{atomic_write, inode_id, same_inode};
+use crate::platform::ns::{Namespace, with_thread_ns};
+use crate::platform::process::ProcessIdentity;
+use gflux_abi::boot::{LinuxNet, NetArp, control};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
+use std::mem::size_of;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -28,58 +31,20 @@ use rustix::net::{
 };
 use rustix::thread::{LinkNameSpaceType, UnshareFlags, move_into_link_name_space, unshare_unsafe};
 
-/// `_IO(0xb7, 0x3)`: the namespace type of an nsfs descriptor.
+/// `_IO(0xb7, 0x3)`: ioctl returning the namespace type (`CLONE_NEW*`) of an nsfs fd.
 const NS_GET_NSTYPE: libc::c_ulong = 0xb703;
 
 /// Private record of the namespace selected by the supervisor.
 pub(crate) const SANDBOX_NETNS: &str = "sandbox-netns";
 
+const ROLLBACK: &str = "network-rollback.json";
+const RECV_BUF_BYTES: usize = 128 << 10;
+const NLMSG_HDRLEN: usize = size_of::<libc::nlmsghdr>();
+
 /// Time the start command waits for the caller to finish configuring the
 /// interface, and the poll interval while it waits.
 const COLLECT_TIMEOUT: Duration = Duration::from_secs(10);
 const COLLECT_POLL: Duration = Duration::from_millis(10);
-
-const NLMSG_NOOP: u16 = 1;
-const NLMSG_ERROR: u16 = 2;
-const NLMSG_DONE: u16 = 3;
-const NLMSG_OVERRUN: u16 = 4;
-const NLM_F_REQUEST: u16 = 1;
-const NLM_F_ACK: u16 = 4;
-const NLM_F_EXCL: u16 = 0x200;
-const NLM_F_CREATE: u16 = 0x400;
-const NLM_F_DUMP: u16 = 0x300;
-
-const RTM_NEWLINK: u16 = 16;
-const RTM_GETLINK: u16 = 18;
-const RTM_NEWADDR: u16 = 20;
-const RTM_DELADDR: u16 = 21;
-const RTM_GETADDR: u16 = 22;
-const RTM_NEWROUTE: u16 = 24;
-const RTM_GETROUTE: u16 = 26;
-const RTM_NEWNEIGH: u16 = 28;
-const RTM_GETNEIGH: u16 = 30;
-
-const IFLA_ADDRESS: u16 = 1;
-const IFLA_IFNAME: u16 = 3;
-const IFLA_MTU: u16 = 4;
-const IFA_ADDRESS: u16 = 1;
-const IFA_LOCAL: u16 = 2;
-const IFA_FLAGS: u16 = 8;
-const RTA_OIF: u16 = 4;
-const RTA_GATEWAY: u16 = 5;
-const NDA_DST: u16 = 1;
-const NDA_LLADDR: u16 = 2;
-
-const AF_INET: u8 = 2;
-const ARPHRD_ETHER: u16 = 1;
-const ARPHRD_LOOPBACK: u16 = 772;
-const IFF_UP: u32 = 1;
-const IFF_LOOPBACK: u32 = 8;
-const RT_TABLE_MAIN: u8 = 254;
-const RTN_UNICAST: u8 = 1;
-const NUD_PERMANENT: u16 = 0x80;
-const NLMSG_HDRLEN: usize = 16;
-const NLA_TYPE_MASK: u16 = 0x3fff;
 
 /// How the OCI document realizes the container network namespace.
 #[derive(Serialize, Deserialize)]
@@ -87,19 +52,19 @@ pub(crate) enum Plan {
     /// The document has a network namespace entry without a path: the
     /// runtime creates the namespace.
     Create,
-    /// The document names an existing namespace, such as a CRI pod
-    /// namespace.
+    /// The document names an existing namespace, such as a CRI pod namespace.
     Join(PathBuf),
 }
 
 impl Plan {
     /// Enter the namespace in the supervisor, which then spawns the host
     /// process. Both stay in it for their whole lifetime, so the pid in the
-    /// pid file belongs to the container's network namespace. Returns true
+    /// pid file belongs to the container's network namespace. Returns `true`
     /// for a private namespace whose addresses may be transferred at start.
     pub(crate) fn enter(&self) -> io::Result<bool> {
         match self {
             Self::Create => {
+                // SAFETY: the supervisor is single-threaded at launch.
                 if let Err(error) = unsafe { unshare_unsafe(UnshareFlags::NEWNET) } {
                     let error = io::Error::from(error);
                     return Err(io::Error::new(
@@ -129,8 +94,6 @@ impl Plan {
     }
 }
 
-const ROLLBACK: &str = "network-rollback.json";
-
 /// Write the complete undo record before the first deletion. The kernel
 /// may remove additional addresses, routes and neighbours in one operation.
 #[derive(Serialize, Deserialize)]
@@ -141,11 +104,178 @@ struct Rollback {
     entries: Vec<(u16, Vec<u8>)>,
 }
 
-/// A socket pinned to the namespace, including across supervisor exit.
-pub(crate) struct StartNet {
-    /// rtnetlink socket bound to the sandbox namespace; later requests reach
-    /// that namespace while the calling thread is back in its own.
+/// One rtnetlink socket paired with a reusable receive buffer so repeated
+/// dumps during start polling avoid reallocating 128 KiB per request.
+struct Netlink {
     socket: OwnedFd,
+    recv_buf: Vec<u8>,
+}
+
+impl Netlink {
+    fn open() -> io::Result<Self> {
+        let socket = socket_with(
+            AddressFamily::NETLINK,
+            SocketType::RAW,
+            SocketFlags::CLOEXEC,
+            None,
+        )?;
+        bind(&socket, &SocketAddrNetlink::new(0, 0))?;
+        Ok(Self {
+            socket,
+            recv_buf: vec![0u8; RECV_BUF_BYTES],
+        })
+    }
+
+    /// Send one rtnetlink request and dispatch every reply message until the
+    /// kernel reports completion, draining any remainder after an error so
+    /// unread datagrams never desync the next request's sequence.
+    fn request(
+        &mut self,
+        kind: u16,
+        flags: u16,
+        payload: &[u8],
+        mut receive: impl FnMut(u16, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        static SEQUENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut message = Vec::with_capacity(NLMSG_HDRLEN + payload.len());
+        message.extend_from_slice(&((NLMSG_HDRLEN + payload.len()) as u32).to_ne_bytes());
+        message.extend_from_slice(&kind.to_ne_bytes());
+        message.extend_from_slice(&(flags | libc::NLM_F_REQUEST as u16).to_ne_bytes());
+        message.extend_from_slice(&sequence.to_ne_bytes());
+        message.extend_from_slice(&0u32.to_ne_bytes());
+        message.extend_from_slice(payload);
+        loop {
+            match send(&self.socket, &message, SendFlags::empty()) {
+                Ok(sent) if sent == message.len() => break,
+                Ok(_) => return Err(io::Error::other("short netlink request")),
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let mut failure: Option<io::Error> = None;
+        loop {
+            let received = loop {
+                match recv(&self.socket, &mut self.recv_buf[..], RecvFlags::empty()) {
+                    Ok((_, received)) => break received,
+                    Err(Errno::INTR) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            if received == 0 {
+                return Err(io::Error::other("netlink socket closed"));
+            }
+            let buf = &self.recv_buf[..received];
+            let mut offset = 0;
+            while offset + NLMSG_HDRLEN <= received {
+                let length = u32_at(buf, offset)? as usize;
+                if length < NLMSG_HDRLEN || offset + length > received {
+                    return Err(io::Error::other("truncated netlink message"));
+                }
+                let message_kind = u16_at(buf, offset + 4)?;
+                let message_flags = u16_at(buf, offset + 6)?;
+                let message_sequence = u32_at(buf, offset + 8)?;
+                if message_sequence != sequence {
+                    return Err(io::Error::other("unexpected netlink sequence"));
+                }
+                if message_flags & libc::NLM_F_DUMP_INTR as u16 != 0 {
+                    failure.get_or_insert_with(|| {
+                        io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "interrupted network namespace dump",
+                        )
+                    });
+                }
+                let body = &buf[offset + NLMSG_HDRLEN..offset + length];
+                match libc::c_int::from(message_kind) {
+                    libc::NLMSG_DONE | libc::NLMSG_ERROR => {
+                        if libc::c_int::from(message_kind) == libc::NLMSG_ERROR && body.len() < 4 {
+                            return Err(io::Error::other("short netlink error"));
+                        }
+                        if let Some(bytes) = body.get(..4) {
+                            let code = i32::from_ne_bytes(bytes.try_into().unwrap());
+                            if code != 0 {
+                                failure.get_or_insert_with(|| io::Error::from_raw_os_error(-code));
+                            }
+                        }
+                        return failure.map_or(Ok(()), Err);
+                    }
+                    libc::NLMSG_NOOP => {}
+                    libc::NLMSG_OVERRUN => return Err(io::Error::other("netlink overrun")),
+                    _ if failure.is_none() => {
+                        if let Err(error) = receive(message_kind, body) {
+                            failure = Some(error);
+                        }
+                    }
+                    _ => {}
+                }
+                offset += align(length);
+            }
+        }
+    }
+
+    /// Issue one rtnetlink `NLM_F_DUMP` request and parse every matching reply.
+    fn dump<T>(
+        &mut self,
+        req_kind: u16,
+        reply_kind: u16,
+        payload: &[u8],
+        parse: impl Fn(&[u8]) -> io::Result<Option<T>>,
+    ) -> io::Result<Vec<T>> {
+        let mut items = Vec::new();
+        self.request(req_kind, libc::NLM_F_DUMP as u16, payload, |kind, body| {
+            if kind == reply_kind
+                && let Some(item) = parse(body)?
+            {
+                items.push(item);
+            }
+            Ok(())
+        })?;
+        Ok(items)
+    }
+
+    fn delete_address(&mut self, address: &LinkAddress) -> io::Result<()> {
+        self.request(
+            libc::RTM_DELADDR,
+            libc::NLM_F_ACK as u16,
+            &address.message,
+            |_, _| Ok(()),
+        )
+    }
+
+    fn add_address(&mut self, address: &LinkAddress) -> io::Result<()> {
+        let flags = (libc::NLM_F_ACK | libc::NLM_F_CREATE | libc::NLM_F_EXCL) as u16;
+        match self.request(libc::RTM_NEWADDR, flags, &address.message, |_, _| Ok(())) {
+            Err(error) if error.raw_os_error() == Some(libc::EEXIST) => Ok(()),
+            result => result,
+        }
+    }
+
+    fn add_all(&mut self, addresses: &[LinkAddress]) -> io::Result<()> {
+        let mut first = None;
+        for address in addresses {
+            if let Err(error) = self.add_address(address)
+                && first.is_none()
+            {
+                first = Some(io::Error::new(
+                    error.kind(),
+                    format!("re-add {}: {error}", address_text(address)),
+                ));
+            }
+        }
+        match first {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A netlink session pinned to the container network namespace, surviving
+/// supervisor exit for start rollback and recovery.
+pub(crate) struct StartNet {
+    /// rtnetlink socket bound to the sandbox namespace plus its reusable buffer;
+    /// later requests reach that namespace while the calling thread is back in its own.
+    nl: Netlink,
     handle: fs::File,
     rollback: Rollback,
 }
@@ -168,15 +298,16 @@ impl StartNet {
         Ok(handle)
     }
 
+    /// Pin the sandbox's network namespace and collect its configured IPv4 state.
     pub(crate) fn open(owner: &ProcessIdentity) -> io::Result<Self> {
         let handle = Self::namespace(owner)?;
-        let meta = handle.metadata()?;
-        let (socket, config, addresses) = with_namespace(&handle, collect)?;
+        let namespace = inode_id(&handle.metadata()?);
+        let (nl, config, addresses) = with_thread_ns(handle.as_fd(), Namespace::Network, collect)?;
         Ok(Self {
-            socket,
+            nl,
             handle,
             rollback: Rollback {
-                namespace: (meta.dev(), meta.ino()),
+                namespace,
                 config,
                 addresses,
                 entries: Vec::new(),
@@ -197,7 +328,12 @@ impl StartNet {
         pinned: Option<fs::File>,
     ) -> io::Result<Option<Self>> {
         let path = dir.join(ROLLBACK);
-        if !path.try_exists()? || dir.join("control/started").try_exists()? {
+        if !path.try_exists()?
+            || dir
+                .join("control")
+                .join(control::MARKER_STARTED)
+                .try_exists()?
+        {
             return Ok(None);
         }
         let rollback: Rollback = serde_json::from_reader(fs::File::open(path)?)?;
@@ -212,13 +348,12 @@ impl StartNet {
                 Plan::Join(path) => open_namespace(&path)?,
             }
         };
-        let meta = handle.metadata()?;
-        if (meta.dev(), meta.ino()) != rollback.namespace {
+        if inode_id(&handle.metadata()?) != rollback.namespace {
             return Err(invalid("network namespace changed during start recovery"));
         }
-        let socket = with_namespace(&handle, netlink_socket)?;
+        let nl = with_thread_ns(handle.as_fd(), Namespace::Network, Netlink::open)?;
         Ok(Some(Self {
-            socket,
+            nl,
             handle,
             rollback,
         }))
@@ -227,8 +362,8 @@ impl StartNet {
     /// Publish the collected section to the guest control directory. A
     /// namespace with no usable interface (Docker `none`) publishes nothing,
     /// which keeps init on its zero-impact path.
-    pub(crate) fn publish(&self, control: &Path) -> io::Result<()> {
-        let path = control.join("net.json");
+    pub(crate) fn publish(&self, control_dir: &Path) -> io::Result<()> {
+        let path = control_dir.join(control::NET_FILE);
         let Some(config) = &self.rollback.config else {
             return match fs::remove_file(&path) {
                 Ok(()) => Ok(()),
@@ -237,101 +372,121 @@ impl StartNet {
             };
         };
         let bytes = serde_json::to_vec(config).map_err(io::Error::other)?;
-        let temporary = control.join("net.json.tmp");
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o400)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, &path)
+        atomic_write(&path, 0o400, &bytes, true)
     }
 
-    /// Remove the copied addresses from the host interface. On failure the
-    /// addresses removed so far are put back and the container must not
-    /// start.
+    /// Remove the copied addresses from the host interface after persisting
+    /// the complete rollback journal. On failure the caller restores addresses
+    /// and aborts container start.
     pub(crate) fn remove_addresses(&mut self, dir: &Path) -> io::Result<()> {
         let Some(first) = self.rollback.addresses.first() else {
             return Ok(());
         };
+        let index = first.index;
         // Linux flushes routes and ARP entries when the last IPv4 address
         // leaves a link. Connected routes return with their addresses.
         let mut filter = [0u8; 12];
-        filter[0] = AF_INET;
-        for dump in [RTM_GETROUTE, RTM_GETNEIGH] {
-            request(&self.socket, dump, NLM_F_DUMP, &filter, |kind, body| {
-                let save = match kind {
-                    RTM_NEWROUTE => parse_route(body)?.is_some_and(|route| {
-                        route.output == Some(first.index) && body[5] != libc::RTPROT_KERNEL
-                    }),
-                    RTM_NEWNEIGH => parse_neighbor(body)?.is_some_and(|neighbor| {
-                        neighbor.index == first.index && neighbor.state == NUD_PERMANENT
-                    }),
-                    _ => false,
-                };
-                if save {
-                    self.rollback.entries.push((kind, body.to_vec()));
-                }
-                Ok(())
+        filter[0] = libc::AF_INET as u8;
+        for dump_kind in [libc::RTM_GETROUTE, libc::RTM_GETNEIGH] {
+            let batch = retry_interrupted(|| {
+                let mut batch = Vec::new();
+                self.nl
+                    .request(dump_kind, libc::NLM_F_DUMP as u16, &filter, |kind, body| {
+                        let save = match kind {
+                            libc::RTM_NEWROUTE => parse_route(body)?.is_some_and(|route| {
+                                route.output == Some(index) && body[5] != libc::RTPROT_KERNEL
+                            }),
+                            libc::RTM_NEWNEIGH => parse_neighbor(body)?.is_some_and(|neighbor| {
+                                neighbor.index == index && neighbor.state == libc::NUD_PERMANENT
+                            }),
+                            _ => false,
+                        };
+                        if save {
+                            batch.push((kind, body.to_vec()));
+                        }
+                        Ok(())
+                    })?;
+                Ok(batch)
             })?;
+            self.rollback.entries.extend(batch);
         }
-        // Deleting a primary address can implicitly remove its secondaries.
-        // Remove secondaries first and restore primaries first on rollback.
-        self.rollback
-            .addresses
-            .sort_by_key(|addr| addr.flags & libc::IFA_F_SECONDARY);
-        let tmp = dir.join("network-rollback.tmp");
-        fs::write(&tmp, serde_json::to_vec(&self.rollback)?)?;
-        fs::rename(tmp, dir.join(ROLLBACK))?;
+        order_for_removal(&mut self.rollback.addresses);
+        let bytes = serde_json::to_vec(&self.rollback)?;
+        atomic_write(&dir.join(ROLLBACK), 0o600, &bytes, true)?;
         for address in self.rollback.addresses.iter().rev() {
-            delete_address(&self.socket, address).map_err(|error| {
+            self.nl.delete_address(address).map_err(|error| {
                 io::Error::other(format!("remove {}: {error}", address_text(address)))
             })?;
         }
         Ok(())
     }
 
-    /// Exclusive adds tolerate a partial removal or an interrupted restore.
-    /// A published started marker commits the transfer to the workload.
-    pub(crate) fn restore_addresses(&self, dir: &Path) -> io::Result<()> {
+    /// Restore previously removed addresses, routes, and permanent neighbors.
+    /// Exclusive adds tolerate a partial removal or interrupted restore; a
+    /// published `started` marker commits the transfer to the workload.
+    pub(crate) fn restore_addresses(&mut self, dir: &Path) -> io::Result<()> {
         let path = dir.join(ROLLBACK);
-        if !path.try_exists()? || dir.join("control/started").try_exists()? {
+        if !path.try_exists()?
+            || dir
+                .join("control")
+                .join(control::MARKER_STARTED)
+                .try_exists()?
+        {
             return Ok(());
         }
-        let undo = &self.rollback;
-        let config = undo
+        let links = retry_interrupted(|| {
+            self.nl
+                .dump(libc::RTM_GETLINK, libc::RTM_NEWLINK, &[0u8; 16], |body| {
+                    parse_link(body).map(Some)
+                })
+        })?;
+        let config = self
+            .rollback
             .config
             .as_ref()
             .ok_or_else(|| invalid("missing network configuration"))?;
-        if !dump_links(&self.socket)?.iter().any(|link| {
+        if !links.iter().any(|link| {
             link.name == config.ifname
                 && config.mac.as_deref() == Some(&mac_text(&link.mac))
-                && undo
+                && self
+                    .rollback
                     .addresses
                     .first()
                     .is_some_and(|a| a.index == link.index)
         }) {
             return Err(invalid("network interface changed during start recovery"));
         }
-        add_all(&self.socket, &undo.addresses)?;
-        for (kind, body) in &undo.entries {
-            match request(
-                &self.socket,
-                *kind,
-                NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL,
-                body,
-                |_, _| Ok(()),
-            ) {
+        self.nl.add_all(&self.rollback.addresses)?;
+        let flags = (libc::NLM_F_ACK | libc::NLM_F_CREATE | libc::NLM_F_EXCL) as u16;
+        for (kind, body) in &self.rollback.entries {
+            match self.nl.request(*kind, flags, body, |_, _| Ok(())) {
                 Err(error) if error.raw_os_error() == Some(libc::EEXIST) => {}
                 result => result?,
             }
         }
         fs::remove_file(path)
     }
+}
+
+/// Retry a netlink dump up to 8 times when `NLM_F_DUMP_INTR` signals a concurrent change.
+fn retry_interrupted<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut attempts = 0;
+    loop {
+        match op() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && attempts < 8 => {
+                attempts += 1;
+                std::thread::sleep(COLLECT_POLL);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Deleting a primary address can implicitly remove its secondaries.
+/// Sort primaries before secondaries so `.iter().rev()` removes secondaries
+/// first and forward iteration restores primaries first on rollback.
+fn order_for_removal(addresses: &mut [LinkAddress]) {
+    addresses.sort_by_key(|addr| addr.flags & libc::IFA_F_SECONDARY);
 }
 
 /// Open a namespace file and check that it is a network namespace.
@@ -346,6 +501,7 @@ fn open_namespace(path: &Path) -> io::Result<fs::File> {
                 path.display()
             ))
         })?;
+    // SAFETY: `NS_GET_NSTYPE` takes no pointer argument and inspects the open fd.
     let kind = unsafe { libc::ioctl(file.as_raw_fd(), NS_GET_NSTYPE) };
     if kind < 0 {
         return Err(invalid(format!(
@@ -364,31 +520,7 @@ fn open_namespace(path: &Path) -> io::Result<fs::File> {
 }
 
 fn same_namespace(handle: &fs::File, path: &Path) -> io::Result<bool> {
-    let opened = handle.metadata()?;
-    let other = fs::metadata(path)?;
-    Ok((opened.dev(), opened.ino()) == (other.dev(), other.ino()))
-}
-
-/// Run `operation` with the calling thread in `target`, then restore the
-/// thread's original namespace even when the operation fails. The rtnetlink
-/// socket created inside `operation` stays bound to `target`.
-fn with_namespace<T>(
-    target: &fs::File,
-    operation: impl FnOnce() -> io::Result<T>,
-) -> io::Result<T> {
-    let current = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC)
-        .open("/proc/thread-self/ns/net")?;
-    move_into_link_name_space(target.as_fd(), Some(LinkNameSpaceType::Network))?;
-    match (
-        operation(),
-        move_into_link_name_space(current.as_fd(), Some(LinkNameSpaceType::Network)),
-    ) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Ok(_), Err(error)) => Err(error.into()),
-        (Err(error), _) => Err(error),
-    }
+    Ok(same_inode(&handle.metadata()?, &fs::metadata(path)?))
 }
 
 struct Link {
@@ -427,7 +559,9 @@ struct Route {
 
 impl Route {
     fn is_default(&self) -> bool {
-        self.destination_length == 0 && self.table == RT_TABLE_MAIN && self.kind == RTN_UNICAST
+        self.destination_length == 0
+            && self.table == libc::RT_TABLE_MAIN
+            && self.kind == libc::RTN_UNICAST
     }
 }
 
@@ -446,7 +580,7 @@ enum Selection {
     Empty,
 }
 
-fn collect() -> io::Result<(OwnedFd, Option<LinuxNet>, Vec<LinkAddress>)> {
+fn collect() -> io::Result<(Netlink, Option<LinuxNet>, Vec<LinkAddress>)> {
     // `dev_weight` is registered only in the initial network namespace.
     // Copying the runtime's own addresses would remove them from the host.
     match fs::metadata("/proc/sys/net/core/dev_weight") {
@@ -454,37 +588,51 @@ fn collect() -> io::Result<(OwnedFd, Option<LinuxNet>, Vec<LinkAddress>)> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let socket = netlink_socket()?;
-    let (config, addresses) = collect_retrying(&socket)?;
-    Ok((socket, config, addresses))
+    let mut nl = Netlink::open()?;
+    let (config, addresses) = collect_retrying(&mut nl)?;
+    Ok((nl, config, addresses))
 }
 
 /// Collect until the interface carries its IPv4 configuration. The caller
 /// configures the namespace before OCI start, but a veth may still be waiting
 /// for its address when start arrives.
-fn collect_retrying(socket: &OwnedFd) -> io::Result<(Option<LinuxNet>, Vec<LinkAddress>)> {
+fn collect_retrying(nl: &mut Netlink) -> io::Result<(Option<LinuxNet>, Vec<LinkAddress>)> {
     let deadline = Instant::now() + COLLECT_TIMEOUT;
     loop {
-        match collect_once(socket)? {
-            Selection::Ready(config, addresses) => return Ok((Some(config), addresses)),
-            Selection::Empty => return Ok((None, Vec::new())),
-            Selection::Pending if Instant::now() >= deadline => {
+        match collect_once(nl) {
+            Ok(Selection::Ready(config, addresses)) => return Ok((Some(config), addresses)),
+            Ok(Selection::Empty) => return Ok((None, Vec::new())),
+            Ok(Selection::Pending) if Instant::now() >= deadline => {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "container network interface has no IPv4 address",
                 ));
             }
-            Selection::Pending => std::thread::sleep(COLLECT_POLL),
+            Ok(Selection::Pending) => std::thread::sleep(COLLECT_POLL),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if Instant::now() >= deadline {
+                    return Err(error);
+                }
+                std::thread::sleep(COLLECT_POLL);
+            }
+            Err(error) => return Err(error),
         }
     }
 }
 
-fn collect_once(socket: &OwnedFd) -> io::Result<Selection> {
-    let links = dump_links(socket)?;
+fn collect_once(nl: &mut Netlink) -> io::Result<Selection> {
+    let links = nl.dump(libc::RTM_GETLINK, libc::RTM_NEWLINK, &[0u8; 16], |body| {
+        parse_link(body).map(Some)
+    })?;
     if !links.iter().any(transport) {
         return Ok(Selection::Empty);
     }
-    let addresses = dump_addresses(socket)?;
+    let addresses = nl.dump(
+        libc::RTM_GETADDR,
+        libc::RTM_NEWADDR,
+        &[0u8; 8],
+        parse_address,
+    )?;
     let has_v4 = |index: u32| {
         addresses
             .iter()
@@ -497,17 +645,27 @@ fn collect_once(socket: &OwnedFd) -> io::Result<Selection> {
     if candidates.is_empty() {
         return Ok(Selection::Pending);
     }
-    let routes = dump_routes(socket)?;
-    let neighbors = dump_neighbors(socket)?;
+    let routes = nl.dump(
+        libc::RTM_GETROUTE,
+        libc::RTM_NEWROUTE,
+        &[0u8; 12],
+        parse_route,
+    )?;
+    let neighbors = nl.dump(
+        libc::RTM_GETNEIGH,
+        libc::RTM_NEWNEIGH,
+        &[0u8; 12],
+        parse_neighbor,
+    )?;
     select(&candidates, &addresses, &routes, &neighbors)
 }
 
-/// An Ethernet link that can carry gflux0 frames.
+/// An Ethernet link that can carry `gflux0` frames.
 fn transport(link: &Link) -> bool {
-    !link.loopback && link.kind == ARPHRD_ETHER && link.mac.len() == 6
+    !link.loopback && link.kind == libc::ARPHRD_ETHER && link.mac.len() == 6
 }
 
-/// Choose the one transport interface gflux0 can carry. A namespace with no
+/// Choose the one transport interface `gflux0` can carry. A namespace with no
 /// non-loopback interface (Docker `none`) has no net section; several
 /// configured interfaces must be disambiguated by the default route.
 fn select(
@@ -566,7 +724,7 @@ fn select(
     let mut arp = Vec::new();
     for neighbor in neighbors {
         if neighbor.index != selected.index
-            || neighbor.state != NUD_PERMANENT
+            || neighbor.state != libc::NUD_PERMANENT
             || neighbor.address.len() != 4
         {
             continue;
@@ -595,174 +753,6 @@ fn select(
     ))
 }
 
-fn netlink_socket() -> io::Result<OwnedFd> {
-    let socket = socket_with(
-        AddressFamily::NETLINK,
-        SocketType::RAW,
-        SocketFlags::CLOEXEC,
-        None,
-    )?;
-    bind(&socket, &SocketAddrNetlink::new(0, 0))?;
-    Ok(socket)
-}
-
-/// Send one rtnetlink request and dispatch every reply message until the
-/// kernel reports completion.
-fn request(
-    socket: &OwnedFd,
-    kind: u16,
-    flags: u16,
-    payload: &[u8],
-    mut receive: impl FnMut(u16, &[u8]) -> io::Result<()>,
-) -> io::Result<()> {
-    // The sequence only has to separate replies inside this process; the
-    // socket is private to one request at a time.
-    static SEQUENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut message = Vec::with_capacity(NLMSG_HDRLEN + payload.len());
-    message.extend_from_slice(&((NLMSG_HDRLEN + payload.len()) as u32).to_ne_bytes());
-    message.extend_from_slice(&kind.to_ne_bytes());
-    message.extend_from_slice(&(flags | NLM_F_REQUEST).to_ne_bytes());
-    message.extend_from_slice(&sequence.to_ne_bytes());
-    message.extend_from_slice(&0u32.to_ne_bytes());
-    message.extend_from_slice(payload);
-    loop {
-        match send(socket, &message, SendFlags::empty()) {
-            Ok(sent) if sent == message.len() => break,
-            Ok(_) => return Err(io::Error::other("short netlink request")),
-            Err(Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    let mut buffer = vec![0u8; 128 << 10];
-    loop {
-        let received = loop {
-            match recv(socket, &mut buffer[..], RecvFlags::empty()) {
-                Ok((_, received)) => break received,
-                Err(Errno::INTR) => continue,
-                Err(error) => return Err(error.into()),
-            }
-        };
-        if received == 0 {
-            return Err(io::Error::other("netlink socket closed"));
-        }
-        let mut offset = 0;
-        while offset + NLMSG_HDRLEN <= received {
-            let length = u32_at(&buffer, offset)? as usize;
-            if length < NLMSG_HDRLEN || offset + length > received {
-                return Err(io::Error::other("truncated netlink message"));
-            }
-            let message_kind = u16_at(&buffer, offset + 4)?;
-            let message_sequence = u32_at(&buffer, offset + 8)?;
-            if message_sequence != sequence {
-                return Err(io::Error::other("unexpected netlink sequence"));
-            }
-            if u16_at(&buffer, offset + 6)? & libc::NLM_F_DUMP_INTR as u16 != 0 {
-                return Err(io::Error::other("interrupted network namespace dump"));
-            }
-            let body = &buffer[offset + NLMSG_HDRLEN..offset + length];
-            match message_kind {
-                NLMSG_DONE => {
-                    // Dumps report a failed dump in the payload, not in a
-                    // separate error message.
-                    if body.len() >= 4 {
-                        let code = i32::from_ne_bytes(
-                            body[..4]
-                                .try_into()
-                                .map_err(|_| io::Error::other("short netlink done"))?,
-                        );
-                        if code != 0 {
-                            return Err(io::Error::from_raw_os_error(-code));
-                        }
-                    }
-                    return Ok(());
-                }
-                NLMSG_ERROR => {
-                    if body.len() < 4 {
-                        return Err(io::Error::other("short netlink error"));
-                    }
-                    let code = i32::from_ne_bytes(
-                        body[..4]
-                            .try_into()
-                            .map_err(|_| io::Error::other("short netlink error"))?,
-                    );
-                    return if code == 0 {
-                        Ok(())
-                    } else {
-                        Err(io::Error::from_raw_os_error(-code))
-                    };
-                }
-                NLMSG_NOOP => {}
-                NLMSG_OVERRUN => return Err(io::Error::other("netlink overrun")),
-                _ => receive(message_kind, body)?,
-            }
-            offset += align(length);
-        }
-    }
-}
-
-fn dump_links(socket: &OwnedFd) -> io::Result<Vec<Link>> {
-    let mut links = Vec::new();
-    request(socket, RTM_GETLINK, NLM_F_DUMP, &[0u8; 16], |kind, body| {
-        if kind == RTM_NEWLINK {
-            links.push(parse_link(body)?);
-        }
-        Ok(())
-    })?;
-    Ok(links)
-}
-
-fn dump_addresses(socket: &OwnedFd) -> io::Result<Vec<LinkAddress>> {
-    let mut addresses = Vec::new();
-    request(socket, RTM_GETADDR, NLM_F_DUMP, &[0u8; 8], |kind, body| {
-        if kind == RTM_NEWADDR
-            && let Some(address) = parse_address(body)?
-        {
-            addresses.push(address);
-        }
-        Ok(())
-    })?;
-    Ok(addresses)
-}
-
-fn dump_routes(socket: &OwnedFd) -> io::Result<Vec<Route>> {
-    let mut routes = Vec::new();
-    request(
-        socket,
-        RTM_GETROUTE,
-        NLM_F_DUMP,
-        &[0u8; 12],
-        |kind, body| {
-            if kind == RTM_NEWROUTE
-                && let Some(route) = parse_route(body)?
-            {
-                routes.push(route);
-            }
-            Ok(())
-        },
-    )?;
-    Ok(routes)
-}
-
-fn dump_neighbors(socket: &OwnedFd) -> io::Result<Vec<Neighbor>> {
-    let mut neighbors = Vec::new();
-    request(
-        socket,
-        RTM_GETNEIGH,
-        NLM_F_DUMP,
-        &[0u8; 12],
-        |kind, body| {
-            if kind == RTM_NEWNEIGH
-                && let Some(neighbor) = parse_neighbor(body)?
-            {
-                neighbors.push(neighbor);
-            }
-            Ok(())
-        },
-    )?;
-    Ok(neighbors)
-}
-
 fn parse_link(message: &[u8]) -> io::Result<Link> {
     if message.len() < 16 {
         return Err(io::Error::other("short netlink link message"));
@@ -773,11 +763,11 @@ fn parse_link(message: &[u8]) -> io::Result<Link> {
     let mut name = None;
     let mut mac = Vec::new();
     let mut mtu = 0;
-    attributes(&message[16..], |kind, value| {
-        match kind {
-            IFLA_ADDRESS => mac = value.to_vec(),
-            IFLA_IFNAME => name = Some(text(value)?),
-            IFLA_MTU if value.len() == 4 => mtu = u32_at(value, 0)?,
+    attributes(&message[16..], |attr, value| {
+        match attr {
+            libc::IFLA_ADDRESS => mac = value.to_vec(),
+            libc::IFLA_IFNAME => name = Some(text(value)?),
+            libc::IFLA_MTU if value.len() == 4 => mtu = u32_at(value, 0)?,
             _ => {}
         }
         Ok(())
@@ -788,8 +778,8 @@ fn parse_link(message: &[u8]) -> io::Result<Link> {
         mac,
         mtu,
         kind,
-        up: flags & IFF_UP != 0,
-        loopback: flags & IFF_LOOPBACK != 0 || kind == ARPHRD_LOOPBACK,
+        up: flags & libc::IFF_UP as u32 != 0,
+        loopback: flags & libc::IFF_LOOPBACK as u32 != 0 || kind == libc::ARPHRD_LOOPBACK,
     })
 }
 
@@ -797,7 +787,7 @@ fn parse_address(message: &[u8]) -> io::Result<Option<LinkAddress>> {
     if message.len() < 8 {
         return Err(io::Error::other("short netlink address message"));
     }
-    if message[0] != AF_INET {
+    if message[0] != libc::AF_INET as u8 {
         return Ok(None);
     }
     let prefix = message[1];
@@ -805,11 +795,11 @@ fn parse_address(message: &[u8]) -> io::Result<Option<LinkAddress>> {
     let index = u32_at(message, 4)?;
     let mut local = None;
     let mut peer = None;
-    attributes(&message[8..], |kind, value| {
-        match kind {
-            IFA_ADDRESS => peer = Some(value.to_vec()),
-            IFA_LOCAL => local = Some(value.to_vec()),
-            IFA_FLAGS if value.len() == 4 => flags = u32_at(value, 0)?,
+    attributes(&message[8..], |attr, value| {
+        match attr {
+            libc::IFA_ADDRESS => peer = Some(value.to_vec()),
+            libc::IFA_LOCAL => local = Some(value.to_vec()),
+            libc::IFA_FLAGS if value.len() == 4 => flags = u32_at(value, 0)?,
             _ => {}
         }
         Ok(())
@@ -833,7 +823,7 @@ fn parse_route(message: &[u8]) -> io::Result<Option<Route>> {
     if message.len() < 12 {
         return Err(io::Error::other("short netlink route message"));
     }
-    if message[0] != AF_INET {
+    if message[0] != libc::AF_INET as u8 {
         return Ok(None);
     }
     let mut route = Route {
@@ -843,10 +833,10 @@ fn parse_route(message: &[u8]) -> io::Result<Option<Route>> {
         output: None,
         gateway: None,
     };
-    attributes(&message[12..], |kind, value| {
-        match kind {
-            RTA_OIF if value.len() == 4 => route.output = Some(u32_at(value, 0)?),
-            RTA_GATEWAY => route.gateway = Some(value.to_vec()),
+    attributes(&message[12..], |attr, value| {
+        match attr {
+            libc::RTA_OIF if value.len() == 4 => route.output = Some(u32_at(value, 0)?),
+            libc::RTA_GATEWAY => route.gateway = Some(value.to_vec()),
             _ => {}
         }
         Ok(())
@@ -858,7 +848,7 @@ fn parse_neighbor(message: &[u8]) -> io::Result<Option<Neighbor>> {
     if message.len() < 12 {
         return Err(io::Error::other("short netlink neighbor message"));
     }
-    if message[0] != AF_INET {
+    if message[0] != libc::AF_INET as u8 {
         return Ok(None);
     }
     let mut neighbor = Neighbor {
@@ -867,10 +857,10 @@ fn parse_neighbor(message: &[u8]) -> io::Result<Option<Neighbor>> {
         address: Vec::new(),
         mac: None,
     };
-    attributes(&message[12..], |kind, value| {
-        match kind {
-            NDA_DST => neighbor.address = value.to_vec(),
-            NDA_LLADDR => neighbor.mac = Some(value.to_vec()),
+    attributes(&message[12..], |attr, value| {
+        match attr {
+            libc::NDA_DST => neighbor.address = value.to_vec(),
+            libc::NDA_LLADDR => neighbor.mac = Some(value.to_vec()),
             _ => {}
         }
         Ok(())
@@ -887,7 +877,7 @@ fn attributes(
         if length < 4 || length > data.len() {
             return Err(io::Error::other("malformed netlink attribute"));
         }
-        let kind = u16_at(data, 2)? & NLA_TYPE_MASK;
+        let kind = u16_at(data, 2)? & libc::NLA_TYPE_MASK as u16;
         receive(kind, &data[4..length])?;
         let step = align(length);
         if step > data.len() {
@@ -896,62 +886,6 @@ fn attributes(
         data = &data[step..];
     }
     Ok(())
-}
-
-fn delete_address(socket: &OwnedFd, address: &LinkAddress) -> io::Result<()> {
-    request(socket, RTM_DELADDR, NLM_F_ACK, &address.message, |_, _| {
-        Ok(())
-    })
-}
-
-fn add_address(socket: &OwnedFd, address: &LinkAddress) -> io::Result<()> {
-    match request(
-        socket,
-        RTM_NEWADDR,
-        NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL,
-        &address.message,
-        |_, _| Ok(()),
-    ) {
-        Err(error) if error.raw_os_error() == Some(libc::EEXIST) => Ok(()),
-        result => result,
-    }
-}
-
-fn add_all(socket: &OwnedFd, addresses: &[LinkAddress]) -> io::Result<()> {
-    let mut first = None;
-    for address in addresses {
-        if let Err(error) = add_address(socket, address)
-            && first.is_none()
-        {
-            first = Some(io::Error::new(
-                error.kind(),
-                format!("re-add {}: {error}", address_text(address)),
-            ));
-        }
-    }
-    match first {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-#[cfg(test)]
-fn address_present(socket: &OwnedFd, address: &LinkAddress) -> io::Result<bool> {
-    Ok(dump_addresses(socket)?.iter().any(|other| {
-        other.index == address.index
-            && other.prefix == address.prefix
-            && other.local == address.local
-    }))
-}
-
-#[cfg(test)]
-fn push_attribute(message: &mut Vec<u8>, kind: u16, value: &[u8]) {
-    let length = 4 + value.len();
-    message.extend_from_slice(&(length as u16).to_ne_bytes());
-    message.extend_from_slice(&kind.to_ne_bytes());
-    message.extend_from_slice(value);
-    let padding = (4 - length % 4) % 4;
-    message.resize(message.len() + padding, 0);
 }
 
 fn address_text(address: &LinkAddress) -> String {
@@ -1009,6 +943,30 @@ fn u32_at(data: &[u8], offset: usize) -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::ns::in_private_ns;
+
+    fn address_present(nl: &mut Netlink, address: &LinkAddress) -> io::Result<bool> {
+        let all = nl.dump(
+            libc::RTM_GETADDR,
+            libc::RTM_NEWADDR,
+            &[0u8; 8],
+            parse_address,
+        )?;
+        Ok(all.iter().any(|other| {
+            other.index == address.index
+                && other.prefix == address.prefix
+                && other.local == address.local
+        }))
+    }
+
+    fn push_attribute(message: &mut Vec<u8>, kind: u16, value: &[u8]) {
+        let length = 4 + value.len();
+        message.extend_from_slice(&(length as u16).to_ne_bytes());
+        message.extend_from_slice(&kind.to_ne_bytes());
+        message.extend_from_slice(value);
+        let padding = (4 - length % 4) % 4;
+        message.resize(message.len() + padding, 0);
+    }
 
     #[test]
     fn rejects_a_regular_file_as_a_network_namespace() {
@@ -1024,41 +982,54 @@ mod tests {
 
     #[test]
     fn parses_address_route_and_neighbor_messages() {
-        let mut message = vec![AF_INET, 16, 0, 0];
+        let mut message = vec![libc::AF_INET as u8, 16, 0, 0];
         message.extend_from_slice(&3u32.to_ne_bytes());
-        push_attribute(&mut message, IFA_LOCAL, &[172, 17, 0, 2]);
-        push_attribute(&mut message, IFA_ADDRESS, &[172, 17, 0, 2]);
+        push_attribute(&mut message, libc::IFA_LOCAL, &[172, 17, 0, 2]);
+        push_attribute(&mut message, libc::IFA_ADDRESS, &[172, 17, 0, 2]);
         let address = parse_address(&message).unwrap().unwrap();
         assert_eq!(address.index, 3);
         assert_eq!(address.prefix, 16);
         assert_eq!(address.local, [172, 17, 0, 2]);
 
-        let mut message = vec![AF_INET, 32, 0, 0];
+        let mut message = vec![libc::AF_INET as u8, 32, 0, 0];
         message.extend_from_slice(&4u32.to_ne_bytes());
-        push_attribute(&mut message, IFA_LOCAL, &[10, 0, 0, 2]);
-        push_attribute(&mut message, IFA_ADDRESS, &[10, 0, 0, 1]);
+        push_attribute(&mut message, libc::IFA_LOCAL, &[10, 0, 0, 2]);
+        push_attribute(&mut message, libc::IFA_ADDRESS, &[10, 0, 0, 1]);
         let address = parse_address(&message).unwrap().unwrap();
         assert_eq!(address.local, [10, 0, 0, 2]);
         assert_eq!(address.message, message);
 
-        let mut route = vec![AF_INET, 0, 0, 0, RT_TABLE_MAIN, 0, 0, RTN_UNICAST];
+        let mut route = vec![
+            libc::AF_INET as u8,
+            0,
+            0,
+            0,
+            libc::RT_TABLE_MAIN,
+            0,
+            0,
+            libc::RTN_UNICAST,
+        ];
         route.extend_from_slice(&0u32.to_ne_bytes());
-        push_attribute(&mut route, RTA_OIF, &3u32.to_ne_bytes());
-        push_attribute(&mut route, RTA_GATEWAY, &[172, 17, 0, 1]);
+        push_attribute(&mut route, libc::RTA_OIF, &3u32.to_ne_bytes());
+        push_attribute(&mut route, libc::RTA_GATEWAY, &[172, 17, 0, 1]);
         let route = parse_route(&route).unwrap().unwrap();
         assert!(route.is_default());
         assert_eq!(route.output, Some(3));
         assert_eq!(route.gateway.as_deref(), Some(&[172u8, 17, 0, 1][..]));
 
-        let mut neighbor = vec![AF_INET, 0, 0, 0];
+        let mut neighbor = vec![libc::AF_INET as u8, 0, 0, 0];
         neighbor.extend_from_slice(&3u32.to_ne_bytes());
-        neighbor.extend_from_slice(&NUD_PERMANENT.to_ne_bytes());
+        neighbor.extend_from_slice(&libc::NUD_PERMANENT.to_ne_bytes());
         neighbor.extend_from_slice(&[0, 0]);
-        push_attribute(&mut neighbor, NDA_DST, &[172, 17, 0, 1]);
-        push_attribute(&mut neighbor, NDA_LLADDR, &[0x02, 0x42, 0xac, 0x11, 0, 1]);
+        push_attribute(&mut neighbor, libc::NDA_DST, &[172, 17, 0, 1]);
+        push_attribute(
+            &mut neighbor,
+            libc::NDA_LLADDR,
+            &[0x02, 0x42, 0xac, 0x11, 0, 1],
+        );
         let neighbor = parse_neighbor(&neighbor).unwrap().unwrap();
         assert_eq!(neighbor.index, 3);
-        assert_eq!(neighbor.state, NUD_PERMANENT);
+        assert_eq!(neighbor.state, libc::NUD_PERMANENT);
         assert_eq!(neighbor.address, [172, 17, 0, 1]);
         assert_eq!(
             neighbor.mac.as_deref(),
@@ -1073,21 +1044,36 @@ mod tests {
             mac: vec![0x02, 0, 0, 0, 0, mac],
             mtu: 1500,
             kind: if loopback {
-                ARPHRD_LOOPBACK
+                libc::ARPHRD_LOOPBACK
             } else {
-                ARPHRD_ETHER
+                libc::ARPHRD_ETHER
             },
             up,
             loopback,
         }
     }
 
-    fn address(index: u32, bytes: [u8; 4], prefix: u8) -> LinkAddress {
-        let mut msg = vec![AF_INET, prefix, 0, 0];
+    fn address_with_flags(index: u32, bytes: [u8; 4], prefix: u8, flags: u32) -> LinkAddress {
+        let mut msg = vec![libc::AF_INET as u8, prefix, 0, 0];
         msg.extend_from_slice(&index.to_ne_bytes());
-        push_attribute(&mut msg, IFA_LOCAL, &bytes);
-        push_attribute(&mut msg, IFA_ADDRESS, &bytes);
+        push_attribute(&mut msg, libc::IFA_LOCAL, &bytes);
+        push_attribute(&mut msg, libc::IFA_ADDRESS, &bytes);
+        push_attribute(&mut msg, libc::IFA_FLAGS, &flags.to_ne_bytes());
         parse_address(&msg).unwrap().unwrap()
+    }
+
+    fn address(index: u32, bytes: [u8; 4], prefix: u8) -> LinkAddress {
+        address_with_flags(index, bytes, prefix, 0)
+    }
+
+    fn default_route(output: u32, gw: [u8; 4]) -> Route {
+        Route {
+            destination_length: 0,
+            table: libc::RT_TABLE_MAIN,
+            kind: libc::RTN_UNICAST,
+            output: Some(output),
+            gateway: Some(gw.to_vec()),
+        }
     }
 
     #[test]
@@ -1101,16 +1087,10 @@ mod tests {
             address(2, [172, 17, 0, 2], 16),
             address(3, [10, 0, 0, 2], 24),
         ];
-        let routes = [Route {
-            destination_length: 0,
-            table: RT_TABLE_MAIN,
-            kind: RTN_UNICAST,
-            output: Some(2),
-            gateway: Some(vec![172, 17, 0, 1]),
-        }];
+        let routes = [default_route(2, [172, 17, 0, 1])];
         let neighbors = [Neighbor {
             index: 2,
-            state: NUD_PERMANENT,
+            state: libc::NUD_PERMANENT,
             address: vec![172, 17, 0, 1],
             mac: Some(vec![0x02, 0x42, 0xac, 0x11, 0, 1]),
         }];
@@ -1132,31 +1112,83 @@ mod tests {
         assert_eq!(selected[0].index, 2);
     }
 
-    /// Run `test` in a forked child that owns a private user and network
-    /// namespace, where netlink administration needs no host privilege.
-    fn in_private_netns(test: impl FnOnce()) {
-        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-        match unsafe { libc::fork() } {
-            0 => {
-                let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    assert_eq!(
-                        unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) },
-                        0
-                    );
-                    fs::write("/proc/self/setgroups", "deny").unwrap();
-                    fs::write("/proc/self/uid_map", format!("0 {uid} 1")).unwrap();
-                    fs::write("/proc/self/gid_map", format!("0 {gid} 1")).unwrap();
-                    test();
-                }))
-                .is_ok();
-                unsafe { libc::_exit(if passed { 0 } else { 1 }) }
-            }
-            child => {
-                let mut status = 0;
-                assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
-                assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
-            }
-        }
+    #[test]
+    fn select_rejects_multiple_defaults_wrong_oif_and_ambiguous_interfaces() {
+        let eth0 = link(2, "eth0", 2, true, false);
+        let eth1 = link(3, "eth1", 3, true, false);
+        let addrs = [
+            address(2, [172, 17, 0, 2], 16),
+            address(3, [10, 0, 0, 2], 24),
+        ];
+
+        // Multiple default routes.
+        let err = select(
+            &[&eth0, &eth1],
+            &addrs,
+            &[
+                default_route(2, [172, 17, 0, 1]),
+                default_route(3, [10, 0, 0, 1]),
+            ],
+            &[],
+        )
+        .err()
+        .expect("multiple default routes must fail");
+        assert!(err.to_string().contains("more than one IPv4 default route"));
+
+        // Default route on a different interface than the sole candidate.
+        let err = select(&[&eth0], &addrs, &[default_route(99, [172, 17, 0, 1])], &[])
+            .err()
+            .expect("default route on wrong interface must fail");
+        assert!(
+            err.to_string()
+                .contains("IPv4 default route is not on the copied interface eth0")
+        );
+
+        // Multiple configured interfaces with no default route.
+        let err = select(&[&eth0, &eth1], &addrs, &[], &[])
+            .err()
+            .expect("ambiguous multi-interface without default route must fail");
+        assert!(
+            err.to_string()
+                .contains("more than one configured interface")
+        );
+
+        // Multiple configured interfaces where the default route targets none of them.
+        let err = select(
+            &[&eth0, &eth1],
+            &addrs,
+            &[default_route(99, [192, 168, 1, 1])],
+            &[],
+        )
+        .err()
+        .expect("default route outside candidates must fail");
+        assert!(
+            err.to_string()
+                .contains("more than one configured interface")
+        );
+    }
+
+    #[test]
+    fn orders_secondary_addresses_for_removal_before_primary() {
+        let secondary_a = address_with_flags(2, [172, 17, 0, 3], 16, libc::IFA_F_SECONDARY);
+        let primary = address_with_flags(2, [172, 17, 0, 2], 16, 0);
+        let secondary_b = address_with_flags(2, [172, 17, 0, 4], 16, libc::IFA_F_SECONDARY);
+        let mut list = vec![secondary_a, primary, secondary_b];
+        order_for_removal(&mut list);
+
+        // Forward order restores primaries first.
+        assert_eq!(list[0].flags & libc::IFA_F_SECONDARY, 0);
+        assert_eq!(list[0].local, [172, 17, 0, 2]);
+        assert_ne!(list[1].flags & libc::IFA_F_SECONDARY, 0);
+        assert_ne!(list[2].flags & libc::IFA_F_SECONDARY, 0);
+
+        // Reverse order (used during removal) deletes all secondaries before primary.
+        let removal_order: Vec<[u8; 4]> = list
+            .iter()
+            .rev()
+            .map(|a| a.local.clone().try_into().unwrap())
+            .collect();
+        assert_eq!(removal_order[2], [172, 17, 0, 2]);
     }
 
     /// The real kernel verifies the dump requests and the address messages:
@@ -1164,25 +1196,41 @@ mod tests {
     /// add, delete and restore unchanged.
     #[test]
     fn manages_ipv4_addresses_in_a_private_namespace() {
-        in_private_netns(|| {
-            let (socket, config, addresses) = collect().unwrap();
+        in_private_ns(libc::CLONE_NEWNET, || {
+            let (mut nl, config, addresses) = collect().unwrap();
             assert!(config.is_none());
             assert!(addresses.is_empty());
-            dump_routes(&socket).unwrap();
-            dump_neighbors(&socket).unwrap();
-            let links = dump_links(&socket).unwrap();
+            nl.dump(
+                libc::RTM_GETROUTE,
+                libc::RTM_NEWROUTE,
+                &[0u8; 12],
+                parse_route,
+            )
+            .unwrap();
+            nl.dump(
+                libc::RTM_GETNEIGH,
+                libc::RTM_NEWNEIGH,
+                &[0u8; 12],
+                parse_neighbor,
+            )
+            .unwrap();
+            let links = nl
+                .dump(libc::RTM_GETLINK, libc::RTM_NEWLINK, &[0u8; 16], |body| {
+                    parse_link(body).map(Some)
+                })
+                .unwrap();
             let loopback = links
                 .iter()
                 .find(|link| link.name == "lo")
                 .expect("a private namespace has loopback");
             let address = address(loopback.index, [172, 31, 0, 1], 32);
-            add_address(&socket, &address).unwrap();
-            assert!(address_present(&socket, &address).unwrap());
-            delete_address(&socket, &address).unwrap();
-            assert!(!address_present(&socket, &address).unwrap());
-            add_all(&socket, std::slice::from_ref(&address)).unwrap();
-            assert!(address_present(&socket, &address).unwrap());
-            delete_address(&socket, &address).unwrap();
+            nl.add_address(&address).unwrap();
+            assert!(address_present(&mut nl, &address).unwrap());
+            nl.delete_address(&address).unwrap();
+            assert!(!address_present(&mut nl, &address).unwrap());
+            nl.add_all(std::slice::from_ref(&address)).unwrap();
+            assert!(address_present(&mut nl, &address).unwrap());
+            nl.delete_address(&address).unwrap();
         });
     }
 }

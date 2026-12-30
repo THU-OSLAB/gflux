@@ -1,19 +1,15 @@
 //! Replace the forked child with the workload process.
-use crate::control;
-use crate::credentials;
-use crate::devices;
-use crate::filesystem;
-use crate::namespace;
-use crate::seccomp;
-use crate::stdio::Console;
+use crate::stdio::{Console, ConsoleIo, set_terminal_size};
 use crate::syscall::{check, string};
+use crate::{control, credentials, devices, filesystem, namespace, security};
+use gflux_abi::boot::control::{ROOT_MOUNT, WORKLOAD_PID_FILE};
 use gflux_abi::launch::{self, Launch};
 use rustix::fs::Mode;
 use rustix::process::{
     Resource, Rlimit, Signal, chdir, chroot, fchdir, set_parent_process_death_signal, setrlimit,
     setsid, umask,
 };
-use rustix::thread::set_no_new_privs;
+use rustix::thread::{ThreadNameSpaceType, move_into_thread_name_spaces, set_no_new_privs};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 
@@ -36,6 +32,8 @@ const RESOURCES: [Resource; launch::MAX_RLIMITS] = [
     Resource::Rttime,
 ];
 
+/// Configure the post-fork child's mounts, cgroup, security policy, credentials,
+/// and descriptors, then `execvp` the workload. Never returns `Ok`.
 pub fn exec(
     config: &Launch,
     console: &Console,
@@ -54,8 +52,11 @@ pub fn exec(
         arm_parent_death(parent)?;
     }
     if member.is_some() {
+        // Must run before `filesystem::setup` mounts the container `/proc`:
+        // inside that PID-namespace procfs, `/proc/self` resolves to `1`
+        // instead of the member's PID in init's namespace that the agent needs.
         control::publish(
-            "workload.pid",
+            WORKLOAD_PID_FILE,
             &std::fs::read_link("/proc/self")?.to_string_lossy(),
         )?;
     }
@@ -80,14 +81,18 @@ pub fn exec(
     let hooks = (config.flags & launch::HOOKS != 0)
         .then(control::create_hooks)
         .transpose()?;
-    crate::security::on_exec(config)?;
+    security::on_exec(config)?;
     setsid().map_err(|error| io::Error::other(format!("application session: {error}")))?;
-    if console.pipes.is_none() {
-        let result = unsafe { libc::ioctl(0, libc::TIOCSCTTY, 1) };
-        check(result as _, "controlling tty")?;
-        namespace::set_terminal_size(config.width, config.height)?;
+    if matches!(console.io, ConsoleIo::Terminal) {
+        // SAFETY: fd 0 is the opened console TTY; arg 1 steals it from the bootstrap session
+        // (rustix::process::ioctl_tiocsctty passes 0 and fails with EPERM here).
+        crate::syscall::check(
+            unsafe { libc::ioctl(0, libc::TIOCSCTTY, 1) }.into(),
+            "controlling tty",
+        )?;
+        set_terminal_size(io::stdin(), config.width, config.height)?;
     }
-    chdir(c"/gflux-root").map_err(|error| io::Error::other(format!("root cwd: {error}")))?;
+    chdir(ROOT_MOUNT).map_err(|error| io::Error::other(format!("root cwd: {error}")))?;
     crate::mount::mount(Some(c"."), c"/", None, libc::MS_MOVE, None)?;
     chroot(c".").map_err(|error| io::Error::other(format!("application root: {error}")))?;
     if config.root_propagation != 0 {
@@ -95,30 +100,31 @@ pub fn exec(
     }
     fchdir(&cwd)?;
     drop(cwd);
+    // SAFETY: restoring SIG_DFL for SIGPIPE uses no handler pointer and is async-signal-safe.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     if let Some(ns) = userns {
-        // SAFETY: the mapped namespace FD stays open until setns returns.
-        check(
-            unsafe { libc::setns(ns.as_raw_fd(), libc::CLONE_NEWUSER) } as _,
-            "join workload user namespace",
-        )?;
+        move_into_thread_name_spaces(ns.as_fd(), ThreadNameSpaceType::USER)
+            .map_err(|error| io::Error::other(format!("join workload user namespace: {error}")))?;
     }
     restrict(config, &config.seccomp)?;
     if let Some(parent) = parent {
         arm_parent_death(parent)?;
     }
     let handshake = console.handshake.as_fd();
-    if diagnostic < 3 || diagnostic >= handshake.as_raw_fd() {
+    let handshake_fd = handshake.as_raw_fd();
+    if diagnostic < 3 || handshake_fd < 3 || diagnostic == handshake_fd {
         return Err(io::Error::other("bootstrap descriptor order"));
     }
-    for (first, last) in [
-        (3, diagnostic as u32 - 1),
-        (diagnostic as u32 + 1, handshake.as_raw_fd() as u32 - 1),
-        (handshake.as_raw_fd() as u32 + 1, u32::MAX),
-    ] {
+    let (low, high) = if diagnostic < handshake_fd {
+        (diagnostic as u32, handshake_fd as u32)
+    } else {
+        (handshake_fd as u32, diagnostic as u32)
+    };
+    for (first, last) in [(3, low - 1), (low + 1, high - 1), (high + 1, u32::MAX)] {
         if first <= last {
+            // SAFETY: close_range takes integer bounds only and closes inherited bootstrap fds.
             check(
                 unsafe { libc::syscall(libc::SYS_close_range, first, last, 0u32) },
                 "close inherited descriptors",
@@ -142,6 +148,7 @@ pub fn exec(
         .map(|value| value.as_ptr() as *mut libc::c_char)
         .collect();
     environment.push(std::ptr::null_mut());
+    // SAFETY: POSIX libc exports the process environment pointer as `environ`.
     unsafe extern "C" {
         static mut environ: *mut *mut libc::c_char;
     }
@@ -157,11 +164,13 @@ pub fn exec(
         }
     }
     if config.flags & launch::NO_NEW_PRIVILEGES != 0 {
-        seccomp::install(&config.seccomp)?;
+        security::install_seccomp(&config.seccomp)?;
     }
+    // SAFETY: single-threaded pre-exec child; `environment` and `env` stay live through execvp.
     unsafe {
         environ = environment.as_mut_ptr();
     }
+    // SAFETY: `argv` and `pointers` hold valid NUL-terminated strings and sentinel for execvp.
     unsafe {
         libc::execvp(argv[0].as_ptr(), pointers.as_ptr());
     }
@@ -190,7 +199,7 @@ pub fn restrict(process: &Launch, seccomp_program: &[u64]) -> io::Result<()> {
         )?;
     }
     if let Some(priority) = process.io_priority {
-        // IOPRIO_WHO_PROCESS, pid 0 selects this task and its future children.
+        // SAFETY: IOPRIO_WHO_PROCESS (1) with pid 0 takes no pointers and sets this task's I/O priority.
         check(
             unsafe { libc::syscall(libc::SYS_ioprio_set, 1, 0, priority) },
             "ioprio_set",
@@ -209,7 +218,7 @@ pub fn restrict(process: &Launch, seccomp_program: &[u64]) -> io::Result<()> {
         .map_err(|error| io::Error::other(format!("resource ceiling: {error}")))?;
     }
     if process.flags & launch::NO_NEW_PRIVILEGES == 0 {
-        seccomp::install(seccomp_program)?;
+        security::install_seccomp(seccomp_program)?;
     }
     credentials::prepare(&process.capabilities, process.uid)?;
     credentials::set_identity(process.uid, process.gid, &process.groups)?;
@@ -222,8 +231,8 @@ pub fn restrict(process: &Launch, seccomp_program: &[u64]) -> io::Result<()> {
     Ok(())
 }
 
-/// Credential changes can clear PDEATHSIG. A pidfd closes the race if the
-/// parent died before this child installed (or reinstalled) the signal.
+/// Credential changes can clear `PR_SET_PDEATHSIG`. Polling `parent` closes the
+/// race if the parent died before this child installed (or reinstalled) it.
 fn arm_parent_death(parent: &std::os::fd::OwnedFd) -> io::Result<()> {
     set_parent_process_death_signal(Some(Signal::KILL))
         .map_err(|error| io::Error::other(format!("member parent-death signal: {error}")))?;

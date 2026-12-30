@@ -5,13 +5,23 @@ use rustix::mount::{MountAttrFlags, MoveMountFlags, OpenTreeFlags, move_mount, o
 use std::io;
 use std::os::fd::OwnedFd;
 
-fn path_policy(root: &OwnedFd, path: &str, masked: bool) -> io::Result<()> {
+/// Path protection policy applied over existing workload paths.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PathPolicy {
+    /// Hide the path behind an empty read-only tmpfs (dir) or empty file.
+    Masked,
+    /// Remount the path read-only (recursively for directories).
+    ReadOnly,
+}
+
+fn path_policy(root: &OwnedFd, path: &str, policy: PathPolicy) -> io::Result<()> {
     let fd = match super::in_root(root, path, OFlags::PATH) {
         Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Ok(()),
         result => result?,
     };
     let stat = fstat(&fd).map_err(|error| io::Error::other(format!("policy inode: {error}")))?;
     let directory = FileType::from_raw_mode(stat.st_mode).is_dir();
+    let masked = policy == PathPolicy::Masked;
     if masked && directory {
         return mount::mount(
             Some(c"tmpfs"),
@@ -58,10 +68,10 @@ fn path_policy(root: &OwnedFd, path: &str, masked: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Apply one path policy class; masked paths shadow, read-only paths freeze.
-pub(super) fn apply(root: &OwnedFd, paths: &[String], masked: bool) -> io::Result<()> {
+/// Apply `policy` to every existing path in `paths`.
+pub(super) fn apply(root: &OwnedFd, paths: &[String], policy: PathPolicy) -> io::Result<()> {
     for path in paths {
-        path_policy(root, path, masked)
+        path_policy(root, path, policy)
             .map_err(|error| io::Error::other(format!("path policy {path}: {error}")))?;
     }
     Ok(())

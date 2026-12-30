@@ -1,9 +1,9 @@
 //! OCI mount normalization into the launch mount table.
 use super::admission::{authorized_source, container_path, valid_string};
 use super::invalid;
+use crate::platform::exports::{Cache, Export};
 use gflux_abi::launch;
 use gflux_abi::launch::Mount as LaunchMount;
-use platform::exports::{Cache, Export};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -54,7 +54,7 @@ pub(super) fn bind_cache_policies(
             .filter(|m| Path::new(&m.destination) == Path::new(&entry.destination));
         let target = targets
             .next()
-            .filter(|m| m.options.iter().any(|o| o == "bind" || o == "rbind"));
+            .filter(|m| m.kind == "bind" || m.options.iter().any(|o| o == "bind" || o == "rbind"));
         let Some(target) = target else {
             return Err(invalid("cache policy must name an OCI bind destination"));
         };
@@ -166,7 +166,6 @@ pub(super) fn normalize_mount(
             read_only: flags & libc::MS_RDONLY != 0,
             recursive: recursive && !file,
             cache,
-            epoch: 1,
         });
         flags |= libc::MS_NODEV | libc::MS_NOSUID;
         (
@@ -230,6 +229,14 @@ mod tests {
         )]);
         let policies = bind_cache_policies(&annotations, &mounts).unwrap();
         assert_eq!(policies["/scratch"], Cache::Exclusive);
+        let type_only_bind: Vec<Mount> = serde_json::from_str(
+            r#"[{"destination":"/scratch","source":"/tmp","type":"bind","options":["rw"]}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            bind_cache_policies(&annotations, &type_only_bind).unwrap()["/scratch"],
+            Cache::Exclusive
+        );
         let mut exports = Vec::new();
         let guest = normalize_mount(
             cache_mounts().remove(0),

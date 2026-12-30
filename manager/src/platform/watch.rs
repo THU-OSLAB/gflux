@@ -6,10 +6,12 @@ use inotify::{Inotify, WatchMask};
 use rustix::io::{Errno, read};
 use tokio::io::unix::AsyncFd as TokioAsyncFd;
 
-pub struct Watcher(TokioAsyncFd<Inotify>);
+/// Async inotify wrapper watching one or more runtime directories for marker updates.
+pub(crate) struct Watcher(TokioAsyncFd<Inotify>);
 
 impl Watcher {
-    pub fn new(directories: &[&Path]) -> io::Result<Self> {
+    /// Create a watcher subscribed to all directories in `directories`.
+    pub(crate) fn new(directories: &[&Path]) -> io::Result<Self> {
         let inotify = Inotify::init()?;
         // SAFETY: the inotify descriptor is owned by the AsyncFd for its lifetime.
         let inner = unsafe { TokioAsyncFd::register(inotify) }.map_err(io::Error::from)?;
@@ -20,7 +22,8 @@ impl Watcher {
         Ok(watcher)
     }
 
-    pub fn add(&mut self, directory: &Path) -> io::Result<()> {
+    /// Add `directory` to the active watch set.
+    pub(crate) fn add(&mut self, directory: &Path) -> io::Result<()> {
         let mask = WatchMask::CREATE
             | WatchMask::MOVED_TO
             | WatchMask::CLOSE_WRITE
@@ -34,7 +37,7 @@ impl Watcher {
     }
 
     /// Wait until at least one watched directory changes.
-    pub async fn changed(&self) -> io::Result<()> {
+    pub(crate) async fn changed(&self) -> io::Result<()> {
         loop {
             let mut guard = self.0.readable().await?;
             let result = guard.try_io(|inner| {

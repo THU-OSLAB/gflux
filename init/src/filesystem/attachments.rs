@@ -1,15 +1,11 @@
 //! Mount the single writable overlay layer in the parent's namespace.
 //! The child inherits the mount and the parent flushes it after workload exit.
+use crate::{control, mount, syscall};
 use gflux_abi::boot::{Attachment, UPPER_FSTYPE};
 use std::fs::{File, OpenOptions, read_to_string};
 use std::io;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-
-use crate::{control, mount, syscall};
-
-#[cfg(test)]
-use std::fs;
 
 const EXT4_MAGIC: u16 = 0xef53;
 const EXT4_MAGIC_OFFSET: usize = 1024 + 56;
@@ -169,7 +165,8 @@ fn verify_filesystem_type(device: &Path) -> io::Result<()> {
     check_ext4_magic(&header)
 }
 
-/// The workload and exec agent must have released their root mounts.
+/// Sync and unmount the writable upper layer after the workload and exec agent
+/// have released their root mounts.
 pub(crate) fn finish(target: &str) -> io::Result<()> {
     let directory = File::open(target)
         .map_err(|error| io::Error::other(format!("open attachment target {target}: {error}")))?;
@@ -185,14 +182,16 @@ pub(crate) fn finish(target: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gflux_abi::boot::control::UPPER_MOUNT;
+    use std::fs;
 
     fn sample() -> Attachment {
         Attachment {
             id: 1,
             role: "upper".into(),
-            target: "/gflux-upper".into(),
+            target: UPPER_MOUNT.into(),
             kind: "block".into(),
-            fstype: "ext4".into(),
+            fstype: UPPER_FSTYPE.into(),
             readonly: false,
         }
     }
@@ -240,7 +239,7 @@ mod tests {
 
     #[test]
     fn validates_attachment_targets() {
-        for target in ["/gflux-upper", "/mnt/upper", "/a-b_c"] {
+        for target in [UPPER_MOUNT, "/mnt/upper", "/a-b_c"] {
             assert!(validate_target(target).is_ok(), "{target}");
         }
         for target in [

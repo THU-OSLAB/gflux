@@ -1,9 +1,9 @@
-//! Linux guest cgroup placement and cleanup for host processes.
+//! Cgroup v2 placement and cleanup for container host processes.
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -13,8 +13,11 @@ use rustix::fs::{
 };
 use rustix::io::{Errno, write};
 
+use crate::platform::fs::{atomic_write, inode_id};
+
 const MOUNT: &str = "/sys/fs/cgroup";
 const RECORD: &str = "cgroups.json";
+const RETIRED_JOURNAL: &str = ".cgroups+retired";
 
 fn root() -> io::Result<File> {
     let dir = OpenOptions::new()
@@ -33,7 +36,12 @@ fn relative(path: &Path) -> io::Result<PathBuf> {
         match component {
             Component::Normal(n) => result.push(n),
             Component::RootDir | Component::CurDir => (),
-            _ => return Err(io::Error::other("invalid OCI cgroup path")),
+            _ => {
+                return Err(io::Error::other(format!(
+                    "invalid OCI cgroup path {}",
+                    path.display()
+                )));
+            }
         }
     }
     if result.as_os_str().is_empty() {
@@ -58,23 +66,38 @@ struct Created {
     ino: u64,
 }
 
-/// Membership uses an open cgroup.procs descriptor so a renamed path cannot
+/// Membership uses an open `cgroup.procs` descriptor so a renamed path cannot
 /// redirect the child between preparing the cgroup and spawning the process.
-pub struct Placement {
+pub(crate) struct Placement {
     membership: File,
     created: Vec<Created>,
 }
 
 impl Placement {
-    /// Create the container cgroup below a delegated hierarchy. Enable the CPU
-    /// controller in intermediate groups created here. An existing leaf can
-    /// be joined if its weight already matches the requested policy.
+    /// Create the container cgroup below `/sys/fs/cgroup`. Enable the CPU
+    /// controller in intermediate groups when a CPU weight is requested. An
+    /// existing leaf can be joined if its weight already matches the requested
+    /// policy.
+    ///
     /// With an OCI state directory, journal each owned node and move the
-    /// supervisor into the leaf before returning. Foreground callers pass None.
-    pub fn prepare(path: &Path, cpu_weight: Option<u32>, state: Option<&Path>) -> io::Result<Self> {
+    /// supervisor into the leaf before returning. Foreground callers pass `None`.
+    pub(crate) fn prepare(
+        path: &Path,
+        cpu_weight: Option<u32>,
+        state: Option<&Path>,
+    ) -> io::Result<Self> {
+        Self::prepare_under(root, path, cpu_weight, state)
+    }
+
+    fn prepare_under(
+        open_root: impl Fn() -> io::Result<File>,
+        path: &Path,
+        cpu_weight: Option<u32>,
+        state: Option<&Path>,
+    ) -> io::Result<Self> {
         let _lock = state.map(lock_state_root).transpose()?;
         let path = relative(path)?;
-        let mut parent = root()?;
+        let mut parent = open_root()?;
         let mut prefix = PathBuf::new();
         let mut created = Vec::new();
         let result = (|| {
@@ -88,26 +111,24 @@ impl Placement {
                 };
                 parent = open_at(&parent, &name, OFlags::DIRECTORY | OFlags::RDONLY)?;
                 if fresh {
-                    let meta = parent.metadata()?;
+                    let (dev, ino) = inode_id(&parent.metadata()?);
                     created.push(Created {
                         path: prefix.clone(),
-                        dev: meta.dev(),
-                        ino: meta.ino(),
+                        dev,
+                        ino,
                     });
                     // A supervisor may die while configuring controllers or
                     // creating a deeper leaf. Record ownership before either.
                     if let Some(state) = state {
-                        let temp = state.join("cgroups.tmp");
-                        let record = OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .mode(0o600)
-                            .open(&temp)?;
-                        serde_json::to_writer(&record, &created)?;
-                        record.sync_all()?;
-                        fs::rename(temp, state.join(RECORD))?;
+                        let bytes = serde_json::to_vec(&created)?;
+                        atomic_write(&state.join(RECORD), 0o600, &bytes, true)?;
                     }
-                    if cpu_weight.is_some() && prefix != path {
+                }
+                if cpu_weight.is_some() && prefix != path {
+                    let mut enabled = String::new();
+                    open_at(&parent, c"cgroup.subtree_control", OFlags::RDONLY)?
+                        .read_to_string(&mut enabled)?;
+                    if !enabled.split_whitespace().any(|c| c == "cpu") {
                         open_at(&parent, c"cgroup.subtree_control", OFlags::WRONLY)?
                             .write_all(b"+cpu")?;
                     }
@@ -122,9 +143,10 @@ impl Placement {
                     open_at(&parent, c"cpu.weight", OFlags::RDONLY)?
                         .read_to_string(&mut current)?;
                     if current.trim() != value {
-                        return Err(io::Error::other(
-                            "existing cgroup has a different CPU weight",
-                        ));
+                        return Err(io::Error::other(format!(
+                            "existing cgroup has a different CPU weight (found {}, requested {value})",
+                            current.trim()
+                        )));
                     }
                 }
             }
@@ -142,18 +164,24 @@ impl Placement {
                 created,
             }),
             Err(err) => {
-                remove_owned(&created)?;
+                if let Err(cleanup) = remove_owned_under(&open_root, &created) {
+                    return Err(io::Error::new(
+                        err.kind(),
+                        format!("{err}; cgroup rollback failed: {cleanup}"),
+                    ));
+                }
                 Err(err)
             }
         }
     }
 
-    /// Foreground callers stay in their existing cgroup.
-    pub fn place_child(&self, command: &mut Command) -> io::Result<()> {
+    /// Move the spawned child into the prepared cgroup; foreground callers stay
+    /// in their existing cgroup.
+    pub(crate) fn place_child(&self, command: &mut Command) -> io::Result<()> {
         let fd = self.membership.try_clone()?;
         let hook = move || -> io::Result<()> {
             if write(&fd, b"0")? != 1 {
-                return Err(io::Error::last_os_error());
+                return Err(io::Error::from(io::ErrorKind::WriteZero));
             }
             Ok(())
         };
@@ -168,10 +196,17 @@ impl Placement {
 }
 
 fn remove_owned(nodes: &[Created]) -> io::Result<Vec<Created>> {
+    remove_owned_under(root, nodes)
+}
+
+fn remove_owned_under(
+    open_root: impl Fn() -> io::Result<File>,
+    nodes: &[Created],
+) -> io::Result<Vec<Created>> {
     let mut busy = Vec::new();
     for node in nodes.iter().rev() {
         let rel = relative(&node.path)?;
-        let mut parent = root()?;
+        let mut parent = open_root()?;
         let result: io::Result<()> = (|| {
             for part in rel.parent().unwrap().iter() {
                 parent = open_at(
@@ -182,8 +217,7 @@ fn remove_owned(nodes: &[Created]) -> io::Result<Vec<Created>> {
             }
             let name = CString::new(rel.file_name().unwrap().as_encoded_bytes())?;
             let dir = open_at(&parent, &name, OFlags::DIRECTORY | OFlags::RDONLY)?;
-            let m = dir.metadata()?;
-            if (m.dev(), m.ino()) != (node.dev, node.ino) {
+            if inode_id(&dir.metadata()?) != (node.dev, node.ino) {
                 return Ok(());
             }
             unlinkat(&parent, &name, AtFlags::REMOVEDIR)?;
@@ -210,7 +244,7 @@ impl Drop for Placement {
 }
 
 /// Serialize creation and reclamation within one OCI runtime state root.
-pub fn lock_state_root(state: &Path) -> io::Result<File> {
+pub(crate) fn lock_state_root(state: &Path) -> io::Result<File> {
     let root = File::open(
         state
             .parent()
@@ -244,26 +278,30 @@ impl Retired {
     }
 }
 
-/// Discard a prior boot's journal and any unpublished temporary file.
+/// Discard a prior boot's journal and any unpublished temporary files.
 /// The caller holds the state root lock across journal access.
-pub fn discard_previous(root: &Path, boot: &str) -> io::Result<()> {
-    let path = root.join(".cgroups+retired");
+pub(crate) fn discard_previous(root: &Path, boot: &str) -> io::Result<()> {
+    let path = root.join(RETIRED_JOURNAL);
     if Retired::read(&path)?.is_some_and(|r| r.boot_id != boot) {
         fs::remove_file(path)?;
     }
-    let temp = root.join(".cgroups+retired.tmp");
-    if temp.try_exists()? {
-        fs::remove_file(temp)?;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if let Some(name) = entry.file_name().to_str()
+            && (name == ".cgroups+retired.tmp" || name.starts_with("..cgroups+retired+tmp."))
+        {
+            fs::remove_file(entry.path())?;
+        }
     }
     Ok(())
 }
 
 /// Keep busy runtime-created ancestors for the last container sharing them.
 /// The '+' in the journal name is outside the container ID alphabet.
-pub fn cleanup(state: &Path, boot: &str) -> io::Result<()> {
+pub(crate) fn cleanup(state: &Path, boot: &str) -> io::Result<()> {
     let root_lock = lock_state_root(state)?;
     let root = state.parent().unwrap();
-    let journal = root.join(".cgroups+retired");
+    let journal = root.join(RETIRED_JOURNAL);
     let mut nodes = Retired::read(&journal)?
         .filter(|r| r.boot_id == boot)
         .map(|r| r.nodes)
@@ -288,27 +326,103 @@ pub fn cleanup(state: &Path, boot: &str) -> io::Result<()> {
         busy = remove_owned(&busy)?;
     }
     if !busy.is_empty() {
-        let temp = root.join(".cgroups+retired.tmp");
-        let fd = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .mode(0o600)
-            .open(&temp)?;
-        serde_json::to_writer(
-            &fd,
-            &Retired {
-                boot_id: boot.to_owned(),
-                nodes: busy,
-            },
-        )?;
-        fd.sync_all()?;
-        fs::rename(temp, journal)?;
+        let bytes = serde_json::to_vec(&Retired {
+            boot_id: boot.to_owned(),
+            nodes: busy,
+        })?;
+        atomic_write(&journal, 0o600, &bytes, true)?;
         root_lock.sync_all()?;
     } else if journal.try_exists()? {
         fs::remove_file(journal)?;
         root_lock.sync_all()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    struct MockCgroupTree(PathBuf);
+
+    impl MockCgroupTree {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "gflux-cgroup-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn open(&self) -> io::Result<File> {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+                .open(&self.0)
+        }
+    }
+
+    impl Drop for MockCgroupTree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn enables_cpu_controller_on_preexisting_intermediate_cgroup() {
+        let tree = MockCgroupTree::new();
+        let parent = tree.0.join("slice");
+        let leaf = parent.join("container");
+        fs::create_dir_all(&leaf).unwrap();
+        let subtree = parent.join("cgroup.subtree_control");
+        fs::write(&subtree, "").unwrap();
+        fs::write(leaf.join("cpu.weight"), "250\n").unwrap();
+        fs::write(leaf.join("cgroup.procs"), "").unwrap();
+
+        let placement = Placement::prepare_under(
+            || tree.open(),
+            Path::new("/slice/container"),
+            Some(250),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&subtree).unwrap(), "+cpu");
+        drop(placement);
+
+        // When cpu is already enabled, subtree_control is not rewritten.
+        fs::write(&subtree, "cpu memory\n").unwrap();
+        fs::set_permissions(&subtree, fs::Permissions::from_mode(0o444)).unwrap();
+        let placement = Placement::prepare_under(
+            || tree.open(),
+            Path::new("/slice/container"),
+            Some(250),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&subtree).unwrap(), "cpu memory\n");
+        drop(placement);
+
+        // A pre-existing leaf with a different CPU weight is rejected.
+        let err = Placement::prepare_under(
+            || tree.open(),
+            Path::new("/slice/container"),
+            Some(500),
+            None,
+        )
+        .err()
+        .expect("mismatched cpu.weight must fail");
+        assert!(
+            err.to_string()
+                .contains("existing cgroup has a different CPU weight"),
+            "{err}"
+        );
+        // Restore writable mode so Drop cleanup succeeds under non-root too.
+        let _ = fs::set_permissions(&subtree, fs::Permissions::from_mode(0o644));
+    }
 }

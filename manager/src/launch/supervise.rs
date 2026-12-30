@@ -1,22 +1,18 @@
-//! Linux host process supervision: terminal handoff, signal forwarding and result.
+//! Host process supervision: terminal handoff, signal forwarding and result.
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant as StdInstant;
 
+use gflux_abi::boot::control;
 #[cfg(test)]
 use gflux_abi::guest_image;
 use gflux_abi::guest_image::Description;
 use gflux_abi::signal;
-use platform::Watcher;
-use platform::cgroup;
-use platform::process::{OwnedChild, ProcessIdentity, Signal, Signals};
-use platform::pty;
 use rustix::stdio::stdin;
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcsetattr};
 use tokio::time::{Instant, sleep_until};
@@ -28,8 +24,17 @@ use crate::launch::{
     release_startup_heap,
 };
 use crate::oci;
+use crate::platform::Watcher;
+use crate::platform::cgroup;
+use crate::platform::fd;
+use crate::platform::fs::atomic_write;
+use crate::platform::process::{OwnedChild, ProcessIdentity, Signal, Signals, queue_signal};
+use crate::platform::pty;
 
+/// Guard that places host stdin in raw mode for foreground terminal runs and
+/// restores the saved termios on drop.
 struct Terminal(Option<Termios>);
+
 impl Terminal {
     fn acquire(enabled: bool) -> io::Result<Self> {
         if !enabled {
@@ -42,6 +47,7 @@ impl Terminal {
         Ok(Self(Some(saved)))
     }
 }
+
 impl Drop for Terminal {
     fn drop(&mut self) {
         if let Some(saved) = &self.0 {
@@ -50,7 +56,8 @@ impl Drop for Terminal {
     }
 }
 
-/// Run the Linux host process under a supervisor that waits for OCI start.
+/// Run the host process under a supervisor, waiting for OCI start when `control`
+/// is supplied or launching directly for foreground `run-bundle`.
 pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
     let options = Options::parse(args)?;
     // Register control signals before the host process can report readiness.
@@ -62,7 +69,7 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         .output()?;
     if !output.status.success() {
         return Err(io::Error::other(format!(
-            "Linux host process ABI probe failed: {}",
+            "host process ABI probe failed: {}",
             String::from_utf8_lossy(&output.stderr)
         )));
     }
@@ -101,14 +108,7 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
         agent.as_ref().map(AsRawFd::as_raw_fd),
     )?;
     let config_path = prepared.directory.join("boot.json");
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o400)
-        .open(&config_path)?;
-    file.write_all(&serde_json::to_vec(&config)?)?;
-    file.sync_all()?;
-    drop(file);
+    atomic_write(&config_path, 0o400, &serde_json::to_vec(&config)?, true)?;
     let _terminal =
         Terminal::acquire(prepared.console_size.is_some() && options.console_socket.is_none())?;
     let mut command = Command::new(executable);
@@ -119,9 +119,9 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             .ok_or_else(|| invalid("--console-socket requires process.terminal=true"))?;
         pty::attach(&mut command, socket, width, height)?;
     }
-    platform::fd::inherit(&mut command, trees);
+    fd::inherit(&mut command, trees);
     if let Some(listener) = agent.take() {
-        platform::fd::inherit(&mut command, vec![listener]);
+        fd::inherit(&mut command, vec![listener]);
     }
     let placement = prepared
         .cgroup_path
@@ -147,13 +147,7 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             .parent()
             .ok_or_else(|| invalid("missing container directory"))?
             .join("host-process.json");
-        let fd = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path.with_extension("tmp"))?;
-        serde_json::to_writer(fd, &host_process)?;
-        fs::rename(path.with_extension("tmp"), path)?;
+        atomic_write(&path, 0o600, &serde_json::to_vec(&host_process)?, true)?;
     }
     release_startup_heap();
     let child_pid = child.id();
@@ -172,14 +166,14 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             )));
         }
         let created = control.is_some()
-            && prepared.directory.join("created").exists()
-            && !prepared.directory.join("start").exists();
+            && prepared.directory.join(control::MARKER_CREATED).exists()
+            && !prepared.directory.join(control::MARKER_START).exists();
         if created {
             bootstrap = Instant::now();
         }
         // Only bootstrap depends on directory notifications. Once exec has
         // succeeded the child pidfd and signals drive the supervisor.
-        if watch.is_some() && prepared.directory.join("started").exists() {
+        if watch.is_some() && prepared.directory.join(control::MARKER_STARTED).exists() {
             watch = None;
         }
         let bootstrap_deadline = if watch.is_some() && !created {
@@ -196,7 +190,7 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
                 break match prepared.result()? {
                     Some(code) if status.code() == Some(code as i32) => Ok(code),
                     _ => Err(io::Error::other(format!(
-                        "Linux host process exited without a matching workload result ({status}); control: {}",
+                        "host process exited without a matching workload result ({status}); control: {}",
                         prepared.directory.display()
                     ))),
                 };
@@ -213,7 +207,7 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
                         "repeated supervisor signal",
                     ));
                 }
-                if let Err(error) = platform::process::queue_signal(
+                if let Err(error) = queue_signal(
                     child_pid as i32,
                     signal::SIGNAL_DOORBELL,
                     signal::kill_signal(signal.as_raw()) as usize,
@@ -225,13 +219,13 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
             _ = sleep_until(bootstrap_deadline.unwrap_or(bootstrap)), if bootstrap_deadline.is_some() => {
                 break Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "Linux bootstrap timeout",
+                    "guest bootstrap timed out",
                 ));
             }
             _ = sleep_until(signal_deadline.unwrap_or_else(Instant::now)), if signal_deadline.is_some() => {
                 break Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Linux workload did not exit after signal",
+                    "workload did not exit after signal",
                 ));
             }
         }
@@ -245,6 +239,7 @@ pub async fn run(args: Vec<String>, control: Option<&Path>) -> io::Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::ns::in_private_ns;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -292,37 +287,10 @@ mod tests {
         }
     }
 
-    /// Run `test` in a forked child that owns new user and mount namespaces,
-    /// where detaching export trees needs no host privilege.
-    fn in_private_namespaces(test: impl FnOnce()) {
-        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-        match unsafe { libc::fork() } {
-            0 => {
-                let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    assert_eq!(
-                        unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) },
-                        0
-                    );
-                    fs::write("/proc/self/setgroups", "deny").unwrap();
-                    fs::write("/proc/self/uid_map", format!("0 {uid} 1")).unwrap();
-                    fs::write("/proc/self/gid_map", format!("0 {gid} 1")).unwrap();
-                    test();
-                }))
-                .is_ok();
-                unsafe { libc::_exit(if passed { 0 } else { 1 }) }
-            }
-            child => {
-                let mut status = 0;
-                assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
-                assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
-            }
-        }
-    }
-
     #[test]
     fn lifecycle_stop_uses_the_dedicated_queued_control_signal() {
         let _guard = SERIAL.lock().unwrap();
-        in_private_namespaces(|| {
+        in_private_ns(libc::CLONE_NEWNS, || {
             let fixture = Fixture::new();
             let root = &fixture.0;
             let executable = root.join("host-process");
@@ -391,7 +359,7 @@ else:
     #[test]
     fn process_contract_requires_both_workload_result_and_host_process_status() {
         let _guard = SERIAL.lock().unwrap();
-        in_private_namespaces(|| {
+        in_private_ns(libc::CLONE_NEWNS, || {
             let fixture = Fixture::new();
             let root = &fixture.0;
             let executable = root.join("host-process");
@@ -404,6 +372,7 @@ else:
             };
             let json = serde_json::to_string(&description).unwrap();
             let control_record = root.join("control-path");
+            let launch_file = control::LAUNCH_FILE;
             let script = format!(
                 r#"#!/usr/bin/python3
 import json,sys,pathlib
@@ -414,7 +383,8 @@ else:
     assert len(boot['arguments'])==1
     assert boot['oom_score_adj']==17
     control=pathlib.Path(sys.argv[3]).parent
-    assert (control/'launch.bin').read_bytes().startswith(b'GFLXOCI8')
+    launch=json.loads((control/{launch_file:?}).read_text())
+    assert launch['oom_score_adj']==17
     pathlib.Path({record:?}).write_text(str(control))
     (control/'started').write_text('started\n')
     (control/'result').write_text('exit 7\n')

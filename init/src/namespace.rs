@@ -1,21 +1,22 @@
 //! Namespace, hostname and sysctl setup performed by the trusted init.
-use crate::control::CONTROL;
 use crate::mount;
+use gflux_abi::boot::control::{CONTROL_MOUNT, HOSTFS_FSTYPE};
 use gflux_abi::launch::Launch;
-use rustix::termios::{Winsize, tcsetwinsize};
 use rustix::thread::{UnshareFlags, unshare_unsafe};
 use std::io;
 
 fn unshare_namespaces(flags: UnshareFlags) -> io::Result<()> {
+    // SAFETY: init and the pre-exec child are single-threaded when unsharing namespaces.
     unsafe { unshare_unsafe(flags) }.map_err(Into::into)
 }
 
-/// Reject a process that was not started in the environment its host prepared.
+/// Reject a process that was not started in the host-prepared control mount view.
 pub fn verify() -> io::Result<()> {
+    let fstype_marker = format!(" - {HOSTFS_FSTYPE} ");
     if !std::fs::read_to_string("/proc/self/mountinfo")?
         .lines()
         .any(|line| {
-            line.split_whitespace().nth(4) == Some(CONTROL) && line.contains(" - gflux_hostfs ")
+            line.split_whitespace().nth(4) == Some(CONTROL_MOUNT) && line.contains(&fstype_marker)
         })
     {
         return Err(io::Error::other(
@@ -25,9 +26,9 @@ pub fn verify() -> io::Result<()> {
     Ok(())
 }
 
-/// Enter the workload's initial namespaces and finalize the private mount view.
+/// Enter the workload's initial namespaces, apply network sysctls, and privatize `/`.
 pub fn enter(config: &Launch, member: bool) -> io::Result<()> {
-    // Root the workload's cgroup namespace at its final membership.
+    // Defer CLONE_NEWCGROUP when the child must first join its policy cgroup.
     let initial_namespaces = if config.devices.is_empty()
         && !member
         && config.flags & gflux_abi::launch::GUEST_LIMITS == 0
@@ -66,20 +67,8 @@ pub fn enter_mount_namespace() -> io::Result<()> {
         .map_err(|error| io::Error::other(format!("application mount namespace: {error}")))
 }
 
-/// Enter the cgroup namespace of the workload's device policy group.
+/// Enter the cgroup namespace of the workload's device/resource policy group.
 pub fn enter_cgroup_namespace() -> io::Result<()> {
     unshare_namespaces(UnshareFlags::NEWCGROUP)
         .map_err(|error| io::Error::other(format!("workload cgroup namespace: {error}")))
-}
-
-/// Replace the controlling terminal's size.
-pub fn set_terminal_size(width: u16, height: u16) -> io::Result<()> {
-    let size = Winsize {
-        ws_col: width,
-        ws_row: height,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    tcsetwinsize(std::io::stdin(), size)
-        .map_err(|error| io::Error::other(format!("console size: {error}")))
 }

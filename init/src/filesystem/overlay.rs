@@ -1,22 +1,21 @@
 //! Assemble the read-only image and the attached writable layer into the
 //! workload's overlay root using directory descriptors and the new mount API.
-use std::io;
-
+use crate::filesystem::Exports;
+use crate::mount;
+use gflux_abi::boot::control::{ROOT_EXPORT, ROOT_MOUNT};
 use rustix::fs::{CWD, Mode, OFlags, open};
 use rustix::mount::{
     FsMountFlags, FsOpenFlags, MountAttrFlags, MoveMountFlags, fsconfig_create, fsconfig_set_fd,
     fsconfig_set_string, fsmount, fsopen, move_mount,
 };
-
-use crate::filesystem::Exports;
-use crate::mount;
+use std::io;
 
 const LOWER: &str = "/gflux-lower";
 
 pub(super) fn mount(exports: &Exports, upper: &str) -> io::Result<()> {
     mount::mkdir(LOWER, 0o700)?;
     exports.mount(
-        "gflux-root",
+        ROOT_EXPORT,
         c"/gflux-lower",
         libc::MS_RDONLY | libc::MS_NODEV,
     )?;
@@ -53,7 +52,7 @@ fn assemble(upper: &str, work: &str) -> rustix::io::Result<()> {
         &root,
         "",
         CWD,
-        "/gflux-root",
+        ROOT_MOUNT,
         MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH,
     )
 }

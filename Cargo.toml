@@ -1,9 +1,19 @@
 [workspace]
 resolver = "3"
-members = ["abi", "init", "manager", "manager/crates/platform", "manager/crates/hooks", "host"]
+members = ["abi", "init", "manager", "manager/crates/hooks", "host"]
 
 [workspace.package]
+version = "0.1.0"
+edition = "2024"
 license = "GPL-2.0-only"
+publish = false
+
+[workspace.dependencies]
+libc = "0.2"
+rustix = "1.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = "1"
 
 [profile.dev]
 panic = "abort"

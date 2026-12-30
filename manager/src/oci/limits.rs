@@ -25,7 +25,9 @@ pub(super) fn cpu_weight(shares: u64) -> io::Result<Option<u32>> {
             let exponent = (log * log + 125.0 * log) / 612.0 - 7.0 / 34.0;
             Ok(Some(10.0_f64.powf(exponent).ceil() as u32))
         }
-        _ => Err(invalid("cpu.shares must be zero or within 2..=262144")),
+        _ => Err(invalid(format!(
+            "cpu.shares {shares} must be 0 or within 2..=262144"
+        ))),
     }
 }
 
@@ -39,9 +41,13 @@ fn merge<T: PartialEq>(key: &str, field: &mut Option<T>, value: T) -> io::Result
 
 fn number<T: std::str::FromStr>(key: &str, value: &str) -> io::Result<T> {
     if !value.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(invalid(format!("invalid {key}")));
+        return Err(invalid(format!(
+            "invalid {key} value {value:?}: expected non-negative integer"
+        )));
     }
-    value.parse().map_err(|_| invalid(format!("invalid {key}")))
+    value
+        .parse()
+        .map_err(|_| invalid(format!("invalid {key} value {value:?}")))
 }
 
 fn limit(key: &str, value: &str) -> io::Result<i64> {
@@ -51,7 +57,7 @@ fn limit(key: &str, value: &str) -> io::Result<i64> {
     }
 }
 
-fn id_list(value: Option<&str>) -> io::Result<Option<String>> {
+fn id_list(field: &str, value: Option<&str>) -> io::Result<Option<String>> {
     let Some(value) = value.filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -60,24 +66,32 @@ fn id_list(value: Option<&str>) -> io::Result<Option<String>> {
             .bytes()
             .all(|c| c.is_ascii_digit() || matches!(c, b',' | b'-'))
     {
-        return Err(invalid("invalid cpuset list"));
+        return Err(invalid(format!(
+            "{field} value {value:?} is invalid or exceeds 4095 bytes"
+        )));
     }
     for range in value.split(',') {
         let (first, last) = range.split_once('-').unwrap_or((range, range));
-        let parse = |s: &str| s.parse::<u32>().map_err(|_| invalid("invalid cpuset ID"));
+        let parse = |s: &str| {
+            s.parse::<u32>()
+                .map_err(|_| invalid(format!("invalid ID {s:?} in {field}")))
+        };
         if parse(first)? > parse(last)? {
-            return Err(invalid("descending cpuset range"));
+            return Err(invalid(format!(
+                "descending range {first}-{last} in {field}"
+            )));
         }
     }
     Ok(Some(value.to_owned()))
 }
 
+/// Merge structured and `unified` OCI resource controls into one guest cgroup v2 policy.
 pub(super) fn cgroup(r: &Resources) -> io::Result<CgroupResources> {
     let mut policy = CgroupResources {
         cpu_period: r.cpu.period.filter(|n| *n != 0),
         cpu_quota: r.cpu.quota.filter(|n| *n != 0),
-        cpus: id_list(r.cpu.cpus.as_deref())?,
-        mems: id_list(r.cpu.mems.as_deref())?,
+        cpus: id_list("cpu.cpus", r.cpu.cpus.as_deref())?,
+        mems: id_list("cpu.mems", r.cpu.mems.as_deref())?,
         memory_limit: r.memory.limit,
         memory_low: r.memory.reservation,
         pids_limit: r.pids.limit,
@@ -96,18 +110,23 @@ pub(super) fn cgroup(r: &Resources) -> io::Result<CgroupResources> {
                     merge(key, &mut policy.cpu_period, number(key, period)?)?;
                 }
                 if parts.next().is_some() {
-                    return Err(invalid("cpu.max takes a quota and optional period"));
+                    return Err(invalid(format!(
+                        "cpu.max {value:?} takes a quota and optional period"
+                    )));
                 }
             }
             "cpu.weight" => {
                 let weight = number(key, value)?;
                 if !(1..=10000).contains(&weight) {
-                    return Err(invalid("cpu.weight must be within 1..=10000"));
+                    return Err(invalid(format!(
+                        "cpu.weight {weight} must be within 1..=10000"
+                    )));
                 }
                 policy.cpu_weight = Some(weight);
             }
             "cpuset.cpus" | "cpuset.mems" => {
-                let list = id_list(Some(value))?.ok_or_else(|| invalid("empty cpuset list"))?;
+                let list = id_list(key, Some(value))?
+                    .ok_or_else(|| invalid(format!("{key} must not be empty")))?;
                 let field = if key == "cpuset.cpus" {
                     &mut policy.cpus
                 } else {
@@ -123,15 +142,41 @@ pub(super) fn cgroup(r: &Resources) -> io::Result<CgroupResources> {
             _ => return Err(invalid(format!("unsupported cgroup policy {key}={value}"))),
         }
     }
-    if policy
-        .cpu_period
-        .is_some_and(|n| !(1000..=1000000).contains(&n))
-        || policy.cpu_quota.is_some_and(|n| n != -1 && n < 1000)
-        || r.memory.reservation.is_some_and(|n| n < 0)
-        || policy.memory_limit.is_some_and(|n| n < -1)
-        || policy.pids_limit.is_some_and(|n| n < -1)
+    if let Some(n) = policy.cpu_period
+        && !(1000..=1_000_000).contains(&n)
     {
-        return Err(invalid("invalid CPU, memory or PID limit"));
+        return Err(invalid(format!(
+            "cpu.period {n} must be within 1000..=1000000 microseconds"
+        )));
+    }
+    if let Some(n) = policy.cpu_quota
+        && n != -1
+        && n < 1000
+    {
+        return Err(invalid(format!(
+            "cpu.quota {n} must be -1 or at least 1000 microseconds"
+        )));
+    }
+    if let Some(n) = r.memory.reservation
+        && n < 0
+    {
+        return Err(invalid(format!(
+            "memory.reservation {n} must be non-negative"
+        )));
+    }
+    if let Some(n) = policy.memory_limit
+        && n < -1
+    {
+        return Err(invalid(format!(
+            "memory.limit {n} must be -1 or non-negative"
+        )));
+    }
+    if let Some(n) = policy.pids_limit
+        && n < -1
+    {
+        return Err(invalid(format!(
+            "pids.limit {n} must be -1 or non-negative"
+        )));
     }
     super::storage::apply(r, &mut policy)?;
     Ok(policy)
@@ -160,7 +205,11 @@ pub(super) fn normalize_rlimits(
     limits: &[ResourceLimit],
 ) -> io::Result<Vec<launch::ResourceLimit>> {
     if limits.len() > RESOURCE_LIMITS.len() {
-        return Err(invalid("too many process resource limits"));
+        return Err(invalid(format!(
+            "process.rlimits has {} entries, maximum is {}",
+            limits.len(),
+            RESOURCE_LIMITS.len()
+        )));
     }
     let mut result = Vec::with_capacity(limits.len());
     let mut seen = 0u32;

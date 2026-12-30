@@ -9,13 +9,14 @@ use std::ptr::NonNull;
 
 use rustix::fs::{MemfdFlags, memfd_create};
 
-/// Layout of libseccomp's scmp_arg_cmp.
+/// Layout of libseccomp's `scmp_arg_cmp`.
 #[repr(C)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Comparison {
-    arg: c_uint,
-    op: c_int,
-    first: u64,
-    second: u64,
+    pub(super) arg: c_uint,
+    pub(super) op: c_int,
+    pub(super) first: u64,
+    pub(super) second: u64,
 }
 
 impl Comparison {
@@ -36,6 +37,7 @@ type Resolve = unsafe extern "C" fn(*const c_char) -> c_int;
 type AddRule = unsafe extern "C" fn(Ctx, u32, c_int, c_uint, *const Comparison) -> c_int;
 type Export = unsafe extern "C" fn(Ctx, c_int) -> c_int;
 
+/// Live libseccomp filter context released automatically on drop.
 pub(super) struct Filter<'a> {
     ptr: NonNull<c_void>,
     release: libloading::Symbol<'a, unsafe extern "C" fn(Ctx)>,
@@ -47,10 +49,12 @@ pub(super) struct Filter<'a> {
 
 impl Drop for Filter<'_> {
     fn drop(&mut self) {
+        // SAFETY: `ptr` was allocated by `seccomp_init` and has not been released yet.
         unsafe { (self.release)(self.ptr.as_ptr()) }
     }
 }
 
+/// Dynamically loaded `libseccomp.so.2` handle verified for x86-64.
 pub(super) struct Compiler {
     lib: Library,
 }
@@ -130,7 +134,7 @@ impl Filter<'_> {
         checked(rc, "seccomp_rule_add_array")
     }
 
-    /// Export the verified filter as little-endian sock_filter words.
+    /// Export the verified filter as little-endian `sock_filter` words.
     pub(super) fn export(&self) -> io::Result<Vec<u64>> {
         let mut fd = File::from(memfd_create(c"gflux-seccomp", MemfdFlags::CLOEXEC)?);
         checked(
@@ -139,18 +143,33 @@ impl Filter<'_> {
         )?;
         let length = usize::try_from(fd.metadata()?.len()).map_err(io::Error::other)?;
         if length == 0 || length % 8 != 0 || length / 8 > MAX_SECCOMP_INSNS {
-            return Err(io::Error::other("invalid compiled seccomp program size"));
+            return Err(invalid_bpf_size(length));
         }
         fd.rewind()?;
         let mut bytes = vec![0; length];
         fd.read_exact(&mut bytes)?;
-        Ok(bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|word| u64::from_le_bytes(*word))
-            .collect())
+        decode_bpf(&bytes)
     }
+}
+
+/// Validate and decode exported BPF bytes into `sock_filter` 64-bit words.
+pub(super) fn decode_bpf(bytes: &[u8]) -> io::Result<Vec<u64>> {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(8) || bytes.len() / 8 > MAX_SECCOMP_INSNS {
+        return Err(invalid_bpf_size(bytes.len()));
+    }
+    Ok(bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|word| u64::from_le_bytes(*word))
+        .collect())
+}
+
+fn invalid_bpf_size(bytes: usize) -> io::Error {
+    io::Error::other(format!(
+        "compiled seccomp program is {bytes} bytes ({} instructions), expected 1..={MAX_SECCOMP_INSNS} 8-byte instructions",
+        bytes / 8
+    ))
 }
 
 unsafe fn symbol<T: Copy>(lib: &Library, name: &CStr) -> io::Result<T> {

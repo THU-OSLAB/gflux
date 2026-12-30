@@ -4,15 +4,15 @@
 //! stdio, signals and window size, and it exits with the guest process's
 //! status. The shim reaps it and signals it directly for `kill --exec`.
 use std::env;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 
 use gflux_abi::agent::{DATA_MAX, MESSAGE_MAX, Message};
-use platform::fd::AsyncFdIo;
-use platform::pty;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{ioctl_tiocsctty, setsid};
@@ -22,6 +22,8 @@ use tokio::select;
 
 use crate::launch::agent;
 use crate::oci::exec_request;
+use crate::platform::fd::{self, AsyncFdIo};
+use crate::platform::pty;
 use crate::runtime::containerd;
 use crate::runtime::member;
 use crate::runtime::signal::Relay;
@@ -78,53 +80,98 @@ pub(super) async fn exec(state: &Path, options: &ExecOptions, guard: File) -> io
     if let Some(socket) = &options.console_socket {
         command.arg(socket);
     }
-    platform::fd::inherit(command.as_std_mut(), vec![report_end]);
+    fd::inherit(command.as_std_mut(), vec![report_end]);
     // For --detach the shim is the subreaper. Tokio's Child::drop calls
     // try_wait and can consume a short-lived proxy's exit status before
     // reparenting. A std Child leaves that status for the shim.
-    let (pid, proxy) = if options.detach {
-        let child = command.as_std_mut().spawn()?;
-        (child.id(), None)
+    let mut proxy = if options.detach {
+        Proxy::Detached(command.as_std_mut().spawn()?)
     } else {
-        let child = command.spawn()?;
-        (child.id().expect("newly spawned exec proxy"), Some(child))
+        Proxy::Attached(command.spawn()?)
     };
+    let pid = proxy.id();
     drop(command);
-    let report = nonblocking(report)?;
-    let mut reply = Vec::new();
-    let mut buffer = [0u8; 4096];
-    loop {
-        let count = report.read(&mut buffer).await?;
-        if count == 0 {
-            break;
+    let started: io::Result<()> = async {
+        let report = nonblocking(report)?;
+        let mut reply = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            let count = report.read(&mut buffer).await?;
+            if count == 0 {
+                break;
+            }
+            reply.extend_from_slice(&buffer[..count]);
         }
-        reply.extend_from_slice(&buffer[..count]);
-    }
-    match reply.as_slice() {
-        [0] => {}
-        [] => return Err(error("exec proxy exited before the process started")),
-        reason => {
-            return Err(io::Error::other(
-                String::from_utf8_lossy(reason).into_owned(),
-            ));
+        match reply.as_slice() {
+            [0] => {}
+            [] => return Err(error("exec proxy exited before the process started")),
+            reason => {
+                return Err(io::Error::other(
+                    String::from_utf8_lossy(reason).into_owned(),
+                ));
+            }
         }
-    }
-    if let Some(path) = &options.pid_file {
-        write!(
-            OpenOptions::new()
+        if let Some(path) = &options.pid_file {
+            let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
-                .open(path)?,
-            "{pid}"
-        )?;
+                .open(path)?;
+            if let Err(e) = write!(file, "{pid}") {
+                let _ = fs::remove_file(path);
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(e) = started {
+        proxy.abort().await;
+        return Err(e);
     }
     // The proxy is attached to this generation. Release the state lock before
     // waiting so other lifecycle commands can signal or stop the workload.
     drop(guard);
     match proxy {
-        Some(mut child) => Ok(child.wait().await?.code().unwrap_or(1) as u8),
-        None => Ok(0),
+        Proxy::Attached(mut child) => Ok(exit_code(child.wait().await?)),
+        Proxy::Detached(_) => Ok(0),
+    }
+}
+
+enum Proxy {
+    Detached(std::process::Child),
+    Attached(tokio::process::Child),
+}
+
+impl Proxy {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Detached(child) => child.id(),
+            Self::Attached(child) => child.id().expect("newly spawned exec proxy"),
+        }
+    }
+
+    async fn abort(&mut self) {
+        match self {
+            Self::Detached(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Self::Attached(child) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+        }
+    }
+}
+
+fn exit_code(status: ExitStatus) -> u8 {
+    if let Some(code) = status.code() {
+        code as u8
+    } else if let Some(signal) = status.signal() {
+        128u8.saturating_add(signal as u8)
+    } else {
+        1
     }
 }
 
@@ -188,13 +235,24 @@ async fn relay_send(connection: &AsyncFdIo, message: Message<'_>) -> io::Result<
 }
 
 /// The guest is gone, as is a runc exec process when its container stops:
-/// report a SIGKILL.
+/// report a `SIGKILL`.
 const GUEST_GONE: u8 = 128 + libc::SIGKILL as u8;
 
 enum Ready {
     Message,
     Signal,
     Input,
+}
+
+/// Outbound relay state towards the guest agent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RelayState {
+    /// Forwarding both stdin and host signals to the guest agent.
+    Active,
+    /// Stdin reached EOF (`InputClosed` sent); still forwarding host signals.
+    InputClosed,
+    /// Agent closed its side; only draining remaining inbound agent messages.
+    AgentClosed,
 }
 
 impl Session {
@@ -258,21 +316,8 @@ impl Session {
             signals,
             terminal,
         } = self;
-        let stream = |fd: BorrowedFd<'_>| nonblocking(fd.try_clone_to_owned()?);
-        let (input, stdout, stderr) = match &terminal {
-            Some(terminal) => (
-                stream(terminal.as_fd())?,
-                stream(terminal.as_fd())?,
-                stream(terminal.as_fd())?,
-            ),
-            None => (
-                stream(io::stdin().as_fd())?,
-                stream(io::stdout().as_fd())?,
-                stream(io::stderr().as_fd())?,
-            ),
-        };
-        let mut input_open = true;
-        let mut writable = true;
+        let streams = Streams::open(terminal)?;
+        let mut state = RelayState::Active;
         let mut record = vec![0; MESSAGE_MAX];
         let mut data = vec![0; DATA_MAX];
         loop {
@@ -281,11 +326,11 @@ impl Session {
                     result?;
                     Ready::Message
                 }
-                result = signals.readable(), if writable => {
+                result = signals.readable(), if state != RelayState::AgentClosed => {
                     result?;
                     Ready::Signal
                 }
-                result = input.readable(), if input_open && writable => {
+                result = streams.input().readable(), if state == RelayState::Active => {
                     result?;
                     Ready::Input
                 }
@@ -299,8 +344,8 @@ impl Session {
                         Err(error) => return Err(error),
                     };
                     match Message::decode(&record[..length]) {
-                        Ok(Message::Stdout(bytes)) => stdout.write_all(bytes).await?,
-                        Ok(Message::Stderr(bytes)) => stderr.write_all(bytes).await?,
+                        Ok(Message::Stdout(bytes)) => streams.stdout().write_all(bytes).await?,
+                        Ok(Message::Stderr(bytes)) => streams.stderr().write_all(bytes).await?,
                         Ok(Message::Oom) => {
                             let id =
                                 member.ok_or_else(|| error("unexpected OOM on exec channel"))?;
@@ -317,7 +362,7 @@ impl Session {
                     let Some(signal) = signals.try_take()? else {
                         continue;
                     };
-                    writable = match &terminal {
+                    let sent = match streams.terminal_fd() {
                         Some(terminal) if signal == libc::SIGWINCH => {
                             let size = tcgetwinsize(terminal)?;
                             relay_send(
@@ -331,21 +376,26 @@ impl Session {
                         }
                         _ => relay_send(&connection, Message::Signal(signal as u8)).await?,
                     };
+                    if !sent {
+                        state = RelayState::AgentClosed;
+                    }
                 }
                 Ready::Input => {
-                    let length = match input.try_read(&mut data) {
+                    let length = match streams.input().try_read(&mut data) {
                         Ok(length) => length,
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                         Err(error) if error.raw_os_error() == Some(libc::EIO) => 0,
                         Err(error) => return Err(error),
                     };
-                    input_open = length != 0;
-                    let message = if input_open {
+                    let message = if length != 0 {
                         Message::Input(&data[..length])
                     } else {
+                        state = RelayState::InputClosed;
                         Message::InputClosed
                     };
-                    writable = relay_send(&connection, message).await?;
+                    if !relay_send(&connection, message).await? {
+                        state = RelayState::AgentClosed;
+                    }
                 }
             }
         }
@@ -365,8 +415,149 @@ pub(super) async fn member(
         .await
 }
 
+struct RestoreFlags(Vec<(OwnedFd, OFlags)>);
+
+impl Drop for RestoreFlags {
+    fn drop(&mut self) {
+        for (fd, flags) in &self.0 {
+            let _ = fcntl_setfl(fd, *flags);
+        }
+    }
+}
+
+enum Streams {
+    /// Single PTY slave shared by stdin, stdout, stderr and TIOCGWINSZ.
+    Terminal(AsyncFdIo),
+    Pipes {
+        input: AsyncFdIo,
+        stdout: AsyncFdIo,
+        stderr: AsyncFdIo,
+        // Declared last so AsyncFdIo registrations drop before restoring flags.
+        _restore: RestoreFlags,
+    },
+}
+
+impl Streams {
+    fn open(terminal: Option<OwnedFd>) -> io::Result<Self> {
+        match terminal {
+            Some(fd) => Ok(Self::Terminal(nonblocking(fd)?)),
+            None => Self::open_pipes([
+                io::stdin().as_fd(),
+                io::stdout().as_fd(),
+                io::stderr().as_fd(),
+            ]),
+        }
+    }
+
+    fn open_pipes(raw: [BorrowedFd<'_>; 3]) -> io::Result<Self> {
+        // Snapshot every descriptor's flags before mutating any of them so
+        // aliased descriptors (e.g. a shared tty or 2>&1) restore cleanly.
+        let mut originals = Vec::with_capacity(3);
+        for fd in raw {
+            originals.push(fcntl_getfl(fd)?);
+        }
+        let mut restore = RestoreFlags(Vec::new());
+        let mut opened = Vec::with_capacity(3);
+        for (fd, flags) in raw.into_iter().zip(originals) {
+            let owned = fd.try_clone_to_owned()?;
+            if !flags.contains(OFlags::NONBLOCK) {
+                restore.0.push((owned.try_clone()?, flags));
+                fcntl_setfl(&owned, flags | OFlags::NONBLOCK)?;
+            }
+            opened.push(AsyncFdIo::new(owned)?);
+        }
+        let mut iter = opened.into_iter();
+        Ok(Self::Pipes {
+            input: iter.next().unwrap(),
+            stdout: iter.next().unwrap(),
+            stderr: iter.next().unwrap(),
+            _restore: restore,
+        })
+    }
+
+    fn input(&self) -> &AsyncFdIo {
+        match self {
+            Self::Terminal(term) => term,
+            Self::Pipes { input, .. } => input,
+        }
+    }
+
+    fn stdout(&self) -> &AsyncFdIo {
+        match self {
+            Self::Terminal(term) => term,
+            Self::Pipes { stdout, .. } => stdout,
+        }
+    }
+
+    fn stderr(&self) -> &AsyncFdIo {
+        match self {
+            Self::Terminal(term) => term,
+            Self::Pipes { stderr, .. } => stderr,
+        }
+    }
+
+    fn terminal_fd(&self) -> Option<BorrowedFd<'_>> {
+        match self {
+            Self::Terminal(term) => Some(term.as_fd()),
+            Self::Pipes { .. } => None,
+        }
+    }
+}
+
 fn nonblocking(fd: OwnedFd) -> io::Result<AsyncFdIo> {
     let flags = fcntl_getfl(&fd)?;
     fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
     AsyncFdIo::new(fd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_code_maps_signal_termination_to_128_plus_signal() {
+        assert_eq!(exit_code(ExitStatus::from_raw(7 << 8)), 7);
+        assert_eq!(
+            exit_code(ExitStatus::from_raw(libc::SIGTERM)),
+            128 + libc::SIGTERM as u8
+        );
+        assert_eq!(
+            exit_code(ExitStatus::from_raw(libc::SIGKILL)),
+            128 + libc::SIGKILL as u8
+        );
+    }
+
+    #[test]
+    fn pipe_streams_restore_nonblock_flags_including_aliased_fds() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (read_end, write_end) = pipe_with(PipeFlags::CLOEXEC).unwrap();
+            let (nb_read, _nb_write) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
+            assert!(!fcntl_getfl(&read_end).unwrap().contains(OFlags::NONBLOCK));
+            assert!(!fcntl_getfl(&write_end).unwrap().contains(OFlags::NONBLOCK));
+            assert!(fcntl_getfl(&nb_read).unwrap().contains(OFlags::NONBLOCK));
+
+            {
+                let _streams =
+                    Streams::open_pipes([nb_read.as_fd(), write_end.as_fd(), write_end.as_fd()])
+                        .unwrap();
+                assert!(fcntl_getfl(&write_end).unwrap().contains(OFlags::NONBLOCK));
+            }
+            assert!(!fcntl_getfl(&write_end).unwrap().contains(OFlags::NONBLOCK));
+            assert!(fcntl_getfl(&nb_read).unwrap().contains(OFlags::NONBLOCK));
+
+            {
+                let _streams =
+                    Streams::open_pipes([read_end.as_fd(), write_end.as_fd(), write_end.as_fd()])
+                        .unwrap();
+                assert!(fcntl_getfl(&read_end).unwrap().contains(OFlags::NONBLOCK));
+                assert!(fcntl_getfl(&write_end).unwrap().contains(OFlags::NONBLOCK));
+            }
+            assert!(!fcntl_getfl(&read_end).unwrap().contains(OFlags::NONBLOCK));
+            assert!(!fcntl_getfl(&write_end).unwrap().contains(OFlags::NONBLOCK));
+        });
+    }
 }

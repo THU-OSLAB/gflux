@@ -7,14 +7,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
 use gflux_hooks::Phase;
-use platform::cgroup::{self, lock_state_root};
-use platform::process::ProcessIdentity;
 use rustix::fs::{CWD, FlockOperation, RenameFlags, flock, renameat_with};
 
 use super::member::Owner;
 use super::state::{Process, boot_id, error, lock, matches_directory, open_directory, status};
-use super::transition::{self, Transition};
-use crate::oci::{Creation, hooks::Hooks};
+use super::transition::{Transition, TransitionAction};
+use crate::oci::{
+    Creation,
+    hooks::{Hooks, PostStage},
+};
+use crate::platform::cgroup::{self, lock_state_root};
+use crate::platform::process::ProcessIdentity;
 
 fn retired(dir: &Path) -> PathBuf {
     dir.parent()
@@ -50,7 +53,7 @@ pub(super) fn publish(
     }
     fs::DirBuilder::new().mode(0o700).create(&stage)?;
     let result = (|| {
-        let guard = Transition::arm(dir, lock(&stage)?, transition::CREATE, None)?;
+        let guard = Transition::arm(dir, lock(&stage)?, TransitionAction::Create, None)?;
         plan.stage(&stage)?;
         if let Some(owner) = member {
             owner.save(&stage)?;
@@ -123,8 +126,7 @@ fn finish(pending: &Path, p: &Process, recovering: bool) -> io::Result<()> {
     let retired = pending.parent().unwrap();
     open_directory(retired)?.sync_all()?;
     open_directory(retired.parent().unwrap())?.sync_all()?;
-    p.post_hooks
-        .notify(&p.state(Phase::Stopped), pending, recovering)?;
+    p.notify_post(PostStage::Stopped, pending, recovering)?;
     // Persist removal of the record before dropping acknowledgements.
     fs::remove_file(pending.join("process.json"))?;
     prune(pending)
@@ -158,7 +160,7 @@ pub(super) fn lock_delete(dir: &Path) -> io::Result<Option<File>> {
         return Ok(Some(guard));
     }
     if matches_directory(&guard, &pending)? {
-        let _transition = Transition::arm(dir, guard, transition::DELETE, None)?;
+        let _transition = Transition::arm(dir, guard, TransitionAction::Delete, None)?;
         resume_retired(&pending, false)?;
     }
     Ok(None)
@@ -198,6 +200,12 @@ fn resume_retired(pending: &Path, recovering: bool) -> io::Result<()> {
     }
 }
 
+fn discard_previous_cgroups(root: &Path, boot: &str) -> io::Result<()> {
+    let guard = lock(root)?;
+    cgroup::discard_previous(root, boot)?;
+    guard.sync_all()
+}
+
 /// Restart recovery never uses a previous boot's PIDs, namespace paths,
 /// cgroup inodes or shim identity. A named recovery can also finish
 /// poststart for a live generation when both the CLI and its peer died.
@@ -210,18 +218,28 @@ pub(super) fn recover(root: &Path, id: Option<&str>) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let pending = retired(&dir);
                 let _guard = lock(&pending)?;
-                return resume_retired(&pending, true);
+                return match Process::record(&pending) {
+                    Ok(p) => {
+                        if p.boot_id != boot {
+                            discard_previous_cgroups(root, &boot)?;
+                        }
+                        finish(&pending, &p, true)
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => prune(&pending),
+                    Err(e) => Err(e),
+                };
             }
             Err(e) => return Err(e),
         };
         let p = Process::record(&dir)?;
         if p.boot_id != boot {
+            discard_previous_cgroups(root, &boot)?;
             return retire(&dir, &p, true);
         }
         if status(&dir.join("control"), &p)? != Phase::Running {
             return Err(error("poststart recovery requires a running container"));
         }
-        return p.post_hooks.notify(&p.state(Phase::Running), &dir, true);
+        return p.notify_post(PostStage::Started, &dir, true);
     }
     {
         let guard = lock(root)?;
@@ -286,5 +304,96 @@ fn recover_previous(dir: &Path, pending: bool, boot: &str) -> io::Result<()> {
         finish(dir, &p, true)
     } else {
         retire(dir, &p, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oci::hooks::PostHooks;
+    use gflux_hooks::Identity;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    const OLD_BOOT: &str = "00000000-0000-4000-8000-000000000001";
+
+    struct TempRoot(PathBuf);
+    impl TempRoot {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "gflux-recovery-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_process(dir: &Path, id: &str, boot: &str) {
+        fs::create_dir_all(dir).unwrap();
+        let owner = ProcessIdentity::capture(std::process::id() as i32).unwrap();
+        let record = Process {
+            boot_id: boot.into(),
+            identity: Identity {
+                oci_version: "1.2.0".into(),
+                id: id.into(),
+                bundle: dir.to_owned(),
+                annotations: BTreeMap::new(),
+            },
+            post_hooks: PostHooks::default(),
+            task: None,
+            owner,
+        };
+        serde_json::to_writer(File::create_new(dir.join("process.json")).unwrap(), &record)
+            .unwrap();
+    }
+
+    #[test]
+    fn recovers_creating_and_deleting_leftovers_and_filters_by_boot_id() {
+        let root = TempRoot::new();
+        let current_boot = boot_id().unwrap();
+        assert_ne!(current_boot, OLD_BOOT);
+
+        // Crash leftover from an interrupted create.
+        let stage = root.0.join(".creating+");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("partial"), b"stale").unwrap();
+
+        // Crash leftovers in .deleting+: one with a previous-boot record, one already pruned of process.json.
+        let deleting_old = root.0.join(".deleting+/old-deleting");
+        write_process(&deleting_old, "old-deleting", OLD_BOOT);
+        let deleting_bare = root.0.join(".deleting+/bare-deleting");
+        fs::create_dir_all(&deleting_bare).unwrap();
+
+        // One previous-boot live directory and one current-boot live directory.
+        let old_live = root.0.join("old-live");
+        write_process(&old_live, "old-live", OLD_BOOT);
+        let current_live = root.0.join("current-live");
+        write_process(&current_live, "current-live", &current_boot);
+
+        recover(&root.0, None).unwrap();
+
+        assert!(!stage.exists());
+        assert!(!deleting_old.exists());
+        assert!(!deleting_bare.exists());
+        assert!(!old_live.exists());
+        assert!(current_live.exists());
+
+        // Named recovery rejects a current-boot container that is not running.
+        assert!(recover(&root.0, Some("current-live")).is_err());
+        assert!(current_live.exists());
+
+        // Named recovery retires a previous-boot container.
+        let named_old = root.0.join("named-old");
+        write_process(&named_old, "named-old", OLD_BOOT);
+        recover(&root.0, Some("named-old")).unwrap();
+        assert!(!named_old.exists());
     }
 }

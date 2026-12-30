@@ -1,6 +1,9 @@
 //! Manager diagnostics and inspection commands.
 use std::process::ExitCode;
 
+use crate::launch::options::run_bundle_usage;
+
+/// Validate and print the entry point and `PT_LOAD` segments of a guest ELF image.
 pub fn inspect_linux(args: Vec<String>) -> ExitCode {
     use gflux_abi::elf::ElfImage;
     if args.len() != 1 {
@@ -17,19 +20,15 @@ pub fn inspect_linux(args: Vec<String>) -> ExitCode {
     let image = match ElfImage::parse(&bytes) {
         Ok(image) => image,
         Err(error) => {
-            eprintln!("gflux-manager: rejected Linux ELF: {error:?}");
+            eprintln!("gflux-manager: rejected guest ELF: {error:?}");
             return ExitCode::FAILURE;
         }
     };
     println!("Linux ELF entry={:#x}", image.entry());
     for segment in image.segments() {
         println!(
-            "  load pa={:#x} va={:#x} filesz={} memsz={} flags={:#x}",
-            segment.physical_address,
-            segment.virtual_address,
-            segment.file_size,
-            segment.memory_size,
-            segment.flags
+            "  load va={:#x} filesz={} memsz={} flags={:#x}",
+            segment.virtual_address, segment.file_size, segment.memory_size, segment.flags
         );
     }
     ExitCode::SUCCESS
@@ -54,11 +53,13 @@ pub fn doctor() -> ExitCode {
     }
 }
 
+/// Print the `gflux-manager` CLI synopsis.
 pub fn usage() {
     println!(
         "gflux-manager - gflux instance lifecycle CLI\n\n\
          Usage:\n  gflux-manager doctor\n  \
          gflux-manager inspect-linux ELF_PATH\n  \
-         gflux-manager run-bundle --bundle DIRECTORY --kernel GUEST_ELF --init INIT --host-cpus LIST [--counter-hz HZ] [--memory BYTES] [--host-executable EXECUTABLE] [--console-log NEW_PATH] [--net-ifname IFNAME] [--net-addr ADDR/PREFIX] [--net-gateway ADDR]"
+         gflux-manager run-bundle {}",
+        run_bundle_usage()
     );
 }

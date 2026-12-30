@@ -2,7 +2,7 @@
 use super::{config::Resources, invalid};
 use gflux_abi::boot::CgroupResources;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 #[derive(Deserialize)]
@@ -46,7 +46,9 @@ pub(super) struct BlockIo {
 
 fn weight(value: u16) -> io::Result<u32> {
     if !(10..=1000).contains(&value) {
-        return Err(invalid("blockIO weight must be within 10..=1000"));
+        return Err(invalid(format!(
+            "blockIO weight {value} must be within 10..=1000"
+        )));
     }
     Ok(1 + (u32::from(value) - 10) * 9999 / 990)
 }
@@ -58,22 +60,34 @@ pub(super) fn apply(r: &Resources, policy: &mut CgroupResources) -> io::Result<(
             .iter()
             .find_map(|unit| size.strip_suffix(unit))
         else {
-            return Err(invalid("expected a huge page size in KB, MB or GB"));
+            return Err(invalid(format!(
+                "hugepage size {size:?} must end in KB, MB or GB"
+            )));
         };
-        if !number.bytes().all(|b| b.is_ascii_digit())
+        if number.starts_with('0')
+            || !number.bytes().all(|b| b.is_ascii_digit())
             || !number.parse::<u32>().is_ok_and(|n| n.is_power_of_two())
         {
-            return Err(invalid("invalid huge page size"));
+            return Err(invalid(format!(
+                "hugepage size {size:?} must be a positive power of two without leading zeros"
+            )));
         }
         if policy.hugepages.insert(size.clone(), h.limit).is_some() {
-            return Err(invalid("duplicate huge page size"));
+            return Err(invalid(format!("duplicate hugepage size {size:?}")));
         }
     }
     let Some(io) = &r.block_io else { return Ok(()) };
     if let Some(n) = io.weight {
         policy.io_weight.push(format!("default {}", weight(n)?));
     }
+    let mut weighted = BTreeSet::new();
     for dev in &io.devices {
+        if !weighted.insert((dev.major, dev.minor)) {
+            return Err(invalid(format!(
+                "duplicate blockIO weight device {}:{}",
+                dev.major, dev.minor
+            )));
+        }
         policy.io_weight.push(format!(
             "{}:{} {}",
             dev.major,
@@ -93,7 +107,10 @@ pub(super) fn apply(r: &Resources, policy: &mut CgroupResources) -> io::Result<(
                 .entry((rate.major, rate.minor))
                 .or_insert_with(BTreeMap::new);
             if entry.insert(name, rate.rate).is_some() {
-                return Err(invalid("duplicate blockIO throttle"));
+                return Err(invalid(format!(
+                    "duplicate blockIO {name} throttle for device {}:{}",
+                    rate.major, rate.minor
+                )));
             }
         }
     }
@@ -120,7 +137,9 @@ mod tests {
         for json in [
             r#"{"blockIO":{"weight":9}}"#,
             r#"{"hugepageLimits":[{"pageSize":"2MB","limit":0},{"pageSize":"2MB","limit":1}]}"#,
+            r#"{"hugepageLimits":[{"pageSize":"02MB","limit":1}]}"#,
             r#"{"hugepageLimits":[{"pageSize":"invalid","limit":1}]}"#,
+            r#"{"blockIO":{"weightDevice":[{"major":1,"minor":1,"weight":100},{"major":1,"minor":1,"weight":200}]}}"#,
             r#"{"blockIO":{"throttleWriteIOPSDevice":[{"major":1,"minor":1,"rate":1},{"major":1,"minor":1,"rate":2}]}}"#,
         ] {
             let r: Resources = serde_json::from_str(json).unwrap();

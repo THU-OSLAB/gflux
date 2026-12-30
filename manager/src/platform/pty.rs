@@ -11,7 +11,12 @@ use std::process::Command;
 
 /// Attach all three host process streams to a raw PTY and pass its master to the shim.
 /// The guest terminal owns echo and line editing.
-pub fn attach(command: &mut Command, socket: &Path, width: u16, height: u16) -> io::Result<()> {
+pub(crate) fn attach(
+    command: &mut Command,
+    socket: &Path,
+    width: u16,
+    height: u16,
+) -> io::Result<()> {
     let slave = open(socket, width, height)?;
     command
         .stdin(slave.try_clone()?)
@@ -22,7 +27,7 @@ pub fn attach(command: &mut Command, socket: &Path, width: u16, height: u16) -> 
 
 /// Open a raw PTY of the given size, pass its master to the shim's console
 /// socket and return the slave.
-pub fn open(socket: &Path, width: u16, height: u16) -> io::Result<OwnedFd> {
+pub(crate) fn open(socket: &Path, width: u16, height: u16) -> io::Result<OwnedFd> {
     let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
     let master = openpt(flags)?;
     grantpt(&master)?;

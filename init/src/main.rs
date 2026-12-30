@@ -1,4 +1,7 @@
 //! Dispatch guest init, Pod member and agent invocations.
+
+use gflux_abi::boot::control::MARKER_RESULT;
+
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
@@ -32,8 +35,8 @@ fn main() {
         Ok(status) => std::process::exit(status.into()),
         Err(error) => {
             eprintln!("[gflux-oci] failed: {error}");
-            let _ = gflux_init::publish("failed", &format!("{error}\n"));
-            let _ = gflux_init::publish("result", "exit 126\n");
+            let _ = gflux_init::publish_failure(&format!("{error}\n"));
+            let _ = gflux_init::publish(MARKER_RESULT, "exit 126\n");
             std::process::exit(126);
         }
     }

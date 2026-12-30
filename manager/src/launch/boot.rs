@@ -1,17 +1,19 @@
 //! Host boot description built from one prepared OCI launch.
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::OpenOptionsExt;
 
 use gflux_abi::boot::{
     ATTACHMENTS_VERSION, Attachment, AttachmentDocument, HostExport, LinuxBoot, UPPER_FSTYPE,
+    control,
 };
 use gflux_abi::guest_image::Description;
-use platform::exports::{Cache, tree};
 
 use crate::launch::options::{Options, invalid, path};
 use crate::oci;
+use crate::platform::env::guest_lsm_policy;
+use crate::platform::exports::{Cache, tree};
+use crate::platform::fs::atomic_write;
 
 /// Describe the host boot and open the detached tree of every export; the
 /// trees must reach the host process with their descriptor numbers intact.
@@ -22,7 +24,11 @@ pub(super) fn boot(
     agent: Option<RawFd>,
 ) -> io::Result<(LinuxBoot, Vec<OwnedFd>)> {
     if options.cpus.is_empty() || options.cpus.len() > description.max_cpus as usize {
-        return Err(invalid("invalid Linux CPU placement"));
+        return Err(invalid(format!(
+            "invalid host CPU count {}: expected 1..={}",
+            options.cpus.len(),
+            description.max_cpus
+        )));
     }
     let mut exports = Vec::new();
     let mut trees = Vec::new();
@@ -43,11 +49,11 @@ pub(super) fn boot(
         trees.push(tree);
         io::Result::Ok(())
     };
-    for export in &prepared.manifest.exports {
-        if prepared.pod_namespaces.is_some() && export.tag == "gflux-control" {
+    for export in &prepared.exports {
+        if prepared.pod_namespaces.is_some() && export.tag == control::CONTROL_EXPORT {
             continue;
         }
-        let target = (export.tag == "gflux-control").then_some("/gflux-control");
+        let target = (export.tag == control::CONTROL_EXPORT).then_some(control::CONTROL_MOUNT);
         add(
             &export.tag,
             &export.source,
@@ -62,46 +68,38 @@ pub(super) fn boot(
         return Err(invalid("--init must name the built gflux-init executable"));
     }
     add(
-        "gflux-bootstrap",
+        control::BOOTSTRAP_EXPORT,
         init.parent().unwrap(),
         true,
         false,
         false,
-        Some("/gflux-bootstrap"),
+        Some(control::BOOTSTRAP_MOUNT),
     )?;
     if let Some(namespaces) = prepared.pod_namespaces {
         let view = super::pod::create(&prepared.directory, namespaces)?;
         exports.push(HostExport {
-            tag: "gflux-pod".into(),
+            tag: control::POD_EXPORT.into(),
             fd: view.as_raw_fd(),
-            target: Some("/gflux-pod".into()),
+            target: Some(control::POD_MOUNT.into()),
             readonly: false,
             shared: true,
         });
         trees.push(view);
     }
     let program = format!(
-        "/gflux-bootstrap/{}",
+        "{}/{}",
+        control::BOOTSTRAP_MOUNT,
         init.file_name()
             .unwrap()
             .to_str()
-            .ok_or_else(|| invalid("init filename"))?
+            .ok_or_else(|| invalid("init filename is not UTF-8"))?
     );
     let mut command_line = match agent {
         Some(fd) => format!("console=gflux_cons0 gflux.agent={fd}"),
         None => "console=gflux_cons0".into(),
     };
-    // OCI names a profile or label. The runtime supplies the policy file.
-    let policy = match (
-        std::env::var_os("GFLUX_APPARMOR_POLICY"),
-        std::env::var_os("GFLUX_SELINUX_POLICY"),
-    ) {
-        (Some(path), None) => Some(("apparmor", path)),
-        (None, Some(path)) => Some(("selinux", path)),
-        (None, None) => None,
-        _ => return Err(invalid("select one guest policy module")),
-    };
-    if let Some((name, source)) = policy {
+    // OCI names a profile or label; the runtime environment supplies the policy file.
+    if let Some((name, source)) = guest_lsm_policy()? {
         let mut dest = fs::File::create_new(prepared.directory.join(format!("{name}.policy")))?;
         let mut input = fs::File::open(source)?;
         let meta = input.metadata()?;
@@ -120,7 +118,7 @@ pub(super) fn boot(
         let attachment = Attachment {
             id: 1,
             role: "upper".into(),
-            target: "/gflux-upper".into(),
+            target: control::UPPER_MOUNT.into(),
             kind: "block".into(),
             fstype: UPPER_FSTYPE.into(),
             readonly: false,
@@ -131,23 +129,23 @@ pub(super) fn boot(
             device.as_raw_fd()
         ));
         trees.push(device.into());
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o400)
-            .open(prepared.directory.join("attachments.json"))?;
-        file.write_all(&serde_json::to_vec(&AttachmentDocument {
+        let bytes = serde_json::to_vec(&AttachmentDocument {
             version: ATTACHMENTS_VERSION,
             attachments: vec![attachment],
-        })?)?;
-        file.sync_all()?;
+        })?;
+        atomic_write(
+            &prepared.directory.join(control::ATTACHMENTS_FILE),
+            0o400,
+            &bytes,
+            true,
+        )?;
     }
     if prepared.netns.is_some() {
         // Init selects the backend after the caller configures the sandbox.
         command_line.push_str(" gflux_net.ifname=");
     } else {
-        // The stage-1 static path: gflux_net.ifname selects the host
-        // interface behind the guest netdev and init applies the address.
+        // Static path: gflux_net.ifname selects the host interface behind the
+        // guest netdev and init applies the address.
         for (option, token) in [
             (&options.net_ifname, "gflux_net.ifname"),
             (&options.net_addr, "gflux_net.addr"),
@@ -180,7 +178,7 @@ pub(super) fn boot(
                 options
                     .console_log
                     .as_deref()
-                    .unwrap_or(&prepared.directory.join("console.log"))
+                    .unwrap_or(&prepared.directory.join(control::CONSOLE_LOG_FILE))
                     .display()
                     .to_string(),
             ),

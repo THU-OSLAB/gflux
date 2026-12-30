@@ -4,9 +4,10 @@
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd};
 
-use gflux_abi::signal::{SIGNAL_DOORBELL, kill_signal};
-use platform::AsyncFdIo;
-use platform::process::ProcessIdentity;
+use gflux_abi::signal::{MAX_SIGNAL, SIGNAL_DOORBELL, is_relayed, kill_signal};
+
+use crate::platform::AsyncFdIo;
+use crate::platform::process::ProcessIdentity;
 
 const NAMES: [(&str, i32); 34] = [
     ("HUP", libc::SIGHUP),
@@ -46,7 +47,7 @@ const NAMES: [(&str, i32); 34] = [
 ];
 
 /// Parse a signal as runc does: a number, or a name with or without `SIG`,
-/// including `RTMIN+n` and `RTMAX-n` in glibc numbering (SIGRTMIN is 34).
+/// including `RTMIN+n` and `RTMAX-n` in glibc numbering (`SIGRTMIN` is 34).
 pub(super) fn parse(name: &str) -> io::Result<i32> {
     let invalid = || io::Error::other(format!("invalid signal {name:?}"));
     let short = name.strip_prefix("SIG").unwrap_or(name);
@@ -82,28 +83,9 @@ pub(super) fn forward(host: &ProcessIdentity, signal: i32) -> io::Result<()> {
     host.signal_queued(SIGNAL_DOORBELL, kill_signal(signal) as usize)
 }
 
-/// True for a signal an exec proxy relays to its guest process: every
-/// catchable signal except child exits, broken pipes, synchronous faults and
-/// the real-time signals glibc reserves.
-fn relayed(signal: i32) -> bool {
-    !matches!(
-        signal,
-        libc::SIGKILL
-            | libc::SIGSTOP
-            | libc::SIGCHLD
-            | libc::SIGPIPE
-            | libc::SIGSEGV
-            | libc::SIGBUS
-            | libc::SIGILL
-            | libc::SIGFPE
-            | libc::SIGTRAP
-            | libc::SIGSYS
-    ) && !(32..libc::SIGRTMIN()).contains(&signal)
-}
-
 /// The relayed signals, blocked in the calling single-threaded process and
-/// read from a signalfd. SIGKILL cannot be relayed: it ends the proxy, and the
-/// agent kills the guest process when the connection closes.
+/// read from a signalfd. `SIGKILL` cannot be relayed: it ends the proxy, and
+/// the agent kills the guest process when the connection closes.
 pub(super) struct Relay(AsyncFdIo);
 
 impl Relay {
@@ -114,7 +96,7 @@ impl Relay {
         let fd = unsafe {
             let mut set = std::mem::zeroed();
             libc::sigemptyset(&mut set);
-            for signal in (1..=libc::SIGRTMAX()).filter(|&signal| relayed(signal)) {
+            for signal in (1..=MAX_SIGNAL).filter(|&signal| is_relayed(signal)) {
                 libc::sigaddset(&mut set, signal);
             }
             if libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0 {

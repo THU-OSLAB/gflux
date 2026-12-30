@@ -2,8 +2,9 @@
 //!
 //! The image remains the first lower layer. A second, guest-local lower layer
 //! supplies empty mountpoints. Neither layer needs an overlay upper or workdir.
-use super::{ROOT, in_root, open_root};
-use crate::mount;
+use super::{in_root, open_root};
+use crate::{mount, syscall};
+use gflux_abi::boot::control::ROOT_MOUNT;
 use gflux_abi::launch::{FILE_EXPORT, Mount};
 use rustix::fs::OFlags;
 use std::fs;
@@ -24,7 +25,9 @@ fn missing(root: &OwnedFd, target: &str) -> io::Result<Option<PathBuf>> {
             Ok(_) if parent == path => return Ok(None),
             Ok(fd) => {
                 let resolved = fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
-                let relative = resolved.strip_prefix(ROOT).map_err(io::Error::other)?;
+                let relative = resolved
+                    .strip_prefix(ROOT_MOUNT)
+                    .map_err(io::Error::other)?;
                 return Ok(Some(
                     Path::new(POINTS)
                         .join(relative)
@@ -87,8 +90,9 @@ pub(super) fn prepare(root: OwnedFd, mounts: &[Mount]) -> io::Result<OwnedFd> {
         None,
     )?;
     mount::mkdir("/gflux-image", 0o700)?;
+    let root_mount = syscall::string(ROOT_MOUNT)?;
     mount::mount(
-        Some(c"/gflux-root"),
+        Some(&root_mount),
         c"/gflux-image",
         None,
         libc::MS_MOVE,
@@ -96,7 +100,7 @@ pub(super) fn prepare(root: OwnedFd, mounts: &[Mount]) -> io::Result<OwnedFd> {
     )?;
     mount::mount(
         Some(c"overlay"),
-        c"/gflux-root",
+        &root_mount,
         Some(c"overlay"),
         libc::MS_RDONLY | libc::MS_NODEV,
         Some(c"lowerdir=/gflux-image:/gflux-mountpoints"),

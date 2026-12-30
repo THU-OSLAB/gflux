@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn records_round_trip_and_reject_bad_shapes() {
         for message in [
-            Message::Request(b"GFLXOCI7"),
+            Message::Request(br#"{"cwd":"/","argv":["/bin/true"]}"#),
             Message::Member("worker"),
             Message::Target("worker"),
             Message::Input(b"abc"),

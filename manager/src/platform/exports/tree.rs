@@ -1,4 +1,4 @@
-//! Detached mount trees that carry exports into the Linux host process.
+//! Detached mount trees that carry exports into the host process.
 use std::ffi::{CStr, CString};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -21,13 +21,12 @@ struct MountAttr {
 
 /// Clone the mount at `source` into a detached tree and return its root.
 ///
-/// A non-recursive tree hides submounts below the source. A recursive tree
-/// carries them into the detached mount namespace. The result is immune to
-/// later changes of the caller's mount namespace. Read-only exports are
+/// A non-recursive tree hides submounts below the source; a recursive tree
+/// carries them into the detached mount namespace. Read-only exports are
 /// read-only in the host as well, and the host never follows set-user-ID bits
-/// or device nodes through an export.
-/// Needs CAP_SYS_ADMIN over the caller's mount namespace.
-pub fn detach(source: &Path, read_only: bool, recursive: bool) -> io::Result<OwnedFd> {
+/// or device nodes through an export. Needs `CAP_SYS_ADMIN` over the caller's
+/// mount namespace.
+pub(crate) fn detach(source: &Path, read_only: bool, recursive: bool) -> io::Result<OwnedFd> {
     let path = CString::new(source.as_os_str().as_encoded_bytes())?;
     let flags = OpenTreeFlags::OPEN_TREE_CLONE
         | OpenTreeFlags::OPEN_TREE_CLOEXEC
@@ -44,6 +43,8 @@ pub fn detach(source: &Path, read_only: bool, recursive: bool) -> io::Result<Own
         userns_fd: 0,
     };
     let empty: &CStr = c"";
+    // SAFETY: `tree` is a valid detached mount fd, `empty` is a NUL-terminated
+    // empty path for `AT_EMPTY_PATH`, and `attributes` matches `struct mount_attr`.
     if unsafe {
         libc::syscall(
             libc::SYS_mount_setattr,

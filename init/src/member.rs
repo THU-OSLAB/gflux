@@ -1,6 +1,7 @@
 //! Resources of one OCI member inside its Pod guest.
-use crate::mount;
+use crate::{cgroup, mount};
 use gflux_abi::boot::CgroupResources;
+use gflux_abi::boot::control::POD_MOUNT;
 use rustix::fs::CWD;
 use rustix::mount::{MountAttrFlags, MoveMountFlags, OpenTreeFlags, move_mount, open_tree};
 use std::ffi::CStr;
@@ -9,11 +10,12 @@ use std::io::{self, Read, Seek};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
+/// Return the published Pod export directory for validated member `id`.
 pub(crate) fn exports(id: &str) -> io::Result<PathBuf> {
     if !gflux_abi::agent::valid_id(id) {
         return Err(io::Error::other("invalid member ID"));
     }
-    Ok(Path::new("/gflux-pod/members").join(id))
+    Ok(Path::new(POD_MOUNT).join("members").join(id))
 }
 
 /// Clone an admitted subtree in the guest, set VFS flags before publishing it,
@@ -69,7 +71,7 @@ pub(crate) fn bind(root: &Path, tag: &str, target: &CStr, flags: u64) -> io::Res
     Ok(())
 }
 
-/// The agent owns the policy directory across the member init's lifetime.
+/// The agent owns the policy cgroup directory across the member init's lifetime.
 /// Device filters and resource ceilings are applied above the workload leaf.
 pub(crate) struct Group {
     root: OwnedFd,
@@ -77,7 +79,10 @@ pub(crate) struct Group {
     pub(crate) memory_events: Option<File>,
     oom_kills: u64,
 }
+
 impl Group {
+    /// Create `member-<id>` under the detached cgroup root, configure resource
+    /// ceilings, and open `memory.events` when memory accounting is active.
     pub(crate) fn create(
         cgroups: &OwnedFd,
         id: &str,
@@ -85,7 +90,7 @@ impl Group {
     ) -> io::Result<Self> {
         let root = cgroups.try_clone()?;
         let dir = PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
-        let memory = crate::cgroup::enable(&dir, resources, true)?;
+        let memory = cgroup::enable(&dir, resources, true)?;
         let name = format!("member-{id}");
         let path = dir.join(&name);
         fs::create_dir(&path)?;
@@ -99,10 +104,12 @@ impl Group {
             group.memory_events = Some(File::open(path.join("memory.events"))?);
             group.take_oom()?;
         }
-        crate::cgroup::configure(&path, resources)?;
+        cgroup::configure(&path, resources)?;
         Ok(group)
     }
-    /// Reading the hierarchical counter also rearms kernfs poll notifications.
+
+    /// Re-read `memory.events` to rearm kernfs `POLLPRI` notifications and
+    /// report whether `oom_kill` advanced since the previous read.
     pub(crate) fn take_oom(&mut self) -> io::Result<bool> {
         let Some(events) = self.memory_events.as_mut() else {
             return Ok(false);
@@ -129,6 +136,7 @@ impl Group {
         PathBuf::from(format!("/proc/self/fd/{}", self.root.as_raw_fd())).join(&self.name)
     }
 }
+
 impl Drop for Group {
     fn drop(&mut self) {
         fn remove(path: &Path) -> io::Result<()> {
@@ -156,8 +164,10 @@ impl Drop for Group {
     }
 }
 
+/// Mount the guest cgroup hierarchy and move the calling member process into
+/// its pre-created `member-<id>/workload` leaf.
 pub(crate) fn join_group(id: &str) -> io::Result<File> {
-    crate::devices::mount_cgroup()?;
-    let dir = Path::new("/gflux-cgroup").join(format!("member-{id}"));
-    crate::devices::join_workload(&dir)
+    cgroup::mount()?;
+    let dir = Path::new(cgroup::MOUNT).join(format!("member-{id}"));
+    cgroup::join_workload(&dir)
 }
